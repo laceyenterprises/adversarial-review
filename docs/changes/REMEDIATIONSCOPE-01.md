@@ -5,6 +5,8 @@
 Remediation prompts direct workers to edit only the original PR diff, exact
 paths cited by findings, and repository-paired companions. The guarded
 follow-up and Hammer publishers validate changed paths before pushing.
+The companion command `bin/remediation-scope-check.mjs` exposes the same
+validation to the native Agent OS PR-update publisher.
 
 ## Interface changes
 

@@ -5,9 +5,10 @@ the API or Git write. The original reviewed PR diff, cited finding paths and
 repository-paired artifacts establish the allowed set. A
 `remediation-scope-exceeded` refusal keeps the local candidate and lists the
 refused paths as follow-ups in the no-merge outcome. If those changes belong in
-the PR, the operator can take ownership through interactive PR-update recovery
-for that PR. Automatic retries continue to enforce the file scope.
-[Operator PR-update recovery](#operator-pr-update-after-the-automatic-remediation-budget-is-spent)
+the PR, the authenticated interactive rescue can authorize a native PR update
+for that exact repository, PR, branch, and head. Agent OS native PR-update
+publication also checks the scope and logs refused paths as `followUps`.
+Deploy this overlay's `bin/remediation-scope-check.mjs` before that publisher.
 
 Automatic review defers an exact head owned by a live closer publication or
 merge lease, including rebased worker commits without closer trailers. Publication

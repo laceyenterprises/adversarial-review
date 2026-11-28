@@ -151,6 +151,33 @@ Verdict: Request changes
   assert.equal(result.headSha, f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0]);
 });
 
+test('native scope companion accepts only exact-head findings from the reviewer', t => {
+  const f = fixture(t);
+  writeFileSync(join(f.work, 'sample-test.txt'), 'synthetic regression fixture\n');
+  f.git('add', 'sample-test.txt'); f.git('commit', '-m', 'Add cited fixture');
+  const base = f.git('rev-parse', 'main');
+  const candidate = f.git('rev-parse', 'HEAD');
+  const body = `## Blocking Issues
+- **Missing fixture**
+  - **File:** \`sample-test.txt\`
+  - **Problem:** A fixture is missing.
+  - **Recommended fix:** Add the fixture.
+`;
+  const review = { author: { login: 'lacey-claude-reviewer' }, commit: { oid: f.previousHead },
+    state: 'CHANGES_REQUESTED', body };
+  const check = reviews => spawnSync(process.execPath, [
+    new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname, base, f.previousHead, candidate,
+  ], { cwd: f.work, env, input: JSON.stringify(reviews), encoding: 'utf8' });
+  for (const reviews of [[], [{ ...review, commit: { oid: base } }],
+    [{ ...review, author: { login: 'unrelated-fixture' } }]]) {
+    const result = check(reviews);
+    assert.equal(result.status, 3, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-scope-exceeded', followUps: ['sample-test.txt'] });
+  }
+  const accepted = check([review]);
+  assert.equal(accepted.status, 0, accepted.stderr);
+});
+
 test('remediation publishes an in-scope edit, a change fragment and its generated index', async t => {
   const f = fixture(t, { changeFragments: true });
   writeFileSync(join(f.work, 'feature.txt'), 'corrected feature\n');

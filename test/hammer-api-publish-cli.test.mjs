@@ -59,18 +59,26 @@ if (key === target) {
   if (scenario === 'malformed') { process.stdout.write('{'); process.exit(0); }
 }
 if (command === 'gh') {
-  if (key === 'pr') process.stdout.write(JSON.stringify({ head: { ref: 'worker', sha: before } }));
+  if (key === 'pr') process.stdout.write(JSON.stringify({ head: { ref: 'worker', sha: before }, base: { sha: '0'.repeat(40) } }));
+  else if (args.at(-1)?.includes('/reviews?')) process.stdout.write('[[]]');
   else if (key === 'source') process.stdout.write(JSON.stringify({ commit: { sha: scenario === 'head-race' ? 'd'.repeat(40) : before } }));
   else if (key === 'mutation') process.stdout.write(JSON.stringify({ data: { createCommitOnBranch: { commit: { oid: published } } } }));
   else if (key === 'verification') process.stdout.write(JSON.stringify({ commit: { tree: { sha: 'tree' } } }));
   else fail('unexpected gh call');
 } else {
-  if (key === 'merge-base') process.exit(args[2] === local ? (scenario === 'ancestor' ? 0 : 1) : 0);
+  if (key === 'merge-base') {
+    if (args[1] !== '--is-ancestor') { process.stdout.write('0'.repeat(40)); process.exit(0); }
+    process.exit(args[2] === local ? (scenario === 'ancestor' ? 0 : 1) : 0);
+  }
   if (key === 'rev-list') { process.stdout.write(args.includes('--count') ? (scenario === 'multiple' ? '2' : '1') : (scenario === 'merge' ? 'local before other' : 'local before')); process.exit(0); }
   if (key === 'status' || key === 'check-ref-format' || key.startsWith('fetch-') || key === 'reset') process.exit(0);
   if (key === 'ls-tree') process.stdout.write('100644 blob ' + (args[2] === local ? 'new' : 'old') + '\\tfile\\0');
   else if (key === 'cat-file') process.stdout.write('a');
   else if (key === 'rev-parse') process.stdout.write(args.includes('--is-shallow-repository') ? 'false\\n' : args.at(-1).endsWith('^{tree}') ? 'tree\\n' : local + '\\n');
+  else if (key === 'diff' || (key === 'log' && args.includes('--name-only'))) {
+    process.stdout.write('file\\0');
+    if (scenario === 'out-of-scope' && args.includes(local)) process.stdout.write('unrelated.txt\\0');
+  }
   else if (key === 'log') process.stdout.write('HAM\\ntrailers\\n');
   else fail('unexpected git call');
 }
@@ -95,6 +103,15 @@ if (command === 'gh') {
     delays: () => readFileSync(delaysFile, 'utf8').trim().split('\n').filter(Boolean).map(Number),
   };
 }
+
+test('hammer refuses out-of-scope remediation before mutation or Git fallback', async t => {
+  const f = fixture(t, 'out-of-scope');
+  const result = await f.run();
+  assert.equal(result.route, 'refused');
+  assert.equal(result.code, 'remediation-scope-exceeded');
+  assert.deepEqual(result.followUps, ['unrelated.txt']);
+  assert.equal(f.calls().some(call => call.key === 'mutation'), false);
+});
 
 test('API publisher refreshes the entitled credential for Git fetch as well as GitHub calls', async t => {
   const f = fixture(t, 'recover');
@@ -334,7 +351,7 @@ let fetches = 0;
 cp.execFileSync = (command, args, options) => {
   if (command === 'git') {
     appendFileSync(${JSON.stringify(scratchCalls)}, JSON.stringify(args) + '\\n');
-    if (args[0] === 'fetch' && args.at(-1) !== ${JSON.stringify(reviewed)}) {
+    if (args[0] === 'fetch' && args.at(-1) !== ${JSON.stringify(reviewed)} && args.at(-1) !== 'refs/heads/main') {
       fetches++;
       if (['api-credential', 'api-attestation'].includes(route)) {
         return original(process.execPath, [${JSON.stringify(failureChild)}, 'credential'], options);
@@ -445,7 +462,8 @@ exit "$rc"
       assert.equal(scratch.filter(args => args.includes('reset')).length, route === 'api-reset' ? 1 : 0);
       return;
     }
-    if (route === 'api-recover') assert.equal(scratch.filter(args => args[0] === 'fetch' && args.at(-1) !== reviewed).length, 2);
+    if (route === 'api-recover') assert.equal(scratch.filter(args => args[0] === 'fetch' && args.at(-1) !== reviewed
+      && args.at(-1) !== 'refs/heads/main').length, 2);
     const published = await git('rev-parse', 'HEAD');
     assert.equal(await git('--git-dir', remote, 'rev-parse', 'refs/heads/worker'), published);
     assert.equal(await git('rev-parse', 'HEAD^{tree}'), localTree);

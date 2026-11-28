@@ -2,7 +2,7 @@
 import { withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { hammerNetworkCall, hammerLocalGit } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
-import { inspectHammerSource, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
+import { checkHammerRemediationScope, inspectHammerSource, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
 
 const [repo, pr] = process.argv.slice(2);
 const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toString();
@@ -19,6 +19,7 @@ try {
     localHead = git('rev-parse', '--verify', 'HEAD^{commit}').trim();
     const kind = await inspectHammerSource({ ...source, localHead });
     if (kind === 'unchanged') return { route: 'unchanged', head: localHead };
+    await checkHammerRemediationScope(source, localHead);
     const fallback = { route: 'git-fallback', branch, fallbackHead: previousHead, localHead };
     if (kind === 'rewrite' || git('rev-list', '--count', `${previousHead}..${localHead}`).trim() !== '1'
       || git('rev-list', '--parents', '-n', '1', localHead).trim().split(/\s+/).length !== 2) return fallback;
@@ -52,5 +53,6 @@ try {
 } catch (error) {
   process.stdout.write(`${JSON.stringify({ route: 'refused', reason: hammerPublicationFailureReason(error),
     phaseOutcome: error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed' : error.phaseOutcome ?? 'source-publication-refused',
+    ...(error.followUps && { code: error.code, followUps: error.followUps }),
     pushedHead, previousHead })}\n`);
 }

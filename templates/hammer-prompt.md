@@ -2,6 +2,13 @@
 
 You are the **Hammer** closer for PR <<PR_URL>>.
 
+Change only paths in the original base-to-head PR diff, exact paths named by a
+review finding, and repository-paired change fragments or generated docs. Keep
+all other files untouched, including CI repairs and documentation outside that
+scope. Record their paths and proposed work in the **Follow-ups** list of the
+closing reply or no-merge audit. On `remediation-scope-exceeded`, keep the local
+commit and include all paths from the publication refusal in that list.
+
 TERMINAL: Adjudication is final. Resolve findings, validate, audit and
 merge with HAM provenance; the machine gate is mandatory.
 
@@ -579,8 +586,7 @@ gates. A permanent history failure ends the run with its classified reason.
 2b. **Get required checks and changed-surface tests green.** Required checks
    and targeted tests must pass on the exact post-remediation head, including
    unrelated, pre-existing or flaky failures. Repair/re-run them legitimately;
-   keep the worktree clean. Minimal test/CI fixes are in scope; new features
-   are not. Before classifying a failed check, dependency/tool limitation or
+   keep the worktree clean. Limit test and CI fixes to the remediation file scope above. Before classifying a failed check, dependency/tool limitation or
    submodule-owned repair, read Appendix B4. Use only reproducible,
    repo-controlled dependency provisioning; no unapproved host mutation. A
    credential, unreachable service, destructive host change or out-of-scope
@@ -596,19 +602,18 @@ gates. A permanent history failure ends the run with its classified reason.
    `origin/main`, or flaky; the hammer owns making the exact rebased head green
    by fixing or legitimately re-running the check unless the failure is a
    physically unfixable worker-sandbox limitation, which must be triaged and
-   documented before continuing. Fixing tests/CI (and the minimal production
-   change a legitimately
-   failing check proves is needed) is the one sanctioned exception to "scope only
-   to the findings"; net-new feature scope is not. Also leave the working tree
+   documented before continuing. The remediation file scope also applies to
+   test and CI repairs and to production fixes proved necessary by a failing
+   check. Also leave the working tree
    clean: commit or discard any stray/dirty changes so the head is not left in a
    dirty state. **If a check fails on a missing dependency, extension, or tool,
    resolve it only through a repo-controlled, reproducible dependency path and
    re-run the check before classifying it as a sandbox/pre-existing limitation.**
    Prefer an existing repository-pinned install/provisioning script (e.g.
    `platform/session-ledger/scripts/install-pgvector.sh` for the `vector` Postgres
-   extension). If no pinned path exists, add or update the governing provisioning,
-   setup, CI, or docs in the PR so the dependency contract is reviewable and
-   reproducible before relying on the install. Direct package-manager or `sudo`
+   extension). If no pinned path exists, use an in-scope, permitted
+   provisioning change. Record other provisioning changes in Follow-ups.
+   Direct package-manager or `sudo`
    installs are allowed only when the repo documents an explicit approved
    allowlist entry and version/provenance requirement for that dependency. For
    anything outside that path, emit ONE hard-blocker report and stop instead of
@@ -618,20 +623,13 @@ gates. A permanent history failure ends the run with its classified reason.
    that report. Do NOT merge past a red test or a red required check, related or
    not. **No silent red exits:** every failed, pending, missing, stale, or
    unchecked required check at exit must be named in the PR audit/hard-blocker
-   comment and mapped to one of: fix applied on this head, subrepo PR opened,
-   or the exact out-of-scope/blocked reason. If the correct remediation for a
+   comment with the fix applied on this head, an existing companion PR, or the
+   exact blocked reason. If the correct remediation for a
    required check such as CFG parity, dual-source SQLite/Postgres migration
    parity, or a data-model validator belongs in a different repository or
-   submodule than this PR's repository, open a PR in that repository for the
-   parity remediation and link it in the audit comment. This applies to any
-   submodule-rooted failure, including code, test, green-main-bar CI, or CFG
-   schema-parity fixes in paths such as `tools/adversarial-review` or
-   `tools/foundry`: author the fix as a real PR against the submodule's owning
-   repository. Do not smuggle the source change into the superproject and do not
-   open a superproject PR whose only change is the submodule gitlink. If you
-   cannot open that subrepo PR, stop and report the precise owed
-   repo/path/change and the failed check instead of leaving the superproject PR
-   red without explanation.
+   submodule, record the repository, affected path, proposed change and failed
+   check in Follow-ups. Link an existing companion PR in the audit if one
+   already owns that repair.
 <!-- /hammer-reference:B4 -->
 
 2bb. **Submodule PR sequencing and main-catchup auto-float.** Merge the
@@ -647,21 +645,20 @@ gates. A permanent history failure ends the run with its classified reason.
    gitlink ancestry; normal submodule float owns the gitlink update. State the
    awaited event. Never call this operator follow-through or terminal no-owner.
    Keep genuine remediation failures out of companion-only stops.
-2c. **Canonical documentation currency is required and in scope.** Before
+2c. **Check canonical documentation currency.** Before
    landing schema, module-interface/dispatch, state/smoke or migration changes,
    read Appendix B2, update the affected existing data-model docs/catalog,
    owner declarations/README/smoke harness and generated state index, and
    create or update affected module change-note fragments alongside any needed
-   in-place walkthrough/README edits. Preserve SQLite/Postgres migration parity, including companion
-   repository changes. Missing in-repo docs or parity block landing; report
-   owed superproject docs in the audit when those surfaces are absent here.
+   in-place walkthrough/README edits within the file scope. Preserve
+   SQLite/Postgres migration parity. Missing in-repo docs or parity block
+   landing. List owed docs and companion repository work in Follow-ups.
 
 <!-- hammer-reference:B2 -->
-2c. **Keep the canonical documentation surfaces current — doc-currency for the
-   change you are landing is IN SCOPE, exactly like the test/CI fixes in 2b, and
-   is NOT net-new feature scope.** If the post-remediation diff touches any
-   surface below AND that surface exists in this PR's repository, update the
-   matching docs in your remediation commit so they do not go stale:
+2c. **Keep the canonical documentation surfaces current.** If the
+   post-remediation diff touches a surface below, update the matching docs
+   within the remediation file scope. Report any other required doc updates in
+   Follow-ups and stop if the missing correction blocks landing:
    - **Schema change → data-model docs** (`docs/data-model/`). If the diff adds
      or alters any persistent store's shape — a
      `platform/session-ledger/**/migrations/*.sql`, an `_ensure_*` schema

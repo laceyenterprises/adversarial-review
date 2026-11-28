@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publishRemediation } from '../src/remediation-publication.mjs';
+import { readRemediationJobFindingPaths } from '../src/remediation-scope.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { matchesPublicationFailureAttempt, settlePublicationHandoff } from '../src/remediation-publication-refusal.mjs';
 import { preserveUnpushedCommit } from '../src/github-auth-recovery.mjs';
@@ -79,7 +80,7 @@ for (const sidecar of ['missing', 'malformed']) {
 const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'Sample Worker', GIT_AUTHOR_EMAIL: 'worker@example.invalid',
   GIT_COMMITTER_NAME: 'Sample Worker', GIT_COMMITTER_EMAIL: 'worker@example.invalid' };
-function fixture(t) {
+function fixture(t, { changeFragments = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'remlabel-publish-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const remote = join(root, 'remote.git');
@@ -90,6 +91,12 @@ function fixture(t) {
   git('init', '-b', 'main');
   git('config', 'core.hooksPath', '/dev/null');
   writeFileSync(join(work, 'feature.txt'), 'base\n');
+  if (changeFragments) {
+    mkdirSync(join(work, 'docs/changes'), { recursive: true });
+    writeFileSync(join(work, 'docs/changes/README.md'), 'Add one Markdown fragment per ticket.\n');
+    writeFileSync(join(work, 'docs/INDEX.md'), '# Generated fixture index\n');
+    git('add', 'docs/changes/README.md', 'docs/INDEX.md');
+  }
   git('add', 'feature.txt'); git('commit', '-m', 'Create sample base');
   git('remote', 'add', 'origin', remote); git('push', 'origin', 'main');
   git('checkout', '-b', 'topic');
@@ -100,6 +107,73 @@ function fixture(t) {
   return { root, remote, work, git, previousHead, publish: { workspaceDir: work, repo: 'fixture/repo',
     baseBranch: 'main', branch: 'topic', previousHead, pushCommand: 'git', env } };
 }
+
+test('remediation refuses unrelated paths before the remote branch moves', async t => {
+  const f = fixture(t);
+  writeFileSync(join(f.work, 'unrelated notes.txt'), 'outside the PR\n');
+  f.git('add', 'unrelated notes.txt'); f.git('commit', '-m', 'Expand remediation');
+  const failurePath = join(f.root, 'failure.json');
+  await assert.rejects(execAsync(process.execPath, [new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
+    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--failure-path', failurePath],
+  { cwd: f.work, env }), error => {
+    assert.match(error.stderr, /remediation-scope-exceeded: .*"unrelated notes.txt"/u);
+    return true;
+  });
+  const failure = JSON.parse(readFileSync(failurePath));
+  assert.equal(failure.code, 'remediation-scope-exceeded');
+  assert.deepEqual(failure.followUps, ['unrelated notes.txt']);
+  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
+});
+
+test('remediation publishes a new path named by its recorded review finding', async t => {
+  const f = fixture(t);
+  const reviewBody = `## Adversarial Review
+Verdict: Request changes
+
+## Blocking Issues
+- **Missing fixture**
+  - **File:** \`sample-test.txt\`
+  - **Lines:** 1
+  - **Problem:** The sample case has no fixture.
+  - **Why it matters:** The regression goes undetected.
+  - **Recommended fix:** Add the missing fixture.
+`;
+  const at = new Date().toISOString();
+  createFollowUpJob({ rootDir: f.root, repo: 'fixture/repo', prNumber: 1,
+    revisionRef: f.previousHead, branch: 'topic', baseBranch: 'main',
+    reviewBody, reviewerModel: 'claude', reviewPostedAt: at });
+  const { job } = claimNextFollowUpJob({ rootDir: f.root, claimedAt: at });
+  writeFileSync(join(f.work, 'sample-test.txt'), 'synthetic regression fixture\n');
+  f.git('add', 'sample-test.txt'); f.git('commit', '-m', 'Add cited fixture');
+  const result = await publishRemediation({ ...f.publish, readFindingPaths: () => readRemediationJobFindingPaths({
+    rootDir: f.root, jobId: job.jobId, repo: job.repo, prNumber: job.prNumber, previousHead: f.previousHead,
+  }) });
+  assert.equal(result.headSha, f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0]);
+});
+
+test('remediation publishes an in-scope edit, a change fragment and its generated index', async t => {
+  const f = fixture(t, { changeFragments: true });
+  writeFileSync(join(f.work, 'feature.txt'), 'corrected feature\n');
+  writeFileSync(join(f.work, 'docs/changes/SAMPLE-01.md'), 'Explain the correction.\n');
+  writeFileSync(join(f.work, 'docs/INDEX.md'), '# Generated fixture index\n\n- changes/SAMPLE-01.md\n');
+  f.git('add', 'feature.txt', 'docs/changes/SAMPLE-01.md', 'docs/INDEX.md'); f.git('commit', '-m', 'Fix and document sample feature');
+  const result = await publishRemediation(f.publish);
+  assert.equal(result.headSha, f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0]);
+});
+
+test('remediation distinguishes unrelated outgoing commits from inherited base paths', async t => {
+  const f = fixture(t);
+  f.git('checkout', 'main');
+  writeFileSync(join(f.work, 'upstream.txt'), 'inherited from base\n');
+  f.git('add', 'upstream.txt'); f.git('commit', '-m', 'Advance base'); f.git('push', 'origin', 'main');
+  f.git('checkout', 'topic'); f.git('rebase', 'main');
+  writeFileSync(join(f.work, 'transient.txt'), 'removed again in the next commit\n');
+  f.git('add', 'transient.txt'); f.git('commit', '-m', 'Add unrelated file');
+  f.git('rm', 'transient.txt'); f.git('commit', '-m', 'Remove unrelated file');
+  await assert.rejects(publishRemediation(f.publish), { code: 'remediation-scope-exceeded', followUps: ['transient.txt'] });
+  f.git('reset', '--hard', 'HEAD~2');
+  assert.equal((await publishRemediation(f.publish)).published, true);
+});
 
 for (const scenario of ['success', 'false-success', 'fast-check-red', 'auth-refused',
   'stale-lease', 'overflow', 'timeout-before-update', 'timeout-after-update', 'cli-signal']) {
@@ -231,7 +305,8 @@ for (const unrelatedFile of [false, true]) {
     await assert.rejects(publishRemediation({ ...f.publish, execFileImpl: async (cmd, args, opts) => {
       if (args.includes('push')) pushCalls++;
       return execAsync(cmd, args, opts);
-    } }), { code: 'remediation-empties-pr-diff' });
+    } }), unrelatedFile ? { code: 'remediation-scope-exceeded', followUps: ['notes.txt'] }
+      : { code: 'remediation-empties-pr-diff' });
     assert.equal(pushCalls, 0);
     assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
   });
@@ -396,6 +471,7 @@ test('REMLABEL-01: publisher refreshes a stale base before refusing restoration'
 
 for (const [refusalCode, manual] of [
   ['remediation-empties-pr-diff', false],
+  ['remediation-scope-exceeded', false],
   ['remediation-owner-auth-hold', false],
   ['remediation-empties-pr-diff', true],
 ]) test(`${refusalCode} (manual: ${manual}): publisher artifact settles the round without requesting review`, async t => {
@@ -423,8 +499,11 @@ for (const [refusalCode, manual] of [
   const replyPath = join(process.env.ADV_REPLIES_ROOT, claimed.job.jobId, 'remediation-reply.json');
   mkdirSync(join(process.env.ADV_REPLIES_ROOT, claimed.job.jobId), { recursive: true });
   const ownerHold = refusalCode === 'remediation-owner-auth-hold';
+  const scopeRefusal = refusalCode === 'remediation-scope-exceeded';
   const localCommit = 'b'.repeat(40);
   writeFileSync(`${replyPath}.publication-failure.json`, JSON.stringify({ code: refusalCode, previousHead: head,
+    ...(scopeRefusal && { localCommit, repo: claimed.job.repo, prNumber: 1, jobId: claimed.job.jobId,
+      expectedRemoteSha: head, refusedAt: '2026-10-16T12:02:00Z', followUps: ['outside.txt'] }),
     ...(ownerHold && { localCommit, owner: 'sample', capability: 'contents:write (codex)', reason: 'missing owner route' }) }));
   const outputPath = join(artifactDir, 'last-message.md');
   writeFileSync(outputPath, 'Publication refused.');
@@ -449,6 +528,7 @@ for (const [refusalCode, manual] of [
     assert.equal(result.job.unpublishedWork.workspaceDir, workspaceDir);
   } else {
     assert.equal(result.job.failure.code, refusalCode);
+    if (scopeRefusal) assert.deepEqual(result.job.failure.followUps, ['outside.txt']);
   }
   assert.equal(reviews, 0);
   assert.equal(JSON.parse(readFileSync(result.jobPath)).status, result.action);
@@ -913,10 +993,14 @@ test('LAC-2283: publisher exposes failing fixture names and redacts credentials'
   writeFileSync(join(f.work, 'src/load-aware-timeout.mjs'), '// fixture trigger\n');
   writeFileSync(join(f.work, 'test/run-tests.mjs'),
     "console.error('fixture assertion failed ghp_123456789012345678901234567890'); process.exit(1);\n");
-  f.git('add', '.'); f.git('commit', '-m', 'Trigger failing offline publication fixture');
+  f.git('add', '.'); f.git('commit', '-m', 'Introduce the failing offline publication fixture');
+  const originalHead = f.git('rev-parse', 'HEAD');
+  f.git('push', 'origin', 'topic');
+  writeFileSync(join(f.work, 'src/load-aware-timeout.mjs'), '// attempt to fix fixture trigger\n');
+  f.git('add', 'src/load-aware-timeout.mjs'); f.git('commit', '-m', 'Trigger failing offline publication fixture');
   const failurePath = join(f.root, 'failure.json');
   await assert.rejects(execAsync(process.execPath, [new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
-    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo, '--failure-path', failurePath],
+    '--base-branch', 'main', '--branch', 'topic', '--previous-head', originalHead, '--repo', f.publish.repo, '--failure-path', failurePath],
   { cwd: f.work, env }), error => {
     assert.match(error.stderr, /remediation-publication-check-failed/);
     assert.match(error.stderr, /test\/finalization-simulator.test.mjs/);

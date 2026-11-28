@@ -1,5 +1,15 @@
 # Data Model - Follow-Up Remediation Jobs
 
+## Remediation scope refusal
+
+An exited follow-up worker with a current publication failure sidecar carrying
+`remediation-scope-exceeded` enters `failed`. The sidecar binds the job, PR,
+reviewed head, attempted remote lease, candidate and refusal time. The failed
+record and round store `failure.followUps`, an array of the refused
+repository-relative paths. This array is optional in existing job records.
+The optional `followUps[]` in a normal remediation reply records work the worker
+deferred without editing.
+
 ## Alternate-owner reviewer identity
 
 `reviewerRole` optionally records the declared GitHub App reader role

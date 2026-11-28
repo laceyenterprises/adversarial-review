@@ -927,8 +927,9 @@ when a diff changes persistent-store shape without moving the matching
 `docs/data-model/NN-*.md` file and `docs/data-model/catalog.json`; they must
 also flag stale `modules/<name>/<name>-walkthrough.md` files when a diff changes
 that module's public interface, dispatch flow, or operational contract. The
-remediator stages treat those same updates as in-scope remediation when the
-worker's patch changes the corresponding surface, run
+remediator stages correct these surfaces when the path belongs to the original
+PR diff, is named by a finding, or qualifies as a repository-paired change
+fragment or generated output. They list other corrections in `followUps[]`, run
 `node scripts/validate-data-model-catalog.mjs` for in-repo data-model edits only
 when that script exists, treat validator failures as red checks, record a
 missing validator script as an operator follow-up rather than a red check by

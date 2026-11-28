@@ -197,7 +197,7 @@ test('remediator invalid or partial context falls back to first instead of silen
   assert.equal(pickRemediatorStage({ maxRemediationRounds: 3 }), 'first');
 });
 
-test('remediator prompts treat data-model and module explainer doc currency as in-scope', () => {
+test('remediator prompts apply the path scope to data-model and module documentation', () => {
   for (const stage of ['first', 'middle', 'last']) {
     const prompt = loadStagePrompt({
       rootDir: ROOT,
@@ -207,7 +207,9 @@ test('remediator prompts treat data-model and module explainer doc currency as i
     });
 
     assert.match(prompt, /Canonical doc-currency scope/);
-    assert.match(prompt, /Doc-currency for the change you are landing is in scope/);
+    assert.match(prompt, /original base-to-head PR diff, exact paths named by a\s+review finding/);
+    assert.match(prompt, /`followUps\[\]` in the remediation reply/);
+    assert.match(prompt, /Apply doc-currency corrections within the remediation file scope/);
     assert.match(prompt, /docs\/data-model\/NN-\*\.md/);
     assert.match(prompt, /Source of truth:/);
     assert.match(prompt, /docs\/data-model\/catalog\.json/);

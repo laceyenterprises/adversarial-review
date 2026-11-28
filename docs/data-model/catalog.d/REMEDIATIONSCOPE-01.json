@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "follow-up-remediation-scope-refusal",
+      "title": "Follow-up remediation scope refusal",
+      "path": "docs/data-model/follow-up-jobs.md",
+      "store": "data/follow-up-jobs/failed/*.json",
+      "schemaSurface": "src/follow-up-jobs.mjs",
+      "relatedSchemaSurfaces": ["src/remediation-publication-refusal.mjs", "src/kernel/remediation-reply.mjs"],
+      "owner": "follow-up daemon",
+      "optionalFields": ["failure.followUps: repository-relative paths refused by publication validation"],
+      "compatibility": "Only a matching remediation-scope-exceeded refusal records the field. Earlier records and other failures may omit it."
+    }
+  ]
+}

@@ -240,6 +240,12 @@ code and HTTP status. The runtime owner verifies launch and
 publication separately after delivery. See the
 [follow-up runbook](follow-up-runbook.md#alternate-owner-follow-up-git).
 
+A matching `remediation-scope-exceeded` publication refusal settles an exited
+follow-up worker through the existing failed transition. The job records the
+refused paths in `failure.followUps` and the outcome comment lists them.
+The Hammer publisher reports the same refusal through its source-publication
+outcome. The focused publisher fixtures verify that the remote head stays put.
+
 Closer intents use distinct per-attempt worker IDs. A terminal launch and its
 complete terminal retry chain release closure ownership independently of retained
 directory teardown; live, parked, unknown and replacement owners still hold.
@@ -2042,7 +2048,7 @@ stateDiagram-v2
     s1 --> s4: follow-up-job.14 stacked-base-merged: hold before worker spawn and request rebase/retarget
     s1 --> s0: follow-up-job.15 base evidence unreadable: budget-neutral delayed recheck
     s1 --> s4: follow-up-job.16 operator-only findings after lifecycle admission: hold without spawning
-    s1 --> s3: follow-up-job.17 exited worker has a matching preservation-refusal sidecar
+    s1 --> s3: follow-up-job.17 exited worker has a matching preservation or remediation-scope refusal sidecar
     s0 --> s0: follow-up-job.18 branch-unresolved remediation: up to three delayed head lookups without worker or round charge
     s1 --> s1: follow-up-job.19 infrastructure-only CI without retained publication work: bounded wait; moved/terminal head clears wait under lock
     s4 --> s2: follow-up-job.20 committed-unpublished live publication proven: ordinary completion/re-review without another worker; strict final-round reply validation restores hammer ownership; preserve spent rounds

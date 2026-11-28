@@ -3,7 +3,7 @@ import { lstatSync, rmSync } from 'node:fs';
 import { hammerNetworkCall, hammerLocalGit, isTransientHammerNetworkError } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason } from '../src/ama/hammer-api-publish.mjs';
 import { withHammerPublication, settleHammerRebasePublication } from '../src/ama/hammer-publication-ownership.mjs';
-import { inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
+import { checkHammerRemediationScope, inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
 import { progressingOperationTimeoutMs } from '../src/load-aware-timeout.mjs';
 import { spawnCapturedProcessGroup } from '../src/process-group-spawn.mjs';
 import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publicIdentityUnavailable, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
@@ -30,6 +30,7 @@ try {
       if (previousHead !== expectedHead && previousHead !== headSha) throw movedPublicationHead('PR head moved before Git publication');
       const kind = await inspectHammerSource({ ...source, localHead: headSha });
       if (kind === 'unchanged') return { route: 'unchanged', head: headSha, previousHead };
+      await checkHammerRemediationScope(source, headSha);
       if (source.custody) {
         const live = await readHammerSource(repo, prNumber);
         if (live.previousHead !== expectedHead || live.branch !== branch
@@ -213,9 +214,10 @@ try {
   if (result.phaseOutcome === 'head-changed') process.exitCode = 20;
 } catch (error) {
   const phaseOutcome = error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
-    : error.phaseOutcome ?? (custody ? 'publish-head-read-failed' : 'source-publication-refused');
+    : error.phaseOutcome ?? (custody && !error.followUps ? 'publish-head-read-failed' : 'source-publication-refused');
   if (mode === 'head') {
-    process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error) })}\n`);
+    process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error),
+      ...(error.followUps && { code: error.code, followUps: error.followUps }) })}\n`);
   } else {
     process.stderr.write(`${diagnostic(error)}\n`);
   }

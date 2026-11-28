@@ -5,6 +5,8 @@ import { conflictPublishBinding } from './hammer-conflict-binding.mjs';
 import { hammerGhCall, hammerLocalGit, hammerNetworkCall } from './hammer-api-network.mjs';
 import { hammerTokenSession } from '../hammer-token.mjs';
 import { proveRebaseResult } from './rebase-result.mjs';
+import { amaReviewerFamilyForLogin } from './reviewer-authority.mjs';
+import { findingNamedPaths, validateRemediationScope } from '../remediation-scope.mjs';
 
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toString().trim();
@@ -29,7 +31,40 @@ export async function readHammerSource(repo, prNumber) {
   const { ref: branch, sha: previousHead } = live.head ?? {};
   if (!sha(previousHead) || typeof branch !== 'string' || !branch) throw refusal('PR source branch or head unavailable');
   git('check-ref-format', `refs/heads/${branch}`);
-  return { branch, previousHead, baseRef: live.base?.ref, ...(custody ? { custody } : {}) };
+  return { repo, prNumber, branch, previousHead, baseRef: live.base?.ref, baseSha: live.base?.sha,
+    ...(custody ? { custody } : {}) };
+}
+
+export async function checkHammerRemediationScope({ repo, prNumber, baseSha, baseRef, previousHead }, candidate) {
+  const originalHead = process.env.HAM_REVIEWED_SHA || previousHead;
+  if (!sha(originalHead)) throw refusal('reviewed source head unavailable for remediation scope');
+  let base = baseSha;
+  if (typeof baseRef === 'string' && baseRef) {
+    const ref = `refs/heads/${baseRef}`;
+    git('check-ref-format', ref);
+    await hammerNetworkCall('git', ['fetch', '--no-tags', '--no-recurse-submodules', 'origin', ref]);
+    base = git('rev-parse', '--verify', 'FETCH_HEAD^{commit}');
+  } else {
+    if (!sha(base)) throw refusal('PR base unavailable for remediation scope');
+    try { git('cat-file', '-e', `${base}^{commit}`); }
+    catch { await hammerNetworkCall('git', ['fetch', '--no-tags', '--no-recurse-submodules', 'origin', base]); }
+  }
+  await validateRemediationScope({ git: args => hammerLocalGit(['--no-replace-objects', ...args]).toString(),
+    base, originalHead, previous: previousHead, candidate,
+    readFindingPaths: async () => {
+      const pages = JSON.parse(await hammerGhCall(['api', '--paginate', '--slurp',
+        `repos/${repo}/pulls/${prNumber}/reviews?per_page=100`]));
+      if (!Array.isArray(pages) || !pages.every(Array.isArray)) throw refusal('review evidence unavailable for remediation scope');
+      const latestByFamily = new Map();
+      for (const review of pages.flat()) {
+        const family = amaReviewerFamilyForLogin(review.user?.login);
+        if (family && review.commit_id === originalHead
+          && ['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) {
+          latestByFamily.set(family, review.body);
+        }
+      }
+      return [...latestByFamily.values()].flatMap(findingNamedPaths);
+    } });
 }
 
 export async function inspectHammerSource({ branch, previousHead, baseRef, localHead, custody }) {

@@ -749,6 +749,10 @@ function validateRemediationReply(reply, { expectedJob = null, publicCommentLabe
 
   validateStringArrayField(reply.validation, 'validation');
   const publicReplyOptions = { publicCommentLabel };
+  if (reply.followUps !== undefined) {
+    validateStringArrayField(reply.followUps, 'followUps');
+    reply.followUps.forEach((item, index) => assertPublicReplyTextQuality(item, `followUps[${index}]`, publicReplyOptions));
+  }
 
   validateBlockersField(reply.blockers, publicReplyOptions);
   if (reply.operationalBlockers !== undefined) {

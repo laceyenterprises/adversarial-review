@@ -1,5 +1,14 @@
 ## Lease liveness and terminal closeout
 
+The Hammer and closer source publisher checks remediation paths before either
+the API or Git write. The original reviewed PR diff, cited finding paths and
+repository-paired artifacts establish the allowed set. A
+`remediation-scope-exceeded` refusal keeps the local candidate and lists the
+refused paths as follow-ups in the no-merge outcome. If those changes belong in
+the PR, the operator can take ownership through interactive PR-update recovery
+for that PR. Automatic retries continue to enforce the file scope.
+[Operator PR-update recovery](#operator-pr-update-after-the-automatic-remediation-budget-is-spent)
+
 Automatic review defers an exact head owned by a live closer publication or
 merge lease, including rebased worker commits without closer trailers. Publication
 intent and exact mutation results are serialized with reviewer ownership reads;

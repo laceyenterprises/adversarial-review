@@ -211,6 +211,20 @@ function retainedFixture(t) {
   const head = retainedSeedHead;
   const local = git('rev-parse', 'HEAD');
   f.job.revisionRef = head;
+  f.job.reviewBody = `## Blocking issues
+- **Incorrect result**
+  - **File:** \`fix.txt\`
+  - **Lines:** 1
+  - **Problem:** The expected output is missing.
+  - **Why it matters:** The synthetic case returns an incomplete result.
+  - **Recommended fix:** Record the expected output.
+
+## Non-blocking issues
+- None.
+
+## Verdict
+Request changes
+`;
   f.job.remediationWorker = { state: 'completed', workspaceDir: work, spawnedAt: AT };
   f.job.remediationPlan.rounds[0].spawnedAt = AT;
   f.job.remediationPlan.rounds[0].startHeadSha = head;
@@ -239,6 +253,21 @@ test('retained publication refuses a workspace owned by another uid before any g
     execFileImpl: () => assert.fail('cross-user workspace must remain untouched') });
   assert.equal(result.recreated, true);
   assert.deepEqual(readFollowUpJob(result.jobPath).unpublishedWork, f.job.unpublishedWork);
+});
+
+test('retained remediation scope refusal reports its follow-ups and preserves the source', async t => {
+  const f = retainedFixture(t);
+  writeFileSync(join(f.work, 'unrelated.txt'), 'unrelated repair\n');
+  f.git('add', 'unrelated.txt');
+  f.git('commit', '-qm', `outside scope\n\nWorker-Job-Id: ${f.job.jobId}`);
+  f.job.unpublishedWork.commitSha = f.git('rev-parse', 'HEAD');
+  writeFollowUpJob(f.jobPath, f.job);
+  const result = await recoverEndedRemediationRound({ ...f.options,
+    publishImpl: args => publishRemediation({ ...args, pushCommand: 'git' }) });
+  assert.equal(result.reason, 'remediation-scope-exceeded');
+  assert.deepEqual(result.followUps, ['unrelated.txt']);
+  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.head);
+  assert.deepEqual(readFollowUpJob(f.jobPath).unpublishedWork, f.job.unpublishedWork);
 });
 
 for (const suppliedSnapshot of [true, false]) for (const missingBaseRef of [false, true])

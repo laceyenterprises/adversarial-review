@@ -1474,6 +1474,12 @@ Authentication or access refusal during verification retains publication debt
 with a specific diagnostic. The native runner preserves group escalation after
 command exit during cancellation and preserves the command's actual exit
 status for publication classification.
+The same pre-publication validation refuses `remediation-scope-exceeded` when
+outgoing changes reach beyond the original PR paths, finding citations and
+repository-paired companions. A matching exited-worker refusal records the
+paths as follow-ups on the failed job. Hammer and closer check the same scope
+before their API or Git write and report the paths through the
+source-publication refusal.
 REMEDIATEEXEC-01: watcher closure reconciliation requeues locally without network
 publication. Recovery supplied with an explicit worker environment can publish
 a verifiable retained checkout owned by the current uid before another round.

@@ -70,6 +70,9 @@ if (process.env.ARFINALCHECK_FAIL === ${JSON.stringify(path)}) throw Error('synt
   git('add', 'docs/fix.md'); git('commit', '-m', 'Final remediation');
   const calls = [];
   const publish = { workspaceDir: work, repo: 'fixture/repo', baseBranch: 'main', branch: 'topic', previousHead, env, pushCommand: 'git',
+    // Evidence for this fixture suite's deliberate out-of-diff edits.
+    readFindingPaths: () => ['docs/fix.md', 'package.json', 'src/finalization/moved.mjs', 'src/moved.mjs',
+      'src', 'node_modules', 'test/run-tests.mjs', latency, 'test/helpers'],
     execFileImpl: async (command, args, options) => {
       calls.push({ command, args, options });
       return execAsync(command, args, options);

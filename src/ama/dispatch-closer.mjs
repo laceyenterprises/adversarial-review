@@ -42,7 +42,7 @@ import { randomUUID } from 'node:crypto';
 import { closureOwnerStopped } from './closure-owner-expiry.mjs';
 import { captureCloserProcess } from './dispatch-submitter.mjs';
 import { closerLaunchMatches, isPreReceiptIntent, isTerminalCloserPullRequest, reconcilePreReceiptIntent, tryAcquireCloserIntentLock, withCloserIntentWriteLock } from './pre-receipt-intent.mjs';
-import { pendingRepairEpoch, repairEpochMatchesFinalPublication } from '../repair-epochs.mjs';
+import { pendingRepairEpoch, repairEpochMatchesFinalPublication, repairOperatorHoldReason } from '../repair-epochs.mjs';
 import { refreshClosureRecoveryCustody } from './closure-recovery.mjs';
 import { loadAwareTimeoutMs, timerDelayMs, progressingOperationTimeoutMs } from '../load-aware-timeout.mjs';
 import { readDispatchReceipt, parseDispatchJsonOutput } from '../producer-contracts/dispatch-receipt.mjs';
@@ -8284,11 +8284,9 @@ async function maybeDispatchAmaCloserAttempt({
   if (!releaseIntentLock) return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
     inFlight: true, reason: 'ama-closer-launch-in-progress' });
   const repairOwner = pendingRepairEpoch(rootDir, { repo, prNumber });
-  const finalPublication = sharedNextAction.snapshot.observations.remediation?.value?.finalPush;
-  if (repairOwner && !repairEpochMatchesFinalPublication(repairOwner, finalPublication, targetRemediationSha)) {
-    return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
+  if (repairOwner && (repairOperatorHoldReason(repairOwner) || !repairEpochMatchesFinalPublication(repairOwner,
+    sharedNextAction.snapshot.observations.remediation?.value?.finalPush, targetRemediationSha))) return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
       inFlight: true, reason: 'repair-in-place-owned', owner: 'repair-worker', repairEpoch: repairOwner.id });
-  }
   // Share the PR intent lock with final fix-all enqueue, including rescue.
   if (finalFixAllQueueOwner(rootDir, { repo, prNumber })) return noAmaDispatch({
     dispatched: false, skipMergeAgent: true, reason: 'final-fix-all-builder-owner',

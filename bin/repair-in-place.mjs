@@ -98,7 +98,7 @@ export async function main(args, {
     if (row ? row.pr_state !== 'open' : conflicting !== 'true') {
       return recoveryEpochId
         ? { ok: false, reason: recoveryReason('pr-not-open') }
-        : { ok: true, epoch: null, reason: 'no-open-review-row' };
+        : { ok: true, epoch: null, reason: 'no-open-review-row', finalFixAll: null };
     }
     facts = readRepairFacts({ rootDir, db, repo, prNumber, headSha, row, conflicting: conflicting === 'true' });
   } finally { db.close(); }
@@ -124,7 +124,7 @@ export async function main(args, {
     && pending.ownerKey !== ownerKey;
   const supersede = operatorCandidate && automaticRemediationBudgetExhausted(rootDir, identity);
   const cause = facts.cause || (supersede ? 'remediation-round-budget-exhausted' : null);
-  if (!cause && !recoveryEpochId) return { ok: true, epoch: null, reason: 'budget-available' };
+  if (!cause && !recoveryEpochId) return { ok: true, epoch: null, reason: 'budget-available', finalFixAll: facts.finalFixAll };
   let release = tryAcquireCloserIntentLock(rootDir, identity);
   if (!release) return { ok: false, reason: 'closer-submission-owned' };
   const readContext = dispatchReadContext(env, prepareDispatchReadContextImpl);
@@ -253,7 +253,7 @@ export async function main(args, {
   } finally { release?.(); }
   // Replays retry a failed alert too; the existing per-PR latch deduplicates
   // successful delivery across replacement chains, heads and process restarts.
-  const response = { ...result, refundedSpend: facts.refundedSpend };
+  const response = { ...result, refundedSpend: facts.refundedSpend, finalFixAll: facts.finalFixAll };
   try {
     const history = result.ok && result.epoch?.supersedesEpochId
       ? readHammerRetryCapLedger(rootDir, identity)?.repairEpochs : null;

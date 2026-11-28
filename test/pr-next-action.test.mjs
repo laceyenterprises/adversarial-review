@@ -69,6 +69,13 @@ test('an overdue final fix-all publication releases the matching repair reservat
   assert.equal(nextAction(snap({ ...options, progress: { repairEpoch: {
     ...repairEpoch, publicationLaunch: 'lrq_other',
   } } })).reason, 'repair-in-place-owned');
+  for (const [hold, reason] of [
+    [{ ownerState: 'absent-unfenced' }, 'repair-absent-unfenced'],
+    [{ publisherObservation: { operatorRequired: true } }, 'repair-publication-unproven'],
+  ]) {
+    const held = nextAction(snap({ ...options, progress: { repairEpoch: { ...repairEpoch, ...hold } } }));
+    assert.deepEqual(pick(held), ['operator-hold', 'operator', reason]);
+  }
 });
 
 test('bundled custody selects a paced publication retry ahead of spent remediation budgets', () => {

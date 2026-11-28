@@ -1976,7 +1976,14 @@ Each pass uses the shared evaluator with current checks, mergeability and owner
 evidence, so a satisfied wait does not need to reach its old deadline.
 For a completed final fix-all, a repair reservation whose publication matches
 the handoff head and publisher yields to normal closer admission. The admission
-lock rechecks that binding. An overdue handoff can be re-driven by the closure
+lock rechecks that binding and repair operator holds. `absent-unfenced` and
+`publisherObservation.operatorRequired` retain operator custody even when the
+publication matches. The launch ID is projected only when the handoff head
+matches the live head, ignoring SHA case. `bin/repair-in-place.mjs` emits
+`finalFixAll: { headSha, launchRequestId, deadlineAt }` on its reservation,
+`budget-available` and `no-open-review-row` responses, or `null` when the
+source review/publication proof or an open review row is absent. This projection grants no mutation
+or merge authority. An overdue handoff can be re-driven by the closure
 sweep using the same head and existing lease and eligibility checks.
 The budget handoff keeps closure due despite an unchanged review fingerprint;
 no-progress backoff cannot hide CI or mergeability changes on the same head.

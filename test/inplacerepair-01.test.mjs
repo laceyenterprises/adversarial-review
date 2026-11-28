@@ -65,6 +65,59 @@ test('repair helper rejects malformed heads before opening the review database',
   }
 });
 
+test('repair CLI emits the final fix-all publication and deadline on normal and early responses', async t => {
+  const f = fixture(t);
+  const { openReviewStateDb } = await import('../src/review-state.mjs');
+  const { main } = await import('../bin/repair-in-place.mjs');
+  const db = openReviewStateDb(f.rootDir);
+  t.after(() => db.close());
+  ensureReviewStateSchema(db);
+  db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,
+    review_status,reviewer_head_sha) VALUES (?,?,'2026-01-01','synthetic','open','posted',?)`)
+    .run(repo, prNumber, old);
+  const argv = [f.rootDir, repo, String(prNumber), head, 'another-owner', 'false', '', '', 'fixture-project'];
+  const available = await main(argv);
+  assert.equal(available.reason, 'budget-available');
+  assert.equal(available.finalFixAll, null);
+  const deadlineAt = '2026-01-01T01:00:00Z';
+  const dir = join(f.rootDir, 'data', 'follow-up-jobs', 'completed');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'example__widgets-pr-17-final.json'), JSON.stringify({
+    kind: 'adversarial-review-follow-up', jobId: 'example__widgets-pr-17-final',
+    repo, prNumber, status: 'completed', revisionRef: old, nonBlockingOnly: true,
+    riskClass: 'medium', completedAt: '2026-01-01T00:30:00Z',
+    reviewBody: '## Blocking issues\n- None.\n## Non-blocking issues\n- **Typo**\n## Verdict\nComment only',
+    closureHandoff: { reason: 'final-fix-all', headSha: old },
+    remediationWorker: { state: 'completed', dispatchId: 'dispatch-fixture', launchRequestId: 'lrq-fixture' },
+    remediationPlan: { currentRound: 1, maxRounds: 2, rounds: [
+      { round: 1, state: 'completed', startHeadSha: old, resultingHeadSha: head },
+    ] },
+    completion: { finalRemediationPush: true, workerPushedHeadSha: head,
+      finalRoundOutcome: { completed: true, push: 'descendant' },
+      workerPushProof: { method: 'git-cherry-replay', workerCommits: 1, producedAttestationId: 'produced-fixture' } },
+    reReview: { requested: false, suppressed: 'shared-next-action', nextAction: {
+      action: 'hammer', reason: 'suppressed-final-push', head, deadline: { at: deadlineAt },
+    } },
+  }));
+  const publication = { headSha: head, launchRequestId: 'lrq-fixture', deadlineAt };
+  const row = db.prepare('SELECT * FROM reviewed_prs').get();
+  assert.deepEqual(readRepairFacts({ ...f, headSha: head, db, row }).finalFixAll, publication);
+  assert.equal(readRepairFacts({ ...f, headSha: later, db, row }).finalFixAll, null);
+  db.prepare("UPDATE reviewed_prs SET pr_state='closed'").run();
+  const closed = await main(argv);
+  assert.equal(closed.reason, 'no-open-review-row');
+  assert.equal(closed.finalFixAll, null);
+  db.prepare("UPDATE reviewed_prs SET pr_state='open',rereview_reason='closure-retry-exhausted'").run();
+  reserveRepairEpoch(f);
+  const owned = await main(argv, mockRepairDispatchScope(t));
+  assert.equal(owned.reason, 'repair-owned');
+  assert.deepEqual(owned.finalFixAll, publication);
+  db.prepare('DELETE FROM reviewed_prs').run();
+  const missing = await main(argv);
+  assert.equal(missing.reason, 'no-open-review-row');
+  assert.equal(missing.finalFixAll, null);
+});
+
 test('repair admission recognizes only a complete repair reason for the requested head', () => {
   const row = { revision_ref: head, rereview_requested_at: '2026-01-01T00:00:00Z' };
   const reason = `system-repair-epoch:repair-123a-bc:${head}`;

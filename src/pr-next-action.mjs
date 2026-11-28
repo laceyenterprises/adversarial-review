@@ -420,7 +420,7 @@ function selectRow(facts, options = {}) {
   // grants review/merge eligibility. Explicit holds and live owners win above.
   const repairEpoch = progress?.repairEpoch;
   const completedRepairPublication = repairEpochMatchesFinalPublication(repairEpoch, remediation.finalPush, head);
-  if (repairEpoch?.id && !repairEpoch.reviewHead && !repairEpoch.terminalAt && !completedRepairPublication) {
+  if (repairEpoch?.id && !repairEpoch.reviewHead && !repairEpoch.terminalAt) {
     const repairHold = repairOperatorHoldReason(repairEpoch);
     if (repairHold) {
       // REPAIROWNERSCOPE-02: an overdue owner hold names the operator action.
@@ -430,7 +430,7 @@ function selectRow(facts, options = {}) {
         refs: [`repair-epoch:${progress.repairEpoch.id}`, ...(ownerAction ? [`operator-action:${ownerAction.action}`,
           `repair-owner-scope:${ownerAction.project || 'unrecorded'}`] : [])] };
     }
-    return { row: 'R03-live-owner', action: 'remediate', actor: 'remediator',
+    if (!completedRepairPublication) return { row: 'R03-live-owner', action: 'remediate', actor: 'remediator',
       reason: 'repair-in-place-owned', deadlineKind: 'liveDispatched',
       extraAnchorMs: [timeMs(progress.repairEpoch.reservedAt)], queue: 'owned',
       refs: [`repair-epoch:${progress.repairEpoch.id}`] };

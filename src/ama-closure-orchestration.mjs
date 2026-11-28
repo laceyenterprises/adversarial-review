@@ -2113,7 +2113,9 @@ async function dispatchAmaClosureFor({
     // round is in progress for the reviewed head, so no exact-head review will
     // come. A closer must not wait for one: the hammer takes the head.
     finalPush: remediationHandoff || integratedFinalPush || suppressedFinalRoundInProgress
-      ? { headSha: currentPrHeadSha, suppressed: true, launchRequestId: finalPublication?.launchRequestId } : null,
+      ? { headSha: currentPrHeadSha, suppressed: true,
+        launchRequestId: finalPublication?.headSha?.toLowerCase() === currentPrHeadSha?.toLowerCase()
+          ? finalPublication.launchRequestId : undefined } : null,
     reviewCeilingReached: reviewCycleCapReached
       || (dispatchJob?.reviewFailureExhausted === true && dispatchJob?.reviewFailureClass === 'reviewer-timeout') };
   // The queue consumer cannot claim beyond this terminal job's own ceiling.

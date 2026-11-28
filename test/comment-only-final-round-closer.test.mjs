@@ -16,6 +16,8 @@ import {
 import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
 import { findCommentOnlyFinalRoundPushJob } from '../src/comment-only-final-round.mjs';
+import { mutateRepairEpochs } from '../src/ama/hammer-retry-cap.mjs';
+import { reviseClosureNextAction } from '../src/ama/closure-next-action.mjs';
 
 const REPO = 'fixture/project';
 const PR = 265;
@@ -234,6 +236,29 @@ for (const { name, conclusion, mergeable, mergeStateStatus, blocker, handoff = f
       readBuildCompletionProducerEvidenceImpl: () => ({ ok: false, reason: 'missing-build-completion-producer-evidence' }),
       logger: { log() {}, info() {}, warn() {}, error() {} },
     };
+    if (name === 'green') {
+      // The shared admission selected hammer before a reservation changed.
+      // Only the real lock-held ledger recheck can catch these late holds.
+      closerArgs.sharedNextAction = reviseClosureNextAction(payload.sharedNextAction, {
+        remediation: { finalPush: { headSha: PUSHED, launchRequestId: 'lrq_final', suppressed: true } },
+      });
+      const epoch = { id: 'repair-fixture', baseHead: REVIEWED, publicationHead: PUSHED,
+        publicationLaunch: 'lrq_final', ownerState: 'terminal' };
+      for (const change of [
+        { publicationLaunch: 'lrq_other' },
+        { ownerState: 'absent-unfenced' },
+        { publisherObservation: { operatorRequired: true } },
+      ]) {
+        mutateRepairEpochs(rootDir, { repo: REPO, prNumber: PR }, ledger => {
+          ledger.repairEpochs = [{ ...epoch, ...change }];
+        });
+        const held = await maybeDispatchAmaCloser(closerArgs);
+        assert.equal(held.reason, 'repair-in-place-owned', JSON.stringify(held));
+        assert.equal(held.repairEpoch, epoch.id, 'refusal came from the locked ledger recheck');
+        assert.equal(execCalls.filter(({ args }) => args[0] === 'dispatch').length, 0);
+      }
+      mutateRepairEpochs(rootDir, { repo: REPO, prNumber: PR }, ledger => { ledger.repairEpochs = [epoch]; });
+    }
     const dispatched = await maybeDispatchAmaCloser(closerArgs);
     // Findings are repair admission, including on the final round. They remain
     // forbidden merge authority without exact-head HAM validation.

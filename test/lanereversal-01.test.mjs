@@ -97,7 +97,7 @@ function fixture(t, { owner = true, mutateJob = () => {}, mutateCommit = () => {
     identityReads: () => identityReads };
 }
 
-test('FINALFIXMERGE-01 closeout provenance releases the primary-change refusal', async t => {
+test('produced-attestation delivery releases the primary-change refusal', async t => {
   let delivered = false;
   const f = fixture(t, { receiptLedger: 'canonical', persistent: true, produced: () => delivered });
   const before = await f.collect();

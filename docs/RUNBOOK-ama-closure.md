@@ -7015,6 +7015,10 @@ objects are omitted so the bundle can be self-contained. The retention owner
 prunes its temporary ref after persisting the verified bundle receipt. A missing source receipt implies matches-target
 only when source equals target and cleanliness is not explicitly false. Corrupt
 source receipts remain unconfirmed. The watcher tries the lock once per pass.
+For overdue release, the watcher skips launch reads while the PR has a merge
+lease and spaces unresolved owner probes ten minutes apart for the same hold
+and decision answer. A rejected read, transient SDK failure, or timeout lets the
+next pass retry. A skipped or failed read supplies no proof of stopped ownership.
 Explicit continuation waits up to one second for the lock, and the controller
 retries post-publication completion three times
 before ending `canonical-validation-deferred` with exit 75, without repeating

@@ -596,7 +596,7 @@ for (const obstruction of ['unreadable ledger', 'merge lease', 'saved discard'])
     const { hqRoot, read } = parkedHold(t, { clean: obstruction !== 'saved discard' });
     const files = deferredDecisionFiles(hqRoot, read());
     const pages = [];
-    const readLaunch = obstruction === 'merge lease' ? probe('succeeded') : async () => ({ ok: false });
+    const readLaunch = t.mock.fn(obstruction === 'merge lease' ? probe('succeeded') : async () => ({ ok: false }));
     const options = { rootDir: hqRoot, hqRoot, repo: REPO, prNumber: 42, headSha: REMOTE,
       requiredContexts: CONTEXTS, readLaunch, logger: null, pageImpl: async message => pages.push(message) };
     let anchor = Date.parse(read().at);
@@ -623,10 +623,45 @@ for (const obstruction of ['unreadable ledger', 'merge lease', 'saved discard'])
     assert.equal(pages.length, 1);
     assert.match(pages[0], /Custody release is overdue/);
     assert.equal(read().continuedAt, undefined);
+    assert.equal(readLaunch.mock.callCount(), obstruction === 'merge lease' ? 1 : 2);
 
     if (obstruction === 'merge lease') rmSync(lease);
-    assert.equal(await observeDeferredSourceDecision({ ...options, readLaunch: probe('succeeded') }), null);
+    const stopped = t.mock.fn(probe('succeeded'));
+    const observeStoppedAt = elapsed => observeDeferredSourceDecision({ ...options, readLaunch: stopped,
+      now: new Date(anchor + elapsed).toISOString() });
+    if (obstruction !== 'merge lease') {
+      assert.equal((await observeStoppedAt(899_999)).needsOperator, true);
+      assert.equal(stopped.mock.callCount(), 0);
+      assert.equal(read().continuedAt, undefined);
+    }
+    assert.equal(await observeStoppedAt(obstruction === 'merge lease' ? 360_000 : 900_000), null);
+    assert.equal(stopped.mock.callCount(), 1);
     assert.equal(read().resolution.action, obstruction === 'saved discard' ? 'discard-remediation' : 'continue-to-ci');
+  });
+}
+
+for (const [name, fail] of [
+  ['rejected read', async () => { throw new Error('ledger unavailable'); }],
+  ['transient SDK result', async () => ({ ok: false, transient: true })],
+  ['SDK timeout', async () => ({ ok: false, timedOut: true })],
+]) {
+  test(`overdue custody retries on the next pass after a ${name}`, async t => {
+    const { hqRoot, read } = parkedHold(t);
+    const anchor = Date.parse(read().at) + 300_000;
+    const observeAt = (elapsed, readLaunch) => observeDeferredSourceDecision({
+      rootDir: hqRoot, hqRoot, repo: REPO, prNumber: 42, headSha: REMOTE,
+      requiredContexts: CONTEXTS, now: new Date(anchor + elapsed).toISOString(),
+      readLaunch, logger: null, observeWaitImpl: async () => {},
+    });
+    const failed = t.mock.fn(fail);
+    assert.equal((await observeAt(0, failed)).needsOperator, true);
+    assert.equal(failed.mock.callCount(), 1);
+    assert.equal(read().continuedAt, undefined);
+
+    const stopped = t.mock.fn(probe('succeeded'));
+    assert.equal(await observeAt(1_000, stopped), null);
+    assert.equal(stopped.mock.callCount(), 1);
+    assert.equal(read().resolution.action, 'continue-to-ci');
   });
 }
 

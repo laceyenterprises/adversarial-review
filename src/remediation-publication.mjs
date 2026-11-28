@@ -1,4 +1,4 @@
-import { assertPublicPushIdentity } from './public-git-identity.mjs';
+import { assertPublicPushIdentity, publicIdentityRefused } from './public-git-identity.mjs';
 import { recordWorkspaceRewrite } from './branch-rewrite-receipt.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 // REMLABEL-01: the remediation publisher owns the final diff check and push.
@@ -83,7 +83,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const unproven = () => Object.assign(new Error('Remediation publication requires the previous head, PR branch and exact remote lease.'), { code: 'remediation-publication-unproven' });
   if (typeof baseBranch !== 'string' || !baseBranch.trim()
     || !SHA.test(previousHead || '') || !SHA.test(expectedRemoteSha || '')) throw unproven();
-  if (((typeof branch !== 'string' || !branch.trim()) && (!repo || !prNumber))
+  if (typeof repo !== 'string' || !repo.trim()) throw publicIdentityRefused('publication repository unavailable');
+  if (((typeof branch !== 'string' || !branch.trim()) && !prNumber)
     || (expectedCandidate && !SHA.test(expectedCandidate))) throw unproven();
   const git = async args => (await execFileImpl('git', ['--no-replace-objects', '-C', workspaceDir, ...args],
     { env, timeout: loadAwareTimeoutMs(30_000), maxBuffer: 16 * 1024 * 1024 })).stdout.replace(/\n$/, '');

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
 import { hammerNetworkCall, hammerLocalGit, isTransientHammerNetworkError } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason } from '../src/ama/hammer-api-publish.mjs';
 import { withHammerPublication, settleHammerRebasePublication } from '../src/ama/hammer-publication-ownership.mjs';
@@ -71,8 +72,11 @@ try {
       const target = `refs/heads/${baseRef}`;
       git(['check-ref-format', target]);
       const remote = (await hammerNetworkCall('git', ['ls-remote', '--exit-code', 'origin', ref, target])).toString().trim().split('\n');
-      if (previousHead !== headSha || !remote.includes(`${headSha}\t${ref}`) || !remote.includes(`${base}\t${target}`)) {
-        throw movedPublicationHead('PR source or base moved before rebase');
+      if (previousHead !== headSha || !remote.includes(`${headSha}\t${ref}`)) {
+        throw movedPublicationHead('PR source moved before rebase');
+      }
+      if (!remote.includes(`${base}\t${target}`)) {
+        throw new Error('public-rebase-base-moved: recapture the PR base before replay');
       }
       if (git(['rev-parse', '--verify', 'HEAD^{commit}']) !== headSha || git(['status', '--porcelain'])) {
         throw new Error('local rebase checkout is changed or dirty');
@@ -81,17 +85,25 @@ try {
       let head = headSha;
       if (fork !== base) {
         const env = { ...publicGitEnvironment(identity), GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' };
+        const rebasePaths = ['rebase-merge', 'rebase-apply'].map(path => git(['rev-parse', '--git-path', path]));
+        if (rebasePaths.some(existsSync)) throw new Error('local rebase checkout already has a rebase in progress');
         try {
           git(['-c', 'commit.gpgsign=false', 'rebase', '--no-autostash', '--no-autosquash', '--no-rebase-merges',
             '--reapply-cherry-picks', '--keep-empty', '--empty=keep', '--exec', resetPublicRebaseAuthor, '--onto', base, fork, headSha], { env });
         } catch (error) {
-          const conflicted = git(['diff', '--name-only', '--diff-filter=U']);
           // Only abort a rebase this invocation started. The scratch must be
           // restored before the separate conflict owner checks out the source.
-          if (conflicted) {
-            git(['rebase', '--abort'], { env });
-            throw new Error('rebase conflict');
+          let conflicted;
+          try {
+            conflicted = git(['ls-files', '--unmerged']);
+          } finally {
+            if (rebasePaths.some(existsSync)) git(['rebase', '--abort'], { env });
           }
+          if (git(['rev-parse', '--verify', 'HEAD^{commit}']) !== headSha || git(['status', '--porcelain'])) {
+            throw new Error('local rebase failure left the scratch checkout changed');
+          }
+          if (error.code === 'ETIMEDOUT') throw new Error('local rebase timed out after restoring the scratch checkout');
+          if (conflicted) throw new Error('rebase conflict');
           throw error;
         }
         head = git(['rev-parse', 'HEAD']);

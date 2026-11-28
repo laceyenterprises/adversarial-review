@@ -339,6 +339,9 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
       *) HAM_PHASE_OUTCOME=source-publication-refused ;;
     esac
     HAM_NO_MERGE_NOTE="HAM closing status — no merge. Source publication stopped ($HAM_PHASE_OUTCOME); local commits retained."
+    if [ "$HAM_PHASE_OUTCOME" = public-identity-refused ]; then
+      HAM_NO_MERGE_NOTE+=" $(jq -r '.reason // empty' <<< "$result")"
+    fi
     observed_head=$(printf '%s\n' "$result" | jq -r '.observedHead // empty')
     if [[ "$observed_head" =~ ^[0-9a-f]{40}$ ]]; then
       printf -v HAM_NO_MERGE_NOTE '%s\nHAM-Observed-Head: %s\nHAM-CI-Validated: false' "$HAM_NO_MERGE_NOTE" "$observed_head"

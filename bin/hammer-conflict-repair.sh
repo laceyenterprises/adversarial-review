@@ -76,7 +76,7 @@ if [ "$ham_public_identity" != null ]; then
     || ham_conflict_stop 1 public-identity-refused
   export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL
   export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-  ham_public_rebase=(--exec 'git commit --amend --no-edit --reset-author --allow-empty --no-gpg-sign')
+  ham_public_rebase=(--exec 'git commit --amend --no-edit --reset-author --allow-empty --no-gpg-sign --no-verify --cleanup=verbatim')
 fi
 
 # Git's default '#' comment marker would strip headings and issue references
@@ -181,7 +181,7 @@ fi
 # heads retain their existing full-range findings/preservation validation.
 if [ "$HAM_CONFLICT_SOURCE" = "$HAM_REVIEWED_SHA" ]; then
   ham_read conflict-primary "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-conflict-primary.mjs" \
-    "$HAM_REVIEWED_SHA" "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" \
+    "$HAM_REVIEWED_SHA" "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" "$ham_public_identity" \
     > "$HAM_RUN_DIR/conflict-primary.json" || {
       HAM_CONFLICT_PROOF_STATUS=$?
       case $HAM_CONFLICT_PROOF_STATUS in 1) HAM_CONFLICT_PROOF_REASON=conflict-primary-unproven;;

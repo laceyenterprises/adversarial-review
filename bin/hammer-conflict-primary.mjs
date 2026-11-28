@@ -6,7 +6,7 @@ import { proveReviewedRebase } from '../src/ama/reviewed-rebase.mjs';
 // Exit 1 only when the proof shows a real primary-line conflict: the replay did
 // not preserve the reviewed author commits. A proof without evidence (git or
 // input failure) exits 75, inconclusive `conflict-primary-failed`.
-const [reviewedHead, sourceHead, base] = process.argv.slice(2);
+const [reviewedHead, sourceHead, base, identityJson] = process.argv.slice(2);
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const git = async args => decoder.decode(hammerLocalGit(args));
 if (reviewedHead === '--replay-equivalence') {
@@ -23,7 +23,11 @@ if (reviewedHead === '--replay-equivalence') {
 let proof, refusal = 'unavailable';
 try {
   const head = (await git(['rev-parse', 'HEAD'])).trim();
-  proof = await proveConflictPrimary({ reviewedHead, sourceHead, head, base, git, onRefusal: kind => { refusal = kind; } });
+  const publicIdentity = identityJson === undefined ? null : JSON.parse(identityJson);
+  if (publicIdentity !== null && (typeof publicIdentity?.name !== 'string' || typeof publicIdentity?.email !== 'string')) {
+    throw new Error('conflict-primary identity evidence unavailable');
+  }
+  proof = await proveConflictPrimary({ reviewedHead, sourceHead, head, base, git, publicIdentity, onRefusal: kind => { refusal = kind; } });
   if (!proof && refusal !== 'conflict') throw new Error('conflict-primary evidence unavailable');
 } catch (error) {
   process.stderr.write('conflict-primary-failed: the preservation proof could not run; retry\n');

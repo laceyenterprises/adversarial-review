@@ -226,9 +226,10 @@ test('HAMEMPTYPRIMARY-01: conflict procedure proves preservation before publicat
   const gate = text.slice(proof, done);
   assert.match(gate, /conflict-primary-unproven/);
   assert.match(gate, /conflict-primary-timeout/);
+  assert.match(gate, /"\$HAM_CONFLICT_BASE" "\$ham_public_identity"/);
   assert.match(gate, /hammer-terminal-audit\.mjs" "\$HAM_CONFLICT_PROOF_REASON"/);
   assert.match(text.slice(0, start), /export "GIT_CONFIG_KEY_\$\{count\}=core\.commentChar"/);
-  assert.match(text.slice(start, proof), /ham_conflict_comment_char; git rebase "origin\/\$BASE_BRANCH"/);
+  assert.match(text.slice(start, proof), /ham_conflict_comment_char; git rebase "\$\{ham_public_rebase\[@\]\}" "origin\/\$BASE_BRANCH"/);
   assert.match(text.slice(start, proof), /ham_conflict_comment_char\n\s+.*hammer-conflict-resume\.py/);
   assert.match(text.slice(start, proof), /if \[ "\$HAM_CONFLICT_SOURCE" = "\$HAM_REVIEWED_SHA" \]/);
 });

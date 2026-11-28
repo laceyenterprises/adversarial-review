@@ -2506,7 +2506,9 @@ LAC-2252: commit publication can stop the controller with `head-changed`
 when the source moves or the candidate is behind the authoritative PR head.
 Unavailable identity, head or rewrite proof uses `source-publication-refused`.
 A public push with unverified bot attribution stops with
-`public-identity-refused`. These outcomes stop before another publication,
+`public-identity-refused`. Custody publication records that outcome and
+its refusal detail and charges the existing bounded redrive attempt. These
+outcomes stop before another publication,
 preserve the candidate and release owned custody. A pre-mutation API compatibility result may invoke the Git publisher,
 which verifies the source again before offering an exact branch/head lease.
 An already-current head produces no new publication edge.

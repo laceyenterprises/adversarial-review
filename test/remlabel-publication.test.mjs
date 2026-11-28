@@ -97,7 +97,8 @@ function fixture(t) {
   git('add', 'feature.txt'); git('commit', '-m', 'Create sample feature');
   const previousHead = git('rev-parse', 'HEAD');
   git('push', 'origin', 'topic');
-  return { root, remote, work, git, previousHead, publish: { workspaceDir: work, baseBranch: 'main', branch: 'topic', previousHead, pushCommand: 'git', env } };
+  return { root, remote, work, git, previousHead, publish: { workspaceDir: work, repo: 'fixture/repo',
+    baseBranch: 'main', branch: 'topic', previousHead, pushCommand: 'git', env } };
 }
 
 for (const scenario of ['success', 'false-success', 'fast-check-red', 'auth-refused',

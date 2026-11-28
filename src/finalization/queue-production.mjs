@@ -1,4 +1,4 @@
-import { isPublicHygieneRepo } from '../public-hygiene.mjs';
+import { publicCoauthorIdentities } from '../public-git-identity.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { loadEffectiveMergeAuthorityConfig } from '../ama/effective-policy.mjs';
@@ -82,8 +82,9 @@ export function createProductionQueue({ rootDir, env = process.env, hqRoot = res
       if (current.enabled !== true || current.autonomousMergeExecutionEnabled === false
         || isMergeDisabledForRepository(current, target.repo)) return { ok: false, reason: 'adapter-unavailable' };
       if (budget() <= 0) return { ok: false, reason: 'adapter-unavailable' };
-      if (isPublicHygieneRepo(target.repo)) {
-        return github.squashWithExplicitBody({ ...target, revisionRef: intent.revisionRef, token, timeoutMs: budget() });
+      const publicCoauthors = publicCoauthorIdentities(target.repo);
+      if (publicCoauthors) {
+        return github.squashWithExplicitBody({ ...target, revisionRef: intent.revisionRef, token, timeoutMs: budget(), publicCoauthors });
       }
       return createGithubAdapterMergeSurface({ rootDir, recordReceipt: false, disabledRepositories: cfg.disabledRepositories,
         env: { ...env, ...github.childEnv(token), GH_TOKEN: token }, envTokenSelector: github.role, deleteBranch: false,

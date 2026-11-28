@@ -21,10 +21,10 @@ export function neutralizeClosingKeywords(text, { selfPrNumber, repo } = {}) {
 }
 
 /** Build the explicit body and subject, with title rewrites first in the audit. */
-export function buildMergeCommitBody({ prTitle = '', prBody = '', trailers = '', selfPrNumber, repo, getConfigImpl }) {
+export function buildMergeCommitBody({ prTitle = '', prBody = '', trailers = '', selfPrNumber, repo, publicCoauthors }) {
   if (!String(prTitle ?? '').trim()) throw new Error('merge-title-missing');
   const title = neutralizeClosingKeywords(prTitle, { selfPrNumber, repo });
-  const message = filterPublicCoauthors([prBody, trailers].filter(Boolean).join('\n\n'), repo, getConfigImpl);
+  const message = filterPublicCoauthors([prBody, trailers].filter(Boolean).join('\n\n'), publicCoauthors);
   const body = neutralizeClosingKeywords(message, { selfPrNumber, repo });
   return { text: body.text, subject: `${title.text} (#${selfPrNumber})`, rewrites: [...title.rewrites, ...body.rewrites] };
 }

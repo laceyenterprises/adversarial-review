@@ -29,10 +29,11 @@ export function publicGitEnvironment(identity, env = process.env) {
   };
 }
 
-export const resetPublicRebaseAuthor = 'git commit --amend --no-edit --reset-author --allow-empty --no-gpg-sign';
+export const resetPublicRebaseAuthor = 'git commit --amend --no-edit --reset-author --allow-empty --no-gpg-sign --no-verify --cleanup=verbatim';
 
 export async function assertPublicPushIdentity({ repo, head, previousHead, base, get = getConfig, git }) {
-  if (!repo || !isPublicHygieneRepo(repo, get)) return;
+  if (typeof repo !== 'string' || !repo.trim()) throw publicIdentityRefused('publication repository unavailable');
+  if (!isPublicHygieneRepo(repo, get)) return;
   const allowed = Object.values(get(identitiesKey, {})).filter(validIdentity);
   const read = async (...args) => (await git(args)).toString();
   try {
@@ -61,9 +62,12 @@ export async function assertPublicPushIdentity({ repo, head, previousHead, base,
   }
 }
 
-export function filterPublicCoauthors(text, repo, get = getConfig) {
-  if (!repo || !isPublicHygieneRepo(repo, get)) return text;
-  const allowed = Object.values(get(identitiesKey, {})).filter(validIdentity);
+export function publicCoauthorIdentities(repo, get = getConfig) {
+  return isPublicHygieneRepo(repo, get) ? Object.values(get(identitiesKey, {})).filter(validIdentity) : null;
+}
+
+export function filterPublicCoauthors(text, allowed) {
+  if (!allowed) return text;
   return text.replace(/^[ \t]*co-authored-by[ \t]*:([^\r\n]*)(?:\r?\n[ \t]+(?![ \t]*co-authored-by[ \t]*:)[^\r\n]*)*(?:\r?\n|$)/gim,
     (line, value) => {
       const match = /^([^<>]+) <([^<>]+)>$/.exec(value.trim());

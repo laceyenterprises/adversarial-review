@@ -97,7 +97,8 @@ ownerless at the retained target head. A retry reserves a durable clock on the
 bundle and doubles the existing retry base interval up to its maximum. A
 confirmed non-launch refunds the reservation. Infrastructure and inconclusive
 exits refund the attempt while keeping the retry clock. Deterministic refusals
-and confirmed publication rejections consume an attempt. On the original head,
+and confirmed publication rejections consume an attempt, including a
+custody `public-identity-refused` stop. On the original head,
 the existing notice surfaces disabled recovery, a deterministic replay refusal
 or exhausted bounds once for unchanged evidence. Unrelated live heads follow
 normal closure routing. Successful exact-head
@@ -260,8 +261,11 @@ or `operator-required`; interrupted reservations stay consumed. Watcher lifecycl
 values and deployed smoke commands are unchanged. See
 [reviewer verdict recovery](data-model/reviewer-verdict-recovery.md).
 
-HAMEMPTYPRIMARY-01 preserves author commits before conflict-only publication;
-its local proof does not alter lifecycle states or merge authority.
+HAMEMPTYPRIMARY-01 verifies the reviewed messages and ordered text patches
+before conflict-only publication. Public-hygiene replay verifies the
+configured bot as author and committer, and ordinary replay preserves the
+reviewed author. Missing identity proof is inconclusive. The local proof
+grants no merge authority.
 When that proof stops with `conflict-primary-unproven`, the watcher queues
 one builder-tag-routed remediation per PR head before further closer admission.
 The job's `closureHandoff` records the reason and full-review requirement.
@@ -271,7 +275,8 @@ See [the handoff contract](data-model/follow-up-jobs.md#conflict-primary-handoff
 Offline Git
 fixtures establish source behavior. The runtime owner separately observes the
 next natural replay after normal deployment, retaining the primary, exact head,
-checks, authenticated audit and custody outcome as declared in
+checks, authenticated audit and custody outcome. For public-hygiene replays,
+capture the configured bot author and committer on the published commits as declared in
 `post-merge-verify.json`. [LAC-2159's SEV3 report](postmortems/SEV3-HAMEMPTYPRIMARY-01-LAC-2159.md)
 tracks pending organic acceptance; no production probe is added.
 

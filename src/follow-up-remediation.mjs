@@ -1,4 +1,4 @@
-import { assertPublicPushIdentity } from './public-git-identity.mjs';
+import { assertPublicPushIdentity, publicIdentityRefused } from './public-git-identity.mjs';
 import { isPublicHygieneRepo } from './public-hygiene.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
 import { readPrTenure } from './pr-tenure.mjs';
@@ -841,7 +841,7 @@ async function resolveOssReadinessRemediationPushTarget({
   }
   return {
     remote,
-    refspec: `HEAD:refs/heads/${remoteBranch}`,
+    ref: `refs/heads/${remoteBranch}`,
   };
 }
 
@@ -863,26 +863,33 @@ async function pushOssReadinessRemediationCommit({
     branch: targetBranch,
     execFileImpl,
   });
-  let refspec = pushTarget.refspec;
+  let destination = ownerRoute?.url ?? pushTarget.remote;
+  const options = { maxBuffer: 10 * 1024 * 1024, env: withGhGitCredentialEnv(env) };
+  const networkGit = (args, overrides) => runWorkspaceGitWithTransientRetry(['-C', workspaceDir, ...args],
+    { execFileImpl, repo, ownerRoute, options: { ...options, ...overrides } });
+  let refspec = `HEAD:${pushTarget.ref}`;
+  let lease = [];
   if (isPublicHygieneRepo(repo)) {
     const git = async args => (await execFileImpl('git', ['--no-replace-objects', '-C', workspaceDir, ...args],
-      { env, maxBuffer: 4 * 1024 * 1024 })).stdout;
-    const previousHead = (await git(['rev-parse', '--verify', `refs/remotes/origin/${targetBranch}^{commit}`])).trim();
-    await assertPublicPushIdentity({ repo, head: commitSha, previousHead, base: previousHead, git });
-    refspec = pushTarget.refspec.replace(/^HEAD:/, `${commitSha}:`);
-  }
-  await runWorkspaceGitWithTransientRetry(
-    ['-C', workspaceDir, 'push', ownerRoute?.url ?? pushTarget.remote, refspec],
-    {
-      execFileImpl,
-      repo,
-      ownerRoute,
-      options: {
-        maxBuffer: 10 * 1024 * 1024,
-        env: withGhGitCredentialEnv(env),
-      },
+      { env, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 })).stdout;
+    let previousHead;
+    try {
+      destination = ownerRoute?.url ?? (await git(['remote', 'get-url', '--push', '--all', pushTarget.remote])).trim();
+      if (!destination || destination.includes('\n')) throw new Error('ambiguous push URL');
+      const { stdout } = await networkGit(['ls-remote', '--exit-code', '--', destination, pushTarget.ref], { timeout: 30_000 });
+      const [sha, ref] = stdout.trim().split('\t');
+      if (!/^[a-f0-9]{40}$/.test(sha) || ref !== pushTarget.ref) throw new Error('invalid remote advertisement');
+      await git(['merge-base', '--is-ancestor', sha, commitSha]);
+      previousHead = sha;
+    } catch (error) {
+      if (error.code === OWNER_AUTH_HOLD) throw error;
+      throw publicIdentityRefused('cannot prove the destination branch is an ancestor of the candidate');
     }
-  );
+    await assertPublicPushIdentity({ repo, head: commitSha, previousHead, base: previousHead, git });
+    refspec = `${commitSha}:${pushTarget.ref}`;
+    lease = [`--force-with-lease=${pushTarget.ref}:${previousHead}`, '--'];
+  }
+  await networkGit(['push', ...lease, destination, refspec]);
   return {
     ok: true,
     remote: pushTarget.remote,

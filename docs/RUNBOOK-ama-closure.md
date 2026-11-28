@@ -871,6 +871,9 @@ alias. Nothing changes until a repository is listed.
   job across terminal settlement and archival. Unavailable provenance keeps
   the handoff pending for another watcher pass. `conflict-primary-timeout`
   retains its existing retry behavior; an unproven replay cannot publish.
+  On public-hygiene repositories, the proof compares the reviewed messages
+  and patches and checks both Git identities against the replaying bot.
+  Missing attribution proof stops as inconclusive `conflict-primary-failed`.
 
 - **HAMGITTOKEN-01:** Refresh-on-request Git authentication replaces the
   startup-token helper. A failed mint produces the existing retryable
@@ -7119,6 +7122,8 @@ submission refusal restores the prior counter and delay. After a terminal
 launch, an inconclusive validation result, a worker that never started, or an
 unconfirmed publication returns the reserved slot and keeps the retry clock.
 Deterministic refusals and confirmed publication rejections spend the slot.
+A custody `public-identity-refused` stop spends the slot and includes the
+publisher's reason in the close result. The retained candidate stays in custody.
 Unconfirmed submissions retain their reservation pending reconciliation.
 Fast-forward publication preserves existing PR commits under the PR-head lease.
 If the base advances after validation, required CI on the published head

@@ -175,6 +175,9 @@ if [ "${HAM_CLOSE_PLAN##*/}" = custody-redrive.json ]; then
     head "$ham_custody_head" "$ham_custody_branch" "$ham_custody_previous") || ham_custody_push_status=$?
   ham_custody_stop=$(jq -er 'select(.route == "refused") | .phaseOutcome' <<< "$ham_custody_pushed" 2>/dev/null) || ham_custody_stop=
   case "$ham_custody_stop" in
+    public-identity-refused)
+      HAM_NO_MERGE_NOTE=$(jq -r '.reason // "Public commit attribution could not be verified."' <<< "$ham_custody_pushed")
+      ham_close_finish 1 "$ham_custody_stop" ;;
     head-changed|source-publication-refused|git-credential-refresh-failed) ham_close_finish 75 "$ham_custody_stop" ;;
   esac
   [ "$ham_custody_push_status" -eq 0 ] || ham_close_finish 75 publish-head-read-failed

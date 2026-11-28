@@ -4,11 +4,13 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildMergeCommitBody } from '../src/ama/closing-keywords.mjs';
 import { proveQueueRebase } from '../src/finalization/queue-rebase-proof.mjs';
 import { createQueueGitHub } from '../src/finalization/queue-github.mjs';
 import { publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
-import { assertPublicPushIdentity, publicGitEnvironment, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
+import { assertPublicPushIdentity, publicCoauthorIdentities, publicGitEnvironment, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
+import { publishRemediation } from '../src/remediation-publication.mjs';
 import { remediationWorkerGitIdentityWithConfig } from '../src/remediation-identity-config.mjs';
 
 const repo = 'fixture-org/public-repo';
@@ -33,8 +35,14 @@ function workspace(t) {
     git(['commit', '-qm', name], identity);
     return git(['rev-parse', 'HEAD']).trim();
   };
-  return { git, commit };
+  return { cwd, git, commit };
 }
+
+test('guarded publication requires a repository even with an explicit branch', async () => {
+  await assert.rejects(publishRemediation({ baseBranch: 'main', previousHead: 'a'.repeat(40), branch: 'topic',
+    execFileImpl: () => assert.fail('publication touched Git without repository evidence') }),
+  { code: 'public-identity-refused' });
+});
 
 test('public publication refuses a raw intermediate author under a bot tip', async t => {
   const { git, commit } = workspace(t);
@@ -52,7 +60,7 @@ test('public publication refuses a raw intermediate author under a bot tip', asy
 });
 
 test('public Git replay rewrites both author and committer before publication', async t => {
-  const { git, commit } = workspace(t);
+  const { cwd, git, commit } = workspace(t);
   const fork = commit('fork', raw);
   const previousHead = commit('topic', raw);
   git(['checkout', '--detach', fork]);
@@ -65,6 +73,12 @@ test('public Git replay rewrites both author and committer before publication', 
   const replay = { oldHead: previousHead, candidate: head, exactBase: base, git };
   assert.equal(await proveQueueRebase(replay), null);
   assert.ok(await proveQueueRebase({ ...replay, publicIdentity: bot }));
+  const proofScript = fileURLToPath(new URL('../bin/hammer-conflict-primary.mjs', import.meta.url));
+  const args = [proofScript, previousHead, previousHead, base];
+  const run = identity => execFileSync(process.execPath, [...args, JSON.stringify(identity)], { cwd, encoding: 'utf8', stdio: 'pipe' });
+  assert.equal(JSON.parse(run(bot)).proof, 'conflict-primary-preserved');
+  assert.throws(() => run(null), { status: 1 });
+  assert.throws(() => run(raw), { status: 75 });
 });
 
 test('public remediation overrides the legacy worker identity', () => {
@@ -85,8 +99,9 @@ test('public hammer skips API commit creation before any mutation', async () => 
 
 test('public squash drops non-bot and folded coauthors while preserving other trailers', () => {
   const prBody = `Co-authored-by: ${bot.name} <${bot.email}>\n  Co-Authored-By: ${raw.name} <${raw.email}>\nco-authored-by: ${bot.name} <${bot.email}>\n  extra text\nReviewed-by: Fixture\n`;
-  const params = { prTitle: 'Fixture title', prBody, selfPrNumber: 7, getConfigImpl: get };
-  assert.equal(buildMergeCommitBody({ ...params, repo }).text, `Co-authored-by: ${bot.name} <${bot.email}>\nReviewed-by: Fixture\n`);
+  const params = { prTitle: 'Fixture title', prBody, selfPrNumber: 7 };
+  assert.equal(buildMergeCommitBody({ ...params, repo, publicCoauthors: publicCoauthorIdentities(repo, get) }).text,
+    `Co-authored-by: ${bot.name} <${bot.email}>\nReviewed-by: Fixture\n`);
   assert.equal(buildMergeCommitBody({ ...params, repo: privateRepo }).text, prBody);
 });
 
@@ -94,16 +109,27 @@ test('public queue squash sends a sanitized explicit body with the expected head
   const revisionRef = 'a'.repeat(40);
   const token = 'synthetic-token';
   const calls = [];
+  let writeFailed = false;
+  let pr = { head: { sha: revisionRef }, title: 'Fixture', body: `Co-authored-by: ${raw.name} <${raw.email}>` };
   const github = createQueueGitHub({ env: {}, mint: async () => ({ token, expiresAtMs: Date.now() + 3600000 }),
     execFileImpl: async (_tool, args) => {
       calls.push(args);
-      return { stdout: JSON.stringify(args.includes('GET') ? {
-        head: { sha: revisionRef }, title: 'Fixture', body: `Co-authored-by: ${raw.name} <${raw.email}>`,
-      } : { merged: true }) };
+      if (args.includes('PUT') && writeFailed) throw new Error('ambiguous write');
+      return { stdout: JSON.stringify(args.includes('GET') ? pr : { merged: true }) };
     } });
-  assert.equal((await github.squashWithExplicitBody({ repo, prNumber: 7, revisionRef, token, timeoutMs: 3000, getConfigImpl: get })).ok, true);
+  const squash = () => github.squashWithExplicitBody({ repo, prNumber: 7, revisionRef, token, timeoutMs: 3000,
+    publicCoauthors: publicCoauthorIdentities(repo, get) });
+  assert.equal((await squash()).ok, true);
   assert.equal(calls.length, 2);
   assert.ok(calls[1].includes('PUT'));
   assert.ok(calls[1].includes(`sha=${revisionRef}`));
   assert.ok(calls[1].some(arg => arg.startsWith('commit_message=') && !arg.includes(raw.email)));
+  pr = { ...pr, merged: true };
+  assert.equal((await squash()).payload.idempotent, true);
+  pr = { ...pr, head: { sha: 'b'.repeat(40) }, merged: false };
+  assert.deepEqual(await squash(), { ok: false, reason: 'head-changed' });
+  assert.equal(calls.filter(args => args.includes('PUT')).length, 1);
+  pr.head.sha = revisionRef;
+  writeFailed = true;
+  assert.deepEqual(await squash(), { ok: false, reason: 'adapter-error' });
 });

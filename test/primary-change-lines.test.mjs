@@ -254,3 +254,14 @@ test('LAC-2101: secondary path grammar never resumes inside notes or borrows ano
     '30-40; src/{a,../other}.mjs:10-11', '30-40; src/*.mjs:10-11',
   ]) assert.equal(checkPrimaryChange(await reversal(lines), head).reason, 'primary-change-reverted', lines);
 });
+
+test('LAC-2452: a contextual source preserves the primary reversal and cannot authorize the source', async () => {
+  for (const rebased of [false, true]) {
+    const covered = await reversal('`10-11`; source `src/other.mjs:30-40`', { rebased });
+    assert.equal(checkPrimaryChange(covered, head).ok, true);
+    for (const lines of ['`30-40`; source `src/a.mjs:10-11`',
+      '`30-40`; source `src/a.mjs:10-11`; src/a.mjs:10-11']) {
+      refused(await reversal(lines, { file: 'src/other.mjs', rebased }), 'not-covered-by-cited-finding');
+    }
+  }
+});

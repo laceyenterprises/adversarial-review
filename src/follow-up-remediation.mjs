@@ -1,3 +1,5 @@
+import { assertPublicPushIdentity } from './public-git-identity.mjs';
+import { isPublicHygieneRepo } from './public-hygiene.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
 import { readPrTenure } from './pr-tenure.mjs';
 import { prepareRemediationBuilder, readRemediationBuilderEvidence, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
@@ -845,6 +847,7 @@ async function resolveOssReadinessRemediationPushTarget({
 
 async function pushOssReadinessRemediationCommit({
   workspaceDir,
+  commitSha,
   repo,
   branch,
   env = process.env,
@@ -860,8 +863,16 @@ async function pushOssReadinessRemediationCommit({
     branch: targetBranch,
     execFileImpl,
   });
+  let refspec = pushTarget.refspec;
+  if (isPublicHygieneRepo(repo)) {
+    const git = async args => (await execFileImpl('git', ['--no-replace-objects', '-C', workspaceDir, ...args],
+      { env, maxBuffer: 4 * 1024 * 1024 })).stdout;
+    const previousHead = (await git(['rev-parse', '--verify', `refs/remotes/origin/${targetBranch}^{commit}`])).trim();
+    await assertPublicPushIdentity({ repo, head: commitSha, previousHead, base: previousHead, git });
+    refspec = pushTarget.refspec.replace(/^HEAD:/, `${commitSha}:`);
+  }
   await runWorkspaceGitWithTransientRetry(
-    ['-C', workspaceDir, 'push', ownerRoute?.url ?? pushTarget.remote, pushTarget.refspec],
+    ['-C', workspaceDir, 'push', ownerRoute?.url ?? pushTarget.remote, refspec],
     {
       execFileImpl,
       repo,
@@ -875,7 +886,7 @@ async function pushOssReadinessRemediationCommit({
   return {
     ok: true,
     remote: pushTarget.remote,
-    refspec: pushTarget.refspec,
+    refspec,
   };
 }
 
@@ -3456,6 +3467,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
         rootDir,
         job: claimed.job,
         workspaceDir,
+        workerClass,
         workerTrailerClass: remediationWorkerTrailerClass(workerClass),
         env: jobEnv,
         execFileImpl,
@@ -3469,6 +3481,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
             : workflowPushPreflight.ownerPushRoute;
           const push = await pushOssReadinessRemediationCommit({
             workspaceDir,
+            commitSha: ossReadinessApply.commitSha,
             repo: claimed.job.repo,
             branch: claimed.job.branch,
             env: jobEnv,

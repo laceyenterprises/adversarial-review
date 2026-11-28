@@ -1,0 +1,72 @@
+import { existsSync } from 'node:fs';
+import { getConfig } from './config-loader.mjs';
+import { isPublicHygieneRepo } from './public-hygiene.mjs';
+
+const noreply = /^(?:[0-9]+\+)?[A-Za-z0-9-]+\[bot\]@users\.noreply\.github\.com$/;
+const identitiesKey = 'worker_pool.public_hygiene.identities';
+const validIdentity = identity => typeof identity?.name === 'string' && !!identity.name
+  && typeof identity.email === 'string' && noreply.test(identity.email);
+const sameIdentity = (identity, name, email) => identity.name === name && identity.email === email;
+
+export function publicIdentityRefused(reason) {
+  return Object.assign(new Error(`public-identity-refused: ${reason}`), { code: 'public-identity-refused', phaseOutcome: 'public-identity-refused' });
+}
+
+export function publicGitIdentity(repo, workerClass, get = getConfig) {
+  if (!repo || !isPublicHygieneRepo(repo, get)) return null;
+  const identity = get(identitiesKey, {})[workerClass];
+  if (!validIdentity(identity)) throw publicIdentityRefused('configure a public bot identity for the worker class');
+  return identity;
+}
+
+export function publicGitEnvironment(identity, env = process.env) {
+  return {
+    ...env,
+    GIT_AUTHOR_NAME: identity.name,
+    GIT_AUTHOR_EMAIL: identity.email,
+    GIT_COMMITTER_NAME: identity.name,
+    GIT_COMMITTER_EMAIL: identity.email,
+  };
+}
+
+export const resetPublicRebaseAuthor = 'git commit --amend --no-edit --reset-author --allow-empty --no-gpg-sign';
+
+export async function assertPublicPushIdentity({ repo, head, previousHead, base, get = getConfig, git }) {
+  if (!repo || !isPublicHygieneRepo(repo, get)) return;
+  const allowed = Object.values(get(identitiesKey, {})).filter(validIdentity);
+  const read = async (...args) => (await git(args)).toString();
+  try {
+    if ((await read('rev-parse', '--is-shallow-repository')).trim() !== 'false'
+        || existsSync((await read('rev-parse', '--path-format=absolute', '--git-path', 'info/grafts')).trim())) {
+      throw publicIdentityRefused('outgoing history is incomplete');
+    }
+    if (![head, previousHead, base].every(sha => /^[a-f0-9]{40}$/.test(sha || ''))) {
+      throw publicIdentityRefused('outgoing revisions are unavailable');
+    }
+    const output = await read('log', '--no-color', '--no-show-signature', '--max-count=10001',
+      '--format=%H%x00%an%x00%ae%x00%cn%x00%ce', head, `^${previousHead}`, `^${base}`, '--');
+    const commits = output.replace(/\n$/, '').split('\n').filter(Boolean);
+    if (commits.length > 10000) throw publicIdentityRefused('outgoing history exceeds the commit limit');
+    for (const row of commits) {
+      const [commit, author, authorEmail, committer, committerEmail] = row.split('\0');
+      if (!/^[a-f0-9]{40}$/.test(commit)) throw publicIdentityRefused('outgoing history is unreadable');
+      if (!allowed.some(identity => sameIdentity(identity, author, authorEmail))
+        || !allowed.some(identity => sameIdentity(identity, committer, committerEmail))) {
+        throw publicIdentityRefused(`outgoing commit ${commit} requires configured bot attribution`);
+      }
+    }
+  } catch (error) {
+    if (error.phaseOutcome === 'public-identity-refused') throw error;
+    throw publicIdentityRefused('outgoing history is unreadable');
+  }
+}
+
+export function filterPublicCoauthors(text, repo, get = getConfig) {
+  if (!repo || !isPublicHygieneRepo(repo, get)) return text;
+  const allowed = Object.values(get(identitiesKey, {})).filter(validIdentity);
+  return text.replace(/^[ \t]*co-authored-by[ \t]*:([^\r\n]*)(?:\r?\n[ \t]+(?![ \t]*co-authored-by[ \t]*:)[^\r\n]*)*(?:\r?\n|$)/gim,
+    (line, value) => {
+      const match = /^([^<>]+) <([^<>]+)>$/.exec(value.trim());
+      return match && !/\r?\n.+/.test(line) && allowed.some(identity => sameIdentity(identity, match[1], match[2])) ? line : '';
+    });
+}

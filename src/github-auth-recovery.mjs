@@ -1,3 +1,4 @@
+import { assertPublicPushIdentity } from './public-git-identity.mjs';
 import { recordWorkspaceRewrite } from './branch-rewrite-receipt.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { meteredExecFile } from './metered-gh.mjs';
@@ -476,6 +477,13 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
   if (!FULL_SHA_PATTERN.test(expectedHead)) expectedHead = String(fallbackRemoteSha || '').trim();
   if (!FULL_SHA_PATTERN.test(expectedHead)) {
     return { retried: false, pushed: false, reason: 'missing-expected-remote-head' };
+  }
+  try {
+    await assertPublicPushIdentity({ repo, head: commitSha, previousHead: expectedHead, base: expectedHead,
+      git: async args => (await execFileImpl('git', recoveryGitArgs(workspaceDir, args), localGitOptions())).stdout });
+  } catch (error) {
+    if (error.code !== 'public-identity-refused') throw error;
+    return { retried: false, pushed: false, reason: error.code };
   }
   let pushEnv = env;
   let ownerPushRoute = null;

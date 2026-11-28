@@ -45,7 +45,7 @@ try {
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);
 } catch (error) {
-  const code = String(error.code || '').startsWith('remediation-') ? error.code : 'remediation-publication-unproven';
+  const code = (error.code === 'public-identity-refused' || String(error.code || '').startsWith('remediation-')) ? error.code : 'remediation-publication-unproven';
   const blocker = publicationBlocker({ code, localCommit, expectedRemoteSha });
   const diagnostic = normalizePublicationPushDiagnostic(error.pushDiagnostic);
   const detail = publicationPushDiagnosticText(diagnostic);

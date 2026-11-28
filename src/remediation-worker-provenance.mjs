@@ -395,7 +395,7 @@ function installWorkerProvenanceHook(workspaceDir, { execFileSyncImpl = execFile
   return dest;
 }
 
-async function configureRemediationWorkspaceIdentity({ workspaceDir, workerClass, repo, env, execFileImpl, configOverrides }) {
+async function configureRemediationWorkspaceIdentity({ workspaceDir, workerClass, repo, env, execFileImpl, configOverrides, gitIdentity = remediationWorkerGitIdentity(workerClass, env, { repo, configOverrides }) }) {
   // Set worktree git identity *before* the PR checkout so the very first
   // commits the remediation worker makes (including any in-process author
   // hooks that read `git config user.*` at startup) see the correct values.
@@ -404,7 +404,6 @@ async function configureRemediationWorkspaceIdentity({ workspaceDir, workerClass
   // agent-os IDENTBASE-01 change. Refuse shared/external metadata before enabling
   // the extension so a reused linked worktree cannot mutate another repo's config
   // or hooks. A re-run against our own standalone clone is idempotent.
-  const gitIdentity = remediationWorkerGitIdentity(workerClass, env, { repo, configOverrides });
   const workspaceGitDir = join(workspaceDir, '.git');
   if (!lstatSync(workspaceGitDir).isDirectory()
     || existsSync(join(workspaceGitDir, 'commondir'))

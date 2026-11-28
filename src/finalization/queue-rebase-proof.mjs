@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 
 export const QUEUE_REBASE_PROOF = 'queue-ordered-binary-v1';
 export const isQueueSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
-export async function proveQueueRebase({ oldHead, candidate, exactBase, git }) {
+export async function proveQueueRebase({ oldHead, candidate, exactBase, git, publicIdentity }) {
   let unavailable;
   const execute = git;
   git = async args => {
@@ -50,10 +50,21 @@ export async function proveQueueRebase({ oldHead, candidate, exactBase, git }) {
     }
     if ((await git(['merge-base', '--all', candidate, exactBase])).trim() !== exactBase) return null;
     const replay = await list(exactBase, candidate);
-    // Author/message (including trailers) survive verbatim. Commit signatures
-    // remain only in the original raw commits; never attribute them to new SHAs.
-    const identity = raw => [raw.match(/^author (.*)$/m)?.[1], raw.slice(raw.indexOf('\n\n') + 2)];
-    if (original.length !== replay.length || original.some((c, i) => JSON.stringify(identity(c.raw)) !== JSON.stringify(identity(replay[i].raw)))) return null;
+    // Messages (including trailers) survive verbatim. Public replays bind
+    // both identity headers to the configured bot. Otherwise the original
+    // author header survives verbatim. Signatures belong to the original SHA.
+    const message = raw => raw.slice(raw.indexOf('\n\n') + 2);
+    const author = raw => raw.match(/^author (.*)$/m)?.[1];
+    const expected = publicIdentity && `${publicIdentity.name} <${publicIdentity.email}>`;
+    const validReplayIdentity = (before, after) => {
+      if (!expected) return author(before) === author(after);
+      const headers = after.slice(0, after.indexOf('\n\n'));
+      const names = [...headers.matchAll(/^(author|committer) (.+) -?\d+ [+-]\d{4}$/gm)];
+      return names.length === 2 && names[0][1] === 'author' && names[1][1] === 'committer'
+        && names.every(match => match[2] === expected);
+    };
+    if (original.length !== replay.length || original.some((c, i) => message(c.raw) !== message(replay[i].raw)
+      || !validReplayIdentity(c.raw, replay[i].raw))) return null;
     // Reuse the existing complete ordered proof, with no generated exceptions.
     const proof = await proveReviewedRebase({ reviewedHead: oldHead, head: candidate, base: exactBase,
       git: args => args[0] === 'diff' ? strictGit(['diff', ...args.slice(1).filter(a => a !== '--' && a !== ':(top)')]) : git(args) });

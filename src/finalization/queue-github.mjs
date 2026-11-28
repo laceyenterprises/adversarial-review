@@ -1,3 +1,4 @@
+import { buildMergeCommitBody } from '../ama/closing-keywords.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { buildAllowlistedGhEnv } from '../gh-cli.mjs';
@@ -73,6 +74,24 @@ export function createQueueGitHub({ env = process.env, mint = fetchReviewerToken
     return async path => JSON.parse((await get(repo, [path], { timeoutMs: deadline - performance.now(), signal })).stdout);
   }
   return { role, credential, childEnv, get, reader,
+    async squashWithExplicitBody({ repo, prNumber, revisionRef, token, timeoutMs, getConfigImpl }) {
+      const deadline = performance.now() + timeoutMs;
+      const remaining = () => Math.floor(deadline - performance.now());
+      const path = `repos/${repo}/pulls/${prNumber}`;
+      const pr = await reader(repo, { timeoutMs })(path);
+      if (pr.head?.sha !== revisionRef || remaining() <= 0) return { ok: false, reason: 'no-revision' };
+      const message = buildMergeCommitBody({ repo, selfPrNumber: prNumber, prTitle: pr.title,
+        prBody: pr.body, trailers: 'Closed-By: merge-agent', getConfigImpl });
+      if (remaining() <= 0) return { ok: false, reason: 'adapter-unavailable' };
+      const { stdout } = await withGitHubBudgetScope({ urgent: false }, () => meteredExecFile(execFileImpl, 'gh',
+        ['api', '--hostname', 'github.com', '--method', 'PUT', `${path}/merge`, '-f', `sha=${revisionRef}`,
+          '-f', 'merge_method=squash', '-f', `commit_title=${message.subject}`, '-f', `commit_message=${message.text}`], {
+          env: childEnv(token), credentialEnv: { MERGE_AGENT_GH_TOKEN: token }, hammerToken: true,
+          timeout: Math.max(1, remaining()), killSignal: 'SIGKILL', maxBuffer: 128 * 1024,
+        }));
+      const payload = JSON.parse(stdout);
+      return { ok: payload.merged === true, payload };
+    },
     async identity(repo, { timeoutMs, signal }) {
       const started = performance.now();
       const { token } = await credential(repo, timeoutMs, signal);

@@ -6,6 +6,7 @@
 // The value comes from the cascade-cached role-config loader, so it is not
 // re-read from disk on every call, and it is only read when the env layer
 // (REMEDIATION_WORKER_GIT_IDENTITY_REPO_OVERRIDES) did not settle the identity.
+import { publicGitIdentity } from './public-git-identity.mjs';
 import { loadRoleConfig } from './role-config.mjs';
 import {
   configureRemediationWorkspaceIdentity,
@@ -25,8 +26,8 @@ export function repoIdentityConfigOverrides(env = process.env, { loaderImpl } = 
 }
 
 // remediationWorkerGitIdentity with the config layer wired in.
-export function remediationWorkerGitIdentityWithConfig(workerClass, env = process.env, { repo, loaderImpl } = {}) {
-  return remediationWorkerGitIdentity(workerClass, env, {
+export function remediationWorkerGitIdentityWithConfig(workerClass, env = process.env, { repo, loaderImpl, getConfigImpl } = {}) {
+  return publicGitIdentity(repo, workerClass, getConfigImpl) ?? remediationWorkerGitIdentity(workerClass, env, {
     repo,
     configOverrides: repoIdentityConfigOverrides(env, { loaderImpl }),
   });
@@ -36,7 +37,6 @@ export function remediationWorkerGitIdentityWithConfig(workerClass, env = proces
 export function configureRemediationWorkspaceIdentityWithConfig({ env = process.env, loaderImpl, ...options }) {
   return configureRemediationWorkspaceIdentity({
     ...options,
-    env,
-    configOverrides: repoIdentityConfigOverrides(env, { loaderImpl }),
+    gitIdentity: remediationWorkerGitIdentityWithConfig(options.workerClass, env, { repo: options.repo, loaderImpl }),
   });
 }

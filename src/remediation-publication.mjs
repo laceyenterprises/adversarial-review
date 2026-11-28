@@ -1,3 +1,4 @@
+import { assertPublicPushIdentity } from './public-git-identity.mjs';
 import { recordWorkspaceRewrite } from './branch-rewrite-receipt.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 // REMLABEL-01: the remediation publisher owns the final diff check and push.
@@ -36,6 +37,7 @@ const REFUSAL_FINDINGS = new Map([
   [CREDENTIAL_REFRESH_UNAVAILABLE, 'The guarded publisher could not refresh its GitHub credential through the broker.'],
   [PUBLICATION_STALE_LEASE, 'The guarded publisher lease did not match the remote PR head.'],
   ['remediation-empties-pr-diff', 'The guarded publisher refused to empty the PR diff or restore every originally changed file to base.'],
+  ['public-identity-refused', 'The guarded publisher found an outgoing commit without configured bot attribution.'],
   ['remediation-publication-head-moved', 'The local head moved during guarded publication validation.'],
 ]);
 
@@ -128,6 +130,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
       `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`], 16 * 1024 * 1024);
   } catch (error) { throw publicationAuthError(error); }
   const base = await git(['rev-parse', '--verify', `refs/remotes/origin/${baseBranch}^{commit}`]);
+  await assertPublicPushIdentity({ repo, head: candidate, previousHead: expectedRemoteSha, base, git });
   const anchor = await git(['merge-base', base, previousHead]);
   const paths = (await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', anchor, previousHead]))
     .split('\0').filter(Boolean);

@@ -1,3 +1,4 @@
+import { publicGitEnvironment, publicGitIdentity } from './public-git-identity.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 // OSS-readiness remediation subsystem.
 //
@@ -221,6 +222,7 @@ async function applyOssReadinessRemediation({
   rootDir = ROOT,
   job,
   workspaceDir,
+  workerClass,
   workerTrailerClass = DEFAULT_REMEDIATION_WORKER_TRAILER_CLASS,
   env = process.env,
   execFileImpl = execFileAsync,
@@ -305,6 +307,7 @@ async function applyOssReadinessRemediation({
     }
 
     if (diff.changedFiles.length > 0) {
+      const identity = publicGitIdentity(job?.repo, workerClass);
       await execFileImpl('git', ['-C', workspaceDir, 'add', '--all'], {
         maxBuffer: 2 * 1024 * 1024,
       });
@@ -312,6 +315,7 @@ async function applyOssReadinessRemediation({
         maxBuffer: 10 * 1024 * 1024,
         env: {
           ...env,
+          ...(identity && publicGitEnvironment(identity, env)),
           WORKER_CLASS: workerTrailerClass,
           WORKER_JOB_ID: job?.jobId || '',
           WORKER_RUN_AT: now(),

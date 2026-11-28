@@ -608,10 +608,13 @@ ham_update_branch_with_retries() {
       # https://docs.github.com/en/graphql/reference/pulls#updatepullrequestbranch
       if HAM_PUBLICATION_BASE="$HAM_CAPTURED_BASE_SHA" "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-owned-publication.mjs" "<<REPO>>" "<<PR_NUMBER>>" rebase "$POST_REMEDIATION_SHA" "$ham_update_pr_id" \
         > "<<RUN_DIR>>/update-branch.stdout" 2> "<<RUN_DIR>>/update-branch.stderr"; then
-        HAM_REBASE_PUBLISHED_HEAD=$(jq -er '.data.updatePullRequestBranch.pullRequest.headRefOid |
+        HAM_REBASE_PUBLISHED_HEAD=$(jq -er '(.head // .data.updatePullRequestBranch.pullRequest.headRefOid) |
           select(type == "string" and test("^[a-f0-9]{40}$"))' "<<RUN_DIR>>/update-branch.stdout") || return 1
         return 0
       fi
+    fi
+    if grep -q "^public-identity-refused:" "<<RUN_DIR>>/update-branch.stderr"; then
+      return 4
     fi
     if ham_update_branch_conflict "<<RUN_DIR>>/update-branch.stderr"; then
       return 2
@@ -788,6 +791,7 @@ ham_rebase_head() {
     cat "<<RUN_DIR>>/update-branch.stderr" >&2
     ham_release_merge_lease
     HAM_PHASE_OUTCOME=update-branch-failed
+    if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 4 ]; then HAM_PHASE_OUTCOME=public-identity-refused; fi
     return 1
   fi
   POST_REMEDIATION_SHA="$HAM_REBASE_PUBLISHED_HEAD"

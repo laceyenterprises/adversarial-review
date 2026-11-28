@@ -3,9 +3,13 @@ import { hammerNetworkCall, hammerLocalGit, isTransientHammerNetworkError } from
 import { hammerPublicationFailureReason } from '../src/ama/hammer-api-publish.mjs';
 import { withHammerPublication, settleHammerRebasePublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
+import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publicIdentityRefused, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
+import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
+import { proveRebaseResult } from '../src/ama/rebase-result.mjs';
 import { hammerTokenSession } from '../src/hammer-token.mjs';
 
 const [repo, prNumber, mode, headSha, ...args] = process.argv.slice(2);
+const git = (args, options) => hammerLocalGit(['--no-replace-objects', ...args], options).toString().trim();
 const custody = mode === 'head' && isCustodyPublication();
 try {
   const result = await withHammerPublication({ repo, prNumber }, async beginMutation => {
@@ -28,6 +32,18 @@ try {
           throw movedPublicationHead('PR source or base changed before custody publication');
         }
       }
+      if (isPublicHygieneRepo(repo)) {
+        const baseRef = `refs/heads/${source.baseRef}`;
+        git(['check-ref-format', baseRef]);
+        const advertised = (await hammerNetworkCall('git', ['ls-remote', '--exit-code', 'origin', baseRef])).toString().trim();
+        const [base, advertisedRef] = advertised.split('\t');
+        if (!/^[a-f0-9]{40}$/.test(base) || advertisedRef !== baseRef) {
+          throw publicIdentityRefused('live base revision unavailable');
+        }
+        await hammerNetworkCall('git', ['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', 'origin', base]);
+        await assertPublicPushIdentity({ repo, head: headSha, previousHead, base, git: args =>
+          hammerLocalGit(['--no-replace-objects', ...args]) });
+      }
       beginMutation();
       try {
         await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${expectedHead}`, 'origin', `${headSha}:${ref}`]);
@@ -45,6 +61,47 @@ try {
     }
     if (mode !== 'rebase' || args.length !== 1 || !/^[a-f0-9]{40}$/.test(headSha || '') || !args[0]) {
       throw new Error('invalid owned publication request');
+    }
+    if (isPublicHygieneRepo(repo)) {
+      const identity = publicGitIdentity(repo, process.env.WORKER_CLASS || 'hammer');
+      const base = process.env.HAM_PUBLICATION_BASE;
+      if (!/^[a-f0-9]{40}$/.test(base || '')) throw publicIdentityRefused('captured rebase base unavailable');
+      const { branch, baseRef, previousHead } = await readHammerSource(repo, prNumber);
+      const ref = `refs/heads/${branch}`;
+      const target = `refs/heads/${baseRef}`;
+      git(['check-ref-format', target]);
+      const remote = (await hammerNetworkCall('git', ['ls-remote', '--exit-code', 'origin', ref, target])).toString().trim().split('\n');
+      if (previousHead !== headSha || !remote.includes(`${headSha}\t${ref}`) || !remote.includes(`${base}\t${target}`)) {
+        throw movedPublicationHead('PR source or base moved before rebase');
+      }
+      if (git(['rev-parse', '--verify', 'HEAD^{commit}']) !== headSha || git(['status', '--porcelain'])) {
+        throw new Error('local rebase checkout is changed or dirty');
+      }
+      const fork = git(['merge-base', base, headSha]);
+      let head = headSha;
+      if (fork !== base) {
+        const env = { ...publicGitEnvironment(identity), GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' };
+        try {
+          git(['-c', 'commit.gpgsign=false', 'rebase', '--no-autostash', '--no-autosquash', '--no-rebase-merges',
+            '--reapply-cherry-picks', '--keep-empty', '--empty=keep', '--exec', resetPublicRebaseAuthor, '--onto', base, fork, headSha], { env });
+        } catch (error) {
+          const conflicted = git(['diff', '--name-only', '--diff-filter=U']);
+          // Only abort a rebase this invocation started. The scratch must be
+          // restored before the separate conflict owner checks out the source.
+          if (conflicted) {
+            git(['rebase', '--abort'], { env });
+            throw new Error('rebase conflict');
+          }
+          throw error;
+        }
+        head = git(['rev-parse', 'HEAD']);
+        if (!await proveRebaseResult({ oldHead: headSha, head, base, git })) throw new Error('rebase-result-unproven');
+        await assertPublicPushIdentity({ repo, head, previousHead: headSha, base, git: args =>
+          hammerLocalGit(['--no-replace-objects', ...args]) });
+        beginMutation();
+        await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${headSha}`, 'origin', `${head}:${ref}`]);
+      }
+      return { head, route: head === headSha ? 'unchanged' : 'published' };
     }
     if (!hammerTokenSession({ hammerToken: true }).managed) throw new Error('hammer publication credential unavailable');
     beginMutation();

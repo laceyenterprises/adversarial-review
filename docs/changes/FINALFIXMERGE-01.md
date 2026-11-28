@@ -29,3 +29,7 @@ its 900-second bounded rerun passed all 412 tests.
 `node scripts/validate-data-model-catalog.mjs`,
 `bash demo/research-finding-walkthrough.sh` and `git diff --check` passed.
 Full-suite validation belongs to PR-head CI.
+
+The repair claim fixtures assert a null `finalFixAll` without publication
+proof. The state-machine source fingerprint covers the revised lock-held
+custody guard, which retains the existing states and transition edges.

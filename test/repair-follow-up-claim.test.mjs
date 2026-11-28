@@ -256,7 +256,7 @@ test('an intent lock and a closer lease on another head both retain custody', as
 
 test('an eligible own claim cannot create a repair epoch before budget exhaustion', async t => {
   const { rootDir, argv } = fixture(t, { exhausted: false });
-  assert.deepEqual(await main(argv), { ok: true, epoch: null, reason: 'budget-available' });
+  assert.deepEqual(await main(argv), { ok: true, epoch: null, reason: 'budget-available', finalFixAll: null });
   assert.equal(pendingRepairEpoch(rootDir, identity), null);
 });
 
@@ -297,6 +297,6 @@ test('a matching claim cannot reuse the same dispatch key from another repair he
     ownerKey: argv[4], cause: 'closure-retry-exhausted' });
   bindRepairHead({ rootDir, ...identity, epochId: epoch.id });
   assert.deepEqual(await main(argv), { ok: false, reason: 'repair-head-mismatch',
-    refundedSpend: { closer: 0, review: 0 } });
+    refundedSpend: { closer: 0, review: 0 }, finalFixAll: null });
   assert.equal(pendingRepairEpoch(rootDir, identity), null);
 });

@@ -92,10 +92,12 @@ function fixture(t, { changeFragments = false } = {}) {
   git('config', 'core.hooksPath', '/dev/null');
   writeFileSync(join(work, 'feature.txt'), 'base\n');
   if (changeFragments) {
+    mkdirSync(join(work, 'changes'));
+    writeFileSync(join(work, 'changes/README.md'), 'Add one Markdown fragment per ticket.\n');
     mkdirSync(join(work, 'docs/changes'), { recursive: true });
     writeFileSync(join(work, 'docs/changes/README.md'), 'Add one Markdown fragment per ticket.\n');
     writeFileSync(join(work, 'docs/INDEX.md'), '# Generated fixture index\n');
-    git('add', 'docs/changes/README.md', 'docs/INDEX.md');
+    git('add', 'changes/README.md', 'docs/changes/README.md', 'docs/INDEX.md');
   }
   git('add', 'feature.txt'); git('commit', '-m', 'Create sample base');
   git('remote', 'add', 'origin', remote); git('push', 'origin', 'main');
@@ -178,12 +180,14 @@ test('native scope companion accepts only exact-head findings from the reviewer'
   assert.equal(accepted.status, 0, accepted.stderr);
 });
 
-test('remediation publishes an in-scope edit, a change fragment and its generated index', async t => {
+test('remediation publishes in-scope edits with root and nested change fragments and a generated index', async t => {
   const f = fixture(t, { changeFragments: true });
   writeFileSync(join(f.work, 'feature.txt'), 'corrected feature\n');
+  writeFileSync(join(f.work, 'changes/ROOT-01.md'), 'Explain the root fragment.\n');
   writeFileSync(join(f.work, 'docs/changes/SAMPLE-01.md'), 'Explain the correction.\n');
   writeFileSync(join(f.work, 'docs/INDEX.md'), '# Generated fixture index\n\n- changes/SAMPLE-01.md\n');
-  f.git('add', 'feature.txt', 'docs/changes/SAMPLE-01.md', 'docs/INDEX.md'); f.git('commit', '-m', 'Fix and document sample feature');
+  f.git('add', 'feature.txt', 'changes/ROOT-01.md', 'docs/changes/SAMPLE-01.md', 'docs/INDEX.md');
+  f.git('commit', '-m', 'Fix and document sample feature');
   const result = await publishRemediation(f.publish);
   assert.equal(result.headSha, f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0]);
 });
@@ -201,6 +205,40 @@ test('remediation distinguishes unrelated outgoing commits from inherited base p
   f.git('reset', '--hard', 'HEAD~2');
   assert.equal((await publishRemediation(f.publish)).published, true);
 });
+
+for (const movement of ['none', 'before advertisement', 'during fetch']) {
+  test(`publisher fetches a missing lease by branch and checks exact head (${movement})`, async t => {
+    const f = fixture(t);
+    const peer = join(f.root, 'peer');
+    f.git('clone', '--branch', 'topic', f.remote, peer);
+    const advance = subject => {
+      f.git('-C', peer, 'commit', '--allow-empty', '-m', subject);
+      f.git('-C', peer, 'push', 'origin', 'topic');
+      return f.git('-C', peer, 'rev-parse', 'HEAD');
+    };
+    const expectedRemoteSha = advance('First peer commit');
+    let liveHead = expectedRemoteSha;
+    if (movement === 'before advertisement') liveHead = advance('Second peer commit');
+    assert.throws(() => f.git('cat-file', '-e', `${expectedRemoteSha}^{commit}`));
+
+    writeFileSync(join(f.work, 'feature.txt'), 'corrected feature\n');
+    f.git('commit', '-am', 'Remediate feature');
+    const candidate = f.git('rev-parse', 'HEAD');
+    const remoteRef = 'refs/heads/topic';
+    const result = publishRemediation({ ...f.publish, expectedRemoteSha,
+      execFileImpl: async (command, args, options) => {
+        if (args[3] === 'fetch' && !args.at(-1).includes('refs/remotes/origin/main')) {
+          assert.equal(args.at(-1), remoteRef);
+          if (movement === 'during fetch') liveHead = advance('Second peer commit');
+        }
+        if (args[3] === 'push') assert.equal(movement, 'none');
+        return execAsync(command, args, options);
+      } });
+    if (movement === 'none') assert.equal((await result).headSha, candidate);
+    else await assert.rejects(result, { code: 'remediation-publication-stale-lease' });
+    assert.equal(f.git('ls-remote', 'origin', remoteRef).split('\t')[0], movement === 'none' ? candidate : liveHead);
+  });
+}
 
 for (const scenario of ['success', 'false-success', 'fast-check-red', 'auth-refused',
   'stale-lease', 'overflow', 'timeout-before-update', 'timeout-after-update', 'cli-signal']) {

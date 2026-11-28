@@ -138,11 +138,15 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   if (expectedRemoteSha !== previousHead) {
     try { await git(['cat-file', '-e', `${expectedRemoteSha}^{commit}`]); }
     catch {
+      let advertised;
       try {
-        const { stdout } = await gitRead(['ls-remote', '--refs', readRemoteUrl, remoteRef], 1024 * 1024, true);
-        if (!stdout.split(/\r?\n/u).includes(`${expectedRemoteSha}\t${remoteRef}`)) throw staleLease();
-        await gitRead(['fetch', '--no-recurse-submodules', '--no-tags', readRemoteUrl, expectedRemoteSha], 16 * 1024 * 1024);
+        ({ stdout: advertised } = await gitRead(['ls-remote', '--refs', readRemoteUrl, remoteRef], 1024 * 1024, true));
       } catch (error) { throw publicationAuthError(error); }
+      if (!advertised.split(/\r?\n/u).includes(`${expectedRemoteSha}\t${remoteRef}`)) throw staleLease();
+      try {
+        await gitRead(['fetch', '--no-recurse-submodules', '--no-tags', '--refmap=', readRemoteUrl, remoteRef], 16 * 1024 * 1024);
+      } catch (error) { throw publicationAuthError(error); }
+      if (await git(['rev-parse', '--verify', 'FETCH_HEAD^{commit}']) !== expectedRemoteSha) throw staleLease();
     }
   }
   const base = await git(['rev-parse', '--verify', `refs/remotes/origin/${baseBranch}^{commit}`]);

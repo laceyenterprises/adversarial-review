@@ -6,12 +6,20 @@ Remediation prompts direct workers to edit only the original PR diff, exact
 paths cited by findings, and repository-paired companions. The guarded
 follow-up and Hammer publishers validate changed paths before pushing.
 The companion command `bin/remediation-scope-check.mjs` exposes the same
-validation to the native Agent OS PR-update publisher.
+validation to the native Agent OS PR-update publisher. Hammer puts the scope
+instructions before its operating steps.
 
 ## Interface changes
 
 A `remediation-scope-exceeded` refusal records the paths in `followUps[]`.
 Remediation replies can use the same optional field to report deferred work.
+
+New ticket fragments can qualify in an existing root or nested `changes/`
+directory. Follow the target repository's authoring convention. In this
+repository, new repository-level notes go in `docs/changes/`.
+
+If a replacement lease commit is missing locally, the guarded publisher fetches
+the advertised PR branch and verifies the fetched tip against the exact lease.
 
 Ended-round recovery treats a missing review body in older job records as
 an empty review. The original diff and repository-paired path rules still apply.
@@ -21,7 +29,9 @@ an empty review. The original diff and repository-paired path rules still apply.
 Synthetic publisher tests cover in-scope publication, refusal with an unchanged
 remote head, finding-named additions, change fragments, generated indexes and
 retained candidates. The Hammer CLI fixture verifies refusal before either
-publication transport can run. Run the touched Node test files under netguard
-with `node --test`, and verify the contracts with `npm run typecheck:contracts`.
+publication transport can run. The focused suites verify Hammer prompt order,
+root and nested fragments, and branch movement before and during a lease fetch.
+Run `node test/run-tests.mjs test/remlabel-publication.test.mjs test/prompt-stage.test.mjs`
+and `npm run typecheck:contracts`.
 
 [SEV3 report](../postmortems/SEV3-REMEDIATIONSCOPE-01-remediation-expanded-pr-diffs-2026-11-28.md)

@@ -197,6 +197,11 @@ test('remediator invalid or partial context falls back to first instead of silen
   assert.equal(pickRemediatorStage({ maxRemediationRounds: 3 }), 'first');
 });
 
+test('Hammer declares remediation file scope before its operating steps', () => {
+  const prompt = readFileSync(join(ROOT, 'templates', 'hammer-prompt.md'), 'utf8');
+  assert.match(prompt, /^## Remediation file scope\n\nChange only paths in the original base-to-head PR diff[^#]+\n## Operating core/mu);
+});
+
 test('remediator prompts apply the path scope to data-model and module documentation', () => {
   for (const stage of ['first', 'middle', 'last']) {
     const prompt = loadStagePrompt({

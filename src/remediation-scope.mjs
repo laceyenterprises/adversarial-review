@@ -55,7 +55,7 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   const tree = (ref, path) => git(['ls-tree', ref, '--', `:(literal)${path}`]);
   const regular = async (ref, path) => /^100644 blob /u.test(await tree(ref, path));
   for (const path of outsideDiff) {
-    const fragment = /^(.+\/changes)\/[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\.md$/u.exec(path);
+    const fragment = /^((?:.+\/)?changes)\/[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\.md$/u.exec(path);
     if (fragment && fragment[1] !== 'src/changes' && /^040000 tree /u.test(await tree(base, fragment[1]))
       && !await tree(previous, path) && await regular(candidate, path)) allowed.add(path);
   }

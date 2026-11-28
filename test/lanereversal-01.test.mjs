@@ -23,7 +23,8 @@ const body = `## Blocking issues\n${finding}\n## Non-blocking issues\n- None.\n#
 
 function fixture(t, { owner = true, mutateJob = () => {}, mutateCommit = () => {},
   mutateReview = () => {}, mutateAttestation = () => {}, cleanReview = true, hammer = false,
-  bucket = 'completed', persistent = false, receiptLedger = 'shared', readError } = {}) {
+  bucket = 'completed', persistent = false, receiptLedger = 'shared', readError,
+  produced = () => true } = {}) {
   const rootDir = mkdtempSync(join(tmpdir(), 'lane-reversal-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const job = { jobId: JOB, repo: REPO, prNumber: 7, revisionRef: PRIMARY, status: 'completed',
@@ -65,7 +66,7 @@ function fixture(t, { owner = true, mutateJob = () => {}, mutateCommit = () => {
           const target = childEnv.AGENT_OS_SESSION_LEDGER_DSN;
           chainTargets.push(target);
           if (readError) throw readError;
-          const rows = target === receiptDsn ? [attestation] : [];
+          const rows = target === receiptDsn && produced() ? [attestation] : [];
           return { stdout: JSON.stringify(rows) };
         },
         retryDelaysMs: [], logger: { warn() {} },
@@ -95,6 +96,16 @@ function fixture(t, { owner = true, mutateJob = () => {}, mutateCommit = () => {
   return { collect, get, readLaneIdentityImpl, job, rootDir, attestation, chainTargets, env, ownerPath: join(dir, `${JOB}.json`),
     identityReads: () => identityReads };
 }
+
+test('FINALFIXMERGE-01 closeout provenance releases the primary-change refusal', async t => {
+  let delivered = false;
+  const f = fixture(t, { receiptLedger: 'canonical', persistent: true, produced: () => delivered });
+  const before = await f.collect();
+  assertGates(before, false);
+  assert.match(before.rejectedReversalAuthorizations[0].detail, /missing-produced-head-attestation/);
+  delivered = true;
+  assertGates(await f.collect(), true);
+});
 
 test('LAC-2235 reads the exact produced row from the configured canonical ledger', async t => {
   const f = fixture(t, { receiptLedger: 'canonical', bucket: 'stopped', persistent: true });

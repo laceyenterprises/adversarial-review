@@ -140,7 +140,7 @@ for (const scenario of ['success', 'false-success', 'fast-check-red', 'auth-refu
     if (timesOut) t.mock.timers.enable({ apis: ['setTimeout'] });
     const publication = signalCli
       ? execAsync(process.execPath, [fileURLToPath(new URL('../bin/remediation-publish.mjs', import.meta.url)),
-        '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--push-command', pushCommand],
+        '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo, '--push-command', pushCommand],
       { cwd: f.work, env: fixtureEnv })
       : publishRemediation({ ...f.publish, pushCommand, env: fixtureEnv,
         expectedRemoteSha: scenario === 'stale-lease' ? 'a'.repeat(40) : f.previousHead,
@@ -243,7 +243,7 @@ test('REMLABEL-01: publication CLI persists the refusal before exiting with the 
   f.git('add', 'feature.txt'); f.git('commit', '-m', 'Restore sample files');
   const failurePath = join(f.work, 'publication-failure.json');
   await assert.rejects(execAsync(process.execPath, [new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
-    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--failure-path', failurePath],
+    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo, '--failure-path', failurePath],
   { cwd: f.work, env }), error => /remediation-empties-pr-diff/.test(error.stderr));
   const failure = JSON.parse(readFileSync(failurePath));
   assert.equal(failure.code, 'remediation-empties-pr-diff');
@@ -279,7 +279,7 @@ test('LAC-2283: CLI captures the retained tip with a load-aware thirty-second no
   for (const [load, timeout] of [[0, 30_000], [3, 180_000]]) {
     await assert.rejects(execAsync(process.execPath, ['--import', preload,
       new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
-      '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--failure-path', failurePath],
+      '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo, '--failure-path', failurePath],
     { cwd: f.work, env: { ...env, AGENT_OS_CONFIG_PATH: configPath,
       REMEDIATION_FIXTURE_LOAD: String(load), REMEDIATION_FIXTURE_TIMEOUT: String(timeout) } }),
     error => /remediation-empties-pr-diff/.test(error.stderr));
@@ -457,7 +457,7 @@ for (const [refusalCode, manual] of [
 
 test('REMLABEL-01: missing branch metadata refuses publication before any Git operation', async () => {
   for (const metadata of [{ baseBranch: 'main' }, { branch: 'topic' }]) {
-    await assert.rejects(publishRemediation({ ...metadata, previousHead: 'a'.repeat(40),
+    await assert.rejects(publishRemediation({ repo: 'fixture/repo', ...metadata, previousHead: 'a'.repeat(40),
       execFileImpl: async () => { assert.fail('invalid metadata must not reach Git'); } }),
     { code: 'remediation-publication-unproven' });
   }
@@ -569,7 +569,7 @@ test('publisher artifact and validated blocked reply refund the round through re
   f.git('add', 'feature.txt'); f.git('commit', '-m', 'Fix sample feature');
   const savedCommit = f.git('rev-parse', 'HEAD');
   await assert.rejects(execAsync(process.execPath, [new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
-    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead,
+    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo,
     '--failure-path', `${replyPath}.publication-failure.json`, '--push-command', shim],
   { cwd: f.work, env }), error => /remediation-credential-refresh-unavailable/u.test(error.stderr));
   writeFileSync(replyPath, JSON.stringify({ kind: 'adversarial-review-remediation-reply', schemaVersion: 1,
@@ -814,7 +814,7 @@ test('LAC-2283: explicit guarded recovery requires the exact retained checkout t
   f.git('commit', '-m', 'Retain validated local changes');
   const commit = f.git('rev-parse', 'HEAD');
   const args = [new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
-    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead,
+    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo,
     '--expected-remote-sha', f.previousHead, '--expected-candidate', commit, '--push-command', 'git'];
   f.git('reset', '--hard', f.previousHead);
   await assert.rejects(execAsync(process.execPath, args, { cwd: f.work, env }),
@@ -867,7 +867,7 @@ test('publication CLI clears a prior refusal after a corrected publication and t
   const f = fixture(t);
   const failurePath = join(f.work, 'publication-failure.json');
   const args = [new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
-    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead,
+    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo,
     '--failure-path', failurePath, '--push-command', 'git'];
   writeFileSync(join(f.work, 'feature.txt'), 'base\n');
   f.git('add', 'feature.txt'); f.git('commit', '-m', 'Restore sample feature');
@@ -916,7 +916,7 @@ test('LAC-2283: publisher exposes failing fixture names and redacts credentials'
   f.git('add', '.'); f.git('commit', '-m', 'Trigger failing offline publication fixture');
   const failurePath = join(f.root, 'failure.json');
   await assert.rejects(execAsync(process.execPath, [new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
-    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--failure-path', failurePath],
+    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo, '--failure-path', failurePath],
   { cwd: f.work, env }), error => {
     assert.match(error.stderr, /remediation-publication-check-failed/);
     assert.match(error.stderr, /test\/finalization-simulator.test.mjs/);

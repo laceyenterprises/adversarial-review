@@ -1,5 +1,3 @@
-import { assertPublicPushIdentity, publicIdentityRefused } from './public-git-identity.mjs';
-import { isPublicHygieneRepo } from './public-hygiene.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
 import { readPrTenure } from './pr-tenure.mjs';
 import { prepareRemediationBuilder, readRemediationBuilderEvidence, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
@@ -184,6 +182,7 @@ import {
   OSS_READINESS_AUDIT_CHECK_NAME,
   applyOssReadinessRemediation,
   jobHasOssReadinessAuditFailure,
+  pushOssReadinessRemediationCommit,
   resolveOssReadinessApplyScript,
   rollbackOssReadinessLocalCommit,
 } from './remediation-oss-readiness.mjs';
@@ -793,108 +792,6 @@ function serializeWorkerPath(rootDir, absolutePath) {
     return rel;
   }
   return resolvedPath;
-}
-
-async function resolveOssReadinessRemediationPushTarget({
-  workspaceDir,
-  branch,
-  execFileImpl = execFileAsync,
-} = {}) {
-  const fallbackBranch = String(branch || '').trim();
-  const { stdout: localBranchOut } = await execFileImpl(
-    'git',
-    ['-C', workspaceDir, 'symbolic-ref', '--quiet', '--short', 'HEAD'],
-    { maxBuffer: 1 * 1024 * 1024 }
-  );
-  const localBranch = String(localBranchOut || '').trim();
-  if (!localBranch) {
-    throw new Error('Cannot push oss-readiness remediation from a detached HEAD');
-  }
-
-  const { stdout: remoteOut } = await execFileImpl(
-    'git',
-    ['-C', workspaceDir, 'config', '--get', `branch.${localBranch}.remote`],
-    { maxBuffer: 1 * 1024 * 1024 }
-  );
-  const remote = String(remoteOut || '').trim();
-  if (!remote) {
-    throw new Error(`Cannot resolve tracking remote for ${localBranch}; refusing to push oss-readiness remediation`);
-  }
-
-  let mergeRef = '';
-  try {
-    const { stdout } = await execFileImpl(
-      'git',
-      ['-C', workspaceDir, 'config', '--get', `branch.${localBranch}.merge`],
-      { maxBuffer: 1 * 1024 * 1024 }
-    );
-    mergeRef = String(stdout || '').trim();
-  } catch {
-    mergeRef = '';
-  }
-
-  const remoteBranch = mergeRef.startsWith('refs/heads/')
-    ? mergeRef.slice('refs/heads/'.length)
-    : fallbackBranch;
-  if (!remoteBranch) {
-    throw new Error(`Cannot resolve tracking branch for ${localBranch}; refusing to push oss-readiness remediation`);
-  }
-  return {
-    remote,
-    ref: `refs/heads/${remoteBranch}`,
-  };
-}
-
-async function pushOssReadinessRemediationCommit({
-  workspaceDir,
-  commitSha,
-  repo,
-  branch,
-  env = process.env,
-  execFileImpl = execFileAsync,
-  ownerRoute,
-} = {}) {
-  const targetBranch = String(branch || '').trim();
-  if (!targetBranch) {
-    throw new Error('PR head branch is required to push oss-readiness remediation before HQ dispatch');
-  }
-  const pushTarget = await resolveOssReadinessRemediationPushTarget({
-    workspaceDir,
-    branch: targetBranch,
-    execFileImpl,
-  });
-  let destination = ownerRoute?.url ?? pushTarget.remote;
-  const options = { maxBuffer: 10 * 1024 * 1024, env: withGhGitCredentialEnv(env) };
-  const networkGit = (args, overrides) => runWorkspaceGitWithTransientRetry(['-C', workspaceDir, ...args],
-    { execFileImpl, repo, ownerRoute, options: { ...options, ...overrides } });
-  let refspec = `HEAD:${pushTarget.ref}`;
-  let lease = [];
-  if (isPublicHygieneRepo(repo)) {
-    const git = async args => (await execFileImpl('git', ['--no-replace-objects', '-C', workspaceDir, ...args],
-      { env, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 })).stdout;
-    let previousHead;
-    try {
-      destination = ownerRoute?.url ?? (await git(['remote', 'get-url', '--push', '--all', pushTarget.remote])).trim();
-      if (!destination || destination.includes('\n')) throw new Error('ambiguous push URL');
-      const { stdout } = await networkGit(['ls-remote', '--exit-code', '--', destination, pushTarget.ref], { timeout: 30_000 });
-      const [sha, ref] = stdout.trim().split('\t');
-      if (!/^[a-f0-9]{40}$/.test(sha) || ref !== pushTarget.ref) throw new Error('invalid remote advertisement');
-      await git(['merge-base', '--is-ancestor', sha, commitSha]);
-      previousHead = sha;
-    } catch (error) {
-      if (error.code === OWNER_AUTH_HOLD) throw error;
-      throw publicIdentityRefused('cannot prove the destination branch is an ancestor of the candidate');
-    }
-    await assertPublicPushIdentity({ repo, head: commitSha, previousHead, base: previousHead, git });
-    refspec = `${commitSha}:${pushTarget.ref}`;
-    lease = [`--force-with-lease=${pushTarget.ref}:${previousHead}`, '--'];
-  }
-  await networkGit(['push', ...lease, destination, refspec]);
-  return {
-    ok: true,
-    remote: pushTarget.remote,
-    refspec,
-  };
 }
 
 async function prepareWorkspaceForJob({

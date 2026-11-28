@@ -30,9 +30,15 @@ move before mutation allows one recapture within the existing retry cap.
 Public attribution refusals retain their detail, and custody publication
 charges the existing bounded attempt budget for this deterministic refusal.
 
+The OSS-readiness module owns destination resolution and guarded publication
+alongside remediation apply and rollback. The follow-up orchestrator retains
+job sequencing and recovery.
+
 ## Verification
 
 `npm run lint` completed with zero errors. `npm run typecheck:contracts`,
 `node scripts/validate-data-model-catalog.mjs`, and
 `bash demo/research-finding-walkthrough.sh` passed. The SMV graph and
 source-drift checks passed.
+The remediation fixtures exercise the required repository slug, conflict proof
+metadata, and registered hammer stop origin.

@@ -62,8 +62,11 @@ export function findingLocations(file, lines) {
     if (!secondary && (numeric.test(part) || (index === 0 && explicit
       && primary.includes(explicit[1]) && numeric.test(explicit[2])))) continue;
     if (index === 0 || !explicit || !numeric.test(explicit[2])) break;
-    const targets = paths(explicit[1]);
+    const sourceNote = /^source\s+(.+)$/i.exec(explicit[1]);
+    const targets = paths(sourceNote ? sourceNote[1] : explicit[1]);
     if (!targets.length) return [];
+    // A contextual source citation ends the list of authorizing locations.
+    if (sourceNote) break;
     secondary = true;
     const ranges = findingLineRanges(explicit[2], explicit[1]);
     for (const path of targets) locations.push({ path, ranges });

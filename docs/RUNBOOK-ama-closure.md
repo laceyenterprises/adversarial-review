@@ -6783,6 +6783,9 @@ In-place repairs preserve behavior; they do not grant reversal authority.
 the prompt retains the field rules and directs the hammer to that usage output.
 The helper reads the review and effective policy and shares `checkReversalFinding`
 with the primary-change gate.
+In a finding's `Lines` field, a trailing `; source path:range` is context.
+The preceding line citations retain author-line coverage. The source citation
+and any subsequent clauses confer no additional coverage.
 
 HAMSELFERRORS-01 generalizes this to the **world-fact stop rule**: the closer
 corrects its own mistakes once; only world facts stop closure. The central

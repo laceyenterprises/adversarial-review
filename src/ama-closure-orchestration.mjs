@@ -130,7 +130,7 @@ import {
   writeCloserAuthoredStaleAudit,
 } from './closer-authored-stale.mjs';
 import { listFollowUpJobsInDir, resolveRoundBudgetForJob, summarizePRRemediationLedger } from './follow-up-jobs.mjs';
-import { findFinalRemediationPushJob, hasInProgressCommentOnlyFinalRound } from './comment-only-final-round.mjs';
+import { finalFixAllPublication, findFinalRemediationPushJob, hasInProgressCommentOnlyFinalRound } from './comment-only-final-round.mjs';
 import { readFinalRemediationIntegration } from './final-remediation-integration.mjs';
 import { classifyCheckRollup, summarizeChecksConclusion } from './checks-summary.mjs';
 import { CI_BLOCKED_HAMMER_RESCUE_PREFIXES } from './reviewer-ci-admission.mjs';
@@ -1348,6 +1348,7 @@ async function dispatchAmaClosureFor({
   // delivered review (including an operator-requested pass) takes precedence.
   const remediationHandoff = pushedRemediation?.closureHandoff?.reason === 'final-fix-all'
     && pushedRemediation.revisionRef !== reviewStateRow?.reviewer_head_sha ? null : pushedRemediation;
+  const finalPublication = finalFixAllPublication(remediationHandoff, reviewStateRow?.reviewer_head_sha);
   const readIntegration = (operationSignal) => readFinalRemediationIntegration({
     rootDir, repo: repoPath, prNumber, headSha: tenureHead, reviewedHead: reviewStateRow.reviewer_head_sha,
     execFileImpl: execFileAsync, log: logger, signal: operationSignal,
@@ -2112,7 +2113,7 @@ async function dispatchAmaClosureFor({
     // round is in progress for the reviewed head, so no exact-head review will
     // come. A closer must not wait for one: the hammer takes the head.
     finalPush: remediationHandoff || integratedFinalPush || suppressedFinalRoundInProgress
-      ? { headSha: currentPrHeadSha, suppressed: true } : null,
+      ? { headSha: currentPrHeadSha, suppressed: true, launchRequestId: finalPublication?.launchRequestId } : null,
     reviewCeilingReached: reviewCycleCapReached
       || (dispatchJob?.reviewFailureExhausted === true && dispatchJob?.reviewFailureClass === 'reviewer-timeout') };
   // The queue consumer cannot claim beyond this terminal job's own ceiling.
@@ -2137,10 +2138,12 @@ async function dispatchAmaClosureFor({
     candidate: { ...candidate, ...mergeabilityForGate }, labels: prMetadata.labels });
   let shared = (ownerCap.operatorApprovalApplied || infrastructureOwnerReleased || conflictPrimaryHandoff || staleBudgetHandoff
     ? null : resolvedNextAction) || await resolveOwner();
-  if (resolvedNextAction) shared = reviseClosureNextAction(shared, { progress: {
-    ...shared.snapshot.observations.progress?.value, hammerResume,
-    ...repairEpochObservation(rootDir, { repo: repoPath, prNumber }),
-  } }, passSnapshot);
+  if (resolvedNextAction) shared = reviseClosureNextAction(shared, {
+    progress: { ...shared.snapshot.observations.progress?.value, hammerResume,
+      ...repairEpochObservation(rootDir, { repo: repoPath, prNumber }) },
+    ...(finalPublication ? { remediation: { ...shared.snapshot.observations.remediation?.value,
+      finalPush: closureOwnerInput.finalPush } } : {}),
+  }, passSnapshot);
   shared = await reconcileRepairClosureDecision(shared, { rootDir, repo: repoPath, prNumber,
     now: now(), logger, signal, env, passSnapshot });
   const custodyRoot = resolveHqRoot(env);

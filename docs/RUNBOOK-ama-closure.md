@@ -1974,6 +1974,10 @@ head and timestamp; it grants no verdict on the queued head. Completed final
 pushes re-enter closure for every recorded next action, including `wait-for-CI`.
 Each pass uses the shared evaluator with current checks, mergeability and owner
 evidence, so a satisfied wait does not need to reach its old deadline.
+For a completed final fix-all, a repair reservation whose publication matches
+the handoff head and publisher yields to normal closer admission. The admission
+lock rechecks that binding. An overdue handoff can be re-driven by the closure
+sweep using the same head and existing lease and eligibility checks.
 The budget handoff keeps closure due despite an unchanged review fingerprint;
 no-progress backoff cannot hide CI or mergeability changes on the same head.
 Green unreviewed heads go to the hammer, conflicts to its conflict path and red

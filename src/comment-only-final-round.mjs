@@ -424,6 +424,15 @@ export function isCompletedFinalRemediationJob(job) {
   return SHA.test(String(headSha || '')) && hasFinalRemediationPush(job, headSha);
 }
 
+export function finalFixAllPublication(job, reviewedHead) {
+  const action = job?.reReview?.nextAction;
+  if (job?.closureHandoff?.reason !== 'final-fix-all' || job.revisionRef !== reviewedHead
+    || !['hammer', 'wait-for-CI'].includes(action?.action) || action.reason !== 'suppressed-final-push'
+    || !completedCommentOnlyHandoff(job)) return null;
+  return { headSha: action.head, launchRequestId: job.remediationWorker.launchRequestId,
+    deadlineAt: action.deadline?.at || null };
+}
+
 export function hasSettledCommentOnlyReviewHead(rootDir, { repo, prNumber, headSha }, log = console) {
   const settled = (job) => job.revisionRef === headSha && normalizeEffectiveReviewVerdict(job.reviewBody) === 'comment-only';
   return ['pending', 'in-progress'].some((status) => scanCommentOnlyJobs(rootDir, status, repo, prNumber, log).some(settled)) ||

@@ -53,6 +53,24 @@ function snap({ pr = {}, checks = {}, reviews = {}, remediation = {}, launches =
 
 const pick = decision => [decision.action, decision.actor, decision.reason];
 
+test('an overdue final fix-all publication releases the matching repair reservation to hammer', () => {
+  const finalPush = { headSha: HEAD, suppressed: true, launchRequestId: 'lrq_fixture' };
+  const repairEpoch = { id: 'repair-fixture', baseHead: OLD, publicationHead: HEAD,
+    publicationLaunch: 'lrq_fixture', ownerState: 'terminal' };
+  const options = { observedAt: '2026-01-01T01:00:00.000Z',
+    reviews: { headSha: OLD, verdict: 'comment-only', nonBlockingFindingCount: 4 },
+    remediation: { finalPush, roundsLeft: false }, progress: { repairEpoch } };
+  const decision = nextAction(snap(options));
+  assert.deepEqual(pick(decision), ['hammer', 'hammer', 'suppressed-final-push']);
+  assert.equal(decision.queue.intent, 'dispatch');
+  assert.equal(nextAction(snap({ ...options, checks: { conclusion: 'PENDING' } })).action, 'wait-for-CI');
+  assert.equal(nextAction(snap({ ...options, pr: { state: 'MERGED' } })).action, 'done');
+  assert.equal(nextAction(snap({ ...options, pr: { labels: ['no-merge-hold'] } })).reason, 'hold-label');
+  assert.equal(nextAction(snap({ ...options, progress: { repairEpoch: {
+    ...repairEpoch, publicationLaunch: 'lrq_other',
+  } } })).reason, 'repair-in-place-owned');
+});
+
 test('bundled custody selects a paced publication retry ahead of spent remediation budgets', () => {
   const custodyRedrive = { head: HEAD, id: 'synthetic-bundle', attempt: 1 };
   const options = { progress: { custodyRedrive }, remediation: { roundsLeft: false },

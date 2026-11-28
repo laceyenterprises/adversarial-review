@@ -7,12 +7,9 @@ merge with HAM provenance; the machine gate is mandatory.
 
 ## Remediation file scope
 
-Change only paths in the original base-to-head PR diff, exact paths named by a
-review finding, and repository-paired change fragments or generated docs. Keep
-all other files untouched, including CI repairs and documentation outside that
-scope. Record their paths and proposed work in the **Follow-ups** list of the
-closing reply or no-merge audit. On `remediation-scope-exceeded`, keep the local
-commit and include all paths from the publication refusal in that list.
+Change only paths in the original base-to-head PR diff, exact paths named by a review finding, and repository-paired change fragments or generated docs.
+List out-of-scope paths and proposed fixes, including CI and doc repairs, under **Follow-ups** in the closing reply or no-merge audit.
+On `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix under **Follow-ups**.
 
 ## Operating core — execute the next action
 
@@ -27,18 +24,11 @@ Before PR reads or edits, run this one foreground command by itself:
 /bin/bash "<<RUN_DIR>>/hammer-bootstrap.sh"
 ```
 
-Wait for its exit. On a pending tool session, wait on that session alone.
-If the current step outlasts its existing retries and cleanup without a
-result, end the turn reporting the session ID and unconfirmed bootstrap exit.
-A separate read, `inputs.sh`, or queued checkpoint cannot settle the session.
-On nonzero exit, stop with the printed stage and status. Exit 73 means scratch
-is busy or its owner is unknown. Preserve the existing attempt. Exit 75 from
-a helper is a retryable read failure. On first initialization, read
-`<<RUN_DIR>>/context.json` as the initial snapshot. If bootstrap reports
-`already initialized`, source `inputs.sh` and run the context refresh command
-below. In both cases read the full review.
-Guard and source `inputs.sh` in subsequent pre-merge shells. Never reconstruct
-missing launch files.
+Wait on the bootstrap session alone. If retries and cleanup end without a result, report its session ID and unconfirmed exit.
+Only that session can settle bootstrap. On nonzero exit, stop with the printed stage and status.
+Exit 73 means scratch is busy or its owner is unknown. Preserve the existing attempt. Helper exit 75 is a retryable read failure.
+On first initialization, read `<<RUN_DIR>>/context.json`. If already initialized, source `inputs.sh` and refresh context below.
+Read the full review either way. Guard and source `inputs.sh` in each pre-merge shell. Never reconstruct launch files.
 
 ```bash
 test -f "<<RUN_DIR>>/inputs.sh" || {

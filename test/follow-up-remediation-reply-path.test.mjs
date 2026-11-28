@@ -532,6 +532,14 @@ test('retryGithubAuthPushOnce retries transient reminted push failures only with
   assert.match(terminalResult.error, /\[REDACTED_PATH\]/);
 });
 
+function authRecoveryScopeGit(args) {
+  if (args.includes('rev-parse') || args.includes('merge-base')) return { stdout: 'a'.repeat(40) + '\n' };
+  if (args.includes('diff') || args.includes('log')) return { stdout: 'feature.txt\0' };
+  assert.ok(['check-ref-format', 'cat-file', 'update-ref', 'bundle'].some(command => args.includes(command)),
+    `unexpected Git command: ${args.join(' ')}`);
+  return { stdout: '' };
+}
+
 test('recoverable GitHub-auth retry routes unmapped worker identities through the canonical remediator class', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
   const hqRoot = path.join(rootDir, 'hq');
@@ -545,6 +553,7 @@ test('recoverable GitHub-auth retry routes unmapped worker identities through th
     ...claimed.job,
     branch: 'clio-authblock-rescue',
     headSha: '1111111111111111111111111111111111111111',
+    revisionRef: '1111111111111111111111111111111111111111',
   };
   writeFileSync(claimed.jobPath, `${JSON.stringify(job, null, 2)}\n`, 'utf8');
 
@@ -613,12 +622,13 @@ test('recoverable GitHub-auth retry routes unmapped worker identities through th
         },
         execFileImpl: async (command, args, options = {}) => {
           execCalls.push({ command, args, options });
+          if (command === 'git') return authRecoveryScopeGit(args);
           return { stdout: '', stderr: '' };
         },
         log: { warn: () => {}, error: () => {} },
       });
 
-      assert.equal(result.action, 'completed');
+      assert.equal(result.action, 'completed', result.job?.operationalBlockerRecovery?.retry?.reason ?? result.reason);
       assert.equal(result.job.operationalBlockerRecovery.retry.pushed, true);
       assert.equal(result.job.operationalBlockerRecovery.retry.reason, 'push-succeeded');
     });
@@ -646,6 +656,7 @@ test('comment-only final round recovers GitHub auth and resumes without requesti
   const job = {
     ...claimed.job, finalRound: 'comment-only', branch: 'comment-only-auth-rescue',
     headSha: '1111111111111111111111111111111111111111',
+    revisionRef: '1111111111111111111111111111111111111111',
   };
   writeFileSync(claimed.jobPath, `${JSON.stringify(job, null, 2)}\n`, 'utf8');
   const workspaceDir = path.join(rootDir, 'data', 'follow-up-jobs', 'workspaces', job.jobId);
@@ -685,13 +696,14 @@ test('comment-only final round recovers GitHub auth and resumes without requesti
         isWorkerRunning: () => false,
         resolvePRLifecycleImpl: async () => null,
         requestReviewRereviewImpl: () => { throw new Error('final round must not re-review'); },
-        execFileImpl: async (command) => {
+        execFileImpl: async (command, args) => {
           execCalls.push(command);
+          if (command === 'git') return authRecoveryScopeGit(args);
           return { stdout: '', stderr: '' };
         },
         log: { warn: () => {}, error: () => {} },
       });
-      assert.equal(result.action, 'requeued');
+      assert.equal(result.action, 'requeued', result.job?.operationalBlockerRecovery?.retry?.reason ?? result.reason);
       assert.equal(result.reason, 'worker-killed-resume');
       assert.ok(execCalls.includes('bash'), 'recovery retried the push with refreshed auth');
     });

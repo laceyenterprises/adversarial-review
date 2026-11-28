@@ -389,7 +389,7 @@ async function exerciseCustodyRetry(t, failure) {
     git('switch', '-qd', rewriteBase);
     git('cherry-pick', originalTarget);
   }
-  const retained = commit('retained.txt');
+  const retained = commit('builder.txt', 'retained remediation');
   const ref = `refs/hammer/deferred/${launchRequestId}/${retained}`;
   const identity = { repo, prNumber, headSha: originalTarget };
   const dir = startDeferredSourceCustody({ env: { HAM_HQ_ROOT: f.root, HAM_REPO: repo,

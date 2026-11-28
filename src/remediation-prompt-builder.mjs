@@ -179,7 +179,7 @@ This PR has a settled Comment only verdict. Address or explicitly account for it
     LRQ_ID: replyContext.launchRequestId || '',
   }, { strict: true });
   return `## Remediation file scope
-Change only files in the original base-to-head PR diff, exact paths a review finding names, and existing repository-paired change fragments or generated docs. This applies to tests, CI repair, documentation, and self-found defects. Leave other files untouched and record the path and proposed work in the reply's \`followUps[]\` list.
+Change only files in the original base-to-head PR diff, exact paths a review finding names, and existing repository-paired change fragments or generated docs. This applies to tests, CI repair, documentation, and self-found defects. Leave other files untouched and record the path and proposed work in the reply's \`followUps[]\` list. If a reviewer finding explicitly asks for a spec / governance / runbook update and names its exact path, closing the drift IS the remediation.
 
 ${commentOnlyFinal ? `${finalRoundRules}\n\n` : ''}${interpolatedTemplate}
 

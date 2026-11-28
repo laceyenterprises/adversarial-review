@@ -28,8 +28,8 @@ function fixture(t) {
   writeFileSync(controller, JSON.stringify({ state: 'running', startedAt: new Date().toISOString(),
     controllerPid: process.pid, token: env.HAM_CONTROLLER_TOKEN }));
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, timeout: 10000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const commit = (cwd, file) => {
-    writeFileSync(join(cwd, file), `${file}\n`);
+  const commit = (cwd, file, contents = file) => {
+    writeFileSync(join(cwd, file), `${contents}\n`);
     git(cwd, 'add', file);
     git(cwd, 'commit', '-qm', file);
     return git(cwd, 'rev-parse', 'HEAD');
@@ -360,8 +360,8 @@ for (const conflict of [false, true]) {
 
 test('LAC-2252: a pre-mutation fallback cannot repin after the source moves', t => {
   const f = fixture(t);
-  f.commit(f.closer, 'first-local-edit');
-  const candidate = f.commit(f.closer, 'second-local-edit');
+  f.commit(f.closer, 'original', 'first local edit');
+  const candidate = f.commit(f.closer, 'original', 'second local edit');
   const fallback = output(f.api());
   assert.equal(fallback.route, 'git-fallback');
   const moved = f.advance();
@@ -378,7 +378,7 @@ test('LAC-2252: a pre-mutation fallback cannot repin after the source moves', t 
 
 test('LAC-2252: the physical lease refuses movement after the direct publisher verifies the source', t => {
   const f = fixture(t);
-  const candidate = f.commit(f.closer, 'local-edit');
+  const candidate = f.commit(f.closer, 'original', 'local edit');
   const moved = f.commit(f.author, 'late-author-edit');
   const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   writeFileSync(join(f.bin, 'git'), `#!${process.execPath}

@@ -13,6 +13,9 @@ validation to the native Agent OS PR-update publisher.
 A `remediation-scope-exceeded` refusal records the paths in `followUps[]`.
 Remediation replies can use the same optional field to report deferred work.
 
+Ended-round recovery treats a missing review body in older job records as
+an empty review. The original diff and repository-paired path rules still apply.
+
 ## Verification
 
 Synthetic publisher tests cover in-scope publication, refusal with an unchanged

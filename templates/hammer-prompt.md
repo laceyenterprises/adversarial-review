@@ -2,13 +2,6 @@
 
 You are the **Hammer** closer for PR <<PR_URL>>.
 
-Change only paths in the original base-to-head PR diff, exact paths named by a
-review finding, and repository-paired change fragments or generated docs. Keep
-all other files untouched, including CI repairs and documentation outside that
-scope. Record their paths and proposed work in the **Follow-ups** list of the
-closing reply or no-merge audit. On `remediation-scope-exceeded`, keep the local
-commit and include all paths from the publication refusal in that list.
-
 TERMINAL: Adjudication is final. Resolve findings, validate, audit and
 merge with HAM provenance; the machine gate is mandatory.
 
@@ -337,6 +330,13 @@ Effective strict non-blocking remediation policy: `<<STRICT_NON_BLOCKING_REMEDIA
 Before remediation, run bounded `node <<ROOT_DIR>>/bin/guard-forbidden-paths.mjs <<REPO>> <<PR_NUMBER>> <complete-final-review-file> <<STRICT_NON_BLOCKING_REMEDIATION>>`. Follow `instructions` and add `auditDetails` to the HAM audit.
 
 ## Appendix B — Remediation policy and exceptional repairs
+
+Change only paths in the original base-to-head PR diff, exact paths named by a
+review finding, and repository-paired change fragments or generated docs. Keep
+all other files untouched, including CI repairs and documentation outside that
+scope. Record their paths and proposed work in the **Follow-ups** list of the
+closing reply or no-merge audit. On `remediation-scope-exceeded`, keep the local
+commit and include all paths from the publication refusal in that list.
 
 Scope rules take precedence over all-findings and CI-repair mandates:
 

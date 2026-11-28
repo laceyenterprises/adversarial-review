@@ -49,7 +49,9 @@ exit ${brokerFails ? 75 : 0}
         if (failDiff) throw new Error('missing commit object');
         return { stdout: paths };
       }
-      if (command === 'git' && argv.includes('merge-base')) return { stdout: '' };
+      if (command === 'git' && (argv.includes('rev-parse') || argv.includes('merge-base'))) return { stdout: 'c'.repeat(40) };
+      if (command === 'git' && argv.includes('check-ref-format')) return { stdout: '' };
+      if (command === 'git' && argv.includes('diff')) return { stdout: paths };
       if (command === 'gh') {
         const read = headReads.length ? headReads.shift() : observedHead;
         if (read instanceof Error) throw read;
@@ -313,7 +315,9 @@ test('WFDRIFT-01: daemon persists update proof and resumes verification on the n
       return { triggered: true, status: 'pending' };
     },
     execFileImpl: async (command, argv, options) => {
-      if (command === 'git' && !argv.includes('log')) return { stdout: '' };
+      if (command === 'git' && ['cat-file', 'update-ref', 'bundle'].some(subcommand => argv.includes(subcommand))) {
+        return { stdout: '' };
+      }
       if (command === 'gh' && calls.filter((call) => call.type === 'gh').length > 0) {
         const persisted = JSON.parse(readFileSync(claimed.jobPath, 'utf8'));
         assert.equal(persisted.operationalBlockerRecovery.retry.pendingNativePublication.headSha, fixedHead);
@@ -538,7 +542,7 @@ test('WFDRIFT-01: reconcile preserves bundle, final-round suppression and the 2/
   const headAfter = git(['rev-parse', 'HEAD']);
   const f = fixture(t, { headBefore, headAfter });
   let retryRequests = 0;
-  const job = { repo: 'laceyenterprises/repo', prNumber: 42, jobId: 'fixture-job', branch: 'feature',
+  const job = { repo: 'laceyenterprises/repo', prNumber: 42, jobId: 'fixture-job', branch: 'feature', baseBranch: 'main',
     revisionRef: headBefore, changedPaths: ['base.txt'], finalRound: 'comment-only',
     remediationPlan: { currentRound: 2, maxRounds: 2 } };
   const result = await recoverGithubAuthOperationalBlocker({

@@ -61,7 +61,8 @@ const fakeGh = `#!/bin/sh
 case "$2" in */pulls/42) ;; *) exit 97 ;; esac
 if [ -s "$FIXTURE_LIVE_HEAD" ]; then sha=$(cat "$FIXTURE_LIVE_HEAD")
 else sha=$(git --git-dir="$FIXTURE_ORIGIN" rev-parse refs/heads/feature) || exit 1; fi
-printf '{"head":{"ref":"feature","sha":"%s"}}\\n' "$sha"
+base=$(git --git-dir="$FIXTURE_ORIGIN" rev-parse refs/heads/main) || exit 1
+printf '{"head":{"ref":"feature","sha":"%s"},"base":{"ref":"main","sha":"%s"}}\\n' "$sha" "$base"
 `;
 
 function custodyFixture(t) {

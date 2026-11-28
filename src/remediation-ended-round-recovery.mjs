@@ -140,7 +140,7 @@ export async function recoverEndedRemediationRound({ execFileImpl = execAsync,
             branch: job.branch, repo, prNumber, execFileImpl: boundedExec,
             env: publicationEnv, reviewerRole: job.reviewerRole, reviewerModel: job.reviewerModel,
             expectedCandidate: retained.commitSha,
-            readFindingPaths: () => findingNamedPaths(job.reviewBody),
+            readFindingPaths: () => findingNamedPaths(job.reviewBody ?? ''),
             workerClass: job.remediationWorker?.workerClass || job.remediationPlan?.rounds?.at(-1)?.workerClass });
           revisionRef = result.headSha;
         } catch (error) {

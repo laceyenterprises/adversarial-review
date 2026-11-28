@@ -27,7 +27,8 @@ export function publicationPushDiagnostic(error, { credentialRetried = false, se
   let stderr = String(error.stderr || '');
   for (const secret of secrets.filter(Boolean)) stderr = stderr.replaceAll(secret, '[REDACTED_CREDENTIAL]');
   const reportedStatus = error.status ?? error.statusCode;
-  let httpStatus = Number.isInteger(reportedStatus) ? reportedStatus : undefined;
+  let httpStatus = Number.isInteger(reportedStatus) && reportedStatus >= 400 && reportedStatus <= 599
+    ? reportedStatus : undefined;
   if (httpStatus === undefined) {
     for (const match of stderr.matchAll(HTTP_STATUS)) httpStatus = Number(match[1]);
   }
@@ -56,7 +57,7 @@ export function normalizePublicationPushDiagnostic(value) {
   };
 }
 
-export function publicationPushDiagnosticText({ pushExitCode, httpStatus, githubMessage, credentialRetried, stderrTail }) {
+export function publicationPushDiagnosticText({ pushExitCode, httpStatus, githubMessage, credentialRetried, stderrTail } = {}) {
   return [pushExitCode && `Guarded push exit code ${pushExitCode}.`, httpStatus && `GitHub HTTP ${httpStatus}.`,
     githubMessage,
     credentialRetried && 'The guarded push retried with a fresh credential.',

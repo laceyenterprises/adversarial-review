@@ -96,6 +96,47 @@ test('policy and evidence refusals keep their terminal and deferral exits', () =
   assert.equal(editPlanExitCode(checkHammerEditPlan(review, ci)), 0);
 });
 
+test('LAC-2452: the review source citation grants no author-line coverage', () => {
+  const file = 'platform/session-ledger/tests/test_worker_run_reconcile_queries.py';
+  const source = 'platform/session-ledger/src/session_ledger/worker_run_reconcile_queries.py';
+  // Agent OS #11682, review 6096597585.
+  const lines = `\`149-167\`; source \`${source}:286-291\``;
+  const candidate = value => ({ ...review, state: 'COMMENTED', body: `## Blocking issues
+- None.
+## Non-blocking issues
+- **Postgres latest-run ordering untested by default**
+  - **File:** \`${file}\`
+  - **Lines:** ${value}
+  - **Problem:** The default test covers SQLite only.
+## Verdict
+Comment only
+` });
+  const check = (value, path, startLine, endLine) => checkHammerEditPlan(candidate(value), {
+    kind: 'non-blocking', findingNumber: 1, reviewedHead: review.commit_id,
+    editKind: 'author-lines', path, startLine, endLine,
+  }, { strictNonBlockingRemediation: true });
+
+  for (const value of ['149-167', lines]) {
+    assert.deepEqual(check(value, file, 149, 167),
+      { action: 'allow', reason: 'finding-authorizes-planned-region' });
+  }
+  for (const [value, path, startLine, endLine] of [
+    [lines, source, 286, 291],
+    [lines, file, 286, 291],
+    [`${lines}; ${source}:286-291`, source, 286, 291],
+  ]) {
+    const result = check(value, path, startLine, endLine);
+    assert.equal(result.action, 'correct');
+    assert.equal(result.reason, 'not-covered-by-cited-finding');
+  }
+  for (const value of [`source \`${source}:286-291\``, `unknown; source \`${source}:286-291\``,
+    `149-167; source \`../${source}:286-291\``]) {
+    assert.match(check(value, file, 149, 167).reason, /^finding-lines-unreadable:/);
+  }
+  assert.deepEqual(check(`167-149; source \`${source}:286-291\``, file, 149, 167),
+    { action: 'stop', reason: 'finding-lines-invalid' });
+});
+
 test('non-blocking in-place plans correct to additive without granting in-place permission', async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'hameditplan-non-blocking-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));

@@ -191,6 +191,11 @@ export function repairReservationOwnsPr(epoch, headSha) {
     && (!epoch.publicationHead || epoch.publicationHead.toLowerCase() !== headSha?.toLowerCase()));
 }
 
+export function repairEpochMatchesFinalPublication(epoch, publication, headSha) {
+  return Boolean(publication?.launchRequestId && publication.launchRequestId === epoch?.publicationLaunch
+    && sameIdentity(publication.headSha, headSha) && sameIdentity(epoch.publicationHead, headSha));
+}
+
 // At the base head, only a positively identified terminal launch and its
 // complete retry chain can retire custody. A moved head binds with publication
 // proof, or retires after a successful negative read and terminal owner proof.

@@ -2,7 +2,7 @@ import { CLOSURE_RECOVERY_DEADLINE_MS } from './ama/closure-owner-expiry.mjs';
 import { isHammerOwnedHead } from './hammer-head-ownership.mjs';
 import { isRemediationRoundBudgetSpent, remediationBudgetHandoffAllowed } from './remediation-round-recovery.mjs';
 import { rollupInfrastructureOnly, rollupInfrastructureEvidencePending } from './ci-infrastructure.mjs';
-import { repairOperatorHoldReason, repairOwnerOperatorAction } from './repair-epochs.mjs';
+import { repairEpochMatchesFinalPublication, repairOperatorHoldReason, repairOwnerOperatorAction } from './repair-epochs.mjs';
 // ── NXA-02: one shared next action per open PR ───────────────────────────────
 //
 // `nextAction(snapshot)` is pure and total. It reads one frozen NXA-01 pass
@@ -200,7 +200,8 @@ function remediationFacts(remediation) {
     jobCreatedMs: timeMs(job?.createdAt),
     jobDeadlineMs: timeMs(job?.deadlineAt ?? job?.heartbeatDeadlineAt),
     disputeHandoff: remediation.state === 'complete' ? plain(value.disputeHandoff) : null,
-    finalPush: finalPush && finalPush.suppressed === true ? { headSha: text(finalPush.headSha) || null } : null,
+    finalPush: finalPush && finalPush.suppressed === true
+      ? { headSha: text(finalPush.headSha) || null, launchRequestId: text(finalPush.launchRequestId) || null } : null,
   };
 }
 
@@ -417,8 +418,10 @@ function selectRow(facts, options = {}) {
   // Repair reservation is durable branch custody while synchronous provision
   // or publication is in flight. It reuses remediation's owner and never
   // grants review/merge eligibility. Explicit holds and live owners win above.
-  if (progress?.repairEpoch?.id && !progress.repairEpoch.reviewHead && !progress.repairEpoch.terminalAt) {
-    const repairHold = repairOperatorHoldReason(progress.repairEpoch);
+  const repairEpoch = progress?.repairEpoch;
+  const completedRepairPublication = repairEpochMatchesFinalPublication(repairEpoch, remediation.finalPush, head);
+  if (repairEpoch?.id && !repairEpoch.reviewHead && !repairEpoch.terminalAt) {
+    const repairHold = repairOperatorHoldReason(repairEpoch);
     if (repairHold) {
       // REPAIROWNERSCOPE-02: an overdue owner hold names the operator action.
       const ownerAction = repairHold === 'repair-owner-unproven' ? repairOwnerOperatorAction(progress.repairEpoch) : null;
@@ -427,7 +430,7 @@ function selectRow(facts, options = {}) {
         refs: [`repair-epoch:${progress.repairEpoch.id}`, ...(ownerAction ? [`operator-action:${ownerAction.action}`,
           `repair-owner-scope:${ownerAction.project || 'unrecorded'}`] : [])] };
     }
-    return { row: 'R03-live-owner', action: 'remediate', actor: 'remediator',
+    if (!completedRepairPublication) return { row: 'R03-live-owner', action: 'remediate', actor: 'remediator',
       reason: 'repair-in-place-owned', deadlineKind: 'liveDispatched',
       extraAnchorMs: [timeMs(progress.repairEpoch.reservedAt)], queue: 'owned',
       refs: [`repair-epoch:${progress.repairEpoch.id}`] };

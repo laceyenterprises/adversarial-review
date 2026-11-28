@@ -571,6 +571,7 @@ export async function load(url, context, nextLoad) {
       export function findFinalRoundJobForProvenPush() { return null; }
       export function findCommentOnlyFinalRoundPushJob() { return null; }
       export function findFinalRemediationPushJob() { return null; }
+      export function finalFixAllPublication() { return null; }
       export function proveCommentOnlyFinalRoundHead() { return false; }
       export function suppressFinalRoundFollowUp() { return false; }
       export function withheldHeadRecoveryCandidates(root, options) { return options.prNumber === 101 ? [{ job: { completion: {} } }] : []; }
@@ -5825,6 +5826,7 @@ for (const initialStatus of ['posted', 'pending', 'pending-upstream', 'ci-blocke
     const repairEpoch = initialStatus.startsWith('repair-epoch');
     const queuedRepair = initialStatus === 'repair-epoch-queued';
     const settlingRepair = initialStatus === 'repair-epoch-settling';
+    const publishedRepair = initialStatus === 'repair-epoch-published';
     const repairId = 'repair-22a92295-e0ce-44c9-a369-ba6b1829384c';
     const reviewed = '1'.repeat(40), pushed = '2'.repeat(40);
     const delivered = ['spent-review-only', 'spent-review-wait'].includes(initialStatus) ? pushed : reviewed;
@@ -5845,7 +5847,8 @@ for (const initialStatus of ['posted', 'pending', 'pending-upstream', 'ci-blocke
               branchProtection: { requiredContexts: [] },
               statusCheckRollup: [{ __typename: 'CheckRun', name: 'unit',
                 status: green ? 'COMPLETED' : 'IN_PROGRESS', conclusion: green ? 'SUCCESS' : null }] },
-            now: () => Date.parse(globalThis.finalRoundCompletedAt) + (${JSON.stringify(initialStatus)} === 'expired-hammer-handoff' ? 360000 : 60000),
+            now: () => Date.parse(globalThis.finalRoundCompletedAt) + (${publishedRepair} ? 3600000
+              : ${JSON.stringify(initialStatus)} === 'expired-hammer-handoff' ? 360000 : 60000),
             loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true }), getOrchestrationMode: () => 'native' }),
             resolveAmaHammerDispatchModeImpl: () => 'inline',
             fetchLatestHeadReviewBodiesImpl: async () => [${JSON.stringify(body)}],
@@ -5858,6 +5861,7 @@ for (const initialStatus of ['posted', 'pending', 'pending-upstream', 'ci-blocke
               assert.equal(green, true, 'pending CI stays in the existing wait');
               assert.equal(args.dispatchContext.targetRemediationSha, '${pushed}');
               assert.equal(args.reviewState.headSha, '${delivered}');
+              if (${publishedRepair}) assert.equal(args.sharedNextAction.decision.reason, 'suppressed-final-push');
               globalThis.finalRoundClosureAdmissions = (globalThis.finalRoundClosureAdmissions || 0) + 1;
               return { dispatched: true, launchRequestId: 'synthetic-closer' };
             }, logger: { log() {}, warn() {} },
@@ -5869,12 +5873,19 @@ for (const initialStatus of ['posted', 'pending', 'pending-upstream', 'ci-blocke
         }`;
       runFinalRoundOwnerFixture(tmp, { liveHead: pushed, postedSource, repairEpoch, afterFirstPoll: `
         const { mkdirSync, writeFileSync } = await import('node:fs');
-        const completedAt = new Date(Date.now() - (['expired-hammer-handoff', 'expired-ci-handoff'].includes('${initialStatus}') ? 3600000 : 0)).toISOString();
+        const completedAt = new Date(Date.now() - (${publishedRepair} || ['expired-hammer-handoff', 'expired-ci-handoff'].includes('${initialStatus}') ? 3600000 : 0)).toISOString();
         globalThis.finalRoundCompletedAt = completedAt;
         if (${repairEpoch}) globalThis.finalRoundRepairEpoch = {
           id: '${repairId}', baseHead: '${reviewed}', publicationHead: '${pushed}', reviewHead: ${queuedRepair ? `'${pushed}'` : 'null'},
           ownerState: 'terminal', ownerLaunch: 'fixture-final-worker', publicationLaunch: 'fixture-final-worker',
         };
+        if (${publishedRepair}) {
+          const capDir = ${JSON.stringify(path.join(tmp, 'data', 'follow-up-jobs', 'hammer-retry-cap'))};
+          mkdirSync(capDir, { recursive: true });
+          writeFileSync(capDir + '/example__project-pr-101.json', JSON.stringify({
+            repo: 'example/project', prNumber: 101, repairEpochs: [globalThis.finalRoundRepairEpoch],
+          }));
+        }
         const dir = ${JSON.stringify(path.join(tmp, 'data', 'follow-up-jobs', 'completed'))};
         mkdirSync(dir, { recursive: true });
         const jobId = 'example__project-pr-101-final';
@@ -5884,9 +5895,14 @@ for (const initialStatus of ['posted', 'pending', 'pending-upstream', 'ci-blocke
           remediationPlan: { currentRound: 2, maxRounds: 2 },
           ...(${repairEpoch} ? { finalRound: null, nonBlockingOnly: true,
             closureHandoff: { reason: 'final-fix-all', headSha: '${reviewed}' } } : {}),
+          ...(${publishedRepair} ? { kind: 'adversarial-review-follow-up',
+            remediationWorker: { state: 'completed', launchRequestId: 'fixture-final-worker', dispatchId: 'fixture-dispatch' },
+            remediationPlan: { currentRound: 2, maxRounds: 2, rounds: [
+              { round: 2, state: 'completed', startHeadSha: '${reviewed}', resultingHeadSha: '${pushed}' },
+            ] } } : {}),
           completion: { finalRemediationPush: !['spent-review-only', 'spent-review-wait'].includes('${initialStatus}'), workerPushedHeadSha: '${pushed}',
             ...(${repairEpoch} ? { finalRoundOutcome: { completed: true, push: 'replayed-onto-base' },
-              workerPushProof: { method: 'git-cherry-replay', workerCommits: 1, producedAttestationId: 'fixture-produced' } } : {}) },
+              workerPushProof: { method: 'git-cherry-replay', workerCommits: 1, reviewedCommitsReplayed: 1, producedAttestationId: 'fixture-produced' } } : {}) },
           reReview: { requested: false, suppressed: ${repairEpoch} || ['expired-hammer-handoff', 'expired-ci-handoff', 'satisfied-ci-handoff', 'spent-review-only'].includes('${initialStatus}') ? 'shared-next-action' : 'comment-only-final-round', nextAction: {
             action: '${initialStatus}' === 'expired-hammer-handoff' ? 'hammer' : 'wait-for-CI',
             actor: '${initialStatus}' === 'expired-hammer-handoff' ? 'hammer' : 'ci',

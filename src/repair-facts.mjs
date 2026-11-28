@@ -1,11 +1,12 @@
 import { readHammerRetryCapLedger } from './ama/hammer-retry-cap.mjs';
 import { repairCause, repairOperatorHoldReason, REPAIR_EPOCH_CAP } from './repair-epochs.mjs';
-import { resolveFirstPassReviewBudgetSuppression } from './first-pass-review-suppression.mjs';
+import { isExactHeadReviewRecoveryRequested, resolveFirstPassReviewBudgetSuppression } from './first-pass-review-suppression.mjs';
 import {
   BUDGET_EXHAUSTED_CLOSURE_REASON, isBudgetExhaustedReviewSuppression, resolveMaxRemediationRounds,
 } from './hamclose-review-admission.mjs';
 import { resolveRoundBudgetForJob, summarizePRRemediationLedger } from './follow-up-jobs.mjs';
 import { countCompletedReviewerRereviewRounds, wasBudgetExhaustedByUnpublishedCloserRounds } from './review-ceiling-metrics.mjs';
+import { finalFixAllPublication, findFinalRemediationPushJob } from './comment-only-final-round.mjs';
 
 export function automaticRemediationBudgetExhausted(rootDir, identity) {
   const ledger = summarizePRRemediationLedger(rootDir, identity);
@@ -36,8 +37,12 @@ export function readRepairFacts({ rootDir, db, repo, prNumber, headSha, row, con
   }
   const epochs = ledger?.repairEpochs || [];
   const pending = epochs.findLast(epoch => !epoch.reviewHead && !epoch.terminalAt);
+  const reviewedHead = row?.reviewer_head_sha;
+  const finalFixAll = reviewedHead && reviewedHead !== headSha && !isExactHeadReviewRecoveryRequested(row)
+    ? finalFixAllPublication(findFinalRemediationPushJob(rootDir, { repo, prNumber, headSha }), reviewedHead)
+    : null;
   return { cause: repairCause({ ledger, row: repairRow, cycleExhausted, conflicting }),
-    epochCap: REPAIR_EPOCH_CAP, epochs, operatorHold: repairOperatorHoldReason(pending), refundedSpend: {
+    epochCap: REPAIR_EPOCH_CAP, epochs, operatorHold: repairOperatorHoldReason(pending), finalFixAll, refundedSpend: {
       closer: Object.values(ledger?.selfErrorRefunds || {})
         .reduce((sum, launches) => sum + (Array.isArray(launches) ? launches.length : 0), 0),
       review: Object.values(ledger?.reviewHarnessRefunds || {}).filter(receipt =>

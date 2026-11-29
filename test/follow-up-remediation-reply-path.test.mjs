@@ -177,6 +177,19 @@ test('buildRemediationPrompt instructs workers to use only the HQ reply path and
   }
 });
 
+test('buildRemediationPrompt includes file scope once for staged and custom templates', () => {
+  for (const template of [undefined, 'Custom remediation instructions.']) {
+    const prompt = buildRemediationPrompt(makeJob(), {
+      template,
+      remediationReplyPath: '/tmp/hq/dispatch/remediation-replies/lrq_428/remediation-reply.json',
+      hqRoot: '/tmp/hq',
+      launchRequestId: 'lrq_428',
+    });
+    assert.equal([...prompt.matchAll(/^## Remediation file scope$/gmu)].length, 1);
+    assert.match(prompt, /original base-to-head PR diff/u);
+  }
+});
+
 test('prepareHqReplyLandingPad creates the canonical HQ directory', () => {
   const hqRoot = mkdtempSync(path.join(tmpdir(), 'adversarial-review-hq-'));
   const landingPad = prepareHqReplyLandingPad({

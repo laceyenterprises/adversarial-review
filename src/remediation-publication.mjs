@@ -144,7 +144,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
       } catch (error) { throw publicationAuthError(error); }
       if (!advertised.split(/\r?\n/u).includes(`${expectedRemoteSha}\t${remoteRef}`)) throw staleLease();
       try {
-        await gitRead(['fetch', '--no-recurse-submodules', '--no-tags', '--refmap=', readRemoteUrl, remoteRef], 16 * 1024 * 1024);
+        await gitRead(['fetch', '--no-recurse-submodules', '--no-tags', '--refmap=', readRemoteUrl, remoteRef], 16 * 1024 * 1024, true);
       } catch (error) { throw publicationAuthError(error); }
       if (await git(['rev-parse', '--verify', 'FETCH_HEAD^{commit}']) !== expectedRemoteSha) throw staleLease();
     }

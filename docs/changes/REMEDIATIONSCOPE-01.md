@@ -19,10 +19,15 @@ directory. Follow the target repository's authoring convention. In this
 repository, new repository-level notes go in `docs/changes/`.
 
 If a replacement lease commit is missing locally, the guarded publisher fetches
-the advertised PR branch and verifies the fetched tip against the exact lease.
+the advertised PR branch within a shared timeout budget for transient retries
+and verifies the fetched tip against the exact lease.
 
 Ended-round recovery treats a missing review body in older job records as
-an empty review. The original diff and repository-paired path rules still apply.
+an empty review. The shared finding parser also accepts null or missing review
+bodies. The original diff and repository-paired path rules still apply.
+
+Worker prompts use the scope section from their stage template when present.
+The outcome comment includes refusal paths and worker follow-ups together.
 
 ## Verification
 

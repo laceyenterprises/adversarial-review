@@ -996,7 +996,11 @@ function buildRemediationOutcomeCommentBody({
     }
   }
 
-  const followUps = formatRedactedBulletList(reply?.followUps ?? failure?.followUps, '');
+  const followUpPaths = new Set([
+    ...(Array.isArray(failure?.followUps) ? failure.followUps : []),
+    ...(Array.isArray(reply?.followUps) ? reply.followUps : []),
+  ]);
+  const followUps = formatRedactedBulletList([...followUpPaths], '');
   if (followUps) lines.push('', '## Follow-ups', '', followUps);
 
   // Surface the actual rereview outcome (not just the worker's request bit)

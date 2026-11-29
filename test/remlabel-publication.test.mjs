@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publishRemediation } from '../src/remediation-publication.mjs';
-import { readRemediationJobFindingPaths } from '../src/remediation-scope.mjs';
+import { findingNamedPaths, readRemediationJobFindingPaths } from '../src/remediation-scope.mjs';
+import { buildRemediationOutcomeCommentBody } from '../src/adapters/comms/github-pr-comments/pr-comments.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { matchesPublicationFailureAttempt, settlePublicationHandoff } from '../src/remediation-publication-refusal.mjs';
 import { preserveUnpushedCommit } from '../src/github-auth-recovery.mjs';
@@ -167,17 +168,33 @@ test('native scope companion accepts only exact-head findings from the reviewer'
 `;
   const review = { author: { login: 'lacey-claude-reviewer' }, commit: { oid: f.previousHead },
     state: 'CHANGES_REQUESTED', body };
+  const emptyApproval = { ...review, author: { login: 'gemini-reviewer-lacey' }, state: 'APPROVED', body: null };
   const check = reviews => spawnSync(process.execPath, [
     new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname, base, f.previousHead, candidate,
   ], { cwd: f.work, env, input: JSON.stringify(reviews), encoding: 'utf8' });
-  for (const reviews of [[], [{ ...review, commit: { oid: base } }],
+  for (const reviews of [[], [emptyApproval], [{ ...review, commit: { oid: base } }],
     [{ ...review, author: { login: 'unrelated-fixture' } }]]) {
     const result = check(reviews);
     assert.equal(result.status, 3, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-scope-exceeded', followUps: ['sample-test.txt'] });
   }
-  const accepted = check([review]);
+  const accepted = check([emptyApproval, review]);
   assert.equal(accepted.status, 0, accepted.stderr);
+  assert.deepEqual([null, undefined, body].flatMap(findingNamedPaths), ['sample-test.txt']);
+});
+
+test('publication outcome renders refused paths alongside worker follow-ups', () => {
+  for (const followUps of [[], ['outside.txt', 'deferred.txt']]) {
+    const comment = buildRemediationOutcomeCommentBody({
+      action: 'failed',
+      job: { jobId: 'fixture' },
+      reply: { followUps },
+      failure: { code: 'remediation-scope-exceeded', followUps: ['outside.txt'] },
+    });
+    assert.match(comment, /^## Follow-ups\n\n- outside\.txt$/mu);
+    assert.equal([...comment.matchAll(/^- outside\.txt$/gmu)].length, 1);
+    if (followUps.length) assert.match(comment, /^- deferred\.txt$/mu);
+  }
 });
 
 test('remediation publishes in-scope edits with root and nested change fragments and a generated index', async t => {
@@ -225,17 +242,25 @@ for (const movement of ['none', 'before advertisement', 'during fetch']) {
     f.git('commit', '-am', 'Remediate feature');
     const candidate = f.git('rev-parse', 'HEAD');
     const remoteRef = 'refs/heads/topic';
+    const fetchTimeouts = [];
     const result = publishRemediation({ ...f.publish, expectedRemoteSha,
       execFileImpl: async (command, args, options) => {
         if (args[3] === 'fetch' && !args.at(-1).includes('refs/remotes/origin/main')) {
           assert.equal(args.at(-1), remoteRef);
+          fetchTimeouts.push(options.timeout);
+          if (movement === 'none' && fetchTimeouts.length === 1) {
+            throw Object.assign(new Error('TLS handshake timed out'), { code: 'ETIMEDOUT' });
+          }
           if (movement === 'during fetch') liveHead = advance('Second peer commit');
         }
         if (args[3] === 'push') assert.equal(movement, 'none');
         return execAsync(command, args, options);
       } });
-    if (movement === 'none') assert.equal((await result).headSha, candidate);
-    else await assert.rejects(result, { code: 'remediation-publication-stale-lease' });
+    if (movement === 'none') {
+      assert.equal((await result).headSha, candidate);
+      assert.equal(fetchTimeouts.length, 2);
+      assert.ok(fetchTimeouts[1] < fetchTimeouts[0], 'retry must use the remaining fetch budget');
+    } else await assert.rejects(result, { code: 'remediation-publication-stale-lease' });
     assert.equal(f.git('ls-remote', 'origin', remoteRef).split('\t')[0], movement === 'none' ? candidate : liveHead);
   });
 }

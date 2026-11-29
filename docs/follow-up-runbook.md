@@ -451,8 +451,9 @@ Before a push, the publisher compares outgoing paths with the original PR
 diff, the job's recorded finding citations, and repository-paired companions.
 Replacing a stale remote lease keeps the previous-head scope. A
 `remediation-scope-exceeded` sidecar lists the refused paths in `followUps`.
-Reconciliation records those paths on the failed job after worker exit. Report
-other deferred work in the reply's `followUps[]` field.
+Reconciliation records those paths on the failed job after worker exit. The
+outcome comment includes both refused paths and deferred work from the reply's
+`followUps[]` field, listing refused paths first.
 
 For this repository, ARFINALCHECK-01 supplements worker-selected focused tests
 at the guarded publication boundary. The full merge-base-to-candidate PR diff

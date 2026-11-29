@@ -24,7 +24,8 @@ export function neutralizeClosingKeywords(text, { selfPrNumber, repo } = {}) {
 export function buildMergeCommitBody({ prTitle = '', prBody = '', trailers = '', selfPrNumber, repo, publicCoauthors }) {
   if (!String(prTitle ?? '').trim()) throw new Error('merge-title-missing');
   const title = neutralizeClosingKeywords(prTitle, { selfPrNumber, repo });
-  const message = filterPublicCoauthors([prBody, trailers].filter(Boolean).join('\n\n'), publicCoauthors);
+  const message = [prBody, trailers].filter(Boolean)
+    .map(part => filterPublicCoauthors(String(part), publicCoauthors)).filter(Boolean).join('\n\n');
   const body = neutralizeClosingKeywords(message, { selfPrNumber, repo });
   return { text: body.text, subject: `${title.text} (#${selfPrNumber})`, rewrites: [...title.rewrites, ...body.rewrites] };
 }

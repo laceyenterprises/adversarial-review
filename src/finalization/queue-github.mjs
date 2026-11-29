@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { buildAllowlistedGhEnv } from '../gh-cli.mjs';
 import { isGhAuthFailure } from '../github-auth-error.mjs';
+import { filterGitHubBody } from '../github-outbound-body.mjs';
 import { meteredExecFile } from '../metered-gh.mjs';
 import { withGitHubBudgetScope } from '../rate-limit-throttle.mjs';
 import { fetchReviewerTokenFromBroker, resolveWatcherGhBrokerRole } from '../reviewer-broker-refresh.mjs';
@@ -89,20 +90,22 @@ export function createQueueGitHub({ env = process.env, mint = fetchReviewerToken
         if (mergedAtRevision(pr)) return alreadyMerged();
         const message = buildMergeCommitBody({ repo, selfPrNumber: prNumber, prTitle: pr.title,
           prBody: pr.body, trailers: 'Closed-By: merge-agent', publicCoauthors });
+        const body = filterGitHubBody(message.text, { repo, reviewerHeadSha: revisionRef });
         if (remaining() <= 0) return { ok: false, reason: 'adapter-unavailable' };
         mutationStarted = true;
         const { stdout } = await withGitHubBudgetScope({ urgent: false }, () => meteredExecFile(execFileImpl, 'gh',
           ['api', '--hostname', 'github.com', '--method', 'PUT', `${path}/merge`, '-f', `sha=${revisionRef}`,
-            '-f', 'merge_method=squash', '-f', `commit_title=${message.subject}`, '-f', `commit_message=${message.text}`], {
+            '-f', 'merge_method=squash', '-f', `commit_title=${message.subject}`, '-f', `commit_message=${body}`], {
             env: childEnv(token), credentialEnv: { MERGE_AGENT_GH_TOKEN: token }, hammerToken: true,
             timeout: Math.max(1, remaining()), killSignal: 'SIGKILL', maxBuffer: 128 * 1024,
           }));
         const payload = JSON.parse(stdout);
         return payload.merged === true ? { ok: true, payload } : { ok: false, reason: 'merge-refused', payload };
       } catch {
+        if (!mutationStarted) return { ok: false, reason: 'adapter-unavailable' };
         // Resolve an already-merged response or a lost receipt only when
         // GitHub confirms the decided head within the original budget.
-        if (mutationStarted && remaining() > 0) {
+        if (remaining() > 0) {
           try { if (mergedAtRevision(await readPr(path))) return alreadyMerged(); }
           catch { /* The executor can still reconcile without a receipt. */ }
         }

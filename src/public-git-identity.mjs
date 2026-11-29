@@ -79,9 +79,53 @@ export function publicCoauthorIdentities(repo, get = getConfig) {
 
 export function filterPublicCoauthors(text, allowed) {
   if (!allowed) return text;
-  return text.replace(/^[ \t]*co-authored-by[ \t]*:([^\r\n]*)(?:\r?\n[ \t]+(?![ \t]*co-authored-by[ \t]*:)[^\r\n]*)*(?:\r?\n|$)/gim,
-    (line, value) => {
-      const match = /^([^<>]+) <([^<>]+)>$/.exec(value.trim());
-      return match && !/\r?\n.+/.test(line) && allowed.some(identity => sameIdentity(identity, match[1], match[2])) ? line : '';
-    });
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1].trim()) end--;
+  let start = end;
+  while (start > 0 && lines[start - 1].trim()) start--;
+
+  // Only a trailer paragraph can give indented text continuation semantics.
+  const coauthor = /^[ \t]*co-authored-by[ \t]*:([^\r\n]*)/i;
+  const trailer = /^[a-z0-9-]+[ \t]*:/i;
+  const isTrailer = line => trailer.test(line) || coauthor.test(line);
+  const fenceMarker = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/;
+  const hasTrailerFooter = start < end && isTrailer(lines[start])
+    && lines.slice(start, end).every(line => !fenceMarker.test(line) && (isTrailer(line) || /^[ \t]/.test(line)));
+  const closedFences = new Map();
+  let fence;
+  for (const [index, line] of lines.entries()) {
+    const marker = fenceMarker.exec(line);
+    if (!marker) continue;
+    const [, run, info] = marker;
+    if (!fence && (run[0] !== '`' || !info.includes('`'))) fence = { run, index };
+    else if (fence && run[0] === fence.run[0] && run.length >= fence.run.length && !info.trim()) {
+      closedFences.set(fence.index, index);
+      fence = null;
+    }
+  }
+  const result = [];
+  for (let index = 0; index < lines.length;) {
+    const close = closedFences.get(index);
+    if (close !== undefined) {
+      result.push(lines.slice(index, close + 1).join(''));
+      index = close + 1;
+      continue;
+    }
+    const line = lines[index++];
+    const match = coauthor.exec(line);
+    if (!match) {
+      result.push(line);
+      continue;
+    }
+    const next = index;
+    if (hasTrailerFooter && index > start) {
+      while (index < end && /^[ \t]/.test(lines[index]) && !isTrailer(lines[index])) index++;
+    }
+    const identity = /^([^<>]+) <([^<>]+)>$/.exec(match[1].trim());
+    if (index === next && identity && allowed.some(item => sameIdentity(item, identity[1], identity[2]))) {
+      result.push(line);
+    }
+  }
+  return result.join('');
 }

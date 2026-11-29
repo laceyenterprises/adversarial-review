@@ -1,4 +1,4 @@
-import { assertPublicPushIdentity, publicIdentityRefused } from './public-git-identity.mjs';
+import { assertPublicPushIdentity } from './public-git-identity.mjs';
 import { recordWorkspaceRewrite } from './branch-rewrite-receipt.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 // REMLABEL-01: the remediation publisher owns the final diff check and push.
@@ -80,10 +80,10 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   if (typeof previousHead === 'string') previousHead = previousHead.toLowerCase();
   if (typeof expectedRemoteSha === 'string') expectedRemoteSha = expectedRemoteSha.toLowerCase();
   if (typeof expectedCandidate === 'string') expectedCandidate = expectedCandidate.toLowerCase();
-  const unproven = () => Object.assign(new Error('Remediation publication requires the previous head, PR branch and exact remote lease.'), { code: 'remediation-publication-unproven' });
+  const unproven = () => Object.assign(new Error('Remediation publication requires the repository, previous head, PR branch and exact remote lease.'), { code: 'remediation-publication-unproven' });
   if (typeof baseBranch !== 'string' || !baseBranch.trim()
     || !SHA.test(previousHead || '') || !SHA.test(expectedRemoteSha || '')) throw unproven();
-  if (typeof repo !== 'string' || !repo.trim()) throw publicIdentityRefused('publication repository unavailable');
+  if (typeof repo !== 'string' || !repo.trim()) throw unproven();
   if (((typeof branch !== 'string' || !branch.trim()) && !prNumber)
     || (expectedCandidate && !SHA.test(expectedCandidate))) throw unproven();
   const git = async args => (await execFileImpl('git', ['--no-replace-objects', '-C', workspaceDir, ...args],
@@ -131,7 +131,14 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
       `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`], 16 * 1024 * 1024);
   } catch (error) { throw publicationAuthError(error); }
   const base = await git(['rev-parse', '--verify', `refs/remotes/origin/${baseBranch}^{commit}`]);
-  await assertPublicPushIdentity({ repo, head: candidate, previousHead: expectedRemoteSha, base, git });
+  try {
+    await assertPublicPushIdentity({ repo, head: candidate, previousHead: expectedRemoteSha, base, git });
+  } catch (error) {
+    if (error.code === 'public-identity-unavailable') {
+      error.code = 'remediation-publication-unproven';
+    }
+    throw error;
+  }
   const anchor = await git(['merge-base', base, previousHead]);
   const paths = (await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', anchor, previousHead]))
     .split('\0').filter(Boolean);

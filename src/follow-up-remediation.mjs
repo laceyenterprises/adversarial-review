@@ -1,3 +1,4 @@
+import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
 import { readPrTenure } from './pr-tenure.mjs';
 import { prepareRemediationBuilder, readRemediationBuilderEvidence, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
@@ -3410,7 +3411,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
             ok: false,
             push: {
               ok: false,
-              error: err?.message || String(err),
+              error: redactGithubAuthRecoveryDetail(err?.message || String(err)),
             },
             pushRollback: rollback,
             needsOperatorApproval: false,

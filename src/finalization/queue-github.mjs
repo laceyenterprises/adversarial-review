@@ -78,28 +78,36 @@ export function createQueueGitHub({ env = process.env, mint = fetchReviewerToken
       const deadline = performance.now() + timeoutMs;
       const remaining = () => Math.floor(deadline - performance.now());
       const path = `repos/${repo}/pulls/${prNumber}`;
-      const pr = await reader(repo, { timeoutMs })(path);
-      if (!/^[a-f0-9]{40}$/.test(pr.head?.sha || '')) return { ok: false, reason: 'adapter-unavailable' };
-      if (pr.head.sha !== revisionRef) return { ok: false, reason: 'head-changed' };
-      if (pr.merged === true) return { ok: true, payload: { merged: true, idempotent: true } };
-      const message = buildMergeCommitBody({ repo, selfPrNumber: prNumber, prTitle: pr.title,
-        prBody: pr.body, trailers: 'Closed-By: merge-agent', publicCoauthors });
-      if (remaining() <= 0) return { ok: false, reason: 'adapter-unavailable' };
-      let stdout;
+      const readPr = reader(repo, { timeoutMs });
+      const mergedAtRevision = pr => pr?.head?.sha === revisionRef && pr.merged === true;
+      const alreadyMerged = () => ({ ok: true, payload: { merged: true, idempotent: true } });
+      let mutationStarted = false;
       try {
-        ({ stdout } = await withGitHubBudgetScope({ urgent: false }, () => meteredExecFile(execFileImpl, 'gh',
+        const pr = await readPr(path);
+        if (!/^[a-f0-9]{40}$/.test(pr?.head?.sha || '')) return { ok: false, reason: 'adapter-unavailable' };
+        if (pr.head.sha !== revisionRef) return { ok: false, reason: 'head-changed' };
+        if (mergedAtRevision(pr)) return alreadyMerged();
+        const message = buildMergeCommitBody({ repo, selfPrNumber: prNumber, prTitle: pr.title,
+          prBody: pr.body, trailers: 'Closed-By: merge-agent', publicCoauthors });
+        if (remaining() <= 0) return { ok: false, reason: 'adapter-unavailable' };
+        mutationStarted = true;
+        const { stdout } = await withGitHubBudgetScope({ urgent: false }, () => meteredExecFile(execFileImpl, 'gh',
           ['api', '--hostname', 'github.com', '--method', 'PUT', `${path}/merge`, '-f', `sha=${revisionRef}`,
             '-f', 'merge_method=squash', '-f', `commit_title=${message.subject}`, '-f', `commit_message=${message.text}`], {
             env: childEnv(token), credentialEnv: { MERGE_AGENT_GH_TOKEN: token }, hammerToken: true,
             timeout: Math.max(1, remaining()), killSignal: 'SIGKILL', maxBuffer: 128 * 1024,
-          })));
+          }));
+        const payload = JSON.parse(stdout);
+        return payload.merged === true ? { ok: true, payload } : { ok: false, reason: 'merge-refused', payload };
       } catch {
-        // The executor's live reconciliation can prove moved heads and
-        // already-merged results even if the write response was lost.
+        // Resolve an already-merged response or a lost receipt only when
+        // GitHub confirms the decided head within the original budget.
+        if (mutationStarted && remaining() > 0) {
+          try { if (mergedAtRevision(await readPr(path))) return alreadyMerged(); }
+          catch { /* The executor can still reconcile without a receipt. */ }
+        }
         return { ok: false, reason: 'adapter-error' };
       }
-      const payload = JSON.parse(stdout);
-      return payload.merged === true ? { ok: true, payload } : { ok: false, reason: 'merge-refused', payload };
     },
     async identity(repo, { timeoutMs, signal }) {
       const started = performance.now();

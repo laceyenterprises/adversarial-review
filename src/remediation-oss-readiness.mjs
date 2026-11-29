@@ -1,7 +1,6 @@
 import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publicIdentityRefused } from './public-git-identity.mjs';
 import { isPublicHygieneRepo } from './public-hygiene.mjs';
 import { runWorkspaceGitWithTransientRetry } from './remediation-git-pr-io.mjs';
-import { OWNER_AUTH_HOLD } from './remediation-owner-auth.mjs';
 import { withGhGitCredentialEnv } from './remediation-workflow-push-capability.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 // OSS-readiness remediation subsystem.
@@ -420,18 +419,18 @@ async function pushOssReadinessRemediationCommit({
   if (isPublicHygieneRepo(repo)) {
     const git = async args => (await execFileImpl('git', ['--no-replace-objects', '-C', workspaceDir, ...args],
       { env, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 })).stdout;
-    let previousHead;
+    destination = ownerRoute?.url ?? (await git(['remote', 'get-url', '--push', '--all', pushTarget.remote])).trim();
+    if (!destination || destination.includes('\n')) throw new Error('ambiguous push URL');
+    const { stdout } = await networkGit(['ls-remote', '--exit-code', '--', destination, pushTarget.ref], { timeout: 30_000 });
+    const [previousHead, ref, extra] = stdout.trim().split('\t');
+    if (!/^[a-f0-9]{40}$/.test(previousHead) || ref !== pushTarget.ref || extra !== undefined) {
+      throw new Error('invalid remote advertisement');
+    }
     try {
-      destination = ownerRoute?.url ?? (await git(['remote', 'get-url', '--push', '--all', pushTarget.remote])).trim();
-      if (!destination || destination.includes('\n')) throw new Error('ambiguous push URL');
-      const { stdout } = await networkGit(['ls-remote', '--exit-code', '--', destination, pushTarget.ref], { timeout: 30_000 });
-      const [sha, ref] = stdout.trim().split('\t');
-      if (!/^[a-f0-9]{40}$/.test(sha) || ref !== pushTarget.ref) throw new Error('invalid remote advertisement');
-      await git(['merge-base', '--is-ancestor', sha, commitSha]);
-      previousHead = sha;
+      await git(['merge-base', '--is-ancestor', previousHead, commitSha]);
     } catch (error) {
-      if (error.code === OWNER_AUTH_HOLD) throw error;
-      throw publicIdentityRefused('cannot prove the destination branch is an ancestor of the candidate');
+      if (error.code !== 1 || error.signal || error.killed) throw error;
+      throw publicIdentityRefused('the destination branch is not an ancestor of the candidate');
     }
     await assertPublicPushIdentity({ repo, head: commitSha, previousHead, base: previousHead, git });
     refspec = `${commitSha}:${pushTarget.ref}`;

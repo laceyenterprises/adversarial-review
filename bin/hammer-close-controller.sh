@@ -178,7 +178,7 @@ if [ "${HAM_CLOSE_PLAN##*/}" = custody-redrive.json ]; then
     public-identity-refused)
       HAM_NO_MERGE_NOTE=$(jq -r '.reason // "Public commit attribution could not be verified."' <<< "$ham_custody_pushed")
       ham_close_finish 1 "$ham_custody_stop" ;;
-    head-changed|source-publication-refused|git-credential-refresh-failed) ham_close_finish 75 "$ham_custody_stop" ;;
+    head-changed|source-publication-refused|publish-head-read-failed|git-credential-refresh-failed) ham_close_finish 75 "$ham_custody_stop" ;;
   esac
   [ "$ham_custody_push_status" -eq 0 ] || ham_close_finish 75 publish-head-read-failed
   jq -e --arg head "$ham_custody_head" '(.route == "published" or .route == "unchanged") and .head == $head' \
@@ -442,6 +442,9 @@ case "$ham_close_conflict_status" in
   22) ham_append_terminal_audit deferred needs-rebase-repair || ham_close_finish 1 procedure-step-failed
       ham_close_finish 21 needs-rebase-repair ;;
   20) ham_close_finish 20 head-changed ;;
+  65) ham_close_finish 1 public-identity-refused ;;
+  78) ham_append_terminal_audit deferred conflict-primary-failed || ham_close_finish 1 procedure-step-failed
+      ham_close_finish 75 conflict-primary-failed ;;
   75) ham_append_terminal_audit deferred canonical-validation-deferred || ham_close_finish 1 procedure-step-failed
       ham_close_finish 75 canonical-validation-deferred ;;
   76) ham_close_finish 76 git-credential-refresh-failed ;;

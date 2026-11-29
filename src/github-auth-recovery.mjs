@@ -1,4 +1,5 @@
 import { assertPublicPushIdentity } from './public-git-identity.mjs';
+import { isPublicHygieneRepo } from './public-hygiene.mjs';
 import { recordWorkspaceRewrite } from './branch-rewrite-receipt.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { meteredExecFile } from './metered-gh.mjs';
@@ -10,9 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { applyMergeAgentBrokerEnv } from './adapters/agent-runtime/local/remediation.mjs';
-import { isWorkflowPath, isWorkflowPushEscalationEnabled, tryEscalateWorkflowPushCapability } from './remediation-workflow-push-capability.mjs';
+import { isWorkflowPath, isWorkflowPushEscalationEnabled, tryEscalateWorkflowPushCapability, withGhGitCredentialEnv } from './remediation-workflow-push-capability.mjs';
 import { OWNER_AUTH_HOLD, ownerAuthHold, remediationOwner, selectRemediationReadRoute, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
-import { fetchPRBranchMetadata } from './remediation-git-pr-io.mjs';
+import { fetchPRBranchMetadata, runWorkspaceGitWithTransientRetry } from './remediation-git-pr-io.mjs';
 import { publishRemediation } from './remediation-publication.mjs';
 import { reportedCiReadFailure } from './remediation-blocker-ownership.mjs';
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
@@ -368,7 +369,7 @@ async function retryGithubAuthPushOnce({
   publicationWorkerClass = workerClass,
   forceWorkflowRoute = false,
 }) {
-  let routedOwner, ownerReadRoute;
+  let routedOwner, ownerReadRoute, metadata;
   try {
     routedOwner = remediationOwner(repo);
     if (routedOwner && !requiresWorkflowPush) {
@@ -383,7 +384,7 @@ async function retryGithubAuthPushOnce({
     }
     if (routedOwner) {
       ownerReadRoute = await selectRemediationReadRoute({ repo, reviewerRole, reviewerModel, env });
-      const metadata = await fetchPRBranchMetadata({ repo, prNumber, execFileImpl, env, ownerRoute: ownerReadRoute });
+      metadata = await fetchPRBranchMetadata({ repo, prNumber, execFileImpl, env, ownerRoute: ownerReadRoute });
       if (!metadata.branch || metadata.headRepo?.toLowerCase() !== repo.toLowerCase()
         || (branch && branch !== metadata.branch)) {
         throw ownerAuthHold(repo, 'same-repository PR branch', 'live PR branch identity differs');
@@ -478,13 +479,6 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
   if (!FULL_SHA_PATTERN.test(expectedHead)) {
     return { retried: false, pushed: false, reason: 'missing-expected-remote-head' };
   }
-  try {
-    await assertPublicPushIdentity({ repo, head: commitSha, previousHead: expectedHead, base: expectedHead,
-      git: async args => (await execFileImpl('git', recoveryGitArgs(workspaceDir, args), localGitOptions())).stdout });
-  } catch (error) {
-    if (error.code !== 'public-identity-refused') throw error;
-    return { retried: false, pushed: false, reason: error.code };
-  }
   let pushEnv = env;
   let ownerPushRoute = null;
   let workflowPush = null;
@@ -565,6 +559,37 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
       return { retried: false, pushed: false, reason: 'workflow-push-remote-head-unproven',
         workflowPush, error: redactGithubAuthRecoveryDetail(githubAuthRecoveryErrorDetail(err)).slice(0, 600) };
     }
+  }
+  try {
+    if (typeof repo !== 'string' || !repo.trim()) throw new Error('publication repository unavailable');
+    if (isPublicHygieneRepo(repo)) {
+      metadata ??= await fetchPRBranchMetadata({ repo, prNumber, execFileImpl, env, ownerRoute: ownerReadRoute });
+      if (metadata.branch !== targetBranch || metadata.headRepo?.toLowerCase() !== repo.toLowerCase()) {
+        throw new Error('live PR source unavailable');
+      }
+      const git = async args => (await execFileImpl('git', recoveryGitArgs(workspaceDir, args), localGitOptions())).stdout;
+      const networkGit = args => runWorkspaceGitWithTransientRetry(recoveryGitArgs(workspaceDir, args), {
+        execFileImpl, repo, ownerRoute: ownerReadRoute, retryDelaysMs,
+        options: { ...localGitOptions(), env: withGhGitCredentialEnv(env) },
+      });
+      const remote = ownerReadRoute?.url ?? 'origin';
+      const baseRef = `refs/heads/${metadata.baseBranch}`;
+      await git(['check-ref-format', baseRef]);
+      // The PR payload's base SHA may lag the live branch.
+      const { stdout } = await networkGit(['ls-remote', '--exit-code', '--', remote, baseRef]);
+      const [base, advertisedRef, extra] = stdout.trim().split('\t');
+      if (!/^[a-f0-9]{40}$/.test(base) || advertisedRef !== baseRef || extra !== undefined) {
+        throw new Error('live PR base unavailable');
+      }
+      await networkGit(['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--', remote, base]);
+      await assertPublicPushIdentity({ repo, head: commitSha, previousHead: expectedHead, base, git });
+    }
+  } catch (error) {
+    return { retried: false, pushed: false,
+      reason: error.code === 'public-identity-refused' || error.code === OWNER_AUTH_HOLD
+        ? error.code : 'remediation-publication-unproven',
+      ...(error.code === OWNER_AUTH_HOLD && { owner: error.owner, capability: error.capability }),
+      error: redactGithubAuthRecoveryDetail(githubAuthRecoveryErrorDetail(error)).slice(0, 600) };
   }
   const script = `
 set -euo pipefail

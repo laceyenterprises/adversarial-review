@@ -282,8 +282,8 @@ after(() => {
   if (historyRoot) rmSync(historyRoot, { recursive: true, force: true });
 });
 
-function seedConflictHistory(git, { conflict, generated }) {
-  const shape = `${conflict ? 'conflict' : 'clean'}-${generated ? 'generated' : 'source'}`;
+function seedConflictHistory(git, { conflict, generated, emptyReplay }) {
+  const shape = `${emptyReplay ? 'empty' : conflict ? 'conflict' : 'clean'}-${generated ? 'generated' : 'source'}`;
   const cached = histories.get(shape);
   if (cached) return cached;
   historyRoot ??= mkdtempSync(join(tmpdir(), 'hamconflictsync-history-'));
@@ -309,6 +309,10 @@ function seedConflictHistory(git, { conflict, generated }) {
   git(author, 'checkout', '-q', 'main');
   writeFileSync(join(author, 'example.txt'), 'one\ntwo\nthree upstream\n');
   if (generated) writeFileSync(join(author, 'base-part.txt'), 'three upstream\n');
+  if (emptyReplay) {
+    writeFileSync(join(author, 'author.txt'), 'author\n');
+    git(author, 'add', 'author.txt');
+  }
   git(author, 'commit', '-qam', 'Synthetic upstream change');
   const base = git(author, 'rev-parse', 'HEAD');
   const origin = join(seed, 'origin.git');
@@ -319,7 +323,7 @@ function seedConflictHistory(git, { conflict, generated }) {
   return history;
 }
 
-function conflictFixture(t, { conflict = true, owner = 'fixture/foreign', generatedPath = 'unrelated.txt' } = {}) {
+function conflictFixture(t, { conflict = true, owner = 'fixture/foreign', generatedPath = 'unrelated.txt', emptyReplay = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'hamconflictsync-pr-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fakeBin = join(dir, 'fake-bin');
@@ -359,7 +363,7 @@ printf 'resume %s\\n' "$*" >> "$FIXTURE_LOG"
 exec ${shellQuote(python)} "$@"
 `, { mode: 0o755 });
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const seed = seedConflictHistory(git, { conflict, generated: generatedPath === 'example.txt' });
+  const seed = seedConflictHistory(git, { conflict, generated: generatedPath === 'example.txt', emptyReplay });
   const origin = join(dir, 'origin.git');
   // Give each case its own origin refs and objects for force pushes and ref edits.
   git(dir, 'clone', '-q', '--bare', '--no-local', seed.origin, origin);
@@ -630,6 +634,41 @@ test('a clean replay finishes in one invocation with the reviewed-head proof', t
   assert.equal(f.git(f.work, 'rev-parse', 'HEAD^'), f.base);
   assert.doesNotMatch(f.events(), /^resume /m, 'no resolver for a clean replay');
   assert.equal(JSON.parse(readFileSync(join(f.run, 'conflict-primary.json'), 'utf8')).proof, 'conflict-primary-preserved');
+});
+
+function configurePublicConflictReplay(f, publicHygiene) {
+  const denylist = join(f.dir, 'denylist.txt');
+  writeFileSync(denylist, 'literal:internal.example.invalid\n');
+  f.env.AGENT_OS_CONFIG_PATH = join(f.dir, 'config.yaml');
+  writeFileSync(f.env.AGENT_OS_CONFIG_PATH,
+    JSON.stringify({ version: 1, worker_pool: { public_hygiene: { denylist_path: denylist, ...publicHygiene } } }));
+}
+
+test('public conflict replay amends an empty pick without rewriting the base tip', t => {
+  const f = conflictFixture(t, { conflict: false, emptyReplay: true });
+  const name = 'Fixture Bot';
+  const email = 'fixture[bot]@users.noreply.github.com';
+  configurePublicConflictReplay(f, { repos: ['fixture/repo'], identities: { hammer: { name, email } } });
+  const result = f.repair();
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /conflict-primary-unproven/);
+  assert.equal(f.git(f.work, 'rev-parse', 'HEAD^'), f.base);
+  assert.equal(f.git(f.work, 'rev-parse', 'HEAD^{tree}'), f.git(f.work, 'rev-parse', `${f.base}^{tree}`));
+  assert.equal(f.git(f.work, 'show', '-s', '--format=%an <%ae>%n%cn <%ce>'), `${name} <${email}>\n${name} <${email}>`);
+  assert.equal(existsSync(join(f.run, 'conflict-repair-publish.env')), false);
+});
+
+test('conflict repair distinguishes unavailable hygiene config from missing public bot attribution', t => {
+  const f = conflictFixture(t);
+  configurePublicConflictReplay(f, { repos: 'unreadable' });
+  const unavailable = f.repair();
+  assert.equal(unavailable.status, 78, unavailable.stderr);
+  assert.match(unavailable.stderr, /conflict-primary-failed/);
+  configurePublicConflictReplay(f, { repos: ['fixture/repo'] });
+  const refused = f.repair();
+  assert.equal(refused.status, 65, refused.stderr);
+  assert.match(refused.stderr, /public-identity-refused/);
+  assert.equal(f.git(f.work, 'rev-parse', 'HEAD'), f.reviewed);
 });
 
 test('a rebase precondition failure reports failure without requesting conflict resolution', t => {

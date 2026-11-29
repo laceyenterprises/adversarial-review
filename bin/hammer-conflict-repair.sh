@@ -26,8 +26,9 @@
 # needed and a concurrent update of the branch refuses the push.
 #
 # Exit codes: 0 rebased head ready to publish; 22 hand-written conflicts to
-# resolve, then --continue; 75 deferred source custody; 76 git-credential-refresh-failed (retryable); any
-# other nonzero stops with the printed reason.
+# resolve, then --continue; 65 public attribution refusal; 75 deferred source
+# custody; 76 credential refresh failure; 78 unavailable identity configuration.
+# Other nonzero exits stop with the printed reason.
 exec 0</dev/null
 
 ham_conflict_usage() {
@@ -68,15 +69,18 @@ HAM_CONFLICT_STATE="$HAM_RUN_DIR/conflict-repair.env"
 HAM_CONFLICT_PUBLISH="$HAM_RUN_DIR/conflict-repair-publish.env"
 ham_conflict_automatic=0
 ham_public_identity=$("$HAM_NODE_BIN" "$HAM_CONFLICT_ROOT/bin/hammer-public-identity.mjs" "$HAM_REPO") \
-  || ham_conflict_stop 1 public-identity-refused
+  || {
+    [ "$?" -eq 65 ] && ham_conflict_stop 65 public-identity-refused
+    ham_conflict_stop 78 conflict-primary-failed
+  }
 ham_public_rebase=()
 if [ "$ham_public_identity" != null ]; then
   GIT_AUTHOR_NAME=$(jq -er '.name' <<< "$ham_public_identity") \
     && GIT_AUTHOR_EMAIL=$(jq -er '.email' <<< "$ham_public_identity") \
-    || ham_conflict_stop 1 public-identity-refused
+    || ham_conflict_stop 78 conflict-primary-failed
   export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL
   export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-  ham_public_rebase=(--exec 'git commit --amend --no-edit --reset-author --allow-empty --no-gpg-sign --no-verify --cleanup=verbatim')
+  ham_public_rebase=(--reapply-cherry-picks --keep-empty --empty=keep --exec 'git commit --amend --no-edit --reset-author --allow-empty --no-gpg-sign --no-verify --cleanup=verbatim')
 fi
 
 # Git's default '#' comment marker would strip headings and issue references

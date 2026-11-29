@@ -10,6 +10,7 @@ import { proveQueueRebase } from '../src/finalization/queue-rebase-proof.mjs';
 import { createQueueGitHub } from '../src/finalization/queue-github.mjs';
 import { publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
 import { assertPublicPushIdentity, publicCoauthorIdentities, publicGitEnvironment, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
+import { pushOssReadinessRemediationCommit } from '../src/remediation-oss-readiness.mjs';
 import { publishRemediation } from '../src/remediation-publication.mjs';
 import { remediationWorkerGitIdentityWithConfig } from '../src/remediation-identity-config.mjs';
 
@@ -41,7 +42,7 @@ function workspace(t) {
 test('guarded publication requires a repository even with an explicit branch', async () => {
   await assert.rejects(publishRemediation({ baseBranch: 'main', previousHead: 'a'.repeat(40), branch: 'topic',
     execFileImpl: () => assert.fail('publication touched Git without repository evidence') }),
-  { code: 'public-identity-refused' });
+  { code: 'remediation-publication-unproven' });
 });
 
 test('public publication refuses a raw intermediate author under a bot tip', async t => {
@@ -57,6 +58,53 @@ test('public publication refuses a raw intermediate author under a bot tip', asy
     return true;
   });
   await assertPublicPushIdentity({ ...candidate, repo: privateRepo, git: () => assert.fail('private history was examined') });
+});
+
+test('public identity read timeout is inconclusive for custody', async t => {
+  const { git, commit } = workspace(t);
+  const base = commit('base', raw);
+  const head = commit('bot-tip', bot);
+  const timeout = Object.assign(new Error('injected timeout'), { code: 'ETIMEDOUT' });
+  await assert.rejects(assertPublicPushIdentity({ repo, head, previousHead: base, base, get, git: args => {
+    if (args[0] === 'log') throw timeout;
+    return git(args);
+  } }), error => {
+    assert.equal(error.code, 'public-identity-unavailable');
+    assert.equal(error.phaseOutcome, 'publish-head-read-failed');
+    assert.equal(error.cause, timeout);
+    return true;
+  });
+});
+
+test('public OSS readiness preserves observation errors and refuses completed non-ancestry', async t => {
+  const { cwd } = workspace(t);
+  const denylist = join(cwd, 'denylist.txt');
+  const config = join(cwd, 'config.yaml');
+  writeFileSync(denylist, 'literal:internal.example.invalid\n');
+  writeFileSync(config, JSON.stringify({ version: 1, worker_pool: { public_hygiene: {
+    repos: [repo], denylist_path: denylist, identities: { 'merge-agent': bot },
+  } } }));
+  const prior = process.env.AGENT_OS_CONFIG_PATH;
+  process.env.AGENT_OS_CONFIG_PATH = config;
+  t.after(() => {
+    if (prior === undefined) delete process.env.AGENT_OS_CONFIG_PATH;
+    else process.env.AGENT_OS_CONFIG_PATH = prior;
+  });
+  const networkError = Object.assign(new Error('remote permission denied'), { code: 128 });
+  const missingObject = Object.assign(new Error('bad object'), { code: 128 });
+  const nonAncestor = Object.assign(new Error('not an ancestor'), { code: 1 });
+  const run = (operation, failure) => pushOssReadinessRemediationCommit({ repo, workspaceDir: cwd,
+    commitSha: 'b'.repeat(40), branch: 'topic', execFileImpl: async (_command, args) => {
+      const action = args[args.indexOf('-C') + 2];
+      if (action === operation) throw failure;
+      const output = { 'symbolic-ref': 'topic', config: 'origin', remote: 'offline-origin',
+        'ls-remote': `${'a'.repeat(40)}\trefs/heads/topic` };
+      assert.ok(action in output, `unexpected Git action ${action}`);
+      return { stdout: output[action] };
+    } });
+  await assert.rejects(run('ls-remote', networkError), error => error === networkError);
+  await assert.rejects(run('merge-base', missingObject), error => error === missingObject);
+  await assert.rejects(run('merge-base', nonAncestor), { code: 'public-identity-refused' });
 });
 
 test('public Git replay rewrites both author and committer before publication', async t => {
@@ -109,12 +157,12 @@ test('public queue squash sends a sanitized explicit body with the expected head
   const revisionRef = 'a'.repeat(40);
   const token = 'synthetic-token';
   const calls = [];
-  let writeFailed = false;
+  let writeFailure;
   let pr = { head: { sha: revisionRef }, title: 'Fixture', body: `Co-authored-by: ${raw.name} <${raw.email}>` };
   const github = createQueueGitHub({ env: {}, mint: async () => ({ token, expiresAtMs: Date.now() + 3600000 }),
     execFileImpl: async (_tool, args) => {
       calls.push(args);
-      if (args.includes('PUT') && writeFailed) throw new Error('ambiguous write');
+      if (args.includes('PUT') && writeFailure) return writeFailure();
       return { stdout: JSON.stringify(args.includes('GET') ? pr : { merged: true }) };
     } });
   const squash = () => github.squashWithExplicitBody({ repo, prNumber: 7, revisionRef, token, timeoutMs: 3000,
@@ -130,6 +178,11 @@ test('public queue squash sends a sanitized explicit body with the expected head
   assert.deepEqual(await squash(), { ok: false, reason: 'head-changed' });
   assert.equal(calls.filter(args => args.includes('PUT')).length, 1);
   pr.head.sha = revisionRef;
-  writeFailed = true;
+  writeFailure = () => ({ stdout: 'malformed receipt' });
   assert.deepEqual(await squash(), { ok: false, reason: 'adapter-error' });
+  writeFailure = () => {
+    pr.merged = true;
+    throw new Error('already merged');
+  };
+  assert.equal((await squash()).payload.idempotent, true);
 });

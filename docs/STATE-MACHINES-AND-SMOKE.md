@@ -98,7 +98,8 @@ bundle and doubles the existing retry base interval up to its maximum. A
 confirmed non-launch refunds the reservation. Infrastructure and inconclusive
 exits refund the attempt while keeping the retry clock. Deterministic refusals
 and confirmed publication rejections consume an attempt, including a
-custody `public-identity-refused` stop. On the original head,
+custody `public-identity-refused` stop. An unreadable public identity check
+records `publish-head-read-failed` and refunds the reservation. On the original head,
 the existing notice surfaces disabled recovery, a deterministic replay refusal
 or exhausted bounds once for unchanged evidence. Unrelated live heads follow
 normal closure routing. Successful exact-head
@@ -264,7 +265,7 @@ values and deployed smoke commands are unchanged. See
 HAMEMPTYPRIMARY-01 verifies the reviewed messages and ordered text patches
 before conflict-only publication. Public-hygiene replay verifies the
 configured bot as author and committer, and ordinary replay preserves the
-reviewed author. Missing identity proof is inconclusive. The local proof
+reviewed author. Unavailable identity configuration or proof is inconclusive. The local proof
 grants no merge authority.
 When that proof stops with `conflict-primary-unproven`, the watcher queues
 one builder-tag-routed remediation per PR head before further closer admission.

@@ -20,15 +20,28 @@ original attribution.
 Guarded remediation publication requires the repository slug with or without
 an explicit branch. Public OSS-readiness publication reads the destination
 branch from the push endpoint, verifies ancestry, and leases that exact head.
-Public queue squash keeps the explicit sanitized body and uses ordinary live
-queue reconciliation for moved heads and ambiguous write responses.
+An unreadable destination or Git transport failure retains its own diagnostic.
+Auth recovery fetches the exact live PR base before checking outgoing identities.
+Public queue squash keeps the explicit sanitized body and verifies the decided
+head when an already-merged response or malformed receipt needs readback.
 
 Public hammer conflict-only replay proves both bot identities, the reviewed
 message and the ordered text patch. A failed local replay aborts its own
 in-progress rebase and verifies the original checkout. An advertised base
 move before mutation allows one recapture within the existing retry cap.
-Public attribution refusals retain their detail, and custody publication
-charges the existing bounded attempt budget for this deterministic refusal.
+Public conflict repair keeps empty picks so its author-reset command always
+amends the intended commit. Unavailable configuration is inconclusive. Public
+attribution refusals are counted and retain their detail. Unavailable Git
+identity reads stop publication and preserve the retry budget. On a failed
+local rebase push, a readback of the proved candidate settles ownership. A
+readback of the original tip restores the checkout for a bounded retry.
+
+## Deployment order
+
+Deploy the Agent OS merge-agent adapter from companion PR `agent-os#11823`
+before enabling public-hygiene hammer publication. It exports the configured
+bot author and committer before the hammer creates ordinary commits. Ensure
+the runtime has the public bot identity configured for the launching class.
 
 The OSS-readiness module owns destination resolution and guarded publication
 alongside remediation apply and rollback. The follow-up orchestrator retains

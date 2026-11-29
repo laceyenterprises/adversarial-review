@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { getConfig } from './config-loader.mjs';
 import { isPublicHygieneRepo } from './public-hygiene.mjs';
 
@@ -10,6 +10,12 @@ const sameIdentity = (identity, name, email) => identity.name === name && identi
 
 export function publicIdentityRefused(reason) {
   return Object.assign(new Error(`public-identity-refused: ${reason}`), { code: 'public-identity-refused', phaseOutcome: 'public-identity-refused' });
+}
+
+export function publicIdentityUnavailable(reason, cause) {
+  return Object.assign(new Error(`public-identity-unavailable: ${reason}`, { cause }), {
+    code: 'public-identity-unavailable', phaseOutcome: 'publish-head-read-failed',
+  });
 }
 
 export function publicGitIdentity(repo, workerClass, get = getConfig) {
@@ -32,33 +38,38 @@ export function publicGitEnvironment(identity, env = process.env) {
 export const resetPublicRebaseAuthor = 'git commit --amend --no-edit --reset-author --allow-empty --no-gpg-sign --no-verify --cleanup=verbatim';
 
 export async function assertPublicPushIdentity({ repo, head, previousHead, base, get = getConfig, git }) {
-  if (typeof repo !== 'string' || !repo.trim()) throw publicIdentityRefused('publication repository unavailable');
+  if (typeof repo !== 'string' || !repo.trim()) throw publicIdentityUnavailable('publication repository unavailable');
   if (!isPublicHygieneRepo(repo, get)) return;
-  const allowed = Object.values(get(identitiesKey, {})).filter(validIdentity);
   const read = async (...args) => (await git(args)).toString();
   try {
-    if ((await read('rev-parse', '--is-shallow-repository')).trim() !== 'false'
-        || existsSync((await read('rev-parse', '--path-format=absolute', '--git-path', 'info/grafts')).trim())) {
-      throw publicIdentityRefused('outgoing history is incomplete');
-    }
+    const shallow = (await read('rev-parse', '--is-shallow-repository')).trim();
+    if (shallow !== 'true' && shallow !== 'false') throw publicIdentityUnavailable('shallow state is unreadable');
+    if (shallow === 'true') throw publicIdentityRefused('outgoing history is shallow');
+    const grafts = (await read('rev-parse', '--path-format=absolute', '--git-path', 'info/grafts')).trim();
+    if (!grafts) throw publicIdentityUnavailable('graft path is unreadable');
+    if (lstatSync(grafts, { throwIfNoEntry: false })) throw publicIdentityRefused('outgoing history is grafted');
     if (![head, previousHead, base].every(sha => /^[a-f0-9]{40}$/.test(sha || ''))) {
-      throw publicIdentityRefused('outgoing revisions are unavailable');
+      throw publicIdentityUnavailable('outgoing revisions are unavailable');
     }
+    const allowed = Object.values(get(identitiesKey, {})).filter(validIdentity);
     const output = await read('log', '--no-color', '--no-show-signature', '--max-count=10001',
       '--format=%H%x00%an%x00%ae%x00%cn%x00%ce', head, `^${previousHead}`, `^${base}`, '--');
     const commits = output.replace(/\n$/, '').split('\n').filter(Boolean);
     if (commits.length > 10000) throw publicIdentityRefused('outgoing history exceeds the commit limit');
     for (const row of commits) {
-      const [commit, author, authorEmail, committer, committerEmail] = row.split('\0');
-      if (!/^[a-f0-9]{40}$/.test(commit)) throw publicIdentityRefused('outgoing history is unreadable');
+      const fields = row.split('\0');
+      const [commit, author, authorEmail, committer, committerEmail] = fields;
+      if (fields.length !== 5 || !/^[a-f0-9]{40}$/.test(commit)) {
+        throw publicIdentityUnavailable('outgoing history is unreadable');
+      }
       if (!allowed.some(identity => sameIdentity(identity, author, authorEmail))
         || !allowed.some(identity => sameIdentity(identity, committer, committerEmail))) {
         throw publicIdentityRefused(`outgoing commit ${commit} requires configured bot attribution`);
       }
     }
   } catch (error) {
-    if (error.phaseOutcome === 'public-identity-refused') throw error;
-    throw publicIdentityRefused('outgoing history is unreadable');
+    if (error.code === 'public-identity-refused' || error.code === 'public-identity-unavailable') throw error;
+    throw publicIdentityUnavailable('outgoing history is unreadable', error);
   }
 }
 

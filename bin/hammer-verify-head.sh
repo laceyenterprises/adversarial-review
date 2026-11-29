@@ -626,11 +626,13 @@ ham_update_branch_with_retries() {
       ham_update_attempt=$((ham_update_attempt + 1))
       continue
     fi
-    if ham_update_branch_conflict "<<RUN_DIR>>/update-branch.stderr"; then
-      return 2
-    fi
-    if ! ham_update_branch_transient "<<RUN_DIR>>/update-branch.stderr"; then
-      return 1
+    if grep -q '^public-identity-unavailable:' "<<RUN_DIR>>/update-branch.stderr"; then
+      [ "$ham_update_attempt" -lt "$HAM_UPDATE_BRANCH_RETRY_CAP" ] || return 6
+    elif ! grep -q '^public-rebase-push-retryable:' "<<RUN_DIR>>/update-branch.stderr"; then
+      if ham_update_branch_conflict "<<RUN_DIR>>/update-branch.stderr"; then
+        return 2
+      fi
+      ham_update_branch_transient "<<RUN_DIR>>/update-branch.stderr" || return 1
     fi
     if [ "$ham_update_attempt" -ge "$HAM_UPDATE_BRANCH_RETRY_CAP" ]; then
       return 1
@@ -807,6 +809,7 @@ ham_rebase_head() {
     HAM_PHASE_OUTCOME=update-branch-failed
     if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 4 ]; then HAM_PHASE_OUTCOME=public-identity-refused; fi
     if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 5 ]; then HAM_PHASE_OUTCOME=rebase-base-unavailable; fi
+    if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 6 ]; then HAM_PHASE_OUTCOME=publish-head-read-failed; fi
     return 1
   fi
   POST_REMEDIATION_SHA="$HAM_REBASE_PUBLISHED_HEAD"

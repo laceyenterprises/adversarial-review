@@ -81,7 +81,7 @@ exit "$status"
 
 const output = result => JSON.parse(result.stdout.split('\n')[0]);
 
-test('public rebase detects a moved base and aborts a non-conflict replay failure', t => {
+function publicRebaseFixture(t) {
   const f = fixture(t);
   const originalBase = f.git(f.author, 'rev-parse', 'main');
   f.git(f.author, 'checkout', 'main');
@@ -95,6 +95,11 @@ test('public rebase detects a moved base and aborts a non-conflict replay failur
     repos: [repo], denylist_path: denylist,
     identities: { hammer: { name: 'Fixture Bot', email: 'fixture[bot]@users.noreply.github.com' } },
   } } }));
+  return { f, originalBase, base, extra: { AGENT_OS_CONFIG_PATH: config } };
+}
+
+test('public rebase detects a moved base and aborts a non-conflict replay failure', t => {
+  const { f, originalBase, base, extra } = publicRebaseFixture(t);
   const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
   writeFileSync(join(f.bin, 'git'), `#!${process.execPath}
 const { spawnSync } = require('node:child_process');
@@ -104,7 +109,6 @@ if (exec !== -1 && args.includes('rebase')) args[exec + 1] = 'false';
 const result = spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' });
 process.exit(result.status ?? 99);
 `, { mode: 0o755 });
-  const extra = { AGENT_OS_CONFIG_PATH: config };
   const moved = f.rebase(originalBase, extra);
   assert.equal(moved.status, 1, moved.stderr);
   assert.match(moved.stderr, /^public-rebase-base-moved:/m);
@@ -116,6 +120,47 @@ process.exit(result.status ?? 99);
   assert.equal(existsSync(join(f.closer, '.git', 'rebase-merge')), false);
   assert.equal(f.remoteHead(), f.start);
 });
+
+for (const landed of [false, true]) {
+  test(`public rebase ${landed ? 'settles a lost push receipt' : 'restores the checkout for a retry after no push landed'}`, t => {
+    const { f, base, extra } = publicRebaseFixture(t);
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const marker = join(f.dir, 'push-attempted');
+    writeFileSync(join(f.bin, 'git'), `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const { existsSync, writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+const marker = ${JSON.stringify(marker)};
+const git = () => spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' }).status ?? 99;
+if (args[0] === 'push' && process.env.FIXTURE_LOST_PUSH) {
+  if (${landed} && !existsSync(marker)) {
+    writeFileSync(marker, 'pushed');
+    if (git() !== 0) process.exit(98);
+  }
+  console.error('TLS connection timed out');
+  process.exit(1);
+}
+process.exit(git());
+`, { mode: 0o755 });
+    const first = f.rebase(base, { ...extra, FIXTURE_LOST_PUSH: '1' });
+    if (!landed) {
+      assert.equal(first.status, 1, first.stderr);
+      assert.match(first.stderr, /^public-rebase-push-retryable:/m);
+      assert.match(first.stderr, /TLS connection timed out/);
+      assert.equal(f.git(f.closer, 'rev-parse', 'HEAD'), f.start);
+      assert.equal(f.git(f.closer, 'status', '--porcelain'), '');
+      assert.equal(f.remoteHead(), f.start);
+    }
+    const settled = landed ? first : f.rebase(base, extra);
+    assert.equal(settled.status, 0, settled.stderr);
+    const { head, route } = output(settled);
+    assert.equal(route, 'published');
+    assert.equal(f.remoteHead(), head);
+    assert.equal(f.git(f.closer, 'rev-parse', 'HEAD'), head);
+    assert.equal(activeHammerPublication({ rootDir: f.dir, ...identity, headSha: head })?.reason,
+      'active-closer-published-head');
+  });
+}
 
 test('LAC-2252: a refused API publication surfaces only a valid observed SHA without claiming CI validation', () => {
   const source = readFileSync(join(root, 'bin', 'hammer-publish.sh'), 'utf8');

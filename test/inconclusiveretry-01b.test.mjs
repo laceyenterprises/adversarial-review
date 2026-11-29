@@ -61,7 +61,7 @@ const INCONCLUSIVE = [
 const REAL = [
   'blocking-findings-present', 'findings-unresolved', 'targeted-validation-failed', 'validation-failed',
   'github-gate-red', 'reversal-not-authorized', 'ham-commit-identity-unlinked', 'review-evidence-invalid',
-  'stale-review-head', 'head-changed', 'merge-refused', 'checkout-failed',
+  'stale-review-head', 'head-changed', 'merge-refused', 'checkout-failed', 'public-identity-refused',
 ];
 
 test('classifier: every inconclusive reason code is an owned retry, every real refusal stays real', () => {
@@ -295,9 +295,9 @@ test('bundled custody dispatch refunds inconclusive stops, and charges only prov
   assert.equal(readRetry().count, 0, 're-observing the terminal launch cannot double-refund');
   assert.equal(state.launches, 2);
   assert.equal((await run(16)).reason, 'custody-redrive');
-  endCurrent('head-changed');
+  endCurrent('public-identity-refused');
   assert.equal((await run(17)).reason, 'custody-redrive-backoff');
-  assert.equal(readRetry().count, 1, 'a deterministic refusal is charged');
+  assert.equal(readRetry().count, 1, 'a deterministic identity refusal is charged');
   assert.equal((await run(22)).reason, 'custody-redrive');
   endCurrent(null, 'worker_never_started');
   assert.equal((await run(23)).reason, 'custody-redrive-backoff');
@@ -305,7 +305,7 @@ test('bundled custody dispatch refunds inconclusive stops, and charges only prov
   assert.equal((await run(33)).reason, 'custody-redrive');
   endCurrent('publish-head-read-failed');
   assert.equal((await run(34)).reason, 'custody-redrive-backoff');
-  assert.equal(readRetry().count, 1, 'a transient publication error is refunded');
+  assert.equal(readRetry().count, 1, 'an unreadable identity check refunds the publication attempt');
   assert.equal((await run(44)).reason, 'custody-redrive');
   endCurrent('source-publication-refused');
   assert.equal((await run(45)).reason, 'canonical-validation-operator-decision');

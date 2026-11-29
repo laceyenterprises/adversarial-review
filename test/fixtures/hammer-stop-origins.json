@@ -185,7 +185,7 @@
   "protective-predecessor-state-unreadable": "world",
   "publish-head-read-failed": "infrastructure",
   "publish-identity-read-failed": "infrastructure",
-  "public-identity-refused": "closer",
+  "public-identity-refused": "world",
   "published-head-probe-directory-failed": "closer",
   "published-head-probe-failed": "infrastructure",
   "published-head-probe-invalid": "infrastructure",

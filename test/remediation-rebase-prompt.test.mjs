@@ -1,0 +1,162 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const stages = ['first', 'middle', 'last'];
+const bot = { name: 'Fixture Bot', email: 'fixture[bot]@users.noreply.github.com' };
+const human = { name: 'Fixture Author', email: 'author@example.invalid' };
+
+function rendered(stage) {
+  const prompt = buildRemediationPrompt({
+    jobId: 'fixture-rebase', repo: 'fixture-org/public-repo', prNumber: 42,
+    baseBranch: 'main', revisionRef: 'a'.repeat(40),
+    reviewBody: 'Comment only', reviewSummary: 'Fixture review',
+  }, {
+    template: readFileSync(join(root, `prompts/code-pr/remediator.${stage}.md`), 'utf8'),
+    remediationReplyPath: join(tmpdir(), 'fixture-rebase-reply.json'),
+  });
+  const block = /```bash\n(# 1\. Refuse[\s\S]*?)\n```/u.exec(prompt)?.[1];
+  assert.ok(block, `${stage} contains the runnable rebase contract`);
+  return { prompt, block };
+}
+
+function fixture(t, { isPublic = true, conflict = false } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'remediation-rebase-prompt-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const cwd = join(directory, 'workspace');
+  const remote = join(directory, 'remote.git');
+  // Isolate Git config/hooks and identity from the worker and developer machine.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  Object.assign(env, {
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_AUTHOR_NAME: human.name, GIT_AUTHOR_EMAIL: human.email,
+    GIT_COMMITTER_NAME: human.name, GIT_COMMITTER_EMAIL: human.email,
+  });
+  const git = (...args) => execFileSync('git', args, {
+    cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000,
+  }).trim();
+  execFileSync('git', ['init', '--bare', remote], { env, stdio: 'pipe' });
+  execFileSync('git', ['clone', remote, cwd], { env, stdio: 'pipe' });
+  git('switch', '-c', 'main');
+  const commit = (file, text, subject) => {
+    writeFileSync(join(cwd, file), text);
+    git('add', file);
+    git('commit', '-m', subject);
+  };
+  commit('base.txt', 'base\n', 'base');
+  git('push', 'origin', 'main');
+  git('switch', '-c', 'feature');
+  commit('parent.txt', 'parent\n', 'squash-merged parent');
+  commit('feature.txt', 'feature\n', 'feature');
+  const originalHead = git('rev-parse', 'HEAD');
+  git('switch', 'main');
+  writeFileSync(join(cwd, 'parent.txt'), conflict ? 'conflicting parent\n' : 'parent\n');
+  writeFileSync(join(cwd, 'other.txt'), 'other parent work\n');
+  git('add', '.');
+  git('commit', '-m', 'squashed parent plus other work');
+  git('push', 'origin', 'main');
+  git('switch', 'feature');
+  const config = join(directory, 'config.yaml');
+  const denylist = join(directory, 'denylist.txt');
+  writeFileSync(denylist, 'literal:internal.example.invalid\n');
+  writeFileSync(config, JSON.stringify({ version: 1, worker_pool: { public_hygiene: {
+    repos: isPublic ? ['fixture-org/public-repo'] : [], denylist_path: denylist,
+    identities: { codex: bot },
+  } } }));
+  Object.assign(env, {
+    AGENT_OS_CONFIG_PATH: config, PR_WORKTREE: cwd, PR_REPO: 'fixture-org/public-repo',
+    GIT_AUTHOR_NAME: bot.name, GIT_AUTHOR_EMAIL: bot.email,
+    GIT_COMMITTER_NAME: bot.name, GIT_COMMITTER_EMAIL: bot.email,
+  });
+  // Run outside PR_WORKTREE to exercise absolute Git metadata paths.
+  const run = block => spawnSync('bash', ['-c', block], {
+    cwd: directory, env, encoding: 'utf8', timeout: 20_000,
+  });
+  return { cwd, git, config, originalHead, run };
+}
+
+test('all rendered stages share the same executable contract and consistent operating rules', () => {
+  const blocks = stages.map(stage => {
+    const { prompt, block } = rendered(stage);
+    assert.ok(block.includes(`from '${root}/src/public-hygiene.mjs'`));
+    assert.ok(block.includes(`from '${root}/src/public-git-identity.mjs'`));
+    assert.doesNotMatch(block, /\$\{ADVERSARIAL_REVIEW_ROOT\}|\$\{BASE_BRANCH\}/u);
+    const rules = prompt.split('## Required Operating Rules')[1];
+    assert.match(rules, /Use the template's step 3 public-hygiene policy lookup and rebase command/u);
+    assert.match(rules, /--empty=drop --exec <author-reset>/u);
+    assert.match(rules, /private repositories use `git rebase origin\/main`/u);
+    assert.doesNotMatch(rules, /branch\): `git rebase origin\/main`/u);
+    return block;
+  });
+  assert.equal(new Set(blocks).size, 1);
+});
+
+for (const stage of stages) {
+  for (const isPublic of [true, false]) {
+    test(`${stage}: ${isPublic ? 'public' : 'private'} rebase drops a squash-merged parent`, t => {
+      const { git, run } = fixture(t, { isPublic });
+      const result = run(rendered(stage).block);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(git('log', '--format=%s', 'origin/main..HEAD'), 'feature');
+      assert.equal(git('diff', '--name-only', 'origin/main...HEAD'), 'feature.txt');
+      assert.equal(git('merge-base', 'HEAD', 'origin/main'), git('rev-parse', 'origin/main'),
+        'dropping the first pick must not amend the fetched base');
+      assert.equal(git('log', '-1', '--format=%an <%ae>'),
+        isPublic ? `${bot.name} <${bot.email}>` : `${human.name} <${human.email}>`);
+      assert.doesNotMatch(git('cherry', 'origin/main', 'HEAD'), /^-/mu);
+      const rebasedHead = git('rev-parse', 'HEAD');
+      assert.equal(run(rendered(stage).block).status, 0);
+      assert.equal(git('rev-parse', 'HEAD'), rebasedHead, 'already-based commits are not rewritten');
+    });
+  }
+
+  test(`${stage}: public exec preserves the base when every pick becomes empty`, t => {
+    const { git, run } = fixture(t);
+    git('reset', '--hard', 'HEAD^');
+    const result = run(rendered(stage).block);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/main'));
+  });
+
+  test(`${stage}: failed author-reset exec gets its own diagnostic and aborts safely`, t => {
+    const { cwd, git, originalHead, run } = fixture(t);
+    writeFileSync(join(cwd, '.git/hooks/prepare-commit-msg'), [
+      '#!/bin/sh',
+      'if [ "$2" = commit ]; then',
+      '  echo "fixture amend hook failure" >&2',
+      '  exit 1',
+      'fi',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    const result = run(rendered(stage).block);
+    assert.equal(result.status, 78, result.stderr);
+    assert.match(result.stderr, /fixture amend hook failure/u);
+    assert.match(result.stderr, /public-rebase-author-reset: author-reset exec failed/u);
+    assert.equal(git('rev-parse', 'HEAD'), originalHead);
+    assert.equal(existsSync(join(cwd, '.git/rebase-merge')), false);
+  });
+
+  test(`${stage}: merge conflicts are not reported as author-reset failures`, t => {
+    const { git, originalHead, run } = fixture(t, { conflict: true });
+    const result = run(rendered(stage).block);
+    assert.equal(result.status, 78, result.stderr);
+    assert.match(result.stdout + result.stderr, /CONFLICT/u);
+    assert.doesNotMatch(result.stderr, /public-rebase-author-reset:/u);
+    assert.equal(git('rev-parse', 'HEAD'), originalHead);
+  });
+
+  test(`${stage}: unreadable public policy stops before rewriting history`, t => {
+    const { config, git, originalHead, run } = fixture(t);
+    writeFileSync(config, 'version: 999\n');
+    const result = run(rendered(stage).block);
+    assert.equal(result.status, 78, result.stderr);
+    assert.equal(git('rev-parse', 'HEAD'), originalHead);
+    assert.match(rendered(stage).prompt, /public-hygiene-policy-read/u);
+  });
+}

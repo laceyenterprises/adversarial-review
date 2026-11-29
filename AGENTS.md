@@ -35,10 +35,15 @@ All four run offline; a change that breaks the offline property is wrong:
 
 ```bash
 npm run lint                 # ESLint over src/ and bin/ (0 errors required)
-npm test                     # full kernel + adapter + daemon suite
+npm test -- --base origin/main  # tests selected from the diff and dependency graph
 npm run typecheck:contracts  # tsc over the kernel contract types
 bash demo/research-finding-walkthrough.sh   # end-to-end byte-equivalence demo
 ```
+
+Test selection compares `origin/main` with your committed `HEAD`. CI runs
+affected tests on every PR and the complete suite on main, nightly, and on
+manual runs. Run the complete suite locally (`npm test` with no base) only when
+the change touches the test runner, test selection, or its dependency graph.
 
 Anything touching the watcher claim/dispatch path must keep
 `test/watcher-claim-loop.test.mjs` green — that suite pins the pollOnce

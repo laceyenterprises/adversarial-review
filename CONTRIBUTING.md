@@ -280,13 +280,16 @@ break durable delivery if you don't pin them.
 ### Running the suite
 
 ```bash
-npm test
+npm test -- --base origin/main
 ```
 
-This uses `test/run-tests.mjs` to discover every top-level and adapter test
-in isolated sandboxes. Local runs use half the available logical CPUs rounded
-down and clamped to one through four workers. `AR_TEST_CONCURRENCY` overrides
-that local limit. CI uses up to eight workers and checks Node 22 and Node 26
+`test/run-tests.mjs` selects tests using the diff between `origin/main` and your
+committed `HEAD` and the dependency graph, then runs them in isolated sandboxes.
+Run the complete suite locally (`npm test` with no base) only for changes to the
+test runner, test selection, or its dependency graph. Local runs use half the
+available logical CPUs rounded down and clamped to one through four workers.
+`AR_TEST_CONCURRENCY` overrides that local limit. CI uses up to eight workers
+and checks Node 22 and Node 26
 offline. PRs use affected selection. Main, scheduled and manual runs execute
 the full suite in two measured, non-overlapping shards per version; all four jobs
 must pass and their names identify the shard. Set `AR_TEST_FULL_SHARD=0` or

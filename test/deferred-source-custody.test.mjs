@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertCustodyRedriveTarget } from '../src/ama/custody-redrive.mjs';
+import { registeredHammerStopOrigin } from '../src/ama/hammer-stop-origin.mjs';
+import { HAMMER_RETRYABLE_READ_OUTCOMES } from '../src/ama/hammer-phase-outcome.mjs';
 import { __testables__ } from '../src/ama/dispatch-closer.mjs';
 import { continueDeferredSourceCustody, deferredProcessInspectionUnavailable, deferredSourceNeedsDecision,
   deferredSourceStatus, readDeferredSourceHold, retainDeferredControllerCleanup,
@@ -620,6 +622,8 @@ case "\${1##*/}:$2" in
       rejected) echo '{"route":"refused","phaseOutcome":"source-publication-refused"}' ;;
       identity) echo '{"route":"refused","phaseOutcome":"public-identity-refused","reason":"outgoing commit requires configured bot attribution"}'; exit 1 ;;
       unavailable) echo '{"route":"refused","phaseOutcome":"publish-head-read-failed","reason":"public-identity-unavailable: outgoing history is unreadable"}'; exit 1 ;;
+      scope-recorded) echo '{"route":"refused","phaseOutcome":"source-publication-refused","code":"remediation-scope-exceeded","followUps":["outside.txt"],"custodyRefusalRecorded":true}' ;;
+      scope-unrecorded) echo '{"route":"refused","phaseOutcome":"source-publication-refused","code":"remediation-scope-exceeded","followUps":["outside.txt"],"custodyRefusalRecorded":false}' ;;
       failed) exit 75 ;;
       yes) echo '${JSON.stringify({ route: 'published', head })}' ;;
     esac ;;
@@ -659,6 +663,19 @@ esac
   assert.equal(receipt.stage, 'custody-review-handoff');
   assert.equal(receipt.postRemediationSha, head);
   assert.deepEqual(receipt.localValidation, [{ status: 0 }]);
+  for (const recorded of [false, true]) {
+    const scoped = run(recorded ? 'scope-recorded' : 'scope-unrecorded');
+    assert.equal(scoped.status, recorded ? 1 : 75, scoped.stderr);
+    const scopeReceipt = JSON.parse(readFileSync(join(f.root, 'close-result.json'), 'utf8'));
+    const outcome = recorded ? 'validation-failed' : 'source-publication-refused';
+    assert.equal(scopeReceipt.outcome, outcome);
+    assert.equal(scopeReceipt.stage, 'custody-publication');
+    assert.equal(scopeReceipt.leaseHeld, false);
+    assert.match(scopeReceipt.noMergeNote, /remediation-scope-exceeded\nFollow-ups: \["outside\.txt"\]/u);
+    assert.equal(registeredHammerStopOrigin(outcome), recorded ? 'world' : 'closer');
+    assert.equal(HAMMER_RETRYABLE_READ_OUTCOMES.has(outcome), !recorded);
+    assert.equal(readFileSync(join(f.root, 'audits'), 'utf8').trim().split('\n').at(-1), outcome);
+  }
 });
 
 test('custody publication refuses authoritative terminal, held and fork targets', () => {

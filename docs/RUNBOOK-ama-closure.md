@@ -18,7 +18,10 @@ handoff to route the repair to that team. Closure recovery rechecks the PR after
 the base fix reaches the branch and exact-head checks pass.
 
 A custody scope refusal with a durable refusal receipt stops automatic redrive.
-The close result retains the refused paths for the publication owner.
+The controller uses the registered world-fact outcome
+`validation-failed`; the close result retains `remediation-scope-exceeded` and the
+refused paths for the publication owner. If recording that receipt fails,
+`source-publication-refused` remains retryable so custody can be settled safely.
 
 Automatic review defers an exact head owned by a live closer publication or
 merge lease, including rebased worker commits without closer trailers. Publication

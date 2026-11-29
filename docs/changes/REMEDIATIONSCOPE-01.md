@@ -46,3 +46,15 @@ retains existing companion allowances on subsequent publications. Custody scope
 refusals stop redrive once durably recorded. The worker can narrow an unpublished
 candidate and retry the guarded publisher once, and the closure runbook names
 who owns required-check failures outside the PR scope.
+
+Final CI repair uses the existing registered world-fact stop
+`validation-failed` for a durably recorded custody
+scope refusal. The bare, unregistered code previously became an infrastructure
+deferral and failed the shipped-stop registry test. The custody wrapper test
+covers terminal and unrecorded-receipt outcomes, including the retained scope
+diagnostic and follow-ups.
+
+Final-round verification: 153 tests passed across the publication, prompt-stage,
+custody, stop-origin and SMV suites. Lint (zero errors), ShellCheck, contract
+typechecking, the offline research-finding walkthrough, the data-model catalog
+validator and `git diff --check` passed.

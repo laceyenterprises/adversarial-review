@@ -245,6 +245,12 @@ follow-up worker through the existing failed transition. The job records the
 refused paths in `failure.followUps` and the outcome comment lists them.
 The Hammer publisher reports the same refusal through its source-publication
 outcome. The focused publisher fixtures verify that the remote head stays put.
+After a durable custody refusal receipt, the controller exits with
+`validation-failed`, using the existing terminal
+world-fact classification. An unrecorded refusal retains the retryable
+`source-publication-refused` outcome. The custody wrapper fixture verifies both
+paths and preservation of the scope diagnostic and refused files in the close
+result; lifecycle states and automated smoke commands are unchanged.
 
 Closer intents use distinct per-attempt worker IDs. A terminal launch and its
 complete terminal retry chain release closure ownership independently of retained

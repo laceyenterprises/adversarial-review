@@ -40,3 +40,9 @@ Run `node test/run-tests.mjs test/remlabel-publication.test.mjs test/prompt-stag
 and `npm run typecheck:contracts`.
 
 [SEV3 report](../postmortems/SEV3-REMEDIATIONSCOPE-01-remediation-expanded-pr-diffs-2026-11-28.md)
+
+Hammer follow-through preserves matching transient path edits across rebases and
+retains existing companion allowances on subsequent publications. Custody scope
+refusals stop redrive once durably recorded. The worker can narrow an unpublished
+candidate and retry the guarded publisher once, and the closure runbook names
+who owns required-check failures outside the PR scope.

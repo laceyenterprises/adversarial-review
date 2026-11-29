@@ -10,6 +10,9 @@ import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publ
 import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
 import { proveRebaseResult } from '../src/ama/rebase-result.mjs';
 import { hammerTokenSession } from '../src/hammer-token.mjs';
+import { readCustodyRedriveIntent } from '../src/ama/custody-redrive.mjs';
+import { recordDeferredSourceRefusal } from '../src/ama/deferred-source-custody.mjs';
+import { REMEDIATION_SCOPE_EXCEEDED } from '../src/remediation-scope.mjs';
 
 const [repo, prNumber, mode, headSha, ...args] = process.argv.slice(2);
 const git = (args, options) => hammerLocalGit(['--no-replace-objects', ...args], options).toString().trim();
@@ -215,8 +218,19 @@ try {
 } catch (error) {
   const phaseOutcome = error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
     : error.phaseOutcome ?? (custody && !error.followUps ? 'publish-head-read-failed' : 'source-publication-refused');
+  let custodyRefusalRecorded;
+  if (custody && error.code === REMEDIATION_SCOPE_EXCEEDED) {
+    try {
+      const pending = readCustodyRedriveIntent(process.env);
+      custodyRefusalRecorded = pending.source.redrive.candidate === headSha
+        && recordDeferredSourceRefusal(pending, error.code);
+    } catch {
+      custodyRefusalRecorded = false;
+    }
+  }
   if (mode === 'head') {
     process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error),
+      ...(custodyRefusalRecorded !== undefined && { custodyRefusalRecorded }),
       ...(error.followUps && { code: error.code, followUps: error.followUps }) })}\n`);
   } else {
     process.stderr.write(`${diagnostic(error)}\n`);

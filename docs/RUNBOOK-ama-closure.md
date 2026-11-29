@@ -10,6 +10,16 @@ for that exact repository, PR, branch, and head. Agent OS native PR-update
 publication also checks the scope and logs refused paths as `followUps`.
 Deploy this overlay's `bin/remediation-scope-check.mjs` before that publisher.
 
+A pre-existing required-check failure outside the PR's remediation scope
+belongs to the team that owns the failing code on the base branch. Hammer keeps
+the PR open and names the check run, affected paths, and base-branch repair in
+the no-merge status. The repository operator uses the existing closure-wait
+handoff to route the repair to that team. Closure recovery rechecks the PR after
+the base fix reaches the branch and exact-head checks pass.
+
+A custody scope refusal with a durable refusal receipt stops automatic redrive.
+The close result retains the refused paths for the publication owner.
+
 Automatic review defers an exact head owned by a live closer publication or
 merge lease, including rebased worker commits without closer trailers. Publication
 intent and exact mutation results are serialized with reviewer ownership reads;

@@ -178,6 +178,9 @@ if [ "${HAM_CLOSE_PLAN##*/}" = custody-redrive.json ]; then
     printf -v HAM_NO_MERGE_NOTE 'remediation-scope-exceeded\nFollow-ups: %s' \
       "$(jq -c '.followUps' <<< "$ham_custody_pushed")"
     echo "$HAM_NO_MERGE_NOTE" >&2
+    if jq -e '.custodyRefusalRecorded == true' <<< "$ham_custody_pushed" >/dev/null; then
+      ham_close_finish 1 remediation-scope-exceeded
+    fi
   fi
   case "$ham_custody_stop" in
     public-identity-refused)

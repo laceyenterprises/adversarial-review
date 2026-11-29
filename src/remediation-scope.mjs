@@ -39,30 +39,52 @@ const generatedPairs = new Map([
 export async function validateRemediationScope({ git, base, originalHead, previous = originalHead, candidate,
   originalPaths, candidatePaths, readFindingPaths = () => [] }) {
   if (previous === candidate) return;
-  const prPathsAt = async head => paths(await diff(git, (await git(['merge-base', base, head])).trim(), head));
+  const baseAt = async head => (await git(['merge-base', base, head])).trim();
+  const prPathsAt = async head => paths(await diff(git, await baseAt(head), head));
   const allowed = new Set(originalPaths ?? await prPathsAt(originalHead));
-  const prPaths = new Set([...(previous === originalHead ? allowed : await prPathsAt(previous)),
-    ...(candidatePaths ?? await prPathsAt(candidate))]);
-  // Compare endpoints as well as outgoing commits. The endpoint comparison
-  // includes deletions and merge resolutions and ignores inherited base changes.
-  const changed = [...new Set([
-    ...paths(await diff(git, previous, candidate)).filter(path => prPaths.has(path)),
-    ...paths(await git(['log', '--right-only', '--cherry-pick', '--diff-merges=combined',
-      '--format=', '--name-only', '--no-renames', '-z', `${previous}...${candidate}`, '--not', base])),
-  ])].sort();
+  const previousPaths = previous === originalHead ? allowed : new Set(await prPathsAt(previous));
+  const prPaths = new Set([...previousPaths, ...(candidatePaths ?? await prPathsAt(candidate))]);
+  // Endpoints alone miss paths edited and restored in the outgoing history.
+  const changedPaths = new Set(paths(await diff(git, previous, candidate)).filter(path => prPaths.has(path)));
+  const outgoingPaths = new Set(paths(await git(['log', '--right-only', '--cherry-pick', '--diff-merges=combined',
+    '--format=', '--name-only', '--no-renames', '-z', `${previous}...${candidate}`, '--not', base])));
+  // Whole-commit patch IDs can change when a rebase shifts surrounding lines.
+  // Omit a transient path only when its ordered edits match the prior history.
+  const transientPatch = async (range, path) => (await git(['--literal-pathspecs', 'log', '--full-history',
+    '--reverse', '--format=', '--patch', '--unified=0', '--binary', '--no-color', '--no-renames',
+    '--no-ext-diff', '--no-textconv', '--diff-merges=combined', range, '--', path]))
+    .replace(/^index [a-f0-9]+\.\.[a-f0-9]+(?: \d+)?\n/gmu, '')
+    .replace(/^@@ -\d+(,\d+)? \+\d+(,\d+)? @@.*$/gmu, '@@ -$1 +$2 @@');
+  for (const path of outgoingPaths) {
+    if (!prPaths.has(path)) {
+      const oldPatch = await transientPatch(`${await baseAt(previous)}..${previous}`, path);
+      if (oldPatch && oldPatch === await transientPatch(`${await baseAt(candidate)}..${candidate}`, path)) continue;
+    }
+    changedPaths.add(path);
+  }
+  const changed = [...changedPaths].sort();
   const outsideDiff = changed.filter(path => !allowed.has(path));
   if (!outsideDiff.length) return;
   const tree = (ref, path) => git(['ls-tree', ref, '--', `:(literal)${path}`]);
   const regular = async (ref, path) => /^100644 blob /u.test(await tree(ref, path));
-  for (const path of outsideDiff) {
+  const pairedFragment = async (path, head) => {
     const fragment = /^((?:.+\/)?changes)\/[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\.md$/u.exec(path);
-    if (fragment && fragment[1] !== 'src/changes' && /^040000 tree /u.test(await tree(base, fragment[1]))
-      && !await tree(previous, path) && await regular(candidate, path)) allowed.add(path);
+    return fragment && fragment[1] !== 'src/changes' && /^040000 tree /u.test(await tree(base, fragment[1]))
+      && !await tree(originalHead, path) && !await tree(base, path) && await regular(head, path);
+  };
+  for (const path of outsideDiff) {
+    if (await pairedFragment(path, candidate)) allowed.add(path);
   }
   const generated = async path => {
     const source = generatedPairs.get(path);
-    return source && changed.some(input => allowed.has(input) && source.test(input))
-      && await regular(base, path) && await regular(candidate, path);
+    if (!source || !await regular(base, path) || !await regular(candidate, path)) return false;
+    if (changed.some(input => allowed.has(input) && source.test(input))) return true;
+    if (previous !== originalHead && previousPaths.has(path)) {
+      for (const input of previousPaths) {
+        if (source.test(input) && (allowed.has(input) || await pairedFragment(input, previous))) return true;
+      }
+    }
+    return false;
   };
   const unresolved = [];
   for (const path of outsideDiff) {

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publishRemediation } from '../src/remediation-publication.mjs';
-import { findingNamedPaths, readRemediationJobFindingPaths } from '../src/remediation-scope.mjs';
+import { findingNamedPaths, readRemediationJobFindingPaths, validateRemediationScope } from '../src/remediation-scope.mjs';
 import { buildRemediationOutcomeCommentBody } from '../src/adapters/comms/github-pr-comments/pr-comments.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { matchesPublicationFailureAttempt, settlePublicationHandoff } from '../src/remediation-publication-refusal.mjs';
@@ -207,6 +207,57 @@ test('remediation publishes in-scope edits with root and nested change fragments
   f.git('commit', '-m', 'Fix and document sample feature');
   const result = await publishRemediation(f.publish);
   assert.equal(result.headSha, f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0]);
+});
+
+test('later remediation can update a paired change fragment and its generated index', async t => {
+  const f = fixture(t, { changeFragments: true });
+  const fragment = 'docs/changes/SAMPLE-01.md';
+  const index = 'docs/INDEX.md';
+  writeFileSync(join(f.work, fragment), 'Initial change note.\n');
+  writeFileSync(join(f.work, index), '# Initial index\n');
+  f.git('add', fragment, index); f.git('commit', '-m', 'Publish initial companions');
+  const { headSha } = await publishRemediation(f.publish);
+  writeFileSync(join(f.work, index), '# Regenerated index\n');
+  f.git('add', index); f.git('commit', '-m', 'Regenerate the existing index');
+  assert.equal((await publishRemediation({ ...f.publish, expectedRemoteSha: headSha })).published, true);
+  const previous = f.git('rev-parse', 'HEAD');
+  writeFileSync(join(f.work, fragment), 'Corrected change note.\n');
+  f.git('add', fragment); f.git('commit', '-m', 'Fix the existing fragment');
+  assert.equal((await publishRemediation({ ...f.publish, expectedRemoteSha: previous })).published, true);
+});
+
+test('a context-shifting rebase preserves prior transient edits but cannot add new ones', async t => {
+  const f = fixture(t);
+  const path = 'transient.txt';
+  const baseText = 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n';
+  const write = text => writeFileSync(join(f.work, path), text);
+  f.git('checkout', 'main');
+  write(baseText);
+  f.git('add', path); f.git('commit', '-m', 'Track the transient path on main');
+  f.git('checkout', 'topic'); f.git('rebase', 'main');
+  write(baseText.replace('five', 'temporary edit'));
+  f.git('commit', '-am', 'Edit the transient path');
+  write(baseText);
+  f.git('commit', '-am', 'Restore the transient path');
+  const originalHead = f.git('rev-parse', 'HEAD');
+  f.git('checkout', 'main');
+  const shifted = baseText.replace('three', 'new context');
+  write(shifted);
+  f.git('commit', '-am', 'Shift the surrounding context');
+  const base = f.git('rev-parse', 'HEAD');
+  f.git('checkout', 'topic'); f.git('rebase', 'main');
+  const candidate = f.git('rev-parse', 'HEAD');
+  assert.match(f.git('log', '--right-only', '--cherry-pick', '--format=', '--name-only',
+    `${originalHead}...${candidate}`, '--not', base), /transient\.txt/u);
+  const check = head => validateRemediationScope({ git: args => f.git(...args), base, originalHead, candidate: head });
+  await check(candidate);
+  write(shifted.replace('five', 'new unrelated transient edit'));
+  f.git('commit', '-am', 'Add an unrelated transient edit');
+  write(shifted);
+  f.git('commit', '-am', 'Restore the transient path again');
+  await assert.rejects(check(f.git('rev-parse', 'HEAD')), {
+    code: 'remediation-scope-exceeded', followUps: [path],
+  });
 });
 
 test('remediation distinguishes unrelated outgoing commits from inherited base paths', async t => {

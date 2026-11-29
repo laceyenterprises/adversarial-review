@@ -1381,7 +1381,8 @@ async function processFastMergePR({
     return { status: 'skipped_still_pending', reason: 'merge-title-missing' };
   }
   const commitBody = buildMergeCommitBody({ prTitle: preMergeView.title, prBody: preMergeView.body,
-    trailers: 'Closed-By: fast-merge', selfPrNumber: prNumber, repo, publicCoauthors: publicCoauthorIdentities(repo) });
+    trailers: 'Closed-By: fast-merge', selfPrNumber: prNumber, repo, publicCoauthors: publicCoauthorIdentities(repo),
+    reviewerHeadSha: exactHeadSha });
   let mergeActor = null;
   try {
     const { stdout } = await meteredExecFile(execFileFromGhClient(ghClient), 'gh', ['api', 'user', '--jq', '.login'], { timeout: loadAwareTimeoutMs(FAST_MERGE_GH_TIMEOUT_MS) });

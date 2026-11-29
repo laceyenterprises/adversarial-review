@@ -2837,9 +2837,17 @@ An unreadable PR title/body or an empty title refuses the merge with exit 75
 Both release the merge lease through the controller's EXIT trap; there is no
 unsanitized fallback.
 
-Remaining scope: the v2 finalization adapter still uses default GitHub messages.
-Follow-up work must add explicit subject/body support to its adapter contract
-and route it through the shared sanitizer. For `merge_method: merge`, the generated merge commit also
+The public queue squash path uses the shared `buildMergeCommitBody` sanitizer
+and sends explicit subject/body fields under the exact candidate head. The
+builder applies outbound local-path filtering to both fields for every caller;
+`reviewerHeadSha` enables exact-head GitHub links for reviewer snapshot references.
+Pre-mutation read, parse and message-building failures retain the existing
+`adapter-unavailable` infrastructure retry. A stage-qualified `detail` and
+`[queue-github] pre-mutation failure` warning distinguish message failures such
+as `merge-title-missing` from read or credential outages; inspect the watcher
+log before treating repeated retries as a GitHub outage.
+
+For `merge_method: merge`, the generated merge commit also
 uses the explicit sanitized `<PR title> (#N)` subject and full PR body plus
 closure trailers, replacing GitHub's default `Merge pull request #N from
 owner/branch` subject. Consumers parsing that default must accept the explicit

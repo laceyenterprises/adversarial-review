@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildMergeCommitBody } from '../src/ama/closing-keywords.mjs';
@@ -177,12 +177,26 @@ test('public squash drops non-bot and folded coauthors while preserving other tr
   assert.equal(buildMergeCommitBody({ ...params, repo: privateRepo }).text, prBody);
 });
 
+for (const fence of ['```', '~~~']) {
+  test(`public squash neutralizes disallowed coauthors inside ${fence} examples`, () => {
+    const human = `Co-authored-by: ${raw.name} <${raw.email}>`;
+    const allowed = `Co-authored-by: ${bot.name} <${bot.email}>`;
+    const prBody = `Intro\n\n${fence}\n${human}\n${allowed}\nexample\n${fence}\n`;
+    const params = { prTitle: 'Fixture', prBody, selfPrNumber: 7, repo, trailers: 'Closed-By: merge-agent' };
+    const message = buildMergeCommitBody({ ...params, publicCoauthors: [bot] }).text;
+    assert.ok(!message.includes(human));
+    assert.equal(message, prBody.replace(human, human.replace(':', ' —')) + '\n\nClosed-By: merge-agent');
+    assert.equal(buildMergeCommitBody(params).text, prBody + '\n\nClosed-By: merge-agent');
+  });
+}
+
 test('public queue squash sends a sanitized explicit body with the expected head', async () => {
   const revisionRef = 'a'.repeat(40);
   const token = 'synthetic-token';
   const calls = [];
   let writeFailure;
-  let pr = { head: { sha: revisionRef }, title: 'Fixture', body: `Co-authored-by: ${raw.name} <${raw.email}>` };
+  let pr = { head: { sha: revisionRef }, title: `Fixture ${homedir()}/private/title`,
+    body: `Co-authored-by: ${raw.name} <${raw.email}>` };
   const github = createQueueGitHub({ env: {}, mint: async () => ({ token, expiresAtMs: Date.now() + 3600000 }),
     execFileImpl: async (_tool, args) => {
       calls.push(args);
@@ -195,6 +209,7 @@ test('public queue squash sends a sanitized explicit body with the expected head
   assert.equal(calls.length, 2);
   assert.ok(calls[1].includes('PUT'));
   assert.ok(calls[1].includes(`sha=${revisionRef}`));
+  assert.ok(calls[1].includes('commit_title=Fixture <local>/private/title (#7)'));
   assert.ok(calls[1].some(arg => arg.startsWith('commit_message=') && !arg.includes(raw.email)));
   pr = { ...pr, merged: true };
   assert.equal((await squash()).payload.idempotent, true);
@@ -210,3 +225,24 @@ test('public queue squash sends a sanitized explicit body with the expected head
   };
   assert.equal((await squash()).payload.idempotent, true);
 });
+
+for (const failure of ['read', 'json', 'message']) {
+  test(`queue squash retains diagnostics for a pre-mutation ${failure} failure`, async () => {
+    const revisionRef = 'a'.repeat(40), warnings = [], calls = [];
+    const github = createQueueGitHub({ env: {}, logger: { warn: text => warnings.push(text) },
+      mint: async () => ({ token: 'fixture', expiresAtMs: Date.now() + 3600000 }),
+      execFileImpl: async (_tool, args) => {
+        calls.push(args);
+        if (failure === 'read') throw new Error('fixture read unavailable');
+        return { stdout: failure === 'json' ? 'malformed'
+          : JSON.stringify({ head: { sha: revisionRef }, title: '' }) };
+      } });
+    const result = await github.squashWithExplicitBody({ repo, prNumber: 7, revisionRef, token: 'fixture', timeoutMs: 3000 });
+    assert.equal(result.reason, 'adapter-unavailable');
+    assert.match(result.detail, failure === 'message' ? /^merge-message: merge-title-missing$/ : /^pr-read: /);
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes(result.detail));
+    assert.equal(calls.length, 1);
+    assert.ok(!calls[0].includes('PUT'));
+  });
+}

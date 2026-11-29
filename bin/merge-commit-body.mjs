@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { filterGitHubBody } from '../src/github-outbound-body.mjs';
 import { readFileSync } from 'node:fs';
 import { buildMergeCommitBody } from '../src/ama/closing-keywords.mjs';
 import { publicCoauthorIdentities } from '../src/public-git-identity.mjs';
@@ -12,7 +11,6 @@ if (!trailers?.trim()) {
 }
 const message = buildMergeCommitBody({
   prTitle: process.env.HAM_PR_TITLE || '', prBody: readFileSync(0, 'utf8'), trailers, repo, selfPrNumber,
-  publicCoauthors: publicCoauthorIdentities(repo),
+  publicCoauthors: publicCoauthorIdentities(repo), reviewerHeadSha,
 });
-message.text = filterGitHubBody(message.text, { repo, reviewerHeadSha });
 process.stdout.write(JSON.stringify(message));

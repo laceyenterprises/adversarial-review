@@ -24,7 +24,6 @@ test('shell and hammer prompt body writes route through the shared filter bridge
         assert.ok(variable, `${path}: body must be a filtered variable`);
         if (variable === 'HAM_COMMIT_BODY') {
           assert.match(source, /bin\/merge-commit-body\.mjs/);
-          assert.match(readFileSync(join(root, 'bin/merge-commit-body.mjs'), 'utf8'), /message\.text = filterGitHubBody\(/);
         } else {
           assert.match(source, new RegExp(`${variable}=\\$\\(printf[^]*?bin/github-outbound-body\\.mjs`), `${path}: ${variable} skips filter`);
         }
@@ -37,11 +36,13 @@ test('stdin bridge and hammer merge-message output filter synthetic local paths'
   const local = 'file:///Users/example/state/reviewer-snapshots/acme_widgets-0123456789ab/local-sha/src/example.mjs#L2';
   const repo = 'acme/widgets', head = 'a'.repeat(40);
   const expected = `[example](https://github.com/${repo}/blob/${head}/src/example.mjs#L2)`;
-  const env = { ...process.env, ADVERSARIAL_REVIEW_STATE_DIR: '/Users/example/state', ADVERSARIAL_REVIEW_WORKSPACE_STATE_DIR: '/Users/example/state', HAM_AMA_TRAILERS: 'Closed-By: hammer', HAM_PR_TITLE: 'Synthetic change' };
+  const env = { ...process.env, ADVERSARIAL_REVIEW_STATE_DIR: '/Users/example/state', ADVERSARIAL_REVIEW_WORKSPACE_STATE_DIR: '/Users/example/state', HAM_AMA_TRAILERS: 'Closed-By: hammer', HAM_PR_TITLE: 'Synthetic change /Users/example/state/jobs/x' };
   const bridge = spawnSync(process.execPath, [join(root, 'bin/github-outbound-body.mjs'), repo, head, '/home/example/state/service'], { env, input: `[example](${local}) /Users/example/state/jobs/x`, encoding: 'utf8', timeout: 5000 });
   assert.equal(bridge.status, 0, bridge.stderr);
   assert.equal(bridge.stdout, `${expected} <local>/jobs/x`);
   const merge = spawnSync(process.execPath, [join(root, 'bin/merge-commit-body.mjs'), repo, '1', head], { env, input: `[example](${local})`, encoding: 'utf8', timeout: 5000 });
   assert.equal(merge.status, 0, merge.stderr);
-  assert.equal(JSON.parse(merge.stdout).text, `${expected}\n\nClosed-By: hammer`);
+  const message = JSON.parse(merge.stdout);
+  assert.equal(message.text, `${expected}\n\nClosed-By: hammer`);
+  assert.equal(message.subject, 'Synthetic change <local>/jobs/x (#1)');
 });

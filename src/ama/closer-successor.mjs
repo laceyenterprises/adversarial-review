@@ -19,6 +19,7 @@ import { DEFERRED_SOURCE_HOLD, continueDeferredSourceCustody, deferredOwnerExpir
 const SUCCESSOR_DEADLINE_MS = 30 * 60_000;
 const DEADLINE_PROBE_BACKOFF_MS = 5 * 60_000;
 const CUSTODY_OWNER_RETRY_MS = 10 * 60_000;
+const CUSTODY_OWNER_FAILURE_DELAYS_MS = [0, 60_000, 2 * 60_000, 5 * 60_000];
 const custodyOwnerProbes = new Map();
 const RETIREMENT_PROBE_INTERVAL_MS = 24 * 60 * 60_000;
 const RETIRED_TTL_MS = 7 * 24 * 60 * 60_000;
@@ -49,16 +50,23 @@ function lockReceipt(path) {
 
 // Pace overdue lookups across watcher passes. A skipped probe supplies no
 // ownership evidence, so it can never authorize release.
-function reserveCustodyOwnerProbe(hold, answer, nowMs) {
-  const key = JSON.stringify([hold.path, hold.attempt, hold.launchRequestId, answer?.answeredAt]);
+function reserveCustodyOwnerProbe(hold, answer, nowMs, kind = 'owner') {
+  const key = JSON.stringify([hold.path, hold.attempt, hold.launchRequestId, answer?.answeredAt, kind]);
   const previous = custodyOwnerProbes.get(key);
-  if (previous && nowMs >= previous.atMs && nowMs - previous.atMs < CUSTODY_OWNER_RETRY_MS) return null;
-  const reservation = { atMs: nowMs };
+  if (previous && nowMs >= previous.atMs && nowMs - previous.atMs < previous.delayMs) return null;
+  const reservation = { atMs: nowMs, delayMs: CUSTODY_OWNER_RETRY_MS, failures: 0 };
   custodyOwnerProbes.delete(key);
   custodyOwnerProbes.set(key, reservation);
   if (custodyOwnerProbes.size > 1_000) custodyOwnerProbes.delete(custodyOwnerProbes.keys().next().value);
-  return () => {
-    if (custodyOwnerProbes.get(key) === reservation) custodyOwnerProbes.delete(key);
+  return outcome => {
+    if (custodyOwnerProbes.get(key) !== reservation) return;
+    if (outcome === 'forget') custodyOwnerProbes.delete(key);
+    if (outcome === 'read-failed') {
+      // Give an isolated outage one immediate retry before slowing repeated failures.
+      const index = Math.min(previous?.failures ?? 0, CUSTODY_OWNER_FAILURE_DELAYS_MS.length - 1);
+      reservation.failures = index + 1;
+      reservation.delayMs = CUSTODY_OWNER_FAILURE_DELAYS_MS[index];
+    }
   };
 }
 
@@ -106,9 +114,19 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
         && requiredContexts.length && !inspectionUnavailable))) {
         signal?.throwIfAborted();
         const overdue = deferredSourceReleaseOverdue(hold, observedAtMs, answer);
-        const clearReservation = overdue && !readMergeLeaseHolders(watcherEvidence)?.length
-          ? reserveCustodyOwnerProbe(hold, answer, observedAtMs) : null;
-        if (!overdue || clearReservation) {
+        let finishProbe;
+        if (overdue) {
+          try {
+            if (!readMergeLeaseHolders(watcherEvidence).length) {
+              finishProbe = reserveCustodyOwnerProbe(hold, answer, observedAtMs);
+            }
+          } catch (error) {
+            if (reserveCustodyOwnerProbe(hold, answer, observedAtMs, 'lease-warning')) {
+              logger?.warn?.(`[ama-closer] deferred source merge lease read failed for ${repo}#${prNumber}: ${error.message}`);
+            }
+          }
+        }
+        if (!overdue || finishProbe) {
           const options = { rootDir, hqRoot, signal, env };
           try {
             const probe = await readLaunch({ ...options, launchRequestId: hold.launchRequestId, includeRetryChain: true });
@@ -116,11 +134,10 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
             watcherEvidence.ownerStopped = probe?.row?.launch_request_id === hold.launchRequestId
               && probe.row.identity_ambiguous !== true && isTerminalLaunchRequestStatus(probe.row)
               && await closureOwnerStopped(probe, options);
-            if (watcherEvidence.ownerStopped || (probe?.ok === false && (probe.transient || probe.timedOut))) {
-              clearReservation?.();
-            }
+            if (watcherEvidence.ownerStopped) finishProbe?.('forget');
+            else if (probe?.ok === false && (probe.transient || probe.timedOut)) finishProbe?.('read-failed');
           } catch (error) {
-            clearReservation?.();
+            finishProbe?.(signal?.aborted ? 'forget' : 'read-failed');
             signal?.throwIfAborted();
             logger?.warn?.(`[ama-closer] deferred source owner read failed for ${repo}#${prNumber}: ${error.message}`);
           }

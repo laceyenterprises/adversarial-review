@@ -8,8 +8,11 @@ committer for every outgoing commit and refuses `public-identity-refused`
 before push. The hammer uses a local, identity-checked Git path for these
 repositories because GitHub selects commit attribution for API writes. Public
 squash messages retain only configured bot `Co-authored-by` trailers. This
-removes human coauthor trailers even if they were previously public. Managed
-public rebases stamp the replaying class's bot as author and committer on
+removes human coauthor trailers even if they were previously public. Closed
+fenced examples retain their contents, but disallowed `Co-authored-by` lines
+use an em dash in place of the colon so they cannot remain literal trailers
+in a plain-text squash message. Allowlisted bot lines remain intact.
+Managed public rebases stamp the replaying class's bot as author and committer on
 each rewritten commit, including replays of already-published human or other
 bot commits. The outgoing identity policy applies to the newly written Git
 objects and squash message. Previously published objects retain their

@@ -843,7 +843,7 @@ async function attemptDaemonCleanMergeInner({
   };
   const closureAuthority = auditMetadata.closureAuthority || DAEMON_MERGE_CLOSURE_AUTHORITY;
   const commitBody = buildMergeCommitBody({ prTitle, prBody, trailers: auditMetadata.closeTrailers || `Closed-By: ${closureAuthority}`,
-    selfPrNumber: prNumber, repo, publicCoauthors: publicCoauthorIdentities(repo) });
+    selfPrNumber: prNumber, repo, publicCoauthors: publicCoauthorIdentities(repo), reviewerHeadSha: validatedHead });
   const auditMetadataDoc = {
     ...auditMetadata,
     closingKeywordRewrites: commitBody.rewrites,

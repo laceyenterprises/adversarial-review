@@ -412,12 +412,15 @@ async function configureRemediationWorkspaceIdentity({ workspaceDir, workerClass
   }
   await execFileImpl('git', ['-C', workspaceDir, 'config', 'extensions.worktreeConfig', 'true'], {
     maxBuffer: 1 * 1024 * 1024,
+    env,
   });
   await execFileImpl('git', ['-C', workspaceDir, 'config', '--worktree', 'user.name', gitIdentity.name], {
     maxBuffer: 1 * 1024 * 1024,
+    env,
   });
   await execFileImpl('git', ['-C', workspaceDir, 'config', '--worktree', 'user.email', gitIdentity.email], {
     maxBuffer: 1 * 1024 * 1024,
+    env,
   });
 
 }

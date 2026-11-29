@@ -12,7 +12,7 @@ import { publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
 import { assertPublicPushIdentity, publicCoauthorIdentities, publicGitEnvironment, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
 import { pushOssReadinessRemediationCommit } from '../src/remediation-oss-readiness.mjs';
 import { publishRemediation } from '../src/remediation-publication.mjs';
-import { remediationWorkerGitIdentityWithConfig } from '../src/remediation-identity-config.mjs';
+import { configureRemediationWorkspaceIdentityWithConfig, remediationWorkerGitIdentityWithConfig } from '../src/remediation-identity-config.mjs';
 
 const repo = 'fixture-org/public-repo';
 const privateRepo = 'fixture-org/private-repo';
@@ -38,6 +38,30 @@ function workspace(t) {
   };
   return { cwd, git, commit };
 }
+
+test('public workspace setup uses the supplied config reader and Git environment', async t => {
+  const { cwd } = workspace(t);
+  const env = { GIT_CONFIG_NOSYSTEM: '1' };
+  const calls = [];
+  await configureRemediationWorkspaceIdentityWithConfig({
+    workspaceDir: cwd, workerClass: 'remediator-codex', repo, getConfigImpl: get, env,
+    execFileImpl: async (file, args, options) => {
+      assert.equal(file, 'git');
+      assert.deepEqual(args.slice(0, 2), ['-C', cwd]);
+      assert.equal(options.env, env);
+      calls.push(args.slice(2));
+    },
+  });
+  assert.deepEqual(calls, [
+    ['config', 'extensions.worktreeConfig', 'true'],
+    ['config', '--worktree', 'user.name', bot.name],
+    ['config', '--worktree', 'user.email', bot.email],
+  ]);
+});
+
+test('workspace setup without options rejects with the missing workspace error', async () => {
+  await assert.rejects(configureRemediationWorkspaceIdentityWithConfig(), /workspaceDir is required/);
+});
 
 test('guarded publication requires a repository even with an explicit branch', async () => {
   await assert.rejects(publishRemediation({ baseBranch: 'main', previousHead: 'a'.repeat(40), branch: 'topic',

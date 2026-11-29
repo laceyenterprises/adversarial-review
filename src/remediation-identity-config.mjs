@@ -34,10 +34,11 @@ export function remediationWorkerGitIdentityWithConfig(workerClass, env = proces
 }
 
 // configureRemediationWorkspaceIdentity with the config layer wired in.
-export function configureRemediationWorkspaceIdentityWithConfig({ env = process.env, loaderImpl, ...options }) {
+export async function configureRemediationWorkspaceIdentityWithConfig({ env = process.env, loaderImpl, getConfigImpl, ...options } = {}) {
+  if (!options.workspaceDir) throw new TypeError('Remediation workspaceDir is required');
   return configureRemediationWorkspaceIdentity({
     ...options,
     env,
-    gitIdentity: remediationWorkerGitIdentityWithConfig(options.workerClass, env, { repo: options.repo, loaderImpl }),
+    gitIdentity: remediationWorkerGitIdentityWithConfig(options.workerClass, env, { repo: options.repo, loaderImpl, getConfigImpl }),
   });
 }

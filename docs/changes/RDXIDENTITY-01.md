@@ -18,6 +18,8 @@ original attribution.
 Conflict repair resolves its public identity helper under the configured
 Hammer root. The remediation workspace setup forwards its supplied
 environment through identity resolution and workspace configuration.
+The workspace setup uses the supplied public config reader to resolve the
+bot identity and passes the caller's environment to every Git config command.
 
 ## Interface changes
 

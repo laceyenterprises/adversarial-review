@@ -11,12 +11,15 @@ import { closureOwnerStopped } from './closure-owner-expiry.mjs';
 import { deferredDecisionFiles, raiseDeferredDecision, readDeferredDecisionAnswer } from './deferred-source-decision.mjs';
 import { observeClosureWait } from './closure-wait.mjs';
 import { readCloserInconclusiveRetries } from './closer-inconclusive-retry.mjs';
+import { readMergeLeaseHolders } from './merge-lease.mjs';
 import { DEFERRED_SOURCE_HOLD, continueDeferredSourceCustody, deferredOwnerExpired, deferredProcessInspectionUnavailable,
   deferredSourceNotice, deferredSourcePublishedCiAuthoritative, deferredSourceRedrive, deferredSourceRedriveObservation, deferredSourceReleaseOverdue,
   readDeferredSourceHold, withCurrentDeferredSourceHold } from './deferred-source-custody.mjs';
 
 const SUCCESSOR_DEADLINE_MS = 30 * 60_000;
 const DEADLINE_PROBE_BACKOFF_MS = 5 * 60_000;
+const CUSTODY_OWNER_RETRY_MS = 10 * 60_000;
+const custodyOwnerProbes = new Map();
 const RETIREMENT_PROBE_INTERVAL_MS = 24 * 60 * 60_000;
 const RETIRED_TTL_MS = 7 * 24 * 60 * 60_000;
 const waitClass = 'closer-successor';
@@ -44,13 +47,28 @@ function lockReceipt(path) {
   }
 }
 
+// Pace overdue lookups across watcher passes. A skipped probe supplies no
+// ownership evidence, so it can never authorize release.
+function reserveCustodyOwnerProbe(hold, answer, nowMs) {
+  const key = JSON.stringify([hold.path, hold.attempt, hold.launchRequestId, answer?.answeredAt]);
+  const previous = custodyOwnerProbes.get(key);
+  if (previous && nowMs >= previous.atMs && nowMs - previous.atMs < CUSTODY_OWNER_RETRY_MS) return null;
+  const reservation = { atMs: nowMs };
+  custodyOwnerProbes.delete(key);
+  custodyOwnerProbes.set(key, reservation);
+  if (custodyOwnerProbes.size > 1_000) custodyOwnerProbes.delete(custodyOwnerProbes.keys().next().value);
+  return () => {
+    if (custodyOwnerProbes.get(key) === reservation) custodyOwnerProbes.delete(key);
+  };
+}
+
 export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prNumber, headSha,
   now = new Date().toISOString(), requiredContexts = [], retryPolicy, enabled = true, signal, env,
   readLaunch = readLaunchRequestStatusFromLedgerAsync,
   observeWaitImpl = observeClosureWait, pageImpl, logger = console }) {
   const identity = { repo, prNumber, headSha };
   const ciEvidence = { liveHead: headSha, requiredContexts };
-  const observedAt = Date.parse(now);
+  const observedAtMs = Date.parse(now);
   let hold = readDeferredSourceHold(hqRoot, identity, { includeContinued: true });
   const wait = { status: DEFERRED_SOURCE_HOLD, reason: DEFERRED_SOURCE_HOLD, recoveryWait: true };
   const inspectionUnavailable = deferredProcessInspectionUnavailable(hold);
@@ -66,7 +84,7 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
   const notify = async (reason, decisionCommand, custodyDecision) => {
     try {
       await observeWaitImpl({ rootDir, ...identity, reason, waitClass: DEFERRED_SOURCE_HOLD,
-        immediate: true, refreshOnReasonChange: true, now: observedAt, pageImpl });
+        immediate: true, refreshOnReasonChange: true, now: observedAtMs, pageImpl });
     } catch (error) {
       logger?.warn?.(`[ama-closer] deferred source decision delivery failed for ${repo}#${prNumber}: ${error.message}`);
     }
@@ -86,15 +104,26 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
       const watcherEvidence = { rootDir, repo, prNumber, ...ciEvidence, readAnswer };
       if (!deferredOwnerExpired(hold) && (answer || (hold.clean === true && hold.sourceHead === headSha.toLowerCase()
         && requiredContexts.length && !inspectionUnavailable))) {
-        const options = { rootDir, hqRoot, signal, env };
-        try {
-          const probe = await readLaunch({ ...options, launchRequestId: hold.launchRequestId, includeRetryChain: true });
-          watcherEvidence.ownerStopped = probe?.row?.launch_request_id === hold.launchRequestId
-            && probe.row.identity_ambiguous !== true && isTerminalLaunchRequestStatus(probe.row)
-            && await closureOwnerStopped(probe, options);
-        } catch (error) {
-          signal?.throwIfAborted();
-          logger?.warn?.(`[ama-closer] deferred source owner read failed for ${repo}#${prNumber}: ${error.message}`);
+        signal?.throwIfAborted();
+        const overdue = deferredSourceReleaseOverdue(hold, observedAtMs, answer);
+        const clearReservation = overdue && !readMergeLeaseHolders(watcherEvidence)?.length
+          ? reserveCustodyOwnerProbe(hold, answer, observedAtMs) : null;
+        if (!overdue || clearReservation) {
+          const options = { rootDir, hqRoot, signal, env };
+          try {
+            const probe = await readLaunch({ ...options, launchRequestId: hold.launchRequestId, includeRetryChain: true });
+            signal?.throwIfAborted();
+            watcherEvidence.ownerStopped = probe?.row?.launch_request_id === hold.launchRequestId
+              && probe.row.identity_ambiguous !== true && isTerminalLaunchRequestStatus(probe.row)
+              && await closureOwnerStopped(probe, options);
+            if (watcherEvidence.ownerStopped || (probe?.ok === false && (probe.transient || probe.timedOut))) {
+              clearReservation?.();
+            }
+          } catch (error) {
+            clearReservation?.();
+            signal?.throwIfAborted();
+            logger?.warn?.(`[ama-closer] deferred source owner read failed for ${repo}#${prNumber}: ${error.message}`);
+          }
         }
       }
       if ((!inspectionUnavailable || answer) && continueDeferredSourceCustody(hold, { watcherEvidence, waitMs: 0 })) return null;
@@ -118,11 +147,11 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
         if (current.continuedAt && !deferredProcessInspectionUnavailable(current)) return { released: true };
         const saved = readAnswer();
         if (saved) return { saved: saved.answer, overdue: saved.answer === 'discard-remediation'
-          && deferredSourceReleaseOverdue(current, observedAt, saved) };
+          && deferredSourceReleaseOverdue(current, observedAtMs, saved) };
         // Safe evidence still needs stopped ownership and a clear merge lease.
         // HQ projects a previously raised decision as resolved from hold.json.
         if (deferredSourcePublishedCiAuthoritative(current, ciEvidence)) {
-          if (!deferredSourceReleaseOverdue(current, observedAt)) return { awaitingRelease: true };
+          if (!deferredSourceReleaseOverdue(current, observedAtMs)) return { awaitingRelease: true };
           question = `${releaseWait} ${question}`;
         }
         return { command: raiseDeferredDecision(files, question, now) };

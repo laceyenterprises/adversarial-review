@@ -7141,7 +7141,13 @@ A custody `public-identity-refused` stop spends the slot and includes the
 publisher's reason in the close result. An unreadable public identity check
 returns the slot as `publish-head-read-failed` and retains pacing. The
 candidate stays in custody.
-Unconfirmed submissions retain their reservation pending reconciliation.
+A closer interrupted while its dispatch intent is still `prepared` restores
+the prior counter and delay. An interruption after submission starts retains
+the reservation pending reconciliation. If a later dispatch record has a
+different key, a confirmed absence of a launch or terminal launch and retry
+evidence returns the old slot and keeps its retry clock. Live or unreadable
+ownership evidence keeps the reservation and the dispatch record available
+for a later probe.
 Fast-forward publication preserves existing PR commits under the PR-head lease.
 If the base advances after validation, required CI on the published head
 evaluates the resulting changes. A retained rewrite must include the validated

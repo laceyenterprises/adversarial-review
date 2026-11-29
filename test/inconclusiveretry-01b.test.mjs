@@ -15,7 +15,8 @@ import { beginReviewerPass, completeReviewerPass } from '../src/reviewer-pass-to
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { recordHammerProgress } from '../src/ama/hammer-progress.mjs';
 import { continueDeferredSourceCustody, findDeferredSourceHold,
-  readDeferredSourceHold, retainDeferredControllerCleanup, startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
+  readDeferredSourceHold, readDeferredSourceRedrive, reserveDeferredSourceRedrive,
+  retainDeferredControllerCleanup, startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
 import { requestCloserSuccessor, settleCloserSuccessor } from '../src/ama/closer-successor.mjs';
 import { CloserCorrectionRequired, recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 import { updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
@@ -230,27 +231,17 @@ for (const endedStatus of ['failed', 'succeeded']) {
   });
 }
 
-test('bundled custody dispatch refunds inconclusive stops, and charges only proven refusals', async t => {
+async function bundledCustodyFixture(t) {
   const root = scratch(t);
   const { state, deps, endCurrent, identity } = harness(root, 'canonical-validation-deferred', 'succeeded');
-  const warnings = [];
-  deps.logger = { ...quiet, warn: line => warnings.push(line) };
-  let refuseAdmission = false;
   deps.readDispatchDrainStatusImpl = async () => ({ isDraining: false, epoch: 8 });
-  const execFile = deps.execFileImpl;
-  deps.execFileImpl = async (command, args, ...options) => {
-    if (refuseAdmission && args[0] === 'dispatch' && args[1] === '--priority') {
-      const refusal = 'dispatch refused: drain in effect (epoch=7)';
-      throw Object.assign(new Error(refusal), { code: 6, stderr: refusal });
-    }
-    return execFile(command, args, ...options);
-  };
-  const run = (at, labels = [], liveLabels = labels) => {
+  const run = (at, labels = [], liveLabels = labels, overrides = {}) => {
     const args = dispatchArgs(root, minutes(at), { prMetadata: { labels } });
     args.cfg.closerInconclusiveRetry = { surfaceAfterAttempts: 2 };
     args.dispatchContext.livePrProbeImpl = async () => ({ state: 'OPEN', isDraft: false,
       headRefOid: HEAD, headBranchExists: true, headRefName: 'synthetic-branch', labels: liveLabels });
-    return maybeDispatchAmaCloser({ ...args, ...deps });
+    return maybeDispatchAmaCloser({ ...args, ...deps, ...overrides,
+      dispatchContext: { ...args.dispatchContext, ...overrides.dispatchContext } });
   };
   assert.equal((await run(0)).dispatched, true);
   endCurrent();
@@ -269,8 +260,24 @@ test('bundled custody dispatch refunds inconclusive stops, and charges only prov
   writeFileSync(join(dir, 'bounded-cleanup.json'), JSON.stringify({ launchRequestId: state.ended,
     head: OTHER, cleanup: 'finished' }));
   recordHammerEarlyFailure('canonical-validation-deferred', { env });
+  return { root, state, deps, endCurrent, identity, env, run,
+    readRetry: () => JSON.parse(readFileSync(join(dir, 'source.json'))).redrive };
+}
+
+test('bundled custody dispatch refunds inconclusive stops, and charges only proven refusals', async t => {
+  const { state, deps, endCurrent, env, run, readRetry } = await bundledCustodyFixture(t);
+  const warnings = [];
+  deps.logger = { ...quiet, warn: line => warnings.push(line) };
+  let refuseAdmission = false;
+  const execFile = deps.execFileImpl;
+  deps.execFileImpl = async (command, args, ...options) => {
+    if (refuseAdmission && args[0] === 'dispatch' && args[1] === '--priority') {
+      const refusal = 'dispatch refused: drain in effect (epoch=7)';
+      throw Object.assign(new Error(refusal), { code: 6, stderr: refusal });
+    }
+    return execFile(command, args, ...options);
+  };
   const original = state.ended;
-  const readRetry = () => JSON.parse(readFileSync(join(dir, 'source.json'))).redrive;
   state.ended = null;
   assert.equal((await run(3)).dispatched, false, 'live owner retains custody');
   state.ended = original;
@@ -315,6 +322,91 @@ test('bundled custody dispatch refunds inconclusive stops, and charges only prov
   assert.equal(state.alerts.filter(alert => alert.options?.event === 'ama_closer.deferred_source_decision').length, 1);
   assert.ok(warnings.some(line => line.includes('closer pass already recorded')));
 });
+
+test('an aborted prepared custody re-drive refunds its slot before the next pass', async t => {
+  const { root, state, identity, run, readRetry } = await bundledCustodyFixture(t);
+  const controller = new AbortController();
+  let reserved;
+  const result = await run(10, [], [], {
+    signal: controller.signal,
+    dispatchContext: { mergedProtectiveDependents: [{ repo: REPO, prNumber: PR + 1, state: 'MERGED',
+      protectivePredecessor: { protectorPrNumber: PR } }] },
+    emitProtectivePredecessorFindingImpl: () => {
+      reserved = readRetry();
+      controller.abort();
+    },
+  });
+  assert.equal(result.dispatched, false);
+  assert.equal(reserved?.unsettled, true);
+  assert.equal(state.launches, 1);
+  const record = readAmaCloserDispatchRecord(root, identity);
+  assert.equal(record.dispatchIdempotencyKey, reserved.reservationId);
+  assert.equal(record.state, 'no-dispatch');
+  assert.equal(record.reason, 'interrupted-before-submission');
+  assert.equal(readRetry(), undefined);
+  assert.equal((await run(11)).reason, 'custody-redrive');
+  assert.equal(state.launches, 2);
+  assert.notEqual(readRetry().reservationId, reserved.reservationId);
+});
+
+test('an interrupted custody re-drive retains its slot once submission starts', async t => {
+  const { root, deps, state, identity, run, readRetry } = await bundledCustodyFixture(t);
+  const controller = new AbortController();
+  const execFile = deps.execFileImpl;
+  deps.execFileImpl = (command, args, ...options) => {
+    if (args[0] !== 'dispatch' || args[1] !== '--priority') return execFile(command, args, ...options);
+    controller.abort();
+    return Promise.reject(controller.signal.reason);
+  };
+  assert.equal((await run(10, [], [], { signal: controller.signal })).reason, 'dispatch-interrupted');
+  const record = readAmaCloserDispatchRecord(root, identity);
+  assert.equal(record.state, 'dispatch-interrupted');
+  assert.equal(record.dispatchPhase, 'submitting');
+  assert.equal(readRetry()?.unsettled, true);
+  assert.equal(readRetry().reservationId, record.dispatchIdempotencyKey);
+  assert.equal(state.launches, 1);
+});
+
+for (const ownership of ['no-launch', 'terminal', 'live', 'unknown']) {
+  test(`orphaned custody re-drive reservation with ${ownership} dispatch evidence`, async t => {
+    const { root, state, deps, identity, env, run, readRetry } = await bundledCustodyFixture(t);
+    const pending = readDeferredSourceRedrive(env.HAM_HQ_ROOT, identity);
+    const orphan = reserveDeferredSourceRedrive(pending, { now: Date.parse(minutes(2)),
+      policy: closerInconclusiveRetryPolicy(), headSha: HEAD, reservationId: 'ama-closer-synthetic-orphan' });
+    assert.equal(orphan.unsettled, true);
+    const replacement = 'ama-closer-synthetic-replacement';
+    const launchRequestId = ownership === 'no-launch' ? null : state.ended;
+    updateAmaCloserDispatchRecord(root, identity, current => ({ ...current, dispatchIdempotencyKey: replacement,
+      dispatchReason: 'ordinary-close', launchRequestId, dispatchId: launchRequestId ? current.dispatchId : null,
+      ...(launchRequestId ? {} : { state: 'no-dispatch', reason: 'interrupted-before-submission' }) }));
+    const readStatus = deps.readLaunchRequestStatusImpl;
+    deps.readLaunchRequestStatusImpl = options => {
+      if (options.launchRequestId === launchRequestId && ownership === 'unknown') return { ok: false };
+      if (options.launchRequestId === launchRequestId && ownership === 'live') return { ok: true, row: { status: 'running' } };
+      return readStatus(options);
+    };
+    const retryAllowed = ownership === 'no-launch' || ownership === 'terminal';
+    if (ownership === 'terminal') {
+      assert.equal((await run(3)).reason, 'custody-redrive-backoff');
+      assert.equal(readRetry().unsettled, undefined);
+      assert.equal(readRetry().count, 0);
+      assert.equal(readRetry().nextAttemptAt, orphan.nextAttemptAt);
+    }
+    const result = await run(10);
+    if (retryAllowed) {
+      assert.equal(result.reason, 'custody-redrive', JSON.stringify(result));
+      assert.equal(result.dispatched, true);
+      assert.equal(state.launches, 2);
+      assert.equal(readRetry().count, 1, 'only the new reservation is counted');
+      assert.notEqual(readRetry().reservationId, orphan.reservationId);
+    } else {
+      assert.equal(result.dispatched, false);
+      assert.equal(state.launches, 1);
+      assert.deepEqual(readRetry(), orphan);
+      assert.equal(readAmaCloserDispatchRecord(root, identity).dispatchIdempotencyKey, replacement);
+    }
+  });
+}
 
 test('unconfirmed controller cleanup supersedes the early redrive with an operator hold', async t => {
   const root = scratch(t);

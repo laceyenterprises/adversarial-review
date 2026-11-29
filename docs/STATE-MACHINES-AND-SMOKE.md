@@ -107,7 +107,11 @@ A clean unpublished bundle with confirmed cleanup selects `custody-redrive`
 when AMA execution is enabled and the authoritative PR is open, unheld and
 ownerless at the retained target head. A retry reserves a durable clock on the
 bundle and doubles the existing retry base interval up to its maximum. A
-confirmed non-launch refunds the reservation. Infrastructure and inconclusive
+confirmed non-launch refunds the reservation, including interruption while
+the dispatch intent is still `prepared`. Offline fixtures verify a subsequent
+pass can reserve again and a different dispatch key can release an orphaned
+slot without charge when launch evidence is absent or terminal. A live or
+unknown launch retains the slot. Infrastructure and inconclusive
 exits refund the attempt while keeping the retry clock. Deterministic refusals
 and confirmed publication rejections consume an attempt, including a
 custody `public-identity-refused` stop. An unreadable public identity check

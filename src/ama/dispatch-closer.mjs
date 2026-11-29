@@ -6052,11 +6052,12 @@ async function maybeDispatchAmaCloserAttempt({
   let prefetchedLaunchRequestProbe = infrastructureAbortProbe
     || (earlyLaunchRequestProbe && earlyLaunchRequestProbe.launchRequestId === existingRecord?.launchRequestId
       ? earlyLaunchRequestProbe.probe : null);
+  const probeRecordedLaunch = launchRequestId => Promise.resolve().then(() => readLaunchRequestStatusImpl({
+    launchRequestId, rootDir, hqRoot, ledgerTarget: dispatchContext.ledgerTarget,
+    ledgerDbPath: dispatchContext.ledgerDbPath, env, signal, includeRetryChain: true,
+  })).catch(() => ({ ok: false }));
   if (existingRecord?.launchRequestId) {
-    prefetchedLaunchRequestProbe ||= await Promise.resolve().then(() => readLaunchRequestStatusImpl({
-      launchRequestId: existingRecord.launchRequestId, rootDir, hqRoot,
-      ledgerTarget: dispatchContext.ledgerTarget, ledgerDbPath: dispatchContext.ledgerDbPath, env, signal, includeRetryChain: true,
-    })).catch(() => ({ ok: false }));
+    prefetchedLaunchRequestProbe ||= await probeRecordedLaunch(existingRecord.launchRequestId);
     const probe = prefetchedLaunchRequestProbe;
     if (launchRequestQuotaResumePending(probe)) return noAmaDispatch({
       dispatched: false, skipMergeAgent: true, inFlight: true,
@@ -6086,24 +6087,37 @@ async function maybeDispatchAmaCloserAttempt({
       return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: 'non-hammer-launch-not-adopted' });
     }
   }
-  // Settle the provisional charge from the exact launch before any generic
-  // retry handling can retire its record or a new attempt can replace it.
-  if (custodyPending?.source.redrive?.unsettled && existingRecord?.dispatchReason === 'custody-redrive'
-    && custodyPending.source.redrive.reservationId === existingRecord.dispatchIdempotencyKey
-    && (existingRecord.launchRequestId ? launchRequestOwned(prefetchedLaunchRequestProbe) === false
-      : !isPreReceiptIntent(existingRecord))) {
-    const { launchRequestId, dispatchIdempotencyKey } = existingRecord;
-    const row = prefetchedLaunchRequestProbe?.row;
-    const audited = launchRequestId && existingRecordAudit?.attempts
-      ?.findLast(attempt => attempt.launchRequestId === launchRequestId);
-    const { lastPhase } = hammerNoMergeDetails({ hqRoot, launchRequestId,
-      runId: row?.run_id || existingRecord.workerRunId, raw: audited?.reason });
-    const stop = classifyCloserOutcome({ reason: audited?.reason || lastPhase, failureClass: row?.failure_class });
-    // The custody publisher emits source-publication-refused only for a
-    // confirmed push rejection. Other closer paths use it more broadly.
-    const charge = ['head-changed', 'targeted-validation-failed', 'source-publication-refused',
-      'public-identity-refused'].includes(stop.reason);
-    settleDeferredSourceRedrive(custodyPending, dispatchIdempotencyKey, { charge });
+  // Use the reservation's head even when generic retry handling follows a
+  // different head's launch. A replacement key cannot charge the old slot.
+  const redrive = custodyPending?.source.redrive;
+  const custodyRecord = redrive?.unsettled && (existingRecord?.headSha === custodyIdentity.headSha
+    ? existingRecord : readAmaCloserDispatchRecord(rootDir, custodyIdentity));
+  const orphanedReservation = custodyRecord && redrive.reservationId !== custodyRecord.dispatchIdempotencyKey;
+  const custodyProbe = custodyRecord?.launchRequestId && (custodyRecord === existingRecord
+    ? prefetchedLaunchRequestProbe : await probeRecordedLaunch(custodyRecord.launchRequestId));
+  const receiptlessCustodySettled = custodyRecord?.state && !isPreReceiptIntent(custodyRecord)
+    && (!orphanedReservation || (!custodyRecord.dispatchId && !custodyRecord.retryOwnerHeadSha
+      && custodyRecord.state !== 'dispatched'));
+  const custodyLaunchSettled = launchRequestOwned(custodyProbe) === false
+    && (!orphanedReservation || custodyProbe.row?.identity_ambiguous !== true);
+  if (custodyRecord && (orphanedReservation || custodyRecord.dispatchReason === 'custody-redrive')
+    && (custodyRecord.launchRequestId ? custodyLaunchSettled : receiptlessCustodySettled)) {
+    let charge = false;
+    if (!orphanedReservation) {
+      const { launchRequestId } = custodyRecord;
+      const row = custodyProbe?.row;
+      const audit = custodyRecord === existingRecord ? existingRecordAudit
+        : readAmaAuditEntry(hqRoot, repo, prNumber, custodyRecord.headSha);
+      const audited = launchRequestId && audit?.attempts?.findLast(attempt => attempt.launchRequestId === launchRequestId);
+      const { lastPhase } = hammerNoMergeDetails({ hqRoot, launchRequestId,
+        runId: row?.run_id || custodyRecord.workerRunId, raw: audited?.reason });
+      const stop = classifyCloserOutcome({ reason: audited?.reason || lastPhase, failureClass: row?.failure_class });
+      // The custody publisher emits source-publication-refused only for a
+      // confirmed push rejection. Other closer paths use it more broadly.
+      charge = ['head-changed', 'targeted-validation-failed', 'source-publication-refused',
+        'public-identity-refused'].includes(stop.reason);
+    }
+    settleDeferredSourceRedrive(custodyPending, redrive.reservationId, { charge });
     custodyPending = readDeferredSourceRedrive(hqRoot, custodyIdentity);
     const observation = deferredSourceRedriveObservation(custodyPending, custodyIdentity.headSha, custodyRetryPolicy);
     if (!observation) {
@@ -6116,6 +6130,9 @@ async function maybeDispatchAmaCloserAttempt({
       return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
         reason: 'custody-redrive-backoff' });
     }
+    sharedNextAction = reviseClosureNextAction(sharedNextAction, { progress: {
+      ...sharedNextAction.snapshot.observations.progress?.value, custodyRedrive: observation,
+    } });
   }
   if (existingRecord?.launchRequestId && isHammerWorkerClass(existingRecord.workerClass || workerClass)) {
     const reason = missingPhaseInputsOutcome(prefetchedLaunchRequestProbe, existingRecord,
@@ -7887,8 +7904,13 @@ async function maybeDispatchAmaCloserAttempt({
   });
 
   const custodyRedrive = custodyPending && sharedNextAction.decision.reason === 'custody-redrive';
-  if (custodyRedrive) dispatchReason = 'custody-redrive';
-  else {
+  if (custodyRedrive) {
+    // Preserve the evidence for the next probe until ownership is settled.
+    if (custodyPending.source.redrive?.unsettled) return noAmaDispatch({
+      dispatched: false, skipMergeAgent: true, recoveryWait: true, reason: 'custody-redrive-backoff',
+    });
+    dispatchReason = 'custody-redrive';
+  } else {
     const held = await gateDeferredSourceCustody({ rootDir, hqRoot, repo, prNumber,
       headSha: prMetadata.headSha, now: dispatchContext.dispatchedAt, cfg, deliverAlertImpl, logger });
     if (held) return held;
@@ -9459,10 +9481,16 @@ Run the shipped custody procedure once in the provisioned PR checkout. It restor
     // This caller still holds the PR fence and knows it never submitted. Early
     // preflight returns must not leave its own prepared intent orphaned.
     const unfinished = readAmaCloserDispatchRecord(rootDir, targetDispatchIdentity);
-    if (unfinished?.dispatchIdempotencyKey === dispatchIdempotencyKey
-      && isPreReceiptIntent(unfinished) && unfinished.dispatchPhase === 'submitting') retainScratchDir = true;
-    if (unfinished?.dispatchIdempotencyKey === dispatchIdempotencyKey
-      && unfinished.state === 'dispatching' && unfinished.dispatchPhase === 'prepared') {
+    const ownIntent = unfinished?.dispatchIdempotencyKey === dispatchIdempotencyKey && isPreReceiptIntent(unfinished);
+    const neverSubmitted = ownIntent && unfinished.dispatchPhase === 'prepared';
+    if (neverSubmitted) retainScratchDir = false;
+    else if (ownIntent && unfinished.dispatchPhase === 'submitting') retainScratchDir = true;
+    if (!retainScratchDir && custodyReservation) {
+      // Restore the matching reservation's previous counter and retry clock.
+      try { refundDeferredSourceRedrive(custodyPending, custodyReservation); }
+      catch (error) { logger?.warn?.(`[ama-closer] custody retry refund failed: ${error.message}`); }
+    }
+    if (neverSubmitted) {
       updateDispatchRecord(rootDir, targetDispatchIdentity, current => ({ ...current,
         state: 'no-dispatch', reason: 'interrupted-before-submission', retryCount: priorRetryCount,
         dispatchId: null, launchRequestId: null,
@@ -9476,12 +9504,6 @@ Run the shipped custody procedure once in the provisioned PR checkout. It restor
       }
     }
     if (!retainScratchDir) {
-      // The same intent fence that protects scratch custody proves this
-      // submission did not launch. Uncertain submissions keep their charge.
-      if (custodyReservation) {
-        try { refundDeferredSourceRedrive(custodyPending, custodyReservation); }
-        catch (error) { logger?.warn?.(`[ama-closer] custody retry refund failed: ${error.message}`); }
-      }
       cleanupHammerScratchDir({ scratchDir, promptDir }, logger);
       // Only this attempt's unique prompt is unowned; launched prompts remain
       // durable evidence even after their scratch directory is reclaimed.

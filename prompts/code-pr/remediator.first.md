@@ -70,7 +70,14 @@ copies of commits that already merged on `origin/${BASE_BRANCH}`. A naïve
 produces exactly that, and the next reviewer pass then treats those
 already-merged commits as if they were the PR's own work.
 
-Use this exact sequence — do not improvise:
+Use this exact sequence. Set `PR_REPO` to the `repo` value in Trusted Job
+Metadata before running it. For configured public-hygiene repositories, step 3
+below supplies the rebase command for step 3 of Required Operating Rules. All
+other fetch, duplicate detection, audit, and guarded publication rules apply.
+If the repository policy lookup fails, report a `public-hygiene-policy-read`
+operational blocker and stop before rebasing.
+If the author-reset exec fails, report `public-rebase-author-reset` as the
+operational blocker title (omit `kind`), preserving the identity/hook diagnostic.
 
 ```bash
 # 1. Refuse to operate on dirty state, including untracked leftovers.
@@ -90,11 +97,41 @@ git -C "$PR_WORKTREE" fetch --prune origin "${BASE_BRANCH}" || exit 78
 #    Do not blindly rebase your whole in-progress worktree onto the
 #    remote PR branch to catch up with another writer. Stale PR heads
 #    are handled by the bounded publish-replay loop below.
-git -C "$PR_WORKTREE" rebase "origin/${BASE_BRANCH}" || {
+rebase_author_reset=$(node --input-type=module - "$PR_REPO" <<'JS'
+import { isPublicHygieneRepo } from '${ADVERSARIAL_REVIEW_ROOT}/src/public-hygiene.mjs';
+import { resetPublicRebaseAuthor } from '${ADVERSARIAL_REVIEW_ROOT}/src/public-git-identity.mjs';
+
+const repo = process.argv[2];
+if (!repo) throw new Error('Missing repository from Trusted Job Metadata');
+if (isPublicHygieneRepo(repo)) process.stdout.write(resetPublicRebaseAuthor);
+JS
+) || exit 78
+rebase_command=(git -C "$PR_WORKTREE" rebase)
+if [ -n "$rebase_author_reset" ]; then
+  # Avoid rewriting the PR's existing commits when it already contains the base.
+  if git -C "$PR_WORKTREE" merge-base --is-ancestor "origin/${BASE_BRANCH}" HEAD; then
+    :
+  elif [ "$?" -eq 1 ]; then
+    # Git also schedules exec after a dropped pick; never amend the base itself.
+    rebase_base_head=$(git -C "$PR_WORKTREE" rev-parse "origin/${BASE_BRANCH}") || exit 78
+    rebase_author_reset="if [ \"\$(git rev-parse HEAD)\" != \"$rebase_base_head\" ]; then $rebase_author_reset; fi"
+    # Rewritten commits must use the bot identity provisioned for this worker.
+    rebase_command+=(--empty=drop --exec "$rebase_author_reset")
+  else
+    exit 78
+  fi
+fi
+"${rebase_command[@]}" "origin/${BASE_BRANCH}" || {
   # Conflicts: try to resolve them in this round. If you cannot, abort
   # the rebase and record an operationalBlockers[] entry — never `git rebase --skip` your
   # way past a conflict, that drops your own work.
-  echo "remediator: rebase conflict; resolve in-band or surface as an operationalBlockers[] entry" >&2
+  rebase_done=$(git -C "$PR_WORKTREE" rev-parse --path-format=absolute --git-path rebase-merge/done)
+  if [ -n "$rebase_author_reset" ] && [ -f "$rebase_done" ] \
+    && [ "$(tail -n 1 "$rebase_done")" = "exec $rebase_author_reset" ]; then
+    echo "public-rebase-author-reset: author-reset exec failed; inspect identity/hook diagnostics above" >&2
+  else
+    echo "remediator: rebase failed; inspect diagnostics for conflicts or other Git failures" >&2
+  fi
   git -C "$PR_WORKTREE" rebase --abort 2>/dev/null || true
   exit 78
 }

@@ -2432,7 +2432,11 @@ cleanup, including when the action deadline is unavailable. The hold records
 `ownerExpiry` with `reason`, `at`, `deadline`,
 `launchRequestId`, `controller`, and `cleanupFinishedAt`. The original cleanup
 receipt and bundle remain available. Admission reserves an attempt and retry clock. Confirmed
-non-launch restores both. Infrastructure and inconclusive exits restore the
+non-launch restores both, including an interruption while the intent is still
+`prepared`. A different dispatch key with confirmed no-launch or terminal
+launch and retry evidence settles the old slot without charge and preserves
+its retry clock. Live or unknown ownership keeps the old reservation.
+Infrastructure and inconclusive exits restore the
 attempt and keep the clock. Deterministic refusals and confirmed publication
 rejections consume an attempt. Disabled recovery, a deterministic replay
 refusal, or an exhausted budget surfaces the deduplicated

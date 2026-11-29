@@ -1038,9 +1038,11 @@ inputs in every shell; do not reconstruct lease ownership on resume.
 
 The close controller's validator selects the target checkout's Node runtime. A
 `runtime/node/manifest.json` exact version takes precedence over `.nvmrc` and
-`package.json` `engines.node`. The validator checks `HAM_NODE_BIN`, its own Node
-executable and `AGENT_OS_NODE_BIN` in order. If those candidates fail to match,
-it tries the trusted deployment's managed-runtime resolver once. The validator runs
+`package.json` `engines.node`. The validator checks `HAM_VALIDATION_NODE_BIN`,
+`HAM_NODE_BIN`, its own Node executable and `AGENT_OS_NODE_BIN` in order. Each
+candidate must be an absolute path named `node` and report a version that
+matches the declaration. Bootstrap saves the launch's `HAM_VALIDATION_NODE_BIN`
+in `inputs.sh` for resumed controller runs. The validator runs
 with the review service's Node, which matches native dependencies such as
 `fs-ext`. It sets `HAM_NODE_BIN` and puts a private scratch directory containing
 only a `node` symlink first on PATH for the validation battery, including commands
@@ -1073,8 +1075,7 @@ the retryable infrastructure stop. Missing declarations never defer to CI.
 
 For an `agent-os` manifest bump, operators can pre-install the target version
 using the trusted installation procedure and expose its absolute executable via
-`AGENT_OS_NODE_BIN` to run local validation. The validator probes only
-`HAM_NODE_BIN`, its own interpreter and `AGENT_OS_NODE_BIN`. A qualifying
+`HAM_VALIDATION_NODE_BIN` at launch to run local validation. A qualifying
 UNKNOWN-to-CI handoff can proceed without pre-installation.
 
 Hard Node-pin stops use dedicated validator statuses 80 (unavailable) and 81

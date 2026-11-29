@@ -314,12 +314,14 @@ test('adapter child env preserves explicit transport and auth controls', async (
   const mod = await importGithubAdapterClientFresh();
 
   const adapterEnv = mod.__test__.buildAdapterEnv({
-    PATH: '/opt/homebrew/bin:/usr/bin',
-    HOME: '/Users/airlock',
+    PATH: '/fixture/bin:/usr/bin',
+    HOME: '/fixture/home',
     AGENT_OS_GITHUB_ADAPTER_AUTH: 'merge-agent',
     AGENT_OS_GITHUB_ADAPTER_AUTH_MODE: 'broker',
     AGENT_OS_GITHUB_ADAPTER_TRANSPORT: 'gh-cli',
     AGENT_OS_GITHUB_ADAPTER_ENV_TOKEN_FROM_AMBIENT_GH: '0',
+    HAM_NODE_BIN: '/fixture/service/bin/node',
+    HAM_VALIDATION_NODE_BIN: '/fixture/target/bin/node',
     GITHUB_TOKEN: 'ghs_broker_merge_agent',
     SECRET_SHOULD_NOT_PASS: 'nope',
   });
@@ -328,6 +330,8 @@ test('adapter child env preserves explicit transport and auth controls', async (
   assert.equal(adapterEnv.AGENT_OS_GITHUB_ADAPTER_AUTH_MODE, 'broker');
   assert.equal(adapterEnv.AGENT_OS_GITHUB_ADAPTER_TRANSPORT, 'gh-cli');
   assert.equal(adapterEnv.AGENT_OS_GITHUB_ADAPTER_ENV_TOKEN_FROM_AMBIENT_GH, '0');
+  assert.equal(adapterEnv.HAM_NODE_BIN, '/fixture/service/bin/node');
+  assert.equal(adapterEnv.HAM_VALIDATION_NODE_BIN, '/fixture/target/bin/node');
   assert.equal(adapterEnv.GH_TOKEN, 'ghs_broker_merge_agent');
   assert.equal(adapterEnv.SECRET_SHOULD_NOT_PASS, undefined);
 });

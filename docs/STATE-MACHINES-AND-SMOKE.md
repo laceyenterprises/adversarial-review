@@ -160,7 +160,10 @@ counted `node-pin-undeclared`. Unrelated repositories retain the service runtime
 when a declaration or installed runtime is unavailable and log fallback faults;
 standalone non-canonical pytest does not resolve Node pins. Well-formed manifests without
 an exact version fall through to `.nvmrc` and engines. Runtime discovery checks
-`HAM_NODE_BIN`, the validator's interpreter and `AGENT_OS_NODE_BIN`.
+`HAM_VALIDATION_NODE_BIN` first, then `HAM_NODE_BIN`, the validator's interpreter
+and `AGENT_OS_NODE_BIN`. The first candidate whose version matches the declaration
+runs the target battery. Bootstrap persists `HAM_VALIDATION_NODE_BIN` in
+`inputs.sh` when supplied, and the controller and validator use the service Node.
 A strict installed-runtime gap may defer as UNKNOWN on a clean exact committed
 canonical head with declared required contexts. Its skipped battery claims no
 pass, retains inconclusive evidence, and controller runs require confirmed round
@@ -173,7 +176,8 @@ A failed audit propagates its status as `procedure-step-failed` and releases the
 lease. A failed PATH-setup diagnostic write preserves its classified exit.
 Offline coverage in `test/hammer-node-pin.test.mjs`, `test/hamciauth-01.test.mjs`
 and `test/hamcontrollerscript-01.test.mjs` checks these paths, including
-controller drain and exact-head CI evidence reuse. The
+controller drain and exact-head CI evidence reuse. The bootstrap test in
+`test/hambootnocustody-01.test.mjs` checks restoration for child helpers. The
 [closure runbook](RUNBOOK-ama-closure.md) describes optional runtime pre-installation.
 Lifecycle states, merge gates and deployed smoke commands are unchanged.
 

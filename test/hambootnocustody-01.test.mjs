@@ -124,6 +124,20 @@ test('initialized bootstrap distinguishes its pinned snapshot from a fresh conte
   assert.equal(readFileSync(join(f.run, 'base-head'), 'utf8').trim(), head);
 });
 
+test('bootstrap restores the validation runtime for child helpers after a shell restart', t => {
+  const f = fixture(t);
+  const validationNode = join(f.dir, "target's runtime", 'bin', 'node');
+  const initial = f.runBootstrap({ HAM_VALIDATION_NODE_BIN: validationNode });
+  assert.equal(initial.status, 0, initial.stderr);
+  const resumed = spawnSync('/bin/bash', ['-euc', `
+source "$1/inputs.sh"
+/bin/bash -uc 'printf "%s\\n" "$HAM_NODE_BIN" "$HAM_VALIDATION_NODE_BIN"'
+`, 'bash', f.run], { env: f.env, encoding: 'utf8', timeout: 5000 });
+  assert.ifError(resumed.error);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(resumed.stdout, `${f.env.HAM_NODE_BIN}\n${validationNode}\n`);
+});
+
 test('an empty or malformed starting head is never pinned and a later read can initialize', t => {
   const f = fixture(t);
   for (const invalid of ['', 'not-a-sha', `${head}\nadditional output`]) {

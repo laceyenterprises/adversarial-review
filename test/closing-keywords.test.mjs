@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { composeAmaTrailers } from '../src/ama/audit.mjs';
 import { composeCloserPrompt, closerTemplateValues } from '../src/ama/dispatch-closer.mjs';
@@ -99,6 +99,18 @@ test('message builder combines title and body audits and neutralizes titles', ()
   for (const prTitle of ['', '   ', null]) {
     assert.throws(() => buildMergeCommitBody({ prTitle, selfPrNumber: 7 }), /merge-title-missing/);
   }
+});
+
+test('message builder filters local references in subject and body with exact-head snapshot links', () => {
+  const reviewerHeadSha = 'a'.repeat(40);
+  const snapshot = `${process.cwd()}/data/reviewer-snapshots/job/head/src/example.mjs#L7`;
+  const result = buildMergeCommitBody({ repo: 'o/r', selfPrNumber: 7, reviewerHeadSha,
+    prTitle: `Fix #8 ${homedir()}/private/title`,
+    prBody: `[source](file://${snapshot})\n${homedir()}/private/body`,
+    trailers: `Closed-By: ${homedir()}/private/closer` });
+  assert.equal(result.subject, 'Fix PR #8 <local>/private/title (#7)');
+  assert.equal(result.text, `[source](https://github.com/o/r/blob/${reviewerHeadSha}/src/example.mjs#L7)\n`
+    + '<local>/private/body\n\nClosed-By: <local>/private/closer');
 });
 
 test('hammer fails closed without canonical dispatch trailers', () => {

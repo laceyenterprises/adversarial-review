@@ -3,7 +3,6 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { buildAllowlistedGhEnv } from '../gh-cli.mjs';
 import { isGhAuthFailure } from '../github-auth-error.mjs';
-import { filterGitHubBody } from '../github-outbound-body.mjs';
 import { meteredExecFile } from '../metered-gh.mjs';
 import { withGitHubBudgetScope } from '../rate-limit-throttle.mjs';
 import { fetchReviewerTokenFromBroker, resolveWatcherGhBrokerRole } from '../reviewer-broker-refresh.mjs';
@@ -13,7 +12,7 @@ const text = value => typeof value === 'string' && !!value.trim();
 const pageSize = 100;
 
 export function createQueueGitHub({ env = process.env, mint = fetchReviewerTokenFromBroker, execFileImpl = exec,
-  readWithHammerEntitlement = false, now = Date.now } = {}) {
+  readWithHammerEntitlement = false, now = Date.now, logger = console } = {}) {
   const role = resolveWatcherGhBrokerRole();
   const held = new Map();
   async function credential(repo, timeoutMs, signal, force = false) {
@@ -83,26 +82,33 @@ export function createQueueGitHub({ env = process.env, mint = fetchReviewerToken
       const mergedAtRevision = pr => pr?.head?.sha === revisionRef && pr.merged === true;
       const alreadyMerged = () => ({ ok: true, payload: { merged: true, idempotent: true } });
       let mutationStarted = false;
+      let stage = 'pr-read';
       try {
         const pr = await readPr(path);
         if (!/^[a-f0-9]{40}$/.test(pr?.head?.sha || '')) return { ok: false, reason: 'adapter-unavailable' };
         if (pr.head.sha !== revisionRef) return { ok: false, reason: 'head-changed' };
         if (mergedAtRevision(pr)) return alreadyMerged();
+        stage = 'merge-message';
         const message = buildMergeCommitBody({ repo, selfPrNumber: prNumber, prTitle: pr.title,
-          prBody: pr.body, trailers: 'Closed-By: merge-agent', publicCoauthors });
-        const body = filterGitHubBody(message.text, { repo, reviewerHeadSha: revisionRef });
+          prBody: pr.body, trailers: 'Closed-By: merge-agent', publicCoauthors, reviewerHeadSha: revisionRef });
         if (remaining() <= 0) return { ok: false, reason: 'adapter-unavailable' };
         mutationStarted = true;
         const { stdout } = await withGitHubBudgetScope({ urgent: false }, () => meteredExecFile(execFileImpl, 'gh',
           ['api', '--hostname', 'github.com', '--method', 'PUT', `${path}/merge`, '-f', `sha=${revisionRef}`,
-            '-f', 'merge_method=squash', '-f', `commit_title=${message.subject}`, '-f', `commit_message=${body}`], {
+            '-f', 'merge_method=squash', '-f', `commit_title=${message.subject}`, '-f', `commit_message=${message.text}`], {
             env: childEnv(token), credentialEnv: { MERGE_AGENT_GH_TOKEN: token }, hammerToken: true,
             timeout: Math.max(1, remaining()), killSignal: 'SIGKILL', maxBuffer: 128 * 1024,
           }));
         const payload = JSON.parse(stdout);
         return payload.merged === true ? { ok: true, payload } : { ok: false, reason: 'merge-refused', payload };
-      } catch {
-        if (!mutationStarted) return { ok: false, reason: 'adapter-unavailable' };
+      } catch (error) {
+        if (!mutationStarted) {
+          // Keep the existing retry path, but distinguish deterministic message
+          // failures and malformed responses from read/credential outages.
+          const detail = `${stage}: ${String(error?.message ?? error).slice(0, 300)}`;
+          logger?.warn?.(`[queue-github] pre-mutation failure for ${repo}#${prNumber}: ${detail}`);
+          return { ok: false, reason: 'adapter-unavailable', detail };
+        }
         // Resolve an already-merged response or a lost receipt only when
         // GitHub confirms the decided head within the original budget.
         if (remaining() > 0) {

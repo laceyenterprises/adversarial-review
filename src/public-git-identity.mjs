@@ -87,6 +87,10 @@ export function filterPublicCoauthors(text, allowed) {
 
   // Only a trailer paragraph can give indented text continuation semantics.
   const coauthor = /^[ \t]*co-authored-by[ \t]*:([^\r\n]*)/i;
+  const allowedCoauthor = match => {
+    const identity = /^([^<>]+) <([^<>]+)>$/.exec(match[1].trim());
+    return identity && allowed.some(item => sameIdentity(item, identity[1], identity[2]));
+  };
   const trailer = /^[a-z0-9-]+[ \t]*:/i;
   const isTrailer = line => trailer.test(line) || coauthor.test(line);
   const fenceMarker = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/;
@@ -108,7 +112,12 @@ export function filterPublicCoauthors(text, allowed) {
   for (let index = 0; index < lines.length;) {
     const close = closedFences.get(index);
     if (close !== undefined) {
-      result.push(lines.slice(index, close + 1).join(''));
+      // Commit messages have no Markdown fence semantics. Preserve examples,
+      // but prevent disallowed identities from remaining literal trailers.
+      result.push(lines.slice(index, close + 1).map(line => {
+        const match = coauthor.exec(line);
+        return match && !allowedCoauthor(match) ? line.replace(':', ' —') : line;
+      }).join(''));
       index = close + 1;
       continue;
     }
@@ -122,8 +131,7 @@ export function filterPublicCoauthors(text, allowed) {
     if (hasTrailerFooter && index > start) {
       while (index < end && /^[ \t]/.test(lines[index]) && !isTrailer(lines[index])) index++;
     }
-    const identity = /^([^<>]+) <([^<>]+)>$/.exec(match[1].trim());
-    if (index === next && identity && allowed.some(item => sameIdentity(item, identity[1], identity[2]))) {
+    if (index === next && allowedCoauthor(match)) {
       result.push(line);
     }
   }

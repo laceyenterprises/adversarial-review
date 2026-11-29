@@ -640,6 +640,35 @@ for (const obstruction of ['unreadable ledger', 'merge lease', 'saved discard'])
   });
 }
 
+test('overdue custody paces lease-directory warnings without suppressing notices or recovery', async t => {
+  const { hqRoot, read } = parkedHold(t);
+  const anchor = Date.parse(read().at) + 300_000;
+  const leaseDirectory = dirname(mergeLeaseFilePath(hqRoot, { repo: REPO, base: 'main' }));
+  mkdirSync(dirname(leaseDirectory), { recursive: true });
+  writeFileSync(leaseDirectory, 'not a directory');
+  const warnings = [], notices = [];
+  const readLaunch = t.mock.fn(probe('succeeded'));
+  const observeAt = elapsed => observeDeferredSourceDecision({
+    rootDir: hqRoot, hqRoot, repo: REPO, prNumber: 42, headSha: REMOTE, requiredContexts: CONTEXTS,
+    now: new Date(anchor + elapsed).toISOString(), readLaunch,
+    logger: { warn: text => warnings.push(text) }, observeWaitImpl: async args => notices.push(args),
+  });
+  for (const elapsed of [0, 1_000, 60_000, 599_999]) {
+    assert.equal((await observeAt(elapsed)).needsOperator, true);
+  }
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /merge lease read failed/);
+  assert.equal(notices.length, 4);
+  assert.equal(readLaunch.mock.callCount(), 0);
+  assert.equal(read().continuedAt, undefined);
+  assert.equal((await observeAt(600_000)).needsOperator, true);
+  assert.equal(warnings.length, 2);
+  rmSync(leaseDirectory);
+  assert.equal(await observeAt(601_000), null);
+  assert.equal(readLaunch.mock.callCount(), 1);
+  assert.equal(read().resolution.action, 'continue-to-ci');
+});
+
 for (const [name, fail] of [
   ['rejected read', async () => { throw new Error('ledger unavailable'); }],
   ['transient SDK result', async () => ({ ok: false, transient: true })],

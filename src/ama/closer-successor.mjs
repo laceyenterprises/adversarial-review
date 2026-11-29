@@ -50,8 +50,8 @@ function lockReceipt(path) {
 
 // Pace overdue lookups across watcher passes. A skipped probe supplies no
 // ownership evidence, so it can never authorize release.
-function reserveCustodyOwnerProbe(hold, answer, nowMs) {
-  const key = JSON.stringify([hold.path, hold.attempt, hold.launchRequestId, answer?.answeredAt]);
+function reserveCustodyOwnerProbe(hold, answer, nowMs, kind = 'owner') {
+  const key = JSON.stringify([hold.path, hold.attempt, hold.launchRequestId, answer?.answeredAt, kind]);
   const previous = custodyOwnerProbes.get(key);
   if (previous && nowMs >= previous.atMs && nowMs - previous.atMs < previous.delayMs) return null;
   const reservation = { atMs: nowMs, delayMs: CUSTODY_OWNER_RETRY_MS, failures: 0 };
@@ -121,7 +121,9 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
               finishProbe = reserveCustodyOwnerProbe(hold, answer, observedAtMs);
             }
           } catch (error) {
-            logger?.warn?.(`[ama-closer] deferred source merge lease read failed for ${repo}#${prNumber}: ${error.message}`);
+            if (reserveCustodyOwnerProbe(hold, answer, observedAtMs, 'lease-warning')) {
+              logger?.warn?.(`[ama-closer] deferred source merge lease read failed for ${repo}#${prNumber}: ${error.message}`);
+            }
           }
         }
         if (!overdue || finishProbe) {

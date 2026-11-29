@@ -1,4 +1,5 @@
 import { filterPublicCoauthors } from '../public-git-identity.mjs';
+import { filterGitHubBody } from '../github-outbound-body.mjs';
 
 /** Prevent author-written merge messages from closing unrelated GitHub work. */
 export function neutralizeClosingKeywords(text, { selfPrNumber, repo } = {}) {
@@ -21,11 +22,13 @@ export function neutralizeClosingKeywords(text, { selfPrNumber, repo } = {}) {
 }
 
 /** Build the explicit body and subject, with title rewrites first in the audit. */
-export function buildMergeCommitBody({ prTitle = '', prBody = '', trailers = '', selfPrNumber, repo, publicCoauthors }) {
+export function buildMergeCommitBody({ prTitle = '', prBody = '', trailers = '', selfPrNumber, repo, publicCoauthors, reviewerHeadSha }) {
   if (!String(prTitle ?? '').trim()) throw new Error('merge-title-missing');
   const title = neutralizeClosingKeywords(prTitle, { selfPrNumber, repo });
   const message = [prBody, trailers].filter(Boolean)
     .map(part => filterPublicCoauthors(String(part), publicCoauthors)).filter(Boolean).join('\n\n');
   const body = neutralizeClosingKeywords(message, { selfPrNumber, repo });
-  return { text: body.text, subject: `${title.text} (#${selfPrNumber})`, rewrites: [...title.rewrites, ...body.rewrites] };
+  const context = { repo, reviewerHeadSha };
+  return { text: filterGitHubBody(body.text, context),
+    subject: filterGitHubBody(`${title.text} (#${selfPrNumber})`, context), rewrites: [...title.rewrites, ...body.rewrites] };
 }

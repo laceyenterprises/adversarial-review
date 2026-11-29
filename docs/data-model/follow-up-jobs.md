@@ -813,7 +813,7 @@ beside the round's existing reply artifact:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `code` | string | `remediation-empties-pr-diff` for the preservation refusal. `remediation-publication-unproven` includes interrupted pushes and successful push commands whose exact destination ref could not be confirmed. Lease and credential refusals keep their specific codes. |
+| `code` | string | `remediation-empties-pr-diff` for the preservation refusal. `public-identity-refused` when the public Git identity guard rejects outgoing history, including commits without configured bot attribution. `remediation-publication-unproven` includes interrupted pushes and successful push commands whose exact destination ref could not be confirmed. Lease and credential refusals keep their specific codes. |
 | `message` | string | Original diagnostic reason with GitHub credentials and local paths redacted. Stderr prints the same message; the reply-ready blocker keeps fixed public text. |
 | `pushExitCode`, `httpStatus` | optional integers | Positive guarded-push process exit code and GitHub HTTP error status when available. |
 | `stderrTail` | optional string | Last 2,048 UTF-8 bytes of guarded-push stderr after credential and local-path redaction. |
@@ -842,6 +842,9 @@ reply-artifact storage; no separate sweeper or new CI gate is added.
 `remediation-publication-unproven` can occur after the remote accepts an
 update. Authoritative recovery checks the live destination and retained
 source before settling publication debt.
+
+The publisher records `public-identity-refused` before pushing. The follow-up
+daemon handles it through ordinary lifecycle and reply reconciliation.
 
 For `remediation-publication-auth-rejected`, `remediation-owner-auth-hold`,
 `remediation-credential-refresh-unavailable`, and

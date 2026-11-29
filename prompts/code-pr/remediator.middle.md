@@ -103,15 +103,7 @@ git -C "$PR_WORKTREE" fetch --prune origin "${BASE_BRANCH}" || exit 78
 #    Do not blindly rebase your whole in-progress worktree onto the
 #    remote PR branch to catch up with another writer. Stale PR heads
 #    are handled by the bounded publish-replay loop below.
-rebase_author_reset=$(node --input-type=module - "$PR_REPO" <<'JS'
-import { isPublicHygieneRepo } from '${ADVERSARIAL_REVIEW_ROOT}/src/public-hygiene.mjs';
-import { resetPublicRebaseAuthor } from '${ADVERSARIAL_REVIEW_ROOT}/src/public-git-identity.mjs';
-
-const repo = process.argv[2];
-if (!repo) throw new Error('Missing repository from Trusted Job Metadata');
-if (isPublicHygieneRepo(repo)) process.stdout.write(resetPublicRebaseAuthor);
-JS
-) || exit 78
+rebase_author_reset=$(node '${ADVERSARIAL_REVIEW_ROOT}/bin/public-rebase-command.mjs' "$PR_REPO") || exit 78
 rebase_command=(git -C "$PR_WORKTREE" rebase)
 if [ -n "$rebase_author_reset" ]; then
   # Avoid rewriting the PR's existing commits when it already contains the base.

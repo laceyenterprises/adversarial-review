@@ -35,10 +35,24 @@ All four run offline; a change that breaks the offline property is wrong:
 
 ```bash
 npm run lint                 # ESLint over src/ and bin/ (0 errors required)
-npm test                     # full kernel + adapter + daemon suite
+npm test -- --base origin/main  # tests selected from the diff and dependency graph
 npm run typecheck:contracts  # tsc over the kernel contract types
 bash demo/research-finding-walkthrough.sh   # end-to-end byte-equivalence demo
 ```
+
+Commit all intended changes before running diff-selected validation: staged and
+unstaged edits are excluded from selection. To validate edits before committing,
+pass the relevant test files explicitly, for example
+`npm test -- test/watcher-claim-loop.test.mjs` (without `--base`).
+Fetch the target branch first (`git fetch origin main` for this checkout).
+`--base` accepts any locally resolvable Git revision for the target base;
+forks tracking the target under `upstream` can fetch `upstream main` and use
+`--base upstream/main`.
+
+Test selection compares `origin/main` with your committed `HEAD`. CI runs
+affected tests on every PR and the complete suite on main, nightly, and on
+manual runs. Run the complete suite locally (`npm test` with no base) only when
+the change touches the test runner, test selection, or its dependency graph.
 
 Anything touching the watcher claim/dispatch path must keep
 `test/watcher-claim-loop.test.mjs` green — that suite pins the pollOnce

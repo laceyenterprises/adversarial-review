@@ -813,7 +813,7 @@ beside the round's existing reply artifact:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `code` | string | `remediation-empties-pr-diff` for the preservation refusal. `public-identity-refused` when the public Git identity guard rejects outgoing history, including commits without configured bot attribution. `remediation-publication-unproven` includes interrupted pushes and successful push commands whose exact destination ref could not be confirmed. Lease and credential refusals keep their specific codes. |
+| `code` | string | `remediation-empties-pr-diff` for the preservation refusal. `public-identity-refused` when the public Git identity guard rejects outgoing history, including commits without configured bot attribution. `remediation-publication-unproven` includes interrupted pushes, successful push commands whose exact destination ref could not be confirmed, or a public identity guard that could not be evaluated (`public-identity-unavailable` is mapped to this code before any push). Lease and credential refusals keep their specific codes. |
 | `message` | string | Original diagnostic reason with GitHub credentials and local paths redacted. Stderr prints the same message; the reply-ready blocker keeps fixed public text. |
 | `pushExitCode`, `httpStatus` | optional integers | Positive guarded-push process exit code and GitHub HTTP error status when available. |
 | `stderrTail` | optional string | Last 2,048 UTF-8 bytes of guarded-push stderr after credential and local-path redaction. |
@@ -843,8 +843,13 @@ reply-artifact storage; no separate sweeper or new CI gate is added.
 update. Authoritative recovery checks the live destination and retained
 source before settling publication debt.
 
-The publisher records `public-identity-refused` before pushing. The follow-up
-daemon handles it through ordinary lifecycle and reply reconciliation.
+The publisher records `public-identity-refused` before pushing. The identity
+guard runs before the preservation check, so a candidate that fails both checks
+records only `public-identity-refused`, taking precedence over
+`remediation-empties-pr-diff` and its `failed/` transition. The remote head
+remains unchanged. The follow-up daemon handles the identity refusal through
+ordinary lifecycle and reply reconciliation, without the special custody
+protection, rescue bundle or owner hold provided for handoff codes.
 
 For `remediation-publication-auth-rejected`, `remediation-owner-auth-hold`,
 `remediation-credential-refresh-unavailable`, and

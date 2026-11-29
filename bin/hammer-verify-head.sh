@@ -613,6 +613,9 @@ ham_update_branch_with_retries() {
         return 0
       fi
     fi
+    if grep -q '^public-rebase-cleanup-failed:' "<<RUN_DIR>>/update-branch.stderr"; then
+      return 1
+    fi
     if grep -q "^public-identity-refused:" "<<RUN_DIR>>/update-branch.stderr"; then
       return 4
     fi

@@ -84,8 +84,7 @@ function fixture(t, { isPublic = true, conflict = false } = {}) {
 test('all rendered stages share the same executable contract and consistent operating rules', () => {
   const blocks = stages.map(stage => {
     const { prompt, block } = rendered(stage);
-    assert.ok(block.includes(`from '${root}/src/public-hygiene.mjs'`));
-    assert.ok(block.includes(`from '${root}/src/public-git-identity.mjs'`));
+    assert.ok(block.includes(`node '${root}/bin/public-rebase-command.mjs' "$PR_REPO"`));
     assert.doesNotMatch(block, /\$\{ADVERSARIAL_REVIEW_ROOT\}|\$\{BASE_BRANCH\}/u);
     const rules = prompt.split('## Required Operating Rules')[1];
     assert.match(rules, /Use the template's step 3 public-hygiene policy lookup and rebase command/u);

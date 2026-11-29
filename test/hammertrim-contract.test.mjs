@@ -1069,6 +1069,7 @@ for (const scenario of ['first retry visible', 'already visible', 'two lag polls
       }
     });
     const before = 'a'.repeat(40), pushed = 'b'.repeat(40), third = 'c'.repeat(40);
+    const probeSchemaDiagnostic = `[adversarial-config] schema source=bundled sha256=${'0'.repeat(64)} fallback=contract unavailable (ENOENT) at checkout-TLS`;
     writeFileSync(join(dir, 'clock'), '1700000000');
     writeFileSync(join(dir, 'polls'), '0');
     writeFileSync(join(dir, 'date'), '#!/bin/sh\ncat "$TMPDIR/clock"\n', { mode: 0o755 });
@@ -1114,6 +1115,9 @@ printf '{"head":{"sha":"%s"},"base":{"ref":"main"}}\\n' "$head"
     writeFileSync(readNode, `#!/bin/sh
 case "$1" in
   */bin/hammer-pr-read.mjs)
+    if [ "$(cat "$TMPDIR/polls")" -gt 0 ]; then
+      printf '%s\\n' "$PROBE_SCHEMA_DIAGNOSTIC" | tee "$TMPDIR/probe-schema-stderr" >&2
+    fi
     if [ "$HAM_TEST_SCENARIO" = 'budget deferral' ] && [ "$(cat "$TMPDIR/polls")" = 1 ]; then
       echo 2 > "$TMPDIR/polls"
       echo 'github-rate-limit: deferred' >&2
@@ -1124,9 +1128,8 @@ exec "$REAL_NODE" "$@"
 `, { mode: 0o755 });
     const env = { HAM_PR_URL: 'https://github.com/fixture/repo/pull/1', HAM_PR_NUMBER: prNumber,
       HAM_NODE_BIN: readNode, REAL_NODE: process.execPath,
-      // The schema diagnostic includes this path, whose TLS substring must
-      // never make a permanent probe failure look like a transport error.
-      AGENT_OS_ROOT: join(dir, 'checkout-TLS'),
+      // Probe input must contain TLS even when diagnostics are filtered on output.
+      PROBE_SCHEMA_DIAGNOSTIC: probeSchemaDiagnostic,
       HAM_REVIEWED_SHA: before, HAM_REPO: 'fixture/repo', HAM_RUN_DIR: dir, HAM_ROOT_DIR: root, HAM_HQ_ROOT: dir,
       HAM_REVIEWER: 'synthetic-reviewer', HAM_RISK_CLASS: 'low', HAM_MERGE_METHOD: 'squash', HAM_TARGET_REMEDIATION_SHA: before, HAM_PUSHED_HEAD: pushed,
       HAM_PUSHED_FROM_HEAD: before, HAM_TEST_SCENARIO: scenario, PATH: `${dir}:${process.env.PATH}`, TMPDIR: dir };
@@ -1197,7 +1200,7 @@ exit "$rc"`], env);
         [2, ...Array(19).fill(15), 13], 'polling clamps its last delay to the deadline');
       assert.equal(JSON.parse(readFileSync(join(dir, 'pr-after.json'), 'utf8')).headRefOid, before);
     } else if (['permanent error', 'permanent numbered URL', 'malformed JSON', 'missing head', 'invalid head'].includes(scenario)) {
-      assert.match(result.stderr, /^\[adversarial-config\] schema source=bundled .*checkout-TLS/m);
+      assert.equal(readFileSync(join(dir, 'probe-schema-stderr'), 'utf8'), `${probeSchemaDiagnostic}\n`);
       assert.equal(result.status, 1, result.stderr);
       const outcome = ['missing head', 'invalid head'].includes(scenario)
         ? 'published-head-probe-invalid' : 'published-head-probe-failed';

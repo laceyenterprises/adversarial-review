@@ -6089,7 +6089,7 @@ async function maybeDispatchAmaCloserAttempt({
   }
   // Use the reservation's head even when generic retry handling follows a
   // different head's launch. A replacement key cannot charge the old slot.
-  const redrive = custodyPending?.source.redrive;
+  const redrive = custodyPending?.source?.redrive;
   const custodyRecord = redrive?.unsettled && (existingRecord?.headSha === custodyIdentity.headSha
     ? existingRecord : readAmaCloserDispatchRecord(rootDir, custodyIdentity));
   const orphanedReservation = custodyRecord && redrive.reservationId !== custodyRecord.dispatchIdempotencyKey;
@@ -6099,7 +6099,7 @@ async function maybeDispatchAmaCloserAttempt({
     && (!orphanedReservation || (!custodyRecord.dispatchId && !custodyRecord.retryOwnerHeadSha
       && custodyRecord.state !== 'dispatched'));
   const custodyLaunchSettled = launchRequestOwned(custodyProbe) === false
-    && (!orphanedReservation || custodyProbe.row?.identity_ambiguous !== true);
+    && (!orphanedReservation || custodyProbe?.row?.identity_ambiguous !== true);
   if (custodyRecord && (orphanedReservation || custodyRecord.dispatchReason === 'custody-redrive')
     && (custodyRecord.launchRequestId ? custodyLaunchSettled : receiptlessCustodySettled)) {
     let charge = false;
@@ -7906,7 +7906,7 @@ async function maybeDispatchAmaCloserAttempt({
   const custodyRedrive = custodyPending && sharedNextAction.decision.reason === 'custody-redrive';
   if (custodyRedrive) {
     // Preserve the evidence for the next probe until ownership is settled.
-    if (custodyPending.source.redrive?.unsettled) return noAmaDispatch({
+    if (custodyPending.source?.redrive?.unsettled) return noAmaDispatch({
       dispatched: false, skipMergeAgent: true, recoveryWait: true, reason: 'custody-redrive-backoff',
     });
     dispatchReason = 'custody-redrive';

@@ -1,3 +1,4 @@
+import { isPublicHygieneRepo } from '../public-hygiene.mjs';
 import { filterGitHubBody } from '../github-outbound-body.mjs';
 // Child-process messages can embed the complete stderr (including repeated
 // finding text). Keep only the first line of each diagnostic, with a fixed cap.
@@ -11,7 +12,9 @@ export function hammerPublicationFailureReason(error) {
 }
 
 // Only a pre-mutation incompatibility can authorize trying another transport.
-export async function publishHammerTree({ repo, branch, expectedHead, localTree, message, changes, api }) {
+export async function publishHammerTree({ repo, branch, expectedHead, localTree, message, changes, api, isPublic = isPublicHygieneRepo }) {
+  // The API selects both identities server-side. Use the checked Git route.
+  if (isPublic(repo)) return { route: 'git-fallback' };
   message = filterGitHubBody(message, { repo, reviewerHeadSha: expectedHead });
   let publishedHead;
   try {

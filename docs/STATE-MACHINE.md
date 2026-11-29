@@ -2504,10 +2504,18 @@ alone does not establish merge or production recovery. No durable state changes.
 
 LAC-2252: commit publication can stop the controller with `head-changed`
 when the source moves or the candidate is behind the authoritative PR head.
-Unavailable identity, head or rewrite proof uses `source-publication-refused`.
-Both stop before another publication, preserve the candidate and release owned
-custody. A pre-mutation API compatibility result may invoke the Git publisher,
-which verifies the source again before offering an exact branch/head lease.
+Unavailable source or rewrite proof can stop with `source-publication-refused`.
+An unreadable public attribution check uses `publish-head-read-failed` and
+refunds a custody reservation. A public rebase retries an unreadable check
+within its branch-update budget. A confirmed public attribution violation uses
+`public-identity-refused`, a counted world stop that also spends the custody
+reservation and records the refusal detail. Source publication stops preserve
+the candidate and release owned custody. A pre-mutation API compatibility
+result may invoke the Git publisher, which verifies the source again before
+offering an exact branch/head lease. A failed local public rebase push is
+settled under the publication lock if the destination advertises the proved
+candidate. A destination still at the original tip allows restoration and
+retry, and an unreadable destination retains uncertain ownership.
 An already-current head produces no new publication edge.
 Missing or malformed captured source evidence is a closer-origin refusal;
 a valid different captured source, or branch movement observed after an API

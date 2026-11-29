@@ -5,6 +5,7 @@ import { observeClosureLag } from './closure-lag.mjs';
 import { attestationRecordErrorDetails } from '../attestation-record-error.mjs';
 import { loadAwareTimeoutMs } from '../load-aware-timeout.mjs';
 import { buildMergeCommitBody } from './closing-keywords.mjs';
+import { publicCoauthorIdentities } from '../public-git-identity.mjs';
 import { readLivePullRequestIdentity } from '../github-pr-identity.mjs';
 import { reconcileHammerWriterHold, writerHoldDrainElapsed, writerHoldOpenUnchanged, HAMMER_WRITER_HOLD, hammerWriterHoldIdentity, hammerWriterInputsChanged, observeHammerWriterHold,
   pageHammerWriterHold, readHammerWriterHold } from './hammer-writer-hold.mjs';
@@ -841,7 +842,8 @@ async function attemptDaemonCleanMergeInner({
     strictMode: strictMode !== false,
   };
   const closureAuthority = auditMetadata.closureAuthority || DAEMON_MERGE_CLOSURE_AUTHORITY;
-  const commitBody = buildMergeCommitBody({ prTitle, prBody, trailers: auditMetadata.closeTrailers || `Closed-By: ${closureAuthority}`, selfPrNumber: prNumber, repo });
+  const commitBody = buildMergeCommitBody({ prTitle, prBody, trailers: auditMetadata.closeTrailers || `Closed-By: ${closureAuthority}`,
+    selfPrNumber: prNumber, repo, publicCoauthors: publicCoauthorIdentities(repo) });
   const auditMetadataDoc = {
     ...auditMetadata,
     closingKeywordRewrites: commitBody.rewrites,

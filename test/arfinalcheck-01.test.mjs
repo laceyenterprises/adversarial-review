@@ -69,7 +69,7 @@ if (process.env.ARFINALCHECK_FAIL === ${JSON.stringify(path)}) throw Error('synt
   write('docs/fix.md', 'remediation\n');
   git('add', 'docs/fix.md'); git('commit', '-m', 'Final remediation');
   const calls = [];
-  const publish = { workspaceDir: work, baseBranch: 'main', branch: 'topic', previousHead, env, pushCommand: 'git',
+  const publish = { workspaceDir: work, repo: 'fixture/repo', baseBranch: 'main', branch: 'topic', previousHead, env, pushCommand: 'git',
     execFileImpl: async (command, args, options) => {
       calls.push({ command, args, options });
       return execAsync(command, args, options);

@@ -1,3 +1,4 @@
+import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
 import { readPrTenure } from './pr-tenure.mjs';
 import { prepareRemediationBuilder, readRemediationBuilderEvidence, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
@@ -182,6 +183,7 @@ import {
   OSS_READINESS_AUDIT_CHECK_NAME,
   applyOssReadinessRemediation,
   jobHasOssReadinessAuditFailure,
+  pushOssReadinessRemediationCommit,
   resolveOssReadinessApplyScript,
   rollbackOssReadinessLocalCommit,
 } from './remediation-oss-readiness.mjs';
@@ -791,92 +793,6 @@ function serializeWorkerPath(rootDir, absolutePath) {
     return rel;
   }
   return resolvedPath;
-}
-
-async function resolveOssReadinessRemediationPushTarget({
-  workspaceDir,
-  branch,
-  execFileImpl = execFileAsync,
-} = {}) {
-  const fallbackBranch = String(branch || '').trim();
-  const { stdout: localBranchOut } = await execFileImpl(
-    'git',
-    ['-C', workspaceDir, 'symbolic-ref', '--quiet', '--short', 'HEAD'],
-    { maxBuffer: 1 * 1024 * 1024 }
-  );
-  const localBranch = String(localBranchOut || '').trim();
-  if (!localBranch) {
-    throw new Error('Cannot push oss-readiness remediation from a detached HEAD');
-  }
-
-  const { stdout: remoteOut } = await execFileImpl(
-    'git',
-    ['-C', workspaceDir, 'config', '--get', `branch.${localBranch}.remote`],
-    { maxBuffer: 1 * 1024 * 1024 }
-  );
-  const remote = String(remoteOut || '').trim();
-  if (!remote) {
-    throw new Error(`Cannot resolve tracking remote for ${localBranch}; refusing to push oss-readiness remediation`);
-  }
-
-  let mergeRef = '';
-  try {
-    const { stdout } = await execFileImpl(
-      'git',
-      ['-C', workspaceDir, 'config', '--get', `branch.${localBranch}.merge`],
-      { maxBuffer: 1 * 1024 * 1024 }
-    );
-    mergeRef = String(stdout || '').trim();
-  } catch {
-    mergeRef = '';
-  }
-
-  const remoteBranch = mergeRef.startsWith('refs/heads/')
-    ? mergeRef.slice('refs/heads/'.length)
-    : fallbackBranch;
-  if (!remoteBranch) {
-    throw new Error(`Cannot resolve tracking branch for ${localBranch}; refusing to push oss-readiness remediation`);
-  }
-  return {
-    remote,
-    refspec: `HEAD:refs/heads/${remoteBranch}`,
-  };
-}
-
-async function pushOssReadinessRemediationCommit({
-  workspaceDir,
-  repo,
-  branch,
-  env = process.env,
-  execFileImpl = execFileAsync,
-  ownerRoute,
-} = {}) {
-  const targetBranch = String(branch || '').trim();
-  if (!targetBranch) {
-    throw new Error('PR head branch is required to push oss-readiness remediation before HQ dispatch');
-  }
-  const pushTarget = await resolveOssReadinessRemediationPushTarget({
-    workspaceDir,
-    branch: targetBranch,
-    execFileImpl,
-  });
-  await runWorkspaceGitWithTransientRetry(
-    ['-C', workspaceDir, 'push', ownerRoute?.url ?? pushTarget.remote, pushTarget.refspec],
-    {
-      execFileImpl,
-      repo,
-      ownerRoute,
-      options: {
-        maxBuffer: 10 * 1024 * 1024,
-        env: withGhGitCredentialEnv(env),
-      },
-    }
-  );
-  return {
-    ok: true,
-    remote: pushTarget.remote,
-    refspec: pushTarget.refspec,
-  };
 }
 
 async function prepareWorkspaceForJob({
@@ -3456,6 +3372,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
         rootDir,
         job: claimed.job,
         workspaceDir,
+        workerClass,
         workerTrailerClass: remediationWorkerTrailerClass(workerClass),
         env: jobEnv,
         execFileImpl,
@@ -3469,6 +3386,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
             : workflowPushPreflight.ownerPushRoute;
           const push = await pushOssReadinessRemediationCommit({
             workspaceDir,
+            commitSha: ossReadinessApply.commitSha,
             repo: claimed.job.repo,
             branch: claimed.job.branch,
             env: jobEnv,
@@ -3493,7 +3411,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
             ok: false,
             push: {
               ok: false,
-              error: err?.message || String(err),
+              error: redactGithubAuthRecoveryDetail(err?.message || String(err)),
             },
             pushRollback: rollback,
             needsOperatorApproval: false,

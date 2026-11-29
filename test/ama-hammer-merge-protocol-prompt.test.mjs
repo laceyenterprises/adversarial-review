@@ -763,7 +763,7 @@ test('hammer never moves a submodule pointer: re-syncs checkouts and unstages gi
   );
 
   const conflictBlock = HAMMER_PROMPT.slice(HAMMER_PROMPT.indexOf('## Resolving merge conflicts'));
-  const rebaseAt = conflictBlock.indexOf('git rebase "origin/$BASE_BRANCH" ); then');
+  const rebaseAt = conflictBlock.indexOf('git rebase "${ham_public_rebase[@]}" "origin/$BASE_BRANCH" ); then');
   const bindingAt = conflictBlock.indexOf('> "$HAM_CONFLICT_PUBLISH"');
   const syncAt = conflictBlock.indexOf('git submodule update --recursive');
   assert.ok(rebaseAt >= 0 && syncAt > rebaseAt && syncAt < bindingAt, 'conflict repair must re-sync submodules before authorizing publication');
@@ -903,7 +903,8 @@ test('LABELGATE-01: hammer can restore review-flagged guarded changes before def
 test('GENCONFLICT-01: hammer regenerates committed generated conflicts after source merges', () => {
   const block = HAMMER_PROMPT.slice(HAMMER_PROMPT.indexOf('## Resolving merge conflicts'));
   const helperAt = block.indexOf('/bin/hammer-conflict-resume.py');
-  assert.ok(helperAt > block.indexOf('git rebase "origin/$BASE_BRANCH" ); then'));
+  const rebaseAt = block.indexOf('git rebase "${ham_public_rebase[@]}" "origin/$BASE_BRANCH" ); then');
+  assert.ok(rebaseAt >= 0 && helperAt > rebaseAt);
   assert.ok(helperAt < block.indexOf('git submodule update --recursive'));
   assert.match(block, /resolver owns generated outputs for its own repository/);
   assert.match(block, /ham_conflict_stop 22 conflict-markers-pending/);

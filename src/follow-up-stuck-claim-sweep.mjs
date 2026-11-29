@@ -1,3 +1,4 @@
+import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity } from './public-git-identity.mjs';
 import { isWorkerProcessRunning } from './remediation-worker-liveness.mjs';
 import { staleClaimMayBeReclaimed } from './remediation-job-ownership.mjs';
 import { completeWorkerPublishedHead, hasWorkerPublishArtifacts } from './remediation-published-head.mjs';
@@ -222,6 +223,7 @@ function isTransientDirtyMergeError(err) {
 async function pushDirtyMergeWithRetry({
   workspaceDir,
   branch,
+  publication,
   execFileImpl,
   retryDelaysMs = DIRTY_MERGE_PUSH_RETRY_DELAYS_MS,
 }) {
@@ -229,7 +231,10 @@ async function pushDirtyMergeWithRetry({
   if (!resolvedBranch) {
     throw new Error('Cannot push DIRTY merge resolution without a PR branch name');
   }
-  const args = ['-C', workspaceDir, 'push', 'origin', `HEAD:refs/heads/${resolvedBranch}`];
+  const ref = `refs/heads/${resolvedBranch}`;
+  const args = ['-C', workspaceDir, 'push',
+    ...(publication ? [`--force-with-lease=${ref}:${publication.previousHead}`] : []),
+    'origin', `${publication?.head ?? 'HEAD'}:${ref}`];
   const delays = [0, ...retryDelaysMs];
   let lastError = null;
   for (let attempt = 0; attempt < delays.length; attempt += 1) {
@@ -316,16 +321,18 @@ async function addDirtyMergeWorktreeWithRetry({
 async function mergeDirtyBaseWithRetry({
   worktreeDir,
   baseBranch,
+  base,
+  env,
   execFileImpl,
   retryDelaysMs = DIRTY_MERGE_PUSH_RETRY_DELAYS_MS,
 }) {
-  const args = ['-C', worktreeDir, 'merge', '--no-edit', `origin/${baseBranch}`];
+  const args = ['-C', worktreeDir, 'merge', '--no-edit', base ?? `origin/${baseBranch}`];
   const delays = [0, ...retryDelaysMs];
   let lastError = null;
   for (let attempt = 0; attempt < delays.length; attempt += 1) {
     if (delays[attempt] > 0) await sleep(delays[attempt]);
     try {
-      const result = await execFileImpl('git', args, { maxBuffer: 10 * 1024 * 1024 });
+      const result = await execFileImpl('git', args, { maxBuffer: 10 * 1024 * 1024, ...(env && { env }) });
       return { merged: true, attempts: attempt + 1, result };
     } catch (err) {
       lastError = err;
@@ -386,6 +393,7 @@ async function removeDirtyMergeWorktreeSafely({
 
 async function attemptDirtyMerge({
   workspaceDir,
+  repo,
   baseBranch,
   branch,
   execFileImpl,
@@ -401,6 +409,7 @@ async function attemptDirtyMerge({
   if (!resolvedBranch) {
     throw new Error('DIRTY pre-spawn gate requires a PR branch name');
   }
+  const identity = publicGitIdentity(repo, 'merge-agent');
   const fetch = await fetchDirtyMergeRefsWithRetry({
     workspaceDir,
     refs: [resolvedBase, resolvedBranch],
@@ -418,15 +427,28 @@ async function attemptDirtyMerge({
       execFileImpl,
     });
     worktreeAdded = true;
+    const git = async args => (await execFileImpl('git', ['--no-replace-objects', '-C', worktreeDir, ...args],
+      { maxBuffer: 10 * 1024 * 1024 })).stdout;
+    const previousHead = identity ? (await git(['rev-parse', 'HEAD'])).trim() : null;
+    const base = identity ? (await git(['rev-parse', '--verify', `refs/remotes/origin/${resolvedBase}^{commit}`])).trim() : undefined;
     const merge = await mergeDirtyBaseWithRetry({
       worktreeDir,
       baseBranch: resolvedBase,
+      base,
+      env: identity && publicGitEnvironment(identity),
       execFileImpl,
     });
+    let publication;
+    if (identity) {
+      const head = (await git(['rev-parse', 'HEAD'])).trim();
+      await assertPublicPushIdentity({ repo, head, previousHead, base, git });
+      publication = { head, previousHead };
+    }
     try {
       const push = await pushDirtyMergeWithRetry({
         workspaceDir: worktreeDir,
         branch: resolvedBranch,
+        publication,
         execFileImpl,
       });
       return { outcome: 'clean-merged', fetch, worktreeAdd, merge, push };
@@ -1209,6 +1231,7 @@ async function applyPreSpawnLifecycleGate({
     try {
       dirtyMerge = await dirtyMergeImpl({
         workspaceDir,
+        repo: job.repo,
         baseBranch: resolvedBaseBranch,
         branch: resolvedBranch,
         execFileImpl,

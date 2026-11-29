@@ -12,7 +12,7 @@ const hammer = message => {
 // a commit trailer is never an anchor. This proof grants no merge authority.
 // INCONCLUSIVERETRY-01b: `onRefusal` learns whether a refusal shows a real
 // primary-line conflict (`conflict`) or only missing evidence (`unavailable`).
-export async function proveConflictPrimary({ reviewedHead, sourceHead, head, base, git, onRefusal = () => {} }) {
+export async function proveConflictPrimary({ reviewedHead, sourceHead, head, base, git, publicIdentity, onRefusal = () => {} }) {
   const refuse = kind => { onRefusal(kind); return null; };
   if (![reviewedHead, sourceHead, head, base].every(sha) || sourceHead !== reviewedHead) return refuse('unavailable');
   const fork = (await git(['merge-base', reviewedHead, base])).trim();
@@ -32,11 +32,12 @@ export async function proveConflictPrimary({ reviewedHead, sourceHead, head, bas
   if (!reviewedCommits || !replayedCommits || reviewedCommits.length !== replayedCommits.length) return refuse('conflict');
   const metadata = async (bottom, tip) => {
     const fields = (await git(['log', '--no-decorate', '--no-notes', '--no-show-signature',
-      '--format=%H%x00%an%x00%ae%x00%B', '-z', `${bottom}..${tip}`])).split('\0');
-    if (fields.pop() !== '' || fields.length % 4 !== 0) throw new Error('malformed conflict metadata');
+      '--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B', '-z', `${bottom}..${tip}`])).split('\0');
+    if (fields.pop() !== '' || fields.length % 6 !== 0) throw new Error('malformed conflict metadata');
     const commits = new Map();
-    for (let i = 0; i < fields.length; i += 4) {
-      commits.set(fields[i], fields.slice(i + 1, i + 4).join('\0'));
+    for (let i = 0; i < fields.length; i += 6) {
+      const [commit, author, email, committer, committerEmail, message] = fields.slice(i, i + 6);
+      commits.set(commit, { author, email, committer, committerEmail, message });
     }
     return commits;
   };
@@ -54,11 +55,16 @@ export async function proveConflictPrimary({ reviewedHead, sourceHead, head, bas
   };
   for (let i = 0; i < reviewedCommits.length; i++) {
     const original = reviewedCommits[i], replay = replayedCommits[i];
-    // Rebase preserves author identity and message. In particular, do not
-    // turn a reviewed author commit into the first HAM commit on main.
+    // Public replays stamp the configured bot on rewritten commits. The
+    // reviewed message still determines whether the first commit is a HAM fix.
     const before = reviewedMetadata.get(original);
-    if (!before || before !== replayedMetadata.get(replay)) return refuse('conflict');
-    if (i === 0 && hammer(before.split('\0').slice(2).join('\0'))) return refuse('conflict');
+    const after = replayedMetadata.get(replay);
+    if (!before || !after || before.message !== after.message) return refuse('conflict');
+    if (publicIdentity) {
+      if (after.author !== publicIdentity.name || after.email !== publicIdentity.email
+        || after.committer !== publicIdentity.name || after.committerEmail !== publicIdentity.email) return refuse('unavailable');
+    } else if (before.author !== after.author || before.email !== after.email) return refuse('conflict');
+    if (i === 0 && hammer(before.message)) return refuse('conflict');
     const originalPatch = await patch(original);
     if (!originalPatch || originalPatch !== await patch(replay)) return refuse('conflict');
   }

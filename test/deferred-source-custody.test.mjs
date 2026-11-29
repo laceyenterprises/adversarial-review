@@ -618,6 +618,8 @@ case "\${1##*/}:$2" in
   hammer-helper-step.mjs:mutation)
     case "$FIXTURE_PUBLISH" in
       rejected) echo '{"route":"refused","phaseOutcome":"source-publication-refused"}' ;;
+      identity) echo '{"route":"refused","phaseOutcome":"public-identity-refused","reason":"outgoing commit requires configured bot attribution"}'; exit 1 ;;
+      unavailable) echo '{"route":"refused","phaseOutcome":"publish-head-read-failed","reason":"public-identity-unavailable: outgoing history is unreadable"}'; exit 1 ;;
       failed) exit 75 ;;
       yes) echo '${JSON.stringify({ route: 'published', head })}' ;;
     esac ;;
@@ -638,13 +640,20 @@ esac
   });
   const failed = run('failed');
   assert.equal(failed.status, 75, failed.stderr);
+  const unavailable = run('unavailable');
+  assert.equal(unavailable.status, 75, unavailable.stderr);
+  assert.equal(JSON.parse(readFileSync(join(f.root, 'close-result.json'), 'utf8')).outcome, 'publish-head-read-failed');
   const refused = run('rejected');
   assert.equal(refused.status, 75, refused.stderr);
-  assert.equal(readFileSync(join(f.root, 'audits'), 'utf8'), 'publish-head-read-failed\nsource-publication-refused\n');
+  const attribution = run('identity');
+  assert.equal(attribution.status, 1, attribution.stderr);
+  const identityReceipt = JSON.parse(readFileSync(join(f.root, 'close-result.json'), 'utf8'));
+  assert.equal(identityReceipt.outcome, 'public-identity-refused');
+  assert.equal(identityReceipt.noMergeNote, 'outgoing commit requires configured bot attribution');
   const result = run('yes');
   assert.equal(result.status, 75, result.stderr);
   assert.match(result.stdout, /HAM close result:/);
-  assert.equal(readFileSync(join(f.root, 'audits'), 'utf8'), 'publish-head-read-failed\nsource-publication-refused\n');
+  assert.equal(readFileSync(join(f.root, 'audits'), 'utf8'), 'publish-head-read-failed\npublish-head-read-failed\nsource-publication-refused\npublic-identity-refused\n');
   const receipt = JSON.parse(readFileSync(join(f.root, 'close-result.json'), 'utf8'));
   assert.equal(receipt.outcome, 'review-handoff-unconfirmed');
   assert.equal(receipt.stage, 'custody-review-handoff');

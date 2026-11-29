@@ -127,7 +127,7 @@ for (const outcome of ['rewrite', 'forward', 'rejected', 'storage-failed', 'unkn
       if (args.includes('diff')) return { stdout: 'feature.txt\0' };
       return { stdout: '' };
     };
-    const options = { workspaceDir: f.root, baseBranch: 'main', branch: 'topic/sample', previousHead: oldHead,
+    const options = { workspaceDir: f.root, repo: 'example/repo', baseBranch: 'main', branch: 'topic/sample', previousHead: oldHead,
       expectedRemoteSha: oldHead, env: f.env, execFileImpl: execute, pushCommand: 'fixture-push' };
     if (outcome === 'rejected') {
       await assert.rejects(publishRemediation(options), /lease refused/);

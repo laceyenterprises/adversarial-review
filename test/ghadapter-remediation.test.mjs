@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { applyMergeAgentBrokerEnv, installWorkerAdapterEnv } from '../src/adapters/agent-runtime/local/remediation.mjs';
+import { publicGitEnvironment, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
 import { retryGithubAuthPushOnce } from '../src/github-auth-recovery.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -117,6 +118,7 @@ test('expired spawn token is replaced before recovery push and missing branch co
     workspaceDir: '/unused/workspace',
     workerClass: 'codex',
     branch: null,
+    repo: 'example/repo',
     commitSha: 'a'.repeat(40),
     expectedRemoteSha: 'b'.repeat(40),
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HQ_REPO_ROOT: root, GH_TOKEN: 'expired-token', EXPECTED: 'b'.repeat(40) },
@@ -144,6 +146,7 @@ test('moved PR head is rejected by the lease on the recovery push', async () => 
     workspaceDir: '/unused/workspace',
     workerClass: 'codex',
     branch: 'feature/fix',
+    repo: 'example/repo',
     commitSha: 'a'.repeat(40),
     expectedRemoteSha: 'b'.repeat(40),
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HQ_REPO_ROOT: root },
@@ -153,16 +156,15 @@ test('moved PR head is rejected by the lease on the recovery push', async () => 
   assert.equal(existsSync(marker), true);
 });
 
-test('recovery publishes a rebased commit whose old PR head is not its ancestor', async (t) => {
+for (const isPublic of [false, true]) test(`recovery publishes a rebased ${isPublic ? 'public' : 'private'} PR whose old head is not its ancestor`, async t => {
   const { root, bin } = fakeAgentOs();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const remote = join(root, 'remote.git');
   const workspace = join(root, 'workspace');
-  const git = (args, cwd = workspace) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  let gitEnv = publicGitEnvironment({ name: 'Test Worker', email: 'test@example.com' });
+  const git = (args, cwd = workspace) => execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim();
   git(['init', '--bare', remote], root);
   git(['clone', remote, workspace], root);
-  git(['config', 'user.name', 'Test Worker']);
-  git(['config', 'user.email', 'test@example.com']);
   writeFileSync(join(workspace, 'base.txt'), 'base\n');
   git(['add', '.']);
   git(['commit', '-m', 'base']);
@@ -179,7 +181,27 @@ test('recovery publishes a rebased commit whose old PR head is not its ancestor'
   git(['commit', '-am', 'main advanced']);
   git(['push', 'origin', 'main']);
   git(['switch', 'feature']);
-  git(['rebase', 'main']);
+  const { org = 'example' } = JSON.parse(readFileSync(new URL('../config.json', import.meta.url), 'utf8'));
+  const repo = `${org}/repo`;
+  const staleBase = git(['rev-parse', 'main^']);
+  if (isPublic) {
+    const name = 'Fixture Bot';
+    const email = 'fixture[bot]@users.noreply.github.com';
+    const denylist = join(root, 'denylist.txt');
+    const config = join(root, 'config.yaml');
+    writeFileSync(denylist, 'literal:internal.example.invalid\n');
+    writeFileSync(config, JSON.stringify({ version: 1, worker_pool: { public_hygiene: {
+      repos: [repo], denylist_path: denylist, identities: { codex: { name, email } },
+    } } }));
+    const prior = process.env.AGENT_OS_CONFIG_PATH;
+    process.env.AGENT_OS_CONFIG_PATH = config;
+    t.after(() => {
+      if (prior === undefined) delete process.env.AGENT_OS_CONFIG_PATH;
+      else process.env.AGENT_OS_CONFIG_PATH = prior;
+    });
+    gitEnv = publicGitEnvironment({ name, email });
+  }
+  git(['rebase', ...(isPublic ? ['--exec', resetPublicRebaseAuthor] : []), 'main']);
   writeFileSync(join(workspace, 'fix.txt'), 'remediation\n');
   git(['add', '.']);
   git(['commit', '-m', 'remediation']);
@@ -192,11 +214,21 @@ test('recovery publishes a rebased commit whose old PR head is not its ancestor'
     workspaceDir: workspace,
     workerClass: 'codex',
     branch: 'feature',
+    repo,
+    prNumber: 42,
     commitSha: rescuedHead,
     expectedRemoteSha: oldHead,
     env: { ...process.env, HQ_REPO_ROOT: root },
+    execFileImpl: async (command, args, options) => {
+      if (command === 'gh') {
+        assert.equal(isPublic, true);
+        assert.deepEqual(args, ['api', `repos/${repo}/pulls/42`]);
+        return { stdout: JSON.stringify({ base: { ref: 'main', sha: staleBase }, head: { ref: 'feature', repo: { full_name: repo } } }) };
+      }
+      return execFileAsync(command, args, options);
+    },
   });
-  assert.equal(result.pushed, true);
+  assert.equal(result.pushed, true, JSON.stringify(result));
   assert.equal(git(['rev-parse', 'refs/heads/feature'], remote), rescuedHead);
 });
 
@@ -375,18 +407,20 @@ test('recovery lease falls back to the workspace tracking ref, then the reviewed
     workspaceDir: workspace,
     workerClass: 'codex',
     branch: 'feature',
+    repo: 'example/repo',
     commitSha: rescuedHead,
     expectedRemoteSha: null,
     fallbackRemoteSha: 'c'.repeat(40),
     env: { ...process.env, HQ_REPO_ROOT: root },
   });
-  assert.equal(result.pushed, true);
+  assert.equal(result.pushed, true, JSON.stringify(result));
   assert.equal(git(['rev-parse', 'refs/heads/feature'], remote), rescuedHead);
 
   const noTrackingRef = await retryGithubAuthPushOnce({
     workspaceDir: workspace,
     workerClass: 'codex',
     branch: 'no-such-branch',
+    repo: 'example/repo',
     commitSha: rescuedHead,
     expectedRemoteSha: null,
     fallbackRemoteSha: null,
@@ -400,6 +434,7 @@ test('recovery lease falls back to the workspace tracking ref, then the reviewed
     workspaceDir: workspace,
     workerClass: 'codex',
     branch: 'no-such-branch',
+    repo: 'example/repo',
     commitSha: rescuedHead,
     expectedRemoteSha: 'not-a-sha',
     fallbackRemoteSha: fetchedHead,

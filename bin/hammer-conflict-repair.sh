@@ -26,8 +26,9 @@
 # needed and a concurrent update of the branch refuses the push.
 #
 # Exit codes: 0 rebased head ready to publish; 22 hand-written conflicts to
-# resolve, then --continue; 75 deferred source custody; 76 git-credential-refresh-failed (retryable); any
-# other nonzero stops with the printed reason.
+# resolve, then --continue; 65 public attribution refusal; 75 deferred source
+# custody; 76 credential refresh failure; 78 unavailable identity configuration.
+# Other nonzero exits stop with the printed reason.
 exec 0</dev/null
 
 ham_conflict_usage() {
@@ -67,6 +68,20 @@ HAM_CONFLICT_STATE="$HAM_RUN_DIR/conflict-repair.env"
 # Read by bin/hammer-api-publish.mjs; binds the repaired head to its source.
 HAM_CONFLICT_PUBLISH="$HAM_RUN_DIR/conflict-repair-publish.env"
 ham_conflict_automatic=0
+ham_public_identity=$("$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-public-identity.mjs" "$HAM_REPO") \
+  || {
+    [ "$?" -eq 65 ] && ham_conflict_stop 65 public-identity-refused
+    ham_conflict_stop 78 conflict-primary-failed
+  }
+ham_public_rebase=()
+if [ "$ham_public_identity" != null ]; then
+  GIT_AUTHOR_NAME=$(jq -er '.name' <<< "$ham_public_identity") \
+    && GIT_AUTHOR_EMAIL=$(jq -er '.email' <<< "$ham_public_identity") \
+    || ham_conflict_stop 78 conflict-primary-failed
+  export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL
+  export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+  ham_public_rebase=(--reapply-cherry-picks --keep-empty --empty=keep --exec 'git commit --amend --no-edit --reset-author --allow-empty --no-gpg-sign --no-verify --cleanup=verbatim')
+fi
 
 # Git's default '#' comment marker would strip headings and issue references
 # on rebase --continue. Use the same marker for the rebase and its resolver.
@@ -119,7 +134,7 @@ if [ "$ham_conflict_continue" -eq 0 ]; then
   ham_step mutation:report checkout 90 540 git checkout --detach "$HAM_CONFLICT_FETCHED" \
     || ham_conflict_stop 1 conflict-checkout-failed
   # HAMEMPTYPRIMARY-01: capture the fetched source before replay. For a
-  # conflict-only repair of the reviewed head, retain author messages/identity;
+  # conflict-only repair of the reviewed head, retain author messages;
   # never squash or amend the author change into a HAM-classified commit.
   HAM_CONFLICT_SOURCE=$(git rev-parse HEAD) || ham_conflict_stop 1 conflict-source-unavailable
   HAM_CONFLICT_BASE=$(git rev-parse "origin/$BASE_BRANCH") || ham_conflict_stop 1 conflict-base-unavailable
@@ -131,7 +146,7 @@ if [ "$ham_conflict_continue" -eq 0 ]; then
   printf 'HAM_CONFLICT_SOURCE=%s\nHAM_CONFLICT_BASE=%s\nHAM_CONFLICT_BRANCH=%s\nHAM_CONFLICT_AUTOMATIC=%s\n' \
     "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" "$HAM_CONFLICT_BRANCH" "$ham_conflict_automatic" \
     > "$HAM_CONFLICT_STATE" || ham_conflict_stop 1 conflict-state-unwritable
-  if ! ( ham_conflict_comment_char; git rebase "origin/$BASE_BRANCH" ); then
+  if ! ( ham_conflict_comment_char; git rebase "${ham_public_rebase[@]}" "origin/$BASE_BRANCH" ); then
     ham_conflict_rebasing || ham_conflict_stop 1 conflict-rebase-failed
     git diff --name-only --diff-filter=U >&2 || true
     echo 'HAM next: merge and stage the hand-written sources listed above, preserving both sides (Appendix D); leave registered generated outputs to the resolver; then rerun with --continue.' >&2
@@ -170,7 +185,7 @@ fi
 # heads retain their existing full-range findings/preservation validation.
 if [ "$HAM_CONFLICT_SOURCE" = "$HAM_REVIEWED_SHA" ]; then
   ham_read conflict-primary "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-conflict-primary.mjs" \
-    "$HAM_REVIEWED_SHA" "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" \
+    "$HAM_REVIEWED_SHA" "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" "$ham_public_identity" \
     > "$HAM_RUN_DIR/conflict-primary.json" || {
       HAM_CONFLICT_PROOF_STATUS=$?
       case $HAM_CONFLICT_PROOF_STATUS in 1) HAM_CONFLICT_PROOF_REASON=conflict-primary-unproven;;

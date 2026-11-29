@@ -1,3 +1,4 @@
+import { buildMergeCommitBody } from '../ama/closing-keywords.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { buildAllowlistedGhEnv } from '../gh-cli.mjs';
@@ -73,6 +74,41 @@ export function createQueueGitHub({ env = process.env, mint = fetchReviewerToken
     return async path => JSON.parse((await get(repo, [path], { timeoutMs: deadline - performance.now(), signal })).stdout);
   }
   return { role, credential, childEnv, get, reader,
+    async squashWithExplicitBody({ repo, prNumber, revisionRef, token, timeoutMs, publicCoauthors = [] }) {
+      const deadline = performance.now() + timeoutMs;
+      const remaining = () => Math.floor(deadline - performance.now());
+      const path = `repos/${repo}/pulls/${prNumber}`;
+      const readPr = reader(repo, { timeoutMs });
+      const mergedAtRevision = pr => pr?.head?.sha === revisionRef && pr.merged === true;
+      const alreadyMerged = () => ({ ok: true, payload: { merged: true, idempotent: true } });
+      let mutationStarted = false;
+      try {
+        const pr = await readPr(path);
+        if (!/^[a-f0-9]{40}$/.test(pr?.head?.sha || '')) return { ok: false, reason: 'adapter-unavailable' };
+        if (pr.head.sha !== revisionRef) return { ok: false, reason: 'head-changed' };
+        if (mergedAtRevision(pr)) return alreadyMerged();
+        const message = buildMergeCommitBody({ repo, selfPrNumber: prNumber, prTitle: pr.title,
+          prBody: pr.body, trailers: 'Closed-By: merge-agent', publicCoauthors });
+        if (remaining() <= 0) return { ok: false, reason: 'adapter-unavailable' };
+        mutationStarted = true;
+        const { stdout } = await withGitHubBudgetScope({ urgent: false }, () => meteredExecFile(execFileImpl, 'gh',
+          ['api', '--hostname', 'github.com', '--method', 'PUT', `${path}/merge`, '-f', `sha=${revisionRef}`,
+            '-f', 'merge_method=squash', '-f', `commit_title=${message.subject}`, '-f', `commit_message=${message.text}`], {
+            env: childEnv(token), credentialEnv: { MERGE_AGENT_GH_TOKEN: token }, hammerToken: true,
+            timeout: Math.max(1, remaining()), killSignal: 'SIGKILL', maxBuffer: 128 * 1024,
+          }));
+        const payload = JSON.parse(stdout);
+        return payload.merged === true ? { ok: true, payload } : { ok: false, reason: 'merge-refused', payload };
+      } catch {
+        // Resolve an already-merged response or a lost receipt only when
+        // GitHub confirms the decided head within the original budget.
+        if (mutationStarted && remaining() > 0) {
+          try { if (mergedAtRevision(await readPr(path))) return alreadyMerged(); }
+          catch { /* The executor can still reconcile without a receipt. */ }
+        }
+        return { ok: false, reason: 'adapter-error' };
+      }
+    },
     async identity(repo, { timeoutMs, signal }) {
       const started = performance.now();
       const { token } = await credential(repo, timeoutMs, signal);

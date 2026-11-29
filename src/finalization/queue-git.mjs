@@ -1,3 +1,4 @@
+import { assertPublicPushIdentity, publicGitIdentity, resetPublicRebaseAuthor } from '../public-git-identity.mjs';
 import { recordWorkspaceRewrite } from '../branch-rewrite-receipt.mjs';
 // Git execution for the v2 finalization port. No API tree publisher, content
 // repair, hook, generated-output regeneration or credential persistence.
@@ -110,9 +111,12 @@ export function resolveQueueGitAdapter({ rootDir, run = runQueueGit, networkRunn
         if (!isQueueSha(fork)) throw error('unsupported-rebase-history');
         const sourceProof = await proveQueueRebase({ oldHead, candidate: oldHead, exactBase: fork, git: g });
         if (!sourceProof) throw error('unsupported-rebase-history');
+        const identity = fork !== exactBase ? publicGitIdentity(headRepository, 'merge-agent') : null;
         if (fork !== exactBase) {
+          const { name, email } = identity ?? { name: 'Queue Rebase', email: 'queue@example.invalid' };
           try {
-            await g(['-c', 'user.name=Queue Rebase', '-c', 'user.email=queue@example.invalid', 'rebase',
+            await g(['-c', `user.name=${name}`, '-c', `user.email=${email}`, 'rebase',
+              ...(identity ? ['--exec', resetPublicRebaseAuthor] : []),
               '--no-autostash', '--no-autosquash', '--no-rebase-merges', '--reapply-cherry-picks', '--keep-empty', '--empty=keep',
               '--onto', exactBase, fork, oldHead]);
           } catch (failure) {
@@ -125,7 +129,7 @@ export function resolveQueueGitAdapter({ rootDir, run = runQueueGit, networkRunn
         // An unchanged checkout on the same base already has this exact proof.
         // Replayed or unexpected heads always take the full derivation path.
         const proof = candidate === oldHead && fork === exactBase ? sourceProof
-          : await proveQueueRebase({ oldHead, candidate, exactBase, git: g });
+          : await proveQueueRebase({ oldHead, candidate, exactBase, git: g, publicIdentity: identity });
         if (!proof) throw error('rebase-preservation-unproven');
         prepared = true;
         return { candidate, exactBase, expectedOldHead: oldHead, proof, workspace: cwd.slice(parent.length + 1) };
@@ -139,13 +143,18 @@ export function resolveQueueGitAdapter({ rootDir, run = runQueueGit, networkRunn
       const cwd = workspace(entry, entry.rebase.workspace);
       const g = git(cwd, deadline);
       if ((await g(['rev-parse', 'HEAD'])).trim() !== entry.candidate) return null;
-      return proveQueueRebase({ oldHead: entry.expectedOldHead, candidate: entry.candidate, exactBase: entry.exactBase, git: g });
+      const identity = entry.candidate === entry.expectedOldHead ? null : publicGitIdentity(entry.rebase.headRepository, 'merge-agent');
+      return proveQueueRebase({ oldHead: entry.expectedOldHead, candidate: entry.candidate, exactBase: entry.exactBase, git: g,
+        publicIdentity: identity });
     },
     async push({ entry, intent }) {
       let invoked = false;
       // The pushed object is the verified SHA, never a mutable local branch.
       try {
         const cwd = workspace(entry, entry.rebase.workspace);
+        await assertPublicPushIdentity({ repo: entry.rebase.headRepository, head: intent.candidate,
+          previousHead: intent.expectedOldHead, base: entry.exactBase, git: async args =>
+            Buffer.from(await git(cwd, intent.deadline, intent.timeoutMs)(args), 'latin1').toString('utf8') });
         await transport(entry.rebase.headRepository, target => ['push', '--porcelain',
           `--force-with-lease=refs/heads/${entry.rebase.headRef}:${intent.expectedOldHead}`,
           '--', target, `${intent.candidate}:refs/heads/${entry.rebase.headRef}`], cwd, intent.deadline, intent.timeoutMs, () => { invoked = true; });
@@ -156,6 +165,7 @@ export function resolveQueueGitAdapter({ rootDir, run = runQueueGit, networkRunn
       } catch (failure) {
         // Explicit single-ref porcelain refusals prove non-application.
         // Transport/timeout failures remain ambiguous; do not expose diagnostics.
+        if (failure.code === 'public-identity-refused') return { outcome: 'not-applied', sourceRef: 'git:public-identity-refused' };
         if (!invoked || failure.publicationNotStarted === true) return { outcome: 'not-applied', sourceRef: 'git:push-not-spawned' };
         if (failure.reason === 'git-command-refused' && failure.publicationRefused) {
           return { outcome: 'not-applied', sourceRef: 'git:publication-refused' };

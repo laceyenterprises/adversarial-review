@@ -6101,7 +6101,8 @@ async function maybeDispatchAmaCloserAttempt({
     const stop = classifyCloserOutcome({ reason: audited?.reason || lastPhase, failureClass: row?.failure_class });
     // The custody publisher emits source-publication-refused only for a
     // confirmed push rejection. Other closer paths use it more broadly.
-    const charge = ['head-changed', 'targeted-validation-failed', 'source-publication-refused'].includes(stop.reason);
+    const charge = ['head-changed', 'targeted-validation-failed', 'source-publication-refused',
+      'public-identity-refused'].includes(stop.reason);
     settleDeferredSourceRedrive(custodyPending, dispatchIdempotencyKey, { charge });
     custodyPending = readDeferredSourceRedrive(hqRoot, custodyIdentity);
     const observation = deferredSourceRedriveObservation(custodyPending, custodyIdentity.headSha, custodyRetryPolicy);

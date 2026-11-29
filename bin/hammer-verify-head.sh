@@ -596,7 +596,7 @@ ham_capture_current_base_sha() {
 }
 
 ham_update_branch_with_retries() {
-  local ham_update_pr_id
+  local ham_update_pr_id ham_base_refreshed=0
   ham_update_attempt=1
   while [ "$ham_update_attempt" -le "$HAM_UPDATE_BRANCH_RETRY_CAP" ]; do
     if ham_update_pr_id=$(ham_pr --json id --jq '.id' 2> "<<RUN_DIR>>/update-branch.stderr"); then
@@ -608,16 +608,31 @@ ham_update_branch_with_retries() {
       # https://docs.github.com/en/graphql/reference/pulls#updatepullrequestbranch
       if HAM_PUBLICATION_BASE="$HAM_CAPTURED_BASE_SHA" "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-owned-publication.mjs" "<<REPO>>" "<<PR_NUMBER>>" rebase "$POST_REMEDIATION_SHA" "$ham_update_pr_id" \
         > "<<RUN_DIR>>/update-branch.stdout" 2> "<<RUN_DIR>>/update-branch.stderr"; then
-        HAM_REBASE_PUBLISHED_HEAD=$(jq -er '.data.updatePullRequestBranch.pullRequest.headRefOid |
+        HAM_REBASE_PUBLISHED_HEAD=$(jq -er '(.head // .data.updatePullRequestBranch.pullRequest.headRefOid) |
           select(type == "string" and test("^[a-f0-9]{40}$"))' "<<RUN_DIR>>/update-branch.stdout") || return 1
         return 0
       fi
     fi
-    if ham_update_branch_conflict "<<RUN_DIR>>/update-branch.stderr"; then
-      return 2
+    if grep -q "^public-identity-refused:" "<<RUN_DIR>>/update-branch.stderr"; then
+      return 4
     fi
-    if ! ham_update_branch_transient "<<RUN_DIR>>/update-branch.stderr"; then
-      return 1
+    if grep -q "^public-rebase-base-moved:" "<<RUN_DIR>>/update-branch.stderr"; then
+      [ "$ham_base_refreshed" -eq 0 ] && [ "$ham_update_attempt" -lt "$HAM_UPDATE_BRANCH_RETRY_CAP" ] || return 5
+      if ! ham_capture_current_base_sha; then
+        [ "${HAM_PHASE_OUTCOME:-}" = git-credential-refresh-failed ] && return 76
+        return 5
+      fi
+      ham_base_refreshed=1
+      ham_update_attempt=$((ham_update_attempt + 1))
+      continue
+    fi
+    if grep -q '^public-identity-unavailable:' "<<RUN_DIR>>/update-branch.stderr"; then
+      [ "$ham_update_attempt" -lt "$HAM_UPDATE_BRANCH_RETRY_CAP" ] || return 6
+    elif ! grep -q '^public-rebase-push-retryable:' "<<RUN_DIR>>/update-branch.stderr"; then
+      if ham_update_branch_conflict "<<RUN_DIR>>/update-branch.stderr"; then
+        return 2
+      fi
+      ham_update_branch_transient "<<RUN_DIR>>/update-branch.stderr" || return 1
     fi
     if [ "$ham_update_attempt" -ge "$HAM_UPDATE_BRANCH_RETRY_CAP" ]; then
       return 1
@@ -744,8 +759,6 @@ ham_rebase_head() {
     ham_release_merge_lease || return 1
     return 1
   fi
-  ham_rebase_base="$HAM_CAPTURED_BASE_SHA"
-  HAM_REBASED_ONTO_BASE_SHA="$ham_rebase_base"
   if [ -n "$ham_rebase_ci_deadline" ] && [ "$(date +%s)" -ge "$ham_rebase_ci_deadline" ]; then
     export HAM_REMOTE_CI_STATUS=remote-ci-timeout
     HAM_PHASE_OUTCOME=github-gate-timeout
@@ -761,6 +774,12 @@ ham_rebase_head() {
   HAM_REBASE_ATTEMPTS=$((HAM_REBASE_ATTEMPTS + 1))
   ham_update_branch_with_retries
   HAM_UPDATE_BRANCH_EXIT=$?
+  ham_rebase_base="$HAM_CAPTURED_BASE_SHA"
+  HAM_REBASED_ONTO_BASE_SHA="$ham_rebase_base"
+  if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 76 ]; then
+    ham_release_merge_lease || return 1
+    return 76
+  fi
   if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 3 ]; then
     export HAM_REMOTE_CI_STATUS=remote-ci-timeout
     HAM_PHASE_OUTCOME=github-gate-timeout
@@ -788,6 +807,9 @@ ham_rebase_head() {
     cat "<<RUN_DIR>>/update-branch.stderr" >&2
     ham_release_merge_lease
     HAM_PHASE_OUTCOME=update-branch-failed
+    if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 4 ]; then HAM_PHASE_OUTCOME=public-identity-refused; fi
+    if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 5 ]; then HAM_PHASE_OUTCOME=rebase-base-unavailable; fi
+    if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 6 ]; then HAM_PHASE_OUTCOME=publish-head-read-failed; fi
     return 1
   fi
   POST_REMEDIATION_SHA="$HAM_REBASE_PUBLISHED_HEAD"

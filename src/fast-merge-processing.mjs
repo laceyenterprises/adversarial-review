@@ -5,6 +5,7 @@ import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { meteredExecFile } from './metered-gh.mjs';
 import { filterGitHubBody } from './github-outbound-body.mjs';
 import { buildMergeCommitBody } from './ama/closing-keywords.mjs';
+import { publicCoauthorIdentities } from './public-git-identity.mjs';
 // Fast-merge processing / orchestration layer.
 //
 // The HAM (hammer) audit-trust verification chain, the PR-view/checks fetchers
@@ -1379,7 +1380,8 @@ async function processFastMergePR({
     logger?.warn?.(`[follow-up-merge-agent] missing PR title for ${repo}#${prNumber}; deferring fast-merge`);
     return { status: 'skipped_still_pending', reason: 'merge-title-missing' };
   }
-  const commitBody = buildMergeCommitBody({ prTitle: preMergeView.title, prBody: preMergeView.body, trailers: 'Closed-By: fast-merge', selfPrNumber: prNumber, repo });
+  const commitBody = buildMergeCommitBody({ prTitle: preMergeView.title, prBody: preMergeView.body,
+    trailers: 'Closed-By: fast-merge', selfPrNumber: prNumber, repo, publicCoauthors: publicCoauthorIdentities(repo) });
   let mergeActor = null;
   try {
     const { stdout } = await meteredExecFile(execFileFromGhClient(ghClient), 'gh', ['api', 'user', '--jq', '.login'], { timeout: loadAwareTimeoutMs(FAST_MERGE_GH_TIMEOUT_MS) });

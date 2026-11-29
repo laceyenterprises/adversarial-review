@@ -37,7 +37,7 @@ export const hammerGhCall = hammerNetworkCall.bind(undefined, 'gh');
 
 // Local publication plumbing shares the same unknown-on-error boundary. The
 // caller may classify an ancestry result only after a completed Git exit 1.
-export function hammerLocalGit(args, { execFileImpl = execFileSync } = {}) {
+export function hammerLocalGit(args, { execFileImpl = execFileSync, env = process.env } = {}) {
   return execFileImpl('git', args, { timeout: loadAwareTimeoutMs(30_000),
-    maxBuffer: 64 * 1024 * 1024, stdio: 'pipe' });
+    maxBuffer: 64 * 1024 * 1024, env, stdio: 'pipe' });
 }

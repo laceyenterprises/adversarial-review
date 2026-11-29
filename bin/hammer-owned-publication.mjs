@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-import { existsSync } from 'node:fs';
+import { lstatSync, rmSync } from 'node:fs';
 import { hammerNetworkCall, hammerLocalGit, isTransientHammerNetworkError } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason } from '../src/ama/hammer-api-publish.mjs';
 import { withHammerPublication, settleHammerRebasePublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
+import { progressingOperationTimeoutMs } from '../src/load-aware-timeout.mjs';
+import { spawnCapturedProcessGroup } from '../src/process-group-spawn.mjs';
 import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publicIdentityUnavailable, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
 import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
 import { proveRebaseResult } from '../src/ama/rebase-result.mjs';
@@ -11,6 +13,8 @@ import { hammerTokenSession } from '../src/hammer-token.mjs';
 
 const [repo, prNumber, mode, headSha, ...args] = process.argv.slice(2);
 const git = (args, options) => hammerLocalGit(['--no-replace-objects', ...args], options).toString().trim();
+const exists = path => Boolean(lstatSync(path, { throwIfNoEntry: false }));
+const diagnostic = error => String(error.stderr ?? '').trim() || error.message;
 const custody = mode === 'head' && isCustodyPublication();
 try {
   const result = await withHammerPublication({ repo, prNumber }, async beginMutation => {
@@ -78,7 +82,7 @@ try {
       if (!remote.includes(`${base}\t${target}`)) {
         throw new Error('public-rebase-base-moved: recapture the PR base before replay');
       }
-      if (git(['rev-parse', '--verify', 'HEAD^{commit}']) !== headSha || git(['status', '--porcelain'])) {
+      if (git(['rev-parse', '--verify', 'HEAD^{commit}']) !== headSha || git(['--no-optional-locks', 'status', '--porcelain'])) {
         throw new Error('local rebase checkout is changed or dirty');
       }
       const fork = git(['merge-base', base, headSha]);
@@ -87,25 +91,72 @@ try {
         const pushUrl = git(['remote', 'get-url', '--push', '--all', 'origin']);
         if (!pushUrl || pushUrl.includes('\n')) throw new Error('public rebase push destination unavailable');
         const env = { ...publicGitEnvironment(identity), GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' };
+        const locks = ['index', 'HEAD', 'ORIG_HEAD'].map(name => ({
+          name, path: `${git(['rev-parse', '--git-path', name])}.lock`,
+        }));
         const rebasePaths = ['rebase-merge', 'rebase-apply'].map(path => git(['rev-parse', '--git-path', path]));
-        if (rebasePaths.some(existsSync)) throw new Error('local rebase checkout already has a rebase in progress');
+        const commitCount = Number(git(['rev-list', '--count', '--no-merges', `${fork}..${headSha}`]));
+        const deadline = process.env.HAM_REBASE_CI_DEADLINE;
+        if (deadline && !/^[1-9][0-9]*$/.test(deadline)) throw new Error('invalid public rebase CI deadline');
+        let timeout;
         try {
-          git(['-c', 'commit.gpgsign=false', 'rebase', '--no-autostash', '--no-autosquash', '--no-rebase-merges',
-            '--reapply-cherry-picks', '--keep-empty', '--empty=keep', '--exec', resetPublicRebaseAuthor, '--onto', base, fork, headSha], { env });
+          // Each commit also runs an amend. Scale once, within the caller's deadline.
+          timeout = progressingOperationTimeoutMs(Math.min(300_000, 30_000 + 1_000 * commitCount), {
+            maxMs: 600_000, deadlineMs: deadline ? Number(deadline) * 1_000 : Infinity,
+          });
         } catch (error) {
-          // Only abort a rebase this invocation started. The scratch must be
-          // restored before the separate conflict owner checks out the source.
+          if (error.code === 'ETIMEDOUT') throw new Error('public-rebase-deadline-expired: no replay time remains');
+          throw error;
+        }
+        if (rebasePaths.some(exists)) throw new Error('local rebase checkout already has a rebase in progress');
+        for (const lock of locks) {
+          if (exists(lock.path)) throw new Error(`local rebase checkout already has an ${lock.name} lock`);
+        }
+        try {
+          const replay = await spawnCapturedProcessGroup('git', ['--no-replace-objects', '-c', 'commit.gpgsign=false', 'rebase',
+            '--no-autostash', '--no-autosquash', '--no-rebase-merges', '--reapply-cherry-picks', '--keep-empty',
+            '--empty=keep', '--exec', resetPublicRebaseAuthor, '--onto', base, fork, headSha],
+          { env, timeout, maxBuffer: 64 * 1024 * 1024, progressTimeout: 0,
+            killGraceMs: 1_000, reapGroupOnExit: true, settleAfterKillMs: 2_000 });
+          if (replay.abandoned) throw Object.assign(new Error('local rebase output did not close'), { abandoned: true });
+        } catch (error) {
+          const failure = error.killed || error.runnerKillReason
+            ? `local rebase ${error.runnerKillReason || error.message}` : diagnostic(error);
           let conflicted;
           try {
-            conflicted = git(['ls-files', '--unmerged']);
-          } finally {
-            if (rebasePaths.some(existsSync)) git(['rebase', '--abort'], { env });
+            if (error.abandoned) throw new Error('replay process group did not settle');
+            // Only our settled replay can have created these locks: preflight
+            // refused existing locks. Include non-timeout kills (e.g. overflow).
+            if (error.killed || error.runnerKillReason) {
+              for (const lock of locks) rmSync(lock.path, { force: true });
+            }
+            try {
+              if (!error.timedOut) conflicted = git(['ls-files', '--unmerged']);
+            } finally {
+              if (rebasePaths.some(exists)) {
+                git(['rebase', '--abort'], { env });
+              }
+            }
+            const remainingLocks = locks.filter(lock => exists(lock.path)).map(lock => `${lock.name}.lock`);
+            if (remainingLocks.length) throw new Error(`remaining locks: ${remainingLocks.join(', ')}`);
+            if (rebasePaths.some(exists) || git(['--no-optional-locks', 'status', '--porcelain'])) {
+              throw new Error('scratch checkout still has replay state or changes');
+            }
+            // The timeout can win after Git completes. Recover that clean,
+            // settled result just as we do after a proof/publication failure.
+            if (git(['rev-parse', '--verify', 'HEAD^{commit}']) !== headSha) {
+              git(['checkout', '--detach', headSha], { env });
+            }
+            if (git(['rev-parse', '--verify', 'HEAD^{commit}']) !== headSha
+              || git(['--no-optional-locks', 'status', '--porcelain'])) {
+              throw new Error('scratch checkout did not return to the original clean head');
+            }
+          } catch (cleanupError) {
+            throw new Error(`public-rebase-cleanup-failed: ${failure}\nCleanup: ${diagnostic(cleanupError)}`, { cause: error });
           }
-          if (git(['rev-parse', '--verify', 'HEAD^{commit}']) !== headSha || git(['status', '--porcelain'])) {
-            throw new Error('local rebase failure left the scratch checkout changed');
-          }
-          if (error.code === 'ETIMEDOUT') throw new Error('local rebase timed out after restoring the scratch checkout');
+          if (error.timedOut) throw new Error(`public-rebase-timeout: ${failure} and restored the scratch checkout`, { cause: error });
           if (conflicted) throw new Error('rebase conflict');
+          if (error.killed || error.runnerKillReason) throw new Error(failure, { cause: error });
           throw error;
         }
         try {
@@ -166,7 +217,7 @@ try {
   if (mode === 'head') {
     process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error) })}\n`);
   } else {
-    process.stderr.write(`${String(error.stderr ?? '').trim() || error.message}\n`);
+    process.stderr.write(`${diagnostic(error)}\n`);
   }
   process.exitCode = error.gitCredentialRefreshFailed ? 76 : phaseOutcome === 'head-changed' ? 20 : 1;
 }

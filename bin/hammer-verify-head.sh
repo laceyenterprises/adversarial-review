@@ -606,12 +606,18 @@ ham_update_branch_with_retries() {
       fi
       # Bind provenance to the mutation result, never a later mutable branch tip.
       # https://docs.github.com/en/graphql/reference/pulls#updatepullrequestbranch
-      if HAM_PUBLICATION_BASE="$HAM_CAPTURED_BASE_SHA" "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-owned-publication.mjs" "<<REPO>>" "<<PR_NUMBER>>" rebase "$POST_REMEDIATION_SHA" "$ham_update_pr_id" \
+      if HAM_REBASE_CI_DEADLINE="${ham_rebase_ci_deadline:-}" HAM_PUBLICATION_BASE="$HAM_CAPTURED_BASE_SHA" "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-owned-publication.mjs" "<<REPO>>" "<<PR_NUMBER>>" rebase "$POST_REMEDIATION_SHA" "$ham_update_pr_id" \
         > "<<RUN_DIR>>/update-branch.stdout" 2> "<<RUN_DIR>>/update-branch.stderr"; then
         HAM_REBASE_PUBLISHED_HEAD=$(jq -er '(.head // .data.updatePullRequestBranch.pullRequest.headRefOid) |
           select(type == "string" and test("^[a-f0-9]{40}$"))' "<<RUN_DIR>>/update-branch.stdout") || return 1
         return 0
       fi
+    fi
+    if grep -Eq '^public-rebase-(cleanup-failed|timeout):' "<<RUN_DIR>>/update-branch.stderr"; then
+      return 1
+    fi
+    if grep -q '^public-rebase-deadline-expired:' "<<RUN_DIR>>/update-branch.stderr"; then
+      return 3
     fi
     if grep -q "^public-identity-refused:" "<<RUN_DIR>>/update-branch.stderr"; then
       return 4

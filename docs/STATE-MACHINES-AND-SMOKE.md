@@ -1,5 +1,17 @@
 # State machines and smoke verification (SMV v1)
 
+Public replay cleanup preserves existing lifecycle states and merge authority.
+The replay deadline is capped by remaining rebase/CI time; a local replay timeout
+stops update-branch retries. Settled kills allow a one-second TERM grace and
+owned index/HEAD/ORIG_HEAD lock cleanup; clean completed replay heads return to
+the original head. Unsettled groups retain the cleanup-failed refusal.
+Offline fixtures in `test/lac-2252-publication.test.mjs` and
+`test/hammer-rebase-guards.test.mjs` cover termination, overflow, restoration,
+pre-existing locks, deadline propagation and classifier precedence.
+Existing live smoke promises and commands are unchanged; source fixtures
+do not establish deployed acceptance. See the
+[rebase and CI lease contract](RUNBOOK-ama-closure.md#leasefair-01-fair-merge-lease-service).
+
 LAC-2442 shares the completed final-remediation integration preflight within
 one poll. Pending CI stays with the existing observer. Before launching a
 hammer or retry-cap builder on that evidence, closure checks the current

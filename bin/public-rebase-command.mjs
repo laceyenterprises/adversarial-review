@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
 import { resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
 

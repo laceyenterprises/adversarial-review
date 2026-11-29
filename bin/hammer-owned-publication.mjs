@@ -4,7 +4,7 @@ import { hammerNetworkCall, hammerLocalGit, isTransientHammerNetworkError } from
 import { hammerPublicationFailureReason } from '../src/ama/hammer-api-publish.mjs';
 import { withHammerPublication, settleHammerRebasePublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
-import { loadAwareTimeoutMs } from '../src/load-aware-timeout.mjs';
+import { progressingOperationTimeoutMs } from '../src/load-aware-timeout.mjs';
 import { spawnCapturedProcessGroup } from '../src/process-group-spawn.mjs';
 import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publicIdentityUnavailable, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
 import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
@@ -91,44 +91,72 @@ try {
         const pushUrl = git(['remote', 'get-url', '--push', '--all', 'origin']);
         if (!pushUrl || pushUrl.includes('\n')) throw new Error('public rebase push destination unavailable');
         const env = { ...publicGitEnvironment(identity), GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' };
-        const indexLock = `${git(['rev-parse', '--git-path', 'index'])}.lock`;
+        const locks = ['index', 'HEAD', 'ORIG_HEAD'].map(name => ({
+          name, path: `${git(['rev-parse', '--git-path', name])}.lock`,
+        }));
         const rebasePaths = ['rebase-merge', 'rebase-apply'].map(path => git(['rev-parse', '--git-path', path]));
         const commitCount = Number(git(['rev-list', '--count', '--no-merges', `${fork}..${headSha}`]));
-        // Each replayed commit also runs an amend. Size the wall budget once.
-        const timeout = loadAwareTimeoutMs(Math.min(300_000, 30_000 + 1_000 * commitCount), { maxMs: 600_000 });
+        const deadline = process.env.HAM_REBASE_CI_DEADLINE;
+        if (deadline && !/^[1-9][0-9]*$/.test(deadline)) throw new Error('invalid public rebase CI deadline');
+        let timeout;
+        try {
+          // Each commit also runs an amend. Scale once, within the caller's deadline.
+          timeout = progressingOperationTimeoutMs(Math.min(300_000, 30_000 + 1_000 * commitCount), {
+            maxMs: 600_000, deadlineMs: deadline ? Number(deadline) * 1_000 : Infinity,
+          });
+        } catch (error) {
+          if (error.code === 'ETIMEDOUT') throw new Error('public-rebase-deadline-expired: no replay time remains');
+          throw error;
+        }
         if (rebasePaths.some(exists)) throw new Error('local rebase checkout already has a rebase in progress');
-        if (exists(indexLock)) throw new Error('local rebase checkout already has an index lock');
+        for (const lock of locks) {
+          if (exists(lock.path)) throw new Error(`local rebase checkout already has an ${lock.name} lock`);
+        }
         try {
           const replay = await spawnCapturedProcessGroup('git', ['--no-replace-objects', '-c', 'commit.gpgsign=false', 'rebase',
             '--no-autostash', '--no-autosquash', '--no-rebase-merges', '--reapply-cherry-picks', '--keep-empty',
             '--empty=keep', '--exec', resetPublicRebaseAuthor, '--onto', base, fork, headSha],
           { env, timeout, maxBuffer: 64 * 1024 * 1024, progressTimeout: 0,
-            killGraceMs: 0, reapGroupOnExit: true, settleAfterKillMs: 2_000 });
+            killGraceMs: 1_000, reapGroupOnExit: true, settleAfterKillMs: 2_000 });
           if (replay.abandoned) throw Object.assign(new Error('local rebase output did not close'), { abandoned: true });
         } catch (error) {
-          const failure = error.timedOut ? `local rebase ${error.runnerKillReason}` : diagnostic(error);
+          const failure = error.killed || error.runnerKillReason
+            ? `local rebase ${error.runnerKillReason || error.message}` : diagnostic(error);
           let conflicted;
           try {
             if (error.abandoned) throw new Error('replay process group did not settle');
+            // Only our settled replay can have created these locks: preflight
+            // refused existing locks. Include non-timeout kills (e.g. overflow).
+            if (error.killed || error.runnerKillReason) {
+              for (const lock of locks) rmSync(lock.path, { force: true });
+            }
             try {
               if (!error.timedOut) conflicted = git(['ls-files', '--unmerged']);
             } finally {
               if (rebasePaths.some(exists)) {
-                // The owned scratch had no lock before replay. The process
-                // group has exited, including the amend that may hold it.
-                if (error.timedOut) rmSync(indexLock, { force: true });
                 git(['rebase', '--abort'], { env });
               }
             }
-            if (rebasePaths.some(exists) || exists(indexLock) || git(['rev-parse', '--verify', 'HEAD^{commit}']) !== headSha
+            const remainingLocks = locks.filter(lock => exists(lock.path)).map(lock => `${lock.name}.lock`);
+            if (remainingLocks.length) throw new Error(`remaining locks: ${remainingLocks.join(', ')}`);
+            if (rebasePaths.some(exists) || git(['--no-optional-locks', 'status', '--porcelain'])) {
+              throw new Error('scratch checkout still has replay state or changes');
+            }
+            // The timeout can win after Git completes. Recover that clean,
+            // settled result just as we do after a proof/publication failure.
+            if (git(['rev-parse', '--verify', 'HEAD^{commit}']) !== headSha) {
+              git(['checkout', '--detach', headSha], { env });
+            }
+            if (git(['rev-parse', '--verify', 'HEAD^{commit}']) !== headSha
               || git(['--no-optional-locks', 'status', '--porcelain'])) {
               throw new Error('scratch checkout did not return to the original clean head');
             }
           } catch (cleanupError) {
             throw new Error(`public-rebase-cleanup-failed: ${failure}\nCleanup: ${diagnostic(cleanupError)}`, { cause: error });
           }
-          if (error.timedOut) throw new Error(`${failure} and restored the scratch checkout`, { cause: error });
+          if (error.timedOut) throw new Error(`public-rebase-timeout: ${failure} and restored the scratch checkout`, { cause: error });
           if (conflicted) throw new Error('rebase conflict');
+          if (error.killed || error.runnerKillReason) throw new Error(failure, { cause: error });
           throw error;
         }
         try {

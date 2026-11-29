@@ -9442,6 +9442,24 @@ release the lease before returning the timeout outcome. An unchanged already-gre
 base policy may close after a longer queue wait, with the fresh in-lease live
 gate and exact-head merge CAS; CI patience is not a new veto on ready heads.
 
+On public-hygiene repositories, local replay gets a nominal
+`min(300000, 30000 + 1000 * commitCount)` milliseconds, scaled once for load
+and capped at 600000 milliseconds and the remaining absolute rebase/CI deadline
+(`HAM_REBASE_CI_DEADLINE`, passed by verify-head in epoch seconds). Expiry before
+replay emits `public-rebase-deadline-expired:` and follows the existing CI-timeout
+lease release. A replay timeout emits `public-rebase-timeout:` after restoration
+and stops the update-branch loop without transient or conflict retries.
+Termination allows one second for SIGTERM cleanup before group SIGKILL; group
+settlement and Git restoration are bounded cleanup work after the replay budget.
+Preflight preserves existing `index.lock`, `HEAD.lock` and `ORIG_HEAD.lock`.
+After a runner kill with confirmed group settlement, fallback removes only
+these owned replay locks before aborting any rebase. A clean settled checkout
+at a completed replay head detaches back to the captured original head.
+Unsettled/abandoned groups never authorize lock deletion or checkout recovery.
+`public-rebase-cleanup-failed:` means restoration was not proved; it takes
+precedence over conflict and transient classification, stops with return 1,
+and releases the lease through the existing update-branch failure path.
+
 After retry CI succeeds, the closer republishes its head-bound remediation
 audit and rebuilds the full predicate from fresh head, reviews, timeline, commit,
 range and primary-change evidence. The shared `hammer-publish` phase first

@@ -121,6 +121,85 @@ process.exit(result.status ?? 99);
   assert.equal(f.remoteHead(), f.start);
 });
 
+for (const mode of ['forced-timeout', 'graceful-timeout', 'completed-timeout', 'overflow']) {
+  test(`public rebase restores a settled ${mode} without stranded locks`, t => {
+    const { f, base, extra } = publicRebaseFixture(t);
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const marker = join(f.dir, 'replay-entered');
+    const graceful = join(f.dir, 'graceful-cleanup');
+    const script = join(f.dir, 'replay.cjs');
+    writeFileSync(script, `
+const { writeFileSync, rmSync } = require('node:fs');
+const locks = ['index', 'HEAD', 'ORIG_HEAD'].map(name => '.git/' + name + '.lock');
+for (const lock of locks) writeFileSync(lock, 'owned replay lock');
+writeFileSync(${JSON.stringify(marker)}, 'entered');
+process.on('SIGTERM', () => {
+  if (${mode === 'graceful-timeout'}) {
+    for (const lock of locks) rmSync(lock);
+    writeFileSync(${JSON.stringify(graceful)}, 'cleaned');
+    process.exit(1);
+  }
+});
+if (${mode === 'overflow'}) {
+  const chunk = 'x'.repeat(1024 * 1024);
+  let count = 0;
+  const output = () => {
+    while (count++ < 66) if (!process.stdout.write(chunk)) {
+      process.stdout.once('drain', output);
+      return;
+    }
+  };
+  output();
+}
+setInterval(() => {}, 1000);
+`);
+    writeFileSync(join(f.bin, 'git'), `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+const exec = args.indexOf('--exec');
+if (exec !== -1 && args.includes('rebase') && ${mode !== 'completed-timeout'}) {
+  args[exec + 1] = ${JSON.stringify(`"${process.execPath}" "${script}"`)};
+}
+const result = spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' });
+if (exec !== -1 && result.status === 0 && ${mode === 'completed-timeout'}) {
+  writeFileSync(${JSON.stringify(marker)}, 'completed');
+  setInterval(() => {}, 1000);
+} else process.exit(result.status ?? 99);
+`, { mode: 0o755 });
+    const result = f.rebase(base, { ...extra, HAM_REBASE_CI_DEADLINE: String(Math.ceil(Date.now() / 1000) + 4) });
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(existsSync(marker), true, 'the replay reached the injected failure');
+    assert.match(result.stderr, mode === 'overflow' ? /maxBuffer exceeded/ : /public-rebase-timeout:.*restored the scratch checkout/);
+    assert.doesNotMatch(result.stderr, /public-rebase-cleanup-failed:/);
+    assert.equal(existsSync(graceful), mode === 'graceful-timeout', 'TERM grace permits Git-style cleanup');
+    assert.equal(f.git(f.closer, 'rev-parse', 'HEAD'), f.start);
+    assert.equal(f.git(f.closer, 'status', '--porcelain'), '');
+    for (const path of ['rebase-merge', 'rebase-apply', 'index.lock', 'HEAD.lock', 'ORIG_HEAD.lock']) {
+      assert.equal(existsSync(join(f.closer, '.git', path)), false, `${path} removed`);
+    }
+    assert.equal(f.remoteHead(), f.start);
+  });
+}
+
+test('public rebase preserves pre-existing locks and refuses an expired replay deadline', t => {
+  const { f, base, extra } = publicRebaseFixture(t);
+  for (const name of ['index', 'HEAD', 'ORIG_HEAD']) {
+    const path = join(f.closer, '.git', `${name}.lock`);
+    writeFileSync(path, 'foreign lock');
+    const result = f.rebase(base, extra);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, new RegExp(`already has an ${name} lock`));
+    assert.equal(readFileSync(path, 'utf8'), 'foreign lock');
+    rmSync(path);
+  }
+  const expired = f.rebase(base, { ...extra, HAM_REBASE_CI_DEADLINE: '1' });
+  assert.equal(expired.status, 1);
+  assert.match(expired.stderr, /^public-rebase-deadline-expired:/m);
+  assert.equal(f.git(f.closer, 'rev-parse', 'HEAD'), f.start);
+  assert.equal(f.remoteHead(), f.start);
+});
+
 for (const landed of [false, true]) {
   test(`public rebase ${landed ? 'settles a lost push receipt' : 'restores the checkout for a retry after no push landed'}`, t => {
     const { f, base, extra } = publicRebaseFixture(t);

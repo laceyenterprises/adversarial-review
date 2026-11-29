@@ -10,6 +10,41 @@ const run = (source, env = {}) => spawnSync('/bin/bash', ['-uc', source], {
   env: { ...process.env, ...env }, encoding: 'utf8', timeout: 10000,
 });
 
+for (const [prefix, expected] of [
+  ['public-rebase-cleanup-failed:', 1],
+  ['public-rebase-timeout:', 1],
+  ['public-rebase-deadline-expired:', 3],
+]) {
+  test(`${prefix} bypasses conflict/transient retries and receives the CI deadline`, t => {
+    const dir = mkdtempSync(join(tmpdir(), 'hammer-replay-routing-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const source = read('hammer-verify-head.sh').match(/^ham_update_branch_with_retries\(\) \{\n[\s\S]*?^\}/m)?.[0];
+    assert.ok(source);
+    const helper = join(dir, 'helper');
+    writeFileSync(helper, `#!/bin/sh
+[ "$HAM_REBASE_CI_DEADLINE" = 20 ] || exit 90
+printf '${prefix} timed out; conflict\\n' >&2
+exit 1
+`, { mode: 0o755 });
+    const result = run(`
+${source.replaceAll('<<RUN_DIR>>', dir).replaceAll(/<<[A-Z_]+>>/g, 'fixture')}
+date() { echo 10; }
+ham_pr() { echo fixture-id; }
+ham_update_branch_conflict() { echo unexpected-conflict >&2; return 0; }
+ham_update_branch_transient() { echo unexpected-retry >&2; return 0; }
+sleep() { echo unexpected-sleep >&2; exit 91; }
+HAM_NODE_BIN="$HELPER"
+HAM_CAPTURED_BASE_SHA=fixture-base
+POST_REMEDIATION_SHA=fixture-head
+HAM_UPDATE_BRANCH_RETRY_CAP=3
+ham_rebase_ci_deadline=20
+ham_update_branch_with_retries
+`, { HELPER: helper });
+    assert.equal(result.status, expected, result.stdout + result.stderr);
+    assert.equal(result.stderr, '');
+  });
+}
+
 test('asynchronous rebase proof invokes its helper under a root path containing spaces', t => {
   const dir = mkdtempSync(join(tmpdir(), 'hammer proof root '));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

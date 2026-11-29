@@ -283,6 +283,15 @@ break durable delivery if you don't pin them.
 npm test -- --base origin/main
 ```
 
+Commit all intended changes first: diff selection excludes staged and unstaged
+edits. Before committing, run the relevant test files explicitly, for example
+`npm test -- test/watcher-claim-loop.test.mjs`, without `--base`.
+
+`--base` accepts any locally resolvable Git revision representing the target
+branch. Fetch that branch before validation: use `git fetch origin main` for
+the example above. In a fork with the target repository tracked as `upstream`,
+run `git fetch upstream main` and `npm test -- --base upstream/main` instead.
+
 `test/run-tests.mjs` selects tests using the diff between `origin/main` and your
 committed `HEAD` and the dependency graph, then runs them in isolated sandboxes.
 Run the complete suite locally (`npm test` with no base) only for changes to the

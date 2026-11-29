@@ -68,7 +68,7 @@ HAM_CONFLICT_STATE="$HAM_RUN_DIR/conflict-repair.env"
 # Read by bin/hammer-api-publish.mjs; binds the repaired head to its source.
 HAM_CONFLICT_PUBLISH="$HAM_RUN_DIR/conflict-repair-publish.env"
 ham_conflict_automatic=0
-ham_public_identity=$("$HAM_NODE_BIN" "$HAM_CONFLICT_ROOT/bin/hammer-public-identity.mjs" "$HAM_REPO") \
+ham_public_identity=$("$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-public-identity.mjs" "$HAM_REPO") \
   || {
     [ "$?" -eq 65 ] && ham_conflict_stop 65 public-identity-refused
     ham_conflict_stop 78 conflict-primary-failed

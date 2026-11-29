@@ -37,6 +37,7 @@ export function remediationWorkerGitIdentityWithConfig(workerClass, env = proces
 export function configureRemediationWorkspaceIdentityWithConfig({ env = process.env, loaderImpl, ...options }) {
   return configureRemediationWorkspaceIdentity({
     ...options,
+    env,
     gitIdentity: remediationWorkerGitIdentityWithConfig(options.workerClass, env, { repo: options.repo, loaderImpl }),
   });
 }

@@ -15,6 +15,10 @@ bot commits. The outgoing identity policy applies to the newly written Git
 objects and squash message. Previously published objects retain their
 original attribution.
 
+Conflict repair resolves its public identity helper under the configured
+Hammer root. The remediation workspace setup forwards its supplied
+environment through identity resolution and workspace configuration.
+
 ## Interface changes
 
 Guarded remediation publication requires the repository slug with or without

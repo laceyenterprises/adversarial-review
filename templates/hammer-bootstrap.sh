@@ -76,6 +76,11 @@ export HAM_AMA_TRAILERS=<<AMA_TRAILERS_SHELL>>
 ham_step() { /usr/bin/perl -e 'my $n = shift or exit 1; exec $n, @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>"/bin/hammer-helper-step.mjs "$@"; }
 ham_read() { ham_step read:report "$1" 90 540 "${@:2}"; }
 HAM_INPUTS
+# Quote the launch value for later Bash sessions that source these inputs.
+if [ -n "${HAM_VALIDATION_NODE_BIN:-}" ]; then
+  printf 'export HAM_VALIDATION_NODE_BIN=%q\n' "$HAM_VALIDATION_NODE_BIN" >> "$pending/inputs.sh" \
+    || stop_bootstrap controller-setup-failed
+fi
 # shellcheck source=/dev/null
 source "$pending/inputs.sh" || stop_bootstrap controller-setup-failed
 "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-controller.mjs" resolve-environment || failed_step resolve-environment "$?"

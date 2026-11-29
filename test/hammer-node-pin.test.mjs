@@ -41,9 +41,13 @@ function fixture(t) {
 }
 
 test('the canonical mirror uses the explicit runtime matching the exact manifest version', t => {
-  const { pinnedNode, validate, writeTarget } = fixture(t);
+  const { cwd, env, pinnedNode, validate, writeTarget } = fixture(t);
+  env.HAM_REPO = 'fixture/agent-os';
+  delete env.AGENT_OS_NODE_BIN;
+  env.HAM_VALIDATION_NODE_BIN = pinnedNode;
   writeTarget('runtime/node/manifest.json', JSON.stringify({ version: pinnedVersion }));
   writeTarget('.nvmrc', '26\n');
+  assert.deepEqual(resolveValidationNode(cwd, env, process.execPath), { node: pinnedNode, version: pinnedVersion });
   writeTarget('scripts/ci-mirror/run-ci-mirror.py', `import os
 import shutil
 import subprocess
@@ -58,6 +62,16 @@ subprocess.run(["node", "--version"], check=True)
   assert.equal(selected, pinnedNode);
   assert.match(pathNode, /\/node-bin\/node$/);
   assert.equal(version, `v${pinnedVersion}`);
+});
+
+test('the validation-only runtime takes precedence and a version mismatch falls through', t => {
+  const { cwd, env, pinnedNode, workerNode, writeTarget } = fixture(t);
+  writeTarget('package.json', '{"engines":{"node":">=22 <27"}}');
+  env.HAM_VALIDATION_NODE_BIN = pinnedNode;
+  assert.deepEqual(resolveValidationNode(cwd, env, workerNode), { node: pinnedNode, version: pinnedVersion });
+
+  writeTarget('.nvmrc', '26.10.0\n');
+  assert.deepEqual(resolveValidationNode(cwd, env, workerNode), { node: workerNode, version: '26.10.0' });
 });
 
 test('missing pins are counted; installed-runtime gaps remain retryable', t => {

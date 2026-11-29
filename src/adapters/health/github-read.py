@@ -138,6 +138,7 @@ def read(args, *, run=run_metered, sleep=time.sleep):
             "LC_ALL",
             "HQ_PYTHON3",
             "HAM_NODE_BIN",
+            "HAM_VALIDATION_NODE_BIN",
             "AGENT_OS_CONFIG_PATH",
             "OAUTH_BROKER_URL",
             "OAUTH_BROKER_URL_FALLBACK",

@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.mjs';
 import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
+import { summarizeFindingBacklog } from '../src/findings-backlog.mjs';
 
 const fixtureNow = Date.parse('2026-01-02T00:00:00Z');
 
@@ -37,8 +38,8 @@ function fixture(t) {
   db.transaction(() => ensureReviewStateSchema(db))();
   db.prepare("UPDATE schema_migrations SET applied_at='2026-01-01 00:00:00' WHERE id='20261024_simplicity_batch.sql'").run();
   t.after(() => { db.close(); rmSync(rootDir, { recursive: true, force: true }); });
-  const pass = (attempt = 1, text = body, sha = head) => {
-    const key = { repo, prNumber: 7, attemptNumber: attempt, passKind: 'first-pass' };
+  const pass = (attempt = 1, text = body, sha = head, prNumber = 7) => {
+    const key = { repo, prNumber, attemptNumber: attempt, passKind: 'first-pass' };
     const p = beginReviewerPass(rootDir, { ...key, reviewerClass: 'codex', headSha: sha });
     updateReviewerPassBodyCapture(rootDir, { ...key, bodyMd: text, verdict: 'comment-only' });
     db.prepare("UPDATE reviewer_passes SET gh_comment_id=?, body_captured_at=? WHERE pass_id=?")
@@ -53,6 +54,16 @@ function fixture(t) {
 
 function succeededPreparation(launchRequestId) {
   return { stdout: JSON.stringify({ launchRequestId, repo, status: 'succeeded', terminal: true, succeeded: true }) };
+}
+
+function writeKbPolicy(rootDir, permittedRepos = [repo]) {
+  const policyDir = join(rootDir, 'modules', 'worker-pool');
+  mkdirSync(policyDir, { recursive: true });
+  writeFileSync(join(policyDir, 'kb-repos.json'), JSON.stringify({ repos: { service: {}, 'different-kb': {} },
+    sourceAgents: {
+      'sample-writer': { permittedRepos },
+      'other-writer': { permittedRepos: ['service'] },
+    } }));
 }
 
 test('batch jobs own advisory-only and mixed feedback, and durably record applied or declined advice', async t => {
@@ -340,6 +351,148 @@ test('unreadable preparation recovery defers only its batch', async t => {
     { launch_id: null, error: null, batch_attempts: 0, completed_at: null, released_at: null });
   assert.equal(readBatch.get(ready).launch_id, 'fixture-next-receipt');
   assert.ok(readBatch.get(finished).completed_at);
+});
+
+test('KB preparation verifies the full reviewed history for each source PR', async t => {
+  const { claimFindingBatches, runFindingBatches } = await import('../src/findings-batch.mjs');
+  const firstCommit = 'b'.repeat(40), secondHead = 'c'.repeat(40);
+  const commit = (sha, agent) => ({ sha, commit: { message: agent
+    ? `Update a reference page\n\nKB-Source-Agent: ${agent}\nKB-Target-Repo: service`
+    : 'Update a reference page\n\nKB-Source-Agent: sample-writer\nThis is body text.' } });
+  for (const [name, sourceCommits, reason] of [
+    ['consistent', [commit(secondHead, 'sample-writer')], null],
+    ['mixed PRs', [commit(secondHead, 'other-writer')], /trailers disagree/],
+    ['mixed commits', [commit('d'.repeat(40), 'other-writer'), commit(secondHead, 'sample-writer')], /trailers disagree/],
+    ['missing trailer', [commit(secondHead, null)], /missing or conflicting/],
+    ['conflicting trailers', [commit(secondHead, 'sample-writer\nKB-Source-Agent: other-writer')], /missing or conflicting/],
+    ['moved head', [commit('d'.repeat(40), 'sample-writer')], /do not match the reviewed head/],
+    ['policy denied', [commit(secondHead, 'sample-writer')], /not permitted/],
+  ]) await t.test(name, async t => {
+    const { rootDir, db, pass } = fixture(t);
+    db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,revision_ref,merged_at)
+      VALUES (?,8,?,'codex','open',?,?)`).run(repo, '2026-01-01T00:00:00Z', secondHead, '2026-01-02T00:00:00Z');
+    pass();
+    pass(2, body, secondHead, 8);
+    db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
+    const day = '2026-01-02';
+    const [pristine] = claimFindingBatches(db, day, { now: fixtureNow });
+    assert.equal(pristine.launch_id, null);
+    assert.equal(pristine.error, null);
+    assert.equal(pristine.batch_attempts, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM finding_backlog WHERE batch_id=?').get(pristine.batch_id).count, 2);
+
+    writeKbPolicy(rootDir, name === 'policy denied' ? ['different-kb'] : [repo]);
+    const reads = [], dispatches = [];
+    await runFindingBatches({ rootDir, db, now: fixtureNow, day, env: { HQ_ROOT: rootDir, AGENT_OS_ROOT: rootDir },
+      logger: {},
+      execFileImpl: async (_bin, args) => {
+        if (args[0] === 'api') {
+          reads.push(args);
+          const pages = args[1].includes('/pulls/7/') ? [[commit(firstCommit, 'sample-writer')], [commit(head, 'sample-writer')]]
+            : [sourceCommits];
+          return { stdout: JSON.stringify(pages) };
+        }
+        dispatches.push(args);
+        return { stdout: '{"launchRequestId":"sample-preparation"}' };
+      } });
+    assert.deepEqual(reads, [7, 8].map(number =>
+      ['api', `repos/${repo}/pulls/${number}/commits?per_page=100`, '--paginate', '--slurp']));
+    const batch = db.prepare('SELECT * FROM finding_batches').get();
+    assert.equal(batch.batch_id, pristine.batch_id);
+    if (!reason) {
+      assert.equal(dispatches.length, 1);
+      assert.equal(dispatches[0][dispatches[0].indexOf('--kb-source-agent') + 1], 'sample-writer');
+      assert.equal(dispatches[0][dispatches[0].indexOf('--idempotency-key') + 1], `findings-batch-${pristine.batch_id}`);
+      assert.equal(batch.launch_id, 'sample-preparation');
+      assert.equal(batch.kb_source_agent, 'sample-writer');
+      assert.equal(batch.hold_json, null);
+    } else {
+      assert.deepEqual(dispatches, []);
+      assert.match(batch.error, reason);
+      assert.equal(batch.launch_id, null);
+      assert.equal(batch.released_at, null);
+      assert.equal(batch.batch_attempts, 0);
+      assert.equal(summarizeFindingBacklog(db, fixtureNow).heldBatches[0].reason, 'batch-kb-source-agent-unattributable');
+    }
+  });
+});
+
+test('typed preparation refusals remain visible with an unreadable receipt probe', async t => {
+  const { runFindingBatches } = await import('../src/findings-batch.mjs');
+  for (const [name, diagnostic, expected, held] of [
+    ['JSON', 'hq dispatch: error: {"error":{"code":"sample_policy_refused","message":"sample refusal"}}',
+      /^batch-dispatch-retryable: sample_policy_refused: sample refusal$/, false],
+    ['text', '[hq] error: sample_policy_refused: sample refusal', /sample_policy_refused: sample refusal$/, false],
+    ['KB policy fallback', 'hq dispatch: error: {"error":{"code":"kb_write_source_agent_unattributable"}}',
+      /^batch-kb-source-agent-unattributable: kb_write_source_agent_unattributable$/, true],
+  ]) await t.test(name, async t => {
+    const { rootDir, db, pass } = fixture(t);
+    pass();
+    db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
+    const logs = [];
+    let launches = 0, probes = 0;
+    const options = { rootDir, db, now: fixtureNow, day: '2026-01-02', env: { HQ_ROOT: rootDir, AGENT_OS_ROOT: rootDir },
+      logger: { warn: line => logs.push(line) }, readLaunches: async () => { probes++; return { ok: false, selectorRefused: true }; },
+      execFileImpl: async () => {
+        launches++;
+        throw Object.assign(Error('dispatch exited'), { code: 2, stderr: `[sample-config] provenance\n${diagnostic}` });
+      } };
+    await runFindingBatches(options);
+    assert.equal(probes, 1);
+    const batch = db.prepare('SELECT * FROM finding_batches').get();
+    assert.match(batch.error, expected);
+    assert.equal(batch.batch_attempts, 0);
+    assert.equal(batch.dispatch_unknown_streak, 0);
+    assert.equal(Boolean(batch.hold_json), held);
+    assert.ok(logs.every(line => !line.includes('preparation dispatch receipt unavailable')));
+    if (held) {
+      await runFindingBatches(options);
+      assert.equal(launches, 1, 'an unavailable declaration must not cause repeated KB refusals');
+    }
+  });
+});
+
+test('three consecutive unreadable timeout recoveries hold a batch across database reopen', async t => {
+  const { runFindingBatches } = await import('../src/findings-batch.mjs');
+  const { rootDir, db, pass } = fixture(t);
+  pass();
+  db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
+  let calls = 0, recovered = false;
+  const options = { rootDir, now: fixtureNow, day: '2026-01-02', env: { HQ_ROOT: rootDir },
+    logger: {},
+    readLaunches: async ({ idempotencyKey }) => recovered ? { ok: true, rows: [{
+      launch_request_id: 'sample-recovered', status: 'running', target_repo: repo,
+      ticket_ref: `FINDINGS-${idempotencyKey.slice('findings-batch-'.length)}`, idempotency_key: idempotencyKey,
+    }] } : { ok: false },
+    execFileImpl: async () => {
+      calls++;
+      throw Object.assign(Error('sample timeout'), { killed: true, signal: 'SIGTERM' });
+    } };
+  const read = connection => connection.prepare('SELECT * FROM finding_batches').get();
+  for (const count of [1, 2]) {
+    await runFindingBatches({ ...options, db });
+    assert.equal(read(db).dispatch_unknown_streak, count);
+    assert.equal(read(db).error, null);
+    assert.equal(read(db).hold_json, null);
+  }
+  const reopened = openReviewStateDb(rootDir);
+  t.after(() => reopened.close());
+  await runFindingBatches({ ...options, db: reopened });
+  assert.equal(read(reopened).dispatch_unknown_streak, 3);
+  assert.equal(read(reopened).batch_attempts, 0);
+  const hold = read(reopened).hold_json;
+  assert.equal(summarizeFindingBacklog(reopened, fixtureNow).heldBatches[0].reason, 'batch-dispatch-receipt-unavailable');
+  await runFindingBatches({ ...options, db: reopened, now: fixtureNow + 1 });
+  assert.equal(calls, 3);
+  assert.equal(read(reopened).hold_json, hold);
+  assert.equal(read(reopened).released_at, null);
+
+  recovered = true;
+  await runFindingBatches({ ...options, db: reopened });
+  assert.equal(calls, 3);
+  assert.equal(read(reopened).launch_id, 'sample-recovered');
+  assert.equal(read(reopened).hold_json, null);
+  assert.equal(read(reopened).dispatch_unknown_streak, 0);
 });
 
 test('mixed settlement normalizes note whitespace and persists only validated fields', async t => {
@@ -656,14 +809,18 @@ test('FINDINGSBATCH-01 hourly settlement clears mixed outcomes without claiming 
   assert.equal(launches, 2);
 });
 
-async function publicationFixture(t, { advice = false, expectedTimeout = null, expectedReadTimeout = 30_000 } = {}) {
+async function publicationFixture(t, { advice = false, expectedTimeout = null, expectedReadTimeout = 30_000, kb = false } = {}) {
   const f = fixture(t);
   f.pass(1, advice ? adviceOnly : body);
   f.db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
   const { runFindingBatches } = await import('../src/findings-batch.mjs');
-  const env = { HQ_ROOT: f.rootDir };
+  const env = { HQ_ROOT: f.rootDir, ...(kb ? { AGENT_OS_ROOT: f.rootDir } : {}) };
+  if (kb) writeKbPolicy(f.rootDir);
   const dispatches = [];
-  await runFindingBatches({ now: fixtureNow, ...f, env, day: '2026-01-02', execFileImpl: async (_bin, args, options) => {
+  await runFindingBatches({ now: fixtureNow, ...f, env, day: '2026-01-02', execFileImpl: async (bin, args, options) => {
+    if (kb && bin === 'gh') {
+      return { stdout: JSON.stringify([[{ sha: head, commit: { message: 'Update a reference\n\nKB-Source-Agent: sample-writer' } }]]) };
+    }
     assert.ok(options.timeout >= 900_000);
     if (expectedTimeout !== null) assert.equal(options.timeout, expectedTimeout);
     dispatches.push(args);
@@ -727,6 +884,18 @@ async function publicationFixture(t, { advice = false, expectedTimeout = null, e
   return { ...f, batch, outputPath, result, status, dispatches, handoffs, launches, publication, options, pr,
     run: overrides => runFindingBatches({ now: fixtureNow, ...options, ...overrides }) };
 }
+
+test('a KB publisher inherits the preparation attribution on its existing branch and key', async t => {
+  const f = await publicationFixture(t, { kb: true });
+  // The publisher uses the persisted source even if the checkout is gone.
+  rmSync(join(f.rootDir, 'modules'), { recursive: true });
+  await f.run();
+  assert.equal(f.dispatches.length, 2);
+  for (const args of f.dispatches) assert.equal(args[args.indexOf('--kb-source-agent') + 1], 'sample-writer');
+  const publisher = f.dispatches[1];
+  assert.equal(publisher[publisher.indexOf('--branch') + 1], f.status.branch);
+  assert.equal(publisher[publisher.indexOf('--idempotency-key') + 1], `findings-batch-publish-${f.batch.batch_id}`);
+});
 
 test('a terminal preparation with a partially written artifact settles after the complete read', async t => {
   const f = await publicationFixture(t);

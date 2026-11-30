@@ -1,0 +1,12 @@
+# KBBATCHATTRIB-01
+
+- Finding batch preparation for declared knowledge-base repositories passes
+  `--kb-source-agent` only after verifying consistent, policy-permitted
+  `KB-Source-Agent` trailers on the commits at each source PR's reviewed head.
+  The existing same-branch publisher reuses the retained source agent.
+  Unverifiable attribution records a needs-operator hold.
+- Definite preparation dispatch refusals retain their diagnostics when
+  receipt reads fail. Three consecutive ambiguous recoveries record a hold
+  and pause submissions until the existing idempotency key yields a matching
+  launch or proven absence.
+- The next full run applies the same checks to existing unlaunched claims.

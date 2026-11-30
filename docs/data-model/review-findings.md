@@ -454,6 +454,30 @@ settlement write retires a stale hold. Any held batch raises
 `review:findings_backlog_overdue`, with one `held=<batchId>:<reason>` evidence
 entry per batch (at most 10).
 
+Migration `20261130_findings_batch_dispatch_recovery.sql` adds
+`finding_batches.dispatch_unknown_streak`, defaulting to zero for existing
+batches. An ambiguous initial submission with an unproven keyed receipt
+increments the streak. On the third consecutive unknown result the collector
+records `batch-dispatch-receipt-unavailable` in `hold_json` and switches to
+receipt probes before allowing another submission. A matching launch restores
+custody. Proven absence permits submission with the same key. A recorded
+dispatch outcome or proven absence resets the streak. This counter has no
+effect on the invalid-receipt budget or the per-finding release budget.
+A definite `hq dispatch` refusal enters existing retryable error accounting
+even if the keyed probe is unreadable.
+
+Before preparation for a declared knowledge-base repository, the collector
+reads the source PR commit lists and verifies their last commits against the
+stored reviewed SHAs. Every source commit must have the same
+`KB-Source-Agent` trailer, and the checkout's `kb-repos.json` must permit that
+agent for the target. The collector stores the verified agent in the nullable
+`finding_batches.kb_source_agent` before preparation dispatch so a recovered
+launch can pass the same attribution to the existing publisher. It records
+`batch-kb-source-agent-unattributable` as a hold when attribution fails, with the specific failure in
+`error`. A dispatcher refusal for missing KB attribution also records this
+hold when the local declaration is unavailable. A full run rechecks eligible
+unlaunched batches, including old claims with no error or attempts.
+
 The operator release verb is read-only unless `--apply` is given:
 
 ```sh

@@ -21,6 +21,7 @@ import { backlogGradeCode, recordFindingGrade } from './review-finding-grades.mj
 import { validateFindingManifest, readRemediationConsensus, enrollManifestFindings } from './finding-remediation-selection.mjs';
 
 import { findingBacklogMaxAgeMs } from './finding-backlog-window.mjs';
+import { findingBatchKbSource, readFindingBatchKbPolicy } from './finding-batch-kb-source.mjs';
 
 export { normalizeDroppedReason } from './finding-drop-reason.mjs';
 
@@ -405,6 +406,12 @@ export function settleFindingBatch(db, batch, result, pr = null) {
 
 const QUALIFIED_REPO = /^[^/\s]+\/[^/\s]+$/;
 const READ_SCOPE_DENIED = 'batch-dispatch-read-scope-denied';
+const KB_SOURCE_HOLD = 'batch-kb-source-agent-unattributable';
+const UNKNOWN_DISPATCH_HOLD = 'batch-dispatch-receipt-unavailable';
+const MAX_UNKNOWN_DISPATCHES = 3;
+const KB_SOURCE_REFUSALS = new Set([
+  'kb_write_source_agent_unattributable', 'kb_write_source_agent_unknown', 'kb_write_cross_agent_boundary',
+]);
 
 // The review app's dispatch reads are granted per exact (project, owner/repo)
 // pair. Name that pair on every keyed read, so a repository under an owner
@@ -460,13 +467,32 @@ async function recoverFindingBatchDispatch(batch, options, { publish = false } =
   return { launchId: row.launch_request_id };
 }
 
-export function findingBatchDispatchArgs({ batch, workerClass, promptPath, env, branch = null }) {
+function dispatchRefusal(error) {
+  if (error.killed || error.timedOut || error.signal || error.code === 'ETIMEDOUT') return null;
+  const lines = `${error.stderr || ''}\n${error.stdout || ''}`.split(/\r?\n/).map(line => line.trim());
+  for (const line of lines) {
+    const payload = /^hq dispatch: error:\s*(\{.*\})$/.exec(line)?.[1];
+    if (!payload) continue;
+    try {
+      const { code, message } = JSON.parse(payload).error ?? {};
+      if (typeof code === 'string' && code.trim()) {
+        return { code, detail: typeof message === 'string' ? `${code}: ${message}` : code };
+      }
+    } catch { /* Keep looking for a usable dispatcher diagnostic. */ }
+  }
+  const detail = lines.find(line => /^\[hq\] error:\s*\S/.test(line));
+  return detail ? { detail, code: /^\[hq\] error:\s*([\w-]+)(?=[:\s]|$)/.exec(detail)?.[1] } : null;
+}
+
+export function findingBatchDispatchArgs({ batch, workerClass, promptPath, env, branch = null,
+  kbSourceAgent = batch.kb_source_agent }) {
   // Both decision and publication launches can cover mixed/unknown builders.
   // Without per-finding provenance, a Grok pin cannot establish subject eligibility.
   if (isGrokRemediationWorkerClass(workerClass)) workerClass = DEFAULT_REMEDIATION_WORKER_CLASS;
   return ['dispatch', '--priority', 'normal', '--idempotency-key', findingBatchDispatchKey(batch, Boolean(branch)),
     '--worker-class', workerClass, '--task-kind', 'coding', '--completion-shape', branch ? 'pr' : 'decision-only',
     ...(branch ? ['--branch', branch] : []),
+    ...(kbSourceAgent ? ['--kb-source-agent', kbSourceAgent] : []),
     '--project', findingBatchDispatchScope(batch, env).projectRef, '--repo', batch.repo.split('/').at(-1),
     '--ticket', `FINDINGS-${batch.batch_id}`, '--parent-session', env.HQ_PARENT_SESSION || 'adversarial-review',
     '--prompt', promptPath, '--root', resolveHqRoot(env)];
@@ -770,6 +796,13 @@ function legacyDispatchError(batch) {
   return !batch.launch_id && /^(?:batch-dispatch-failed:|Command failed:)/.test(batch.error || '');
 }
 
+function preparationDispatchHold(batch) {
+  if (batch.launch_id) return null;
+  if (batch.dispatch_unknown_streak >= MAX_UNKNOWN_DISPATCHES) return UNKNOWN_DISPATCH_HOLD;
+  if ((batch.error || '').startsWith(`${KB_SOURCE_HOLD}:`)) return KB_SOURCE_HOLD;
+  return null;
+}
+
 // Release only on terminal/absent ledger custody. The dispatch-failure cap may
 // release before timeout; missing keyed receipts for a recorded launch require
 // the timeout plus its direct ledger snapshot. Unreadable evidence holds and
@@ -779,6 +812,8 @@ async function releaseEndedFindingBatch({ db, batchId, hasOutcomes, env, rootDir
   readLaunches, readLaunchSnapshot, now, timeoutMs }) {
   const batch = db.prepare('SELECT * FROM finding_batches WHERE batch_id=?').get(batchId);
   if (!batch || batch.completed_at || batch.released_at) return null;
+  const preparationHold = !hasOutcomes && preparationDispatchHold(batch);
+  if (preparationHold) return { needsOperator: preparationHold };
   const dispatchExhausted = !batch.launch_id && batch.batch_attempts >= FINDING_BATCH_MAX_DISPATCH_ATTEMPTS;
   if (legacyDispatchError(batch) || (retryableDispatchError(batch) && !dispatchExhausted)) {
     return batchAgeMs(batch, now) > timeoutMs ? { needsOperator: 'batch-dispatch-retry-overdue' } : null;
@@ -869,12 +904,31 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
     .filter(batch => manifest === null || batch.manifest_sha256 === manifest.sha256);
   let stopped = false;
   const needsOperator = new Map();
+  let kbPolicy;
+  const reportHold = (batch, reason) => {
+    needsOperator.set(batch.batch_id, reason);
+    logger.warn?.(`[findings-batch] needs-operator ${batch.batch_id}: ${reason}`);
+  };
+  const savePreparationLaunch = (batch, launchId) => {
+    db.prepare(`UPDATE finding_batches SET launch_id=?,launched_at=?,error=NULL,hold_json=NULL,dispatch_unknown_streak=0
+      WHERE batch_id=? AND launch_id IS NULL AND completed_at IS NULL AND released_at IS NULL`)
+      .run(launchId, new Date(now).toISOString(), batch.batch_id);
+  };
+  const holdKbBatch = (batch, detail) => {
+    const updated = db.transaction(() => {
+      const result = db.prepare(`UPDATE finding_batches SET error=?,dispatch_unknown_streak=0
+        WHERE batch_id=? AND launch_id IS NULL AND completed_at IS NULL AND released_at IS NULL`)
+        .run(`${KB_SOURCE_HOLD}: ${redactPublicSafeText(detail, 300).replace(/\s+/g, ' ')}`.slice(0, 300), batch.batch_id);
+      if (result.changes) recordFindingBatchHold(db, batch.batch_id, KB_SOURCE_HOLD, now);
+      return result.changes;
+    }).immediate();
+    if (updated) reportHold(batch, KB_SOURCE_HOLD);
+  };
   const release = async (batch, hasOutcomes) => {
     const released = await releaseEndedFindingBatch({ db, batchId: batch.batch_id, hasOutcomes,
       env, rootDir, readLaunches, readLaunchSnapshot, now, timeoutMs });
     if (released?.needsOperator) {
-      needsOperator.set(batch.batch_id, released.needsOperator);
-      logger.warn?.(`[findings-batch] needs-operator ${batch.batch_id}: ${released.needsOperator}`);
+      reportHold(batch, released.needsOperator);
     } else if (released) logger.warn?.(`[findings-batch] ${batch.repo}/${batch.area}: released ${batch.batch_id} `
       + `(${released.reason}): ${released.requeued} requeued, ${released.exhausted} exhausted`);
     // Reporting only: a failed hold write never becomes the batch's error.
@@ -887,6 +941,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
     let hasOutcomes = false;
     let dispatching = false;
     let dispatchReturned = false;
+    let refusal = null;
     try {
       if (fleetStopReason({ env, logger })) { stopped = true; return; }
       if (legacyDispatchError(batch)) {
@@ -901,7 +956,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
       // their age/error. An exhausted batch never submits again while held.
       if (!batch.launch_id) {
         const exhausted = batch.batch_attempts >= FINDING_BATCH_MAX_DISPATCH_ATTEMPTS;
-        if (exhausted || (batch.error && !retryableDispatchError(batch))) {
+        if (exhausted || (batch.error && !retryableDispatchError(batch) && !preparationDispatchHold(batch))) {
           const released = await release(batch, false);
           if (released || exhausted) return;
         }
@@ -950,43 +1005,87 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
         }
         settleFindingBatch(db, batch, result, pr);
       } else if (!resolutionOnly && !batch.launch_id && (manifest !== null || batch.manifest_sha256 === null)) {
+        const recover = () => recoverFindingBatchDispatch(batch, { env, rootDir, readLaunches,
+          timeoutMs: dispatchProbeTimeoutMs() });
+        if (batch.dispatch_unknown_streak >= MAX_UNKNOWN_DISPATCHES) {
+          const recovery = await recover();
+          if (recovery.launchId) { savePreparationLaunch(batch, recovery.launchId); return; }
+          if (recovery.unknown) { await release(batch, false); return; }
+          // Proven absence allows a fresh attempt under the same key.
+          const reset = db.prepare(`UPDATE finding_batches SET dispatch_unknown_streak=0,hold_json=NULL
+            WHERE batch_id=? AND launch_id IS NULL AND completed_at IS NULL AND released_at IS NULL
+            AND dispatch_unknown_streak>=?`).run(batch.batch_id, MAX_UNKNOWN_DISPATCHES);
+          if (!reset.changes) return;
+        }
         dispatching = true;
         const findings = db.prepare(`SELECT b.finding_id AS findingId,b.pr_number AS prNumber,
           b.head_sha AS headSha,b.reviewer_family AS reviewerFamily,f.finding_json FROM finding_backlog b
           JOIN review_findings f USING(finding_id) WHERE b.batch_id=?
           ORDER BY ${FINDING_PRIORITY_SQL},b.captured_at,b.finding_id`).all(batch.batch_id)
           .map(({ finding_json, ...row }) => ({ ...row, finding: JSON.parse(finding_json) }));
+        const notes = batchNotes(db, batch.batch_id);
+        if (kbPolicy === undefined) kbPolicy = readFindingBatchKbPolicy(env);
+        const { agent, detail: kbDetail } = await findingBatchKbSource({ policy: kbPolicy, repo: batch.repo,
+          sources: [...findings, ...notes], env, execFileImpl, logger });
+        if (kbDetail) { holdKbBatch(batch, kbDetail); return; }
+        // If dispatch identified the KB but we still have no attribution, keep
+        // the hold until a readable declaration covers the repository.
+        if (!agent && preparationDispatchHold(batch) === KB_SOURCE_HOLD
+          && (!kbPolicy || batch.error.startsWith(`${KB_SOURCE_HOLD}: kb_write_`))) {
+          await release(batch, false);
+          return;
+        }
+        // Another submission can activate the fleet stop while this batch is
+        // awaiting attribution. Check again before launching any worker.
+        if (fleetStopReason({ env, logger })) { stopped = true; return; }
         mkdirSync(dir, { recursive: true, mode: 0o2775 });
         chmodSync(dir, 0o2775);
         const promptPath = join(dir, 'prompt.md');
-        writeFileSync(promptPath, findingBatchPrompt(batch, findings, outputPath, batchNotes(db, batch.batch_id)));
-        const args = findingBatchDispatchArgs({ batch, promptPath, workerClass: pickRemediationWorkerClass({ repo: batch.repo }, { env }), env });
+        writeFileSync(promptPath, findingBatchPrompt(batch, findings, outputPath, notes));
+        const args = findingBatchDispatchArgs({ batch, promptPath, kbSourceAgent: agent ?? null,
+          workerClass: pickRemediationWorkerClass({ repo: batch.repo }, { env }), env });
+        // Pin the agent before submission; a later probe may recover a launch
+        // whose subprocess never returned its receipt. Publication reuses
+        // that attribution through the shared dispatch arguments.
+        if (agent && !db.prepare(`UPDATE finding_batches SET kb_source_agent=?
+          WHERE batch_id=? AND launch_id IS NULL AND completed_at IS NULL AND released_at IS NULL`)
+          .run(agent, batch.batch_id).changes) return;
         let launchId;
+        let returnedOutput;
         try {
           const { stdout } = await execFileImpl(env.HQ_BIN || 'hq', args, { env, timeout: dispatchTimeoutMs(), maxBuffer: 1024 * 1024 });
           dispatchReturned = true;
+          returnedOutput = stdout;
           const receipt = readDispatchReceipt(parseDispatchJsonOutput(stdout));
           if (!receipt.launchRequestId) throw Error(receipt.identityDiagnostic);
           launchId = receipt.launchRequestId;
         } catch (error) {
-          const recovery = await recoverFindingBatchDispatch(batch, { env, rootDir, readLaunches,
-            timeoutMs: dispatchProbeTimeoutMs() });
-          if (recovery.unknown) {
-            logger.warn?.(`[findings-batch] ${batch.batch_id}: preparation dispatch receipt unavailable`);
+          if (!dispatchReturned) refusal = dispatchRefusal(error);
+          const recovery = await recover();
+          if (recovery.launchId) { savePreparationLaunch(batch, recovery.launchId); return; }
+          if (KB_SOURCE_REFUSALS.has(refusal?.code)) {
+            holdKbBatch(batch, refusal.detail);
             return;
           }
-          if (!recovery.launchId) throw error;
-          launchId = recovery.launchId;
+          const output = `${returnedOutput || error.stdout || ''}\n${error.stderr || ''}`.trim();
+          if (recovery.unknown && !refusal && (!output || isTransientGhError(error)
+            || error.killed || error.timedOut || error.signal || error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')) {
+            const updated = db.prepare(`UPDATE finding_batches SET dispatch_unknown_streak=dispatch_unknown_streak+1
+              WHERE batch_id=? AND launch_id IS NULL AND completed_at IS NULL AND released_at IS NULL
+              RETURNING dispatch_unknown_streak`).get(batch.batch_id);
+            logger.warn?.(`[findings-batch] ${batch.batch_id}: preparation dispatch receipt unavailable`);
+            if (updated?.dispatch_unknown_streak >= MAX_UNKNOWN_DISPATCHES) await release(batch, false);
+            return;
+          }
+          throw error;
         }
-        db.prepare(`UPDATE finding_batches SET launch_id=?,launched_at=?,error=NULL
-          WHERE batch_id=? AND launch_id IS NULL AND completed_at IS NULL AND released_at IS NULL`)
-          .run(launchId, new Date(now).toISOString(), batch.batch_id);
+        savePreparationLaunch(batch, launchId);
       }
     } catch (error) {
       // Prefer the actual dispatcher refusal over execFile's command echo.
       // Redact before truncation so a long credential is never cut into a leak.
       const stderr = String(error.stderr || '');
-      const cause = error.probeFailureDetail || stderr.split(/\r?\n/).find(line => line.includes('[hq] error:'))
+      const cause = error.probeFailureDetail || refusal?.detail || stderr.split(/\r?\n/).find(line => line.includes('[hq] error:'))
         || stderr.trim() || error.message;
       const detail = redactPublicSafeText(String(cause), 300).replace(/\s+/g, ' ').trim();
       const diagnostic = stderr ? `\nstderr:\n${redactPublicSafeText(stderr, Infinity)}` : '';
@@ -1007,7 +1106,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
       // Only a returned, invalid receipt spends the bounded dispatch budget.
       // Timeouts, transport failures and admission refusals retain the same
       // batch/key and preserve any earlier invalid-receipt charges.
-      db.prepare(`UPDATE finding_batches SET error=?,batch_attempts=batch_attempts+?
+      db.prepare(`UPDATE finding_batches SET error=?,batch_attempts=batch_attempts+?${dispatching ? ',dispatch_unknown_streak=0' : ''}
         WHERE batch_id=? AND completed_at IS NULL AND released_at IS NULL${dispatching ? ' AND launch_id IS NULL' : ''}`)
         .run(reason, dispatchReturned ? 1 : 0, batch.batch_id);
       // One log record per failure carries all captured stderr. Redact before
@@ -1028,7 +1127,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
   const stuck = new Map();
   for (const batch of db.prepare('SELECT * FROM finding_batches WHERE completed_at IS NULL AND released_at IS NULL').all()) {
     const ageMs = batchAgeMs(batch, now);
-    if (!batch.error && ageMs <= timeoutMs) continue;
+    if (!needsOperator.has(batch.batch_id) && !batch.error && ageMs <= timeoutMs) continue;
     const reason = needsOperator.has(batch.batch_id) ? `needs-operator:${needsOperator.get(batch.batch_id)}`
       : (batch.error || 'batch-unsettled-past-timeout').split(':')[0];
     const group = stuck.get(reason) || { reason, count: 0, oldestAgeMs: 0 };

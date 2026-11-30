@@ -35,3 +35,11 @@ None.
 - Regression fixtures cover ambiguous destinations, equivalent Git alignments
   backed by the same addition, and surviving additions in a partially reversed
   replacement.
+- Final comment-round coverage verifies same-hunk blank-padded reanchors:
+  exact bytes survive, while changed indentation, whitespace-only padding and
+  wrong-edge padding still require reversal authorization. The equality helper
+  is already imported from `node:util`; no production change is needed.
+- `npm test -- test/moveawarereversal-01.test.mjs test/primary-change.test.mjs
+  test/primary-change-reopened-2424.test.mjs` passed all 115 tests after the
+  final-round rebase. Lint passed with zero errors; contract typechecking and
+  the offline research-finding walkthrough also passed.

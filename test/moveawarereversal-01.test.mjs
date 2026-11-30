@@ -111,6 +111,23 @@ test('blank lines inside an observed destination span are ignored', () => {
   assert.equal(check(primary, final).ok, true);
 });
 
+test('blank-padded reanchors in the same base hunk retain the byte-exact insertion proof', () => {
+  const primary = '@@ -1 +1,2 @@\n+guard();\n ';
+  assert.equal(check(primary, '@@ -1 +1,3 @@\n \n+guard();\n+').ok, true);
+
+  for (const added of [
+    [' guard();', ''], // Normalized equality cannot authorize changed indentation.
+    ['guard();', ' '], // Padding must be an empty line, not whitespace.
+    ['', 'guard();'], // The empty line must be on the correct edge.
+  ]) {
+    const final = ['@@ -1 +1,3 @@', ' ', ...added.map(line => `+${line}`)].join('\n');
+    const result = check(primary, final);
+    assert.equal(result.reason, 'primary-change-reverted', JSON.stringify(added));
+    assert.equal(result.missingEvidence.evidence, 'reversal-authorization');
+    assert.deepEqual(result.missingEvidence.regions, [{ start: 1, end: 1 }]);
+  }
+});
+
 test('a relocated region with a changed, deleted or reordered line is still reverted', () => {
   const primary = insertion(21, 22, region);
   const candidates = [

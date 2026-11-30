@@ -42,12 +42,15 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
   if (typeof baseRef === 'string' && baseRef) {
     const ref = `refs/heads/${baseRef}`;
     git('check-ref-format', ref);
-    await hammerNetworkCall('git', ['fetch', '--no-tags', '--no-recurse-submodules', 'origin', ref]);
-    base = git('rev-parse', '--verify', 'FETCH_HEAD^{commit}');
+    const remote = (await hammerNetworkCall('git', ['ls-remote', '--exit-code', 'origin', ref])).toString().trim();
+    const [head, resolvedRef, extra] = remote.split(/\s+/u);
+    if (!sha(head) || resolvedRef !== ref || extra !== undefined) throw refusal('PR base unavailable for remediation scope');
+    base = head;
+    await hammerNetworkCall('git', ['fetch', '--no-write-fetch-head', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin', base]);
   } else {
     if (!sha(base)) throw refusal('PR base unavailable for remediation scope');
     try { git('cat-file', '-e', `${base}^{commit}`); }
-    catch { await hammerNetworkCall('git', ['fetch', '--no-tags', '--no-recurse-submodules', 'origin', base]); }
+    catch { await hammerNetworkCall('git', ['fetch', '--no-write-fetch-head', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin', base]); }
   }
   await validateRemediationScope({ git: args => hammerLocalGit(['--no-replace-objects', ...args]).toString(),
     base, originalHead, previous: previousHead, candidate,

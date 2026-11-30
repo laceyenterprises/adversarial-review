@@ -5,21 +5,34 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { latestReviewerFindingPaths, REMEDIATION_SCOPE_EXCEEDED, validateRemediationScope } from '../src/remediation-scope.mjs';
+import { latestAuthoritativeReviewInAncestry } from '../src/ama/reviewer-authority.mjs';
 
 const [base, originalHead, candidate] = process.argv.slice(2);
 const git = promisify(execFile);
+const localGit = async args => (await git('git', ['--no-replace-objects', ...args],
+  { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })).stdout;
 try {
   if (![base, originalHead, candidate].every(sha => /^[a-f0-9]{40}$/u.test(sha))) {
     throw Object.assign(new Error(), { code: 'invalid-commit-identity' });
   }
   await validateRemediationScope({
     base, originalHead, candidate,
-    git: async args => (await git('git', ['--no-replace-objects', ...args],
-      { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })).stdout,
-    readFindingPaths: () => {
+    git: localGit,
+    readFindingPaths: async () => {
       const reviews = JSON.parse(readFileSync(0, 'utf8'));
       if (!Array.isArray(reviews)) throw Object.assign(new Error(), { code: 'invalid-review-evidence' });
-      return latestReviewerFindingPaths(reviews, originalHead);
+      const normalized = reviews.map(review => ({ ...review,
+        user: review?.user ?? review?.author, commit_id: review?.commit_id ?? review?.commit?.oid }));
+      const applicable = await latestAuthoritativeReviewInAncestry(normalized, originalHead, async (from, to) => {
+        try {
+          await localGit(['merge-base', '--is-ancestor', from, to]);
+          return { status: 'ahead' };
+        } catch (error) {
+          if (error.code === 1 && !error.signal && !error.killed) return { status: 'diverged' };
+          throw error;
+        }
+      });
+      return applicable ? latestReviewerFindingPaths(normalized, applicable.commit_id) : [];
     },
   });
 } catch (error) {

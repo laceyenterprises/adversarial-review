@@ -153,6 +153,7 @@ test('job evidence distinguishes missing or mismatched records from a review wit
   assert.throws(() => readRemediationJobFindingPaths(args), error => {
     assert.equal(error.code, 'remediation-scope-unproven');
     assert.equal(error.cause.code, 'EISDIR');
+    assert.match(error.message, /unreadable \(EISDIR\)$/u);
     return true;
   });
 });
@@ -184,6 +185,32 @@ test('a governing doc cited only in Problem can be remediated', async t => {
   assert.equal(result.headSha, f.git('rev-parse', 'HEAD'));
 });
 
+test('literal shipped spec-drift templates grant an unbackticked governing doc', async t => {
+  const f = fixture(t);
+  mkdirSync(join(f.work, 'docs'));
+  writeFileSync(join(f.work, 'docs/SPEC-fixture.md'), 'Corrected contract.\n');
+  f.git('add', 'docs/SPEC-fixture.md'); f.git('commit', '-m', 'Close template spec drift');
+  let body;
+  for (const stage of ['first', 'middle', 'last']) {
+    const prompt = readFileSync(new URL(`../prompts/code-pr/reviewer.${stage}.md`, import.meta.url), 'utf8');
+    const template = prompt.match(/Contract changed without spec update\. The diff modifies[^\n]+/u)?.[0];
+    assert.ok(template, stage);
+    const problem = template.replace('{thing}', 'behavior').replace('{path}', 'feature.txt')
+      .replace('{specPath}', 'docs/SPEC-fixture.md');
+    body = `## Blocking issues
+- **Contract changed without spec update**
+  - **File:** feature.txt
+  - **Problem:** ${problem}
+  - **Recommended fix:** Update the governing spec.
+`;
+    assert.deepEqual(findingNamedPaths(body), ['feature.txt', 'docs/SPEC-fixture.md'], stage);
+    for (const disallowed of ['.github/workflows/ci.yml', '../outside.md', 'error.code', 'https://fixture.invalid/spec.md']) {
+      assert.deepEqual(findingNamedPaths(body.replace('docs/SPEC-fixture.md', disallowed)), ['feature.txt']);
+    }
+  }
+  assert.equal((await publishRemediation({ ...f.publish, readFindingPaths: () => findingNamedPaths(body) })).published, true);
+});
+
 test('remediation publishes a new path named by its recorded review finding', async t => {
   const f = fixture(t);
   const reviewBody = `## Adversarial Review
@@ -210,7 +237,7 @@ Verdict: Request changes
   assert.equal(result.headSha, f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0]);
 });
 
-test('native scope companion accepts only exact-head findings from the reviewer', t => {
+test('native scope companion accepts REST and GraphQL findings from the applicable review head', t => {
   const f = fixture(t);
   writeFileSync(join(f.work, 'sample-test.txt'), 'synthetic regression fixture\n');
   f.git('add', 'sample-test.txt'); f.git('commit', '-m', 'Add cited fixture');
@@ -228,21 +255,28 @@ test('native scope companion accepts only exact-head findings from the reviewer'
   const check = (input, baseSha = base) => spawnSync(process.execPath, [
     new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname, baseSha, f.previousHead, candidate,
   ], { cwd: f.work, env, input, encoding: 'utf8' });
-  for (const reviews of [[], [emptyApproval], [{ ...review, commit: { oid: base } }],
+  const prior = { ...review, commit: { oid: base } };
+  const rest = { user: { login: 'lacey-claude-reviewer' }, commit_id: f.previousHead,
+    state: review.state, body };
+  for (const reviews of [[], [emptyApproval], [{ ...review, commit: { oid: candidate } }],
     [review, { ...review, state: 'DISMISSED' }],
+    [prior, emptyApproval],
     [{ ...review, author: { login: 'unrelated-fixture' } }]]) {
     const result = check(JSON.stringify(reviews));
     assert.equal(result.status, 3, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-scope-exceeded', followUps: ['sample-test.txt'] });
   }
-  const accepted = check(JSON.stringify([emptyApproval, review]));
-  assert.equal(accepted.status, 0, accepted.stderr);
+  for (const reviews of [[emptyApproval, review], [rest], [prior], [{ ...rest, commit_id: base }]]) {
+    const accepted = check(JSON.stringify(reviews));
+    assert.equal(accepted.status, 0, accepted.stderr);
+  }
   assert.deepEqual([null, undefined, body].flatMap(findingNamedPaths), ['sample-test.txt']);
   for (const [input, baseSha, cause] of [
     ['{"fixture-secret"', base, 'invalid-review-json'],
     ['{}', base, 'invalid-review-evidence'],
     ['[]', 'fixture-secret', 'invalid-commit-identity'],
     ['[]', 'f'.repeat(40), 'git exit 128'],
+    [JSON.stringify([{ ...rest, commit_id: 'f'.repeat(40) }]), base, 'git exit 128'],
   ]) {
     const result = check(input, baseSha);
     assert.equal(result.status, 1, result.stderr);
@@ -274,6 +308,17 @@ test('remediation publishes in-scope edits with root and nested change fragments
   f.git('commit', '-m', 'Fix and document sample feature');
   const result = await publishRemediation(f.publish);
   assert.equal(result.headSha, f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0]);
+});
+
+test('a docs index edit without an allowed docs input is refused', async t => {
+  const f = fixture(t, { changeFragments: true });
+  writeFileSync(join(f.work, 'feature.txt'), 'corrected feature\n');
+  writeFileSync(join(f.work, 'docs/INDEX.md'), '# Unrelated index edit\n');
+  f.git('add', 'feature.txt', 'docs/INDEX.md'); f.git('commit', '-m', 'Edit an unpaired index');
+  await assert.rejects(publishRemediation(f.publish), {
+    code: 'remediation-scope-exceeded', followUps: ['docs/INDEX.md'],
+  });
+  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
 });
 
 test('later remediation can update a paired change fragment and its generated index', async t => {

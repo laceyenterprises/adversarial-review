@@ -370,7 +370,14 @@ async function retryGithubAuthPushOnce({
   reviewerModel,
   publicationWorkerClass = workerClass,
   forceWorkflowRoute = false,
+  publishRemediationImpl = publishRemediation,
 }) {
+  const readScopeFindingPaths = () => {
+    if (typeof scopeReviewBody !== 'string' || !scopeReviewBody.trim()) {
+      throw Object.assign(new Error('Remediation review evidence is unavailable'), { code: 'remediation-publication-unproven' });
+    }
+    return findingNamedPaths(scopeReviewBody);
+  };
   let routedOwner, ownerReadRoute, metadata;
   try {
     routedOwner = remediationOwner(repo);
@@ -378,10 +385,10 @@ async function retryGithubAuthPushOnce({
       if (!FULL_SHA_PATTERN.test(String(commitSha || ''))) {
         return { retried: false, pushed: false, reason: 'retained-publication-commit-unproven' };
       }
-      const publication = await publishRemediation({ workspaceDir, baseBranch, branch, repo, prNumber, reviewerRole, reviewerModel,
+      const publication = await publishRemediationImpl({ workspaceDir, baseBranch, branch, repo, prNumber, reviewerRole, reviewerModel,
         workerClass: publicationWorkerClass, requiresWorkflowPush: forceWorkflowRoute,
         previousHead: fallbackRemoteSha, expectedRemoteSha: expectedRemoteSha || fallbackRemoteSha,
-        expectedCandidate: commitSha, env, readFindingPaths: () => findingNamedPaths(scopeReviewBody) });
+        expectedCandidate: commitSha, env, readFindingPaths: readScopeFindingPaths });
       return { retried: true, pushed: true, ...publication, reason: 'push-succeeded' };
     }
     if (routedOwner) {
@@ -606,12 +613,7 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
       const base = (await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
       await validateRemediationScope({ git, base, originalHead: fallbackRemoteSha.toLowerCase(),
         previous: expectedHead.toLowerCase(), candidate: commitSha.toLowerCase(),
-        readFindingPaths: () => {
-          if (typeof scopeReviewBody !== 'string' || !scopeReviewBody.trim()) {
-            throw new Error('Remediation review evidence is unavailable');
-          }
-          return findingNamedPaths(scopeReviewBody);
-        } });
+        readFindingPaths: readScopeFindingPaths });
     } catch (error) {
       return { retried: false, pushed: false, reason: error.followUps ? error.code : 'remediation-publication-unproven',
         ...(error.followUps && { followUps: error.followUps }) };

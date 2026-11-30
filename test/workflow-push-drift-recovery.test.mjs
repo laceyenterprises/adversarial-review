@@ -8,6 +8,7 @@ import { join, relative, resolve } from 'node:path';
 import { classifyGithubAuthOperationalBlocker, extractCommitShaFromOperationalBlocker, preserveUnpushedCommit, recoverGithubAuthOperationalBlocker, retryGithubAuthPushOnce } from '../src/github-auth-recovery.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { claimNextFollowUpJob, createFollowUpJob, markFollowUpJobSpawned } from '../src/follow-up-jobs.mjs';
+import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 
 const execFileAsync = promisify(execFile);
 const oldHead = 'a'.repeat(40);
@@ -93,6 +94,24 @@ test('WFDRIFT-01: scope refusal preserves follow-ups and skips the privileged pu
 });
 
 for (const scopeReviewBody of ['', '  ', null]) {
+  test(`owner route: absent review evidence (${JSON.stringify(scopeReviewBody)}) remains unproven`, async t => {
+    const { args, calls } = fixture(t);
+    t.mock.method(githubOwnerTokens, 'routedOwner', () => 'laceyenterprises');
+    let scopeRead = false;
+    const retry = await retryGithubAuthPushOnce({ ...args, requiresWorkflowPush: false,
+      baseBranch: 'main', fallbackRemoteSha: oldHead, scopeReviewBody,
+      publishRemediationImpl: async ({ readFindingPaths }) => {
+        scopeRead = true;
+        readFindingPaths();
+        assert.fail('Missing evidence must not reach publication');
+      } });
+    assert.equal(scopeRead, true);
+    assert.equal(retry.reason, 'remediation-publication-unproven');
+    assert.equal(retry.followUps, undefined);
+    assert.equal(retry.pushed, false);
+    assert.equal(calls.length, 0);
+  });
+
   test(`WFDRIFT-01: absent review evidence (${JSON.stringify(scopeReviewBody)}) remains unproven`, async t => {
     const { args, calls } = fixture(t, { scopePaths: '.github/workflows/repair.yml\0outside.txt\0' });
     const retry = await retryGithubAuthPushOnce({ ...args, baseBranch: 'main', fallbackRemoteSha: oldHead,

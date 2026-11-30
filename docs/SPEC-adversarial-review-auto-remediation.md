@@ -931,9 +931,17 @@ remediator stages correct these surfaces when the path belongs to the original
 PR diff, is named by a finding, or qualifies as a repository-paired change
 fragment or generated output. A finding names paths through its `File` field
 (including unquoted lists separated by `and`) or backticked repository paths
-in `Problem` or `Recommended fix`. Citation grants exclude all `.github/`
+in `Problem` or `Recommended fix`. The shipped "Contract changed without spec
+update" problem template also grants its unbackticked governing-spec path;
+that token must pass the same repository-path filter. Citation grants exclude all `.github/`
 paths case-insensitively. Missing or unreadable review evidence leaves scope
 unproven when a correction requires a finding grant.
+Both owner-routed and workflow authentication recovery apply this missing-evidence
+rule. Unreadable job evidence includes its safe errno category in the diagnostic.
+The native scope companion selects the latest authoritative review in the
+original head's ancestry using local Git proof, matching Hammer's selection.
+It accepts REST and GraphQL review shapes and leaves scope unproven when
+required review commit objects are unavailable.
 They list other corrections in `followUps[]`, run
 `node scripts/validate-data-model-catalog.mjs` for in-repo data-model edits only
 when that script exists, treat validator failures as red checks, record a

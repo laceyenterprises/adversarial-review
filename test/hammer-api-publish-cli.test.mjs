@@ -59,7 +59,8 @@ if (key === target) {
   if (scenario === 'malformed') { process.stdout.write('{'); process.exit(0); }
 }
 if (command === 'gh') {
-  if (key === 'pr') process.stdout.write(JSON.stringify({ head: { ref: 'worker', sha: before }, base: { sha: '0'.repeat(40) } }));
+  if (key === 'pr') process.stdout.write(JSON.stringify({ head: { ref: 'worker', sha: before },
+    base: { sha: '0'.repeat(40), ...(scenario === 'scope-base' ? { ref: 'main' } : {}) } }));
   else if (args.at(-1)?.includes('/reviews?')) process.stdout.write(JSON.stringify([${JSON.stringify(reviews)}]));
   else if (args.at(-1)?.includes('/compare/')) process.stdout.write(JSON.stringify({ status: ${JSON.stringify(ancestry)} }));
   else if (key === 'source') process.stdout.write(JSON.stringify({ commit: { sha: scenario === 'head-race' ? 'd'.repeat(40) : before } }));
@@ -73,6 +74,7 @@ if (command === 'gh') {
   }
   if (key === 'rev-list') { process.stdout.write(args.includes('--count') ? (scenario === 'multiple' ? '2' : '1') : (scenario === 'merge' ? 'local before other' : 'local before')); process.exit(0); }
   if (key === 'status' || key === 'check-ref-format' || key.startsWith('fetch-') || key === 'reset') process.exit(0);
+  if (key === 'ls-remote') { process.stdout.write('0'.repeat(40) + '\\trefs/heads/main\\n'); process.exit(0); }
   if (key === 'ls-tree') {
     process.stdout.write((scenario === 'executable' ? '100755' : '100644') + ' blob ' + (args[2] === local ? 'new' : 'old') + '\\tfile\\0');
     if (scenario === 'out-of-scope' && args[2] === local && args[1] === '-rz') {
@@ -117,6 +119,18 @@ test('hammer refuses out-of-scope remediation before mutation or Git fallback', 
   assert.equal(result.code, 'remediation-scope-exceeded');
   assert.deepEqual(result.followUps, ['unrelated.txt']);
   assert.equal(f.calls().some(call => call.key === 'mutation'), false);
+});
+
+test('Hammer scope resolves the base SHA and fetches without changing scratch fetch state', async t => {
+  const f = fixture(t, 'scope-base');
+  assert.equal((await f.run()).route, 'published');
+  const calls = f.calls();
+  assert.ok(calls.some(call => call.key === 'ls-remote' && call.args.at(-1) === 'refs/heads/main'));
+  const fetch = calls.find(call => call.args[0] === 'fetch' && call.args.at(-1) === '0'.repeat(40));
+  assert.ok(fetch, 'the resolved base SHA must be fetched');
+  assert.ok(fetch.args.includes('--no-write-fetch-head'));
+  assert.ok(fetch.args.includes('--refmap='));
+  assert.equal(calls.some(call => call.args.includes('FETCH_HEAD^{commit}')), false);
 });
 
 test('Hammer uses applicable prior-head review findings and excludes superseded or dismissed evidence', async t => {
@@ -387,7 +401,8 @@ let fetches = 0;
 cp.execFileSync = (command, args, options) => {
   if (command === 'git') {
     appendFileSync(${JSON.stringify(scratchCalls)}, JSON.stringify(args) + '\\n');
-    if (args[0] === 'fetch' && args.at(-1) !== ${JSON.stringify(reviewed)} && args.at(-1) !== 'refs/heads/main') {
+    if (args[0] === 'fetch' && args.at(-1) !== ${JSON.stringify(reviewed)}
+      && args.at(-1) !== 'refs/heads/main' && !args.includes('--no-write-fetch-head')) {
       fetches++;
       if (['api-credential', 'api-attestation'].includes(route)) {
         return original(process.execPath, [${JSON.stringify(failureChild)}, 'credential'], options);
@@ -499,7 +514,7 @@ exit "$rc"
       return;
     }
     if (route === 'api-recover') assert.equal(scratch.filter(args => args[0] === 'fetch' && args.at(-1) !== reviewed
-      && args.at(-1) !== 'refs/heads/main').length, 2);
+      && args.at(-1) !== 'refs/heads/main' && !args.includes('--no-write-fetch-head')).length, 2);
     const published = await git('rev-parse', 'HEAD');
     assert.equal(await git('--git-dir', remote, 'rev-parse', 'refs/heads/worker'), published);
     assert.equal(await git('rev-parse', 'HEAD^{tree}'), localTree);

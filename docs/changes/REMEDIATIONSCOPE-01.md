@@ -84,3 +84,21 @@ multi-path citations and `.github` exclusions, unreadable evidence with a retain
 errno cause, bounded binary comparison that still refuses different transient
 edits, and privileged workflow-push refusal without a push. Publisher lease-fetch
 mocks locate the Git subcommand independently of option positions.
+
+The final advisory round admits the unbackticked governing-spec path in the
+literal shipped spec-drift template, with the existing path and `.github/`
+filters. Native publication now resolves applicable prior-head reviews using
+the shared authoritative-review selector and local ancestry proof for both REST
+and GraphQL inputs. Hammer resolves the live base SHA and fetches it with
+`--no-write-fetch-head` and an empty refmap to preserve scratch fetch state.
+Unreadable job evidence includes its errno category in the public diagnostic.
+Owner and workflow auth recovery share the lazy missing-review guard; the owner
+route has a publisher injection seam for offline regression coverage.
+
+Targeted regression commands: `npm test -- test/remlabel-publication.test.mjs
+test/workflow-push-drift-recovery.test.mjs` (111 passed) and
+`npm test -- test/hammer-api-publish-cli.test.mjs` (33 passed). These cover the literal spec template,
+REST and prior-head evidence, missing owner review evidence, errno diagnostics,
+scratch fetch flags, and refusal of an index edit without an allowed docs input.
+Lint (zero errors), contract typechecking, the offline walkthrough, the catalog
+validator (106 entries), and `git diff --check` also passed.

@@ -22,7 +22,10 @@ export function findingNamedPaths(body) {
         : unquoted.split(/\s+and\s+/iu).map(normalize).filter(plausibleProsePath));
     const proposed = [...`${problem ?? ''}\n${recommendedFix ?? ''}`.matchAll(/`([^`\s]+)`/gu)]
       .map(([, token]) => normalize(token)).filter(plausibleProsePath);
-    return [...explicit, ...proposed].filter(path => path && !/^\.github\//iu.test(path)
+    // The shipped spec-drift template names the governing doc without backticks.
+    const specDrift = [...String(problem ?? '').matchAll(/Contract changed without spec update\. The diff modifies .+? in \S+, but (\S+) was not touched\./gu)]
+      .map(([, token]) => normalize(token)).filter(plausibleProsePath);
+    return [...explicit, ...proposed, ...specDrift].filter(path => path && !/^\.github\//iu.test(path)
       && !/[\r\n\0]/u.test(path) && path.split('/').every(part => !['', '.', '..'].includes(part)));
   });
 }
@@ -50,7 +53,7 @@ export function readRemediationJobFindingPaths({ rootDir, jobId, repo, prNumber,
   catch (error) {
     const reason = error.code === 'ENOENT' ? 'In-progress remediation job is missing'
       : error instanceof SyntaxError ? 'In-progress remediation job is malformed'
-        : 'In-progress remediation job is unreadable';
+        : `In-progress remediation job is unreadable${/^E[A-Z0-9]+$/u.test(error.code ?? '') ? ` (${error.code})` : ''}`;
     throw scopeUnproven(reason, error);
   }
   if (job?.jobId !== jobId || job.status !== 'in_progress' || job.repo !== repo

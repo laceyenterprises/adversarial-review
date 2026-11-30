@@ -308,11 +308,35 @@ test('hammer fallback owns its receipt between launches and at the retry cap', a
   assert.equal(refused.escalatedAt, NOW);
 });
 
-for (const disposition of ['escalated', 'enrolled', 'fallback']) {
+test('an exact-head handoff preserves the page latch and can return to the successor route', async t => {
+  const f = fixture(t), input = { ...f, headSha: HEAD, source: 'follow-up-pre-claim-cap' };
+  const pages = [];
+  const observeWaitImpl = async page => pages.push(page);
+  requestCloserSuccessor(input);
+  const decision = { head: OTHER, action: 'remediate', actor: 'remediator',
+    reason: 'review-findings', decisionKey: 'fixture-decision' };
+  const refused = await settleCloserSuccessor({ ...input, admitted: false, handoffDecision: decision, observeWaitImpl });
+  assert.equal(refused.status, 'needs-closer');
+  const transferred = await settleCloserSuccessor({ ...input, admitted: false,
+    handoffDecision: { ...decision, head: HEAD }, observeWaitImpl });
+  assert.equal(transferred.status, 'decision-owned');
+  assert.equal(transferred.escalatedAt, refused.escalatedAt);
+  assert.equal(pages.length, 1);
+  const enrolled = await settleCloserSuccessor({ ...input, observeWaitImpl,
+    handoffImpl: async () => ({ remediation: { jobId: 'synthetic-successor' } }) });
+  assert.equal(enrolled.status, 'successor-enrolled');
+  assert.equal(enrolled.owner, undefined);
+  assert.equal(enrolled.nextAction, undefined);
+  assert.equal(pages.length, 1);
+});
+
+for (const disposition of ['escalated', 'enrolled', 'fallback', 'decision-owned']) {
   test(`the sweep retires and prunes ${disposition} receipts after head movement or closure`, async t => {
     const f = fixture(t), input = { ...f, headSha: HEAD, source: 'closer-ended-without-merge' };
     requestCloserSuccessor(input);
     await settleCloserSuccessor({ ...input, allowHammerFallback: true,
+      ...(disposition === 'decision-owned' ? { handoffDecision: { head: HEAD, action: 'remediate',
+        actor: 'remediator', reason: 'review-findings', decisionKey: 'fixture-decision' } } : {}),
       handoffImpl: async () => disposition === 'enrolled' ? { remediation: { jobId: 'synthetic-successor' } }
         : disposition === 'fallback' ? { action: 'fallback' } : { reason: 'synthetic-refusal' },
       observeWaitImpl: async () => {} });

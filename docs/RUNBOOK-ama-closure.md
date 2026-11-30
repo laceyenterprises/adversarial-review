@@ -43,12 +43,18 @@ PR/head successor request carrying the predicate's refusing review. Orchestratio
 passes the canonical `settledReview` snapshot to closer dispatch; dispatch reads
 its review body for successor custody without re-deriving review eligibility. The ordinary
 pre-claim remediation cap uses the same request. The watcher admits at most one
-existing final-fix-all work order for that head. A disabled or refused handoff
-records `needs-closer` and alerts through closure-wait. Later closure passes
+existing final-fix-all work order for that head. The non-blocking cap's
+exact-head stop counts as exhausted for findings routing even when the general
+round budget has room. When the shared decision assigns the head to a reviewer
+or remediator, closure records `decision-owned` and follows that decision.
+For a merge-disabled repository, the same receipt records operator custody and
+`merge-disabled-for-repository`, and closure returns the operator hold without
+dispatch or a PR write. Other disabled or refused handoffs record
+`needs-closer` and alert through closure-wait. Later closure passes
 recheck admission on that head, including from legacy `ownerless-closer-no-merge`
 receipts. If final fix-all has already spent its head-scoped round, only a strict
 exact-head review with findings that selects hammer continues through ordinary
-hammer admission and caps, including when failed CI is the repair reason. A durable `fallbackAt` marker transfers deadline ownership to hammer across retry gaps and cap escalation. Later passes on the same hammer route reuse the marker. Other routes retain `needs-closer` custody and the refusal page. Every
+hammer admission and caps, including when failed CI is the repair reason. A durable `fallbackAt` marker transfers deadline ownership to hammer across retry gaps and cap escalation. Later passes on the same hammer route reuse the marker. Every
 30 seconds the watcher scans a bounded batch of receipts independently of
 closure selection. After 1800 seconds from the original `requestedAt`, it
 retires a receipt when GitHub confirms a terminal PR or a moved head. For the
@@ -56,7 +62,7 @@ same open head, a live closer launch (including retries) suppresses the overdue
 page while it owns the head. A live closer, pending lease or unreadable PR or
 launch evidence backs off deadline probes for five minutes. Successful immediate or overdue delivery records
 `escalatedAt` and ends deadline paging. Failed delivery remains retryable.
-Enrolled, escalated and hammer-owned receipts get retirement-only probes at
+Enrolled, escalated, hammer-owned and decision-owned receipts get retirement-only probes at
 most daily. The sweep prunes retired JSON and its lock after seven days and
 reaps orphaned legacy lock files under flock.
 Overdue pages share the immediate refusal latch. Poll updates to `updatedAt`

@@ -126,14 +126,14 @@ function custodyEvents(snapshot, subject, previous, head) {
 
 // MRQ-11 D4: v1's spent-round reading (pr-next-action remediationFacts
 // `roundsLeft === false`), using the same budget helpers.
-export function remediationRoundsSpent(value) {
+export function remediationRoundsSpent(value, head) {
   if (!plainObject(value)) return false;
   const job = plainObject(value.job) || (Object.hasOwn(value, 'status') ? value : null);
   const plan = plainObject(job?.remediationPlan);
   const completed = finiteNumber(value.completedRounds) ?? finiteNumber(plan?.currentRound);
   const max = finiteNumber(value.maxRounds) ?? finiteNumber(plan?.maxRounds);
   const spent = job ? remediationBudgetHandoffAllowed({ ...job,
-    remediationPlan: plan || { currentRound: completed, maxRounds: max } })
+    remediationPlan: plan || { currentRound: completed, maxRounds: max } }, head)
     : completed !== null && max !== null && isRemediationRoundBudgetSpent({ currentRound: completed, maxRounds: max });
   if (spent) return true;
   if (typeof value.roundsLeft === 'boolean') return value.roundsLeft === false;
@@ -207,7 +207,7 @@ export function snapshotFinalizationEvents(snapshot, subject, previous = []) {
   const policy = complete(snapshot, 'policy');
   // MRQ-11 D4: spent remediation rounds exhaust the review stage exactly as
   // the review ceiling does (same fields, so the two never double-append).
-  if (policy?.reviewCeilingReached === true || remediationRoundsSpent(complete(snapshot, 'remediation'))) {
+  if (policy?.reviewCeilingReached === true || remediationRoundsSpent(complete(snapshot, 'remediation'), head)) {
     add('budget_exhausted', { stageId: 'review' });
   }
   events.push(...custodyEvents(snapshot, subject, previous, head));

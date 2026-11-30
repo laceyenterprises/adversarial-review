@@ -2,7 +2,7 @@ import { requestCloserSuccessor } from './ama/closer-successor.mjs';
 import { enqueueRemediationCloser } from './remediation-closer-queue.mjs';
 import { legacyFollowUpReviewerRole } from './follow-up-reviewer-identity.mjs';
 import { addCiRegressionFinding } from './ci-regression-finding.mjs';
-import { isEndedRemediationRound } from './remediation-round-recovery.mjs';
+import { isEndedRemediationRound, isNonBlockingRemediationBudgetSpent } from './remediation-round-recovery.mjs';
 import { infrastructureOnlyFailures, recordedCiFailures, CI_INFRASTRUCTURE_STOP_REASONS } from './ci-infrastructure.mjs';
 import { MAX_BRANCH_RESOLUTION_ATTEMPTS, resolveFollowUpBranch } from './follow-up-branch.mjs';
 import { requiredFollowUpOperatorLabel, readFollowUpOperatorLabel, operatorLabelSatisfiesStop } from './follow-up-operator-label.mjs';
@@ -2745,9 +2745,7 @@ function claimNextFollowUpJob({
     if (prRound?.liftTo) job.remediationPlan = { ...job.remediationPlan, currentRound: prRound.liftTo };
     const currentRound = Number(job?.remediationPlan?.currentRound || 0);
     const maxRounds = Number(job?.remediationPlan?.maxRounds || DEFAULT_MAX_REMEDIATION_ROUNDS);
-    const nonBlockingCapReached = job.nonBlockingOnly === true
-      && job?.remediationPlan?.nextAction?.operatorOverride !== true
-      && Number(job.nonBlockingRoundsBefore || 0) >= Number(job.nonBlockingMaxRounds || 1);
+    const nonBlockingCapReached = isNonBlockingRemediationBudgetSpent(job);
     // SINGLEREVIEW-01: born exhausted; this also holds if a claim-time budget
     // raise above lifted `maxRounds` past the seeded round.
     const singleReviewFinal = isSingleReviewJob(job)

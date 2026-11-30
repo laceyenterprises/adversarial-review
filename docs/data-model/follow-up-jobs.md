@@ -139,7 +139,9 @@ owns the stop, the terminal move also writes optional `finalCapResult`:
 Claim and consume results expose that same object. The stop reason
 also names successor enrollment and the operator fallback. A parallel
 head-scoped successor receipt enrolls the exhausted job in the existing
-final-fix-all/closure path; refusal is an alertable typed ownerless state. See
+final-fix-all/closure path. The shared decision table counts the exact-head
+nonblocking cap stop as spent even with a remaining general round. The
+successor receipt can record a named actor or an unresolved refusal. See
 [closer successor custody](closer-successors.md).
 
 This is terminal evidence, not a closure receipt or permission to merge.

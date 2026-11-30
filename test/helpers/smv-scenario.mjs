@@ -1186,6 +1186,18 @@ if (scenario === 'clean') {
     assert.equal((await settleCloserSuccessor({ ...legacyInput, handoffImpl: successorHandoff })).status, 'successor-enrolled');
   }
   assert.equal(successors, 3);
+  const selectedInput = { ...successorInput, prNumber: 78 };
+  requestCloserSuccessor(selectedInput);
+  const remediator = { head: custodyHead, action: 'remediate', actor: 'remediator',
+    reason: 'review-findings', decisionKey: 'fixture-remediation' };
+  const selected = await settleCloserSuccessor({ ...selectedInput, admitted: false, handoffDecision: remediator,
+    observeWaitImpl: async () => { ownerlessAlerts++; } });
+  assert.equal(selected.status, 'decision-owned');
+  assert.deepEqual(selected.nextAction, remediator);
+  assert.equal(ownerlessAlerts, 1);
+  assert.equal((await settleCloserSuccessor({ ...selectedInput, handoffImpl: successorHandoff })).status, 'successor-enrolled');
+  assert.equal(successors, 4);
+
   const successorDeadlineRoot = join(rootDir, 'successor-deadline');
   const deadlineInput = { ...successorInput, rootDir: successorDeadlineRoot };
   const pending = { ...deadlineInput, prNumber: 72 };
@@ -1202,6 +1214,16 @@ if (scenario === 'clean') {
       now: new Date(Date.parse(custodyNow) + elapsed).toISOString(),
       observeWaitImpl: async () => { throw new Error('synthetic page failure'); } }), /synthetic page failure/);
   }
+  const operator = { head: custodyHead, action: 'operator-hold', actor: 'operator',
+    reason: 'merge-disabled-for-repository', decisionKey: 'fixture-operator-hold' };
+  const disabledSubject = { ...deadlineInput, prNumber: 79 };
+  requestCloserSuccessor(disabledSubject);
+  await assert.rejects(settleCloserSuccessor({ ...disabledSubject, admitted: false,
+    observeWaitImpl: async () => { throw new Error('synthetic page failure'); } }), /synthetic page failure/);
+  const operatorReceipt = await settleCloserSuccessor({ ...disabledSubject, enabled: false, handoffDecision: operator,
+    observeWaitImpl: async () => assert.fail('operator custody ends successor paging') });
+  assert.equal(operatorReceipt.status, 'decision-owned');
+  assert.deepEqual(operatorReceipt.nextAction, operator);
   await settleCloserSuccessor({ ...enrolled, handoffImpl: successorHandoff });
   const pages = [];
   const probes = [];
@@ -1212,7 +1234,7 @@ if (scenario === 'clean') {
     hasLiveCloserImpl: async (_root, identity) => identity.prNumber === pending.prNumber && closerLive,
     readLive: async (_repo, number) => {
       probes.push(number);
-      const closed = settledHeadsClosed && [fallback.prNumber, enrolled.prNumber].includes(number);
+      const closed = settledHeadsClosed && [fallback.prNumber, enrolled.prNumber, disabledSubject.prNumber].includes(number);
       return { state: number === terminal.prNumber ? 'merged' : closed ? 'closed' : 'open',
         headRefOid: number === moved.prNumber ? 'a'.repeat(40) : custodyHead };
     },
@@ -1241,7 +1263,7 @@ if (scenario === 'clean') {
   await sweepAt(Date.parse(custodyNow) + 2_130_000);
   assert.equal(pages.length, 2, 'pages deduplicate across sweep restarts');
   assert.equal(probes.filter(number => number === needsCloser.prNumber).length, 1, 'paged receipts back off retirement probes');
-  for (const subject of [fallback, enrolled]) {
+  for (const subject of [fallback, enrolled, disabledSubject]) {
     assert.equal(probes.filter(number => number === subject.prNumber).length, 1);
     assert.equal(readCloserSuccessor(successorDeadlineRoot, subject).retiredAt, undefined);
   }
@@ -1250,7 +1272,7 @@ if (scenario === 'clean') {
   }
   settledHeadsClosed = true;
   await sweepAt(Date.parse(custodyNow) + 1_800_000 + 86_400_000);
-  for (const subject of [fallback, enrolled]) {
+  for (const subject of [fallback, enrolled, disabledSubject]) {
     assert.ok(readCloserSuccessor(successorDeadlineRoot, subject).retiredAt);
   }
   await sweepAt(Date.parse(custodyNow) + 1_800_000 + 7 * 86_400_000);
@@ -1261,7 +1283,7 @@ if (scenario === 'clean') {
   evidence = { trailerlessPublicationDeferred: true, mergedPublicationRetired: true, successorEnrolledOnce: true, refusedSuccessorAlerted: true, legacySuccessorRecovered: true, overdueSuccessorsPagedOnce: true, hammers, finalFixAllQueuedBeforeHammer: true, finalFixAllTerminalFallback: true, cleanBranchHoldSettled: true, unchangedHeadHasNoPublicationDebt: true, nullHeadConfirmed: true, unknownBranchRetryRecovered: true, terminalScratchRemoved: true, drainingScratchRetained: true, privatePytestTemp: true, agedCwdTimeoutReclaimed: true, scratchCursorResumed: true, scratchLedgerClockIndependent: true, drainResumedNextPass: true, drainCountersUnchanged: true, drainHintExpiredWithoutCloser: true, legacyDrainHintRetired: true, hammerRangeValidated: true, noHammerReviewRequest: true, claimPreserved: true, reviewedHeadRecorded: true,
     headlessPostRequeuedOnce: true, terminalRetryable: true, terminalCapacityFreed: true, terminalNoMergeReclaimedSamePass: true,
     autoMergeHeld: true, autoMergeBoundReleased: true, unreadableCapacityReserved: true,
-    wakeRearmed: true, expiredWakeRearmed: true, missingHeadAlertDeduplicated: true,
+    wakeRearmed: true, expiredWakeRearmed: true, missingHeadAlertDeduplicated: true, selectedSuccessorOwnerRecorded: true,
     remediationCloseoutOwned: true, terminalRecoveryHandedToHammer: true,
     endedRoundRecovered: true, spentRoundHammerOwned: true,
     unreadableRecoveryFenced: true, merged: true, remoteHeadMatches: true };

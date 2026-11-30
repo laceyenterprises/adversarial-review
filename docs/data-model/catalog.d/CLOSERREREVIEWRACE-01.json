@@ -30,7 +30,7 @@
         "src/watcher-tick-preflight.mjs"
       ],
       "owner": "AMA closure orchestration",
-      "optionalField": "retiredAt, fallbackAt, escalatedAt, lastProbedAt (UTC ISO 8601). Retired JSON and its lock are pruned after seven days under flock. Enrolled, escalated and hammer-owned receipts get retirement-only probes at most daily. Live closers, pending leases and unreadable PR or launch evidence back off deadline probes for five minutes."
+      "optionalField": "retiredAt, fallbackAt, escalatedAt, lastProbedAt (UTC ISO 8601). A decision-owned receipt records owner and nextAction for the exact head and uses retirement-only probes. Retired JSON and its lock are pruned after seven days under flock. Enrolled, escalated and hammer-owned receipts also get retirement-only probes at most daily. Live closers, pending leases and unreadable PR or launch evidence back off deadline probes for five minutes."
     },
     {
       "id": "ama-closure-waits",

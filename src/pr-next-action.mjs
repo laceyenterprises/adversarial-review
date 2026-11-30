@@ -1,5 +1,6 @@
 import { CLOSURE_RECOVERY_DEADLINE_MS } from './ama/closure-owner-expiry.mjs';
 import { isHammerOwnedHead } from './hammer-head-ownership.mjs';
+import { MERGE_DISABLED_FOR_REPOSITORY } from './merge-disabled-repositories.mjs';
 import { isRemediationRoundBudgetSpent, remediationBudgetHandoffAllowed } from './remediation-round-recovery.mjs';
 import { rollupInfrastructureOnly, rollupInfrastructureEvidencePending } from './ci-infrastructure.mjs';
 import { repairEpochMatchesFinalPublication, repairOperatorHoldReason, repairOwnerOperatorAction } from './repair-epochs.mjs';
@@ -166,7 +167,7 @@ function reviewFacts(reviews, head, policy, labels) {
   };
 }
 
-function remediationFacts(remediation) {
+function remediationFacts(remediation, head) {
   const value = remediation.value || {};
   const job = plain(value.job) || (Object.hasOwn(value, 'status') ? value : null);
   const plan = plain(job?.remediationPlan);
@@ -175,7 +176,7 @@ function remediationFacts(remediation) {
   // A terminal attempt spent its round even if it never published. A broader
   // cycle ceiling cannot give a job more rounds than its consumer can claim.
   const spent = job ? remediationBudgetHandoffAllowed({ ...job,
-    remediationPlan: plan || { currentRound: completed, maxRounds: max } })
+    remediationPlan: plan || { currentRound: completed, maxRounds: max } }, head)
     : completed !== null && max !== null && isRemediationRoundBudgetSpent({ currentRound: completed, maxRounds: max });
   const roundsLeft = spent ? false : typeof value.roundsLeft === 'boolean' ? value.roundsLeft
     : completed !== null && max !== null ? completed < max : null;
@@ -292,7 +293,7 @@ function snapshotFacts(snapshot) {
     labels,
     checks: checksFacts(sources.checks),
     review: reviewFacts(sources.reviews, head, policyValue, labels),
-    remediation: remediationFacts(sources.remediation),
+    remediation: remediationFacts(sources.remediation, head),
     launch: launchFacts(sources.launches, head),
     lease: leaseFacts(sources.leases, head),
     policy: sources.policy.state === 'complete' ? policyValue : null,
@@ -380,6 +381,10 @@ function selectRow(facts, options = {}) {
   }
   // R02: explicit hold, draft or disabled-policy intent. Hold labels with
   // automation provenance are automatic stops (R07), not operator intent.
+  if (policy?.mergeDisabledForRepository === true) {
+    return { row: 'R02-hold', action: 'operator-hold', actor: 'operator', reason: MERGE_DISABLED_FOR_REPOSITORY,
+      deadlineKind: null, queue: 'none' };
+  }
   const holdLabels = (facts.labels || []).filter(label => OPERATOR_HOLD_LABELS.includes(label.name));
   const explicitHold = holdLabels.find(label => !AUTOMATION_ACTOR_KINDS.has(label.actorKind));
   if (explicitHold) {
@@ -387,10 +392,6 @@ function selectRow(facts, options = {}) {
       queue: 'none', refs: [`label:${explicitHold.name}:${explicitHold.actorKind || 'provenance-unknown'}`] };
   }
   if (pr.draft) return { row: 'R02-hold', action: 'operator-hold', actor: 'operator', reason: 'draft', deadlineKind: null, queue: 'none' };
-  if (policy?.mergeDisabledForRepository === true) {
-    return { row: 'R02-hold', action: 'operator-hold', actor: 'operator', reason: 'merge-disabled-for-repository',
-      deadlineKind: null, queue: 'none' };
-  }
   if (policy?.autonomousMergeExecutionEnabled === false) {
     return { row: 'R02-hold', action: 'operator-hold', actor: 'operator', reason: 'merge-execution-disabled',
       deadlineKind: null, queue: 'none' };

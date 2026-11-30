@@ -912,7 +912,7 @@ async function maybeDispatchAmaClosureForInner({
     const { nextActionShared, ...publicResult } = result;
     result = publicResult;
     closureOwnerSink.shared = observeClosureResult(nextActionShared || executorShared || closureOwnerSink.shared,
-      (isSafetyRecoveryHold({ ...result, needsOperator: false })
+      ((result.reason !== MERGE_DISABLED_FOR_REPOSITORY && isSafetyRecoveryHold({ ...result, needsOperator: false }))
         || (result.needsOperator && !result.primaryChangeRepair && !result.boundedWait?.exhausted
           && !(result.operatorLabelGates?.length && closureOwnerSink.shared.decision.action === 'operator-hold'
             && result.reason === closureOwnerSink.shared.decision.reason)))
@@ -1197,6 +1197,30 @@ async function dispatchAmaClosureFor({
       { dispatched: false, reason: 'cfg-load-failed' },
       { amaEnabled: false },
     );
+  }
+
+  const knownHead = candidate?.headSha || currentRevisionRef;
+  const knownPrState = candidate?.prState || reviewStateRow?.pr_state;
+  // Repository policy settles the receipt before any closure work on the PR.
+  if (cfg.mergeDisabledForRepository && knownHead && String(knownPrState).toUpperCase() === 'OPEN') {
+    const identity = { repo: repoPath, prNumber, headSha: knownHead };
+    if (readCloserSuccessor(rootDir, identity)) {
+      const observedAt = new Date(now()).toISOString();
+      const shared = await resolveSharedNextAction({ passSnapshot, refreshEvidence: true, evidence: {
+        subjectKey: `${repoPath}#${prNumber}`, head: knownHead, observedAt,
+        observations: {
+          pr: { headSha: knownHead, state: knownPrState, isDraft: Boolean(candidate?.isDraft) },
+          policy: { mergeDisabledForRepository: true, autonomousMergeExecutionEnabled: false },
+        },
+      } });
+      if (closureOwnerSink) closureOwnerSink.shared = shared;
+      const { decision } = shared;
+      const successor = await settleCloserSuccessor({ rootDir, ...identity,
+        enabled: false, handoffDecision: decision, now: observedAt });
+      return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+        reason: decision.reason, successor, nextAction: decision,
+        closureOwner: closureOwnerFromDecision(decision) }, { amaEnabled: cfg.enabled });
+    }
   }
 
   if (!cfg?.enabled) {
@@ -2229,12 +2253,18 @@ async function dispatchAmaClosureFor({
   const successorConflictRepair = prMetadata.mergeableState === 'CONFLICTING'
     && shared.decision.action === 'hammer' && shared.decision.actor === 'hammer'
     && shared.decision.queue?.intent === 'dispatch';
-  if (pendingSuccessor && pendingSuccessor.status !== 'successor-enrolled' && prMetadata.isOpen
+  if (pendingSuccessor && pendingSuccessor.status !== 'successor-enrolled' && prMetadata.isOpen && !cfg.mergeDisabledForRepository
     && shared.decision.action !== 'daemon-merge' && !successorConflictRepair && !custodyRedrive) {
+    const decision = shared.decision;
+    const otherOwner = autonomousMergeExecutionEnabled && !prMetadata.isDraft
+      && sameFullReviewHead(decision.head, currentPrHeadSha)
+      && ['review', 'remediate'].includes(decision.action)
+      && ['dispatch', 'owned'].includes(decision.queue?.intent);
     requestCloserSuccessor({ rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha,
       source: pendingSuccessor.source, reviewBody: gateSnapshot.settledReview?.reviewBody,
       refusingReasons: pendingSuccessor.refusingReasons, now: new Date(now()).toISOString() });
     const successor = await settleCloserSuccessor({ rootDir, hqRoot: resolveHqRoot(env), repo: repoPath, prNumber, headSha: currentPrHeadSha,
+      handoffDecision: otherOwner ? decision : undefined,
       enabled: autonomousMergeExecutionEnabled, custodyRedriveEnabled: custodyEnabled, admitted: !prMetadata.isDraft
         && shared.decision.action === 'hammer' && shared.decision.reason !== 'automated-stop'
         && !['R05-structural', 'R10-conflict'].includes(shared.decision.row),
@@ -2244,7 +2274,7 @@ async function dispatchAmaClosureFor({
       requiredContexts: declaredRequiredContexts(cfg, repoPath), retryPolicy: custodyPolicy,
       handoffImpl: handoffFinalFixAllImpl, observeWaitImpl: observeWait });
     successorHammerFallback = successor?.action === 'fallback';
-    if (!successorHammerFallback) {
+    if (!successorHammerFallback && !(otherOwner && successor?.status === 'decision-owned')) {
       return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
         reason: successor?.status || 'successor-pending', successor, nextAction: shared.decision }, { amaEnabled: true });
     }

@@ -177,6 +177,21 @@ test('canonical rescue distinguishes the conflict route, final-cap route, stale 
   assert.equal(nextAction(snapshot({ owned: true })).reason, 'live-owner');
 });
 
+test('the shared decision spends only the exact-head nonblocking cap, preserving the operator override', t => {
+  const { rootDir } = fixture(t, { remediationPlan: { currentRound: 1, maxRounds: 2, rounds: [] } });
+  const stopped = claimNextFollowUpJob({ rootDir, claimedAt: NOW, returnStopped: true }).job;
+  const input = snapshot();
+  const remediation = input.observations.remediation.value;
+  remediation.roundsLeft = true;
+  remediation.job = stopped;
+  assert.equal(nextAction(input).reason, 'review-findings-final');
+  remediation.job = { ...stopped, headSha: OTHER };
+  assert.equal(nextAction(input).action, 'remediate');
+  remediation.job = { ...stopped,
+    remediationPlan: { ...stopped.remediationPlan, nextAction: { operatorOverride: true } } };
+  assert.equal(nextAction(input).action, 'remediate');
+});
+
 test('cap evidence is cleared through operator retrigger, admission and later ordinary stop', t => {
   const { rootDir } = fixture(t);
   const capped = claimNextFollowUpJob({ rootDir, claimedAt: NOW, returnStopped: true });

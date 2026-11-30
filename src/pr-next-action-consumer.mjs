@@ -178,9 +178,12 @@ export function closureOwnerShadowEvidence(input = {}, { subjectKey = null, cand
       disputeHandoff: disputeHandoff(input.followUpJob, input.reviewState, head),
       ...(input.finalPush ? { finalPush: input.finalPush } : {}),
       ...(input.followUpJob !== undefined ? { job: input.followUpJob ? {
-        ...pick(input.followUpJob, ['status', 'clean', 'headSha', 'createdAt', 'jobId', 'closureHandoff']),
+        ...pick(input.followUpJob, ['status', 'clean', 'createdAt', 'jobId', 'closureHandoff',
+          'nonBlockingOnly', 'nonBlockingRoundsBefore', 'nonBlockingMaxRounds']),
         remediationPlan: input.followUpJob.remediationPlan ? {
           ...pick(input.followUpJob.remediationPlan, ['currentRound', 'maxRounds']),
+          ...(input.followUpJob.remediationPlan.nextAction?.operatorOverride === true
+            ? { nextAction: { operatorOverride: true } } : {}),
           ...(input.followUpJob.remediationPlan.stop
             ? { stop: pick(input.followUpJob.remediationPlan.stop, ['code']) } : {}),
         } : null,

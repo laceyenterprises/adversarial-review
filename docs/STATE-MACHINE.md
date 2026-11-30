@@ -1584,9 +1584,10 @@ explicitly says no successor was dispatched. This evidence survives consumer
 failure after the terminal move; polling cannot create a second result from the
 removed pending job. It grants no live ownership or merge authority. Rescue
 revalidates head, CI, conflicts and all custody before choosing a successor.
-The canonical conflict route remains R10 (hammer); exhausted exact-head
-findings use R14 (final hammer). Settled-clean reviews keep their existing
-closure wake without another re-review.
+The canonical conflict route remains R10 (hammer). R14 treats a stopped
+exact-head nonblocking cap as spent even if the broader remediation budget has
+rounds left, and hands findings to final hammer policy. Settled-clean reviews
+keep their existing closure wake without another re-review.
 
 ### Important nuance
 
@@ -1773,9 +1774,13 @@ worker exit. The merge remains terminal throughout comment recovery.
 An exhausted closer that confirms an open PR without merging enrolls a durable
 PR/head successor request carrying the predicate's refusing review. The ordinary
 pre-claim remediation cap uses the same request. The watcher admits at most one
-existing final-fix-all work order for that head. A disabled or refused handoff
-records `needs-closer`, alerts through closure-wait and retains the receipt for
-later closure passes. A terminal final-fix-all result lets a strict exact-head
+existing final-fix-all work order for that head. A shared decision assigning
+review or remediation custody supersedes a pending or refused receipt with
+`decision-owned` and continues through that actor's normal path. A repository
+merge disable records `decision-owned` with operator custody and
+`merge-disabled-for-repository`. Other disabled or refused handoffs record
+`needs-closer`, alert through closure-wait and retain the receipt for later
+closure passes. A terminal final-fix-all result lets a strict exact-head
 review with findings that selects hammer proceed through ordinary admission and
 retry caps, including when failed CI is the repair reason. The receipt records `fallbackAt` to transfer deadline ownership to hammer across retry gaps and caps. Successor custody pages on
 refusal; the watcher deadline sweep also escalates after 1800 seconds from the
@@ -1783,8 +1788,8 @@ original request if the receipt remains unenrolled on the same open head
 without hammer fallback ownership, prior successful escalation or a live closer
 dispatch or retry. A live closer, pending lease or unreadable PR or launch evidence backs off deadline probes for
 five minutes across restarts. Successful delivery records `escalatedAt` and
-ends deadline paging. Failed delivery remains retryable. Enrolled, escalated
-and hammer-owned receipts get retirement-only probes at most daily. Confirmed
+ends deadline paging. Failed delivery remains retryable. Enrolled, escalated,
+hammer-owned and decision-owned receipts get retirement-only probes at most daily. Confirmed
 terminal or moved heads retire their receipts, and retired JSON is pruned after
 seven days under its lock, which the sweep also unlinks. Poll updates do not extend the deadline,
 and both observations share one page

@@ -9,7 +9,7 @@ const root = new URL('../', import.meta.url);
 const read = file => readFileSync(new URL(file, root), 'utf8');
 const map = JSON.parse(read('state-machines.json'));
 const verification = JSON.parse(read('post-merge-verify.json'));
-const GRAPH_HASH = 'c1babfd239737f2fc998b4b81b0cb05b6db02bbfb7cd093c8590a2af853b580e'; // Independent reviewed snapshot; not generated at test time.
+const GRAPH_HASH = '67f3571b6f91c611c47fdbe93acc137e1e82a554a36d5af3b28b278f7ecf7e2d'; // Independent reviewed snapshot; not generated at test time.
 test('SMV independent graph, producer state and transition drift', () => {
   checkMap(map, read, GRAPH_HASH);
   assert.equal(read(map.documentationPath).split('<!-- smv:diagrams:start -->\n')[1]?.split('\n<!-- smv:diagrams:end -->')[0], diagrams(map));
@@ -108,6 +108,7 @@ test('SMV canonical sandbox smoke merges only disposable Git', () => {
     assert.equal(report.steps.find(s => s.id === 'handoff').evidence[property], true);
   }
   assert.equal(report.steps.find(s => s.id === 'handoff').evidence.spentRoundHammerOwned, true);
+  assert.equal(report.steps.find(s => s.id === 'handoff').evidence.selectedSuccessorOwnerRecorded, true);
   assert.deepEqual(report.steps.find(s => s.id === 'clean').evidence.validatedQueue,
     { merged: [1, 2], sourceMutations: 0, ciRestarts: 0, leaseAndWaitersClean: true });
 });

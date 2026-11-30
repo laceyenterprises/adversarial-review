@@ -1,5 +1,5 @@
 import './helpers/rate-limit-state-isolation.mjs';
-import { requestCloserSuccessor, readCloserSuccessor } from '../src/ama/closer-successor.mjs';
+import { requestCloserSuccessor, readCloserSuccessor, settleCloserSuccessor } from '../src/ama/closer-successor.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, renameSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handoffFinalFixAll, finalFixAllQueueOwner } from '../src/ama/final-fix-all.mjs';
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
-import { claimNextFollowUpJob, createFollowUpJob, getFollowUpJobDir, listFollowUpJobsInDir } from '../src/follow-up-jobs.mjs';
+import { claimNextFollowUpJob, createFollowUpJob, getFollowUpJobDir, listFollowUpJobsInDir, writeFollowUpJob } from '../src/follow-up-jobs.mjs';
 import { remediationCloseout, closeoutRereview } from '../src/remediation-closeout.mjs';
 import { deriveNextActionSnapshot } from '../src/pr-next-action.mjs';
 import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
@@ -315,17 +315,84 @@ test('remediation queued during live metadata reads wins the handoff', async t =
 });
 
 
-test('exhausted pre-claim successor request reaches one real final-fix-all job through watcher orchestration', async t => {
+test('the 1-of-1 non-blocking cap selects hammer even with a 1-of-2 general budget', async t => {
   const f = fixture(t);
-  requestCloserSuccessor({ ...f.identity, reviewBody: BODY, source: 'follow-up-pre-claim-cap',
-    refusingReasons: ['remediation-rounds-exhausted'] });
+  f.args.dispatchJob = null;
+  f.args.resolveReviewCycleExhaustionImpl = () => ({ reviewCycleExhausted: false });
+  const { job, jobPath } = createFollowUpJob({ ...f.identity, revisionRef: HEAD,
+    branch: 'synthetic-branch', reviewBody: BODY, reviewPostedAt: AT });
+  writeFollowUpJob(jobPath, { ...job, nonBlockingRoundsBefore: 1, nonBlockingMaxRounds: 1,
+    remediationPlan: { ...job.remediationPlan, currentRound: 1, maxRounds: 2 } });
+  const stopped = claimNextFollowUpJob({ rootDir: f.rootDir, claimedAt: AT, returnStopped: true });
+  assert.equal(stopped.finalCapResult.successorState, 'successor-pending');
   const first = await maybeDispatchAmaClosureFor(f.args);
   assert.equal(first.reason, 'successor-enrolled', JSON.stringify(first));
+  assert.equal(first.nextAction.row, 'R14-findings');
+  assert.equal(first.nextAction.actor, 'hammer');
   assert.equal(listFollowUpJobsInDir(f.rootDir, 'pending').length, 1);
   await maybeDispatchAmaClosureFor(f.args);
   assert.equal(listFollowUpJobsInDir(f.rootDir, 'pending').length, 1);
   assert.equal(readCloserSuccessor(f.rootDir, f.identity).status, 'successor-enrolled');
   assert.deepEqual(f.effects, [], 'no competing closer or daemon merge');
+});
+
+for (const alreadyRefused of [false, true]) test(`the remediator takes a ${alreadyRefused ? 'previously refused' : 'pending'} cap successor`, async t => {
+  const f = fixture(t), recoveries = [];
+  f.args.dispatchJob = null;
+  f.args.resolveReviewCycleExhaustionImpl = () => ({ reviewCycleExhausted: false });
+  // The receipt can survive without its corresponding cap-stop evidence.
+  requestCloserSuccessor({ ...f.identity, reviewBody: BODY, source: 'follow-up-pre-claim-cap',
+    refusingReasons: ['remediation-rounds-exhausted'] });
+  if (alreadyRefused) {
+    const legacy = await settleCloserSuccessor({ ...f.identity, admitted: false, observeWaitImpl: async () => {} });
+    assert.equal(legacy.status, 'needs-closer');
+  }
+  f.args.handoffFinalFixAllImpl = () => assert.fail('the selected remediator owns this dispatch');
+  f.args.observeClosureWaitImpl = async input => {
+    assert.notEqual(input.waitClass, 'closer-successor');
+    return {};
+  };
+  f.args.recreateMissingRemediationJobImpl = async ({ headSha }) => {
+    recoveries.push(headSha);
+    return { recreated: true };
+  };
+  const result = await maybeDispatchAmaClosureFor(f.args);
+  assert.equal(result.reason, 'active-remediation-job');
+  assert.equal(result.nextAction.row, 'R14-findings');
+  assert.equal(result.nextAction.action, 'remediate');
+  assert.equal(result.nextAction.actor, 'remediator');
+  assert.equal(result.nextAction.queue.intent, 'dispatch');
+  assert.deepEqual(recoveries, [HEAD]);
+  const receipt = readCloserSuccessor(f.rootDir, f.identity);
+  assert.equal(receipt.status, 'decision-owned');
+  assert.equal(receipt.owner, 'remediator');
+  assert.equal(receipt.nextAction.decisionKey, result.nextAction.decisionKey);
+  assert.deepEqual(f.effects, []);
+});
+
+for (const enabled of [true, false]) test(`a merge-disabled repository records operator custody (AMA enabled: ${enabled})`, async t => {
+  const f = fixture(t);
+  requestCloserSuccessor({ ...f.identity, reviewBody: BODY, source: 'follow-up-pre-claim-cap' });
+  if (!enabled) await settleCloserSuccessor({ ...f.identity, enabled: false, observeWaitImpl: async () => {} });
+  f.args.loadConfigImpl = () => ({ getMergeAuthorityConfig: () => ({ enabled, disabledRepositories: [f.identity.repo] }) });
+  f.args.fetchLatestHeadReviewBodiesImpl = () => assert.fail('repository merge fence precedes closure work');
+  f.args.handoffFinalFixAllImpl = () => assert.fail('repository merge fence');
+  f.args.recreateMissingRemediationJobImpl = () => assert.fail('repository merge fence');
+  f.args.observeClosureWaitImpl = () => assert.fail('operator custody ends successor paging');
+  const result = await maybeDispatchAmaClosureFor(f.args);
+  assert.equal(result.dispatched, false);
+  assert.equal(result.skipMergeAgent, true);
+  assert.equal(result.reason, 'merge-disabled-for-repository');
+  assert.equal(result.closureOwner.actor, 'operator');
+  assert.equal(result.nextAction.action, 'operator-hold');
+  assert.equal(result.nextAction.row, 'R02-hold');
+  const receipt = readCloserSuccessor(f.rootDir, f.identity);
+  assert.equal(receipt.status, 'decision-owned');
+  assert.equal(receipt.reason, 'merge-disabled-for-repository');
+  assert.equal(receipt.owner, 'operator');
+  assert.deepEqual(receipt.nextAction, result.nextAction);
+  assert.equal(listFollowUpJobsInDir(f.rootDir, 'pending').length, 0);
+  assert.deepEqual(f.effects, []);
 });
 
 test('watcher persists and alerts a refused successor instead of losing the pre-claim cap handoff', async t => {

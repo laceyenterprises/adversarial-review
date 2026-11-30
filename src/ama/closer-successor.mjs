@@ -234,7 +234,7 @@ export function requestCloserSuccessor({ rootDir, repo, prNumber, headSha, revie
 
 export async function settleCloserSuccessor({ rootDir, hqRoot, repo, prNumber, headSha, enabled = true,
   custodyRedriveEnabled = enabled,
-  admitted = true, allowHammerFallback = false, now = new Date().toISOString(), riskClass, handoffImpl,
+  admitted = true, handoffDecision, allowHammerFallback = false, now = new Date().toISOString(), riskClass, handoffImpl,
   requiredContexts = [], retryPolicy, observeWaitImpl = observeClosureWait }) {
   headSha = String(headSha).toLowerCase();
   const identity = { repo, prNumber, headSha };
@@ -248,15 +248,36 @@ export async function settleCloserSuccessor({ rootDir, hqRoot, repo, prNumber, h
     let record = readCloserSuccessor(rootDir, identity);
     if (!record) return { status: 'successor-pending' };
     if (record.status === 'successor-enrolled') return record;
-    const held = await observeDeferredSourceDecision({ rootDir, hqRoot, ...identity, now, requiredContexts,
-      retryPolicy, enabled: custodyRedriveEnabled, observeWaitImpl });
-    if (held) return held;
+    const transfers = handoffDecision?.head?.toLowerCase() === headSha;
+    if (enabled || !transfers) {
+      const held = await observeDeferredSourceDecision({ rootDir, hqRoot, ...identity, now, requiredContexts,
+        retryPolicy, enabled: custodyRedriveEnabled, observeWaitImpl });
+      if (held) return held;
+    }
+    if (transfers && record.status === 'decision-owned' && !record.retiredAt
+      && record.nextAction?.decisionKey === handoffDecision.decisionKey) {
+      return record;
+    }
     // Fresh admission can revisit a retired head if the PR was reopened or moved back.
     if (record.retiredAt) {
       delete record.retiredAt;
       delete record.escalatedAt;
       delete record.lastProbedAt;
+      if (!transfers) writeFileAtomic(path, `${JSON.stringify(record)}\n`);
+    }
+    if (transfers) {
+      delete record.fallbackAt;
+      record = { ...record, updatedAt: now, status: 'decision-owned', reason: handoffDecision.reason,
+        owner: handoffDecision.actor, nextAction: handoffDecision };
       writeFileAtomic(path, `${JSON.stringify(record)}\n`);
+      return record;
+    }
+    // A fresh decision can return custody to the successor on this head.
+    if (record.status === 'decision-owned') {
+      record.status = 'successor-pending';
+      delete record.reason;
+      delete record.owner;
+      delete record.nextAction;
     }
     if (enabled && admitted && allowHammerFallback && record.fallbackAt) return { ...record, action: 'fallback' };
     let result;
@@ -302,7 +323,8 @@ export function createCloserSuccessorDeadlineSweep({ rootDir, readLive, now = Da
   let cursor;
   let running = false;
   let stopped = false;
-  const owesDeadline = record => record.status !== 'successor-enrolled' && !record.fallbackAt && !record.escalatedAt;
+  const owesDeadline = record => !['successor-enrolled', 'decision-owned'].includes(record.status)
+    && !record.fallbackAt && !record.escalatedAt;
   const probeDue = (record, observedAt) => {
     if (record?.schemaVersion !== 1 || record.retiredAt
       || !(observedAt - Date.parse(record.requestedAt) >= SUCCESSOR_DEADLINE_MS)) return false;

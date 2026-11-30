@@ -22,8 +22,16 @@ existing bounded retry and cap-alert executor.
 
 Settlement holds the receipt's exclusive flock across admission and enqueue.
 A confirmed remediation job records `successor-enrolled` and successorJobId;
-repeated settlement returns that receipt without dispatch. Disabled, refused,
-failed or unreadable handoff records `needs-closer`, reason and
+repeated settlement returns that receipt without dispatch. An exact-head
+shared decision assigning review or remediation dispatch or live custody
+writes `decision-owned`, with its `owner`, `reason` and `nextAction`. Closure
+continues through the selected actor's ordinary path. A repository merge
+disable records the same status with `owner: operator`, reason
+`merge-disabled-for-repository` and the `operator-hold` action. Either decision
+can supersede a prior refusal. A later decision can return the head to
+successor admission, clearing the recorded `owner` and `nextAction`.
+
+Other disabled, refused, failed or unreadable handoffs record `needs-closer`, reason and
 updatedAt, then calls the existing closure-wait alert surface immediately with
 waitClass `closer-successor`. Its persistent page latch deduplicates repeated
 observations. Delivery failures remain retryable. The closure pass can retry
@@ -37,8 +45,8 @@ and retry-cap escalation. Later passes that select the same hammer route reuse `
 handoff's reason and surface the refusal instead of admitting another hammer.
 Final-fix-all's durable claim prevents duplicate work. An independent watcher
 sweep checks receipts after 1800 seconds from the original `requestedAt`. Poll
-updates to `updatedAt` do not extend custody. Enrolled, escalated and
-hammer-owned receipts get retirement-only probes at most daily. The sweep
+updates to `updatedAt` do not extend custody. Enrolled, escalated, hammer-owned
+and decision-owned receipts get retirement-only probes at most daily. The sweep
 records optional `retiredAt` (UTC ISO 8601) under the receipt flock if GitHub
 confirms the PR is terminal or its head moved. Retired receipts skip future
 probes. After seven days the sweep removes retired receipt JSON under the same

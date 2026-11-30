@@ -7,7 +7,9 @@ file. The full normalized sequence must survive contiguously after ignoring
 observed blank lines. Each matched line consumes one addition from the final
 patch. To account for Git alignment, an unchanged prefix or suffix can match
 when an identical added copy directly adjoins the opposite edge of the span.
-Longer displaced regions match first, and each addition covers one occurrence.
+Each addition covers one occurrence. Surviving additions in fully or partially
+preserved regions are reserved before matching displaced regions. Longer
+displaced regions match first, and each requires a unique unused destination.
 Pure insertions reanchored within a base hunk with blank padding still use
 the byte-exact LAC-2424 proof. The data-model catalog retains its dedicated
 LAC-2229 field move proof.
@@ -30,3 +32,6 @@ None.
 - Remediation fixtures cover unchanged base copies in patch context and complete
   head text, alignment backing across intervening content, reuse of an added
   line backing an alignment and competing long and short destination spans.
+- Regression fixtures cover ambiguous destinations, equivalent Git alignments
+  backed by the same addition, and surviving additions in a partially reversed
+  replacement.

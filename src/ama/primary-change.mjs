@@ -961,14 +961,17 @@ function patchMoveRuns(patchLines) {
   return runs;
 }
 
-function moveDestination(run, lines, used, reanchored) {
+function* moveDestinations(run, lines, used, reanchored) {
   const available = (line, text) => line?.text === text && !used.has(line) && !reanchored.has(line.run);
   for (let start = 0; start <= run.length - lines.length; start++) {
     if (!lines.every((text, offset) => available(run[start + offset], text))) continue;
     const end = start + lines.length;
     const span = run.slice(start, end);
     const contextCount = span.filter(line => line.slot === undefined).length;
-    if (contextCount === 0) return span;
+    if (contextCount === 0) {
+      yield span;
+      continue;
+    }
 
     // Git may align an unchanged edge with either of two identical copies.
     // Swap that edge only with an adjacent added copy, so the base context
@@ -980,10 +983,26 @@ function moveDestination(run, lines, used, reanchored) {
       if (context.every(({ text }, offset) => {
         const line = run[backingStart + offset];
         return line?.slot !== undefined && available(line, text);
-      })) return [...span, ...run.slice(backingStart, backingStart + contextCount)];
+      })) yield contextFirst ? run.slice(start, end + contextCount) : run.slice(backingStart, end);
     }
   }
-  return null;
+}
+
+function uniqueMoveDestination(runs, lines, used, reanchored) {
+  let match;
+  let slots;
+  for (const run of runs) {
+    for (const candidate of moveDestinations(run, lines, used, reanchored)) {
+      // Git alignment can describe the same added slots in two ways.
+      const candidateSlots = candidate.filter(line => line.slot !== undefined).map(line => line.slot).join(',');
+      if (match && candidateSlots !== slots) return null;
+      if (!match || candidate.length < match.length) {
+        match = candidate;
+        slots = candidateSlots;
+      }
+    }
+  }
+  return match;
 }
 
 // A move must add a new copy to a production path in the final diff. An
@@ -1062,9 +1081,10 @@ function sameFileMoveCoverage(evidence, primary, final, crossFileMoves, usedDest
       const lines = normalizedMoveLines(region.addedLines);
       if (!units.length || !lines.length) continue;
       const shifted = shiftedInsertionRegion(region, change, actual);
-      if (shifted || units.every(unit => finalUnits.some(other => unitCovered(unit, other)))) {
-        stationary.push({ units, lines, shifted });
-      } else if (!units.every(unit => crossFileMoves.get(path)?.has(unit.start))) {
+      const coveredUnits = units.filter(unit => finalUnits.some(other => unitCovered(unit, other)));
+      if (shifted || coveredUnits.length) stationary.push({ units: coveredUnits, lines, shifted });
+      if (!shifted && coveredUnits.length < units.length
+        && !units.every(unit => crossFileMoves.get(path)?.has(unit.start))) {
         // A matching removal elsewhere in the patch can satisfy the
         // removed-text count without preserving this particular deletion.
         const additions = units.filter(unit => !region.removedLines.some(line => line.position === unit.start));
@@ -1108,14 +1128,11 @@ function sameFileMoveCoverage(evidence, primary, final, crossFileMoves, usedDest
             && isDeepStrictEqual(normalizedMoveLines(other.addedLines), lines)) reanchored.add(index);
         }
       }
-      for (const run of destinationRuns) {
-        const match = moveDestination(run, lines, used, reanchored);
-        if (!match) continue;
-        match.forEach(line => used.add(line));
-        if (!coverage.has(path)) coverage.set(path, new Set());
-        units.forEach(unit => coverage.get(path).add(unit.start));
-        break;
-      }
+      const match = uniqueMoveDestination(destinationRuns, lines, used, reanchored);
+      if (!match) continue;
+      match.forEach(line => used.add(line));
+      if (!coverage.has(path)) coverage.set(path, new Set());
+      units.forEach(unit => coverage.get(path).add(unit.start));
     }
   }
   return coverage;

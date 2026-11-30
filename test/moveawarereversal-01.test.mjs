@@ -30,6 +30,24 @@ test('an indented primary line relocated from line 22 to line 43 is preserved', 
     insertion(42, 43, ['    const delay   = getDelay();'])).ok, true);
 });
 
+test('a displaced sequence needs one unused destination across the final patch', () => {
+  for (const lines of [['return null;'], region]) {
+    const primary = insertion(21, 22, lines);
+    for (const final of [
+      insertion(42, 43, [...lines, ...lines]),
+      [insertion(42, 43, lines), insertion(60, 61 + lines.length, lines)].join('\n'),
+    ]) {
+      assert.equal(check(primary, final).reason, 'primary-change-reverted');
+    }
+  }
+});
+
+test('a direct match and a context alignment backed by the same addition count once', () => {
+  const primary = insertion(21, 22, ['return null;']);
+  const final = '@@ -42 +42,2 @@\n return null;\n+return null;';
+  assert.equal(check(primary, final).ok, true);
+});
+
 test('a five-line region shifting down four lines is preserved across patch additions and context', () => {
   // The base contains the first line. Git can align it with either copy when
   // the author inserts the region immediately before it.
@@ -151,6 +169,41 @@ test('one surviving region covers only one of two primary copies', () => {
     assert.equal(result.reason, 'primary-change-reverted');
     assert.deepEqual(result.missingEvidence.regions, [{ start: 32, end: 32 }]);
   }
+});
+
+test('a partially reversed replacement reserves its surviving addition', () => {
+  const replacement = '@@ -10,2 +10,2 @@\n-old1();\n-old2();\n+guard();\n+new2();';
+  const duplicate = insertion(29, 30, ['guard();']);
+  const final = '@@ -10 +10 @@\n-old1();\n+guard();';
+  const input = evidence(replacement, final);
+  const authorization = {
+    commit: {
+      sha: 'd'.repeat(40),
+      author: { login: 'hammer-worker' },
+      committer: { login: 'hammer-worker' },
+      commit: { message: `Restore old2\n\nWorker-Class: hammer\nWorker-Ticket: HAM\nReviewed-Head: ${input.primaryHead}\nReversal-Authorized-By: PRR_partial finding=1 kind=blocking` },
+      files: evidence(replacement, '@@ -11 +11 @@\n-new2();\n+old2();').finalFiles,
+    },
+    review: {
+      node_id: 'PRR_partial', commit_id: input.primaryHead, state: 'CHANGES_REQUESTED',
+      user: { login: 'lacey-claude-reviewer[bot]' },
+      body: `## Blocking issues\n- **Restore old2**\n  - **File:** \`${filename}\`\n  - **Lines:** \`11\`\n  - **Problem:** new2 breaks callers.\n  - **Recommended fix:** Restore old2.\n## Non-blocking issues\n- None.\n## Verdict\nRequest changes`,
+    },
+    reviewedFiles: input.primaryFiles,
+    parentFiles: input.primaryFiles,
+  };
+  input.reversalAuthorizations = [authorization];
+  assert.equal(checkPrimaryChange(input, headSha).ok, true);
+
+  input.primaryFiles = evidence([replacement, duplicate].join('\n'), final).primaryFiles;
+  authorization.reviewedFiles = input.primaryFiles;
+  authorization.parentFiles = input.primaryFiles;
+  const result = checkPrimaryChange(input, headSha);
+  assert.equal(result.reason, 'primary-change-reverted');
+  assert.deepEqual(result.missingEvidence.regions, [{ start: 30, end: 30 }]);
+
+  input.finalFiles = evidence(replacement, [final, insertion(42, 43, ['guard();'])].join('\n')).finalFiles;
+  assert.equal(checkPrimaryChange(input, headSha).ok, true);
 });
 
 test('preserving the relocated addition cannot authorize restoring an author deletion', () => {

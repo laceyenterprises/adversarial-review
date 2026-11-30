@@ -2,12 +2,14 @@
 // Production remediation publication boundary; no CI job or repository hook.
 import { parseArgs } from 'node:util';
 import { unlinkSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { writeFileAtomic } from '../src/atomic-write.mjs';
 import { publicationBlocker, publishRemediation, runRemediationPublicationCommand } from '../src/remediation-publication.mjs';
 import { OWNER_AUTH_HOLD } from '../src/remediation-owner-auth.mjs';
 import { normalizePublicationPushDiagnostic, publicationPushDiagnosticText,
   redactGithubAuthRecoveryDetail } from '../src/remediation-publication-diagnostics.mjs';
 import { loadAwareTimeoutMs } from '../src/load-aware-timeout.mjs';
+import { readRemediationJobFindingPaths } from '../src/remediation-scope.mjs';
 
 const { values } = parseArgs({ options: {
   'base-branch': { type: 'string' }, 'previous-head': { type: 'string' },
@@ -38,6 +40,10 @@ try {
     expectedCandidate: values['expected-candidate'] || localCommit,
     pushCommand: values['push-command'], workerClass: values['worker-class'], reviewerModel: values['reviewer-model'],
     reviewerRole: values['reviewer-role'],
+    readFindingPaths: () => readRemediationJobFindingPaths({
+      rootDir: fileURLToPath(new URL('..', import.meta.url)), jobId: values['job-id'],
+      repo: values.repo, prNumber: values.pr, previousHead,
+    }),
     requiresWorkflowPush: values['requires-workflow-push'], signal: cancellation.signal });
   if (values['failure-path']) {
     try { unlinkSync(values['failure-path']); }
@@ -56,6 +62,7 @@ try {
   const failure = { localCommit, code, message, blocker, ...diagnostic,
     jobId: values['job-id'], repo: values.repo, prNumber: Number(values.pr) || undefined,
     previousHead, expectedRemoteSha, refusedAt: new Date().toISOString(),
+    ...(error.followUps && { followUps: error.followUps }),
     ...(error.code === OWNER_AUTH_HOLD && { owner: error.owner, capability: error.capability, reason: error.reason }) };
   if (values['failure-path']) writeFileAtomic(values['failure-path'], JSON.stringify(failure));
   process.stderr.write(`${failure.code}: ${failure.message}\n`);

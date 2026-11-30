@@ -819,6 +819,7 @@ function buildRemediationOutcomeCommentBody({
           || reply.pushback?.length
           || reply.nonBlocking?.length
           || reply.hardening?.length
+          || reply.followUps?.length
           || reply.blockers?.length
           || reply.operationalBlockers?.length)
     );
@@ -994,6 +995,13 @@ function buildRemediationOutcomeCommentBody({
       }
     }
   }
+
+  const followUpPaths = new Set([
+    ...(Array.isArray(failure?.followUps) ? failure.followUps : []),
+    ...(Array.isArray(reply?.followUps) ? reply.followUps : []),
+  ]);
+  const followUps = formatRedactedBulletList([...followUpPaths], '');
+  if (followUps) lines.push('', '## Follow-ups', '', followUps);
 
   // Surface the actual rereview outcome (not just the worker's request bit)
   // so the comment never claims "queued" when the watcher refused the reset.

@@ -8,6 +8,7 @@ import { join, relative, resolve } from 'node:path';
 import { classifyGithubAuthOperationalBlocker, extractCommitShaFromOperationalBlocker, preserveUnpushedCommit, recoverGithubAuthOperationalBlocker, retryGithubAuthPushOnce } from '../src/github-auth-recovery.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { claimNextFollowUpJob, createFollowUpJob, markFollowUpJobSpawned } from '../src/follow-up-jobs.mjs';
+import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 
 const execFileAsync = promisify(execFile);
 const oldHead = 'a'.repeat(40);
@@ -15,7 +16,8 @@ const fixedHead = 'b'.repeat(40);
 const quiet = { log() {}, warn() {}, error() {} };
 
 function fixture(t, { paths = '.github/workflows/repair.yml\0', remote, headBefore = oldHead, headAfter = fixedHead,
-  brokerFails = false, pushFails = false, failDiff = false, killSwitch = false, headReads = [] } = {}) {
+  brokerFails = false, pushFails = false, failDiff = false, killSwitch = false, headReads = [],
+  scopePaths = paths } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'wfdrift-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const file of ['modules/worker-pool/lib/hq-gh.sh',
@@ -47,9 +49,15 @@ exit ${brokerFails ? 75 : 0}
       calls.push({ type: command, argv, env: options?.env });
       if (command === 'git' && argv.includes('log')) {
         if (failDiff) throw new Error('missing commit object');
-        return { stdout: paths };
+        if (argv.includes('--patch')) return { stdout: '' };
+        return { stdout: argv.includes('--name-only') && !argv.includes('.github/workflows/') ? scopePaths : paths };
       }
-      if (command === 'git' && argv.includes('merge-base')) return { stdout: '' };
+      if (command === 'git' && (argv.includes('rev-parse') || argv.includes('merge-base'))) return { stdout: 'c'.repeat(40) };
+      if (command === 'git' && argv.includes('check-ref-format')) return { stdout: '' };
+      if (command === 'git' && argv.includes('diff')) {
+        return { stdout: argv.includes(headBefore) && argv.includes(headAfter) ? scopePaths : paths };
+      }
+      if (command === 'git' && argv.includes('ls-tree')) return { stdout: '' };
       if (command === 'gh') {
         const read = headReads.length ? headReads.shift() : observedHead;
         if (read instanceof Error) throw read;
@@ -73,6 +81,46 @@ exit ${brokerFails ? 75 : 0}
     },
   };
   return { args, calls, env, mintCount };
+}
+
+test('WFDRIFT-01: scope refusal preserves follow-ups and skips the privileged push', async t => {
+  const { args, calls } = fixture(t, { scopePaths: '.github/workflows/repair.yml\0outside.txt\0' });
+  const retry = await retryGithubAuthPushOnce({ ...args, baseBranch: 'main', fallbackRemoteSha: oldHead,
+    scopeReviewBody: '## Non-blocking issues\n- None.' });
+  assert.equal(retry.reason, 'remediation-scope-exceeded');
+  assert.deepEqual(retry.followUps, ['outside.txt']);
+  assert.equal(retry.pushed, false);
+  assert.equal(calls.filter(call => call.type === 'bash').length, 0);
+});
+
+for (const scopeReviewBody of ['', '  ', null]) {
+  test(`owner route: absent review evidence (${JSON.stringify(scopeReviewBody)}) remains unproven`, async t => {
+    const { args, calls } = fixture(t);
+    t.mock.method(githubOwnerTokens, 'routedOwner', () => 'laceyenterprises');
+    let scopeRead = false;
+    const retry = await retryGithubAuthPushOnce({ ...args, requiresWorkflowPush: false,
+      baseBranch: 'main', fallbackRemoteSha: oldHead, scopeReviewBody,
+      publishRemediationImpl: async ({ readFindingPaths }) => {
+        scopeRead = true;
+        readFindingPaths();
+        assert.fail('Missing evidence must not reach publication');
+      } });
+    assert.equal(scopeRead, true);
+    assert.equal(retry.reason, 'remediation-publication-unproven');
+    assert.equal(retry.followUps, undefined);
+    assert.equal(retry.pushed, false);
+    assert.equal(calls.length, 0);
+  });
+
+  test(`WFDRIFT-01: absent review evidence (${JSON.stringify(scopeReviewBody)}) remains unproven`, async t => {
+    const { args, calls } = fixture(t, { scopePaths: '.github/workflows/repair.yml\0outside.txt\0' });
+    const retry = await retryGithubAuthPushOnce({ ...args, baseBranch: 'main', fallbackRemoteSha: oldHead,
+      scopeReviewBody });
+    assert.equal(retry.reason, 'remediation-publication-unproven');
+    assert.equal(retry.followUps, undefined);
+    assert.equal(retry.pushed, false);
+    assert.equal(calls.filter(call => call.type === 'bash').length, 0);
+  });
 }
 
 test('WFDRIFT-01: an explicit late workflow denial is a bounded recovery candidate', () => {
@@ -313,7 +361,9 @@ test('WFDRIFT-01: daemon persists update proof and resumes verification on the n
       return { triggered: true, status: 'pending' };
     },
     execFileImpl: async (command, argv, options) => {
-      if (command === 'git' && !argv.includes('log')) return { stdout: '' };
+      if (command === 'git' && ['cat-file', 'update-ref', 'bundle'].some(subcommand => argv.includes(subcommand))) {
+        return { stdout: '' };
+      }
       if (command === 'gh' && calls.filter((call) => call.type === 'gh').length > 0) {
         const persisted = JSON.parse(readFileSync(claimed.jobPath, 'utf8'));
         assert.equal(persisted.operationalBlockerRecovery.retry.pendingNativePublication.headSha, fixedHead);
@@ -538,7 +588,7 @@ test('WFDRIFT-01: reconcile preserves bundle, final-round suppression and the 2/
   const headAfter = git(['rev-parse', 'HEAD']);
   const f = fixture(t, { headBefore, headAfter });
   let retryRequests = 0;
-  const job = { repo: 'laceyenterprises/repo', prNumber: 42, jobId: 'fixture-job', branch: 'feature',
+  const job = { repo: 'laceyenterprises/repo', prNumber: 42, jobId: 'fixture-job', branch: 'feature', baseBranch: 'main',
     revisionRef: headBefore, changedPaths: ['base.txt'], finalRound: 'comment-only',
     remediationPlan: { currentRound: 2, maxRounds: 2 } };
   const result = await recoverGithubAuthOperationalBlocker({

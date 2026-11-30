@@ -211,6 +211,20 @@ function retainedFixture(t) {
   const head = retainedSeedHead;
   const local = git('rev-parse', 'HEAD');
   f.job.revisionRef = head;
+  f.job.reviewBody = `## Blocking issues
+- **Incorrect result**
+  - **File:** \`fix.txt\`
+  - **Lines:** 1
+  - **Problem:** The expected output is missing.
+  - **Why it matters:** The synthetic case returns an incomplete result.
+  - **Recommended fix:** Record the expected output.
+
+## Non-blocking issues
+- None.
+
+## Verdict
+Request changes
+`;
   f.job.remediationWorker = { state: 'completed', workspaceDir: work, spawnedAt: AT };
   f.job.remediationPlan.rounds[0].spawnedAt = AT;
   f.job.remediationPlan.rounds[0].startHeadSha = head;
@@ -239,6 +253,30 @@ test('retained publication refuses a workspace owned by another uid before any g
     execFileImpl: () => assert.fail('cross-user workspace must remain untouched') });
   assert.equal(result.recreated, true);
   assert.deepEqual(readFollowUpJob(result.jobPath).unpublishedWork, f.job.unpublishedWork);
+});
+
+for (const requeueRefused of [false, true])
+test(`retained scope refusal preserves its follow-ups with requeue refused=${requeueRefused}`, async t => {
+  const f = retainedFixture(t);
+  writeFileSync(join(f.work, 'unrelated.txt'), 'unrelated repair\n');
+  f.git('add', 'unrelated.txt');
+  f.git('commit', '-qm', `outside scope\n\nWorker-Job-Id: ${f.job.jobId}`);
+  f.job.unpublishedWork.commitSha = f.git('rev-parse', 'HEAD');
+  writeFollowUpJob(f.jobPath, f.job);
+  const result = await recoverEndedRemediationRound({ ...f.options,
+    ...(requeueRefused ? { requeueImpl: () => { throw new Error('synthetic requeue failure'); } } : {}),
+    publishImpl: args => publishRemediation({ ...args, pushCommand: 'git' }) });
+  assert.equal(result.recreated, !requeueRefused);
+  assert.equal(result.reason, requeueRefused ? 'requeue-refused' : 'recreated');
+  assert.deepEqual(result.followUps, ['unrelated.txt']);
+  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.head);
+  const persisted = readFollowUpJob(result.jobPath ?? f.jobPath);
+  assert.deepEqual(persisted.unpublishedWork, { ...f.job.unpublishedWork, followUps: ['unrelated.txt'] });
+  assert.equal(persisted.remediationPlan.currentRound, f.job.remediationPlan.currentRound);
+  if (!requeueRefused) {
+    assert.equal(persisted.status, 'pending');
+    assert.equal(persisted.remediationPlan.nextAction.round, f.job.remediationPlan.currentRound + 1);
+  }
 });
 
 for (const suppliedSnapshot of [true, false]) for (const missingBaseRef of [false, true])

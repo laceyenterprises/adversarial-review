@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { renderHammerProcedure } from '../src/hammer-procedure.mjs';
 import { activeHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
+import { hammerPhaseAttempt } from '../src/ama/hammer-phase-outcome.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const repo = 'fixture/repo';
@@ -28,8 +29,8 @@ function fixture(t) {
   writeFileSync(controller, JSON.stringify({ state: 'running', startedAt: new Date().toISOString(),
     controllerPid: process.pid, token: env.HAM_CONTROLLER_TOKEN }));
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, timeout: 10000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const commit = (cwd, file) => {
-    writeFileSync(join(cwd, file), `${file}\n`);
+  const commit = (cwd, file, contents = file) => {
+    writeFileSync(join(cwd, file), `${contents}\n`);
     git(cwd, 'add', file);
     git(cwd, 'commit', '-qm', file);
     return git(cwd, 'rev-parse', 'HEAD');
@@ -255,6 +256,20 @@ test('LAC-2252: a refused API publication surfaces only a valid observed SHA wit
   }
 });
 
+test('ordinary Hammer publishes a terminal no-merge outcome for a scope refusal', () => {
+  const source = readFileSync(join(root, 'bin', 'hammer-publish.sh'), 'utf8');
+  const stop = source.slice(source.indexOf('  ham_commit_publication_stop() {'), source.indexOf('\n  HAM_API_PUBLISH_RESULT='));
+  const result = spawnSync('/bin/bash', ['-c',
+    `${stop}\nstatus=0\nham_commit_publication_stop "$1" || status=$?\nprintf '%s\\n' "$HAM_PHASE_OUTCOME"\nexit "$status"`,
+    '_', JSON.stringify({ phaseOutcome: 'source-publication-refused', code: 'remediation-scope-exceeded',
+      followUps: ['outside.txt'] })], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout.trim(), 'validation-failed');
+  assert.match(result.stderr, /remediation-scope-exceeded\nFollow-ups: \["outside.txt"\]/u);
+  const attempt = { outcome: 'failed-without-merge', reason: result.stdout.trim() };
+  assert.deepEqual(hammerPhaseAttempt(attempt, { headSha: 'a'.repeat(40) }), attempt);
+});
+
 test('LAC-2252: stale A cannot replace descendant B through API fallback or a direct exact lease', t => {
   const f = fixture(t);
   const moved = f.advance();
@@ -360,8 +375,8 @@ for (const conflict of [false, true]) {
 
 test('LAC-2252: a pre-mutation fallback cannot repin after the source moves', t => {
   const f = fixture(t);
-  f.commit(f.closer, 'first-local-edit');
-  const candidate = f.commit(f.closer, 'second-local-edit');
+  f.commit(f.closer, 'original', 'first local edit');
+  const candidate = f.commit(f.closer, 'original', 'second local edit');
   const fallback = output(f.api());
   assert.equal(fallback.route, 'git-fallback');
   const moved = f.advance();
@@ -378,7 +393,7 @@ test('LAC-2252: a pre-mutation fallback cannot repin after the source moves', t 
 
 test('LAC-2252: the physical lease refuses movement after the direct publisher verifies the source', t => {
   const f = fixture(t);
-  const candidate = f.commit(f.closer, 'local-edit');
+  const candidate = f.commit(f.closer, 'original', 'local edit');
   const moved = f.commit(f.author, 'late-author-edit');
   const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   writeFileSync(join(f.bin, 'git'), `#!${process.execPath}

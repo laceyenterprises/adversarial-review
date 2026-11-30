@@ -17,6 +17,7 @@ import { fetchPRBranchMetadata, runWorkspaceGitWithTransientRetry } from './reme
 import { publishRemediation } from './remediation-publication.mjs';
 import { reportedCiReadFailure } from './remediation-blocker-ownership.mjs';
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
+import { findingNamedPaths, validateRemediationScope } from './remediation-scope.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -364,11 +365,19 @@ async function retryGithubAuthPushOnce({
   pendingNativePublication = null,
   recordNativePublicationImpl = () => {},
   baseBranch,
+  scopeReviewBody,
   reviewerRole,
   reviewerModel,
   publicationWorkerClass = workerClass,
   forceWorkflowRoute = false,
+  publishRemediationImpl = publishRemediation,
 }) {
+  const readScopeFindingPaths = () => {
+    if (typeof scopeReviewBody !== 'string' || !scopeReviewBody.trim()) {
+      throw Object.assign(new Error('Remediation review evidence is unavailable'), { code: 'remediation-publication-unproven' });
+    }
+    return findingNamedPaths(scopeReviewBody);
+  };
   let routedOwner, ownerReadRoute, metadata;
   try {
     routedOwner = remediationOwner(repo);
@@ -376,10 +385,10 @@ async function retryGithubAuthPushOnce({
       if (!FULL_SHA_PATTERN.test(String(commitSha || ''))) {
         return { retried: false, pushed: false, reason: 'retained-publication-commit-unproven' };
       }
-      const publication = await publishRemediation({ workspaceDir, baseBranch, branch, repo, prNumber, reviewerRole, reviewerModel,
+      const publication = await publishRemediationImpl({ workspaceDir, baseBranch, branch, repo, prNumber, reviewerRole, reviewerModel,
         workerClass: publicationWorkerClass, requiresWorkflowPush: forceWorkflowRoute,
         previousHead: fallbackRemoteSha, expectedRemoteSha: expectedRemoteSha || fallbackRemoteSha,
-        expectedCandidate: commitSha, env });
+        expectedCandidate: commitSha, env, readFindingPaths: readScopeFindingPaths });
       return { retried: true, pushed: true, ...publication, reason: 'push-succeeded' };
     }
     if (routedOwner) {
@@ -393,6 +402,7 @@ async function retryGithubAuthPushOnce({
     }
   } catch (error) {
     return { retried: false, pushed: false, reason: error.code || 'owner-publication-refused',
+      ...(error.followUps && { followUps: error.followUps }),
       ...(error.code === OWNER_AUTH_HOLD && { owner: error.owner, capability: error.capability }) };
   }
   // An explicit HQ_REPO_ROOT is authoritative, matching the spawn adapter.
@@ -591,6 +601,24 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
       ...(error.code === OWNER_AUTH_HOLD && { owner: error.owner, capability: error.capability }),
       error: redactGithubAuthRecoveryDetail(githubAuthRecoveryErrorDetail(error)).slice(0, 600) };
   }
+  if (scopeReviewBody !== undefined) {
+    try {
+      const git = async args => String((await execFileImpl('git', recoveryGitArgs(workspaceDir, args),
+        { ...localGitOptions(), env: pushEnv })).stdout ?? '');
+      if (!baseBranch || !FULL_SHA_PATTERN.test(fallbackRemoteSha || '') || !FULL_SHA_PATTERN.test(commitSha || '')) {
+        throw new Error('Remediation scope inputs are unavailable');
+      }
+      const ref = `refs/remotes/origin/${baseBranch}`;
+      await git(['check-ref-format', ref]);
+      const base = (await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
+      await validateRemediationScope({ git, base, originalHead: fallbackRemoteSha.toLowerCase(),
+        previous: expectedHead.toLowerCase(), candidate: commitSha.toLowerCase(),
+        readFindingPaths: readScopeFindingPaths });
+    } catch (error) {
+      return { retried: false, pushed: false, reason: error.followUps ? error.code : 'remediation-publication-unproven',
+        ...(error.followUps && { followUps: error.followUps }) };
+    }
+  }
   const script = `
 set -euo pipefail
 if [[ "\${WORKFLOW_PUSH_SCOPED:-0}" != 1 ]]; then
@@ -767,6 +795,7 @@ async function recoverGithubAuthOperationalBlocker({
         : resolveWorkerClass(job, worker),
       branch: job.branch,
       baseBranch: job.baseBranch,
+      scopeReviewBody: job.reviewBody ?? '',
       reviewerRole: job.reviewerRole,
       reviewerModel: job.reviewerModel,
       publicationWorkerClass: resolveWorkerClass(job, worker),

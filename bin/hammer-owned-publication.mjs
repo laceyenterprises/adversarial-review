@@ -3,13 +3,16 @@ import { lstatSync, rmSync } from 'node:fs';
 import { hammerNetworkCall, hammerLocalGit, isTransientHammerNetworkError } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason } from '../src/ama/hammer-api-publish.mjs';
 import { withHammerPublication, settleHammerRebasePublication } from '../src/ama/hammer-publication-ownership.mjs';
-import { inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
+import { checkHammerRemediationScope, inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
 import { progressingOperationTimeoutMs } from '../src/load-aware-timeout.mjs';
 import { spawnCapturedProcessGroup } from '../src/process-group-spawn.mjs';
 import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publicIdentityUnavailable, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
 import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
 import { proveRebaseResult } from '../src/ama/rebase-result.mjs';
 import { hammerTokenSession } from '../src/hammer-token.mjs';
+import { readCustodyRedriveIntent } from '../src/ama/custody-redrive.mjs';
+import { recordDeferredSourceRefusal } from '../src/ama/deferred-source-custody.mjs';
+import { REMEDIATION_SCOPE_EXCEEDED } from '../src/remediation-scope.mjs';
 
 const [repo, prNumber, mode, headSha, ...args] = process.argv.slice(2);
 const git = (args, options) => hammerLocalGit(['--no-replace-objects', ...args], options).toString().trim();
@@ -30,6 +33,7 @@ try {
       if (previousHead !== expectedHead && previousHead !== headSha) throw movedPublicationHead('PR head moved before Git publication');
       const kind = await inspectHammerSource({ ...source, localHead: headSha });
       if (kind === 'unchanged') return { route: 'unchanged', head: headSha, previousHead };
+      await checkHammerRemediationScope(source, headSha);
       if (source.custody) {
         const live = await readHammerSource(repo, prNumber);
         if (live.previousHead !== expectedHead || live.branch !== branch
@@ -213,9 +217,21 @@ try {
   if (result.phaseOutcome === 'head-changed') process.exitCode = 20;
 } catch (error) {
   const phaseOutcome = error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
-    : error.phaseOutcome ?? (custody ? 'publish-head-read-failed' : 'source-publication-refused');
+    : error.phaseOutcome ?? (custody && !error.followUps ? 'publish-head-read-failed' : 'source-publication-refused');
+  let custodyRefusalRecorded;
+  if (custody && error.code === REMEDIATION_SCOPE_EXCEEDED) {
+    try {
+      const pending = readCustodyRedriveIntent(process.env);
+      custodyRefusalRecorded = pending.source.redrive.candidate === headSha
+        && recordDeferredSourceRefusal(pending, error.code);
+    } catch {
+      custodyRefusalRecorded = false;
+    }
+  }
   if (mode === 'head') {
-    process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error) })}\n`);
+    process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error),
+      ...(custodyRefusalRecorded !== undefined && { custodyRefusalRecorded }),
+      ...(error.followUps && { code: error.code, followUps: error.followUps }) })}\n`);
   } else {
     process.stderr.write(`${diagnostic(error)}\n`);
   }

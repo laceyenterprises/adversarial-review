@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, execFile, spawnSync } from 'node:child_process';
 import { createServer as createTcpServer } from 'node:net';
 import { once } from 'node:events';
+import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync, chmodSync, existsSync } from 'node:fs';
@@ -10,6 +11,8 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publishRemediation } from '../src/remediation-publication.mjs';
+import { findingNamedPaths, readRemediationJobFindingPaths, validateRemediationScope } from '../src/remediation-scope.mjs';
+import { buildRemediationOutcomeCommentBody } from '../src/adapters/comms/github-pr-comments/pr-comments.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { matchesPublicationFailureAttempt, settlePublicationHandoff } from '../src/remediation-publication-refusal.mjs';
 import { preserveUnpushedCommit } from '../src/github-auth-recovery.mjs';
@@ -79,7 +82,7 @@ for (const sidecar of ['missing', 'malformed']) {
 const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'Sample Worker', GIT_AUTHOR_EMAIL: 'worker@example.invalid',
   GIT_COMMITTER_NAME: 'Sample Worker', GIT_COMMITTER_EMAIL: 'worker@example.invalid' };
-function fixture(t) {
+function fixture(t, { changeFragments = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'remlabel-publish-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const remote = join(root, 'remote.git');
@@ -90,6 +93,14 @@ function fixture(t) {
   git('init', '-b', 'main');
   git('config', 'core.hooksPath', '/dev/null');
   writeFileSync(join(work, 'feature.txt'), 'base\n');
+  if (changeFragments) {
+    mkdirSync(join(work, 'changes'));
+    writeFileSync(join(work, 'changes/README.md'), 'Add one Markdown fragment per ticket.\n');
+    mkdirSync(join(work, 'docs/changes'), { recursive: true });
+    writeFileSync(join(work, 'docs/changes/README.md'), 'Add one Markdown fragment per ticket.\n');
+    writeFileSync(join(work, 'docs/INDEX.md'), '# Generated fixture index\n');
+    git('add', 'changes/README.md', 'docs/changes/README.md', 'docs/INDEX.md');
+  }
   git('add', 'feature.txt'); git('commit', '-m', 'Create sample base');
   git('remote', 'add', 'origin', remote); git('push', 'origin', 'main');
   git('checkout', '-b', 'topic');
@@ -99,6 +110,346 @@ function fixture(t) {
   git('push', 'origin', 'topic');
   return { root, remote, work, git, previousHead, publish: { workspaceDir: work, repo: 'fixture/repo',
     baseBranch: 'main', branch: 'topic', previousHead, pushCommand: 'git', env } };
+}
+
+test('remediation without job evidence reports unproven scope before the remote branch moves', async t => {
+  const f = fixture(t);
+  writeFileSync(join(f.work, 'unrelated notes.txt'), 'outside the PR\n');
+  f.git('add', 'unrelated notes.txt'); f.git('commit', '-m', 'Expand remediation');
+  const failurePath = join(f.root, 'failure.json');
+  await assert.rejects(execAsync(process.execPath, [new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
+    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo, '--failure-path', failurePath],
+  { cwd: f.work, env }), error => {
+    assert.match(error.stderr, /remediation-scope-unproven: Finding evidence has no valid remediation job ID/u);
+    return true;
+  });
+  const failure = JSON.parse(readFileSync(failurePath));
+  assert.equal(failure.code, 'remediation-scope-unproven');
+  assert.equal(failure.followUps, undefined);
+  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
+});
+
+test('job evidence distinguishes missing or mismatched records from a review with no paths', t => {
+  const f = fixture(t);
+  const job = { jobId: 'fixture-job', repo: f.publish.repo, prNumber: 1, status: 'in_progress',
+    revisionRef: f.previousHead, reviewBody: '## Blocking Issues\n- None.' };
+  const args = { rootDir: f.root, jobId: job.jobId, repo: job.repo, prNumber: job.prNumber,
+    previousHead: job.revisionRef };
+  const dir = join(f.root, 'data', 'follow-up-jobs', 'in-progress');
+  mkdirSync(dir, { recursive: true });
+  assert.throws(() => readRemediationJobFindingPaths(args), { code: 'remediation-scope-unproven' });
+  const path = join(dir, `${job.jobId}.json`);
+  writeFileSync(path, '{');
+  assert.throws(() => readRemediationJobFindingPaths(args), { code: 'remediation-scope-unproven' });
+  for (const change of [{ status: 'pending' }, { repo: 'fixture/other' }, { prNumber: 2 },
+    { revisionRef: 'a'.repeat(40) }, { reviewBody: null }]) {
+    writeFileSync(path, JSON.stringify({ ...job, ...change }));
+    assert.throws(() => readRemediationJobFindingPaths(args), { code: 'remediation-scope-unproven' });
+  }
+  writeFileSync(path, JSON.stringify(job));
+  assert.deepEqual(readRemediationJobFindingPaths(args), []);
+  rmSync(path);
+  mkdirSync(path);
+  assert.throws(() => readRemediationJobFindingPaths(args), error => {
+    assert.equal(error.code, 'remediation-scope-unproven');
+    assert.equal(error.cause.code, 'EISDIR');
+    assert.match(error.message, /unreadable \(EISDIR\)$/u);
+    return true;
+  });
+});
+
+test('finding paths accept multiple citations and exclude prose properties and workflows', () => {
+  const body = `## Blocking Issues
+- **Missing fixture**
+  - **File:** src/first.mjs:12–17 and src/second.mjs; \`test/path with spaces.txt\`, .github/workflows/ci.yml, .github/actions/example/action.yml and .github/CODEOWNERS
+  - **Problem:** Fixture coverage is missing.
+  - **Recommended fix:** Use \`error.code\` in \`sample-test.txt\` and edit \`test/fixtures/README\`, \`.github/workflows/test.yml\`, \`.GITHUB/actions/example/action.yml\`, \`.github/dependabot.yml\` and \`https://fixture.invalid/a.txt\`.
+`;
+  assert.deepEqual(findingNamedPaths(body),
+    ['src/first.mjs', 'src/second.mjs', 'test/path with spaces.txt', 'sample-test.txt', 'test/fixtures/README']);
+});
+
+test('a governing doc cited only in Problem can be remediated', async t => {
+  const f = fixture(t);
+  mkdirSync(join(f.work, 'docs'));
+  writeFileSync(join(f.work, 'docs/SPEC-fixture.md'), 'Corrected contract.\n');
+  f.git('add', 'docs/SPEC-fixture.md'); f.git('commit', '-m', 'Close cited spec drift');
+  const body = `## Non-blocking issues
+- **Spec not touched**
+  - **File:** \`feature.txt\`
+  - **Problem:** Behavior changed but \`docs/SPEC-fixture.md\` was not touched; \`error.code\` is unrelated.
+  - **Recommended fix:** Bring the governing doc along.
+`;
+  assert.deepEqual(findingNamedPaths(body), ['feature.txt', 'docs/SPEC-fixture.md']);
+  const result = await publishRemediation({ ...f.publish, readFindingPaths: () => findingNamedPaths(body) });
+  assert.equal(result.headSha, f.git('rev-parse', 'HEAD'));
+});
+
+test('literal shipped spec-drift templates grant an unbackticked governing doc', async t => {
+  const f = fixture(t);
+  mkdirSync(join(f.work, 'docs'));
+  writeFileSync(join(f.work, 'docs/SPEC-fixture.md'), 'Corrected contract.\n');
+  f.git('add', 'docs/SPEC-fixture.md'); f.git('commit', '-m', 'Close template spec drift');
+  let body;
+  for (const stage of ['first', 'middle', 'last']) {
+    const prompt = readFileSync(new URL(`../prompts/code-pr/reviewer.${stage}.md`, import.meta.url), 'utf8');
+    const template = prompt.match(/Contract changed without spec update\. The diff modifies[^\n]+/u)?.[0];
+    assert.ok(template, stage);
+    const problem = template.replace('{thing}', 'behavior').replace('{path}', 'feature.txt')
+      .replace('{specPath}', 'docs/SPEC-fixture.md');
+    body = `## Blocking issues
+- **Contract changed without spec update**
+  - **File:** feature.txt
+  - **Problem:** ${problem}
+  - **Recommended fix:** Update the governing spec.
+`;
+    assert.deepEqual(findingNamedPaths(body), ['feature.txt', 'docs/SPEC-fixture.md'], stage);
+    for (const disallowed of ['.github/workflows/ci.yml', '../outside.md', 'error.code', 'https://fixture.invalid/spec.md']) {
+      assert.deepEqual(findingNamedPaths(body.replace('docs/SPEC-fixture.md', disallowed)), ['feature.txt']);
+    }
+  }
+  assert.equal((await publishRemediation({ ...f.publish, readFindingPaths: () => findingNamedPaths(body) })).published, true);
+});
+
+test('remediation publishes a new path named by its recorded review finding', async t => {
+  const f = fixture(t);
+  const reviewBody = `## Adversarial Review
+Verdict: Request changes
+
+## Blocking Issues
+- **Missing fixture**
+  - **File:** \`sample-test.txt\`
+  - **Lines:** 1
+  - **Problem:** The sample case has no fixture.
+  - **Why it matters:** The regression goes undetected.
+  - **Recommended fix:** Add the missing fixture.
+`;
+  const at = new Date().toISOString();
+  createFollowUpJob({ rootDir: f.root, repo: 'fixture/repo', prNumber: 1,
+    revisionRef: f.previousHead, branch: 'topic', baseBranch: 'main',
+    reviewBody, reviewerModel: 'claude', reviewPostedAt: at });
+  const { job } = claimNextFollowUpJob({ rootDir: f.root, claimedAt: at });
+  writeFileSync(join(f.work, 'sample-test.txt'), 'synthetic regression fixture\n');
+  f.git('add', 'sample-test.txt'); f.git('commit', '-m', 'Add cited fixture');
+  const result = await publishRemediation({ ...f.publish, readFindingPaths: () => readRemediationJobFindingPaths({
+    rootDir: f.root, jobId: job.jobId, repo: job.repo, prNumber: job.prNumber, previousHead: f.previousHead,
+  }) });
+  assert.equal(result.headSha, f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0]);
+});
+
+test('native scope companion accepts REST and GraphQL findings from the applicable review head', t => {
+  const f = fixture(t);
+  writeFileSync(join(f.work, 'sample-test.txt'), 'synthetic regression fixture\n');
+  f.git('add', 'sample-test.txt'); f.git('commit', '-m', 'Add cited fixture');
+  const base = f.git('rev-parse', 'main');
+  const candidate = f.git('rev-parse', 'HEAD');
+  const body = `## Blocking Issues
+- **Missing fixture**
+  - **File:** \`sample-test.txt\`
+  - **Problem:** A fixture is missing.
+  - **Recommended fix:** Add the fixture.
+`;
+  const review = { author: { login: 'lacey-claude-reviewer' }, commit: { oid: f.previousHead },
+    state: 'CHANGES_REQUESTED', body };
+  const emptyApproval = { ...review, author: { login: 'gemini-reviewer-lacey' }, state: 'APPROVED', body: null };
+  const check = (input, baseSha = base) => spawnSync(process.execPath, [
+    new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname, baseSha, f.previousHead, candidate,
+  ], { cwd: f.work, env, input, encoding: 'utf8' });
+  const prior = { ...review, commit: { oid: base } };
+  const rest = { user: { login: 'lacey-claude-reviewer' }, commit_id: f.previousHead,
+    state: review.state, body };
+  for (const reviews of [[], [emptyApproval], [{ ...review, commit: { oid: candidate } }],
+    [review, { ...review, state: 'DISMISSED' }],
+    [prior, emptyApproval],
+    [{ ...review, author: { login: 'unrelated-fixture' } }]]) {
+    const result = check(JSON.stringify(reviews));
+    assert.equal(result.status, 3, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-scope-exceeded', followUps: ['sample-test.txt'] });
+  }
+  for (const reviews of [[emptyApproval, review], [rest], [prior], [{ ...rest, commit_id: base }]]) {
+    const accepted = check(JSON.stringify(reviews));
+    assert.equal(accepted.status, 0, accepted.stderr);
+  }
+  assert.deepEqual([null, undefined, body].flatMap(findingNamedPaths), ['sample-test.txt']);
+  for (const [input, baseSha, cause] of [
+    ['{"fixture-secret"', base, 'invalid-review-json'],
+    ['{}', base, 'invalid-review-evidence'],
+    ['[]', 'fixture-secret', 'invalid-commit-identity'],
+    ['[]', 'f'.repeat(40), 'git exit 128'],
+    [JSON.stringify([{ ...rest, commit_id: 'f'.repeat(40) }]), base, 'git exit 128'],
+  ]) {
+    const result = check(input, baseSha);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stderr, `remediation-scope-unproven: unable to verify remediation scope inputs (${cause})\n`);
+  }
+});
+
+test('publication outcome renders refused paths alongside worker follow-ups', () => {
+  for (const followUps of [[], ['outside.txt', 'deferred.txt']]) {
+    const comment = buildRemediationOutcomeCommentBody({
+      action: 'failed',
+      job: { jobId: 'fixture' },
+      reply: { followUps },
+      failure: { code: 'remediation-scope-exceeded', followUps: ['outside.txt'] },
+    });
+    assert.match(comment, /^## Follow-ups\n\n- outside\.txt$/mu);
+    assert.equal([...comment.matchAll(/^- outside\.txt$/gmu)].length, 1);
+    if (followUps.length) assert.match(comment, /^- deferred\.txt$/mu);
+  }
+});
+
+test('remediation publishes in-scope edits with root and nested change fragments and a generated index', async t => {
+  const f = fixture(t, { changeFragments: true });
+  writeFileSync(join(f.work, 'feature.txt'), 'corrected feature\n');
+  writeFileSync(join(f.work, 'changes/ROOT-01.md'), 'Explain the root fragment.\n');
+  writeFileSync(join(f.work, 'docs/changes/SAMPLE-01.md'), 'Explain the correction.\n');
+  writeFileSync(join(f.work, 'docs/INDEX.md'), '# Generated fixture index\n\n- changes/SAMPLE-01.md\n');
+  f.git('add', 'feature.txt', 'changes/ROOT-01.md', 'docs/changes/SAMPLE-01.md', 'docs/INDEX.md');
+  f.git('commit', '-m', 'Fix and document sample feature');
+  const result = await publishRemediation(f.publish);
+  assert.equal(result.headSha, f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0]);
+});
+
+test('a docs index edit without an allowed docs input is refused', async t => {
+  const f = fixture(t, { changeFragments: true });
+  writeFileSync(join(f.work, 'feature.txt'), 'corrected feature\n');
+  writeFileSync(join(f.work, 'docs/INDEX.md'), '# Unrelated index edit\n');
+  f.git('add', 'feature.txt', 'docs/INDEX.md'); f.git('commit', '-m', 'Edit an unpaired index');
+  await assert.rejects(publishRemediation(f.publish), {
+    code: 'remediation-scope-exceeded', followUps: ['docs/INDEX.md'],
+  });
+  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
+});
+
+test('later remediation can update a paired change fragment and its generated index', async t => {
+  const f = fixture(t, { changeFragments: true });
+  const fragment = 'docs/changes/SAMPLE-01.md';
+  const index = 'docs/INDEX.md';
+  writeFileSync(join(f.work, fragment), 'Initial change note.\n');
+  writeFileSync(join(f.work, index), '# Initial index\n');
+  f.git('add', fragment, index); f.git('commit', '-m', 'Publish initial companions');
+  const { headSha } = await publishRemediation(f.publish);
+  writeFileSync(join(f.work, index), '# Regenerated index\n');
+  f.git('add', index); f.git('commit', '-m', 'Regenerate the existing index');
+  assert.equal((await publishRemediation({ ...f.publish, expectedRemoteSha: headSha })).published, true);
+  const previous = f.git('rev-parse', 'HEAD');
+  writeFileSync(join(f.work, fragment), 'Corrected change note.\n');
+  f.git('add', fragment); f.git('commit', '-m', 'Fix the existing fragment');
+  assert.equal((await publishRemediation({ ...f.publish, expectedRemoteSha: previous })).published, true);
+});
+
+test('a context-shifting rebase preserves prior transient edits but cannot add new ones', async t => {
+  const f = fixture(t);
+  const path = 'transient.txt';
+  const baseText = 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n';
+  const write = text => writeFileSync(join(f.work, path), text);
+  const binaryPath = 'transient.bin';
+  const binary = randomBytes(128 * 1024);
+  binary[0] = 0;
+  const writeBinary = data => writeFileSync(join(f.work, binaryPath), data);
+  f.git('checkout', 'main');
+  write(baseText);
+  writeBinary(binary);
+  f.git('add', path, binaryPath); f.git('commit', '-m', 'Track the transient paths on main');
+  f.git('checkout', 'topic'); f.git('rebase', 'main');
+  write(baseText.replace('five', 'temporary edit'));
+  writeBinary(Buffer.concat([binary, Buffer.from('old transient edit')]));
+  f.git('commit', '-am', 'Edit the transient path');
+  write(baseText);
+  writeBinary(binary);
+  f.git('commit', '-am', 'Restore the transient path');
+  const originalHead = f.git('rev-parse', 'HEAD');
+  f.git('checkout', 'main');
+  const shifted = baseText.replace('three', 'new context');
+  write(shifted);
+  f.git('commit', '-am', 'Shift the surrounding context');
+  const base = f.git('rev-parse', 'HEAD');
+  f.git('checkout', 'topic'); f.git('rebase', 'main');
+  const candidate = f.git('rev-parse', 'HEAD');
+  assert.match(f.git('log', '--right-only', '--cherry-pick', '--format=', '--name-only',
+    `${originalHead}...${candidate}`, '--not', base), /transient\.txt/u);
+  const calls = [];
+  const check = head => validateRemediationScope({ git: args => {
+    calls.push(args);
+    const output = f.git(...args);
+    if (args.includes('--patch')) assert.ok(output.length < 4096, 'binary scope evidence stays bounded');
+    return output;
+  }, base, originalHead, candidate: head });
+  await check(candidate);
+  const baseCalls = calls.filter(args => args[0] === 'merge-base');
+  assert.equal(baseCalls.length, 2, 'each distinct history base is read once across all transient paths');
+  writeBinary(Buffer.concat([binary, Buffer.from('different transient edit')]));
+  f.git('commit', '-am', 'Change the binary transient edit');
+  writeBinary(binary);
+  f.git('commit', '-am', 'Restore the binary again');
+  await assert.rejects(check(f.git('rev-parse', 'HEAD')), {
+    code: 'remediation-scope-exceeded', followUps: [binaryPath],
+  });
+  f.git('reset', '--hard', candidate);
+  write(shifted.replace('five', 'new unrelated transient edit'));
+  f.git('commit', '-am', 'Add an unrelated transient edit');
+  write(shifted);
+  f.git('commit', '-am', 'Restore the transient path again');
+  await assert.rejects(check(f.git('rev-parse', 'HEAD')), {
+    code: 'remediation-scope-exceeded', followUps: [path],
+  });
+});
+
+test('remediation distinguishes unrelated outgoing commits from inherited base paths', async t => {
+  const f = fixture(t);
+  f.git('checkout', 'main');
+  writeFileSync(join(f.work, 'upstream.txt'), 'inherited from base\n');
+  f.git('add', 'upstream.txt'); f.git('commit', '-m', 'Advance base'); f.git('push', 'origin', 'main');
+  f.git('checkout', 'topic'); f.git('rebase', 'main');
+  writeFileSync(join(f.work, 'transient.txt'), 'removed again in the next commit\n');
+  f.git('add', 'transient.txt'); f.git('commit', '-m', 'Add unrelated file');
+  f.git('rm', 'transient.txt'); f.git('commit', '-m', 'Remove unrelated file');
+  await assert.rejects(publishRemediation(f.publish), { code: 'remediation-scope-exceeded', followUps: ['transient.txt'] });
+  f.git('reset', '--hard', 'HEAD~2');
+  assert.equal((await publishRemediation(f.publish)).published, true);
+});
+
+for (const movement of ['none', 'before advertisement', 'during fetch']) {
+  test(`publisher fetches a missing lease by branch and checks exact head (${movement})`, async t => {
+    const f = fixture(t);
+    const peer = join(f.root, 'peer');
+    f.git('clone', '--branch', 'topic', f.remote, peer);
+    const advance = subject => {
+      f.git('-C', peer, 'commit', '--allow-empty', '-m', subject);
+      f.git('-C', peer, 'push', 'origin', 'topic');
+      return f.git('-C', peer, 'rev-parse', 'HEAD');
+    };
+    const expectedRemoteSha = advance('First peer commit');
+    let liveHead = expectedRemoteSha;
+    if (movement === 'before advertisement') liveHead = advance('Second peer commit');
+    assert.throws(() => f.git('cat-file', '-e', `${expectedRemoteSha}^{commit}`));
+
+    writeFileSync(join(f.work, 'feature.txt'), 'corrected feature\n');
+    f.git('commit', '-am', 'Remediate feature');
+    const candidate = f.git('rev-parse', 'HEAD');
+    const remoteRef = 'refs/heads/topic';
+    const fetchTimeouts = [];
+    const result = publishRemediation({ ...f.publish, expectedRemoteSha,
+      execFileImpl: async (command, args, options) => {
+        const subcommand = args.find(arg => ['fetch', 'push'].includes(arg));
+        if (subcommand === 'fetch' && !args.at(-1).includes('refs/remotes/origin/main')) {
+          assert.equal(args.at(-1), remoteRef);
+          fetchTimeouts.push(options.timeout);
+          if (movement === 'none' && fetchTimeouts.length === 1) {
+            throw Object.assign(new Error('TLS handshake timed out'), { code: 'ETIMEDOUT' });
+          }
+          if (movement === 'during fetch') liveHead = advance('Second peer commit');
+        }
+        if (subcommand === 'push') assert.equal(movement, 'none');
+        return execAsync(command, args, options);
+      } });
+    if (movement === 'none') {
+      assert.equal((await result).headSha, candidate);
+      assert.equal(fetchTimeouts.length, 2);
+      assert.ok(fetchTimeouts[1] < fetchTimeouts[0], 'retry must use the remaining fetch budget');
+    } else await assert.rejects(result, { code: 'remediation-publication-stale-lease' });
+    assert.equal(f.git('ls-remote', 'origin', remoteRef).split('\t')[0], movement === 'none' ? candidate : liveHead);
+  });
 }
 
 for (const scenario of ['success', 'false-success', 'fast-check-red', 'auth-refused',
@@ -231,7 +582,8 @@ for (const unrelatedFile of [false, true]) {
     await assert.rejects(publishRemediation({ ...f.publish, execFileImpl: async (cmd, args, opts) => {
       if (args.includes('push')) pushCalls++;
       return execAsync(cmd, args, opts);
-    } }), { code: 'remediation-empties-pr-diff' });
+    } }), unrelatedFile ? { code: 'remediation-scope-exceeded', followUps: ['notes.txt'] }
+      : { code: 'remediation-empties-pr-diff' });
     assert.equal(pushCalls, 0);
     assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
   });
@@ -396,6 +748,7 @@ test('REMLABEL-01: publisher refreshes a stale base before refusing restoration'
 
 for (const [refusalCode, manual] of [
   ['remediation-empties-pr-diff', false],
+  ['remediation-scope-exceeded', false],
   ['remediation-owner-auth-hold', false],
   ['remediation-empties-pr-diff', true],
 ]) test(`${refusalCode} (manual: ${manual}): publisher artifact settles the round without requesting review`, async t => {
@@ -423,8 +776,11 @@ for (const [refusalCode, manual] of [
   const replyPath = join(process.env.ADV_REPLIES_ROOT, claimed.job.jobId, 'remediation-reply.json');
   mkdirSync(join(process.env.ADV_REPLIES_ROOT, claimed.job.jobId), { recursive: true });
   const ownerHold = refusalCode === 'remediation-owner-auth-hold';
+  const scopeRefusal = refusalCode === 'remediation-scope-exceeded';
   const localCommit = 'b'.repeat(40);
   writeFileSync(`${replyPath}.publication-failure.json`, JSON.stringify({ code: refusalCode, previousHead: head,
+    ...(scopeRefusal && { localCommit, repo: claimed.job.repo, prNumber: 1, jobId: claimed.job.jobId,
+      expectedRemoteSha: head, refusedAt: '2026-10-16T12:02:00Z', followUps: ['outside.txt'] }),
     ...(ownerHold && { localCommit, owner: 'sample', capability: 'contents:write (codex)', reason: 'missing owner route' }) }));
   const outputPath = join(artifactDir, 'last-message.md');
   writeFileSync(outputPath, 'Publication refused.');
@@ -449,6 +805,7 @@ for (const [refusalCode, manual] of [
     assert.equal(result.job.unpublishedWork.workspaceDir, workspaceDir);
   } else {
     assert.equal(result.job.failure.code, refusalCode);
+    if (scopeRefusal) assert.deepEqual(result.job.failure.followUps, ['outside.txt']);
   }
   assert.equal(reviews, 0);
   assert.equal(JSON.parse(readFileSync(result.jobPath)).status, result.action);
@@ -913,10 +1270,14 @@ test('LAC-2283: publisher exposes failing fixture names and redacts credentials'
   writeFileSync(join(f.work, 'src/load-aware-timeout.mjs'), '// fixture trigger\n');
   writeFileSync(join(f.work, 'test/run-tests.mjs'),
     "console.error('fixture assertion failed ghp_123456789012345678901234567890'); process.exit(1);\n");
-  f.git('add', '.'); f.git('commit', '-m', 'Trigger failing offline publication fixture');
+  f.git('add', '.'); f.git('commit', '-m', 'Introduce the failing offline publication fixture');
+  const originalHead = f.git('rev-parse', 'HEAD');
+  f.git('push', 'origin', 'topic');
+  writeFileSync(join(f.work, 'src/load-aware-timeout.mjs'), '// attempt to fix fixture trigger\n');
+  f.git('add', 'src/load-aware-timeout.mjs'); f.git('commit', '-m', 'Trigger failing offline publication fixture');
   const failurePath = join(f.root, 'failure.json');
   await assert.rejects(execAsync(process.execPath, [new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
-    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo, '--failure-path', failurePath],
+    '--base-branch', 'main', '--branch', 'topic', '--previous-head', originalHead, '--repo', f.publish.repo, '--failure-path', failurePath],
   { cwd: f.work, env }), error => {
     assert.match(error.stderr, /remediation-publication-check-failed/);
     assert.match(error.stderr, /test\/finalization-simulator.test.mjs/);

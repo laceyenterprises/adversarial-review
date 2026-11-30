@@ -1,0 +1,144 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from './kernel/review-findings.mjs';
+import { amaReviewerFamilyForLogin } from './ama/reviewer-authority.mjs';
+
+export const REMEDIATION_SCOPE_EXCEEDED = 'remediation-scope-exceeded';
+export const REMEDIATION_SCOPE_UNPROVEN = 'remediation-scope-unproven';
+
+const scopeUnproven = (reason, cause) => Object.assign(new Error(reason, { cause }), { code: REMEDIATION_SCOPE_UNPROVEN });
+
+const paths = output => output.split('\0').filter(Boolean);
+const diff = (git, before, after) => git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', before, after]);
+
+export function findingNamedPaths(body) {
+  const findings = [...(parseBlockingFindingsSection(body) ?? []), ...(parseNonBlockingFindingsSection(body) ?? [])];
+  const normalize = path => path.trim().replace(/:\d+(?:[-–]\d+)?$/u, '').replace(/^\.\//u, '');
+  const plausibleProsePath = path => /^[\w.@+-]+(?:\/[\w.@+-]+)+$/u.test(path)
+    || /^[\w.+-]+\.(?:[cm]?[jt]sx?|py|rb|rs|go|java|kt|swift|c|cc|cpp|h|hpp|sh|bash|fish|ps1|sql|vue|svelte|css|scss|html|svg|md|mdx|rst|txt|jsonc?|ya?ml|toml|ini|xml|csv|lock)$/iu.test(path);
+  return findings.flatMap(({ file, problem, recommendedFix }) => {
+    const explicit = [...String(file ?? '').matchAll(/`([^`\r\n]+)`|([^`,;\r\n]+)/gu)]
+      .flatMap(([, quoted, unquoted]) => quoted !== undefined ? [normalize(quoted)]
+        : unquoted.split(/\s+and\s+/iu).map(normalize).filter(plausibleProsePath));
+    const proposed = [...`${problem ?? ''}\n${recommendedFix ?? ''}`.matchAll(/`([^`\s]+)`/gu)]
+      .map(([, token]) => normalize(token)).filter(plausibleProsePath);
+    // The shipped spec-drift template names the governing doc without backticks.
+    const specDrift = [...String(problem ?? '').matchAll(/Contract changed without spec update\. The diff modifies .+? in \S+, but (\S+) was not touched\./gu)]
+      .map(([, token]) => normalize(token)).filter(plausibleProsePath);
+    return [...explicit, ...proposed, ...specDrift].filter(path => path && !/^\.github\//iu.test(path)
+      && !/[\r\n\0]/u.test(path) && path.split('/').every(part => !['', '.', '..'].includes(part)));
+  });
+}
+
+// REST and GraphQL both provide reviews in submission order. A dismissal
+// supersedes the older body from its family without granting any paths.
+export function latestReviewerFindingPaths(reviews, reviewedHead) {
+  const latestByFamily = new Map();
+  for (const review of reviews) {
+    const family = amaReviewerFamilyForLogin(review?.user?.login ?? review?.author?.login);
+    if (family && (review.commit_id ?? review.commit?.oid) === reviewedHead
+      && ['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) {
+      latestByFamily.set(family, review);
+    }
+  }
+  return [...latestByFamily.values()].filter(review => review.state !== 'DISMISSED')
+    .flatMap(review => findingNamedPaths(review.body));
+}
+
+// Use the job's captured review, never a path list from the remediation reply.
+export function readRemediationJobFindingPaths({ rootDir, jobId, repo, prNumber, previousHead }) {
+  if (!/^[a-zA-Z0-9_.-]+$/u.test(jobId ?? '')) throw scopeUnproven('Finding evidence has no valid remediation job ID');
+  let job;
+  try { job = JSON.parse(readFileSync(join(rootDir, 'data', 'follow-up-jobs', 'in-progress', `${jobId}.json`), 'utf8')); }
+  catch (error) {
+    const reason = error.code === 'ENOENT' ? 'In-progress remediation job is missing'
+      : error instanceof SyntaxError ? 'In-progress remediation job is malformed'
+        : `In-progress remediation job is unreadable${/^E[A-Z0-9]+$/u.test(error.code ?? '') ? ` (${error.code})` : ''}`;
+    throw scopeUnproven(reason, error);
+  }
+  if (job?.jobId !== jobId || job.status !== 'in_progress' || job.repo !== repo
+    || Number(job.prNumber) !== Number(prNumber) || typeof job.revisionRef !== 'string'
+    || job.revisionRef.toLowerCase() !== previousHead?.toLowerCase()
+    || typeof job.reviewBody !== 'string' || !job.reviewBody.trim()) {
+    throw scopeUnproven('In-progress job does not supply matching review evidence');
+  }
+  return findingNamedPaths(job.reviewBody);
+}
+
+const generatedPairs = new Map([
+  ['docs/data-model/catalog.json', /^docs\/data-model\/catalog\.d\//u],
+  ['docs/architecture/STATE-MACHINES.md', /(?:^|\/)state-machines\.json$/u],
+  ['docs/INDEX.md', /^docs\/(?!INDEX\.md$)/u],
+  ['projects/INDEX.md', /^projects\/(?!INDEX\.md$)/u],
+]);
+
+export async function validateRemediationScope({ git, base, originalHead, previous = originalHead, candidate,
+  originalPaths, candidatePaths, readFindingPaths = () => [] }) {
+  if (previous === candidate) return;
+  const bases = new Map();
+  const baseAt = head => {
+    if (!bases.has(head)) bases.set(head, Promise.resolve(git(['merge-base', base, head])).then(output => output.trim()));
+    return bases.get(head);
+  };
+  const prPathsAt = async head => paths(await diff(git, await baseAt(head), head));
+  const allowed = new Set(originalPaths ?? await prPathsAt(originalHead));
+  const previousPaths = previous === originalHead ? allowed : new Set(await prPathsAt(previous));
+  const prPaths = new Set([...previousPaths, ...(candidatePaths ?? await prPathsAt(candidate))]);
+  // Endpoints alone miss paths edited and restored in the outgoing history.
+  const changedPaths = new Set(paths(await diff(git, previous, candidate)).filter(path => prPaths.has(path)));
+  const outgoingPaths = new Set(paths(await git(['log', '--right-only', '--cherry-pick', '--diff-merges=combined',
+    '--format=', '--name-only', '--no-renames', '-z', `${previous}...${candidate}`, '--not', base])));
+  // Whole-commit patch IDs can change when a rebase shifts surrounding lines.
+  // Omit a transient path only when its ordered edits match the prior history.
+  const transientPatch = async (range, path) => (await git(['--literal-pathspecs', 'log', '--full-history',
+    '--reverse', '--format=', '--patch', '--unified=0', '--full-index', '--no-color', '--no-renames',
+    '--no-ext-diff', '--no-textconv', '--diff-merges=combined', range, '--', path]))
+    // Binary summaries need their blob identities; text edits can shift on rebase.
+    .replace(/^index [a-f0-9]+\.\.[a-f0-9]+(?: \d+)?\n(?!Binary files )/gmu, '')
+    .replace(/^@@ -\d+(,\d+)? \+\d+(,\d+)? @@.*$/gmu, '@@ -$1 +$2 @@');
+  for (const path of outgoingPaths) {
+    if (!prPaths.has(path)) {
+      const oldPatch = await transientPatch(`${await baseAt(previous)}..${previous}`, path);
+      if (oldPatch && oldPatch === await transientPatch(`${await baseAt(candidate)}..${candidate}`, path)) continue;
+    }
+    changedPaths.add(path);
+  }
+  const changed = [...changedPaths].sort();
+  const outsideDiff = changed.filter(path => !allowed.has(path));
+  if (!outsideDiff.length) return;
+  const tree = (ref, path) => git(['ls-tree', ref, '--', `:(literal)${path}`]);
+  const regular = async (ref, path) => /^100644 blob /u.test(await tree(ref, path));
+  const pairedFragment = async (path, head) => {
+    const fragment = /^((?:.+\/)?changes)\/[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\.md$/u.exec(path);
+    return fragment && fragment[1] !== 'src/changes' && /^040000 tree /u.test(await tree(base, fragment[1]))
+      && !await tree(originalHead, path) && !await tree(base, path) && await regular(head, path);
+  };
+  for (const path of outsideDiff) {
+    if (await pairedFragment(path, candidate)) allowed.add(path);
+  }
+  const generated = async path => {
+    const source = generatedPairs.get(path);
+    if (!source || !await regular(base, path) || !await regular(candidate, path)) return false;
+    if (changed.some(input => allowed.has(input) && source.test(input))) return true;
+    if (previous !== originalHead && previousPaths.has(path)) {
+      for (const input of previousPaths) {
+        if (source.test(input) && (allowed.has(input) || await pairedFragment(input, previous))) return true;
+      }
+    }
+    return false;
+  };
+  const unresolved = [];
+  for (const path of outsideDiff) {
+    if (!allowed.has(path) && !await generated(path)) unresolved.push(path);
+  }
+  if (!unresolved.length) return;
+  for (const path of await readFindingPaths()) allowed.add(path);
+  const followUps = [];
+  for (const path of unresolved) {
+    if (!allowed.has(path) && !await generated(path)) followUps.push(path);
+  }
+  if (followUps.length) {
+    throw Object.assign(new Error(`Out-of-scope remediation paths: ${followUps.map(path => JSON.stringify(path)).join(', ')}`),
+      { code: REMEDIATION_SCOPE_EXCEEDED, followUps });
+  }
+}

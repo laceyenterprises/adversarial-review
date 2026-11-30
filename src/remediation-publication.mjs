@@ -8,6 +8,7 @@ import { spawnCapturedProcessGroup } from './process-group-spawn.mjs';
 import { fetchPRBranchMetadata, isWorkspaceAccessFailure, isWorkspaceAuthFailure,
   runWorkspaceNetworkCommandWithTransientRetry } from './remediation-git-pr-io.mjs';
 import { checkRemediationPublication } from './remediation-publication-checks.mjs';
+import { REMEDIATION_SCOPE_EXCEEDED, validateRemediationScope } from './remediation-scope.mjs';
 import { credentialBrokerReady, credentialRefreshUnavailable, credentialRefreshNeedsBrokerEvidence,
   CREDENTIAL_REFRESH_UNAVAILABLE } from './remediation-credential-broker.mjs';
 import { OWNER_AUTH_HOLD, ownerAuthHold, remediationOwner, selectRemediationReadRoute, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
@@ -38,6 +39,7 @@ const REFUSAL_FINDINGS = new Map([
   [PUBLICATION_STALE_LEASE, 'The guarded publisher lease did not match the remote PR head.'],
   ['remediation-empties-pr-diff', 'The guarded publisher refused to empty the PR diff or restore every originally changed file to base.'],
   ['public-identity-refused', 'The guarded publisher found an outgoing commit without configured bot attribution.'],
+  [REMEDIATION_SCOPE_EXCEEDED, 'The guarded publisher refused edits outside the remediation scope.'],
   ['remediation-publication-head-moved', 'The local head moved during guarded publication validation.'],
 ]);
 
@@ -75,7 +77,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   // Offline fixtures can inject command results. Production callers use the managed runner.
   execFileImpl = (command, args, options) => runRemediationPublicationCommand(command, args, { ...options, signal }),
   pushCommand, pushTimeoutMs, env = process.env, credentialBrokerReadyImpl = credentialBrokerReady,
-  workerClass, reviewerRole, reviewerModel, requiresWorkflowPush = false, expectedCandidate,
+  workerClass, reviewerRole, reviewerModel, requiresWorkflowPush = false, expectedCandidate, readFindingPaths,
   ownerTokens, selectReadRoute = selectRemediationReadRoute, selectPushRoute = selectRemediationPushRoute } = {}) {
   if (typeof previousHead === 'string') previousHead = previousHead.toLowerCase();
   if (typeof expectedRemoteSha === 'string') expectedRemoteSha = expectedRemoteSha.toLowerCase();
@@ -113,6 +115,9 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   branch = branch.trim();
   await git(['check-ref-format', `refs/heads/${baseBranch}`]);
   await git(['check-ref-format', `refs/heads/${branch}`]);
+  const remoteRef = `refs/heads/${branch}`;
+  const staleLease = () => Object.assign(new Error('The guarded publisher lease did not match the remote PR head.'),
+    { code: PUBLICATION_STALE_LEASE });
   const readRemoteUrl = ownerReadRoute?.url ?? 'origin';
   const gitRead = (args, maxBuffer, boundRetries = false) => {
     const timeout = loadAwareTimeoutMs(30_000);
@@ -130,6 +135,20 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
     await gitRead(['fetch', '--no-recurse-submodules', '--no-tags', readRemoteUrl,
       `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`], 16 * 1024 * 1024);
   } catch (error) { throw publicationAuthError(error); }
+  if (expectedRemoteSha !== previousHead) {
+    try { await git(['cat-file', '-e', `${expectedRemoteSha}^{commit}`]); }
+    catch {
+      let advertised;
+      try {
+        ({ stdout: advertised } = await gitRead(['ls-remote', '--refs', readRemoteUrl, remoteRef], 1024 * 1024, true));
+      } catch (error) { throw publicationAuthError(error); }
+      if (!advertised.split(/\r?\n/u).includes(`${expectedRemoteSha}\t${remoteRef}`)) throw staleLease();
+      try {
+        await gitRead(['fetch', '--no-recurse-submodules', '--no-tags', '--refmap=', readRemoteUrl, remoteRef], 16 * 1024 * 1024, true);
+      } catch (error) { throw publicationAuthError(error); }
+      if (await git(['rev-parse', '--verify', 'FETCH_HEAD^{commit}']) !== expectedRemoteSha) throw staleLease();
+    }
+  }
   const base = await git(['rev-parse', '--verify', `refs/remotes/origin/${baseBranch}^{commit}`]);
   try {
     await assertPublicPushIdentity({ repo, head: candidate, previousHead: expectedRemoteSha, base, git });
@@ -148,11 +167,13 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   // Refuse both an empty endpoint tree and an empty GitHub (merge-base) diff.
   const prAnchor = await git(['merge-base', base, candidate]);
   const prDiff = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', prAnchor, candidate]);
+  const changedPaths = prDiff.split('\0').filter(Boolean);
+  await validateRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
+    candidate, originalPaths: paths, candidatePaths: changedPaths, readFindingPaths });
   if (!remaining || !prDiff || (paths.length && !originalRemaining)) {
     throw Object.assign(new Error('Remediation publication refused: the result empties the PR diff or restores every originally changed file to base. The previous remote head is retained.'),
       { code: 'remediation-empties-pr-diff', previousHead, candidate });
   }
-  const changedPaths = prDiff.split('\0').filter(Boolean);
   const outgoingWorkflowPaths = routed ? await git(['log', '--format=', '--name-only', '--no-renames', '-z',
     `${expectedRemoteSha}..${candidate}`, '--', '.github/workflows/']) : '';
   await checkRemediationPublication({ workspaceDir, candidate, paths: changedPaths, git, execFileImpl, env });
@@ -164,7 +185,6 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const credentialUnavailable = () => Object.assign(
     new Error('Credential broker refresh unavailable; local commit retained for publication recovery.'),
     { code: CREDENTIAL_REFRESH_UNAVAILABLE, candidate, previousHead });
-  const remoteRef = `refs/heads/${branch}`;
   const unconfirmedPush = (message, cause) => Object.assign(new Error(message, { cause }),
     { code: 'remediation-publication-unproven' });
   const command = pushCommand ?? defaultPushCommand(env);
@@ -220,13 +240,13 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
     pushRoute = nextRoute;
     return true;
   };
-  const staleLease = () => /\[rejected\][^\n]*\(stale info\)/iu.test(String(pushError?.stderr || ''));
+  const pushStaleLease = () => /\[rejected\][^\n]*\(stale info\)/iu.test(String(pushError?.stderr || ''));
 
   try {
     try { await attemptPush(); }
     catch (error) {
       const cannotRetry = error.budgetDeferred || error.code === 'remediation-publication-unproven'
-        || staleLease()
+        || pushStaleLease()
         || credentialRefreshUnavailable(error) || credentialRefreshNeedsBrokerEvidence(error)
         || diagnostic?.authRefusal !== 'authentication' || diagnostic.credentialRetried;
       if (cannotRetry) throw error;
@@ -238,7 +258,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
     }
   } catch (error) {
     const withDiagnostic = refusal => Object.assign(refusal, { pushDiagnostic: diagnostic });
-    if (error.code !== 'remediation-publication-unproven' && staleLease()) {
+    if (error.code !== 'remediation-publication-unproven' && pushStaleLease()) {
       throw withDiagnostic(Object.assign(new Error('The guarded publisher lease did not match the remote PR head.'), { code: PUBLICATION_STALE_LEASE }));
     }
     if (!routed && (credentialRefreshUnavailable(error)

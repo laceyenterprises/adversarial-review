@@ -1,5 +1,31 @@
 ## Lease liveness and terminal closeout
 
+The Hammer and closer source publisher checks remediation paths before either
+the API or Git write. The original reviewed PR diff, cited finding paths and
+repository-paired artifacts establish the allowed set. A
+`remediation-scope-exceeded` refusal keeps the local candidate and lists the
+refused paths as follow-ups in the no-merge outcome. Ordinary Hammer records
+the existing world-fact outcome `validation-failed`, which carries no refunded
+re-drive. Finding evidence comes from the authoritative review on the
+applicable head. Dismissed reviews contribute no paths. If those changes belong in
+the PR, the authenticated interactive rescue can authorize a native PR update
+for that exact repository, PR, branch, and head. Agent OS native PR-update
+publication also checks the scope and logs refused paths as `followUps`.
+Deploy this overlay's `bin/remediation-scope-check.mjs` before that publisher.
+
+A pre-existing required-check failure outside the PR's remediation scope
+belongs to the team that owns the failing code on the base branch. Hammer keeps
+the PR open and names the check run, affected paths, and base-branch repair in
+the no-merge status. The repository operator uses the existing closure-wait
+handoff to route the repair to that team. Closure recovery rechecks the PR after
+the base fix reaches the branch and exact-head checks pass.
+
+A custody scope refusal with a durable refusal receipt stops automatic redrive.
+The controller uses the registered world-fact outcome
+`validation-failed`; the close result retains `remediation-scope-exceeded` and the
+refused paths for the publication owner. If recording that receipt fails,
+`source-publication-refused` remains retryable so custody can be settled safely.
+
 Automatic review defers an exact head owned by a live closer publication or
 merge lease, including rebased worker commits without closer trailers. Publication
 intent and exact mutation results are serialized with reviewer ownership reads;
@@ -109,8 +135,9 @@ attempts the existing guarded publisher with the exact old remote-head lease. Su
 publication must pass structural proof for the live PR head and its HQ
 destination ref before recovery clears the
 debt and uses the normal completion/re-review flow without another worker.
-Final-round completion still requires its validated reply. Otherwise the next
-bounded round retains the unpublished-work evidence.
+Final-round completion still requires its validated reply. A scope refusal
+records the refused paths with the retained commit. The next bounded round
+carries that evidence forward when budget remains.
 The publisher fetches only the superproject base, without recursive submodule
 fetches. A spent terminal execution attempt counts even when it never published: the
 shared watcher decision, hammer wake and read-only rescue budget projection

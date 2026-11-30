@@ -2,7 +2,7 @@
 import { withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { hammerNetworkCall, hammerLocalGit } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
-import { inspectHammerSource, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
+import { checkHammerRemediationScope, inspectHammerSource, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
 
 const [repo, pr] = process.argv.slice(2);
 const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toString();
@@ -34,9 +34,20 @@ try {
       .map(path => ({ path, oldMode: before.get(path)?.mode, mode: after.get(path)?.mode,
         contents: after.get(path)?.mode === '100644'
           ? hammerLocalGit(['--no-replace-objects', 'cat-file', 'blob', after.get(path).oid]).toString('base64') : undefined }));
+    let scopeFailure;
     const result = await publishHammerTree({ repo, branch, expectedHead: previousHead,
       localTree: git('rev-parse', `${localHead}^{tree}`).trim(), message: git('log', '-1', '--format=%B', localHead).trim(), changes,
-      api: (path, input) => { if (input) beginMutation(); return api(path, input); } });
+      api: async (path, input) => {
+        if (input) {
+          // A fallback never writes here; its Git publisher owns the scope check.
+          try { await checkHammerRemediationScope(source, localHead); }
+          catch (error) { scopeFailure = error; throw error; }
+          beginMutation();
+        }
+        return api(path, input);
+      } });
+    // Keep the scope diagnostic rather than the API transport's generic refusal.
+    if (scopeFailure) throw scopeFailure;
     return result.route === 'git-fallback' ? { ...result, ...fallback } : result;
   });
   if (result.route === 'published') {
@@ -52,5 +63,6 @@ try {
 } catch (error) {
   process.stdout.write(`${JSON.stringify({ route: 'refused', reason: hammerPublicationFailureReason(error),
     phaseOutcome: error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed' : error.phaseOutcome ?? 'source-publication-refused',
+    ...(error.followUps && { code: error.code, followUps: error.followUps }),
     pushedHead, previousHead })}\n`);
 }

@@ -1474,13 +1474,21 @@ Authentication or access refusal during verification retains publication debt
 with a specific diagnostic. The native runner preserves group escalation after
 command exit during cancellation and preserves the command's actual exit
 status for publication classification.
+The same pre-publication validation refuses `remediation-scope-exceeded` when
+outgoing changes reach beyond the original PR paths, finding citations and
+repository-paired companions. A matching exited-worker refusal records the
+paths as follow-ups on the failed job. Hammer and closer check the same scope
+before their API or Git write. Ordinary Hammer uses the registered
+`validation-failed` stop and includes the paths in the no-merge result.
+Custody uses that stop after recording the refusal durably.
 REMEDIATEEXEC-01: watcher closure reconciliation requeues locally without network
 publication. Recovery supplied with an explicit worker environment can publish
 a verifiable retained checkout owned by the current uid before another round.
 An unpublished or execution-failed terminal round with findings transitions
 to `pending` once per head/round while ordinary budget remains; existing
-backoff and spent-round accounting survive. Publication refusal preserves the
-retained work. Missing initial follow-up work remains with the reviewer-pass
+backoff and spent-round accounting survive. A scope refusal preserves the
+refused paths on the retained work and uses the same bounded transition.
+Missing initial follow-up work remains with the reviewer-pass
 reaper, which has the persisted review-mode and PR-wide budget evidence.
 Live queue owners and closer leases fence recovery.
 At an eligible terminal execution or budget stop's round ceiling, shared next-action selection and the

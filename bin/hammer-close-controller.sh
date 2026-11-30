@@ -174,6 +174,14 @@ if [ "${HAM_CLOSE_PLAN##*/}" = custody-redrive.json ]; then
     "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-owned-publication.mjs" "$HAM_REPO" "$HAM_PR_NUMBER" \
     head "$ham_custody_head" "$ham_custody_branch" "$ham_custody_previous") || ham_custody_push_status=$?
   ham_custody_stop=$(jq -er 'select(.route == "refused") | .phaseOutcome' <<< "$ham_custody_pushed" 2>/dev/null) || ham_custody_stop=
+  if [ "$(jq -r '.code // empty' <<< "$ham_custody_pushed" 2>/dev/null)" = remediation-scope-exceeded ]; then
+    printf -v HAM_NO_MERGE_NOTE 'remediation-scope-exceeded\nFollow-ups: %s' \
+      "$(jq -c '.followUps' <<< "$ham_custody_pushed")"
+    echo "$HAM_NO_MERGE_NOTE" >&2
+    if jq -e '.custodyRefusalRecorded == true' <<< "$ham_custody_pushed" >/dev/null; then
+      ham_close_finish 1 validation-failed
+    fi
+  fi
   case "$ham_custody_stop" in
     public-identity-refused)
       HAM_NO_MERGE_NOTE=$(jq -r '.reason // "Public commit attribution could not be verified."' <<< "$ham_custody_pushed")

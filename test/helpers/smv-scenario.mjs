@@ -1197,6 +1197,26 @@ if (scenario === 'clean') {
   assert.equal(ownerlessAlerts, 1);
   assert.equal((await settleCloserSuccessor({ ...selectedInput, handoffImpl: successorHandoff })).status, 'successor-enrolled');
   assert.equal(successors, 4);
+  const fallbackInput = { ...selectedInput, prNumber: 80 };
+  requestCloserSuccessor(fallbackInput);
+  await settleCloserSuccessor({ ...fallbackInput, handoffDecision: remediator });
+  const returnedToHammer = await settleCloserSuccessor({ ...fallbackInput, allowHammerFallback: true,
+    handoffImpl: async () => ({ action: 'fallback' }) });
+  assert.equal(returnedToHammer.status, 'successor-pending', 'closer-successor.10 returns successor custody');
+  assert.equal(returnedToHammer.action, 'fallback');
+  assert.equal(returnedToHammer.owner, undefined);
+  assert.equal(returnedToHammer.nextAction, undefined);
+  assert.equal(returnedToHammer.fallbackAt, custodyNow);
+  const refusalInput = { ...selectedInput, prNumber: 81 };
+  requestCloserSuccessor(refusalInput);
+  await settleCloserSuccessor({ ...refusalInput, handoffDecision: remediator });
+  const returnedToCloser = await settleCloserSuccessor({ ...refusalInput, admitted: false,
+    observeWaitImpl: async () => { ownerlessAlerts++; } });
+  assert.equal(returnedToCloser.status, 'needs-closer', 'closer-successor.11 reinstates refusal paging');
+  assert.equal(returnedToCloser.owner, undefined);
+  assert.equal(returnedToCloser.nextAction, undefined);
+  assert.equal(returnedToCloser.escalatedAt, custodyNow);
+  assert.equal(ownerlessAlerts, 2);
 
   const successorDeadlineRoot = join(rootDir, 'successor-deadline');
   const deadlineInput = { ...successorInput, rootDir: successorDeadlineRoot };

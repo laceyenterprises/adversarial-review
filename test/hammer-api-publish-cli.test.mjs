@@ -21,7 +21,7 @@ const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const beforeSha = 'a'.repeat(40), localSha = 'b'.repeat(40), publishedSha = 'c'.repeat(40);
 const networkClockFixture = join(repoRoot, 'test/fixtures/virtual-hammer-network-clock.mjs');
 
-function fixture(t, scenario, target = 'pr') {
+function fixture(t, scenario, target = 'pr', { reviews = [], ancestry = 'ahead' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hammer-api-publish-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const callsFile = join(root, 'calls.json');
@@ -60,7 +60,8 @@ if (key === target) {
 }
 if (command === 'gh') {
   if (key === 'pr') process.stdout.write(JSON.stringify({ head: { ref: 'worker', sha: before }, base: { sha: '0'.repeat(40) } }));
-  else if (args.at(-1)?.includes('/reviews?')) process.stdout.write('[[]]');
+  else if (args.at(-1)?.includes('/reviews?')) process.stdout.write(JSON.stringify([${JSON.stringify(reviews)}]));
+  else if (args.at(-1)?.includes('/compare/')) process.stdout.write(JSON.stringify({ status: ${JSON.stringify(ancestry)} }));
   else if (key === 'source') process.stdout.write(JSON.stringify({ commit: { sha: scenario === 'head-race' ? 'd'.repeat(40) : before } }));
   else if (key === 'mutation') process.stdout.write(JSON.stringify({ data: { createCommitOnBranch: { commit: { oid: published } } } }));
   else if (key === 'verification') process.stdout.write(JSON.stringify({ commit: { tree: { sha: 'tree' } } }));
@@ -72,7 +73,12 @@ if (command === 'gh') {
   }
   if (key === 'rev-list') { process.stdout.write(args.includes('--count') ? (scenario === 'multiple' ? '2' : '1') : (scenario === 'merge' ? 'local before other' : 'local before')); process.exit(0); }
   if (key === 'status' || key === 'check-ref-format' || key.startsWith('fetch-') || key === 'reset') process.exit(0);
-  if (key === 'ls-tree') process.stdout.write('100644 blob ' + (args[2] === local ? 'new' : 'old') + '\\tfile\\0');
+  if (key === 'ls-tree') {
+    process.stdout.write('100644 blob ' + (args[2] === local ? 'new' : 'old') + '\\tfile\\0');
+    if (scenario === 'out-of-scope' && args[2] === local && args[1] === '-rz') {
+      process.stdout.write('100644 blob new\\tunrelated.txt\\0');
+    }
+  }
   else if (key === 'cat-file') process.stdout.write('a');
   else if (key === 'rev-parse') process.stdout.write(args.includes('--is-shallow-repository') ? 'false\\n' : args.at(-1).endsWith('^{tree}') ? 'tree\\n' : local + '\\n');
   else if (key === 'diff' || (key === 'log' && args.includes('--name-only'))) {
@@ -111,6 +117,33 @@ test('hammer refuses out-of-scope remediation before mutation or Git fallback', 
   assert.equal(result.code, 'remediation-scope-exceeded');
   assert.deepEqual(result.followUps, ['unrelated.txt']);
   assert.equal(f.calls().some(call => call.key === 'mutation'), false);
+});
+
+test('Hammer uses applicable prior-head review findings and excludes superseded or dismissed evidence', async t => {
+  const priorHead = 'd'.repeat(40);
+  const finding = { user: { login: amaAuthoritativeReviewerLoginsForModel('claude')[0] },
+    commit_id: priorHead, state: 'COMMENTED', body: `## Non-blocking issues
+- **Missing test input**
+  - **File:** \`unrelated.txt\`
+  - **Problem:** The fixture has no test input.
+  - **Recommended fix:** Add the missing input.
+` };
+  const eligible = fixture(t, 'out-of-scope', 'pr', { reviews: [finding] });
+  assert.equal((await eligible.run()).route, 'published');
+  assert.ok(eligible.calls().some(call => call.args.at(-1) === `repos/fixture/repo/compare/${priorHead}...${beforeSha}`));
+  assert.ok(eligible.calls().find(call => call.key === 'mutation').input.variables.input.fileChanges.additions
+    .some(file => file.path === 'unrelated.txt'));
+  for (const options of [
+    { reviews: [finding], ancestry: 'diverged' },
+    { reviews: [finding, { ...finding, state: 'DISMISSED' }] },
+    { reviews: [finding, { ...finding, commit_id: beforeSha, state: 'APPROVED', body: '' }] },
+  ]) {
+    const refused = fixture(t, 'out-of-scope', 'pr', options);
+    const result = await refused.run();
+    assert.equal(result.code, 'remediation-scope-exceeded');
+    assert.deepEqual(result.followUps, ['unrelated.txt']);
+    assert.equal(refused.calls().some(call => call.key === 'mutation'), false);
+  }
 });
 
 test('API publisher refreshes the entitled credential for Git fetch as well as GitHub calls', async t => {

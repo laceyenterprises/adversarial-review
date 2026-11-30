@@ -1,31 +1,62 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from './kernel/review-findings.mjs';
+import { amaReviewerFamilyForLogin } from './ama/reviewer-authority.mjs';
 
 export const REMEDIATION_SCOPE_EXCEEDED = 'remediation-scope-exceeded';
+export const REMEDIATION_SCOPE_UNPROVEN = 'remediation-scope-unproven';
+
+const scopeUnproven = reason => Object.assign(new Error(reason), { code: REMEDIATION_SCOPE_UNPROVEN });
 
 const paths = output => output.split('\0').filter(Boolean);
 const diff = (git, before, after) => git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', before, after]);
 
 export function findingNamedPaths(body) {
   const findings = [...(parseBlockingFindingsSection(body) ?? []), ...(parseNonBlockingFindingsSection(body) ?? [])];
+  const normalize = path => path.trim().replace(/:\d+(?:[-–]\d+)?$/u, '').replace(/^\.\//u, '');
+  const plausibleProsePath = path => /^[\w.@+-]+(?:\/[\w.@+-]+)+$/u.test(path)
+    || /^[\w.+-]+\.(?:[cm]?[jt]sx?|py|rb|rs|go|java|kt|swift|c|cc|cpp|h|hpp|sh|bash|fish|ps1|sql|vue|svelte|css|scss|html|svg|md|mdx|rst|txt|jsonc?|ya?ml|toml|ini|xml|csv|lock)$/iu.test(path);
   return findings.flatMap(({ file, recommendedFix }) => {
-    const cited = String(file ?? '').trim();
-    const explicit = cited.startsWith('`') ? [...cited.matchAll(/`([^`\r\n]+)`/gu)].map(match => match[1]) : [cited];
-    const proposed = [...String(recommendedFix ?? '').matchAll(/`([^`\s]+\.[^`\s/]+)`/gu)].map(match => match[1]);
-    return [...explicit, ...proposed].map(path => path.replace(/:\d+(?:[-–]\d+)?$/u, '').replace(/^\.\//u, ''))
-      .filter(path => path && !/[\r\n\0]/u.test(path) && path.split('/').every(part => !['', '.', '..'].includes(part)));
+    const explicit = [...String(file ?? '').matchAll(/`([^`\r\n]+)`|([^`,;\r\n]+)/gu)]
+      .map(([, quoted, unquoted]) => normalize(quoted ?? unquoted)).filter(path => !/^and$/iu.test(path));
+    const proposed = [...String(recommendedFix ?? '').matchAll(/`([^`\s]+)`/gu)]
+      .map(([, token]) => normalize(token)).filter(plausibleProsePath);
+    return [...explicit, ...proposed].filter(path => path && !path.startsWith('.github/workflows/')
+      && !/[\r\n\0]/u.test(path) && path.split('/').every(part => !['', '.', '..'].includes(part)));
   });
+}
+
+// REST and GraphQL both provide reviews in submission order. A dismissal
+// supersedes the older body from its family without granting any paths.
+export function latestReviewerFindingPaths(reviews, reviewedHead) {
+  const latestByFamily = new Map();
+  for (const review of reviews) {
+    const family = amaReviewerFamilyForLogin(review?.user?.login ?? review?.author?.login);
+    if (family && (review.commit_id ?? review.commit?.oid) === reviewedHead
+      && ['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) {
+      latestByFamily.set(family, review);
+    }
+  }
+  return [...latestByFamily.values()].filter(review => review.state !== 'DISMISSED')
+    .flatMap(review => findingNamedPaths(review.body));
 }
 
 // Use the job's captured review, never a path list from the remediation reply.
 export function readRemediationJobFindingPaths({ rootDir, jobId, repo, prNumber, previousHead }) {
-  if (!/^[a-zA-Z0-9_.-]+$/u.test(jobId ?? '')) return [];
+  if (!/^[a-zA-Z0-9_.-]+$/u.test(jobId ?? '')) throw scopeUnproven('Finding evidence has no valid remediation job ID');
   let job;
   try { job = JSON.parse(readFileSync(join(rootDir, 'data', 'follow-up-jobs', 'in-progress', `${jobId}.json`), 'utf8')); }
-  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-  if (job.jobId !== jobId || job.status !== 'in_progress' || job.repo !== repo
-    || Number(job.prNumber) !== Number(prNumber) || job.revisionRef?.toLowerCase() !== previousHead?.toLowerCase()) return [];
+  catch (error) {
+    if (error.code === 'ENOENT') throw scopeUnproven('In-progress remediation job is missing');
+    if (error instanceof SyntaxError) throw scopeUnproven('In-progress remediation job is malformed');
+    throw error;
+  }
+  if (job?.jobId !== jobId || job.status !== 'in_progress' || job.repo !== repo
+    || Number(job.prNumber) !== Number(prNumber) || typeof job.revisionRef !== 'string'
+    || job.revisionRef.toLowerCase() !== previousHead?.toLowerCase()
+    || typeof job.reviewBody !== 'string' || !job.reviewBody.trim()) {
+    throw scopeUnproven('In-progress job does not supply matching review evidence');
+  }
   return findingNamedPaths(job.reviewBody);
 }
 

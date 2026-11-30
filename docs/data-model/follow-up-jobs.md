@@ -10,6 +10,11 @@ repository-relative paths. This array is optional in existing job records.
 The optional `followUps[]` in a normal remediation reply records work the worker
 deferred without editing.
 
+When explicit ended-round recovery attempts to publish retained work and scope
+validation refuses, `unpublishedWork.followUps` records the refused paths for
+that retained commit. It stays on the terminal job if requeue fails and moves
+with the retained work when recovery queues the next round.
+
 ## Alternate-owner reviewer identity
 
 `reviewerRole` optionally records the declared GitHub App reader role

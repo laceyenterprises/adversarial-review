@@ -22,9 +22,17 @@ If a replacement lease commit is missing locally, the guarded publisher fetches
 the advertised PR branch within a shared timeout budget for transient retries
 and verifies the fetched tip against the exact lease.
 
-Ended-round recovery treats a missing review body in older job records as
-an empty review. The shared finding parser also accepts null or missing review
-bodies. The original diff and repository-paired path rules still apply.
+If expansion requires evidence from an in-progress job, a missing or
+mismatched record reports `remediation-scope-unproven`. The native scope
+companion includes a safe cause category when it cannot prove scope.
+Finding citations can name several files. Suggested paths must look like
+repository paths, and finding citations cannot authorize workflow files.
+
+Explicit ended-round recovery records refused paths on the retained
+commit and uses the ordinary successor-round budget. Ordinary Hammer
+records `validation-failed` with the refused paths. Hammer uses
+authoritative findings from the applicable review head and grants no
+paths from dismissed reviews.
 
 Worker prompts use the scope section from their stage template when present.
 The outcome comment includes refusal paths and worker follow-ups together.

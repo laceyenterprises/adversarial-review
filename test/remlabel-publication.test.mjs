@@ -111,7 +111,7 @@ function fixture(t, { changeFragments = false } = {}) {
     baseBranch: 'main', branch: 'topic', previousHead, pushCommand: 'git', env } };
 }
 
-test('remediation refuses unrelated paths before the remote branch moves', async t => {
+test('remediation without job evidence reports unproven scope before the remote branch moves', async t => {
   const f = fixture(t);
   writeFileSync(join(f.work, 'unrelated notes.txt'), 'outside the PR\n');
   f.git('add', 'unrelated notes.txt'); f.git('commit', '-m', 'Expand remediation');
@@ -119,13 +119,45 @@ test('remediation refuses unrelated paths before the remote branch moves', async
   await assert.rejects(execAsync(process.execPath, [new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
     '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--failure-path', failurePath],
   { cwd: f.work, env }), error => {
-    assert.match(error.stderr, /remediation-scope-exceeded: .*"unrelated notes.txt"/u);
+    assert.match(error.stderr, /remediation-scope-unproven: Finding evidence has no valid remediation job ID/u);
     return true;
   });
   const failure = JSON.parse(readFileSync(failurePath));
-  assert.equal(failure.code, 'remediation-scope-exceeded');
-  assert.deepEqual(failure.followUps, ['unrelated notes.txt']);
+  assert.equal(failure.code, 'remediation-scope-unproven');
+  assert.equal(failure.followUps, undefined);
   assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
+});
+
+test('job evidence distinguishes missing or mismatched records from a review with no paths', t => {
+  const f = fixture(t);
+  const job = { jobId: 'fixture-job', repo: f.publish.repo, prNumber: 1, status: 'in_progress',
+    revisionRef: f.previousHead, reviewBody: '## Blocking Issues\n- None.' };
+  const args = { rootDir: f.root, jobId: job.jobId, repo: job.repo, prNumber: job.prNumber,
+    previousHead: job.revisionRef };
+  const dir = join(f.root, 'data', 'follow-up-jobs', 'in-progress');
+  mkdirSync(dir, { recursive: true });
+  assert.throws(() => readRemediationJobFindingPaths(args), { code: 'remediation-scope-unproven' });
+  const path = join(dir, `${job.jobId}.json`);
+  writeFileSync(path, '{');
+  assert.throws(() => readRemediationJobFindingPaths(args), { code: 'remediation-scope-unproven' });
+  for (const change of [{ status: 'pending' }, { repo: 'fixture/other' }, { prNumber: 2 },
+    { revisionRef: 'a'.repeat(40) }, { reviewBody: null }]) {
+    writeFileSync(path, JSON.stringify({ ...job, ...change }));
+    assert.throws(() => readRemediationJobFindingPaths(args), { code: 'remediation-scope-unproven' });
+  }
+  writeFileSync(path, JSON.stringify(job));
+  assert.deepEqual(readRemediationJobFindingPaths(args), []);
+});
+
+test('finding paths accept multiple citations and exclude prose properties and workflows', () => {
+  const body = `## Blocking Issues
+- **Missing fixture**
+  - **File:** src/first.mjs:12–17, src/second.mjs; \`test/path with spaces.txt\`, .github/workflows/ci.yml
+  - **Problem:** Fixture coverage is missing.
+  - **Recommended fix:** Use \`error.code\` in \`sample-test.txt\` and edit \`test/fixtures/README\`, \`.github/workflows/test.yml\` and \`https://fixture.invalid/a.txt\`.
+`;
+  assert.deepEqual(findingNamedPaths(body),
+    ['src/first.mjs', 'src/second.mjs', 'test/path with spaces.txt', 'sample-test.txt', 'test/fixtures/README']);
 });
 
 test('remediation publishes a new path named by its recorded review finding', async t => {
@@ -169,18 +201,29 @@ test('native scope companion accepts only exact-head findings from the reviewer'
   const review = { author: { login: 'lacey-claude-reviewer' }, commit: { oid: f.previousHead },
     state: 'CHANGES_REQUESTED', body };
   const emptyApproval = { ...review, author: { login: 'gemini-reviewer-lacey' }, state: 'APPROVED', body: null };
-  const check = reviews => spawnSync(process.execPath, [
-    new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname, base, f.previousHead, candidate,
-  ], { cwd: f.work, env, input: JSON.stringify(reviews), encoding: 'utf8' });
+  const check = (input, baseSha = base) => spawnSync(process.execPath, [
+    new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname, baseSha, f.previousHead, candidate,
+  ], { cwd: f.work, env, input, encoding: 'utf8' });
   for (const reviews of [[], [emptyApproval], [{ ...review, commit: { oid: base } }],
+    [review, { ...review, state: 'DISMISSED' }],
     [{ ...review, author: { login: 'unrelated-fixture' } }]]) {
-    const result = check(reviews);
+    const result = check(JSON.stringify(reviews));
     assert.equal(result.status, 3, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-scope-exceeded', followUps: ['sample-test.txt'] });
   }
-  const accepted = check([emptyApproval, review]);
+  const accepted = check(JSON.stringify([emptyApproval, review]));
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.deepEqual([null, undefined, body].flatMap(findingNamedPaths), ['sample-test.txt']);
+  for (const [input, baseSha, cause] of [
+    ['{"fixture-secret"', base, 'invalid-review-json'],
+    ['{}', base, 'invalid-review-evidence'],
+    ['[]', 'fixture-secret', 'invalid-commit-identity'],
+    ['[]', 'f'.repeat(40), 'git exit 128'],
+  ]) {
+    const result = check(input, baseSha);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stderr, `remediation-scope-unproven: unable to verify remediation scope inputs (${cause})\n`);
+  }
 });
 
 test('publication outcome renders refused paths alongside worker follow-ups', () => {

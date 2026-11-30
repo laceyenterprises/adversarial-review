@@ -255,7 +255,8 @@ test('retained publication refuses a workspace owned by another uid before any g
   assert.deepEqual(readFollowUpJob(result.jobPath).unpublishedWork, f.job.unpublishedWork);
 });
 
-test('retained remediation scope refusal reports its follow-ups and preserves the source', async t => {
+for (const requeueRefused of [false, true])
+test(`retained scope refusal preserves its follow-ups with requeue refused=${requeueRefused}`, async t => {
   const f = retainedFixture(t);
   writeFileSync(join(f.work, 'unrelated.txt'), 'unrelated repair\n');
   f.git('add', 'unrelated.txt');
@@ -263,11 +264,19 @@ test('retained remediation scope refusal reports its follow-ups and preserves th
   f.job.unpublishedWork.commitSha = f.git('rev-parse', 'HEAD');
   writeFollowUpJob(f.jobPath, f.job);
   const result = await recoverEndedRemediationRound({ ...f.options,
+    ...(requeueRefused ? { requeueImpl: () => { throw new Error('synthetic requeue failure'); } } : {}),
     publishImpl: args => publishRemediation({ ...args, pushCommand: 'git' }) });
-  assert.equal(result.reason, 'remediation-scope-exceeded');
+  assert.equal(result.recreated, !requeueRefused);
+  assert.equal(result.reason, requeueRefused ? 'requeue-refused' : 'recreated');
   assert.deepEqual(result.followUps, ['unrelated.txt']);
   assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.head);
-  assert.deepEqual(readFollowUpJob(f.jobPath).unpublishedWork, f.job.unpublishedWork);
+  const persisted = readFollowUpJob(result.jobPath ?? f.jobPath);
+  assert.deepEqual(persisted.unpublishedWork, { ...f.job.unpublishedWork, followUps: ['unrelated.txt'] });
+  assert.equal(persisted.remediationPlan.currentRound, f.job.remediationPlan.currentRound);
+  if (!requeueRefused) {
+    assert.equal(persisted.status, 'pending');
+    assert.equal(persisted.remediationPlan.nextAction.round, f.job.remediationPlan.currentRound + 1);
+  }
 });
 
 for (const suppliedSnapshot of [true, false]) for (const missingBaseRef of [false, true])

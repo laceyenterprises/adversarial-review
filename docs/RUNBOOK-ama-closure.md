@@ -4,7 +4,10 @@ The Hammer and closer source publisher checks remediation paths before either
 the API or Git write. The original reviewed PR diff, cited finding paths and
 repository-paired artifacts establish the allowed set. A
 `remediation-scope-exceeded` refusal keeps the local candidate and lists the
-refused paths as follow-ups in the no-merge outcome. If those changes belong in
+refused paths as follow-ups in the no-merge outcome. Ordinary Hammer records
+the existing world-fact outcome `validation-failed`, which carries no refunded
+re-drive. Finding evidence comes from the authoritative review on the
+applicable head. Dismissed reviews contribute no paths. If those changes belong in
 the PR, the authenticated interactive rescue can authorize a native PR update
 for that exact repository, PR, branch, and head. Agent OS native PR-update
 publication also checks the scope and logs refused paths as `followUps`.
@@ -132,8 +135,9 @@ attempts the existing guarded publisher with the exact old remote-head lease. Su
 publication must pass structural proof for the live PR head and its HQ
 destination ref before recovery clears the
 debt and uses the normal completion/re-review flow without another worker.
-Final-round completion still requires its validated reply. Otherwise the next
-bounded round retains the unpublished-work evidence.
+Final-round completion still requires its validated reply. A scope refusal
+records the refused paths with the retained commit. The next bounded round
+carries that evidence forward when budget remains.
 The publisher fetches only the superproject base, without recursive submodule
 fetches. A spent terminal execution attempt counts even when it never published: the
 shared watcher decision, hammer wake and read-only rescue budget projection

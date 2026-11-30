@@ -5,8 +5,8 @@ import { conflictPublishBinding } from './hammer-conflict-binding.mjs';
 import { hammerGhCall, hammerLocalGit, hammerNetworkCall } from './hammer-api-network.mjs';
 import { hammerTokenSession } from '../hammer-token.mjs';
 import { proveRebaseResult } from './rebase-result.mjs';
-import { amaReviewerFamilyForLogin } from './reviewer-authority.mjs';
-import { findingNamedPaths, validateRemediationScope } from '../remediation-scope.mjs';
+import { latestAuthoritativeReviewInAncestry } from './reviewer-authority.mjs';
+import { latestReviewerFindingPaths, validateRemediationScope } from '../remediation-scope.mjs';
 
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toString().trim();
@@ -55,15 +55,11 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
       const pages = JSON.parse(await hammerGhCall(['api', '--paginate', '--slurp',
         `repos/${repo}/pulls/${prNumber}/reviews?per_page=100`]));
       if (!Array.isArray(pages) || !pages.every(Array.isArray)) throw refusal('review evidence unavailable for remediation scope');
-      const latestByFamily = new Map();
-      for (const review of pages.flat()) {
-        const family = amaReviewerFamilyForLogin(review.user?.login);
-        if (family && review.commit_id === originalHead
-          && ['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) {
-          latestByFamily.set(family, review.body);
-        }
-      }
-      return [...latestByFamily.values()].flatMap(findingNamedPaths);
+      const reviews = pages.flat();
+      const applicable = await latestAuthoritativeReviewInAncestry(reviews, originalHead, async (from, to) => {
+        return JSON.parse(await hammerGhCall(['api', `repos/${repo}/compare/${from}...${to}`]));
+      });
+      return applicable ? latestReviewerFindingPaths(reviews, applicable.commit_id) : [];
     } });
 }
 

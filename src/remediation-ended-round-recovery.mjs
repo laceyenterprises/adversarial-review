@@ -73,6 +73,7 @@ export async function recoverEndedRemediationRound({ execFileImpl = execAsync,
         timeout: Math.min(settings.timeout || remaining, remaining) });
     };
     let publicationRecovery = null;
+    let followUps;
     let revisionRef = headSha;
     const retained = job.unpublishedWork;
     const ownedByCurrentUid = path => typeof process.getuid === 'function' && statImpl(path).uid === process.getuid();
@@ -146,8 +147,7 @@ export async function recoverEndedRemediationRound({ execFileImpl = execAsync,
         } catch (error) {
           if (error.code === OWNER_AUTH_HOLD) return { recreated: false, reason: error.code,
             owner: error.owner, capability: error.capability, jobId: job.jobId };
-          if (error.code === REMEDIATION_SCOPE_EXCEEDED) return { recreated: false, reason: error.code,
-            followUps: error.followUps, jobId: job.jobId };
+          if (error.code === REMEDIATION_SCOPE_EXCEEDED) followUps = error.followUps;
           // A refused publication never relaxes the ordinary round budget.
         }
         if (revisionRef !== headSha) {
@@ -163,8 +163,9 @@ export async function recoverEndedRemediationRound({ execFileImpl = execAsync,
         }
       }
     }
-    return recreateMissingRemediationJob({ ...options, headSha: revisionRef,
-      expectedDigest: digest, publicationRecovery });
+    const result = recreateMissingRemediationJob({ ...options, headSha: revisionRef,
+      expectedDigest: digest, publicationRecovery, followUps });
+    return followUps ? { ...result, followUps } : result;
   } finally {
     releaseDeliveryClaim(claimPath);
   }

@@ -1199,6 +1199,23 @@ async function dispatchAmaClosureFor({
     );
   }
 
+  const settleMergeDisabledSuccessor = async (shared, identity, isDraft) => {
+    if (closureOwnerSink) closureOwnerSink.shared = shared;
+    const { decision } = shared;
+    const observedAt = new Date(now()).toISOString();
+    // Source custody has its own operator decision and alert. The repository hold
+    // still owns the successor receipt and ends its separate deadline paging.
+    const held = !isDraft && await observeDeferredSourceDecision({
+      rootDir, hqRoot: resolveHqRoot(env), ...identity, now: observedAt,
+      enabled: false, requiredContexts: declaredRequiredContexts(cfg, repoPath),
+      retryPolicy: closerInconclusiveRetryPolicy(cfg), observeWaitImpl: observeClosureWaitImpl, env, signal, logger,
+    });
+    const successor = await settleCloserSuccessor({ rootDir, ...identity,
+      enabled: false, handoffDecision: decision, now: observedAt });
+    return withAmaDispatchMetadata({ reason: decision.reason, ...held, dispatched: false, skipMergeAgent: true,
+      successor, nextAction: decision, closureOwner: closureOwnerFromDecision(decision) }, { amaEnabled: cfg.enabled });
+  };
+
   const knownHead = candidate?.headSha || currentRevisionRef;
   const knownPrState = candidate?.prState || reviewStateRow?.pr_state;
   // Repository policy settles the receipt before any closure work on the PR.
@@ -1213,13 +1230,7 @@ async function dispatchAmaClosureFor({
           policy: { mergeDisabledForRepository: true, autonomousMergeExecutionEnabled: false },
         },
       } });
-      if (closureOwnerSink) closureOwnerSink.shared = shared;
-      const { decision } = shared;
-      const successor = await settleCloserSuccessor({ rootDir, ...identity,
-        enabled: false, handoffDecision: decision, now: observedAt });
-      return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-        reason: decision.reason, successor, nextAction: decision,
-        closureOwner: closureOwnerFromDecision(decision) }, { amaEnabled: cfg.enabled });
+      return settleMergeDisabledSuccessor(shared, identity, Boolean(candidate?.isDraft));
     }
   }
 
@@ -2174,6 +2185,12 @@ async function dispatchAmaClosureFor({
     now: now(), logger, signal, env, passSnapshot });
   const custodyRoot = resolveHqRoot(env);
   const custodyIdentity = { repo: repoPath, prNumber, headSha: currentPrHeadSha };
+  if (cfg.mergeDisabledForRepository && prMetadata.isOpen
+    && shared.decision.reason === MERGE_DISABLED_FOR_REPOSITORY
+    && sameFullReviewHead(shared.decision.head, currentPrHeadSha)
+    && readCloserSuccessor(rootDir, custodyIdentity)) {
+    return settleMergeDisabledSuccessor(shared, custodyIdentity, prMetadata.isDraft);
+  }
   const custodyPolicy = closerInconclusiveRetryPolicy(cfg);
   const mayObserveCustody = prMetadata.isOpen && !prMetadata.isDraft;
   const custodyEnabled = mayObserveCustody && deferredSourceRedriveEnabled(cfg);

@@ -10,6 +10,7 @@ import { getHeadCloserCommitSuppression } from '../src/head-closer-commit-suppre
 import { hammerHeadOwnership } from '../src/hammer-head-ownership.mjs';
 import { requestCloserSuccessor, settleCloserSuccessor, readCloserSuccessor, closerSuccessorPath, createCloserSuccessorDeadlineSweep } from '../src/ama/closer-successor.mjs';
 import { acquireMergeLease, releaseMergeLease } from '../src/ama/merge-lease.mjs';
+import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 
 const NOW = '2030-01-01T00:00:00.000Z';
 const HEAD = 'a'.repeat(40), OTHER = 'b'.repeat(40);
@@ -311,7 +312,8 @@ test('hammer fallback owns its receipt between launches and at the retry cap', a
 test('an exact-head handoff preserves the page latch and can return to the successor route', async t => {
   const f = fixture(t), input = { ...f, headSha: HEAD, source: 'follow-up-pre-claim-cap' };
   const pages = [];
-  const observeWaitImpl = async page => pages.push(page);
+  const pageImpl = async page => pages.push(page);
+  const observeWaitImpl = args => observeClosureWait({ ...args, pageImpl });
   requestCloserSuccessor(input);
   const decision = { head: OTHER, action: 'remediate', actor: 'remediator',
     reason: 'review-findings', decisionKey: 'fixture-decision' };
@@ -322,6 +324,12 @@ test('an exact-head handoff preserves the page latch and can return to the succe
   assert.equal(transferred.status, 'decision-owned');
   assert.equal(transferred.escalatedAt, refused.escalatedAt);
   assert.equal(pages.length, 1);
+  const refusedAgain = await settleCloserSuccessor({ ...input, admitted: false, observeWaitImpl });
+  assert.equal(refusedAgain.status, 'needs-closer');
+  assert.equal(refusedAgain.escalatedAt, refused.escalatedAt);
+  const replayedWait = await observeWaitImpl({ ...input, now: Date.parse(NOW) + 60_000,
+    immediate: true, waitClass: 'closer-successor', reason: 'needs-closer:successor-admission-refused' });
+  assert.equal(replayedWait.notify, false, 'the durable closure-wait latch survives the transfer');
   const enrolled = await settleCloserSuccessor({ ...input, observeWaitImpl,
     handoffImpl: async () => ({ remediation: { jobId: 'synthetic-successor' } }) });
   assert.equal(enrolled.status, 'successor-enrolled');

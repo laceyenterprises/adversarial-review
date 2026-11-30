@@ -9,10 +9,11 @@ import { handoffFinalFixAll, finalFixAllQueueOwner } from '../src/ama/final-fix-
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
 import { claimNextFollowUpJob, createFollowUpJob, getFollowUpJobDir, listFollowUpJobsInDir, writeFollowUpJob } from '../src/follow-up-jobs.mjs';
 import { remediationCloseout, closeoutRereview } from '../src/remediation-closeout.mjs';
-import { deriveNextActionSnapshot } from '../src/pr-next-action.mjs';
+import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
 import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
 import { acquireAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { tryAcquireCloserIntentLock } from '../src/ama/pre-receipt-intent.mjs';
+import { DEFERRED_SOURCE_HOLD, startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
 
 const HEAD = 'a'.repeat(40), NEXT = 'b'.repeat(40), AT = '2026-01-01T00:00:00.000Z';
 const BODY = '## Blocking issues\n- None.\n\n## Non-blocking issues\n- Synthetic finding\n\n## Verdict\nComment only';
@@ -394,6 +395,70 @@ for (const enabled of [true, false]) test(`a merge-disabled repository records o
   assert.equal(listFollowUpJobsInDir(f.rootDir, 'pending').length, 0);
   assert.deepEqual(f.effects, []);
 });
+
+for (const enabled of [true, false]) test(`merge-disabled successor surfaces retained source custody (AMA enabled: ${enabled})`, async t => {
+  const f = fixture(t), notices = [];
+  const hqRoot = join(f.rootDir, 'hq');
+  f.args.env.HQ_ROOT = hqRoot;
+  const launchRequestId = 'lrq_retained';
+  assert.ok(startDeferredSourceCustody({
+    env: { HAM_HQ_ROOT: hqRoot, HAM_REPO: f.identity.repo, HAM_PR_NUMBER: String(f.identity.prNumber),
+      HAM_CLOSE_VALIDATION_REMOTE_HEAD: HEAD },
+    launchRequestId, sourceHead: HEAD, clean: false,
+  }));
+  requestCloserSuccessor({ ...f.identity, reviewBody: BODY, source: 'follow-up-pre-claim-cap' });
+  f.args.loadConfigImpl = () => ({ getMergeAuthorityConfig: () => ({ enabled, disabledRepositories: [f.identity.repo] }) });
+  f.args.fetchLatestHeadReviewBodiesImpl = () => assert.fail('repository merge fence precedes closure work');
+  f.args.handoffFinalFixAllImpl = () => assert.fail('repository merge fence');
+  f.args.observeClosureWaitImpl = async input => { notices.push(input); return {}; };
+  const result = await maybeDispatchAmaClosureFor(f.args);
+  assert.equal(result.reason, DEFERRED_SOURCE_HOLD);
+  assert.equal(result.needsOperator, true);
+  assert.equal(result.launchRequestId, launchRequestId);
+  assert.match(result.decisionCommand, /keep-custody/);
+  assert.equal(result.nextAction.reason, 'merge-disabled-for-repository');
+  assert.equal(result.skipMergeAgent, true);
+  assert.equal(readCloserSuccessor(f.rootDir, f.identity).status, 'decision-owned');
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].waitClass, DEFERRED_SOURCE_HOLD);
+  assert.match(notices[0].reason, /discard-remediation/);
+  assert.deepEqual(f.effects, []);
+});
+
+test('repository merge disable owns a receipt enrolled after the early policy check', async t => {
+  const f = fixture(t);
+  f.args.loadConfigImpl = () => ({ getMergeAuthorityConfig: () => ({ enabled: true, disabledRepositories: [f.identity.repo] }) });
+  f.args.resolveReviewCycleExhaustionImpl = () => {
+    requestCloserSuccessor({ ...f.identity, reviewBody: BODY, source: 'follow-up-pre-claim-cap' });
+    return { reviewCycleExhausted: false };
+  };
+  f.args.handoffFinalFixAllImpl = () => assert.fail('repository merge fence');
+  f.args.observeClosureWaitImpl = () => assert.fail('operator custody ends successor paging');
+  const result = await maybeDispatchAmaClosureFor(f.args);
+  assert.equal(result.reason, 'merge-disabled-for-repository');
+  assert.equal(result.nextAction.action, 'operator-hold');
+  assert.equal(readCloserSuccessor(f.rootDir, f.identity).status, 'decision-owned');
+  assert.deepEqual(f.effects, []);
+});
+
+for (const holdReason of ['hold-label', 'draft']) {
+  test(`repository merge disable takes precedence over ${holdReason}`, () => {
+    const decide = mergeDisabledForRepository => nextAction(deriveNextActionSnapshot({
+      subjectKey: 'fixture/repo#5', head: HEAD, observedAt: AT,
+      observations: {
+        pr: { headSha: HEAD, state: 'OPEN', isDraft: holdReason === 'draft' },
+        controls: { labels: holdReason === 'hold-label' ? [{ name: 'do-not-merge', actorKind: 'human' }] : [] },
+        policy: { mergeDisabledForRepository },
+      },
+    }));
+    const ordinary = decide(false);
+    assert.equal(ordinary.reason, holdReason);
+    const disabled = decide(true);
+    assert.equal(disabled.reason, 'merge-disabled-for-repository');
+    assert.equal(disabled.action, 'operator-hold');
+    assert.notEqual(disabled.decisionKey, ordinary.decisionKey);
+  });
+}
 
 test('watcher persists and alerts a refused successor instead of losing the pre-claim cap handoff', async t => {
   const f = fixture(t), alerts = [];

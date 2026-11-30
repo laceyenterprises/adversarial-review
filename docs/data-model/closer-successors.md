@@ -29,7 +29,10 @@ continues through the selected actor's ordinary path. A repository merge
 disable records the same status with `owner: operator`, reason
 `merge-disabled-for-repository` and the `operator-hold` action. Either decision
 can supersede a prior refusal. A later decision can return the head to
-successor admission, clearing the recorded `owner` and `nextAction`.
+successor admission, clearing the recorded `owner` and `nextAction` while
+preserving any successful same-head `escalatedAt` and closure-wait latch.
+An exact-head deferred-source hold retains its separate operator-decision
+notice under the repository merge disable on an open, non-draft PR.
 
 Other disabled, refused, failed or unreadable handoffs record `needs-closer`, reason and
 updatedAt, then calls the existing closure-wait alert surface immediately with

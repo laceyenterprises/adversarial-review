@@ -49,7 +49,9 @@ round budget has room. When the shared decision assigns the head to a reviewer
 or remediator, closure records `decision-owned` and follows that decision.
 For a merge-disabled repository, the same receipt records operator custody and
 `merge-disabled-for-repository`, and closure returns the operator hold without
-dispatch or a PR write. Other disabled or refused handoffs record
+dispatch or a PR write. On an open, non-draft PR, closure still surfaces the
+separate exact-head deferred-source decision under the repository hold.
+Automatic source redrive is disabled on that path. Other disabled or refused handoffs record
 `needs-closer` and alert through closure-wait. Later closure passes
 recheck admission on that head, including from legacy `ownerless-closer-no-merge`
 receipts. If final fix-all has already spent its head-scoped round, only a strict
@@ -66,7 +68,9 @@ Enrolled, escalated, hammer-owned and decision-owned receipts get retirement-onl
 most daily. The sweep prunes retired JSON and its lock after seven days and
 reaps orphaned legacy lock files under flock.
 Overdue pages share the immediate refusal latch. Poll updates to `updatedAt`
-do not extend the deadline. See
+do not extend the deadline. A same-head decision transfer and later refusal
+preserve the existing `closer-successor` closure-wait latch, so they issue no
+second page after successful delivery. See
 [successor records](data-model/closer-successors.md) and
 [publication ownership](data-model/hammer-publication-ownership.md).
 Strict exact-head findings remain recognized after the automatic retry-cap stop

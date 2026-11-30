@@ -6,7 +6,9 @@ A pending or previously refused closer successor now yields to the shared
 exact-head decision when it selects review or remediation. That actor uses its
 existing dispatch path. On a merge-disabled repository, closure returns
 `merge-disabled-for-repository` and records operator custody without dispatch
-or PR writes.
+or PR writes. Closure still surfaces the exact-head deferred-source decision
+on open, non-draft PRs. The main closure pass also settles receipts enrolled
+after the early repository-policy check.
 
 The follow-up consumer and the shared decision use the same non-blocking round
 cap. A stopped job at that cap routes exact-head findings through final hammer

@@ -1778,7 +1778,10 @@ existing final-fix-all work order for that head. A shared decision assigning
 review or remediation custody supersedes a pending or refused receipt with
 `decision-owned` and continues through that actor's normal path. A repository
 merge disable records `decision-owned` with operator custody and
-`merge-disabled-for-repository`. Other disabled or refused handoffs record
+`merge-disabled-for-repository`. This reason takes precedence over a hold label
+or draft status. On open, non-draft PRs, an exact-head deferred-source hold
+still surfaces its operator decision independently of successor deadline
+paging. Other disabled or refused handoffs record
 `needs-closer`, alert through closure-wait and retain the receipt for later
 closure passes. A terminal final-fix-all result lets a strict exact-head
 review with findings that selects hammer proceed through ordinary admission and

@@ -19,7 +19,6 @@ try {
     localHead = git('rev-parse', '--verify', 'HEAD^{commit}').trim();
     const kind = await inspectHammerSource({ ...source, localHead });
     if (kind === 'unchanged') return { route: 'unchanged', head: localHead };
-    await checkHammerRemediationScope(source, localHead);
     const fallback = { route: 'git-fallback', branch, fallbackHead: previousHead, localHead };
     if (kind === 'rewrite' || git('rev-list', '--count', `${previousHead}..${localHead}`).trim() !== '1'
       || git('rev-list', '--parents', '-n', '1', localHead).trim().split(/\s+/).length !== 2) return fallback;
@@ -35,9 +34,20 @@ try {
       .map(path => ({ path, oldMode: before.get(path)?.mode, mode: after.get(path)?.mode,
         contents: after.get(path)?.mode === '100644'
           ? hammerLocalGit(['--no-replace-objects', 'cat-file', 'blob', after.get(path).oid]).toString('base64') : undefined }));
+    let scopeFailure;
     const result = await publishHammerTree({ repo, branch, expectedHead: previousHead,
       localTree: git('rev-parse', `${localHead}^{tree}`).trim(), message: git('log', '-1', '--format=%B', localHead).trim(), changes,
-      api: (path, input) => { if (input) beginMutation(); return api(path, input); } });
+      api: async (path, input) => {
+        if (input) {
+          // A fallback never writes here; its Git publisher owns the scope check.
+          try { await checkHammerRemediationScope(source, localHead); }
+          catch (error) { scopeFailure = error; throw error; }
+          beginMutation();
+        }
+        return api(path, input);
+      } });
+    // Keep the scope diagnostic rather than the API transport's generic refusal.
+    if (scopeFailure) throw scopeFailure;
     return result.route === 'git-fallback' ? { ...result, ...fallback } : result;
   });
   if (result.route === 'published') {

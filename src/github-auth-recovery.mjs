@@ -606,7 +606,12 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
       const base = (await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
       await validateRemediationScope({ git, base, originalHead: fallbackRemoteSha.toLowerCase(),
         previous: expectedHead.toLowerCase(), candidate: commitSha.toLowerCase(),
-        readFindingPaths: () => findingNamedPaths(scopeReviewBody) });
+        readFindingPaths: () => {
+          if (typeof scopeReviewBody !== 'string' || !scopeReviewBody.trim()) {
+            throw new Error('Remediation review evidence is unavailable');
+          }
+          return findingNamedPaths(scopeReviewBody);
+        } });
     } catch (error) {
       return { retried: false, pushed: false, reason: error.followUps ? error.code : 'remediation-publication-unproven',
         ...(error.followUps && { followUps: error.followUps }) };

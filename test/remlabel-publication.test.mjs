@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, execFile, spawnSync } from 'node:child_process';
 import { createServer as createTcpServer } from 'node:net';
 import { once } from 'node:events';
+import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync, chmodSync, existsSync } from 'node:fs';
@@ -117,7 +118,7 @@ test('remediation without job evidence reports unproven scope before the remote 
   f.git('add', 'unrelated notes.txt'); f.git('commit', '-m', 'Expand remediation');
   const failurePath = join(f.root, 'failure.json');
   await assert.rejects(execAsync(process.execPath, [new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
-    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--failure-path', failurePath],
+    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo, '--failure-path', failurePath],
   { cwd: f.work, env }), error => {
     assert.match(error.stderr, /remediation-scope-unproven: Finding evidence has no valid remediation job ID/u);
     return true;
@@ -147,17 +148,40 @@ test('job evidence distinguishes missing or mismatched records from a review wit
   }
   writeFileSync(path, JSON.stringify(job));
   assert.deepEqual(readRemediationJobFindingPaths(args), []);
+  rmSync(path);
+  mkdirSync(path);
+  assert.throws(() => readRemediationJobFindingPaths(args), error => {
+    assert.equal(error.code, 'remediation-scope-unproven');
+    assert.equal(error.cause.code, 'EISDIR');
+    return true;
+  });
 });
 
 test('finding paths accept multiple citations and exclude prose properties and workflows', () => {
   const body = `## Blocking Issues
 - **Missing fixture**
-  - **File:** src/first.mjs:12–17, src/second.mjs; \`test/path with spaces.txt\`, .github/workflows/ci.yml
+  - **File:** src/first.mjs:12–17 and src/second.mjs; \`test/path with spaces.txt\`, .github/workflows/ci.yml, .github/actions/example/action.yml and .github/CODEOWNERS
   - **Problem:** Fixture coverage is missing.
-  - **Recommended fix:** Use \`error.code\` in \`sample-test.txt\` and edit \`test/fixtures/README\`, \`.github/workflows/test.yml\` and \`https://fixture.invalid/a.txt\`.
+  - **Recommended fix:** Use \`error.code\` in \`sample-test.txt\` and edit \`test/fixtures/README\`, \`.github/workflows/test.yml\`, \`.GITHUB/actions/example/action.yml\`, \`.github/dependabot.yml\` and \`https://fixture.invalid/a.txt\`.
 `;
   assert.deepEqual(findingNamedPaths(body),
     ['src/first.mjs', 'src/second.mjs', 'test/path with spaces.txt', 'sample-test.txt', 'test/fixtures/README']);
+});
+
+test('a governing doc cited only in Problem can be remediated', async t => {
+  const f = fixture(t);
+  mkdirSync(join(f.work, 'docs'));
+  writeFileSync(join(f.work, 'docs/SPEC-fixture.md'), 'Corrected contract.\n');
+  f.git('add', 'docs/SPEC-fixture.md'); f.git('commit', '-m', 'Close cited spec drift');
+  const body = `## Non-blocking issues
+- **Spec not touched**
+  - **File:** \`feature.txt\`
+  - **Problem:** Behavior changed but \`docs/SPEC-fixture.md\` was not touched; \`error.code\` is unrelated.
+  - **Recommended fix:** Bring the governing doc along.
+`;
+  assert.deepEqual(findingNamedPaths(body), ['feature.txt', 'docs/SPEC-fixture.md']);
+  const result = await publishRemediation({ ...f.publish, readFindingPaths: () => findingNamedPaths(body) });
+  assert.equal(result.headSha, f.git('rev-parse', 'HEAD'));
 });
 
 test('remediation publishes a new path named by its recorded review finding', async t => {
@@ -274,13 +298,20 @@ test('a context-shifting rebase preserves prior transient edits but cannot add n
   const path = 'transient.txt';
   const baseText = 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n';
   const write = text => writeFileSync(join(f.work, path), text);
+  const binaryPath = 'transient.bin';
+  const binary = randomBytes(128 * 1024);
+  binary[0] = 0;
+  const writeBinary = data => writeFileSync(join(f.work, binaryPath), data);
   f.git('checkout', 'main');
   write(baseText);
-  f.git('add', path); f.git('commit', '-m', 'Track the transient path on main');
+  writeBinary(binary);
+  f.git('add', path, binaryPath); f.git('commit', '-m', 'Track the transient paths on main');
   f.git('checkout', 'topic'); f.git('rebase', 'main');
   write(baseText.replace('five', 'temporary edit'));
+  writeBinary(Buffer.concat([binary, Buffer.from('old transient edit')]));
   f.git('commit', '-am', 'Edit the transient path');
   write(baseText);
+  writeBinary(binary);
   f.git('commit', '-am', 'Restore the transient path');
   const originalHead = f.git('rev-parse', 'HEAD');
   f.git('checkout', 'main');
@@ -292,8 +323,24 @@ test('a context-shifting rebase preserves prior transient edits but cannot add n
   const candidate = f.git('rev-parse', 'HEAD');
   assert.match(f.git('log', '--right-only', '--cherry-pick', '--format=', '--name-only',
     `${originalHead}...${candidate}`, '--not', base), /transient\.txt/u);
-  const check = head => validateRemediationScope({ git: args => f.git(...args), base, originalHead, candidate: head });
+  const calls = [];
+  const check = head => validateRemediationScope({ git: args => {
+    calls.push(args);
+    const output = f.git(...args);
+    if (args.includes('--patch')) assert.ok(output.length < 4096, 'binary scope evidence stays bounded');
+    return output;
+  }, base, originalHead, candidate: head });
   await check(candidate);
+  const baseCalls = calls.filter(args => args[0] === 'merge-base');
+  assert.equal(baseCalls.length, 2, 'each distinct history base is read once across all transient paths');
+  writeBinary(Buffer.concat([binary, Buffer.from('different transient edit')]));
+  f.git('commit', '-am', 'Change the binary transient edit');
+  writeBinary(binary);
+  f.git('commit', '-am', 'Restore the binary again');
+  await assert.rejects(check(f.git('rev-parse', 'HEAD')), {
+    code: 'remediation-scope-exceeded', followUps: [binaryPath],
+  });
+  f.git('reset', '--hard', candidate);
   write(shifted.replace('five', 'new unrelated transient edit'));
   f.git('commit', '-am', 'Add an unrelated transient edit');
   write(shifted);
@@ -339,7 +386,8 @@ for (const movement of ['none', 'before advertisement', 'during fetch']) {
     const fetchTimeouts = [];
     const result = publishRemediation({ ...f.publish, expectedRemoteSha,
       execFileImpl: async (command, args, options) => {
-        if (args[3] === 'fetch' && !args.at(-1).includes('refs/remotes/origin/main')) {
+        const subcommand = args.find(arg => ['fetch', 'push'].includes(arg));
+        if (subcommand === 'fetch' && !args.at(-1).includes('refs/remotes/origin/main')) {
           assert.equal(args.at(-1), remoteRef);
           fetchTimeouts.push(options.timeout);
           if (movement === 'none' && fetchTimeouts.length === 1) {
@@ -347,7 +395,7 @@ for (const movement of ['none', 'before advertisement', 'during fetch']) {
           }
           if (movement === 'during fetch') liveHead = advance('Second peer commit');
         }
-        if (args[3] === 'push') assert.equal(movement, 'none');
+        if (subcommand === 'push') assert.equal(movement, 'none');
         return execAsync(command, args, options);
       } });
     if (movement === 'none') {

@@ -25,8 +25,20 @@ and verifies the fetched tip against the exact lease.
 If expansion requires evidence from an in-progress job, a missing or
 mismatched record reports `remediation-scope-unproven`. The native scope
 companion includes a safe cause category when it cannot prove scope.
-Finding citations can name several files. Suggested paths must look like
-repository paths, and finding citations cannot authorize workflow files.
+Finding citations can name several files, including unquoted paths separated
+by `and`. Backticked repository paths in `Problem` and `Recommended fix` also
+qualify, so a governing doc cited only in the problem can be corrected.
+Suggested and unquoted paths must look like repository paths. Finding
+citations cannot authorize any `.github/` path, regardless of case.
+Unreadable job evidence reports `remediation-scope-unproven` with its original
+error retained as the cause. Authentication recovery likewise leaves missing
+review evidence unproven when an edit needs a finding grant.
+
+Transient-history comparison caches each history's merge base and uses compact
+binary summaries with full blob identities. It preserves matching edits across
+rebases without expanding binary patches. The Hammer API publisher checks scope
+only when it is about to mutate; a Git fallback leaves that check to the Git
+publisher, without passing reusable authorization through worker input.
 
 Explicit ended-round recovery records refused paths on the retained
 commit and uses the ordinary successor-round budget. Ordinary Hammer
@@ -66,3 +78,9 @@ Final-round verification: 153 tests passed across the publication, prompt-stage,
 custody, stop-origin and SMV suites. Lint (zero errors), ShellCheck, contract
 typechecking, the offline research-finding walkthrough, the data-model catalog
 validator and `git diff --check` passed.
+
+Final Comment-only regression coverage includes prose-only spec citations,
+multi-path citations and `.github` exclusions, unreadable evidence with a retained
+errno cause, bounded binary comparison that still refuses different transient
+edits, and privileged workflow-push refusal without a push. Publisher lease-fetch
+mocks locate the Git subcommand independently of option positions.

@@ -6,7 +6,7 @@ import { amaReviewerFamilyForLogin } from './ama/reviewer-authority.mjs';
 export const REMEDIATION_SCOPE_EXCEEDED = 'remediation-scope-exceeded';
 export const REMEDIATION_SCOPE_UNPROVEN = 'remediation-scope-unproven';
 
-const scopeUnproven = reason => Object.assign(new Error(reason), { code: REMEDIATION_SCOPE_UNPROVEN });
+const scopeUnproven = (reason, cause) => Object.assign(new Error(reason, { cause }), { code: REMEDIATION_SCOPE_UNPROVEN });
 
 const paths = output => output.split('\0').filter(Boolean);
 const diff = (git, before, after) => git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', before, after]);
@@ -16,12 +16,13 @@ export function findingNamedPaths(body) {
   const normalize = path => path.trim().replace(/:\d+(?:[-–]\d+)?$/u, '').replace(/^\.\//u, '');
   const plausibleProsePath = path => /^[\w.@+-]+(?:\/[\w.@+-]+)+$/u.test(path)
     || /^[\w.+-]+\.(?:[cm]?[jt]sx?|py|rb|rs|go|java|kt|swift|c|cc|cpp|h|hpp|sh|bash|fish|ps1|sql|vue|svelte|css|scss|html|svg|md|mdx|rst|txt|jsonc?|ya?ml|toml|ini|xml|csv|lock)$/iu.test(path);
-  return findings.flatMap(({ file, recommendedFix }) => {
+  return findings.flatMap(({ file, problem, recommendedFix }) => {
     const explicit = [...String(file ?? '').matchAll(/`([^`\r\n]+)`|([^`,;\r\n]+)/gu)]
-      .map(([, quoted, unquoted]) => normalize(quoted ?? unquoted)).filter(path => !/^and$/iu.test(path));
-    const proposed = [...String(recommendedFix ?? '').matchAll(/`([^`\s]+)`/gu)]
+      .flatMap(([, quoted, unquoted]) => quoted !== undefined ? [normalize(quoted)]
+        : unquoted.split(/\s+and\s+/iu).map(normalize).filter(plausibleProsePath));
+    const proposed = [...`${problem ?? ''}\n${recommendedFix ?? ''}`.matchAll(/`([^`\s]+)`/gu)]
       .map(([, token]) => normalize(token)).filter(plausibleProsePath);
-    return [...explicit, ...proposed].filter(path => path && !path.startsWith('.github/workflows/')
+    return [...explicit, ...proposed].filter(path => path && !/^\.github\//iu.test(path)
       && !/[\r\n\0]/u.test(path) && path.split('/').every(part => !['', '.', '..'].includes(part)));
   });
 }
@@ -47,9 +48,10 @@ export function readRemediationJobFindingPaths({ rootDir, jobId, repo, prNumber,
   let job;
   try { job = JSON.parse(readFileSync(join(rootDir, 'data', 'follow-up-jobs', 'in-progress', `${jobId}.json`), 'utf8')); }
   catch (error) {
-    if (error.code === 'ENOENT') throw scopeUnproven('In-progress remediation job is missing');
-    if (error instanceof SyntaxError) throw scopeUnproven('In-progress remediation job is malformed');
-    throw error;
+    const reason = error.code === 'ENOENT' ? 'In-progress remediation job is missing'
+      : error instanceof SyntaxError ? 'In-progress remediation job is malformed'
+        : 'In-progress remediation job is unreadable';
+    throw scopeUnproven(reason, error);
   }
   if (job?.jobId !== jobId || job.status !== 'in_progress' || job.repo !== repo
     || Number(job.prNumber) !== Number(prNumber) || typeof job.revisionRef !== 'string'
@@ -70,7 +72,11 @@ const generatedPairs = new Map([
 export async function validateRemediationScope({ git, base, originalHead, previous = originalHead, candidate,
   originalPaths, candidatePaths, readFindingPaths = () => [] }) {
   if (previous === candidate) return;
-  const baseAt = async head => (await git(['merge-base', base, head])).trim();
+  const bases = new Map();
+  const baseAt = head => {
+    if (!bases.has(head)) bases.set(head, Promise.resolve(git(['merge-base', base, head])).then(output => output.trim()));
+    return bases.get(head);
+  };
   const prPathsAt = async head => paths(await diff(git, await baseAt(head), head));
   const allowed = new Set(originalPaths ?? await prPathsAt(originalHead));
   const previousPaths = previous === originalHead ? allowed : new Set(await prPathsAt(previous));
@@ -82,9 +88,10 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   // Whole-commit patch IDs can change when a rebase shifts surrounding lines.
   // Omit a transient path only when its ordered edits match the prior history.
   const transientPatch = async (range, path) => (await git(['--literal-pathspecs', 'log', '--full-history',
-    '--reverse', '--format=', '--patch', '--unified=0', '--binary', '--no-color', '--no-renames',
+    '--reverse', '--format=', '--patch', '--unified=0', '--full-index', '--no-color', '--no-renames',
     '--no-ext-diff', '--no-textconv', '--diff-merges=combined', range, '--', path]))
-    .replace(/^index [a-f0-9]+\.\.[a-f0-9]+(?: \d+)?\n/gmu, '')
+    // Binary summaries need their blob identities; text edits can shift on rebase.
+    .replace(/^index [a-f0-9]+\.\.[a-f0-9]+(?: \d+)?\n(?!Binary files )/gmu, '')
     .replace(/^@@ -\d+(,\d+)? \+\d+(,\d+)? @@.*$/gmu, '@@ -$1 +$2 @@');
   for (const path of outgoingPaths) {
     if (!prPaths.has(path)) {

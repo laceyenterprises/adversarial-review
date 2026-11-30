@@ -74,7 +74,7 @@ if (command === 'gh') {
   if (key === 'rev-list') { process.stdout.write(args.includes('--count') ? (scenario === 'multiple' ? '2' : '1') : (scenario === 'merge' ? 'local before other' : 'local before')); process.exit(0); }
   if (key === 'status' || key === 'check-ref-format' || key.startsWith('fetch-') || key === 'reset') process.exit(0);
   if (key === 'ls-tree') {
-    process.stdout.write('100644 blob ' + (args[2] === local ? 'new' : 'old') + '\\tfile\\0');
+    process.stdout.write((scenario === 'executable' ? '100755' : '100644') + ' blob ' + (args[2] === local ? 'new' : 'old') + '\\tfile\\0');
     if (scenario === 'out-of-scope' && args[2] === local && args[1] === '-rz') {
       process.stdout.write('100644 blob new\\tunrelated.txt\\0');
     }
@@ -232,7 +232,7 @@ test('malformed successful responses refuse without transport retries', async t 
   assert.equal(f.calls().filter(call => call.key === 'pr').length, 1);
 });
 
-for (const scenario of ['ancestor', 'multiple', 'merge']) {
+for (const scenario of ['ancestor', 'multiple', 'merge', 'executable']) {
   test(`API publisher refuses ${scenario} history before mutation or reset`, async t => {
     const f = fixture(t, scenario);
     const result = await f.run();
@@ -240,6 +240,9 @@ for (const scenario of ['ancestor', 'multiple', 'merge']) {
     assert.equal(result.fallbackHead, scenario === 'ancestor' ? undefined : beforeSha);
     assert.equal(result.branch, scenario === 'ancestor' ? undefined : 'worker');
     assert.ok(!f.calls().some(call => ['mutation', 'reset'].includes(call.key)));
+    if (result.route === 'git-fallback') {
+      assert.ok(!f.calls().some(call => call.key === 'diff'), 'the Git fallback owns scope validation');
+    }
   });
 }
 

@@ -5935,6 +5935,21 @@ destination patches only when the protected change contains a possible moved
 insertion. Whole-file rename and author deletion proofs retain their existing
 requirements.
 
+Within the same file, an added author region can also retain coverage when
+its normalized lines form a contiguous span backed by additions in the final
+patch. Matching trims and collapses whitespace and skips observed blank lines.
+An unchanged prefix or suffix of the span can account for Git's alignment only
+when an identical added copy directly adjoins the opposite edge. The evaluator
+reserves that added copy along with the span. Each addition counts once.
+The evaluator first reserves surviving additions at the original location,
+including those in partially preserved regions. Longer displaced regions are
+matched first, and each requires exactly one destination among the unused
+additions. A pure insertion with blank padding within the original anchor's
+base hunk still requires the
+byte-exact shifted-insertion proof above. The data-model catalog retains its
+dedicated field move proof. Same-file matching adds no content reads and gives no
+coverage for a restored author deletion.
+
 When an exact-head reversal still lacks verified authority, the closer queues
 one full review for that head with a **Reverted primary-change regions** section.
 Each entry names the file, the span on the protected author head and the commit

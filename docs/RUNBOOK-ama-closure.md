@@ -5936,14 +5936,15 @@ insertion. Whole-file rename and author deletion proofs retain their existing
 requirements.
 
 Within the same file, an added author region can also retain coverage when
-its normalized lines form a contiguous span at the final head. Matching trims
-and collapses whitespace and skips observed blank lines. Each destination line
-counts once, including lines that already preserve an author region at its
-original location. The evaluator uses final patch additions and unchanged
-context within a continuous range of observed head lines, or complete final
-text already present in the evidence. A pure insertion with blank padding
-within the original anchor's base hunk still requires the byte-exact
-shifted-insertion proof above. The data-model catalog retains its dedicated
+its normalized lines form a contiguous span backed by additions in the final
+patch. Matching trims and collapses whitespace and skips observed blank lines.
+An unchanged prefix or suffix of the span can account for Git's alignment only
+when an identical added copy directly adjoins the opposite edge. The evaluator
+reserves that added copy along with the span. Each addition counts once,
+including additions that already preserve an author region at its original
+location. Longer displaced regions are matched first. A pure insertion with
+blank padding within the original anchor's base hunk still requires the
+byte-exact shifted-insertion proof above. The data-model catalog retains its dedicated
 field move proof. Same-file matching adds no content reads and gives no
 coverage for a restored author deletion.
 

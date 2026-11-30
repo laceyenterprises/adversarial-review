@@ -961,6 +961,31 @@ function patchMoveRuns(patchLines) {
   return runs;
 }
 
+function moveDestination(run, lines, used, reanchored) {
+  const available = (line, text) => line?.text === text && !used.has(line) && !reanchored.has(line.run);
+  for (let start = 0; start <= run.length - lines.length; start++) {
+    if (!lines.every((text, offset) => available(run[start + offset], text))) continue;
+    const end = start + lines.length;
+    const span = run.slice(start, end);
+    const contextCount = span.filter(line => line.slot === undefined).length;
+    if (contextCount === 0) return span;
+
+    // Git may align an unchanged edge with either of two identical copies.
+    // Swap that edge only with an adjacent added copy, so the base context
+    // stays in order and every moved line consumes its own addition.
+    for (const contextFirst of [true, false]) {
+      const context = contextFirst ? span.slice(0, contextCount) : span.slice(-contextCount);
+      if (context.some(line => line.slot !== undefined)) continue;
+      const backingStart = contextFirst ? end : start - contextCount;
+      if (context.every(({ text }, offset) => {
+        const line = run[backingStart + offset];
+        return line?.slot !== undefined && available(line, text);
+      })) return [...span, ...run.slice(backingStart, backingStart + contextCount)];
+    }
+  }
+  return null;
+}
+
 // A move must add a new copy to a production path in the final diff. An
 // existing copy, context line, or copy already introduced by the author is
 // insufficient. Consume each destination span at most once per evaluation.
@@ -1048,17 +1073,10 @@ function sameFileMoveCoverage(evidence, primary, final, crossFileMoves, usedDest
     }
     if (!displaced.length) continue;
 
-    // Use already-read head content when available, retaining the patch's
-    // positional information for lines that were added.
-    const head = deadCodeSource(evidence, path, evidence.headSha)?.text;
     const file = evidence.finalFiles.findLast(entry => entry.filename === path && !entry.previous_filename);
     if (!file) continue;
     const patch = changes([file], null, new Map(), { collectHeadLines: true }).get(path);
-    const patchLines = patch.headLines;
-    const destinationRuns = typeof head === 'string'
-      ? [head.split('\n').map((line, index) => ({ ...patchLines.get(index + 1), text: normalizeMoveLine(line) }))
-        .filter(({ text }) => text)]
-      : patchMoveRuns(patchLines);
+    const destinationRuns = patchMoveRuns(patch.headLines);
     const destination = destinationRuns.flat();
     const used = new Set(destination.filter(line => usedDestinations.get(path)?.has(line.slot)));
 
@@ -1077,6 +1095,8 @@ function sameFileMoveCoverage(evidence, primary, final, crossFileMoves, usedDest
       }
     }
 
+    // Shorter regions can also match the beginning of longer ones.
+    displaced.sort((a, b) => b.lines.length - a.lines.length);
     for (const { region, units, lines } of displaced) {
       // Moving a blank within the same base hunk can change Git's insertion
       // anchor. For that shape, keep the byte-exact shifted-insertion proof.
@@ -1089,12 +1109,9 @@ function sameFileMoveCoverage(evidence, primary, final, crossFileMoves, usedDest
         }
       }
       for (const run of destinationRuns) {
-        const index = run.findIndex((line, start) => line.text === lines[0] && lines.every((text, offset) => {
-          const candidate = run[start + offset];
-          return candidate?.text === text && !used.has(candidate) && !reanchored.has(candidate.run);
-        }));
-        if (index < 0) continue;
-        run.slice(index, index + lines.length).forEach(line => used.add(line));
+        const match = moveDestination(run, lines, used, reanchored);
+        if (!match) continue;
+        match.forEach(line => used.add(line));
         if (!coverage.has(path)) coverage.set(path, new Set());
         units.forEach(unit => coverage.get(path).add(unit.start));
         break;

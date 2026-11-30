@@ -45,11 +45,30 @@ test('a five-line region shifting down four lines is preserved across patch addi
   assert.equal(check(primary, final).ok, true);
 });
 
+test('Git can align a trailing context line with a preceding identical addition', () => {
+  const primary = insertion(21, 22, region);
+  const final = [
+    '@@ -42 +42,6 @@',
+    `+${region.at(-1)}`,
+    ...region.slice(0, -1).map(line => `+${line}`),
+    ` ${region.at(-1)}`,
+  ].join('\n');
+  assert.equal(check(primary, final).ok, true);
+});
+
 test('relocated blocks can swap order even when they share an opening line', () => {
   const schedule = [region[1], region[3]];
   const checkDelay = [region[1], region[2]];
   const primary = [insertion(21, 22, schedule), insertion(31, 34, checkDelay)].join('\n');
   const final = insertion(42, 43, [...checkDelay, ...schedule]);
+  assert.equal(check(primary, final).ok, true);
+});
+
+test('a shorter relocated block leaves the only longer match available', () => {
+  const short = region.slice(0, 2);
+  const long = region.slice(0, 3);
+  const primary = [insertion(21, 22, short), insertion(31, 34, long)].join('\n');
+  const final = insertion(42, 43, [...long, ...short]);
   assert.equal(check(primary, final).ok, true);
 });
 
@@ -93,6 +112,37 @@ test('an outright deletion is still reverted', () => {
     insertion(42, 43, generated)).reason, 'primary-change-reverted');
 });
 
+test('identical base context cannot cover a removed insertion', () => {
+  const primary = insertion(21, 22, [region[0]]);
+  const final = `@@ -42,2 +42,3 @@\n ${region[0]}\n+${generated[0]}\n // Timer setup`;
+  assert.equal(check(primary, final).reason, 'primary-change-reverted');
+});
+
+test('a context match cannot borrow an addition across intervening content', () => {
+  const primary = insertion(21, 22, region);
+  const final = [
+    '@@ -42,2 +42,7 @@',
+    ` ${region[0]}`,
+    ...region.slice(1).map(line => `+${line}`),
+    ' // Timer setup',
+    `+${region[0]}`,
+  ].join('\n');
+  assert.equal(check(primary, final).reason, 'primary-change-reverted');
+});
+
+test('an addition backing a context match cannot cover a second displaced region', () => {
+  const primary = [insertion(21, 22, region), insertion(31, 37, [region[0]])].join('\n');
+  const final = [
+    '@@ -42 +42,6 @@',
+    ` ${region[0]}`,
+    ...region.slice(1).map(line => `+${line}`),
+    `+${region[0]}`,
+  ].join('\n');
+  const result = check(primary, final);
+  assert.equal(result.reason, 'primary-change-reverted');
+  assert.deepEqual(result.missingEvidence.regions, [{ start: 32, end: 32 }]);
+});
+
 test('one surviving region covers only one of two primary copies', () => {
   const first = insertion(21, 22, region);
   const primary = [first, insertion(31, 37, region)].join('\n');
@@ -115,13 +165,9 @@ test('preserving the relocated addition cannot authorize restoring an author del
   }
 });
 
-test('head content already present in evidence can prove lines outside patch context', () => {
+test('unchanged head content outside patch context cannot cover removed insertions', () => {
   const input = evidence(insertion(21, 22, region), insertion(42, 43, generated));
-  assert.equal(checkPrimaryChange(input, headSha).reason, 'primary-change-reverted');
   const unchanged = Array(37).fill('// Setup');
   input.deadCodeSources = [{ path: filename, ref: headSha, text: [...region, ...unchanged, ...generated].join('\n') }];
-  assert.equal(checkPrimaryChange(input, headSha).ok, true);
-  input.deadCodeSources[0].text = [region[0], '// Setup', ...region.slice(1),
-    ...unchanged.slice(1), ...generated].join('\n');
   assert.equal(checkPrimaryChange(input, headSha).reason, 'primary-change-reverted');
 });

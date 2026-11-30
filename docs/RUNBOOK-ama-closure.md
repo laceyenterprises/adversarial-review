@@ -7173,18 +7173,21 @@ A clean bundle with confirmed launch cleanup uses `custody-redrive` on its
 original PR head after the existing owner and holds clear. Look for that reason
 in the watcher wake and closer dispatch and for `nextAttemptAt` in the attempt
 source receipt. The first eligible pass can dispatch immediately. Subsequent
-attempts use the configured inconclusive retry base and maximum delay, up to
-`closer_inconclusive_retry.surface_after_attempts` charged attempts. A confirmed
-submission refusal restores the prior counter and delay. After a terminal
-launch, an inconclusive validation result, a worker that never started, or an
-unconfirmed publication returns the reserved slot and keeps the retry clock.
-Deterministic refusals and confirmed publication rejections spend the slot.
+attempts double the delay from the configured inconclusive retry base up to
+its maximum. `closer_inconclusive_retry.surface_after_attempts` caps total
+reservations per hold, including refunded attempts. Confirmed non-launch,
+infrastructure stops such as lost leases, and unconfirmed publication
+observation refund the charge and keep the retry clock. Repeat validation
+deferrals, deterministic refusals and confirmed publication rejections keep
+the charge. On a nonzero shell exit the controller reports the outcome from
+`close-result.json` when available. `controller-shell-ended` indicates no
+usable close outcome.
 A custody `public-identity-refused` stop spends the slot and includes the
 publisher's reason in the close result. An unreadable public identity check
 returns the slot as `publish-head-read-failed` and retains pacing. The
 candidate stays in custody.
-A closer interrupted while its dispatch intent is still `prepared` restores
-the prior counter and delay. An interruption after submission starts retains
+A closer interrupted while its dispatch intent is still `prepared` refunds
+the charge and retains pacing. An interruption after submission starts retains
 the reservation pending reconciliation. If a later dispatch record has a
 different key, a confirmed absence of a launch or terminal launch and retry
 evidence returns the old slot and keeps its retry clock. Live or unreadable

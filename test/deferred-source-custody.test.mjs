@@ -17,7 +17,7 @@ import { continueDeferredSourceCustody, deferredProcessInspectionUnavailable, de
   deferredSourceStatus, readDeferredSourceHold, retainDeferredControllerCleanup,
   startDeferredSourceCustody, readDeferredSourceRedrive, reserveDeferredSourceRedrive,
   completeDeferredSourceRedrive, deferredSourceRedriveObservation,
-  refundDeferredSourceRedrive, reclaimExpiredDeferredSourceOwner,
+  refundDeferredSourceRedrive, reclaimExpiredDeferredSourceOwner, settleDeferredSourceRedrive,
   withCurrentDeferredSourceHold } from '../src/ama/deferred-source-custody.mjs';
 import { observeDeferredSourceDecision } from '../src/ama/closer-successor.mjs';
 import { closerInconclusiveRetryFilePath, recordCloserInconclusiveRetry } from '../src/ama/closer-inconclusive-retry.mjs';
@@ -348,16 +348,25 @@ test('custody refunds only its own unlaunched reservation and surfaces once at t
   writeFileSync(join(f.dir, 'bounded-cleanup.json'), JSON.stringify({ launchRequestId, head: sourceHead, cleanup: 'finished' }));
   const retryPolicy = { surfaceAfterAttempts: 2, backoffBaseMs: 1_000, backoffMaxMs: 4_000 };
   const read = () => readDeferredSourceRedrive(f.root, f.identity);
-  const reserve = (pending, now) => reserveDeferredSourceRedrive(pending, { now, policy: retryPolicy, headSha: liveHead });
+  const reserve = (pending, now, reservationId) => reserveDeferredSourceRedrive(pending, {
+    now, policy: retryPolicy, headSha: liveHead, reservationId,
+  });
   const original = read();
   const refusedLaunch = reserve(original, 1_000);
   assert.equal(refundDeferredSourceRedrive(original, refusedLaunch), true);
-  assert.equal(read().source.redrive, undefined);
-  const launched = reserve(original, 1_000);
-  assert.equal(launched.count, 1);
+  assert.equal(read().source.redrive.count, 0);
+  assert.equal(read().source.redrive.totalAttempts, 1);
   assert.equal(refundDeferredSourceRedrive(original, refusedLaunch), false);
   assert.equal(reserve(read(), 1_999), null);
-  assert.equal(reserve(read(), 2_000).count, 2);
+  assert.equal(reserve(original, 2_000), null, 'a stale read cannot reserve after a refund');
+  const pending = read();
+  const launched = reserve(pending, 2_000, 'synthetic-dispatch-key');
+  assert.equal(launched.count, 1);
+  assert.equal(launched.totalAttempts, 2);
+  assert.equal(Date.parse(launched.nextAttemptAt), 4_000);
+  assert.equal(refundDeferredSourceRedrive(original, refusedLaunch), false);
+  assert.ok(settleDeferredSourceRedrive(read(), launched.reservationId, { charge: true }));
+  assert.equal(refundDeferredSourceRedrive(pending, launched), false, 'a settled charge cannot be refunded');
   const exhausted = read();
   assert.equal(reserve(exhausted, 10_000), null);
   assert.equal(deferredSourceRedriveObservation(exhausted, liveHead, retryPolicy), null);

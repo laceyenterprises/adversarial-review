@@ -5936,12 +5936,16 @@ insertion. Whole-file rename and author deletion proofs retain their existing
 requirements.
 
 Within the same file, an added author region can also retain coverage when
-all its nonblank lines appear in the same relative order at the final head.
-Matching trims and collapses whitespace. Each destination line counts once,
-including lines that already preserve an author region at its original
-location. The evaluator uses final patch additions and unchanged context,
-or complete final text already present in the evidence. This adds no content
-reads and gives no coverage for a restored author deletion.
+its normalized lines form a contiguous span at the final head. Matching trims
+and collapses whitespace and skips observed blank lines. Each destination line
+counts once, including lines that already preserve an author region at its
+original location. The evaluator uses final patch additions and unchanged
+context within a continuous range of observed head lines, or complete final
+text already present in the evidence. A pure insertion with blank padding
+within the original anchor's base hunk still requires the byte-exact
+shifted-insertion proof above. The data-model catalog retains its dedicated
+field move proof. Same-file matching adds no content reads and gives no
+coverage for a restored author deletion.
 
 When an exact-head reversal still lacks verified authority, the closer queues
 one full review for that head with a **Reverted primary-change regions** section.

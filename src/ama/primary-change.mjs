@@ -206,6 +206,7 @@ function changes(files, paths = null, aliases = new Map(), { collectHeadLines = 
     let deletions = 0;
     let oldLine = null;
     let newLine = null;
+    let baseHunk;
     let addedSlot = 0;
     let region = null;
     for (const line of (file.patch || '').split('\n')) {
@@ -214,6 +215,7 @@ function changes(files, paths = null, aliases = new Map(), { collectHeadLines = 
         oldLine = Number(hunk[1]);
         // A zero-context insertion names the preceding base line.
         if (hunk[2] === '0') oldLine += 1;
+        if (collectHeadLines) baseHunk = { start: oldLine, end: oldLine + Number(hunk[2] ?? 1) };
         newLine = Number(hunk[3]);
         region = null;
         continue;
@@ -222,6 +224,7 @@ function changes(files, paths = null, aliases = new Map(), { collectHeadLines = 
         if (oldLine === null) throw new Error('missing hunk header');
         if (!region) {
           region = { start: oldLine, end: oldLine, removed: new Map(), removedLines: [], addedLines: [] };
+          if (collectHeadLines) region.baseHunk = baseHunk;
           regions.push(region);
           addedSlot = 0;
         }
@@ -230,10 +233,8 @@ function changes(files, paths = null, aliases = new Map(), { collectHeadLines = 
           region.addedLines.push(line.slice(1));
           if (headLines) {
             const text = normalizeMoveLine(line.slice(1));
-            if (text) {
-              const run = regions.length - 1;
-              headLines.set(newLine, { text, run, slot: `${run}:${addedSlot++}` });
-            }
+            const run = regions.length - 1;
+            headLines.set(newLine, text ? { text, run, slot: `${run}:${addedSlot++}` } : { text });
             newLine += 1;
           }
         } else {
@@ -249,7 +250,7 @@ function changes(files, paths = null, aliases = new Map(), { collectHeadLines = 
         if (line === ' ') emptyContext.add(oldLine);
         if (headLines && newLine !== null) {
           const text = normalizeMoveLine(line.slice(1));
-          if (text && !headLines.has(newLine)) headLines.set(newLine, { text });
+          if (!headLines.has(newLine)) headLines.set(newLine, { text });
           newLine += 1;
         }
         oldLine += 1;
@@ -948,6 +949,18 @@ function isMoveInsertion(region) {
 const normalizeMoveLine = line => line.trim().replace(/\s+/g, ' ');
 const normalizedMoveLines = lines => lines.map(normalizeMoveLine).filter(Boolean);
 
+function patchMoveRuns(patchLines) {
+  const runs = [];
+  let previous = -1;
+  for (const [position, line] of [...patchLines].sort(([a], [b]) => a - b)) {
+    // Omitted lines are unknown. Observed blank lines still join a span.
+    if (position !== previous + 1) runs.push([]);
+    if (line.text) runs.at(-1).push(line);
+    previous = position;
+  }
+  return runs;
+}
+
 // A move must add a new copy to a production path in the final diff. An
 // existing copy, context line, or copy already introduced by the author is
 // insufficient. Consume each destination span at most once per evaluation.
@@ -1009,11 +1022,14 @@ function crossFileMoveCoverage(evidence, primary, final, usedDestinations) {
 function sameFileMoveCoverage(evidence, primary, final, crossFileMoves, usedDestinations) {
   const coverage = new Map();
   for (const [path, change] of primary) {
+    // Catalog field reordering has a dedicated projection and identity proof.
+    if (path === CATALOG_PATH) continue;
     const actual = final.get(path);
     if (change.renamed || change.opaque || isTestPath(path) || !actual || actual.renamed || actual.opaque
       || actual.filename !== path || change.filename !== path || !['added', 'modified'].includes(actual.status)) continue;
 
-    const finalUnits = actual.regions.flatMap(regionUnits);
+    const finalUnitsByRegion = actual.regions.map(regionUnits);
+    const finalUnits = finalUnitsByRegion.flat();
     const stationary = [];
     const displaced = [];
     for (const region of change.regions) {
@@ -1027,7 +1043,7 @@ function sameFileMoveCoverage(evidence, primary, final, crossFileMoves, usedDest
         // A matching removal elsewhere in the patch can satisfy the
         // removed-text count without preserving this particular deletion.
         const additions = units.filter(unit => !region.removedLines.some(line => line.position === unit.start));
-        if (additions.length) displaced.push({ units: additions, lines });
+        if (additions.length) displaced.push({ region, units: additions, lines });
       }
     }
     if (!displaced.length) continue;
@@ -1037,10 +1053,13 @@ function sameFileMoveCoverage(evidence, primary, final, crossFileMoves, usedDest
     const head = deadCodeSource(evidence, path, evidence.headSha)?.text;
     const file = evidence.finalFiles.findLast(entry => entry.filename === path && !entry.previous_filename);
     if (!file) continue;
-    const patchLines = changes([file], null, new Map(), { collectHeadLines: true }).get(path).headLines;
-    const destination = typeof head === 'string'
-      ? head.split('\n').map((line, index) => ({ ...patchLines.get(index + 1), text: normalizeMoveLine(line) })).filter(({ text }) => text)
-      : [...patchLines].sort(([a], [b]) => a - b).map(([, line]) => line);
+    const patch = changes([file], null, new Map(), { collectHeadLines: true }).get(path);
+    const patchLines = patch.headLines;
+    const destinationRuns = typeof head === 'string'
+      ? [head.split('\n').map((line, index) => ({ ...patchLines.get(index + 1), text: normalizeMoveLine(line) }))
+        .filter(({ text }) => text)]
+      : patchMoveRuns(patchLines);
+    const destination = destinationRuns.flat();
     const used = new Set(destination.filter(line => usedDestinations.get(path)?.has(line.slot)));
 
     // Reserve surviving copies at their original regions before looking for
@@ -1051,23 +1070,35 @@ function sameFileMoveCoverage(evidence, primary, final, crossFileMoves, usedDest
       for (const line of destination) {
         const region = actual.regions[line.run];
         if (!region || used.has(line) || !remaining.get(line.text)) continue;
-        if (region !== shifted && !units.some(unit => unitCovered(unit, region))) continue;
+        if (region !== shifted
+          && !units.some(unit => finalUnitsByRegion[line.run].some(other => unitCovered(unit, other)))) continue;
         remaining.set(line.text, remaining.get(line.text) - 1);
         used.add(line);
       }
     }
 
-    for (const { units, lines } of displaced) {
-      const match = [];
-      for (const line of destination) {
-        if (used.has(line) || line.text !== lines[match.length]) continue;
-        match.push(line);
-        if (match.length === lines.length) break;
+    for (const { region, units, lines } of displaced) {
+      // Moving a blank within the same base hunk can change Git's insertion
+      // anchor. For that shape, keep the byte-exact shifted-insertion proof.
+      const reanchored = new Set();
+      if (region.start === region.end) {
+        for (const [index, other] of patch.regions.entries()) {
+          if (other.start === other.end && other.baseHunk.start <= region.start
+            && region.start <= other.baseHunk.end && other.addedLines.some(line => !line.trim())
+            && isDeepStrictEqual(normalizedMoveLines(other.addedLines), lines)) reanchored.add(index);
+        }
       }
-      if (match.length !== lines.length) continue;
-      match.forEach(line => used.add(line));
-      if (!coverage.has(path)) coverage.set(path, new Set());
-      units.forEach(unit => coverage.get(path).add(unit.start));
+      for (const run of destinationRuns) {
+        const index = run.findIndex((line, start) => line.text === lines[0] && lines.every((text, offset) => {
+          const candidate = run[start + offset];
+          return candidate?.text === text && !used.has(candidate) && !reanchored.has(candidate.run);
+        }));
+        if (index < 0) continue;
+        run.slice(index, index + lines.length).forEach(line => used.add(line));
+        if (!coverage.has(path)) coverage.set(path, new Set());
+        units.forEach(unit => coverage.get(path).add(unit.start));
+        break;
+      }
     }
   }
   return coverage;

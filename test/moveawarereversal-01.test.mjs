@@ -45,6 +45,35 @@ test('a five-line region shifting down four lines is preserved across patch addi
   assert.equal(check(primary, final).ok, true);
 });
 
+test('relocated blocks can swap order even when they share an opening line', () => {
+  const schedule = [region[1], region[3]];
+  const checkDelay = [region[1], region[2]];
+  const primary = [insertion(21, 22, schedule), insertion(31, 34, checkDelay)].join('\n');
+  const final = insertion(42, 43, [...checkDelay, ...schedule]);
+  assert.equal(check(primary, final).ok, true);
+});
+
+test('relocated blocks cannot match across unrelated content or omitted patch lines', () => {
+  const primary = insertion(21, 22, region);
+  for (const final of [
+    insertion(42, 43, [region[0], 'logTimer();', ...region.slice(1)]),
+    [insertion(42, 43, [region[0]]), insertion(50, 52, region.slice(1))].join('\n'),
+  ]) {
+    assert.equal(check(primary, final).reason, 'primary-change-reverted');
+  }
+});
+
+test('blank lines inside an observed destination span are ignored', () => {
+  const primary = insertion(21, 22, region);
+  const final = [
+    '@@ -43 +43,6 @@',
+    `+${region[0]}`,
+    ' ',
+    ...region.slice(1).map(line => `+${line}`),
+  ].join('\n');
+  assert.equal(check(primary, final).ok, true);
+});
+
 test('a relocated region with a changed, deleted or reordered line is still reverted', () => {
   const primary = insertion(21, 22, region);
   const candidates = [
@@ -92,4 +121,7 @@ test('head content already present in evidence can prove lines outside patch con
   const unchanged = Array(37).fill('// Setup');
   input.deadCodeSources = [{ path: filename, ref: headSha, text: [...region, ...unchanged, ...generated].join('\n') }];
   assert.equal(checkPrimaryChange(input, headSha).ok, true);
+  input.deadCodeSources[0].text = [region[0], '// Setup', ...region.slice(1),
+    ...unchanged.slice(1), ...generated].join('\n');
+  assert.equal(checkPrimaryChange(input, headSha).reason, 'primary-change-reverted');
 });

@@ -790,13 +790,15 @@ test('in-place bug, identifier and whitespace repairs preserve the author region
   }
 });
 
-test('insertion-only regions allow in-place repairs but reject uncited removal or relocation', () => {
+test('insertion-only regions allow in-place repairs and preserved relocations but reject uncited removal', () => {
   const file = { filename: 'src/worker.mjs', status: 'modified', additions: 1, deletions: 0,
     patch: '@@ -9,1 +9,2 @@\n context\n+return foo(a);' };
   const evidence = { ...primaryChangeFixture(head), primaryFiles: [file],
     finalFiles: [{ ...file, patch: '@@ -9,1 +9,2 @@\n context\n+return foo(a ?? b);' }] };
   assert.equal(checkPrimaryChange(evidence, head).ok, true);
   evidence.finalFiles[0].patch = '@@ -29,1 +29,2 @@\n other context\n+return foo(a);';
+  assert.equal(checkPrimaryChange(evidence, head).ok, true);
+  evidence.finalFiles[0].patch = '@@ -29,1 +29,2 @@\n other context\n+return foo(b);';
   assert.equal(checkPrimaryChange(evidence, head).reason, 'primary-change-reverted');
   evidence.finalFiles = [];
   assert.equal(checkPrimaryChange(evidence, head).reason, 'primary-change-reverted');

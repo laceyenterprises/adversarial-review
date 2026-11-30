@@ -179,7 +179,7 @@ function testRegionsChanged(primary, final) {
 // Compare changed regions in merge-base coordinates, rather than requiring the
 // author's added text to survive verbatim. Repairs may replace that text; a
 // region which disappears from the final diff has returned to the base.
-function changes(files, paths = null, aliases = new Map()) {
+function changes(files, paths = null, aliases = new Map(), { collectHeadLines = false } = {}) {
   if (!Array.isArray(files)) throw new Error('missing or capped file list');
   const result = new Map();
   for (const file of files) {
@@ -201,24 +201,42 @@ function changes(files, paths = null, aliases = new Map()) {
     const regions = [];
     const removed = new Map();
     const emptyContext = new Set();
+    const headLines = collectHeadLines ? new Map() : null;
     let additions = 0;
     let deletions = 0;
     let oldLine = null;
+    let newLine = null;
+    let addedSlot = 0;
     let region = null;
     for (const line of (file.patch || '').split('\n')) {
-      const hunk = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/.exec(line);
+      const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,\d+)? @@/.exec(line);
       if (hunk) {
         oldLine = Number(hunk[1]);
         // A zero-context insertion names the preceding base line.
         if (hunk[2] === '0') oldLine += 1;
+        newLine = Number(hunk[3]);
         region = null;
         continue;
       }
       if (line.startsWith('+') || line.startsWith('-')) {
         if (oldLine === null) throw new Error('missing hunk header');
-        if (!region) { region = { start: oldLine, end: oldLine, removed: new Map(), removedLines: [], addedLines: [] }; regions.push(region); }
-        if (line.startsWith('+')) { additions += 1; region.addedLines.push(line.slice(1)); }
-        else {
+        if (!region) {
+          region = { start: oldLine, end: oldLine, removed: new Map(), removedLines: [], addedLines: [] };
+          regions.push(region);
+          addedSlot = 0;
+        }
+        if (line.startsWith('+')) {
+          additions += 1;
+          region.addedLines.push(line.slice(1));
+          if (headLines) {
+            const text = normalizeMoveLine(line.slice(1));
+            if (text) {
+              const run = regions.length - 1;
+              headLines.set(newLine, { text, run, slot: `${run}:${addedSlot++}` });
+            }
+            newLine += 1;
+          }
+        } else {
           const normalized = line.slice(1).trim().replace(/\s+/g, ' ');
           removed.set(normalized, (removed.get(normalized) || 0) + 1);
           region.removedLines.push({ text: normalized, content: line.slice(1), position: oldLine });
@@ -229,13 +247,18 @@ function changes(files, paths = null, aliases = new Map()) {
         }
       } else if (line.startsWith(' ')) {
         if (line === ' ') emptyContext.add(oldLine);
+        if (headLines && newLine !== null) {
+          const text = normalizeMoveLine(line.slice(1));
+          if (text && !headLines.has(newLine)) headLines.set(newLine, { text });
+          newLine += 1;
+        }
         oldLine += 1;
         region = null;
       }
     }
     if (additions !== file.additions || deletions !== file.deletions) throw new Error('truncated patch');
     result.set(path, { filename: file.filename, sha: file.sha, status: file.status,
-      renamed: file.status === 'renamed', regions, removed, emptyContext });
+      renamed: file.status === 'renamed', regions, removed, emptyContext, headLines });
   }
   return result;
 }
@@ -433,9 +456,9 @@ function unitCovered(unit, other) {
 // after one empty line is added to the output. Match the exact inserted lines
 // after transferring that empty line to the opposite edge of the patch run.
 // Keep this alignment local to preservation; citations use the raw anchors.
-function shiftedInsertionCovered(region, primary, final) {
-  if (region.start !== region.end || !final) return false;
-  return final.regions.some(other => {
+function shiftedInsertionRegion(region, primary, final) {
+  if (region.start !== region.end || !final) return undefined;
+  return final.regions.find(other => {
     if (other.start !== other.end || Math.abs(other.start - region.start) !== 1
       || other.addedLines.length !== region.addedLines.length + 1) return false;
     const between = Math.min(other.start, region.start);
@@ -922,12 +945,14 @@ function isMoveInsertion(region) {
   return region.addedLines.some(line => line.trim()) && !region.removedLines.length;
 }
 
+const normalizeMoveLine = line => line.trim().replace(/\s+/g, ' ');
+const normalizedMoveLines = lines => lines.map(normalizeMoveLine).filter(Boolean);
+
 // A move must add a new copy to a production path in the final diff. An
 // existing copy, context line, or copy already introduced by the author is
 // insufficient. Consume each destination span at most once per evaluation.
-function crossFileMoveCoverage(evidence, primary, final) {
-  const normalize = lines => lines.map(line => line.trim().replace(/\s+/g, ' ')).filter(Boolean);
-  const sequences = change => (change?.regions || []).map(region => normalize(region.addedLines));
+function crossFileMoveCoverage(evidence, primary, final, usedDestinations) {
+  const sequences = change => (change?.regions || []).map(region => normalizedMoveLines(region.addedLines));
   let destinations;
   const readDestinations = () => {
     destinations = new Map();
@@ -957,8 +982,8 @@ function crossFileMoveCoverage(evidence, primary, final) {
       if (!isMoveInsertion(region)) continue;
       const units = regionUnits(region);
       if (!units.length || units.some(unit => finalUnits.some(other => unitCovered(unit, other)))
-        || shiftedInsertionCovered(region, change, actual)) continue;
-      const lines = normalize(region.addedLines);
+        || shiftedInsertionRegion(region, change, actual)) continue;
+      const lines = normalizedMoveLines(region.addedLines);
       const occurrences = runs => runs.flatMap((run, runIndex) => run.flatMap((line, index) =>
         line === lines[0] && lines.every((text, offset) => run[index + offset] === text)
           ? [{ runIndex, index }] : []));
@@ -971,10 +996,78 @@ function crossFileMoveCoverage(evidence, primary, final) {
         const slots = lines.map((_, offset) => `${runIndex}:${index + offset}`);
         if (slots.some(slot => used.has(slot))) continue;
         slots.forEach(slot => used.add(slot));
+        usedDestinations.set(destination, used);
         if (!coverage.has(path)) coverage.set(path, new Set());
         units.forEach(unit => coverage.get(path).add(unit.start));
         break;
       }
+    }
+  }
+  return coverage;
+}
+
+function sameFileMoveCoverage(evidence, primary, final, crossFileMoves, usedDestinations) {
+  const coverage = new Map();
+  for (const [path, change] of primary) {
+    const actual = final.get(path);
+    if (change.renamed || change.opaque || isTestPath(path) || !actual || actual.renamed || actual.opaque
+      || actual.filename !== path || change.filename !== path || !['added', 'modified'].includes(actual.status)) continue;
+
+    const finalUnits = actual.regions.flatMap(regionUnits);
+    const stationary = [];
+    const displaced = [];
+    for (const region of change.regions) {
+      const units = regionUnits(region);
+      const lines = normalizedMoveLines(region.addedLines);
+      if (!units.length || !lines.length) continue;
+      const shifted = shiftedInsertionRegion(region, change, actual);
+      if (shifted || units.every(unit => finalUnits.some(other => unitCovered(unit, other)))) {
+        stationary.push({ units, lines, shifted });
+      } else if (!units.every(unit => crossFileMoves.get(path)?.has(unit.start))) {
+        // A matching removal elsewhere in the patch can satisfy the
+        // removed-text count without preserving this particular deletion.
+        const additions = units.filter(unit => !region.removedLines.some(line => line.position === unit.start));
+        if (additions.length) displaced.push({ units: additions, lines });
+      }
+    }
+    if (!displaced.length) continue;
+
+    // Use already-read head content when available, retaining the patch's
+    // positional information for lines that were added.
+    const head = deadCodeSource(evidence, path, evidence.headSha)?.text;
+    const file = evidence.finalFiles.findLast(entry => entry.filename === path && !entry.previous_filename);
+    if (!file) continue;
+    const patchLines = changes([file], null, new Map(), { collectHeadLines: true }).get(path).headLines;
+    const destination = typeof head === 'string'
+      ? head.split('\n').map((line, index) => ({ ...patchLines.get(index + 1), text: normalizeMoveLine(line) })).filter(({ text }) => text)
+      : [...patchLines].sort(([a], [b]) => a - b).map(([, line]) => line);
+    const used = new Set(destination.filter(line => usedDestinations.get(path)?.has(line.slot)));
+
+    // Reserve surviving copies at their original regions before looking for
+    // moved ones. An in-place edit can keep only some of its original lines.
+    for (const { units, lines, shifted } of stationary) {
+      const remaining = new Map();
+      for (const text of lines) remaining.set(text, (remaining.get(text) || 0) + 1);
+      for (const line of destination) {
+        const region = actual.regions[line.run];
+        if (!region || used.has(line) || !remaining.get(line.text)) continue;
+        if (region !== shifted && !units.some(unit => unitCovered(unit, region))) continue;
+        remaining.set(line.text, remaining.get(line.text) - 1);
+        used.add(line);
+      }
+    }
+
+    for (const { units, lines } of displaced) {
+      const match = [];
+      for (const line of destination) {
+        if (used.has(line) || line.text !== lines[match.length]) continue;
+        match.push(line);
+        if (match.length === lines.length) break;
+      }
+      if (match.length !== lines.length) continue;
+      match.forEach(line => used.add(line));
+      if (!coverage.has(path)) coverage.set(path, new Set());
+      units.forEach(unit => coverage.get(path).add(unit.start));
     }
   }
   return coverage;
@@ -986,7 +1079,7 @@ function refusedRegions(primary, final, authorized) {
   const result = [];
   const finalUnits = final?.regions.flatMap(regionUnits);
   for (const region of primary.regions) {
-    const shiftedInsertion = shiftedInsertionCovered(region, primary, final);
+    const shiftedInsertion = shiftedInsertionRegion(region, primary, final);
     for (const unit of regionUnits(region)) {
       const overlaps = shiftedInsertion || finalUnits?.some(other => unitCovered(unit, other));
       const lostRemoval = region.removedLines.some(line => line.position === unit.start
@@ -1197,10 +1290,12 @@ function evaluatePrimaryChange(evidence, headSha, { strictNonBlockingRemediation
       throw new Error('empty primary change');
     }
     const testChanges = testRegionsChanged(primary, final);
-    const moves = crossFileMoveCoverage(evidence, primary, final);
-    // Restorations of author deletions never qualify as derived dead code.
+    const usedMoveDestinations = new Map();
+    const moves = crossFileMoveCoverage(evidence, primary, final, usedMoveDestinations);
+    const sameFileMoves = sameFileMoveCoverage(evidence, primary, final, moves, usedMoveDestinations);
+    // Restorations of author deletions never qualify as moves or derived dead code.
     const authorized = (path, unit, cache, restoringDeletion = false) =>
-      (!restoringDeletion && moves.get(path)?.has(unit.start))
+      (!restoringDeletion && (moves.get(path)?.has(unit.start) || sameFileMoves.get(path)?.has(unit.start)))
       || reversalAuthorized(evidence, path, unit, cache, strictNonBlockingRemediation, restoringDeletion)
       || (!restoringDeletion && deadCodeAuthorized(evidence, path, unit, primary, cache, strictNonBlockingRemediation));
     const reverted = (path, missing = 'reversal-authorization') => {
@@ -1284,7 +1379,7 @@ function evaluatePrimaryChange(evidence, headSha, { strictNonBlockingRemediation
         }
       }
       for (const region of change.regions) {
-        const shiftedInsertion = shiftedInsertionCovered(region, change, actual);
+        const shiftedInsertion = shiftedInsertionRegion(region, change, actual);
         for (const unit of regionUnits(region)) {
           if (!unchanged.has(unit.start) && !authorizedRestorations.has(unit.start)
             && !shiftedInsertion

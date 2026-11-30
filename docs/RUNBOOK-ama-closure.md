@@ -5935,6 +5935,14 @@ destination patches only when the protected change contains a possible moved
 insertion. Whole-file rename and author deletion proofs retain their existing
 requirements.
 
+Within the same file, an added author region can also retain coverage when
+all its nonblank lines appear in the same relative order at the final head.
+Matching trims and collapses whitespace. Each destination line counts once,
+including lines that already preserve an author region at its original
+location. The evaluator uses final patch additions and unchanged context,
+or complete final text already present in the evidence. This adds no content
+reads and gives no coverage for a restored author deletion.
+
 When an exact-head reversal still lacks verified authority, the closer queues
 one full review for that head with a **Reverted primary-change regions** section.
 Each entry names the file, the span on the protected author head and the commit

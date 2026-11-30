@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { checkPrimaryChange } from '../src/ama/primary-change.mjs';
+import { primaryChangeFixture } from './helpers/primary-change.mjs';
+
+const headSha = 'c'.repeat(40);
+const filename = 'src/timer.mjs';
+const region = ['startTimer();', 'const delay = getDelay();', 'checkDelay(delay);', 'schedule(delay);', 'return delay;'];
+const generated = ['// Generated settings', 'const floor = 1;', 'const ceiling = 20;', '// End settings'];
+
+function insertion(anchor, next, lines) {
+  return [`@@ -${anchor},0 +${next},${lines.length} @@`, ...lines.map(line => `+${line}`)].join('\n');
+}
+
+function evidence(primaryPatch, finalPatch) {
+  const file = patch => ({
+    filename, status: 'modified', patch,
+    additions: patch.split('\n').filter(line => line.startsWith('+')).length,
+    deletions: patch.split('\n').filter(line => line.startsWith('-')).length,
+  });
+  return { ...primaryChangeFixture(headSha), primaryFiles: [file(primaryPatch)], finalFiles: [file(finalPatch)] };
+}
+
+function check(primaryPatch, finalPatch) {
+  return checkPrimaryChange(evidence(primaryPatch, finalPatch), headSha);
+}
+
+test('an indented primary line relocated from line 22 to line 43 is preserved', () => {
+  assert.equal(check(insertion(21, 22, [region[1]]),
+    insertion(42, 43, ['    const delay   = getDelay();'])).ok, true);
+});
+
+test('a five-line region shifting down four lines is preserved across patch additions and context', () => {
+  // The base contains the first line. Git can align it with either copy when
+  // the author inserts the region immediately before it.
+  const primary = insertion(21, 22, region);
+  const final = [
+    '@@ -21,2 +21,11 @@',
+    ...generated.map(line => `+${line}`),
+    ' // Timer setup',
+    ` ${region[0]}`,
+    ...region.slice(1).map(line => `+${line}`),
+    `+${region[0]}`,
+  ].join('\n');
+  assert.equal(check(primary, final).ok, true);
+});
+
+test('a relocated region with a changed, deleted or reordered line is still reverted', () => {
+  const primary = insertion(21, 22, region);
+  const candidates = [
+    [...region.slice(0, 4), 'return 0;'],
+    region.slice(0, 4),
+    [region[1], region[0], ...region.slice(2)],
+  ];
+  for (const lines of candidates) {
+    const result = check(primary, insertion(42, 43, lines));
+    assert.equal(result.reason, 'primary-change-reverted');
+    assert.equal(result.missingEvidence.evidence, 'reversal-authorization');
+  }
+});
+
+test('an outright deletion is still reverted', () => {
+  assert.equal(check(insertion(21, 22, [region[0]]),
+    insertion(42, 43, generated)).reason, 'primary-change-reverted');
+});
+
+test('one surviving region covers only one of two primary copies', () => {
+  const first = insertion(21, 22, region);
+  const primary = [first, insertion(31, 37, region)].join('\n');
+  for (const final of [first, insertion(42, 43, region)]) {
+    const result = check(primary, final);
+    assert.equal(result.reason, 'primary-change-reverted');
+    assert.deepEqual(result.missingEvidence.regions, [{ start: 32, end: 32 }]);
+  }
+});
+
+test('preserving the relocated addition cannot authorize restoring an author deletion', () => {
+  const primary = `@@ -22 +22 @@\n-stopTimer();\n+${region[0]}`;
+  for (const final of [
+    insertion(42, 43, [region[0]]),
+    `@@ -43 +43 @@\n-stopTimer();\n+${region[0]}`,
+  ]) {
+    const result = check(primary, final);
+    assert.equal(result.reason, 'primary-change-reverted');
+    assert.deepEqual(result.missingEvidence.regions, [{ start: 22, end: 23 }]);
+  }
+});
+
+test('head content already present in evidence can prove lines outside patch context', () => {
+  const input = evidence(insertion(21, 22, region), insertion(42, 43, generated));
+  assert.equal(checkPrimaryChange(input, headSha).reason, 'primary-change-reverted');
+  const unchanged = Array(37).fill('// Setup');
+  input.deadCodeSources = [{ path: filename, ref: headSha, text: [...region, ...unchanged, ...generated].join('\n') }];
+  assert.equal(checkPrimaryChange(input, headSha).ok, true);
+});

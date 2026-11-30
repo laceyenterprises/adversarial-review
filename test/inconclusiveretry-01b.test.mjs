@@ -4,7 +4,7 @@ import './helpers/dispatch-read-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -14,9 +14,11 @@ import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
 import { beginReviewerPass, completeReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { recordHammerProgress } from '../src/ama/hammer-progress.mjs';
-import { continueDeferredSourceCustody, findDeferredSourceHold,
+import { runHammerController } from '../src/ama/hammer-controller.mjs';
+import { continueDeferredSourceCustody, deferredSourceNeedsOperator, findDeferredSourceHold,
   readDeferredSourceHold, readDeferredSourceRedrive, reserveDeferredSourceRedrive,
   retainDeferredControllerCleanup, startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
+import { deferredDecisionFiles } from '../src/ama/deferred-source-decision.mjs';
 import { requestCloserSuccessor, settleCloserSuccessor } from '../src/ama/closer-successor.mjs';
 import { CloserCorrectionRequired, recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 import { updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
@@ -231,13 +233,13 @@ for (const endedStatus of ['failed', 'succeeded']) {
   });
 }
 
-async function bundledCustodyFixture(t) {
+async function bundledCustodyFixture(t, surfaceAfterAttempts = 2) {
   const root = scratch(t);
   const { state, deps, endCurrent, identity } = harness(root, 'canonical-validation-deferred', 'succeeded');
   deps.readDispatchDrainStatusImpl = async () => ({ isDraining: false, epoch: 8 });
   const run = (at, labels = [], liveLabels = labels, overrides = {}) => {
     const args = dispatchArgs(root, minutes(at), { prMetadata: { labels } });
-    args.cfg.closerInconclusiveRetry = { surfaceAfterAttempts: 2 };
+    args.cfg.closerInconclusiveRetry = { surfaceAfterAttempts };
     args.dispatchContext.livePrProbeImpl = async () => ({ state: 'OPEN', isDraft: false,
       headRefOid: HEAD, headBranchExists: true, headRefName: 'synthetic-branch', labels: liveLabels });
     return maybeDispatchAmaCloser({ ...args, ...deps, ...overrides,
@@ -264,8 +266,32 @@ async function bundledCustodyFixture(t) {
     readRetry: () => JSON.parse(readFileSync(join(dir, 'source.json'))).redrive };
 }
 
-test('bundled custody dispatch refunds inconclusive stops, and charges only proven refusals', async t => {
-  const { state, deps, endCurrent, env, run, readRetry } = await bundledCustodyFixture(t);
+async function runDeferredCustodyClose(root, env) {
+  const launchRequestId = env.HQ_LAUNCH_REQUEST_ID;
+  const dir = mkdtempSync(join(root, 'custody-close-'));
+  const script = join(dir, 'close.sh');
+  writeFileSync(script, `printf '%s\\n' '{"status":75,"stage":"local-validation","outcome":"canonical-validation-deferred"}' > "$HAM_RUN_DIR/close-result.json"
+exit 75
+`);
+  let child;
+  const status = await runHammerController(script, [], {
+    env: { ...env, HAM_ROOT_DIR: root, HAM_RUN_DIR: dir },
+    pollMs: 10,
+    readDispatchFilesImpl: () => ({ ok: true, metadata: {
+      launchRequestId, launchEnvironment: { dispatchReadsEnabled: false },
+    } }),
+    readLaunchImpl: async () => ({ ok: true, row: { launch_request_id: launchRequestId, status: 'running' } }),
+    spawnImpl: (...args) => { child = spawn(...args); return child; },
+    snapshotImpl: pid => child.exitCode === null && child.signalCode === null ? [{ pid, birth: 'fixture' }] : [],
+  });
+  assert.equal(status, 75);
+  const audit = readAmaAuditEntry(env.HAM_HQ_ROOT, REPO, PR, HEAD);
+  assert.equal(audit.attempts.at(-1).launchRequestId, launchRequestId);
+  assert.equal(audit.attempts.at(-1).reason, 'canonical-validation-deferred');
+}
+
+test('bundled custody respects live ownership and holds and refunds a rejected submission', async t => {
+  const { state, deps, endCurrent, run, readRetry } = await bundledCustodyFixture(t);
   const warnings = [];
   deps.logger = { ...quiet, warn: line => warnings.push(line) };
   let refuseAdmission = false;
@@ -286,42 +312,103 @@ test('bundled custody dispatch refunds inconclusive stops, and charges only prov
   assert.equal(state.launches, 1);
   refuseAdmission = true;
   assert.equal((await run(9)).reason, 'deferred-by-drain');
-  assert.equal(readRetry(), undefined);
+  assert.equal(readRetry().count, 0);
+  assert.equal(readRetry().totalAttempts, 1);
   refuseAdmission = false;
-  const result = await run(10);
+  assert.equal((await run(10)).reason, 'custody-redrive-backoff');
+  const result = await run(14);
   assert.equal(result.dispatched, true, JSON.stringify(result));
   assert.equal(result.reason, 'custody-redrive');
   assert.equal(state.launches, 2);
-  endCurrent('canonical-validation-deferred');
-  recordHammerEarlyFailure('canonical-validation-deferred', {
-    env: { ...env, HQ_LAUNCH_REQUEST_ID: state.ended },
-  });
-  assert.equal((await run(11)).reason, 'custody-redrive-backoff');
-  assert.equal(readRetry().count, 0);
-  assert.equal((await run(12)).reason, 'custody-redrive-backoff');
-  assert.equal(readRetry().count, 0, 're-observing the terminal launch cannot double-refund');
-  assert.equal(state.launches, 2);
-  assert.equal((await run(16)).reason, 'custody-redrive');
   endCurrent('public-identity-refused');
-  assert.equal((await run(17)).reason, 'custody-redrive-backoff');
+  assert.equal((await run(15)).reason, 'canonical-validation-operator-decision');
   assert.equal(readRetry().count, 1, 'a deterministic identity refusal is charged');
-  assert.equal((await run(22)).reason, 'custody-redrive');
-  endCurrent(null, 'worker_never_started');
-  assert.equal((await run(23)).reason, 'custody-redrive-backoff');
-  assert.equal(readRetry().count, 1, 'a never-started worker is refunded even at the ceiling');
-  assert.equal((await run(33)).reason, 'custody-redrive');
-  endCurrent('publish-head-read-failed');
-  assert.equal((await run(34)).reason, 'custody-redrive-backoff');
-  assert.equal(readRetry().count, 1, 'an unreadable identity check refunds the publication attempt');
-  assert.equal((await run(44)).reason, 'custody-redrive');
-  endCurrent('source-publication-refused');
-  assert.equal((await run(45)).reason, 'canonical-validation-operator-decision');
-  assert.equal(readRetry().count, 2, 'a confirmed publication rejection is charged');
-  assert.equal((await run(65)).reason, 'canonical-validation-operator-decision');
-  assert.equal(state.launches, 6);
-  assert.equal(state.alerts.filter(alert => alert.options?.event === 'ama_closer.deferred_source_decision').length, 1);
   assert.ok(warnings.some(line => line.includes('closer pass already recorded')));
 });
+
+test('repeated rejected custody submissions reach the existing operator decision', async t => {
+  const { state, deps, env, identity, run, readRetry } = await bundledCustodyFixture(t);
+  const execFile = deps.execFileImpl;
+  deps.execFileImpl = async (command, args, ...options) => {
+    if (args[0] === 'dispatch' && args[1] === '--priority') {
+      const refusal = 'dispatch refused: drain in effect (epoch=7)';
+      throw Object.assign(new Error(refusal), { code: 6, stderr: refusal });
+    }
+    return execFile(command, args, ...options);
+  };
+  assert.equal((await run(10)).reason, 'deferred-by-drain');
+  assert.equal((await run(11)).reason, 'custody-redrive-backoff');
+  assert.equal((await run(15)).reason, 'deferred-by-drain');
+  assert.equal((await run(16)).reason, 'canonical-validation-operator-decision');
+  assert.equal(readRetry().count, 0);
+  assert.equal(readRetry().totalAttempts, 2);
+  assert.equal(state.launches, 1, 'neither submission produced a launch');
+  const hold = readDeferredSourceHold(env.HAM_HQ_ROOT, identity);
+  const { decision } = deferredDecisionFiles(env.HAM_HQ_ROOT, hold);
+  assert.equal(JSON.parse(readFileSync(decision, 'utf8')).attempt, hold.attempt);
+});
+
+for (const [reason, failureClass, charged] of [
+  ['canonical-validation-deferred', null, true],
+  ['canonical-validation-operator-decision', 'worker_killed', true],
+  ['controller-shell-ended', null, true],
+  ['source-publication-refused', null, true],
+  ['merge-lease-lost', null, false],
+  ['publish-head-read-failed', null, false],
+  [null, 'worker_never_started', false],
+  ['controller-shell-ended', 'worker_killed', false],
+]) {
+  test(`custody settles ${failureClass || reason} and raises one decision at the total attempt limit`, async t => {
+    const surfaceAfterAttempts = 3;
+    const { root, state, endCurrent, env, identity, run, readRetry } = await bundledCustodyFixture(t, surfaceAfterAttempts);
+    const readHold = () => readDeferredSourceHold(env.HAM_HQ_ROOT, identity);
+    const getDecision = () => deferredDecisionFiles(env.HAM_HQ_ROOT, readHold()).decision;
+    const needsOperator = () => deferredSourceNeedsOperator(readHold(), {
+      liveHead: HEAD, retryPolicy: closerInconclusiveRetryPolicy({ closerInconclusiveRetry: { surfaceAfterAttempts } }),
+    });
+    const decisionReason = 'canonical-validation-operator-decision';
+    let at = 10;
+    for (let attempt = 1; attempt <= surfaceAfterAttempts; attempt++) {
+      assert.equal((await run(at)).reason, 'custody-redrive');
+      const due = at + 5 * 2 ** (attempt - 1);
+      assert.equal(readRetry().nextAttemptAt, minutes(due));
+      assert.equal(needsOperator(), false, 'the unsettled reservation retains custody');
+      assert.throws(() => readFileSync(getDecision()), { code: 'ENOENT' });
+      endCurrent(reason === 'canonical-validation-deferred' ? null : reason, failureClass);
+      const closerEnv = { ...env, HQ_LAUNCH_REQUEST_ID: state.ended };
+      // Lease-loss audits have their own transient stop backoff. Use the
+      // run-scoped phase receipt here to exercise custody settlement directly.
+      if (reason === 'canonical-validation-deferred') {
+        await runDeferredCustodyClose(root, closerEnv);
+      } else if (reason && !['merge-lease-lost', 'canonical-validation-operator-decision'].includes(reason)) {
+        recordHammerEarlyFailure(reason, { env: closerEnv });
+      }
+      if (attempt === 1 && reason === 'controller-shell-ended' && !failureClass) {
+        // A pre-upgrade hold has only the provisional charged count.
+        const path = join(readHold().evidenceDir, 'source.json');
+        const source = JSON.parse(readFileSync(path, 'utf8'));
+        delete source.redrive.totalAttempts;
+        writeFileSync(path, JSON.stringify(source));
+      }
+      const expected = attempt === surfaceAfterAttempts ? decisionReason : 'custody-redrive-backoff';
+      assert.equal((await run(at + 1)).reason, expected);
+      assert.equal((await run(at + 2)).reason, expected);
+      assert.equal(readRetry().count, charged ? attempt : 0, 're-observation cannot settle twice');
+      assert.equal(readRetry().totalAttempts, attempt);
+      assert.equal(readRetry().unsettled, undefined);
+      assert.equal(needsOperator(), attempt === surfaceAfterAttempts);
+      at = due;
+    }
+    const decision = JSON.parse(readFileSync(getDecision(), 'utf8'));
+    assert.equal(decision.launchRequestId, env.HQ_LAUNCH_REQUEST_ID);
+    assert.equal(decision.attempt, readHold().attempt);
+    assert.equal(decision.targetHead, HEAD);
+    assert.deepEqual(decision.options, ['keep-custody', 'discard-remediation']);
+    assert.equal((await run(at)).reason, decisionReason);
+    assert.equal(state.launches, surfaceAfterAttempts + 1);
+    assert.equal(state.alerts.filter(alert => alert.options?.event === 'ama_closer.deferred_source_decision').length, 1);
+  });
+}
 
 test('an aborted prepared custody re-drive refunds its slot before the next pass', async t => {
   const { root, state, identity, run, readRetry } = await bundledCustodyFixture(t);
@@ -343,8 +430,10 @@ test('an aborted prepared custody re-drive refunds its slot before the next pass
   assert.equal(record.dispatchIdempotencyKey, reserved.reservationId);
   assert.equal(record.state, 'no-dispatch');
   assert.equal(record.reason, 'interrupted-before-submission');
-  assert.equal(readRetry(), undefined);
-  assert.equal((await run(11)).reason, 'custody-redrive');
+  assert.equal(readRetry().count, 0);
+  assert.equal(readRetry().totalAttempts, 1);
+  assert.equal(readRetry().unsettled, undefined);
+  assert.equal((await run(15)).reason, 'custody-redrive');
   assert.equal(state.launches, 2);
   assert.notEqual(readRetry().reservationId, reserved.reservationId);
 });

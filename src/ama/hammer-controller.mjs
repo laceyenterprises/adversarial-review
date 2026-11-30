@@ -567,10 +567,18 @@ export async function runHammerController(script, args = [], {
     } catch (error) {
       console.error(`hammer-controller: could not retain deferred cleanup (${error.code || 'unknown'})`);
     }
-    if (record.leaseCleanup.reason === 'lease-cleanup-failed' || record.leaseCleanup.reason === 'mutation-lock-busy') return 125;
     if (drained && reason === 'shell-exited' && status !== 0) {
-      reportHammerEarlyFailure('controller-shell-ended', { env });
+      let result;
+      try { result = JSON.parse(readFileSync(join(env.HAM_RUN_DIR, 'close-result.json'), 'utf8')); }
+      catch { /* Missing or unreadable close receipt. */ }
+      const outcome = result?.outcome;
+      if (typeof outcome === 'string' && /^[a-z][a-z0-9:-]*$/.test(outcome)) {
+        reportHammerEarlyFailure(outcome, { env, headSha: result.postRemediationSha });
+      } else {
+        reportHammerEarlyFailure('controller-shell-ended', { env });
+      }
     }
+    if (record.leaseCleanup.reason === 'lease-cleanup-failed' || record.leaseCleanup.reason === 'mutation-lock-busy') return 125;
     return drained && reason === 'shell-exited' ? status : drained ? 143 : 125;
   } catch (error) {
     // Bootstrap has not released stdin if initial registration/probing failed.

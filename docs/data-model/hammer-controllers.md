@@ -182,7 +182,10 @@ writes `<HAM_RUN_DIR>/validation-deferred-<head>.json`.
 The closing controller starts a private `local-validation.*` receipt for each
 outside-lease validation attempt. It embeds the receipts from that invocation
 in `close-result.json` under `localValidation`. An empty array means the
-controller has no receipt for that invocation.
+controller has no receipt for that invocation. After a drained nonzero shell
+exit, the controller reports the close result's `outcome` and uses its
+`postRemediationSha` when available. A missing or unreadable outcome falls back
+to `controller-shell-ended`.
 
 | Field | Meaning |
 |---|---|

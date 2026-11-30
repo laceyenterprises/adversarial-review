@@ -233,6 +233,20 @@ function fixture(t, script, { realCensus = false, timeoutMs = 10000, launchGateC
   };
 }
 
+for (const outcome of ['canonical-validation-deferred', null]) {
+  test(`nonzero controller shell exit reports ${outcome || 'controller-shell-ended without a receipt'}`, async t => {
+    const receiptHead = 'b'.repeat(40);
+    const receipt = { status: 75, stage: 'local-validation', outcome, postRemediationSha: receiptHead };
+    const command = outcome ? `printf '%s\\n' '${JSON.stringify(receipt)}' > "$HAM_RUN_DIR/close-result.json"\n` : '';
+    const f = fixture(t, `${command}exit 75`);
+    const controller = f.start();
+    assert.deepEqual(await controller.closed, [75, null], controller.output());
+    const audit = readAmaAuditEntry(f.dir, f.env.HAM_REPO, Number(f.env.HAM_PR_NUMBER), outcome ? receiptHead : head);
+    assert.equal(audit.attempts.at(-1).reason, outcome ?? 'controller-shell-ended');
+    assert.equal(audit.attempts.at(-1).outcome, 'deferred');
+  });
+}
+
 for (const verb of ['assert-owner', 'assert-launch', 'resolve-environment']) {
   test(`CLI ${verb} rejects trailing arguments before controller work`, () => {
     for (const args of [['unexpected-arg'], ['']]) {

@@ -12,8 +12,11 @@ import {
   pickRemediatorStage,
 } from '../src/kernel/prompt-stage.mjs';
 import { buildReviewerPromptPrefix } from '../src/reviewer.mjs';
+import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
+import { splitHammerPrompt } from '../src/hammer-procedure.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const declarationScope = /^## Remediation file scope\n[^#]*You may refresh a repository state-machine declaration \(`state-machines\.json`\) and its generated document, for example to update a stale source fingerprint, when the PR changes a producer the declaration names and the publisher validates the refresh\./mu;
 
 function readPrompt(...parts) {
   const prompt = readFileSync(join(ROOT, 'prompts', ...parts), 'utf8').trim();
@@ -200,6 +203,24 @@ test('remediator invalid or partial context falls back to first instead of silen
 test('Hammer declares remediation file scope before its operating steps', () => {
   const prompt = readFileSync(join(ROOT, 'templates', 'hammer-prompt.md'), 'utf8');
   assert.match(prompt, /^## Remediation file scope\n\nChange only paths in the original base-to-head PR diff[^#]+\n## Operating core/mu);
+  assert.match(splitHammerPrompt(prompt).prompt, declarationScope);
+});
+
+test('remediation prompt explains when a declaration can be refreshed', () => {
+  const job = {
+    jobId: 'fixture-job', repo: 'fixture-owner/fixture-repo', prNumber: 1,
+    baseBranch: 'main', reviewerModel: 'fixture', reviewBody: '## Verdict\nRequest changes',
+  };
+  for (const template of [undefined, 'Custom remediation instructions.']) {
+    const prompt = buildRemediationPrompt(job, {
+      template,
+      remediationReplyPath: '/tmp/fixture/dispatch/remediation-replies/fixture-launch/remediation-reply.json',
+      hqRoot: '/tmp/fixture',
+      launchRequestId: 'fixture-launch',
+    });
+    assert.equal([...prompt.matchAll(/^## Remediation file scope$/gmu)].length, 1);
+    assert.match(prompt, declarationScope);
+  }
 });
 
 test('remediator prompts apply the path scope to data-model and module documentation', () => {

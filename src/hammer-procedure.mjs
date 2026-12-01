@@ -49,7 +49,8 @@ export function splitHammerPrompt(template) {
       appendices.push(`## Appendix ${name}\n\n${content}`);
       return `Read **Appendix ${name}** in \`<<RUN_DIR>>/hammer-reference.md\` when the condition above applies.`;
     },
-  );
+  ).replace(/^## Remediation file scope[ \t]*$/mu, heading =>
+    `${heading}\n\nYou may refresh a repository state-machine declaration (\`state-machines.json\`) and its generated document, for example to update a stale source fingerprint, when the PR changes a producer the declaration names and the publisher validates the refresh.`);
   if (/<!-- \/?hammer-reference:/.test(prompt)) {
     throw new Error('malformed hammer reference appendix');
   }

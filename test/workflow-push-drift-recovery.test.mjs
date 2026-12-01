@@ -234,6 +234,64 @@ const moduleDeclaration = 'modules/sample/state-machines.json';
 const rootDeclaration = 'state-machines.json';
 const stateIndex = 'docs/architecture/STATE-MACHINES.md';
 
+const priorProducer = 'modules/sample/src/producer.mjs';
+for (const { name, producer = priorProducer, sources = { objects: [{ codeSources: [producer] }] },
+  declaration = moduleDeclaration, topicPath = producer, index = false, sibling, malformed = false,
+  unreadable = false, restore = false, refused = [] } of [
+  { name: 'uses a producer listed in codeSources', index: true },
+  { name: 'uses a transition codeSource on a root declaration', declaration: rootDeclaration,
+    sources: { objects: [{ transitions: [{ codeSource: priorProducer }] }] } },
+  { name: 'uses a source under the declaration directory', sources: { machine: { source: priorProducer } } },
+  { name: 'refuses a source outside the declaration directory', producer: 'src/other.mjs',
+    sources: { machine: { source: 'src/other.mjs' } }, refused: [moduleDeclaration] },
+  { name: 'refuses when the only PR change is an undeclared path in the same directory',
+    topicPath: 'modules/sample/src/other.mjs', refused: [moduleDeclaration] },
+  { name: 'refuses an unparseable candidate even with a changed producer',
+    malformed: true, refused: [moduleDeclaration] },
+  { name: 'refuses an unreadable candidate even with a changed producer',
+    unreadable: true, refused: [moduleDeclaration] },
+  { name: 'refuses PR evidence from a producer restored to base', producer: 'src/other.mjs',
+    restore: true, refused: [moduleDeclaration] },
+  { name: 'does not authorize another output through the refreshed declaration',
+    declaration: 'generated/state-machines.json', sibling: 'generated/other.txt', refused: ['generated/other.txt'] },
+]) {
+  test(`declaration refresh ${name}`, async t => {
+    const originalSource = 'export const state = "pending";\n';
+    const declarationText = fingerprint => `${JSON.stringify({ ...sources, sourceProjectionSha256: {
+      [producer]: fingerprint,
+    } })}\n`;
+    const f = scopeRepository(t, {
+      baseFiles: { [producer]: originalSource, [declaration]: declarationText('old'),
+        ...(index && { [stateIndex]: '# States\n' }), ...(sibling && { [sibling]: 'old\n' }) },
+      topicFiles: { [topicPath]: 'export const state = "complete";\n' },
+    });
+    f.writeFiles({ [declaration]: malformed ? '{\n' : declarationText('new'),
+      ...(restore && { [producer]: originalSource }),
+      ...(index && { [stateIndex]: '# States\n\nComplete\n' }),
+      ...(sibling && { [sibling]: 'new\n' }) });
+    f.git('commit', '-m', 'Refresh fixture state companions');
+    const diagnostics = [];
+    t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
+    const check = () => validateRemediationScope({
+      git: args => {
+        if (unreadable && args[0] === 'cat-file') throw new Error('Fixture blob read failed');
+        return f.git(...args);
+      },
+      base: f.git('rev-parse', 'main'), originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD'),
+    });
+    if (refused.length) {
+      await assert.rejects(check, { code: 'remediation-scope-exceeded', followUps: refused });
+      assert.deepEqual(diagnostics, []);
+    } else {
+      await check();
+      assert.deepEqual(diagnostics, [{ event: 'remediation-scope-companions', admissions: [
+        { path: declaration, kind: 'state-machine-declaration', evidencePath: producer },
+        ...(index ? [{ path: stateIndex, kind: 'generated', evidencePath: declaration }] : []),
+      ] }]);
+    }
+  });
+}
+
 test('generated sibling scope admits an ancestor declaration and its state index transitively', async t => {
   const sibling = 'modules/sample/generated/z-source.json';
   const output = 'modules/sample/generated/00-output.sh';

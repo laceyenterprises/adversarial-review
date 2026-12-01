@@ -5499,6 +5499,11 @@ A missing companion PR is a world stop. `waiting-on-companion` identifies the
 known repository, branch and any PR number. The watcher can discover a PR from
 the recorded branch and waits for its merge or movement of the corresponding
 superproject base pointer. The pointer comparison is scoped to that submodule.
+For the closure-sweep and rescue view in this repository, run
+`npm run pr-blockers -- --repo example/project`. The report reads the active
+watcher hold and shows `waiting-on-companion` with the known coordinates.
+The JSON report carries those coordinates in `companionWait`. The rescue
+classifier uses `wait-closer` with reason `waiting-on-companion`.
 
 HOLDGATEVERSION-01 records the loaded review-service commit (or packaged
 version) and optional predicate version on deterministic refusal holds. A new

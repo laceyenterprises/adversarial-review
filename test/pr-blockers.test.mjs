@@ -401,6 +401,35 @@ const collectorOptions = changes => ({
   }, ...changes,
 });
 
+test('the read-only report names a missing companion across head changes until release', async t => {
+  const root = await fixture(t);
+  const dir = join(root, 'data', 'follow-up-jobs', 'hammer-stop-hold');
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, 'example-project-pr-7.json');
+  const companionWait = { repo: 'example/component', branch: 'topic/component', prNumber: 8 };
+  const hold = { predicate: 'companion-submodule-pr-missing', status: 'waiting-on-companion', companionWait };
+  const save = async entry => {
+    const contents = JSON.stringify({ currentHead: previous, heads: { [previous]: entry } });
+    await writeFile(file, contents);
+    return contents;
+  };
+  const original = await save(hold);
+  const report = await collectPrBlockers(collectorOptions({ root }));
+  const schema = JSON.parse(await readFile(new URL('../docs/pr-blockers.schema.json', import.meta.url), 'utf8'));
+  validateSchema(report, schema);
+  assert.equal(report.rows[0].headSha, head);
+  assert.equal(report.rows[0].nextAction, 'waiting-on-companion');
+  assert.equal(report.rows[0].eligible, false);
+  assert.deepEqual(report.rows[0].companionWait, companionWait);
+  assert.match(formatPrBlockers(report), /waiting-on-companion \/ example\/component branch topic\/component PR 8/);
+  assert.equal(await readFile(file, 'utf8'), original);
+
+  await save({ ...hold, releasedAt: new Date(now).toISOString(), releasedBy: ['companion-merged'] });
+  const released = await collectPrBlockers(collectorOptions({ root }));
+  assert.notEqual(released.rows[0].nextAction, 'waiting-on-companion');
+  assert.equal(Object.hasOwn(released.rows[0], 'companionWait'), false);
+});
+
 test('collector refuses low or unreadable core rate budgets before any PR reads', async () => {
   for (const rate of [{ resources: { core: { remaining: 999 } } }, {}]) {
     const calls = [];

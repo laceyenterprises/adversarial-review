@@ -4,6 +4,7 @@ import { normalizeEffectiveReviewVerdict } from './kernel/verdict.mjs';
 import { summarizeExternalChecks } from './remediation-ci-regression.mjs';
 import { hammerProvenanceEdge } from './ama/hammer-head-validation.mjs';
 import { labelsContainDuplicateFamilyHold } from './duplicate-family-gate.mjs';
+import { missingCompanionReference, WAITING_ON_COMPANION } from './ama/companion-stop-wait.mjs';
 
 // Diagnostic coverage is deliberately stricter than semantic review currency:
 // a carried review remains visibly attached to its original SHA.
@@ -69,7 +70,7 @@ export function reportAction(decision, { conflicts, duplicate, eligible, now }) 
 
 export function buildPrBlocker({ repo, pr, review = null, comparison = null, comments = [],
   conflicts = { state: 'unavailable', files: [], generatedOnly: false },
-  observations = {}, policy = {}, cfg = { requiredCheckContexts: [] }, now = Date.now(), errors = [],
+  observations = {}, companionHold = null, policy = {}, cfg = { requiredCheckContexts: [] }, now = Date.now(), errors = [],
   reviewKnown = true, currencyKnown = true }) {
   const facts = reviewFacts(review);
   const coverage = reviewKnown ? reviewCoverage(review, pr.headRefOid, comparison, comments)
@@ -91,8 +92,9 @@ export function buildPrBlocker({ repo, pr, review = null, comparison = null, com
     },
   });
   const decision = nextAction(snapshot);
+  const waitingOnCompanion = pr.state === 'OPEN' && companionHold?.status === WAITING_ON_COMPANION;
   const lease = observations.leases?.value?.closer || observations.leases?.closer;
-  const eligible = reviewKnown && currencyKnown && pr.state === 'OPEN' && pr.mergeStateStatus === 'CLEAN'
+  const eligible = !waitingOnCompanion && reviewKnown && currencyKnown && pr.state === 'OPEN' && pr.mergeStateStatus === 'CLEAN'
     && coverage.kind === 'exact-head' && facts.blockingFindingState === 'known'
     && facts.blockingFindingCount === 0 && ['approved', 'comment-only'].includes(facts.verdict)
     && checks.conclusion === 'SUCCESS';
@@ -114,7 +116,8 @@ export function buildPrBlocker({ repo, pr, review = null, comparison = null, com
       ageMs: age(lease?.acquiredAt, now), deadline: ownerDeadline,
       deadlineStatus: Number.isFinite(due) ? due <= now ? 'overdue' : 'within-deadline' : 'unknown' },
     conflicts, eligible,
-    nextAction: reportAction(decision, { conflicts, eligible,
+    ...(waitingOnCompanion && { companionWait: missingCompanionReference(companionHold.companionWait) }),
+    nextAction: waitingOnCompanion ? WAITING_ON_COMPANION : reportAction(decision, { conflicts, eligible,
       duplicate: duplicate && ['post-review', 'rebased-since-review'].includes(coverage.kind), now }),
     decision, errors,
   };
@@ -129,6 +132,9 @@ export function formatPrBlockers(report) {
   const lines = [['PR', 'MERGE', 'AGE', 'VERDICT / BLOCKING EMPTY', 'COVERAGE', 'CI FAIL / PENDING',
     'OWNER / AGE / DEADLINE', 'ELIGIBLE', 'NEXT ACTION / REASON', 'NEXT ACTOR DEADLINE', 'CONFLICTS', 'TITLE']];
   for (const row of report.rows) {
+    const companion = row.companionWait;
+    const dependency = companion ? [companion.repo, companion.branch && `branch ${companion.branch}`,
+      companion.prNumber && `PR ${companion.prNumber}`].filter(Boolean).join(' ') : 'dependency unidentified';
     const authors = [...new Set(row.coverage.commits.map(commit =>
       `${commit.author}(${commit.closerAttested === null ? 'attestation-unknown' : commit.closerAttested ? 'closer-attested' : 'unattested'})`))];
     lines.push([`${row.repo}#${row.number}`, row.mergeState,
@@ -138,7 +144,7 @@ export function formatPrBlockers(report) {
       `${row.ci.failing.join(',') || '-'} / ${row.ci.pending} (${row.ci.conclusion || 'unknown'})`,
       `${row.closer.kind} / ${row.closer.ageMs === null ? '?' : `${(row.closer.ageMs / 60000).toFixed(0)}m`} / ${row.closer.deadlineStatus}`,
       row.eligible ? 'eligible' : '-',
-      `${row.nextAction} / ${row.decision.reason}`,
+      `${row.nextAction} / ${row.nextAction === WAITING_ON_COMPANION ? dependency : row.decision.reason}`,
       row.decision.deadline?.at || '-',
       row.conflicts.state === 'complete' ? row.conflicts.files.map(file => `${file.path}${file.generated ? '(generated)' : ''}`).join(',') || '-'
         : row.conflicts.state, row.title]);

@@ -89,6 +89,7 @@ import { validateStartupRoleRegistry } from './role-registry.mjs';
 import { validateStartupDeliveryIdentity } from './adapters/comms/github-pr-comments/delivery-identity.mjs';
 import { ENUM_ROLES_ADVERSARIAL_ORCHESTRATION_MODE } from './config-loader.mjs';
 import classifyMergeAgentRescue, { parseReviewBody as parseMergeAgentRescueReviewBody } from './merge-agent-rescue-classifier.mjs';
+import { readPendingMissingCompanion } from './ama/hammer-stop-hold.mjs';
 import {
   classifyBlockingFindings,
   classifyNonBlockingFindings,
@@ -2805,6 +2806,7 @@ function buildMergeAgentDispatchJob(rootDir, candidate, { reviewStateDb = null, 
     sharedNextAction: sharedNextAction || candidate.sharedNextAction || null,
     snapshot: passSnapshot || candidate.passSnapshot || candidate.snapshot || null,
     prState: candidate.prState,
+    companionHold: readPendingMissingCompanion({ rootDir, repo: candidate.repo, prNumber: candidate.prNumber }),
     closureOwner: candidate.closureOwner || null,
     commentOnlyFinalRoundPush: hasCommentOnlyFinalRoundPush(rootDir, { repo: candidate.repo, prNumber: candidate.prNumber, headSha: candidate.headSha }),
     reviewBody: latestJob?.reviewBody ?? null,
@@ -2843,6 +2845,7 @@ function buildMergeAgentDispatchJob(rootDir, candidate, { reviewStateDb = null, 
     mergeAgentRescueDecision: classifierResult.decision,
     simplicityNote: latestJob?.simplicityNote ?? null,
     mergeAgentRescueReason: classifierResult.reason,
+    ...(Object.hasOwn(classifierResult, 'companionWait') && { companionWait: classifierResult.companionWait }),
     // Count of standing blocking findings in the latest review (`- None.` → 0;
     // malformed non-None section → >=1; legacy Request changes body with no
     // structured section → state unknown). The merge gate refuses final-pass

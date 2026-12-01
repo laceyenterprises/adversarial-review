@@ -2,6 +2,7 @@ import { closureOwnerFromDecision } from './ama/closure-owner.mjs';
 import { deriveNextActionSnapshot, nextAction } from './pr-next-action.mjs';
 import { parseReviewFindings } from './kernel/review-findings.mjs';
 import { normalizeEffectiveReviewVerdict } from './kernel/verdict.mjs';
+import { missingCompanionReference, WAITING_ON_COMPANION } from './ama/companion-stop-wait.mjs';
 
 function normalizeOptionalString(value) {
   if (value == null) return null;
@@ -64,7 +65,13 @@ export default function classify(input = {}) {
       subjectKey: input.subjectKey, head: input.headSha, observedAt: input.observedAt,
       observations: { pr: { state: input.prState, headSha: input.headSha } },
     }));
-  return { ...classifyClosureOwnership(decision, input.headSha),
+  const waitingOnCompanion = decision.action !== 'done'
+    && String(input.prState || '').toUpperCase() === 'OPEN' && input.companionHold?.status === WAITING_ON_COMPANION;
+  const ownership = waitingOnCompanion ? { decision: 'wait-closer', reason: WAITING_ON_COMPANION,
+    closureOwner: { owner: 'closure-recovery', reason: WAITING_ON_COMPANION },
+    companionWait: missingCompanionReference(input.companionHold.companionWait) }
+    : classifyClosureOwnership(decision, input.headSha);
+  return { ...ownership,
     blockingFindings: parsed.blocking.count, nonBlockingFindings: parsed.nonBlocking.count,
     parsedFindings: parsed.parsedFindings };
 }

@@ -40,6 +40,21 @@ function inputFor(name, overrides = {}) {
   };
 }
 
+test('rescue reports a parked companion on an open PR and preserves terminal decisions', () => {
+  const companionWait = { repo: 'example/component', branch: 'topic/component', prNumber: 8 };
+  const input = { headSha: HEAD_SHA, prState: 'OPEN',
+    companionHold: { status: 'waiting-on-companion', companionWait } };
+  const waiting = classify(input);
+  assert.equal(waiting.decision, 'wait-closer');
+  assert.equal(waiting.reason, 'waiting-on-companion');
+  assert.equal(waiting.closureOwner.owner, 'closure-recovery');
+  assert.deepEqual(waiting.companionWait, companionWait);
+
+  const merged = classify({ ...input, prState: 'MERGED' });
+  assert.equal(merged.decision, 'inconclusive');
+  assert.equal(Object.hasOwn(merged, 'companionWait'), false);
+});
+
 function withEnv(name, value, fn) {
   const previous = process.env[name];
   if (value == null) delete process.env[name];

@@ -532,6 +532,24 @@ raw command failures reset the old dispatch counter once. Only successful dispat
 consume the three-response dispatch cap; terminal/absent ledger evidence still
 fences charged release. See the [release contract](data-model/review-findings.md#releasing-batches-whose-launch-ended-findingsrequeue-01).
 
+Initial preparation for a declared knowledge-base repository requires one
+policy-permitted `KB-Source-Agent` across non-merge commits through each
+recorded reviewed head. The existing same-branch publisher uses the verified
+agent retained on the batch. Missing, conflicting or disallowed attribution records
+`batch-kb-source-agent-unattributable`. An uninterrupted commit-read outage
+becomes a visible hold after the configured timeout and preserves the dispatch
+receipt streak. Deterministic local KB holds pause reads and submission while
+reviewed sources and policy content match. A verified batch retries a dispatcher
+attribution refusal under the original key on the next full pass. Definite dispatch refusals are recorded
+even when the keyed receipt probe is unreadable. Three successive ambiguous
+submissions with unproven receipt custody record
+`batch-dispatch-receipt-unavailable` and pause submissions pending a matching
+receipt or proven absence. A full run takes up earlier claims with no launch or
+error through the same preparation checks. The offline findings-batch suite
+verifies mixed reviewed heads, capped commit lists, dispatcher retry, outage
+timing and receipt recovery across database reopen. After ordinary deployment, use the existing organic collection receipt
+to observe attributed launches or named holds for earlier unlaunched claims.
+
 After deployment, restart the watcher, then SRE runs
 `node bin/findings-batch-backfill.mjs --root <review-root> --db <review-root>/data/reviews.db --concurrency 2 --batch-size 100`.
 This is explicit and idempotent; concurrency bounds submissions while existing

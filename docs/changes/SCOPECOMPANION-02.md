@@ -11,6 +11,8 @@ source fingerprints. It can also cover the existing paired index
 companion admission. Invalid base JSON supplies no producer evidence. A Git
 blob read failure leaves scope unproven. The remediation and Hammer prompts
 name the paired index and explain when the publisher allows this refresh.
+Hammer includes the guidance in its existing scope paragraph to stay within
+the rendered operating core's 150-line limit.
 
 ## Interface changes
 
@@ -21,6 +23,8 @@ producer as `evidencePath` for the `state-machine-declaration` admission.
 
 - `npm test -- test/workflow-push-drift-recovery.test.mjs test/prompt-stage.test.mjs`
   covers producer matching, refusals, the paired index, and both prompts.
+- `npm test -- test/ama-hammer-merge-protocol-prompt.test.mjs` checks the
+  rendered operating core and appendix routing.
 - `npm run lint` passed with zero errors, `npm run typecheck:contracts` passed,
   and `bash demo/research-finding-walkthrough.sh` produced three byte-stable
   deliveries.

@@ -16,7 +16,7 @@ import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
 import { splitHammerPrompt } from '../src/hammer-procedure.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const declarationScope = /^## Remediation file scope(?=\n)[^#]*\n\nYou may refresh an existing `state-machines\.json`[^\n]*when its base version names an in-scope producer that remains changed in the PR\. The publisher can also admit the existing paired index at `docs\/architecture\/STATE-MACHINES\.md`\./mu;
+const declarationScope = /You may refresh an existing `state-machines\.json`[^\n]*when its base version names an in-scope producer that remains changed in the PR\. The publisher can also admit the existing paired index at `docs\/architecture\/STATE-MACHINES\.md`\./u;
 
 function readPrompt(...parts) {
   const prompt = readFileSync(join(ROOT, 'prompts', ...parts), 'utf8').trim();
@@ -203,7 +203,9 @@ test('remediator invalid or partial context falls back to first instead of silen
 test('Hammer declares remediation file scope before its operating steps', () => {
   const prompt = readFileSync(join(ROOT, 'templates', 'hammer-prompt.md'), 'utf8');
   assert.match(prompt, /^## Remediation file scope\n\nChange only paths in the original base-to-head PR diff[^#]+\n## Operating core/mu);
-  assert.match(splitHammerPrompt(prompt).prompt, declarationScope);
+  const rendered = splitHammerPrompt(prompt).prompt;
+  const scopeLine = rendered.match(/^## Remediation file scope\n\n(Change only paths[^\n]*)/mu)?.[1];
+  assert.match(scopeLine, declarationScope);
 });
 
 test('remediation prompt explains when a declaration can be refreshed', () => {
@@ -219,7 +221,8 @@ test('remediation prompt explains when a declaration can be refreshed', () => {
       launchRequestId: 'fixture-launch',
     });
     assert.equal([...prompt.matchAll(/^## Remediation file scope$/gmu)].length, 1);
-    assert.match(prompt, declarationScope);
+    const scopeSection = prompt.match(/^## Remediation file scope\n[^#]*/mu)?.[0];
+    assert.match(scopeSection, new RegExp(`\\n\\n${declarationScope.source}`, 'u'));
   }
 });
 

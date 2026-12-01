@@ -8,7 +8,7 @@ import * as gateModules from '../src/adversarial-gate-status.mjs';
 import * as controlModules from '../src/adapters/operator/github-pr-label-controls/index.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -691,6 +691,9 @@ test('synthetic posted-review pass pins GitHub and database read counts per step
   const decisionPublicationMigrationChecks = closure.database.migrationChecks['20261114_findings_decision_publication.sql'];
   const rateIndexMigrationChecks = closure.database.migrationChecks['20261120_findings_rate_indexes.sql'];
   const batchHoldMigrationChecks = closure.database.migrationChecks['20261122_findings_batch_hold.sql'];
+  const dispatchRecoveryMigration = '20261130_findings_batch_dispatch_recovery.sql';
+  const dispatchRecoveryChecks = closure.database.migrationChecks[dispatchRecoveryMigration] ?? 0;
+  const hasDispatchRecoveryMigration = existsSync(new URL(`../migrations/${dispatchRecoveryMigration}`, import.meta.url));
   const closureWaitMigrationChecks = closure.database.migrationChecks['waits_by_class.last_paged'];
   const intentContextMigrationChecks = closure.database.migrationChecks['explicit_review_intents.context_json'];
   const bootstrapChecks = closure.database.migrationChecks['review-state.bootstrap'];
@@ -718,6 +721,7 @@ test('synthetic posted-review pass pins GitHub and database read counts per step
   assert.equal(decisionPublicationMigrationChecks, 6);
   assert.equal(rateIndexMigrationChecks, 6);
   assert.equal(batchHoldMigrationChecks, 6);
+  assert.equal(dispatchRecoveryChecks, hasDispatchRecoveryMigration ? 6 : 0);
   assert.equal(closureWaitMigrationChecks, 6, 'two reminder-column schema probes per PR');
   assert.equal(intentContextMigrationChecks, 6, 'two intent context column probes per PR');
   assert.equal(bootstrapChecks, 6, 'one empty-schema check per review-state initialization');
@@ -727,7 +731,8 @@ test('synthetic posted-review pass pins GitHub and database read counts per step
     - simplicityMigrationChecks - noteLifecycleMigrationChecks - drainMigrationChecks - requeueMigrationChecks - gradeMigrationChecks
     - manifestMigrationChecks - selectionScopeMigrationChecks - dispatchAttemptsMigrationChecks - gsrMigrationChecks
     - historicalProjectionMigrationChecks - shadowPatternsMigrationChecks - decisionPublicationMigrationChecks
-    - rateIndexMigrationChecks - batchHoldMigrationChecks - closureWaitMigrationChecks - intentContextMigrationChecks
+    - rateIndexMigrationChecks - batchHoldMigrationChecks - dispatchRecoveryChecks
+    - closureWaitMigrationChecks - intentContextMigrationChecks
     - bootstrapChecks - identityCommitChecks, 120,
     'each PR adds one reversal receipt lookup and its legacy table probe to the existing closure reads');
   assert.equal(profile.steps['handler-overhead'].subprocesses.gh, undefined);

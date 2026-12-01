@@ -824,6 +824,90 @@ function conflictRebaseFixture(t, { declared = true } = {}) {
     timeout: join(f.dir, 'timed-out') };
 }
 
+for (const mode of ['fail', 'pass', 'timeout', 'different-exit', 'unavailable']) {
+  test(`a failing mirror check with merge-base result ${mode} reaches only the appropriate close phase`, async t => {
+    const f = conflictRebaseFixture(t);
+    const trace = join(f.dir, 'check-trace');
+    const git = (...args) => execFileSync('git', args, {
+      cwd: f.checkout, encoding: 'utf8', env: { ...f.env, GIT_AUTHOR_NAME: 'Fixture',
+        GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture',
+        GIT_COMMITTER_EMAIL: 'fixture@example.invalid' },
+    }).trim();
+    git('checkout', '-q', 'upstream');
+    mkdirSync(join(f.checkout, 'scripts/ci-mirror'), { recursive: true });
+    writeFileSync(join(f.checkout, 'scripts/ci-mirror/run-ci-mirror.py'),
+      mode === 'unavailable' ? 'raise SystemExit("unsupported fixture")\n'
+        : readFileSync(join(root, 'test/fixtures/ci-mirror-baseline.py')));
+    writeFileSync(join(f.checkout, 'check.py'), `
+from pathlib import Path
+import os
+import sys
+import time
+
+check = sys.argv[1]
+candidate = Path("candidate").exists()
+with open(os.environ["FIXTURE_BASELINE_TRACE"], "a") as trace:
+    print(("candidate" if candidate else "base"), check, file=trace)
+if check == "passing":
+    sys.exit(0)
+if candidate:
+    sys.exit(1)
+mode = os.environ["FIXTURE_BASELINE_MODE"]
+if mode == "timeout":
+    time.sleep(30)
+sys.exit({"pass": 0, "fail": 1, "different-exit": 2}[mode])
+`);
+    git('add', 'scripts/ci-mirror/run-ci-mirror.py', 'check.py');
+    git('commit', '-qm', 'Synthetic mirror on the base');
+    const mergeBase = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '--detach', f.head);
+    git('rebase', 'upstream');
+    if (mode === 'unavailable') {
+      writeFileSync(join(f.checkout, 'scripts/ci-mirror/run-ci-mirror.py'),
+        readFileSync(join(root, 'test/fixtures/ci-mirror-baseline.py')));
+    }
+    writeFileSync(join(f.checkout, 'candidate'), 'synthetic candidate\n');
+    git('add', 'candidate', 'scripts/ci-mirror/run-ci-mirror.py');
+    git('commit', '-qm', 'Synthetic candidate selection');
+    const candidate = git('rev-parse', 'HEAD');
+    // Use a target tip beyond the merge base. Running its tree would give a
+    // different result and leave a different trace.
+    git('checkout', '-q', 'upstream');
+    writeFileSync(join(f.checkout, 'candidate'), 'synthetic upstream-only marker\n');
+    git('add', 'candidate');
+    git('commit', '-qm', 'Synthetic target tip advancement');
+    const target = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '--detach', candidate);
+    writeFileSync(join(f.run, 'conflict-repair-publish.env'),
+      `source=${f.shas.head}\nhead=${candidate}\nbranch=feature\nbase=${target}\n`);
+    const result = await f.close({ PATH: `${f.bin}:${process.env.PATH}`, FIXTURE_REAL_VALIDATE: '1',
+      HAM_LOCAL_VALIDATION_CI_DEDUP: '0', FIXTURE_BASELINE_TRACE: trace, FIXTURE_BASELINE_MODE: mode,
+      FIXTURE_GREEN_HEAD: f.shas.head });
+    const continued = ['fail', 'different-exit'].includes(mode);
+    assert.equal(result.status, continued ? 75 : 42, `${result.stderr}\n${result.stdout}`);
+    assert.equal(result.closeResult.outcome, continued ? 'required-checks-pending' : 'targeted-validation-failed');
+    assert.equal(f.remoteHead(), continued ? candidate : f.shas.head);
+    const [receipt] = result.closeResult.localValidation;
+    assert.equal(receipt.head, candidate);
+    assert.deepEqual(receipt.checks.map(check => check.result), ['pass', continued ? 'baseline-red' : 'fail']);
+    if (continued) {
+      assert.equal(receipt.localFailureObserved, false);
+      assert.deepEqual(receipt.checks[1].candidate, { result: 'fail', exitStatuses: [1] });
+      assert.deepEqual(receipt.checks[1].base, { head: mergeBase, result: 'fail', exitStatuses: [mode === 'fail' ? 1 : 2] });
+      const disclosed = JSON.parse(readFileSync(join(f.run, `validation-baseline-red-${candidate}.json`)));
+      assert.equal(disclosed.head, candidate);
+      assert.equal(disclosed.checks[0].name, 'regression');
+    }
+    assert.deepEqual(readFileSync(trace, 'utf8').trim().split('\n'), ['candidate passing', 'candidate regression',
+      ...(mode === 'unavailable' ? [] : ['base regression'])]);
+    assert.equal(f.events().includes(`required-ci head=${candidate}`), continued);
+    assert.ok(!f.events().some(event => event.startsWith('gh pr merge')));
+    assert.equal(existsSync(join(f.run, `validation-deferred-${candidate}.json`)), false);
+    assert.equal(git('status', '--porcelain'), '');
+    assert.equal(git('worktree', 'list', '--porcelain').match(/^worktree /gm).length, 1);
+  });
+}
+
 for (const mode of ['clean', 'timeout', 'semantic-conflict', 'cap', 'changed-patch', 'custody-hold']) {
   test(`CLOSERCONFLICT-01 final gate recovery: ${mode}`, async t => {
     const f = hammerFixture(t);

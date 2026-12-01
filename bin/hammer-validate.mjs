@@ -21,6 +21,7 @@ import { writeFileAtomic } from '../src/atomic-write.mjs';
 import { loadEffectiveMergeAuthorityConfig } from '../src/ama/effective-policy.mjs';
 import { conflictPublishBinding } from '../src/ama/hammer-conflict-binding.mjs';
 import { createValidationScratch, reapValidationScratch, validationScratchEnv } from '../src/ama/hammer-validation-scratch.mjs';
+import { compareMirrorFailures } from '../src/ama/hammer-validation-baseline.mjs';
 import { isSocketPathFailure, SOCKET_PATH_HARNESS_FAULT } from '../src/harness-fault.mjs';
 import { CI_AUTHORITATIVE_UNKNOWN_REASONS, PROCESS_INSPECTION_UNAVAILABLE, declaredRequiredContexts, finalizedUnknownDefersToCi, processInspectionRefused, readDeferredValidationChecks, readUnknownValidationReceipt,
   recordedUnknownDefersToCi, unknownDefersToCi, unknownValidationReceiptPath } from '../src/ama/local-validation-unknown.mjs';
@@ -495,6 +496,7 @@ if (queueValidation) {
 async function validate() {
   let scratch;
   let runner, runnerExit, fallbackReason, socketPathDiagnostic;
+  let baselineComparison;
   startedClean = cleanCheckout();
   binding = conflictBinding();
   if (closeReceipt) writeValidationReceipt(receipt);
@@ -684,6 +686,23 @@ async function validate() {
         return;
       }
       const inspectionUnavailable = mirror && processInspectionRefused(readValidationReceipt().checks);
+      if (canonical && mirror && runnerExit === 42 && !stopReason && !inspectionUnavailable && !validationUnknown
+        && validationCleanup?.cleanup === 'finished' && startedClean && cleanCheckout()
+        && gitOutput('rev-parse', '--verify', 'HEAD') === head && (!expectedHead || expectedHead === head)) {
+        const capturedBase = (expectedHead === head && process.env.HAM_VALIDATION_TARGET_BASE) || binding?.base;
+        const comparison = await compareMirrorFailures({ observed: readExactValidationReceipt(), capturedBase,
+          env, node: nodePin.node, deadline, execution, runBounded,
+          observeStop: (reason, status) => {
+            // The controller may end the round before the base helper returns.
+            // Preserve the existing failed-candidate evidence before drain.
+            if (env.HAM_CONTROLLER_RECORD && (status === 124 || status === 125)) deferValidation(reason, status);
+          },
+          observeCleanup: result => { validationCleanup = result; } });
+        if (comparison && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head) {
+          baselineComparison = comparison;
+          if (comparison.canContinue) return;
+        }
+      }
       if (inspectionUnavailable) deferValidation(PROCESS_INSPECTION_UNAVAILABLE, runnerExit);
       if (canonical && runnerExit === 125 && !stopReason?.startsWith('canceled:')) {
         deferValidation('validation-drain-unconfirmed', runnerExit);
@@ -758,7 +777,26 @@ async function validate() {
       }
     }
   } finally {
-    if (closeReceipt && !finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic)) ciAuthoritative = false;
+    if (baselineComparison) {
+      const { canContinue, ...evidence } = baselineComparison;
+      evidence.status = canContinue ? 0 : runnerExit;
+      delete evidence.perCheck;
+      if (canContinue) Object.assign(evidence, { validation: 'baseline-red', outcome: 'baseline-red', runnerStatus: runnerExit });
+      if (writeValidationReceipt(evidence) && canContinue) {
+        try {
+          if (runDir) {
+            const checks = evidence.checks.filter(check => check.result === 'baseline-red')
+              .map(({ name, candidate, base }) => ({ name, candidate, base }));
+            writeFileAtomic(join(runDir, `validation-baseline-red-${head}.json`), JSON.stringify({ head, checks }), { mode: 0o600 });
+          }
+          process.exitCode = 0;
+          console.error('hammer-validate: baseline-red checks are disclosed in the receipt; continue to the exact-head GitHub gate.');
+        } catch {
+          console.error('hammer-validate: could not record baseline-red closeout evidence');
+          writeValidationReceipt({ ...evidence, status: runnerExit });
+        }
+      }
+    } else if (closeReceipt && !finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic)) ciAuthoritative = false;
     if (ownsDeferral) {
       try {
         retainValidationEvidence();

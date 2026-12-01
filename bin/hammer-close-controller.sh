@@ -81,6 +81,7 @@ ham_close_phase_or_stop() { ham_close_phase "$@" || ham_close_finish "$HAM_PHASE
 
 ham_close_validate() {
   local head="$1" base="$2" remote_head="$3" diff_base="${4:-$HAM_REVIEWED_SHA}" file changed_paths receipt status=0
+  local target_base="${HAM_VALIDATION_TARGET_BASE-$base}"
   local files=("${HAM_CLOSE_VALIDATION_FILES[@]}")
   HAM_CLOSE_STAGE=local-validation
   export HAM_PROCEDURE_STEP=local-validation
@@ -103,7 +104,7 @@ ham_close_validate() {
   receipt=$(mktemp "$HAM_RUN_DIR/local-validation.XXXXXX") || receipt=
   # The validator loads service-native dependencies and pins the target battery it spawns.
   HAM_CLOSE_VALIDATION_HEAD="$head" HAM_CLOSE_VALIDATION_RECEIPT="$receipt" \
-    HAM_CLOSE_VALIDATION_BASE="$base" HAM_CLOSE_VALIDATION_REMOTE_HEAD="$remote_head" \
+    HAM_CLOSE_VALIDATION_BASE="$base" HAM_CLOSE_VALIDATION_REMOTE_HEAD="$remote_head" HAM_VALIDATION_TARGET_BASE="$target_base" \
     "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-validate.mjs" --canonical -- "${files[@]}" || status=$?
   if [ -s "$receipt" ]; then
     ham_close_validation_receipts+=("$receipt")
@@ -231,7 +232,9 @@ if [ "$ham_close_local_head" != "$ham_close_live_head" ] \
     && git merge-base --is-ancestor "$ham_close_local_head" "$ham_close_live_head"; }; then
   if [ "$ham_close_rebase_state" = validate ]; then
     ham_close_validation_exit=0
-    ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" || ham_close_validation_exit=$?
+    # HAM_BASE_HEAD names the source range. Compare against the base pinned by the repair.
+    HAM_VALIDATION_TARGET_BASE= ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" \
+      || ham_close_validation_exit=$?
     [ "$(git rev-parse HEAD)" = "$ham_close_local_head" ] || ham_close_finish 20 head-changed
     ham_close_rebase_state=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-validate.mjs" --check-rebase-publication) \
       || ham_close_finish 1 source-publication-refused

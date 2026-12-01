@@ -6968,12 +6968,22 @@ for environment faults. No registry or install operation runs in offline tests.
 A missing repository-owned Python package can be an environment fault.
 LAC-2093 narrows that fallback for CI mirrors: an explicit mirror exit 42 or
 any per-check receipt with `result: fail` takes precedence over import-fault
-output and environment exit codes. Even a battery whose only failed check
-reports an own-package `ModuleNotFoundError` remains red (`validation-failed`);
-inspect its retained diagnostic and repair the environment before retrying.
+output and environment exit codes.
 Unavailable canonical mirror setup is UNKNOWN when the runner cannot establish
 which local checks ran. The exact-head gate still applies. Genuine test failures
 require repair.
+
+When a completed mirror battery on a clean committed candidate reports failed
+checks, the closer uses its remaining validation budget to replay those checks
+once in a clean, detached checkout of the PR's merge base. A completed non-zero
+result for the same check on both trees is `baseline-red`. The receipt records
+the candidate and base exit statuses and the merge-base SHA. The closing comment
+uses the evidence for its exact merged head. A passing base check, a timeout,
+or unavailable comparison evidence preserves the candidate failure. Whole-battery
+runners without verifiable per-check results keep their existing behavior.
+When all failures are `baseline-red` and the battery is otherwise settled, the
+closer continues to publication and the exact-head required GitHub checks.
+The classified checks supply no pass and create no source custody.
 
 Canonical absolute, idle, check and SIGALRM deadlines, mirror budget stops,
 unexpected kills, unconfirmed validation drain and the Telegram guard's

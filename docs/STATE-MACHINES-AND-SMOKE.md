@@ -161,6 +161,12 @@ so configured no-CI proof cannot authorize merge. Offline coverage is in
 `test/hamciauth-01.test.mjs`, `test/hamcontrollerscript-01.test.mjs` and
 `test/finalization-queue-production.test.mjs`. Deployed smoke commands are unchanged.
 
+A completed mirror battery can classify matching merge-base failures as
+`baseline-red` and continue to exact-head GitHub CI without starting custody.
+The close-controller fixtures cover selective replay, publication to a pending
+exact-head gate, and blocking results when the base passes, times out or cannot
+be tested. The closing-comment fixtures verify disclosure of both results.
+
 HAMNODEPIN-01 resolves the target checkout's declared Node version before
 running its battery. Strict names are `github.org/agent-os` and
 `github.org/adversarial-review`, compared without case sensitivity; another

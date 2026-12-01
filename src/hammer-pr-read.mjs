@@ -143,7 +143,7 @@ async function readHammerPr(repo, prNumber, { withChecks, withReviews, get, cach
     state: pr.merged_at ? 'MERGED' : String(pr.state || '').toUpperCase(),
     mergedAt: pr.merged_at, closedAt: pr.closed_at, isDraft: pr.draft,
     headRefOid: pr.head?.sha, headSha: pr.head?.sha, headRefName: pr.head?.ref,
-    baseRefName: pr.base?.ref, author: pr.user,
+    baseRefName: pr.base?.ref, baseRefOid: pr.base?.sha, author: pr.user,
     mergeable: pr.mergeable === true ? 'MERGEABLE' : pr.mergeable === false ? 'CONFLICTING' : 'UNKNOWN',
     mergeStateStatus: String(pr.mergeable_state || '').toUpperCase(),
     labels: Array.isArray(pr.labels) ? pr.labels.map(label => ({ id: label.node_id, name: label.name, color: label.color })) : null,

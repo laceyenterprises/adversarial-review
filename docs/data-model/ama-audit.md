@@ -91,6 +91,14 @@ retain their actual reason and ordinary accounting. See the
 
 ## Purpose
 
+Hammer terminal attempts can include `baselineRedChecks` when the exact-head
+local validation receipt allows continuation after a merge-base comparison.
+Each entry gives the check `name`, the failing `candidate` and `base` results
+with their command `exitStatuses`, and `base.head` for the merge-base SHA.
+The attempt's `localCiStatus` is `baseline-red`. The post-merge closing comment
+uses this evidence from attempts on the exact merged head, including an
+earlier pending CI wait.
+
 Closer dispatch anchors its audit on the reviewed SHA. Missing review provenance
 refuses new dispatch before constructing an audit, lease, prompt or merge input:
 `ama-reviewed-head-unavailable` when a current head is known, otherwise

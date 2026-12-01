@@ -16,6 +16,53 @@ const oldHead = 'a'.repeat(40);
 const fixedHead = 'b'.repeat(40);
 const quiet = { log() {}, warn() {}, error() {} };
 
+for (const { name, output = 'a/generated/y.sh', changeSibling = true, finding = false,
+  declaration = false, newOutput = false, refused = false } of [
+  { name: 'admits an existing executable output beside a changed in-scope file' },
+  { name: 'admits an output beside a changed finding-named file', finding: true },
+  { name: 'admits an output beside a newly admitted declaration', declaration: true, output: 'a/generated/00-output.sh' },
+  { name: 'refuses an output in another generated directory', output: 'b/generated/y.sh', refused: true },
+  { name: 'refuses an output in a nested directory', output: 'a/generated/nested/y.sh', refused: true },
+  { name: 'refuses an output beside an unchanged in-scope file', changeSibling: false, refused: true },
+  { name: 'refuses a new output beside a changed in-scope file', newOutput: true, refused: true },
+]) {
+  test(`generated sibling scope ${name}`, async t => {
+    const sibling = declaration ? 'a/generated/state-machines.json' : 'a/generated/x.json';
+    const topicFile = declaration ? 'a/generated/source/feature.txt' : finding ? 'feature.txt' : sibling;
+    const f = scopeRepository(t, {
+      baseFiles: { [sibling]: '{"version":0}\n', ...(!newOutput && { [output]: 'VERSION=0\n' }) },
+      topicFiles: { [topicFile]: '{"version":1}\n' },
+      executable: newOutput ? [] : [output],
+    });
+    f.writeFiles({
+      [output]: 'VERSION=2\n',
+      ...(changeSibling && { [sibling]: '{"version":2}\n' }),
+      ...(declaration && { [topicFile]: 'fixture producer correction\n' }),
+    });
+    f.git('commit', '-m', 'Regenerate fixture outputs');
+    const diagnostics = [];
+    t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
+    let readFindings = false;
+    const check = () => validateRemediationScope({ git: args => f.git(...args),
+      base: f.git('rev-parse', 'main'), originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD'),
+      readFindingPaths: () => {
+        readFindings = true;
+        return finding ? [sibling] : [];
+      } });
+    if (refused) {
+      await assert.rejects(check, { code: 'remediation-scope-exceeded', followUps: [output] });
+      assert.deepEqual(diagnostics, []);
+    } else {
+      await check();
+      assert.equal(readFindings, finding);
+      assert.deepEqual(diagnostics, [{ event: 'remediation-scope-companions', admissions: [
+        ...(declaration ? [{ path: sibling, kind: 'state-machine-declaration', evidencePath: topicFile }] : []),
+        { path: output, kind: 'generated-sibling', evidencePath: sibling },
+      ] }]);
+    }
+  });
+}
+
 function fixture(t, { paths = '.github/workflows/repair.yml\0', remote, headBefore = oldHead, headAfter = fixedHead,
   brokerFails = false, pushFails = false, failDiff = false, killSwitch = false, headReads = [],
   scopePaths = paths } = {}) {

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from './kernel/review-findings.mjs';
 import { amaReviewerFamilyForLogin } from './ama/reviewer-authority.mjs';
 
@@ -72,6 +72,17 @@ const generatedPairs = new Map([
   ['projects/INDEX.md', /^projects\/(?!INDEX\.md$)/u],
 ]);
 
+async function generatedSiblingEvidence(path, { changed, inScope, regular, base, candidate }) {
+  const directory = posix.dirname(path);
+  if (posix.basename(directory) !== 'generated') return;
+  for (const input of changed) {
+    if (input !== path && inScope(input) && posix.dirname(input) === directory && await regular(candidate, input)) {
+      if (await regular(base, path) && await regular(candidate, path)) return input;
+      return;
+    }
+  }
+}
+
 export async function validateRemediationScope({ git, base, originalHead, previous = originalHead, candidate,
   originalPaths, candidatePaths, readFindingPaths = () => [] }) {
   if (previous === candidate) return;
@@ -115,6 +126,7 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   };
   const admissions = new Map();
   const admit = (path, kind, evidencePath) => admissions.set(path, { path, kind, evidencePath });
+  const inScope = path => allowed.has(path) || admissions.has(path);
   for (const path of outsideDiff) {
     if (await pairedFragment(path, candidate)) {
       allowed.add(path);
@@ -146,19 +158,23 @@ export async function validateRemediationScope({ git, base, originalHead, previo
     do {
       previousSize = admissions.size;
       for (const path of outsideDiff) {
-        if (allowed.has(path) || admissions.has(path)) continue;
+        if (inScope(path)) continue;
         const directory = declarationDirectories.get(path);
         const evidencePath = directory === undefined ? await generated(path)
           : changed.find(input => input !== path && input.startsWith(directory)
             // Root declarations need direct PR/finding evidence, not a companion
             // that this validator admitted (fragments and generated indexes).
             && (directory === '' ? allowed.has(input) && !admissions.has(input)
-              : allowed.has(input) || admissions.has(input)));
-        if (!evidencePath) continue;
-        admit(path, directory === undefined ? 'generated' : 'state-machine-declaration', evidencePath);
+              : inScope(input)));
+        if (evidencePath) {
+          admit(path, directory === undefined ? 'generated' : 'state-machine-declaration', evidencePath);
+          continue;
+        }
+        const sibling = await generatedSiblingEvidence(path, { changed, inScope, regular, base, candidate });
+        if (sibling) admit(path, 'generated-sibling', sibling);
       }
     } while (admissions.size > previousSize);
-    return outsideDiff.filter(path => !allowed.has(path) && !admissions.has(path));
+    return outsideDiff.filter(path => !inScope(path));
   };
   let followUps = await admitCompanions();
   if (followUps.length) {

@@ -6975,15 +6975,20 @@ require repair.
 
 When a completed mirror battery on a clean committed candidate reports failed
 checks, the closer uses its remaining validation budget to replay those checks
-once in a clean, detached checkout of the PR's merge base. A completed non-zero
-result for the same check on both trees is `baseline-red`. The receipt records
-the candidate and base exit statuses and the merge-base SHA. The closing comment
-uses the evidence for its exact merged head. A passing base check, a timeout,
-or unavailable comparison evidence preserves the candidate failure. Whole-battery
-runners without verifiable per-check results keep their existing behavior.
+once in a private scratch checkout of the PR's merge base. A check qualifies as
+`baseline-red` when both runs have the same command exit sequence and matching,
+complete failure output, with no recognized setup or import fault. The receipt
+records both exit sequences and the merge-base SHA. The legacy closing comment
+uses the evidence for its exact merged head. New validation of the same head
+clears the previous attempt's disclosure. A passing base check, a timeout or
+unavailable comparison evidence preserves the candidate failure. The controller
+still owns group drain if the replay leaves descendants. Whole-battery runners
+without per-check evidence and queue-v2 lanes keep the candidate failure.
 When all failures are `baseline-red` and the battery is otherwise settled, the
-closer continues to publication and the exact-head required GitHub checks.
-The classified checks supply no pass and create no source custody.
+legacy closer can publish and continue to the exact-head required GitHub checks.
+The comparison creates no source custody. During an existing custody redrive,
+the same result can certify the restored candidate for source-fenced publication
+and its exact-head review handoff.
 
 Canonical absolute, idle, check and SIGALRM deadlines, mirror budget stops,
 unexpected kills, unconfirmed validation drain and the Telegram guard's

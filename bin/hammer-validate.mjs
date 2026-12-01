@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -49,6 +49,7 @@ function gitOutput(...args) {
 const localHead = gitOutput('rev-parse', '--verify', 'HEAD');
 const head = /^[a-f0-9]{40}$/.test(localHead || '') ? localHead : undefined;
 const deferredPath = unknownValidationReceiptPath(runDir, head);
+const baselinePath = runDir && head && join(runDir, `validation-baseline-red-${head}.json`);
 const receipt = { schemaVersion: 1, head, checks: [] };
 let validationUnknown = false;
 let ownsDeferral = false;
@@ -438,6 +439,7 @@ let resumed;
 if (queueValidation) {
   try {
     if (!runDir || !head || args[1] !== head) throw new Error('validation head mismatch');
+    if (existsSync(baselinePath)) throw new Error('baseline-red validation evidence cannot be handed to queue-v2');
     const recorded = readUnknownValidationReceipt(runDir, head);
     if (!recorded) console.log('ordinary');
     else {
@@ -501,6 +503,7 @@ async function validate() {
   binding = conflictBinding();
   if (closeReceipt) writeValidationReceipt(receipt);
   try {
+    if (canonical && baselinePath) rmSync(baselinePath, { force: true });
     const nodePin = !canonical && pytest && !process.env.HAM_CONTROLLER_RECORD ? {} : resolveValidationNode(process.cwd());
     if (nodePin.warning) console.error(`hammer-validate: ${nodePin.warning}`);
     if (nodePin.reason) {
@@ -650,7 +653,7 @@ async function validate() {
         process.exitCode = execution ? await runBounded(execution.command, execution.args,
           { env: attemptEnv,
             timeoutMs: remainingMs, idleMs: leaseValidationIdleMs(remainingMs),
-            observeOutput, stopOnTimeoutExit: mirror,
+            observeOutput, stopOnTimeoutExit: mirror, reusableControllerChannel: canonical && mirror,
             observeCleanup: result => { validationCleanup = result; },
             observeStop: (reason, status) => {
               for (const stream of ['stdout', 'stderr']) {
@@ -686,18 +689,13 @@ async function validate() {
         return;
       }
       const inspectionUnavailable = mirror && processInspectionRefused(readValidationReceipt().checks);
-      if (canonical && mirror && runnerExit === 42 && !stopReason && !inspectionUnavailable && !validationUnknown
+      if (env.HAM_FINALIZATION_EXECUTOR !== 'queue-v2'
+        && canonical && mirror && runnerExit === 42 && !stopReason && !inspectionUnavailable && !validationUnknown
         && validationCleanup?.cleanup === 'finished' && startedClean && cleanCheckout()
         && gitOutput('rev-parse', '--verify', 'HEAD') === head && (!expectedHead || expectedHead === head)) {
         const capturedBase = (expectedHead === head && process.env.HAM_VALIDATION_TARGET_BASE) || binding?.base;
         const comparison = await compareMirrorFailures({ observed: readExactValidationReceipt(), capturedBase,
-          env, node: nodePin.node, deadline, execution, runBounded,
-          observeStop: (reason, status) => {
-            // The controller may end the round before the base helper returns.
-            // Preserve the existing failed-candidate evidence before drain.
-            if (env.HAM_CONTROLLER_RECORD && (status === 124 || status === 125)) deferValidation(reason, status);
-          },
-          observeCleanup: result => { validationCleanup = result; } });
+          candidateReceipt: closeReceipt, env, node: nodePin.node, deadline, execution, runBounded });
         if (comparison && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head) {
           baselineComparison = comparison;
           if (comparison.canContinue) return;
@@ -784,10 +782,10 @@ async function validate() {
       if (canContinue) Object.assign(evidence, { validation: 'baseline-red', outcome: 'baseline-red', runnerStatus: runnerExit });
       if (writeValidationReceipt(evidence) && canContinue) {
         try {
-          if (runDir) {
+          if (baselinePath) {
             const checks = evidence.checks.filter(check => check.result === 'baseline-red')
               .map(({ name, candidate, base }) => ({ name, candidate, base }));
-            writeFileAtomic(join(runDir, `validation-baseline-red-${head}.json`), JSON.stringify({ head, checks }), { mode: 0o600 });
+            writeFileAtomic(baselinePath, JSON.stringify({ head, checks }), { mode: 0o600 });
           }
           process.exitCode = 0;
           console.error('hammer-validate: baseline-red checks are disclosed in the receipt; continue to the exact-head GitHub gate.');

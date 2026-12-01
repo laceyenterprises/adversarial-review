@@ -87,6 +87,7 @@ ham_close_validate() {
   export HAM_PROCEDURE_STEP=local-validation
   HAM_PHASE_OUTCOME=targeted-validation-failed
   HAM_CLOSE_VALIDATION_OUTCOME=
+  rm -f "$HAM_RUN_DIR/validation-baseline-red-$head.json" || return 1
   if [ "${#files[@]}" -eq 0 ]; then
     changed_paths=$(mktemp "$HAM_RUN_DIR/validation-files.XXXXXX") || return 1
     local -a diff_filter=(--diff-filter=d)

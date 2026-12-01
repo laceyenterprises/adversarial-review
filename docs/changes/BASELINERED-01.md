@@ -3,18 +3,20 @@
 ## Summary
 
 The closer replays failed checks from a completed local mirror battery on a
-clean checkout of the PR's merge base. When the same check returns a completed
-non-zero result on both trees, the closer records `baseline-red`. If those
-are the only failures and the rest of the battery has settled, the closer can
-publish and continue to the required GitHub checks for the exact candidate
-head. A base pass, timeout or unavailable comparison leaves the candidate
-failure blocking. Existing UNKNOWN and custody rules still apply.
+private scratch checkout of the PR's merge base. Matching command exit sequences
+and complete failure output without known setup faults qualify the check as
+`baseline-red`. When those are the only failures and the battery has settled,
+legacy closure can publish and continue to required GitHub checks for the exact
+candidate head. An existing custody redrive can use the receipt to certify a
+restored candidate for publication and review handoff. A base pass, timeout,
+unavailable evidence or queue-v2 routing preserves the candidate failure.
 
 ## Interface changes
 
 The validation receipt records each `baseline-red` check, its candidate and
-base results, and the merge-base SHA. The merge audit carries these results to
-the closing comment for the exact merged head.
+base results, and the merge-base SHA. The legacy merge audit carries these results
+to the closing comment for the exact merged head. Revalidation clears any
+previous disclosure for the same head in the run directory.
 
 ## Verification
 

@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,6 +24,8 @@ class CheckResult:
 
 
 def load_manifest(_path):
+    if os.environ["FIXTURE_BASELINE_MODE"] == "controller-timeout" and not Path("candidate").exists():
+        time.sleep(30)
     return [
         Check(name, f'exec "{sys.executable}" check.py {name}')
         for name in ("passing", "regression")
@@ -43,6 +46,15 @@ def run_shell_command(command, *, cwd, env, timeout):
 
 
 def run_check(check):
+    if os.environ["FIXTURE_BASELINE_MODE"] == "different-phase" and check.name == "regression":
+        setup = run_shell_command(
+            "test -e candidate || (echo 'Fixture assertion failed'; exit 1)",
+            cwd=Path.cwd(),
+            env=os.environ.copy(),
+            timeout=1,
+        )
+        if setup.returncode:
+            return CheckResult("fail", setup.stdout)
     result = run_shell_command(
         check.command, cwd=Path.cwd(), env=os.environ.copy(), timeout=1
     )

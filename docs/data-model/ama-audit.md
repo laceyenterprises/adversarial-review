@@ -91,8 +91,10 @@ retain their actual reason and ordinary accounting. See the
 
 ## Purpose
 
-Hammer terminal attempts can include `baselineRedChecks` when the exact-head
-local validation receipt allows continuation after a merge-base comparison.
+Legacy hammer terminal attempts can include `baselineRedChecks` when the
+exact-head validation attempt allowed continuation after a merge-base
+comparison. A new canonical validation attempt clears the previous disclosure
+for the same head in that run directory.
 Each entry gives the check `name`, the failing `candidate` and `base` results
 with their command `exitStatuses`, and `base.head` for the merge-base SHA.
 The attempt's `localCiStatus` is `baseline-red`. The post-merge closing comment

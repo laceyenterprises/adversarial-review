@@ -3,7 +3,7 @@
   "entries": [
     {
       "id": "ama-audit",
-      "baselineRedValidation": "Optional attempts[].baselineRedChecks records each same-check failure on the candidate and merge base, with both results and command exit statuses plus the merge-base SHA. Such attempts record localCiStatus=baseline-red for closing-comment disclosure."
+      "baselineRedValidation": "Optional attempts[].baselineRedChecks records each matched command failure on the candidate and merge base, with both results and command exit statuses plus the merge-base SHA. Such legacy attempts record localCiStatus=baseline-red for closing-comment disclosure. New validation of that head clears the previous run-local disclosure."
     }
   ]
 }

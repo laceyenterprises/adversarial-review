@@ -158,6 +158,22 @@ case "\${path##*/}" in
       assert-owner) log assert-owner ;;
       resolve-environment) [ -n "\${HAM_RUN_DIR:-}" ] || { log 'resolve-before-inputs'; exit 125; }; log resolve-environment ;;
       run) shift; ctl="$1"; shift; log "controller-run \${ctl##*/}"
+        if [[ "\${FIXTURE_BASELINE_MODE:-}" = fail || "\${FIXTURE_BASELINE_MODE:-}" = controller-timeout ]]; then
+          exec ${shellQuote(process.execPath)} --input-type=module -e ${shellQuote(`
+            import { pathToFileURL } from 'node:url';
+            const [root, script, ...args] = process.argv.slice(1);
+            const { runHammerController } = await import(pathToFileURL(root + '/src/ama/hammer-controller.mjs'));
+            const launchRequestId = process.env.HQ_LAUNCH_REQUEST_ID;
+            process.exitCode = await runHammerController(script, args, {
+              pollMs: 50,
+              readDispatchFilesImpl: () => ({ ok: true, metadata: {
+                launchRequestId, launchEnvironment: { dispatchReadsEnabled: false },
+              } }),
+              readLaunchImpl: async () => ({ ok: true, row: { launch_request_id: launchRequestId, status: 'running' } }),
+              releaseImpl: () => ({ reason: 'no-acquisition-receipt' }),
+            });
+          `)} -- ${shellQuote(root)} "$ctl" "$@"
+        fi
         if [ -n "\${FIXTURE_TIMEOUT_EXIT:-}" ]; then
           export HAM_CONTROLLER_RECORD="$HAM_RUN_DIR/controller-00000000-0000-0000-0000-000000000000.json"
           /bin/bash "$ctl" "$@" < /dev/null
@@ -188,6 +204,9 @@ case "\${path##*/}" in
     if [ "$1" != --check-deferred ]; then log "validate $*"; fi
     if [ -n "\${FIXTURE_VALIDATION_REMOTE_HEAD:-}" ] && [ "$1" != --check-deferred ]; then
       printf '%s\\n' "\${HAM_CLOSE_VALIDATION_REMOTE_HEAD:-}" > "$FIXTURE_VALIDATION_REMOTE_HEAD"
+    fi
+    if [ "\${FIXTURE_BASELINE_MODE:-}" = controller-timeout ] && [ "$1" = --canonical ]; then
+      exec ${shellQuote(process.execPath)} "$path" --nominal-timeout 1 "$@"
     fi
     if [ "\${FIXTURE_REAL_VALIDATE:-0}" = 1 ]; then exec ${shellQuote(process.execPath)} "$path" "$@"; fi
     if [ "\${FIXTURE_NORMAL_KILL:-0}" -eq 1 ] && { [ "$1" = --check-deferred ] || [ -f "$FIXTURE_TIMEOUT_ONCE" ]; }; then
@@ -794,8 +813,8 @@ test('a load-killed validator that writes a deferred close result resumes after 
   assert.equal(events.filter(event => event === 'validation-timeout').length, 1);
 });
 
-function conflictRebaseFixture(t, { declared = true } = {}) {
-  const f = hammerFixture(t);
+function conflictRebaseFixture(t, { declared = true, queue = false } = {}) {
+  const f = hammerFixture(t, { queue });
   const git = (...args) => execFileSync('git', args, { cwd: f.checkout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...f.env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
       GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' } }).trim();
@@ -816,7 +835,7 @@ function conflictRebaseFixture(t, { declared = true } = {}) {
   writeFileSync(join(f.run, 'conflict-repair-publish.env'), `source=${f.shas.head}\nhead=${head}\nbranch=feature\n`);
   const config = join(f.dir, 'config.yaml');
   writeFileSync(config, declared
-    ? 'version: 1\nroles:\n  adversarial:\n    merge_authority:\n      required_check_contexts: [unit]\n'
+    ? 'version: 1\nroles:\n  adversarial:\n    reviewer:\n      load_aware:\n        enabled: false\n    merge_authority:\n      required_check_contexts: [unit]\n'
     : 'version: 1\n');
   const close = (extra = {}) => f.close({ FIXTURE_REBASE_REMOTE: remote, AGENT_OS_CONFIG_PATH: config,
     FIXTURE_DECLARED_CI: String(declared), ...extra });
@@ -824,9 +843,10 @@ function conflictRebaseFixture(t, { declared = true } = {}) {
     timeout: join(f.dir, 'timed-out') };
 }
 
-for (const mode of ['fail', 'pass', 'timeout', 'different-exit', 'unavailable']) {
+for (const mode of ['fail', 'pass', 'timeout', 'different-exit', 'different-output', 'missing-dependency',
+  'different-phase', 'unavailable', 'controller-timeout', 'queue-v2']) {
   test(`a failing mirror check with merge-base result ${mode} reaches only the appropriate close phase`, async t => {
-    const f = conflictRebaseFixture(t);
+    const f = conflictRebaseFixture(t, { queue: mode === 'queue-v2' });
     const trace = join(f.dir, 'check-trace');
     const git = (...args) => execFileSync('git', args, {
       cwd: f.checkout, encoding: 'utf8', env: { ...f.env, GIT_AUTHOR_NAME: 'Fixture',
@@ -838,6 +858,7 @@ for (const mode of ['fail', 'pass', 'timeout', 'different-exit', 'unavailable'])
     writeFileSync(join(f.checkout, 'scripts/ci-mirror/run-ci-mirror.py'),
       mode === 'unavailable' ? 'raise SystemExit("unsupported fixture")\n'
         : readFileSync(join(root, 'test/fixtures/ci-mirror-baseline.py')));
+    writeFileSync(join(f.checkout, '.gitignore'), 'fixture_dependency.py\n__pycache__/\n');
     writeFileSync(join(f.checkout, 'check.py'), `
 from pathlib import Path
 import os
@@ -850,14 +871,17 @@ with open(os.environ["FIXTURE_BASELINE_TRACE"], "a") as trace:
     print(("candidate" if candidate else "base"), check, file=trace)
 if check == "passing":
     sys.exit(0)
+mode = os.environ["FIXTURE_BASELINE_MODE"]
+if mode == "missing-dependency":
+    import fixture_dependency
+print("Unrelated base failure" if mode == "different-output" and not candidate else "Fixture assertion failed")
 if candidate:
     sys.exit(1)
-mode = os.environ["FIXTURE_BASELINE_MODE"]
 if mode == "timeout":
     time.sleep(30)
-sys.exit({"pass": 0, "fail": 1, "different-exit": 2}[mode])
+sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
 `);
-    git('add', 'scripts/ci-mirror/run-ci-mirror.py', 'check.py');
+    git('add', 'scripts/ci-mirror/run-ci-mirror.py', 'check.py', '.gitignore');
     git('commit', '-qm', 'Synthetic mirror on the base');
     const mergeBase = git('rev-parse', 'HEAD');
     git('checkout', '-q', '--detach', f.head);
@@ -878,12 +902,15 @@ sys.exit({"pass": 0, "fail": 1, "different-exit": 2}[mode])
     git('commit', '-qm', 'Synthetic target tip advancement');
     const target = git('rev-parse', 'HEAD');
     git('checkout', '-q', '--detach', candidate);
+    writeFileSync(join(f.checkout, 'fixture_dependency.py'), '# present only in the candidate environment\n');
+    const disclosure = join(f.run, `validation-baseline-red-${candidate}.json`);
+    if (mode === 'pass') writeFileSync(disclosure, JSON.stringify({ head: candidate, checks: [{ name: 'stale' }] }));
     writeFileSync(join(f.run, 'conflict-repair-publish.env'),
       `source=${f.shas.head}\nhead=${candidate}\nbranch=feature\nbase=${target}\n`);
     const result = await f.close({ PATH: `${f.bin}:${process.env.PATH}`, FIXTURE_REAL_VALIDATE: '1',
       HAM_LOCAL_VALIDATION_CI_DEDUP: '0', FIXTURE_BASELINE_TRACE: trace, FIXTURE_BASELINE_MODE: mode,
       FIXTURE_GREEN_HEAD: f.shas.head });
-    const continued = ['fail', 'different-exit'].includes(mode);
+    const continued = mode === 'fail';
     assert.equal(result.status, continued ? 75 : 42, `${result.stderr}\n${result.stdout}`);
     assert.equal(result.closeResult.outcome, continued ? 'required-checks-pending' : 'targeted-validation-failed');
     assert.equal(f.remoteHead(), continued ? candidate : f.shas.head);
@@ -893,13 +920,15 @@ sys.exit({"pass": 0, "fail": 1, "different-exit": 2}[mode])
     if (continued) {
       assert.equal(receipt.localFailureObserved, false);
       assert.deepEqual(receipt.checks[1].candidate, { result: 'fail', exitStatuses: [1] });
-      assert.deepEqual(receipt.checks[1].base, { head: mergeBase, result: 'fail', exitStatuses: [mode === 'fail' ? 1 : 2] });
-      const disclosed = JSON.parse(readFileSync(join(f.run, `validation-baseline-red-${candidate}.json`)));
+      assert.deepEqual(receipt.checks[1].base, { head: mergeBase, result: 'fail', exitStatuses: [1] });
+      const disclosed = JSON.parse(readFileSync(disclosure));
       assert.equal(disclosed.head, candidate);
       assert.equal(disclosed.checks[0].name, 'regression');
-    }
+    } else assert.equal(existsSync(disclosure), false);
+    if (mode === 'controller-timeout') assert.match(result.stderr, /absolute-timeout .*cleanup=finished status=124/);
+    if (mode === 'queue-v2') assert.ok(!f.events().some(event => event.startsWith('queue-handoff')));
     assert.deepEqual(readFileSync(trace, 'utf8').trim().split('\n'), ['candidate passing', 'candidate regression',
-      ...(mode === 'unavailable' ? [] : ['base regression'])]);
+      ...(['unavailable', 'controller-timeout', 'different-phase', 'queue-v2'].includes(mode) ? [] : ['base regression'])]);
     assert.equal(f.events().includes(`required-ci head=${candidate}`), continued);
     assert.ok(!f.events().some(event => event.startsWith('gh pr merge')));
     assert.equal(existsSync(join(f.run, `validation-deferred-${candidate}.json`)), false);

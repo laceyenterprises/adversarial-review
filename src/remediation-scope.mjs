@@ -107,38 +107,67 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   const outsideDiff = changed.filter(path => !allowed.has(path));
   if (!outsideDiff.length) return;
   const tree = (ref, path) => git(['ls-tree', ref, '--', `:(literal)${path}`]);
-  const regular = async (ref, path) => /^100644 blob /u.test(await tree(ref, path));
+  const regular = async (ref, path) => /^100(?:644|755) blob /u.test(await tree(ref, path));
   const pairedFragment = async (path, head) => {
     const fragment = /^((?:.+\/)?changes)\/[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\.md$/u.exec(path);
     return fragment && fragment[1] !== 'src/changes' && /^040000 tree /u.test(await tree(base, fragment[1]))
       && !await tree(originalHead, path) && !await tree(base, path) && await regular(head, path);
   };
+  const admissions = new Map();
+  const admit = (path, kind, evidencePath) => admissions.set(path, { path, kind, evidencePath });
   for (const path of outsideDiff) {
-    if (await pairedFragment(path, candidate)) allowed.add(path);
+    if (await pairedFragment(path, candidate)) {
+      allowed.add(path);
+      admit(path, 'paired-fragment', path.slice(0, path.lastIndexOf('/')));
+    }
+  }
+  const declarationDirectories = new Map();
+  for (const path of outsideDiff) {
+    if (allowed.has(path) || !/(?:^|\/)state-machines\.json$/u.test(path)) continue;
+    if (await regular(base, path) && await regular(candidate, path)) {
+      declarationDirectories.set(path, path.slice(0, path.lastIndexOf('/') + 1));
+    }
   }
   const generated = async path => {
     const source = generatedPairs.get(path);
-    if (!source || !await regular(base, path) || !await regular(candidate, path)) return false;
-    if (changed.some(input => allowed.has(input) && source.test(input))) return true;
+    if (!source || !await regular(base, path) || !await regular(candidate, path)) return;
+    const input = changed.find(input => source.test(input) && (allowed.has(input)
+      || (path === 'docs/architecture/STATE-MACHINES.md' && admissions.get(input)?.kind === 'state-machine-declaration')));
+    if (input) return input;
     if (previous !== originalHead && previousPaths.has(path)) {
       for (const input of previousPaths) {
-        if (source.test(input) && (allowed.has(input) || await pairedFragment(input, previous))) return true;
+        if (source.test(input) && (allowed.has(input) || await pairedFragment(input, previous))) return input;
       }
     }
-    return false;
   };
-  const unresolved = [];
-  for (const path of outsideDiff) {
-    if (!allowed.has(path) && !await generated(path)) unresolved.push(path);
-  }
-  if (!unresolved.length) return;
-  for (const path of await readFindingPaths()) allowed.add(path);
-  const followUps = [];
-  for (const path of unresolved) {
-    if (!allowed.has(path) && !await generated(path)) followUps.push(path);
+  const admitCompanions = async () => {
+    // An admission can supply evidence for a later pass, regardless of sort order.
+    let previousSize;
+    do {
+      previousSize = admissions.size;
+      for (const path of outsideDiff) {
+        if (allowed.has(path) || admissions.has(path)) continue;
+        const directory = declarationDirectories.get(path);
+        const evidencePath = directory === undefined ? await generated(path)
+          : changed.find(input => input !== path && input.startsWith(directory)
+            // Root declarations need direct PR/finding evidence, not a companion
+            // that this validator admitted (fragments and generated indexes).
+            && (directory === '' ? allowed.has(input) && !admissions.has(input)
+              : allowed.has(input) || admissions.has(input)));
+        if (!evidencePath) continue;
+        admit(path, directory === undefined ? 'generated' : 'state-machine-declaration', evidencePath);
+      }
+    } while (admissions.size > previousSize);
+    return outsideDiff.filter(path => !allowed.has(path) && !admissions.has(path));
+  };
+  let followUps = await admitCompanions();
+  if (followUps.length) {
+    for (const path of await readFindingPaths()) allowed.add(path);
+    followUps = await admitCompanions();
   }
   if (followUps.length) {
     throw Object.assign(new Error(`Out-of-scope remediation paths: ${followUps.map(path => JSON.stringify(path)).join(', ')}`),
       { code: REMEDIATION_SCOPE_EXCEEDED, followUps });
   }
+  if (admissions.size) console.error(JSON.stringify({ event: 'remediation-scope-companions', admissions: [...admissions.values()] }));
 }

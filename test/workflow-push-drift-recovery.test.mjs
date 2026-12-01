@@ -17,29 +17,55 @@ const fixedHead = 'b'.repeat(40);
 const quiet = { log() {}, warn() {}, error() {} };
 
 for (const { name, output = 'a/generated/y.sh', changeSibling = true, finding = false,
-  declaration = false, newOutput = false, refused = false } of [
+  declaration = false,
+  sibling = declaration ? 'a/generated/state-machines.json' : 'a/generated/x.json',
+  newOutput = false, refused = false, revertSibling = false,
+  outputEdit = 'update', symlinkSibling = false, baseSymlinkOutput = false } of [
   { name: 'admits an existing executable output beside a changed in-scope file' },
   { name: 'admits an output beside a changed finding-named file', finding: true },
   { name: 'admits an output beside a newly admitted declaration', declaration: true, output: 'a/generated/00-output.sh' },
   { name: 'refuses an output in another generated directory', output: 'b/generated/y.sh', refused: true },
   { name: 'refuses an output in a nested directory', output: 'a/generated/nested/y.sh', refused: true },
   { name: 'refuses an output beside an unchanged in-scope file', changeSibling: false, refused: true },
+  { name: 'refuses an output beside an edited then restored in-scope file', revertSibling: true, refused: true },
   { name: 'refuses a new output beside a changed in-scope file', newOutput: true, refused: true },
+  { name: 'refuses a deleted output', outputEdit: 'delete', refused: true },
+  { name: 'refuses an output replaced by a symlink', outputEdit: 'symlink', refused: true },
+  { name: 'refuses an output that was a symlink at base', baseSymlinkOutput: true, refused: true },
+  { name: 'refuses an output beside a symlinked sibling', symlinkSibling: true, refused: true },
+  { name: 'admits a repo-root generated output', sibling: 'generated/x.json', output: 'generated/y.sh' },
 ]) {
   test(`generated sibling scope ${name}`, async t => {
-    const sibling = declaration ? 'a/generated/state-machines.json' : 'a/generated/x.json';
     const topicFile = declaration ? 'a/generated/source/feature.txt' : finding ? 'feature.txt' : sibling;
     const f = scopeRepository(t, {
       baseFiles: { [sibling]: '{"version":0}\n', ...(!newOutput && { [output]: 'VERSION=0\n' }) },
       topicFiles: { [topicFile]: '{"version":1}\n' },
       executable: newOutput ? [] : [output],
+      symlinks: baseSymlinkOutput ? { [output]: 'missing-target' } : {},
     });
+    if (baseSymlinkOutput) rmSync(join(f.work, output));
     f.writeFiles({
       [output]: 'VERSION=2\n',
       ...(changeSibling && { [sibling]: '{"version":2}\n' }),
       ...(declaration && { [topicFile]: 'fixture producer correction\n' }),
     });
+    if (outputEdit !== 'update') {
+      f.git('rm', '-f', '--', output);
+      if (outputEdit === 'symlink') {
+        symlinkSync('missing-target', join(f.work, output));
+        f.git('add', '--', output);
+      }
+    }
+    if (symlinkSibling) {
+      rmSync(join(f.work, sibling));
+      symlinkSync('missing-target', join(f.work, sibling));
+      f.git('add', '--', sibling);
+    }
     f.git('commit', '-m', 'Regenerate fixture outputs');
+    if (revertSibling) {
+      f.git('restore', '--source', f.previousHead, '--staged', '--worktree', '--', sibling);
+      f.git('commit', '-m', 'Restore fixture sibling');
+    }
     const diagnostics = [];
     t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
     let readFindings = false;
@@ -171,7 +197,7 @@ for (const scopeReviewBody of ['', '  ', null]) {
   });
 }
 
-function scopeRepository(t, { baseFiles, topicFiles, executable = [] }) {
+function scopeRepository(t, { baseFiles, topicFiles, executable = [], symlinks = {} }) {
   const work = mkdtempSync(join(tmpdir(), 'remediation-scope-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
@@ -192,6 +218,11 @@ function scopeRepository(t, { baseFiles, topicFiles, executable = [] }) {
     chmodSync(join(work, path), 0o755);
     git('update-index', '--chmod=+x', '--', path);
   }
+  for (const [path, target] of Object.entries(symlinks)) {
+    rmSync(join(work, path));
+    symlinkSync(target, join(work, path));
+    git('add', '--', path);
+  }
   git('commit', '--allow-empty', '-m', 'Create fixture base');
   git('checkout', '-b', 'topic');
   writeFiles(topicFiles);
@@ -202,14 +233,39 @@ function scopeRepository(t, { baseFiles, topicFiles, executable = [] }) {
 const moduleDeclaration = 'modules/sample/state-machines.json';
 const rootDeclaration = 'state-machines.json';
 const stateIndex = 'docs/architecture/STATE-MACHINES.md';
+
+test('generated sibling scope admits an ancestor declaration and its state index transitively', async t => {
+  const sibling = 'modules/sample/generated/z-source.json';
+  const output = 'modules/sample/generated/00-output.sh';
+  const f = scopeRepository(t, {
+    baseFiles: { [sibling]: '{}\n', [output]: 'VERSION=0\n',
+      [moduleDeclaration]: '{}\n', [stateIndex]: '# States\n' },
+    topicFiles: { [sibling]: '{"version":1}\n' },
+    executable: [output],
+  });
+  f.writeFiles({ [sibling]: '{"version":2}\n', [output]: 'VERSION=2\n',
+    [moduleDeclaration]: '{"state":"complete"}\n', [stateIndex]: '# States\n\nComplete\n' });
+  f.git('commit', '-m', 'Regenerate fixture state companions');
+  const diagnostics = [];
+  t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
+  await validateRemediationScope({ git: args => f.git(...args), base: f.git('rev-parse', 'main'),
+    originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD') });
+  assert.deepEqual(diagnostics, [{ event: 'remediation-scope-companions', admissions: [
+    { path: output, kind: 'generated-sibling', evidencePath: sibling },
+    { path: moduleDeclaration, kind: 'state-machine-declaration', evidencePath: output },
+    { path: stateIndex, kind: 'generated', evidencePath: moduleDeclaration },
+  ] }]);
+});
+
 for (const { name, declaration = moduleDeclaration, producer = 'modules/sample/src/producer.mjs',
   generated = false, changeProducer = true, refused = [], evidencePath = producer,
   fragment = null, declarationEdit = 'update', unrelated = false, executable = [],
-  findingOnly = false } of [
+  findingOnly = false, revertProducer = false } of [
   { name: 'module declaration follows a scoped producer' },
   { name: 'sibling declaration is refused despite a shared directory prefix',
     declaration: 'modules/sample-other/state-machines.json', refused: ['modules/sample-other/state-machines.json'] },
   { name: 'an unchanged scoped producer cannot support a declaration', changeProducer: false, refused: [moduleDeclaration] },
+  { name: 'an edited then restored producer cannot support a declaration', revertProducer: true, refused: [moduleDeclaration] },
   { name: 'generated state index follows an admitted module declaration', generated: true },
   { name: 'an admitted declaration does not open unrelated paths', unrelated: true, refused: ['outside.txt'] },
   { name: 'root declaration follows a scoped src producer', declaration: rootDeclaration, producer: 'src/producer.mjs' },
@@ -255,6 +311,10 @@ for (const { name, declaration = moduleDeclaration, producer = 'modules/sample/s
       f.writeFiles({ [declaration]: '{"state":"complete"}\n' });
     }
     f.git('commit', '-m', 'Update fixture');
+    if (revertProducer) {
+      f.git('restore', '--source', f.previousHead, '--staged', '--worktree', '--', producer);
+      f.git('commit', '-m', 'Restore fixture producer');
+    }
     const reviews = findingOnly ? [{ user: { login: 'lacey-claude-reviewer' },
       commit_id: f.previousHead, state: 'COMMENTED',
       body: `## Non-blocking issues\n- **Producer state**\n  - **File:** \`${producer}\`\n  - **Problem:** Update the producer state.\n` }] : [];

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from './kernel/review-findings.mjs';
 import { amaReviewerFamilyForLogin } from './ama/reviewer-authority.mjs';
 
@@ -72,6 +72,19 @@ const generatedPairs = new Map([
   ['projects/INDEX.md', /^projects\/(?!INDEX\.md$)/u],
 ]);
 
+async function generatedSiblingEvidence(path, { changed, inScope, regular, base, candidate }) {
+  const directory = posix.dirname(path);
+  // Trust the repository's directory naming convention, including executable
+  // outputs; no generator manifest or generated-content marker is required.
+  if (posix.basename(directory) !== 'generated') return;
+  if (!await regular(base, path) || !await regular(candidate, path)) return;
+  for (const input of changed) {
+    if (input !== path && inScope(input) && posix.dirname(input) === directory && await regular(candidate, input)) {
+      return input;
+    }
+  }
+}
+
 export async function validateRemediationScope({ git, base, originalHead, previous = originalHead, candidate,
   originalPaths, candidatePaths, readFindingPaths = () => [] }) {
   if (previous === candidate) return;
@@ -85,7 +98,8 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   const previousPaths = previous === originalHead ? allowed : new Set(await prPathsAt(previous));
   const prPaths = new Set([...previousPaths, ...(candidatePaths ?? await prPathsAt(candidate))]);
   // Endpoints alone miss paths edited and restored in the outgoing history.
-  const changedPaths = new Set(paths(await diff(git, previous, candidate)).filter(path => prPaths.has(path)));
+  const netChangedPaths = new Set(paths(await diff(git, previous, candidate)));
+  const changedPaths = new Set([...netChangedPaths].filter(path => prPaths.has(path)));
   const outgoingPaths = new Set(paths(await git(['log', '--right-only', '--cherry-pick', '--diff-merges=combined',
     '--format=', '--name-only', '--no-renames', '-z', `${previous}...${candidate}`, '--not', base])));
   // Whole-commit patch IDs can change when a rebase shifts surrounding lines.
@@ -104,6 +118,9 @@ export async function validateRemediationScope({ git, base, originalHead, previo
     changedPaths.add(path);
   }
   const changed = [...changedPaths].sort();
+  // Historical edits remain subject to scope checks, but edits restored at the
+  // tip cannot justify sibling outputs or state-machine declarations.
+  const evidenceChanges = changed.filter(path => netChangedPaths.has(path));
   const outsideDiff = changed.filter(path => !allowed.has(path));
   if (!outsideDiff.length) return;
   const tree = (ref, path) => git(['ls-tree', ref, '--', `:(literal)${path}`]);
@@ -115,6 +132,7 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   };
   const admissions = new Map();
   const admit = (path, kind, evidencePath) => admissions.set(path, { path, kind, evidencePath });
+  const inScope = path => allowed.has(path) || admissions.has(path);
   for (const path of outsideDiff) {
     if (await pairedFragment(path, candidate)) {
       allowed.add(path);
@@ -146,19 +164,23 @@ export async function validateRemediationScope({ git, base, originalHead, previo
     do {
       previousSize = admissions.size;
       for (const path of outsideDiff) {
-        if (allowed.has(path) || admissions.has(path)) continue;
+        if (inScope(path)) continue;
         const directory = declarationDirectories.get(path);
         const evidencePath = directory === undefined ? await generated(path)
-          : changed.find(input => input !== path && input.startsWith(directory)
+          : evidenceChanges.find(input => input !== path && input.startsWith(directory)
             // Root declarations need direct PR/finding evidence, not a companion
             // that this validator admitted (fragments and generated indexes).
             && (directory === '' ? allowed.has(input) && !admissions.has(input)
-              : allowed.has(input) || admissions.has(input)));
-        if (!evidencePath) continue;
-        admit(path, directory === undefined ? 'generated' : 'state-machine-declaration', evidencePath);
+              : inScope(input)));
+        if (evidencePath) {
+          admit(path, directory === undefined ? 'generated' : 'state-machine-declaration', evidencePath);
+          continue;
+        }
+        const sibling = await generatedSiblingEvidence(path, { changed: evidenceChanges, inScope, regular, base, candidate });
+        if (sibling) admit(path, 'generated-sibling', sibling);
       }
     } while (admissions.size > previousSize);
-    return outsideDiff.filter(path => !allowed.has(path) && !admissions.has(path));
+    return outsideDiff.filter(path => !inScope(path));
   };
   let followUps = await admitCompanions();
   if (followUps.length) {

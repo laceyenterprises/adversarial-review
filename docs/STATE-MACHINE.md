@@ -204,7 +204,7 @@ cycle; discovery then obtains its ordinary exclusive migration fence, followed
 by the shared poll cycle. No fence is held across the exclusive migration, and
 no lifecycle state or producer projection changes for this ordering repair.
 
-LAC-2131 keeps the existing OAuth preflight failure and remediation lifecycle
+PR #1626 keeps the existing OAuth preflight failure and remediation lifecycle
 transitions. The new `liveness.state === "exited"` guard performs credential-only
 cleanup for a matching local service-home receipt; it cannot change job state,
 release a lease or authorize merge. Active/unknown/HQ workers and legacy receipts
@@ -585,7 +585,7 @@ pass, before settling the overall review attempt.
 ## End-to-end flow
 
 Linear incident acceptance is outside this review/remediation state machine.
-LAC-2092 guards the shared Linear writer using live incident/severity labels
+PR #1473 guards the shared Linear writer using live incident/severity labels
 and the legacy leading SEV title. Review completion and PR merge cannot move an
 incident into a terminal state; a terminal incident cannot be reopened by stale
 pipeline progress. Already-matched state sync completes without a label read or
@@ -1045,7 +1045,7 @@ new PR
   active, open session's timeout and lease, before its parent timer is extended.
   Deadlines measure total time from process start, are scaled once through the
   per-call budgets, and cannot exceed the unscaled chunk cap or timer limit.
-  LAC-2100 allocates each chunk the smaller of the requested load-scaled call
+  PR #1497 allocates each chunk the smaller of the requested load-scaled call
   budget and its static equal share of the cap after existing chunk/process slack.
   Explicit call allocations clamp agy print time to allocation minus 30 seconds
   (one-second CLI floor); the call abort timer still bounds preparation/retries
@@ -1430,7 +1430,7 @@ An exited worker reporting a retained commit that could not publish transitions
 to `stopped` with `committed-unpublished`, retaining `unpublishedWork` and the
 workspace beyond terminal TTL. The PR comment names job/commit and the gate
 reports publication failure, without asking for an operator verdict on findings.
-LAC-2283: The guarded publisher's current-attempt sidecar preserves auth,
+PR #2097: The guarded publisher's current-attempt sidecar preserves auth,
 broker and stale-lease refusals after worker exit. A proven credential-only
 broker refusal, including a job-bound sidecar,
 returns to pending uncharged after thirty seconds through the existing refund
@@ -1468,16 +1468,18 @@ HQ publication requires the launch owner's selected repository under its
 registered worker slot and agreement between the durable job, live PR and
 destination ref. A failed terminal write preserves the source job. Publication
 leaves signed source-policy evidence and reviewer findings to their existing gates.
-LAC-2441 requires an exact destination ref observation after native push
+PR #2101 requires an exact destination ref observation after native push
 success. Transient read failures may retry within the original read budget.
 Authentication or access refusal during verification retains publication debt
 with a specific diagnostic. The native runner preserves group escalation after
 command exit during cancellation and preserves the command's actual exit
 status for publication classification.
-The same pre-publication validation refuses `remediation-scope-exceeded` when
-outgoing changes reach beyond the original PR paths, finding citations and
-repository-paired companions. A matching exited-worker refusal records the
-paths as follow-ups on the failed job. Hammer and closer check the same scope
+Pre-publication scope validation records paths outside the original PR diff
+for the next review of the published head. When scope enforcement is enabled,
+it refuses `remediation-scope-exceeded` if outgoing changes exceed the original
+PR paths, finding citations and repository-paired companions. A matching
+exited-worker refusal records the paths as follow-ups on the failed job.
+Hammer and closer check the same scope
 before their API or Git write. Ordinary Hammer uses the registered
 `validation-failed` stop and includes the paths in the no-merge result.
 Custody uses that stop after recording the refusal durably.
@@ -1919,7 +1921,7 @@ consumers and retains review commit SHAs in production rollups. The daemon's
 closer own-commit certification remains independent of HAM terminal audit
 currency. Lifecycle states, transitions and existing smoke promises are unchanged.
 
-LAC-2305 refreshes the review proof inside the legacy lane writer before a
+PR #2002 refreshes the review proof inside the legacy lane writer before a
 HAM terminal merge attempt. A standing request on any head from a configured
 human operator or proven repository admin defers under
 `operator-review-changes-requested` until dismissal or a later same-issuer
@@ -2041,7 +2043,7 @@ no blocking-finding, exact-head, lease or dispatch-cap gate. The final fix-all
 work order described above is the one additional builder round for eligible
 exact-head final reviews.
 
-LAC-2442 uses the same posted lane and queued-request CAS after one direct
+PR #2102 uses the same posted lane and queued-request CAS after one direct
 `main` integration of a protected completed final handoff. The watcher
 proves the exact destination and tree and observes the latest submitted
 source review before selecting that lane. Closure shares the matching
@@ -2076,20 +2078,20 @@ literal module/registry insertion against each snapshot's base. Declared Alembic
 revisions remain monotonic through every snapshot, including diverged histories.
 Filename resets require head-bound divergence evidence, `rebased: true`, and no
 slot below the author slot, or the SQL-origin ancestral metadata repair proof
-(LAC-2127): exact adjacent ancestry, an advancing declared revision on a filename
+(PR #1948): exact adjacent ancestry, an advancing declared revision on a filename
 reset, and independently base-identical predecessor wrapper/SQL/module operations
 in the primary and every snapshot. The latter carries `metadataRepair: true`,
 `ahead` ancestry and ordered `parentOperations`; same-path metadata corrections
 also require those certificates. Other filename chains remain strictly
-increasing. The LAC-2127 Agent OS ledger continuation can certify a move to
+increasing. The PR #1948 Agent OS ledger continuation can certify a move to
 slot 341 over the applied `successful_rss_index_339` revision in slot 340 using
 the immutable main integration, full first-parent history, registered parent
 operations and unchanged child operations. The current evaluation binds that
-certificate to the exact repository, heads, paths and blobs. LAC-2246 permits
+certificate to the exact repository, heads, paths and blobs. PR #1953 permits
 later first-parent integrations when each second parent advances the prior
 trusted main parent, belongs to the observed main ancestry and has the same
 migration tree as the original RSS main. The last integrated parent must be
-the comparison merge base. LAC-2278 covers a protected slot 341 child of the
+the comparison merge base. PR #1976 covers a protected slot 341 child of the
 historical RSS revision moving to slot 342 after main registers its successor
 in slot 341. Both predecessors, both registry insertions, the unchanged child
 SQL and all first-parent snapshots must agree with the immutable ledger trees
@@ -2108,7 +2110,7 @@ unmatched renames retain the existing reversal refusal. Proofs are transient
 and recomputed outside the history cache; lifecycle states and merge gates are
 unchanged. See the [renumber contract](RUNBOOK-ama-closure.md#mechanical-migration-renumbers-migrenumberderived-01).
 
-LAC-2229 allows one refused insertion to be proved by the immutable Agent OS
+PR #1943 allows one refused insertion to be proved by the immutable Agent OS
 catalog and field-fragment snapshots. A standalone new top-level string field
 must retain its exact identity and value at the final head and move into the
 documented identity order. The shared predicate still evaluates every other
@@ -2258,7 +2260,7 @@ and lease ownership before merge. After normal deployment, observe the next
 naturally clean-reviewed red-CI head selecting hammer; offline fixtures alone
 do not establish production recovery. Existing smoke promises are unchanged.
 
-LAC-2101 adds evidence within the shared primary-change gate: literal secondary
+PR #1945 adds evidence within the shared primary-change gate: literal secondary
 finding locations, boundary-preserving generated-block proof, and an optional
 owner-registered exact-head fixed npm-pack receipt for legacy author heads.
 [Registration and refusal semantics](RUNBOOK-ama-closure.md#legacy-review-required-npm-rebuilds-lac-2101)
@@ -2352,7 +2354,7 @@ The former `fast-merge:docs` label shortcut is retired; it cannot waive review
 for Markdown outside `docs/`. Other explicit fast-merge categories are unchanged.
 
 
-LAC-2093 bounds local validation with
+PR #1950 bounds local validation with
 `bin/hammer-validate.mjs`: 120 seconds without child output returns 124,
 independent of the load-scaled 360-second nominal absolute ceiling. Real pytest
 phase events expose collection/setup/call/teardown progress. TERM/INT/HUP
@@ -2361,7 +2363,7 @@ leader exit. Incomplete validation exits through the existing lease-release trap
 before any validated-head audit or merge; retry reacquires and rechecks unchanged
 head/base/file-overlap safety. Existing review-row and closer-lease states are unchanged.
 See [source evidence and pending deployment acceptance](validation/lac-2093.md).
-LAC-2097 runs targeted revalidation outside the shared lease using a
+PR #1562 runs targeted revalidation outside the shared lease using a
 `local-validation` yield. Save the produced head/base pair before testing and
 record it only on success with unchanged local HEAD; verify-head re-entry uses
 that pair only for the exact head and rechecks overlapping base drift. The
@@ -2377,7 +2379,7 @@ environment contract. Missing, malformed or foreign records refuse startup;
 later worker exports cannot replace the recorded value. The unchanged reader
 requires exactly the string `"1"` before its mandatory own-launch SDK/HCP read.
 
-The 2026-10-24 LAC-2093 recurrence adds a private controller registration lifecycle:
+The 2026-10-24 PR #1950 recurrence adds a private controller registration lifecycle:
 `running` → `stopping` → `quiescent` after witnessed group drain, otherwise
 `cleanup-unconfirmed` (exit 125; preserve scratch and lease). Execution starts
 only after durable registration of the exact launch/shell generation. Dispatched
@@ -2516,22 +2518,22 @@ existing lease ID/PR/head/acquisition-time fence plus local host/PID ownership.
 HQ terminality alone is not this lifecycle's quiescence. Existing closer-lease
 and review-row states, merge eligibility and smoke promises remain unchanged.
 See [controller registration data](data-model/hammer-controllers.md).
-LAC-2108 supplies the same census contract through a bounded kernel-filtered
+PR #1515 supplies the same census contract through a bounded kernel-filtered
 `kern.proc.pgrp` sysctl PID/PGID/exact-birth snapshot on Darwin (never setuid
 `/bin/ps`) and native current-PGID assertion.
 Initial capability denial still refuses readiness; lost/partial evidence never
 proves drain. Other hosts retain ps. Lifecycle states and transitions above are
 unchanged. Actual-provider offline fixtures and separate loaded-worker acceptance
-are recorded in [LAC-2108](validation/lac-2108.md).
+are recorded in [PR #1515](validation/lac-2108.md).
 
-LAC-2086: successful API publication followed by failed scratch adoption stops
+PR #1472: successful API publication followed by failed scratch adoption stops
 at the existing `published-head-sync-failed` outcome after recording the exact
 base/pushed-head provenance. The lease is released, CI remains unvalidated,
 and the current run may neither push stale local state nor start another source
 review/remediation loop. Its no-merge diagnostic is bounded; source publication
 alone does not establish merge or production recovery. No durable state changes.
 
-LAC-2252: commit publication can stop the controller with `head-changed`
+PR #1957: commit publication can stop the controller with `head-changed`
 when the source moves or the candidate is behind the authoritative PR head.
 Unavailable source or rewrite proof can stop with `source-publication-refused`.
 An unreadable public attribution check uses `publish-head-read-failed` and
@@ -2883,7 +2885,7 @@ the holder filename. Ambiguous directory events wake only after a holder metadat
 change; unchanged queue/lock activity stays asleep. Watch failure falls back to
 polling. No holder is
 preempted and all existing in-lease merge predicates remain authoritative.
-LAC-2098 binds each ordinary CLI request to its acquiring process separately
+PR #1488 binds each ordinary CLI request to its acquiring process separately
 from the holder parent. Confirmed same-host acquisition absence prunes the
 request under the existing mutation lock; live/reused/unknown or foreign-host
 requests retain the existing expiry. Fresh invocation IDs prevent adoption or
@@ -2892,7 +2894,7 @@ runtime failure and handled SIGINT/SIGTERM/SIGHUP. The clean smoke verifies
 dead-child/live-parent empty-lane progress. Holder fences and merge-authority edges remain unchanged. See the
 [waiter contract](data-model/merge-lease-waiters.md).
 
-LAC-2087 puts the posted-review candidate exits inside this cleanup lifecycle:
+PR #1474 puts the posted-review candidate exits inside this cleanup lifecycle:
 operator skip and terminal/head-change exits remove abandoned daemon ownership
 even when no next acquire runs. Only eligible daemon contention retains it;
 a concrete in-flight coexistence promise also retains ownership across a soft
@@ -3268,7 +3270,7 @@ Key control points:
   recent hammer rebase/validation exists, the PR is not `MERGEABLE`, or the
   newer base touches files changed by this PR. Only the hammer's documented
   no-strict up-to-date lane may merge a `BEHIND` head after those guards pass.
-- **Primary-change gate (HAMINTENT-02 / LAC-1833).** Both paths preserve changed
+- **Primary-change gate (HAMINTENT-02).** Both paths preserve changed
   regions in the protected author baseline's merge-base coordinates, resolved
   against the current PR base. Main integration may advance the final head's
   comparison base: collection proves protected-base and author-head ancestry
@@ -3292,7 +3294,7 @@ Key control points:
   Deleting the scratch output and reproducing the complete final file exempts its
   derived regions; source declarations and generator code remain protected.
   Missing proof retains the same refusal, with no new states or merge gates.
-  LAC-2101 lets the deployed Agent OS owner prove complete-byte preservation for
+  PR #1945 lets the deployed Agent OS owner prove complete-byte preservation for
   three exact legacy JSON paths after the ordinary generated-content proof
   leaves a region refusal. The proof binds the canonical repository, path,
   merge base, author, and candidate. Producer deployment precedes consumer
@@ -3526,7 +3528,7 @@ rule. Red required CI and a stale pre-remediation verdict admit a wake, while
 current-head blocking verdicts and other holds keep their existing refusals.
 Ownership and wake inputs exclude the pipeline's adversarial-gate status, and
 an empty same-head verdict alone does not establish an unreviewed repair head.
-LAC-2081 supersedes age/dead-owner wake settlement. A later refusal cannot
+PR #1453 supersedes age/dead-owner wake settlement. A later refusal cannot
 prove whether an interrupted submission reached HQ. The keyed native recovery
 contract below owns settlement.
 
@@ -3883,7 +3885,7 @@ checks changes or a conflict can also release the hold. Release resumes
 ordinary gates, leases and retry caps. A proven primary-change reversal remains
 refused. Launch records alone cannot establish a baseline.
 
-LAC-2355 allows the shared source predicate to account for a completed local
+PR #2069 allows the shared source predicate to account for a completed local
 final documentation follow-up between a forward-rebased review and the first
 HAM commit. The exact worker publication, linear commit replay and disjoint
 documentation delta are checked when collecting the head's history. The
@@ -3967,7 +3969,7 @@ pass refunds failure charges and resumes without contention backoff. The daemon
 shares FIFO arrival order. All holder transitions, including LEASEFAIR-02's CI retry hold,
 are retained in the bounded per-base JSONL history.
 
-LAC-2087 serializes posted-review handling per review root/repository/PR within
+PR #1474 serializes posted-review handling per review root/repository/PR within
 the watcher process. A soft caller deadline leaves the guard held until the
 concrete coexistence operation and handler both settle, preventing a later poll
 at any head from pruning an active reservation. Competing polls return
@@ -3977,7 +3979,9 @@ by the existing step promise race. Candidate cleanup falls back to the stored
 review base when candidate base metadata is absent. No durable states or merge
 authority change.
 
-## Interrupted dispatch intents (LAC-2081)
+<a id="interrupted-dispatch-intents-lac-2081"></a>
+
+## Interrupted dispatch intents (PR #1453)
 
 CLOSERINTENT-01: a new attempt clears predecessor receipt IDs. Dispatch output
 and live-retry adoption must name the exact `AMA-PR-<number>` closer ticket;
@@ -4307,7 +4311,7 @@ capped at thirty minutes. The third same-head launch pages through the existing
 closure-wait receipt without final-no-merge or automated-stop credit. Real refusals retain their terminal behavior, including an earlier
 deterministic stop. Queue-v2 and migrated closer transitions are unchanged.
 
-## Exact operator absence evidence (LAC-2120)
+## Exact operator absence evidence (PR #1556)
 
 See [the recovery contract](dispatch-absence-recovery.md) for the exact expiring producer
 entitlement, selector-bound proof and native audited settlement composition.

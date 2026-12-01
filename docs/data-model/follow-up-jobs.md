@@ -7,8 +7,20 @@ An exited follow-up worker with a current publication failure sidecar carrying
 reviewed head, attempted remote lease, candidate and refusal time. The failed
 record and round store `failure.followUps`, an array of the refused
 repository-relative paths. This array is optional in existing job records.
-The optional `followUps[]` in a normal remediation reply records work the worker
-deferred without editing.
+The optional `followUps[]` in a normal remediation reply records additional
+paths the worker needed to change and the reason for each. It can also record
+deferred work.
+
+## Remediation scope observation
+
+The worker and Hammer publishers emit `remediation-scope-observed` in their
+audit output and write a JSON sidecar under `data/remediation-scope-observations/`
+when an observed publication changes paths outside the original PR diff. The
+filename is the SHA-256 of the lowercase repository slug, PR number and full
+published commit SHA in `<repo>#<pr>@<head>` form. The record contains the same
+identity in `repo`, `prNumber` and `headSha`, plus `originalPaths`, `outsideDiff`
+and `admissions`. The reviewer reads the record for its exact head and uses
+`outsideDiff` as filename data. Older publications can lack this record.
 
 When explicit ended-round recovery attempts to publish retained work and scope
 validation refuses, `unpublishedWork.followUps` records the refused paths for
@@ -528,7 +540,7 @@ replay. The worker reply and its finding links are evidence for review.
 **Source of truth:** `src/remediation-builder-authorship.mjs`, `src/follow-up-jobs.mjs`, `src/follow-up-branch.mjs`, `src/remediation-unpublished.mjs`, `src/review-mode-selection.mjs`, `src/follow-up-remediation.mjs`, `src/follow-up-retrigger-review-label.mjs`, `src/remediation-quota-hold.mjs`, `src/remediation-claimed-requeue.mjs`, `src/remediation-worker-class-fallback.mjs`, `src/worker-token-pool.mjs`, `src/remediation-round-accounting.mjs`, `src/remediation-infrastructure-refund.mjs`, `src/remediation-credential-broker.mjs`, `src/github-auth-recovery.mjs`, `src/remediation-published-head.mjs`, `src/remediation-closeout.mjs`, `src/remediation-job-ownership.mjs`, `src/remediation-live-pr-owner.mjs`
 **Runtime surface:** `src/comment-only-final-round.mjs`, `src/comment-only-final-round-completion.mjs`, `src/ama-closure-orchestration.mjs`, `src/adapters/comms/github-pr-comments/comment-delivery.mjs`, `src/reviewer-ci-admission.mjs`
 
-## Alternate-owner Git authorization hold (LAC-2248)
+## Alternate-owner Git authorization hold (PR #1955)
 
 `ownerAuthHold` is optional evidence containing `code`, `owner`, `capability`,
 `reason` and `recordedAt`. Its code is `remediation-owner-auth-hold`. A
@@ -775,7 +787,7 @@ Recover genuinely unpublished work by inspecting the retained workspace and usin
 the guarded publisher with the original previous head and remote lease; the
 record never authorizes a merge or an unguarded push.
 
-### Stopped final advisory publication lineage (LAC-2418)
+### Stopped final advisory publication lineage (PR #2096)
 
 The read-only currency consumer correlates the stopped job's first round with
 its job-level mirrors. It reads `publishedHeadSha`,
@@ -985,7 +997,7 @@ The persisted accounting fields are:
   New local spawns always record `codexSessionRoot` as `<codexHome>/sessions`
   and persist session evidence there, independent of credential materialization.
 - `remediationWorker.codexAuthOwnerId`: optional opaque cleanup receipt
-  (LAC-2131), matched against `.service-auth-owner` in that temporary
+  (PR #1626), matched against `.service-auth-owner` in that temporary
   `codexHome`. Only an exited local worker may have its service-owned
   `auth.json` removed during reconciliation; sessions remain. Missing or
   mismatched legacy receipts authorize no cleanup. It never owns or deletes
@@ -1600,7 +1612,7 @@ holdUntil, modeRefusals? }` read from the latest held job's last
 `remediator-fallback-resolution` retry entry; it adds no new stored field.
 
 
-## Cancellation custody (LAC-2218)
+## Cancellation custody (PR #1926)
 
 Accepted HQ dispatch descriptors already persist `hqParentSession`. Cancellation
 uses that established caller when the monitor lacks `HQ_PARENT_SESSION`, without

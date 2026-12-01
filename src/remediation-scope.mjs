@@ -1,10 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from './kernel/review-findings.mjs';
 import { amaReviewerFamilyForLogin } from './ama/reviewer-authority.mjs';
+import { loadConfigCached } from './config-loader.mjs';
 
 export const REMEDIATION_SCOPE_EXCEEDED = 'remediation-scope-exceeded';
 export const REMEDIATION_SCOPE_UNPROVEN = 'remediation-scope-unproven';
+export const REMEDIATION_SCOPE_OBSERVED = 'remediation-scope-observed';
+const moduleConfigPath = fileURLToPath(new URL('../config.yaml', import.meta.url));
+
+export function remediationScopeEnforced(env = process.env) {
+  return loadConfigCached({ env, modulePaths: [moduleConfigPath] }).get('roles.adversarial.remediation_scope_enforced') === true;
+}
 
 const scopeUnproven = (reason, cause) => Object.assign(new Error(reason, { cause }), { code: REMEDIATION_SCOPE_UNPROVEN });
 
@@ -86,15 +94,18 @@ async function generatedSiblingEvidence(path, { changed, inScope, regular, base,
 }
 
 export async function validateRemediationScope({ git, base, originalHead, previous = originalHead, candidate,
-  originalPaths, candidatePaths, readFindingPaths = () => [] }) {
-  if (previous === candidate) return;
+  originalPaths, candidatePaths, readFindingPaths = () => [], enforce = false }) {
+  if (previous === candidate && enforce) return;
   const bases = new Map();
   const baseAt = head => {
     if (!bases.has(head)) bases.set(head, Promise.resolve(git(['merge-base', base, head])).then(output => output.trim()));
     return bases.get(head);
   };
   const prPathsAt = async head => paths(await diff(git, await baseAt(head), head));
-  const allowed = new Set(originalPaths ?? await prPathsAt(originalHead));
+  const original = originalPaths ?? await prPathsAt(originalHead);
+  const observation = { event: REMEDIATION_SCOPE_OBSERVED, outsideDiff: [], admissions: [], originalPaths: original };
+  if (previous === candidate) return observation;
+  const allowed = new Set(original);
   const previousPaths = previous === originalHead ? allowed : new Set(await prPathsAt(previous));
   const prPaths = new Set([...previousPaths, ...(candidatePaths ?? await prPathsAt(candidate))]);
   // Endpoints alone miss paths edited and restored in the outgoing history.
@@ -122,7 +133,7 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   // tip cannot justify sibling outputs or state-machine declarations.
   const evidenceChanges = changed.filter(path => netChangedPaths.has(path));
   const outsideDiff = changed.filter(path => !allowed.has(path));
-  if (!outsideDiff.length) return;
+  if (!outsideDiff.length) return enforce ? undefined : observation;
   const tree = (ref, path) => git(['ls-tree', ref, '--', `:(literal)${path}`]);
   const regular = async (ref, path) => /^100(?:644|755) blob /u.test(await tree(ref, path));
   const pairedFragment = async (path, head) => {
@@ -184,12 +195,20 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   };
   let followUps = await admitCompanions();
   if (followUps.length) {
-    for (const path of await readFindingPaths()) allowed.add(path);
+    let findingPaths;
+    try { findingPaths = await readFindingPaths(); }
+    catch (error) {
+      if (enforce) throw error;
+      console.warn(`${REMEDIATION_SCOPE_OBSERVED}: reviewer finding evidence unavailable`);
+      findingPaths = [];
+    }
+    for (const path of findingPaths) allowed.add(path);
     followUps = await admitCompanions();
   }
-  if (followUps.length) {
+  if (enforce && followUps.length) {
     throw Object.assign(new Error(`Out-of-scope remediation paths: ${followUps.map(path => JSON.stringify(path)).join(', ')}`),
       { code: REMEDIATION_SCOPE_EXCEEDED, followUps });
   }
+  if (!enforce) return { ...observation, outsideDiff, admissions: [...admissions.values()] };
   if (admissions.size) console.error(JSON.stringify({ event: 'remediation-scope-companions', admissions: [...admissions.values()] }));
 }

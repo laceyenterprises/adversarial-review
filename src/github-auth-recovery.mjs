@@ -17,7 +17,8 @@ import { fetchPRBranchMetadata, runWorkspaceGitWithTransientRetry } from './reme
 import { publishRemediation } from './remediation-publication.mjs';
 import { reportedCiReadFailure } from './remediation-blocker-ownership.mjs';
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
-import { findingNamedPaths, validateRemediationScope } from './remediation-scope.mjs';
+import { findingNamedPaths, remediationScopeEnforced, validateRemediationScope } from './remediation-scope.mjs';
+import { recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -493,6 +494,13 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
   let ownerPushRoute = null;
   let workflowPush = null;
   let publicationProof = null;
+  let observation;
+  const recordScope = () => {
+    if (!observation?.outsideDiff.length) return {};
+    const scopeObservation = recordRemediationScopeObservation({ repo, prNumber,
+      headSha: commitSha.toLowerCase(), observation, env });
+    return scopeObservation ? { scopeObservation } : {};
+  };
   const readHead = (expectedHead = null) => readRecoveryPrHead({
     repo, prNumber, execFileImpl, env: ownerReadRoute?.ghEnv ?? pushEnv, retryDelaysMs, sleepImpl, expectedHead,
   });
@@ -507,7 +515,7 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
     let error = null;
     try {
       if (await readHead(commitSha) === commitSha) {
-        return { retried: true, pushed: true, reason: 'push-succeeded-remote-confirmed',
+        return { retried: true, pushed: true, reason: 'push-succeeded-remote-confirmed', ...recordScope(),
           ...rewriteEvidence, workflowPush, pendingNativePublication: publicationProof,
           nativePublicationReceipt: { ...publicationProof, method: 'git-update-and-live-pr-head',
             observedAt: new Date().toISOString() } };
@@ -611,9 +619,9 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
       const ref = `refs/remotes/origin/${baseBranch}`;
       await git(['check-ref-format', ref]);
       const base = (await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
-      await validateRemediationScope({ git, base, originalHead: fallbackRemoteSha.toLowerCase(),
+      observation = await validateRemediationScope({ git, base, originalHead: fallbackRemoteSha.toLowerCase(),
         previous: expectedHead.toLowerCase(), candidate: commitSha.toLowerCase(),
-        readFindingPaths: readScopeFindingPaths });
+        readFindingPaths: readScopeFindingPaths, enforce: remediationScopeEnforced(env) });
     } catch (error) {
       return { retried: false, pushed: false, reason: error.followUps ? error.code : 'remediation-publication-unproven',
         ...(error.followUps && { followUps: error.followUps }) };
@@ -702,7 +710,7 @@ export GIT_TERMINAL_PROMPT=0
         return { retried: true, pushed: false, reason: 'workflow-push-publication-unproven',
           attempts: attemptsMade, workflowPush };
       }
-      return { retried: true, pushed: true, reason: 'push-succeeded', attempts: attemptsMade, ...await recordRewrite() };
+      return { retried: true, pushed: true, reason: 'push-succeeded', attempts: attemptsMade, ...recordScope(), ...await recordRewrite() };
     }
     const err = pushError;
     if (workflowPush) {

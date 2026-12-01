@@ -95,7 +95,10 @@ if (command === 'gh') {
   const controllerPath = join(root, 'controller.json');
   writeFileSync(controllerPath, JSON.stringify({ state: 'running', controllerPid: process.pid,
     startedAt: '2030-01-01T00:00:00.000Z', token: 'synthetic' }));
+  const configPath = join(root, 'config.yaml');
+  writeFileSync(configPath, 'version: 1\n');
   const fixtureEnv = { ...process.env, PATH: `${root}:${process.env.PATH}`,
+    AGENT_OS_CONFIG_PATH: configPath, AGENT_OS_ROOT: root, ADVERSARIAL_REVIEW_STATE_DIR: join(root, 'data'),
     HAM_ROOT_DIR: root, HAM_CONTROLLER_RECORD: controllerPath, HAM_CONTROLLER_PID: String(process.pid), HAM_CONTROLLER_TOKEN: 'synthetic' };
   for (const name of [
     'GH_TOKEN', 'GITHUB_TOKEN', 'HAMMER_LACEY_GH_TOKEN', 'MERGE_AGENT_GH_TOKEN',
@@ -104,6 +107,9 @@ if (command === 'gh') {
     'HQ_ENTITLEMENT_GH_TOKEN_REFRESH_COMMAND',
   ]) delete fixtureEnv[name];
   return {
+    root,
+    enforce: () => writeFileSync(join(root, 'config.local.yaml'),
+      'roles:\n  adversarial:\n    remediation_scope_enforced: true\n'),
     run: async (env = {}) => JSON.parse((await exec(process.execPath, ['--import', networkClockFixture, cli, 'fixture/repo', '1'], {
       env: { ...fixtureEnv, HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer', ...env, HAM_TEST_NETWORK_DELAYS: delaysFile }, timeout: 20000,
     })).stdout),
@@ -114,11 +120,23 @@ if (command === 'gh') {
 
 test('hammer refuses out-of-scope remediation before mutation or Git fallback', async t => {
   const f = fixture(t, 'out-of-scope');
+  f.enforce();
   const result = await f.run();
   assert.equal(result.route, 'refused');
   assert.equal(result.code, 'remediation-scope-exceeded');
   assert.deepEqual(result.followUps, ['unrelated.txt']);
   assert.equal(f.calls().some(call => call.key === 'mutation'), false);
+});
+
+test('hammer observes scope on the published API commit rather than the local candidate', async t => {
+  const f = fixture(t, 'out-of-scope');
+  const result = await f.run();
+  assert.equal(result.route, 'published');
+  assert.deepEqual(result.scopeObservation, { event: 'remediation-scope-observed', repo: 'fixture/repo',
+    prNumber: 1, headSha: publishedSha, outsideDiff: ['unrelated.txt'], admissions: [], originalPaths: ['file'] });
+  const { hammerPublicationPath } = await import('../src/ama/hammer-publication-ownership.mjs');
+  const sidecar = JSON.parse(readFileSync(hammerPublicationPath(f.root, { repo: 'fixture/repo', prNumber: 1 }), 'utf8'));
+  assert.deepEqual(sidecar.scopeObservation, result.scopeObservation);
 });
 
 test('Hammer scope resolves the base SHA and fetches without changing scratch fetch state', async t => {
@@ -143,6 +161,7 @@ test('Hammer uses applicable prior-head review findings and excludes superseded 
   - **Recommended fix:** Add the missing input.
 ` };
   const eligible = fixture(t, 'out-of-scope', 'pr', { reviews: [finding] });
+  eligible.enforce();
   assert.equal((await eligible.run()).route, 'published');
   assert.ok(eligible.calls().some(call => call.args.at(-1) === `repos/fixture/repo/compare/${priorHead}...${beforeSha}`));
   assert.ok(eligible.calls().find(call => call.key === 'mutation').input.variables.input.fileChanges.additions
@@ -153,6 +172,7 @@ test('Hammer uses applicable prior-head review findings and excludes superseded 
     { reviews: [finding, { ...finding, commit_id: beforeSha, state: 'APPROVED', body: '' }] },
   ]) {
     const refused = fixture(t, 'out-of-scope', 'pr', options);
+    refused.enforce();
     const result = await refused.run();
     assert.equal(result.code, 'remediation-scope-exceeded');
     assert.deepEqual(result.followUps, ['unrelated.txt']);
@@ -262,7 +282,7 @@ for (const scenario of ['ancestor', 'multiple', 'merge', 'executable']) {
 
 for (const route of ['api', 'git-explicit', 'git-tracking', 'api-timeout', 'api-reset', 'api-tree', 'api-recover', 'api-credential', 'api-attestation']) {
   const stops = ['git-tracking', 'api-timeout', 'api-reset', 'api-tree', 'api-credential', 'api-attestation'].includes(route);
-  test(stops ? `LAC-2086: ${route} preserves publication and stops without a stale push or review`
+  test(stops ? `${route} preserves publication and stops without a stale push or review`
     : `HAMPREDICATE-01: ${route} publication and rendered audit pass the whole CLI predicate`, async t => {
     const apiRoute = route.startsWith('api');
     const root = mkdtempSync(join(tmpdir(), 'hammer-predicate-e2e-'));

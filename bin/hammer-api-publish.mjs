@@ -2,7 +2,7 @@
 import { withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { hammerNetworkCall, hammerLocalGit } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
-import { checkHammerRemediationScope, inspectHammerSource, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
+import { checkHammerRemediationScope, inspectHammerSource, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
 
 const [repo, pr] = process.argv.slice(2);
 const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toString();
@@ -34,13 +34,13 @@ try {
       .map(path => ({ path, oldMode: before.get(path)?.mode, mode: after.get(path)?.mode,
         contents: after.get(path)?.mode === '100644'
           ? hammerLocalGit(['--no-replace-objects', 'cat-file', 'blob', after.get(path).oid]).toString('base64') : undefined }));
-    let scopeFailure;
+    let scopeFailure, observation;
     const result = await publishHammerTree({ repo, branch, expectedHead: previousHead,
       localTree: git('rev-parse', `${localHead}^{tree}`).trim(), message: git('log', '-1', '--format=%B', localHead).trim(), changes,
       api: async (path, input) => {
         if (input) {
           // A fallback never writes here; its Git publisher owns the scope check.
-          try { await checkHammerRemediationScope(source, localHead); }
+          try { observation = await checkHammerRemediationScope(source, localHead); }
           catch (error) { scopeFailure = error; throw error; }
           beginMutation();
         }
@@ -48,6 +48,10 @@ try {
       } });
     // Keep the scope diagnostic rather than the API transport's generic refusal.
     if (scopeFailure) throw scopeFailure;
+    if (result.route === 'published') {
+      const scopeObservation = recordHammerScopeObservation(source, result.head, observation);
+      if (scopeObservation) return { ...result, scopeObservation };
+    }
     return result.route === 'git-fallback' ? { ...result, ...fallback } : result;
   });
   if (result.route === 'published') {

@@ -5,6 +5,9 @@ Store: `data/hammer-publication-ownership/<sha256(repo#pr)>.json`, mode 0600,
 with a persistent sibling flock inode. Schema version 1 stores repo, prNumber,
 controllerRecord, controllerPid, startedAt, recordedAt, heads, publishing and
 optional closed and uncertain. The controller token is never copied to this store.
+An observe-mode source publication that changes out-of-diff paths also records
+the `scopeObservation` for its returned head. Independent re-review uses the
+[head-specific observation](follow-up-jobs.md#remediation-scope-observation).
 
 The publisher takes an exclusive PR lock and writes intent before mutating the
 remote ref. The Git publisher records the returned head after push, under the

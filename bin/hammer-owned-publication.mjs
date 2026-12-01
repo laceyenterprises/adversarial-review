@@ -3,7 +3,7 @@ import { lstatSync, rmSync } from 'node:fs';
 import { hammerNetworkCall, hammerLocalGit, isTransientHammerNetworkError } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason } from '../src/ama/hammer-api-publish.mjs';
 import { withHammerPublication, settleHammerRebasePublication } from '../src/ama/hammer-publication-ownership.mjs';
-import { checkHammerRemediationScope, inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
+import { checkHammerRemediationScope, inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
 import { progressingOperationTimeoutMs } from '../src/load-aware-timeout.mjs';
 import { spawnCapturedProcessGroup } from '../src/process-group-spawn.mjs';
 import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publicIdentityUnavailable, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
@@ -33,7 +33,7 @@ try {
       if (previousHead !== expectedHead && previousHead !== headSha) throw movedPublicationHead('PR head moved before Git publication');
       const kind = await inspectHammerSource({ ...source, localHead: headSha });
       if (kind === 'unchanged') return { route: 'unchanged', head: headSha, previousHead };
-      await checkHammerRemediationScope(source, headSha);
+      const observation = await checkHammerRemediationScope(source, headSha);
       if (source.custody) {
         const live = await readHammerSource(repo, prNumber);
         if (live.previousHead !== expectedHead || live.branch !== branch
@@ -66,7 +66,8 @@ try {
         }
         throw error;
       }
-      return { route: 'published', head: headSha, previousHead };
+      const scopeObservation = recordHammerScopeObservation(source, headSha, observation);
+      return { route: 'published', head: headSha, previousHead, ...(scopeObservation && { scopeObservation }) };
     }
     if (mode !== 'rebase' || args.length !== 1 || !/^[a-f0-9]{40}$/.test(headSha || '') || !args[0]) {
       throw new Error('invalid owned publication request');

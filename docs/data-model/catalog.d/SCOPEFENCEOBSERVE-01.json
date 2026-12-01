@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "remediation-scope-observation",
+      "title": "Remediation scope observation",
+      "path": "docs/data-model/follow-up-jobs.md",
+      "store": "data/remediation-scope-observations/*.json",
+      "schemaSurface": "src/remediation-scope-observation.mjs",
+      "relatedSchemaSurfaces": [
+        "src/remediation-publication.mjs",
+        "src/ama/hammer-source-publication.mjs",
+        "src/reviewer-prompt.mjs"
+      ],
+      "owner": "remediation publishers",
+      "compatibility": "Missing observations leave re-review context unchanged. The reviewer reads only the record matching the repository, PR and full head SHA."
+    }
+  ]
+}

@@ -4,7 +4,7 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
-import { latestReviewerFindingPaths, REMEDIATION_SCOPE_EXCEEDED, validateRemediationScope } from '../src/remediation-scope.mjs';
+import { latestReviewerFindingPaths, remediationScopeEnforced, REMEDIATION_SCOPE_EXCEEDED, validateRemediationScope } from '../src/remediation-scope.mjs';
 import { latestAuthoritativeReviewInAncestry } from '../src/ama/reviewer-authority.mjs';
 
 const [base, originalHead, candidate] = process.argv.slice(2);
@@ -15,9 +15,10 @@ try {
   if (![base, originalHead, candidate].every(sha => /^[a-f0-9]{40}$/u.test(sha))) {
     throw Object.assign(new Error(), { code: 'invalid-commit-identity' });
   }
-  await validateRemediationScope({
+  const observation = await validateRemediationScope({
     base, originalHead, candidate,
     git: localGit,
+    enforce: remediationScopeEnforced(),
     readFindingPaths: async () => {
       const reviews = JSON.parse(readFileSync(0, 'utf8'));
       if (!Array.isArray(reviews)) throw Object.assign(new Error(), { code: 'invalid-review-evidence' });
@@ -35,6 +36,7 @@ try {
       return applicable ? latestReviewerFindingPaths(normalized, applicable.commit_id) : [];
     },
   });
+  if (observation) process.stdout.write(`${JSON.stringify(observation)}\n`);
 } catch (error) {
   if (error.code === REMEDIATION_SCOPE_EXCEEDED) {
     process.stdout.write(`${JSON.stringify({ code: error.code, followUps: error.followUps })}\n`);

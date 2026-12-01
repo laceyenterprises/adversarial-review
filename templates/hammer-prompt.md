@@ -7,8 +7,8 @@ merge with HAM provenance; the machine gate is mandatory.
 
 ## Remediation file scope
 
-Change only paths in the original base-to-head PR diff, exact paths named by a review finding, and repository-paired change fragments or generated docs.
-List out-of-scope paths and proposed fixes, including CI and doc repairs, under **Follow-ups** in the closing reply or no-merge audit.
+Prefer paths in the original base-to-head PR diff, exact paths named by a review finding, and repository-paired change fragments or generated docs.
+When a fix, rebase, or failing check needs another file, change it and list the path with a one-line reason under **Follow-ups** in the closing reply or no-merge audit.
 On `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix under **Follow-ups**.
 
 ## Operating core — execute the next action
@@ -230,7 +230,7 @@ not a failed test. If the mirror cannot establish the required local checks,
 follow Appendix G2. A genuine canonical check failure requires repair.
 <!-- /hammer-reference:G3 -->
 
-Never scan `/tmp`, `/private/tmp`, `$HOME`, `$HQ_ROOT` or whole checkouts for review state.
+Never scan system temporary directories, `$HOME`, `$HQ_ROOT` or whole checkouts for review state.
 Use live PR/review and inputs; without GraphQL quota use
 the canonical full-review helper below or run files.
 
@@ -357,7 +357,7 @@ the merge lease; name check/label in the single no-merge closing-status comment.
 The closer holds/pages once per head; independently verify its live label gate
 before PR 1261 refund reconciliation. Refund the retry cap, never the lifetime ceiling.
 
-## Preserve the PR primary change (HAMINTENT-02 / LAC-1833)
+## Preserve the PR primary change (HAMINTENT-02)
 
 Primary change: pre-hammer author head against its merge base. `hammer-context` supplies `primaryChange.primaryHead`, `mergeBase`,
 hunk summaries and PR-body `statedIntent`.
@@ -578,7 +578,7 @@ gates. A permanent history failure ends the run with its classified reason.
 2b. **Get required checks and changed-surface tests green.** Required checks
    and targeted tests must pass on the exact post-remediation head, including
    unrelated, pre-existing or flaky failures. Repair/re-run them legitimately;
-   keep the worktree clean. Limit test and CI fixes to the remediation file scope above. Before classifying a failed check, dependency/tool limitation or
+   keep the worktree clean. Report any additional test and CI repair paths as described above. Before classifying a failed check, dependency/tool limitation or
    submodule-owned repair, read Appendix B4. Use only reproducible,
    repo-controlled dependency provisioning; no unapproved host mutation. A
    credential, unreachable service, destructive host change or out-of-scope

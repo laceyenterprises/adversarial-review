@@ -8,7 +8,8 @@ import { spawnCapturedProcessGroup } from './process-group-spawn.mjs';
 import { fetchPRBranchMetadata, isWorkspaceAccessFailure, isWorkspaceAuthFailure,
   runWorkspaceNetworkCommandWithTransientRetry } from './remediation-git-pr-io.mjs';
 import { checkRemediationPublication } from './remediation-publication-checks.mjs';
-import { REMEDIATION_SCOPE_EXCEEDED, validateRemediationScope } from './remediation-scope.mjs';
+import { remediationScopeEnforced, REMEDIATION_SCOPE_EXCEEDED, validateRemediationScope } from './remediation-scope.mjs';
+import { recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
 import { credentialBrokerReady, credentialRefreshUnavailable, credentialRefreshNeedsBrokerEvidence,
   CREDENTIAL_REFRESH_UNAVAILABLE } from './remediation-credential-broker.mjs';
 import { OWNER_AUTH_HOLD, ownerAuthHold, remediationOwner, selectRemediationReadRoute, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
@@ -168,8 +169,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const prAnchor = await git(['merge-base', base, candidate]);
   const prDiff = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', prAnchor, candidate]);
   const changedPaths = prDiff.split('\0').filter(Boolean);
-  await validateRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
-    candidate, originalPaths: paths, candidatePaths: changedPaths, readFindingPaths });
+  const observation = await validateRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
+    candidate, originalPaths: paths, candidatePaths: changedPaths, readFindingPaths, enforce: remediationScopeEnforced(env) });
   if (!remaining || !prDiff || (paths.length && !originalRemaining)) {
     throw Object.assign(new Error('Remediation publication refused: the result empties the PR diff or restores every originally changed file to base. The previous remote head is retained.'),
       { code: 'remediation-empties-pr-diff', previousHead, candidate });
@@ -300,8 +301,9 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   if (exact.length !== 1 || exact[0] !== `${candidate}\t${remoteRef}`) {
     throw unconfirmedPush('Guarded push returned successfully, but its exact commit was not observed at the live destination.');
   }
+  const scopeObservation = recordRemediationScopeObservation({ repo, prNumber, headSha: candidate, observation, env });
   const receipt = await recordWorkspaceRewrite({ git, branch,
     oldHead: expectedRemoteSha, newHead: candidate, actor: 'review-service:remediation', env,
     repository: routed ? `github.com/${repo.toLowerCase()}` : null });
-  return { published: true, headSha: candidate, previousHead, ...receipt };
+  return { published: true, headSha: candidate, previousHead, ...receipt, ...(scopeObservation && { scopeObservation }) };
 }

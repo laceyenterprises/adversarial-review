@@ -1,14 +1,14 @@
 // agent-os-config — Node loader for the cross-language config surface (CFG).
 //
-// ONS-07: everything this reader knows about the config contract is generated
-// from agent-os (ONS-02): the runtime contract schema (with a bundled
+// ONS-07: the shared contract is generated from agent-os (ONS-02):
+// the runtime contract schema (with a bundled
 // fallback, see ./config-schema.mjs) and the bundled env alias table
-// (./config-env-aliases.mjs, from ./generated/config.env.json). The reader
-// declares no key, enum member or env name of its own. What remains is the
-// cascade around the generated contract: code defaults -> module files ->
+// (./config-env-aliases.mjs, from ./generated/config.env.json). The one
+// review-service policy added to that schema is documented in config-schema.
+// The cascade around the generated contract is code defaults -> module files ->
 // top-level file -> profile overlay -> *.local.yaml -> env -> CLI, with
-// validation that mirrors `agent_os_config.validation`, so both readers accept
-// and reject the same documents (test/config-cfg-parity.test.mjs replays
+// validation that mirrors `agent_os_config.validation` for shared keys
+// (test/config-cfg-parity.test.mjs replays
 // Python-recorded verdicts).
 //
 // Unknown keys fail `loadConfig` in checked-in files, as in Python. Local

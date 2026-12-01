@@ -54,6 +54,22 @@ test('checkout schema validates a contract-only key in local overlays and module
   assert.throws(() => loadConfig(options), { key: 'roots.genuinely_unknown_example' });
 });
 
+test('remediation scope policy is boolean and defaults to observe with either schema source', t => {
+  const { root, topPath, contractPath } = fixture(t);
+  const options = { topPath, env: { AGENT_OS_ROOT: root } };
+  const localPath = join(root, 'config.local.yaml');
+  const key = 'roles.adversarial.remediation_scope_enforced';
+  for (const useContract of [false, true]) {
+    if (useContract) writeContract(contractPath);
+    assert.equal(loadConfig(options).get(key), false);
+    writeFileSync(localPath, 'roles:\n  adversarial:\n    remediation_scope_enforced: true\n');
+    assert.equal(loadConfig(options).get(key), true);
+    writeFileSync(localPath, 'roles:\n  adversarial:\n    remediation_scope_enforced: "true"\n');
+    assert.throws(() => loadConfig(options), { key });
+    rmSync(localPath);
+  }
+});
+
 test('profile overlays validate contract-only keys in both document forms', t => {
   const { root, topPath, contractPath } = fixture(t);
   writeContract(contractPath);

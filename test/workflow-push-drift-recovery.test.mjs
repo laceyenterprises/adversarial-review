@@ -10,6 +10,7 @@ import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { claimNextFollowUpJob, createFollowUpJob, markFollowUpJobSpawned } from '../src/follow-up-jobs.mjs';
 import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 import { validateRemediationScope } from '../src/remediation-scope.mjs';
+import { withoutConfigSchemaDiagnostics } from './helpers/config-schema-diagnostic.mjs';
 
 const execFileAsync = promisify(execFile);
 const oldHead = 'a'.repeat(40);
@@ -69,7 +70,7 @@ for (const { name, output = 'a/generated/y.sh', changeSibling = true, finding = 
     const diagnostics = [];
     t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
     let readFindings = false;
-    const check = () => validateRemediationScope({ git: args => f.git(...args),
+    const check = () => validateRemediationScope({ enforce: true, git: args => f.git(...args),
       base: f.git('rev-parse', 'main'), originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD'),
       readFindingPaths: () => {
         readFindings = true;
@@ -110,7 +111,9 @@ printf '%s\\n' '${brokerFails ? '{"ok":false,"code":"broker-unreachable"}'
     : '{"ok":true,"access_token":"ghs_fixture-scoped-token","provider":"github-app-merge-agent"}'}'
 exit ${brokerFails ? 75 : 0}
 `, { mode: 0o700 });
-  const env = { HQ_REPO_ROOT: root, GHA_ADAPTER_BIN: adapterPath,
+  const configPath = join(root, 'config.yaml');
+  writeFileSync(configPath, 'version: 1\nroles:\n  adversarial:\n    remediation_scope_enforced: true\n');
+  const env = { HQ_REPO_ROOT: root, GHA_ADAPTER_BIN: adapterPath, AGENT_OS_CONFIG_PATH: configPath, AGENT_OS_ROOT: root,
     GH_TOKEN: 'physical-harness-token', WORKER_CLASS: 'codex',
     ...(killSwitch ? { ADVERSARIAL_REMEDIATION_WORKFLOW_PUSH_ESCALATE_TO_MERGE_AGENT: 'false' } : {}) };
   const calls = [];
@@ -200,7 +203,10 @@ for (const scopeReviewBody of ['', '  ', null]) {
 function scopeRepository(t, { baseFiles, topicFiles, executable = [], symlinks = {} }) {
   const work = mkdtempSync(join(tmpdir(), 'remediation-scope-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  const configPath = join(work, 'config.yaml');
+  writeFileSync(configPath, 'version: 1\nroles:\n  adversarial:\n    remediation_scope_enforced: true\n');
+  const env = { ...process.env, AGENT_OS_CONFIG_PATH: configPath, AGENT_OS_ROOT: work,
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'Fixture Author', GIT_AUTHOR_EMAIL: 'author@example.invalid',
     GIT_COMMITTER_NAME: 'Fixture Author', GIT_COMMITTER_EMAIL: 'author@example.invalid' };
   const git = (...args) => execFileSync('git', args, { cwd: work, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -248,7 +254,7 @@ test('generated sibling scope admits an ancestor declaration and its state index
   f.git('commit', '-m', 'Regenerate fixture state companions');
   const diagnostics = [];
   t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
-  await validateRemediationScope({ git: args => f.git(...args), base: f.git('rev-parse', 'main'),
+  await validateRemediationScope({ enforce: true, git: args => f.git(...args), base: f.git('rev-parse', 'main'),
     originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD') });
   assert.deepEqual(diagnostics, [{ event: 'remediation-scope-companions', admissions: [
     { path: output, kind: 'generated-sibling', evidencePath: sibling },
@@ -327,7 +333,7 @@ for (const { name, declaration = moduleDeclaration, producer = 'modules/sample/s
       assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-scope-exceeded', followUps: refused });
     } else {
       assert.equal(result.status, 0, result.stderr);
-      assert.deepEqual(JSON.parse(result.stderr), {
+      assert.deepEqual(JSON.parse(withoutConfigSchemaDiagnostics(result.stderr)), {
         event: 'remediation-scope-companions',
         admissions: [
           ...(fragment ? [{ path: fragment, kind: 'paired-fragment', evidencePath: dirname(fragment) }] : []),
@@ -358,6 +364,7 @@ for (const changeRoot of [false, true]) {
     const diagnostics = [];
     t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
     const validate = () => validateRemediationScope({
+      enforce: true,
       base: f.git('rev-parse', 'main'), originalHead: f.previousHead, previous,
       candidate: f.git('rev-parse', 'HEAD'), readFindingPaths: () => [],
       git: async args => (await execFileAsync('git', args, { cwd: f.work, env: f.env })).stdout,

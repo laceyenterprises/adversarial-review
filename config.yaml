@@ -118,6 +118,8 @@ roles:
   #       taskKind: review
   #       completionShape: decision-only
   adversarial:
+    # Enforce the remediation scope fence.
+    remediation_scope_enforced: false
     # REMWASTE-01: one Codex round for reviews containing only non-blocking
     # findings. Effort follows the fleet default (operator 2026-09-29: HIGH is the
     # default reasoning level everywhere; 2026-09-30: GPT-6.1 Sol is the default

@@ -45,7 +45,8 @@ export async function withHammerPublication({ env = process.env, rootDir = env.A
     const sameRun = prior?.controllerRecord === env.HAM_CONTROLLER_RECORD && prior?.startedAt === controller.startedAt;
     const record = { schemaVersion: 1, repo, prNumber: Number(prNumber), controllerRecord: env.HAM_CONTROLLER_RECORD,
       controllerPid: controller.controllerPid, startedAt: controller.startedAt, recordedAt: now,
-      heads: [...new Set([...(sameRun ? prior.heads : []), ...(sha(headSha) ? [headSha] : [])])], publishing: true };
+      heads: [...new Set([...(sameRun ? prior.heads : []), ...(sha(headSha) ? [headSha] : [])])], publishing: true,
+      ...(sameRun && prior.scopeObservation && { scopeObservation: prior.scopeObservation }) };
     const save = () => writeFileAtomic(hammerPublicationPath(rootDir, identity), `${JSON.stringify(record)}\n`, { mode: 0o600 });
     save();
     let completed = false, mutationStarted = false;
@@ -53,6 +54,7 @@ export async function withHammerPublication({ env = process.env, rootDir = env.A
       const result = await publish(() => { mutationStarted = true; });
       completed = true;
       record.uncertain = result?.mutationUncertain === true && !sha(result?.observedHead);
+      if (result?.scopeObservation) record.scopeObservation = result.scopeObservation;
       for (const head of [result?.route === 'unchanged' ? null : result?.head, result?.observedHead]) {
         if (sha(head) && !record.heads.includes(head)) record.heads.push(head);
       }

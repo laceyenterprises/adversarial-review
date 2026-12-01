@@ -199,7 +199,7 @@ test('remediator invalid or partial context falls back to first instead of silen
 
 test('Hammer declares remediation file scope before its operating steps', () => {
   const prompt = readFileSync(join(ROOT, 'templates', 'hammer-prompt.md'), 'utf8');
-  assert.match(prompt, /^## Remediation file scope\n\nChange only paths in the original base-to-head PR diff[^#]+\n## Operating core/mu);
+  assert.match(prompt, /^## Remediation file scope\n\nPrefer paths in the original base-to-head PR diff[^#]+\n## Operating core/mu);
 });
 
 test('remediator prompts apply the path scope to data-model and module documentation', () => {
@@ -213,7 +213,7 @@ test('remediator prompts apply the path scope to data-model and module documenta
 
     assert.match(prompt, /Canonical doc-currency scope/);
     assert.match(prompt, /original base-to-head PR diff, exact paths named by a\s+review finding/);
-    assert.match(prompt, /`followUps\[\]` in the remediation reply/);
+    assert.match(prompt, /with a one-line reason in the remediation reply's `followUps\[\]`/);
     assert.match(prompt, /Apply doc-currency corrections within the remediation file scope/);
     assert.match(prompt, /docs\/data-model\/NN-\*\.md/);
     assert.match(prompt, /Source of truth:/);

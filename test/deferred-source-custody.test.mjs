@@ -20,7 +20,7 @@ import { continueDeferredSourceCustody, deferredProcessInspectionUnavailable, de
   refundDeferredSourceRedrive, reclaimExpiredDeferredSourceOwner, settleDeferredSourceRedrive,
   withCurrentDeferredSourceHold } from '../src/ama/deferred-source-custody.mjs';
 import { observeDeferredSourceDecision } from '../src/ama/closer-successor.mjs';
-import { deferredDecisionFiles } from '../src/ama/deferred-source-decision.mjs';
+import { deferredDecisionFiles, raiseDeferredDecision } from '../src/ama/deferred-source-decision.mjs';
 import { closerInconclusiveRetryFilePath, recordCloserInconclusiveRetry } from '../src/ama/closer-inconclusive-retry.mjs';
 
 const dispatchHead = 'a'.repeat(40);
@@ -392,8 +392,76 @@ test('custody refunds only its own unlaunched reservation and surfaces once at t
   assert.equal(evidence.surfacedAt, '2026-11-23T00:00:00.000Z');
   assert.deepEqual(JSON.parse(readFileSync(decision, 'utf8')).redrive, {
     surfaceAfterAttempts: 1, surfacedByCap: true, surfacedAt: evidence.surfacedAt,
+    surfacedReservationId: launched.reservationId,
   });
 });
+
+for (const initial of ['legacy cap', 'disabled recovery']) {
+  test(`an existing ${initial} decision is immutable and receives no fabricated cap evidence`, async t => {
+    const f = fixture(t);
+    writeFileSync(f.hold.path, JSON.stringify({ ...f.hold, clean: true }));
+    writeFileSync(join(f.dir, 'source.bundle'), 'fixture');
+    const sourcePath = join(f.dir, 'source.json');
+    writeFileSync(sourcePath, JSON.stringify({ status: 'bundled', bundle: 'source.bundle',
+      ref: `refs/hammer/deferred/${launchRequestId}/${sourceHead}`,
+      redrive: { count: 2, totalAttempts: 2, reservationId: 'current-reservation' } }));
+    writeFileSync(join(f.dir, 'bounded-cleanup.json'), JSON.stringify({ launchRequestId, head: sourceHead, cleanup: 'finished' }));
+    const files = deferredDecisionFiles(f.root, f.hold);
+    const options = { rootDir: f.root, hqRoot: f.root, ...f.identity,
+      retryPolicy: { surfaceAfterAttempts: 1 }, observeWaitImpl: async () => {} };
+    const createdAt = '2026-11-22T00:00:00Z';
+    if (initial === 'legacy cap') {
+      raiseDeferredDecision(files, 'The automatic recovery attempt limit was reached.', createdAt);
+    } else {
+      assert.equal((await observeDeferredSourceDecision({ ...options, enabled: false, now: createdAt })).needsOperator, true);
+      assert.match(JSON.parse(readFileSync(files.decision, 'utf8')).question, /recovery is disabled/);
+    }
+    const originalDecision = readFileSync(files.decision, 'utf8');
+    const originalSource = readFileSync(sourcePath, 'utf8');
+    assert.equal((await observeDeferredSourceDecision({ ...options, now: '2026-11-23T00:00:00Z' })).needsOperator, true);
+    assert.equal(readFileSync(files.decision, 'utf8'), originalDecision);
+    assert.equal(readFileSync(sourcePath, 'utf8'), originalSource);
+    // Even a direct caller offering newer evidence must not revise a decision.
+    raiseDeferredDecision(files, 'Changed question', '2026-11-24T00:00:00Z',
+      { surfaceAfterAttempts: 1, surfacedByCap: true, surfacedAt: '2026-11-24T00:00:00Z' });
+    assert.equal(readFileSync(files.decision, 'utf8'), originalDecision);
+  });
+}
+
+for (const stale of ['matching reservation', 'foreign reservation', 'missing binding', 'cap above total']) {
+  test(`cap surfacing validates preserved evidence: ${stale}`, async t => {
+    const f = fixture(t);
+    writeFileSync(f.hold.path, JSON.stringify({ ...f.hold, clean: true }));
+    writeFileSync(join(f.dir, 'source.bundle'), 'fixture');
+    const sourcePath = join(f.dir, 'source.json');
+    const priorTime = '2026-11-22T00:00:00.000Z';
+    const now = '2026-11-23T00:00:00.000Z';
+    const redrive = { count: 2, totalAttempts: 2, reservationId: 'current-reservation',
+      surfaceAfterAttempts: stale === 'cap above total' ? 3 : 2,
+      surfacedByCap: true, surfacedAt: priorTime,
+      ...(stale !== 'missing binding' && {
+        surfacedReservationId: stale === 'foreign reservation' ? 'old-reservation' : 'current-reservation',
+      }) };
+    writeFileSync(sourcePath, JSON.stringify({ status: 'bundled', bundle: 'source.bundle',
+      ref: `refs/hammer/deferred/${launchRequestId}/${sourceHead}`, redrive }));
+    writeFileSync(join(f.dir, 'bounded-cleanup.json'), JSON.stringify({ launchRequestId, head: sourceHead, cleanup: 'finished' }));
+    const options = { rootDir: f.root, hqRoot: f.root, ...f.identity, now,
+      retryPolicy: { surfaceAfterAttempts: 1 }, observeWaitImpl: async () => {} };
+    assert.equal((await observeDeferredSourceDecision(options)).needsOperator, true);
+    const expected = { surfaceAfterAttempts: stale === 'matching reservation' ? 2 : 1,
+      surfacedByCap: true, surfacedAt: stale === 'matching reservation' ? priorTime : now,
+      surfacedReservationId: 'current-reservation' };
+    const source = JSON.parse(readFileSync(sourcePath, 'utf8'));
+    assert.deepEqual(JSON.parse(readFileSync(deferredDecisionFiles(f.root, f.hold).decision, 'utf8')).redrive, expected);
+    for (const [key, value] of Object.entries(expected)) assert.equal(source.redrive[key], value);
+    const reserved = reserveDeferredSourceRedrive(readDeferredSourceRedrive(f.root, f.identity), {
+      now: Date.parse(now), policy: { surfaceAfterAttempts: 3, backoffBaseMs: 1_000, backoffMaxMs: 4_000 },
+      headSha: liveHead, reservationId: 'next-reservation',
+    });
+    assert.ok(reserved);
+    for (const key of ['surfacedAt', 'surfacedByCap', 'surfacedReservationId']) assert.equal(reserved[key], undefined);
+  });
+}
 
 async function exerciseCustodyRetry(t, failure) {
   const f = fixture(t);

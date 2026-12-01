@@ -412,6 +412,7 @@ for (const [reason, failureClass, charged] of [
     assert.deepEqual(decision.options, ['keep-custody', 'discard-remediation']);
     assert.deepEqual(decision.redrive, {
       surfaceAfterAttempts, surfacedByCap: true, surfacedAt: readRetry().surfacedAt,
+      surfacedReservationId: readRetry().reservationId,
     });
     assert.equal((await run(at)).reason, decisionReason);
     assert.equal(state.launches, surfaceAfterAttempts + 1);

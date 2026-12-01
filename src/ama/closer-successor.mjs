@@ -8,7 +8,7 @@ import { readLaunchRequestStatusFromLedgerAsync } from '../session-ledger-read-a
 import { isCurrentAmaCloserLease, readAmaCloserLease } from './closer-lease.mjs';
 import { isTerminalLaunchRequestStatus, launchRequestInFlight } from './launch-request-status.mjs';
 import { closureOwnerStopped } from './closure-owner-expiry.mjs';
-import { deferredDecisionFiles, raiseDeferredDecision, readDeferredDecisionAnswer } from './deferred-source-decision.mjs';
+import { deferredDecisionFiles, raiseDeferredDecision, readDeferredDecision, readDeferredDecisionAnswer } from './deferred-source-decision.mjs';
 import { observeClosureWait } from './closure-wait.mjs';
 import { closerInconclusiveRetryPolicy, readCloserInconclusiveRetries } from './closer-inconclusive-retry.mjs';
 import { readMergeLeaseHolders } from './merge-lease.mjs';
@@ -170,11 +170,17 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
           if (!deferredSourceReleaseOverdue(current, observedAtMs)) return { awaitingRelease: true };
           question = `${releaseWait} ${question}`;
         }
-        const capSurface = enabled ? recordDeferredSourceCapSurface(exact, retryPolicy, observedAtMs) : null;
+        // Existing decisions are write-once audit records. Do not invent source
+        // attribution for a decision raised before cap evidence was recorded.
+        const existingDecision = readDeferredDecision(files);
+        const capSurface = enabled && !existingDecision
+          ? recordDeferredSourceCapSurface(exact, retryPolicy, observedAtMs) : null;
         const refusal = exact?.source.redrive?.refusal;
         if (refusal) question += ` Automatic recovery was refused (${refusal}).`;
         else if (exact && !enabled) question += ' Automatic recovery is disabled.';
-        else if (capSurface) question += ' The automatic recovery attempt limit was reached.';
+        else if (capSurface || existingDecision?.redrive?.surfacedByCap === true) {
+          question += ' The automatic recovery attempt limit was reached.';
+        }
         return { command: raiseDeferredDecision(files, question, now, capSurface) };
       });
       if (prepared.released) return null;

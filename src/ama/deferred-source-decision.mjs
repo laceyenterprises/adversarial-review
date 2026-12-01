@@ -36,6 +36,10 @@ export function readDeferredDecisionAnswer(files) {
   return answer;
 }
 
+export function readDeferredDecision(files) {
+  return files ? matchingRecord(files.decision, files.identity) : null;
+}
+
 export function raiseDeferredDecision(files, question, now, capSurface) {
   if (!files) return null;
   const { launchRequestId, attempt } = files.identity;
@@ -49,9 +53,6 @@ export function raiseDeferredDecision(files, question, now, capSurface) {
     const record = matchingRecord(files.decision, files.identity);
     if (record?.command !== command || JSON.stringify(record.options) !== JSON.stringify(OPTIONS)) {
       throw new Error('invalid deferred custody decision');
-    }
-    if (capSurface && Object.entries(capSurface).some(([key, value]) => record.redrive?.[key] !== value)) {
-      writeFileAtomic(files.decision, JSON.stringify({ ...record, question, redrive: capSurface }), { mode: 0o600 });
     }
   }
   return command;

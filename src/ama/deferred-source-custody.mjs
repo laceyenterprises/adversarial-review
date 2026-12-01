@@ -412,18 +412,22 @@ export function recordDeferredSourceCapSurface(pending, policy, observedAtMs) {
   const total = validRedriveTotal(redrive);
   const cap = policy.surfaceAfterAttempts;
   if (total === null || !Number.isSafeInteger(cap) || cap < 1 || total < cap) return null;
-  const { surfaceAfterAttempts, surfacedByCap, surfacedAt } = redrive;
+  const { surfaceAfterAttempts, surfacedByCap, surfacedAt, surfacedReservationId, reservationId } = redrive;
   if (surfacedByCap === true && Number.isSafeInteger(surfaceAfterAttempts) && surfaceAfterAttempts > 0
-    && total >= surfaceAfterAttempts && Number.isFinite(Date.parse(surfacedAt))) {
-    return { surfaceAfterAttempts, surfacedByCap, surfacedAt };
+    && total >= surfaceAfterAttempts && Number.isFinite(Date.parse(surfacedAt))
+    && typeof reservationId === 'string' && reservationId.length > 0 && surfacedReservationId === reservationId) {
+    return { surfaceAfterAttempts, surfacedByCap, surfacedAt, surfacedReservationId };
   }
   const surface = {
     surfaceAfterAttempts: cap,
     surfacedByCap: true,
     surfacedAt: new Date(observedAtMs).toISOString(),
+    ...(typeof reservationId === 'string' && reservationId.length > 0 && { surfacedReservationId: reservationId }),
   };
+  const updated = { ...redrive, ...surface };
+  if (!surface.surfacedReservationId) delete updated.surfacedReservationId;
   writeFileAtomic(join(pending.hold.evidenceDir, 'source.json'),
-    JSON.stringify({ ...pending.source, redrive: { ...redrive, ...surface } }), { mode: 0o600 });
+    JSON.stringify({ ...pending.source, redrive: updated }), { mode: 0o600 });
   return surface;
 }
 
@@ -490,6 +494,7 @@ export function reserveDeferredSourceRedrive(pending, { now, policy, headSha, re
       nextAttemptAt: new Date(now + delay).toISOString() };
     delete redrive.surfacedByCap;
     delete redrive.surfacedAt;
+    delete redrive.surfacedReservationId;
     return { ...source, redrive };
   });
   return reserved ? reserved.redrive : null;

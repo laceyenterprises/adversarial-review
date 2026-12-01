@@ -39,6 +39,18 @@ class ProcessInspectionUnavailable(BaseException):
     """The Telegram guard explicitly returned no verdict for its Python lane."""
 
 
+class BaselineSelectionUnavailable(BaseException):
+    """The mirror did not honor the filtered base selection."""
+
+
+def check_identity(check):
+    return (
+        check.name,
+        check.cwd,
+        hashlib.sha256(check.command.encode()).hexdigest(),
+    )
+
+
 def compatible_shell_runner(runner):
     """Only replace the known combined-output, keyword-only runner contract."""
     try:
@@ -109,10 +121,23 @@ def run_attached(command, *, cwd, env, timeout, capture):
 
 
 def main():
-    plan_path, receipt_path, script, *args = sys.argv[1:]
+    arguments = sys.argv[1:]
+    comparing = arguments[:1] == ["--baseline"]
+    plan_path, receipt_path, script, *args = arguments[1:] if comparing else arguments
     script_path = Path(script).resolve()
     sys.argv = [script, *args]
     sys.path[0] = str(script_path.parent)
+    plan = {"manifests": {}, "reason": "ci-evidence-unavailable"}
+    with suppress(OSError, ValueError):
+        plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
+    baseline = None
+    if comparing:
+        baseline = {
+            (row["name"], row["cwd"], row["commandSha256"])
+            for row in plan["baselineChecks"]
+        }
+        if not baseline:
+            return 75
     # Other mirror versions keep their original entry point and behavior.
     tree = ast.parse(script_path.read_bytes(), filename=script)
     definitions = {
@@ -124,6 +149,8 @@ def main():
         not {"main", "load_manifest", "run_check", "Check", "CheckResult"}
         <= definitions
     ):
+        if baseline is not None:
+            return 75
         os.execv(sys.executable, [sys.executable, script, *args])
 
     mirror = ModuleType("_hammer_ci_mirror")
@@ -133,13 +160,10 @@ def main():
     if not {"name", "command", "cwd", "skip_reason"} <= set(
         getattr(mirror.Check, "__dataclass_fields__", {})
     ):
-        return mirror.main(args)
+        return 75 if baseline is not None else mirror.main(args)
 
     receipt_file = Path(receipt_path)
-    plan = {"manifests": {}, "reason": "ci-evidence-unavailable"}
     receipt = {"schemaVersion": 1, "checks": []}
-    with suppress(OSError, ValueError):
-        plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
     with suppress(OSError, ValueError):
         receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
     if plan.get("source"):
@@ -218,6 +242,7 @@ def main():
     # A concurrent runner needs separate receipt context before it is supported.
     active = None
     command_socket_faults = []
+    compared = set()
 
     def open_diagnostic(row):
         log = None
@@ -278,11 +303,17 @@ def main():
 
     def run_check(check, *positional, **keywords):
         nonlocal active
+        name, cwd, command_hash = check_identity(check)
+        if baseline is not None:
+            identity = (name, cwd, command_hash)
+            if identity not in baseline or identity in compared:
+                raise BaselineSelectionUnavailable
+            compared.add(identity)
         decision = getattr(check, "ci_evidence", {})
         row = {
-            "name": check.name,
-            "cwd": check.cwd,
-            "commandSha256": hashlib.sha256(check.command.encode()).hexdigest(),
+            "name": name,
+            "cwd": cwd,
+            "commandSha256": command_hash,
             "status": "run",
             "reason": decision.get("reason", plan["reason"]),
         }
@@ -391,7 +422,11 @@ def main():
         # Persist the entire selection size before the first check. Rows seen
         # before a timeout cannot stand in for guards the runner never reached.
         def run_checks(checks, *positional, **keywords):
-            selected = list(checks)
+            selected = [
+                check
+                for check in checks
+                if baseline is None or check_identity(check) in baseline
+            ]
             receipt["selectedCheckCount"] = receipt.get("selectedCheckCount", 0) + len(
                 selected
             )
@@ -400,6 +435,8 @@ def main():
 
         mirror.run_checks = run_checks
     else:
+        if baseline is not None:
+            return 75
         receipt["selectionSizeReason"] = "selection-size-unavailable"
         persist()
         print(
@@ -410,6 +447,8 @@ def main():
     shell_runner = getattr(mirror, "run_shell_command", None)
     if callable(shell_runner) and compatible_shell_runner(shell_runner):
         mirror.run_shell_command = run_shell_command
+    elif baseline is not None:
+        return 75
     elif callable(shell_runner):
         print(
             "hammer CI mirror: unsupported shell runner signature; keeping original runner",
@@ -432,8 +471,13 @@ def main():
             flush=True,
         )
         return (
-            42 if any(row.get("result") == "fail" for row in receipt["checks"]) else 75
+            42
+            if not comparing
+            and any(row.get("result") == "fail" for row in receipt["checks"])
+            else 75
         )
+    except BaselineSelectionUnavailable:
+        return 75
 
 
 if __name__ == "__main__":

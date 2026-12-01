@@ -54,8 +54,27 @@ function recordedDocCurrency(comments, headSha) {
   return values.size === 1 ? [...values][0] : 'Doc-currency: unrecorded';
 }
 
-function closingBody({ marker, attempt, proof, comments }) {
+function baselineRedLines(checks) {
+  if (!Array.isArray(checks)) return [];
+  const exits = result => result?.result === 'fail' && Array.isArray(result.exitStatuses)
+    && result.exitStatuses.some(code => code > 0)
+    && result.exitStatuses.every(code => Number.isInteger(code) && code >= 0 && code < 124)
+    ? result.exitStatuses.join(', ') : null;
+  return checks.flatMap(check => {
+    const candidate = exits(check?.candidate);
+    const base = exits(check?.base);
+    if (!candidate || !base || !sha.test(check.base.head || '') || typeof check.name !== 'string') return [];
+    const name = lineValue(check.name).replace(/[&<>@\\`*_\[\]]/g, char => `&#${char.charCodeAt(0)};`);
+    return [`- ${name} — candidate failed (exit ${candidate}), merge base \`${check.base.head}\` failed (exit ${base})`];
+  });
+}
+
+function closingBody({ marker, attempt, audit, proof, comments }) {
   const checks = lineValue(attempt.remoteCiStatus);
+  // A pending CI wait can retire its scratch before a successor merges this
+  // exact head. Keep the disclosure from its earlier terminal attempt.
+  const baselineLines = new Set(audit.attempts.filter(row => row?.validatedHead === proof.headSha)
+    .flatMap(row => baselineRedLines(row.baselineRedChecks)));
   return [
     marker, '', heading, '', route,
     `Validated head: ${proof.headSha}`,
@@ -66,7 +85,8 @@ function closingBody({ marker, attempt, proof, comments }) {
     `Rebased onto base: ${lineValue(attempt.rebasedOntoBase)}`,
     `Rebase attempts: ${Number.isSafeInteger(attempt.rebaseAttempts) ? attempt.rebaseAttempts : 'unrecorded'}`,
     `Exact-head GitHub gate and HAM predicate: passed (${checks})`,
-    `Local validation: ${lineValue(attempt.localCiStatus)}`,
+    `Local validation: ${baselineLines.size ? 'baseline-red' : lineValue(attempt.localCiStatus)}`,
+    ...baselineLines,
     `Remediated findings: ${lineValue(attempt.remediatedFindings)}`,
     `Failing tests fixed: ${lineValue(attempt.failingTestsFixed)}`,
     recordedDocCurrency(comments, proof.headSha), '', closedBy,
@@ -164,7 +184,7 @@ export async function deliverHammerClosingComment({ repo, prNumber, hqRoot, root
     }
     // The CLI requires a managed hammer token for every call; installation
     // tokens need no GraphQL viewer probe. Confirm the actual POST author below.
-    const body = filterGitHubBody(closingBody({ marker, attempt, proof, comments }), {
+    const body = filterGitHubBody(closingBody({ marker, attempt, audit, proof, comments }), {
       repo, reviewerHeadSha: proof.headSha, rootDir,
     });
     let posted;

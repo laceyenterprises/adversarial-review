@@ -1,25 +1,84 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { Socket } from 'node:net';
 import { constants } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { writeSync } from 'node:fs';
 import { controllerGroupSnapshot } from '../controller-process-census.mjs';
+import { loadAwareTimeoutMs } from '../load-aware-timeout.mjs';
+import { currentProcessGroupId } from '../process-group-identity.mjs';
+
+// A mirror battery and its optional replay share one controller socket.
+// The controller answers each complete request after a fresh group census.
+function reusableControllerValidation(fd) {
+  let pipe;
+  return () => new Promise(resolve => {
+    if (!pipe) {
+      try { pipe = new Socket({ fd, readable: true, writable: true }).unref(); }
+      catch { resolve(false); return; }
+      pipe.on('error', () => pipe.destroy());
+    }
+    if (pipe.destroyed) { resolve(false); return; }
+    const token = randomUUID();
+    let received = '';
+    const finish = ok => {
+      clearTimeout(timer);
+      pipe.off('close', closed);
+      pipe.off('data', onData);
+      pipe.pause().unref();
+      resolve(ok);
+    };
+    const closed = () => finish(false);
+    const onData = chunk => {
+      received += chunk;
+      let newline;
+      while ((newline = received.indexOf('\n')) !== -1) {
+        const line = received.slice(0, newline);
+        received = received.slice(newline + 1);
+        if (line === `clear:${token}`) { finish(true); return; }
+        if (line === `blocked:${token}`) { finish(false); return; }
+      }
+      if (received.length > 1024) finish(false);
+    };
+    const timer = setTimeout(() => finish(false), loadAwareTimeoutMs(10_000));
+    pipe.once('close', closed);
+    pipe.on('data', onData);
+    pipe.resume();
+    pipe.write(`complete:${process.pid}:${token}\n`);
+  });
+}
+
+let confirmReusableControllerValidation;
+
+function comparisonGroupSnapshot(pgid) {
+  // The trusted census helper must not count itself as a check descendant.
+  return controllerGroupSnapshot(pgid, { timeoutImpl: () => 1000,
+    execFileSyncImpl: (file, args, options) => execFileSync(file, args, { ...options, detached: true }) });
+}
 
 // Retain a bounded tail. Child bytes, never CPU usage or heartbeats, reset idle.
 export async function runBounded(command, args, {
   timeoutMs = 900_000, idleMs = 120_000, tailBytes = 4096, graceMs = 5000,
-  env = process.env, stdout = process.stdout, stderr = process.stderr,
+  cwd, env = process.env, stdout = process.stdout, stderr = process.stderr,
   observeOutput = () => {}, observeStop = () => {}, observeCleanup = () => {}, stopOnTimeoutExit = false,
+  reusableControllerChannel = false, confirmDrainOnTimeout = false,
   spawnImpl = spawn, killImpl = (pid, signal) => process.kill(pid, signal),
   groupSnapshot = pgid => controllerGroupSnapshot(pgid, { timeoutImpl: () => 1000 }),
 } = {}) {
   // A registered closer owns one group for shell + validators + test children.
   // Keeping validators in it closes the nested-detach cancellation escape.
   const controlled = Boolean(env.HAM_CONTROLLER_RECORD);
+  let controllerShell;
   let confirmControllerValidation;
   if (controlled) {
     const controller = await import('./hammer-controller.mjs');
     const { assertHammerController } = controller;
-    assertHammerController(env);
-    confirmControllerValidation = controller.confirmControllerValidation;
+    controllerShell = assertHammerController(env).shellPid;
+    if (reusableControllerChannel) {
+      confirmReusableControllerValidation ??= reusableControllerValidation(Number(env.HAM_CONTROLLER_FD));
+    }
+    confirmControllerValidation = reusableControllerChannel
+      ? confirmReusableControllerValidation : controller.confirmControllerValidation;
   }
   return new Promise(resolve => {
     const started = performance.now();
@@ -35,7 +94,8 @@ export async function runBounded(command, args, {
     let finished = false;
     let finishing = false;
     let cleanupFailed = false;
-    const child = spawnImpl(command, args, { env, detached: !controlled, stdio: ['inherit', 'pipe', 'pipe'] });
+    let controllerStopRequested = false;
+    const child = spawnImpl(command, args, { cwd, env, detached: !controlled, stdio: ['inherit', 'pipe', 'pipe'] });
     stderr.write(`run-bounded: started absolute=${timeoutMs}ms idle=${idleMs}ms\n`);
     function signalGroup(signal) {
       if (!child.pid) return;
@@ -92,14 +152,52 @@ export async function runBounded(command, args, {
       }, 1000);
       signalGroup('SIGKILL');
     }
+    const canConfirmTimeoutDrain = () => confirmDrainOnTimeout && exitCode === 124
+      && ['absolute-timeout', 'no-progress-timeout', 'child-check-timeout'].includes(outcome);
+    let comparisonDrain;
+    async function drainTimedOutComparison() {
+      // The candidate already passed a controller census, and the close shell
+      // is waiting for this validator. Keep the replay attached for cancellation
+      // and clean up only excess members once its wrapper can no longer fork.
+      const until = performance.now() + graceMs;
+      try {
+        do {
+          const members = comparisonGroupSnapshot(controllerShell);
+          if (![controllerShell, process.pid].every(pid => members.some(member => member.pid === pid))) return false;
+          const remaining = members.filter(({ pid }) => pid !== controllerShell && pid !== process.pid);
+          if (remaining.length === 0) return true;
+          for (const { pid } of remaining) {
+            if (performance.now() >= until) return false;
+            if (currentProcessGroupId({ pid }) !== controllerShell) continue;
+            try { killImpl(pid, 'SIGKILL'); }
+            catch (error) { if (error.code !== 'ESRCH') return false; }
+          }
+          await delay(25);
+        } while (!controllerStopRequested && performance.now() < until);
+      } catch { /* The owning controller handles unconfirmed cleanup. */ }
+      return false;
+    }
+    function requestControllerStop() {
+      if (controllerStopRequested) return;
+      controllerStopRequested = true;
+      // FD 4 is a private inherited pipe to the owning controller.
+      try { writeSync(Number(env.HAM_CONTROLLER_FD), 'stop\n'); }
+      catch { cleanupFailed = true; }
+    }
     async function finish() {
       if (finished || finishing) return;
       finishing = true;
-      if (controlled && !outcome) {
-        if (!await confirmControllerValidation()) {
+      let confirmed = false;
+      if (comparisonDrain && !await comparisonDrain) cleanupFailed = true;
+      if (controlled && (!outcome || (canConfirmTimeoutDrain() && closed && !cleanupFailed))) {
+        confirmed = await confirmControllerValidation();
+        if (!confirmed) {
           cleanupFailed = true;
-          stop('validation-drain-unconfirmed', 125);
+          if (canConfirmTimeoutDrain()) requestControllerStop();
+          else stop('validation-drain-unconfirmed', 125);
         }
+      } else if (controlled && canConfirmTimeoutDrain()) {
+        requestControllerStop();
       }
       finished = true;
       clearInterval(deadline);
@@ -111,7 +209,8 @@ export async function runBounded(command, args, {
       if (unconfirmed) exitCode = 125;
       stdout.write(tail);
       stdout.write('\n');
-      const cleanup = unconfirmed ? 'unconfirmed' : controlled && outcome ? 'controller-owned' : 'finished';
+      const timeoutDrained = canConfirmTimeoutDrain() && confirmed && !controllerStopRequested;
+      const cleanup = unconfirmed ? 'unconfirmed' : controlled && outcome && !timeoutDrained ? 'controller-owned' : 'finished';
       stderr.write(`run-bounded: ${outcome || 'exited'} elapsed=${Math.round(performance.now() - started)}ms idle=${Math.round(performance.now() - lastOutput)}ms bytes=${totalBytes} cleanup=${cleanup} status=${exitCode}\n`);
       try { observeCleanup({ reason: outcome || 'exited', cleanup, status: exitCode }); }
       catch { /* The caller treats a missing receipt as unconfirmed. */ }
@@ -124,19 +223,19 @@ export async function runBounded(command, args, {
       // A registered controller may stop this process as soon as FD 4 is
       // notified. Let the caller retain the reason before requesting teardown.
       try { observeStop(reason, code); } catch { /* Cleanup still owns the group. */ }
-      if (controlled) {
-        // FD 4 is a private inherited pipe to the owning controller, not a PID
-        // supplied by PR code. Failure cannot authorize continued validation.
-        try { writeSync(Number(env.HAM_CONTROLLER_FD), 'stop\n'); }
-        catch { cleanupFailed = true; }
-      }
+      // An optional comparison may return its timeout only after the owning
+      // controller observes that the entire check group drained.
+      if (controlled && !canConfirmTimeoutDrain()) requestControllerStop();
       signalGroup('SIGTERM');
       // Keep escalation after leader exit: pipe closure is not group closure.
       escalation ??= setTimeout(escalate, graceMs);
     }
     const handlers = ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGALRM'].map(signal => {
-      const handler = () => stop(signal === 'SIGALRM' ? 'external-timeout:SIGALRM' : `canceled:${signal}`,
-        signal === 'SIGALRM' ? 124 : 128 + constants.signals[signal]);
+      const handler = () => {
+        if (controlled && canConfirmTimeoutDrain()) requestControllerStop();
+        stop(signal === 'SIGALRM' ? 'external-timeout:SIGALRM' : `canceled:${signal}`,
+          signal === 'SIGALRM' ? 124 : 128 + constants.signals[signal]);
+      };
       process.on(signal, handler);
       return [signal, handler];
     });
@@ -166,6 +265,9 @@ export async function runBounded(command, args, {
       if (finished) return;
       if (stopOnTimeoutExit && code === 124) stop('child-check-timeout', 124);
       if (!outcome) exitCode = code ?? 128 + constants.signals[signal];
+      if (controlled && canConfirmTimeoutDrain() && !controllerStopRequested) {
+        comparisonDrain = drainTimedOutComparison();
+      }
       signalGroup('SIGTERM');
       if (!escalation) escalation = setTimeout(escalate, graceMs);
     });

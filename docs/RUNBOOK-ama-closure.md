@@ -6968,12 +6968,34 @@ for environment faults. No registry or install operation runs in offline tests.
 A missing repository-owned Python package can be an environment fault.
 LAC-2093 narrows that fallback for CI mirrors: an explicit mirror exit 42 or
 any per-check receipt with `result: fail` takes precedence over import-fault
-output and environment exit codes. Even a battery whose only failed check
-reports an own-package `ModuleNotFoundError` remains red (`validation-failed`);
-inspect its retained diagnostic and repair the environment before retrying.
+output and environment exit codes.
 Unavailable canonical mirror setup is UNKNOWN when the runner cannot establish
 which local checks ran. The exact-head gate still applies. Genuine test failures
 require repair.
+
+When a completed mirror battery on a clean committed candidate reports failed
+checks, the closer uses its remaining validation budget to replay those checks
+once in a private scratch checkout of the PR's merge base. A check qualifies as
+`baseline-red` when both runs have the same command exit sequence and complete
+failure output that matches after normalizing checkout and scratch roots and
+recognized TAP and pytest reporter durations. Setup and import faults cannot
+qualify. Checkout setup uses the remaining validation budget. The validator
+logs why a comparison was declined. The receipt records both exit sequences
+and the merge-base SHA. Revalidation clears the disclosure for the same head in
+the current run directory. The legacy closing comment uses exact merged-head
+audit evidence, which can include earlier attempts.
+
+A passing base check, a timeout or unavailable comparison evidence preserves
+the candidate failure. The validator finalizes that failure receipt before
+replay. On replay timeout the remaining check processes are stopped within
+the controller group and the controller confirms drain. Unconfirmed cleanup
+still triggers controller teardown. Whole-battery runners
+without per-check evidence and queue-v2 lanes keep the candidate failure.
+When all failures are `baseline-red` and the battery is otherwise settled, the
+legacy closer can publish and continue to the exact-head required GitHub checks.
+The comparison creates no source custody. During an existing custody redrive,
+the same result can certify the restored candidate for source-fenced publication
+and its exact-head review handoff.
 
 Canonical absolute, idle, check and SIGALRM deadlines, mirror budget stops,
 unexpected kills, unconfirmed validation drain and the Telegram guard's

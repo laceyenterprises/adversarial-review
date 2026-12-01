@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -21,6 +21,7 @@ import { writeFileAtomic } from '../src/atomic-write.mjs';
 import { loadEffectiveMergeAuthorityConfig } from '../src/ama/effective-policy.mjs';
 import { conflictPublishBinding } from '../src/ama/hammer-conflict-binding.mjs';
 import { createValidationScratch, reapValidationScratch, validationScratchEnv } from '../src/ama/hammer-validation-scratch.mjs';
+import { compareMirrorFailures } from '../src/ama/hammer-validation-baseline.mjs';
 import { isSocketPathFailure, SOCKET_PATH_HARNESS_FAULT } from '../src/harness-fault.mjs';
 import { CI_AUTHORITATIVE_UNKNOWN_REASONS, PROCESS_INSPECTION_UNAVAILABLE, declaredRequiredContexts, finalizedUnknownDefersToCi, processInspectionRefused, readDeferredValidationChecks, readUnknownValidationReceipt,
   recordedUnknownDefersToCi, unknownDefersToCi, unknownValidationReceiptPath } from '../src/ama/local-validation-unknown.mjs';
@@ -48,6 +49,7 @@ function gitOutput(...args) {
 const localHead = gitOutput('rev-parse', '--verify', 'HEAD');
 const head = /^[a-f0-9]{40}$/.test(localHead || '') ? localHead : undefined;
 const deferredPath = unknownValidationReceiptPath(runDir, head);
+const baselinePath = runDir && head && join(runDir, `validation-baseline-red-${head}.json`);
 const receipt = { schemaVersion: 1, head, checks: [] };
 let validationUnknown = false;
 let ownsDeferral = false;
@@ -356,10 +358,10 @@ function readCheckReceipt({ requireHead = false } = {}) {
 const readExactValidationReceipt = () => readCheckReceipt({ requireHead: true });
 const readValidationReceipt = () => readCheckReceipt() ?? receipt;
 
-function finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic) {
+function finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic,
+  observed = validationUnknown ? readCheckReceipt() : readValidationReceipt()) {
   // Preserve diagnostic rows from mirrors that could not carry the initial
   // head forward. They retain their missing identity and cannot certify CI.
-  const observed = validationUnknown ? readCheckReceipt() : readValidationReceipt();
   if (!observed) return false;
   const status = process.exitCode;
   if (!observed.checks.length && (!observed.perCheck || runnerExit !== 0)) {
@@ -437,6 +439,7 @@ let resumed;
 if (queueValidation) {
   try {
     if (!runDir || !head || args[1] !== head) throw new Error('validation head mismatch');
+    if (existsSync(baselinePath)) throw new Error('baseline-red validation evidence cannot be handed to queue-v2');
     const recorded = readUnknownValidationReceipt(runDir, head);
     if (!recorded) console.log('ordinary');
     else {
@@ -495,10 +498,12 @@ if (queueValidation) {
 async function validate() {
   let scratch;
   let runner, runnerExit, fallbackReason, socketPathDiagnostic;
+  let baselineComparison;
   startedClean = cleanCheckout();
   binding = conflictBinding();
   if (closeReceipt) writeValidationReceipt(receipt);
   try {
+    if (canonical && baselinePath) rmSync(baselinePath, { force: true });
     const nodePin = !canonical && pytest && !process.env.HAM_CONTROLLER_RECORD ? {} : resolveValidationNode(process.cwd());
     if (nodePin.warning) console.error(`hammer-validate: ${nodePin.warning}`);
     if (nodePin.reason) {
@@ -648,7 +653,7 @@ async function validate() {
         process.exitCode = execution ? await runBounded(execution.command, execution.args,
           { env: attemptEnv,
             timeoutMs: remainingMs, idleMs: leaseValidationIdleMs(remainingMs),
-            observeOutput, stopOnTimeoutExit: mirror,
+            observeOutput, stopOnTimeoutExit: mirror, reusableControllerChannel: canonical && mirror,
             observeCleanup: result => { validationCleanup = result; },
             observeStop: (reason, status) => {
               for (const stream of ['stdout', 'stderr']) {
@@ -684,6 +689,19 @@ async function validate() {
         return;
       }
       const inspectionUnavailable = mirror && processInspectionRefused(readValidationReceipt().checks);
+      if (env.HAM_FINALIZATION_EXECUTOR !== 'queue-v2'
+        && canonical && mirror && runnerExit === 42 && !stopReason && !inspectionUnavailable && !validationUnknown
+        && validationCleanup?.cleanup === 'finished' && startedClean && cleanCheckout()
+        && gitOutput('rev-parse', '--verify', 'HEAD') === head && (!expectedHead || expectedHead === head)) {
+        const capturedBase = (expectedHead === head && process.env.HAM_VALIDATION_TARGET_BASE) || binding?.base;
+        const comparison = await compareMirrorFailures({ observed: readExactValidationReceipt(), capturedBase,
+          candidateReceipt: closeReceipt, candidateScratch: scratch, env, node: nodePin.node, deadline, execution,
+          prepareReplay: () => finishValidationReceipt(runner, runnerExit), runBounded });
+        if (comparison && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head) {
+          baselineComparison = comparison;
+          if (comparison.canContinue) return;
+        }
+      }
       if (inspectionUnavailable) deferValidation(PROCESS_INSPECTION_UNAVAILABLE, runnerExit);
       if (canonical && runnerExit === 125 && !stopReason?.startsWith('canceled:')) {
         deferValidation('validation-drain-unconfirmed', runnerExit);
@@ -758,7 +776,26 @@ async function validate() {
       }
     }
   } finally {
-    if (closeReceipt && !finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic)) ciAuthoritative = false;
+    const { canContinue, ...evidence } = baselineComparison ?? {};
+    if (canContinue) {
+      delete evidence.perCheck;
+      if (writeValidationReceipt({ ...evidence, status: 0, validation: 'baseline-red', outcome: 'baseline-red',
+        runnerStatus: runnerExit })) {
+        try {
+          if (baselinePath) {
+            const checks = evidence.checks.filter(check => check.result === 'baseline-red')
+              .map(({ name, candidate, base }) => ({ name, candidate, base }));
+            writeFileAtomic(baselinePath, JSON.stringify({ head, checks }), { mode: 0o600 });
+          }
+          process.exitCode = 0;
+          console.error('hammer-validate: baseline-red checks are disclosed in the receipt; continue to the exact-head GitHub gate.');
+        } catch {
+          console.error('hammer-validate: could not record baseline-red closeout evidence');
+          finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic, evidence);
+        }
+      }
+    } else if (closeReceipt && !finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic,
+      baselineComparison ? evidence : undefined)) ciAuthoritative = false;
     if (ownsDeferral) {
       try {
         retainValidationEvidence();

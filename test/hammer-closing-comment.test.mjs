@@ -41,8 +41,9 @@ function fixture(t) {
     headSha, executedAt: mergedAt, env,
   });
   const auditPath = amaAuditFilePath(rootDir, repo, prNumber, headSha);
-  const writeAudit = patch => {
+  const writeAudit = (patch, earlier = []) => {
     rmSync(auditPath, { force: true });
+    for (const prior of earlier) appendAmaAuditAttempt({ hqRoot: rootDir, ...identity, attempt: { ...attempt, ...prior } });
     appendAmaAuditAttempt({ hqRoot: rootDir, ...identity, attempt: { ...attempt, ...patch } });
   };
   writeAudit();
@@ -94,6 +95,37 @@ test('successful dispatch scratch retirement removes inputs before final comment
   assert.match(f.comments[2].body, /Doc-currency: updated; fixture runbook/);
   assert.match(f.comments[2].body, /Failing tests fixed: unrecorded/);
   assert.match(f.comments[2].body, new RegExp(`Merge commit: ${mergeCommitSha}`));
+});
+
+test('the closing comment discloses candidate and merge-base failures from the merge audit', async t => {
+  const f = fixture(t);
+  const base = 'c'.repeat(40);
+  f.writeAudit({ localCiStatus: 'baseline-red', baselineRedChecks: [
+    { name: 'sample check', candidate: { result: 'fail', exitStatuses: [1] },
+      base: { head: base, result: 'fail', exitStatuses: [1] } },
+    { name: 'another check', candidate: { result: 'fail', exitStatuses: [0, 2] },
+      base: { head: base, result: 'fail', exitStatuses: [0, 2] } },
+  ] });
+  assert.equal((await f.deliver()).outcome, 'posted');
+  const body = f.comments[0].body.split('\n');
+  assert.ok(body.includes('Local validation: baseline-red'));
+  assert.ok(body.includes(`- sample check — candidate failed (exit 1), merge base \`${base}\` failed (exit 1)`));
+  assert.ok(body.includes(`- another check — candidate failed (exit 0, 2), merge base \`${base}\` failed (exit 0, 2)`));
+});
+
+test('a successor closing comment retains baseline-red evidence from the same head’s earlier CI wait', async t => {
+  const f = fixture(t);
+  const base = 'c'.repeat(40);
+  const failure = { candidate: { result: 'fail', exitStatuses: [1] }, base: { head: base, result: 'fail', exitStatuses: [1] } };
+  const earlier = { launchRequestId: 'lrq_earlier', outcome: 'deferred', reason: 'required-checks-pending',
+    baselineRedChecks: [{ name: 'earlier check', ...failure }] };
+  f.writeAudit({}, [earlier, { ...earlier, validatedHead: 'd'.repeat(40),
+    baselineRedChecks: [{ name: 'foreign check', ...failure }] }]);
+  assert.equal((await f.deliver()).outcome, 'posted');
+  const body = f.comments[0].body.split('\n');
+  assert.ok(body.includes('Local validation: baseline-red'));
+  assert.ok(body.includes(`- earlier check — candidate failed (exit 1), merge base \`${base}\` failed (exit 1)`));
+  assert.ok(body.every(line => !line.includes('foreign check')));
 });
 
 test('the close launcher calls the scratch-independent helper after a successful controller exit', t => {

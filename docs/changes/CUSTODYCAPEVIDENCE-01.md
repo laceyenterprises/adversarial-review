@@ -19,6 +19,9 @@ New cap-driven `decision.json` records include the same fields under
 remain readable without migration. Decision questions and evidence are write-once,
 including when automatic recovery is later enabled.
 
+The initial observation and the hold-locked recheck use the same
+`custody-redrive-pending` transition guard with their respective custody evidence.
+
 ## Verification
 
 - `node --test test/deferred-source-custody.test.mjs test/inconclusiveretry-01b.test.mjs test/closerrereviewrace-01.test.mjs test/hamciauth-01.test.mjs` passed all 118 tests.

@@ -79,7 +79,6 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
   const observedAtMs = Date.parse(now);
   let hold = readDeferredSourceHold(hqRoot, identity, { includeContinued: true });
   const wait = { status: DEFERRED_SOURCE_HOLD, reason: DEFERRED_SOURCE_HOLD, recoveryWait: true };
-  const redrivePending = { status: 'custody-redrive-pending', reason: 'custody-redrive-pending', recoveryWait: true };
   const inspectionUnavailable = deferredProcessInspectionUnavailable(hold);
   if (hold?.continuedAt && !inspectionUnavailable) return null;
   let files, answer;
@@ -89,6 +88,12 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
       throw Object.assign(new Error(`deferred custody answer read failed: ${cause.message}`, { cause }),
         { code: 'DEFERRED_CUSTODY_ANSWER_INVALID' });
     }
+  };
+  const observeRedrivePending = (answer, exact) => {
+    if (!answer && enabled && deferredSourceRedriveObservation(exact, headSha, retryPolicy)) {
+      return { status: 'custody-redrive-pending', reason: 'custody-redrive-pending', recoveryWait: true };
+    }
+    return null;
   };
   const notify = async (reason, decisionCommand, custodyDecision) => {
     try {
@@ -105,9 +110,8 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
     files = deferredDecisionFiles(hqRoot, hold);
     answer = readAnswer();
     if (answer?.answer === 'keep-custody') return { ...wait, custodyDecision: 'kept' };
-    if (!answer && enabled && deferredSourceRedriveObservation(deferredSourceRedrive(hold), headSha, retryPolicy)) {
-      return redrivePending;
-    }
+    const pending = observeRedrivePending(answer, !answer && enabled ? deferredSourceRedrive(hold) : null);
+    if (pending) return pending;
     if (hold && !hold.unreadable) {
       const watcherEvidence = { rootDir, repo, prNumber, ...ciEvidence, readAnswer };
       if (!deferredOwnerExpired(hold) && (answer || (hold.clean === true && hold.sourceHead === headSha.toLowerCase()
@@ -163,7 +167,8 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
         if (saved) return { saved: saved.answer, overdue: saved.answer === 'discard-remediation'
           && deferredSourceReleaseOverdue(current, observedAtMs, saved) };
         const exact = deferredSourceRedrive(current);
-        if (enabled && deferredSourceRedriveObservation(exact, headSha, retryPolicy)) return { redrivePending: true };
+        const redrivePending = observeRedrivePending(saved, exact);
+        if (redrivePending) return { redrivePending };
         // Safe evidence still needs stopped ownership and a clear merge lease.
         // HQ projects a previously raised decision as resolved from hold.json.
         if (deferredSourcePublishedCiAuthoritative(current, ciEvidence)) {
@@ -184,7 +189,7 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
         return { command: raiseDeferredDecision(files, question, now, capSurface) };
       });
       if (prepared.released) return null;
-      if (prepared.redrivePending) return redrivePending;
+      if (prepared.redrivePending) return prepared.redrivePending;
       if (prepared.overdue) return notify(`${releaseWait} The discard answer is already saved.`, null, 'answer-saved');
       if (prepared.saved) return { ...wait, custodyDecision: prepared.saved === 'keep-custody' ? 'kept' : 'answer-saved' };
       if (prepared.awaitingRelease) return wait;

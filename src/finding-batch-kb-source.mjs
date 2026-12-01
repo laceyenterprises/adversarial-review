@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,14 +21,19 @@ export function readFindingBatchKbPolicy(env) {
     const checkout = env.HQ_REPO_ROOT?.trim() || env.AGENT_OS_ROOT?.trim()
       || env.AGENT_OS_DEPLOY_CHECKOUT?.trim() || deployCheckoutFromReviewModule(moduleRoot);
     if (!checkout) return null;
-    const { repos, sourceAgents } = JSON.parse(readFileSync(join(checkout, 'modules/worker-pool/kb-repos.json'), 'utf8'));
+    const content = readFileSync(join(checkout, 'modules/worker-pool/kb-repos.json'), 'utf8');
+    const { repos, sourceAgents } = JSON.parse(content);
     if (!isObject(repos) || !isObject(sourceAgents)) return null;
+    const agents = new Map();
+    for (const [agent, entry] of Object.entries(sourceAgents)) {
+      const key = agent.trim().toLowerCase();
+      if (!key || agents.has(key) || !Array.isArray(entry?.permittedRepos)) return null;
+      agents.set(key, { agent, repos: new Set(entry.permittedRepos.map(kbRepoSlug)) });
+    }
     return {
+      hash: createHash('sha256').update(content).digest('hex'),
       repos: new Set(Object.keys(repos).map(kbRepoSlug)),
-      agents: new Map(Object.entries(sourceAgents).map(([agent, entry]) => {
-        if (!Array.isArray(entry?.permittedRepos)) throw Error('invalid permittedRepos');
-        return [agent.trim().toLowerCase(), new Set(entry.permittedRepos.map(kbRepoSlug))];
-      })),
+      agents,
     };
   } catch {
     // Standalone installs may have no checkout. Dispatch still enforces its
@@ -39,13 +45,16 @@ export function readFindingBatchKbPolicy(env) {
 function commitSourceAgent(message) {
   if (typeof message !== 'string') return null;
   // The KB commit path writes a separate, contiguous trailer paragraph.
-  const paragraphs = message.trimEnd().split(/\r?\n[ \t]*\r?\n/);
+  const paragraphs = message.trimEnd().replace(/\r?\n(?:[ \t]*\r?\n)?\(cherry picked from commit [a-f0-9]{40}\)$/i, '')
+    .trimEnd().split(/\r?\n[ \t]*\r?\n/);
   if (paragraphs.length < 2) return null;
   const footer = paragraphs.at(-1).split(/\r?\n/);
-  if (!footer.every(line => /^[A-Za-z0-9-]+:/.test(line))) return null;
+  if (!/^[A-Za-z0-9-]+:/.test(footer[0])
+    || !footer.every(line => /^[A-Za-z0-9-]+:|^[ \t]+\S/.test(line))) return null;
+  if (footer.some((line, i) => /^KB-Source-Agent:/i.test(line) && /^[ \t]/.test(footer[i + 1] || ''))) return null;
   const values = footer.filter(line => /^KB-Source-Agent:/i.test(line))
     .map(line => line.slice('KB-Source-Agent:'.length).trim().toLowerCase());
-  return new Set(values).size === 1 && values[0] ? values[0] : null;
+  return values.length === 1 && values[0] ? values[0] : null;
 }
 
 export async function findingBatchKbSource({ policy, repo, sources, env, execFileImpl, logger }) {
@@ -70,16 +79,21 @@ export async function findingBatchKbSource({ policy, repo, sources, env, execFil
       const pages = JSON.parse(stdout);
       if (Array.isArray(pages) && pages.every(Array.isArray)) commits = pages.flat();
     } catch {
-      return { detail: `source PR #${prNumber} commit read failed` };
+      return { deferred: `source PR #${prNumber} commit read failed` };
     }
-    // Reject partial or drifted results. A current PR head cannot stand in
-    // for the commit that was actually reviewed.
-    if (!commits?.every(commit => isCommitSha(commit?.sha))
-      || commits.at(-1)?.sha.toLowerCase() !== head
+    if (!commits?.length || !commits.every(commit => isCommitSha(commit?.sha)
+      && typeof commit.commit?.message === 'string'
+      && (commit.parents === undefined || Array.isArray(commit.parents)))
       || new Set(commits.map(commit => commit.sha.toLowerCase())).size !== commits.length) {
-      return { detail: `source PR #${prNumber} commits do not match the reviewed head` };
+      return { deferred: `source PR #${prNumber} commit read returned malformed data` };
     }
-    for (const commit of commits) {
+    const reviewedIndex = commits.findIndex(commit => commit.sha.toLowerCase() === head);
+    if (reviewedIndex < 0) {
+      return { detail: `source PR #${prNumber} commits do not match the reviewed head`, recheck: true };
+    }
+    const reviewedCommits = commits.slice(0, reviewedIndex + 1).filter(commit => !(commit.parents?.length > 1));
+    if (!reviewedCommits.length) return { detail: `source PR #${prNumber} has no reviewed non-merge commits` };
+    for (const commit of reviewedCommits) {
       const source = commitSourceAgent(commit.commit?.message);
       if (!source) return { detail: `source PR #${prNumber} has a missing or conflicting KB-Source-Agent trailer` };
       if (agent && agent !== source) return { detail: 'KB-Source-Agent trailers disagree across source commits' };
@@ -87,6 +101,7 @@ export async function findingBatchKbSource({ policy, repo, sources, env, execFil
     }
   }
   if (!agent) return { detail: 'no source commit attribution' };
-  if (!policy.agents.get(agent)?.has(slug)) return { detail: 'KB-Source-Agent is not permitted by repository policy' };
-  return { agent };
+  const permitted = policy.agents.get(agent);
+  if (!permitted?.repos.has(slug)) return { detail: 'KB-Source-Agent is not permitted by repository policy' };
+  return { agent: permitted.agent };
 }

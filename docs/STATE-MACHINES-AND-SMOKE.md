@@ -517,10 +517,13 @@ consume the three-response dispatch cap; terminal/absent ledger evidence still
 fences charged release. See the [release contract](data-model/review-findings.md#releasing-batches-whose-launch-ended-findingsrequeue-01).
 
 Initial preparation for a declared knowledge-base repository requires one
-policy-permitted `KB-Source-Agent` across the source PR commits, bound to each
+policy-permitted `KB-Source-Agent` across non-merge commits through each
 recorded reviewed head. The existing same-branch publisher uses the verified
 agent retained on the batch. Missing, conflicting or disallowed attribution records
-`batch-kb-source-agent-unattributable`. Definite dispatch refusals are recorded
+`batch-kb-source-agent-unattributable`. Commit-read failures retry and become
+visible holds after the batch timeout. Deterministic KB holds pause reads and
+submission while reviewed sources and policy content match. A successful KB
+verification retires the prior KB hold before submission. Definite dispatch refusals are recorded
 even when the keyed receipt probe is unreadable. Three successive ambiguous
 submissions with unproven receipt custody record
 `batch-dispatch-receipt-unavailable` and pause submissions pending a matching

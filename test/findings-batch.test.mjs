@@ -56,12 +56,12 @@ function succeededPreparation(launchRequestId) {
   return { stdout: JSON.stringify({ launchRequestId, repo, status: 'succeeded', terminal: true, succeeded: true }) };
 }
 
-function writeKbPolicy(rootDir, permittedRepos = [repo]) {
+function writeKbPolicy(rootDir, permittedRepos = [repo], policyAgent = 'sample-writer') {
   const policyDir = join(rootDir, 'modules', 'worker-pool');
   mkdirSync(policyDir, { recursive: true });
   writeFileSync(join(policyDir, 'kb-repos.json'), JSON.stringify({ repos: { service: {}, 'different-kb': {} },
     sourceAgents: {
-      'sample-writer': { permittedRepos },
+      [policyAgent]: { permittedRepos },
       'other-writer': { permittedRepos: ['service'] },
     } }));
 }
@@ -361,6 +361,14 @@ test('KB preparation verifies the full reviewed history for each source PR', asy
     : 'Update a reference page\n\nKB-Source-Agent: sample-writer\nThis is body text.' } });
   for (const [name, sourceCommits, reason] of [
     ['consistent', [commit(secondHead, 'sample-writer')], null],
+    ['reviewed merge head with later commits', [
+      commit(firstCommit, 'sample-writer'),
+      { sha: secondHead, parents: [{ sha: firstCommit }, { sha: 'd'.repeat(40) }], commit: { message: 'Merge main' } },
+      commit('e'.repeat(40), null),
+    ], null],
+    ['cherry-pick footer', [{ sha: secondHead, commit: { message:
+      `Update docs\n\nKB-Source-Agent: sample-writer\nKB-Target-Repo: service\n continued\n\n(cherry picked from commit ${head})`,
+    } }], null],
     ['mixed PRs', [commit(secondHead, 'other-writer')], /trailers disagree/],
     ['mixed commits', [commit('d'.repeat(40), 'other-writer'), commit(secondHead, 'sample-writer')], /trailers disagree/],
     ['missing trailer', [commit(secondHead, null)], /missing or conflicting/],
@@ -381,9 +389,9 @@ test('KB preparation verifies the full reviewed history for each source PR', asy
     assert.equal(pristine.batch_attempts, 0);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM finding_backlog WHERE batch_id=?').get(pristine.batch_id).count, 2);
 
-    writeKbPolicy(rootDir, name === 'policy denied' ? ['different-kb'] : [repo]);
+    writeKbPolicy(rootDir, name === 'policy denied' ? ['different-kb'] : [repo], 'Sample-Writer');
     const reads = [], dispatches = [];
-    await runFindingBatches({ rootDir, db, now: fixtureNow, day, env: { HQ_ROOT: rootDir, AGENT_OS_ROOT: rootDir },
+    const run = () => runFindingBatches({ rootDir, db, now: fixtureNow, day, env: { HQ_ROOT: rootDir, AGENT_OS_ROOT: rootDir },
       logger: {},
       execFileImpl: async (_bin, args) => {
         if (args[0] === 'api') {
@@ -395,16 +403,17 @@ test('KB preparation verifies the full reviewed history for each source PR', asy
         dispatches.push(args);
         return { stdout: '{"launchRequestId":"sample-preparation"}' };
       } });
+    await run();
     assert.deepEqual(reads, [7, 8].map(number =>
       ['api', `repos/${repo}/pulls/${number}/commits?per_page=100`, '--paginate', '--slurp']));
     const batch = db.prepare('SELECT * FROM finding_batches').get();
     assert.equal(batch.batch_id, pristine.batch_id);
     if (!reason) {
       assert.equal(dispatches.length, 1);
-      assert.equal(dispatches[0][dispatches[0].indexOf('--kb-source-agent') + 1], 'sample-writer');
+      assert.equal(dispatches[0][dispatches[0].indexOf('--kb-source-agent') + 1], 'Sample-Writer');
       assert.equal(dispatches[0][dispatches[0].indexOf('--idempotency-key') + 1], `findings-batch-${pristine.batch_id}`);
       assert.equal(batch.launch_id, 'sample-preparation');
-      assert.equal(batch.kb_source_agent, 'sample-writer');
+      assert.equal(batch.kb_source_agent, 'Sample-Writer');
       assert.equal(batch.hold_json, null);
     } else {
       assert.deepEqual(dispatches, []);
@@ -413,8 +422,45 @@ test('KB preparation verifies the full reviewed history for each source PR', asy
       assert.equal(batch.released_at, null);
       assert.equal(batch.batch_attempts, 0);
       assert.equal(summarizeFindingBacklog(db, fixtureNow).heldBatches[0].reason, 'batch-kb-source-agent-unattributable');
+      if (name === 'policy denied') {
+        await run();
+        assert.equal(reads.length, 2, 'the same policy and reviewed heads reuse the hold');
+        writeKbPolicy(rootDir);
+        await run();
+        assert.equal(reads.length, 4);
+        assert.equal(dispatches.length, 1);
+      }
     }
   });
+});
+
+test('KB commit read defers, ages into a hold, and clears before ambiguous dispatch recovery', async t => {
+  const { runFindingBatches } = await import('../src/findings-batch.mjs');
+  const { rootDir, db, pass } = fixture(t);
+  pass();
+  db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
+  writeKbPolicy(rootDir);
+  let readable = false;
+  const run = now => runFindingBatches({ rootDir, db, now, timeoutMs: 1000, day: '2026-01-02',
+    env: { HQ_ROOT: rootDir, AGENT_OS_ROOT: rootDir }, logger: {}, readLaunches: async () => null,
+    execFileImpl: async (_bin, args) => {
+      if (args[0] === 'api') return { stdout: readable
+        ? JSON.stringify([[{ sha: head, commit: { message: 'Update docs\n\nKB-Source-Agent: sample-writer' } }]])
+        : '' };
+      const row = db.prepare('SELECT error,hold_json FROM finding_batches').get();
+      assert.deepEqual(row, { error: null, hold_json: null });
+      throw Object.assign(Error('timeout'), { killed: true });
+    },
+  });
+  await run(fixtureNow);
+  const read = () => db.prepare('SELECT error,hold_json,dispatch_unknown_streak FROM finding_batches').get();
+  assert.deepEqual(read(), { error: null, hold_json: null, dispatch_unknown_streak: 0 });
+  await run(fixtureNow + 1001);
+  assert.match(read().error, /commit read failed/);
+  assert.ok(read().hold_json);
+  readable = true;
+  await run(fixtureNow + 1002);
+  assert.deepEqual(read(), { error: null, hold_json: null, dispatch_unknown_streak: 1 });
 });
 
 test('typed preparation refusals remain visible with an unreadable receipt probe', async t => {

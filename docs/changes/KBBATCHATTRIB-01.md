@@ -10,3 +10,7 @@
   and pause submissions until the existing idempotency key yields a matching
   launch or proven absence.
 - The next full run applies the same checks to existing unlaunched claims.
+- Commit reads defer transient failures, verify non-merge commits through the
+  recorded reviewed head, and retain policy key casing. Deterministic KB holds
+  suppress repeated work for the same sources and policy. Alerts direct
+  operators to restore the underlying evidence or access.

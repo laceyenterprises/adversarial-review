@@ -467,16 +467,29 @@ A definite `hq dispatch` refusal enters existing retryable error accounting
 even if the keyed probe is unreadable.
 
 Before preparation for a declared knowledge-base repository, the collector
-reads the source PR commit lists and verifies their last commits against the
-stored reviewed SHAs. Every source commit must have the same
+reads each source PR commit list through its stored reviewed SHA. The
+reviewed SHA must appear in that list, and every non-merge commit in the
+reviewed range must have the same
 `KB-Source-Agent` trailer, and the checkout's `kb-repos.json` must permit that
-agent for the target. The collector stores the verified agent in the nullable
+agent for the target. Dispatch uses the policy key's spelling. The collector stores the verified agent in the nullable
 `finding_batches.kb_source_agent` before preparation dispatch so a recovered
 launch can pass the same attribution to the existing publisher. It records
 `batch-kb-source-agent-unattributable` as a hold when attribution fails, with the specific failure in
 `error`. A dispatcher refusal for missing KB attribution also records this
-hold when the local declaration is unavailable. A full run rechecks eligible
-unlaunched batches, including old claims with no error or attempts.
+hold when the local declaration is unavailable. Unreadable commit data
+defers until the next pass and records a hold only after the batch timeout.
+Successful verification clears any prior KB hold before submission. An optional
+`kbKey` in `hold_json` binds deterministic attribution failures and dispatcher
+refusals to the reviewed sources and policy content, so an unchanged hold skips
+GitHub reads and dispatch. Legacy holds and unavailable commit evidence can
+be checked again. A full run rechecks eligible unlaunched batches, including
+old claims with no error or attempts.
+
+For `batch-kb-source-agent-unattributable`, inspect the stored detail and
+restore commit reads or correct the cited trailer or policy. For
+`batch-dispatch-receipt-unavailable`, restore keyed dispatch read access and
+let the collector find the launch or prove absence. Retrying a batch with an
+unchanged attribution problem spends finding attempts without fixing the cause.
 
 The operator release verb is read-only unless `--apply` is given:
 

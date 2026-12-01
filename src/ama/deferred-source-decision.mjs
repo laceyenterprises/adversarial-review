@@ -36,18 +36,22 @@ export function readDeferredDecisionAnswer(files) {
   return answer;
 }
 
-export function raiseDeferredDecision(files, question, now) {
+export function raiseDeferredDecision(files, question, now, capSurface) {
   if (!files) return null;
   const { launchRequestId, attempt } = files.identity;
   const command = `hq decision reply ${launchRequestId} --custody-attempt ${attempt} --answer keep-custody`;
   try {
     writeFileAtomic(files.decision, JSON.stringify({ schemaVersion: 1, ...files.identity,
-      question, options: OPTIONS, recommended: OPTIONS[0], command, createdAt: now }), { mode: 0o600, overwrite: false });
+      question, options: OPTIONS, recommended: OPTIONS[0], command, createdAt: now,
+      ...(capSurface && { redrive: capSurface }) }), { mode: 0o600, overwrite: false });
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     const record = matchingRecord(files.decision, files.identity);
     if (record?.command !== command || JSON.stringify(record.options) !== JSON.stringify(OPTIONS)) {
       throw new Error('invalid deferred custody decision');
+    }
+    if (capSurface && Object.entries(capSurface).some(([key, value]) => record.redrive?.[key] !== value)) {
+      writeFileAtomic(files.decision, JSON.stringify({ ...record, question, redrive: capSurface }), { mode: 0o600 });
     }
   }
   return command;

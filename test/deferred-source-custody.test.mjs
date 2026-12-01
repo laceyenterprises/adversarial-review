@@ -20,6 +20,7 @@ import { continueDeferredSourceCustody, deferredProcessInspectionUnavailable, de
   refundDeferredSourceRedrive, reclaimExpiredDeferredSourceOwner, settleDeferredSourceRedrive,
   withCurrentDeferredSourceHold } from '../src/ama/deferred-source-custody.mjs';
 import { observeDeferredSourceDecision } from '../src/ama/closer-successor.mjs';
+import { deferredDecisionFiles } from '../src/ama/deferred-source-decision.mjs';
 import { closerInconclusiveRetryFilePath, recordCloserInconclusiveRetry } from '../src/ama/closer-inconclusive-retry.mjs';
 
 const dispatchHead = 'a'.repeat(40);
@@ -334,6 +335,8 @@ test('disabled re-drive surfaces an exact-head bundle without waiting for admiss
   const decision = await observeDeferredSourceDecision({ ...options, enabled: false });
   assert.equal(decision.needsOperator, true);
   assert.equal(decision.custodyPath, f.hold.path);
+  const files = deferredDecisionFiles(f.root, f.hold);
+  assert.equal(JSON.parse(readFileSync(files.decision, 'utf8')).redrive, undefined);
   assert.equal(await observeDeferredSourceDecision({ ...options, headSha: dispatchHead }), null);
   assert.equal(notices.length, 1);
   assert.match(notices[0], /recovery is disabled/);
@@ -353,6 +356,8 @@ test('custody refunds only its own unlaunched reservation and surfaces once at t
   });
   const original = read();
   const refusedLaunch = reserve(original, 1_000);
+  assert.equal(refusedLaunch.surfaceAfterAttempts, 2);
+  assert.equal(refusedLaunch.surfacedByCap, undefined);
   assert.equal(refundDeferredSourceRedrive(original, refusedLaunch), true);
   assert.equal(read().source.redrive.count, 0);
   assert.equal(read().source.redrive.totalAttempts, 1);
@@ -371,13 +376,23 @@ test('custody refunds only its own unlaunched reservation and surfaces once at t
   assert.equal(reserve(exhausted, 10_000), null);
   assert.equal(deferredSourceRedriveObservation(exhausted, liveHead, retryPolicy), null);
   const pages = [];
-  const options = { rootDir: f.root, hqRoot: f.root, ...f.identity, retryPolicy,
+  // The policy can change between reservation and the watcher decision.
+  const options = { rootDir: f.root, hqRoot: f.root, ...f.identity,
+    retryPolicy: { ...retryPolicy, surfaceAfterAttempts: 1 },
     now: '2026-11-23T00:00:00Z', pageImpl: async message => pages.push(message) };
   for (let pass = 0; pass < 3; pass++) {
     assert.equal((await observeDeferredSourceDecision(options)).status, 'canonical-validation-operator-decision');
   }
   assert.equal(pages.length, 1);
   assert.match(pages[0], /attempt limit was reached/);
+  const evidence = read().source.redrive;
+  const { decision } = deferredDecisionFiles(f.root, f.hold);
+  assert.equal(evidence.surfaceAfterAttempts, 1);
+  assert.equal(evidence.surfacedByCap, true);
+  assert.equal(evidence.surfacedAt, '2026-11-23T00:00:00.000Z');
+  assert.deepEqual(JSON.parse(readFileSync(decision, 'utf8')).redrive, {
+    surfaceAfterAttempts: 1, surfacedByCap: true, surfacedAt: evidence.surfacedAt,
+  });
 });
 
 async function exerciseCustodyRetry(t, failure) {

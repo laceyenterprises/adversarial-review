@@ -119,7 +119,9 @@ records `publish-head-read-failed` and refunds the charge. All reservations coun
 toward the existing `surfaceAfterAttempts` cap. The watcher settles legacy
 unsettled reservations on the next pass. On the original head, the existing
 decision surfaces disabled recovery, a deterministic replay refusal, or an
-exhausted total cap once for unchanged evidence. Unrelated live heads follow
+exhausted total cap once for unchanged evidence. Offline fixtures verify the
+applied cap on reservation and the matching cap and timestamp in both the
+source and decision records on exhaustion. Unrelated live heads follow
 normal closure routing. Successful exact-head
 publication moves `bundled` to `matches-target` and hands the published head
 to independent review. A successful push whose exact candidate remains

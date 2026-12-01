@@ -200,6 +200,7 @@ for (const { name, allowed, rounds = 2, state = 'absent-unfenced', lookupFailure
   }
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.notificationWarning, pageFailure ? 'repair-cap-notification-failed' : undefined);
+  assert.equal(result.notificationQueued, pendingRouting ? 'pending-routing' : undefined);
   if (pageFailure) assert.deepEqual(committedWhenPageFailed, result.epoch);
   assert.equal(result.epoch.baseHead, args[3]);
   assert.equal(result.epoch.supersedesEpochId, prior.id);

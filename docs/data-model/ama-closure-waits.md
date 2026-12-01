@@ -55,6 +55,15 @@ recovery while retaining custody; it never authorizes reclaim or duplicate
 dispatch. Later evidence reads can resume normal resolution. Alert failures
 refund the page reservation using the existing transaction path.
 
+A durable enqueue without routing retains `paged=1`. `observeClosureWait`
+returns `alertDelivery: { status: "queued", reason: "alert-routing-unconfigured" }`
+and emits the structured warning `ama.closure_alert_pending_routing` with
+`repo`, `prNumber`, `headSha`, `waitClass`, `status` and `reason` at that handoff.
+The retained latch suppresses repeat warnings on later observations.
+This transient return shape differs from the closer audit's enqueue-failure
+shape `{ delivered: false, reason }`; queued handoffs are not persisted there.
+Use outbox health and receipts for subsequent delivery state.
+
 An immediate transaction inserts the head/class with `INSERT OR IGNORE`, updates its
 reason and compares elapsed time against the wait bound. Later ticks, changed
 reasons and process restarts retain the original `started`. A new head starts

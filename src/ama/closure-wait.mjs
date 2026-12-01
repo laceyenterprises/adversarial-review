@@ -102,6 +102,10 @@ async function observeClosureWaitWithinRepositoryCycle({ rootDir, repo, prNumber
         });
         if (delivery?.status === 'queued' && delivery.reason === 'alert-routing-unconfigured') {
           alertDelivery = { status: delivery.status, reason: delivery.reason };
+          try {
+            console.warn(JSON.stringify({ event: 'ama.closure_alert_pending_routing',
+              repo, prNumber, headSha, waitClass: reasonClass, ...alertDelivery }));
+          } catch { /* Alert diagnostics cannot change closure authority. */ }
         }
       } catch (error) {
         if (['final-round', 'closure-lifetime-exhausted'].includes(reasonClass)) db.prepare('UPDATE waits_by_class SET paged=0 WHERE class=?').run(reasonClass);

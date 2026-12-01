@@ -260,6 +260,7 @@ export async function main(args, {
     if (result.reason === 'repair-epoch-cap' || history?.length > facts.epochCap) {
       const page = await pageRepairCapImpl({ rootDir, repo, prNumber, env, epochs: history || result.epochs });
       if (page?.alertDelivery?.status === 'queued' && page.alertDelivery.reason === 'alert-routing-unconfigured') {
+        response.notificationQueued = 'pending-routing';
         console.error('repair-cap notification queued (alert-routing-unconfigured)');
       }
     }

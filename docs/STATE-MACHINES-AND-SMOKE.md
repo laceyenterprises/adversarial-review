@@ -1530,7 +1530,18 @@ keeps the per-PR closure-wait latch at `paged=1`. The watcher resolves routing
 when it drains the queue and owns transport retries under the existing
 attempt budget. The offline alert-delivery and repair-dispatch tests verify
 one delivery across caller replays, with and without a transient transport
-failure. The existing deployment smoke uses its ordinary checks.
+failure. Before updated CLI producers run, deploy the new watcher consumer and
+restart every watcher draining the affected root: older watchers quarantine
+`pending-routing` documents. Verify the helper and watcher use the same principal
+and default root, or the same explicit `ADVERSARIAL_ALERT_DELIVERY_ROOT` with
+appropriate filesystem ownership, and that the watcher has working routing.
+Before rollback, restore routing and drain all pending-routing documents with
+the new watcher, including inflight work, verifying delivery receipts first.
+Use the existing sink-health checks; no live test page is required.
+The helper returns `notificationQueued: "pending-routing"` on an unrouted handoff.
+Closure waits emit `ama.closure_alert_pending_routing` once per reservation;
+the returned queued status/reason is transient and is not the closer audit's
+`delivered: false` failure advisory.
 
 The follow-up graph maps operator-only review holds and preservation-refusal
 failures. A matching refusal sidecar fails an exited worker's round; successful

@@ -1641,6 +1641,11 @@ async function deliverAlert(text, {
   now = new Date(),
   loadConfigRuntimeImpl = null,
 } = {}) {
+  if (event === 'ama.repair_epoch_cap' && (typeof dedupKey !== 'string' || !dedupKey.trim())) {
+    throw Object.assign(new TypeError('ama.repair_epoch_cap requires a non-empty string dedupKey'), {
+      code: 'alert-dedup-key-required',
+    });
+  }
   const recipient = firstNonEmpty(env.ALERT_TO) || await resolveAlertRecipient(env);
   const rootDir = resolveAlertSinkStateRoot(env);
   const delivery = recipient ? alertRouting(env, recipient) : { state: 'pending-routing' };

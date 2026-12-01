@@ -94,6 +94,18 @@ test('watcher alert defaults require an explicit recipient', () => {
   );
 });
 
+test('repair-cap enqueue requires a non-empty string deduplication key', async t => {
+  const { env, rootDir } = makeEnv();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  for (const dedupKey of [undefined, null, 42, {}, Buffer.from('key'), '', '  ']) {
+    await assert.rejects(deliverAlert('synthetic repair cap', {
+      env, event: 'ama.repair_epoch_cap', dedupKey,
+    }), { name: 'TypeError', code: 'alert-dedup-key-required',
+      message: 'ama.repair_epoch_cap requires a non-empty string dedupKey' });
+  }
+  assert.equal(existsSync(sinkPath(rootDir, 'pending')), false, 'invalid keys cannot enqueue an alert');
+});
+
 test('repair-cap enqueue with routing uses the caller delivery path and stable key', async t => {
   const { env, rootDir } = makeEnv();
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));

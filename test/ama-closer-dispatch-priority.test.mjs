@@ -481,6 +481,7 @@ for (const routingConfigured of [false, true]) {
     const deps = testDeps();
     const env = { AMA_CLOSURE_WAIT_BOUND_MS: '1', ADVERSARIAL_ALERT_DELIVERY_ROOT: rootDir };
     const warnings = [];
+    const pendingRoutingWarnings = t.mock.method(console, 'warn', () => {});
     let pages = 0;
     const result = await maybeDispatchAmaCloser({ ...args, ...deps, env,
       logger: { ...deps.logger, warn: message => warnings.push(message) },
@@ -497,9 +498,17 @@ for (const routingConfigured of [false, true]) {
     const audit = readAmaAuditEntry(args.dispatchContext.hqRoot, previous.repo, previous.prNumber, HEAD);
     assert.equal(audit.attempts.at(-1).alertDelivery, undefined);
     assert.ok(!warnings.some(message => message.includes('ama.closure_alert_undelivered')));
+    assert.deepEqual(pendingRoutingWarnings.mock.calls.map(call => JSON.parse(call.arguments[0])),
+      routingConfigured ? [] : [{
+        event: 'ama.closure_alert_pending_routing',
+        repo: previous.repo, prNumber: previous.prNumber, headSha: previous.headSha,
+        waitClass: 'closer-worker-evidence', status: 'queued', reason: 'alert-routing-unconfigured',
+      }]);
     const retry = await observeClosureWait({ ...previous, env, now: Date.parse('2026-07-20T13:00:00Z'),
       waitClass: 'closer-worker-evidence', reason: 'synthetic evidence wait', pageImpl: async () => {} });
     assert.equal(retry.notify, false, 'a durable enqueue keeps the page reservation');
+    assert.equal(pendingRoutingWarnings.mock.callCount(), Number(!routingConfigured),
+      'a retained reservation must not repeat the structured warning');
   });
 }
 

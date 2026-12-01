@@ -89,6 +89,8 @@ Directory: `data/alert-delivery/`
   only in memory during the attempt.
 - Repair-cap pages hash the closure-wait deduplication key into the outbox ID.
   Pending, inflight, delivered and dead-letter records all deduplicate that ID.
+  Emitters of `ama.repair_epoch_cap` must supply a non-empty string `dedupKey`;
+  invalid keys fail before enqueue with code `alert-dedup-key-required`.
 - Orphan recovery `exhausted`, `ownership-uncertain` and `store-error` events,
   and the hammer-owner SEV1 pages — CYCLECAPHAM-01
   `ama.review_cycle_cap.hammer_final` (review-cycle-cap PR) and CIBLOCKHAM-01

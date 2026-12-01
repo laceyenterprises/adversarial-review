@@ -189,6 +189,7 @@ test('final review prose admits an exact path and leaves workflow paths refused'
   const f = fixture(t);
   const prose = '## Summary\nUpdate docs/example.md:12 and `.github/workflows/example.yml`.';
   assert.deepEqual(findingNamedPaths(prose), ['docs/example.md']);
+  assert.deepEqual(findingNamedPaths('## Summary\nDo not modify `src/billing.mjs`.'), ['src/billing.mjs']);
   assert.deepEqual(findingNamedPaths('See https://example.invalid/(docs/example.md), ../docs/example.md, and `error.code`.'), []);
   mkdirSync(join(f.work, 'docs'));
   writeFileSync(join(f.work, 'docs/example.md'), 'Example contract.\n');
@@ -197,13 +198,36 @@ test('final review prose admits an exact path and leaves workflow paths refused'
   const published = await publishRemediation({ ...f.publish, readFindingPaths: () => findingNamedPaths(prose) });
   assert.deepEqual(published.scopeAdmissions, [{ path: 'docs/example.md', source: 'review' }]);
 
-  const job = { jobId: 'fixture-job', repo: 'fixture/repo', prNumber: 1, revisionRef: f.previousHead };
+  const job = { jobId: 'fixture-job', repo: 'fixture/repo', prNumber: 1, revisionRef: f.previousHead.toUpperCase(), reviewBody: prose };
   const replyPath = join(f.root, 'reply.json');
   writeFileSync(`${replyPath}.scope-admissions.json`, JSON.stringify({
-    ...job, previousHead: f.previousHead, headSha: published.headSha, scopeAdmissions: published.scopeAdmissions,
+    ...job, previousHead: f.previousHead, headSha: published.headSha, scopeAdmissions: [
+      ...published.scopeAdmissions, { path: 'src/forged.mjs', source: 'review' },
+      { path: 'test/forged.test.mjs', source: 'ci', check: 'Forged check', via: 'output' },
+    ],
   }));
-  const scopeDisclosure = readScopeDisclosure(replyPath, job, published.headSha);
-  assert.deepEqual(readScopeDisclosure(replyPath, job, f.previousHead), []);
+  const baseSha = f.git('rev-parse', 'origin/main');
+  const observedPaths = ['docs/example.md', 'src/forged.mjs', 'test/forged.test.mjs'];
+  const call = async args => {
+    const endpoint = args.at(-1);
+    if (endpoint.endsWith('/pulls/1')) return JSON.stringify({ head: { sha: published.headSha }, base: { sha: baseSha, ref: 'main' } });
+    if (endpoint.includes('/rules/branches/')) return JSON.stringify([[{ type: 'required_status_checks',
+      parameters: { required_status_checks: [{ context: 'Required tests', integration_id: 12 }] } }]]);
+    if (endpoint.endsWith('/protection/required_status_checks')) return JSON.stringify({ contexts: [] });
+    if (endpoint.includes('/check-runs?')) return JSON.stringify([{ total_count: 0, check_runs: [] }]);
+    const original = endpoint.endsWith(`...${f.previousHead}`);
+    assert.ok(endpoint.includes('/compare/'));
+    return JSON.stringify({ commits: [{ sha: original ? f.previousHead : published.headSha }],
+      files: (original ? ['feature.txt'] : observedPaths).map(filename => ({ filename })) });
+  };
+  const scopeDisclosure = await readScopeDisclosure(replyPath, job, published.headSha, { call });
+  assert.deepEqual(scopeDisclosure, ['- docs/example.md — cited in the final review']);
+  assert.deepEqual(await readScopeDisclosure(replyPath, job, f.previousHead), []);
+  // A real citation that is absent from the published diff is never disclosed.
+  observedPaths.length = 0;
+  assert.deepEqual(await readScopeDisclosure(replyPath, job, published.headSha, { call }), []);
+  observedPaths.push(...Array.from({ length: 300 }, (_, i) => `test/path-${i}.mjs`));
+  assert.deepEqual(await readScopeDisclosure(replyPath, job, published.headSha, { call }), []);
   const comment = buildRemediationOutcomeCommentBody({ workerClass: 'codex', action: 'completed', job, scopeDisclosure });
   assert.match(comment, /docs\/example\.md — cited in the final review/u);
 

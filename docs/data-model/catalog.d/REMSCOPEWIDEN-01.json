@@ -5,11 +5,14 @@
       "id": "hammer-remediation-scope-evidence",
       "title": "Hammer remediation scope evidence",
       "path": "docs/data-model/hammer-controllers.md",
-      "store": "<HAM_RUN_DIR>/remediation-scope-{validation,published}-<head>.json",
+      "store": "<HAM_RUN_DIR>/remediation-scope-published-<head>.json",
       "schemaSurface": "src/ama/hammer-scope-evidence.mjs",
-      "owner": "Hammer validator and publisher",
-      "optionalFields": ["head: exact validated or published commit", "admissions: repository paths, evidence sources, and check names and citation types when applicable"],
-      "compatibility": "Runs without admissions need no evidence file. Publication evidence is retained for comment delivery within the run."
+      "owner": "Hammer publisher",
+      "optionalFields": [
+        "head: exact published commit",
+        "admissions: repository paths, evidence sources, and check names and citation types when applicable"
+      ],
+      "compatibility": "Legacy worker-written validation scope receipts are ignored and no longer produced. Runs without admissions need no disclosure file."
     },
     {
       "id": "follow-up-remediation-scope-admissions",
@@ -17,10 +20,14 @@
       "path": "docs/data-model/follow-up-jobs.md",
       "store": "<remediation reply path>.scope-admissions.json",
       "schemaSurface": "bin/remediation-publish.mjs",
-      "relatedSchemaSurfaces": ["src/remediation-scope.mjs"],
+      "relatedSchemaSurfaces": [
+        "src/remediation-scope.mjs"
+      ],
       "owner": "Follow-up remediation publisher",
-      "optionalFields": ["scopeAdmissions: admitted paths and reasons on the observed published head"],
-      "compatibility": "Older publications and publications within the original scope have no sidecar."
+      "optionalFields": [
+        "scopeAdmissions: admitted paths and reasons on the observed published head"
+      ],
+      "compatibility": "The worker-writable sidecar is only a notification; daemon recomputes disclosure from published paths, captured review and required CI. Older publications need no sidecar."
     }
   ]
 }

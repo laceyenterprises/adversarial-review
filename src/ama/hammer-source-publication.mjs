@@ -8,7 +8,6 @@ import { proveRebaseResult } from './rebase-result.mjs';
 import { latestAuthoritativeReviewInAncestry } from './reviewer-authority.mjs';
 import { latestReviewerFindingPaths, validateRemediationScope } from '../remediation-scope.mjs';
 import { readRequiredScopeEvidence, scopeEvidencePages } from '../remediation-scope-ci.mjs';
-import { readLocalScopeEvidence } from './hammer-scope-evidence.mjs';
 import { withGitHubBudgetScope } from '../rate-limit-throttle.mjs';
 import { execGhWithRetry } from '../gh-cli.mjs';
 
@@ -69,20 +68,20 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
       return applicable ? latestReviewerFindingPaths(reviews, applicable.commit_id) : [];
     },
     readFailedChecks: async paths => {
-      const local = readLocalScopeEvidence(process.env.HAM_RUN_DIR, candidate);
-      const covered = new Set(local.map(item => item.path));
       const signal = AbortSignal.timeout(15_000);
       const call = async args => (await execGhWithRetry({ args, signal, hammerToken: true, retries: 0,
         timeoutMs: 8_000 })).stdout;
       const readText = path => call(['api', path]);
       try {
-        const hosted = await withGitHubBudgetScope({ urgent: false }, () => readRequiredScopeEvidence({
-          repo, baseRef, heads: [previousHead, candidate], paths: paths.filter(path => !covered.has(path)),
-          read: async path => JSON.parse(await readText(path)), readText,
+        return await withGitHubBudgetScope({ urgent: false }, () => readRequiredScopeEvidence({
+          repo, baseRef, heads: [previousHead, candidate], paths,
+          read: async path => JSON.parse(await readText(path)),
           pages: (path, key) => scopeEvidencePages(call, path, key),
         }));
-        return [...local, ...hosted];
-      } catch { return local; }
+      } catch {
+        console.error('hammer remediation scope: required CI evidence collection failed; no CI paths admitted.');
+        return [];
+      }
     },
   });
 }

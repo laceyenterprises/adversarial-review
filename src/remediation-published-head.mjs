@@ -14,7 +14,6 @@ import { resolveRemediationReplyTarget, resolveReplyStorageKey } from './remedia
 import { hasWorkerJobTrailer, FINAL_ROUND_REPLAY_PROOF } from './comment-only-final-round.mjs';
 import { recoveryDigest } from './comment-only-recovery-record.mjs';
 import { hqPublicationWorker } from './remediation-publication-workspace.mjs';
-import { readScopeDisclosure } from './remediation-scope.mjs';
 import { addToDeliveryRetryIndex, buildReconcileCommentDelivery, releaseDeliveryClaim, tryAcquireDeliveryClaim } from './adapters/comms/github-pr-comments/comment-delivery.mjs';
 
 function isCurrentAttemptReply(replyPath, round, worker) {
@@ -115,7 +114,9 @@ export function completeWorkerPublishedHead({
       try {
         headSha = evidence.headSha;
         const { round, worker, reply, replyPath } = evidence;
-        const scopeDisclosure = readScopeDisclosure(replyPath, job, headSha);
+        // Recovery holds a synchronous queue lock. Omit scope disclosure here
+        // rather than copying worker claims or doing network I/O under the lock.
+        const scopeDisclosure = [];
         // Reconcile the durable reply when it exists; absence never erases a proven publish.
         const remediationReply = reply ? { path: replyPath, state: 'worker-wrote-reply', payload: reply, reconciledAt: completedAt } : job.remediationReply;
         const plan = job.remediationPlan;

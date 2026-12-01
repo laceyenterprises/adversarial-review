@@ -14,8 +14,14 @@ A successful guarded publisher can write a private `.scope-admissions.json`
 sidecar beside the reply. It binds the job ID, repository, PR number, reviewed
 head and published head. `scopeAdmissions` lists paths outside the original
 diff admitted by review or CI evidence. Check-based entries include `check`
-and `via`. Reconciliation reads the sidecar for the observed published head
-and includes those admissions in the outcome comment.
+and `via`. The sidecar is worker-writable and is only a notification. For a
+matching job/repository/PR and case-insensitive reviewed/published head identity,
+reconciliation independently reads the published changed paths, excludes the
+original PR paths, and recomputes citations from the captured review and
+exact-head required CI evidence. It never copies `scopeAdmissions` claims from
+the sidecar. Unreadable evidence or a possibly truncated compare file list
+(300 files) omits the disclosure without granting authority. Published-head recovery omits this optional disclosure
+because its terminal writer holds a synchronous queue lock.
 
 When explicit ended-round recovery attempts to publish retained work and scope
 validation refuses, `unpublishedWork.followUps` records the refused paths for

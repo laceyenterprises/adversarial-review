@@ -262,7 +262,10 @@ refused paths in `failure.followUps` and the outcome comment lists them.
 The Hammer publisher reports the same refusal through its source-publication
 outcome. Publisher fixtures verify that the remote head stays put on refusal
 and that a test with qualifying exact-head failure evidence is published and
-disclosed. Final-review citations in prose are accepted for ordinary paths.
+disclosed. Negative fixtures verify that worker-authored failing commands and
+forged local receipts cannot admit paths, whole CI logs cannot grant scope,
+and forged disclosure entries are not copied into daemon comments.
+Final-review citations in prose are accepted for ordinary paths.
 After a durable custody refusal receipt, the controller exits with
 `validation-failed`, using the existing terminal
 world-fact classification. An unrecorded refusal retains the retryable

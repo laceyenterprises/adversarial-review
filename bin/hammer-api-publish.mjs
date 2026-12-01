@@ -41,7 +41,7 @@ try {
       api: async (path, input) => {
         if (input) {
           // A fallback never writes here; its Git publisher owns the scope check.
-          try { scopeAdmissions ??= await checkHammerRemediationScope(source, localHead); }
+          try { scopeAdmissions = await checkHammerRemediationScope(source, localHead); }
           catch (error) { scopeFailure = error; throw error; }
           beginMutation();
         }

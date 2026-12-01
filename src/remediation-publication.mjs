@@ -187,10 +187,13 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
       try {
         return await withGitHubBudgetScope({ urgent: false }, () => readRequiredScopeEvidence({
           repo, baseRef: baseBranch, heads: [expectedRemoteSha, candidate], paths: testPaths,
-          read: async path => JSON.parse(await readText(path)), readText,
+          read: async path => JSON.parse(await readText(path)),
           pages: (path, key) => scopeEvidencePages(call, path, key),
         }));
-      } catch { return []; }
+      } catch {
+        console.error('remediation scope: required CI evidence collection failed; no CI paths admitted.');
+        return [];
+      }
     },
   });
   if (!remaining || !prDiff || (paths.length && !originalRemaining)) {

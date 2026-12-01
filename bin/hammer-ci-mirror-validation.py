@@ -8,7 +8,6 @@ import locale
 import os
 import re
 import selectors
-import shlex
 import subprocess
 import sys
 import time
@@ -30,20 +29,6 @@ SOCKET_PATH_FAILURE = re.compile(
 def socket_only_output(output):
     lines = [line for line in output.split("\n") if line.strip(" \t")]
     return len(lines) == 1 and SOCKET_PATH_FAILURE.fullmatch(lines[0]) is not None
-
-
-def scope_command_paths(command):
-    """Retain file arguments only. The receipt already carries the command hash."""
-    try:
-        words = shlex.split(command)
-    except ValueError:
-        return []
-    paths = []
-    for word in words:
-        path = re.sub(r"^--[\w-]+=", "", word).split("::", 1)[0]
-        if re.fullmatch(r"[\w.@+ /-]+", path) and ("/" in path or "." in path):
-            paths.append(path)
-    return paths
 
 
 class CheckDeadline(BaseException):
@@ -395,8 +380,6 @@ def main():
             )
         elif result.status in {"fail", "inconclusive"}:
             row.update(status="failed", result=result.status)
-            if result.status == "fail":
-                row["scopeCommandPaths"] = scope_command_paths(check.command)
             if result.status == "fail" and command_socket_faults == [True]:
                 row["socketPathFault"] = True
         elif result.status == "skipped":

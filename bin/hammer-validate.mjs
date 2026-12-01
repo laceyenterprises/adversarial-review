@@ -29,7 +29,6 @@ import { assertHammerController, controllerLaunchId } from '../src/ama/hammer-co
 import { NODE_PIN_UNAVAILABLE, NODE_PIN_UNDECLARED, NODE_PIN_UNAVAILABLE_EXIT, NODE_PIN_UNDECLARED_EXIT,
   resolveValidationNode, strictNodePinRepository, validationNodeEnvironment } from '../src/ama/hammer-node-pin.mjs';
 import { CUSTODY_REDRIVE_FILE } from '../src/ama/custody-redrive.mjs';
-import { recordLocalScopeEvidence } from '../src/ama/hammer-scope-evidence.mjs';
 import { continueDeferredSourceCustody, deferredSourceIdentity, deferredSourceNotice, deferredSourcePublishedCiEvidence, findDeferredSourceHold, readDeferredSourceHold, retainDeferredCommit,
   retainDeferredValidation, startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
 
@@ -377,7 +376,6 @@ function finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathD
   delete observed.perCheck;
   // A timeout can kill the mirror before its last check records a result.
   for (const check of observed.checks) {
-    delete check.scopeCommandPaths;
     if (socketPathDiagnostic && check.socketPathFault) {
       check.result = 'inconclusive';
       check.localReason = SOCKET_PATH_HARNESS_FAULT;
@@ -608,7 +606,7 @@ async function validate() {
         + ' and keeps the edits in operator custody; commit the remediation first (HAMCIAUTH-01).');
     }
     if (valid) {
-      let output = '', scopeOutput, packageImportFault = false, outputKind, stopReason;
+      let output = '', packageImportFault = false, outputKind, stopReason;
       const pending = { stdout: '', stderr: '' };
       const observeLine = (line, stream) => {
         localTestFailure ||= /^[ \t]*not ok \d+\b/.test(line);
@@ -620,9 +618,6 @@ async function validate() {
       catch { runner = null; }
       const observeOutput = (chunk, stream = 'stdout') => {
         output += String(chunk);
-        if (runDir && !mirror && scopeOutput[stream].length < 2 * 1024 * 1024) {
-          scopeOutput[stream] += String(chunk).slice(0, 2 * 1024 * 1024 - scopeOutput[stream].length);
-        }
         packageImportFault ||= ownPackageImportFault(output, packages);
         if (!localTestFailure && /(?:^|\n)[ \t]*not ok \d+/.test(output)) {
           localTestFailure = true;
@@ -653,7 +648,6 @@ async function validate() {
       // A missing startup receipt distinguishes npm/tool provisioning from a
       // repository script failure. Retry startup once within the same budget.
       for (let attempt = 0; attempt < 2; attempt++) {
-        scopeOutput = { stdout: '', stderr: '' };
         const attemptEnv = runner?.startupReceipt ? { ...env, HAM_PNPM_VALIDATION_STARTED_FILE: startedFile } : env;
         const remainingMs = Math.max(1, deadline - Date.now());
         process.exitCode = execution ? await runBounded(execution.command, execution.args,
@@ -740,17 +734,6 @@ async function validate() {
       const environmentFault = canonical && !validationUnknown && !runner?.required && !realMirrorFailure
         && (!runner || [76, 78, 127].includes(process.exitCode)
           || (process.exitCode !== 0 && process.exitCode < 124 && packageImportFault));
-      if (runDir && head && startedClean && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head
-        && (!expectedHead || expectedHead === head) && validationCleanup?.cleanup === 'finished') {
-        const failedChecks = mirror
-          ? failedMirrorChecks.filter(check => !check.socketPathFault)
-          : !environmentFault && !startupFault && !stopReason && runnerExit > 0 && runnerExit < 124
-            ? [{ name: basename(runner.command), scopeCommandPaths: runner.args,
-              output: `${scopeOutput.stdout}\n${scopeOutput.stderr}` }]
-            : [];
-        try { recordLocalScopeEvidence({ runDir, head, root: process.cwd(), receiptPath: closeReceipt, failedChecks }); }
-        catch { /* Missing evidence grants no scope and cannot change validation. */ }
-      }
       if (environmentFault && (mirror || existsSync(mirrorScript))) {
         deferValidation('canonical-mirror-environment-unavailable', runnerExit);
       }

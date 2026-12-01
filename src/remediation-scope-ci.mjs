@@ -3,7 +3,7 @@ import { validationScopePaths } from './remediation-scope-paths.mjs';
 
 // Required status declarations bind both the context and, where prescribed,
 // the GitHub App. A completed check is evidence only for its own commit.
-export async function readRequiredScopeEvidence({ repo, baseRef, heads, paths, read, pages, readText }) {
+export async function readRequiredScopeEvidence({ repo, baseRef, heads, paths, read, pages }) {
   if (!baseRef || !paths.length) return [];
   const requested = new Set(paths);
   const admitted = new Map();
@@ -25,7 +25,10 @@ export async function readRequiredScopeEvidence({ repo, baseRef, heads, paths, r
     for (const context of classic.contexts ?? []) add(context);
     for (const check of classic.checks ?? []) add(check.context, check.app_id);
   } catch (error) {
-    if (!/HTTP 404\b/u.test(String(error.stderr ?? error.message))) throw error;
+    const diagnostic = String(error.stderr ?? error.message);
+    if (/HTTP 403\b/u.test(diagnostic) && required.size) {
+      console.error('remediation scope: classic protection read denied (HTTP 403); using ruleset required contexts.');
+    } else if (!/HTTP 404\b/u.test(diagnostic)) throw error;
   }
   if (!required.size) return [];
   const remember = (text, check, via) => {
@@ -36,7 +39,7 @@ export async function readRequiredScopeEvidence({ repo, baseRef, heads, paths, r
   for (const head of new Set(heads)) {
     let checks = [];
     try { checks = await pages(`repos/${repo}/commits/${head}/check-runs`, 'check_runs'); }
-    catch { /* The combined status can still supply evidence. */ }
+    catch { console.error('remediation scope: check runs unavailable; only independently readable status evidence can grant scope.'); }
     const latest = latestCheckRollupItems(checks.filter(row => row?.head_sha === head).map(row => ({ ...row,
       startedAt: row.started_at, createdAt: row.created_at, completedAt: row.completed_at })));
     for (const row of latest) {
@@ -53,17 +56,7 @@ export async function readRequiredScopeEvidence({ repo, baseRef, heads, paths, r
             remember(annotation.title, row.name, 'output');
             remember(annotation.message, row.name, 'output');
           }
-        } catch { /* Check output can independently supply evidence. */ }
-      }
-      if (admitted.size === requested.size) return [...admitted.values()];
-      const job = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/[1-9]\d*\/job\/([1-9]\d*)(?:\?pr=[1-9]\d*)?$/iu.exec(row.details_url ?? '');
-      if (readText && row.app?.slug === 'github-actions' && job?.[1].toLowerCase() === repo.toLowerCase()) {
-        try {
-          const log = await readText(`repos/${repo}/actions/jobs/${job[2]}/logs`);
-          for (const [, command] of log.matchAll(/##\[group\]Run ([^\r\n]+)/gu)) remember(command, row.name, 'command');
-          remember(log, row.name, 'output');
-        }
-        catch { /* Missing logs grant no scope. */ }
+        } catch { console.error('remediation scope: failure annotations unavailable; no annotation paths admitted.'); }
       }
       if (admitted.size === requested.size) return [...admitted.values()];
     }
@@ -76,7 +69,7 @@ export async function readRequiredScopeEvidence({ repo, baseRef, heads, paths, r
             remember(item.description, item.context, 'output');
           }
         }
-      } catch { /* Unavailable status evidence grants no scope. */ }
+      } catch { console.error('remediation scope: commit status evidence unavailable; no status paths admitted.'); }
     }
     if (admitted.size === requested.size) break;
   }

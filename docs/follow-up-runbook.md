@@ -452,6 +452,17 @@ diff, path citations anywhere in the job's final review, and repository-paired
 companions. Tests or fixtures can also qualify when a required CI check on the
 exact source or candidate commit failed and named the path. The outcome comment
 lists these admissions with their reasons when it confirms the publication.
+Any plausible path mention in the review grants scope, including its Summary,
+quotations and negative instructions; this is lexical matching. CI evidence
+uses check output and failure annotations, excluding whole Actions logs.
+Classic-protection HTTP 403 falls back to available ruleset contexts with a
+diagnostic; failed collection logs a diagnostic and grants no CI scope.
+The worker-owned scope sidecar triggers independent daemon recomputation from
+the published changed paths, captured review and required CI. Its claimed
+admissions are never copied into the public comment. If evidence is unavailable
+or a compare file list reaches GitHub's 300-file cap, the disclosure is omitted
+without changing publication, findings or merge authority. Published-head recovery omits this optional disclosure
+because its terminal writer holds a synchronous queue lock.
 Replacing a stale remote lease keeps the previous-head scope. A
 `remediation-scope-exceeded` sidecar lists the refused paths in `followUps`.
 Reconciliation records those paths on the failed job after worker exit. The

@@ -2561,7 +2561,7 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
       rootDir, job, resolvePRLifecycleImpl, execFileImpl, log,
     });
     const resultingHeadSha = closeout?.decision.head || (completionLifecycle?.source === 'live' ? completionLifecycle.headSha || null : null);
-    const scopeDisclosure = readScopeDisclosure(paths.replyPath, job, resultingHeadSha);
+    const scopeDisclosure = await readScopeDisclosure(paths.replyPath, job, resultingHeadSha);
     const { commentDelivery: completedDelivery } = buildReconcileCommentDelivery({
       job: { ...job, completion: completionMetadata }, worker, action: 'completed',
       reply: parsedReply, reReview: rereview, scopeDisclosure, now,

@@ -107,7 +107,7 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   const outsideDiff = changed.filter(path => !allowed.has(path));
   if (!outsideDiff.length) return;
   const tree = (ref, path) => git(['ls-tree', ref, '--', `:(literal)${path}`]);
-  const regular = async (ref, path) => /^100644 blob /u.test(await tree(ref, path));
+  const regular = async (ref, path) => /^100(?:644|755) blob /u.test(await tree(ref, path));
   const pairedFragment = async (path, head) => {
     const fragment = /^((?:.+\/)?changes)\/[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\.md$/u.exec(path);
     return fragment && fragment[1] !== 'src/changes' && /^040000 tree /u.test(await tree(base, fragment[1]))
@@ -124,8 +124,7 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   const declarationDirectories = new Map();
   for (const path of outsideDiff) {
     if (allowed.has(path) || !/(?:^|\/)state-machines\.json$/u.test(path)) continue;
-    const regularDeclaration = async ref => /^100(?:644|755) blob /u.test(await tree(ref, path));
-    if (await regularDeclaration(base) && await regularDeclaration(candidate)) {
+    if (await regular(base, path) && await regular(candidate, path)) {
       declarationDirectories.set(path, path.slice(0, path.lastIndexOf('/') + 1));
     }
   }
@@ -151,7 +150,10 @@ export async function validateRemediationScope({ git, base, originalHead, previo
         const directory = declarationDirectories.get(path);
         const evidencePath = directory === undefined ? await generated(path)
           : changed.find(input => input !== path && input.startsWith(directory)
-            && (allowed.has(input) || admissions.has(input)));
+            // Root declarations need direct PR/finding evidence, not a companion
+            // that this validator admitted (fragments and generated indexes).
+            && (directory === '' ? allowed.has(input) && !admissions.has(input)
+              : allowed.has(input) || admissions.has(input)));
         if (!evidencePath) continue;
         admit(path, directory === undefined ? 'generated' : 'state-machine-declaration', evidencePath);
       }

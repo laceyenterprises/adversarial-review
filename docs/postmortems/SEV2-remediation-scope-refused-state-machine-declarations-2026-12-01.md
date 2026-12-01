@@ -29,9 +29,13 @@ The broader scope fix in #2132 encountered the same gap when it needed repair.
 
 Admit a changed `state-machines.json` when it is a regular file at the base
 and candidate and another changed, in-scope path is inside the declaration's
-directory. The repository root covers the whole tree. The existing generated
-index pair can use the admitted declaration. Report the admitted paths and their
-evidence, and continue refusing unrelated paths.
+directory. The repository root covers the whole tree, but requires a changed
+original-PR or reviewer-named path; self-admitted fragments and generated indexes
+cannot support a root declaration. Module declarations can follow a paired
+fragment within their directory. Declarations, fragments and generated indexes
+share a regular-file check accepting Git modes `100644` and `100755`.
+The existing generated index pair can use the admitted declaration. Report the
+admitted paths and their evidence, and continue refusing unrelated paths.
 
 Once the updated validator is deployed, the affected PRs can retry publication
 through the normal paths.

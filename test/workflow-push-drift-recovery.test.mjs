@@ -9,6 +9,7 @@ import { classifyGithubAuthOperationalBlocker, extractCommitShaFromOperationalBl
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { claimNextFollowUpJob, createFollowUpJob, markFollowUpJobSpawned } from '../src/follow-up-jobs.mjs';
 import { githubOwnerTokens } from '../src/github-owner-token.mjs';
+import { validateRemediationScope } from '../src/remediation-scope.mjs';
 
 const execFileAsync = promisify(execFile);
 const oldHead = 'a'.repeat(40);
@@ -123,7 +124,7 @@ for (const scopeReviewBody of ['', '  ', null]) {
   });
 }
 
-function scopeRepository(t, { baseFiles, topicFiles }) {
+function scopeRepository(t, { baseFiles, topicFiles, executable = [] }) {
   const work = mkdtempSync(join(tmpdir(), 'remediation-scope-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
@@ -140,6 +141,10 @@ function scopeRepository(t, { baseFiles, topicFiles }) {
   git('init', '-b', 'main');
   git('config', 'core.hooksPath', '/dev/null');
   writeFiles(baseFiles);
+  for (const path of executable) {
+    chmodSync(join(work, path), 0o755);
+    git('update-index', '--chmod=+x', '--', path);
+  }
   git('commit', '--allow-empty', '-m', 'Create fixture base');
   git('checkout', '-b', 'topic');
   writeFiles(topicFiles);
@@ -152,7 +157,8 @@ const rootDeclaration = 'state-machines.json';
 const stateIndex = 'docs/architecture/STATE-MACHINES.md';
 for (const { name, declaration = moduleDeclaration, producer = 'modules/sample/src/producer.mjs',
   generated = false, changeProducer = true, refused = [], evidencePath = producer,
-  fragment = null, declarationEdit = 'update', unrelated = false } of [
+  fragment = null, declarationEdit = 'update', unrelated = false, executable = [],
+  findingOnly = false } of [
   { name: 'module declaration follows a scoped producer' },
   { name: 'sibling declaration is refused despite a shared directory prefix',
     declaration: 'modules/sample-other/state-machines.json', refused: ['modules/sample-other/state-machines.json'] },
@@ -164,6 +170,12 @@ for (const { name, declaration = moduleDeclaration, producer = 'modules/sample/s
     declaration: rootDeclaration, generated: true, changeProducer: false, refused: [stateIndex, rootDeclaration] },
   { name: 'a paired fragment can support a declaration', changeProducer: false,
     fragment: 'modules/sample/changes/SAMPLE-01.md', evidencePath: 'modules/sample/changes/SAMPLE-01.md' },
+  { name: 'a paired root fragment cannot support a root declaration', declaration: rootDeclaration,
+    changeProducer: false, fragment: 'docs/changes/SAMPLE-01.md', generated: true,
+    refused: [stateIndex, rootDeclaration] },
+  { name: 'executable declarations and generated indexes are regular files', generated: true,
+    executable: [moduleDeclaration, stateIndex] },
+  { name: 'a reviewer-named producer supports a declaration on the second pass', findingOnly: true },
   { name: 'a new declaration is refused', declarationEdit: 'add', refused: [moduleDeclaration] },
   { name: 'a deleted declaration is refused', declarationEdit: 'delete', refused: [moduleDeclaration] },
   { name: 'a declaration replaced by a symlink is refused', declarationEdit: 'symlink', refused: [moduleDeclaration] },
@@ -173,9 +185,12 @@ for (const { name, declaration = moduleDeclaration, producer = 'modules/sample/s
       baseFiles: {
         ...(declarationEdit !== 'add' && { [declaration]: '{}\n' }),
         ...(generated && { [stateIndex]: '# Fixture state machines\n' }),
-        ...(fragment && { 'modules/sample/changes/README.md': '# Fixture changes\n' }),
+        ...(fragment && { [`${dirname(fragment)}/README.md`]: '# Fixture changes\n' }),
+        ...(findingOnly && { [producer]: 'export const state = "pending";\n' }),
       },
-      topicFiles: { [producer]: 'export const state = "pending";\n' },
+      topicFiles: findingOnly ? { 'original.txt': 'Original PR change\n' }
+        : { [producer]: 'export const state = "pending";\n' },
+      executable,
     });
     f.writeFiles({
       ...(changeProducer && { [producer]: 'export const state = "complete";\n' }),
@@ -193,10 +208,13 @@ for (const { name, declaration = moduleDeclaration, producer = 'modules/sample/s
       f.writeFiles({ [declaration]: '{"state":"complete"}\n' });
     }
     f.git('commit', '-m', 'Update fixture');
+    const reviews = findingOnly ? [{ user: { login: 'lacey-claude-reviewer' },
+      commit_id: f.previousHead, state: 'COMMENTED',
+      body: `## Non-blocking issues\n- **Producer state**\n  - **File:** \`${producer}\`\n  - **Problem:** Update the producer state.\n` }] : [];
     const result = spawnSync(process.execPath, [
       new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname,
       f.git('rev-parse', 'main'), f.previousHead, f.git('rev-parse', 'HEAD'),
-    ], { cwd: f.work, env: f.env, input: '[]', encoding: 'utf8' });
+    ], { cwd: f.work, env: f.env, input: JSON.stringify(reviews), encoding: 'utf8' });
     if (refused.length) {
       assert.equal(result.status, 3, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-scope-exceeded', followUps: refused });
@@ -210,6 +228,43 @@ for (const { name, declaration = moduleDeclaration, producer = 'modules/sample/s
           ...(generated ? [{ path: stateIndex, kind: 'generated', evidencePath: declaration }] : []),
         ],
       });
+    }
+  });
+}
+
+for (const changeRoot of [false, true]) {
+  test(`remediation scope: previous-head generated evidence ${changeRoot ? 'cannot support a root declaration' : 'admits its index'}`, async t => {
+    const fragment = 'docs/changes/SAMPLE-01.md';
+    const index = 'docs/INDEX.md';
+    const f = scopeRepository(t, {
+      baseFiles: { [rootDeclaration]: '{}\n', [index]: '# Docs\n',
+        'docs/changes/README.md': '# Changes\n' },
+      topicFiles: { 'src/producer.mjs': 'export const state = "pending";\n' },
+    });
+    f.writeFiles({ [fragment]: 'Previous remediation note\n', [index]: '# Docs\n\nPrevious\n' });
+    f.git('commit', '-m', 'Previous remediation');
+    const previous = f.git('rev-parse', 'HEAD');
+    // The prior fragment is unchanged here: only previousPaths can support index.
+    f.writeFiles({ [index]: '# Docs\n\nRegenerated\n',
+      ...(changeRoot && { [rootDeclaration]: '{"state":"complete"}\n' }) });
+    f.git('commit', '-m', 'Regenerate index');
+    const diagnostics = [];
+    t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
+    const validate = () => validateRemediationScope({
+      base: f.git('rev-parse', 'main'), originalHead: f.previousHead, previous,
+      candidate: f.git('rev-parse', 'HEAD'), readFindingPaths: () => [],
+      git: async args => (await execFileAsync('git', args, { cwd: f.work, env: f.env })).stdout,
+    });
+    if (changeRoot) {
+      await assert.rejects(validate, error => {
+        assert.equal(error.code, 'remediation-scope-exceeded');
+        assert.deepEqual(error.followUps, [rootDeclaration]);
+        return true;
+      });
+    } else {
+      await validate();
+      assert.deepEqual(diagnostics, [{ event: 'remediation-scope-companions',
+        admissions: [{ path: index, kind: 'generated', evidencePath: fragment }] }]);
     }
   });
 }

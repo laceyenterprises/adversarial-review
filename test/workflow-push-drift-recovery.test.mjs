@@ -236,8 +236,9 @@ const stateIndex = 'docs/architecture/STATE-MACHINES.md';
 
 const priorProducer = 'modules/sample/src/producer.mjs';
 for (const { name, producer = priorProducer, sources = { objects: [{ codeSources: [producer] }] },
+  baseSources = sources,
   declaration = moduleDeclaration, topicPath = producer, index = false, sibling, malformed = false,
-  unreadable = false, restore = false, refused = [] } of [
+  unreadable, changeProducer = false, restore = false, refused = [] } of [
   { name: 'uses a producer listed in codeSources', index: true },
   { name: 'uses a transition codeSource on a root declaration', declaration: rootDeclaration,
     sources: { objects: [{ transitions: [{ codeSource: priorProducer }] }] } },
@@ -248,8 +249,14 @@ for (const { name, producer = priorProducer, sources = { objects: [{ codeSources
     topicPath: 'modules/sample/src/other.mjs', refused: [moduleDeclaration] },
   { name: 'refuses an unparseable candidate even with a changed producer',
     malformed: true, refused: [moduleDeclaration] },
-  { name: 'refuses an unreadable candidate even with a changed producer',
-    unreadable: true, refused: [moduleDeclaration] },
+  { name: 'leaves scope unproven when the candidate read fails despite in-directory evidence',
+    unreadable: 'candidate', changeProducer: true },
+  { name: 'leaves scope unproven when the base read fails', unreadable: 'base' },
+  { name: 'refuses candidate-only codeSources evidence for a declaration and its index',
+    producer: 'src/other.mjs', baseSources: {}, index: true, refused: [stateIndex, moduleDeclaration] },
+  { name: 'refuses candidate-only codeSource evidence from outside the declaration directory',
+    producer: 'src/other.mjs', baseSources: {},
+    sources: { objects: [{ transitions: [{ codeSource: 'src/other.mjs' }] }] }, refused: [moduleDeclaration] },
   { name: 'refuses PR evidence from a producer restored to base', producer: 'src/other.mjs',
     restore: true, refused: [moduleDeclaration] },
   { name: 'does not authorize another output through the refreshed declaration',
@@ -257,29 +264,37 @@ for (const { name, producer = priorProducer, sources = { objects: [{ codeSources
 ]) {
   test(`declaration refresh ${name}`, async t => {
     const originalSource = 'export const state = "pending";\n';
-    const declarationText = fingerprint => `${JSON.stringify({ ...sources, sourceProjectionSha256: {
+    const declarationText = (entries, fingerprint) => `${JSON.stringify({ ...entries, sourceProjectionSha256: {
       [producer]: fingerprint,
     } })}\n`;
     const f = scopeRepository(t, {
-      baseFiles: { [producer]: originalSource, [declaration]: declarationText('old'),
+      baseFiles: { [producer]: originalSource, [declaration]: declarationText(baseSources, 'old'),
         ...(index && { [stateIndex]: '# States\n' }), ...(sibling && { [sibling]: 'old\n' }) },
       topicFiles: { [topicPath]: 'export const state = "complete";\n' },
     });
-    f.writeFiles({ [declaration]: malformed ? '{\n' : declarationText('new'),
+    f.writeFiles({ [declaration]: malformed ? '{\n' : declarationText(sources, 'new'),
+      ...(changeProducer && { [producer]: 'export const state = "settled";\n' }),
       ...(restore && { [producer]: originalSource }),
       ...(index && { [stateIndex]: '# States\n\nComplete\n' }),
       ...(sibling && { [sibling]: 'new\n' }) });
     f.git('commit', '-m', 'Refresh fixture state companions');
     const diagnostics = [];
     t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
+    const base = f.git('rev-parse', 'main');
+    const candidate = f.git('rev-parse', 'HEAD');
+    const unreadableRef = { base, candidate }[unreadable];
+    const readError = new Error('Fixture blob read failed');
     const check = () => validateRemediationScope({
       git: args => {
-        if (unreadable && args[0] === 'cat-file') throw new Error('Fixture blob read failed');
+        if (args[0] === 'cat-file' && args[2] === `${unreadableRef}:${declaration}`) throw readError;
         return f.git(...args);
       },
-      base: f.git('rev-parse', 'main'), originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD'),
+      base, originalHead: f.previousHead, candidate,
     });
-    if (refused.length) {
+    if (unreadable) {
+      await assert.rejects(check, { code: 'remediation-scope-unproven', cause: readError });
+      assert.deepEqual(diagnostics, []);
+    } else if (refused.length) {
       await assert.rejects(check, { code: 'remediation-scope-exceeded', followUps: refused });
       assert.deepEqual(diagnostics, []);
     } else {

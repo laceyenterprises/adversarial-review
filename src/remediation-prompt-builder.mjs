@@ -179,13 +179,14 @@ This PR has a settled Comment only verdict. Address or explicitly account for it
     LRQ_ID: replyContext.launchRequestId || '',
   }, { strict: true });
   const scopeHeading = /^## Remediation file scope[ \t]*$/mu;
-  const declarationScope = 'You may refresh a repository state-machine declaration (`state-machines.json`) and its generated document, for example to update a stale source fingerprint, when the PR changes a producer the declaration names and the publisher validates the refresh.';
+  const declarationScope = 'You may refresh an existing `state-machines.json`, for example to update a stale source fingerprint, when its base version names an in-scope producer that remains changed in the PR. The publisher can also admit the existing paired index at `docs/architecture/STATE-MACHINES.md`.';
   const hasScope = scopeHeading.test(interpolatedTemplate);
   const scopedTemplate = hasScope
     ? interpolatedTemplate.replace(scopeHeading, heading => `${heading}\n\n${declarationScope}`)
     : interpolatedTemplate;
   const scopePrefix = hasScope ? '' : `## Remediation file scope
 Change only files in the original base-to-head PR diff, exact paths a review finding names, and existing repository-paired change fragments or generated docs. This applies to tests, CI repair, documentation, and self-found defects. Leave other files untouched and record the path and proposed work in the reply's \`followUps[]\` list. If a reviewer finding explicitly asks for a spec / governance / runbook update and names its exact path, closing the drift IS the remediation.
+
 ${declarationScope}
 
 `;

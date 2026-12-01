@@ -2,11 +2,15 @@
 
 ## Summary
 
-Remediation can refresh an existing `state-machines.json` when the candidate
-declaration names a producer in the PR diff that already has scope. The paired
-state-machine index can follow the declaration. Unreadable or invalid JSON
-provides no companion evidence. The remediation and Hammer prompts explain
-when the publisher allows this refresh.
+Remediation can refresh an existing `state-machines.json` when the base
+declaration names an in-scope producer that remains changed in the PR diff.
+This admission covers the whole declaration, including lifecycle fields and
+source fingerprints. It can also cover the existing paired index
+`docs/architecture/STATE-MACHINES.md`. An owner document named by
+`documentationPath` needs independent scope. Invalid candidate JSON prevents
+companion admission. Invalid base JSON supplies no producer evidence. A Git
+blob read failure leaves scope unproven. The remediation and Hammer prompts
+name the paired index and explain when the publisher allows this refresh.
 
 ## Interface changes
 

@@ -73,13 +73,21 @@ const generatedPairs = new Map([
   ['projects/INDEX.md', /^projects\/(?!INDEX\.md$)/u],
 ]);
 
-async function readDeclarationProducers(git, candidate, path, directory) {
-  let declaration;
+async function readDeclaration(git, ref, path) {
+  let blob;
   try {
-    declaration = JSON.parse(await git(['cat-file', 'blob', `${candidate}:${path}`]));
-  } catch {
-    return null;
+    blob = await git(['cat-file', 'blob', `${ref}:${path}`]);
+  } catch (error) {
+    throw scopeUnproven(`Cannot read state-machine declaration ${path} at ${ref}`, error);
   }
+  try {
+    return JSON.parse(blob);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+}
+
+function declarationProducers(declaration, path, directory) {
   const producers = new Set();
   const pending = [declaration];
   while (pending.length) {
@@ -170,12 +178,12 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   for (const path of outsideDiff) {
     if (!/(?:^|\/)state-machines\.json$/u.test(path)) continue;
     declarations.set(path, null);
-    if (await regular(base, path) && await regular(candidate, path)) {
+    if (await regular(base, path) && await regular(candidate, path)
+      && await readDeclaration(git, candidate, path) !== undefined) {
       const directory = path.slice(0, path.lastIndexOf('/') + 1);
-      const producers = await readDeclarationProducers(git, candidate, path, directory);
-      if (producers) {
-        declarations.set(path, { directory, prProducers: [...producers].filter(input => candidatePrPaths.has(input)) });
-      }
+      // Only the base declaration can vouch for a PR producer.
+      const producers = declarationProducers(await readDeclaration(git, base, path), path, directory);
+      declarations.set(path, { directory, prProducers: [...producers].filter(input => candidatePrPaths.has(input)) });
     }
   }
   const generated = async (path, declarationAdmissions = admissions) => {

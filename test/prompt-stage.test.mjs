@@ -16,7 +16,7 @@ import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
 import { splitHammerPrompt } from '../src/hammer-procedure.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const declarationScope = /^## Remediation file scope\n[^#]*You may refresh a repository state-machine declaration \(`state-machines\.json`\) and its generated document, for example to update a stale source fingerprint, when the PR changes a producer the declaration names and the publisher validates the refresh\./mu;
+const declarationScope = /^## Remediation file scope(?=\n)[^#]*\n\nYou may refresh an existing `state-machines\.json`[^\n]*when its base version names an in-scope producer that remains changed in the PR\. The publisher can also admit the existing paired index at `docs\/architecture\/STATE-MACHINES\.md`\./mu;
 
 function readPrompt(...parts) {
   const prompt = readFileSync(join(ROOT, 'prompts', ...parts), 'utf8').trim();

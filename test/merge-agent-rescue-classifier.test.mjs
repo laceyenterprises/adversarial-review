@@ -44,11 +44,23 @@ test('rescue reports a parked companion on an open PR and preserves terminal dec
   const companionWait = { repo: 'example/component', branch: 'topic/component', prNumber: 8 };
   const input = { headSha: HEAD_SHA, prState: 'OPEN',
     companionHold: { status: 'waiting-on-companion', companionWait } };
-  const waiting = classify(input);
+  const shared = decision => ({ ...input, sharedNextAction: { decision: { head: HEAD_SHA, queue: { intent: 'dispatch' }, ...decision } } });
+  const waiting = classify(shared({ action: 'hammer', actor: 'hammer', reason: 'hammer-owned-head', row: 'R08-retry' }));
   assert.equal(waiting.decision, 'wait-closer');
   assert.equal(waiting.reason, 'waiting-on-companion');
   assert.equal(waiting.closureOwner.owner, 'closure-recovery');
   assert.deepEqual(waiting.companionWait, companionWait);
+
+  for (const [row, action, actor, reason, expected] of [
+    ['R14-findings', 'remediate', 'remediator', 'review-findings', 'remediation-eligible'],
+    ['R09-ci-red', 'hammer', 'hammer', 'ci-red-clean-verdict', 'hammer-eligible'],
+    ['R10-conflict', 'hammer', 'hammer', 'conflict-rebase', 'repair-in-place'],
+  ]) {
+    const actionable = classify(shared({ row, action, actor, reason }));
+    assert.equal(actionable.decision, expected);
+    assert.equal(actionable.reason, reason);
+    assert.deepEqual(actionable.companionWait, companionWait);
+  }
 
   const merged = classify({ ...input, prState: 'MERGED' });
   assert.equal(merged.decision, 'inconclusive');

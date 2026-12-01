@@ -47,6 +47,9 @@ record through the runtime owner before retrying, using the runbook's
 Preserve the corrupt bytes and every head's accounting; do not reset the file
 to bypass the hold. A new head requires its own
 ended-launch evidence. Matching unsafe custody evidence still holds its own head.
+When an ended unregistered stop cannot write its retry record for the live
+head, `retry-record-unwritable` holds admission and issues a separate
+deduplicated closure-wait notice.
 `closure-budget-escalation` reads `launches[].launchRequestId` across heads and
 refunds each open series charge whose launch is listed (CLOSERRETRYREFUND-01:
 per charge, not only when every charge is listed). It also records launches it

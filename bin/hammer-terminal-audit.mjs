@@ -9,8 +9,15 @@ if (!/^[a-z][a-z0-9:-]*$/.test(reason || '')) {
   process.stderr.write('usage: hammer-terminal-audit [--final] <reason-code> [head-sha [companion-wait-json]]\n');
   process.exitCode = 64;
 } else {
+  let companionWait;
+  if (companionJson !== undefined) {
+    try {
+      companionWait = JSON.parse(companionJson);
+    } catch {
+      process.stderr.write('HAM: invalid companion wait JSON. Recording the stop without companion metadata.\n');
+    }
+  }
   try {
-    const companionWait = companionJson === undefined ? undefined : JSON.parse(companionJson);
     const audit = recordHammerEarlyFailure(reason, { headSha, final, companionWait });
     if (!audit && !(reason === REPAIRABLE_CONFLICT && !final)) throw new Error('missing audit identity');
   } catch (error) {

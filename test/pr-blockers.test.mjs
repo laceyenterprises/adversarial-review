@@ -418,15 +418,22 @@ test('the read-only report names a missing companion across head changes until r
   const schema = JSON.parse(await readFile(new URL('../docs/pr-blockers.schema.json', import.meta.url), 'utf8'));
   validateSchema(report, schema);
   assert.equal(report.rows[0].headSha, head);
-  assert.equal(report.rows[0].nextAction, 'waiting-on-companion');
+  assert.equal(report.rows[0].nextAction, 'rereview-exact-head');
   assert.equal(report.rows[0].eligible, false);
   assert.deepEqual(report.rows[0].companionWait, companionWait);
-  assert.match(formatPrBlockers(report), /waiting-on-companion \/ example\/component branch topic\/component PR 8/);
+  assert.match(formatPrBlockers(report), /rereview-exact-head.*\(companion: example\/component branch topic\/component PR 8\)/);
   assert.equal(await readFile(file, 'utf8'), original);
+
+  const merge = row({ companionHold: hold });
+  assert.equal(merge.nextAction, 'waiting-on-companion');
+  assert.match(formatPrBlockers(makePrBlockersReport([merge], now)), /waiting-on-companion \/ example\/component branch topic\/component PR 8/);
+  const red = row({ companionHold: hold, pr: { ...pr, statusCheckRollup: [{ ...green, conclusion: 'FAILURE' }] } });
+  assert.equal(red.nextAction, 'ci-fix');
+  assert.deepEqual(red.companionWait, companionWait);
 
   await save({ ...hold, releasedAt: new Date(now).toISOString(), releasedBy: ['companion-merged'] });
   const released = await collectPrBlockers(collectorOptions({ root }));
-  assert.notEqual(released.rows[0].nextAction, 'waiting-on-companion');
+  assert.equal(released.rows[0].nextAction, 'rereview-exact-head');
   assert.equal(Object.hasOwn(released.rows[0], 'companionWait'), false);
 });
 

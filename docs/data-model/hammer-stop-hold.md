@@ -140,11 +140,15 @@ credits too; see [retry-cap accounting](hammer-retry-cap.md#companion-wait-credi
 `status: waiting-on-companion` while pending and `recordedAt` from the audit.
 It carries the known repository, branch and optional PR number in
 `companionWait`. If a later branch lookup identifies one PR, the receipt
-retains its number. `baseGitlinkSha` anchors pointer comparisons using the
-terminal audit value or the first verified observation for that submodule.
+retains its number. `companionWait.verifiedBaseGitlinkSha` anchors pointer
+comparisons at the watcher's first successful read of the matching submodule
+from the live superproject base. Existing holds without that field establish
+the anchor on their next successful read. A legacy gitlink release without a
+verified anchor is evaluated again.
 The open PR keeps the wait across head changes. A confirmed companion merge
 or a changed pointer releases the wait and records `companion-merged` or
-`companion-gitlink-changed` in `releasedBy`. The same stop's release is durable.
+`companion-gitlink-changed` in `releasedBy`. The same stop's verified release
+is durable. Missing-companion launches retain their retry charges.
 
 ## Operator approval release (APPROVALREARM-01)
 

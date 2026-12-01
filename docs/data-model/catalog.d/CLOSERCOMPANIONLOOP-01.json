@@ -9,7 +9,7 @@
       "schemaSurface": "src/ama/hammer-stop-hold.mjs",
       "relatedSchemaSurfaces": ["src/ama/companion-stop-wait.mjs"],
       "owner": "watcher closure recovery",
-      "missingCompanion": "The active per-head companion receipt carries status=waiting-on-companion, audit recordedAt, and the known dependency in companionWait. It follows changes to the open PR head and releases on companion-merged or companion-gitlink-changed."
+      "missingCompanion": "The active per-head companion receipt follows changes to the open PR head and records status=waiting-on-companion, audit recordedAt, the known dependency and companionWait.verifiedBaseGitlinkSha from the first successful watcher read. It releases on companion-merged or verified companion-gitlink-changed. Missing-companion launches retain retry charges."
     }
   ]
 }

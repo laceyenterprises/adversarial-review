@@ -89,6 +89,10 @@ closure recovery and the companion-merge/base-gitlink event. Mixed blockers
 retain their actual reason and ordinary accounting. See the
 [companion hold contract](hammer-stop-hold.md#companion-dependency-waits-companionfloat-01).
 
+A `companion-submodule-pr-missing` audit may carry known companion identity.
+The terminal CLI warns on malformed companion JSON and records the stop with
+no companion metadata. Legacy `baseGitlinkSha` values are audit evidence only.
+
 **Owner:** AMA merge authority
 **Store:** `$HQ_ROOT/dispatch/audit/adversarial-merge-authority/`
 **Source of truth:** `src/ama/audit.mjs`

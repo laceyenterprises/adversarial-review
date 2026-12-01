@@ -4,7 +4,7 @@ import { normalizeEffectiveReviewVerdict } from './kernel/verdict.mjs';
 import { summarizeExternalChecks } from './remediation-ci-regression.mjs';
 import { hammerProvenanceEdge } from './ama/hammer-head-validation.mjs';
 import { labelsContainDuplicateFamilyHold } from './duplicate-family-gate.mjs';
-import { missingCompanionReference, WAITING_ON_COMPANION } from './ama/companion-stop-wait.mjs';
+import { companionWaitOwnsAction, missingCompanionReference, WAITING_ON_COMPANION } from './ama/companion-stop-wait.mjs';
 
 // Diagnostic coverage is deliberately stricter than semantic review currency:
 // a carried review remains visibly attached to its original SHA.
@@ -117,7 +117,7 @@ export function buildPrBlocker({ repo, pr, review = null, comparison = null, com
       deadlineStatus: Number.isFinite(due) ? due <= now ? 'overdue' : 'within-deadline' : 'unknown' },
     conflicts, eligible,
     ...(waitingOnCompanion && { companionWait: missingCompanionReference(companionHold.companionWait) }),
-    nextAction: waitingOnCompanion ? WAITING_ON_COMPANION : reportAction(decision, { conflicts, eligible,
+    nextAction: waitingOnCompanion && companionWaitOwnsAction(decision) ? WAITING_ON_COMPANION : reportAction(decision, { conflicts, eligible,
       duplicate: duplicate && ['post-review', 'rebased-since-review'].includes(coverage.kind), now }),
     decision, errors,
   };
@@ -144,7 +144,8 @@ export function formatPrBlockers(report) {
       `${row.ci.failing.join(',') || '-'} / ${row.ci.pending} (${row.ci.conclusion || 'unknown'})`,
       `${row.closer.kind} / ${row.closer.ageMs === null ? '?' : `${(row.closer.ageMs / 60000).toFixed(0)}m`} / ${row.closer.deadlineStatus}`,
       row.eligible ? 'eligible' : '-',
-      `${row.nextAction} / ${row.nextAction === WAITING_ON_COMPANION ? dependency : row.decision.reason}`,
+      `${row.nextAction} / ${row.nextAction === WAITING_ON_COMPANION ? dependency : row.decision.reason}`
+        + (row.nextAction !== WAITING_ON_COMPANION && Object.hasOwn(row, 'companionWait') ? ` (companion: ${dependency})` : ''),
       row.decision.deadline?.at || '-',
       row.conflicts.state === 'complete' ? row.conflicts.files.map(file => `${file.path}${file.generated ? '(generated)' : ''}`).join(',') || '-'
         : row.conflicts.state, row.title]);

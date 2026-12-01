@@ -512,6 +512,15 @@ async function ownInconclusiveCloserRetry({ rootDir, hqRoot, repo, prNumber, hea
   } catch (error) {
     logger?.warn?.(`[ama-closer] inconclusive retry record failed for ${repo}#${prNumber}: ${error?.message || error}`);
     if (reason === UNREGISTERED_STOP_CODE && currentHeadSha === headSha) {
+      try {
+        await observeClosureWait({ rootDir, repo, prNumber, headSha, waitClass: 'retry-record-unwritable',
+          reason: 'Closer retry record could not be written. Restore write access before retrying this head.',
+          immediate: true, now: Date.parse(now),
+          pageImpl: message => deliverAlertImpl(message, { event: 'ama_closer.inconclusive_retry_record_unwritable',
+            payload: { repo, prNumber, headSha } }) });
+      } catch (noticeError) {
+        logger?.warn?.(`[ama-closer] retry-record-unwritable notice failed for ${repo}#${prNumber}: ${noticeError.message}`);
+      }
       return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
         needsOperator: true, reason: 'retry-record-unwritable' });
     }
@@ -6855,7 +6864,7 @@ async function maybeDispatchAmaCloserAttempt({
           }
           // An exit without a close never ran its close, so its re-arm is
           // refunded (bounded) instead of spending the series' real retry.
-          const retryRefund = exitedWithoutClose
+          const retryRefund = exitedWithoutClose && !dependencyRearmed
             && !(inconclusiveRefund?.refunded || inconclusiveRefund?.reason === 'already-refunded')
             && existingRecord.dispatchReason !== 'exhausted-final-hammer'
             && dispatchContext.dispatchReason !== 'exhausted-final-hammer'

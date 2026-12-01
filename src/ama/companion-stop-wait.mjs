@@ -6,6 +6,13 @@ import { COMPANION_PR_MISSING } from './hammer-stop-origin.mjs';
 
 export const COMPANION_WAIT_REASONS = new Set([COMPANION_PR_MISSING, 'companion-submodule-pr-unmerged', 'companion-float-pending', 'companion-submodule-float-pending']);
 export const WAITING_ON_COMPANION = 'waiting-on-companion';
+
+export function companionWaitOwnsAction(decision) {
+  if (decision.action === 'daemon-merge') return true;
+  return decision.action === 'hammer' && decision.queue?.intent === 'dispatch'
+    && !['R05-structural', 'R09-ci-red', 'R10-conflict', 'R14-findings'].includes(decision.row);
+}
+
 // Normal all-submodule float backstop (24h), plus one hour of scheduling margin.
 export const COMPANION_FLOAT_WAIT_MS = 25 * 60 * 60_000;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -60,8 +67,9 @@ async function readBaseGitlink(get, repo, baseSha, companion) {
   return link.sha;
 }
 
-async function probeMissingCompanion({ get, repo, baseSha, companion, stop }) {
-  const result = { ...companion, baseSha, state: 'missing' };
+async function probeMissingCompanion({ get, repo, baseSha, companion, stop, verifiedBaseGitlinkSha }) {
+  const result = { ...companion, baseSha, state: 'missing',
+    ...(verifiedBaseGitlinkSha && { verifiedBaseGitlinkSha }) };
   try {
     let pull;
     if (result.prNumber) pull = await get(`repos/${result.repo}/pulls/${result.prNumber}`);
@@ -90,7 +98,7 @@ async function probeMissingCompanion({ get, repo, baseSha, companion, stop }) {
       result.submodulePath = matching[0].submodulePath;
     }
     result.gitlinkSha = await readBaseGitlink(get, repo, baseSha, result);
-    result.baseGitlinkSha ||= result.gitlinkSha;
+    result.verifiedBaseGitlinkSha ||= result.gitlinkSha;
   } catch { result.evidenceUnreadable = true; }
   return result;
 }
@@ -129,7 +137,11 @@ export async function probeCompanionWait({ repo, prNumber, headSha, prMetadata, 
       [companion] = unique;
     }
   }
-  if (missing) return probeMissingCompanion({ get, repo, baseSha, companion, stop });
+  if (missing) {
+    delete companion.baseGitlinkSha;
+    return probeMissingCompanion({ get, repo, baseSha, companion, stop,
+      verifiedBaseGitlinkSha: prior?.companionWait?.verifiedBaseGitlinkSha });
+  }
   const pull = await get(`repos/${companion.repo}/pulls/${companion.prNumber}`);
   if (!pull.merged_at) {
     if (!['open', 'closed'].includes(pull.state)) throw new Error('companion state unavailable');
@@ -156,8 +168,9 @@ export function refundCompanionWaits(rootDir, identity, stop, now) {
       .every(value => Number.isSafeInteger(value) && value >= 0)) return false;
     let changed = false;
     for (const item of stop.refundStops || []) {
-      if (!item.companionOnly || !item.launchRequestId) continue;
-      if (stop.refundStops.some(other => other.launchRequestId === item.launchRequestId && !other.companionOnly)) continue;
+      if (!item.companionOnly || item.predicate === COMPANION_PR_MISSING || !item.launchRequestId) continue;
+      if (stop.refundStops.some(other => other.launchRequestId === item.launchRequestId
+        && (!other.companionOnly || other.predicate === COMPANION_PR_MISSING))) continue;
       const charge = Object.values(ledger.dispatchCharges || {}).find(value => value.launchRequestId === item.launchRequestId
         && value.headSha === item.headSha && value.jobKey === item.auditHead);
       if (!charge || charge.companionWaitRefund) continue;
@@ -191,7 +204,8 @@ export async function evaluateCompanionWait({ rootDir, repo, prNumber, headSha, 
   execFileImpl, deliverAlertImpl, logger, now, persist, pageEvent, pagedInProcess }) {
   const sameStop = prior?.stopKey === stop.stopKey;
   const missing = stop.predicate === COMPANION_PR_MISSING;
-  if (missing && sameStop && prior.releasedAt) {
+  if (missing && sameStop && prior.releasedAt
+    && (prior.releasedBy?.includes('companion-merged') || prior.companionWait?.verifiedBaseGitlinkSha)) {
     return { action: 'release', hammerStop: { ...stop, companionWait: prior.companionWait }, changed: prior.releasedBy };
   }
   const reference = missing ? missingCompanionReference : companionReference;
@@ -223,8 +237,8 @@ export async function evaluateCompanionWait({ rootDir, repo, prNumber, headSha, 
     entry.probeError = 'companion evidence unreadable';
   }
   const wait = entry.companionWait;
-  // Credit only exactly identified charges for pure companion stops. An
-  // unreadable ledger remains charged; never synthesize a retry allowance.
+  // Credit only identified float waits. Missing-companion launches can be
+  // re-armed by pointer movement, so they retain their charges.
   try { refundCompanionWaits(rootDir, { repo, prNumber }, stop, now); }
   catch { logger?.warn?.('companion wait refund unavailable; existing charges retained'); }
   const events = { ...(entry.events || {}) };
@@ -247,8 +261,8 @@ export async function evaluateCompanionWait({ rootDir, repo, prNumber, headSha, 
       ...(wait?.mergeCommit ? { commit: wait.mergeCommit } : {}), changed: 'companion-floated' }];
   entry = createHoldRecord({ ...entry, holdType: 'hammer-stop', repo, prNumber, headSha,
     reason: stop.predicate, deadline: entry.waitUntil, onDeadline: pageEvent, awaits });
-  const gitlinkChanged = missing && !entry.probeError && wait?.gitlinkSha && wait?.baseGitlinkSha
-    && wait.gitlinkSha.toLowerCase() !== wait.baseGitlinkSha.toLowerCase();
+  const gitlinkChanged = missing && !entry.probeError && wait?.gitlinkSha && wait?.verifiedBaseGitlinkSha
+    && wait.gitlinkSha.toLowerCase() !== wait.verifiedBaseGitlinkSha.toLowerCase();
   const evaluation = evaluateHoldRecord(entry, { now, namespace: rootDir, companionWait: wait,
     evidenceUnreadable: Boolean(entry.probeError), events: { 'companion-gitlink-changed': Boolean(gitlinkChanged) } });
   if (evaluation.action === 'release') {

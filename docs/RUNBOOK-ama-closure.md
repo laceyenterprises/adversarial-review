@@ -5498,12 +5498,14 @@ before applying the companion fence, accepting both `open` and `OPEN`.
 A missing companion PR is a world stop. `waiting-on-companion` identifies the
 known repository, branch and any PR number. The watcher can discover a PR from
 the recorded branch and waits for its merge or movement of the corresponding
-superproject base pointer. The pointer comparison is scoped to that submodule.
+superproject base pointer from its first verified read of that submodule.
+Missing-companion launches retain their retry charges.
 For the closure-sweep and rescue view in this repository, run
 `npm run pr-blockers -- --repo example/project`. The report reads the active
-watcher hold and shows `waiting-on-companion` with the known coordinates.
-The JSON report carries those coordinates in `companionWait`. The rescue
-classifier uses `wait-closer` with reason `waiting-on-companion`.
+watcher hold and shows `waiting-on-companion` when the next action is held
+closer or merge admission. The rescue classifier then uses `wait-closer` with
+the same reason. When another action applies, both preserve it and carry the
+known dependency in `companionWait`.
 
 HOLDGATEVERSION-01 records the loaded review-service commit (or packaged
 version) and optional predicate version on deterministic refusal holds. A new
@@ -7198,6 +7200,9 @@ its reason detail and overload evidence carry forward to the park attempt.
 If an ended inconclusive launch's retry record is unreadable, the watcher logs
 `retry-record-unreadable`, keeps the record, and pauses that head's retry with
 one operator notice. Restore a validated copy before resuming that retry.
+An ended unregistered stop whose record cannot be written pauses admission
+with `retry-record-unwritable` and a separate once-per-head notice. Restore
+the watcher's write access to the retry record directory to resume pacing.
 
 #### Automatic retry of a retained bundle
 

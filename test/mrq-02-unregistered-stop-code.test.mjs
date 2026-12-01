@@ -5,6 +5,7 @@
 // Synthetic fixtures only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -160,6 +161,22 @@ test('a terminal missing-companion stop records a world dependency and its known
   assert.deepEqual(attempt.companionWait, companionWait);
   assert.equal(attempt.continuation, undefined);
   assert.equal(alerts.length, 0);
+});
+
+test('malformed companion JSON still records the terminal world stop', t => {
+  const root = scratch(t);
+  const result = spawnSync(process.execPath, ['bin/hammer-terminal-audit.mjs', '--final',
+    'companion-submodule-pr-missing', HEAD, '{"repo":'], {
+    env: { ...process.env, ...auditEnv(root) }, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /invalid companion wait JSON/);
+  const attempt = readAmaAuditEntry(root, REPO, PR, HEAD).attempts.at(-1);
+  assert.equal(attempt.reason, 'companion-submodule-pr-missing');
+  assert.equal(attempt.stopOrigin, 'world');
+  assert.equal(attempt.outcome, 'failed-without-merge');
+  assert.equal(attempt.companionWait, undefined);
 });
 
 test('the re-drive continuation is bound to the head and omitted for in-run retries', () => {

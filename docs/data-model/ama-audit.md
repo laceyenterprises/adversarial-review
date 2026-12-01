@@ -21,6 +21,11 @@ A retryable hammer deferral carries optional `attempts[].continuation`
 `lease=fresh`): the durable continuation the watcher owns. Readers also accept
 `kind=park` with a non-empty `owner` and `operatorAction`.
 
+`companion-submodule-pr-missing` is a world stop. Its optional
+`attempts[].companionWait` records the known companion `repo`, `branch`, and,
+when available, numeric `prNumber`, `submodulePath` and `baseGitlinkSha`. The
+last field records the submodule pointer at the observed superproject base.
+
 HAMWRITERREFUND-01 adds optional `attempts[].mergeWriter` on
 `hammer-gh-pr-merge` attempts. `merge-writer-intent` records the exact
 `validatedHead`, `baseRef`, `baseSha` and the initial `phase: review-proof`

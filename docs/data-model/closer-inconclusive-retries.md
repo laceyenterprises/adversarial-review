@@ -63,6 +63,10 @@ with clean matching-target source and confirmed cleanup resume ordinary per-head
 backoff and once-only notification. Corrupt retry files remain preserved for
 recovery; admission holds only heads with matching unsafe custody evidence.
 
+Ended, audited `unregistered-stop-code` deferrals also write this receipt.
+Their `nextAttemptAt` uses the configured exponential delay starting at the
+first attempt. `surfaceAfterAttempts` still controls the once-per-head notice.
+
 `reviewServiceRevision` (optional, CLOSERRETRYREFUND-01) is the service revision
 that recorded the entry's latest launch. When the running revision differs, the
 dispatch gate releases that head's backoff once. Entries written before this

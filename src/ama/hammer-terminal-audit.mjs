@@ -5,8 +5,9 @@ import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt } from './hammer-pha
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../atomic-write.mjs';
-import { UNREGISTERED_STOP_CODE, closerFaultRecovery, hammerStopOrigin, registeredHammerStopOrigin,
+import { COMPANION_PR_MISSING, UNREGISTERED_STOP_CODE, closerFaultRecovery, hammerStopOrigin, registeredHammerStopOrigin,
 } from './hammer-stop-origin.mjs';
+import { missingCompanionReference } from './companion-stop-wait.mjs';
 import { readLaunchWorldRefusal } from './closer-head-pin.mjs';
 import { SOCKET_PATH_HARNESS_FAULT } from '../harness-fault.mjs';
 import { HAMMER_WRITER_HOLD } from './hammer-writer-hold.mjs';
@@ -56,7 +57,7 @@ export class RepairableConflictError extends Error {
 // Reasons are fixed codes, never transport output (which can contain secrets).
 // The terminal-stop progress receipt is written only when the caller declares
 // the run's final exit; helper failures the closer may still retry write none.
-export function recordHammerEarlyFailure(reason, { env = process.env, headSha, final = false, overloadEvidence } = {}) {
+export function recordHammerEarlyFailure(reason, { env = process.env, headSha, final = false, overloadEvidence, companionWait } = {}) {
   if (!/^[a-z][a-z0-9:-]*$/.test(reason || '')) throw new TypeError('invalid hammer failure reason');
   // A later controller step must not terminalize with its previous phase's
   // success. The procedure exports a step identity before non-phase commands.
@@ -117,6 +118,7 @@ export function recordHammerEarlyFailure(reason, { env = process.env, headSha, f
     return null;
   }
   const launchRequestId = env.HQ_LAUNCH_REQUEST_ID || null;
+  const companion = reason === COMPANION_PR_MISSING ? missingCompanionReference(companionWait) : null;
   let existing = readAmaAuditEntry(identity.hqRoot, identity.repo, identity.prNumber, identity.headSha);
   let prior = existing?.attempts?.findLast(attempt =>
     (launchRequestId ? attempt.launchRequestId === launchRequestId
@@ -141,7 +143,8 @@ export function recordHammerEarlyFailure(reason, { env = process.env, headSha, f
   // A later authoritative fence overrides an observation failure. Generic
   // wrapper exits still preserve the phase's original failure receipt.
   const authoritativeFence = origin === 'world';
-  if (prior && !(authoritativeFence && prior.outcome === 'deferred'
+  const companionEvidenceAdded = companion && prior?.reason === reason && !prior.companionWait;
+  if (prior && !companionEvidenceAdded && !(authoritativeFence && prior.outcome === 'deferred'
     && HAMMER_RETRYABLE_READ_OUTCOMES.has(prior.reason))) {
     if (final === true && prior.outcome === 'failed-without-merge') {
       // Audit dedupe preserves the earlier observation; the run's final
@@ -161,6 +164,7 @@ export function recordHammerEarlyFailure(reason, { env = process.env, headSha, f
     attempt: hammerPhaseAttempt({ outcome: 'failed-without-merge', reason, stopOrigin: origin, launchRequestId,
       ...(originalReason !== reason ? { reasonDetail: originalReason } : {}),
       ...(unregistered ? { originalReason } : {}),
+      ...(companion ? { companionWait: companion } : {}),
       ...(continuation ? { continuation } : {}),
       attemptPhase: 'hammer-early-exit', ...(overloadEvidence ? { overloadEvidence } : {}) },
     { headSha: identity.headSha }),

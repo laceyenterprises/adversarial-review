@@ -5495,6 +5495,11 @@ forwards its optional `deliverAlertImpl` to companion escalation; omitted handle
 use the production alert deliverer. PR state is normalized from `candidate.prState`
 before applying the companion fence, accepting both `open` and `OPEN`.
 
+A missing companion PR is a world stop. `waiting-on-companion` identifies the
+known repository, branch and any PR number. The watcher can discover a PR from
+the recorded branch and waits for its merge or movement of the corresponding
+superproject base pointer. The pointer comparison is scoped to that submodule.
+
 HOLDGATEVERSION-01 records the loaded review-service commit (or packaged
 version) and optional predicate version on deterministic refusal holds. A new
 nonempty revision releases with `gate-revision-change`, including in skipped
@@ -7340,6 +7345,10 @@ class. An inconclusive outcome:
 Attempts below N retry on the next pass. From attempt N the delay doubles from
 the base up to the max, and one notice goes through the existing closure-wait
 page (`class=closer-inconclusive`, event `ama_closer.inconclusive_retry_surfaced`).
+An audited `unregistered-stop-code` enters this same owner from the ended
+infrastructure read-abort path. It waits from attempt one, doubling from five
+minutes to a maximum of sixty minutes by default. The notice still goes out at
+the configured attempt threshold.
 The record keeps the PR owned with its deadline. The former
 `closer-self-error-budget-exhausted` park is gone. When a correction-required
 closer fault ends the run before correction, its diagnostic last-phase receipt

@@ -15,6 +15,7 @@ import { readClosureNextAction } from './closure-next-action.mjs';
 import { deriveNextActionSnapshot, nextAction } from '../pr-next-action.mjs';
 import { readLaunchRequestStatusFromLedgerAsync } from '../session-ledger-read-adapter.mjs';
 import { launchRequestOwned } from './launch-request-status.mjs';
+import { WAITING_ON_COMPANION } from './companion-stop-wait.mjs';
 
 // Physical refusals are explicit evidence, never a reason-string allowlist.
 export function isSafetyRecoveryHold(result) {
@@ -99,6 +100,7 @@ async function recoverAmaAutomationLocked({
   // The companion hold owns its event polling and once-only escalation. Do
   // not start the generic stalled-recovery timer or spend a recovery attempt.
   if (result?.reason === 'hammer-stop-awaiting-companion') return waiting('companion');
+  if (result?.reason === WAITING_ON_COMPANION) return waiting(WAITING_ON_COMPANION);
   const ordinaryWait = value => Boolean(value?.nextAction && (value.nextAction.queue?.intent !== 'dispatch'
     || value.nextAction.queue?.deferredBy));
   async function exhausted(refusalKey = null, detail = null) {

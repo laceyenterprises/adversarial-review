@@ -629,7 +629,15 @@ gates. A permanent history failure ends the run with its classified reason.
    submodule main. Rebase or validate the superproject against floated main,
    rerun checks green, then merge. Never merge with the fix unmerged or create
    a pointer-bump PR: it races auto-float and may pin an orphaned pre-squash SHA.
-   For pure dependency stops, audit `companion-submodule-pr-unmerged` (or
+   If a required companion fix has no PR yet, finish with
+   `hammer-terminal-audit.mjs --final companion-submodule-pr-missing <head-sha> '<companion-wait-json>'`.
+   Pass a JSON object with the companion `repo` (owner/name) and the known
+   fields `branch`, numeric `prNumber`, `submodulePath`, and `baseGitlinkSha`.
+   The last field is the gitlink at the observed superproject base. Use the
+   evidence already available from the work. Pass the same arguments on the
+   initial audit before the closing status, omitting `--final`. The watcher
+   waits for the companion PR to merge or that base gitlink to move.
+   For other pure dependency stops, audit `companion-submodule-pr-unmerged` (or
    `companion-float-pending` after merge) with actual
    `companionWait: { repo, prNumber, submodulePath, mergeCommit }`; set
    `mergeCommit` null until merged, then GitHub's merge commit, never PR head.

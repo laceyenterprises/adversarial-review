@@ -1,6 +1,7 @@
 // INCONCLUSIVERETRY-01b: closer infrastructure failures become owned retries
 // and never spend the closer budget. Synthetic fixtures only.
 import './helpers/dispatch-read-fixture.mjs';
+import './helpers/rate-limit-state-isolation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,6 +15,7 @@ import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
 import { beginReviewerPass, completeReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { recordHammerProgress } from '../src/ama/hammer-progress.mjs';
+import { COMPANION_PR_MISSING, UNREGISTERED_STOP_CODE } from '../src/ama/hammer-stop-origin.mjs';
 import { runHammerController } from '../src/ama/hammer-controller.mjs';
 import { continueDeferredSourceCustody, deferredSourceNeedsOperator, findDeferredSourceHold,
   readDeferredSourceHold, readDeferredSourceRedrive, reserveDeferredSourceRedrive,
@@ -189,6 +191,90 @@ function harness(root, lastPhase, endedStatus = 'failed') {
 }
 
 const minutes = n => new Date(Date.parse('2026-11-01T00:00:00Z') + n * 60_000).toISOString();
+
+test('the ended read-deferral path paces unknown stops starting at five minutes and surfaces once', async t => {
+  const root = scratch(t);
+  const { state, deps, endCurrent, identity } = harness(root, null, 'succeeded');
+  const run = at => {
+    const args = dispatchArgs(root, minutes(at));
+    args.cfg.closerInconclusiveRetry = { surfaceAfterAttempts: 2 };
+    return maybeDispatchAmaCloser({ ...args, ...deps });
+  };
+  const surfaced = () => state.alerts.filter(alert => alert.options?.event === 'ama_closer.inconclusive_retry_surfaced');
+  let at = 0;
+  assert.equal((await run(at)).dispatched, true);
+  for (const [index, delay] of [5, 10, 20, 40, 60, 60].entries()) {
+    endCurrent();
+    recordHammerEarlyFailure('synthetic-unregistered-deferral', { final: true, env: {
+      HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
+      HAM_TARGET_REMEDIATION_SHA: HEAD, HQ_LAUNCH_REQUEST_ID: state.ended,
+    } });
+    at += 15;
+    const result = await run(at);
+    assert.equal(result.reason, 'closer-inconclusive-retry-backoff', JSON.stringify(result));
+    assert.equal(result.retryAfterMs, delay * 60_000);
+    const retry = readCloserInconclusiveRetries(root, identity).heads[HEAD];
+    assert.equal(retry.reason, UNREGISTERED_STOP_CODE);
+    assert.equal(retry.attempt, index + 1);
+    assert.equal(retry.nextAttemptAt, minutes(at + delay));
+    assert.equal(surfaced().length, index === 0 ? 0 : 1);
+    assert.equal((await run(at + delay - 1)).reason, 'closer-inconclusive-retry-backoff');
+    assert.equal(state.launches, index + 1);
+    at += delay;
+    assert.equal((await run(at)).dispatched, true);
+  }
+});
+
+for (const wake of ['merge', 'gitlink']) test(`a missing companion holds closer admission until ${wake} and admits one successor`, async t => {
+  const root = scratch(t);
+  const { state, deps, endCurrent, identity } = harness(root, COMPANION_PR_MISSING, 'succeeded');
+  const companion = { repo: 'synthetic/component', branch: 'topic/component', submodulePath: 'deps/component',
+    baseGitlinkSha: 'a'.repeat(40) };
+  let pull = null;
+  let gitlink = companion.baseGitlinkSha;
+  const calls = [];
+  const ordinaryExec = deps.execFileImpl;
+  deps.execFileImpl = async (cmd, argv, options) => {
+    if (cmd === 'gh' && argv[0] === 'api') {
+      calls.push(argv[1]);
+      if (argv[1] === 'repos/synthetic/component/pulls?head=synthetic%3Atopic%2Fcomponent&state=all') {
+        return { stdout: JSON.stringify(pull ? [pull] : []) };
+      }
+      if (argv[1] === 'repos/synthetic/component/pulls/8') return { stdout: JSON.stringify(pull) };
+      if (argv[1].startsWith('repos/synthetic/repo/contents/deps/component?')) {
+        return { stdout: JSON.stringify({ sha: gitlink, submodule_git_url: 'https://github.com/synthetic/component.git' }) };
+      }
+    }
+    return ordinaryExec(cmd, argv, options);
+  };
+  const run = at => maybeDispatchAmaCloser({ ...dispatchArgs(root, minutes(at), { prMetadata: { baseSha: OTHER } }), ...deps });
+  assert.equal((await run(0)).dispatched, true);
+  endCurrent();
+  recordHammerEarlyFailure(COMPANION_PR_MISSING, { companionWait: companion, final: true, env: {
+    HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
+    HAM_TARGET_REMEDIATION_SHA: HEAD, HQ_LAUNCH_REQUEST_ID: state.ended, HQ_WORKER_RUN_ID: `wrun_synthetic-${state.launches}`,
+  } });
+  const held = await run(15);
+  assert.equal(held.reason, 'waiting-on-companion');
+  assert.equal(held.hammerStop.companionWait.branch, companion.branch);
+  assert.equal(held.hammerStop.companionWait.repo, companion.repo);
+  pull = { number: 8, state: 'open', head: { ref: companion.branch, repo: { full_name: companion.repo } } };
+  assert.equal((await run(20)).reason, 'waiting-on-companion');
+  assert.equal((await run(25)).hammerStop.companionWait.prNumber, 8, JSON.stringify(calls));
+  assert.equal(state.launches, 1);
+  const advanced = dispatchArgs(root, minutes(26), { prMetadata: { headSha: OTHER, baseSha: OTHER },
+    reviewState: { headSha: OTHER } });
+  advanced.dispatchContext.reviewedSha = OTHER;
+  assert.equal((await maybeDispatchAmaCloser({ ...advanced, ...deps })).reason, 'waiting-on-companion');
+  assert.equal(state.launches, 1);
+  if (wake === 'merge') pull = { ...pull, state: 'closed', merged_at: minutes(27) };
+  else gitlink = OTHER;
+  const released = await run(30);
+  assert.equal(released.dispatched, true, JSON.stringify(released));
+  assert.equal(readAmaCloserDispatchRecord(root, identity).launchRequestId, 'lrq_synthetic-2');
+  await run(35);
+  assert.equal(state.launches, 2);
+});
 
 function recordControlledDeferral(root, launchRequestId, { reason = 'absolute-timeout', reasonDetail, overloadEvidence } = {}) {
   const env = { HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),

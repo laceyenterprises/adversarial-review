@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "hammer-stop-hold",
+      "title": "Hammer Stop Holds",
+      "path": "docs/data-model/hammer-stop-hold.md",
+      "store": "data/follow-up-jobs/hammer-stop-hold/<repo>-pr-<n>.json",
+      "schemaSurface": "src/ama/hammer-stop-hold.mjs",
+      "relatedSchemaSurfaces": ["src/ama/companion-stop-wait.mjs"],
+      "owner": "watcher closure recovery",
+      "missingCompanion": "The active per-head companion receipt carries status=waiting-on-companion, audit recordedAt, and the known dependency in companionWait. It follows changes to the open PR head and releases on companion-merged or companion-gitlink-changed."
+    }
+  ]
+}

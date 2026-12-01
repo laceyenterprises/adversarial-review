@@ -146,6 +146,22 @@ test('world and closer codes keep their origins and terminal audits', t => {
   assert.equal(closer.continuation.kind, 'redrive');
 });
 
+test('a terminal missing-companion stop records a world dependency and its known identity', t => {
+  const root = scratch(t);
+  const alerts = captureAlerts(t);
+  const reason = 'companion-submodule-pr-missing';
+  const companionWait = { repo: 'synthetic/component', branch: 'topic/component', prNumber: 8 };
+  recordHammerEarlyFailure(reason, { env: auditEnv(root) });
+  recordHammerEarlyFailure(reason, { env: auditEnv(root), final: true, companionWait });
+  const attempt = readAmaAuditEntry(root, REPO, PR, HEAD).attempts.at(-1);
+  assert.equal(registeredHammerStopOrigin(reason), 'world');
+  assert.equal(attempt.stopOrigin, 'world');
+  assert.equal(attempt.outcome, 'failed-without-merge');
+  assert.deepEqual(attempt.companionWait, companionWait);
+  assert.equal(attempt.continuation, undefined);
+  assert.equal(alerts.length, 0);
+});
+
 test('the re-drive continuation is bound to the head and omitted for in-run retries', () => {
   const now = '2026-10-12T01:00:00.000Z';
   assert.deepEqual(hammerPhaseAttempt({ outcome: 'failed-without-merge', reason: 'legacy-writer-timeout' },

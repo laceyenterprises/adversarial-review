@@ -1323,6 +1323,14 @@ caps. Closed-unmerged companions or a missing float after the 24-hour backstop
 plus one-hour margin escalate once, naming the dependency and automated owner.
 See the hold-store companion contract for fields, migration and offline fixtures.
 
+For `companion-submodule-pr-missing`, the watcher exposes
+`waiting-on-companion` with the known dependency. A companion merge or movement
+of its base gitlink releases ordinary closer admission. The offline
+`inconclusiveretry-01b` fixture verifies one successor after either event and
+backoff from five to sixty minutes for repeated unregistered stops, with a
+single notice at the configured threshold. After normal deployment, observe
+natural wait and release receipts and the next ordinary closer launch.
+
 Packaging stops and deferrals retain earlier deterministic hammer refusals until
 success. Packaging-only audit history also reasserts an unreleased persisted
 refusal before all dispatch routes, including ownerless recovery, without state

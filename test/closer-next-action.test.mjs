@@ -635,6 +635,21 @@ test('COMPANIONFLOAT-01 orchestration forwards the injected companion escalation
   assert.deepEqual(f.effects, []);
 });
 
+test('closure inspection reports a missing companion by name and skips dispatch', async t => {
+  const f = closureFixture(t);
+  const companionWait = { repo: 'synthetic/component', branch: 'topic/component' };
+  const stop = { predicate: 'companion-submodule-pr-missing', headSha: HEAD, companionWait };
+  f.args.readHammerStopForHeadImpl = () => stop;
+  f.args.evaluateHammerStopHoldImpl = async () => ({
+    action: 'hold', hammerStop: { ...stop, status: 'waiting-on-companion', owner: 'closure-recovery' },
+  });
+  const result = await maybeDispatchAmaClosureFor(f.args);
+  assert.equal(result.reason, 'waiting-on-companion');
+  assert.deepEqual(result.hammerStop.companionWait, companionWait);
+  assert.equal(result.dispatched, false);
+  assert.deepEqual(f.effects, []);
+});
+
 test('orchestration routes one shared hammer decision despite overdue reports', async t => {
   const f = closureFixture(t);
   const result = await maybeDispatchAmaClosureFor(f.args);

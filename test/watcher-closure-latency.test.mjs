@@ -8,7 +8,7 @@ import * as gateModules from '../src/adversarial-gate-status.mjs';
 import * as controlModules from '../src/adapters/operator/github-pr-label-controls/index.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -666,75 +666,22 @@ test('synthetic posted-review pass pins GitHub and database read counts per step
   assert.equal(candidate.database.count, 0);
   assert.equal(closure.runs, 3);
   assert.equal(closure.github['rest:reviews-page'].count, 6, 'two live pages per PR still read');
-  // Each additive migration adds one sentinel read per schema initialization.
-  // Pin those reads separately so the existing non-migration budget stays fixed.
-  const findingMigrationChecks = closure.database.migrationChecks['20261021_review_findings.sql'];
-  const queueMigrationChecks = closure.database.migrationChecks['20261023_finalization_queue.sql'];
-  const handoffMigrationChecks = closure.database.migrationChecks['20261024_finalization_queue_handoff.sql'];
-  const backlogMigrationChecks = closure.database.migrationChecks['20261024_findings_backlog.sql'];
-  const admissionMigrationChecks = closure.database.migrationChecks['20261025_finalization_queue_admission.sql'];
-  const checksMigrationChecks = closure.database.migrationChecks['20261026_finalization_queue_checks.sql'];
-  const mergeMigrationChecks = closure.database.migrationChecks['20261027_finalization_queue_merge.sql'];
-  const routingMigrationChecks = closure.database.migrationChecks['20261029_finalization_queue_routing.sql'];
-  const shadowMigrationChecks = closure.database.migrationChecks['20261028_finalization_queue_shadow.sql'];
-  const simplicityMigrationChecks = closure.database.migrationChecks['20261024_simplicity_batch.sql'];
-  const noteLifecycleMigrationChecks = closure.database.migrationChecks['20261024_simplicity_batch_lifecycle.sql'];
-  const drainMigrationChecks = closure.database.migrationChecks['20261030_findings_batch_drain.sql'];
-  const requeueMigrationChecks = closure.database.migrationChecks['20261107_findings_batch_requeue.sql'];
-  const gradeMigrationChecks = closure.database.migrationChecks['20261108_review_finding_grades.sql'];
-  const manifestMigrationChecks = closure.database.migrationChecks['20261108_findings_batch_manifest.sql'];
-  const selectionScopeMigrationChecks = closure.database.migrationChecks['20261108_findings_selection_scope.sql'];
-  const dispatchAttemptsMigrationChecks = closure.database.migrationChecks['20261109_findings_batch_dispatch_attempts.sql'];
-  const gsrMigrationChecks = closure.database.migrationChecks['20261109_finalization_queue_gsr.sql'];
-  const historicalProjectionMigrationChecks = closure.database.migrationChecks['20261112_historical_projection.sql'];
-  const shadowPatternsMigrationChecks = closure.database.migrationChecks['20261113_finalization_shadow_patterns.sql'];
-  const decisionPublicationMigrationChecks = closure.database.migrationChecks['20261114_findings_decision_publication.sql'];
-  const rateIndexMigrationChecks = closure.database.migrationChecks['20261120_findings_rate_indexes.sql'];
-  const batchHoldMigrationChecks = closure.database.migrationChecks['20261122_findings_batch_hold.sql'];
-  const dispatchRecoveryMigration = '20261130_findings_batch_dispatch_recovery.sql';
-  const dispatchRecoveryChecks = closure.database.migrationChecks[dispatchRecoveryMigration] ?? 0;
-  const hasDispatchRecoveryMigration = existsSync(new URL(`../migrations/${dispatchRecoveryMigration}`, import.meta.url));
-  const closureWaitMigrationChecks = closure.database.migrationChecks['waits_by_class.last_paged'];
-  const intentContextMigrationChecks = closure.database.migrationChecks['explicit_review_intents.context_json'];
-  const bootstrapChecks = closure.database.migrationChecks['review-state.bootstrap'];
-  const identityCommitChecks = closure.database.migrationChecks['repository-identity.commit-check'];
-  assert.equal(findingMigrationChecks, 6);
-  assert.equal(queueMigrationChecks, 6);
-  assert.equal(handoffMigrationChecks, 6);
-  assert.equal(backlogMigrationChecks, 6);
-  assert.equal(admissionMigrationChecks, 6);
-  assert.equal(checksMigrationChecks, 6);
-  assert.equal(mergeMigrationChecks, 6);
-  assert.equal(shadowMigrationChecks, 6);
-  assert.equal(routingMigrationChecks, 6);
-  assert.equal(simplicityMigrationChecks, 6);
-  assert.equal(noteLifecycleMigrationChecks, 6);
-  assert.equal(drainMigrationChecks, 6);
-  assert.equal(requeueMigrationChecks, 6);
-  assert.equal(gradeMigrationChecks, 6);
-  assert.equal(manifestMigrationChecks, 6);
-  assert.equal(selectionScopeMigrationChecks, 6);
-  assert.equal(dispatchAttemptsMigrationChecks, 6);
-  assert.equal(gsrMigrationChecks, 6);
-  assert.equal(historicalProjectionMigrationChecks, 6);
-  assert.equal(shadowPatternsMigrationChecks, 6);
-  assert.equal(decisionPublicationMigrationChecks, 6);
-  assert.equal(rateIndexMigrationChecks, 6);
-  assert.equal(batchHoldMigrationChecks, 6);
-  assert.equal(dispatchRecoveryChecks, hasDispatchRecoveryMigration ? 6 : 0);
-  assert.equal(closureWaitMigrationChecks, 6, 'two reminder-column schema probes per PR');
-  assert.equal(intentContextMigrationChecks, 6, 'two intent context column probes per PR');
-  assert.equal(bootstrapChecks, 6, 'one empty-schema check per review-state initialization');
-  assert.equal(identityCommitChecks, 6, 'one committed identity-schema check per initialization');
-  assert.equal(closure.database.count - findingMigrationChecks - queueMigrationChecks - handoffMigrationChecks - backlogMigrationChecks
-    - admissionMigrationChecks - checksMigrationChecks - mergeMigrationChecks - shadowMigrationChecks - routingMigrationChecks
-    - simplicityMigrationChecks - noteLifecycleMigrationChecks - drainMigrationChecks - requeueMigrationChecks - gradeMigrationChecks
-    - manifestMigrationChecks - selectionScopeMigrationChecks - dispatchAttemptsMigrationChecks - gsrMigrationChecks
-    - historicalProjectionMigrationChecks - shadowPatternsMigrationChecks - decisionPublicationMigrationChecks
-    - rateIndexMigrationChecks - batchHoldMigrationChecks - dispatchRecoveryChecks
-    - closureWaitMigrationChecks - intentContextMigrationChecks
-    - bootstrapChecks - identityCommitChecks, 120,
-    'each PR adds one reversal receipt lookup and its legacy table probe to the existing closure reads');
+  // Schema initialization runs twice per PR. Each pass checks every SQL
+  // migration once and performs four independent schema probes.
+  const probesPerMigration = 2 * closure.runs;
+  const migrationFiles = readdirSync(new URL('../migrations/', import.meta.url))
+    .filter(name => name.endsWith('.sql')).sort();
+  const migrationChecks = closure.database.migrationChecks;
+  assert.deepEqual(Object.keys(migrationChecks).filter(name => name.endsWith('.sql')).sort(), migrationFiles);
+  for (const name of migrationFiles) {
+    assert.equal(migrationChecks[name], probesPerMigration, `${name} per-schema probe count`);
+  }
+  for (const name of ['waits_by_class.last_paged', 'explicit_review_intents.context_json',
+    'review-state.bootstrap', 'repository-identity.commit-check']) {
+    assert.equal(migrationChecks[name], probesPerMigration, `${name} per-schema probe count`);
+  }
+  const startupReads = probesPerMigration * (migrationFiles.length + 4);
+  assert.equal(closure.database.count - startupReads, 48, 'steady-state closure database reads');
   assert.equal(profile.steps['handler-overhead'].subprocesses.gh, undefined);
   assert.ok(profile.outcomes.every(result => result.handled && !result.terminal));
 });

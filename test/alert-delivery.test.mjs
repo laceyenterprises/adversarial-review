@@ -94,6 +94,33 @@ test('watcher alert defaults require an explicit recipient', () => {
   );
 });
 
+test('repair-cap enqueue with routing uses the caller delivery path and stable key', async t => {
+  const { env, rootDir } = makeEnv();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const posts = [];
+  const { promise: posted, resolve: finish } = Promise.withResolvers();
+  const deadline = setTimeout(finish, 2_000);
+  t.after(() => clearTimeout(deadline));
+  const options = {
+    env,
+    event: 'ama.repair_epoch_cap',
+    dedupKey: 'hamclose:example/widgets:23:repair-epoch-cap:repair-epoch-cap',
+    fsImpl: { existsSync: () => true, readFileSync: () => 'synthetic-token' },
+    requestText: async (_url, { body }) => { posts.push(body); finish(); },
+  };
+  const first = await deliverAlert('synthetic repair cap', options);
+  assert.equal(first.status, 'queued');
+  assert.equal(first.reason, undefined);
+  assert.equal(JSON.parse(readFileSync(first.queuePath, 'utf8')).delivery.alertTo, env.ALERT_TO);
+  const replay = await deliverAlert('synthetic repeat', { ...options, env: { ...env, ALERT_TO: '' } });
+  assert.equal(replay.id, first.id);
+  assert.equal(replay.queued, false);
+  await posted;
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].mode, 'now');
+  assert.equal(posts[0].to, env.ALERT_TO);
+});
+
 for (const route of ['ADVERSARIAL_REVIEW_ALERT_TO_OP_REF', 'ALERT_TO_OP_REF', 'ALERT_TO',
   'unreadable', 'rate-limited', 'malformed', 'malformed-override-with-fallback', 'no-service-token']) {
   test(`resolves alert routing with ${route}`, async t => {
@@ -144,29 +171,43 @@ printf '%s\\n' "$FIXTURE_RECIPIENT"
     };
     const options = { env, fsImpl, requestText };
     const enqueue = () => deliverAlert('synthetic alert', options);
-    const rejectsRouting = () => assert.rejects(enqueue(), error =>
-      error.code === 'alert-routing-unconfigured' && !error.message.includes(recipient));
+    const queuesWithoutRouting = async () => {
+      const queued = await enqueue();
+      assert.equal(queued.status, 'queued');
+      assert.equal(queued.reason, 'alert-routing-unconfigured');
+      assert.deepEqual(JSON.parse(readFileSync(queued.queuePath, 'utf8')).delivery, { state: 'pending-routing' });
+    };
     if (['unreadable', 'rate-limited', 'malformed', 'no-service-token'].includes(route)) {
-      await Promise.all([rejectsRouting(), rejectsRouting()]);
-      await rejectsRouting();
+      await Promise.all([queuesWithoutRouting(), queuesWithoutRouting()]);
+      await queuesWithoutRouting();
       if (route === 'rate-limited') {
         // The configured cooldown applies across references, beyond the route TTL.
         env.ADVERSARIAL_REVIEW_ALERT_TO_OP_REF = `${ref}-new`;
         time = 1_000_001;
-        await rejectsRouting();
+        await queuesWithoutRouting();
         assert.deepEqual(readFileSync(calls, 'utf8').trim().split('\n'), ['read', ref]);
         time = 1_200_002;
-        await rejectsRouting();
+        await queuesWithoutRouting();
         assert.deepEqual(readFileSync(calls, 'utf8').trim().split('\n'),
           ['read', ref, 'read', `${ref}-new`]);
       }
     } else {
+      const deferred = route === 'ALERT_TO_OP_REF'
+        ? await deliverAlert('synthetic deferred alert', {
+          ...options, env: { ...env, OP_SERVICE_ACCOUNT_TOKEN: '' },
+        }) : null;
       const queued = await enqueue();
       await enqueue();
       assert.equal(queued.status, 'queued');
       assert.ok(!JSON.stringify(queued).includes(recipient), 'enqueue result omits the destination');
       const drained = await drainPendingAlerts(options);
       assert.equal(drained.results[0]?.error, 'synthetic transport failure for [redacted] ([redacted])');
+      if (deferred) {
+        assert.equal(deferred.reason, 'alert-routing-unconfigured');
+        assert.equal(drained.results.find(entry => entry.id === deferred.id)?.error,
+          'synthetic transport failure for [redacted] ([redacted])');
+        assert.deepEqual(JSON.parse(readFileSync(deferred.queuePath, 'utf8')).delivery, { state: 'pending-routing' });
+      }
       assert.ok(!JSON.stringify(readAlertSinkHealth({ env })).includes(recipient), 'health omits the destination');
     }
     if (['ALERT_TO', 'malformed', 'no-service-token'].includes(route)) assert.equal(existsSync(calls), false);
@@ -1335,6 +1376,7 @@ for (const event of [...FIXED_RECOVERY_EVENTS, 'reviewer.model_unavailable', 'ad
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
     let sends = 0;
     const options = { env, event,
+      ...(event === 'ama.repair_epoch_cap' && { dedupKey: 'hamclose:fixture/repo:1:repair-epoch-cap:repair-epoch-cap' }),
       payload: { repo: 'fixture/repo', pr: 1, head: 'synthetic', prNumber: 1, headSha: 'synthetic',
         reason: 'synthetic', refusedModel: 'synthetic', decisionId: 'synthetic', decisionSeriesId: 'synthetic' },
       fsImpl: { existsSync: () => true, readFileSync: () => 'synthetic-token' },

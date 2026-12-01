@@ -105,7 +105,10 @@ At exhaustion, an atomic `paged=0 → 1` update reserves one SEV1 alert before
 delivery. The alert names repo, PR, head and reason, with source
 `hamclose-closure-wait` and deduplication key
 `hamclose:<repo>:<prNumber>:<head>:<class>`.
-A thrown delivery error resets `paged` to 0 so a later observation can retry
+For `repair-epoch-cap`, the head is the fixed value `repair-epoch-cap`, so the
+reservation spans PR heads and repair epochs. A durable enqueue keeps
+`paged=1` while the watcher resolves routing and retries transport failures.
+A thrown handoff error resets `paged` to 0 so a later observation can retry
 without restarting the deadline. An interrupted process after reservation can
 leave `paged=1` without a delivered alert; this store has no automatic reservation
 expiry for ordinary once-only classes. Operators must verify delivery before

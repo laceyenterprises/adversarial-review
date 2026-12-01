@@ -1525,6 +1525,13 @@ and `test/alert-delivery.test.mjs`; see the
 deployment, inspect the effective timeout in any timeout error and the heartbeat
 field when investigating a failed SEV1 delivery; no live test page is required.
 
+An unrouted repair-cap page enters the existing outbox pending routing and
+keeps the per-PR closure-wait latch at `paged=1`. The watcher resolves routing
+when it drains the queue and owns transport retries under the existing
+attempt budget. The offline alert-delivery and repair-dispatch tests verify
+one delivery across caller replays, with and without a transient transport
+failure. The existing deployment smoke uses its ordinary checks.
+
 The follow-up graph maps operator-only review holds and preservation-refusal
 failures. A matching refusal sidecar fails an exited worker's round; successful
 publication clears that sidecar before reporting success.

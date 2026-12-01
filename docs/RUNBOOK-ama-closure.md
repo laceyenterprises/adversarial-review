@@ -1746,12 +1746,16 @@ owner key family. The retained rescue replay is a
 read-only check of the selected epoch. Agent OS separately proves the native
 enqueue history and owns dispatch.
 
-A cap notification failure returns the original reservation outcome with
-`notificationWarning: repair-cap-notification-failed` and writes the warning
-and a bounded error class to stderr. Agent OS must keep the reservation reply
-and arrange notification delivery when it receives the warning. It can retry
-the ordinary request with the same owner key to use the existing closure wait
-latch, or alert the operator directly. The latch deduplicates successful pages.
+When the caller has no alert routing, the helper writes
+`repair-cap notification queued (alert-routing-unconfigured)` to stderr and
+keeps the per-PR closure-wait reservation. The watcher resolves the recipient
+when it drains the shared outbox and owns any transport retries.
+
+If the helper cannot reserve the notification, it returns the original
+reservation outcome with `notificationWarning: repair-cap-notification-failed`
+and writes `repair-cap notification failed (<code>)` to stderr. Agent OS keeps
+the reservation reply and can retry the ordinary request with the same owner
+key to reserve the page, or alert the operator directly.
 
 For a new epoch, the helper requires a selector-bound canonical reply under the
 existing exact review-app project/repository grant before it writes the reservation.
@@ -2026,10 +2030,12 @@ retain their existing lease/reconciliation/escalation behavior. Budget handoff
 logging is deduplicated per head; no suppressed review retry is scheduled.
 
 During closer admission, an overdue custody-evidence alert is best effort.
+An enqueue pending routing keeps the page reservation and leaves delivery
+with the watcher.
 If enqueue fails, closure-wait refunds the page reservation and the closer
 continues custody reconciliation. The result and dispatch audit record
-`alertDelivery.delivered=false` with `alert-routing-unconfigured` for an
-unavailable recipient or `alert-delivery-failed` for another enqueue error.
+`alertDelivery.delivered=false` with `alert-delivery-failed` for an outbox
+error. Historical audits can also contain `alert-routing-unconfigured`.
 The structured `ama.closure_alert_undelivered` event records the same reason
 even when the pass ends before a dispatch audit is written. The normal lease
 and head checks still determine if a closer can launch.
@@ -2038,7 +2044,7 @@ Alert enqueue uses `ALERT_TO` first. With `OP_SERVICE_ACCOUNT_TOKEN` set, it
 otherwise selects the first trimmed `op://` reference from
 `ADVERSARIAL_REVIEW_ALERT_TO_OP_REF` and `ALERT_TO_OP_REF`, in that order.
 A malformed primary override does not mask a valid fallback reference.
-A failed read leaves routing unconfigured.
+A failed read leaves the document pending routing for the watcher drain.
 The shared 1Password helper has a five-second read deadline. The process
 shares concurrent reads for the same route and caches both successful and
 unavailable routes for 15 minutes. On a rate-limit response, it also suppresses

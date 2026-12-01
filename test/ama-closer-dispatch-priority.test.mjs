@@ -29,7 +29,7 @@ import { readWorkerDispatchFiles } from '../src/dispatch-files-client.mjs';
 import { resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
 import { observeCloserBacklog } from '../src/ama/closure-lag.mjs';
 import { observeClosureWait } from '../src/ama/closure-wait.mjs';
-import { deliverAlert } from '../src/alert-delivery.mjs';
+import { deliverAlert, readAlertSinkHealth } from '../src/alert-delivery.mjs';
 import { resolveClosureNextAction } from '../src/ama/closure-next-action.mjs';
 import { AMA_CLOSER_PENDING_LEASE_RECLAIM_AGE_MS, acquireAmaCloserLease, amaCloserLeaseFilePath, readAmaCloserLease, rekeyAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { resolveCloserDispatchHarness } from '../src/ama/harness-fallback.mjs';
@@ -479,7 +479,7 @@ for (const routingConfigured of [false, true]) {
       waitClass: 'closer-worker-evidence', reason: 'synthetic evidence wait' });
     const args = findingsRemediationArgs(rootDir);
     const deps = testDeps();
-    const env = { AMA_CLOSURE_WAIT_BOUND_MS: '1' };
+    const env = { AMA_CLOSURE_WAIT_BOUND_MS: '1', ADVERSARIAL_ALERT_DELIVERY_ROOT: rootDir };
     const warnings = [];
     let pages = 0;
     const result = await maybeDispatchAmaCloser({ ...args, ...deps, env,
@@ -492,16 +492,14 @@ for (const routingConfigured of [false, true]) {
     assert.equal(result.dispatched, true, result.reason);
     assert.equal(deps.calls.filter(call => call.args[0] === 'dispatch' && call.args[1] !== 'status').length, 1);
     assert.equal(pages, Number(routingConfigured));
-    const expected = routingConfigured ? undefined : { delivered: false, reason: 'alert-routing-unconfigured' };
-    assert.deepEqual(result.alertDelivery, expected);
+    assert.equal(result.alertDelivery, undefined);
+    assert.equal(readAlertSinkHealth({ env }).pendingCount, Number(!routingConfigured));
     const audit = readAmaAuditEntry(args.dispatchContext.hqRoot, previous.repo, previous.prNumber, HEAD);
-    assert.deepEqual(audit.attempts.at(-1).alertDelivery, expected);
-    const warning = warnings.find(message => message.includes('ama.closure_alert_undelivered'));
-    assert.equal(Boolean(warning), !routingConfigured);
-    if (warning) assert.equal(JSON.parse(warning).reason, expected.reason);
+    assert.equal(audit.attempts.at(-1).alertDelivery, undefined);
+    assert.ok(!warnings.some(message => message.includes('ama.closure_alert_undelivered')));
     const retry = await observeClosureWait({ ...previous, env, now: Date.parse('2026-07-20T13:00:00Z'),
       waitClass: 'closer-worker-evidence', reason: 'synthetic evidence wait', pageImpl: async () => {} });
-    assert.equal(retry.notify, !routingConfigured, 'delivery failure refunds the page reservation');
+    assert.equal(retry.notify, false, 'a durable enqueue keeps the page reservation');
   });
 }
 

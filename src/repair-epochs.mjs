@@ -484,8 +484,8 @@ export function repairEpochForHead(rootDir, identity, headSha) {
   return ledger?.repairEpochs?.find(epoch => sameIdentity(epoch.reviewHead, headSha)) || null;
 }
 
-export async function pageRepairCap({ rootDir, repo, prNumber, epochs, observeImpl = observeClosureWait }) {
-  return observeImpl({ rootDir, repo, prNumber, headSha: 'repair-epoch-cap',
+export async function pageRepairCap({ rootDir, repo, prNumber, epochs, env = process.env, observeImpl = observeClosureWait }) {
+  return observeImpl({ rootDir, repo, prNumber, env, headSha: 'repair-epoch-cap',
     waitClass: 'repair-epoch-cap', immediate: true,
     reason: `Repair epoch cap; operator owns this PR. History: ${JSON.stringify(epochs)}` });
 }

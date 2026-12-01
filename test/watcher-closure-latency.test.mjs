@@ -668,19 +668,24 @@ test('synthetic posted-review pass pins GitHub and database read counts per step
   assert.equal(closure.github['rest:reviews-page'].count, 6, 'two live pages per PR still read');
   // Schema initialization runs twice per PR. Each pass checks every SQL
   // migration once and performs four independent schema probes.
-  const probesPerMigration = 2 * closure.runs;
+  const migrationChecks = closure.database.migrationChecks;
+  const probesPerMigration = migrationChecks['review-state.bootstrap'];
+  assert.equal(probesPerMigration, 2 * closure.runs, 'two schema initializations per PR');
   const migrationFiles = readdirSync(new URL('../migrations/', import.meta.url))
     .filter(name => name.endsWith('.sql')).sort();
-  const migrationChecks = closure.database.migrationChecks;
-  assert.deepEqual(Object.keys(migrationChecks).filter(name => name.endsWith('.sql')).sort(), migrationFiles);
+  assert.equal(migrationFiles.length, 35, 'migration startup budget changed; review sentinel lookup cost before updating this pin');
+  const schemaProbes = ['waits_by_class.last_paged', 'explicit_review_intents.context_json',
+    'review-state.bootstrap', 'repository-identity.commit-check'];
+  assert.deepEqual(Object.keys(migrationChecks).sort(), [...migrationFiles, ...schemaProbes].sort());
   for (const name of migrationFiles) {
     assert.equal(migrationChecks[name], probesPerMigration, `${name} per-schema probe count`);
   }
-  for (const name of ['waits_by_class.last_paged', 'explicit_review_intents.context_json',
-    'review-state.bootstrap', 'repository-identity.commit-check']) {
+  for (const name of schemaProbes.filter(name => name !== 'review-state.bootstrap')) {
     assert.equal(migrationChecks[name], probesPerMigration, `${name} per-schema probe count`);
   }
-  const startupReads = probesPerMigration * (migrationFiles.length + 4);
+  const startupReads = probesPerMigration * (migrationFiles.length + schemaProbes.length);
+  // The remaining 48 reads are 16 per PR, including the reversal receipt
+  // lookup and its legacy-table probe; migration startup reads are excluded.
   assert.equal(closure.database.count - startupReads, 48, 'steady-state closure database reads');
   assert.equal(profile.steps['handler-overhead'].subprocesses.gh, undefined);
   assert.ok(profile.outcomes.every(result => result.handled && !result.terminal));

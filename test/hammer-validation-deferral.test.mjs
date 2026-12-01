@@ -4,8 +4,44 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readLocalScopeEvidence } from '../src/ama/hammer-scope-evidence.mjs';
 
 const validator = new URL('../bin/hammer-validate.mjs', import.meta.url).pathname;
+
+test('local validator retains paths only from a real failed check on a clean candidate', t => {
+  const root = mkdtempSync(join(tmpdir(), 'scope-validation-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const checkout = join(root, 'checkout');
+  mkdirSync(checkout);
+  writeFileSync(join(checkout, '.nvmrc'), `${process.version}\n`);
+  const git = (...args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('add', '.nvmrc');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '-qm', 'Synthetic validation');
+  const head = git('rev-parse', 'HEAD');
+  const run = exit => spawnSync(process.execPath, [validator, '--', process.execPath, '-e',
+    `console.error("Failure at test/fixtures/example.txt:3:2"); process.exitCode = ${exit};`], {
+    cwd: checkout, encoding: 'utf8', timeout: 15_000,
+    env: { ...process.env, HAM_RUN_DIR: root, HAM_HQ_ROOT: root, HAM_REPO: 'fixture/repo',
+      HAM_CLOSE_VALIDATION_HEAD: '', HAM_CLOSE_VALIDATION_RECEIPT: '', HAM_CONTROLLER_RECORD: '',
+      HQ_WORKER_RUN_ID: '', HQ_LAUNCH_REQUEST_ID: '', AGENT_OS_WORKER_LRQ_ID: '', LAUNCH_REQUEST_ID: '', TMPDIR: root },
+  });
+  const passed = run(0);
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.deepEqual(readLocalScopeEvidence(root, head), []);
+  const dirtyPath = join(checkout, 'dirty.txt');
+  writeFileSync(dirtyPath, 'uncommitted fixture');
+  const dirty = run(1);
+  assert.equal(dirty.status, 1, dirty.stderr);
+  assert.deepEqual(readLocalScopeEvidence(root, head), []);
+  rmSync(dirtyPath);
+  const failed = run(1);
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.deepEqual(readLocalScopeEvidence(root, head), [
+    { path: 'test/fixtures/example.txt', source: 'local', check: 'node', via: 'output' },
+  ]);
+});
 
 for (const group of ['normal', 'zombie', 'live']) {
   test(`canonical timeout grants exact-head CI authority only after ${group} group cleanup`, t => {

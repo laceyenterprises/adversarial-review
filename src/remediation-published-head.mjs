@@ -14,6 +14,7 @@ import { resolveRemediationReplyTarget, resolveReplyStorageKey } from './remedia
 import { hasWorkerJobTrailer, FINAL_ROUND_REPLAY_PROOF } from './comment-only-final-round.mjs';
 import { recoveryDigest } from './comment-only-recovery-record.mjs';
 import { hqPublicationWorker } from './remediation-publication-workspace.mjs';
+import { readScopeDisclosure } from './remediation-scope.mjs';
 import { addToDeliveryRetryIndex, buildReconcileCommentDelivery, releaseDeliveryClaim, tryAcquireDeliveryClaim } from './adapters/comms/github-pr-comments/comment-delivery.mjs';
 
 function isCurrentAttemptReply(replyPath, round, worker) {
@@ -114,6 +115,7 @@ export function completeWorkerPublishedHead({
       try {
         headSha = evidence.headSha;
         const { round, worker, reply, replyPath } = evidence;
+        const scopeDisclosure = readScopeDisclosure(replyPath, job, headSha);
         // Reconcile the durable reply when it exists; absence never erases a proven publish.
         const remediationReply = reply ? { path: replyPath, state: 'worker-wrote-reply', payload: reply, reconciledAt: completedAt } : job.remediationReply;
         const plan = job.remediationPlan;
@@ -126,7 +128,7 @@ export function completeWorkerPublishedHead({
         // Retain the existing final-round reader's compatibility marker.
         if (job.finalRound === 'comment-only' && !reReview.requested) reReview.suppressed = 'comment-only-final-round';
         const { commentDelivery } = buildReconcileCommentDelivery({
-          job, worker, action: 'completed', reply, reReview, now: () => completedAt,
+          job, worker, action: 'completed', reply, reReview, scopeDisclosure, now: () => completedAt,
         });
         const completed = markFollowUpJobCompleted({ rootDir, jobPath, completedAt,
           resultingHeadSha: headSha,
@@ -167,7 +169,7 @@ export function completeWorkerPublishedHead({
         }
         completed.job.reReview = reReview;
         completed.job.commentDelivery = buildReconcileCommentDelivery({
-          job: completed.job, worker, action: 'completed', reply, reReview, now: () => completedAt,
+          job: completed.job, worker, action: 'completed', reply, reReview, scopeDisclosure, now: () => completedAt,
         }).commentDelivery;
         const targetRound = completed.job.remediationPlan?.rounds?.find(entry => Number(entry.round) === Number(round.round));
         if (targetRound) targetRound.reReview = reReview;

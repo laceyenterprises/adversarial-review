@@ -362,6 +362,7 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
   HAM_API_PUBLISH_RESULT=$(/usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation api-publish 120 720 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-api-publish.mjs" "<<REPO>>" "<<PR_URL>>") || HAM_API_PUBLISH_RESULT='{"route":"refused","reason":"API publication helper failed or timed out"}'
   printf '%s\n' "$HAM_API_PUBLISH_RESULT"
   HAM_PUSHED_FROM_HEAD=$(printf '%s' "$HAM_API_PUBLISH_RESULT" | jq -r '.previousHead // empty')
+  HAM_SCOPE_ADMISSIONS=$(jq -c '.scopeAdmissions // []' <<< "$HAM_API_PUBLISH_RESULT")
   HAM_PUSHED_HEAD=""
 
   # A verified API commit can already be live when scratch fetch/reset fails.
@@ -376,7 +377,7 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
     HAM_PUSHED_HEAD="$HAM_API_KNOWN_PUSHED_HEAD"
     export HAM_PUSHED_FROM_HEAD HAM_PUSHED_HEAD
     if ! /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation pushed-attestation 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
-      "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_API_KNOWN_PUSHED_HEAD"; then
+      "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_API_KNOWN_PUSHED_HEAD" "$HAM_SCOPE_ADMISSIONS"; then
       HAM_PHASE_OUTCOME=pushed-attestation-unavailable
       printf -v HAM_NO_MERGE_NOTE '%s\nHAM-Base-Head: %s\nHAM-Pushed-Head: %s\nHAM-CI-Validated: false' \
         'HAM closing status — no merge. API publication succeeded before scratch sync failed; retry this provenance through the hammer App.' \
@@ -415,6 +416,7 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
       esac
       HAM_PUSHED_HEAD=$(printf '%s\n' "$HAM_GIT_PUBLISH_RESULT" | jq -r '.head')
       HAM_PUSHED_FROM_HEAD=$(printf '%s\n' "$HAM_GIT_PUBLISH_RESULT" | jq -r '.previousHead')
+      HAM_SCOPE_ADMISSIONS=$(jq -c '.scopeAdmissions // []' <<< "$HAM_GIT_PUBLISH_RESULT")
       ;;
     published|unchanged)
       HAM_PUSHED_HEAD=$(printf '%s\n' "$HAM_API_PUBLISH_RESULT" | jq -r '.head')
@@ -439,11 +441,17 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
     # carry-forward edge here could let closure reuse the old verdict first.
     if [ -f "<<RUN_DIR>>/final-gate-review-head" ] \
       && [ "$(cat "<<RUN_DIR>>/final-gate-review-head")" = "$HAM_PUSHED_HEAD" ]; then
+      if [ "$HAM_SCOPE_ADMISSIONS" != '[]' ]; then
+        "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation scope-disclosure 90 540 \
+          "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
+          "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_PUSHED_HEAD" "$HAM_SCOPE_ADMISSIONS" --scope-only \
+          || echo "HAM remediation scope comment delivery unconfirmed" >&2
+      fi
       HAM_PHASE_OUTCOME=published
       return 0
     fi
     if ! /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation pushed-attestation 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
-      "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_PUSHED_HEAD"; then
+      "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_PUSHED_HEAD" "$HAM_SCOPE_ADMISSIONS"; then
       HAM_PHASE_OUTCOME=pushed-attestation-unavailable
       printf -v HAM_NO_MERGE_NOTE '%s\nHAM-Base-Head: %s\nHAM-Pushed-Head: %s\nHAM-CI-Validated: false' \
         'HAM closing status — no merge. Pushed provenance delivery failed; retry this audit through the hammer App.' \

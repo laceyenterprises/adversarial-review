@@ -13,6 +13,7 @@ import { hammerTokenSession } from '../src/hammer-token.mjs';
 import { readCustodyRedriveIntent } from '../src/ama/custody-redrive.mjs';
 import { recordDeferredSourceRefusal } from '../src/ama/deferred-source-custody.mjs';
 import { REMEDIATION_SCOPE_EXCEEDED } from '../src/remediation-scope.mjs';
+import { recordHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
 
 const [repo, prNumber, mode, headSha, ...args] = process.argv.slice(2);
 const git = (args, options) => hammerLocalGit(['--no-replace-objects', ...args], options).toString().trim();
@@ -33,7 +34,7 @@ try {
       if (previousHead !== expectedHead && previousHead !== headSha) throw movedPublicationHead('PR head moved before Git publication');
       const kind = await inspectHammerSource({ ...source, localHead: headSha });
       if (kind === 'unchanged') return { route: 'unchanged', head: headSha, previousHead };
-      await checkHammerRemediationScope(source, headSha);
+      const scopeAdmissions = await checkHammerRemediationScope(source, headSha);
       if (source.custody) {
         const live = await readHammerSource(repo, prNumber);
         if (live.previousHead !== expectedHead || live.branch !== branch
@@ -66,7 +67,8 @@ try {
         }
         throw error;
       }
-      return { route: 'published', head: headSha, previousHead };
+      recordHammerScopeDisclosure(process.env.HAM_RUN_DIR, headSha, scopeAdmissions);
+      return { route: 'published', head: headSha, previousHead, ...(scopeAdmissions.length && { scopeAdmissions }) };
     }
     if (mode !== 'rebase' || args.length !== 1 || !/^[a-f0-9]{40}$/.test(headSha || '') || !args[0]) {
       throw new Error('invalid owned publication request');

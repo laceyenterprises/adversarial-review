@@ -14,6 +14,7 @@ import { fetchPrimaryChange } from '../src/ama/primary-change.mjs';
 import { normalizeVerifiedCloserCommit } from '../src/head-closer-commit-suppression.mjs';
 import { buildHamTerminalRemediationEvidenceFromGroundTruth } from '../src/ama/dispatch-closer.mjs';
 import { amaAuthoritativeReviewerLoginsForModel } from '../src/ama/reviewer-authority.mjs';
+import { recordLocalScopeEvidence } from '../src/ama/hammer-scope-evidence.mjs';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/hammer-api-publish.mjs', import.meta.url));
@@ -21,7 +22,8 @@ const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const beforeSha = 'a'.repeat(40), localSha = 'b'.repeat(40), publishedSha = 'c'.repeat(40);
 const networkClockFixture = join(repoRoot, 'test/fixtures/virtual-hammer-network-clock.mjs');
 
-function fixture(t, scenario, target = 'pr', { reviews = [], ancestry = 'ahead' } = {}) {
+function fixture(t, scenario, target = 'pr', { reviews = [], ancestry = 'ahead',
+  outsidePath = 'unrelated.txt', scopeCheck = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hammer-api-publish-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const callsFile = join(root, 'calls.json');
@@ -34,6 +36,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const command = ${JSON.stringify(command)};
 const scenario = ${JSON.stringify(scenario)};
 const target = ${JSON.stringify(target)};
+const outsidePath = ${JSON.stringify(outsidePath)};
+const scopeCheck = ${JSON.stringify(scopeCheck)};
 const callsFile = ${JSON.stringify(callsFile)};
 const args = process.argv.slice(2);
 if (args[0] === '--no-replace-objects') args.shift();
@@ -60,9 +64,17 @@ if (key === target) {
 }
 if (command === 'gh') {
   if (key === 'pr') process.stdout.write(JSON.stringify({ head: { ref: 'worker', sha: before },
-    base: { sha: '0'.repeat(40), ...(scenario === 'scope-base' ? { ref: 'main' } : {}) } }));
+    base: { sha: '0'.repeat(40), ...(scenario === 'scope-base' || scopeCheck ? { ref: 'main' } : {}) } }));
   else if (args.at(-1)?.includes('/reviews?')) process.stdout.write(JSON.stringify([${JSON.stringify(reviews)}]));
   else if (args.at(-1)?.includes('/compare/')) process.stdout.write(JSON.stringify({ status: ${JSON.stringify(ancestry)} }));
+  else if (scopeCheck && args.at(-1)?.includes('/rules/branches/')) process.stdout.write(JSON.stringify([[]]));
+  else if (scopeCheck && args.at(-1)?.endsWith('/protection/required_status_checks')) {
+    process.stdout.write(JSON.stringify({ checks: [{ context: 'Required tests', app_id: 12 }] }));
+  }
+  else if (scopeCheck && args.at(-1)?.includes('/check-runs?')) {
+    const rows = args.at(-1).includes(before) ? [scopeCheck] : [];
+    process.stdout.write(JSON.stringify([{ total_count: rows.length, check_runs: rows }]));
+  }
   else if (key === 'source') process.stdout.write(JSON.stringify({ commit: { sha: scenario === 'head-race' ? 'd'.repeat(40) : before } }));
   else if (key === 'mutation') process.stdout.write(JSON.stringify({ data: { createCommitOnBranch: { commit: { oid: published } } } }));
   else if (key === 'verification') process.stdout.write(JSON.stringify({ commit: { tree: { sha: 'tree' } } }));
@@ -78,14 +90,14 @@ if (command === 'gh') {
   if (key === 'ls-tree') {
     process.stdout.write((scenario === 'executable' ? '100755' : '100644') + ' blob ' + (args[2] === local ? 'new' : 'old') + '\\tfile\\0');
     if (scenario === 'out-of-scope' && args[2] === local && args[1] === '-rz') {
-      process.stdout.write('100644 blob new\\tunrelated.txt\\0');
+      process.stdout.write('100644 blob new\\t' + outsidePath + '\\0');
     }
   }
   else if (key === 'cat-file') process.stdout.write('a');
   else if (key === 'rev-parse') process.stdout.write(args.includes('--is-shallow-repository') ? 'false\\n' : args.at(-1).endsWith('^{tree}') ? 'tree\\n' : local + '\\n');
   else if (key === 'diff' || (key === 'log' && args.includes('--name-only'))) {
     process.stdout.write('file\\0');
-    if (scenario === 'out-of-scope' && args.includes(local)) process.stdout.write('unrelated.txt\\0');
+    if (scenario === 'out-of-scope' && args.includes(local)) process.stdout.write(outsidePath + '\\0');
   }
   else if (key === 'log') process.stdout.write('HAM\\ntrailers\\n');
   else fail('unexpected git call');
@@ -104,6 +116,7 @@ if (command === 'gh') {
     'HQ_ENTITLEMENT_GH_TOKEN_REFRESH_COMMAND',
   ]) delete fixtureEnv[name];
   return {
+    root,
     run: async (env = {}) => JSON.parse((await exec(process.execPath, ['--import', networkClockFixture, cli, 'fixture/repo', '1'], {
       env: { ...fixtureEnv, HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer', ...env, HAM_TEST_NETWORK_DELAYS: delaysFile }, timeout: 20000,
     })).stdout),
@@ -119,6 +132,49 @@ test('hammer refuses out-of-scope remediation before mutation or Git fallback', 
   assert.equal(result.code, 'remediation-scope-exceeded');
   assert.deepEqual(result.followUps, ['unrelated.txt']);
   assert.equal(f.calls().some(call => call.key === 'mutation'), false);
+});
+
+test('Hammer publishes a test named by a failing local check on the candidate, with its reason', async t => {
+  const outsidePath = 'tests/sample.test.mjs';
+  const f = fixture(t, 'out-of-scope', 'pr', { outsidePath });
+  const validate = head => recordLocalScopeEvidence({ runDir: f.root, head, root: f.root, failedChecks: [
+    { name: 'Focused suite', scopeCommandPaths: [outsidePath] },
+  ] });
+  validate(beforeSha);
+  const stale = await f.run({ HAM_RUN_DIR: f.root });
+  assert.equal(stale.code, 'remediation-scope-exceeded');
+  assert.deepEqual(stale.followUps, [outsidePath]);
+  validate(localSha);
+  const result = await f.run({ HAM_RUN_DIR: f.root });
+  assert.equal(result.route, 'published', JSON.stringify(result));
+  assert.deepEqual(result.scopeAdmissions, [{ path: outsidePath, source: 'local', check: 'Focused suite', via: 'command' }]);
+});
+
+test('Hammer binds required failing CI evidence to the exact source head and only admits tests', async t => {
+  const testPath = 'tests/sample.test.mjs';
+  const sourcePath = 'src/sample.mjs';
+  const check = { id: 7, name: 'Required tests', status: 'completed', conclusion: 'failure', head_sha: beforeSha,
+    app: { id: 12 }, output: { summary: `Failures in ${testPath} and ${sourcePath}` } };
+  for (const [outsidePath, scopeCheck, admitted] of [
+    [testPath, check, true],
+    [testPath, { ...check, head_sha: 'e'.repeat(40) }, false],
+    [testPath, { ...check, name: 'Optional tests' }, false],
+    [testPath, { ...check, conclusion: 'success' }, false],
+    [testPath, { ...check, app: { id: 13 } }, false],
+    [testPath, { ...check, output: { summary: `Failures in ${sourcePath}` } }, false],
+    [sourcePath, check, false],
+  ]) {
+    const f = fixture(t, 'out-of-scope', 'pr', { outsidePath, scopeCheck });
+    const result = await f.run();
+    if (admitted) {
+      assert.equal(result.route, 'published', JSON.stringify(result));
+      assert.deepEqual(result.scopeAdmissions, [{ path: outsidePath, source: 'ci', check: 'Required tests', via: 'output' }]);
+    } else {
+      assert.equal(result.code, 'remediation-scope-exceeded');
+      assert.deepEqual(result.followUps, [outsidePath]);
+      assert.equal(f.calls().some(call => call.key === 'mutation'), false);
+    }
+  }
 });
 
 test('Hammer scope resolves the base SHA and fetches without changing scratch fetch state', async t => {

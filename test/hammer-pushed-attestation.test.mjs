@@ -66,6 +66,24 @@ function fixture(author = 'hammer-worker') {
   return { comments, writes, args: { repo: 'example/repo', prNumber: 42, baseHead, pushedHead, api } };
 }
 
+test('remediation comments disclose each admitted path and its specific reason', async () => {
+  const scopeAdmissions = [
+    { path: 'tests/sample.test.mjs', source: 'local', check: 'Focused suite', via: 'command' },
+    { path: 'fixtures/sample.txt', source: 'ci', check: 'Required tests', via: 'failure location' },
+    { path: 'docs/sample.md', source: 'review' },
+  ];
+  for (const scopeOnly of [false, true]) {
+    const f = fixture();
+    await publishPushedHammerAttestation({ ...f.args, scopeAdmissions, scopeOnly });
+    const [{ body }] = f.comments;
+    assert.match(body, /tests\/sample\.test\.mjs — local validation check Focused suite named it in its command/u);
+    assert.match(body, /fixtures\/sample\.txt — required CI check Required tests named it in its failure location/u);
+    assert.match(body, /docs\/sample\.md — cited in the final review/u);
+    assert.equal(Boolean(hammerAttestationChain(f.comments, baseHead, pushedHead)), !scopeOnly);
+    assert.equal((await publishPushedHammerAttestation({ ...f.args, scopeAdmissions, scopeOnly })).duplicate, true);
+  }
+});
+
 test('HAMATTEST-02: pushed provenance survives an unvalidated no-merge exit and all readers agree', async () => {
   const f = fixture();
   assert.equal((await publishPushedHammerAttestation(f.args)).published, true);

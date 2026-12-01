@@ -10,6 +10,13 @@ repository-relative paths. This array is optional in existing job records.
 The optional `followUps[]` in a normal remediation reply records work the worker
 deferred without editing.
 
+A successful guarded publisher can write a private `.scope-admissions.json`
+sidecar beside the reply. It binds the job ID, repository, PR number, reviewed
+head and published head. `scopeAdmissions` lists paths outside the original
+diff admitted by review or CI evidence. Check-based entries include `check`
+and `via`. Reconciliation reads the sidecar for the observed published head
+and includes those admissions in the outcome comment.
+
 When explicit ended-round recovery attempts to publish retained work and scope
 validation refuses, `unpublishedWork.followUps` records the refused paths for
 that retained commit. It stays on the terminal job if requeue fails and moves

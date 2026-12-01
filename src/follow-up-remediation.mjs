@@ -24,6 +24,7 @@ import { filterGitHubBody } from './github-outbound-body.mjs';
 import { logRoundBudgetDecision, settleInfrastructureRemediationRound, recordLocalRemediationOutcome } from './remediation-round-accounting.mjs';
 import { deferForCredentialBroker, credentialBrokerReady, CREDENTIAL_REFRESH_UNAVAILABLE } from './remediation-credential-broker.mjs';
 import { isPublicationHandoffCode, observePublicationRefusal, settlePublicationHandoff } from './remediation-publication-refusal.mjs';
+import { readScopeDisclosure } from './remediation-scope.mjs';
 import { recordedInfrastructureReason, localWorkerErrorOutcome } from './remediation-infrastructure-refund.mjs';
 import { preserveUnsafeWorkspaceMetadata } from './workspace-identity.mjs';
 import { OWNER_AUTH_HOLD, ownerAuthHold, selectRemediationReadRoute, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
@@ -1076,6 +1077,7 @@ async function postReconcileOutcomeCommentSafe({
   reply = null,
   reReview = null,
   failure = null,
+  scopeDisclosure,
   postCommentImpl,
   alreadyTerminal = false,
   now = () => new Date().toISOString(),
@@ -1108,6 +1110,7 @@ async function postReconcileOutcomeCommentSafe({
       reply,
       reReview,
       failure,
+      scopeDisclosure,
     });
     if (jobPath) {
       await recordInitialCommentDelivery({
@@ -2553,19 +2556,21 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
       };
     }
 
-    const { commentDelivery: completedDelivery } = buildReconcileCommentDelivery({
-      job: { ...job, completion: completionMetadata }, worker, action: 'completed',
-      reply: parsedReply, reReview: rereview, now,
-    });
     // The daemon observes the resulting head; worker replies cannot attest it.
     completionLifecycle ||= await resolveJobPRLifecycleSafe({
       rootDir, job, resolvePRLifecycleImpl, execFileImpl, log,
+    });
+    const resultingHeadSha = closeout?.decision.head || (completionLifecycle?.source === 'live' ? completionLifecycle.headSha || null : null);
+    const scopeDisclosure = readScopeDisclosure(paths.replyPath, job, resultingHeadSha);
+    const { commentDelivery: completedDelivery } = buildReconcileCommentDelivery({
+      job: { ...job, completion: completionMetadata }, worker, action: 'completed',
+      reply: parsedReply, reReview: rereview, scopeDisclosure, now,
     });
     const completed = markFollowUpJobCompleted({
       rootDir,
       jobPath,
       completedAt,
-      resultingHeadSha: closeout?.decision.head || (completionLifecycle?.source === 'live' ? completionLifecycle.headSha || null : null),
+      resultingHeadSha,
       publishedRound: publishedCiRound(job, completionMetadata),
       remediationWorker: {
         ...workerState,
@@ -2601,6 +2606,7 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
       action: 'completed',
       reply: parsedReply,
       reReview: rereview,
+      scopeDisclosure,
       postCommentImpl,
       alreadyTerminal: completed.alreadyTerminal,
       now,

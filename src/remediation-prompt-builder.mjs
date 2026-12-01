@@ -179,7 +179,7 @@ This PR has a settled Comment only verdict. Address or explicitly account for it
     LRQ_ID: replyContext.launchRequestId || '',
   }, { strict: true });
   const scopePrefix = /^## Remediation file scope[ \t]*$/mu.test(interpolatedTemplate) ? '' : `## Remediation file scope
-Change only files in the original base-to-head PR diff, exact paths a review finding names, and existing repository-paired change fragments or generated docs. This applies to tests, CI repair, documentation, and self-found defects. Leave other files untouched and record the path and proposed work in the reply's \`followUps[]\` list. If a reviewer finding explicitly asks for a spec / governance / runbook update and names its exact path, closing the drift IS the remediation.
+Change only files in the original base-to-head PR diff, exact paths cited in the final review body, repository-paired change fragments or generated docs, and test or fixture paths named by a failing required check on the exact PR head. Review and check evidence cannot admit \`.github/\` paths. Record other proposed work in the reply's \`followUps[]\` list. If a reviewer finding explicitly asks for a spec / governance / runbook update and names its exact path, closing the drift IS the remediation.
 
 `;
   return `${scopePrefix}${commentOnlyFinal ? `${finalRoundRules}\n\n` : ''}${interpolatedTemplate}
@@ -230,7 +230,7 @@ Keep the cited primary-line reversals in the final publication commit for this r
   7. Use \`stale-pr-head\` only after the bounded replay loop is exhausted or the replay cannot be made safely. Safe replay failures include an unresolved \`git am --3way\` conflict, an ambiguous force-rewrite where you cannot identify your own remediation commits, repeated lease misses after three fresh-head replays, or a failed post-replay validation/audit. In that case, write an \`operationalBlockers[]\` entry titled \`stale-pr-head\` with the last remote head SHA, your local remediation commit SHA, and the replay attempt count.
   8. After the rebase succeeds and the audit passes, re-run the relevant tests so the rebase outcome is validated alongside the original fix. After any stale-head replay, re-run those tests again before the final push.
 - Address the review findings directly in code, tests, or docs as needed.
-- Use an existing in-scope test file for regression coverage. A new test file requires its exact path in the review finding's File field or in backticks in its Problem or Recommended fix.
+- Use an existing in-scope test file for regression coverage. A test or fixture outside the original diff requires an exact citation in the final review or an exact-head required check that failed and named the path.
 - Before making architecture-sensitive changes, read the obvious governing docs already present in the checked-out repo (for example README.md, SPEC.md, docs/, runbooks, and prompt files) when relevant.
 - Apply reviewer-requested documentation changes to paths allowed by the remediation file scope. List other affected documents under \`followUps[]\`.
 - The remediation workspace already has the worker-provenance \`commit-msg\` hook installed by the spawn path. Do not overwrite it from inside the worker; preserve any chained upstream hook behavior already present in the repo.

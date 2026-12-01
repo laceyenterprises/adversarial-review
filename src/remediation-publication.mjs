@@ -9,6 +9,9 @@ import { fetchPRBranchMetadata, isWorkspaceAccessFailure, isWorkspaceAuthFailure
   runWorkspaceNetworkCommandWithTransientRetry } from './remediation-git-pr-io.mjs';
 import { checkRemediationPublication } from './remediation-publication-checks.mjs';
 import { REMEDIATION_SCOPE_EXCEEDED, validateRemediationScope } from './remediation-scope.mjs';
+import { readRequiredScopeEvidence, scopeEvidencePages } from './remediation-scope-ci.mjs';
+import { withGitHubBudgetScope } from './rate-limit-throttle.mjs';
+import { meteredExecFile } from './metered-gh.mjs';
 import { credentialBrokerReady, credentialRefreshUnavailable, credentialRefreshNeedsBrokerEvidence,
   CREDENTIAL_REFRESH_UNAVAILABLE } from './remediation-credential-broker.mjs';
 import { OWNER_AUTH_HOLD, ownerAuthHold, remediationOwner, selectRemediationReadRoute, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
@@ -75,7 +78,7 @@ function defaultPushCommand(env) {
 export async function publishRemediation({ workspaceDir = process.cwd(), baseBranch, previousHead,
   branch, repo, prNumber, expectedRemoteSha = previousHead, signal,
   // Offline fixtures can inject command results. Production callers use the managed runner.
-  execFileImpl = (command, args, options) => runRemediationPublicationCommand(command, args, { ...options, signal }),
+  execFileImpl = (command, args, options) => runRemediationPublicationCommand(command, args, { signal, ...options }),
   pushCommand, pushTimeoutMs, env = process.env, credentialBrokerReadyImpl = credentialBrokerReady,
   workerClass, reviewerRole, reviewerModel, requiresWorkflowPush = false, expectedCandidate, readFindingPaths,
   ownerTokens, selectReadRoute = selectRemediationReadRoute, selectPushRoute = selectRemediationPushRoute } = {}) {
@@ -168,8 +171,28 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const prAnchor = await git(['merge-base', base, candidate]);
   const prDiff = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', prAnchor, candidate]);
   const changedPaths = prDiff.split('\0').filter(Boolean);
-  await validateRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
-    candidate, originalPaths: paths, candidatePaths: changedPaths, readFindingPaths });
+  const scopeAdmissions = await validateRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
+    candidate, originalPaths: paths, candidatePaths: changedPaths, readFindingPaths,
+    readFailedChecks: async testPaths => {
+      if (!prNumber || !/^[\w.-]+\/[\w.-]+$/u.test(repo)) return [];
+      const deadline = AbortSignal.timeout(15_000);
+      const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+      const call = async args => {
+        readSignal.throwIfAborted();
+        const { stdout } = await meteredExecFile(execFileImpl, 'gh', args, { env: ownerReadRoute?.ghEnv ?? env,
+          repoCredentialResolved: true, timeout: 8_000, maxBuffer: 4 * 1024 * 1024, signal: readSignal });
+        return stdout;
+      };
+      const readText = path => call(['api', path]);
+      try {
+        return await withGitHubBudgetScope({ urgent: false }, () => readRequiredScopeEvidence({
+          repo, baseRef: baseBranch, heads: [expectedRemoteSha, candidate], paths: testPaths,
+          read: async path => JSON.parse(await readText(path)), readText,
+          pages: (path, key) => scopeEvidencePages(call, path, key),
+        }));
+      } catch { return []; }
+    },
+  });
   if (!remaining || !prDiff || (paths.length && !originalRemaining)) {
     throw Object.assign(new Error('Remediation publication refused: the result empties the PR diff or restores every originally changed file to base. The previous remote head is retained.'),
       { code: 'remediation-empties-pr-diff', previousHead, candidate });
@@ -303,5 +326,5 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const receipt = await recordWorkspaceRewrite({ git, branch,
     oldHead: expectedRemoteSha, newHead: candidate, actor: 'review-service:remediation', env,
     repository: routed ? `github.com/${repo.toLowerCase()}` : null });
-  return { published: true, headSha: candidate, previousHead, ...receipt };
+  return { published: true, headSha: candidate, previousHead, ...receipt, ...(scopeAdmissions.length && { scopeAdmissions }) };
 }

@@ -7,6 +7,10 @@ import { hammerTokenSession } from '../hammer-token.mjs';
 import { proveRebaseResult } from './rebase-result.mjs';
 import { latestAuthoritativeReviewInAncestry } from './reviewer-authority.mjs';
 import { latestReviewerFindingPaths, validateRemediationScope } from '../remediation-scope.mjs';
+import { readRequiredScopeEvidence, scopeEvidencePages } from '../remediation-scope-ci.mjs';
+import { readLocalScopeEvidence } from './hammer-scope-evidence.mjs';
+import { withGitHubBudgetScope } from '../rate-limit-throttle.mjs';
+import { execGhWithRetry } from '../gh-cli.mjs';
 
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toString().trim();
@@ -52,7 +56,7 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
     try { git('cat-file', '-e', `${base}^{commit}`); }
     catch { await hammerNetworkCall('git', ['fetch', '--no-write-fetch-head', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin', base]); }
   }
-  await validateRemediationScope({ git: args => hammerLocalGit(['--no-replace-objects', ...args]).toString(),
+  return validateRemediationScope({ git: args => hammerLocalGit(['--no-replace-objects', ...args]).toString(),
     base, originalHead, previous: previousHead, candidate,
     readFindingPaths: async () => {
       const pages = JSON.parse(await hammerGhCall(['api', '--paginate', '--slurp',
@@ -63,7 +67,24 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
         return JSON.parse(await hammerGhCall(['api', `repos/${repo}/compare/${from}...${to}`]));
       });
       return applicable ? latestReviewerFindingPaths(reviews, applicable.commit_id) : [];
-    } });
+    },
+    readFailedChecks: async paths => {
+      const local = readLocalScopeEvidence(process.env.HAM_RUN_DIR, candidate);
+      const covered = new Set(local.map(item => item.path));
+      const signal = AbortSignal.timeout(15_000);
+      const call = async args => (await execGhWithRetry({ args, signal, hammerToken: true, retries: 0,
+        timeoutMs: 8_000 })).stdout;
+      const readText = path => call(['api', path]);
+      try {
+        const hosted = await withGitHubBudgetScope({ urgent: false }, () => readRequiredScopeEvidence({
+          repo, baseRef, heads: [previousHead, candidate], paths: paths.filter(path => !covered.has(path)),
+          read: async path => JSON.parse(await readText(path)), readText,
+          pages: (path, key) => scopeEvidencePages(call, path, key),
+        }));
+        return [...local, ...hosted];
+      } catch { return local; }
+    },
+  });
 }
 
 export async function inspectHammerSource({ branch, previousHead, baseRef, localHead, custody }) {

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publishRemediation } from '../src/remediation-publication.mjs';
-import { findingNamedPaths, readRemediationJobFindingPaths, validateRemediationScope } from '../src/remediation-scope.mjs';
+import { findingNamedPaths, readRemediationJobFindingPaths, readScopeDisclosure, validateRemediationScope } from '../src/remediation-scope.mjs';
 import { buildRemediationOutcomeCommentBody } from '../src/adapters/comms/github-pr-comments/pr-comments.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { matchesPublicationFailureAttempt, settlePublicationHandoff } from '../src/remediation-publication-refusal.mjs';
@@ -183,6 +183,38 @@ test('a governing doc cited only in Problem can be remediated', async t => {
   assert.deepEqual(findingNamedPaths(body), ['feature.txt', 'docs/SPEC-fixture.md']);
   const result = await publishRemediation({ ...f.publish, readFindingPaths: () => findingNamedPaths(body) });
   assert.equal(result.headSha, f.git('rev-parse', 'HEAD'));
+});
+
+test('final review prose admits an exact path and leaves workflow paths refused', async t => {
+  const f = fixture(t);
+  const prose = '## Summary\nUpdate docs/example.md:12 and `.github/workflows/example.yml`.';
+  assert.deepEqual(findingNamedPaths(prose), ['docs/example.md']);
+  assert.deepEqual(findingNamedPaths('See https://example.invalid/(docs/example.md), ../docs/example.md, and `error.code`.'), []);
+  mkdirSync(join(f.work, 'docs'));
+  writeFileSync(join(f.work, 'docs/example.md'), 'Example contract.\n');
+  f.git('add', 'docs/example.md');
+  f.git('commit', '-m', 'Update the cited contract');
+  const published = await publishRemediation({ ...f.publish, readFindingPaths: () => findingNamedPaths(prose) });
+  assert.deepEqual(published.scopeAdmissions, [{ path: 'docs/example.md', source: 'review' }]);
+
+  const job = { jobId: 'fixture-job', repo: 'fixture/repo', prNumber: 1, revisionRef: f.previousHead };
+  const replyPath = join(f.root, 'reply.json');
+  writeFileSync(`${replyPath}.scope-admissions.json`, JSON.stringify({
+    ...job, previousHead: f.previousHead, headSha: published.headSha, scopeAdmissions: published.scopeAdmissions,
+  }));
+  const scopeDisclosure = readScopeDisclosure(replyPath, job, published.headSha);
+  assert.deepEqual(readScopeDisclosure(replyPath, job, f.previousHead), []);
+  const comment = buildRemediationOutcomeCommentBody({ workerClass: 'codex', action: 'completed', job, scopeDisclosure });
+  assert.match(comment, /docs\/example\.md — cited in the final review/u);
+
+  mkdirSync(join(f.work, '.github/workflows'), { recursive: true });
+  writeFileSync(join(f.work, '.github/workflows/example.yml'), 'name: Example\n');
+  f.git('add', '.github/workflows/example.yml');
+  f.git('commit', '-m', 'Add example workflow');
+  await assert.rejects(publishRemediation({ ...f.publish, expectedRemoteSha: published.headSha,
+    readFindingPaths: () => findingNamedPaths(prose) }), {
+    code: 'remediation-scope-exceeded', followUps: ['.github/workflows/example.yml'],
+  });
 });
 
 test('literal shipped spec-drift templates grant an unbackticked governing doc', async t => {

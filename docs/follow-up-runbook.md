@@ -448,7 +448,10 @@ reporting success. Missing sidecars are harmless; other cleanup failures are
 reported rather than leaving a prior refusal silently authoritative.
 
 Before a push, the publisher compares outgoing paths with the original PR
-diff, the job's recorded finding citations, and repository-paired companions.
+diff, path citations anywhere in the job's final review, and repository-paired
+companions. Tests or fixtures can also qualify when a required CI check on the
+exact source or candidate commit failed and named the path. The outcome comment
+lists these admissions with their reasons when it confirms the publication.
 Replacing a stale remote lease keeps the previous-head scope. A
 `remediation-scope-exceeded` sidecar lists the refused paths in `followUps`.
 Reconciliation records those paths on the failed job after worker exit. The

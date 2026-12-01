@@ -1,8 +1,14 @@
 ## Lease liveness and terminal closeout
 
 The Hammer and closer source publisher checks remediation paths before either
-the API or Git write. The original reviewed PR diff, cited finding paths and
-repository-paired artifacts establish the allowed set. A
+the API or Git write. The original reviewed PR diff, paths cited anywhere in
+the authoritative final review and repository-paired artifacts establish the
+allowed set. For tests and fixtures outside that set, Hammer accepts an exact
+path from the command or output of a failed local check on the clean candidate,
+or from a failed required CI check on the exact source or candidate commit.
+Check output and failure annotations can name the path. The publication
+comment records the admitted paths and their reasons. Review and check
+evidence cannot admit `.github/` paths. A
 `remediation-scope-exceeded` refusal keeps the local candidate and lists the
 refused paths as follow-ups in the no-merge outcome. Ordinary Hammer records
 the existing world-fact outcome `validation-failed`, which carries no refunded

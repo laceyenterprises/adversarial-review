@@ -4,6 +4,7 @@ import { hammerNetworkCall, hammerLocalGit } from '../src/ama/hammer-api-network
 import { hammerPublicationFailureReason, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
 import { checkHammerRemediationScope, inspectHammerSource, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
 import { recordHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
+import { REMEDIATION_SCOPE_UNPROVEN } from '../src/remediation-scope.mjs';
 
 const [repo, pr] = process.argv.slice(2);
 const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toString();
@@ -64,8 +65,10 @@ try {
   process.stdout.write(`${JSON.stringify({ ...result, previousHead,
     ...(result.route === 'published' && scopeAdmissions?.length && { scopeAdmissions }) })}\n`);
 } catch (error) {
+  const scopeUnproven = error.code === REMEDIATION_SCOPE_UNPROVEN;
   process.stdout.write(`${JSON.stringify({ route: 'refused', reason: hammerPublicationFailureReason(error),
-    phaseOutcome: error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed' : error.phaseOutcome ?? 'source-publication-refused',
-    ...(error.followUps && { code: error.code, followUps: error.followUps }),
+    phaseOutcome: error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
+      : scopeUnproven ? 'publish-head-read-failed' : error.phaseOutcome ?? 'source-publication-refused',
+    ...((scopeUnproven || error.followUps) && { code: error.code, followUps: error.followUps }),
     pushedHead, previousHead, ...(pushedHead && scopeAdmissions?.length && { scopeAdmissions }) })}\n`);
 }

@@ -9,6 +9,9 @@ record and round store `failure.followUps`, an array of the refused
 repository-relative paths. This array is optional in existing job records.
 The optional `followUps[]` in a normal remediation reply records work the worker
 deferred without editing.
+The same sidecar can carry `remediation-scope-unproven` when required CI
+evidence was unavailable. It has no `followUps` list. A matching live lease
+and exited worker can use the existing transient retry history to requeue.
 
 A successful guarded publisher can write a private `.scope-admissions.json`
 sidecar beside the reply. It binds the job ID, repository, PR number, reviewed

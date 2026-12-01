@@ -174,7 +174,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const scopeAdmissions = await validateRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
     candidate, originalPaths: paths, candidatePaths: changedPaths, readFindingPaths,
     readFailedChecks: async testPaths => {
-      if (!prNumber || !/^[\w.-]+\/[\w.-]+$/u.test(repo)) return [];
+      if (!/^[\w.-]+\/[\w.-]+$/u.test(repo)) throw new Error('invalid repository for required checks');
       const deadline = AbortSignal.timeout(15_000);
       const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
       const call = async args => {
@@ -183,17 +183,11 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
           repoCredentialResolved: true, timeout: 8_000, maxBuffer: 4 * 1024 * 1024, signal: readSignal });
         return stdout;
       };
-      const readText = path => call(['api', path]);
-      try {
-        return await withGitHubBudgetScope({ urgent: false }, () => readRequiredScopeEvidence({
-          repo, baseRef: baseBranch, heads: [expectedRemoteSha, candidate], paths: testPaths,
-          read: async path => JSON.parse(await readText(path)),
-          pages: (path, key) => scopeEvidencePages(call, path, key),
-        }));
-      } catch {
-        console.error('remediation scope: required CI evidence collection failed; no CI paths admitted.');
-        return [];
-      }
+      return withGitHubBudgetScope({ urgent: false }, () => readRequiredScopeEvidence({
+        repo, baseRef: baseBranch, heads: [expectedRemoteSha, candidate], paths: testPaths,
+        read: async path => JSON.parse(await call(['api', path])),
+        pages: (path, key) => scopeEvidencePages(call, path, key),
+      }));
     },
   });
   if (!remaining || !prDiff || (paths.length && !originalRemaining)) {

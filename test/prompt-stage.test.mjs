@@ -213,7 +213,7 @@ test('remediator prompts apply the path scope to data-model and module documenta
 
     assert.match(prompt, /Canonical doc-currency scope/);
     assert.match(prompt, /original base-to-head PR diff, exact paths cited in\s+the final review body/u);
-    assert.match(prompt, /test or fixture paths named by a failing required check/u);
+    assert.match(prompt, /existing base-branch test or fixture files named by a failing required check/u);
     assert.match(prompt, /`followUps\[\]` in the remediation reply/);
     assert.match(prompt, /Apply doc-currency corrections within the remediation file scope/);
     assert.match(prompt, /docs\/data-model\/NN-\*\.md/);

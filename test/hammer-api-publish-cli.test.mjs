@@ -23,7 +23,7 @@ const beforeSha = 'a'.repeat(40), localSha = 'b'.repeat(40), publishedSha = 'c'.
 const networkClockFixture = join(repoRoot, 'test/fixtures/virtual-hammer-network-clock.mjs');
 
 function fixture(t, scenario, target = 'pr', { reviews = [], ancestry = 'ahead',
-  outsidePath = 'unrelated.txt', scopeCheck = null } = {}) {
+  outsidePath = 'unrelated.txt', scopeCheck = null, onBase = Boolean(scopeCheck), failingCheckReads = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hammer-api-publish-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const callsFile = join(root, 'calls.json');
@@ -38,6 +38,8 @@ const scenario = ${JSON.stringify(scenario)};
 const target = ${JSON.stringify(target)};
 const outsidePath = ${JSON.stringify(outsidePath)};
 const scopeCheck = ${JSON.stringify(scopeCheck)};
+const onBase = ${JSON.stringify(onBase)};
+const failingCheckReads = ${JSON.stringify(failingCheckReads)};
 const callsFile = ${JSON.stringify(callsFile)};
 const args = process.argv.slice(2);
 if (args[0] === '--no-replace-objects') args.shift();
@@ -72,6 +74,9 @@ if (command === 'gh') {
     process.stdout.write(JSON.stringify({ checks: [{ context: 'Required tests', app_id: 12 }] }));
   }
   else if (scopeCheck && args.at(-1)?.includes('/check-runs?')) {
+    if (calls.filter(call => call.args.at(-1) === args.at(-1)).length <= failingCheckReads) {
+      fail('TLS handshake timeout');
+    }
     const rows = args.at(-1).includes(before) ? [scopeCheck] : [];
     process.stdout.write(JSON.stringify([{ total_count: rows.length, check_runs: rows }]));
   }
@@ -88,6 +93,10 @@ if (command === 'gh') {
   if (key === 'status' || key === 'check-ref-format' || key.startsWith('fetch-') || key === 'reset') process.exit(0);
   if (key === 'ls-remote') { process.stdout.write('0'.repeat(40) + '\\trefs/heads/main\\n'); process.exit(0); }
   if (key === 'ls-tree') {
+    if (args.at(-1) === ':(literal)' + outsidePath) {
+      if (onBase) process.stdout.write('100644 blob old\\t' + outsidePath);
+      process.exit(0);
+    }
     process.stdout.write((scenario === 'executable' ? '100755' : '100644') + ' blob ' + (args[2] === local ? 'new' : 'old') + '\\tfile\\0');
     if (scenario === 'out-of-scope' && args[2] === local && args[1] === '-rz') {
       process.stdout.write('100644 blob new\\t' + outsidePath + '\\0');
@@ -153,8 +162,9 @@ test('Hammer binds required failing CI evidence to the exact source head and onl
   const sourcePath = 'src/sample.mjs';
   const check = { id: 7, name: 'Required tests', status: 'completed', conclusion: 'failure', head_sha: beforeSha,
     app: { id: 12 }, output: { summary: `Failures in ${testPath} and ${sourcePath}` } };
-  for (const [outsidePath, scopeCheck, admitted] of [
+  for (const [outsidePath, scopeCheck, admitted, onBase] of [
     [testPath, check, true],
+    [testPath, check, false, false],
     [testPath, { ...check, head_sha: 'e'.repeat(40) }, false],
     [testPath, { ...check, name: 'Optional tests' }, false],
     [testPath, { ...check, conclusion: 'success' }, false],
@@ -162,7 +172,7 @@ test('Hammer binds required failing CI evidence to the exact source head and onl
     [testPath, { ...check, output: { summary: `Failures in ${sourcePath}` } }, false],
     [sourcePath, check, false],
   ]) {
-    const f = fixture(t, 'out-of-scope', 'pr', { outsidePath, scopeCheck });
+    const f = fixture(t, 'out-of-scope', 'pr', { outsidePath, scopeCheck, onBase });
     const result = await f.run();
     if (admitted) {
       assert.equal(result.route, 'published', JSON.stringify(result));
@@ -171,6 +181,27 @@ test('Hammer binds required failing CI evidence to the exact source head and onl
       assert.equal(result.code, 'remediation-scope-exceeded');
       assert.deepEqual(result.followUps, [outsidePath]);
       assert.equal(f.calls().some(call => call.key === 'mutation'), false);
+    }
+  }
+});
+
+test('Hammer retries required CI reads and defers publication if they stay unavailable', async t => {
+  const outsidePath = 'tests/sample.test.mjs';
+  const scopeCheck = { id: 7, name: 'Required tests', status: 'completed', conclusion: 'failure',
+    head_sha: beforeSha, app: { id: 12 }, output: { summary: `Failure in ${outsidePath}` } };
+  for (const failingCheckReads of [1, 3]) {
+    const f = fixture(t, 'out-of-scope', 'pr', { outsidePath, scopeCheck, failingCheckReads });
+    const result = await f.run();
+    assert.equal(f.calls().filter(call => call.args.at(-1)?.includes('/check-runs?')).length,
+      failingCheckReads === 1 ? 2 : 3);
+    if (failingCheckReads === 1) {
+      assert.equal(result.route, 'published', JSON.stringify(result));
+    } else {
+      assert.equal(result.route, 'refused');
+      assert.equal(result.phaseOutcome, 'publish-head-read-failed');
+      assert.equal(result.code, 'remediation-scope-unproven');
+      assert.equal(result.followUps, undefined);
+      assert.equal(f.calls().some(call => call.input), false);
     }
   }
 });
@@ -633,6 +664,7 @@ test('required CI scope uses failure output or annotations and never whole job l
     const result = await readRequiredScopeEvidence({ repo: 'fixture/repo', baseRef: 'main', heads: [head], paths: [path],
       read: async () => {
         if (status === 200) return { checks: [{ context: 'Required tests', app_id: 12 }] };
+        if (status instanceof Error) throw status;
         throw new Error(`HTTP ${status}`);
       },
       pages: async endpoint => {
@@ -659,5 +691,8 @@ test('required CI scope uses failure output or annotations and never whole job l
   assert.deepEqual(await evidence({ summary: `Failure in ${path}` }, [], 404, rules),
     [{ path, source: 'ci', check: 'Required tests', via: 'output' }]);
   await assert.rejects(evidence({ summary: `Failure in ${path}` }, [], 403), /HTTP 403/u);
+  const rateLimited = Object.assign(new Error('secondary rate limit'),
+    { stderr: 'gh: You have exceeded a secondary rate limit. (HTTP 403)' });
+  await assert.rejects(evidence({ summary: `Failure in ${path}` }, [], rateLimited, rules), rateLimited);
   await assert.rejects(evidence({ summary: `Failure in ${path}` }, [], 500, rules), /HTTP 500/u);
 });

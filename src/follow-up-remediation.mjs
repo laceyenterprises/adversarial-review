@@ -24,7 +24,7 @@ import { filterGitHubBody } from './github-outbound-body.mjs';
 import { logRoundBudgetDecision, settleInfrastructureRemediationRound, recordLocalRemediationOutcome } from './remediation-round-accounting.mjs';
 import { deferForCredentialBroker, credentialBrokerReady, CREDENTIAL_REFRESH_UNAVAILABLE } from './remediation-credential-broker.mjs';
 import { isPublicationHandoffCode, observePublicationRefusal, settlePublicationHandoff } from './remediation-publication-refusal.mjs';
-import { readScopeDisclosure } from './remediation-scope.mjs';
+import { readScopeDisclosure, REMEDIATION_SCOPE_UNPROVEN } from './remediation-scope.mjs';
 import { recordedInfrastructureReason, localWorkerErrorOutcome } from './remediation-infrastructure-refund.mjs';
 import { preserveUnsafeWorkspaceMetadata } from './workspace-identity.mjs';
 import { OWNER_AUTH_HOLD, ownerAuthHold, selectRemediationReadRoute, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
@@ -1349,6 +1349,18 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
     buildReconciliationPathsImpl: buildReconciliationPaths,
     parseHqWorkerWorkspaceFromPayloadImpl: parseHqWorkerWorkspaceFromPayload,
   });
+  if (liveness.state === 'exited' && currentPublicationFailure && publicationFailure.code === REMEDIATION_SCOPE_UNPROVEN
+    && (!isHqWorker || readDispatchStatus(liveness.dispatchStatus).terminal || liveness.reason === 'hq-dispatch-not-found')
+    && !lifecycleStop && lifecycle?.source === 'live' && lifecycle.prState === 'open'
+    && lifecycle.headSha === publicationFailure.expectedRemoteSha
+    && Number(job.remediationPlan?.transientRetries || 0) < resolveMaxTransientRemediationRetries()) {
+    const requeued = requeueInProgressFollowUpJobForRetry({
+      rootDir, jobPath, requeuedAt: handoffAt, allowDirectWorkerRetry: true,
+      retryReason: 'Required remediation scope evidence was unavailable.',
+      retryMetadata: { code: REMEDIATION_SCOPE_UNPROVEN },
+    });
+    return { action: 'requeued', reason: REMEDIATION_SCOPE_UNPROVEN, ...requeued };
+  }
   if (liveness.state === 'exited' && currentPublicationFailure && isPublicationHandoffCode(publicationFailure.code)
     && !['merged', 'closed'].includes(lifecycle?.prState)) {
     // A job-bound sidecar must retain the existing credential-only refund.

@@ -376,8 +376,8 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
     "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-progress.mjs" remediation-pushed "$HAM_API_KNOWN_PUSHED_HEAD" || true
     HAM_PUSHED_HEAD="$HAM_API_KNOWN_PUSHED_HEAD"
     export HAM_PUSHED_FROM_HEAD HAM_PUSHED_HEAD
-    if ! HAM_ATTESTATION_SCOPE_ADMISSIONS="$HAM_SCOPE_ADMISSIONS" /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation pushed-attestation 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
-      "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_API_KNOWN_PUSHED_HEAD"; then
+    if ! /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation pushed-attestation 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
+      "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_API_KNOWN_PUSHED_HEAD" "$HAM_SCOPE_ADMISSIONS"; then
       HAM_PHASE_OUTCOME=pushed-attestation-unavailable
       printf -v HAM_NO_MERGE_NOTE '%s\nHAM-Base-Head: %s\nHAM-Pushed-Head: %s\nHAM-CI-Validated: false' \
         'HAM closing status — no merge. API publication succeeded before scratch sync failed; retry this provenance through the hammer App.' \
@@ -450,8 +450,8 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
       HAM_PHASE_OUTCOME=published
       return 0
     fi
-    if ! HAM_ATTESTATION_SCOPE_ADMISSIONS="$HAM_SCOPE_ADMISSIONS" /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation pushed-attestation 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
-      "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_PUSHED_HEAD"; then
+    if ! /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation pushed-attestation 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
+      "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_PUSHED_HEAD" "$HAM_SCOPE_ADMISSIONS"; then
       HAM_PHASE_OUTCOME=pushed-attestation-unavailable
       printf -v HAM_NO_MERGE_NOTE '%s\nHAM-Base-Head: %s\nHAM-Pushed-Head: %s\nHAM-CI-Validated: false' \
         'HAM closing status — no merge. Pushed provenance delivery failed; retry this audit through the hammer App.' \

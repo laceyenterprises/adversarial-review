@@ -17,7 +17,7 @@ const paths = output => output.split('\0').filter(Boolean);
 const diff = (git, before, after) => git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', before, after]);
 const checkAdmission = item => typeof item?.path === 'string' && isScopeTestPath(item.path)
   && item.source === 'ci' && typeof item.check === 'string' && item.check.trim()
-  && ['command', 'output', 'failure location'].includes(item.via);
+  && ['output', 'failure location'].includes(item.via);
 
 export function findingNamedPaths(body) {
   const findings = [...(parseBlockingFindingsSection(body) ?? []), ...(parseNonBlockingFindingsSection(body) ?? [])];
@@ -33,7 +33,14 @@ export function findingNamedPaths(body) {
     return [...explicit, ...proposed, ...specDrift].filter(safeScopePath);
   });
   const prose = scopePathTokens(body).map(normalize).filter(plausibleProsePath);
-  return [...new Set([...structured, ...prose])];
+  const excluded = new Set();
+  const sentences = String(body ?? '').split(/[.!?](?=\s|$)|[;\r\n]/u);
+  for (const sentence of sentences) {
+    const instruction = /\b(?:do not|don['’]t|must not|never)\s+(?:modify|edit|change|touch|update|remove|delete|rename)\b(.*)|\bleave\b(.+?)\bunchanged\b/iu.exec(sentence);
+    if (!instruction) continue;
+    for (const path of scopePathTokens(instruction[1] ?? instruction[2]).map(normalize)) excluded.add(path);
+  }
+  return [...new Set([...structured, ...prose])].filter(path => !excluded.has(path));
 }
 
 // REST and GraphQL both provide reviews in submission order. A dismissal
@@ -146,9 +153,15 @@ export async function validateRemediationScope({ git, base, originalHead, previo
     if (!allowed.has(path) && !await generated(path)) outsideReview.push(path);
   }
   const testPaths = outsideReview.filter(isScopeTestPath);
-  if (testPaths.length) {
-    const evidence = (await readFailedChecks(testPaths)).filter(checkAdmission);
-    for (const path of testPaths) {
+  const existingTests = [];
+  for (const path of testPaths) {
+    if (/^100(?:644|755) blob /u.test(await tree(base, path))) existingTests.push(path);
+  }
+  if (existingTests.length) {
+    let evidence;
+    try { evidence = (await readFailedChecks(existingTests)).filter(checkAdmission); }
+    catch (error) { throw scopeUnproven('Required CI evidence unavailable for remediation scope', error); }
+    for (const path of existingTests) {
       const match = evidence.find(item => item.path === path);
       if (!match) continue;
       allowed.add(path);
@@ -203,9 +216,10 @@ export async function readScopeDisclosure(replyPath, job, headSha, { call: suppl
       if (pr.head?.sha !== published || !/^[a-f0-9]{40}$/u.test(pr.base?.sha ?? '') || !pr.base?.ref) return [];
       const comparePaths = async (from, to) => {
         const comparison = await read(`repos/${job.repo}/compare/${from}...${to}`);
-        // GitHub caps compare file lists at 300. Never disclose from a possibly
-        // truncated list or from a response for a different head.
-        if (comparison.commits?.at(-1)?.sha !== to || !Array.isArray(comparison.files) || comparison.files.length >= 300
+        // Both endpoints are immutable SHAs. GitHub caps the file inventory
+        // independently of the commit list, which can also be truncated.
+        if (comparison.base_commit?.sha !== from || !/^[a-f0-9]{40}$/u.test(comparison.merge_base_commit?.sha ?? '')
+          || !Array.isArray(comparison.files) || comparison.files.length >= 300
           || comparison.files.some(file => typeof file.filename !== 'string')) throw new Error('incomplete scope comparison');
         return comparison.files.map(file => file.filename);
       };
@@ -214,10 +228,16 @@ export async function readScopeDisclosure(replyPath, job, headSha, { call: suppl
       const cited = new Set(findingNamedPaths(job.reviewBody));
       const admissions = changed.filter(path => cited.has(path)).map(path => ({ path, source: 'review' }));
       const tests = changed.filter(path => !cited.has(path) && isScopeTestPath(path));
-      if (tests.length) admissions.push(...await readRequiredScopeEvidence({
-        repo: job.repo, baseRef: pr.base.ref, heads: [previous, published], paths: tests, read,
-        pages: (path, key) => scopeEvidencePages(call, path, key),
-      }));
+      if (tests.length) {
+        const contents = await read(`repos/${job.repo}/git/trees/${pr.base.sha}?recursive=1`);
+        if (contents.truncated !== false || !Array.isArray(contents.tree)) throw new Error('incomplete base tree');
+        const baseFiles = new Set(contents.tree.filter(entry => entry.type === 'blob' && /^100(?:644|755)$/u.test(entry.mode))
+          .map(entry => entry.path));
+        admissions.push(...await readRequiredScopeEvidence({
+          repo: job.repo, baseRef: pr.base.ref, heads: [previous, published], paths: tests.filter(path => baseFiles.has(path)), read,
+          pages: (path, key) => scopeEvidencePages(call, path, key),
+        }));
+      }
       return formatScopeAdmissions(admissions.sort((a, b) => a.path.localeCompare(b.path)));
     });
   } catch {

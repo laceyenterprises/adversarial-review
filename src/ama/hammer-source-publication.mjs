@@ -69,19 +69,13 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
     },
     readFailedChecks: async paths => {
       const signal = AbortSignal.timeout(15_000);
-      const call = async args => (await execGhWithRetry({ args, signal, hammerToken: true, retries: 0,
+      const call = async args => (await execGhWithRetry({ args, signal, hammerToken: true,
         timeoutMs: 8_000 })).stdout;
-      const readText = path => call(['api', path]);
-      try {
-        return await withGitHubBudgetScope({ urgent: false }, () => readRequiredScopeEvidence({
-          repo, baseRef, heads: [previousHead, candidate], paths,
-          read: async path => JSON.parse(await readText(path)),
-          pages: (path, key) => scopeEvidencePages(call, path, key),
-        }));
-      } catch {
-        console.error('hammer remediation scope: required CI evidence collection failed; no CI paths admitted.');
-        return [];
-      }
+      return withGitHubBudgetScope({ urgent: false }, () => readRequiredScopeEvidence({
+        repo, baseRef, heads: [previousHead, candidate], paths,
+        read: async path => JSON.parse(await call(['api', path])),
+        pages: (path, key) => scopeEvidencePages(call, path, key),
+      }));
     },
   });
 }

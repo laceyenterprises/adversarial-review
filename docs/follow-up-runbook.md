@@ -449,14 +449,19 @@ reported rather than leaving a prior refusal silently authoritative.
 
 Before a push, the publisher compares outgoing paths with the original PR
 diff, path citations anywhere in the job's final review, and repository-paired
-companions. Tests or fixtures can also qualify when a required CI check on the
-exact source or candidate commit failed and named the path. The outcome comment
-lists these admissions with their reasons when it confirms the publication.
-Any plausible path mention in the review grants scope, including its Summary,
-quotations and negative instructions; this is lexical matching. CI evidence
-uses check output and failure annotations, excluding whole Actions logs.
+companions. Tests or fixtures can also qualify when they are regular files on
+the PR base and a failed required CI check on the exact source or candidate
+commit named them. Earlier remediation edits can influence check output.
+The outcome comment lists these admissions with their reasons when it confirms
+the publication.
+Obvious instructions to leave a path alone cancel its review citation.
+Review and check evidence exclude `.github/`, `.githooks/` and
+`.gitleaks.toml` paths. CI evidence uses check output and failure
+annotations, excluding whole Actions logs.
 Classic-protection HTTP 403 falls back to available ruleset contexts with a
-diagnostic; failed collection logs a diagnostic and grants no CI scope.
+diagnostic. Unavailable evidence produces `remediation-scope-unproven`.
+When the worker has exited and the live head still matches the publication
+lease, reconciliation can retry the same round within its transient budget.
 The worker-owned scope sidecar triggers independent daemon recomputation from
 the published changed paths, captured review and required CI. Its claimed
 admissions are never copied into the public comment. If evidence is unavailable

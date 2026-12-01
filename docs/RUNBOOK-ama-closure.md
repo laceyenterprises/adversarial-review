@@ -3,17 +3,19 @@
 The Hammer and closer source publisher checks remediation paths before either
 the API or Git write. The original reviewed PR diff, paths cited anywhere in
 the authoritative final review and repository-paired artifacts establish the
-allowed set. Whole-review citation matching is lexical: any plausible exact
-path mention, including negative instructions, quotations and the Summary,
-grants scope. For tests and fixtures outside that set, Hammer accepts an exact
-path from a failed required CI check on the exact source or candidate commit.
+allowed set. Obvious instructions to leave a path alone cancel its review
+citation. For tests and fixtures outside that set, Hammer accepts a regular
+file on the PR base named by a failed required CI check on the exact source
+or candidate commit. Earlier remediation edits can influence check output.
 Check output and failure annotations can name the path; whole Actions job logs
 and local validation commands or receipts cannot. A classic-protection HTTP 403
 falls back to available ruleset required contexts with a diagnostic. Other
-evidence collection failures log a diagnostic and grant no CI scope. The API
+evidence collection failures produce `remediation-scope-unproven` and the
+retryable `publish-head-read-failed` outcome. Custody retains the candidate
+without recording a durable refusal. The API
 publisher rechecks scope before every mutation. The publication
 comment records the admitted paths and their reasons. Review and check
-evidence cannot admit `.github/` paths. A
+evidence cannot admit `.github/`, `.githooks/` or `.gitleaks.toml` paths. A
 `remediation-scope-exceeded` refusal keeps the local candidate and lists the
 refused paths as follow-ups in the no-merge outcome. Ordinary Hammer records
 the existing world-fact outcome `validation-failed`, which carries no refunded

@@ -1,10 +1,12 @@
 import { checkItemState, latestCheckRollupItems } from './checks-summary.mjs';
+import { isGitHubRateLimitError } from './rate-limit-throttle.mjs';
 import { validationScopePaths } from './remediation-scope-paths.mjs';
 
 // Required status declarations bind both the context and, where prescribed,
 // the GitHub App. A completed check is evidence only for its own commit.
 export async function readRequiredScopeEvidence({ repo, baseRef, heads, paths, read, pages }) {
-  if (!baseRef || !paths.length) return [];
+  if (!paths.length) return [];
+  if (!baseRef) throw new Error('missing base ref for required checks');
   const requested = new Set(paths);
   const admitted = new Map();
   const base = encodeURIComponent(baseRef);
@@ -25,6 +27,7 @@ export async function readRequiredScopeEvidence({ repo, baseRef, heads, paths, r
     for (const context of classic.contexts ?? []) add(context);
     for (const check of classic.checks ?? []) add(check.context, check.app_id);
   } catch (error) {
+    if (error.budgetDeferred || isGitHubRateLimitError(error)) throw error;
     const diagnostic = String(error.stderr ?? error.message);
     if (/HTTP 403\b/u.test(diagnostic) && required.size) {
       console.error('remediation scope: classic protection read denied (HTTP 403); using ruleset required contexts.');
@@ -39,7 +42,12 @@ export async function readRequiredScopeEvidence({ repo, baseRef, heads, paths, r
   for (const head of new Set(heads)) {
     let checks = [];
     try { checks = await pages(`repos/${repo}/commits/${head}/check-runs`, 'check_runs'); }
-    catch { console.error('remediation scope: check runs unavailable; only independently readable status evidence can grant scope.'); }
+    catch (error) {
+      // An unpublished candidate can be absent from GitHub. The source head
+      // was read from the PR and its check inventory must be readable.
+      if (head === heads[0] || !/HTTP 404\b/u.test(String(error.stderr ?? error.message))) throw error;
+      continue;
+    }
     const latest = latestCheckRollupItems(checks.filter(row => row?.head_sha === head).map(row => ({ ...row,
       startedAt: row.started_at, createdAt: row.created_at, completedAt: row.completed_at })));
     for (const row of latest) {
@@ -49,27 +57,23 @@ export async function readRequiredScopeEvidence({ repo, baseRef, heads, paths, r
       for (const text of [row.output?.title, row.output?.summary, row.output?.text]) remember(text, row.name, 'output');
       if (admitted.size === requested.size) return [...admitted.values()];
       if (row.output?.annotations_count > 0) {
-        try {
-          const annotations = await pages(`repos/${repo}/check-runs/${row.id}/annotations`);
-          for (const annotation of annotations.filter(item => item?.annotation_level === 'failure')) {
-            if (typeof annotation.path === 'string') remember(JSON.stringify(annotation.path), row.name, 'failure location');
-            remember(annotation.title, row.name, 'output');
-            remember(annotation.message, row.name, 'output');
-          }
-        } catch { console.error('remediation scope: failure annotations unavailable; no annotation paths admitted.'); }
+        const annotations = await pages(`repos/${repo}/check-runs/${row.id}/annotations`);
+        for (const annotation of annotations.filter(item => item?.annotation_level === 'failure')) {
+          if (typeof annotation.path === 'string') remember(JSON.stringify(annotation.path), row.name, 'failure location');
+          remember(annotation.title, row.name, 'output');
+          remember(annotation.message, row.name, 'output');
+        }
       }
       if (admitted.size === requested.size) return [...admitted.values()];
     }
     if ([...required.values()].some(apps => apps.size === 0)) {
-      try {
-        const status = await read(`repos/${repo}/commits/${head}/status`);
-        if (status.sha !== head || !Array.isArray(status.statuses)) continue;
-        for (const item of status.statuses) {
-          if (required.get(item.context)?.size === 0 && ['failure', 'error'].includes(item.state)) {
-            remember(item.description, item.context, 'output');
-          }
+      const status = await read(`repos/${repo}/commits/${head}/status`);
+      if (status.sha !== head || !Array.isArray(status.statuses)) throw new Error('invalid commit status evidence');
+      for (const item of status.statuses) {
+        if (required.get(item.context)?.size === 0 && ['failure', 'error'].includes(item.state)) {
+          remember(item.description, item.context, 'output');
         }
-      } catch { console.error('remediation scope: commit status evidence unavailable; no status paths admitted.'); }
+      }
     }
     if (admitted.size === requested.size) break;
   }

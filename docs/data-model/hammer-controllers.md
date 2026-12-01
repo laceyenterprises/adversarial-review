@@ -211,8 +211,8 @@ to `controller-shell-ended`.
 
 Local validation never grants remediation scope. Legacy worker-written
 `remediation-scope-validation-<head>.json` artifacts are ignored and no longer
-produced. Tests outside the reviewed diff need a review citation or exact-head
-required CI evidence. After publication,
+produced. Tests outside the reviewed diff need a review citation or a regular
+file on the PR base named by exact-head required CI failure evidence. After publication,
 `remediation-scope-published-<head>.json` retains the admissions for comment
 retries on the published head. Its `head` and `admissions` fields include each
 `path`, `source` (`review` or `ci`), and CI `check` and `via` when applicable.

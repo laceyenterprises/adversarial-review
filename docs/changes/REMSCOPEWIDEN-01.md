@@ -3,15 +3,16 @@
 ## Summary
 
 The remediation publisher accepts exact path citations throughout the final
-review body, including its summary and recommendations. Any plausible exact
-path mention grants scope, even a negative instruction or quotation; this is
-lexical citation matching, not interpretation of reviewer intent. A test or fixture
-outside the original diff can also qualify when a failed required CI check on
-the exact source or candidate commit names that path. Worker-selected local
-commands and worker-written validation receipts never grant scope.
+review body, including its summary and recommendations. Obvious instructions
+to leave a path alone cancel its review citation. A test or fixture outside
+the original diff can also qualify when it is a regular file on the PR base
+and a failed required CI check on the exact source or candidate commit names
+it. Code from an earlier remediation round can influence that check's output.
+Worker-selected local commands and worker-written validation receipts never
+grant scope.
 Production paths still require the original diff, a review citation, or an
 existing paired-artifact rule. Review citations and failing checks cannot admit
-`.github/` paths.
+`.github/`, `.githooks/` or `.gitleaks.toml` paths.
 
 ## Interface changes
 
@@ -21,10 +22,14 @@ remediation outcome comment surface those reasons. The daemon independently
 recomputes follow-up disclosures from published changed paths, the captured
 review and required CI evidence; the worker sidecar only triggers that read.
 Whole Actions job logs do not grant scope. Classic-protection HTTP 403 can
-fall back to available ruleset contexts with a diagnostic; failed evidence
-collection logs a diagnostic and grants no CI scope. The API publisher checks
+fall back to available ruleset contexts with a diagnostic. Unavailable CI
+evidence yields `remediation-scope-unproven`. Hammer uses its existing
+retryable publication-read outcome, and follow-up reconciliation can requeue
+the round within its transient retry budget. The API publisher checks
 scope before every mutation. Scope refusals still report
 `remediation-scope-exceeded` with the refused paths in `followUps`.
+Disclosure uses the complete compare file inventory even when GitHub caps
+the separate commit list.
 
 ## Verification
 

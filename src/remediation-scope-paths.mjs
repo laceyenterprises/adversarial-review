@@ -2,7 +2,7 @@ import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 
-export const safeScopePath = path => Boolean(path) && !/^\.github(?:\/|$)/iu.test(path)
+export const safeScopePath = path => Boolean(path) && !/^(?:\.github|\.githooks|\.gitleaks\.toml)(?:\/|$)/iu.test(path)
   && !/[\r\n\0]/u.test(path) && path.split('/').every(part => !['', '.', '..'].includes(part));
 
 const plausible = path => /^[\w.@+ -]+(?:\/[\w.@+ -]+)+$/u.test(path)

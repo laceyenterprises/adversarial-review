@@ -265,7 +265,10 @@ and that a test with qualifying exact-head failure evidence is published and
 disclosed. Negative fixtures verify that worker-authored failing commands and
 forged local receipts cannot admit paths, whole CI logs cannot grant scope,
 and forged disclosure entries are not copied into daemon comments.
-Final-review citations in prose are accepted for ordinary paths.
+Final-review citations in prose are accepted for ordinary paths unless the
+review explicitly asks to leave the path alone. Fixtures also verify that an
+unavailable CI read defers Hammer publication without a durable custody refusal
+and that follow-up retries stay within the existing transient budget.
 After a durable custody refusal receipt, the controller exits with
 `validation-failed`, using the existing terminal
 world-fact classification. An unrecorded refusal retains the retryable

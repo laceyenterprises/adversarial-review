@@ -76,6 +76,7 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
   observeWaitImpl = observeClosureWait, pageImpl, logger = console }) {
   const identity = { repo, prNumber, headSha };
   const ciEvidence = { liveHead: headSha, requiredContexts };
+  if (!Number.isFinite(Date.parse(now))) now = new Date().toISOString();
   const observedAtMs = Date.parse(now);
   let hold = readDeferredSourceHold(hqRoot, identity, { includeContinued: true });
   const wait = { status: DEFERRED_SOURCE_HOLD, reason: DEFERRED_SOURCE_HOLD, recoveryWait: true };
@@ -171,19 +172,27 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
         if (redrivePending) return { redrivePending };
         // Safe evidence still needs stopped ownership and a clear merge lease.
         // HQ projects a previously raised decision as resolved from hold.json.
-        if (deferredSourcePublishedCiAuthoritative(current, ciEvidence)) {
+        const publishedCi = deferredSourcePublishedCiAuthoritative(current, ciEvidence);
+        if (publishedCi) {
           if (!deferredSourceReleaseOverdue(current, observedAtMs)) return { awaitingRelease: true };
           question = `${releaseWait} ${question}`;
         }
         // Existing decisions are write-once audit records. Do not invent source
         // attribution for a decision raised before cap evidence was recorded.
         const existingDecision = readDeferredDecision(files);
-        const capSurface = enabled && !existingDecision
+        if (existingDecision) {
+          const recoveryReason = existingDecision.question.match(
+            / (?:Automatic recovery was refused \([^\n]+\)|Automatic recovery is disabled|The automatic recovery attempt limit was reached)\.$/,
+          );
+          if (recoveryReason) question += recoveryReason[0];
+          return { command: raiseDeferredDecision(files, question, now) };
+        }
+        const capSurface = enabled && !publishedCi
           ? recordDeferredSourceCapSurface(exact, retryPolicy, observedAtMs) : null;
         const refusal = exact?.source.redrive?.refusal;
         if (refusal) question += ` Automatic recovery was refused (${refusal}).`;
         else if (exact && !enabled) question += ' Automatic recovery is disabled.';
-        else if (capSurface || existingDecision?.redrive?.surfacedByCap === true) {
+        else if (capSurface) {
           question += ' The automatic recovery attempt limit was reached.';
         }
         return { command: raiseDeferredDecision(files, question, now, capSurface) };

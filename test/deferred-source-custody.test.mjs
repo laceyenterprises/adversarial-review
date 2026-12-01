@@ -13,7 +13,8 @@ import { assertCustodyRedriveTarget } from '../src/ama/custody-redrive.mjs';
 import { registeredHammerStopOrigin } from '../src/ama/hammer-stop-origin.mjs';
 import { HAMMER_RETRYABLE_READ_OUTCOMES } from '../src/ama/hammer-phase-outcome.mjs';
 import { __testables__ } from '../src/ama/dispatch-closer.mjs';
-import { continueDeferredSourceCustody, deferredProcessInspectionUnavailable, deferredSourceNeedsDecision,
+import { observeClosureWait } from '../src/ama/closure-wait.mjs';
+import { DEFERRED_SOURCE_HOLD, deferredSourceNotice, retainDeferredValidation, continueDeferredSourceCustody, deferredProcessInspectionUnavailable, deferredSourceNeedsDecision,
   deferredSourceStatus, readDeferredSourceHold, retainDeferredControllerCleanup,
   startDeferredSourceCustody, readDeferredSourceRedrive, reserveDeferredSourceRedrive,
   completeDeferredSourceRedrive, deferredSourceRedriveObservation,
@@ -425,6 +426,73 @@ for (const initial of ['legacy cap', 'disabled recovery']) {
     raiseDeferredDecision(files, 'Changed question', '2026-11-24T00:00:00Z',
       { surfaceAfterAttempts: 1, surfacedByCap: true, surfacedAt: '2026-11-24T00:00:00Z' });
     assert.equal(readFileSync(files.decision, 'utf8'), originalDecision);
+  });
+}
+
+for (const originalReason of ['The automatic recovery attempt limit was reached.', 'Automatic recovery is disabled.']) {
+  test(`an already-paged custody decision keeps its notice: ${originalReason}`, async t => {
+    const f = fixture(t);
+    writeFileSync(f.hold.path, JSON.stringify({ ...f.hold, clean: true }));
+    writeFileSync(join(f.dir, 'source.bundle'), 'fixture');
+    writeFileSync(join(f.dir, 'source.json'), JSON.stringify({ status: 'bundled', bundle: 'source.bundle',
+      ref: `refs/hammer/deferred/${launchRequestId}/${sourceHead}`, redrive: { count: 2, totalAttempts: 2 } }));
+    writeFileSync(join(f.dir, 'bounded-cleanup.json'), JSON.stringify({ launchRequestId, head: sourceHead, cleanup: 'finished' }));
+    const hold = readDeferredSourceHold(f.root, f.identity);
+    const question = `${deferredSourceNotice(hold)} ${originalReason}`;
+    const files = deferredDecisionFiles(f.root, hold);
+    const createdAt = '2026-11-22T00:00:00Z';
+    const command = raiseDeferredDecision(files, question, createdAt);
+    const pages = [];
+    const options = { rootDir: f.root, hqRoot: f.root, ...f.identity, pageImpl: async message => pages.push(message) };
+    await observeClosureWait({ ...options, now: Date.parse(createdAt), immediate: true,
+      refreshOnReasonChange: true, waitClass: DEFERRED_SOURCE_HOLD,
+      reason: `${question} ${command} (or use --answer discard-remediation).` });
+    const result = await observeDeferredSourceDecision({ ...options, now: '2026-11-23T00:00:00Z',
+      retryPolicy: { surfaceAfterAttempts: 2 } });
+    assert.equal(result.decisionCommand, command);
+    assert.equal(pages.length, 1);
+    assert.ok(pages[0].includes(originalReason));
+  });
+}
+
+for (const overdue of [false, true]) {
+  test(overdue ? 'an overdue CI release at the attempt cap records no cap attribution'
+    : 'a malformed observation time still yields a cap decision with a valid timestamp', async t => {
+    const f = fixture(t);
+    const observedHead = overdue ? liveHead : sourceHead;
+    if (!overdue) writeFileSync(join(f.dir, 'source.bundle'), 'fixture');
+    writeFileSync(f.hold.path, JSON.stringify({ ...f.hold, sourceHead: observedHead, clean: true,
+      at: '2026-11-22T00:00:00Z' }));
+    const sourcePath = join(f.dir, 'source.json');
+    writeFileSync(sourcePath, JSON.stringify({ status: overdue ? 'matches-target' : 'bundled',
+      ...(!overdue && { bundle: 'source.bundle' }),
+      ref: `refs/hammer/deferred/${launchRequestId}/${observedHead}`, redrive: { count: 2, totalAttempts: 2 } }));
+    writeFileSync(join(f.dir, 'bounded-cleanup.json'), JSON.stringify({ launchRequestId, head: observedHead, cleanup: 'finished' }));
+    if (overdue) {
+      retainDeferredValidation(f.dir, { head: observedHead, validation: 'unknown', reason: 'absolute-timeout',
+        cleanCheckout: true, localFailureObserved: false }, { head: observedHead, checks: [] });
+    }
+    const pages = [];
+    const result = await observeDeferredSourceDecision({ rootDir: f.root, hqRoot: f.root, ...f.identity,
+      now: overdue ? '2026-11-23T00:00:00Z' : 'invalid', retryPolicy: { surfaceAfterAttempts: 2 },
+      requiredContexts: ['repo-guards'], readLaunch: async () => ({ ok: false }),
+      pageImpl: async message => pages.push(message) });
+    assert.ok(result.decisionCommand);
+    const { decision } = deferredDecisionFiles(f.root, readDeferredSourceHold(f.root, f.identity));
+    const record = JSON.parse(readFileSync(decision, 'utf8'));
+    const source = JSON.parse(readFileSync(sourcePath, 'utf8'));
+    assert.equal(pages.length, 1);
+    if (overdue) {
+      assert.match(pages[0], /Custody release is overdue/);
+      assert.equal(record.redrive, undefined);
+      assert.equal(source.redrive.surfacedByCap, undefined);
+    } else {
+      assert.match(pages[0], /attempt limit was reached/);
+      assert.equal(record.redrive.surfacedByCap, true);
+      assert.equal(record.redrive.surfacedAt, record.createdAt);
+      assert.ok(Number.isFinite(Date.parse(record.createdAt)));
+      assert.equal(source.redrive.surfacedAt, record.createdAt);
+    }
   });
 }
 

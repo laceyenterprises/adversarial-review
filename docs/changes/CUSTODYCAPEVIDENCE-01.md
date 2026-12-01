@@ -17,7 +17,8 @@ on cap surfacing, `redrive.surfacedByCap`, `redrive.surfacedAt` and the availabl
 New cap-driven `decision.json` records include the same fields under
 `redrive`. Missing fields leave cap attribution unknown. Earlier receipts
 remain readable without migration. Decision questions and evidence are write-once,
-including when automatic recovery is later enabled.
+including when automatic recovery is later enabled. Refreshed notices retain
+the original recovery reason, and overdue release decisions omit cap attribution.
 
 The initial observation and the hold-locked recheck use the same
 `custody-redrive-pending` transition guard with their respective custody evidence.

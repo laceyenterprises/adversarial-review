@@ -192,4 +192,7 @@ timestamp and available reservation binding from the source receipt to the
 decision. Decisions are write-once: later observations preserve their question,
 creation time and evidence, including decisions first raised while recovery was
 disabled. Legacy decisions without `redrive` remain unchanged and do not cause
-source backfills. Missing fields leave cap attribution unknown.
+source backfills. Notifications retain the original recovery reason while
+refreshing custody evidence and overdue release guidance. Decisions raised
+for overdue release omit cap attribution. Missing fields leave cap attribution
+unknown.

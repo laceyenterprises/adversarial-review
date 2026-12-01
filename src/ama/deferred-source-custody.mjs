@@ -418,10 +418,12 @@ export function recordDeferredSourceCapSurface(pending, policy, observedAtMs) {
     && typeof reservationId === 'string' && reservationId.length > 0 && surfacedReservationId === reservationId) {
     return { surfaceAfterAttempts, surfacedByCap, surfacedAt, surfacedReservationId };
   }
+  const observedAt = new Date(observedAtMs);
+  if (!Number.isFinite(observedAt.getTime())) return null;
   const surface = {
     surfaceAfterAttempts: cap,
     surfacedByCap: true,
-    surfacedAt: new Date(observedAtMs).toISOString(),
+    surfacedAt: observedAt.toISOString(),
     ...(typeof reservationId === 'string' && reservationId.length > 0 && { surfacedReservationId: reservationId }),
   };
   const updated = { ...redrive, ...surface };

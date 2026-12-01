@@ -11,6 +11,11 @@
   launch or proven absence.
 - The next full run applies the same checks to existing unlaunched claims.
 - Commit reads defer transient failures, verify non-merge commits through the
-  recorded reviewed head, and retain policy key casing. Deterministic KB holds
-  suppress repeated work for the same sources and policy. Alerts direct
-  operators to restore the underlying evidence or access.
+  recorded reviewed heads, and retain policy key casing. A paginated compare
+  extends capped PR listings. The data-model guide specifies the required
+  trailer format.
+- An unreadable commit listing pages only after the read outage exceeds the
+  configured timeout and preserves the receipt streak. Deterministic local
+  KB holds suppress repeated work for the same sources and policy. Verified
+  batches retry dispatcher refusals under the original key. Scope-denied
+  alerts direct operators to grant the named read pair.

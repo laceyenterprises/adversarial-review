@@ -467,22 +467,33 @@ A definite `hq dispatch` refusal enters existing retryable error accounting
 even if the keyed probe is unreadable.
 
 Before preparation for a declared knowledge-base repository, the collector
-reads each source PR commit list through its stored reviewed SHA. The
-reviewed SHA must appear in that list, and every non-merge commit in the
-reviewed range must have the same
-`KB-Source-Agent` trailer, and the checkout's `kb-repos.json` must permit that
-agent for the target. Dispatch uses the policy key's spelling. The collector stores the verified agent in the nullable
+reads each source PR commit list through its stored reviewed SHAs. Every
+reviewed SHA must appear in the list. Multiple reviewed heads on one PR use
+the range through the last of those SHAs in the list. If GitHub caps the PR
+listing at 250 commits, a paginated comparison must extend the listed prefix
+through the current PR head. Reads use `gh api --paginate --jq`.
+Every non-merge commit in the reviewed range must name the same agent, and
+the checkout's `kb-repos.json` must permit that agent for the target.
+The collector requires exactly one case-insensitive `KB-Source-Agent` key in
+the final blank-line-separated trailer paragraph. Each field starts with
+letters, digits or hyphens followed by `:`, and other fields may have indented
+continuation lines. The agent value occupies one line. A standard
+`(cherry picked from commit <40-hex SHA>)` suffix is allowed. Put sign-offs
+and co-author trailers in the same paragraph. Dispatch uses the policy key's spelling. The collector stores the verified agent in the nullable
 `finding_batches.kb_source_agent` before preparation dispatch so a recovered
 launch can pass the same attribution to the existing publisher. It records
 `batch-kb-source-agent-unattributable` as a hold when attribution fails, with the specific failure in
 `error`. A dispatcher refusal for missing KB attribution also records this
-hold when the local declaration is unavailable. Unreadable commit data
-defers until the next pass and records a hold only after the batch timeout.
-Successful verification clears any prior KB hold before submission. An optional
-`kbKey` in `hold_json` binds deterministic attribution failures and dispatcher
-refusals to the reviewed sources and policy content, so an unchanged hold skips
-GitHub reads and dispatch. Legacy holds and unavailable commit evidence can
-be checked again. A full run rechecks eligible unlaunched batches, including
+hold. A verified batch retries a dispatcher attribution refusal on the next
+full pass with the original dispatch key and no finding attempt charge.
+Without verified attribution a dispatcher hold continues to fence submission.
+Unreadable commit data records the start and detail of the uninterrupted
+outage in `hold_json.kbRead`. It becomes an operator hold only when the outage
+exceeds the batch timeout setting. It preserves the batch error and receipt
+streak and retires the read hold when commit reads recover. An optional
+`kbKey` binds deterministic local attribution failures to the reviewed sources
+and policy content, so an unchanged hold skips GitHub reads and dispatch.
+A full run rechecks eligible unlaunched batches, including
 old claims with no error or attempts.
 
 For `batch-kb-source-agent-unattributable`, inspect the stored detail and

@@ -916,13 +916,42 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
   };
   const holdKbBatch = (batch, detail, kbKey) => {
     const updated = db.transaction(() => {
-      const result = db.prepare(`UPDATE finding_batches SET error=?,dispatch_unknown_streak=0
+      const result = db.prepare(`UPDATE finding_batches SET error=?
         WHERE batch_id=? AND launch_id IS NULL AND completed_at IS NULL AND released_at IS NULL`)
         .run(`${KB_SOURCE_HOLD}: ${redactPublicSafeText(detail, 300).replace(/\s+/g, ' ')}`.slice(0, 300), batch.batch_id);
       if (result.changes) recordFindingBatchHold(db, batch.batch_id, KB_SOURCE_HOLD, now, kbKey);
       return result.changes;
     }).immediate();
     if (updated) reportHold(batch, KB_SOURCE_HOLD);
+  };
+  const trackKbRead = (batch, previousHold, detail) => {
+    const hold = { ...previousHold };
+    if (detail) {
+      const since = hold.kbRead?.since ?? now;
+      const overdue = now - since > timeoutMs;
+      const held = hold.kbRead?.held || (overdue && (!hold.reason || hold.error !== batch.error));
+      hold.kbRead = { since, detail, held };
+      if (held) {
+        hold.reason = KB_SOURCE_HOLD;
+        hold.error = batch.error;
+        hold.heldAt ??= new Date(now).toISOString();
+      }
+      if (overdue) reportHold(batch, KB_SOURCE_HOLD);
+      logger.warn?.(`[findings-batch] ${batch.batch_id}: ${detail}; will retry`);
+    } else if (hold.kbRead) {
+      if (hold.kbRead.held) {
+        delete hold.reason;
+        delete hold.error;
+        delete hold.heldAt;
+      }
+      delete hold.kbRead;
+    } else {
+      return;
+    }
+    const json = Object.keys(hold).length ? JSON.stringify(hold) : null;
+    db.prepare(`UPDATE finding_batches SET hold_json=? WHERE batch_id=? AND hold_json IS ? AND error IS ?
+      AND launch_id IS NULL AND completed_at IS NULL AND released_at IS NULL`)
+      .run(json, batch.batch_id, batch.hold_json, batch.error);
   };
   const release = async (batch, hasOutcomes) => {
     const released = await releaseEndedFindingBatch({ db, batchId: batch.batch_id, hasOutcomes,
@@ -1016,6 +1045,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
             WHERE batch_id=? AND launch_id IS NULL AND completed_at IS NULL AND released_at IS NULL
             AND dispatch_unknown_streak>=?`).run(batch.batch_id, MAX_UNKNOWN_DISPATCHES);
           if (!reset.changes) return;
+          batch.hold_json = null;
         }
         dispatching = true;
         const findings = db.prepare(`SELECT b.finding_id AS findingId,b.pr_number AS prNumber,
@@ -1026,30 +1056,27 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
         const notes = batchNotes(db, batch.batch_id);
         if (kbPolicy === undefined) kbPolicy = readFindingBatchKbPolicy(env);
         const sources = [...findings, ...notes];
+        // Recheck holds cached before one PR could supply multiple reviewed heads.
         const kbKey = kbPolicy && createHash('sha256').update(JSON.stringify([
-          kbPolicy.hash, batch.repo, sources.map(({ prNumber, headSha }) => `${prNumber}:${headSha}`).sort(),
+          'reviewed-heads-v2', kbPolicy.hash, batch.repo,
+          sources.map(({ prNumber, headSha }) => `${prNumber}:${headSha}`).sort(),
         ])).digest('hex');
         const kbHeld = preparationDispatchHold(batch) === KB_SOURCE_HOLD;
         let previousHold;
-        if (kbHeld) {
-          try { previousHold = JSON.parse(batch.hold_json); } catch { /* Recheck malformed legacy holds. */ }
-        }
-        if (kbKey && previousHold?.error === batch.error && previousHold?.kbKey === kbKey) {
+        try { previousHold = JSON.parse(batch.hold_json); } catch { /* Recheck malformed legacy holds. */ }
+        const dispatchKbHold = kbHeld && batch.error.startsWith(`${KB_SOURCE_HOLD}: kb_write_`);
+        if (!dispatchKbHold && kbKey && previousHold?.error === batch.error && previousHold?.kbKey === kbKey) {
           reportHold(batch, KB_SOURCE_HOLD);
           return;
         }
         const { agent, detail: kbDetail, deferred, recheck } = await findingBatchKbSource({
           policy: kbPolicy, repo: batch.repo, sources, env, execFileImpl, logger });
-        if (deferred) {
-          if (batchAgeMs(batch, now) > timeoutMs) holdKbBatch(batch, deferred);
-          else logger.warn?.(`[findings-batch] ${batch.batch_id}: ${deferred}; will retry`);
-          return;
-        }
+        trackKbRead(batch, previousHold, deferred);
+        if (deferred) return;
         if (kbDetail) { holdKbBatch(batch, kbDetail, recheck ? null : kbKey); return; }
         // If dispatch identified the KB but we still have no attribution, keep
         // the hold until a readable declaration covers the repository.
-        if (!agent && kbHeld
-          && (!kbPolicy || batch.error.startsWith(`${KB_SOURCE_HOLD}: kb_write_`))) {
+        if (!agent && kbHeld && (!kbPolicy || dispatchKbHold)) {
           await release(batch, false);
           return;
         }
@@ -1084,7 +1111,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
           const recovery = await recover();
           if (recovery.launchId) { savePreparationLaunch(batch, recovery.launchId); return; }
           if (KB_SOURCE_REFUSALS.has(refusal?.code)) {
-            holdKbBatch(batch, refusal.detail, kbKey);
+            holdKbBatch(batch, refusal.detail);
             return;
           }
           const output = `${returnedOutput || error.stdout || ''}\n${error.stderr || ''}`.trim();

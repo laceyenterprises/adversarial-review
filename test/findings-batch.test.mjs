@@ -398,14 +398,14 @@ test('KB preparation verifies the full reviewed history for each source PR', asy
           reads.push(args);
           const pages = args[1].includes('/pulls/7/') ? [[commit(firstCommit, 'sample-writer')], [commit(head, 'sample-writer')]]
             : [sourceCommits];
-          return { stdout: JSON.stringify(pages) };
+          return { stdout: pages.flat().map(commit => JSON.stringify(commit)).join('\n') };
         }
         dispatches.push(args);
         return { stdout: '{"launchRequestId":"sample-preparation"}' };
       } });
     await run();
-    assert.deepEqual(reads, [7, 8].map(number =>
-      ['api', `repos/${repo}/pulls/${number}/commits?per_page=100`, '--paginate', '--slurp']));
+    assert.deepEqual(reads.map(args => args.slice(0, 4)), [7, 8].map(number =>
+      ['api', `repos/${repo}/pulls/${number}/commits?per_page=100`, '--paginate', '--jq']));
     const batch = db.prepare('SELECT * FROM finding_batches').get();
     assert.equal(batch.batch_id, pristine.batch_id);
     if (!reason) {
@@ -425,9 +425,16 @@ test('KB preparation verifies the full reviewed history for each source PR', asy
       if (name === 'policy denied') {
         await run();
         assert.equal(reads.length, 2, 'the same policy and reviewed heads reuse the hold');
+        const policyHash = createHash('sha256')
+          .update(readFileSync(join(rootDir, 'modules', 'worker-pool', 'kb-repos.json'))).digest('hex');
+        const legacyKey = createHash('sha256')
+          .update(JSON.stringify([policyHash, repo, [`7:${head}`, `8:${secondHead}`]])).digest('hex');
+        db.prepare("UPDATE finding_batches SET hold_json=json_set(hold_json,'$.kbKey',?)").run(legacyKey);
+        await run();
+        assert.equal(reads.length, 4, 'older attribution rules do not keep a batch on hold');
         writeKbPolicy(rootDir);
         await run();
-        assert.equal(reads.length, 4);
+        assert.equal(reads.length, 6);
         assert.equal(dispatches.length, 1);
       }
     }
@@ -435,32 +442,98 @@ test('KB preparation verifies the full reviewed history for each source PR', asy
 });
 
 test('KB commit read defers, ages into a hold, and clears before ambiguous dispatch recovery', async t => {
-  const { runFindingBatches } = await import('../src/findings-batch.mjs');
+  const { claimFindingBatches, runFindingBatches } = await import('../src/findings-batch.mjs');
   const { rootDir, db, pass } = fixture(t);
   pass();
   db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
   writeKbPolicy(rootDir);
+  claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
+  const priorError = 'batch-dispatch-retryable: original diagnostic';
+  db.prepare('UPDATE finding_batches SET error=?,dispatch_unknown_streak=1').run(priorError);
   let readable = false;
   const run = now => runFindingBatches({ rootDir, db, now, timeoutMs: 1000, day: '2026-01-02',
     env: { HQ_ROOT: rootDir, AGENT_OS_ROOT: rootDir }, logger: {}, readLaunches: async () => null,
     execFileImpl: async (_bin, args) => {
       if (args[0] === 'api') return { stdout: readable
-        ? JSON.stringify([[{ sha: head, commit: { message: 'Update docs\n\nKB-Source-Agent: sample-writer' } }]])
+        ? JSON.stringify({ sha: head, commit: { message: 'Update docs\n\nKB-Source-Agent: sample-writer' } })
         : '' };
       const row = db.prepare('SELECT error,hold_json FROM finding_batches').get();
-      assert.deepEqual(row, { error: null, hold_json: null });
+      assert.deepEqual(row, { error: priorError, hold_json: null });
       throw Object.assign(Error('timeout'), { killed: true });
     },
   });
-  await run(fixtureNow);
+  const firstRead = fixtureNow + 3600_000;
+  await run(firstRead);
   const read = () => db.prepare('SELECT error,hold_json,dispatch_unknown_streak FROM finding_batches').get();
-  assert.deepEqual(read(), { error: null, hold_json: null, dispatch_unknown_streak: 0 });
-  await run(fixtureNow + 1001);
-  assert.match(read().error, /commit read failed/);
-  assert.ok(read().hold_json);
+  assert.equal(summarizeFindingBacklog(db, firstRead).heldBatches.length, 0);
+  await run(firstRead + 1001);
+  assert.equal(read().error, priorError);
+  assert.equal(read().dispatch_unknown_streak, 1);
+  assert.equal(summarizeFindingBacklog(db, firstRead + 1001).heldBatches[0].reason, 'batch-kb-source-agent-unattributable');
   readable = true;
-  await run(fixtureNow + 1002);
-  assert.deepEqual(read(), { error: null, hold_json: null, dispatch_unknown_streak: 1 });
+  await run(firstRead + 1002);
+  assert.deepEqual(read(), { error: priorError, hold_json: null, dispatch_unknown_streak: 2 });
+});
+
+test('KB attribution checks multiple reviewed heads beyond the PR commit listing cap', async () => {
+  const { findingBatchKbSource } = await import('../src/finding-batch-kb-source.mjs');
+  const commits = Array.from({ length: 252 }, (_, index) => ({
+    sha: index.toString(16).padStart(40, '0'), commit: { message: 'Update docs\n\nKB-Source-Agent: sample-writer' },
+  }));
+  const base = 'f'.repeat(40);
+  const policy = { repos: new Set(['service']),
+    agents: new Map([['sample-writer', { agent: 'Sample-Writer', repos: new Set(['service']) }]]) };
+  const run = () => findingBatchKbSource({ policy, repo: 'owner/service', logger: {},
+    sources: [100, 250].map(index => ({ prNumber: 7, headSha: commits[index].sha })),
+    execFileImpl: async (_, [, path, paginate, jq, selector]) => {
+      if (path.endsWith('/pulls/7')) return { stdout: JSON.stringify({ base: { sha: base }, head: commits.at(-1) }) };
+      assert.equal(paginate, '--paginate');
+      assert.equal(jq, '--jq');
+      if (path.includes('/compare/')) {
+        assert.equal(path, `repos/owner/service/compare/${base}...${commits.at(-1).sha}?per_page=100`);
+        assert.match(selector, /^\.commits\[\] \| .* \| @json$/);
+      }
+      const listing = path.includes('/compare/') ? commits : commits.slice(0, 250);
+      return { stdout: listing.map(commit => JSON.stringify(commit)).join('\n') };
+    } });
+  assert.deepEqual(await run(), { agent: 'Sample-Writer' });
+  commits[250].commit.message = 'Update docs\n\nKB-Source-Agent: different-writer';
+  assert.deepEqual(await run(), { detail: 'KB-Source-Agent trailers disagree across source commits' });
+});
+
+test('a verified KB batch retries a dispatcher attribution refusal under the original key', async t => {
+  const { runFindingBatches } = await import('../src/findings-batch.mjs');
+  const { rootDir, db, pass } = fixture(t);
+  pass();
+  db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
+  writeKbPolicy(rootDir);
+  const keys = [];
+  const run = () => runFindingBatches({ rootDir, db, now: fixtureNow, day: '2026-01-02',
+    env: { HQ_ROOT: rootDir, AGENT_OS_ROOT: rootDir }, logger: {}, readLaunches: async () => null,
+    execFileImpl: async (_, args) => {
+      if (args[0] === 'api') return { stdout: JSON.stringify({
+        sha: head, commit: { message: 'Update docs\n\nKB-Source-Agent: sample-writer' },
+      }) };
+      keys.push(args[args.indexOf('--idempotency-key') + 1]);
+      if (keys.length === 1) throw Object.assign(Error('dispatch refused'), {
+        stderr: 'hq dispatch: error: {"error":{"code":"kb_write_source_agent_unknown"}}',
+      });
+      return { stdout: '{"launchRequestId":"sample-preparation"}' };
+    } });
+  await run();
+  assert.equal(summarizeFindingBacklog(db, fixtureNow).heldBatches[0].reason, 'batch-kb-source-agent-unattributable');
+  await run();
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1]);
+  assert.deepEqual(db.prepare('SELECT launch_id,hold_json,batch_attempts FROM finding_batches').get(),
+    { launch_id: 'sample-preparation', hold_json: null, batch_attempts: 0 });
+});
+
+test('scope-denied hold alerts recommend granting the named read pair', async () => {
+  const { findingBacklogAlert } = await import('../src/findings-backlog.mjs');
+  const alert = findingBacklogAlert({ available: true, oldestOpenAgeMs: 0,
+    heldBatches: [{ batchId: 'sample', reason: `batch-dispatch-read-scope-denied: project ${repo}` }] });
+  assert.match(alert.recommendedAction, /Grant the review app the named/);
 });
 
 test('typed preparation refusals remain visible with an unreadable receipt probe', async t => {
@@ -865,7 +938,7 @@ async function publicationFixture(t, { advice = false, expectedTimeout = null, e
   const dispatches = [];
   await runFindingBatches({ now: fixtureNow, ...f, env, day: '2026-01-02', execFileImpl: async (bin, args, options) => {
     if (kb && bin === 'gh') {
-      return { stdout: JSON.stringify([[{ sha: head, commit: { message: 'Update a reference\n\nKB-Source-Agent: sample-writer' } }]]) };
+      return { stdout: JSON.stringify({ sha: head, commit: { message: 'Update a reference\n\nKB-Source-Agent: sample-writer' } }) };
     }
     assert.ok(options.timeout >= 900_000);
     if (expectedTimeout !== null) assert.equal(options.timeout, expectedTimeout);

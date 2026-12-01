@@ -57,40 +57,66 @@ function commitSourceAgent(message) {
   return values.length === 1 && values[0] ? values[0] : null;
 }
 
+async function readCommitLines(read, endpoint, selector) {
+  const fields = '{sha, parents: [.parents[].sha], commit: {message: .commit.message}}';
+  const stdout = await read(endpoint, '--paginate', '--jq', `${selector} | ${fields} | @json`);
+  const commits = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  if (!commits.every(commit => isCommitSha(commit?.sha)
+    && typeof commit.commit?.message === 'string'
+    && (commit.parents === undefined || Array.isArray(commit.parents)))
+    || new Set(commits.map(commit => commit.sha.toLowerCase())).size !== commits.length) {
+    throw Error('malformed commit listing');
+  }
+  return commits;
+}
+
+async function readPrCommits(read, repo, prNumber, heads) {
+  const pr = `repos/${repo}/pulls/${prNumber}`;
+  const commits = await readCommitLines(read, `${pr}/commits?per_page=100`, '.[]');
+  const listed = new Set(commits.map(commit => commit.sha.toLowerCase()));
+  if (commits.length < 250 || [...heads].every(head => listed.has(head))) return commits;
+
+  const { base, head } = JSON.parse(await read(pr));
+  if (!isCommitSha(base?.sha) || !isCommitSha(head?.sha)) throw Error('malformed pull request refs');
+  const expanded = await readCommitLines(read,
+    `repos/${repo}/compare/${base.sha}...${head.sha}?per_page=100`, '.commits[]');
+  const expandedPrefix = new Set(expanded.slice(0, commits.length).map(commit => commit.sha.toLowerCase()));
+  if (expanded.at(-1)?.sha.toLowerCase() !== head.sha.toLowerCase()
+    || [...listed].some(sha => !expandedPrefix.has(sha))) {
+    throw Error('comparison does not extend the pull request commit listing');
+  }
+  return expanded;
+}
+
 export async function findingBatchKbSource({ policy, repo, sources, env, execFileImpl, logger }) {
   const slug = kbRepoSlug(repo);
   if (!policy?.repos.has(slug)) return {};
+  const read = async (...args) => (await execGhWithRetry({
+    execFileImpl, env, log: logger, timeoutMs: 15_000, args: ['api', ...args],
+  })).stdout;
   const heads = new Map();
   for (const { prNumber, headSha } of sources) {
     if (!Number.isSafeInteger(prNumber) || prNumber < 1 || !isCommitSha(headSha)) {
       return { detail: 'missing reviewed PR or head' };
     }
-    const head = headSha.toLowerCase();
-    if (heads.has(prNumber) && heads.get(prNumber) !== head) return { detail: 'reviewed heads disagree for a source PR' };
-    heads.set(prNumber, head);
+    if (!heads.has(prNumber)) heads.set(prNumber, new Set());
+    heads.get(prNumber).add(headSha.toLowerCase());
   }
 
   let agent;
-  for (const [prNumber, head] of heads) {
+  for (const [prNumber, reviewedHeads] of heads) {
     let commits;
     try {
-      const { stdout } = await execGhWithRetry({ execFileImpl, env, log: logger, timeoutMs: 15_000,
-        args: ['api', `repos/${repo}/pulls/${prNumber}/commits?per_page=100`, '--paginate', '--slurp'] });
-      const pages = JSON.parse(stdout);
-      if (Array.isArray(pages) && pages.every(Array.isArray)) commits = pages.flat();
+      commits = await readPrCommits(read, repo, prNumber, reviewedHeads);
     } catch {
-      return { deferred: `source PR #${prNumber} commit read failed` };
+      return { deferred: `source PR #${prNumber} commit read unavailable or malformed` };
     }
-    if (!commits?.length || !commits.every(commit => isCommitSha(commit?.sha)
-      && typeof commit.commit?.message === 'string'
-      && (commit.parents === undefined || Array.isArray(commit.parents)))
-      || new Set(commits.map(commit => commit.sha.toLowerCase())).size !== commits.length) {
-      return { deferred: `source PR #${prNumber} commit read returned malformed data` };
-    }
-    const reviewedIndex = commits.findIndex(commit => commit.sha.toLowerCase() === head);
-    if (reviewedIndex < 0) {
+    const positions = new Map(commits.map((commit, index) => [commit.sha.toLowerCase(), index]));
+    const reviewedPositions = [...reviewedHeads].map(head => positions.get(head));
+    if (reviewedPositions.includes(undefined)) {
       return { detail: `source PR #${prNumber} commits do not match the reviewed head`, recheck: true };
     }
+    const reviewedIndex = reviewedPositions.reduce((latest, index) => Math.max(latest, index), 0);
     const reviewedCommits = commits.slice(0, reviewedIndex + 1).filter(commit => !(commit.parents?.length > 1));
     if (!reviewedCommits.length) return { detail: `source PR #${prNumber} has no reviewed non-merge commits` };
     for (const commit of reviewedCommits) {

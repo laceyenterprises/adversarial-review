@@ -358,10 +358,10 @@ function readCheckReceipt({ requireHead = false } = {}) {
 const readExactValidationReceipt = () => readCheckReceipt({ requireHead: true });
 const readValidationReceipt = () => readCheckReceipt() ?? receipt;
 
-function finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic) {
+function finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic,
+  observed = validationUnknown ? readCheckReceipt() : readValidationReceipt()) {
   // Preserve diagnostic rows from mirrors that could not carry the initial
   // head forward. They retain their missing identity and cannot certify CI.
-  const observed = validationUnknown ? readCheckReceipt() : readValidationReceipt();
   if (!observed) return false;
   const status = process.exitCode;
   if (!observed.checks.length && (!observed.perCheck || runnerExit !== 0)) {
@@ -695,7 +695,8 @@ async function validate() {
         && gitOutput('rev-parse', '--verify', 'HEAD') === head && (!expectedHead || expectedHead === head)) {
         const capturedBase = (expectedHead === head && process.env.HAM_VALIDATION_TARGET_BASE) || binding?.base;
         const comparison = await compareMirrorFailures({ observed: readExactValidationReceipt(), capturedBase,
-          candidateReceipt: closeReceipt, env, node: nodePin.node, deadline, execution, runBounded });
+          candidateReceipt: closeReceipt, candidateScratch: scratch, env, node: nodePin.node, deadline, execution,
+          prepareReplay: () => finishValidationReceipt(runner, runnerExit), runBounded });
         if (comparison && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head) {
           baselineComparison = comparison;
           if (comparison.canContinue) return;
@@ -775,12 +776,11 @@ async function validate() {
       }
     }
   } finally {
-    if (baselineComparison) {
-      const { canContinue, ...evidence } = baselineComparison;
-      evidence.status = canContinue ? 0 : runnerExit;
+    const { canContinue, ...evidence } = baselineComparison ?? {};
+    if (canContinue) {
       delete evidence.perCheck;
-      if (canContinue) Object.assign(evidence, { validation: 'baseline-red', outcome: 'baseline-red', runnerStatus: runnerExit });
-      if (writeValidationReceipt(evidence) && canContinue) {
+      if (writeValidationReceipt({ ...evidence, status: 0, validation: 'baseline-red', outcome: 'baseline-red',
+        runnerStatus: runnerExit })) {
         try {
           if (baselinePath) {
             const checks = evidence.checks.filter(check => check.result === 'baseline-red')
@@ -791,10 +791,11 @@ async function validate() {
           console.error('hammer-validate: baseline-red checks are disclosed in the receipt; continue to the exact-head GitHub gate.');
         } catch {
           console.error('hammer-validate: could not record baseline-red closeout evidence');
-          writeValidationReceipt({ ...evidence, status: runnerExit });
+          finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic, evidence);
         }
       }
-    } else if (closeReceipt && !finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic)) ciAuthoritative = false;
+    } else if (closeReceipt && !finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic,
+      baselineComparison ? evidence : undefined)) ciAuthoritative = false;
     if (ownsDeferral) {
       try {
         retainValidationEvidence();

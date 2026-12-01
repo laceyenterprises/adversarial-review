@@ -3,7 +3,6 @@
 import os
 import subprocess
 import sys
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,11 +23,10 @@ class CheckResult:
 
 
 def load_manifest(_path):
-    if os.environ["FIXTURE_BASELINE_MODE"] == "controller-timeout" and not Path("candidate").exists():
-        time.sleep(30)
+    extra = ("extra-failure",) if os.environ["FIXTURE_BASELINE_MODE"] == "partial" else ()
     return [
         Check(name, f'exec "{sys.executable}" check.py {name}')
-        for name in ("passing", "regression")
+        for name in ("passing", "regression", *extra)
     ]
 
 
@@ -55,8 +53,9 @@ def run_check(check):
         )
         if setup.returncode:
             return CheckResult("fail", setup.stdout)
+    timeout = 30 if os.environ["FIXTURE_BASELINE_MODE"] == "controller-timeout" else 1
     result = run_shell_command(
-        check.command, cwd=Path.cwd(), env=os.environ.copy(), timeout=1
+        check.command, cwd=Path.cwd(), env=os.environ.copy(), timeout=timeout
     )
     return CheckResult("fail" if result.returncode else "pass", result.stdout)
 

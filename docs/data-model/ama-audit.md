@@ -98,8 +98,9 @@ for the same head in that run directory.
 Each entry gives the check `name`, the failing `candidate` and `base` results
 with their command `exitStatuses`, and `base.head` for the merge-base SHA.
 The attempt's `localCiStatus` is `baseline-red`. The post-merge closing comment
-uses this evidence from attempts on the exact merged head, including an
-earlier pending CI wait.
+uses this evidence from the audit history for the exact merged head, including
+earlier pending CI waits. Revalidation in a later run preserves those immutable
+audit attempts.
 
 Closer dispatch anchors its audit on the reviewed SHA. Missing review provenance
 refuses new dispatch before constructing an audit, lease, prompt or merge input:

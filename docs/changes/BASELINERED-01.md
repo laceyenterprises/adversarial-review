@@ -11,6 +11,13 @@ candidate head. An existing custody redrive can use the receipt to certify a
 restored candidate for publication and review handoff. A base pass, timeout,
 unavailable evidence or queue-v2 routing preserves the candidate failure.
 
+Replay normalizes checkout and scratch roots and recognized TAP and pytest
+durations in complete diagnostics. Base checkout setup uses the remaining
+validation deadline, and declined comparisons log a reason. The candidate
+failure receipt is finalized before replay. The controller verifies drain
+after a replay timeout so a slow base check can return the candidate's failure.
+Mixed comparisons use the standard validation receipt finalizer.
+
 ## Interface changes
 
 The validation receipt records each `baseline-red` check, its candidate and

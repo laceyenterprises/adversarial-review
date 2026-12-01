@@ -166,8 +166,9 @@ A completed mirror battery can classify matching command failures as
 GitHub CI without starting custody. An existing redrive can use that receipt
 for source-fenced publication and exact-head review handoff. The close-controller
 fixtures cover selective replay through the same controller, missing
-dependencies, mismatched failure evidence, controller-owned timeout drain,
-same-head disclosure reset and queue-v2 stopping on the candidate failure.
+dependencies, reporter normalization, mixed matching and unmatched failures,
+per-check and absolute timeouts with live descendants under the controller,
+run-local disclosure reset and queue-v2 stopping on the candidate failure.
 The closing-comment fixtures verify legacy disclosure of both results.
 
 HAMNODEPIN-01 resolves the target checkout's declared Node version before

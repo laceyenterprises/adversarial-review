@@ -158,7 +158,7 @@ case "\${path##*/}" in
       assert-owner) log assert-owner ;;
       resolve-environment) [ -n "\${HAM_RUN_DIR:-}" ] || { log 'resolve-before-inputs'; exit 125; }; log resolve-environment ;;
       run) shift; ctl="$1"; shift; log "controller-run \${ctl##*/}"
-        if [[ "\${FIXTURE_BASELINE_MODE:-}" = fail || "\${FIXTURE_BASELINE_MODE:-}" = controller-timeout ]]; then
+        if [[ "\${FIXTURE_BASELINE_MODE:-}" = fail || "\${FIXTURE_BASELINE_MODE:-}" = timeout || "\${FIXTURE_BASELINE_MODE:-}" = controller-timeout ]]; then
           exec ${shellQuote(process.execPath)} --input-type=module -e ${shellQuote(`
             import { pathToFileURL } from 'node:url';
             const [root, script, ...args] = process.argv.slice(1);
@@ -206,7 +206,7 @@ case "\${path##*/}" in
       printf '%s\\n' "\${HAM_CLOSE_VALIDATION_REMOTE_HEAD:-}" > "$FIXTURE_VALIDATION_REMOTE_HEAD"
     fi
     if [ "\${FIXTURE_BASELINE_MODE:-}" = controller-timeout ] && [ "$1" = --canonical ]; then
-      exec ${shellQuote(process.execPath)} "$path" --nominal-timeout 1 "$@"
+      exec ${shellQuote(process.execPath)} "$path" --nominal-timeout 2 "$@"
     fi
     if [ "\${FIXTURE_REAL_VALIDATE:-0}" = 1 ]; then exec ${shellQuote(process.execPath)} "$path" "$@"; fi
     if [ "\${FIXTURE_NORMAL_KILL:-0}" -eq 1 ] && { [ "$1" = --check-deferred ] || [ -f "$FIXTURE_TIMEOUT_ONCE" ]; }; then
@@ -843,7 +843,7 @@ function conflictRebaseFixture(t, { declared = true, queue = false } = {}) {
     timeout: join(f.dir, 'timed-out') };
 }
 
-for (const mode of ['fail', 'pass', 'timeout', 'different-exit', 'different-output', 'missing-dependency',
+for (const mode of ['fail', 'pass', 'timeout', 'volatile-output', 'partial', 'different-exit', 'different-output', 'missing-dependency',
   'different-phase', 'unavailable', 'controller-timeout', 'queue-v2']) {
   test(`a failing mirror check with merge-base result ${mode} reaches only the appropriate close phase`, async t => {
     const f = conflictRebaseFixture(t, { queue: mode === 'queue-v2' });
@@ -862,8 +862,8 @@ for (const mode of ['fail', 'pass', 'timeout', 'different-exit', 'different-outp
     writeFileSync(join(f.checkout, 'check.py'), `
 from pathlib import Path
 import os
+import subprocess
 import sys
-import time
 
 check = sys.argv[1]
 candidate = Path("candidate").exists()
@@ -874,11 +874,23 @@ if check == "passing":
 mode = os.environ["FIXTURE_BASELINE_MODE"]
 if mode == "missing-dependency":
     import fixture_dependency
-print("Unrelated base failure" if mode == "different-output" and not candidate else "Fixture assertion failed")
+if mode == "volatile-output":
+    print("TAP version 13")
+    print(f"not ok 1 - {Path.cwd()}/check.py")
+    print("  ---")
+    print(f"  duration_ms: {1.23 if candidate else 4.56}")
+    print(f"  location: '{os.environ['TMPDIR']}/tmp-file'")
+    print("  ...")
+    print(f"# duration_ms {7.89 if candidate else 0.12}")
+else:
+    distinct = mode == "different-output" or check == "extra-failure"
+    print("Unrelated base failure" if distinct and not candidate else "Fixture assertion failed")
 if candidate:
     sys.exit(1)
-if mode == "timeout":
-    time.sleep(30)
+if mode in ("timeout", "controller-timeout"):
+    child_code = "import time; print('base descendant', flush=True); time.sleep(30)"
+    with open(os.environ["FIXTURE_BASELINE_TRACE"], "a") as trace:
+        subprocess.run([sys.executable, "-c", child_code], stdout=trace, check=True)
 sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
 `);
     git('add', 'scripts/ci-mirror/run-ci-mirror.py', 'check.py', '.gitignore');
@@ -910,13 +922,16 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
     const result = await f.close({ PATH: `${f.bin}:${process.env.PATH}`, FIXTURE_REAL_VALIDATE: '1',
       HAM_LOCAL_VALIDATION_CI_DEDUP: '0', FIXTURE_BASELINE_TRACE: trace, FIXTURE_BASELINE_MODE: mode,
       FIXTURE_GREEN_HEAD: f.shas.head });
-    const continued = mode === 'fail';
+    const continued = ['fail', 'volatile-output'].includes(mode);
     assert.equal(result.status, continued ? 75 : 42, `${result.stderr}\n${result.stdout}`);
     assert.equal(result.closeResult.outcome, continued ? 'required-checks-pending' : 'targeted-validation-failed');
     assert.equal(f.remoteHead(), continued ? candidate : f.shas.head);
     const [receipt] = result.closeResult.localValidation;
     assert.equal(receipt.head, candidate);
-    assert.deepEqual(receipt.checks.map(check => check.result), ['pass', continued ? 'baseline-red' : 'fail']);
+    assert.equal(receipt.status, continued ? 0 : 42);
+    const matched = continued || mode === 'partial';
+    assert.deepEqual(receipt.checks.map(check => check.result),
+      ['pass', matched ? 'baseline-red' : 'fail', ...(mode === 'partial' ? ['fail'] : [])]);
     if (continued) {
       assert.equal(receipt.localFailureObserved, false);
       assert.deepEqual(receipt.checks[1].candidate, { result: 'fail', exitStatuses: [1] });
@@ -925,10 +940,18 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
       assert.equal(disclosed.head, candidate);
       assert.equal(disclosed.checks[0].name, 'regression');
     } else assert.equal(existsSync(disclosure), false);
-    if (mode === 'controller-timeout') assert.match(result.stderr, /absolute-timeout .*cleanup=finished status=124/);
+    if (mode === 'controller-timeout' || mode === 'timeout') {
+      const reason = mode === 'timeout' ? 'child-check-timeout' : 'absolute-timeout';
+      assert.match(result.stderr, new RegExp(`${reason} .*cleanup=finished status=124`));
+    }
+    if (mode === 'pass') assert.match(result.stderr, /comparison declined \(base-checks-passed\)/);
+    if (mode === 'missing-dependency') assert.match(result.stderr, /comparison declined \(no-matching-failure-evidence\)/);
     if (mode === 'queue-v2') assert.ok(!f.events().some(event => event.startsWith('queue-handoff')));
     assert.deepEqual(readFileSync(trace, 'utf8').trim().split('\n'), ['candidate passing', 'candidate regression',
-      ...(['unavailable', 'controller-timeout', 'different-phase', 'queue-v2'].includes(mode) ? [] : ['base regression'])]);
+      ...(mode === 'partial' ? ['candidate extra-failure'] : []),
+      ...(['unavailable', 'different-phase', 'queue-v2'].includes(mode) ? [] : ['base regression']),
+      ...(['timeout', 'controller-timeout'].includes(mode) ? ['base descendant'] : []),
+      ...(mode === 'partial' ? ['base extra-failure'] : [])]);
     assert.equal(f.events().includes(`required-ci head=${candidate}`), continued);
     assert.ok(!f.events().some(event => event.startsWith('gh pr merge')));
     assert.equal(existsSync(join(f.run, `validation-deferred-${candidate}.json`)), false);

@@ -103,15 +103,18 @@ and conflict repair also respect holds. Source custody grants zero publication,
 provenance, review, validation or merge authority.
 
 A clean `bundled` attempt with launch-bound cleanup is eligible for watcher
-re-drive on the original target head. The source receipt gains `redrive.count`,
-`redrive.headSha`, `redrive.reservationId` and `redrive.nextAttemptAt` under the
-hold lock at admission. `redrive.unsettled` marks a provisional attempt and its
-reservation ID matches the closer dispatch's idempotency key. The watcher can
-reconcile that reservation even at the attempt ceiling. Confirmed submission
-refusal restores the prior receipt only for the matching reservation. Terminal
-infrastructure or inconclusive stops clear `unsettled` and refund the count,
-retaining the retry clock and candidate. A confirmed publication rejection or
-deterministic stop keeps the charge. The optional `redrive.refusal` records a
+re-drive on the original target head. Admission increments `redrive.count`
+and `redrive.totalAttempts` under the hold lock and binds `redrive.headSha`,
+`redrive.reservationId` and `redrive.nextAttemptAt`. `redrive.unsettled` marks a
+provisional attempt and its reservation ID matches the closer dispatch's
+idempotency key. The watcher reconciles matching reservations even at the cap.
+Confirmed submission refusal and evidenced infrastructure stops clear
+`unsettled` and refund `count` while preserving `totalAttempts`, the retry clock
+and the candidate. Repeat canonical-validation deferrals, deterministic
+refusals and confirmed publication rejections keep the charge. Total attempts
+drive backoff and the automatic recovery cap. Legacy receipts without
+`totalAttempts` start from `count`, which already includes an unsettled
+reservation. The optional `redrive.refusal` records a
 deterministic replay or validation failure and stops admission. Readers accept
 earlier receipts without these optional fields. The closer verifies
 the advertised Git ref and retains `redrive.candidate` only after the current

@@ -106,18 +106,20 @@ matching the target retains the existing watcher backoff. Offline coverage is in
 A clean unpublished bundle with confirmed cleanup selects `custody-redrive`
 when AMA execution is enabled and the authoritative PR is open, unheld and
 ownerless at the retained target head. A retry reserves a durable clock on the
-bundle and doubles the existing retry base interval up to its maximum. A
-confirmed non-launch refunds the reservation, including interruption while
+bundle and doubles the existing retry base interval with total attempts, up to
+its maximum. A confirmed non-launch refunds the charge, including interruption while
 the dispatch intent is still `prepared`. Offline fixtures verify a subsequent
 pass can reserve again and a different dispatch key can release an orphaned
 slot without charge when launch evidence is absent or terminal. A live or
-unknown launch retains the slot. Infrastructure and inconclusive
-exits refund the attempt while keeping the retry clock. Deterministic refusals
-and confirmed publication rejections consume an attempt, including a
+unknown launch retains the slot. Evidenced infrastructure exits refund the
+charge and keep the retry clock. Repeat validation deferrals, deterministic
+refusals and confirmed publication rejections keep the charge, including a
 custody `public-identity-refused` stop. An unreadable public identity check
-records `publish-head-read-failed` and refunds the reservation. On the original head,
-the existing notice surfaces disabled recovery, a deterministic replay refusal
-or exhausted bounds once for unchanged evidence. Unrelated live heads follow
+records `publish-head-read-failed` and refunds the charge. All reservations count
+toward the existing `surfaceAfterAttempts` cap. The watcher settles legacy
+unsettled reservations on the next pass. On the original head, the existing
+decision surfaces disabled recovery, a deterministic replay refusal, or an
+exhausted total cap once for unchanged evidence. Unrelated live heads follow
 normal closure routing. Successful exact-head
 publication moves `bundled` to `matches-target` and hands the published head
 to independent review. A successful push whose exact candidate remains
@@ -126,7 +128,11 @@ the bundle for watcher reconciliation. A process exit or stale reviewer pass
 carries no merge or publication proof. After ordinary float, observe a natural
 wake, closer launch and matching live publication receipt without operator PR
 updates. If a natural refusal or exhausted bundle appears, confirm that the
-operator-decision notice is delivered and automatic launches stop.
+exact-attempt decision is written, its notice is delivered and automatic
+launches stop. For a natural repeat validation deferral, confirm the controller
+reports `canonical-validation-deferred` from the close receipt. Offline fixtures
+also cover missing close receipts, legacy unsettled reservations, and growing
+backoff and decision delivery through repeated infrastructure refunds.
 
 The PR's remediation budget charges a closer launch when it publishes a
 distinct head or reaches a substantive terminal. An unpublished infrastructure

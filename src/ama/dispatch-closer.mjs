@@ -2,7 +2,7 @@ import { readPrTenure } from '../pr-tenure.mjs';
 import { isLivePackDeferralText } from '../kernel/remediation-reply.mjs';
 import { isGitHubRateLimitError } from '../rate-limit-throttle.mjs';
 import { observeDeferredSourceDecision, requestCloserSuccessor, settleCloserSuccessor } from './closer-successor.mjs';
-import { deferredSourceRetained, deferredSourceNeedsOperator, deferredSourceParkContinuation,
+import { DEFERRED_SOURCE_HOLD, deferredSourceRetained, deferredSourceNeedsOperator, deferredSourceParkContinuation,
   readDeferredSourceHold, retainDeferredCommit, readDeferredSourceHoldsForLaunch, readDeferredSourceRedrive,
   deferredSourceRedriveEnabled, deferredSourceRedriveObservation, reserveDeferredSourceRedrive, refundDeferredSourceRedrive,
   settleDeferredSourceRedrive,
@@ -19,7 +19,7 @@ import { ownershipReadBudgets as closerScanBudgets, boundedOwnershipRead as boun
 import { HAMMER_RETRYABLE_READ_OUTCOMES } from './hammer-phase-outcome.mjs';
 import { HAMMER_WRITER_HOLD, writerHoldDrainElapsed, writerHoldOpenUnchanged, hammerWriterInputsChanged, observeHammerWriterHold, pageHammerWriterHold, readHammerWriterHold } from './hammer-writer-hold.mjs';
 import { readLivePullRequestIdentity } from '../github-pr-identity.mjs';
-import { HAMMER_CLOSER_FAULTS } from './hammer-stop-origin.mjs';
+import { HAMMER_CLOSER_FAULTS, UNREGISTERED_STOP_CODE } from './hammer-stop-origin.mjs';
 import { readLaunchWorldRefusal, worldRefusalLeaseOutcome } from './closer-head-pin.mjs';
 import { refundCloserSelfError } from './hammer-retry-cap.mjs';
 import { CLOSER_INCONCLUSIVE_BACKOFF_REASON, CLOSER_INCONCLUSIVE_WAIT_CLASS, classifyCloserOutcome,
@@ -6111,11 +6111,18 @@ async function maybeDispatchAmaCloserAttempt({
       const audited = launchRequestId && audit?.attempts?.findLast(attempt => attempt.launchRequestId === launchRequestId);
       const { lastPhase } = hammerNoMergeDetails({ hqRoot, launchRequestId,
         runId: row?.run_id || custodyRecord.workerRunId, raw: audited?.reason });
-      const stop = classifyCloserOutcome({ reason: audited?.reason || lastPhase, failureClass: row?.failure_class });
-      // The custody publisher emits source-publication-refused only for a
-      // confirmed push rejection. Other closer paths use it more broadly.
-      charge = ['head-changed', 'targeted-validation-failed', 'source-publication-refused',
-        'public-identity-refused'].includes(stop.reason);
+      const stop = classifyCloserOutcome({ reason: audited?.reason || lastPhase });
+      const launch = classifyCloserOutcome({ failureClass: row?.failure_class });
+      // A repeat validation deferral consumes custody budget even though
+      // ordinary closer routing treats it as an inconclusive infrastructure stop.
+      const repeatDeferral = ['canonical-validation-deferred', DEFERRED_SOURCE_HOLD].includes(stop.reason);
+      const infrastructureStop = (stop.origin === 'infrastructure' && stop.reason !== UNREGISTERED_STOP_CODE)
+        || (stop.reason !== 'launch-ended' && classifyHammerExit(stop.reason) === 'lease-lost')
+        || ['controller-setup-failed', 'dispatch-phase-scripts-missing'].includes(stop.reason);
+      const infrastructureLaunch = ['launch', 'infrastructure'].includes(launch.origin)
+        || launch.reason === 'worker-killed';
+      const noConclusiveStop = stop.reason === 'controller-shell-ended' || (!audited && stop.origin === 'unknown');
+      charge = repeatDeferral || !(infrastructureStop || (noConclusiveStop && infrastructureLaunch));
     }
     settleDeferredSourceRedrive(custodyPending, redrive.reservationId, { charge });
     custodyPending = readDeferredSourceRedrive(hqRoot, custodyIdentity);
@@ -9486,7 +9493,7 @@ Run the shipped custody procedure once in the provisioned PR checkout. It restor
     if (neverSubmitted) retainScratchDir = false;
     else if (ownIntent && unfinished.dispatchPhase === 'submitting') retainScratchDir = true;
     if (!retainScratchDir && custodyReservation) {
-      // Restore the matching reservation's previous counter and retry clock.
+      // Refund the charge for the matching reservation, keeping its attempt and retry clock.
       try { refundDeferredSourceRedrive(custodyPending, custodyReservation); }
       catch (error) { logger?.warn?.(`[ama-closer] custody retry refund failed: ${error.message}`); }
     }

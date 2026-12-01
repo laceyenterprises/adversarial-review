@@ -388,10 +388,17 @@ function deferredSourceBundle(hold) {
   } catch { return null; }
 }
 
+function totalRedriveAttempts(redrive) {
+  // Legacy receipts only count charged attempts and the unsettled reservation.
+  return redrive?.totalAttempts ?? redrive?.count ?? 0;
+}
+
 export function deferredSourceRetryAvailable(pending, policy = closerInconclusiveRetryPolicy()) {
-  const count = pending?.source.redrive?.count ?? 0;
-  return Boolean(pending && !pending.source.redrive?.refusal && Number.isSafeInteger(count)
-    && count >= 0 && count < policy.surfaceAfterAttempts);
+  const redrive = pending?.source.redrive;
+  const count = redrive?.count ?? 0;
+  const total = totalRedriveAttempts(redrive);
+  return Boolean(pending && !redrive?.refusal && Number.isSafeInteger(count) && count >= 0
+    && Number.isSafeInteger(total) && total >= count && total < policy.surfaceAfterAttempts);
 }
 
 export function deferredSourceRedriveEnabled(cfg) {
@@ -425,7 +432,7 @@ export function deferredSourceRedriveObservation(pending, head, policy) {
   const published = [hold.sourceHead, source.redrive?.candidate].includes(head);
   const unsettled = source.redrive?.unsettled === true && !source.redrive?.refusal;
   if (!published && (hold.targetHead !== head || (!unsettled && !deferredSourceRetryAvailable(pending, policy)))) return null;
-  return { head, id: `${hold.targetHead}/${hold.attempt}`, attempt: (source.redrive?.count ?? 0) + 1,
+  return { head, id: `${hold.targetHead}/${hold.attempt}`, attempt: totalRedriveAttempts(source.redrive) + 1,
     nextAttemptAt: published ? null : source.redrive?.nextAttemptAt ?? null };
 }
 
@@ -444,36 +451,43 @@ function updateRedrive(pending, update) {
 export function reserveDeferredSourceRedrive(pending, { now, policy, headSha, reservationId }) {
   const reserved = updateRedrive(pending, source => {
     const count = source.redrive?.count ?? 0;
+    const total = totalRedriveAttempts(source.redrive);
     if (headSha !== pending.hold.targetHead || !Number.isFinite(now)
       || !deferredSourceRetryAvailable({ ...pending, source }, policy)) return null;
     if (source.redrive?.unsettled || count !== (pending.source.redrive?.count ?? 0)
+      || total !== totalRedriveAttempts(pending.source.redrive)
       || Date.parse(source.redrive?.nextAttemptAt) > now) return null;
-    const delay = Math.min(policy.backoffMaxMs, policy.backoffBaseMs * 2 ** count);
-    return { ...source, redrive: { ...source.redrive, count: count + 1, headSha,
+    const delay = Math.min(policy.backoffMaxMs, policy.backoffBaseMs * 2 ** total);
+    return { ...source, redrive: { ...source.redrive, count: count + 1, totalAttempts: total + 1, headSha,
       reservationId: reservationId ?? randomUUID(), ...(reservationId ? { unsettled: true } : {}),
       nextAttemptAt: new Date(now + delay).toISOString() } };
   });
   return reserved ? reserved.redrive : null;
 }
 
-// Reconcile only the matching reservation. Keep its clock and validated
-// candidate so repeated infrastructure failures are paced and a late-visible
-// publication can still settle on the observed candidate.
+function settledRedrive(reservation, charge) {
+  const redrive = { ...reservation, totalAttempts: totalRedriveAttempts(reservation) };
+  delete redrive.unsettled;
+  if (!charge && !redrive.refusal) redrive.count--;
+  return redrive;
+}
+
+// Reconcile only the matching reservation. Preserve total attempts, the clock,
+// and the candidate even when refunding the charge.
 export function settleDeferredSourceRedrive(pending, reservationId, { charge }) {
   return updateRedrive(pending, source => {
     if (!reservationId || source.redrive?.reservationId !== reservationId || !source.redrive.unsettled) return null;
-    const redrive = { ...source.redrive };
-    delete redrive.unsettled;
-    if (!charge && !redrive.refusal) redrive.count--;
-    return { ...source, redrive };
+    return { ...source, redrive: settledRedrive(source.redrive, charge) };
   });
 }
 
 export function refundDeferredSourceRedrive(pending, reservation) {
   return Boolean(updateRedrive(pending, source => {
     if (source.redrive?.reservationId !== reservation.reservationId
+      || source.redrive.count !== reservation.count
+      || source.redrive.unsettled !== reservation.unsettled
       || source.redrive?.candidate !== pending.source.redrive?.candidate || source.redrive?.refusal) return null;
-    return { ...source, redrive: pending.source.redrive };
+    return { ...source, redrive: settledRedrive(source.redrive, false) };
   }));
 }
 
@@ -722,7 +736,7 @@ export function deferredSourcePublishedCiAuthoritative(hold, options) {
 }
 
 export function deferredSourceNeedsOperator(hold, { liveHead, requiredContexts, retryPolicy } = {}) {
-  return !(hold?.targetHead === liveHead && deferredSourceRetryAvailable(deferredSourceRedrive(hold), retryPolicy))
+  return !(hold?.targetHead === liveHead && deferredSourceRedriveObservation(deferredSourceRedrive(hold), liveHead, retryPolicy))
     && deferredSourceNeedsDecision(hold)
     && !(!hold?.continuedAt && deferredSourcePublishedCiAuthoritative(hold, { liveHead, requiredContexts }));
 }

@@ -2411,7 +2411,20 @@ UNKNOWN result. Current declared contexts must all report green on the exact
 merge candidate, including in a queue lane configured to allow no-CI proof.
 
 A completed local conflict repair validates before source-fenced publication
-outside the merge lease. A confirmed local failure blocks its push. Confirmed drain and
+outside the merge lease. A confirmed local failure blocks its push. For a
+completed mirror battery, the closer replays failed checks once on the PR's
+merge base within the remaining validation budget. Matching command exit
+sequences and complete failure diagnostics without setup faults qualify a check
+as `baseline-red`. Diagnostic comparison normalizes checkout and scratch roots
+and recognized TAP and pytest durations. If every failure qualifies and the
+other checks settled,
+legacy publication can continue without starting custody. Required CI still
+decides on the exact head. Existing custody redrive can use the same receipt to
+certify a restored candidate for source-fenced publication and exact-head review
+handoff. A passing, timed-out or unavailable base run or a queue-v2 lane leaves
+its candidate failure blocking. The candidate failure receipt is finalized
+before replay. The controller confirms cleanup before a replay timeout returns
+the candidate failure as `targeted-validation-failed`. Confirmed drain and
 readable launch-bound evidence allow one fresh round to publish an eligible
 UNKNOWN with the captured source as the Git lease. Verify-head reuses a passing
 pre-publish battery or qualified CI deferral only on the same published SHA.

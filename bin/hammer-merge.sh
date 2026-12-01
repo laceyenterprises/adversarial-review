@@ -82,6 +82,12 @@ ham_append_terminal_audit() {
     HAM_PHASE_OUTCOME="$ham_audit_reason"
   fi
   ham_audit_attempt_json=$(mktemp "${HAM_MERGE_TMP_PREFIX}.terminal-audit-attempt.XXXXXX") || return 1
+  local baseline_checks='[]'
+  if [ -s "<<RUN_DIR>>/validation-baseline-red-$POST_REMEDIATION_SHA.json" ]; then
+    baseline_checks=$(jq -ce --arg head "$POST_REMEDIATION_SHA" \
+      'select(.head == $head) | .checks | arrays' \
+      "<<RUN_DIR>>/validation-baseline-red-$POST_REMEDIATION_SHA.json") || baseline_checks='[]'
+  fi
   jq -n \
     --arg waitNote "$HAM_NO_MERGE_NOTE" \
     --argjson headWaitedSeconds "${HAM_HEAD_WAITED_SECONDS:-0}" \
@@ -95,6 +101,7 @@ ham_append_terminal_audit() {
     --arg mergeMethod "<<MERGE_METHOD>>" \
     --arg rebasedOntoBase "${HAM_REBASED_ONTO_BASE_SHA:-}" \
     --arg localCiStatus "${HAM_LOCAL_CI_STATUS:-unknown}" \
+    --argjson baselineChecks "$baseline_checks" \
     --arg remoteCiStatus "${HAM_REMOTE_CI_STATUS:-unknown}" \
     --arg remediatedFindings "$HAM_REMEDIATED_FINDINGS" \
     --arg failingTestsFixed "${HAM_FAILING_TESTS_FIXED:-}" \
@@ -133,7 +140,9 @@ ham_append_terminal_audit() {
       resumeHead: (if $reason == "required-checks-pending" then $validatedHead else null end),
       eligibilityTrace: $eligibilityTrace,
       githubGate: $githubGate
-    } + (if $mergeWriter != null then {mergeWriter: $mergeWriter} else {} end)
+    } + (if $baselineChecks | length > 0 then
+        {localCiStatus: "baseline-red", baselineRedChecks: $baselineChecks} else {} end)
+      + (if $mergeWriter != null then {mergeWriter: $mergeWriter} else {} end)
       + (if $reasonDetail != "" then {reasonDetail: $reasonDetail} else {} end)
       + (if $reason == "merge-writer-deferred" then
         {continuation: {kind: "park", owner: "closure-recovery", headSha: $validatedHead,

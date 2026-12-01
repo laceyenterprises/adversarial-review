@@ -8,13 +8,13 @@ import { readLaunchRequestStatusFromLedgerAsync } from '../session-ledger-read-a
 import { isCurrentAmaCloserLease, readAmaCloserLease } from './closer-lease.mjs';
 import { isTerminalLaunchRequestStatus, launchRequestInFlight } from './launch-request-status.mjs';
 import { closureOwnerStopped } from './closure-owner-expiry.mjs';
-import { deferredDecisionFiles, raiseDeferredDecision, readDeferredDecisionAnswer } from './deferred-source-decision.mjs';
+import { deferredDecisionFiles, raiseDeferredDecision, readDeferredDecision, readDeferredDecisionAnswer } from './deferred-source-decision.mjs';
 import { observeClosureWait } from './closure-wait.mjs';
-import { readCloserInconclusiveRetries } from './closer-inconclusive-retry.mjs';
+import { closerInconclusiveRetryPolicy, readCloserInconclusiveRetries } from './closer-inconclusive-retry.mjs';
 import { readMergeLeaseHolders } from './merge-lease.mjs';
 import { DEFERRED_SOURCE_HOLD, continueDeferredSourceCustody, deferredOwnerExpired, deferredProcessInspectionUnavailable,
   deferredSourceNotice, deferredSourcePublishedCiAuthoritative, deferredSourceRedrive, deferredSourceRedriveObservation, deferredSourceReleaseOverdue,
-  readDeferredSourceHold, withCurrentDeferredSourceHold } from './deferred-source-custody.mjs';
+  readDeferredSourceHold, recordDeferredSourceCapSurface, withCurrentDeferredSourceHold } from './deferred-source-custody.mjs';
 
 const SUCCESSOR_DEADLINE_MS = 30 * 60_000;
 const DEADLINE_PROBE_BACKOFF_MS = 5 * 60_000;
@@ -71,23 +71,30 @@ function reserveCustodyOwnerProbe(hold, answer, nowMs, kind = 'owner') {
 }
 
 export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prNumber, headSha,
-  now = new Date().toISOString(), requiredContexts = [], retryPolicy, enabled = true, signal, env,
+  now = new Date().toISOString(), requiredContexts = [], retryPolicy = closerInconclusiveRetryPolicy(), enabled = true, signal, env,
   readLaunch = readLaunchRequestStatusFromLedgerAsync,
   observeWaitImpl = observeClosureWait, pageImpl, logger = console }) {
   const identity = { repo, prNumber, headSha };
   const ciEvidence = { liveHead: headSha, requiredContexts };
+  if (!Number.isFinite(Date.parse(now))) now = new Date().toISOString();
   const observedAtMs = Date.parse(now);
   let hold = readDeferredSourceHold(hqRoot, identity, { includeContinued: true });
   const wait = { status: DEFERRED_SOURCE_HOLD, reason: DEFERRED_SOURCE_HOLD, recoveryWait: true };
   const inspectionUnavailable = deferredProcessInspectionUnavailable(hold);
   if (hold?.continuedAt && !inspectionUnavailable) return null;
-  let files, answer, exact;
+  let files, answer;
   const readAnswer = () => {
     try { return readDeferredDecisionAnswer(files); }
     catch (cause) {
       throw Object.assign(new Error(`deferred custody answer read failed: ${cause.message}`, { cause }),
         { code: 'DEFERRED_CUSTODY_ANSWER_INVALID' });
     }
+  };
+  const observeRedrivePending = (answer, exact) => {
+    if (!answer && enabled && deferredSourceRedriveObservation(exact, headSha, retryPolicy)) {
+      return { status: 'custody-redrive-pending', reason: 'custody-redrive-pending', recoveryWait: true };
+    }
+    return null;
   };
   const notify = async (reason, decisionCommand, custodyDecision) => {
     try {
@@ -104,10 +111,8 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
     files = deferredDecisionFiles(hqRoot, hold);
     answer = readAnswer();
     if (answer?.answer === 'keep-custody') return { ...wait, custodyDecision: 'kept' };
-    exact = deferredSourceRedrive(hold);
-    if (!answer && enabled && deferredSourceRedriveObservation(exact, headSha, retryPolicy)) {
-      return { status: 'custody-redrive-pending', reason: 'custody-redrive-pending', recoveryWait: true };
-    }
+    const pending = observeRedrivePending(answer, !answer && enabled ? deferredSourceRedrive(hold) : null);
+    if (pending) return pending;
     if (hold && !hold.unreadable) {
       const watcherEvidence = { rootDir, repo, prNumber, ...ciEvidence, readAnswer };
       if (!deferredOwnerExpired(hold) && (answer || (hold.clean === true && hold.sourceHead === headSha.toLowerCase()
@@ -152,10 +157,7 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
         && launch.custodyRequired === true);
     }
     if (!hold) return null;
-    const detail = exact?.source.redrive?.refusal ? ` Automatic recovery was refused (${exact.source.redrive.refusal}).`
-      : exact && !enabled ? ' Automatic recovery is disabled.'
-      : exact ? ' The automatic recovery attempt limit was reached.' : '';
-    let question = deferredSourceNotice(hold, inspectionUnavailable) + detail;
+    let question = deferredSourceNotice(hold, inspectionUnavailable);
     let decisionCommand;
     if (files) {
       const releaseWait = `Custody release is overdue for ${hold.launchRequestId} / ${hold.attempt}. `
@@ -165,15 +167,38 @@ export async function observeDeferredSourceDecision({ rootDir, hqRoot, repo, prN
         const saved = readAnswer();
         if (saved) return { saved: saved.answer, overdue: saved.answer === 'discard-remediation'
           && deferredSourceReleaseOverdue(current, observedAtMs, saved) };
+        const exact = deferredSourceRedrive(current);
+        const redrivePending = observeRedrivePending(saved, exact);
+        if (redrivePending) return { redrivePending };
         // Safe evidence still needs stopped ownership and a clear merge lease.
         // HQ projects a previously raised decision as resolved from hold.json.
-        if (deferredSourcePublishedCiAuthoritative(current, ciEvidence)) {
+        const publishedCi = deferredSourcePublishedCiAuthoritative(current, ciEvidence);
+        if (publishedCi) {
           if (!deferredSourceReleaseOverdue(current, observedAtMs)) return { awaitingRelease: true };
           question = `${releaseWait} ${question}`;
         }
-        return { command: raiseDeferredDecision(files, question, now) };
+        // Existing decisions are write-once audit records. Do not invent source
+        // attribution for a decision raised before cap evidence was recorded.
+        const existingDecision = readDeferredDecision(files);
+        if (existingDecision) {
+          const recoveryReason = existingDecision.question.match(
+            / (?:Automatic recovery was refused \([^\n]+\)|Automatic recovery is disabled|The automatic recovery attempt limit was reached)\.$/,
+          );
+          if (recoveryReason) question += recoveryReason[0];
+          return { command: raiseDeferredDecision(files, question, now) };
+        }
+        const capSurface = enabled && !publishedCi
+          ? recordDeferredSourceCapSurface(exact, retryPolicy, observedAtMs) : null;
+        const refusal = exact?.source.redrive?.refusal;
+        if (refusal) question += ` Automatic recovery was refused (${refusal}).`;
+        else if (exact && !enabled) question += ' Automatic recovery is disabled.';
+        else if (capSurface) {
+          question += ' The automatic recovery attempt limit was reached.';
+        }
+        return { command: raiseDeferredDecision(files, question, now, capSurface) };
       });
       if (prepared.released) return null;
+      if (prepared.redrivePending) return prepared.redrivePending;
       if (prepared.overdue) return notify(`${releaseWait} The discard answer is already saved.`, null, 'answer-saved');
       if (prepared.saved) return { ...wait, custodyDecision: prepared.saved === 'keep-custody' ? 'kept' : 'answer-saved' };
       if (prepared.awaitingRelease) return wait;

@@ -104,7 +104,8 @@ provenance, review, validation or merge authority.
 
 A clean `bundled` attempt with launch-bound cleanup is eligible for watcher
 re-drive on the original target head. Admission increments `redrive.count`
-and `redrive.totalAttempts` under the hold lock and binds `redrive.headSha`,
+and `redrive.totalAttempts` under the hold lock, records the applied
+`redrive.surfaceAfterAttempts` as a positive integer, and binds `redrive.headSha`,
 `redrive.reservationId` and `redrive.nextAttemptAt`. `redrive.unsettled` marks a
 provisional attempt and its reservation ID matches the closer dispatch's
 idempotency key. The watcher reconciles matching reservations even at the cap.
@@ -114,7 +115,20 @@ and the candidate. Repeat canonical-validation deferrals, deterministic
 refusals and confirmed publication rejections keep the charge. Total attempts
 drive backoff and the automatic recovery cap. Legacy receipts without
 `totalAttempts` start from `count`, which already includes an unsettled
-reservation. The optional `redrive.refusal` records a
+reservation. When the cap causes the watcher to surface an operator decision,
+it records `redrive.surfacedByCap: true`, `redrive.surfacedAt` as an ISO 8601
+timestamp, and the integer `redrive.surfaceAfterAttempts` applied at that
+decision. `redrive.surfacedReservationId` binds that evidence to the current
+`redrive.reservationId` when available. Before creating a new decision, existing
+surfacing evidence is preserved only with a matching nonempty reservation ID,
+a valid timestamp and a positive cap no greater than the total attempts.
+A new reservation records its own cap and clears the source
+receipt's surfacing marker, timestamp and reservation binding. Missing cap or surfacing fields mean
+the corresponding evidence is unknown. Readers may consume older receipts as
+written. An existing decision prevents source evidence backfill: its original
+surfacing time and policy cannot be inferred from a later watcher observation.
+
+The optional `redrive.refusal` records a
 deterministic replay or validation failure and stops admission. Readers accept
 earlier receipts without these optional fields. The closer verifies
 the advertised Git ref and retains `redrive.candidate` only after the current
@@ -163,10 +177,22 @@ dispatch-head marker still requires an operator.
 | `question`, `command` | Decision | String operator guidance and exact-attempt reply command |
 | `options`, `recommended` | Decision | Ordered string array `["keep-custody", "discard-remediation"]` and string `"keep-custody"` |
 | `createdAt` | Decision | ISO 8601 timestamp string |
+| `redrive.surfaceAfterAttempts` | Decision | Optional positive integer cap applied when surfacing exhaustion |
+| `redrive.surfacedByCap` | Decision | Optional boolean `true` when the cap surfaced the decision |
+| `redrive.surfacedAt` | Decision | Optional ISO 8601 timestamp for cap surfacing |
+| `redrive.surfacedReservationId` | Decision | Optional nonempty string matching the source re-drive reservation ID |
 | `answer` | Answer | String `"keep-custody"` or `"discard-remediation"` |
 | `answeredAt` | Answer | ISO 8601 timestamp string |
 | `previousAnswer` | Answer | Optional previous answer object when revising a keep answer |
 
 Both records must match the current hold's six identity fields exactly. This
 comparison includes JSON types and case. An answer also requires a matching
-decision record.
+decision record. On creation, cap surfacing copies the `redrive` cap, marker,
+timestamp and available reservation binding from the source receipt to the
+decision. Decisions are write-once: later observations preserve their question,
+creation time and evidence, including decisions first raised while recovery was
+disabled. Legacy decisions without `redrive` remain unchanged and do not cause
+source backfills. Notifications retain the original recovery reason while
+refreshing custody evidence and overdue release guidance. Decisions raised
+for overdue release omit cap attribution. Missing fields leave cap attribution
+unknown.

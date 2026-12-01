@@ -2462,8 +2462,12 @@ deterministic refusals and confirmed publication rejections keep the charge.
 Every reservation counts toward backoff and the total attempt cap. Disabled recovery, a deterministic replay
 refusal, or an exhausted budget surfaces the deduplicated
 `canonical-validation-operator-decision` on the original target head. The
-watcher persists an HQ decision tied to the launch and exact attempt. A
-keep answer preserves custody. A discard answer releases custody after owner
+watcher persists an HQ decision tied to the launch and exact attempt. When the
+cap creates the decision, the custody source and decision records carry the
+applied cap, surfacing timestamp and available reservation binding. Preserved
+source evidence must match the current reservation. Existing decisions remain
+write-once, and do not cause later source evidence backfills. A keep answer preserves custody. A
+discard answer releases custody after owner
 and PR lease checks. A clean published head with a finalized deferrable UNKNOWN
 and declared contexts can continue directly to CI after owner expiry or terminal
 launch and a clear PR merge lease. A five-minute quiet wait starts at the

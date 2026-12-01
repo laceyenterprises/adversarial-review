@@ -4,7 +4,8 @@ import { publishPushedHammerAttestation } from '../src/ama/hammer-pushed-attesta
 import { loadAwareTimeoutMs } from '../src/load-aware-timeout.mjs';
 import { readHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
 
-const [repo, prNumber, baseHead, pushedHead, admissions, mode] = process.argv.slice(2);
+const [repo, prNumber, baseHead, pushedHead, admissionArg, mode] = process.argv.slice(2);
+const admissions = admissionArg ?? process.env.HAM_ATTESTATION_SCOPE_ADMISSIONS;
 if (!process.env.HAMMER_LACEY_GH_TOKEN && !process.env.MERGE_AGENT_GH_TOKEN
   && !process.env.HAMMER_LACEY_GH_TOKEN_REFRESH_COMMAND && !process.env.MERGE_AGENT_GH_TOKEN_REFRESH_COMMAND
   && !process.env.HQ_ENTITLEMENT_GH_TOKEN_REFRESH_COMMAND) throw new Error('no entitled hammer token for pushed provenance');

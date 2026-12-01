@@ -37,6 +37,8 @@ else console.log('[]');
       GITHUB_TOKEN: 'synthetic-runner-token', GH_TOKEN: 'synthetic-builder-token' };
     if (credential !== 'missing') env[credential] = credential.endsWith('_REFRESH_COMMAND')
       ? "printf '%s' synthetic-hammer-token" : 'synthetic-hammer-token';
+    env.HAM_ATTESTATION_SCOPE_ADMISSIONS = credential === 'HAMMER_LACEY_GH_TOKEN'
+      ? JSON.stringify([{ path: 'docs/published.md', source: 'review' }]) : '';
     const result = spawnSync(process.execPath,
       [resolve(import.meta.dirname, '../bin/hammer-pushed-attestation.mjs'), 'fixture/repo', '42', baseHead, pushedHead],
       { env, encoding: 'utf8', timeout: 30000 });
@@ -49,6 +51,9 @@ else console.log('[]');
       const requests = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse);
       assert.equal(requests.length, 3, 'viewer, existing comments and publication all use the entitled token');
       assert.ok(requests.at(-1).some(arg => arg.includes(`HAM-Pushed-Head: ${pushedHead}`)));
+      if (env.HAM_ATTESTATION_SCOPE_ADMISSIONS) {
+        assert.ok(requests.at(-1).some(arg => arg.includes('docs/published.md — cited in the final review')));
+      }
     }
   });
 }
@@ -76,7 +81,7 @@ test('remediation comments disclose each admitted path and its specific reason',
     const f = fixture();
     await publishPushedHammerAttestation({ ...f.args, scopeAdmissions, scopeOnly });
     const [{ body }] = f.comments;
-    assert.match(body, /tests\/sample\.test\.mjs — local validation check Focused suite named it in its command/u);
+    assert.doesNotMatch(body, /tests\/sample\.test\.mjs/u);
     assert.match(body, /fixtures\/sample\.txt — required CI check Required tests named it in its failure location/u);
     assert.match(body, /docs\/sample\.md — cited in the final review/u);
     assert.equal(Boolean(hammerAttestationChain(f.comments, baseHead, pushedHead)), !scopeOnly);

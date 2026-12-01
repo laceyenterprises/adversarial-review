@@ -16,7 +16,7 @@ async function page(text, options) {
 }
 
 // SQLite serializes observations across ticks/processes. Reserve the page before
-// sending it, refund on transport refusal, and keep the original wait deadline.
+// handing it off, keep durable queue receipts, and refund if the handoff throws.
 export async function observeClosureWait(args = {}) {
   return withRepositoryStateCycle(args.rootDir, () => observeClosureWaitWithinRepositoryCycle(canonicalRepositoryArguments(args.rootDir, args)));
 }
@@ -94,11 +94,19 @@ async function observeClosureWaitWithinRepositoryCycle({ rootDir, repo, prNumber
         const notice = launchAlive && !immediate
           ? `closure still running after ${Math.floor((now - result.startedAt) / 60_000)} minutes`
           : 'closure wait exhausted';
-        await pageImpl(`HAMCLOSE-01 ${notice}: ${repo} PR ${prNumber}@${headSha}: ${reason}`, {
+        const delivery = await pageImpl(`HAMCLOSE-01 ${notice}: ${repo} PR ${prNumber}@${headSha}: ${reason}`, {
+          ...(reasonClass === 'repair-epoch-cap' && { env, event: 'ama.repair_epoch_cap', payload: { repo, prNumber } }),
           source: 'hamclose-closure-wait', severity: 'SEV1', dedupKey: `hamclose:${repo}:${prNumber}:${headSha}:${reasonClass}`
             + (refreshOnReasonChange ? `:${createHash('sha256').update(reason).digest('hex')}` : '')
             + (Number.isFinite(repeatAfterMs) && repeatAfterMs > 0 ? `:${now}` : ''),
         });
+        if (delivery?.status === 'queued' && delivery.reason === 'alert-routing-unconfigured') {
+          alertDelivery = { status: delivery.status, reason: delivery.reason };
+          try {
+            console.warn(JSON.stringify({ event: 'ama.closure_alert_pending_routing',
+              repo, prNumber, headSha, waitClass: reasonClass, ...alertDelivery }));
+          } catch { /* Alert diagnostics cannot change closure authority. */ }
+        }
       } catch (error) {
         if (['final-round', 'closure-lifetime-exhausted'].includes(reasonClass)) db.prepare('UPDATE waits_by_class SET paged=0 WHERE class=?').run(reasonClass);
         else db.prepare('UPDATE waits_by_class SET paged=?, last_paged=? WHERE head=? AND class=? AND last_paged=?')

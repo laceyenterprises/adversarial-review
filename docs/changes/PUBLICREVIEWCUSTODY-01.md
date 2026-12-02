@@ -12,7 +12,9 @@ the original review.
 
 An unresolved scan enters `public-hygiene-hold` custody for the exact head and
 session. The private generated-review record holds the refused rendering and
-scanner location. The watcher parks the existing claim in `failed` for
+the match location for conclusive text hits, or sanitized `scanClass`
+diagnostics for scanner failures (unavailable `line` and `rule` default to zero).
+The watcher parks the existing claim in `failed` for
 operator recovery. A changed head follows ordinary admission.
 
 ## Verification
@@ -24,3 +26,16 @@ failure and watcher claim settlement.
 
 The runtime owner records post-deploy acceptance by following the publication
 custody procedure in the state and smoke documentation.
+
+The final comment-only remediation clarifies scanner-failure custody and fixes
+capitalization in the `ci-blocked` verification description; runtime behavior
+and smoke promises are unchanged.
+
+Final-round validation passed: `npm test -- test/public-hygiene.test.mjs
+test/reviewer-generated-review-delivery.test.mjs` (37 tests), `npm run lint`
+(zero errors), `npm run typecheck:contracts`,
+`bash demo/research-finding-walkthrough.sh`, and `git diff --check`.
+The verification JSON also parsed successfully with only the requested
+capitalization change.
+An additional watcher-claim-loop run exceeded its 120-second local bound;
+that suite was not completed locally.

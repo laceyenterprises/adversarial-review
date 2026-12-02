@@ -8,8 +8,11 @@ entire candidate again and uses the scanned body for the exact-head GitHub
 write, capture and attestation. Findings, evidence and verdict stay bound to
 the original reviewer and reviewed commit.
 
-A final refusal records the scanner location and held body in the private
-generated-review record, with the review head and session. Watcher settlement
+A final refusal records the held body in the private generated-review record,
+with the review head and session. Conclusive text hits include the scanner
+match location; scanner failures instead retain sanitized `scanClass`
+diagnostics, with unavailable `line` and `rule` values defaulting to zero.
+Raw scanner output and exceptions are not retained. Watcher settlement
 uses the existing `failed` state and a head/session compare-and-set with reason
 `public-hygiene-hold`. That reason has no automatic same-head retry lane.
 Inspect the private record and scanner health before requesting exact-head

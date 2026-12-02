@@ -78,6 +78,8 @@ function isTransientGhError(err) {
   if (/timeout/i.test(stderr)) return true;
   if (/TLS handshake/i.test(stderr)) return true;
   if (/connection reset|socket hang up|unexpected EOF|network is unreachable/i.test(stderr)) return true;
+  if ([err.stderr, err.message].some(detail =>
+    /error connecting to|no such host|could not resolve host|connection refused|i\/o timeout/i.test(detail))) return true;
   if (/HTTP\s+5\d\d/i.test(stderr)) return true;
   if (isGitHubRateLimitError(err)) return true;
   if (/resource unavailable/i.test(stderr)) return true;

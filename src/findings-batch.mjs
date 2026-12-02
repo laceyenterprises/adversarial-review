@@ -576,7 +576,7 @@ function clearFindingBatchError(db, batch) {
 }
 
 async function publishFindingBatch({ db, batch, result, dir, outputPath, env, rootDir, preparation, probeTimeoutMs,
-  execFileImpl, fetchPublication, readLaunches, logger, now, publishReceiptGraceMs }) {
+  execFileImpl, fetchPublication, readLaunches, logger, now, publishReceiptGraceMs, recoveringTransportError }) {
   if (!batch.launch_id) throw Error('batch-launch-receipt-missing');
   if (!/^[a-f0-9]{40}$/i.test(result.headSha || '')) throw Error('batch-push-evidence-missing');
   // Fence concurrent collectors across the receipt lookup and submission. The
@@ -656,6 +656,13 @@ async function publishFindingBatch({ db, batch, result, dir, outputPath, env, ro
       return false;
     };
     if (publisherExists(probe)) return;
+    if (recoveringTransportError) {
+      // This pass restores the publication read. Leave any new publisher
+      // submission to ordinary collection after the stale error is retired.
+      db.prepare('UPDATE finding_batches SET error=NULL WHERE batch_id=? AND error=? AND completed_at IS NULL AND released_at IS NULL')
+        .run(batch.batch_id, batch.error);
+      return;
+    }
     let handoffBinding = null;
     if (handoffCandidate) {
       const binding = { sourceLaunchId: batch.launch_id, batchId: batch.batch_id,
@@ -967,6 +974,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
   };
   const processBatch = async batch => {
     const recoveringJsonError = hasLegacySettlementJsonError(batch);
+    const recoveringTransportError = Boolean(batch.launch_id && batch.error && isTransientGhError({ message: batch.error }));
     let hasOutcomes = false;
     let dispatching = false;
     let dispatchReturned = false;
@@ -1014,7 +1022,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
         if (applied && result.prNumber == null) {
           const recovered = await publishFindingBatch({ db, batch, result, dir, outputPath, env, rootDir,
             preparation, probeTimeoutMs, execFileImpl, fetchPublication, readLaunches, logger,
-            now: publicationNow, publishReceiptGraceMs });
+            now: publicationNow, publishReceiptGraceMs, recoveringTransportError });
           if (!recovered) return;
           result = recovered;
         }

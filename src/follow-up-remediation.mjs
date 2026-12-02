@@ -413,6 +413,16 @@ function createRemediationRuntime({
       if (!worker) {
         throw new Error(`unknown remediation worker class: ${workerClass}`);
       }
+      const assertHandoffLifetime = () => {
+        if (minTokenLifetimeMs <= 0) return;
+        const pushRoute = request.ownerPushRoute;
+        const eligible = pushRoute
+          ? pushRoute.expiresAtMs - Date.now() > minTokenLifetimeMs
+          : followUpServiceTokenCoversHandoff({ env, minTokenLifetimeMs });
+        if (!eligible) throw ownerAuthHold(request.repo, pushRoute?.capability || 'merge-agent',
+          'local worker token lifetime cannot cover handoff');
+      };
+      assertHandoffLifetime();
       await ensureWorkerRegistryReadyImpl({env});
       if (shouldStop()) throw Object.assign(new Error('remediation stopped before local spawn'), {code: 'remediation-shutting-down'});
       // Check the worker's repository-scoped commit identity and physical
@@ -447,14 +457,7 @@ function createRemediationRuntime({
       if (shouldStop()) throw Object.assign(new Error('remediation stopped before local auth'), {code: 'remediation-shutting-down'});
       await prepareLocalModelAuth(modelResolution);
       if (shouldStop()) throw Object.assign(new Error('remediation stopped before local spawn'), {code: 'remediation-shutting-down'});
-      if (minTokenLifetimeMs > 0) {
-        const pushRoute = request.ownerPushRoute;
-        const eligible = pushRoute
-          ? pushRoute.expiresAtMs - Date.now() > minTokenLifetimeMs
-          : followUpServiceTokenCoversHandoff({ env, minTokenLifetimeMs });
-        if (!eligible) throw ownerAuthHold(request.repo, pushRoute?.capability || 'merge-agent',
-          'local worker token lifetime cannot cover handoff');
-      }
+      assertHandoffLifetime();
       const spawnedWorker = worker({
         workspaceDir: request.workspaceDir,
         repo: request.repo,

@@ -5,11 +5,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGithubOwnerTokenSelector } from '../src/github-owner-token.mjs';
 import { OWNER_AUTH_HOLD, selectRemediationReadRoute } from '../src/remediation-owner-auth.mjs';
+import {
+  _resetReviewerTokenRefreshClockForTest,
+  refreshFollowUpGithubToken,
+} from '../src/reviewer-broker-refresh.mjs';
+import { fixtureAdapterBin, tokenFixture } from './helpers/github-adapter-token-fixture.mjs';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   consumeFollowUpJobsUntilCapacity,
+  createRemediationRuntime,
   reconcileFollowUpJob,
 } from '../src/follow-up-remediation.mjs';
 import {
@@ -38,6 +44,7 @@ async function withLocalReplyEnv(workDir, run) {
     GH_TOKEN: process.env.GH_TOKEN,
     GITHUB_TOKEN: process.env.GITHUB_TOKEN,
     FOLLOW_UP_GH_AUTH_VIA_BROKER: process.env.FOLLOW_UP_GH_AUTH_VIA_BROKER,
+    GHA_ADAPTER_BIN: process.env.GHA_ADAPTER_BIN,
   };
 
   process.env.ADV_REPLIES_ROOT = repliesRoot;
@@ -198,4 +205,103 @@ test('local drain skips a short-role job and hands off a Gemini finding through 
     assert.equal(reconciled.action, 'completed');
     assert.equal(reconciled.job.remediationReply.path, replyPath);
   });
+});
+
+for (const credential of ['unverified-service', 'short-service', 'short-owner-push']) {
+  test(`local runtime holds ${credential} before model auth and refunds the claimed round`, async () => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-local-hold-'));
+    await withLocalReplyEnv(rootDir, async () => {
+      _resetReviewerTokenRefreshClockForTest();
+      const minTokenLifetimeMs = 22 * 60 * 1000;
+      const repo = credential === 'short-owner-push' ? 'alternate-org/project' : 'laceyenterprises/agent-os';
+      process.env.FOLLOW_UP_GH_AUTH_VIA_BROKER = 'true';
+      if (credential === 'short-service') {
+        process.env.GHA_ADAPTER_BIN = fixtureAdapterBin;
+        const refreshed = await refreshFollowUpGithubToken({
+          env: process.env,
+          repo, minTokenLifetimeMs, log: {},
+          execFileImpl: tokenFixture(async () => ({
+            provider: 'github-app-merge-agent', access_token: 'short-service-token',
+            expires_at: new Date(Date.now() + minTokenLifetimeMs - 1000).toISOString(),
+            metadata: { app_id: '123', installation_id: '456' },
+          })),
+        });
+        assert.equal(refreshed.refreshed, true);
+        assert.equal(process.env.GH_TOKEN, 'short-service-token');
+      }
+      const pushRoute = credential === 'short-owner-push' ? {
+        expiresAtMs: Date.now() + minTokenLifetimeMs - 1000, capability: 'contents:write (codex)',
+      } : null;
+      let authCalls = 0;
+      const runtime = createRemediationRuntime({
+        env: process.env, minTokenLifetimeMs,
+        prepareLocalModelAuth: async () => { authCalls++; },
+        spawnImpl: () => assert.fail('unsafe local handoff must not spawn'),
+      });
+      await assert.rejects(runtime.run({
+        mode: 'local', role: { workerClass: 'codex' }, repo, ownerPushRoute: pushRoute,
+      }), { code: OWNER_AUTH_HOLD, reason: 'local worker token lifetime cannot cover handoff' });
+      assert.equal(authCalls, 0);
+
+      const created = createFollowUpJob({
+        branch: 'fixture/remediation', rootDir, repo, prNumber: 429,
+        reviewerModel: 'gemini', reviewerRole: 'gemini-reviewer', builderTag: 'claude-code',
+        reviewBody: '## Summary\nFix the finding.\n\n## Verdict\nRequest changes',
+        reviewPostedAt: '2026-05-04T08:00:00.000Z', critical: false,
+      });
+      const drained = await consumeFollowUpJobsUntilCapacity({
+        rootDir, maxConcurrent: 1, minTokenLifetimeMs,
+        promptTemplate: 'Reply path: ${REPLY_PATH}',
+        selectRemediationReadRouteImpl: async () => pushRoute ? {
+          ghEnv: process.env, gitEnv: process.env, run: operation => operation(),
+        } : null,
+        credentialBrokerReadyImpl: async () => ({ ready: true }),
+        execFileSyncImpl: serviceFixtureExec, guardStackedBaseImpl: async () => null,
+        execFileImpl: async (command, args) => {
+          if (command === 'bash') return { stdout: JSON.stringify({
+            token: 'short-owner-push', expires_at: new Date(pushRoute.expiresAtMs).toISOString(),
+          }) };
+          if (command === 'git' && args[0] === 'clone') {
+            mkdirSync(path.join(args.at(-1), '.git'), { recursive: true });
+          }
+          if (command === 'gh' && args[0] === 'api' && /\/pulls\//.test(args[1])) {
+            return { stdout: JSON.stringify({
+              base: { ref: 'main' }, head: { ref: 'remediation-head', repo: { full_name: repo } },
+            }), stderr: '' };
+          }
+          return { stdout: '', stderr: '' };
+        },
+        spawnImpl: () => assert.fail('held job must not spawn'),
+        log: {},
+      });
+      assert.equal(drained.spawned, 0);
+      const held = readFollowUpJob(created.jobPath);
+      assert.equal(held.status, 'pending');
+      assert.equal(held.ownerAuthHold.code, OWNER_AUTH_HOLD);
+      assert.equal(held.ownerAuthHold.reason, 'local worker token lifetime cannot cover handoff');
+      assert.equal(held.remediationPlan.currentRound, 0);
+      _resetReviewerTokenRefreshClockForTest();
+    });
+  });
+}
+
+test('local runtime rechecks the push lifetime after model auth before spawning', async () => {
+  const minTokenLifetimeMs = 22 * 60 * 1000;
+  const ownerPushRoute = {
+    expiresAtMs: Date.now() + 60 * 60 * 1000, capability: 'contents:write (codex)',
+  };
+  let authCalls = 0;
+  const runtime = createRemediationRuntime({
+    minTokenLifetimeMs, ensureWorkerRegistryReadyImpl: async () => {},
+    prepareLocalModelAuth: async () => {
+      authCalls++;
+      ownerPushRoute.expiresAtMs = Date.now() + minTokenLifetimeMs;
+    },
+    spawnImpl: () => assert.fail('expired-during-auth token must not spawn'),
+  });
+  await assert.rejects(runtime.run({
+    mode: 'local', role: { workerClass: 'codex' }, repo: 'alternate-org/project', ownerPushRoute,
+    modelResolution: { resolvedModel: 'fixture-model' },
+  }), { code: OWNER_AUTH_HOLD });
+  assert.equal(authCalls, 1);
 });

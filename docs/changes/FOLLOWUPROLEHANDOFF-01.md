@@ -27,6 +27,13 @@ and its round budget. The 22-minute default and its existing override apply to
 broker-backed handoffs. A short role renews on its bounded cadence and reports
 expiry and cache evidence without credential material.
 
+Final comment-only remediation aligns service refresh with both inherited
+GitHub token variables and the current handoff floor, including a clock seeded
+without a floor. Unknown expiry uses the 60-second retry interval. The local
+runtime refuses unsafe handoffs before model credential preparation and
+rechecks after preparation. Consume still owns workspace preparation. The
+alternate-owner publication resolver already bypasses the adapter cache.
+
 ## Verification
 
 - `npm test -- test/follow-up-daemon-maintenance-state.test.mjs test/follow-up-remediation.local-mode.test.mjs test/remediation-owner-auth.test.mjs test/reviewer-broker-refresh.test.mjs`
@@ -36,3 +43,11 @@ expiry and cache evidence without credential material.
 - `npm run lint`, `npm run typecheck:contracts`, and
   `bash demo/research-finding-walkthrough.sh` passed. The demo produced three
   byte-stable transcript deliveries.
+- Regression coverage adds divergent service variables, raised floors,
+  unknown-expiry retry boundaries, runtime holds with budget-neutral pending
+  settlement, and expiry during model auth. Repository searches check the
+  removed daemon helper names and broker-refresh fixture exports; the watcher
+  claim-loop suite exercises the remaining broker stub.
+- The four focused suites above passed all 140 tests after final remediation.
+  Cold broker failures retain bounded retry without establishing handoff proof.
+  Lint passed with zero errors; the follow-up state projection is unchanged.

@@ -1123,19 +1123,34 @@ test('publication DNS failures retain custody and stale diagnostics until a read
 });
 
 test('recovering an unnumbered publication read does not submit a publisher', async t => {
-  const f = await publicationFixture(t);
-  const staleError = dnsFailure.replaceAll('\n', ' ');
-  f.db.prepare('UPDATE finding_batches SET error=?').run(staleError);
-  let reads = 0;
-  await f.run({ fetchPublication: async () => {
-    reads++;
-    assert.equal(f.db.prepare('SELECT error FROM finding_batches').get().error, staleError);
-    return f.publication;
-  } });
-  assert.equal(reads, 1);
-  assert.deepEqual(f.db.prepare('SELECT error,completed_at,released_at,batch_attempts FROM finding_batches').get(),
-    { error: null, completed_at: null, released_at: null, batch_attempts: 0 });
-  assert.equal(f.dispatches.length, 1);
+  for (const staleError of [dnsFailure.replaceAll('\n', ' '), 'Error Connecting To <host>',
+    'Could Not Resolve Host', 'Connection Refused', 'I/O Timeout']) await t.test(staleError, async t => {
+    const f = await publicationFixture(t);
+    f.db.prepare('UPDATE finding_batches SET error=?').run(staleError);
+    let reads = 0;
+    await f.run({ fetchPublication: async () => {
+      reads++;
+      assert.equal(f.db.prepare('SELECT error FROM finding_batches').get().error, staleError);
+      return f.publication;
+    } });
+    assert.equal(reads, 1);
+    assert.deepEqual(f.db.prepare('SELECT error,completed_at,released_at,batch_attempts FROM finding_batches').get(),
+      { error: null, completed_at: null, released_at: null, batch_attempts: 0 });
+    assert.equal(f.dispatches.length, 1);
+  });
+});
+
+test('general transient diagnostics do not trigger legacy publication recovery', async t => {
+  for (const error of ['batch-timeout', 'GraphQL: HTTP 502', '{"type":"INTERNAL"}',
+    'API rate limit exceeded', 'TLS handshake failure', 'connection reset by peer',
+    'resource unavailable']) await t.test(error, async t => {
+    const f = await publicationFixture(t);
+    f.db.prepare('UPDATE finding_batches SET error=?').run(error);
+    await f.run();
+    assert.equal(f.dispatches.length, 2, 'ordinary publication must proceed in this pass');
+    assert.deepEqual(f.db.prepare('SELECT completed_at,released_at FROM finding_batches').get(),
+      { completed_at: null, released_at: null });
+  });
 });
 
 test('a permanent publication failure remains recorded', async t => {

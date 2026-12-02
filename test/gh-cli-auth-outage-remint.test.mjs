@@ -55,7 +55,25 @@ test('classifies CLI connection diagnostics without a Node error code', () => {
   assert.equal(isTransientGhError(dnsError), true);
   for (const detail of ['Error Connecting To', 'No Such Host', 'Could Not Resolve Host', 'Connection Refused', 'I/O Timeout']) {
     assert.equal(isTransientGhError({ stderr: detail }), true, detail);
-    assert.equal(isTransientGhError({ stderr: 'command failed', message: detail }), true, detail);
+    assert.equal(isTransientGhError({ message: detail }), true, detail);
+    assert.equal(isTransientGhError({ stderr: '', message: detail }), true, detail);
+  }
+});
+
+test('connection diagnostics in a command body do not retry permanent stderr failures', async () => {
+  for (const detail of ['connection refused', 'could not resolve host']) {
+    const args = ['pr', 'comment', '7', '--body', detail];
+    const error = ghError('gh: Validation Failed (HTTP 422)', {
+      message: `Command failed: gh ${args.join(' ')}\ngh: Validation Failed (HTTP 422)`,
+    });
+    assert.equal(isTransientGhError(error), false);
+    let attempts = 0;
+    await assert.rejects(execGhWithRetry({
+      args, env: {},
+      execFileImpl: async () => { attempts++; throw error; },
+      sleep: async () => { assert.fail('permanent failure must not back off'); },
+    }), thrown => thrown === error);
+    assert.equal(attempts, 1);
   }
 });
 

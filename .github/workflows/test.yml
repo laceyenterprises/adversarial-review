@@ -17,11 +17,13 @@ on:
   schedule:
     - cron: '37 6 * * *'
 
-# Cancel superseded runs on the same branch so a fast-follow push doesn't
-# burn CI minutes on an already-stale commit. Manual reruns from the UI
-# are unaffected.
+# Supersede stale work by ref for full runs and by PR number for PR runs.
+# A delayed PR event can carry the base branch ref after merge.
 concurrency:
-  group: test-${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    test-${{ github.workflow }}-${{ github.event_name == 'pull_request'
+    && (github.event.number && format('pr-{0}', github.event.number) || format('pr-run-{0}', github.run_id))
+    || github.ref }}
   cancel-in-progress: true
 
 permissions:

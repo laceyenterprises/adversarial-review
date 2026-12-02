@@ -14,17 +14,22 @@ deferred work.
 ## Remediation scope observation
 
 The worker and Hammer publishers emit `remediation-scope-observed` in their
-audit output and write a JSON sidecar under `data/remediation-scope-observations/`
-when an observed publication changes paths outside the original PR diff. The
-filename is the SHA-256 of the lowercase repository slug, PR number and full
-published commit SHA in `<repo>#<pr>@<head>` form. The record contains the same
-identity in `repo`, `prNumber` and `headSha`, plus `originalPaths`, `outsideDiff`
-and `admissions`. The reviewer reads the record for its exact head and uses
-`outsideDiff` as untrusted filename data after the governing guidance, excluding
-paths listed in `admissions`. At most 32 paths are rendered; names longer than
-240 characters or outside ASCII letters, digits, underscore, dot, slash and
-hyphen are replaced by SHA-256 digests. Additional paths are counted.
-Older publications can lack this record.
+audit output and write a JSON sidecar under
+`data/remediation-scope-observations/<sha256(repo#pr)>/<head>.json` when an
+observed publication changes paths outside the original PR diff. The record
+contains the lowercase `repo`, `prNumber`, full `headSha`, `originalPaths`,
+`outsideDiff` and `admissions`. Publishers exclude previously observed,
+unadmitted paths from the original-path set. Enforced publication also checks
+those paths when they remain in the candidate PR diff.
+
+The reviewer presents observations for the reviewed head alongside separately
+labeled history from other heads on the same PR. It excludes admitted
+companions and presents filenames as untrusted data after the governing
+guidance. It displays at most 32 paths across both sections and counts the
+rest. Names longer than 240 characters or containing characters outside ASCII
+letters, digits, underscore, dot, slash and hyphen appear as SHA-256 digests.
+Older flat records keyed by `sha256(repo#pr@head)` remain readable at their
+exact head.
 
 When explicit ended-round recovery attempts to publish retained work and scope
 validation refuses, `unpublishedWork.followUps` records the refused paths for
@@ -1270,10 +1275,15 @@ update transcript, reconcile atomically saves
 `retry.pendingNativePublication` before querying the live PR head. Its shape is
 `{ schemaVersion: 1, source: "native-workflow-publisher", method: "git-update",
 jobId, repo, prNumber, branch, expectedRemoteSha, headSha, observedAt,
-rewriteEvidence }`.
+rewriteEvidence, scopeObservation }`.
 `observedAt` is the original update-evidence timestamp. No subprocess output or
 credential is stored. `retry.workflowPush` retains the proven outgoing paths,
 provider and lease/commit identity.
+
+`scopeObservation` holds the scope result at the time of publication or `null`
+when there was no observation. Live-head verification can finish after a mode
+change using the saved decision. Legacy proofs without the field recompute
+scope before resuming.
 
 `rewriteEvidence` retains `{ rewriteReceipt: <path> }`, `{ rewriteReceiptError:
 { repo, branch, oldHead, newHead, actor, code } }`, or `{}` for a fast forward.

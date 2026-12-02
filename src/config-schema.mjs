@@ -7,8 +7,9 @@
 // the loader's node form (`__type`, `__keys`, ...) so both readers accept and
 // reject the same documents. Never hand-edit a CFG key here; regenerate.
 //
-// CFG owns shared keys and the env alias table. The review service declares
-// its remediation scope policy when the selected CFG contract omits it.
+// Nothing here is hand-written: every key, enum member and annotation Node
+// reads is CFG's (the Node-only inventory is empty), and the env alias table
+// comes from the sibling `config.env.json` (see ./config-env-aliases.mjs).
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -18,13 +19,6 @@ import { deployCheckoutFromReviewModule } from './deploy-checkout-path.mjs';
 
 const bundledBytes = readFileSync(new URL('./generated/config.schema.json', import.meta.url));
 export const CFG_JSON_SCHEMA = JSON.parse(bundledBytes);
-
-function withReviewSchema(schema) {
-  const adversarial = schema?.properties?.roles?.properties?.adversarial?.properties;
-  if (adversarial) adversarial.remediation_scope_enforced ??= { type: 'boolean', default: false };
-  return schema;
-}
-
 const bundledDigest = createHash('sha256').update(bundledBytes).digest('hex');
 const moduleCheckout = deployCheckoutFromReviewModule(fileURLToPath(new URL('../', import.meta.url)));
 const loggedSources = new Set();
@@ -134,7 +128,7 @@ export function buildSchema(js = CFG_JSON_SCHEMA) {
 
 let cached;
 export function schemaV1() {
-  cached ??= buildSchema(withReviewSchema(structuredClone(CFG_JSON_SCHEMA)));
+  cached ??= buildSchema();
   return cached;
 }
 
@@ -166,7 +160,7 @@ export function schemaForConfig(path) {
       failure = 'invalid schema';
       const digest = createHash('sha256').update(bytes).digest('hex');
       if (compiledContract?.digest !== digest) {
-        const schema = buildSchema(withReviewSchema(JSON.parse(bytes)));
+        const schema = buildSchema(JSON.parse(bytes));
         if (!schema.__strict || !schema.__keys?.version?.__enum?.includes(SCHEMA_VERSION)
           || !osgArmFields(schema)) {
           throw new Error('invalid config contract shape');

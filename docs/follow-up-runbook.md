@@ -452,10 +452,12 @@ reported rather than leaving a prior refusal silently authoritative.
 Before a push, the publisher compares outgoing paths with the original PR
 diff, the job's recorded finding citations, and repository-paired companions.
 Replacing a stale remote lease keeps the previous-head scope. By default the
-publisher records out-of-diff paths and companion admissions with the published
-head for the next reviewer. With `roles.adversarial.remediation_scope_enforced`
-enabled, a
-`remediation-scope-exceeded` sidecar lists the refused paths in `followUps`.
+publisher records ordinary out-of-diff paths and companion admissions with
+the published head and retains unadmitted paths for later rounds and rebases.
+Both modes refuse outgoing `.github/` changes outside the original PR scope.
+With [scope enforcement enabled](configuration.md), other out-of-scope edits
+also cause a refusal. A `remediation-scope-exceeded` sidecar lists the refused
+paths in `followUps`.
 Reconciliation records those paths on the failed job after worker exit. The
 outcome comment includes both refused paths and deferred work from the reply's
 `followUps[]` field, listing refused paths first.

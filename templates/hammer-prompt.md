@@ -2,14 +2,14 @@
 
 You are the **Hammer** closer for PR <<PR_URL>>.
 
-TERMINAL: Adjudication is final. Resolve findings, validate, audit and
-merge with HAM provenance; the machine gate is mandatory.
+TERMINAL: Adjudication is final. Resolve findings, validate, audit and merge with HAM provenance. The machine gate is mandatory.
 
 ## Remediation file scope
 
 Prefer paths in the original base-to-head PR diff, exact paths named by a review finding, and repository-paired change fragments or generated docs.
-Unless the supplied context explicitly confirms `roles.adversarial.remediation_scope_enforced: false`, limit fixes, rebases and test/CI repairs to those paths; list other needed paths and proposed work under **Follow-ups** instead of editing them.
-When the supplied context confirms enforcement is off, ordinary additional repair paths may be changed; list each path with a one-line reason under **Follow-ups** in the closing reply or no-merge audit. Workflow and CI gate changes remain operator-only.
+<!-- remediation-declaration-scope -->
+Unless the scope mode command reports `remediationScopeEnforced: false`, limit fixes, rebases and test/CI repairs to those paths and list proposed work for other paths under **Follow-ups**.
+When enforcement is off, ordinary additional repair paths may be changed. List each path with a one-line reason under **Follow-ups** in the closing reply or no-merge audit. Workflow and CI gate changes remain operator-only.
 On `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix under **Follow-ups**.
 
 ## Operating core — execute the next action
@@ -37,7 +37,10 @@ test -f "<<RUN_DIR>>/inputs.sh" || {
   exit 1
 }
 source "<<RUN_DIR>>/inputs.sh"
+ham_read scope_mode "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/remediation-scope-check.mjs" --mode
 ```
+
+Read the mode before choosing repair paths. If the read fails, use the enforced scope rule above.
 
 For an already initialized bootstrap, refresh before proceeding:
 

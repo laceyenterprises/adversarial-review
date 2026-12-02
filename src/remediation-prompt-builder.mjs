@@ -19,6 +19,7 @@ import { buildRemediationReply } from './follow-up-jobs.mjs';
 import { buildObviousDocsGuidance, formatSimplicityNoteContext, interpolatePromptTemplate } from './prompt-context.mjs';
 import { extractSimplicityNote } from './kernel/verdict.mjs';
 import { formatCiCheckList } from './ci-check-format.mjs';
+import { declarationRefreshScope } from './remediation-scope.mjs';
 import { operatorGatedRemediationInstructions } from './ama/operator-label-gates.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -178,11 +179,18 @@ This PR has a settled Comment only verdict. Address or explicitly account for it
     HQ_ROOT: replyContext.hqRoot || '',
     LRQ_ID: replyContext.launchRequestId || '',
   }, { strict: true });
-  const scopePrefix = /^## Remediation file scope[ \t]*$/mu.test(interpolatedTemplate) ? '' : `## Remediation file scope
-Prefer files in the original base-to-head PR diff, paths a review finding names, and repository-paired change fragments or generated docs. When a fix, rebase, or failing check needs another file, change it and list the path with a one-line reason in the reply's \`followUps[]\`. The reviewer checks whether each path is needed.
+  const scopeRule = /^## Remediation file scope[ \t]*$(?:\n(?:[ \t]*\n)*(?![ \t]*$|#)[^\n]+(?:\n(?![ \t]*$|#)[^\n]+)*)?/mu;
+  const hasScope = scopeRule.test(interpolatedTemplate);
+  const scopedTemplate = hasScope
+    ? interpolatedTemplate.replace(scopeRule, rule => `${rule}\n\n${declarationRefreshScope}`)
+    : interpolatedTemplate;
+  const scopePrefix = hasScope ? '' : `## Remediation file scope
+Prefer files in the original base-to-head PR diff, exact paths a review finding names, and repository-paired change fragments or generated docs. When a fix, rebase, or failing check needs another ordinary file, consult the publication scope policy and list the path with a one-line reason in the reply's \`followUps[]\`. If a reviewer finding explicitly asks for a spec / governance / runbook update and names its exact path, closing the drift IS the remediation.
+
+${declarationRefreshScope}
 
 `;
-  return `${scopePrefix}${commentOnlyFinal ? `${finalRoundRules}\n\n` : ''}${interpolatedTemplate}
+  return `${scopePrefix}${commentOnlyFinal ? `${finalRoundRules}\n\n` : ''}${scopedTemplate}
 
 ## Trusted Job Metadata
 ${formatFencedBlock(JSON.stringify(trustedMetadata, null, 2), 'json')}

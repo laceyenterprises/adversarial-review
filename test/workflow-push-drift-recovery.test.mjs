@@ -112,8 +112,12 @@ printf '%s\\n' '${brokerFails ? '{"ok":false,"code":"broker-unreachable"}'
 exit ${brokerFails ? 75 : 0}
 `, { mode: 0o700 });
   const configPath = join(root, 'config.yaml');
-  writeFileSync(configPath, 'version: 1\nroles:\n  adversarial:\n    remediation_scope_enforced: true\n');
+  writeFileSync(configPath, 'version: 1\n');
+  const modePath = join(dirname(configPath), 'state', 'remediation-scope.json');
+  mkdirSync(dirname(modePath));
+  writeFileSync(modePath, '{"enforced":true}');
   const env = { HQ_REPO_ROOT: root, GHA_ADAPTER_BIN: adapterPath, AGENT_OS_CONFIG_PATH: configPath, AGENT_OS_ROOT: root,
+    ADVERSARIAL_REVIEW_STATE_DIR: dirname(modePath),
     GH_TOKEN: 'physical-harness-token', WORKER_CLASS: 'codex',
     ...(killSwitch ? { ADVERSARIAL_REMEDIATION_WORKFLOW_PUSH_ESCALATE_TO_MERGE_AGENT: 'false' } : {}) };
   const calls = [];
@@ -157,7 +161,7 @@ exit ${brokerFails ? 75 : 0}
       throw new Error('Unexpected fixture command: ' + command);
     },
   };
-  return { args, calls, env, mintCount };
+  return { args, calls, env, mintCount, modePath };
 }
 
 test('WFDRIFT-01: scope refusal preserves follow-ups and skips the privileged push', async t => {
@@ -204,8 +208,12 @@ function scopeRepository(t, { baseFiles, topicFiles, executable = [], symlinks =
   const work = mkdtempSync(join(tmpdir(), 'remediation-scope-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const configPath = join(work, 'config.yaml');
-  writeFileSync(configPath, 'version: 1\nroles:\n  adversarial:\n    remediation_scope_enforced: true\n');
+  writeFileSync(configPath, 'version: 1\n');
+  const modePath = join(dirname(configPath), 'state', 'remediation-scope.json');
+  mkdirSync(dirname(modePath));
+  writeFileSync(modePath, '{"enforced":true}');
   const env = { ...process.env, AGENT_OS_CONFIG_PATH: configPath, AGENT_OS_ROOT: work,
+    ADVERSARIAL_REVIEW_STATE_DIR: dirname(modePath),
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'Fixture Author', GIT_AUTHOR_EMAIL: 'author@example.invalid',
     GIT_COMMITTER_NAME: 'Fixture Author', GIT_COMMITTER_EMAIL: 'author@example.invalid' };
@@ -239,6 +247,85 @@ function scopeRepository(t, { baseFiles, topicFiles, executable = [], symlinks =
 const moduleDeclaration = 'modules/sample/state-machines.json';
 const rootDeclaration = 'state-machines.json';
 const stateIndex = 'docs/architecture/STATE-MACHINES.md';
+
+const priorProducer = 'modules/sample/src/producer.mjs';
+for (const { name, producer = priorProducer, sources = { objects: [{ codeSources: [producer] }] },
+  baseSources = sources,
+  declaration = moduleDeclaration, topicPath = producer, index = false, sibling, malformed = false,
+  unreadable, changeProducer = false, restore = false, refused = [], unproven = Boolean(unreadable) } of [
+  { name: 'uses a producer listed in codeSources', index: true },
+  { name: 'uses a transition codeSource on a root declaration', declaration: rootDeclaration,
+    sources: { objects: [{ transitions: [{ codeSource: priorProducer }] }] } },
+  { name: 'uses a source under the declaration directory', sources: { machine: { source: priorProducer } } },
+  { name: 'refuses a source outside the declaration directory', producer: 'src/other.mjs',
+    sources: { machine: { source: 'src/other.mjs' } }, refused: [moduleDeclaration] },
+  { name: 'refuses when the only PR change is an undeclared path in the same directory',
+    topicPath: 'modules/sample/src/other.mjs', refused: [moduleDeclaration] },
+  { name: 'refuses an unparseable candidate even with a changed producer',
+    malformed: true, refused: [moduleDeclaration] },
+  { name: 'leaves scope unproven when the candidate read fails despite in-directory evidence',
+    unreadable: 'candidate', changeProducer: true },
+  { name: 'uses directory evidence without reading the base blob',
+    unreadable: 'base', changeProducer: true, unproven: false },
+  { name: 'leaves scope unproven when the required base read fails', unreadable: 'base' },
+  { name: 'ignores a transition source field on a root declaration',
+    declaration: rootDeclaration, sources: { objects: [{ transitions: [{ source: priorProducer }] }] },
+    refused: [rootDeclaration] },
+  { name: 'ignores a bare module producer name', producer: 'producer.mjs', refused: [moduleDeclaration] },
+  { name: 'refuses candidate-only codeSources evidence for a declaration and its index',
+    producer: 'src/other.mjs', baseSources: {}, index: true, refused: [stateIndex, moduleDeclaration] },
+  { name: 'refuses candidate-only codeSource evidence from outside the declaration directory',
+    producer: 'src/other.mjs', baseSources: {},
+    sources: { objects: [{ transitions: [{ codeSource: 'src/other.mjs' }] }] }, refused: [moduleDeclaration] },
+  { name: 'refuses PR evidence from a producer restored to base', producer: 'src/other.mjs',
+    restore: true, refused: [moduleDeclaration] },
+  { name: 'does not authorize another output through the refreshed declaration',
+    declaration: 'generated/state-machines.json', sibling: 'generated/other.txt', refused: ['generated/other.txt'] },
+]) {
+  test(`declaration refresh ${name}`, async t => {
+    const originalSource = 'export const state = "pending";\n';
+    const declarationText = (entries, fingerprint) => `${JSON.stringify({ ...entries, sourceProjectionSha256: {
+      [producer]: fingerprint,
+    } })}\n`;
+    const f = scopeRepository(t, {
+      baseFiles: { [producer]: originalSource, [declaration]: declarationText(baseSources, 'old'),
+        ...(index && { [stateIndex]: '# States\n' }), ...(sibling && { [sibling]: 'old\n' }) },
+      topicFiles: { [topicPath]: 'export const state = "complete";\n' },
+    });
+    f.writeFiles({ [declaration]: malformed ? '{\n' : declarationText(sources, 'new'),
+      ...(changeProducer && { [producer]: 'export const state = "settled";\n' }),
+      ...(restore && { [producer]: originalSource }),
+      ...(index && { [stateIndex]: '# States\n\nComplete\n' }),
+      ...(sibling && { [sibling]: 'new\n' }) });
+    f.git('commit', '-m', 'Refresh fixture state companions');
+    const diagnostics = [];
+    t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
+    const base = f.git('rev-parse', 'main');
+    const candidate = f.git('rev-parse', 'HEAD');
+    const unreadableRef = { base, candidate }[unreadable];
+    const readError = new Error('Fixture blob read failed');
+    const check = () => validateRemediationScope({
+      git: args => {
+        if (args[0] === 'cat-file' && args[2] === `${unreadableRef}:${declaration}`) throw readError;
+        return f.git(...args);
+      },
+      base, originalHead: f.previousHead, candidate,
+    });
+    if (unproven) {
+      await assert.rejects(check, { code: 'remediation-scope-unproven', cause: readError });
+      assert.deepEqual(diagnostics, []);
+    } else if (refused.length) {
+      await assert.rejects(check, { code: 'remediation-scope-exceeded', followUps: refused });
+      assert.deepEqual(diagnostics, []);
+    } else {
+      await check();
+      assert.deepEqual(diagnostics, [{ event: 'remediation-scope-companions', admissions: [
+        { path: declaration, kind: 'state-machine-declaration', evidencePath: producer },
+        ...(index ? [{ path: stateIndex, kind: 'generated', evidencePath: declaration }] : []),
+      ] }]);
+    }
+  });
+}
 
 test('generated sibling scope admits an ancestor declaration and its state index transitively', async t => {
   const sibling = 'modules/sample/generated/z-source.json';
@@ -489,17 +576,16 @@ test('WFDRIFT-01: exhausted verification resumes from retained proof without ano
   }
 });
 
-test('native publication resume recomputes and records the exact-head scope observation', async t => {
-  const { args, calls, env } = fixture(t, { scopePaths: '.github/workflows/repair.yml\0outside.txt\0',
+test('native publication resume replays the exact-head scope observation after a mode change', async t => {
+  const { args, calls, env, modePath } = fixture(t, { scopePaths: '.github/workflows/repair.yml\0outside.txt\0',
     headReads: [oldHead, oldHead, oldHead, oldHead] });
-  const stateDir = join(env.HQ_REPO_ROOT, 'state');
-  env.ADVERSARIAL_REVIEW_STATE_DIR = stateDir;
-  writeFileSync(env.AGENT_OS_CONFIG_PATH, 'version: 1\n');
+  rmSync(modePath);
   args.retryDelaysMs = [1, 2];
   Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead, scopeReviewBody: '## Non-blocking issues\n- None.' });
   const first = await retryGithubAuthPushOnce(args);
   assert.equal(first.pushed, false);
-  assert.ok(first.pendingNativePublication);
+  assert.deepEqual(first.pendingNativePublication.scopeObservation.outsideDiff, ['outside.txt']);
+  writeFileSync(modePath, '{"enforced":true}');
   const resumed = await retryGithubAuthPushOnce({ ...args, pendingNativePublication: first.pendingNativePublication });
   assert.equal(resumed.pushed, true);
   assert.equal(resumed.scopeObservation.headSha, fixedHead);
@@ -507,6 +593,22 @@ test('native publication resume recomputes and records the exact-head scope obse
   const { formatRemediationScopeObservation } = await import('../src/remediation-scope-observation.mjs');
   assert.match(formatRemediationScopeObservation({ env, repo: args.repo, prNumber: args.prNumber, headSha: fixedHead }), /"outside\.txt"/u);
   assert.equal(calls.filter(call => call.type === 'bash').length, 1);
+});
+
+test('observe-mode auth recovery refuses out-of-diff workflow paths before minting or pushing', async t => {
+  const workflow = '.github/workflows/repair.yml';
+  const { args, calls, mintCount, modePath } = fixture(t, { paths: `${workflow}\0`, scopePaths: `${workflow}\0` });
+  const execute = args.execFileImpl;
+  args.execFileImpl = (command, argv, options) => command === 'git' && argv.includes('diff')
+    && argv.at(-1) === oldHead ? { stdout: 'feature.txt\0' } : execute(command, argv, options);
+  rmSync(modePath);
+  Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead, scopeReviewBody: '## Non-blocking issues\n- None.' });
+  const result = await retryGithubAuthPushOnce(args);
+  assert.equal(result.pushed, false);
+  assert.equal(result.reason, 'remediation-scope-exceeded');
+  assert.deepEqual(result.followUps, [workflow]);
+  assert.equal(mintCount(), 0);
+  assert.equal(calls.some(call => call.type === 'bash'), false);
 });
 
 for (const kind of ['rewrite', 'forward', 'storage-error', 'legacy']) test(`HOLDERPROOF-01: reconciliation reuses receipt evidence: ${kind}`, async t => {

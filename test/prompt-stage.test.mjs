@@ -12,8 +12,11 @@ import {
   pickRemediatorStage,
 } from '../src/kernel/prompt-stage.mjs';
 import { buildReviewerPromptPrefix } from '../src/reviewer.mjs';
+import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
+import { splitHammerPrompt } from '../src/hammer-procedure.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const declarationScope = /An existing `state-machines\.json` may be refreshed when its base names an in-scope producer still changed in the PR\.\nThe publisher can also admit the existing paired index at `docs\/architecture\/STATE-MACHINES\.md`\./u;
 
 function readPrompt(...parts) {
   const prompt = readFileSync(join(ROOT, 'prompts', ...parts), 'utf8').trim();
@@ -199,9 +202,39 @@ test('remediator invalid or partial context falls back to first instead of silen
 
 test('Hammer declares remediation file scope before its operating steps', () => {
   const prompt = readFileSync(join(ROOT, 'templates', 'hammer-prompt.md'), 'utf8');
-  assert.match(prompt, /^## Remediation file scope\n\nPrefer paths in the original base-to-head PR diff[^#]+\n## Operating core/mu);
-  assert.match(prompt, /Unless the supplied context explicitly confirms `roles\.adversarial\.remediation_scope_enforced: false`, limit fixes, rebases and test\/CI repairs/u);
-  assert.match(prompt, /list other needed paths and proposed work under \*\*Follow-ups\*\* instead of editing them/u);
+  assert.match(prompt, /^## Remediation file scope\n\nPrefer paths in the original base-to-head PR diff[\s\S]+?\n## Operating core/mu);
+  assert.match(prompt, /Unless the scope mode command reports `remediationScopeEnforced: false`, limit fixes, rebases and test\/CI repairs/u);
+  assert.match(prompt, /list proposed work for other paths under \*\*Follow-ups\*\*/u);
+  assert.match(prompt, /remediation-scope-check\.mjs" --mode/u);
+  const rendered = splitHammerPrompt(prompt).prompt;
+  const scopeSection = rendered.match(/^## Remediation file scope\n[^#]*/mu)?.[0];
+  assert.match(scopeSection, new RegExp(`^## Remediation file scope\\n\\nPrefer paths[^\\n]*\\n${declarationScope.source}`, 'u'));
+});
+
+test('remediation prompt explains when a declaration can be refreshed', () => {
+  const job = {
+    jobId: 'fixture-job', repo: 'fixture-owner/fixture-repo', prNumber: 1,
+    baseBranch: 'main', reviewerModel: 'fixture', reviewBody: '## Verdict\nRequest changes',
+  };
+  for (const template of [undefined, 'Custom remediation instructions.', `## Remediation file scope
+
+Change only reviewed files.
+List follow-ups separately.
+
+Other custom instructions.`]) {
+    const prompt = buildRemediationPrompt(job, {
+      template,
+      remediationReplyPath: '/tmp/fixture/dispatch/remediation-replies/fixture-launch/remediation-reply.json',
+      hqRoot: '/tmp/fixture',
+      launchRequestId: 'fixture-launch',
+    });
+    assert.equal([...prompt.matchAll(/^## Remediation file scope$/gmu)].length, 1);
+    const scopeSection = prompt.match(/^## Remediation file scope\n[^#]*/mu)?.[0];
+    assert.match(scopeSection, new RegExp(`^## Remediation file scope\\n+(?:Prefer (?:files|paths)|Change only)[^\\n]*(?:\\n[^\\n]+)*\\n\\n${declarationScope.source}`, 'u'));
+    if (template?.startsWith('##')) {
+      assert.match(scopeSection, new RegExp(`List follow-ups separately\\.\\n\\n${declarationScope.source}`, 'u'));
+    }
+  }
 });
 
 test('remediator prompts apply the path scope to data-model and module documentation', () => {

@@ -34,11 +34,14 @@ The exported `ENV_ALIASES` table and the table returned by
 `AgentOSConfig.envAliasTable()` are read-only: the registry, rows, alias arrays
 and alias tuples are frozen so cached readers can safely index them once.
 
-`roles.adversarial.remediation_scope_enforced` defaults to `false`. Set it to
-`true` in this repository's `config.local.yaml` to enforce the remediation scope
-fence. The Node reader declares this boolean in both schema sources when the
-selected CFG contract omits it. Keep the setting in the review service's module
-layer on deployments whose shared CFG contract lacks the key.
+To enforce the remediation scope fence, put `{"enforced":true}` in
+`remediation-scope.json` in the review service state directory
+(`ADVERSARIAL_REVIEW_STATE_DIR`, otherwise `data/` under the service root).
+Use the same state directory for the guarded publisher, recovery publisher,
+Hammer and reviewer. A missing file or `{"enforced":false}` selects observe
+mode. Invalid or unreadable policy refuses publication. Both modes refuse
+outgoing changes to `.github/` paths outside the original PR scope. This
+setting belongs to the review service and uses its own file.
 
 AFA-07 mirrors disabled-by-default `cloud_access.aws.enabled`, the fixed
 `us-east-2` region and private project/budget/activation-receipt inputs in the

@@ -261,9 +261,10 @@ code and HTTP status. The runtime owner verifies launch and
 publication separately after delivery. See the
 [follow-up runbook](follow-up-runbook.md#alternate-owner-follow-up-git).
 
-By default, the publishers record paths outside the original PR diff for the
-next review of the published head. With scope enforcement enabled,
-a matching `remediation-scope-exceeded` publication refusal settles an exited
+By default, the publishers record ordinary paths outside the original PR diff
+for review of the published head and retain unadmitted paths through later
+rounds and rebases. Both modes refuse outgoing `.github/` changes outside
+the original PR scope. A matching `remediation-scope-exceeded` publication refusal settles an exited
 follow-up worker through the existing failed transition. The job records the
 refused paths in `failure.followUps` and the outcome comment lists them.
 The Hammer publisher reports the same refusal through its source-publication

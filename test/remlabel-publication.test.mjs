@@ -115,9 +115,12 @@ function fixture(t, { changeFragments = false } = {}) {
   writeFileSync(configPath, 'version: 1\n');
   const fixtureEnv = { ...env, AGENT_OS_CONFIG_PATH: configPath, AGENT_OS_ROOT: root,
     ADVERSARIAL_REVIEW_STATE_DIR: join(root, 'data') };
-  const enforce = () => writeFileSync(join(root, 'config.local.yaml'),
-    'roles:\n  adversarial:\n    remediation_scope_enforced: true\n');
-  return { root, remote, work, git, previousHead, env: fixtureEnv, enforce,
+  const modePath = join(fixtureEnv.ADVERSARIAL_REVIEW_STATE_DIR, 'remediation-scope.json');
+  const enforce = () => {
+    mkdirSync(fixtureEnv.ADVERSARIAL_REVIEW_STATE_DIR, { recursive: true });
+    writeFileSync(modePath, '{"enforced":true}');
+  };
+  return { root, remote, work, git, previousHead, env: fixtureEnv, enforce, modePath,
     publish: { workspaceDir: work, repo: 'fixture/repo', prNumber: 1,
       baseBranch: 'main', branch: 'topic', previousHead, pushCommand: 'git', env: fixtureEnv } };
 }
@@ -263,14 +266,19 @@ test('native scope companion accepts REST and GraphQL findings from the applicab
   const review = { author: { login: 'lacey-claude-reviewer' }, commit: { oid: f.previousHead },
     state: 'CHANGES_REQUESTED', body };
   const emptyApproval = { ...review, author: { login: 'gemini-reviewer-lacey' }, state: 'APPROVED', body: null };
+  const readMode = () => JSON.parse(execFileSync(process.execPath, [
+    new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname, '--mode',
+  ], { cwd: f.work, env: f.env, encoding: 'utf8' })).remediationScopeEnforced;
   const check = (input, baseSha = base) => spawnSync(process.execPath, [
     new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname, baseSha, f.previousHead, candidate,
   ], { cwd: f.work, env: f.env, input, encoding: 'utf8' });
+  assert.equal(readMode(), false);
   const observed = check('[]');
   assert.equal(observed.status, 0, observed.stderr);
   assert.deepEqual(JSON.parse(observed.stdout), { event: 'remediation-scope-observed',
     outsideDiff: ['sample-test.txt'], admissions: [], originalPaths: ['feature.txt'] });
   f.enforce();
+  assert.equal(readMode(), true);
   const prior = { ...review, commit: { oid: base } };
   const rest = { user: { login: 'lacey-claude-reviewer' }, commit_id: f.previousHead,
     state: review.state, body };
@@ -350,7 +358,7 @@ test('scope observations follow the published head into public-safe re-review', 
   f.enforce();
   await assert.rejects(publishRemediation(publication), { code: 'remediation-scope-exceeded', followUps: ['outside.txt'] });
   assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
-  rmSync(join(f.root, 'config.local.yaml'));
+  rmSync(f.modePath);
   const result = await publishRemediation(publication);
   assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], candidate);
   assert.deepEqual(result.scopeObservation, { event: 'remediation-scope-observed', repo: 'fixture/repo',
@@ -365,6 +373,71 @@ test('scope observations follow the published head into public-safe re-review', 
   assert.match(await context(candidate), /Paths changed outside the original PR diff by remediation: "outside\.txt"\./u);
   assert.doesNotMatch(await context(candidate), /"docs\/changes\/SAMPLE-01\.md"/u);
   assert.doesNotMatch(await context(f.previousHead), /Paths changed outside the original PR diff by remediation/u);
+});
+
+test('observe-mode worker publication refuses out-of-diff GitHub files before a push route is selected', async t => {
+  const f = fixture(t);
+  const workflow = '.github/workflows/ci.yml';
+  mkdirSync(join(f.work, '.github/workflows'), { recursive: true });
+  writeFileSync(join(f.work, workflow), 'name: fixture\n');
+  writeFileSync(join(f.work, '.github/CODEOWNERS'), '* @fixture\n');
+  f.git('add', '.github');
+  f.git('commit', '-m', 'Change protected paths');
+  const calls = [];
+  await assert.rejects(publishRemediation({
+    ...f.publish,
+    readFindingPaths: () => assert.fail('Findings cannot admit protected paths'),
+    execFileImpl: (command, args, options) => {
+      calls.push([command, ...args]);
+      return execAsync(command, args, options);
+    },
+  }), { code: 'remediation-scope-exceeded', followUps: ['.github/CODEOWNERS', workflow] });
+  assert.equal(calls.some(call => call.includes('push')), false);
+  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
+});
+
+test('observed paths stay outside scope across a subsequent round and rebase', async t => {
+  const f = fixture(t);
+  const path = 'outside.txt';
+  writeFileSync(join(f.work, path), 'Integration adjustment\n');
+  f.git('add', path);
+  f.git('commit', '-m', 'Adjust sample integration');
+  const first = await publishRemediation(f.publish);
+  assert.deepEqual(first.scopeObservation.outsideDiff, [path]);
+
+  f.git('checkout', 'main');
+  writeFileSync(join(f.work, 'trunk.txt'), 'Main advanced\n');
+  f.git('add', 'trunk.txt');
+  f.git('commit', '-m', 'Advance main');
+  f.git('push', 'origin', 'main');
+  f.git('checkout', 'topic');
+  f.git('rebase', 'main');
+  const rebased = await publishRemediation({ ...f.publish, previousHead: first.headSha });
+  assert.equal(rebased.scopeObservation, undefined);
+  const identity = { repo: f.publish.repo, prNumber: 1, headSha: rebased.headSha, env: f.env };
+  assert.match(formatRemediationScopeObservation(identity), /other remediation heads[^\n]*"outside\.txt"/u);
+  assert.equal(formatRemediationScopeObservation({ ...identity, prNumber: 2 }), '');
+
+  writeFileSync(join(f.work, 'feature.txt'), 'Feature correction\n');
+  f.git('add', 'feature.txt');
+  f.git('commit', '-m', 'Correct feature');
+  f.enforce();
+  await assert.rejects(publishRemediation({ ...f.publish, previousHead: rebased.headSha }),
+    { code: 'remediation-scope-exceeded', followUps: [path] });
+  rmSync(f.modePath);
+
+  writeFileSync(join(f.work, path), 'Integration correction\n');
+  f.git('add', path);
+  f.git('commit', '-m', 'Correct integration');
+  const later = await publishRemediation({ ...f.publish, previousHead: rebased.headSha });
+  assert.deepEqual(later.scopeObservation.originalPaths, ['feature.txt']);
+  assert.deepEqual(later.scopeObservation.outsideDiff, [path]);
+
+  writeFileSync(join(f.work, 'feature.txt'), 'base\n');
+  f.git('add', 'feature.txt');
+  f.git('commit', '-m', 'Remove the original feature');
+  await assert.rejects(publishRemediation({ ...f.publish, previousHead: later.headSha }),
+    { code: 'remediation-empties-pr-diff' });
 });
 
 test('reviewer scope context bounds and hashes worker-chosen filenames after guidance', async t => {
@@ -705,7 +778,7 @@ test('CLI captures the retained tip with a load-aware thirty-second nominal time
     await assert.rejects(execAsync(process.execPath, ['--import', preload,
       new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
       '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo, '--failure-path', failurePath],
-    { cwd: f.work, env: { ...env, AGENT_OS_CONFIG_PATH: configPath,
+    { cwd: f.work, env: { ...f.env, AGENT_OS_CONFIG_PATH: configPath,
       REMEDIATION_FIXTURE_LOAD: String(load), REMEDIATION_FIXTURE_TIMEOUT: String(timeout) } }),
     error => /remediation-empties-pr-diff/.test(error.stderr));
     assert.equal(JSON.parse(readFileSync(failurePath)).localCommit, f.git('rev-parse', 'HEAD'));

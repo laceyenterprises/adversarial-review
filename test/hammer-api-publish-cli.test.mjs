@@ -87,6 +87,7 @@ if (command === 'gh') {
   else if (key === 'diff' || (key === 'log' && args.includes('--name-only'))) {
     process.stdout.write('file\\0');
     if (scenario === 'out-of-scope' && args.includes(local)) process.stdout.write('unrelated.txt\\0');
+    if (scenario === 'workflow-out-of-scope' && args.includes(local)) process.stdout.write('.github/workflows/ci.yml\\0');
   }
   else if (key === 'log') process.stdout.write('HAM\\ntrailers\\n');
   else fail('unexpected git call');
@@ -109,8 +110,10 @@ if (command === 'gh') {
   ]) delete fixtureEnv[name];
   return {
     root,
-    enforce: () => writeFileSync(join(root, 'config.local.yaml'),
-      'roles:\n  adversarial:\n    remediation_scope_enforced: true\n'),
+    enforce: () => {
+      mkdirSync(fixtureEnv.ADVERSARIAL_REVIEW_STATE_DIR, { recursive: true });
+      writeFileSync(join(fixtureEnv.ADVERSARIAL_REVIEW_STATE_DIR, 'remediation-scope.json'), '{"enforced":true}');
+    },
     run: async (env = {}) => JSON.parse((await exec(process.execPath, ['--import', networkClockFixture, cli, 'fixture/repo', '1'], {
       env: { ...fixtureEnv, HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer', ...env, HAM_TEST_NETWORK_DELAYS: delaysFile }, timeout: 20000,
     })).stdout),
@@ -127,6 +130,15 @@ test('hammer refuses out-of-scope remediation before mutation or Git fallback', 
   assert.equal(result.code, 'remediation-scope-exceeded');
   assert.deepEqual(result.followUps, ['unrelated.txt']);
   assert.equal(f.calls().some(call => call.key === 'mutation'), false);
+});
+
+test('Hammer observe mode refuses a new workflow path before API mutation or Git fallback', async t => {
+  const f = fixture(t, 'workflow-out-of-scope');
+  const result = await f.run();
+  assert.equal(result.route, 'refused');
+  assert.equal(result.code, 'remediation-scope-exceeded');
+  assert.deepEqual(result.followUps, ['.github/workflows/ci.yml']);
+  assert.equal(f.calls().some(call => ['mutation', 'push'].includes(call.key)), false);
 });
 
 test('hammer observes scope on the published API commit rather than the local candidate', async t => {

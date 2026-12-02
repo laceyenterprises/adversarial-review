@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { loadConfig, loadConfigCached, loadConfigRuntime } from '../src/config-loader.mjs';
+import { remediationScopeEnforced } from '../src/remediation-scope.mjs';
 import { validateOsgShape } from '../src/config-policies.mjs';
 import { deployCheckoutFromReviewModule } from '../src/deploy-checkout-path.mjs';
 import { CFG_JSON_SCHEMA, contractSchemaPath, fromJsonSchema } from '../src/config-schema.mjs';
@@ -54,19 +55,16 @@ test('checkout schema validates a contract-only key in local overlays and module
   assert.throws(() => loadConfig(options), { key: 'roots.genuinely_unknown_example' });
 });
 
-test('remediation scope policy is boolean and defaults to observe with either schema source', t => {
-  const { root, topPath, contractPath } = fixture(t);
-  const options = { topPath, env: { AGENT_OS_ROOT: root } };
-  const localPath = join(root, 'config.local.yaml');
-  const key = 'roles.adversarial.remediation_scope_enforced';
-  for (const useContract of [false, true]) {
-    if (useContract) writeContract(contractPath);
-    assert.equal(loadConfig(options).get(key), false);
-    writeFileSync(localPath, 'roles:\n  adversarial:\n    remediation_scope_enforced: true\n');
-    assert.equal(loadConfig(options).get(key), true);
-    writeFileSync(localPath, 'roles:\n  adversarial:\n    remediation_scope_enforced: "true"\n');
-    assert.throws(() => loadConfig(options), { key });
-    rmSync(localPath);
+test('service-only remediation policy defaults to observe and rejects invalid inputs', t => {
+  const { root } = fixture(t);
+  const env = { ADVERSARIAL_REVIEW_STATE_DIR: root };
+  const policy = join(root, 'remediation-scope.json');
+  assert.equal(remediationScopeEnforced(env), false);
+  writeFileSync(policy, '{"enforced":true}');
+  assert.equal(remediationScopeEnforced(env), true);
+  for (const content of ['{', '{"enforced":"true"}', '{"enforced":false,"extra":true}']) {
+    writeFileSync(policy, content);
+    assert.throws(() => remediationScopeEnforced(env), { code: 'remediation-scope-unproven' });
   }
 });
 

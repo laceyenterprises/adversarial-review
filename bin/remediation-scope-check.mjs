@@ -11,7 +11,7 @@ const [base, originalHead, candidate] = process.argv.slice(2);
 const git = promisify(execFile);
 const localGit = async args => (await git('git', ['--no-replace-objects', ...args],
   { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })).stdout;
-try {
+async function checkCandidate() {
   if (![base, originalHead, candidate].every(sha => /^[a-f0-9]{40}$/u.test(sha))) {
     throw Object.assign(new Error(), { code: 'invalid-commit-identity' });
   }
@@ -37,6 +37,14 @@ try {
     },
   });
   if (observation) process.stdout.write(`${JSON.stringify(observation)}\n`);
+}
+
+try {
+  if (base === '--mode' && process.argv.length === 3) {
+    process.stdout.write(`${JSON.stringify({ remediationScopeEnforced: remediationScopeEnforced() })}\n`);
+  } else {
+    await checkCandidate();
+  }
 } catch (error) {
   if (error.code === REMEDIATION_SCOPE_EXCEEDED) {
     process.stdout.write(`${JSON.stringify({ code: error.code, followUps: error.followUps })}\n`);

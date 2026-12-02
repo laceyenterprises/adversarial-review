@@ -43,7 +43,7 @@ for (const { name, files, modules = [], env = {}, get = [], python } of cases) {
   });
 }
 
-test('the Node schema preserves CFG paths and adds only the review service scope policy', () => {
+test('the Node schema is exactly CFG: no Node-only key or enum member remains', () => {
   const nodePaths = new Set();
   (function walk(node, path) {
     nodePaths.add(path);
@@ -62,7 +62,7 @@ test('the Node schema preserves CFG paths and adds only the review service scope
     if (typeof js.additionalProperties === 'object') walk(js.additionalProperties, `${path}.*`);
   })(CFG_JSON_SCHEMA, '');
   assert.deepEqual([...cfgPaths].filter(path => !nodePaths.has(path)), []);
-  assert.deepEqual([...nodePaths].filter(path => !cfgPaths.has(path)), ['roles.adversarial.remediation_scope_enforced']);
+  assert.deepEqual([...nodePaths].filter(path => !cfgPaths.has(path)), []);
   const enumOf = dotted => dotted.split('.').reduce((node, key) => node.__keys[key], schemaV1()).__enum;
   assert.ok(enumOf('roles.remediator').includes('gemini'));
   assert.ok(enumOf('roles.merge_agent_worker_class').includes('hammer-claude'));

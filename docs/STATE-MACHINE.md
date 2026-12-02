@@ -1474,10 +1474,12 @@ Authentication or access refusal during verification retains publication debt
 with a specific diagnostic. The native runner preserves group escalation after
 command exit during cancellation and preserves the command's actual exit
 status for publication classification.
-Pre-publication scope validation records paths outside the original PR diff
-for the next review of the published head. When scope enforcement is enabled,
-it refuses `remediation-scope-exceeded` if outgoing changes exceed the original
-PR paths, finding citations and repository-paired companions. A matching
+Pre-publication scope validation records ordinary paths outside the original PR
+diff for review of the published head and keeps unadmitted paths visible after
+later rounds and rebases. Both modes refuse outgoing `.github/` changes outside
+the original PR scope. Enforced mode also refuses `remediation-scope-exceeded`
+when outgoing changes or carried paths still in the candidate exceed the
+original PR paths, finding citations and repository-paired companions. A matching
 exited-worker refusal records the paths as follow-ups on the failed job.
 Hammer and closer check the same scope
 before their API or Git write. Ordinary Hammer uses the registered

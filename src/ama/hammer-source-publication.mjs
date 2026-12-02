@@ -7,7 +7,7 @@ import { hammerTokenSession } from '../hammer-token.mjs';
 import { proveRebaseResult } from './rebase-result.mjs';
 import { latestAuthoritativeReviewInAncestry } from './reviewer-authority.mjs';
 import { latestReviewerFindingPaths, remediationScopeEnforced, validateRemediationScope } from '../remediation-scope.mjs';
-import { recordRemediationScopeObservation } from '../remediation-scope-observation.mjs';
+import { readPreviouslyObservedPaths, recordRemediationScopeObservation } from '../remediation-scope-observation.mjs';
 
 export const recordHammerScopeObservation = ({ repo, prNumber }, headSha, observation) =>
   recordRemediationScopeObservation({ repo, prNumber, headSha, observation, rootDir: process.env.HAM_ROOT_DIR });
@@ -56,8 +56,9 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
     try { git('cat-file', '-e', `${base}^{commit}`); }
     catch { await hammerNetworkCall('git', ['fetch', '--no-write-fetch-head', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin', base]); }
   }
+  const previouslyObservedPaths = readPreviouslyObservedPaths({ repo, prNumber, headSha: originalHead, rootDir: process.env.HAM_ROOT_DIR });
   return validateRemediationScope({ git: args => hammerLocalGit(['--no-replace-objects', ...args]).toString(),
-    base, originalHead, previous: previousHead, candidate, enforce: remediationScopeEnforced(),
+    base, originalHead, previous: previousHead, candidate, previouslyObservedPaths, enforce: remediationScopeEnforced(),
     readFindingPaths: async () => {
       const pages = JSON.parse(await hammerGhCall(['api', '--paginate', '--slurp',
         `repos/${repo}/pulls/${prNumber}/reviews?per_page=100`]));

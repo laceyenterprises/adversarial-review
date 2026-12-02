@@ -2,29 +2,29 @@
 
 ## Summary
 
-The scope fence defaults to observe. The guarded worker and Hammer publishers
-record paths outside the original PR diff with the published head, so the
-next reviewer can judge whether each path belongs in the remediation.
-Remediation instructions ask workers to record the reason for each additional
-path in `followUps[]`. Worker instructions reserve workflow and CI gate edits
-for operators. This is a prompt restriction: observe mode does not independently
-refuse out-of-diff workflow changes in the publisher. Adding that refusal is
-an operator-owned follow-up.
+The scope fence defaults to observe for ordinary paths. The guarded worker,
+Hammer and auth-recovery publishers refuse out-of-diff `.github/` edits before
+publication, including before selection of a workflow-capable push route. In
+both modes, worker instructions reserve workflow and CI gate changes for
+operators. Prompts ask workers to record ordinary additional edits and their
+reasons in `followUps[]`.
 
 ## Interface changes
 
-`roles.adversarial.remediation_scope_enforced` defaults to `false`. Enabling
-it retains the existing `remediation-scope-exceeded` refusal and `followUps`.
+The review service reads `remediation-scope.json` from its state directory.
+`{"enforced":true}` activates `remediation-scope-exceeded` refusals for ordinary
+out-of-scope edits. `remediation-scope-check.mjs --mode` reports the same
+effective mode so Hammer can apply the right rule to fixes and CI repairs.
 The native scope companion prints `remediation-scope-observed` JSON and exits
-0 in observe mode. An enforced scope refusal still exits 3 with the refusal
-JSON. The successful worker and Hammer publication receipts include
+0 when observe mode permits the change. Scope refusals exit 3 with the refusal
+JSON in either mode. The successful worker and Hammer publication receipts include
 `scopeObservation` when there are out-of-diff paths.
 
 Touched documentation now cites public PRs or describes the prior behavior
 directly. Existing section links still resolve through compatibility anchors,
 and the regression fixtures use synthetic repository and launch data.
 
-## Verification
+## Initial implementation verification
 
 - `npm test --` with the nine affected test files passed all 526 tests.
   Fixtures covered observe and enforce publication, companion admissions,
@@ -36,51 +36,25 @@ and the regression fixtures use synthetic repository and launch data.
 - `bash demo/research-finding-walkthrough.sh` completed with three byte-stable
   transcript deliveries.
 
-## Final comment-only remediation
+## Review follow-up
 
-Reviewer notices now follow the governing guidance, omit admitted companions,
-render at most 32 paths of at most 240 conservative ASCII characters, and hash
-other names. Reviewer context accepts an explicit environment, removing the
-observation fixture's global environment mutation. Remaining publication CLI
-fixtures use their isolated configuration and state environment.
+Reviewer notices follow the governing guidance, omit admitted companions and
+bound filename output. The context builder accepts a fixture environment.
+Hammer clears its earlier observation at publication intent. Native recovery
+saves the scope result alongside its update proof and reuses it when verifying
+the published head. PR-scoped history carries unadmitted observations through
+later rounds and rebases and keeps them outside the allowed baseline. The
+scope check retains main’s generated-sibling and declaration admissions.
 
-Hammer clears its prior observation at each publication intent. Native recovery
-recomputes scope before resumed verification, preserving the exact-head sidecar
-without extending the durable proof shape. Hammer instructions default to the
-enforced scope unless supplied context explicitly confirms enforcement is off.
-The common remediation prompt again explicitly authorizes reviewer-requested
-governance documentation corrections, preserving the live-pack prohibition.
-This repairs the custom-template assertion seen in prior-head Node 22 CI.
+The Agent OS CFG parity gate’s Python check rejected the proposed shared YAML
+key with `unknown key (strict schema)`. The service-only policy file keeps the
+key out of the shared module and local layers. The gate’s Python and shell
+checks passed with the repaired module and again with an isolated valid local
+override. The Node schema again matches CFG without an exception. Historical
+validation filenames are intentionally retained to preserve existing links.
+Public-facing descriptions cite the PR.
 
-Offline probes against the deployed Python CFG and shell strict loaders on
-2026-12-01 accepted `roles.adversarial.remediation_scope_enforced` both in a
-module layer and its local overlay. The strict Python loader also accepted this
-PR's complete module config. The shell probe invoked
-`modules/worker-pool/lib/agent-os-config-loader.sh --strict` with isolated
-`AGENT_OS_CONFIG_PATH` and `AGENT_OS_CFG_MODULES`; both cases exited 0.
-This verifies acceptance by the installed readers, not universal compatibility
-with older deployments. Moving the key into upstream CFG and removing the
-Node-only schema exception remains a superproject follow-up.
-
-The publisher still computes each round's original path set from its supplied
-previous reviewed head. Carrying provenance across subsequent rounds and rebases
-requires a separate PR-wide baseline contract and is deferred. Historical
-validation filenames, including `docs/validation/lac-2093.md`, are intentionally
-retained to preserve existing links; the identifier cleanup covers prose.
-
-Prior-head CI run 46764962944 also failed the two retained scope-refusal cases
-in `test/remediateexec-01.test.mjs`. Those fixtures need an isolated config with
-enforcement enabled. That path is outside this remediation's permitted file
-scope, so it remains unchanged and is recorded for operator follow-up.
-
-Final local verification:
-
-- `CI=true npm test -- test/remlabel-publication.test.mjs test/hammer-api-publish-cli.test.mjs test/workflow-push-drift-recovery.test.mjs test/prompt-stage.test.mjs test/config-cfg-parity.test.mjs`
-  passed 280 tests.
-- `CI=true npm test -- test/follow-up-remediation-reply-path.test.mjs` passed
-  12 tests, including the common prompt authorization assertion.
-- Lint passed with zero errors; contract typechecking, the offline demo,
-  data-model catalog validation (106 entries), and `git diff --check` passed.
-- Initial broader targeted runs exceeded their 120/240-second bounds; the
-  final six-file validation above completed within its explicit deadlines.
-  No full local suite was run.
+The two retained-round refusal cases flagged by prior CI still need to enable
+enforcement in per-test state directories. The deployed strict publication
+preflight refused `test/remediateexec-01.test.mjs` as a path outside this
+repair's scope.

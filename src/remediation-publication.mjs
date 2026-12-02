@@ -9,7 +9,7 @@ import { fetchPRBranchMetadata, isWorkspaceAccessFailure, isWorkspaceAuthFailure
   runWorkspaceNetworkCommandWithTransientRetry } from './remediation-git-pr-io.mjs';
 import { checkRemediationPublication } from './remediation-publication-checks.mjs';
 import { remediationScopeEnforced, REMEDIATION_SCOPE_EXCEEDED, validateRemediationScope } from './remediation-scope.mjs';
-import { recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
+import { readPreviouslyObservedPaths, recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
 import { credentialBrokerReady, credentialRefreshUnavailable, credentialRefreshNeedsBrokerEvidence,
   CREDENTIAL_REFRESH_UNAVAILABLE } from './remediation-credential-broker.mjs';
 import { OWNER_AUTH_HOLD, ownerAuthHold, remediationOwner, selectRemediationReadRoute, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
@@ -162,15 +162,19 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const anchor = await git(['merge-base', base, previousHead]);
   const paths = (await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', anchor, previousHead]))
     .split('\0').filter(Boolean);
+  const previouslyObservedPaths = readPreviouslyObservedPaths({ repo, prNumber, headSha: previousHead, env });
+  const observed = new Set(previouslyObservedPaths);
+  const originalPaths = paths.filter(path => !observed.has(path));
   const remaining = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', base, candidate]);
-  const originalRemaining = paths.length ? await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z',
-    base, candidate, '--', ...paths.map(path => `:(literal)${path}`)]) : '';
+  const originalRemaining = originalPaths.length ? await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z',
+    base, candidate, '--', ...originalPaths.map(path => `:(literal)${path}`)]) : '';
   // Refuse both an empty endpoint tree and an empty GitHub (merge-base) diff.
   const prAnchor = await git(['merge-base', base, candidate]);
   const prDiff = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', prAnchor, candidate]);
   const changedPaths = prDiff.split('\0').filter(Boolean);
   const observation = await validateRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
-    candidate, originalPaths: paths, candidatePaths: changedPaths, readFindingPaths, enforce: remediationScopeEnforced(env) });
+    candidate, originalPaths: paths, candidatePaths: changedPaths, previouslyObservedPaths, readFindingPaths,
+    enforce: remediationScopeEnforced(env) });
   if (!remaining || !prDiff || (paths.length && !originalRemaining)) {
     throw Object.assign(new Error('Remediation publication refused: the result empties the PR diff or restores every originally changed file to base. The previous remote head is retained.'),
       { code: 'remediation-empties-pr-diff', previousHead, candidate });

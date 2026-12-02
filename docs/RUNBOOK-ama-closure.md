@@ -1,10 +1,11 @@
 ## Lease liveness and terminal closeout
 
 The Hammer and closer source publisher checks remediation paths before either
-the API or Git write. By default it publishes and records paths outside the
-original reviewed PR diff for independent re-review of that head. The audit
+the API or Git write. Both modes refuse outgoing `.github/` changes outside
+the original PR scope. Observe mode publishes and records other paths outside
+that scope for independent review, including after later rounds and rebases. The audit
 and publication records include any repository-paired artifacts admitted by
-the scope check. With `roles.adversarial.remediation_scope_enforced: true`,
+the scope check. With [scope enforcement enabled](configuration.md),
 the original diff, cited finding paths and repository-paired artifacts
 establish the allowed set. A `remediation-scope-exceeded` refusal keeps the local
 candidate and lists the refused paths as follow-ups in the no-merge outcome. Ordinary Hammer records
@@ -16,8 +17,8 @@ for that exact repository, PR, branch, and head. The native PR-update companion
 prints the observation in observe mode and reports refused paths as `followUps`
 in enforce mode.
 Deploy this overlay's `bin/remediation-scope-check.mjs` before that publisher.
-Hammer's instructions conservatively limit edits to the allowed paths unless
-the supplied context explicitly confirms enforcement is off. In that case,
+Hammer limits edits to the allowed paths unless `remediation-scope-check.mjs --mode` reports
+`remediationScopeEnforced: false`. In that case,
 ordinary additional repair paths require a reason under Follow-ups; workflow
 and CI gate changes still require the operator.
 

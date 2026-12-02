@@ -3,15 +3,27 @@ import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from './kernel/review-findings.mjs';
 import { amaReviewerFamilyForLogin } from './ama/reviewer-authority.mjs';
-import { loadConfigCached } from './config-loader.mjs';
 
 export const REMEDIATION_SCOPE_EXCEEDED = 'remediation-scope-exceeded';
 export const REMEDIATION_SCOPE_UNPROVEN = 'remediation-scope-unproven';
 export const REMEDIATION_SCOPE_OBSERVED = 'remediation-scope-observed';
-const moduleConfigPath = fileURLToPath(new URL('../config.yaml', import.meta.url));
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+
+export const remediationScopeStateDir = (env, rootDir = ROOT) =>
+  env.ADVERSARIAL_REVIEW_STATE_DIR?.trim() || join(rootDir, 'data');
 
 export function remediationScopeEnforced(env = process.env) {
-  return loadConfigCached({ env, modulePaths: [moduleConfigPath] }).get('roles.adversarial.remediation_scope_enforced') === true;
+  let policy;
+  try {
+    policy = JSON.parse(readFileSync(join(remediationScopeStateDir(env, env.HAM_ROOT_DIR), 'remediation-scope.json'), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw scopeUnproven('Cannot read the remediation scope policy', error);
+  }
+  if (typeof policy?.enforced !== 'boolean' || Object.keys(policy).length !== 1) {
+    throw scopeUnproven('Remediation scope policy must contain a single boolean enforced field');
+  }
+  return policy.enforced;
 }
 
 const scopeUnproven = (reason, cause) => Object.assign(new Error(reason, { cause }), { code: REMEDIATION_SCOPE_UNPROVEN });
@@ -73,12 +85,54 @@ export function readRemediationJobFindingPaths({ rootDir, jobId, repo, prNumber,
   return findingNamedPaths(job.reviewBody);
 }
 
+const stateMachineIndex = 'docs/architecture/STATE-MACHINES.md';
+export const declarationRefreshScope = 'An existing `state-machines.json` may be refreshed when its base names an in-scope producer still changed in the PR.\nThe publisher can also admit the existing paired index at `' + stateMachineIndex + '`.';
+
 const generatedPairs = new Map([
   ['docs/data-model/catalog.json', /^docs\/data-model\/catalog\.d\//u],
-  ['docs/architecture/STATE-MACHINES.md', /(?:^|\/)state-machines\.json$/u],
+  [stateMachineIndex, /(?:^|\/)state-machines\.json$/u],
   ['docs/INDEX.md', /^docs\/(?!INDEX\.md$)/u],
   ['projects/INDEX.md', /^projects\/(?!INDEX\.md$)/u],
 ]);
+
+async function readDeclaration(git, ref, path) {
+  let blob;
+  try {
+    blob = await git(['cat-file', 'blob', `${ref}:${path}`]);
+  } catch (error) {
+    throw scopeUnproven(`Cannot read state-machine declaration ${path} at ${ref}`, error);
+  }
+  try {
+    return JSON.parse(blob);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+}
+
+function declarationProducers(declaration, path, directory) {
+  const producers = new Set();
+  if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration)) return producers;
+  const addProducer = source => {
+    if (typeof source === 'string' && source.includes('/')
+      && !source.includes('\\') && source.split('/').every(part => part && part !== '.' && part !== '..')) {
+      producers.add(source);
+    }
+  };
+  const machines = [...Object.values(declaration), ...(Array.isArray(declaration.objects) ? declaration.objects : [])];
+  for (const machine of machines) {
+    if (!machine || typeof machine !== 'object' || Array.isArray(machine)) continue;
+    if (typeof machine.source === 'string' && machine.source.startsWith(directory)) addProducer(machine.source);
+    addProducer(machine.codeSource);
+    if (Array.isArray(machine.codeSources)) {
+      for (const source of machine.codeSources) addProducer(source);
+    }
+    if (Array.isArray(machine.transitions)) {
+      for (const transition of machine.transitions) addProducer(transition?.codeSource);
+    }
+  }
+  producers.delete(path);
+  return producers;
+}
 
 async function generatedSiblingEvidence(path, { changed, inScope, regular, base, candidate }) {
   const directory = posix.dirname(path);
@@ -94,7 +148,7 @@ async function generatedSiblingEvidence(path, { changed, inScope, regular, base,
 }
 
 export async function validateRemediationScope({ git, base, originalHead, previous = originalHead, candidate,
-  originalPaths, candidatePaths, readFindingPaths = () => [], enforce = false }) {
+  originalPaths, candidatePaths, previouslyObservedPaths = [], readFindingPaths = () => [], enforce = true }) {
   if (previous === candidate && enforce) return;
   const bases = new Map();
   const baseAt = head => {
@@ -102,12 +156,15 @@ export async function validateRemediationScope({ git, base, originalHead, previo
     return bases.get(head);
   };
   const prPathsAt = async head => paths(await diff(git, await baseAt(head), head));
-  const original = originalPaths ?? await prPathsAt(originalHead);
+  const observed = new Set(previouslyObservedPaths);
+  const originalDiff = originalPaths ?? await prPathsAt(originalHead);
+  const original = originalDiff.filter(path => !observed.has(path));
   const observation = { event: REMEDIATION_SCOPE_OBSERVED, outsideDiff: [], admissions: [], originalPaths: original };
   if (previous === candidate) return observation;
   const allowed = new Set(original);
-  const previousPaths = previous === originalHead ? allowed : new Set(await prPathsAt(previous));
-  const prPaths = new Set([...previousPaths, ...(candidatePaths ?? await prPathsAt(candidate))]);
+  const previousPaths = new Set(previous === originalHead ? originalDiff : await prPathsAt(previous));
+  const candidatePrPaths = new Set(candidatePaths ?? await prPathsAt(candidate));
+  const prPaths = new Set([...previousPaths, ...candidatePrPaths]);
   // Endpoints alone miss paths edited and restored in the outgoing history.
   const netChangedPaths = new Set(paths(await diff(git, previous, candidate)));
   const changedPaths = new Set([...netChangedPaths].filter(path => prPaths.has(path)));
@@ -132,8 +189,16 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   // Historical edits remain subject to scope checks, but edits restored at the
   // tip cannot justify sibling outputs or state-machine declarations.
   const evidenceChanges = changed.filter(path => netChangedPaths.has(path));
-  const outsideDiff = changed.filter(path => !allowed.has(path));
+  // A mode change must also check observed paths that remain in the PR tree.
+  const carriedPaths = enforce ? [...observed].filter(path => candidatePrPaths.has(path)) : [];
+  const scopePaths = new Set([...changed, ...carriedPaths]);
+  const outsideDiff = [...scopePaths].filter(path => !allowed.has(path)).sort();
   if (!outsideDiff.length) return enforce ? undefined : observation;
+  const refuse = followUps => Object.assign(
+    new Error(`Out-of-scope remediation paths: ${followUps.map(path => JSON.stringify(path)).join(', ')}`),
+    { code: REMEDIATION_SCOPE_EXCEEDED, followUps });
+  const protectedPaths = outsideDiff.filter(path => /^\.github\//iu.test(path));
+  if (!enforce && protectedPaths.length) throw refuse(protectedPaths);
   const tree = (ref, path) => git(['ls-tree', ref, '--', `:(literal)${path}`]);
   const regular = async (ref, path) => /^100(?:644|755) blob /u.test(await tree(ref, path));
   const pairedFragment = async (path, head) => {
@@ -150,18 +215,21 @@ export async function validateRemediationScope({ git, base, originalHead, previo
       admit(path, 'paired-fragment', path.slice(0, path.lastIndexOf('/')));
     }
   }
-  const declarationDirectories = new Map();
+  const declarations = new Map();
   for (const path of outsideDiff) {
-    if (allowed.has(path) || !/(?:^|\/)state-machines\.json$/u.test(path)) continue;
-    if (await regular(base, path) && await regular(candidate, path)) {
-      declarationDirectories.set(path, path.slice(0, path.lastIndexOf('/') + 1));
+    if (!/(?:^|\/)state-machines\.json$/u.test(path)) continue;
+    declarations.set(path, null);
+    if (await regular(base, path) && await regular(candidate, path)
+      && await readDeclaration(git, candidate, path) !== undefined) {
+      const directory = path.slice(0, path.lastIndexOf('/') + 1);
+      declarations.set(path, { directory });
     }
   }
-  const generated = async path => {
+  const generated = async (path, declarationAdmissions = admissions) => {
     const source = generatedPairs.get(path);
     if (!source || !await regular(base, path) || !await regular(candidate, path)) return;
     const input = changed.find(input => source.test(input) && (allowed.has(input)
-      || (path === 'docs/architecture/STATE-MACHINES.md' && admissions.get(input)?.kind === 'state-machine-declaration')));
+      || (path === stateMachineIndex && declarationAdmissions.get(input)?.kind === 'state-machine-declaration')));
     if (input) return input;
     if (previous !== originalHead && previousPaths.has(path)) {
       for (const input of previousPaths) {
@@ -169,6 +237,7 @@ export async function validateRemediationScope({ git, base, originalHead, previo
       }
     }
   };
+  const prBackedAdmissions = new Map();
   const admitCompanions = async () => {
     // An admission can supply evidence for a later pass, regardless of sort order.
     let previousSize;
@@ -176,22 +245,36 @@ export async function validateRemediationScope({ git, base, originalHead, previo
       previousSize = admissions.size;
       for (const path of outsideDiff) {
         if (inScope(path)) continue;
-        const directory = declarationDirectories.get(path);
-        const evidencePath = directory === undefined ? await generated(path)
-          : evidenceChanges.find(input => input !== path && input.startsWith(directory)
+        const declaration = declarations.get(path);
+        if (declaration === null) continue;
+        const evidencePath = declaration ? evidenceChanges.find(input => input !== path && input.startsWith(declaration.directory)
             // Root declarations need direct PR/finding evidence, not a companion
             // that this validator admitted (fragments and generated indexes).
-            && (directory === '' ? allowed.has(input) && !admissions.has(input)
-              : inScope(input)));
+            && (declaration.directory === '' ? allowed.has(input) && !admissions.has(input)
+              : inScope(input))) : await generated(path);
         if (evidencePath) {
-          admit(path, directory === undefined ? 'generated' : 'state-machine-declaration', evidencePath);
+          admit(path, declaration ? 'state-machine-declaration' : 'generated', evidencePath);
           continue;
         }
         const sibling = await generatedSiblingEvidence(path, { changed: evidenceChanges, inScope, regular, base, candidate });
         if (sibling) admit(path, 'generated-sibling', sibling);
       }
     } while (admissions.size > previousSize);
-    return outsideDiff.filter(path => !inScope(path));
+    // PR producer evidence extends scope only to the declaration and its paired index.
+    prBackedAdmissions.clear();
+    for (const [path, declaration] of declarations) {
+      if (!declaration || inScope(path)) continue;
+      // Ordinary directory evidence needs no producer proof from the base blob.
+      declaration.prProducers ??= [...declarationProducers(await readDeclaration(git, base, path), path, declaration.directory)]
+        .filter(input => candidatePrPaths.has(input));
+      const evidencePath = declaration.prProducers.find(input => allowed.has(input) && !admissions.has(input));
+      if (evidencePath) prBackedAdmissions.set(path, { path, kind: 'state-machine-declaration', evidencePath });
+    }
+    if (prBackedAdmissions.size && outsideDiff.includes(stateMachineIndex) && !inScope(stateMachineIndex)) {
+      const evidencePath = await generated(stateMachineIndex, prBackedAdmissions);
+      if (evidencePath) prBackedAdmissions.set(stateMachineIndex, { path: stateMachineIndex, kind: 'generated', evidencePath });
+    }
+    return outsideDiff.filter(path => !inScope(path) && !prBackedAdmissions.has(path));
   };
   let followUps = await admitCompanions();
   if (followUps.length) {
@@ -205,10 +288,12 @@ export async function validateRemediationScope({ git, base, originalHead, previo
     for (const path of findingPaths) allowed.add(path);
     followUps = await admitCompanions();
   }
-  if (enforce && followUps.length) {
-    throw Object.assign(new Error(`Out-of-scope remediation paths: ${followUps.map(path => JSON.stringify(path)).join(', ')}`),
-      { code: REMEDIATION_SCOPE_EXCEEDED, followUps });
+  if (enforce && (followUps.length || protectedPaths.length)) {
+    throw refuse([...new Set([...followUps, ...protectedPaths])].sort());
   }
-  if (!enforce) return { ...observation, outsideDiff, admissions: [...admissions.values()] };
-  if (admissions.size) console.error(JSON.stringify({ event: 'remediation-scope-companions', admissions: [...admissions.values()] }));
+  const companionAdmissions = [...admissions.values(), ...prBackedAdmissions.values()];
+  if (!enforce) return { ...observation, outsideDiff, admissions: companionAdmissions };
+  if (companionAdmissions.length) {
+    console.error(JSON.stringify({ event: 'remediation-scope-companions', admissions: companionAdmissions }));
+  }
 }

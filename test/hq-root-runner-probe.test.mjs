@@ -61,6 +61,21 @@ test('runner gives the shared HQ resolver canonical roots inside its sandbox', (
   }
 });
 
+test('runner strips inherited 1Password settings and replaces op with an offline stub', () => {
+  assert.deepEqual(Object.keys(process.env).filter(key => key.startsWith('OP_')), []);
+  const stub = join(process.env.ADVERSARIAL_REVIEW_TEST_SANDBOX_ROOT, 'fixture-bin', 'op');
+  const resolved = spawnSync('/bin/sh', ['-c', 'command -v op'], { encoding: 'utf8', timeout: 5_000 });
+  assert.equal(resolved.status, 0);
+  assert.ok(resolved.stdout.trim() === stub, 'op must resolve to this sandbox’s fixture');
+
+  const result = spawnSync('op', [], { encoding: 'utf8', timeout: 5_000 });
+  assert.equal(result.status, 78);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, 'offline fixture: inject a fake op\n');
+  assert.ok(!readdirSync(tmpdir()).some(name => name.startsWith('com.agilebits.op.')),
+    'the offline fixture must leave no daemon directory in TMPDIR');
+});
+
 test('runner quota probe cannot see an inherited exhausted Gemini status', async () => {
   let spawned = false;
   const result = await spawnReviewer({

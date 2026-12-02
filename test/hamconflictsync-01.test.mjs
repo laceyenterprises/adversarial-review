@@ -644,7 +644,7 @@ function configurePublicConflictReplay(f, publicHygiene) {
     JSON.stringify({ version: 1, worker_pool: { public_hygiene: { denylist_path: denylist, ...publicHygiene } } }));
 }
 
-test('public conflict replay amends an empty pick without rewriting the base tip', t => {
+test('public conflict replay retains an empty pick without rewriting the base tip', t => {
   const f = conflictFixture(t, { conflict: false, emptyReplay: true });
   const name = 'Fixture Bot';
   const email = 'fixture[bot]@users.noreply.github.com';
@@ -654,8 +654,24 @@ test('public conflict replay amends an empty pick without rewriting the base tip
   assert.match(result.stderr, /conflict-primary-unproven/);
   assert.equal(f.git(f.work, 'rev-parse', 'HEAD^'), f.base);
   assert.equal(f.git(f.work, 'rev-parse', 'HEAD^{tree}'), f.git(f.work, 'rev-parse', `${f.base}^{tree}`));
-  assert.equal(f.git(f.work, 'show', '-s', '--format=%an <%ae>%n%cn <%ce>'), `${name} <${email}>\n${name} <${email}>`);
+  assert.equal(f.git(f.work, 'show', '-s', '--format=%an <%ae>%n%cn <%ce>'),
+    `${f.git(f.work, 'show', '-s', '--format=%an <%ae>', f.reviewed)}\n${name} <${email}>`);
   assert.equal(existsSync(join(f.run, 'conflict-repair-publish.env')), false);
+});
+
+test('public conflict continuation retains the builder author and uses the publisher committer', t => {
+  const f = conflictFixture(t);
+  const name = 'Fixture Hammer', email = 'hammer[bot]@users.noreply.github.com';
+  configurePublicConflictReplay(f, { repos: ['fixture/repo'], identities: { hammer: { name, email } } });
+  assert.equal(f.repair().status, 22);
+  stageSource(f);
+  const resumed = f.repair('--continue');
+  assert.equal(resumed.status, 0, resumed.stderr);
+  const author = '%an <%ae> %aI';
+  assert.equal(f.git(f.work, 'show', '-s', `--format=${author}`),
+    f.git(f.work, 'show', '-s', `--format=${author}`, f.reviewed));
+  assert.equal(f.git(f.work, 'show', '-s', '--format=%cn <%ce>'), `${name} <${email}>`);
+  assert.equal(JSON.parse(readFileSync(join(f.run, 'conflict-primary.json'), 'utf8')).proof, 'conflict-primary-preserved');
 });
 
 test('conflict repair distinguishes unavailable hygiene config from missing public bot attribution', t => {

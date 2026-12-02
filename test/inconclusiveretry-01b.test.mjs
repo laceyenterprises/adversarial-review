@@ -1051,7 +1051,11 @@ test('conflict-primary: a real primary-line conflict refuses; missing proof evid
   const git = async args => {
     if (args[0] === 'merge-base') return `${sha('f')}\n`;
     if (args[0] === 'rev-list') return args.at(-1).endsWith(sha('a')) ? `${sha('a')} ${sha('f')}\n` : `${sha('b')} ${sha('c')}\n`;
-    if (args[0] === 'log') return 'x\0author\0a@example.invalid\0committer\0c@example.invalid\0subject\n\0'.replace(/^x/, args.at(-1).endsWith(sha('a')) ? sha('a') : sha('b'));
+    if (args[0] === 'log') {
+      const commit = args.at(-1).endsWith(sha('a')) ? sha('a') : sha('b');
+      return [commit, 'author', 'a@example.invalid', '2026-01-01T00:00:00+00:00',
+        'committer', 'c@example.invalid', 'subject\n', ''].join('\0');
+    }
     if (args[0] === 'diff') return args.at(-2).startsWith(sha('a')) ? '@@ -1 +1 @@\n-old\n+author line\n' : '@@ -1 +1 @@\n-old\n+other line\n';
     return '';
   };

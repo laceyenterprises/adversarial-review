@@ -98,14 +98,20 @@ for (const owner of ['registered', 'detached', 'persisted-unknown']) {
       },
       logger: quiet,
     });
-    let settle;
-    if (owner === 'detached') tracker.track({
-      candidate: candidate(101), promise: new Promise(resolve => { settle = resolve; }),
-    });
-    const drain = createReviewerDispatchDrain(options([candidate(201, () => { admitted = true; })], {
+    const queue = [];
+    const drain = createReviewerDispatchDrain(options(queue, {
       detachedReviewerDispatchTracker: tracker,
     }));
+    let settle;
     try {
+      if (owner === 'detached') {
+        // Start through the drain and leave the reviewer pending before registration.
+        const pending = new Promise(resolve => { settle = resolve; });
+        queue.push(candidate(101, () => pending));
+        await drain('poll');
+        assert.deepEqual(queue, [], 'the first drain starts the pre-registration owner');
+      }
+      queue.push(candidate(201, () => { admitted = true; }));
       const result = await drain('poll');
       assert.equal(admitted, false);
       const [{ reason, geminiCapacity }] = result.deferredReasons;

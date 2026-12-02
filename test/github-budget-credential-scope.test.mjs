@@ -230,7 +230,10 @@ test('review post: the posting bot token is admitted past a poisoned anonymous b
   };
   assert.ok(bucket(null).remaining < 200);
   const healthy = await post('fake-lac2075-reviewer-healthy');
-  assert.deepEqual(await healthy.run, { reviewArtifact: { id: '4242', commitId: 'reviewed-head-sha' } });
+  assert.deepEqual(await healthy.run, {
+    reviewArtifact: { id: '4242', commitId: 'reviewed-head-sha' },
+    reviewBody: 'review body',
+  });
   assert.deepEqual(healthy.calls, [{ command: 'gh', token: 'fake-lac2075-reviewer-healthy' }]);
 
   await seed('fake-lac2075-reviewer-low', 4);

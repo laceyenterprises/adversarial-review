@@ -7,6 +7,9 @@ Failed preflights clear cached preparation for a later drain. Refused
 preflights settle and leave the queue before seat admission. Completed
 preflights free their preparation slot before waking admission. A promoted
 candidate retains its spill reservation if that wake fails.
+Failed and superseded preflights free slots for queued preparations
+immediately. Retired placeholders stop emitting wait decisions and retaining
+capacity wakes. Non-Gemini durable runs fetch fresh subject state on retry.
 
 ## Interface changes
 

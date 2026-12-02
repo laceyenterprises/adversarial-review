@@ -792,9 +792,11 @@ runtime and panel demand and still runs its normal pre-claim checks. Completion
 releases its preparation slot before signaling the retained admission queue.
 Once promoted, the queued candidate owns its spill reservation even if the
 admission signal fails. A preflight error clears cached preparation and leaves
-the placeholder for a later drain without scheduling an
-immediate retry. A preflight refusal logs its reason, settles the matching
-durable snapshot and removes the placeholder before seat admission.
+the failed placeholder for a later drain. Failed or superseded preflights free
+preparation slots for other eligible placeholders immediately. A preflight
+refusal logs its reason, settles the matching durable snapshot and removes
+the placeholder before seat admission. A placeholder promoted or removed
+during a drain no longer reports wait decisions or retains capacity wakes.
 
 At startup, refill contexts remain empty until the first poll refreshes the
 repository scope and registers each repo/domain's policy, runtime and subject

@@ -296,6 +296,108 @@ test('a rejected durable preflight retries outside the launch wave and preserves
   assert.deepEqual(starts, [201, 101]);
 });
 
+for (const outcome of ['rejected', 'superseded']) {
+  test(`a ${outcome} preflight frees its slot for queued preparations without another drain`, async () => {
+    const attempts = [], wakes = [], discards = [];
+    let finishFirst;
+    const first = new Promise(resolve => { finishFirst = resolve; });
+    const head = {
+      ...candidate(101),
+      async prepareForDispatch() {
+        attempts.push(101);
+        await first;
+        if (outcome === 'rejected') throw new Error('transient preflight error');
+        return {};
+      },
+      discardPreparation() { discards.push(101); },
+    };
+    const queue = [head, {
+      ...candidate(102),
+      async prepareForDispatch() {
+        attempts.push(102);
+        throw new Error('transient preflight error');
+      },
+      discardPreparation() { discards.push(102); },
+    }, {
+      ...candidate(103),
+      async prepareForDispatch() { attempts.push(103); return { refusal: 'durable-refill-ineligible' }; },
+      settlePreflightRefusal() {},
+      onAdmissionReady() { wakes.push(103); },
+    }];
+    const drain = createReviewerDispatchDrain(options(queue, {
+      reviewerPoolConfig: { enabled: true, maxConcurrent: 1 },
+    }));
+
+    await drain('poll');
+    assert.deepEqual(attempts, [101]);
+    if (outcome === 'superseded') queue[0] = candidate(101);
+    finishFirst();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(attempts, [101, 102, 103]);
+    assert.deepEqual(discards, [101, 102]);
+    assert.deepEqual(wakes, [103]);
+    assert.deepEqual(queue.map(entry => entry.prNumber), [101, 102]);
+  });
+}
+
+for (const outcome of ['refused', 'promoted']) {
+  test(`a placeholder ${outcome} mid-drain does not log a pending decision or retain a wake`, async () => {
+    const logs = [], retainedWakes = [];
+    let finishProbe;
+    const probe = new Promise(resolve => { finishProbe = resolve; });
+    const inner = candidate(101);
+    const queue = [];
+    const durable = createDurableReviewerCandidate({
+      repo: inner.repoPath, pr_number: inner.prNumber, reviewer: 'gemini', revision_ref: 'fixture-head',
+      reviewed_at: '2020-01-01T00:00:00Z',
+    }, {
+      context: { hasPriorPostedReview: () => false },
+      subjectAdapter: { async fetchState() {
+        return { headSha: 'fixture-head', labels: [], terminal: outcome === 'refused' };
+      } },
+      async processSubject(_entry, context) { context.enqueueReviewerDispatchCandidate(inner); },
+      enqueue(prepared) { queue.splice(0, 1, prepared); },
+    });
+    durable.retainWakeForCapacity = () => retainedWakes.push(101);
+    queue.push(durable);
+    const drain = createReviewerDispatchDrain(options(queue, {
+      logger: { ...quiet, log: line => logs.push(line) },
+      resolveGeminiCredentialConcurrencyForDispatchCandidates: () => probe,
+    }));
+
+    const pendingDrain = drain('poll');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(queue, outcome === 'refused' ? [] : [inner]);
+    finishProbe(1);
+    await pendingDrain;
+
+    const decisions = logs.filter(line => line.includes('review-wait-decision') && line.includes('pr=101'));
+    assert.deepEqual(decisions.map(line => line.match(/\bdecision=(\S+)/)?.[1]),
+      outcome === 'refused' ? ['durable-refill-subject-changed'] : []);
+    assert.deepEqual(retainedWakes, []);
+  });
+}
+
+test('a non-Gemini durable candidate can retry after its subject fetch rejects', async () => {
+  const inner = { ...candidate(101, async () => ({ dispatched: true })), reviewerModel: 'codex' };
+  let reads = 0;
+  const durable = createDurableReviewerCandidate({
+    repo: inner.repoPath, pr_number: inner.prNumber, reviewer: inner.reviewerModel, revision_ref: 'fixture-head',
+  }, {
+    context: { hasPriorPostedReview: () => false },
+    subjectAdapter: { async fetchState() {
+      if (++reads === 1) throw new Error('transient subject fetch error');
+      return { headSha: 'fixture-head', labels: [] };
+    } },
+    async processSubject(_entry, context) { context.enqueueReviewerDispatchCandidate(inner); },
+    enqueue() { assert.fail('candidate route is unchanged'); },
+  });
+
+  await assert.rejects(durable.run(), /transient subject fetch error/);
+  assert.deepEqual(await durable.run(), { dispatched: true });
+  assert.equal(reads, 2);
+});
+
 for (const terminal of [true, false]) {
   test(`a durable preflight refusal retires during Gemini saturation (terminal=${terminal})`, async t => {
     const db = new Database(':memory:');

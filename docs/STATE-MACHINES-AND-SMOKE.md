@@ -1659,6 +1659,9 @@ and retirement of refused placeholders while Gemini capacity is occupied.
 They verify that a synchronous admission wake can use the released preparation
 slot, that a failed wake preserves the promoted candidate's spill reservation,
 and that oversized panels leave bounded saturation retries available.
+The fixtures also exercise preparation handoff after rejection or
+supersession, wait decisions and wake retention after mid-drain retirement,
+and a non-Gemini durable retry after a transient subject read failure.
 
 The posted-review scheduler prioritizes settled current-head reviews with green
 CI, preserves budget-deferred order, and runs up to four handlers concurrently.

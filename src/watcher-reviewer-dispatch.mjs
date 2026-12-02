@@ -17,6 +17,8 @@ export function createReviewerDispatchDrain({
 }) {
   const preparing = new Set();
   const prepared = new WeakSet();
+  let failedPreparations = new WeakSet();
+  const awaitsPreparation = candidate => candidate.prepareForDispatch && !prepared.has(candidate);
 
   // Warm durable candidates independently of the launch wave. A pending
   // GitHub read never claims a reviewer seat or holds the admission mutex.
@@ -45,6 +47,7 @@ export function createReviewerDispatchDrain({
           return true;
         })
         .catch(error => {
+          failedPreparations.add(candidate);
           candidate.discardPreparation();
           logger.warn?.(`[watcher] reviewer refill preflight failed for ${candidate.repoPath}#${candidate.prNumber}: ${error?.message || error}`);
         })
@@ -53,6 +56,10 @@ export function createReviewerDispatchDrain({
         })
         .then(shouldWake => {
           if (shouldWake) return candidate.onAdmissionReady?.();
+          if (readWatcherDrainState().active || !reviewerPoolConfig.enabled) return;
+          // Fill the released slot without retrying failed snapshots until a drain.
+          startPreparations(reviewerDispatchCandidates.filter(queued => awaitsPreparation(queued)
+            && !failedPreparations.has(queued) && !queued.admissionBlocked?.()), reason);
         })
         .catch(error => {
           logger.error?.(`[watcher] reviewer refill preflight handoff failed: ${error?.message || error}`);
@@ -68,8 +75,10 @@ export function createReviewerDispatchDrain({
     // while capacity probes, spillover and the launch wave await. Only a
     // started snapshot leaves the queue; a refreshed snapshot stays eligible.
     const candidates = [...reviewerDispatchCandidates];
+    failedPreparations = new WeakSet();
     const startedCandidates = new Set();
     const admissionResults = new Map();
+    const waiting = new Set();
     // REVIEWSPILLSTALL-01: the pool's own reason for every unstarted
     // candidate. "Not started" is never reported as a pool-capacity signal.
     const deferredReasons = new Map();
@@ -83,10 +92,12 @@ export function createReviewerDispatchDrain({
     );
     try {
       const eligible = candidates.filter(candidate => !candidate.admissionBlocked?.());
-      const awaitingPreparation = eligible.filter(candidate => candidate.prepareForDispatch && !prepared.has(candidate));
+      const awaitingPreparation = eligible.filter(awaitsPreparation);
       startPreparations(awaitingPreparation, reason);
-      const waiting = new Set(awaitingPreparation);
-      for (const candidate of waiting) deferredReasons.set(candidate, 'reviewer-refill-preflight-pending');
+      for (const candidate of awaitingPreparation) {
+        waiting.add(candidate);
+        deferredReasons.set(candidate, 'reviewer-refill-preflight-pending');
+      }
       const ready = eligible.filter(candidate => !waiting.has(candidate));
       // Unknown broker capacity uses the pool's conservative single-Gemini cap.
       const geminiCredentialConcurrency =
@@ -142,12 +153,13 @@ export function createReviewerDispatchDrain({
       // Also settle reservations when the drain throws before returning its
       // deferred list. Started candidates own their spawn/refusal settlement.
       for (const candidate of candidates) {
+        const retired = waiting.has(candidate) && !reviewerDispatchCandidates.includes(candidate);
         const passKind = candidate.depthPassKind || reviewerSafetyPassKind(candidate);
         const pressure = reviewWaitPressure({ ...candidate, depthPassKind: passKind });
         const refused = admissionResults.get(candidate)?.dispatched === false;
         // A pending re-review refused before admission must name its filter on
         // every pass, not only once wait pressure engages.
-        if (pressure.engaged || (refused && candidate.current?.rereview_requested_at)) {
+        if (!retired && (pressure.engaged || (refused && candidate.current?.rereview_requested_at))) {
           const started = startedCandidates.has(candidate);
           const result = admissionResults.get(candidate);
           const spilled = started && result?.dispatched !== false && candidate.reviewerModel !== 'gemini';
@@ -164,7 +176,7 @@ export function createReviewerDispatchDrain({
               : candidate.reviewerModel === 'claude' ? 'primary' : 'none'}`);
         }
         if (!startedCandidates.has(candidate)) {
-          candidate.retainWakeForCapacity?.();
+          if (!retired) candidate.retainWakeForCapacity?.();
           // A spill the pool deferred keeps its alternate class and its
           // reservation, and retries there on the next drain; it never falls
           // back to a saturated Gemini lane. A thrown drain or a candidate no

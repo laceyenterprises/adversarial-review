@@ -87,7 +87,7 @@ export function createDurableReviewerCandidate(row, { subjectAdapter, context, p
     hasPriorPostedReview: context.hasPriorPostedReview(row),
     pendingSince: row.head_wait_started_at || row.rereview_requested_at || row.reviewed_at,
     async run() {
-      const result = await (preparation ??= prepare());
+      const result = await (preparation ?? prepare());
       if (result.refusal) return { dispatched: false, reason: result.refusal };
       const { candidate: inner } = result;
       if (inner.reviewerModel !== this.reviewerModel) {

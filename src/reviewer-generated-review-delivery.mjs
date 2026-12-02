@@ -300,6 +300,16 @@ function createGeneratedReviewDelivery({
     }
   }
 
+  function holdPublicHygiene({ scanClass, line, rule, reviewBody }) {
+    const stored = updateRecord(() => ({
+      publicHygieneHold: {
+        at: new Date(now()).toISOString(), sessionUuid, reviewDbAttemptNumber,
+        scanClass, line, rule, reviewBody, reviewBodySha256: sha256(reviewBody),
+      },
+    }));
+    return stored ? relative(rootDir, activeRecordPath) : null;
+  }
+
   function armDeliveryDeadline({ processDeadlineAt = null } = {}) {
     const deadlineMs = resolveDeliveryDeadlineMs({ env, processDeadlineAt, now, loadAwareTimeoutMsImpl });
     const armedAt = now();
@@ -307,6 +317,7 @@ function createGeneratedReviewDelivery({
     let current = null;
     let writeStarted = false;
     let settled = false;
+    let deferred = false;
     let timer = null;
 
     function phaseReceipt() {
@@ -319,6 +330,7 @@ function createGeneratedReviewDelivery({
       timer = null;
       if (settled || writeStarted) return;
       settled = true;
+      deferred = true;
       const at = now();
       const phase = current?.phase || 'generated';
       const preserved = updateRecord((record) => ({
@@ -354,9 +366,15 @@ function createGeneratedReviewDelivery({
     let deliveredAt = null;
     return {
       deadlineMs,
-      get deferred() { return settled && !writeStarted && deliveredAt === null; },
+      get deferred() { return deferred; },
       get writeStarted() { return writeStarted; },
       get deliveredAt() { return deliveredAt; },
+      holdPublicHygiene(hold) {
+        if (settled || writeStarted) return null;
+        settled = true;
+        clear();
+        return holdPublicHygiene(hold);
+      },
       // Records phase timing; the side call itself is unchanged.
       track(phase, promise) {
         const entry = { phase, startedAt: now(), durationMs: null };
@@ -415,6 +433,7 @@ function createGeneratedReviewDelivery({
     get recordPath() { return activeRecordPath; },
     readReusable,
     preserve,
+    holdPublicHygiene,
     armDeliveryDeadline,
   };
 }

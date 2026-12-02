@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { resolveReviewerTimeoutMs, resolveGeminiReviewerProcessTimeoutMs, resolveAgyChunkTimeoutCapMs } from '../../../reviewer-timeout.mjs';
 import { resolveReviewerAbsoluteCeilingMs, resolveReviewerCeilingSeconds, usesStreamedReviewerCeiling } from '../../../reviewer-timeout-model.mjs';
 import { spawnCapturedProcessGroup } from '../../../process-group-spawn.mjs';
-import { REVIEWER_STALLED_EXIT_CODE } from '../../../reviewer-outcomes.mjs';
+import { PUBLIC_HYGIENE_HOLD_EXIT_CODE, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS, REVIEWER_STALLED_EXIT_CODE } from '../../../reviewer-outcomes.mjs';
 import {
   parseReviewerBudgetDeferral, REVIEWER_GITHUB_BUDGET_DEFERRED, REVIEWER_GITHUB_BUDGET_DEFERRED_EXIT_CODE,
 } from '../../../reviewer-github-budget.mjs';
@@ -91,6 +91,7 @@ function stdoutLooksLikeFailureSignal(value) {
 }
 
 function reviewerSignalAwareFailureClass(err, classificationText, exitCode, details = {}) {
+  if (exitCode === PUBLIC_HYGIENE_HOLD_EXIT_CODE) return PUBLIC_HYGIENE_HOLD_FAILURE_CLASS;
   if (isReviewCliResolutionFailure(err)) return CLI_RESOLUTION_TRANSIENT_FAILURE_CLASS;
   if (exitCode === REVIEWER_GITHUB_BUDGET_DEFERRED_EXIT_CODE && parseReviewerBudgetDeferral(err?.stderr)) {
     return REVIEWER_GITHUB_BUDGET_DEFERRED;
@@ -757,7 +758,7 @@ function createCliDirectReviewerRuntimeAdapter({
       ok: false,
       remediationBody: null,
       failureClass: 'bug',
-      stderrTail: 'cli-direct remediator runtime is still owned by follow-up-remediation.mjs until LAC-564',
+      stderrTail: 'cli-direct remediator runtime is still owned by follow-up-remediation.mjs',
       stdoutTail: null,
       exitCode: null,
       signal: null,

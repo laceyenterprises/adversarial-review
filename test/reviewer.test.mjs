@@ -317,6 +317,7 @@ test('postGitHubReview binds a known reviewed snapshot to GitHub commit_id', asy
 
   assert.deepEqual(result, {
     reviewArtifact: { id: '4242', commitId: 'reviewed-head-sha' },
+    reviewBody: 'review body',
   });
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].args, [
@@ -797,6 +798,7 @@ test('postGitHubReview parses exact-head JSON after gh stdout warnings', async (
 
   assert.deepEqual(result, {
     reviewArtifact: { id: '4242', commitId: 'reviewed-head-sha' },
+    reviewBody: 'review body',
   });
 });
 
@@ -835,6 +837,7 @@ test('postGitHubReview retries transient exact-head gh transport failure', async
 
   assert.deepEqual(result, {
     reviewArtifact: { id: '4242', commitId: 'reviewed-head-sha' },
+    reviewBody: 'review body',
   });
   assert.equal(calls.length, 3);
   assert.ok(calls.every((call) => call.options.env.GH_CODEX_REVIEWER_TOKEN_BROKER_PROVIDER === undefined));
@@ -881,6 +884,7 @@ test('postGitHubReview retries transient exact-head GitHub HTTP/2 GOAWAY 500', a
 
   assert.deepEqual(result, {
     reviewArtifact: { id: '4242', commitId: 'reviewed-head-sha' },
+    reviewBody: 'review body',
   });
   assert.equal(calls.length, 3);
   assert.ok(calls.every((call) => call.options.env.GH_CODEX_REVIEWER_TOKEN_BROKER_PROVIDER === undefined));
@@ -936,6 +940,7 @@ test('postGitHubReview suppresses duplicate retry when an ambiguous exact-head w
 
   assert.deepEqual(result, {
     reviewArtifact: { id: '4242', commitId: 'reviewed-head-sha' },
+    reviewBody: 'review body',
   });
   assert.equal(calls.filter((call) => call.args.includes('--method') && call.args.includes('POST')).length, 1);
   assert.equal(calls.filter((call) => call.args.includes('--paginate')).length, 1);
@@ -997,6 +1002,7 @@ test('postGitHubReview reconciles ambiguous exact-head writes across slurped rev
 
   assert.deepEqual(result, {
     reviewArtifact: { id: '4242', commitId: 'reviewed-head-sha' },
+    reviewBody: 'review body on page two',
   });
   assert.equal(calls.filter((call) => call.args.includes('--method') && call.args.includes('POST')).length, 1);
   const reconcileCalls = calls.filter((call) => call.args.includes('--paginate'));
@@ -1063,6 +1069,7 @@ test('postGitHubReview does not suppress ambiguous exact-head retry for another 
 
   assert.deepEqual(result, {
     reviewArtifact: { id: '4242', commitId: 'reviewed-head-sha' },
+    reviewBody: 'review body',
   });
   assert.equal(calls.filter((call) => call.args.includes('--method') && call.args.includes('POST')).length, 2);
   assert.equal(calls.filter((call) => call.args.includes('--paginate')).length, 1);
@@ -1099,7 +1106,7 @@ test('postGitHubReview returns null exact-head artifact when response validation
     }
   );
 
-  assert.deepEqual(result, { reviewArtifact: null });
+  assert.deepEqual(result, { reviewArtifact: null, reviewBody: 'review body' });
   assert.equal(calls.length, 1);
   assert.match(warnings.join('\n'), /returned an unverified artifact/);
 });
@@ -1151,6 +1158,7 @@ test('postGitHubReview refreshes token after exact-head auth failure and retries
 
     assert.deepEqual(result, {
       reviewArtifact: { id: '4242', commitId: 'reviewed-head-sha' },
+      reviewBody: 'review body',
     });
     assert.equal(calls.length, 2);
     assert.deepEqual(prepareTokens, ['expired-token', 'fresh-token']);

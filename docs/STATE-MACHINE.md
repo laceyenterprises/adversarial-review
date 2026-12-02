@@ -789,8 +789,10 @@ configured pool width and holds no seat. The actual candidate replaces its
 durable placeholder in FIFO position when ready, unless discovery has already
 replaced that snapshot. Admission uses the prepared candidate's actual model,
 runtime and panel demand and still runs its normal pre-claim checks. Completion
-signals the retained admission queue. A preflight error clears cached
-preparation and leaves the placeholder for a later drain without scheduling an
+releases its preparation slot before signaling the retained admission queue.
+Once promoted, the queued candidate owns its spill reservation even if the
+admission signal fails. A preflight error clears cached preparation and leaves
+the placeholder for a later drain without scheduling an
 immediate retry. A preflight refusal logs its reason, settles the matching
 durable snapshot and removes the placeholder before seat admission.
 
@@ -822,10 +824,11 @@ candidate to proceed without another discovery poll. Pre-spawn refusals wake
 only the retained queue, without requesting another discovery poll. Capacity
 and live spawn guards still apply to every admission wave.
 
-If a capacity-freed wave starts nothing and every candidate is deferred for
-Gemini credential saturation, it retries up to three times, two seconds apart,
-only while no live Gemini reviewer or pipeline reservation is observed. Each
-retry re-probes capacity through the same guarded drain and logs
+If a capacity-freed wave starts nothing, at least one Gemini credential
+saturation deferral can trigger up to three retries, two seconds apart.
+Oversized panels are ignored when checking that every other deferral is due
+to saturation. Retries require no observed live Gemini reviewer or pipeline
+reservation. Each retry re-probes capacity through the same guarded drain and logs
 `capacity-freed drain retried: attempt=<n>`. Persistent saturation falls back
 to polling. A live reviewer, unavailable credentials, or a panel larger than
 the available credential pool does not trigger this retry. A standalone

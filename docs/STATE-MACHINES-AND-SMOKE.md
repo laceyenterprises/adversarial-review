@@ -1656,6 +1656,9 @@ seat reservation and check that live or unresolved spawn ownership retains
 capacity. The same fixtures exercise admission using the prepared panel's
 full demand, recovery from a transient preflight error alongside ready work,
 and retirement of refused placeholders while Gemini capacity is occupied.
+They verify that a synchronous admission wake can use the released preparation
+slot, that a failed wake preserves the promoted candidate's spill reservation,
+and that oversized panels leave bounded saturation retries available.
 
 The posted-review scheduler prioritizes settled current-head reviews with green
 CI, preserves budget-deferred order, and runs up to four handlers concurrently.

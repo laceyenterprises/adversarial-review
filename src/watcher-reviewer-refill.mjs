@@ -146,7 +146,12 @@ export function createDurableReviewerCandidate(row, { subjectAdapter, context, p
     });
     // The drain budgets the actual candidate's model, runtime and panel. Its
     // ordinary preparation hook still refreshes expiring pre-claim evidence.
-    candidate.promotePreparation = () => { if (prepared) enqueue(prepared); };
+    candidate.promotePreparation = () => {
+      if (!prepared) return;
+      enqueue(prepared);
+      preparation = undefined;
+      prepared = undefined;
+    };
     candidate.discardPreparation = () => {
       const inner = prepared;
       preparation = undefined;

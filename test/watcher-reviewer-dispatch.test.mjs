@@ -148,6 +148,26 @@ test('a panel larger than the Gemini pool defers without retrying or blocking a 
   assert.deepEqual(queue, [panel]);
 });
 
+test('an oversized panel leaves a fitting candidate eligible for capacity-freed retries', async () => {
+  const delays = [];
+  let occupiedSeats = 2;
+  const panel = { ...candidate(101, () => assert.fail('oversized panel')), pipelineGeminiSeats: 3 };
+  const queue = [panel, candidate(102)];
+  const drain = createReviewerDispatchDrain(options(queue, {
+    detachedReviewerDispatchTracker: {
+      activeCounts: () => new Map([['gemini', occupiedSeats]]), liveSpawnEntries: () => [], track() {},
+    },
+    resolveGeminiCredentialConcurrencyForDispatchCandidates: async () => 2,
+    capacityFreedRetryDelay: async ms => {
+      delays.push(ms);
+      occupiedSeats = 1;
+    },
+  }));
+  assert.equal((await drain('capacity-freed')).dispatched, 1);
+  assert.deepEqual(delays, [2000]);
+  assert.deepEqual(queue, [panel]);
+});
+
 test('a warmed durable candidate is admitted using its rediscovered panel demand', async () => {
   const wake = [];
   const admission = createReviewerAdmissionQueue({ schedule: callback => wake.push(callback), logger: quiet });
@@ -172,6 +192,59 @@ test('a warmed durable candidate is admitted using its rediscovered panel demand
   const [{ reason, geminiCapacity }] = result.deferredReasons;
   assert.equal(reason, 'gemini-panel-demand-exceeds-capacity');
   assert.deepEqual([geminiCapacity.requiredSeats, geminiCapacity.limit], [3, 2]);
+});
+
+test('a refused durable preflight releases its slot before a synchronous admission wake', async () => {
+  const reads = [];
+  const queue = [101, 102].map(prNumber => createDurableReviewerCandidate({
+    repo: candidate(prNumber).repoPath, pr_number: prNumber, reviewer: 'gemini', revision_ref: 'fixture-head',
+  }, {
+    context: { hasPriorPostedReview: () => false },
+    subjectAdapter: { async fetchState() {
+      reads.push(prNumber);
+      return { terminal: true };
+    } },
+    async processSubject() { assert.fail('terminal subject'); },
+    enqueue() { assert.fail('refused candidate'); },
+  }));
+  const drain = createReviewerDispatchDrain(options(queue, {
+    reviewerPoolConfig: { enabled: true, maxConcurrent: 1 },
+  }));
+  let nextDrain;
+  queue[0].onAdmissionReady = () => { nextDrain = drain('capacity-freed'); };
+  await drain('poll');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(nextDrain, 'refusal wakes admission');
+  await nextDrain;
+  assert.deepEqual(reads, [101, 102]);
+  assert.deepEqual(queue, []);
+});
+
+test('a failed admission wake leaves a promoted candidate and its spill reservation queued', async () => {
+  const refunds = [], warnings = [], errors = [], queue = [];
+  const inner = { ...candidate(101), refundDepthSpill: reason => refunds.push(reason) };
+  const durable = createDurableReviewerCandidate({
+    repo: inner.repoPath, pr_number: 101, reviewer: 'gemini', revision_ref: 'fixture-head',
+  }, {
+    context: { hasPriorPostedReview: () => false },
+    subjectAdapter: { async fetchState() { return { headSha: 'fixture-head', labels: [] }; } },
+    async processSubject(_entry, context) { context.enqueueReviewerDispatchCandidate(inner); },
+    enqueue(prepared) { queue.splice(0, 1, prepared); },
+  });
+  durable.onAdmissionReady = () => { throw new Error('wake failed'); };
+  queue.push(durable);
+  const drain = createReviewerDispatchDrain(options(queue, {
+    logger: { ...quiet, warn: line => warnings.push(line), error: line => errors.push(line) },
+  }));
+  await drain('poll');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(queue, [inner]);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(errors, ['[watcher] reviewer refill preflight handoff failed: wake failed']);
+  assert.deepEqual(refunds, []);
+  durable.discardPreparation();
+  assert.deepEqual(refunds, [], 'the placeholder no longer owns the reservation');
+  assert.equal((await drain('capacity-freed')).dispatched, 1);
 });
 
 test('a rejected durable preflight retries outside the launch wave and preserves ready admissions', async () => {

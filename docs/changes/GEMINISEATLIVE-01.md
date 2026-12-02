@@ -4,13 +4,16 @@ Warm durable Gemini candidates before reserving a reviewer seat. Once ready,
 the candidate enters the guarded launch wave with its resolved model, runtime
 and panel demand. Existing live or unresolved owners retain their reservations.
 Failed preflights clear cached preparation for a later drain. Refused
-preflights settle and leave the queue before seat admission.
+preflights settle and leave the queue before seat admission. Completed
+preflights free their preparation slot before waking admission. A promoted
+candidate retains its spill reservation if that wake fails.
 
 ## Interface changes
 
 Gemini credential deferrals report demand, the pool limit and the source of
 charged seats. The watcher reports `gemini-panel-demand-exceeds-capacity`
-when a panel exceeds its total credential limit.
+when a panel exceeds its total credential limit. Oversized panels stay queued
+while fitting candidates can use the bounded saturation retries.
 
 ## Verification
 

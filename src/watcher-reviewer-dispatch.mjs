@@ -42,7 +42,7 @@ export function createReviewerDispatchDrain({
             candidate.promotePreparation();
             prepared.add(candidate);
           }
-          candidate.onAdmissionReady?.();
+          return true;
         })
         .catch(error => {
           candidate.discardPreparation();
@@ -50,7 +50,11 @@ export function createReviewerDispatchDrain({
         })
         .finally(() => {
           preparing.delete(candidate);
-        }).catch(error => {
+        })
+        .then(shouldWake => {
+          if (shouldWake) return candidate.onAdmissionReady?.();
+        })
+        .catch(error => {
           logger.error?.(`[watcher] reviewer refill preflight handoff failed: ${error?.message || error}`);
         });
     }
@@ -184,9 +188,9 @@ export function createReviewerDispatchDrain({
 
   const shouldRetry = (result) => {
     if (result.dispatched !== 0 || result.maxObservedConcurrency !== 0 || !(result.deferred > 0)) return false;
-    if (result.deferredReasons?.length !== result.deferred || !result.deferredReasons.every(
-      row => row.reason === 'gemini-credential-concurrency-saturated'
-    )) return false;
+    if (result.deferredReasons?.length !== result.deferred) return false;
+    const fittingDeferrals = result.deferredReasons.filter(row => row.reason !== 'gemini-panel-demand-exceeds-capacity');
+    if (!fittingDeferrals.length || !fittingDeferrals.every(row => row.reason === 'gemini-credential-concurrency-saturated')) return false;
     // Missing liveness evidence is not proof of a freed credential. Include
     // inherited processes and pipeline reservations, even non-Gemini stages.
     if (typeof detachedReviewerDispatchTracker?.liveSpawnEntries !== 'function') return false;

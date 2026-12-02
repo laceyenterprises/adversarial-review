@@ -697,7 +697,10 @@ logged and retried on a later poll. See the
   Local runtime admission checks lifetime before model resolution and model
   credential preparation, then rechecks immediately before spawn. Workspace
   preparation remains with consume. Alternate-owner publication resolves through
-  the adapter with `use_cache=False`. Service refresh compares both inherited
+  the adapter with `use_cache=False`. For a local handoff, a valid push token at
+  or below the floor triggers one forced broker renewal before workspace
+  preparation. If renewal cannot meet the floor, the job returns to pending.
+  Service refresh compares both inherited
   GitHub token variables and reconsiders a cached schedule when the handoff floor
   increases. Short or unknown-expiry service tokens retain the bounded failure
   retry interval (default 60s); they never prove a safe handoff.

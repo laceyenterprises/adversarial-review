@@ -33,6 +33,10 @@ without a floor. Unknown expiry uses the 60-second retry interval. The local
 runtime refuses unsafe handoffs before model credential preparation and
 rechecks after preparation. Consume still owns workspace preparation. The
 alternate-owner publication resolver already bypasses the adapter cache.
+For a local handoff, a valid push token at or below the floor triggers one
+forced broker renewal. If the renewed token still falls short, the job returns
+to pending without charging a round. The offline publication fixture checks
+both outcomes and verifies the broker receives exactly one forced request.
 
 ## Verification
 

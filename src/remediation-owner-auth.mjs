@@ -122,12 +122,12 @@ fi
 python="$(hq_require_python3_runtime)"
 export PYTHONPATH="$HQ_GH_LIB_DIR/python:$HQ_GH_LIB_DIR/../../github-adapter/src\${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
-exec "$python" -P "$3" "$role" "$4" "$6" "$7"
+exec "$python" -P "$3" "$role" "$4" "$6" "$7" "\${9:-cached}"
 `;
 const PUSH_TOKEN_RESOLVER = fileURLToPath(new URL('./remediation-publication-token.py', import.meta.url));
 
 export async function selectRemediationPushRoute({ repo, workerClass, requiresWorkflowPush = false,
-  env = process.env, execFileImpl, tokens = githubOwnerTokens }) {
+  minValidityMs = 0, env = process.env, execFileImpl, tokens = githubOwnerTokens }) {
   const owner = remediationOwner(repo, tokens);
   if (!owner) return null;
   const selected = remediationWorkerPushProvider(workerClass, env, { requiresWorkflowPush });
@@ -142,20 +142,32 @@ export async function selectRemediationPushRoute({ repo, workerClass, requiresWo
   const helper = join(hqRoot, 'modules/worker-pool/lib/hq-gh.sh');
   // Each stage names its failed check in the hold; no token material reaches it.
   const hold = check => ownerAuthHold(repo, capability, `owner publication route: ${check}`);
-  let minted;
-  try {
-    const { stdout } = await execFileImpl('bash', ['-c', RESOLVE_PUSH_TOKEN, 'remediation-owner-auth', helper,
-      tokenVar, PUSH_TOKEN_RESOLVER, repo.toLowerCase(), owner, selected.provider, needsWorkflow ? 'workflow' : 'contents', role], {
-      cwd: dirname(helper), env: networkEnv(env), timeout: loadAwareTimeoutMs(25_000), maxBuffer: 128 * 1024,
-    });
-    minted = JSON.parse(stdout);
-  } catch {
-    throw hold('owner route resolver unavailable');
+  const resolveToken = async (forceRefresh) => {
+    let minted;
+    try {
+      const { stdout } = await execFileImpl('bash', ['-c', RESOLVE_PUSH_TOKEN, 'remediation-owner-auth', helper,
+        tokenVar, PUSH_TOKEN_RESOLVER, repo.toLowerCase(), owner, selected.provider, needsWorkflow ? 'workflow' : 'contents',
+        role, ...(forceRefresh ? ['force'] : [])], {
+        cwd: dirname(helper), env: networkEnv(env), timeout: loadAwareTimeoutMs(25_000), maxBuffer: 128 * 1024,
+      });
+      minted = JSON.parse(stdout);
+    } catch {
+      throw hold('owner route resolver unavailable');
+    }
+    if (minted?.check) throw hold(minted.check);
+    const expiresAtMs = typeof minted?.expires_at === 'string' ? Date.parse(minted.expires_at) : NaN;
+    if (typeof minted?.token !== 'string' || !minted.token || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+      throw hold('minted token missing or expired');
+    }
+    return { token: minted.token, expiresAtMs };
+  };
+  let minted = await resolveToken(false);
+  if (minValidityMs > 0 && minted.expiresAtMs - Date.now() <= minValidityMs) {
+    minted = await resolveToken(true);
+    if (minted.expiresAtMs - Date.now() <= minValidityMs) {
+      throw hold('minted token lifetime cannot cover handoff');
+    }
   }
-  if (minted?.check) throw hold(minted.check);
-  const expiresAtMs = typeof minted?.expires_at === 'string' ? Date.parse(minted.expires_at) : NaN;
-  if (typeof minted?.token !== 'string' || !minted.token || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
-    throw hold('minted token missing or expired');
-  }
+  const { expiresAtMs } = minted;
   return { ...route(repo, capability, env, minted.token, selected.provider), expiresAtMs };
 }

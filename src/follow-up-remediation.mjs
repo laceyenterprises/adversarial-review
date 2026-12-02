@@ -3345,6 +3345,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       log,
       workerClass,
       ownerReadRoute,
+      minPushTokenValidityMs: hqDispatchEnabled ? 0 : minTokenLifetimeMs,
     });
 
     // OAuth pre-flight runs inside the try so an expired/missing OAuth

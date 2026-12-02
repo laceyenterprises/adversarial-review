@@ -8,7 +8,7 @@ and existing base-branch test or fixture files named by a failing required check
 on the exact PR head. Explicit instructions to leave a path alone cancel its
 review citation. Review and check evidence cannot admit `.github/`, `.githooks/`
 or `.gitleaks.toml` paths.
-When scope enforcement is active, keep other files untouched. In observe mode, list ordinary additional changes with their reasons in `followUps[]` in the remediation reply.
+When scope enforcement is active, keep other files untouched. In observe mode, list each ordinary additional change with a one-line reason in `followUps[]` in the remediation reply.
 
 This is a follow-up remediation round. Focus on the security findings that remain
 unresolved after the prior reviewer pass, including rejected pushback and partial

@@ -728,6 +728,9 @@ exec git "$@"
   const publish = reads => runHelper('hammer-owned-publication', reads, repo, String(prNumber),
     'head', candidate, 'synthetic-pr', originalTarget);
   if (failure === 'scope-ci') {
+    env.ADVERSARIAL_REVIEW_STATE_DIR = join(f.root, 'scope-policy');
+    mkdirSync(env.ADVERSARIAL_REVIEW_STATE_DIR);
+    writeFileSync(join(env.ADVERSARIAL_REVIEW_STATE_DIR, 'remediation-scope.json'), '{"enforced":true}');
     const publication = publish([originalTarget]);
     assert.equal(publication.status, 1, publication.stderr);
     assert.deepEqual(JSON.parse(publication.stdout), {

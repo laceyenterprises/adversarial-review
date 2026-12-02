@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { reconcileReviewerSessions } from './reviewer-reattach.mjs';
+import { refreshWatcherGithubToken } from './reviewer-broker-refresh.mjs';
 import { writeReviewerCleanupFinding } from './reviewer-cleanup-findings.mjs';
 import { resolveReviewerTimeoutMs } from './reviewer-timeout.mjs';
 import {
@@ -73,6 +74,9 @@ const NULL_PGID_LAUNCH_GRACE_MS = 60 * 1000;
 // cross-process claim CAS below is still the only place new reviewer
 // subprocesses are admitted.
 export async function reconcileOrphanedReviewing(octokit) {
+  // Register the merge-agent token's role before recovery reads another owner's
+  // PR. The shell seed has no role provenance in this process.
+  await refreshWatcherGithubToken();
   return reconcileReviewerSessions({
     rootDir: ROOT,
     db,

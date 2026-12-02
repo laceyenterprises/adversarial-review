@@ -1,14 +1,20 @@
 import './helpers/load-aware-timeout-fixture.mjs';
+import './helpers/rate-limit-state-isolation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { Octokit } from '@octokit/rest';
 import Database from 'better-sqlite3';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { writeReviewerRunRecord } from '../src/adapters/reviewer-runtime/run-state.mjs';
+import { createWatcherOctokit } from '../src/conditional-request.mjs';
+import { createGithubOwnerTokenSelector } from '../src/github-owner-token.mjs';
+import { fetchReviewerTokenFromBroker, refreshWatcherGithubToken } from '../src/reviewer-broker-refresh.mjs';
 import { ensureReviewStateSchema } from '../src/review-state.mjs';
+import { fixtureAdapterBin, tokenFixture } from './helpers/github-adapter-token-fixture.mjs';
 import {
   LEGACY_ORPHAN_FAILURE_MESSAGE,
   NULL_PGID_FAILURE_MESSAGE,
@@ -2075,6 +2081,94 @@ test('claimed rows with null pgid retry later when GitHub review probe fails tra
   assert.equal(row.failure_message, null);
   assert.match(log.lines.join('\n'), /reviewer_reattach_null_pgid_review_probe_transient/);
 });
+
+test('watcher awaits its service-token refresh before startup reattachment', () => {
+  const source = readFileSync(new URL('../src/reviewer-orphan-reconcile.mjs', import.meta.url), 'utf8');
+  const startup = source.slice(source.indexOf('async function reconcileOrphanedReviewing('));
+  const refresh = startup.indexOf('await refreshWatcherGithubToken(');
+  const reattach = startup.indexOf('return reconcileReviewerSessions(');
+  assert.ok(refresh >= 0 && refresh < reattach);
+});
+
+for (const scenario of ['shell seed only', 'owner installation', 'owner route refused']) {
+  test(`null-PGID reattachment with ${scenario} uses the watcher repository route`, async () => {
+    const db = setupDb();
+    const repo = 'other-org/review-fixture';
+    const lease = '2026-05-11T05:40:00.000Z';
+    seedReviewing(db, { repo, pgid: null, startedAt: null, reviewerLeaseExpiresAt: lease });
+    const env = { WATCHER_GH_AUTH_VIA_BROKER: 'true', GITHUB_TOKEN: 'fixture-shell-seed', GHA_ADAPTER_BIN: fixtureAdapterBin };
+    const brokerCalls = [];
+    const execFileImpl = tokenFixture(({ role, repo: targetRepo }) => {
+      brokerCalls.push([role, targetRepo]);
+      if (targetRepo === repo && scenario === 'owner route refused') {
+        throw Object.assign(new Error('fixture adapter refusal'), {
+          code: 1, stdout: '{"code":"github-app-owner-not-configured"}',
+        });
+      }
+      return {
+        provider: 'github-app-merge-agent',
+        access_token: `fixture-token-for-${targetRepo}`,
+        metadata: { credential_source: 'github_app_installation', owner: targetRepo.split('/')[0],
+          app_id: 123, installation_id: targetRepo === repo ? 789 : 456 },
+      };
+    });
+    const tokens = createGithubOwnerTokenSelector({
+      readHomeOwner: () => 'home-org',
+      mint: options => fetchReviewerTokenFromBroker({ ...options, execFileImpl }),
+    });
+    if (scenario !== 'shell seed only') {
+      const refresh = await refreshWatcherGithubToken({
+        env, repo: 'home-org/review-fixture', execFileImpl, force: true, log: makeLog(),
+      });
+      assert.equal(refresh.refreshed, true);
+    }
+    const requests = [];
+    const authFailures = [];
+    const octokit = createWatcherOctokit({
+      authProvider: async target => {
+        try {
+          return await tokens.select({ token: env.GITHUB_TOKEN, env, target });
+        } catch (err) {
+          authFailures.push(err);
+          throw err;
+        }
+      },
+      octokitFactory: options => new Octokit({ ...options, request: { fetch: async (url, options) => {
+        const { pathname } = new URL(url);
+        requests.push(pathname);
+        assert.equal(options.headers.authorization, `token fixture-token-for-${repo}`);
+        return Response.json(pathname.endsWith('/reviews') ? [] : { head: { sha: HEAD_SHA } });
+      } } }),
+    });
+
+    await reconcileReviewerSessions({
+      db, octokit, now: new Date(FAILURE_AT), log: makeLog(), findReviewerProcess: noReviewerProcessFound,
+    });
+
+    const row = readRow(db, repo);
+    if (scenario === 'owner installation') {
+      assert.deepEqual(requests, [`/repos/${repo}/pulls/${PR}`, `/repos/${repo}/pulls/${PR}/reviews`]);
+      assert.equal(row.review_status, 'pending');
+      assert.equal(row.reviewer_lease_expires_at, null);
+      assert.deepEqual(authFailures, []);
+    } else {
+      assert.deepEqual(requests, []);
+      assert.equal(row.review_status, 'failed-orphan');
+      assert.equal(row.reviewer_lease_expires_at, lease);
+      assert.equal(authFailures.length, 1);
+      assert.equal(authFailures[0].code, 'github-owner-token-unavailable');
+      if (scenario === 'owner route refused') {
+        assert.equal(authFailures[0].cause?.message, 'github-app-owner-not-configured (exit=1)');
+        assert.equal(authFailures[0].cause?.transient, false);
+      } else {
+        assert.equal(authFailures[0].cause, undefined);
+      }
+    }
+    assert.deepEqual(brokerCalls, scenario === 'shell seed only' ? [] : [
+      ['merge-agent', 'home-org/review-fixture'], ['merge-agent', repo],
+    ]);
+  });
+}
 
 test('claimed rows with null pgid stay sticky when GitHub review probe fails non-transiently', async () => {
   const db = setupDb();

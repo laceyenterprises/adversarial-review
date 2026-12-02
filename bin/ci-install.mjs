@@ -1,8 +1,9 @@
 // CI-only install reliability; runtime dependencies and locking are unchanged.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 
 const version = process.versions.node;
@@ -15,36 +16,49 @@ const env = {
   npm_package_config_node_gyp_nodedir: headers,
 };
 
-function prepareHeaders() {
-  const result = spawnSync('npx', [
-    '--yes', '--package=node-gyp@12.4.0', 'node-gyp', 'install', '--ensure',
-    `--target=${version}`, `--devdir=${devdir}`, '--verbose',
-  ], { stdio: 'inherit' });
-  if (result.error) console.error(result.error.message);
-  return result.status ?? 1;
-}
-
-function install() {
+function run(command, args, { env = process.env, stdin = 'inherit', stderr = process.stderr } = {}) {
   return new Promise(resolve => {
-    const child = spawn('npm', ['ci', '--foreground-scripts', '--loglevel', 'verbose'],
-      { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { env, stdio: [stdin, 'pipe', 'pipe'] });
     let output = '';
     // Print progress immediately and retain the complete diagnostic for matching.
     // Stream decoding preserves characters split across subprocess writes.
-    for (const stream of [child.stdout, child.stderr]) {
+    for (const [stream, destination] of [[child.stdout, process.stdout], [child.stderr, stderr]]) {
       stream.setEncoding('utf8');
       stream.on('data', chunk => {
         output += chunk;
-        process.stdout.write(chunk);
+        destination.write(chunk);
       });
     }
     child.on('error', error => console.error(error.message));
-    child.on('close', status => resolve({ status: status ?? 1, output }));
+    child.on('close', status => resolve({ status, output }));
   });
 }
 
+const transientDownloadError = /^gyp ERR! stack (?:(?:ConnectTimeoutError|HeadersTimeoutError|BodyTimeoutError):|Error: (?:connect |read |getaddrinfo )?(?:ETIMEDOUT|ECONNRESET|EAI_AGAIN)\b)/m;
+
+async function prepareHeaders() {
+  const args = [
+    '--yes', '--package=node-gyp@12.4.0', 'node-gyp', 'install', '--ensure',
+    `--target=${version}`, `--devdir=${devdir}`, '--verbose',
+  ];
+  let result = await run('npx', args);
+  // node-gyp rolls back failed downloads and verifies checksums before caching headers.
+  if (result.status > 0 && transientDownloadError.test(stripVTControlCharacters(result.output))) {
+    console.error('Transient Node header download failed; retrying preparation once in 1 second.');
+    await delay(1_000);
+    result = await run('npx', args);
+  }
+  return result.status === null || result.status < 0 ? 1 : result.status;
+}
+
+async function install() {
+  const result = await run('npm', ['ci', '--foreground-scripts', '--loglevel', 'verbose'],
+    { env, stdin: 'ignore', stderr: process.stdout });
+  return { status: result.status ?? 1, output: result.output };
+}
+
 async function main() {
-  let status = prepareHeaders();
+  let status = await prepareHeaders();
   if (status !== 0) return status;
   const first = await install();
   if (first.status === 0) return 0;
@@ -55,7 +69,7 @@ async function main() {
   }
   console.error('fs-ext build failed; refreshing Node headers and retrying npm ci once.');
   rmSync(headers, { recursive: true, force: true });
-  status = prepareHeaders();
+  status = await prepareHeaders();
   if (status !== 0) return status;
   return (await install()).status;
 }

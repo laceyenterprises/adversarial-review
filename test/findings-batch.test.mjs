@@ -1086,6 +1086,86 @@ test('numbered publication uses the artifact and retries transient GraphQL failu
   assert.ok(row.completed_at);
 });
 
+const dnsFailure = 'error connecting to <host>\nlookup <host>: no such host\ncheck your internet connection';
+
+test('publication DNS failures retain custody and stale diagnostics until a read succeeds', async t => {
+  for (const staleError of [null, dnsFailure.replaceAll('\n', ' ')]) await t.test(staleError ? 'stored error' : 'new failure', async t => {
+    const f = await publicationFixture(t);
+    writeFileSync(f.outputPath, JSON.stringify({ ...f.result, prNumber: f.pr.number }));
+    f.db.prepare('UPDATE finding_batches SET error=?,batch_attempts=1').run(staleError);
+    const warnings = [];
+    const logger = { warn: message => warnings.push(message) };
+    const get = () => f.db.prepare('SELECT launch_id,error,batch_attempts,completed_at,released_at,hold_json FROM finding_batches').get();
+    await f.run({ now: fixtureNow + 2, timeoutMs: 1, logger, fetchPr: async () => {
+      throw Object.assign(Error('command failed'), { stderr: dnsFailure, exitCode: 1 });
+    } });
+    const failed = get();
+    assert.equal(failed.error, staleError);
+    assert.equal(failed.launch_id, f.batch.launch_id);
+    assert.equal(failed.completed_at, null);
+    assert.equal(failed.released_at, null);
+    assert.equal(failed.batch_attempts, 1);
+    assert.equal(JSON.parse(failed.hold_json).reason, 'batch-publication-read-malformed');
+    assert.match(warnings.join('\n'), /publication read will retry: .*no such host/);
+    let reads = 0;
+    await f.run({ fetchPr: async () => {
+      reads++;
+      assert.equal(get().error, staleError);
+      return { ...f.pr, state: 'MERGED' };
+    } });
+    assert.equal(reads, 1);
+    assert.ok(get().completed_at);
+    assert.equal(get().error, null);
+    assert.equal(get().batch_attempts, 1);
+    assert.equal(f.db.prepare('SELECT batch_attempts FROM finding_backlog').get().batch_attempts, 0);
+    assert.equal(f.dispatches.length, 1);
+  });
+});
+
+test('recovering an unnumbered publication read does not submit a publisher', async t => {
+  for (const staleError of [dnsFailure.replaceAll('\n', ' '), 'Error Connecting To <host>',
+    'Could Not Resolve Host', 'Connection Refused', 'I/O Timeout']) await t.test(staleError, async t => {
+    const f = await publicationFixture(t);
+    f.db.prepare('UPDATE finding_batches SET error=?').run(staleError);
+    let reads = 0;
+    await f.run({ fetchPublication: async () => {
+      reads++;
+      assert.equal(f.db.prepare('SELECT error FROM finding_batches').get().error, staleError);
+      return f.publication;
+    } });
+    assert.equal(reads, 1);
+    assert.deepEqual(f.db.prepare('SELECT error,completed_at,released_at,batch_attempts FROM finding_batches').get(),
+      { error: null, completed_at: null, released_at: null, batch_attempts: 0 });
+    assert.equal(f.dispatches.length, 1);
+  });
+});
+
+test('general transient diagnostics do not trigger legacy publication recovery', async t => {
+  for (const error of ['batch-timeout', 'GraphQL: HTTP 502', '{"type":"INTERNAL"}',
+    'API rate limit exceeded', 'TLS handshake failure', 'connection reset by peer',
+    'resource unavailable']) await t.test(error, async t => {
+    const f = await publicationFixture(t);
+    f.db.prepare('UPDATE finding_batches SET error=?').run(error);
+    await f.run();
+    assert.equal(f.dispatches.length, 2, 'ordinary publication must proceed in this pass');
+    assert.deepEqual(f.db.prepare('SELECT completed_at,released_at FROM finding_batches').get(),
+      { completed_at: null, released_at: null });
+  });
+});
+
+test('a permanent publication failure remains recorded', async t => {
+  const f = await publicationFixture(t);
+  writeFileSync(f.outputPath, JSON.stringify({ ...f.result, prNumber: f.pr.number }));
+  const error = 'Resource not accessible by integration (HTTP 403)';
+  f.db.prepare('UPDATE finding_batches SET error=?').run(error);
+  const warnings = [];
+  await f.run({ logger: { warn: message => warnings.push(message) }, fetchPr: async () => { throw Error(error); } });
+  assert.deepEqual(f.db.prepare('SELECT error,completed_at,released_at,batch_attempts FROM finding_batches').get(),
+    { error, completed_at: null, released_at: null, batch_attempts: 0 });
+  assert.doesNotMatch(warnings.join('\n'), /publication read will retry/);
+  assert.equal(f.dispatches.length, 1);
+});
+
 test('numbered publication retries missing, empty, truncated and null GitHub stdout within the pass', async t => {
   for (const [name, stdout] of [['missing', undefined], ['empty', ''], ['truncated', '{"state":'], ['null', 'null']]) await t.test(name, async t => {
     const f = await publicationFixture(t);

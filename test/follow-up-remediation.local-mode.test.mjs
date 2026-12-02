@@ -3,15 +3,18 @@ import { serviceFixtureExec } from './helpers/codex-service-fixture.mjs';
 import './helpers/registry-session-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createGithubOwnerTokenSelector } from '../src/github-owner-token.mjs';
+import { OWNER_AUTH_HOLD, selectRemediationReadRoute } from '../src/remediation-owner-auth.mjs';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
-  consumeNextFollowUpJob,
+  consumeFollowUpJobsUntilCapacity,
   reconcileFollowUpJob,
 } from '../src/follow-up-remediation.mjs';
 import {
   createFollowUpJob,
+  readFollowUpJob,
 } from '../src/follow-up-jobs.mjs';
 
 async function withLocalReplyEnv(workDir, run) {
@@ -32,6 +35,9 @@ async function withLocalReplyEnv(workDir, run) {
     CODEX_HOME: process.env.CODEX_HOME,
     HOME: process.env.HOME,
     HQ_ROOT: process.env.HQ_ROOT,
+    GH_TOKEN: process.env.GH_TOKEN,
+    GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+    FOLLOW_UP_GH_AUTH_VIA_BROKER: process.env.FOLLOW_UP_GH_AUTH_VIA_BROKER,
   };
 
   process.env.ADV_REPLIES_ROOT = repliesRoot;
@@ -39,6 +45,8 @@ async function withLocalReplyEnv(workDir, run) {
   process.env.CODEX_CLI_PATH = '/usr/bin/true';
   process.env.CODEX_HOME = authDir;
   process.env.HOME = workDir;
+  process.env.GH_TOKEN = process.env.GITHUB_TOKEN = 'synthetic-home-service-token';
+  process.env.FOLLOW_UP_GH_AUTH_VIA_BROKER = 'false';
   delete process.env.HQ_ROOT;
 
   try {
@@ -82,50 +90,77 @@ function greenCiGate() {
   };
 }
 
-test('local-mode consume, prompt build, and reconcile agree on the same reply path', async () => {
+test('local drain skips a short-role job and hands off a Gemini finding through the normal reply path', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-local-'));
 
   await withLocalReplyEnv(rootDir, async (repliesRoot) => {
+    const short = createFollowUpJob({
+      branch: 'fixture/remediation', rootDir, repo: 'aaa-other-org/project', prNumber: 427,
+      reviewerModel: 'codex', reviewerRole: 'codex-reviewer', builderTag: 'claude-code',
+      reviewBody: '## Summary\nFix the finding.\n\n## Verdict\nRequest changes',
+      reviewPostedAt: '2026-05-04T07:59:00.000Z', critical: false,
+    });
     createFollowUpJob({ builderTag: 'claude-code', branch: 'fixture/remediation',
       rootDir,
       repo: 'laceyenterprises/agent-os',
       prNumber: 428,
-      reviewerModel: 'claude',
-      linearTicketId: 'LAC-428',
+      reviewerModel: 'gemini',
+      reviewerRole: 'gemini-reviewer',
+      linearTicketId: 'FIXTURE-428',
       reviewBody: '## Summary\nFix local-mode remediation reply landing.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-05-04T08:00:00.000Z',
       critical: false,
     });
 
     let capturedEnv;
-    const consumed = await consumeNextFollowUpJob({
-    execFileSyncImpl: serviceFixtureExec,
-    guardStackedBaseImpl: async () => null,
-      rootDir,
-      promptTemplate: 'Reply path: ${REPLY_PATH}',
-      now: () => '2026-05-04T09:30:00.000Z',
-      execFileImpl: async (command, args) => {
-        if (command === 'git' && args[0] === 'clone') {
-          mkdirSync(path.join(args.at(-1), '.git'), { recursive: true });
-        }
-        if (command === 'gh' && args[0] === 'api' && /\/pulls\//.test(args[1])) {
-          return {
-            stdout: JSON.stringify({
-              base: { ref: 'main' },
-              head: { ref: 'remediation-head', repo: { full_name: 'laceyenterprises/agent-os' } },
-            }),
-            stderr: '',
-          };
-        }
-        return { stdout: '', stderr: '' };
-      },
-      spawnImpl: (_command, _args, options) => {
-        capturedEnv = options.env;
-        return { pid: 7777, unref() {} };
+    const requests = [];
+    const minTokenLifetimeMs = 22 * 60 * 1000;
+    const tokens = createGithubOwnerTokenSelector({ readHomeOwner: () => 'laceyenterprises',
+      now: () => 1000,
+      mint: async ({ role, repo, force }) => {
+        requests.push({ role, repo, force });
+        return { token: 'synthetic-short-owner-token', expiresAtMs: 1000 + minTokenLifetimeMs };
       },
     });
+    const drained = await consumeFollowUpJobsUntilCapacity({
+      maxConcurrent: 1,
+      minTokenLifetimeMs,
+      selectRemediationReadRouteImpl: options => selectRemediationReadRoute({ ...options, tokens }),
+      credentialBrokerReadyImpl: async () => ({ ready: true }),
+      execFileSyncImpl: serviceFixtureExec,
+      guardStackedBaseImpl: async () => null,
+        rootDir,
+        promptTemplate: 'Reply path: ${REPLY_PATH}',
+        now: () => '2026-05-04T09:30:00.000Z',
+        execFileImpl: async (command, args) => {
+          if (command === 'git' && args[0] === 'clone') {
+            mkdirSync(path.join(args.at(-1), '.git'), { recursive: true });
+          }
+          if (command === 'gh' && args[0] === 'api' && /\/pulls\//.test(args[1])) {
+            return {
+              stdout: JSON.stringify({
+                base: { ref: 'main' },
+                head: { ref: 'remediation-head', repo: { full_name: 'laceyenterprises/agent-os' } },
+              }),
+              stderr: '',
+            };
+          }
+          return { stdout: '', stderr: '' };
+        },
+        spawnImpl: (_command, _args, options) => {
+          capturedEnv = options.env;
+          return { pid: 7777, unref() {} };
+        },
+    });
 
-    assert.equal(consumed.consumed, true);
+    assert.equal(drained.spawned, 1);
+    const consumed = drained.results.find(result => result.consumed);
+    assert.equal(consumed.job.prNumber, 428);
+    assert.deepEqual(requests, [{ role: 'codex-reviewer', repo: short.job.repo, force: true }]);
+    const held = readFollowUpJob(short.jobPath);
+    assert.equal(held.status, 'pending');
+    assert.equal(held.ownerAuthHold.code, OWNER_AUTH_HOLD);
+    assert.equal(held.remediationPlan.currentRound, 0);
     const replyPath = path.join(repliesRoot, consumed.job.replyStorageKey, 'remediation-reply.json');
     const prompt = readFileSync(path.join(rootDir, consumed.job.remediationWorker.promptPath), 'utf8');
     assert.equal(capturedEnv.REMEDIATION_REPLY_PATH, replyPath);

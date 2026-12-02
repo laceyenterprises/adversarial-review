@@ -238,8 +238,8 @@ after a pre-enqueue refusal. `retire-legacy-repair` accepts only legacy
 `in-place-repair-` and `cwp-` keys. It cannot retire an `ffa-` reservation
 during the interval between the local replay and enqueue.
 
-LAC-2428 extends CWP `--ledger-absence` retirement to an unchanged open
-head. The HQ readiness probe requires one exact, unscoped
+CWP `--ledger-absence` supports retirement on an unchanged open head. The HQ
+readiness probe requires one exact, unscoped
 `conflict-without-owner` epoch with native `absent-unfenced` evidence and
 free AR custody under the PR locks. HQ still owns atomic owner-key and
 epoch-key arbitration. AR retires only after reading the matching committed
@@ -1160,7 +1160,7 @@ spawn without the informational finding.
 
 ## Launcher Secret Resolution
 
-The airlock watcher and follow-up LaunchAgents set
+The watcher and follow-up LaunchAgents set
 `CLAUDE_REVIEWER_AUTH_VIA_BROKER=true`, `CODEX_REVIEWER_AUTH_VIA_BROKER=true`,
 and `GEMINI_REVIEWER_AUTH_VIA_BROKER=true`, plus
 `OAUTH_BROKER_SHARED_SECRET_FILE`, so reviewer GitHub tokens are minted through
@@ -1225,13 +1225,12 @@ Grok broker failures preserve the held token and do not interrupt refreshes
 for the other reviewer roles.
 
 The watcher runs the refresh at the start of each `pollOnce`. The follow-up
-daemon runs the same refresh as its first tick step, before `consume` can spawn a
-remediation worker that snapshots `process.env` and before `retry-comments` can
-post a durable remediation comment. A refresh failure therefore degrades only the
-current token freshness: reconcile, heartbeat, stuck-claim sweep, comment retry,
-and maintenance still run, but `consume` is skipped for that tick when the
-refresh summary cannot prove every broker-backed reviewer token remains safe for
-remediation-worker subprocess handoff. The runtime refresh contract:
+daemon refreshes the service credential first, then refreshes reviewer roles
+before consume and comment retry. Remediation admission checks the credential
+selected for the repository and runtime. An unsafe reviewer refresh summary
+is diagnostic and the drain continues to evaluate eligible jobs. See the
+[follow-up runbook](follow-up-runbook.md) for the credential routes.
+The runtime refresh contract:
 
 - **Scheduling is expiry-driven, not a blind TTL.** The next refresh is keyed
   off the broker response's `expires_at` minus a 15-minute skew; a fixed
@@ -1266,9 +1265,10 @@ remediation-worker subprocess handoff. The runtime refresh contract:
   `DEFAULT_REMEDIATION_WORKER_TOKEN_MIN_LIFETIME_MS` in
   `scripts/adversarial-follow-up-daemon.mjs`) that is not load-scaled or capped.
   The 50m floor used in broker-refresh fixtures is an explicit override, not
-  the daemon default. When the summary cannot prove every
-  broker-backed reviewer token handoff-safe, the daemon skips only worker spawn
-  until a handoff-safe token is available.
+  the daemon default. A due refresh for a known short reviewer token requests
+  forced renewal. A short response or failed forced renewal backs off for the
+  configured retry interval. `force` bypasses the local refresh schedule and
+  is forwarded to the adapter, which still validates the response.
 - **Reviewers re-resolve before their GitHub side calls.** A spawned reviewer
   snapshots `process.env` at spawn, so a load-scaled run can outlive its
   inherited token. After the model run, before the label read, pre-write review
@@ -1348,7 +1348,7 @@ transport retry would duplicate the submitted review. Transport resilience
 requires a separate idempotency check that can prove a self-authored submitted
 review already exists at the reviewed head before any no-refresh retry is added.
 
-The airlock watcher may satisfy runtime-only alerting secrets from local files
+The watcher may satisfy runtime-only alerting secrets from local files
 before using 1Password:
 
 - `LINEAR_API_KEY` is read from `$REPO_ROOT/.secrets/local/linear.env` or the
@@ -2033,7 +2033,7 @@ supports five accountability lanes:
   `pending-ci`, for PR-head CI that was still running after the worker's one
   bounded wait. The reconciler acts on `kind` and on its own CI probe, never on
   the free-text `title` (COMMENTCLOSE-01).
-- `nonBlocking[]` (LAC-893) for non-blocking review findings the worker
+- `nonBlocking[]` for non-blocking review findings the worker
   nonetheless fixed in this round. Same per-entry shape as `addressed[]`
   (`{ title?, finding, action, files? }`). **Invisible to the blocking-coverage
   check** — the validator does not count `nonBlocking[]` entries toward the
@@ -2109,7 +2109,7 @@ in this precedence order:
 3. Legacy in-source fallback: `<tool-root>/data/follow-up-jobs/workspaces`
 
 When the daemon is running from the production deploy checkout
-`/Users/airlock/agent-os`, it must refuse to create mutable remediation clones
+`<deploy-checkout>/tools/adversarial-review`, it must refuse to create mutable remediation clones
 under the live source tree unless either `ADVERSARIAL_REMEDIATION_WORKSPACE_ROOT`
 or `HQ_ROOT` points the worker at an external workspace root. An explicitly
 configured workspace root must also be rejected if it resolves inside the deploy
@@ -2893,7 +2893,7 @@ CI to finish and clicks merge. HAM terminal-remediation closes stay
 because those coding sessions can occupy the worker for minutes and must not
 monopolize the single reserved lane.
 
-The worker-pool priority lane is governed by `HQ_PRIORITY_LANE_CAPACITY` (default `1`). When that env var is `0`, the reserved lane is disabled and a `critical` dispatch no longer bypasses memory-pressure refusal; it degrades to ordinary high-priority admission. Operators investigating contention should check `hq priority-lane status --root /Users/airlock/agent-os-hq` alongside the recorded dispatch JSON and the individual LRQ state from `hq dispatch status <dispatchId>`.
+The worker-pool priority lane is governed by `HQ_PRIORITY_LANE_CAPACITY` (default `1`). When that env var is `0`, the reserved lane is disabled and a `critical` dispatch no longer bypasses memory-pressure refusal; it degrades to ordinary high-priority admission. Operators investigating contention should check `hq priority-lane status --root "$HQ_ROOT"` alongside the recorded dispatch JSON and the individual LRQ state from `hq dispatch status <dispatchId>`.
 
 Because watcher and worker-pool can roll out independently, `src/follow-up-merge-agent.mjs::dispatchMergeAgentForPR` must treat an explicit CLI rejection of `--priority` as a compatibility downgrade, not a hard dispatch failure. The watcher first tries the flagged invocation, then retries once without `--priority` only for the specific unknown-argument / unrecognized-argument class of error. Any other `hq dispatch` failure still aborts the launch normally.
 
@@ -2906,7 +2906,7 @@ Before `src/follow-up-merge-agent.mjs::dispatchMergeAgentForPR` launches `hq dis
 - If `HQ_ROOT/workers/<workerId>/workspace.json` is missing while the worker directory still exists, prep logs `merge_agent.workspace_missing` and returns `decision: 'deferred'` with reason `workspace-json-missing-but-worker-dir-present`. A missing marker file is not treated as proof that the branch is free.
 - If the workspace file cannot be read for a reason other than `ENOENT` (for example permissions drift or malformed JSON), prep logs `merge_agent.workspace_read_failed` with the errno/detail and returns `decision: 'deferred'`. Read failures are not treated as proof that the branch is free.
 - If `workspace.json` is present, prep validates both `workspace.workerId` and `workspace.branch` against the derived worker id and PR branch before any teardown. Mismatches emit `merge_agent.tear_down_skipped` and return `decision: 'ready'` without touching the worker.
-- If the worker directory and worktree still exist, prep consults `worker_runs.status` from the session ledger, resolving the DB from `AGENT_OS_SESSION_LEDGER_DB_PATH`, `HQ_ROOT/.hq/config.json#ledgerDbPath` (SQLite backends only; under `session_ledger.backend=postgres` that legacy pointer is ignored and the configured Postgres target wins, LAC-2091), the deploy-checkout ledger, the HQ-root owner's canonical `$HOME/.agent-os/session-ledger/ledger.db`, or the runtime user's canonical ledger path. Every sqlite candidate, including env overrides and legacy HQ config, must exist and contain the requested session-ledger tables before it wins; stale stubs fall through to the next candidate. The merge-agent lookup does not use `process.cwd()` as a ledger root because watcher cwd/worktree cwd is not authoritative for merge prep. `worker_runs` lookups keep last-inserted semantics with `ORDER BY rowid DESC LIMIT 1`. When the row is missing but the worktree is still present, prep logs `merge_agent.dispatch_deferred` and returns `decision: 'deferred'` with reason `original-worker-run-row-missing-but-worktree-present`; ledger drift is not treated as branch freedom, and override-triggered dispatches do not bypass that fail-closed liveness check.
+- If the worker directory and worktree still exist, prep consults `worker_runs.status` from the session ledger, resolving the DB from `AGENT_OS_SESSION_LEDGER_DB_PATH`, `HQ_ROOT/.hq/config.json#ledgerDbPath` (SQLite backends only; under `session_ledger.backend=postgres` that legacy pointer is ignored and the configured Postgres target wins), the deploy-checkout ledger, the HQ-root owner's canonical `$HOME/.agent-os/session-ledger/ledger.db`, or the runtime user's canonical ledger path. Every sqlite candidate, including env overrides and legacy HQ config, must exist and contain the requested session-ledger tables before it wins; stale stubs fall through to the next candidate. The merge-agent lookup does not use `process.cwd()` as a ledger root because watcher cwd/worktree cwd is not authoritative for merge prep. `worker_runs` lookups keep last-inserted semantics with `ORDER BY rowid DESC LIMIT 1`. When the row is missing but the worktree is still present, prep logs `merge_agent.dispatch_deferred` and returns `decision: 'deferred'` with reason `original-worker-run-row-missing-but-worktree-present`; ledger drift is not treated as branch freedom, and override-triggered dispatches do not bypass that fail-closed liveness check.
 - `src/session-ledger-read-adapter.mjs::readLatestWorkerRunStatusFromLedger` is the backend-neutral "latest worker run" reader for remediation and merge-prep callers. For both SQLite and Postgres it defines "latest" as the row with the greatest `COALESCE(updated_at, ended_at, started_at, '')`, then `COALESCE(ended_at, started_at, '')`, then `COALESCE(started_at, '')`, with `run_id DESC, launch_request_id DESC` as deterministic tiebreakers; the contract no longer depends on SQLite `rowid`. The Postgres path shells out synchronously to `psql` with `--no-psqlrc`, `ON_ERROR_STOP=1`, and a 30s hard timeout (`SIGKILL` on expiry); the synchronous call is intentionally bounded so the long-lived follow-up daemon cannot hang forever, but operators should treat a slow Postgres lookup as consuming up to one 30s event-loop stall per merge-prep attempt until this path graduates to an async client. `launch_request_id` is passed through `psql -v` substitution instead of SQL string concatenation. When a URL or libpq `key=value` Postgres DSN embeds credentials, the adapter strips the password from argv and injects it through `PGPASSWORD` so host-level process listings do not expose the secret; password-bearing libpq DSNs that cannot be parsed safely fail closed as malformed ledger targets.
 - Prep may tear down the original worker only when the current `worker_runs.status` is terminal according to the session-ledger contract (`succeeded`, `failed`, or `cancelled`). A non-terminal status logs `merge_agent.dispatch_deferred` with `reason: worker-run-status-<status>`.
 - Operational lookup failures such as `missing-ledger-db`, `better-sqlite3-unavailable`, `worker-run-lookup-failed`, `worker-run-lookup-threw`, `unsupported-ledger-backend`, `malformed-ledger-target`, and `missing-launch-request-id` become explicit skipped-dispatch records instead of unbounded silent deferrals. `worker-run-lookup-failed` remains the canonical merge-agent reason for adapter read faults even when backend-specific adapters surface aliases such as `ledger-read-failed` or `psql-not-installed`, and `better-sqlite3-unavailable` still logs a loud dependency error. `session_ledger.backend=postgres` now reads through `psql` with the bounded/no-password-on-argv behavior above; `unsupported-ledger-backend` remains the deliberate fail-closed path for backend values other than `sqlite` or `postgres`, rather than falling through the ambiguous deferred path. Convergence parks caused by standing blockers (`skip-blockers-present`) in any verdict path, by the second blocked final-pass observation after the one automatic blocker-remediation dispatch has already been consumed, or by legacy/unknown blocker state (`skip-blocking-findings-unknown`) in the final-pass path write the same durable skipped-dispatch record under `data/follow-up-jobs/merge-agent-skips/` with the blocker count/state.

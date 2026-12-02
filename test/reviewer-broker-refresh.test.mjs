@@ -26,6 +26,7 @@ import {
   fetchReviewerTokenFromBroker,
   fetchReviewerTokenFromBrokerSync,
   brokerTokenTimeoutMs,
+  followUpServiceTokenCoversHandoff,
   SYNC_TOKEN_TIMEOUT_MS,
 } from '../src/reviewer-broker-refresh.mjs';
 
@@ -921,9 +922,12 @@ test('REVTOKENFLOOR-01: a fetched token that expires sooner than the held one is
     ...opts,
     now: t0 + MINUTE_MS,
     force: true,
-    fetchImpl: async () => brokerOk('github-app-claude-reviewer', 'ghs_older', {
-      expiresAt: new Date(t0 + HOUR_MS - MINUTE_MS).toISOString(),
-    }),
+    fetchImpl: async url => {
+      assert.equal(new URL(url).searchParams.get('force'), '1');
+      return brokerOk('github-app-claude-reviewer', 'ghs_older', {
+        expiresAt: new Date(t0 + HOUR_MS - MINUTE_MS).toISOString(),
+      });
+    },
   });
   assert.equal(env.GH_CLAUDE_REVIEWER_TOKEN, 'ghs_held');
   assert.equal(summary.refreshed.length, 0);
@@ -1008,13 +1012,16 @@ for (const minTokenLifetimeMs of [null, 50 * MINUTE_MS]) {
     const due = t0 + HOUR_MS - floorMs;
     let calls = 0;
     const opts = {
-      env, minTokenLifetimeMs, reviewerRunTimeoutMs: NORMAL_LOAD_RUN_MS,
+      env, minTokenLifetimeMs, renewShortTokens: minTokenLifetimeMs != null,
+      reviewerRunTimeoutMs: minTokenLifetimeMs == null ? NORMAL_LOAD_RUN_MS : 6 * NORMAL_LOAD_RUN_MS,
       nominalReviewerRunTimeoutMs: NORMAL_LOAD_RUN_MS, failureRetryMs: retryMs,
       readFileImpl: readSecret, log: silentLog,
-      fetchImpl: async () => {
+      fetchImpl: async url => {
         calls += 1;
+        assert.equal(new URL(url).searchParams.has('force'), minTokenLifetimeMs != null && calls > 1);
         return brokerOk('github-app-claude-reviewer', calls < 3 ? 'ghs_cached' : 'ghs_rotated', {
           expiresAt: new Date(calls < 3 ? t0 + HOUR_MS : due + retryMs + HOUR_MS).toISOString(),
+          metadata: { cached: calls === 2 },
         });
       },
     };
@@ -1022,6 +1029,12 @@ for (const minTokenLifetimeMs of [null, 50 * MINUTE_MS]) {
     const cached = await refreshReviewerBrokerTokens({ ...opts, now: due });
     assert.equal(calls, 2);
     assert.equal(cached.handoffSafe[0].safe, false);
+    if (minTokenLifetimeMs != null) {
+      assert.equal(cached.refreshed[0].forced, true);
+      assert.equal(cached.refreshed[0].cached, true);
+      assert.equal(cached.handoffSafe[0].requiredLifetimeMs, minTokenLifetimeMs);
+      assert.equal(cached.handoffSafe[0].loadScaledLifetimeMs, minTokenLifetimeMs);
+    }
     assert.equal(env.GH_CLAUDE_REVIEWER_TOKEN, 'ghs_cached');
     for (const offset of [1, 1_000, retryMs - 1]) {
       const waiting = await refreshReviewerBrokerTokens({ ...opts, now: due + offset });
@@ -1034,6 +1047,36 @@ for (const minTokenLifetimeMs of [null, 50 * MINUTE_MS]) {
     assert.equal(rotated.handoffSafe[0].safe, true);
   });
 }
+
+test('local broker-backed remediation requires the verified service token above the floor', async () => {
+  _resetReviewerTokenRefreshClockForTest();
+  const now = 24_000_000;
+  const minTokenLifetimeMs = 22 * MINUTE_MS;
+  const env = makeFollowUpEnv();
+  const covers = (overrides = {}) => followUpServiceTokenCoversHandoff({ env, now, minTokenLifetimeMs, ...overrides });
+  assert.equal(covers(), false, 'the startup token has no tracked installation proof');
+  let calls = 0;
+  const opts = { env, minTokenLifetimeMs, log: silentLog, execFileImpl: tokenFixture(async ({ role, force }) => {
+    assert.equal(role, 'merge-agent');
+    assert.equal(force, calls > 0);
+    const remainingMs = calls++ === 0 ? minTokenLifetimeMs : HOUR_MS;
+    return { provider: 'github-app-merge-agent', access_token: 'synthetic-service-token',
+      expires_at: new Date(now + remainingMs).toISOString(),
+      metadata: calls < 3 ? { app_id: '123', installation_id: '456' } : {} };
+  }) };
+  await refreshFollowUpGithubToken({ ...opts, now });
+  assert.equal(covers(), false, 'the exact floor is insufficient');
+  await refreshFollowUpGithubToken({ ...opts, now: now + 1 });
+  assert.equal(calls, 1);
+  await refreshFollowUpGithubToken({ ...opts, now: now + REVIEWER_TOKEN_FAILURE_RETRY_MS });
+  assert.equal(calls, 2);
+  assert.equal(covers(), true);
+  assert.equal(covers({ env: { ...env, GH_TOKEN: 'different-token' } }), false);
+  assert.equal(covers({ now: now + HOUR_MS - minTokenLifetimeMs }), false);
+  const unproven = await refreshFollowUpGithubToken({ ...opts, now, force: true });
+  assert.equal(unproven.failed, 'adapter-token-installation-required');
+  assert.equal(covers(), true, 'an unproven replacement leaves the verified held token in place');
+});
 
 test('REVTOKENFLOOR-01: a startup token inside the refresh skew waits the default retry interval', async () => {
   _resetReviewerTokenRefreshClockForTest();

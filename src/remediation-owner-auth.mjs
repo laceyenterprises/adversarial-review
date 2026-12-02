@@ -82,7 +82,8 @@ function route(repo, capability, env, token, provider = null) {
 
 // Read authority follows the review that queued the job. Callers without a
 // recorded reviewer must supply a recognized legacy reviewer model.
-export async function selectRemediationReadRoute({ repo, reviewerRole, reviewerModel, env = process.env, tokens = githubOwnerTokens }) {
+export async function selectRemediationReadRoute({ repo, reviewerRole, reviewerModel, minValidityMs = 0,
+  env = process.env, tokens = githubOwnerTokens }) {
   if (!remediationOwner(repo, tokens)) return null;
   const legacyRole = legacyFollowUpReviewerRole(reviewerModel);
   let role;
@@ -94,7 +95,7 @@ export async function selectRemediationReadRoute({ repo, reviewerRole, reviewerM
   const capability = `contents:read (${role || 'follow-up reader'})`;
   if (!role) throw ownerAuthHold(repo, capability, 'no declared reader role');
   try {
-    const token = await tokens.select({ role, target: `repos/${repo}`, env, requireSourceToken: false });
+    const token = await tokens.select({ role, target: `repos/${repo}`, env, requireSourceToken: false, minValidityMs });
     if (!token) throw new Error('missing token');
     return route(repo, capability, env, token);
   } catch { throw ownerAuthHold(repo, capability, 'owner reader route unavailable'); }
@@ -156,5 +157,5 @@ export async function selectRemediationPushRoute({ repo, workerClass, requiresWo
   if (typeof minted?.token !== 'string' || !minted.token || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
     throw hold('minted token missing or expired');
   }
-  return route(repo, capability, env, minted.token, selected.provider);
+  return { ...route(repo, capability, env, minted.token, selected.provider), expiresAtMs };
 }

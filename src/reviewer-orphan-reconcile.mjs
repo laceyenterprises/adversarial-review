@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { reconcileReviewerSessions } from './reviewer-reattach.mjs';
 import { refreshWatcherGithubToken } from './reviewer-broker-refresh.mjs';
+import { githubOwnerTokens, githubTokenRole } from './github-owner-token.mjs';
 import { writeReviewerCleanupFinding } from './reviewer-cleanup-findings.mjs';
 import { resolveReviewerTimeoutMs } from './reviewer-timeout.mjs';
 import {
@@ -73,24 +74,56 @@ const NULL_PGID_LAUNCH_GRACE_MS = 60 * 1000;
 // This remains the durable half of the duplicate-review guard; the
 // cross-process claim CAS below is still the only place new reviewer
 // subprocesses are admitted.
-export async function reconcileOrphanedReviewing(octokit) {
+export async function reconcileOrphanedReviewing(octokit, {
+  db: reviewDb = db,
+  rootDir = ROOT,
+  env = process.env,
+  log = console,
+  refreshGithubTokenImpl = refreshWatcherGithubToken,
+  ...reconcileOptions
+} = {}) {
   // Register the merge-agent token's role before recovery reads another owner's
   // PR. The shell seed has no role provenance in this process.
-  await refreshWatcherGithubToken();
+  let refresh;
+  try {
+    refresh = await refreshGithubTokenImpl({ env, log });
+  } catch (err) {
+    refresh = { failed: err?.message || String(err) };
+    log.warn?.(`[watcher] startup service-token refresh failed: ${refresh.failed}`);
+  }
   return reconcileReviewerSessions({
-    rootDir: ROOT,
-    db,
+    rootDir,
+    db: reviewDb,
     octokit,
+    env,
+    log,
     leaseRecoveryEnabled: REVIEWER_LEASE_RECOVERY_ENABLED,
     leaseRecoveryMaxAttempts: INFRA_AUTO_RECOVER_CAP,
     defaultBaseBranch: watcherConfig.adversarialGateBaseBranch,
     defaultBaseBranchByRepo: watcherConfig.adversarialGateBaseBranches,
     onTerminalDeadSession: ({ row, state, settledAt }) => settleDurableReviewerRunState({
+      rootDir,
       sessionUuid: row?.reviewer_session_uuid,
       state,
       settledAt,
     }),
-    onCleanupFinding: (finding) => writeReviewerCleanupFinding(ROOT, finding),
+    onCleanupFinding: (finding) => writeReviewerCleanupFinding(rootDir, finding),
+    ...reconcileOptions,
+    shouldReconcileRow: (row) => {
+      // A failed refresh (or its retry-cadence skip) cannot establish the shell
+      // seed's role. Preserve cross-owner claims until a later tick refreshes
+      // successfully; same-owner recovery can still use the existing token.
+      if (String(env.WATCHER_GH_AUTH_VIA_BROKER || '').trim() === 'true'
+        && !githubTokenRole(env.GITHUB_TOKEN, env)
+        && githubOwnerTokens.routedOwner(row.repo)) {
+        log.warn?.(
+          `[watcher] reviewer_reattach_startup_auth_deferred repo=${row.repo} pr=${row.pr_number} ` +
+          `reason=${refresh?.failed || refresh?.skipped || 'service-role-unavailable'}; leaving review_status='reviewing' for retry`
+        );
+        return false;
+      }
+      return true;
+    },
   });
 }
 

@@ -1838,6 +1838,16 @@ On watcher startup, reattachment awaits the watcher GitHub App token refresh
 before checking current PR heads. The refresh registers the watcher's
 `merge-agent` role so reads for another organization can request an installation
 token scoped to the PR's repository.
+The first refresh is not suppressed by a shell-seeded token: its schedule is
+process-local and its default repository comes from watcher configuration.
+If broker mode is enabled and startup still lacks service-token role provenance,
+cross-organization claims remain `reviewing` with their attempts and leases
+intact; same-organization reconciliation continues with the held token.
+Returned refresh failures and unexpected exceptions do not abort startup.
+The existing token-refresh retry cadence (60 seconds by default) and later
+watcher ticks own recovery; startup does not add a broker retry loop.
+Once provenance exists, repository-scoped authorization refusals retain the
+existing fail-closed recovery behavior.
 
 ### 4. Reconcile detached completion
 

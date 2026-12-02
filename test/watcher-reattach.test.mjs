@@ -5,14 +5,19 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { Octokit } from '@octokit/rest';
 import Database from 'better-sqlite3';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { writeReviewerRunRecord } from '../src/adapters/reviewer-runtime/run-state.mjs';
 import { createWatcherOctokit } from '../src/conditional-request.mjs';
 import { createGithubOwnerTokenSelector } from '../src/github-owner-token.mjs';
-import { fetchReviewerTokenFromBroker, refreshWatcherGithubToken } from '../src/reviewer-broker-refresh.mjs';
+import {
+  _resetReviewerTokenRefreshClockForTest,
+  fetchReviewerTokenFromBroker,
+  refreshWatcherGithubToken,
+} from '../src/reviewer-broker-refresh.mjs';
+import { reconcileOrphanedReviewing } from '../src/reviewer-orphan-reconcile.mjs';
 import { ensureReviewStateSchema } from '../src/review-state.mjs';
 import { fixtureAdapterBin, tokenFixture } from './helpers/github-adapter-token-fixture.mjs';
 import {
@@ -2082,13 +2087,109 @@ test('claimed rows with null pgid retry later when GitHub review probe fails tra
   assert.match(log.lines.join('\n'), /reviewer_reattach_null_pgid_review_probe_transient/);
 });
 
-test('watcher awaits its service-token refresh before startup reattachment', () => {
-  const source = readFileSync(new URL('../src/reviewer-orphan-reconcile.mjs', import.meta.url), 'utf8');
-  const startup = source.slice(source.indexOf('async function reconcileOrphanedReviewing('));
-  const refresh = startup.indexOf('await refreshWatcherGithubToken(');
-  const reattach = startup.indexOf('return reconcileReviewerSessions(');
-  assert.ok(refresh >= 0 && refresh < reattach);
-});
+for (const scenario of ['success', 'broker failure', 'unexpected error', 'broker disabled']) {
+  test(`startup reattachment handles ${scenario} with production refresh defaults`, async () => {
+    _resetReviewerTokenRefreshClockForTest();
+    // The runner strips organization/repository inputs from each private config.
+    // Restore a realistic home owner for default-repository resolution.
+    const configPath = new URL('../config.json', import.meta.url);
+    const savedConfig = readFileSync(configPath, 'utf8');
+    writeFileSync(configPath, JSON.stringify({ ...JSON.parse(savedConfig), org: REPO.split('/')[0] }));
+    const db = setupDb();
+    const repo = 'other-org/startup-review-fixture';
+    const lease = '2026-05-11T05:40:00.000Z';
+    seedReviewing(db, { pgid: null, startedAt: null });
+    seedReviewing(db, { repo, pgid: null, startedAt: null, reviewerLeaseExpiresAt: lease });
+    const env = {
+      WATCHER_GH_AUTH_VIA_BROKER: scenario === 'broker disabled' ? 'false' : 'true',
+      GITHUB_TOKEN: `fixture-unregistered-shell-seed-${scenario}`,
+      GHA_ADAPTER_BIN: fixtureAdapterBin,
+    };
+    let brokerUnavailable = scenario === 'broker failure';
+    let clock = Date.now();
+    const brokerCalls = [];
+    const execFileImpl = tokenFixture(({ role, repo: targetRepo, force }) => {
+      brokerCalls.push(targetRepo);
+      assert.equal(role, 'merge-agent');
+      assert.equal(force, false, 'startup uses the ordinary refresh schedule');
+      if (brokerUnavailable) {
+        throw Object.assign(new Error('fixture broker unavailable'), { code: 75 });
+      }
+      return {
+        provider: 'github-app-merge-agent',
+        access_token: `fixture-startup-token-for-${targetRepo}`,
+        metadata: { credential_source: 'github_app_installation', owner: targetRepo.split('/')[0],
+          app_id: 123, installation_id: 456 },
+      };
+    });
+    const tokens = createGithubOwnerTokenSelector({
+      readHomeOwner: () => REPO.split('/')[0],
+      mint: options => fetchReviewerTokenFromBroker({ ...options, execFileImpl }),
+    });
+    const requests = [];
+    let refreshSettled = false;
+    const octokit = createWatcherOctokit({
+      authProvider: target => tokens.select({ token: env.GITHUB_TOKEN, env, target }),
+      octokitFactory: options => new Octokit({ ...options, request: { fetch: async url => {
+        assert.equal(refreshSettled, true, 'startup must await refresh before any GitHub probe');
+        const { pathname } = new URL(url);
+        requests.push(pathname);
+        return Response.json(pathname.endsWith('/reviews') ? [] : { head: { sha: HEAD_SHA } });
+      } } }),
+    });
+    const log = makeLog();
+    const options = {
+      db, rootDir: roots.get(db), env, log, now: new Date(FAILURE_AT),
+      findReviewerProcess: noReviewerProcessFound,
+      refreshGithubTokenImpl: async defaults => {
+        assert.equal(defaults.repo, undefined, 'resolve the production default service repository');
+        assert.equal(defaults.force, undefined, 'do not force a startup refresh');
+        try {
+          if (scenario === 'unexpected error') throw new Error('unexpected startup refresh failure');
+          return await refreshWatcherGithubToken({ ...defaults, execFileImpl, now: clock });
+        } finally {
+          refreshSettled = true;
+        }
+      },
+    };
+
+    try {
+      await reconcileOrphanedReviewing(octokit, options);
+      assert.equal(readRow(db).review_status, 'pending', 'same-owner recovery must continue');
+      assert.equal(requests.filter(path => path.startsWith(`/repos/${REPO}/`)).length, 2);
+      const row = readRow(db, repo);
+      if (scenario === 'success') {
+        assert.equal(row.review_status, 'pending', log.lines.join('\n'));
+        assert.deepEqual(brokerCalls, [REPO, repo]);
+        assert.equal(requests.length, 4);
+      } else if (scenario === 'broker disabled') {
+        assert.equal(row.review_status, 'failed-orphan', 'environment-token behavior is unchanged');
+        assert.deepEqual(brokerCalls, []);
+      } else {
+        assert.equal(row.review_status, 'reviewing', log.lines.join('\n'));
+        assert.equal(row.review_attempts, 2);
+        assert.equal(row.reviewer_lease_expires_at, lease);
+        assert.equal(row.failure_message, null);
+        assert.equal(requests.length, 2, 'unproven cross-owner credentials must not be probed');
+        assert.match(log.lines.join('\n'), /reviewer_reattach_startup_auth_deferred/);
+      }
+      if (scenario === 'broker failure') {
+        // The helper suppresses another broker request inside its retry window.
+        await reconcileOrphanedReviewing(octokit, options);
+        assert.deepEqual(brokerCalls, [REPO]);
+        assert.equal(readRow(db, repo).review_status, 'reviewing');
+        brokerUnavailable = false;
+        clock += 60_001;
+        await reconcileOrphanedReviewing(octokit, options);
+        assert.deepEqual(brokerCalls, [REPO, REPO, repo]);
+        assert.equal(readRow(db, repo).review_status, 'pending');
+      }
+    } finally {
+      writeFileSync(configPath, savedConfig);
+      _resetReviewerTokenRefreshClockForTest();
+    }
+  });
+}
 
 for (const scenario of ['shell seed only', 'owner installation', 'owner route refused']) {
   test(`null-PGID reattachment with ${scenario} uses the watcher repository route`, async () => {
@@ -2113,12 +2214,12 @@ for (const scenario of ['shell seed only', 'owner installation', 'owner route re
       };
     });
     const tokens = createGithubOwnerTokenSelector({
-      readHomeOwner: () => 'home-org',
+      readHomeOwner: () => REPO.split('/')[0],
       mint: options => fetchReviewerTokenFromBroker({ ...options, execFileImpl }),
     });
     if (scenario !== 'shell seed only') {
       const refresh = await refreshWatcherGithubToken({
-        env, repo: 'home-org/review-fixture', execFileImpl, force: true, log: makeLog(),
+        env, repo: REPO, execFileImpl, force: true, log: makeLog(),
       });
       assert.equal(refresh.refreshed, true);
     }
@@ -2165,7 +2266,7 @@ for (const scenario of ['shell seed only', 'owner installation', 'owner route re
       }
     }
     assert.deepEqual(brokerCalls, scenario === 'shell seed only' ? [] : [
-      ['merge-agent', 'home-org/review-fixture'], ['merge-agent', repo],
+      ['merge-agent', REPO], ['merge-agent', repo],
     ]);
   });
 }

@@ -38,3 +38,16 @@ The workflow still schedules two jobs for PR runs and four jobs for full runs.
   `npm test -- test/test-workflow-concurrency.test.mjs` passed.
 - `npm run lint` passed with zero errors. `npm run typecheck:contracts` and
   `bash demo/research-finding-walkthrough.sh` passed.
+
+Final comment-only remediation replaces the raw concurrency-expression string
+pin with offline behavioral assertions against the parsed YAML. The test-local
+harness evaluates the expression's JavaScript-compatible operators and `format`
+calls without adding a dependency. Coverage preserves the event/ref table above,
+same-group supersession, separate PR numbers, and per-run fallback keys for
+missing or null PR numbers. No workflow configuration changes are needed.
+
+- Targeted test: all 13 assertions passed. In-memory mutation checks accepted
+  whitespace rewrapping and rejected ref-based PR grouping and a removed
+  missing-number fallback.
+- Lint passed with zero errors (147 existing warnings); contract typechecking,
+  the offline research-finding demo and `git diff --check` passed.

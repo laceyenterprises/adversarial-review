@@ -68,6 +68,20 @@ test('service-only remediation policy defaults to observe and rejects invalid in
   }
 });
 
+test('service-only remediation policy falls back to the Hammer checkout data directory', t => {
+  const { root } = fixture(t);
+  const env = { HAM_ROOT_DIR: root };
+  const data = join(root, 'data');
+  mkdirSync(data);
+  writeFileSync(join(data, 'remediation-scope.json'), '{"enforced":true}');
+  assert.equal(remediationScopeEnforced(env), true);
+
+  const stateDir = join(root, 'service-state');
+  mkdirSync(stateDir);
+  writeFileSync(join(stateDir, 'remediation-scope.json'), '{"enforced":false}');
+  assert.equal(remediationScopeEnforced({ ...env, ADVERSARIAL_REVIEW_STATE_DIR: stateDir }), false);
+});
+
 test('profile overlays validate contract-only keys in both document forms', t => {
   const { root, topPath, contractPath } = fixture(t);
   writeContract(contractPath);

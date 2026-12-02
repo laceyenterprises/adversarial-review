@@ -578,6 +578,35 @@ test('unreadable history fails closed during publication and keeps current paths
   assert.throws(() => readPreviouslyObservedPaths(current), { code: 'remediation-scope-unproven' });
 });
 
+for (const useStateOverride of [false, true]) {
+  const stateSource = useStateOverride ? 'an explicit state directory' : 'the shared checkout root';
+  test(`reviewer context reads the Hammer publication observation through ${stateSource}`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'hammer-scope-context-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const identity = { repo: 'fixture/repo', prNumber: 1 };
+    const candidateHead = 'a'.repeat(40);
+    const publishedHead = 'b'.repeat(40);
+    const scopeEnv = { ADVERSARIAL_REVIEW_STATE_DIR: useStateOverride ? join(root, 'state') : undefined };
+    const recorder = new URL('../src/ama/hammer-source-publication.mjs', import.meta.url).href;
+    await execAsync(process.execPath, ['--input-type=module', '-e', `
+      import { recordHammerScopeObservation } from ${JSON.stringify(recorder)};
+      recordHammerScopeObservation(${JSON.stringify(identity)}, ${JSON.stringify(publishedHead)}, {
+        event: 'remediation-scope-observed', outsideDiff: ['unrelated.txt'], admissions: [], originalPaths: ['feature.txt'],
+      });
+    `], { env: { ...process.env, ...scopeEnv, HAM_ROOT_DIR: root } });
+
+    const context = reviewedHeadSha => buildReviewerExtraContext({
+      ...identity, rootDir: useStateOverride ? join(root, 'reviewer') : root, env: scopeEnv, reviewedHeadSha,
+      prContext: { headRefOid: publishedHead },
+      getConfigImpl: key => key === 'worker_pool.public_hygiene.identities' ? {} : [identity.repo],
+    });
+    assert.match(await context(publishedHead), /Paths changed outside the original PR diff by remediation: "unrelated\.txt"\./u);
+    const candidateContext = await context(candidateHead);
+    assert.doesNotMatch(candidateContext, /Paths changed outside the original PR diff by remediation/u);
+    assert.match(candidateContext, /Paths observed outside the PR diff on other remediation heads .*: "unrelated\.txt"\./u);
+  });
+}
+
 test('reviewer scope context bounds and hashes worker-chosen filenames after guidance', async t => {
   const root = mkdtempSync(join(tmpdir(), 'scope-context-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1124,7 +1153,7 @@ for (const shim of ['absent', 'executable', 'non-executable']) {
     }
     let push;
     const result = await publishRemediation({ ...f.publish, pushCommand: undefined,
-      env: { ...env, PATH: pathDir }, execFileImpl: async (cmd, args, opts) => {
+      env: { ...f.env, PATH: pathDir }, execFileImpl: async (cmd, args, opts) => {
         if (args.includes('push')) push = cmd;
         return execAsync(cmd, args, opts);
       } });
@@ -1283,7 +1312,7 @@ for (const scenario of ['auth', 'push-401-after-shim-retry', 'push-403', 'broker
     let refusalCode = 'remediation-publication-auth-rejected';
     let pushCommand = 'git';
     let requests = 0;
-    const cliEnv = { ...env, GIT_TERMINAL_PROMPT: '0', NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1' };
+    const cliEnv = { ...f.env, GIT_TERMINAL_PROMPT: '0', NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1' };
     const syntheticToken = `ghs_${'synthetic'.repeat(5)}`;
     const syntheticPassword = 'sample%3Apassword';
     const syntheticRemote = new URL('https://example.invalid/repo.git');
@@ -1327,9 +1356,9 @@ for (const scenario of ['auth', 'push-401-after-shim-retry', 'push-403', 'broker
     } else {
       const fixtureBin = join(rootDir, 'fixture-bin');
       mkdirSync(fixtureBin);
-      cliEnv.FIXTURE_BASE_GIT = execFileSync('sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).trim();
+      cliEnv.FIXTURE_BASE_GIT = execFileSync('sh', ['-c', 'command -v git'], { env: cliEnv, encoding: 'utf8' }).trim();
       cliEnv.FIXTURE_FETCH_COUNT = join(rootDir, 'fetch-count');
-      cliEnv.PATH = `${fixtureBin}:${env.PATH}`;
+      cliEnv.PATH = `${fixtureBin}:${cliEnv.PATH}`;
       writeFileSync(join(fixtureBin, 'git'), '#!/bin/sh\n'
         + 'for arg do\n'
         + '  if [ "$arg" = fetch ]; then\n'
@@ -1542,7 +1571,7 @@ test('REMEDBRANCH-01: a branchless publisher resolves the fake PR head and publi
   let reads = 0;
   const org = JSON.parse(readFileSync(new URL('../config.json', import.meta.url))).org;
   const result = await publishRemediation({ ...f.publish, branch: null, repo: `${org}/branchless-fixture`, prNumber: 42,
-    env: { ...env, GH_TOKEN: 'fixture-branch-reader', GITHUB_TOKEN: 'fixture-branch-reader' },
+    env: { ...f.env, GH_TOKEN: 'fixture-branch-reader', GITHUB_TOKEN: 'fixture-branch-reader' },
     execFileImpl: async (command, args, options) => {
       if (command === 'gh') {
         reads++;

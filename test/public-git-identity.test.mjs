@@ -146,11 +146,33 @@ test('public Git replay rewrites both author and committer before publication', 
   assert.equal(await proveQueueRebase(replay), null);
   assert.ok(await proveQueueRebase({ ...replay, publicIdentity: bot }));
   const proofScript = fileURLToPath(new URL('../bin/hammer-conflict-primary.mjs', import.meta.url));
+  const args = [proofScript, previousHead, previousHead, base, JSON.stringify(bot)];
+  assert.throws(() => execFileSync(process.execPath, args, { cwd, encoding: 'utf8', stdio: 'pipe' }),
+    { status: 1 });
+});
+
+test('public Hammer replay preserves an allowlisted builder and requires the configured publisher', async t => {
+  const { cwd, git, commit } = workspace(t);
+  const builder = { name: 'Fixture Builder', email: '456+builder[bot]@users.noreply.github.com' };
+  const getIdentities = (key, fallback) => key === 'worker_pool.public_hygiene.identities'
+    ? { 'remediator-codex': builder, 'merge-agent': bot }
+    : get(key, fallback);
+  const fork = commit('fork', raw);
+  const previousHead = commit('topic', builder);
+  git(['checkout', '--detach', fork]);
+  const base = commit('main', raw);
+  git(['rebase', '--onto', base, fork, previousHead]);
+  const head = git(['rev-parse', 'HEAD']).trim();
+  assert.equal(git(['show', '-s', '--format=%an <%ae>%n%cn <%ce>']).trim(),
+    `${builder.name} <${builder.email}>\n${bot.name} <${bot.email}>`);
+  await assertPublicPushIdentity({ repo, head, previousHead, base, get: getIdentities, git });
+  await assert.rejects(assertPublicPushIdentity({ repo, head, previousHead, base, get, git }),
+    { code: 'public-identity-refused' });
+  const proofScript = fileURLToPath(new URL('../bin/hammer-conflict-primary.mjs', import.meta.url));
   const args = [proofScript, previousHead, previousHead, base];
   const run = identity => execFileSync(process.execPath, [...args, JSON.stringify(identity)], { cwd, encoding: 'utf8', stdio: 'pipe' });
   assert.equal(JSON.parse(run(bot)).proof, 'conflict-primary-preserved');
-  assert.throws(() => run(null), { status: 1 });
-  assert.throws(() => run(raw), { status: 75 });
+  assert.throws(() => run(builder), { status: 75 });
 });
 
 test('public remediation overrides the legacy worker identity', () => {

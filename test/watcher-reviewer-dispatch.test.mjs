@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createReviewerDispatchDrain } from '../src/watcher-reviewer-dispatch.mjs';
 import { createReviewerAdmissionQueue } from '../src/watcher-reviewer-admission.mjs';
 import { createDetachedReviewerDispatchTracker } from '../src/watcher-reviewer-pool.mjs';
+import { createDurableReviewerCandidate } from '../src/watcher-reviewer-refill.mjs';
+import { resolveGeminiCredentialConcurrencyForDispatchCandidates } from '../src/reviewer-runtime-support.mjs';
 
 const quiet = { log() {}, warn() {}, error() {} };
 function candidate(prNumber, run = async () => {}) {
@@ -20,6 +22,149 @@ function options(candidates, extra = {}) {
     ...extra,
   };
 }
+
+test('two ready Gemini seats admit queued work while durable refill preflights are incomplete', async () => {
+  let finishPreflight;
+  const preflight = new Promise(resolve => { finishPreflight = resolve; });
+  const preparing = [], starts = [], delays = [];
+  const runtime = { describe: () => ({ capabilities: { agyReviewerIdentity: true } }) };
+  const queue = [101, 102].map(prNumber => createDurableReviewerCandidate({
+    repo: 'example/review-fixture', pr_number: prNumber, reviewer: 'gemini', revision_ref: 'fixture-head',
+  }, {
+    context: { domainReviewerRuntimeAdapter: runtime, hasPriorPostedReview: () => false },
+    subjectAdapter: { async fetchState() { return { headSha: 'fixture-head', labels: [] }; } },
+    async processSubject(_entry, context) {
+      context.enqueueReviewerDispatchCandidate({
+        reviewerModel: 'gemini', reviewerRuntimeAdapter: runtime,
+        async prepareAdmission() { preparing.push(prNumber); await preflight; },
+        async run() { await preflight; starts.push(prNumber); },
+      });
+    },
+    enqueue(prepared) {
+      queue.splice(queue.findIndex(entry => entry.prNumber === prNumber), 1, {
+        ...prepared, repoPath: 'example/review-fixture', prNumber,
+      });
+    },
+  }));
+  const tracker = createDetachedReviewerDispatchTracker({ loadPersistedSpawnRecords: () => [], logger: quiet });
+  const identities = {
+    plan: () => ({ multi: true }),
+    refreshReadiness: async () => 2,
+    projection: () => ({ capacity: 2, active: 0, free: 2 }),
+  };
+  const drain = createReviewerDispatchDrain(options(queue, {
+    detachedReviewerDispatchTracker: tracker,
+    resolveGeminiCredentialConcurrencyForDispatchCandidates: candidates =>
+      resolveGeminiCredentialConcurrencyForDispatchCandidates(candidates, {
+        identityPool: identities, fetchCredentialConcurrency: async () => assert.fail('identity-backed route'), logger: quiet,
+      }),
+    capacityFreedRetryDelay: async ms => { delays.push(ms); },
+  }));
+  try {
+    await drain('startup durable pending');
+    assert.deepEqual(tracker.liveSpawnEntries(), []);
+    queue.push(...[201, 202, 203, 204, 205].map(pr => ({
+      ...candidate(pr, async () => { starts.push(pr); }), reviewerRuntimeAdapter: runtime,
+    })));
+    const result = await drain('capacity-freed');
+    assert.ok(result.dispatched > 0, JSON.stringify({
+      dispatched: result.dispatched, maxObservedConcurrency: result.maxObservedConcurrency,
+      deferred: result.deferredReasonSummary, chargedGemini: tracker.activeCounts().get('gemini'),
+    }));
+    assert.deepEqual(preparing, [101, 102]);
+    assert.deepEqual(starts.slice(0, 2), [201, 202]);
+    assert.equal(tracker.activeCounts().get('gemini') || 0, 0);
+    assert.deepEqual(delays, []);
+  } finally {
+    finishPreflight();
+  }
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+for (const owner of ['registered', 'detached', 'persisted-unknown']) {
+  test(`Gemini admission preserves capacity reserved by a ${owner} owner`, async () => {
+    const record = { reviewerModel: 'gemini', spawnToken: 'fixture-owner', repo: 'example/review-fixture',
+      pr: 101, spawnedAt: new Date().toISOString() };
+    let gone = false, admitted = false;
+    const activeReviewerSpawns = owner === 'registered' ? new Map([[record.spawnToken, record]]) : new Map();
+    const tracker = createDetachedReviewerDispatchTracker({
+      activeReviewerSpawns,
+      loadPersistedSpawnRecords: () => owner === 'persisted-unknown' ? [record] : [],
+      isPersistedSpawnLive: () => {
+        if (gone) return false;
+        throw new Error('process identity unavailable');
+      },
+      logger: quiet,
+    });
+    let settle;
+    if (owner === 'detached') tracker.track({
+      candidate: candidate(101), promise: new Promise(resolve => { settle = resolve; }),
+    });
+    const drain = createReviewerDispatchDrain(options([candidate(201, () => { admitted = true; })], {
+      detachedReviewerDispatchTracker: tracker,
+    }));
+    try {
+      const result = await drain('poll');
+      assert.equal(admitted, false);
+      const [{ reason, geminiCapacity }] = result.deferredReasons;
+      assert.equal(reason, 'gemini-credential-concurrency-saturated');
+      assert.deepEqual(geminiCapacity, { requiredSeats: 1, limit: 1, occupiedSeats: 1, waveSeats: 0,
+        registeredSeats: Number(owner === 'registered'), detachedSeats: Number(owner === 'detached'),
+        persistedSeats: Number(owner === 'persisted-unknown') });
+      gone = true;
+      activeReviewerSpawns.clear();
+      settle?.();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal((await drain('capacity-freed')).dispatched, 1);
+      assert.equal(admitted, true);
+    } finally {
+      settle?.();
+    }
+  });
+}
+
+test('a panel larger than the Gemini pool defers without retrying or blocking a fitting candidate', async () => {
+  const delays = [];
+  const panel = { ...candidate(101, () => assert.fail('oversized panel')), pipelineGeminiSeats: 3 };
+  const queue = [panel];
+  const drain = createReviewerDispatchDrain(options(queue, {
+    resolveGeminiCredentialConcurrencyForDispatchCandidates: async () => 2,
+    capacityFreedRetryDelay: async ms => { delays.push(ms); },
+  }));
+  const refused = await drain('capacity-freed');
+  assert.equal(refused.deferredReasons[0].reason, 'gemini-panel-demand-exceeds-capacity');
+  assert.equal(refused.deferredReasons[0].geminiCapacity.requiredSeats, 3);
+  assert.deepEqual(delays, []);
+  queue.push(candidate(102));
+  assert.equal((await drain('capacity-freed')).dispatched, 1);
+  assert.deepEqual(queue, [panel]);
+});
+
+test('a warmed durable candidate is admitted using its rediscovered panel demand', async () => {
+  const wake = [];
+  const admission = createReviewerAdmissionQueue({ schedule: callback => wake.push(callback), logger: quiet });
+  const panel = { ...candidate(101, () => assert.fail('oversized panel')), reviewerModel: 'claude', pipelineGeminiSeats: 3 };
+  const durable = createDurableReviewerCandidate({
+    repo: panel.repoPath, pr_number: panel.prNumber, reviewer: 'gemini', revision_ref: 'fixture-head',
+  }, {
+    context: { hasPriorPostedReview: () => false },
+    subjectAdapter: { async fetchState() { return { headSha: 'fixture-head', labels: [] }; } },
+    async processSubject(_entry, context) { context.enqueueReviewerDispatchCandidate(panel); },
+    enqueue: admission.enqueue,
+  });
+  admission.enqueue(durable);
+  admission.setDrain(createReviewerDispatchDrain(options(admission.candidates, {
+    resolveGeminiCredentialConcurrencyForDispatchCandidates: async () => 2,
+  })));
+  await admission.drain('startup durable pending');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(admission.candidates, [panel]);
+  assert.equal(wake.length, 1, 'preflight completion signals one fresh admission wave');
+  const result = await admission.drain('capacity-freed');
+  const [{ reason, geminiCapacity }] = result.deferredReasons;
+  assert.equal(reason, 'gemini-panel-demand-exceeds-capacity');
+  assert.deepEqual([geminiCapacity.requiredSeats, geminiCapacity.limit], [3, 2]);
+});
 
 for (const [label, result] of [
   ['undefined', undefined],

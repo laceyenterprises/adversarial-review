@@ -665,6 +665,7 @@ function logReviewerDispatchDeferred(candidate, {
   logger = console,
   reason = 'not-started',
   nowMs = Date.now(),
+  geminiCapacity = null,
 } = {}) {
   const waitMs = reviewerDispatchWaitMs(candidate, nowMs);
   const waitText = waitMs === null ? 'unknown' : String(Math.round(waitMs));
@@ -672,7 +673,8 @@ function logReviewerDispatchDeferred(candidate, {
     `[watcher] reviewer dispatch DEFERRED for ` +
       `${candidate?.repoPath || 'unknown'}#${candidate?.prNumber || 'unknown'}: ` +
       `reason=${reason} reviewer=${candidate?.reviewerModel || 'unknown'} ` +
-      `pass_kind=${reviewerDispatchPassKind(candidate)} wait_ms=${waitText}`
+      `pass_kind=${reviewerDispatchPassKind(candidate)} wait_ms=${waitText}` +
+      (geminiCapacity ? ` gemini_capacity=${JSON.stringify(geminiCapacity)}` : '')
   );
 }
 
@@ -945,12 +947,14 @@ function createDetachedReviewerDispatchTracker({
     return live;
   }
 
-  // Pipeline Gemini reservations this watcher does not hold in memory: spawn
+  // Gemini reservations this watcher does not hold in memory: spawn
   // records a previous watcher persisted for a stage that still runs. The
   // reviewer child outlives the watcher, and while it runs its PR's Gemini
   // panel stays reserved, whatever model the stage itself runs. Records past
   // the reviewer timeout, or whose process is gone, reserve nothing. A PR this
-  // watcher already tracks is reserved by that entry. Returns seats by PR key.
+  // watcher already tracks is reserved by that entry. A standalone Gemini
+  // process also reserves a seat when its adopted lease cannot be confirmed.
+  // Returns seats by PR key.
   function holdsAgyIdentityLease(record) {
     if (typeof persistedSpawnHoldsAgyIdentityLease !== 'function') return false;
     try {
@@ -973,7 +977,7 @@ function createDetachedReviewerDispatchTracker({
     const reservations = new Map();
     const actualSeats = new Map();
     for (const record of Array.isArray(loaded) ? loaded : Object.values(loaded)) {
-      const seats = Math.max(0, Number.parseInt(record?.pipelineGeminiSeats, 10) || 0);
+      const seats = reviewerDispatchCandidateGeminiSeats(record);
       if (seats === 0 || activeReviewerSpawns?.has?.(record?.spawnToken)) continue;
       const key = reviewerDispatchPrKey({ repo: record?.repo, prNumber: record?.pr });
       if (!key || skipPrKeys.has(key)) continue;
@@ -1030,9 +1034,10 @@ function createDetachedReviewerDispatchTracker({
         }
       });
     },
-    activeCounts() {
+    activeCounts({ onGeminiCounts } = {}) {
       const liveDetached = pruneAndList();
       const counts = countActiveReviewerSpawnsByModel(activeReviewerSpawns);
+      const registeredSeats = counts.get('gemini') || 0;
       const registeredPrKeys = new Set();
       for (const record of activeReviewerSpawns?.values?.() || []) {
         const key = reviewerDispatchPrKey({ repo: record?.repo, prNumber: record?.pr });
@@ -1061,9 +1066,13 @@ function createDetachedReviewerDispatchTracker({
         const key = reviewerDispatchPrKey({ repo: record?.repo, prNumber: record?.prNumber });
         if (key) trackedPrKeys.add(key);
       }
+      const detachedSeats = (counts.get('gemini') || 0) - registeredSeats;
+      let persistedSeats = 0;
       for (const seats of persistedReservations(trackedPrKeys).values()) {
-        if (seats > 0) counts.set('gemini', (counts.get('gemini') || 0) + seats);
+        persistedSeats += seats;
       }
+      if (persistedSeats > 0) counts.set('gemini', (counts.get('gemini') || 0) + persistedSeats);
+      onGeminiCounts?.({ registeredSeats, detachedSeats, persistedSeats });
       return counts;
     },
     liveEntries() {
@@ -1155,6 +1164,7 @@ async function runBoundedReviewerDispatchQueue(candidates, {
   availableCredentials = null,
   geminiCredentialConcurrency = null,
   activeReviewerCounts = null,
+  geminiReservationCounts = null,
   laneState = null,
   usePersistentReviewerLaneState = false,
   maxThrownFailures = 1,
@@ -1224,12 +1234,26 @@ async function runBoundedReviewerDispatchQueue(candidates, {
   let attempted = 0;
   let dispatched = 0;
   let activeGemini = activeReviewerCountForModel(activeReviewerCounts, 'gemini');
+  const initiallyActiveGemini = activeGemini;
   const initiallyActive = activeReviewerCount(activeReviewerCounts, '__total__');
   const initiallyActiveRereviews = activeReviewerCount(activeReviewerCounts, '__lane:rereview');
   let initialWaveClosed = false;
   let singleWaveDeadlineMs = null;
 
   const isGeminiCandidate = reviewerDispatchCandidateUsesGemini;
+  const geminiDeferral = candidate => {
+    const requiredSeats = reviewerDispatchCandidateGeminiSeats(candidate);
+    if (!requiredSeats) return null;
+    const limit = geminiLimitForCandidate(candidate);
+    if (activeGemini + requiredSeats <= limit) return null;
+    return {
+      reason: limit === 0 ? 'gemini-credential-concurrency-zero'
+        : requiredSeats > limit ? 'gemini-panel-demand-exceeds-capacity'
+          : 'gemini-credential-concurrency-saturated',
+      geminiCapacity: { requiredSeats, limit, occupiedSeats: activeGemini,
+        waveSeats: activeGemini - initiallyActiveGemini, ...geminiReservationCounts },
+    };
+  };
 
   const dispatchWasSkipped = (result) =>
     result && typeof result === 'object' && result.dispatched === false;
@@ -1321,9 +1345,9 @@ async function runBoundedReviewerDispatchQueue(candidates, {
   // candidates, the gemini in-flight cap is not yet reached. A capped gemini
   // head does NOT block codex/claude candidates behind it (no head-of-line
   // stall on reviewers that don't touch the gemini pool).
-  const recordDeferredReason = (entry, reason) => {
-    if (!entry || entry.started || entry.deferredReason) return;
-    entry.deferredReason = reason;
+  const recordDeferredReason = (entry, reason, geminiCapacity = null) => {
+    if (entry.started || entry.deferral) return;
+    entry.deferral = { reason, geminiCapacity };
   };
 
   const nextStartableEntry = () => {
@@ -1370,18 +1394,14 @@ async function runBoundedReviewerDispatchQueue(candidates, {
       // Refusals can refund a spill slot before the next candidate gets here.
       if (typeof entry.candidate.prepareForReviewWait === 'function'
         && !waitPrepared.has(entry.candidate)) return entry;
-      if (isGeminiCandidate(entry.candidate) && activeGemini + reviewerDispatchCandidateGeminiSeats(entry.candidate) > geminiLimitForCandidate(entry.candidate)) {
+      const credentialDeferral = geminiDeferral(entry.candidate);
+      if (credentialDeferral) {
         // Use actual admission order and occupied seats, including pipelines.
         // Returning to the selector after the async hook preserves lane fairness
         // and rechecks capacity if another reviewer completed during the probe.
         if (typeof entry.candidate.prepareForGeminiSaturation === 'function'
           && !saturationPrepared.has(entry.candidate)) return entry;
-        recordDeferredReason(
-          entry,
-          geminiLimitForCandidate(entry.candidate) < 1
-            ? 'gemini-credential-concurrency-zero'
-            : 'gemini-credential-concurrency-saturated'
-        );
+        recordDeferredReason(entry, credentialDeferral.reason, credentialDeferral.geminiCapacity);
         continue;
       }
       return entry;
@@ -1391,13 +1411,6 @@ async function runBoundedReviewerDispatchQueue(candidates, {
 
   const hasUnstarted = () => pending.some((entry) => !entry.started);
   const deferReasonFor = (candidate) => {
-    const candidateGeminiLimit = geminiLimitForCandidate(candidate);
-    if (isGeminiCandidate(candidate) && candidateGeminiLimit < 1) {
-      return 'gemini-credential-concurrency-zero';
-    }
-    if (isGeminiCandidate(candidate) && activeGemini + reviewerDispatchCandidateGeminiSeats(candidate) > candidateGeminiLimit) {
-      return 'gemini-credential-concurrency-saturated';
-    }
     if (initialWaveClosed) return 'single-wave-deferred';
     if (initiallyActive + active.size >= concurrencyLimit) return 'reviewer-pool-saturated';
     if (
@@ -1568,17 +1581,22 @@ async function runBoundedReviewerDispatchQueue(candidates, {
   })
     .filter((entry) => !entry.started);
   const resolvedNowMs = Date.now();
-  const deferredReasons = deferredEntries.map((entry) => ({
-    repoPath: entry.candidate?.repoPath || null,
-    prNumber: entry.candidate?.prNumber || null,
-    reviewerModel: entry.candidate?.reviewerModel || null,
-    passKind: reviewerDispatchPassKind(entry.candidate),
-    reason: entry.deferredReason || deferReasonFor(entry.candidate),
-  }));
+  const deferredReasons = deferredEntries.map((entry) => {
+    const deferral = entry.deferral || geminiDeferral(entry.candidate) || { reason: deferReasonFor(entry.candidate) };
+    return {
+      repoPath: entry.candidate?.repoPath || null,
+      prNumber: entry.candidate?.prNumber || null,
+      reviewerModel: entry.candidate?.reviewerModel || null,
+      passKind: reviewerDispatchPassKind(entry.candidate),
+      reason: deferral.reason,
+      ...(deferral.geminiCapacity ? { geminiCapacity: deferral.geminiCapacity } : {}),
+    };
+  });
   for (let index = 0; index < deferredEntries.length; index += 1) {
     logReviewerDispatchDeferred(deferredEntries[index].candidate, {
       logger,
       reason: deferredReasons[index].reason,
+      geminiCapacity: deferredReasons[index].geminiCapacity,
       nowMs: resolvedNowMs,
     });
   }

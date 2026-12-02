@@ -783,6 +783,14 @@ at completion. Without admission splitting, the completed review result (or
 pipeline rollup delivery receipt) supplies the durable timestamp for the
 `post_to_spawn_ms` handoff metric.
 
+Durable candidates that demand Gemini seats resolve their live route and warm
+preflight before entering the launch wave. Preparation is bounded by the
+configured pool width and holds no seat. The actual candidate replaces its
+durable placeholder in FIFO position when ready, unless discovery has already
+replaced that snapshot. Admission uses the prepared candidate's actual model,
+runtime and panel demand and still runs its normal pre-claim checks. Completion
+signals the retained admission queue.
+
 At startup, refill contexts remain empty until the first poll refreshes the
 repository scope and registers each repo/domain's policy, runtime and subject
 adapter. After lifecycle synchronization, reviewer-session reconciliation,
@@ -816,8 +824,13 @@ Gemini credential saturation, it retries up to three times, two seconds apart,
 only while no live Gemini reviewer or pipeline reservation is observed. Each
 retry re-probes capacity through the same guarded drain and logs
 `capacity-freed drain retried: attempt=<n>`. Persistent saturation falls back
-to polling; a live reviewer, unavailable credentials, or other deferral does
-not trigger this retry.
+to polling. A live reviewer, unavailable credentials, or a panel larger than
+the available credential pool does not trigger this retry. A standalone
+Gemini process inherited from an earlier watcher reserves a seat while it may
+still be live and its adopted identity lease cannot be established. Gemini
+deferrals log required seats, the credential limit and the contributions
+from registered spawns, detached reservations, persisted reservations and
+the current wave.
 
 Declared-pool account holds release the session claim without a review attempt
 charge, log repo/PR/reason, and engage the existing bounded per-PR cascade backoff

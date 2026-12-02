@@ -1,6 +1,7 @@
 import { withAdmissionReadCache } from './watcher-admission-read-cache.mjs';
+import { reviewerCredentialKey } from './claude-account-routing.mjs';
 import { prepareQueueDepthSpillover, reviewWaitPressure } from './review-queue-depth.mjs';
-import { compareReviewerDispatchCandidates, reviewerDispatchCandidateUsesGemini, reviewerSafetyPassKind, runBoundedReviewerDispatchQueue } from './watcher-reviewer-pool.mjs';
+import { compareReviewerDispatchCandidates, reviewerDispatchCandidateUsesGemini, reviewerSafetyPassKind, runBoundedReviewerDispatchQueue, sortReviewerDispatchCandidates } from './watcher-reviewer-pool.mjs';
 
 // Both poll and settlement admissions call this drain under the same mutex.
 // Keep capacity, ordering and reservation settlement in one implementation.
@@ -14,6 +15,35 @@ export function createReviewerDispatchDrain({
   runQueue = runBoundedReviewerDispatchQueue,
   capacityFreedRetryDelay = ms => new Promise(resolve => setTimeout(resolve, ms)),
 }) {
+  const preparing = new Set();
+  const prepared = new WeakSet();
+
+  // Warm durable candidates independently of the launch wave. A pending
+  // GitHub read never claims a reviewer seat or holds the admission mutex.
+  function startPreparations(candidates) {
+    for (const candidate of sortReviewerDispatchCandidates(candidates)) {
+      if (preparing.size >= reviewerPoolConfig.maxConcurrent) break;
+      if (preparing.has(candidate)) continue;
+      preparing.add(candidate);
+      void Promise.resolve().then(() => candidate.prepareForDispatch())
+        .then(() => {
+          if (reviewerDispatchCandidates.includes(candidate)) candidate.promotePreparation();
+          else candidate.discardPreparation();
+        })
+        .catch(error => {
+          candidate.discardPreparation();
+          logger.warn?.(`[watcher] reviewer refill preflight failed for ${candidate.repoPath}#${candidate.prNumber}: ${error?.message || error}`);
+        })
+        .finally(() => {
+          preparing.delete(candidate);
+          prepared.add(candidate);
+          candidate.onAdmissionReady?.();
+        }).catch(error => {
+          logger.error?.(`[watcher] reviewer refill preflight handoff failed: ${error?.message || error}`);
+        });
+    }
+  }
+
   const drainOnce = async (reason) => {
     if (readWatcherDrainState().active || !reviewerPoolConfig.enabled || reviewerDispatchCandidates.length === 0) {
       return { dispatched: 0, maxObservedConcurrency: 0 };
@@ -36,15 +66,25 @@ export function createReviewerDispatchDrain({
       `[watcher] Draining ${candidates.length} reviewer dispatch candidate(s) before ${reason}`
     );
     try {
+      const eligible = candidates.filter(candidate => !candidate.admissionBlocked?.());
+      const awaitingPreparation = eligible.filter(candidate => candidate.prepareForDispatch && !prepared.has(candidate));
+      startPreparations(awaitingPreparation);
+      const waiting = new Set(awaitingPreparation);
+      for (const candidate of waiting) deferredReasons.set(candidate, 'reviewer-refill-preflight-pending');
+      const ready = eligible.filter(candidate => !waiting.has(candidate));
       // Unknown broker capacity uses the pool's conservative single-Gemini cap.
       const geminiCredentialConcurrency =
-        await resolveGeminiCredentialConcurrencyForDispatchCandidates(candidates);
-      const eligible = candidates.filter(candidate => !candidate.admissionBlocked?.());
-      const orderedCandidates = await prepareSpillover(eligible, { controller: firstPassSpilloverController, compareCandidates: compareReviewerDispatchCandidates, logger });
+        await resolveGeminiCredentialConcurrencyForDispatchCandidates(ready);
+      const orderedCandidates = await prepareSpillover(ready, { controller: firstPassSpilloverController, compareCandidates: compareReviewerDispatchCandidates, logger });
+      let geminiReservationCounts;
+      const activeReviewerCounts = detachedReviewerDispatchTracker.activeCounts({
+        onGeminiCounts: counts => { geminiReservationCounts = counts; },
+      });
       const drainResult = await runQueue(orderedCandidates, {
         maxConcurrent: reviewerPoolConfig.maxConcurrent,
         geminiCredentialConcurrency,
-        activeReviewerCounts: detachedReviewerDispatchTracker.activeCounts(),
+        activeReviewerCounts,
+        geminiReservationCounts,
         usePersistentReviewerLaneState: true,
         singleWave: true,
         singleWaveSettleGraceMs,
@@ -69,8 +109,10 @@ export function createReviewerDispatchDrain({
       drainCompleted = true;
       // Prepare the next bounded wave while the current reviewers use their
       // seats. This continuation owns no reviewer capacity and is observed.
-      void Promise.allSettled(reviewerDispatchCandidates.filter(candidate => !candidate.admissionBlocked?.()).slice(0, reviewerPoolConfig.maxConcurrent)
+      void Promise.allSettled(reviewerDispatchCandidates.filter(candidate => !candidate.admissionBlocked?.()
+        && (!candidate.prepareForDispatch || prepared.has(candidate))).slice(0, reviewerPoolConfig.maxConcurrent)
         .map(candidate => candidate.prepareAdmission?.()));
+      if (waiting.size) logger.log(`[watcher] reviewer refill preflight pending: waiting=${waiting.size} preparing=${preparing.size}`);
       if (drainResult.deferred > 0) {
         logger.log(
           `[watcher] reviewer dispatch drain yielded after one launch wave: ` +
@@ -102,7 +144,7 @@ export function createReviewerDispatchDrain({
             + `admission=${JSON.stringify(reason)} pass_kind=${passKind} `
             + `wait_seconds=${pressure.waitSeconds} decision=${decision} reviewer=${candidate.reviewerModel} `
             + `reason=${candidate.spillDecisionReason || decision} `
-            + `claude_account=${account?.provider === 'claude-code-corp' ? 'corporate'
+            + `claude_account=${reviewerCredentialKey('claude', account?.provider) !== 'claude' ? 'corporate'
               : candidate.reviewerModel === 'claude' ? 'primary' : 'none'}`);
         }
         if (!startedCandidates.has(candidate)) {

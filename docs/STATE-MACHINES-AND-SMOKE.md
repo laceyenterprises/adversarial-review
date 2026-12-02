@@ -1651,6 +1651,10 @@ the consumer, closer dispatcher, handoff and daemon merge functions are real.
 The existing claim-loop suite continues to verify `pollOnce` admission itself,
 including startup refill after lifecycle/session recovery, refusal during drain
 mode, and admission on the first poll after drain clears.
+The reviewer dispatch fixtures cover durable Gemini refill preflight without a
+seat reservation and check that live or unresolved spawn ownership retains
+capacity. The same fixtures exercise admission using the prepared panel's
+full demand.
 
 The posted-review scheduler prioritizes settled current-head reviews with green
 CI, preserves budget-deferred order, and runs up to four handlers concurrently.

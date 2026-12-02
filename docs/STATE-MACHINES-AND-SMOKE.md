@@ -1654,7 +1654,8 @@ mode, and admission on the first poll after drain clears.
 The reviewer dispatch fixtures cover durable Gemini refill preflight without a
 seat reservation and check that live or unresolved spawn ownership retains
 capacity. The same fixtures exercise admission using the prepared panel's
-full demand.
+full demand, recovery from a transient preflight error alongside ready work,
+and retirement of refused placeholders while Gemini capacity is occupied.
 
 The posted-review scheduler prioritizes settled current-head reviews with green
 CI, preserves budget-deferred order, and runs up to four handlers concurrently.

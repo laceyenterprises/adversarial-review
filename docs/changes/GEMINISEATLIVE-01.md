@@ -3,6 +3,8 @@
 Warm durable Gemini candidates before reserving a reviewer seat. Once ready,
 the candidate enters the guarded launch wave with its resolved model, runtime
 and panel demand. Existing live or unresolved owners retain their reservations.
+Failed preflights clear cached preparation for a later drain. Refused
+preflights settle and leave the queue before seat admission.
 
 ## Interface changes
 
@@ -16,7 +18,9 @@ The offline dispatch fixture reproduced five saturation deferrals with two
 free identities and two incomplete durable preflights. With preflight outside
 the launch wave, queued reviewers start while those preflights are still
 pending. Additional fixtures exercise oversized panels and release after
-registered, detached or unresolved persisted owners settle.
+registered, detached or unresolved persisted owners settle. The remediation
+fixtures exercise retry after a transient preflight error following a head
+rebind and retirement of both preflight refusal outcomes during saturation.
 
 Run the regression through `npm test -- test/watcher-reviewer-dispatch.test.mjs`
 and the native claim-loop fixture through

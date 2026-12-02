@@ -789,7 +789,10 @@ configured pool width and holds no seat. The actual candidate replaces its
 durable placeholder in FIFO position when ready, unless discovery has already
 replaced that snapshot. Admission uses the prepared candidate's actual model,
 runtime and panel demand and still runs its normal pre-claim checks. Completion
-signals the retained admission queue.
+signals the retained admission queue. A preflight error clears cached
+preparation and leaves the placeholder for a later drain without scheduling an
+immediate retry. A preflight refusal logs its reason, settles the matching
+durable snapshot and removes the placeholder before seat admission.
 
 At startup, refill contexts remain empty until the first poll refreshes the
 repository scope and registers each repo/domain's policy, runtime and subject

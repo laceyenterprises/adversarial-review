@@ -20,15 +20,29 @@ export function createReviewerDispatchDrain({
 
   // Warm durable candidates independently of the launch wave. A pending
   // GitHub read never claims a reviewer seat or holds the admission mutex.
-  function startPreparations(candidates) {
+  function startPreparations(candidates, reason) {
     for (const candidate of sortReviewerDispatchCandidates(candidates)) {
       if (preparing.size >= reviewerPoolConfig.maxConcurrent) break;
       if (preparing.has(candidate)) continue;
       preparing.add(candidate);
       void Promise.resolve().then(() => candidate.prepareForDispatch())
-        .then(() => {
-          if (reviewerDispatchCandidates.includes(candidate)) candidate.promotePreparation();
-          else candidate.discardPreparation();
+        .then(result => {
+          const index = reviewerDispatchCandidates.indexOf(candidate);
+          if (index < 0) {
+            candidate.discardPreparation();
+            return;
+          }
+          if (result.refusal) {
+            candidate.settlePreflightRefusal();
+            reviewerDispatchCandidates.splice(index, 1);
+            logger.log?.(`[watcher] review-wait-decision repo=${candidate.repoPath} pr=${candidate.prNumber} `
+              + `admission=${JSON.stringify(reason)} pass_kind=${reviewerSafetyPassKind(candidate)} `
+              + `decision=${result.refusal} reviewer=${candidate.reviewerModel} reason=${result.refusal}`);
+          } else {
+            candidate.promotePreparation();
+            prepared.add(candidate);
+          }
+          candidate.onAdmissionReady?.();
         })
         .catch(error => {
           candidate.discardPreparation();
@@ -36,8 +50,6 @@ export function createReviewerDispatchDrain({
         })
         .finally(() => {
           preparing.delete(candidate);
-          prepared.add(candidate);
-          candidate.onAdmissionReady?.();
         }).catch(error => {
           logger.error?.(`[watcher] reviewer refill preflight handoff failed: ${error?.message || error}`);
         });
@@ -68,7 +80,7 @@ export function createReviewerDispatchDrain({
     try {
       const eligible = candidates.filter(candidate => !candidate.admissionBlocked?.());
       const awaitingPreparation = eligible.filter(candidate => candidate.prepareForDispatch && !prepared.has(candidate));
-      startPreparations(awaitingPreparation);
+      startPreparations(awaitingPreparation, reason);
       const waiting = new Set(awaitingPreparation);
       for (const candidate of waiting) deferredReasons.set(candidate, 'reviewer-refill-preflight-pending');
       const ready = eligible.filter(candidate => !waiting.has(candidate));

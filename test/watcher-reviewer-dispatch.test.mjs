@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { ensureReviewStateSchema } from '../src/review-state.mjs';
 import { createReviewerDispatchDrain } from '../src/watcher-reviewer-dispatch.mjs';
 import { createReviewerAdmissionQueue } from '../src/watcher-reviewer-admission.mjs';
 import { createDetachedReviewerDispatchTracker } from '../src/watcher-reviewer-pool.mjs';
-import { createDurableReviewerCandidate } from '../src/watcher-reviewer-refill.mjs';
+import { attachDurableReviewerRefill, createDurableReviewerCandidate } from '../src/watcher-reviewer-refill.mjs';
 import { resolveGeminiCredentialConcurrencyForDispatchCandidates } from '../src/reviewer-runtime-support.mjs';
 
 const quiet = { log() {}, warn() {}, error() {} };
@@ -165,6 +167,100 @@ test('a warmed durable candidate is admitted using its rediscovered panel demand
   assert.equal(reason, 'gemini-panel-demand-exceeds-capacity');
   assert.deepEqual([geminiCapacity.requiredSeats, geminiCapacity.limit], [3, 2]);
 });
+
+test('a rejected durable preflight retries outside the launch wave and preserves ready admissions', async () => {
+  const wake = [], warnings = [], reads = [], refunds = [], starts = [];
+  const logger = { ...quiet, warn: line => warnings.push(line) };
+  const admission = createReviewerAdmissionQueue({ schedule: callback => wake.push(callback), logger });
+  let revision = 'original-head';
+  const durable = createDurableReviewerCandidate({
+    repo: candidate(101).repoPath, pr_number: 101, reviewer: 'gemini', revision_ref: revision,
+  }, {
+    context: { hasPriorPostedReview: () => false },
+    subjectAdapter: { async fetchState({ revisionRef }) {
+      reads.push(revisionRef);
+      return { headSha: 'rebased-head', labels: [] };
+    } },
+    rebindHead(row, head) {
+      assert.equal(row.revision_ref, revision);
+      revision = head;
+      return true;
+    },
+    async processSubject(_entry, context) {
+      context.enqueueReviewerDispatchCandidate({
+        ...candidate(101, async () => { starts.push(101); }),
+        async prepareAdmission() {
+          if (reads.length === 1) throw new Error('transient preflight error');
+        },
+        refundDepthSpill: reason => refunds.push(reason),
+      });
+    },
+    enqueue: admission.enqueue,
+  });
+  admission.enqueue(durable);
+  admission.setDrain(createReviewerDispatchDrain(options(admission.candidates, { logger })));
+
+  await admission.drain('poll');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(admission.candidates, [durable]);
+  assert.deepEqual(warnings, ['[watcher] reviewer refill preflight failed for example/review-fixture#101: transient preflight error']);
+  assert.deepEqual(refunds, ['candidate-refreshed']);
+  assert.equal(wake.length, 0, 'a failure does not schedule its own retry');
+
+  admission.enqueue(candidate(201, async () => { starts.push(201); }));
+  assert.equal((await admission.drain('poll')).dispatched, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(starts, [201]);
+  assert.deepEqual(reads, ['original-head', 'rebased-head']);
+  assert.equal(wake.length, 1, 'successful retry schedules the next wave');
+  assert.equal((await admission.drain('capacity-freed')).dispatched, 1);
+  assert.deepEqual(starts, [201, 101]);
+});
+
+for (const terminal of [true, false]) {
+  test(`a durable preflight refusal retires during Gemini saturation (terminal=${terminal})`, async t => {
+    const db = new Database(':memory:');
+    ensureReviewStateSchema(db);
+    t.after(() => db.close());
+    const repo = candidate(101).repoPath;
+    db.prepare(`INSERT INTO reviewed_prs (repo, pr_number, reviewer, revision_ref, pr_state, review_status, reviewed_at)
+      VALUES (?, 101, 'gemini', 'fixture-head', 'open', 'pending', ?)`).run(repo, new Date().toISOString());
+    const logs = [], wake = [];
+    const logger = { ...quiet, log: line => logs.push(line) };
+    const admission = createReviewerAdmissionQueue({ schedule: callback => wake.push(callback), logger });
+    const tracker = createDetachedReviewerDispatchTracker({ logger });
+    let release;
+    tracker.track({ candidate: candidate(100), promise: new Promise(resolve => { release = resolve; }) });
+    t.after(release);
+    attachDurableReviewerRefill({
+      db, admission,
+      contexts: new Map([[`code-pr:${repo}`, {
+        context: { hasPriorPostedReview: () => false },
+        subjectAdapter: { async fetchState() { return { headSha: 'fixture-head', labels: [], terminal }; } },
+      }]]),
+      readScope: () => ({ primaryDomainId: 'code-pr', repos: [repo], domains: ['code-pr'] }),
+      async processSubject() {},
+    });
+    const probes = [];
+    admission.setDrain(createReviewerDispatchDrain(options(admission.candidates, {
+      reviewerPoolConfig: { enabled: true, maxConcurrent: 1 },
+      detachedReviewerDispatchTracker: tracker, logger,
+      async resolveGeminiCredentialConcurrencyForDispatchCandidates(ready) {
+        probes.push(ready.map(entry => entry.prNumber));
+        return 1;
+      },
+    })));
+
+    assert.equal((await admission.drain('startup durable pending')).refillFound, 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(admission.candidates, []);
+    const refusal = terminal ? 'durable-refill-subject-changed' : 'durable-refill-ineligible';
+    assert.ok(logs.some(line => line.includes(`pr=101`) && line.includes(`decision=${refusal}`)));
+    assert.equal(wake.length, 1);
+    assert.equal((await admission.drain('capacity-freed')).refillFound, 0, 'the unchanged refused row stays settled');
+    assert.deepEqual(probes, [[]], 'the refused placeholder never reaches capacity admission');
+  });
+}
 
 for (const [label, result] of [
   ['undefined', undefined],

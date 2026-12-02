@@ -73,7 +73,7 @@ export function createDurableReviewerRefill({ db, createCandidate, scope = () =>
 
 // Reuse discovery's full policy and spawn-boundary guards. The DB scan does
 // no API work. Gemini discovery and preflight can run ahead of seat admission.
-export function createDurableReviewerCandidate(row, { subjectAdapter, context, processSubject, enqueue, rebindHead = null }) {
+export function createDurableReviewerCandidate(row, { subjectAdapter, context, processSubject, enqueue, rebindHead = null, onSettled }) {
   if (!row.revision_ref || !row.reviewer) return null;
   let preparation;
   let prepared;
@@ -112,17 +112,18 @@ export function createDurableReviewerCandidate(row, { subjectAdapter, context, p
   };
 
   async function prepare() {
+    const revisionRef = candidate.subject.headSha;
     const subject = await subjectAdapter.fetchState({
       domainId: row.domain_id || context.domainId,
       subjectExternalId: row.subject_external_id || `${row.repo}#${row.pr_number}`,
-      revisionRef: row.revision_ref,
+      revisionRef,
     });
     // A moved head follows the still-pending request under the row CAS.
-    const movedHead = !subject.terminal && subject.headSha && subject.headSha !== row.revision_ref
+    const movedHead = !subject.terminal && subject.headSha && subject.headSha !== revisionRef
       && subject.labelsKnown !== false && !isOperatorHeld(subject.labels);
-    if (movedHead && rebindHead?.(row, subject.headSha) === true) {
+    if (movedHead && rebindHead?.({ ...row, revision_ref: revisionRef }, subject.headSha) === true) {
       candidate.subject = { headSha: subject.headSha };
-    } else if (subject.terminal || subject.headSha !== row.revision_ref || subject.labelsKnown === false || isOperatorHeld(subject.labels)) {
+    } else if (subject.terminal || subject.headSha !== revisionRef || subject.labelsKnown === false || isOperatorHeld(subject.labels)) {
       return { refusal: 'durable-refill-subject-changed' };
     }
     let inner;
@@ -139,11 +140,20 @@ export function createDurableReviewerCandidate(row, { subjectAdapter, context, p
       if (!prepared) return result;
       await prepared.prepareAdmission?.();
       return result;
-    })();
+    })().catch(error => {
+      candidate.discardPreparation();
+      throw error;
+    });
     // The drain budgets the actual candidate's model, runtime and panel. Its
     // ordinary preparation hook still refreshes expiring pre-claim evidence.
     candidate.promotePreparation = () => { if (prepared) enqueue(prepared); };
-    candidate.discardPreparation = () => prepared?.refundDepthSpill?.('candidate-refreshed');
+    candidate.discardPreparation = () => {
+      const inner = prepared;
+      preparation = undefined;
+      prepared = undefined;
+      inner?.refundDepthSpill?.('candidate-refreshed');
+    };
+    candidate.settlePreflightRefusal = () => onSettled?.(candidate);
   }
   return candidate;
 }
@@ -184,6 +194,7 @@ export function attachDurableReviewerRefill({ db, contexts, admission, processSu
       const registration = contexts.get(`${row.domain_id || readScope().primaryDomainId}:${row.repo}`);
       return registration ? createDurableReviewerCandidate(row, {
         ...registration, processSubject, enqueue: admission.enqueue, rebindHead,
+        onSettled: refill.onSettled,
       }) : null;
     },
   });

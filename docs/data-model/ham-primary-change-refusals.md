@@ -31,7 +31,7 @@ the count. It does not claim transport delivery.
 Explicit callers own error handling. The closer retains its merge refusal
 independently of this legacy store; neither daemon nor closer currently writes
 it. Recovery is described in
-[the AMA runbook](../RUNBOOK-ama-closure.md#primary-change-evidence-authorization-and-disputes-hamintent-02--lac-1833).
+[the AMA runbook](../RUNBOOK-ama-closure.md#primary-change-evidence-authorization-and-disputes-hamintent-02).
 
 ## Retention and migration
 

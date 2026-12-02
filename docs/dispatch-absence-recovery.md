@@ -1,4 +1,4 @@
-# Exact absence recovery (LAC-2120)
+# Exact absence recovery
 
 The public producer can return selector-bound canonical absence evidence for an
 existing paired grant with explicit project/repository selectors, or an exact,
@@ -40,7 +40,7 @@ absence proof leaves an existing reservation pending. At the base head,
 release requires a positively identified terminal launch with complete retry
 evidence on the automatic path. For legacy unscoped and original CWP conflict
 reservations, the [HQ-owner
-retirement command](RUNBOOK-ama-closure.md#retire-one-fenced-legacy-repair-reservation-lac-2297)
+retirement command](RUNBOOK-ama-closure.md#retire-one-fenced-legacy-repair-reservation)
 requires a committed canonical enqueue fence, independently of this SDK
 contract. CWP requires matching committed owner and epoch fences and verifies
 the distinct live head on the original PR branch. The command uses the

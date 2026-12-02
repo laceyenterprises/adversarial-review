@@ -313,7 +313,7 @@ If the attested head's only remaining wait is pending CI, the worker submits a
 rechecks CI for that head and the closer still requires green required checks.
 These trailers are never operator-authored waivers.
 
-PR #1939: the shared trailer reader recognizes consecutive terminal Git
+Conflict trailer parsing: the shared trailer reader recognizes consecutive terminal Git
 conflict footers left by repeated rebases. Each `# Conflicts:` or `; Conflicts:`
 section requires at least one same-marker tab-indented path and allows
 blank/comment-only lines. The reader stops at malformed sections or arbitrary
@@ -411,11 +411,11 @@ review, including a review on the exact validated head after dispatch. A fresh
 audit must still pass existing finding coverage, provenance, lease and merge
 predicates. No review requests or new merge authority are introduced. Source
 publication does not establish deployment or repair already merged artwork.
-See the [offline source RCA](https://github.com/laceyenterprises/adversarial-review/pull/1736/files).
+See the [offline source RCA](https://github.com/laceyenterprises/adversarial-review/commit/bdfed15f4ea6cebea5151d41edfdc06b3a347abf).
 
 <a id="standing-operator-reviews-and-the-merge-writer-lac-2305"></a>
 
-### Standing operator reviews and the merge writer (PR #2002)
+### Standing operator reviews and the merge writer
 
 On a HAM terminal merge, a non-dismissed formal `CHANGES_REQUESTED` review on any head
 from a configured `roles.adversarial.operator_logins` human or a human with
@@ -584,7 +584,7 @@ invocations. Runtime acceptance requires the deployed reader to resolve the
 issuer using the existing credential and a natural HAM close to record the
 typed refusal for a standing review. The ordinary same-head retry can proceed
 after explicit disposition and fresh green evidence. See the
-[PR #2002 change note](https://github.com/laceyenterprises/adversarial-review/pull/2002/files).
+[Standing operator review change note](https://github.com/laceyenterprises/adversarial-review/commit/85cab09c124333c0b0b5540ed1923a3e664b426d).
 
 ## Reading the PR blockers report
 
@@ -1256,7 +1256,7 @@ exit. Bootstrap exits without changing branch, lease or retry accounting.
 For an unconfirmed exit, the native supervisor must establish executable
 custody has drained before a cancellation or replacement transfers source
 ownership. An active child or uncertain process evidence requires retaining
-custody. See [PR #2004](https://github.com/laceyenterprises/adversarial-review/pull/2004/files) for the incident evidence and
+custody. See [the custody change note](https://github.com/laceyenterprises/adversarial-review/commit/a35b52e431bf077a5c47cba2376c6fe9511388d7) for the incident evidence and
 runtime acceptance cases.
 
 Publication and provenance writes use `mutation` mode, which never retries:
@@ -1455,8 +1455,8 @@ fenced legacy or CWP reservation as below. The dispatch owner must establish the
 complete retry chain, or independently establish canonical absence and fence
 the original submitter through the authorized recovery path. The operator can
 separately
-retire an already fenced [legacy reservation](#retire-one-fenced-legacy-repair-reservation-lac-2297)
-or [CWP conflict reservation](#retire-one-fenced-cwp-conflict-reservation-lac-2303).
+retire an already fenced [legacy reservation](#retire-one-fenced-legacy-repair-reservation)
+or [CWP conflict reservation](#retire-one-fenced-cwp-conflict-reservation).
 Existing publication proof and custody rules continue to govern admission. Retirement
 removes repair ownership from next-action and TTM projections, allowing the existing
 ownerless clock and SEV1 page. Corrupt ledgers and busy refund writers defer only
@@ -1502,7 +1502,11 @@ procedure below, including `--ledger-absence` when original boot evidence is
 unavailable. A canonical absence read cannot stop an already delayed CWP
 submitter; operator supersession does not waive those fences.
 
-Ordinary admission remains capped at two entries. Operator replacements may
+Ordinary admission remains capped at two counted entries. A terminal repair
+with explicit canonical proof of no lease, worker run or epoch publication
+is voided and remains visible in the audit history. A same-key dispatch on
+that base head can reserve a new epoch after the usual scoped preflight.
+Unknown start evidence keeps the terminal epoch charged. Operator replacements may
 append beyond that cap, but each such admission observes the existing
 `repair-epoch-cap` SEV1 page with the full ledger history. Its per-PR latch
 deduplicates successful delivery across heads and replacement chains. A failed
@@ -1524,9 +1528,9 @@ require the normal review-currency and ownership evidence.
 
 <a id="retire-one-fenced-cwp-conflict-reservation-lac-2303"></a>
 
-### Retire one fenced CWP conflict reservation (PR #2007)
+### Retire one fenced CWP conflict reservation
 
-Deploy the HQ repair-reservation producer before or together with AR PR #2091 for **all** retirement
+Deploy the compatible HQ fence producer before or with the AR consumer for **all** retirement
 variants: legacy in-place repair, moved-head CWP and unchanged-head CWP.
 All receipt reads require the session-ledger `_check_scope` implementation
 that accepts `readonly_connection=True` and verifies the already read-only
@@ -1588,9 +1592,9 @@ An independently authorized review can then claim the current head. See the
 
 <a id="unchanged-head-cwp-reservation-lac-2428"></a>
 
-#### Unchanged-head CWP reservation (PR #2091)
+#### Unchanged-head CWP reservation
 
-Use the [HQ repair-reservation inspection procedure](https://github.com/laceyenterprises/agent-os/blob/af598a83b393304f672a0476f30604a17979cba9/docs/RUNBOOK-adversarial-review-pipeline.md#inspect-an-unchanged-head-cwp-reservation)
+Use the [HQ producer procedure](https://github.com/laceyenterprises/agent-os/blob/af598a83b393304f672a0476f30604a17979cba9/docs/RUNBOOK-adversarial-review-pipeline.md#inspect-an-unchanged-head-cwp-reservation)
 with a compatible HQ producer and AR companion deployed. For an unchanged,
 open PR, pass the same exact SHA to `--base-head` and `--current-head` and use
 `--ledger-absence` for inspection, confirmed fence apply, and retirement.
@@ -1610,7 +1614,7 @@ the producer's reservation and live PR evidence. AR compares the exact receipt
 and rechecks local custody under its locks before writing the terminal marker.
 
 The reader's `_same_head_retirement_status` name check is only a marker for
-the pinned repair-reservation producer linked above, not a declared protocol capability
+the pinned HQ producer linked above, not a declared protocol capability
 or a behavioral proof. It reuses the already imported producer module.
 Receipt/current-evidence equality and native custody checks remain mandatory.
 A public versioned capability requires a companion HQ producer change before
@@ -1620,7 +1624,7 @@ coordinate private-helper changes with this consumer.
 If HQ reports `same-head-retirement-companion-unsupported`, the AR owner
 supplies a compatible deployment and the HQ owner re-inspects. If the AR
 reader reports `same-head-fence-producer-unsupported`, the HQ owner supplies
-the repair-reservation producer and re-inspects. For a busy lock or an active branch,
+the compatible HQ producer and re-inspects. For a busy lock or an active branch,
 follow-up, closer, or merge owner, wait for the named lane to settle and
 re-inspect. `repair-ledger-unavailable` means the AR owner must restore the
 missing or corrupt retry ledger before re-inspection; it is distinct from
@@ -1638,7 +1642,7 @@ Preserve prepared source and the complete spend and cap history. Publication
 of retained source and merge remain subject to ordinary authorization,
 independent review and required CI.
 
-PR #2007 acceptance stays open after source publication. The HQ owner records
+Fenced CWP retirement acceptance stays open after source publication. The HQ owner records
 deployed producer and consumer versions, the committed fence, a verified
 retirement readback and the independently authorized first review at the live
 head of the original PR. Its ordinary adversarial review, required checks and
@@ -1646,7 +1650,7 @@ merge must settle before the owner closes acceptance.
 
 <a id="retire-one-fenced-legacy-repair-reservation-lac-2297"></a>
 
-### Retire one fenced legacy repair reservation (PR #1996)
+### Retire one fenced legacy repair reservation
 
 The HQ owner can run this command outside a worker launch from the deployed
 Agent OS checkout. First use the [producer's inspection and fence procedure](https://github.com/laceyenterprises/agent-os/blob/97995405ea1780c7e852b7746c5f8d47717c4f21/docs/RUNBOOK-adversarial-review-pipeline.md#fence-a-legacy-merge-rescue-owner-before-retirement)
@@ -1748,7 +1752,7 @@ unattributable records from other repositories.
 The closer lease and repair-epoch owner and cap checks still apply. Reusing a
 dispatch key for a different epoch base head refuses `repair-head-mismatch`.
 An observed terminal epoch is retired before that replay-head refusal.
-See the rollout and mixed-version behavior in [PR #1942](https://github.com/laceyenterprises/adversarial-review/pull/1942/files).
+See the rollout and mixed-version behavior in [the terminal-replay change note](https://github.com/laceyenterprises/adversarial-review/commit/1959e9d20d4d240d5867e211c58434019d211c58).
 
 The helper calls `prepareDispatchReadContext` before its first dispatch read
 of a closer lease, pending repair owner, or prospective new reservation.
@@ -1847,7 +1851,7 @@ reservation admission and does not allocate a successor.
 Deploy the Agent OS caller from `c9da1e455` (#11417) or later before floating
 this helper: it supplies argument nine from the dispatch project, including
 the CWP conflict path. See the exact caller and rollout evidence in
-[PR #2022](https://github.com/laceyenterprises/adversarial-review/pull/2022/files).
+[the dispatch-read preflight change note](https://github.com/laceyenterprises/adversarial-review/commit/34e2b643a7ad0fbbeadc1010cd2dd22ef47eba55).
 
 For a rekeyed `dispatched` closer lease, both native repair reservation and
 `npm run merge-agent:cancel -- --repo OWNER/REPO --pr NUMBER REASON` look for
@@ -2459,7 +2463,7 @@ for measurement fields and unknown historical values.
 
 <a id="interrupted-dispatch-intents-lac-2081"></a>
 
-## Interrupted dispatch intents (PR #1453)
+## Interrupted dispatch intents
 
 CLOSERINTENT-01: a new attempt clears predecessor receipt IDs. Dispatch output
 and live-retry adoption must name the exact `AMA-PR-<number>` closer ticket;
@@ -3801,8 +3805,8 @@ Keep the closer cell and live receipt pending v2; GRK-17 adds the Merge
 Authority v2 executor after the MLR cutover using the v2 queue-closer prompt.
 
 The default closer `worker_class: hammer` runs on the **codex** (OpenAI OAuth)
-harness. When the codex OAuth quota is grounded (the re-hammer loop
-burned the weekly cap), the hammer cannot spawn at all — `hq dispatch
+harness. When the codex OAuth quota is exhausted after the re-hammer loop
+uses the weekly cap, the hammer cannot spawn at all — `hq dispatch
 --worker-class hammer` provisions a worker that dies on the cap, so settled PRs
 never close even though hammer-merges-under-its-own-lease (MSM-01) is deployed.
 
@@ -4148,10 +4152,11 @@ handles as it would inline.
    launchd state before resuming traffic.
 
 3. Bounce the adversarial watcher using the label from the installed plist.
-   Select `WATCHER_PLIST` from the deployed service account's LaunchAgents directory.
-   Its label may vary with the configured HQ owner.
+   Locate the watcher plist in the runtime account's `Library/LaunchAgents`
+   directory. Use the account configured for AMA and merge-agent dispatches.
 
    ```bash
+   WATCHER_PLIST='<absolute path to the installed watcher plist>'
    WATCHER_LABEL=$(/usr/libexec/PlistBuddy -c 'Print :Label' "$WATCHER_PLIST")
    WATCHER_TARGET="gui/<uid>/$WATCHER_LABEL"
    for delay in 0 2 5; do
@@ -4337,11 +4342,11 @@ configured, NOT a hardcoded `codex`):
    infrastructure cause" below).
 4. The closer's prompt logs the gh CLI invocation:
    `gh pr merge <prUrl> --match-head-commit <sha> --<merge_method>`.
-5. After the PR closes, verify the §4.4 trailers on the target branch.
-   Set `AGENT_OS_DEPLOY_CHECKOUT` to the deployment checkout first.
+5. After the PR closes, verify the §4.4 trailers on the target branch in the
+   configured deploy checkout:
 
    ```bash
-   git -C "$AGENT_OS_DEPLOY_CHECKOUT" log --format=%B -1 <mergeSha> \
+   git -C "${AGENT_OS_DEPLOY_CHECKOUT:?Set the deploy checkout path}" log --format=%B -1 <mergeSha> \
      | awk -F: '
          /^(Closed-By|Reviewed-By|Risk-Class|Eligibility-Reason|Eligibility-Trace):/ {
            counts[$1]++
@@ -4647,7 +4652,7 @@ recovered-attestation comparison both use the produced head. A foreign push
 still stops with `head-changed`; sync failures release without attesting or
 merging. Rebase conflicts retain the existing lease-release conflict procedure.
 
-PR #1950 bounds the validator; PR #1562 runs local tests outside the shared
+The validator has a deadline. Targeted revalidation runs local tests outside the shared
 merge lease (see the saved head/base re-entry flow in LEASEFAIR-01). Use
 `node "$HAM_ROOT_DIR/bin/hammer-validate.mjs" --pytest -- <required test paths>`
 (`-- <command> [args...]` for other validators), followed by `|| exit $?` in the
@@ -5345,7 +5350,7 @@ uses (`src/hammer-owner-route.mjs`).
   Both ownership and wake inputs exclude the pipeline's adversarial-gate status.
   An empty verdict on the current head does not establish an unreviewed head;
   exhausted ownership retains `page` / `review-rounds-exhausted` in that case.
-  A later handoff refusal cannot settle an earlier unreceipted intent. PR #1453
+  A later handoff refusal cannot settle an earlier unreceipted intent. Interrupted dispatch recovery
   supersedes the age/dead-owner refusal cleanup: only native keyed receipt
   recovery or proof of no submission may settle it. Required-context
   filtering normalizes missing or non-string check names before matching.
@@ -5828,7 +5833,7 @@ insertion anchors. Renames, opaque files, test-path rules and required-guard
 proofs retain their existing rules. No configuration or operator override is
 needed for whitespace normalization.
 
-PR #2098: a pure insertion can retain coverage when its Git diff anchor
+Primary-change diagnostic projection: a pure insertion can retain coverage when its Git diff anchor
 shifts by one base line. Both patches must show the intervening line as
 unchanged empty context. The final insertion must contain the exact original
 lines in order, plus one trailing empty line for a shift to the next base line
@@ -6053,7 +6058,7 @@ from a builder-renamed path may collect the same identical-blob hammer proof
 when both the intermediate path is absent and the merge-base name remains
 removed or renamed; restoring the merge-base name does not qualify.
 
-An added text file may also move with finding-authorized edits (PR #1923).
+An added text file may also move with finding-authorized edits.
 This proof requires a trusted HAM commit whose sole parent is the reviewed
 primary head, an admissible cited finding explicitly recommending
 `Rename <source> to <destination>`, and source-line coverage for every edited
@@ -6165,7 +6170,7 @@ heads, wrapper-body validation checks declared revision literals directly agains
 the filename slot; only intermediate snapshots may override that slot number.
 An absent or out-of-bounds override still requires the strict body check.
 
-PR #1948 additionally certifies a bounded ancestral metadata repair for
+The proof can also certify bounded ancestral metadata repair for
 `moduleOrigin: author-sql` only. The immutable author-to-final compare must be
 `ahead` with the protected primary as its merge base and a commit count equal
 to the full diagnostic range. Every adjacent snapshot must independently be
@@ -6194,9 +6199,9 @@ been independently checked; parent bindings retain every observation.
 
 The offline immutable PR9692 corpus and boundary tests are documented in
 [test/fixtures/migration-renumber-9692/README.md](../test/fixtures/migration-renumber-9692/README.md).
-See the [SEV3 RCA](https://github.com/laceyenterprises/adversarial-review/pull/1618/files).
+See the [SEV3 RCA](https://github.com/laceyenterprises/adversarial-review/commit/c0a7867c5f8687c69b192445bd1f2e6621525ae0).
 
-The PR #1948 continuation handles the Agent OS ledger's applied
+The ancestral migration metadata repair continuation handles the Agent OS ledger's applied
 `successful_rss_index_339` revision in wrapper and helper slot 340. The
 exception is anchored to immutable main commit `283d06e4` and that specific
 parent path and declared revision. The collector checks the Git tree and blob
@@ -6210,7 +6215,7 @@ The first-parent path from protected author to candidate head must include every
 diagnostic snapshot and start its integrations with a two-parent merge of
 `283d06e4`. A path whose first merge integrates a different parent, or has no
 merge, falls through to the general snapshot proof without this exception's
-authority. PR #1953 allows subsequent two-parent main merges only when each
+authority. First-parent integration proof allows subsequent two-parent main merges only when each
 second parent independently advances the prior main parent, is in the ancestry
 of the observed trusted `main` base, and has exactly the same migration
 directories as `283d06e4`. The last integrated parent must match the PR
@@ -6224,7 +6229,7 @@ collected it. Audit copies describe the proof. A subsequent evaluation recompute
 it from immutable objects. The [offline PR #11143 witness](../test/fixtures/migration-renumber-11143/README.md)
 records both published integrations.
 
-PR #1976 covers the next slot collision. A child originally in slot 341 can
+The proof also covers the next slot collision. A child originally in slot 341 can
 name the applied `successful_rss_index_339` in slot 340 and move to slot 342
 when main has added its own registered successor in slot 341. The old base's
 three ledger migration directories must match the immutable RSS main anchor.
@@ -6342,7 +6347,7 @@ No label or CI status substitutes for this proof.
 
 <a id="legacy-review-required-npm-rebuilds-lac-2101"></a>
 
-### Legacy review-required npm rebuilds (PR #1945)
+### Legacy review-required npm rebuilds
 
 A legacy author head without `build:artifact:<path>` remains unknown by default.
 Do not add a declaration and attribute it to that author, or execute a branch
@@ -6497,8 +6502,9 @@ the existing refusal. This supplies evidence to the existing primary-change
 predicate and adds no CI check, status, override label or host config key.
 
 <a id="legacy-generated-preservation-lac-2101"></a>
+<a id="legacy-generated-preservation"></a>
 
-**Agent OS legacy generated JSON preservation (PR #1945).** After the existing
+**Agent OS legacy generated JSON preservation.** After the existing
 generated-content proof cannot resolve a `reversal-authorization` region refusal,
 the shared collector can request a whole-blob proof for these exact paths in
 `laceyenterprises/agent-os`.
@@ -6552,11 +6558,12 @@ Land and deploy the Agent OS producer from
 activating the reviewed consumer. A source merge alone does not supply the
 deployed executable. Root owns any re-evaluation of the original PRs using
 fresh live inputs and ordinary eligibility once both sides are active.
-The [immutable replay results](https://github.com/laceyenterprises/adversarial-review/pull/1945/files) cover only source evidence.
+The [immutable replay results](https://github.com/laceyenterprises/adversarial-review/commit/046c0d0316865852eb123d3ed187f6da97129618) cover only source evidence.
 
 <a id="agent-os-catalog-field-placement-lac-2229"></a>
+<a id="agent-os-catalog-field-placement"></a>
 
-**Agent OS catalog field placement (PR #1943).** The shared primary-change collector can prove a top-level string field moved
+**Agent OS catalog field placement.** The shared primary-change collector can prove a top-level string field moved
 within `laceyenterprises/agent-os`'s `docs/data-model/catalog.json`. The
 GENCONFLICT registry identifies that projection and the catalog README
 specifies its ordering. The collector applies that repository and layout
@@ -6599,7 +6606,7 @@ transport, invalid-history and cancellation errors propagate to the shared
 history-read failure path instead of becoming a reversal refusal. Other proof
 failures retain the existing preservation and finding authorization checks.
 
-**Agent OS stale catalog projection (PR #2108).** When an Agent OS PR drops
+**Agent OS stale catalog projection.** When an Agent OS PR drops
 an older `docs/data-model/catalog.json` edit, the source gate can prove that
 one added record in a pre-existing domain was a projection of its
 `catalog.d/domains/` fragment. It obtains the assembler fingerprint from the
@@ -6866,7 +6873,7 @@ the walker but does not prevent the cost of the initial attempt. No new size cap
 is introduced under the v1 freeze. The offline 205-commit, 353-path fixtures
 each save one request when two of the three roots share a tree. Live latency
 and the frequency of shared trees depend on the repository and review history.
-See [PR #1982 measurements](https://github.com/laceyenterprises/adversarial-review/pull/1982/files).
+See [the measurement results](https://github.com/laceyenterprises/adversarial-review/commit/3be46548f42dd9b0e54967af239cd73f03a2d6bc).
 This reduces request volume without changing the load-scaled history budget, quota policy,
 live provenance reads, reversal authorization or cancellation ownership.
 
@@ -7040,7 +7047,7 @@ existing unknown outcomes. Once started, script failures remain real validation
 failures without retry; script exit 78 is normalized to 1 to reserve that code
 for environment faults. No registry or install operation runs in offline tests.
 A missing repository-owned Python package can be an environment fault.
-PR #1950 narrows that fallback for CI mirrors: an explicit mirror exit 42 or
+Bounded closer validation narrows that fallback for CI mirrors: an explicit mirror exit 42 or
 any per-check receipt with `result: fail` takes precedence over import-fault
 output and environment exit codes.
 Unavailable canonical mirror setup is UNKNOWN when the runner cannot establish
@@ -7548,7 +7555,7 @@ New reviewer prompts require a plain `N-M` range first (`N-N` for one line).
 Unreadable, missing or `unknown` coordinates refuse reversal authority; there is
 no file-level fallback. Precise `L10-L11`, `line 10`, `lines 10-11`, `#L10`,
 `10..11` and matching `File:` path-prefixed ranges retain line-level coverage.
-PR #1945 additionally retains explicit secondary locations such as
+Legacy generated-content proof additionally retains explicit secondary locations such as
 `File: modules/worker-pool/post-merge-verify.json` with
 `Lines: 3-3; modules/worker-pool/state-machines.json:3-3`.
 A literal single brace group in File (or a secondary path) can name up to 16 exact
@@ -7594,7 +7601,7 @@ fail-closed. Other merge safety checks remain unchanged.
 
 <a id="completed-documentation-remediation-between-review-and-ham-lac-2355"></a>
 
-#### Completed documentation remediation between review and HAM (PR #2069)
+#### Completed documentation remediation between review and HAM
 
 When the reviewed head diverged from the first HAM parent, source authority can
 account for one completed local final follow-up commit on a forward rebase. The
@@ -8240,7 +8247,7 @@ A mixed remedy that explicitly requests a protected edit and another action,
 such as token revocation, stays on the ordinary remediation list and also
 creates an operator-owned obligation for that edit.
 
-`LIVEPACKHANDOFF-01` (PR #2009): unlike a generated path, nothing regenerates a
+`LIVEPACKHANDOFF-01`: unlike a generated path, nothing regenerates a
 live pack file, so a blocking or non-blocking finding whose fix lies entirely in
 a live pack's guarded files, the PR's own pack included, is **operator-owned**,
 not resolved by policy. The helper lists it in `operatorOwned` (not in
@@ -8411,7 +8418,7 @@ the hammer does not re-read them for lane admission. Thus NOOWNER-01 releases
 on changed inputs and REMCONFLICT-01 conflict releases admit same-head
 re-dispatch to rebase under the ordinary lease and merge predicates.
 
-PR #1488 binds CLI waiters to the acquiring process through optional
+Each CLI waiter binds to its acquiring process through optional
 `acquisitionPid`, while the resulting holder retains its parent/caller PID.
 Every invocation owns a fresh waiter ID. Timeout, runtime failure and handled
 SIGINT/SIGTERM/SIGHUP clean up only that ID with bounded mutation-lock retries.
@@ -8426,7 +8433,7 @@ After normal deployment, the runtime owner should observe an organic canceled
 CLI acquisition disappearing and the following live contender progressing.
 Record request/holder identities and service timestamps read-only; an empty lane
 alone does not establish recovery. Source publication is separate from this
-runtime acceptance. See [RCA evidence](https://github.com/laceyenterprises/adversarial-review/pull/1488/files).
+runtime acceptance. See [RCA evidence](https://github.com/laceyenterprises/adversarial-review/commit/0a8a0611bf88333b67993419be8d92c8820a86bc).
 
 The base-branch merge gate uses `data/merge-leases/<repo>__<base>.json` plus
 durable waiter and attempt files. Use
@@ -8477,7 +8484,7 @@ synthetic merge-lease, cap-recovery and rendered hammer fixtures.
 
 <a id="cli-output-completion-lac-2094"></a>
 
-#### CLI output completion (PR #1477)
+#### CLI output completion
 
 `merge-lease status` and its `list` alias emit one complete newline-terminated
 JSON document to a pipe or regular file, including every retained attempt.
@@ -8507,7 +8514,7 @@ cover large output, a slow reader, a closed reader, and an unread pipe killed by
 the caller deadline. This changes no persistent schema/data model, config key,
 lease FIFO/ownership, merge authority, lifecycle state/transition, or declared
 smoke promise; `state-machines.json` and `post-merge-verify.json` are unchanged.
-Source publication is not deployment or runtime acceptance. Keep PR #1477
+Source publication is not deployment or runtime acceptance. Keep CLI output completion
 nonterminal until a separate accepted recovery proof from the deployed CLI
 confirms complete parseable piped output and the command result, without a
 service restart or merge-state mutation as part of this source change.
@@ -8983,8 +8990,8 @@ IDENTBASE-01 merge-agent rebases with a worker author remain reviewable. Do not
 assume a per-head review ceiling bounds repeated new rebase heads: the combined
 lifetime accounting still needs an offline cycle regression.
 Local-first trailer suppression still lacks authenticated linked identity;
-source-aware stale-head resume verification remains a separate follow-up.
-## PR #1950: detached closer cancellation ownership
+source-aware stale-head resume verification remains a follow-up.
+## Detached closer cancellation ownership
 
 For newly rendered closers, the closer writes data only (the audit details
 file, `terminal-remediation.json` and `<run-dir>/close-plan.json`) and runs the
@@ -9030,7 +9037,7 @@ required for a group signal after leader exit. Unknown process inspection refuse
 startup or retains `cleanup-unconfirmed` with status 125; it cannot establish
 absence or release a matching lease. An empty/malformed census fails closed.
 
-DOG-09 replaces the controller's earlier PR #1517 ledger-target selection.
+DOG-09 replaces the controller's earlier ledger-target selection.
 Startup, poll and fresh-read gates use the SDK own-LRQ HCP route with provisioned
 worker credentials. `HAM_HQ_ROOT`, canonical/standby DSNs and disposable test
 ledger settings do not select live launch truth. There is no database fallback,
@@ -9226,8 +9233,8 @@ refusal reasons or closer ancestry. After the bound, absent current-head review
 evidence requests review; present evidence requests HAM repair.
 Local Git provenance retains its trailer fallback because it has no GitHub-linked
 identity. Remote commit probes require linked closer identity. Source-aware
-stale-head verification remains a follow-up. The downstream Hammer repeats live
-gates before granting merge authority.
+stale-head verification remains a follow-up. The downstream Hammer repeats
+the live merge gates.
 
 HAMUNKNOWN-02: the hammer merge procedure samples an open, exact-head
 `UNKNOWN` mergeability up to three times with bounded backoff, retaining the
@@ -9295,7 +9302,7 @@ push outside those paths can become visible before the queue owns the new head.
 After a lease release, an unreviewed successor without a proven publication
 handoff remains reviewable. After deployment, observe both lease orderings and
 an organic final handoff or native owned publication. See the
-[PR #1989 recurrence report](https://github.com/laceyenterprises/adversarial-review/pull/1989/files).
+[Automatic repair custody recurrence report](https://github.com/laceyenterprises/adversarial-review/commit/24bfd2504afa3775ee8c461878b69b54c9b4c82b).
 
 After ordinary deployment, check a natural exact-head closeout for a retained
 automatic request while the lease is held and an authorized closeout with the
@@ -9360,7 +9367,7 @@ to polling at a fixed 15-second ceiling, independent of host load. FIFO selectio
 under the existing mutation lock. See the
 [durable waiter schema](data-model/merge-lease-waiters.md).
 
-PR #1474: the posted-review candidate handler owns reservation cleanup even when
+Posted-review cleanup: the posted-review candidate handler owns reservation cleanup even when
 an operator skip or terminal candidate prevents closure dispatch. It drops the
 old head before evaluating closure and keeps the current reservation only for
 eligible daemon lease contention or while its concrete coexistence promise still
@@ -9408,7 +9415,7 @@ no holder release or merge authorization is implied. After ordinary rollout,
 record an organic external merge's exact waiter disappearance, surviving FIFO
 order and next contender progress read-only. Do not force a merge, mutate a
 production queue or restart a daemon to manufacture evidence. See the
-[PR #1873 evidence](https://github.com/laceyenterprises/adversarial-review/pull/1873/files).
+[Terminal waiter cleanup evidence](https://github.com/laceyenterprises/adversarial-review/commit/a0f2dd69ace95bd937361cbde5d7c07631dc78d0).
 
 The hard clean-merge operation deadline cancels lease retries. The concrete
 operation withdraws its own pre-grant registration through `expectedWaiter`,
@@ -9427,7 +9434,7 @@ until settlement and can be withdrawn with the same CAS.
 After ordinary rollout, use read-only native
 status and watcher logs to confirm the affected OPEN head's abandoned
 reservation disappears, the next eligible request progresses, and surviving
-requests keep their FIFO order. See [PR #2094](https://github.com/laceyenterprises/adversarial-review/pull/2094/files).
+requests keep their FIFO order. See [the waiter cancellation change note](https://github.com/laceyenterprises/adversarial-review/commit/63557a940be1ca9f498988a7a63a721fd36e0a90).
 
 Progress polling reparses the bounded history only when its file identity or
 metadata changes, including equal-size atomic replacements at the retention
@@ -9437,7 +9444,7 @@ head, host, PID and acquisition time as a fallback identity.
 The hammer releases before its first remote-CI wait, including snapshots,
 transient reads and UNKNOWN sampling/backoffs. After green CI it reacquires
 through the same priority queue, so deferred daemon merges are served first.
-PR #1562 makes the post-wait and final-click base policy match branch protection:
+Outside-lease validation makes the post-wait and final-click base policy match branch protection:
 strict or unreadable protection requires complete current-base containment.
 An administration-only protection read can fail with 403 even for an unprotected
 branch. On failure, the closer reads branch metadata with the same identity; only
@@ -9494,7 +9501,7 @@ checks that require the local environment. Workflow-level `mirrored_by` lists
 alone are insufficient because a workflow can succeed with individual work
 skipped.
 
-PR #1947: current ID-keyed `checks` registries use the canonical mirror's
+CI mirror registry parity: current ID-keyed `checks` registries use the canonical mirror's
 `runs` and `paths`/`suite.paths` contract. Only `pre-push` contributions are
 candidates for local coverage; a check also declaring `ci` maps through its
 `ci.job` and `ci.name`. The corresponding exact-head Actions job must be green
@@ -9679,7 +9686,7 @@ and CI. No proof carries old-head CI, findings disposition or merge authority:
 publication/range proof, primary-change evidence and the exact-head live checks
 remain mandatory. Known mutation-result edges are still recorded even if a
 later snapshot read fails. Source publication is not deployment proof; see
-[the PR #1481 RCA](https://github.com/laceyenterprises/adversarial-review/pull/1481/files).
+[the outside-lease validation RCA](https://github.com/laceyenterprises/adversarial-review/commit/8b5d5d6a830adcfe2cb1dab262c2f7ded5fd188c).
 The final live head/required-check gate is refreshed under the lease, preserving
 stale-head, current-review, remediation, primary-change and merge authority checks.
 
@@ -9771,7 +9778,7 @@ adopting the new SHA. API-created fleet commits have the fleet App as author,
 GitHub `web-flow` as committer, and verified/valid verification. Unsigned Git
 commits still require the existing independent provenance checks.
 
-PR #1957: only an explicit pre-mutation `git-fallback` result authorizes the Git
+Native publication race handling: only an explicit pre-mutation `git-fallback` result authorizes the Git
 publisher. Supported cases include multi-commit history, file modes the API
 cannot preserve, an exact tree replay of the captured source onto the freshly
 fetched PR base branch (not the possibly stale REST `base.sha`),
@@ -9837,7 +9844,7 @@ It marks CI as not validated and overrides both `GH_TOKEN` and `GITHUB_TOKEN`
 with the entitled hammer App token. If API publication succeeded but scratch
 synchronization failed, attest that published SHA and stop with
 `published-head-sync-failed`; never force-push unsynchronized local state over it.
-PR #1472: stop the current run without another push, remediation pass or source
+Scratch adoption failure: stop the current run without another push, remediation pass or source
 review. The no-merge note carries the exact base/pushed pair and
 `HAM-CI-Validated: false`. Publication failure reasons contain only the first
 message/stderr lines (or the first line of a raw string rejection), capped at
@@ -10706,7 +10713,7 @@ This change does not itself perform that live receipt.
 
 Non-credential failures retain their original code, signal and status. Returned
 output and errors still redact inherited token values using the iterative,
-cycle-safe error walk (HAMREDACT-01 / PR #1472).
+cycle-safe error walk (HAMREDACT-01).
 The original failure path was post-publication fetch timeout -> the Node
 `execFileSync` error's self-referential `.error` -> token redaction -> stack
 overflow -> nontransient publication failure. HAMREDACT-01 fixed the self-cycle;
@@ -10896,7 +10903,7 @@ CI job, per-tick scan or configuration key is added.
 
 Deployment restores the daemon's automatic reconciliation, including legacy absence settlement with its existing retry refund and lease deferral, and exact-key receipt recovery. The prior missing-column failure prevented those paths. Inspect affected intents before activation; an operator dry-run does not pin or freeze subsequent daemon reconciliation. This source change itself performs no live settlement.
 
-Canonical identity and unidentified-row absence guarantees in PR #1500 apply to PostgreSQL. The legacy SQLite ticket reader requires projected ticket/head columns: a producer-shaped SQLite ledger without them remains fenced/unsupported for ticket-wide recovery; do not interpret its unreadable result as absence. SQLite ledgers with projected columns do not supply the PostgreSQL unidentified-row guarantee.
+Canonical identity and unidentified-row absence guarantees for closer recovery apply to PostgreSQL. The legacy SQLite ticket reader requires projected ticket/head columns: a producer-shaped SQLite ledger without them remains fenced/unsupported for ticket-wide recovery; do not interpret its unreadable result as absence. SQLite ledgers with projected columns do not supply the PostgreSQL unidentified-row guarantee.
 
 Before deploying, verify the configured reader can SELECT launch_requests, launch_request_logical_job_claims and worker_runs, with ticket_ref and launch_request_id on claims and task_key and launch_request_id on worker_runs. Missing privileges fail closed; do not omit existing linked evidence to turn a failed grant into an apparent absence. Required CI discovers native PostgreSQL tools through pg_config --bindir or PATH and fails if unavailable. Each payload and lineage document is expanded once per candidate row into small typed identity fields; the legacy whole-table pre-16 text fallback still scales with row count and remains an explicit operational limit.
 
@@ -10951,7 +10958,7 @@ in memory for at most 64 PRs. Decisions are unchanged: a 304 body is the same
 representation GitHub would have returned with a 200. The poll cadence and the
 number of `gh` children per poll are also unchanged.
 
-## Worker process census contract (PR #1515)
+## Worker process census contract
 
 A mandatory controller needs read-only PID, PGID, zombie status and birth data
 for its isolated shell group before releasing the readiness pipe. On the
@@ -11229,7 +11236,7 @@ exact head, resolving the live repository/base within budget, and completing
 through the existing route, custody and merge checks. Retain the wrapper timing,
 head and merge/issuance receipts together. A read measured after merge and a
 receipt from the operator's scoped containment cannot establish native open-PR
-acceptance. [PR #1974 evidence](https://github.com/laceyenterprises/adversarial-review/pull/1974/files)
+acceptance. [the validation evidence](https://github.com/laceyenterprises/adversarial-review/commit/5d5866a9c7cb1332035cb12fe62391b4b03500f9)
 
 HAMLANEWAIT-01 bounds the legacy shell writer's lane-lock wait by the caller's
 absolute deadline (`--deadline-ms`; the closer computes a fresh now + 60 seconds
@@ -11455,10 +11462,10 @@ checks PID reuse through `captureCloserProcessSync`; a real host process
 table mixed with a fixed fixture timestamp makes ownership assertions
 host-dependent. Preserve the real parser, native lease writer and lease
 predicate, including a newer-process negative case. See the
-[PR #1690 SEV/RCA and bounded replay](https://github.com/laceyenterprises/adversarial-review/pull/1690/files).
+[the owner-proof incident and bounded replay](https://github.com/laceyenterprises/adversarial-review/commit/fefcf9e0e743859d72afea369fad4e7aff69507f).
 This qualification does not establish a production custody failure or recovery.
 
-## Exact operator absence evidence (PR #1556)
+## Exact operator absence evidence
 
 See [the recovery contract](dispatch-absence-recovery.md) for the exact expiring producer
 entitlement, selector-bound proof and native audited settlement composition.
@@ -11466,7 +11473,7 @@ Ordinary filtered emptiness and partial/unreadable scope stay held. Durable
 query evidence retains both absence proofs; current receipt, submitter,
 record/lease fences and once-only refund rules remain unchanged.
 
-PR #1562 recurrence evidence and limits: [2026-10-27 RCA](https://github.com/laceyenterprises/adversarial-review/pull/1562/files). Source publication does not establish deployment or runtime acceptance.
+Outside-lease validation recurrence evidence and limits: [2026-10-27 RCA](https://github.com/laceyenterprises/adversarial-review/commit/8b5d5d6a830adcfe2cb1dab262c2f7ded5fd188c). Source publication does not establish deployment or runtime acceptance.
 
 ## Capture-read degradation (DOG-11)
 
@@ -12194,7 +12201,7 @@ first useful output or posted review. The `FINAL round attempt` banner
 identifies the prompt stage and remediation-round context. Audit exact-head
 required checks and any later review or operator veto independently. See
 [the watcher transition](STATE-MACHINE.md#exhausted-cycles-and-new-builder-heads-exhaustedheadowner-01)
-and [the AR2027 replay](https://github.com/laceyenterprises/adversarial-review/pull/2031/files).
+and [the AR2027 replay](https://github.com/laceyenterprises/adversarial-review/commit/3e2a0d6408dc290cbd7f08b27c44e27b80d3930f).
 
 HAMGITTOKEN-01 final timeout ownership: bounded submodule sync exports `HAM_GIT_SYNC_BOUNDED=1` only for its child, so the metered Git wrapper yields its default 30-second timeout to the existing outer 120-second bound. Snapshot and pushed-attestation proof calls use the exported `HAM_NODE_BIN` resolved at phase entry; extracted-function tests must run that same runtime setup. No merge, credential or cancellation predicate changes.
 
@@ -12207,11 +12214,11 @@ A published `CONFLICTING`/`DIRTY` head enters bounded native repair before
 waiting for absent PR checks. Initial verify-head and the pre-predicate CI wait
 share the existing fenced rebase path; exit 21 releases the lane and directs
 Appendix D. Reacquisition repeats cancellation, hold and immutable-head checks.
-UNKNOWN alone observes; nonconflicting main movement retains PR #1562 behavior.
+UNKNOWN alone observes; nonconflicting main movement retains outside-lease validation.
 Repair preserves reviewed source and current-main semantics, stops on publication
 failure, and requires new-head checks and normal merge authority. Existing native
 owners retain custody. See [the governing state contract](STATE-MACHINE.md#conflictbeforeci-01--positive-conflict-precedes-absent-ci)
-and [RCA/activation boundary](https://github.com/laceyenterprises/adversarial-review/pull/1693/files).
+and [RCA/activation boundary](https://github.com/laceyenterprises/adversarial-review/commit/f92f7def43ea074a7d91b6613955cf5e34f4339a).
 
 
 ### Repair-fence repository identity constraint

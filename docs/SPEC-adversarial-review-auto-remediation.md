@@ -238,8 +238,8 @@ after a pre-enqueue refusal. `retire-legacy-repair` accepts only legacy
 `in-place-repair-` and `cwp-` keys. It cannot retire an `ffa-` reservation
 during the interval between the local replay and enqueue.
 
-CWP `--ledger-absence` supports retirement on an unchanged open head. The HQ
-readiness probe requires one exact, unscoped
+The dispatch fence supports CWP `--ledger-absence` retirement on an unchanged
+open head. The HQ readiness probe requires one exact, unscoped
 `conflict-without-owner` epoch with native `absent-unfenced` evidence and
 free AR custody under the PR locks. HQ still owns atomic owner-key and
 epoch-key arbitration. AR retires only after reading the matching committed
@@ -248,7 +248,7 @@ the live PR and reservation through the compatible producer, and rechecking
 competing custody. The original epoch remains in the ledger with its spend
 and terminal fence receipt. A separately authorized successor follows
 ordinary admission with a distinct launch key and newly allocated epoch.
-See the [unchanged-head runbook](RUNBOOK-ama-closure.md#unchanged-head-cwp-reservation-lac-2428).
+See the [unchanged-head runbook](RUNBOOK-ama-closure.md#unchanged-head-cwp-reservation).
 
 Two row states that used to hide this handoff no longer do (COMMENTCLOSE-02).
 First, a recorded final-round push is checked before the row's
@@ -1160,7 +1160,7 @@ spawn without the informational finding.
 
 ## Launcher Secret Resolution
 
-The watcher and follow-up LaunchAgents set
+In deployment, the watcher and follow-up LaunchAgents set
 `CLAUDE_REVIEWER_AUTH_VIA_BROKER=true`, `CODEX_REVIEWER_AUTH_VIA_BROKER=true`,
 and `GEMINI_REVIEWER_AUTH_VIA_BROKER=true`, plus
 `OAUTH_BROKER_SHARED_SECRET_FILE`, so reviewer GitHub tokens are minted through
@@ -1348,7 +1348,7 @@ transport retry would duplicate the submitted review. Transport resilience
 requires a separate idempotency check that can prove a self-authored submitted
 review already exists at the reviewed head before any no-refresh retry is added.
 
-The watcher may satisfy runtime-only alerting secrets from local files
+In deployment, the watcher may satisfy runtime-only alerting secrets from local files
 before using 1Password:
 
 - `LINEAR_API_KEY` is read from `$REPO_ROOT/.secrets/local/linear.env` or the
@@ -2108,9 +2108,9 @@ in this precedence order:
 2. `HQ_ROOT/adversarial-review/follow-up-workspaces`
 3. Legacy in-source fallback: `<tool-root>/data/follow-up-jobs/workspaces`
 
-When the daemon is running from the production deploy checkout
-`<deploy-checkout>/tools/adversarial-review`, it must refuse to create mutable remediation clones
-under the live source tree unless either `ADVERSARIAL_REMEDIATION_WORKSPACE_ROOT`
+When the daemon runs from the production deploy checkout
+`<deploy-checkout>/tools/adversarial-review`, it must refuse to create mutable
+remediation clones under the live source tree unless either `ADVERSARIAL_REMEDIATION_WORKSPACE_ROOT`
 or `HQ_ROOT` points the worker at an external workspace root. An explicitly
 configured workspace root must also be rejected if it resolves inside the deploy
 checkout.

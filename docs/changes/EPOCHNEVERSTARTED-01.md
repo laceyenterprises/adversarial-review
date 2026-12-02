@@ -1,0 +1,27 @@
+# Release repair epochs for launches that never started
+
+## Summary
+
+Cancelled repair launches could exhaust a PR's two repair epochs before any
+worker ran. A same-head dispatch using the original key was refused, and rotating
+the key used another slot.
+
+A terminal epoch now stays in audit history as void when the canonical dispatch
+lookup proves that its launch family had no lease or worker run and the epoch
+had no publication. It frees a cap slot, and a same-key dispatch on the original
+head can reserve a new epoch after the usual read preflight. Started launches
+and terminal launches with uncertain start evidence remain counted.
+
+## Interface changes
+
+Repair epoch records can include `voidReason`, `voidEvidence` and
+`voidedOwnerLaunches`. The consumer requires a compatible canonical dispatch
+producer that returns `execution_started: false` for a launch proven never to
+have held a lease or had a worker run.
+
+## Verification
+
+- `npm test -- test/inplacerepair-01.test.mjs test/repairdispatchread-01.test.mjs test/repairownerscope-01.test.mjs test/repairownerscope-02.test.mjs test/closer-next-action.test.mjs test/watcher-claim-loop.test.mjs` passed all 532 tests.
+- `npm run lint` reported zero errors.
+- `npm run typecheck:contracts` passed.
+- `bash demo/research-finding-walkthrough.sh` produced three byte-stable deliveries.

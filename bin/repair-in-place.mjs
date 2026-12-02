@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  reserveRepairEpoch, pageRepairCap, observeRepairOwner, replayUnenqueuedRepairEpoch,
+  reserveRepairEpoch, countRepairEpochsTowardCap, pageRepairCap, observeRepairOwner, replayUnenqueuedRepairEpoch,
   REPAIR_READ_PREFLIGHT_REQUIRED,
 } from '../src/repair-epochs.mjs';
 import { automaticRemediationBudgetExhausted, readRepairFacts } from '../src/repair-facts.mjs';
@@ -142,7 +142,7 @@ export async function main(args, {
     // This read-only snapshot can reject an impossible new request before any
     // alias settlement or owner observation. Pending owners, replays and caps
     // still require ordinary admission; the flock remains the reservation fence.
-    if (!dispatchProjectRef && facts.epochs.length < facts.epochCap
+    if (!dispatchProjectRef && countRepairEpochsTowardCap(facts.epochs) < facts.epochCap
       && !facts.epochs.some(epoch => epoch.ownerKey === ownerKey || !epoch.reviewHead && !epoch.terminalAt)) {
       return projectRequired(repo);
     }
@@ -257,7 +257,7 @@ export async function main(args, {
   try {
     const history = result.ok && result.epoch?.supersedesEpochId
       ? readHammerRetryCapLedger(rootDir, identity)?.repairEpochs : null;
-    if (result.reason === 'repair-epoch-cap' || history?.length > facts.epochCap) {
+    if (result.reason === 'repair-epoch-cap' || (history && countRepairEpochsTowardCap(history) > facts.epochCap)) {
       const page = await pageRepairCapImpl({ rootDir, repo, prNumber, env, epochs: history || result.epochs });
       if (page?.alertDelivery?.status === 'queued' && page.alertDelivery.reason === 'alert-routing-unconfigured') {
         response.notificationQueued = 'pending-routing';

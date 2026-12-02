@@ -720,8 +720,13 @@ for (const [kind, lookupCount, remaining, exitCode, legacy = false] of [
   ['canonical empty', 1, 1, 75], ['moved head', 0, 1, 75],
   ['filtered empty', 1, 1, 75, true], ['canonical empty', 1, 1, 75, true],
   ['terminal', 3, 2, 0, true], ['denied successor', 3, 1, 75], ['denied initial', 1, 0, 75],
+  ['never started', 3, 2, 0], ['never started, preflight denied', 3, 1, 75],
 ]) test(`installed SDK repair CLI ${legacy ? 'legacy unscoped ' : ''}${kind}`, async t => {
   const rootDir = exhaustedPr(t);
+  const sameKey = kind.startsWith('never started');
+  const successorKey = sameKey ? ownerKey : 'fresh-key';
+  const successorProject = sameKey ? project : 'new-project';
+  const denyPreflight = ['denied successor', 'never started, preflight denied'].includes(kind);
   const bootstrap = join(rootDir, 'apps', 'bootstrap');
   mkdirSync(bootstrap, { recursive: true });
   writeFileSync(join(bootstrap, 'adversarial-review.bearer'), 'fixture-bootstrap');
@@ -746,7 +751,7 @@ for (const [kind, lookupCount, remaining, exitCode, legacy = false] of [
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/v1/register') return res.end(JSON.stringify({ session_token: 'fixture-session' }));
     const denied = kind === 'grant denied' || kind === 'denied initial'
-      || (kind === 'denied successor' && isPreflight(selector));
+      || (denyPreflight && isPreflight(selector));
     if (denied || (kind === 'retry unavailable' && selector.include_retry_chain)) {
       res.writeHead(403);
       return res.end(JSON.stringify({ error: { code: 'dispatch_scope_denied', message: 'synthetic denial' } }));
@@ -761,7 +766,8 @@ for (const [kind, lookupCount, remaining, exitCode, legacy = false] of [
         observed_at: new Date().toISOString() } }));
     const row = { launch_request_id: launch, idempotency_key: ownerKey, status: 'canceled',
       target_repo: kind === 'foreign repo' ? 'other/widgets' : repo,
-      head_sha: kind === 'foreign head' ? 'e'.repeat(40) : head, identity_ambiguous: false };
+      head_sha: kind === 'foreign head' ? 'e'.repeat(40) : head, identity_ambiguous: false,
+      ...(sameKey && { execution_started: false }) };
     const retry = selector.include_retry_chain && kind === 'live retry';
     return res.end(JSON.stringify({ ...empty, status: 'found', roots: [launch],
       items: retry ? [row, { launch_request_id: 'lrq_fixture_retry', status: 'running' }] : [row],
@@ -794,20 +800,24 @@ for (const [kind, lookupCount, remaining, exitCode, legacy = false] of [
     });
   }
   const before = readHammerRetryCapLedger(rootDir, { repo, prNumber });
-  const successor = await run(kind === 'moved head' ? 'e'.repeat(40) : head, 'fresh-key', 'new-project');
+  const successor = await run(kind === 'moved head' ? 'e'.repeat(40) : head, successorKey, successorProject);
   assert.equal(successor.code, exitCode);
   assert.equal(successor.receipt.ok, exitCode === 0);
   if (exitCode === 75) assert.equal(successor.receipt.reason,
-    kind === 'denied successor' ? 'repair-dispatch-read-scope-denied' : 'repair-owned');
+    denyPreflight ? 'repair-dispatch-read-scope-denied' : 'repair-owned');
   const { repairEpochs } = readHammerRetryCapLedger(rootDir, { repo, prNumber });
   assert.equal(repairEpochs.length, remaining);
   assert.equal(repairEpochs[0].ownerKey, ownerKey);
   assert.equal(repairEpochs[0].reviewHead, null);
   assert.equal(Boolean(repairEpochs[0].terminalAt), exitCode === 0);
-  if ((legacy && exitCode === 75) || kind === 'denied successor') {
+  if ((legacy && exitCode === 75) || denyPreflight) {
     assert.deepEqual(readHammerRetryCapLedger(rootDir, { repo, prNumber }), before);
   }
-  assert.equal(pendingRepairEpoch(rootDir, { repo, prNumber }).ownerKey, exitCode === 0 ? 'fresh-key' : ownerKey);
+  if (kind === 'never started') {
+    assert.equal(repairEpochs[0].voidReason, 'owner-never-started');
+    assert.equal(repairEpochs[1].id, successor.receipt.epoch.id);
+  }
+  assert.equal(pendingRepairEpoch(rootDir, { repo, prNumber }).ownerKey, exitCode === 0 ? successorKey : ownerKey);
   if (!lookupCount) {
     assert.deepEqual(requests, []);
     return;
@@ -825,7 +835,7 @@ for (const [kind, lookupCount, remaining, exitCode, legacy = false] of [
   if (lookupCount >= 2) assert.deepEqual(requests[2].selector, {
     launch_request_ids: [launch], include_retry_chain: true,
   });
-  if (lookupCount === 3) assertScopeProbe(requests[3].selector, 'new-project');
+  if (lookupCount === 3) assertScopeProbe(requests[3].selector, successorProject);
 });
 
 test('the first reservation records the exact project after an affirmative scoped read', async t => {

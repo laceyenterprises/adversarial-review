@@ -25,7 +25,9 @@
         "repairEpochs[].absentObservations: consecutive canonical exact-key absence proofs before operator escalation",
         "repairEpochs[].supersededBy: operator-repair kind, successor dispatch idempotency key (launch), and terminal timestamp (at)",
         "repairEpochs[].supersedesEpochId: predecessor epoch ID on a head-bound operator replacement after the automatic remediation budget is exhausted",
-        "repairEpochs[].enqueueFenceReceipt: committed legacy owner fence or CWP owner and epoch fences, with exact head and native submitter evidence, retained for terminalReason canonical-enqueue-fenced"
+        "repairEpochs[].enqueueFenceReceipt: committed legacy owner fence or CWP owner and epoch fences, with exact head and native submitter evidence, retained for terminalReason canonical-enqueue-fenced",
+        "repairEpochs[].voidReason and voidEvidence: owner-never-started and the terminal launch ID, state and observation time; the epoch is excluded from the cap",
+        "repairEpochs[].voidedOwnerLaunches: prior void launch IDs for the same dispatch key, excluded from owner matching"
       ]
     }
   ]

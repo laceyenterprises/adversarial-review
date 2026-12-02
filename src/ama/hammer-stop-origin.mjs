@@ -103,7 +103,7 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
     'base-head', 'context', 'edit-plan-usage', 'review-read', 'conflict-primary',
     'dispute-finding', 'primary-change-context', 'submodule-sync', 'rebase-result',
     'pushed-attestation', 'merge-action-receipt', 'head-context', 'api-publish',
-    // The scope-mode read step reports the current remediation-scope policy.
+    // Reserved for a future scope-mode policy read step.
     'scope-mode',
   ].flatMap(step => [[`${step}-failed`, 'closer'], [`${step}-timeout`, 'infrastructure']])),
   ...Object.fromEntries(Object.entries(HAMMER_EDIT_PLAN_ERROR_ORIGINS).map(([reason, origin]) => [reason, origin === 'plan' ? 'closer' : 'world'])),

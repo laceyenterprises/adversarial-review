@@ -2,9 +2,9 @@
 
 ## Summary
 
-The hammer prompt contract test supplies a synthetic scope policy so the
-documented `remediation-scope-check.mjs --mode` invocation can read and report
-that policy offline through the real helper.
+This change reserves stop origins for a future scope-mode policy read. Add
+offline coverage when the helper supports `--mode` and the Hammer prompt calls
+it.
 
 The stop-origin registry classifies `scope-mode-failed` as a closer fault and
 `scope-mode-timeout` as an infrastructure deferral, matching other read steps.
@@ -16,6 +16,6 @@ None.
 
 ## Verification
 
-On Node 22, `npm test -- test/hamselferrors-01.test.mjs
-test/hammer-prompt-contract.test.mjs` passed all 22 tests. The check covers the
-pinned classifications and exercises the prompt's concrete helper calls offline.
+Run `npm test -- test/hamselferrors-01.test.mjs
+test/hammer-prompt-contract.test.mjs` to verify the pinned classifications and
+exercise the helper calls in the current prompt offline.

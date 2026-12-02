@@ -471,6 +471,36 @@ test('scope observations follow the published head into public-safe re-review', 
   assert.doesNotMatch(await context(f.previousHead), /Paths changed outside the original PR diff by remediation/u);
 });
 
+for (const slim of [true, false]) {
+  test(`${slim ? 'slim' : 'full'} reviewer context includes the current-head scope observation`, async t => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'scope-reviewer-mode-'));
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const headSha = 'a'.repeat(40);
+    const repo = 'fixture/repo';
+    const prNumber = 1;
+    // Slim mode exercises the injected state directory and the GraphQL head.
+    // Full mode exercises the service-root fallback and the REST head.
+    const env = slim ? { ADVERSARIAL_REVIEW_STATE_DIR: join(rootDir, 'state') } : {};
+    recordRemediationScopeObservation({ rootDir, env, repo, prNumber, headSha,
+      observation: { event: 'remediation-scope-observed', outsideDiff: ['outside.txt'], admissions: [] } });
+    const linkedSpec = t.mock.fn(async () => '\nLinked spec fixture\n');
+    const context = await buildReviewerExtraContext({
+      rootDir, env, repo, prNumber,
+      prContext: slim ? { headRefOid: headSha, head: { sha: 'b'.repeat(40) } } : { head: { sha: headSha } },
+      reviewModeDecision: slim ? { slim: true, lowRiskClasses: ['docs'], stats: { files: 1, added: 1, removed: 0 } } : null,
+      getConfigImpl: () => [],
+      readTenureReviewRangeImpl: () => null,
+      readFindingDisputeReservationsImpl: () => [],
+      fetchLinkedSpecContentsImpl: linkedSpec,
+      buildHardeningReviewContextImpl: async () => '',
+      log: { warn() {}, error() {} },
+    });
+    assert.equal(linkedSpec.mock.callCount(), slim ? 0 : 1);
+    assert.match(context, slim ? /Review Scope — Slim Context/u : /Linked spec fixture/u);
+    assert.match(context, /Paths changed outside the original PR diff by remediation: "outside\.txt"\./u);
+  });
+}
+
 test('observe-mode worker publication refuses protected CI files before a push route is selected', async t => {
   const f = fixture(t);
   t.mock.method(githubOwnerTokens, 'routedOwner', () => null);

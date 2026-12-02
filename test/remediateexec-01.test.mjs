@@ -16,6 +16,7 @@ import { completeWorkerPublishedHead } from '../src/remediation-published-head.m
 import { acquireAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { recoveryDigest } from '../src/comment-only-recovery-record.mjs';
 import { remediationBudgetHandoffAllowed } from '../src/remediation-round-recovery.mjs';
+import * as remediationScope from '../src/remediation-scope.mjs';
 
 const HEAD = 'a'.repeat(40), AT = '2026-01-01T00:00:00.000Z', NOW = '2026-01-01T00:10:00.000Z';
 const BODY = '## Blocking issues\n- **Incorrect result**\n  - **Problem:** incorrect result.\n\n## Non-blocking issues\n- None.\n\n## Verdict\nRequest changes\n';
@@ -258,12 +259,21 @@ test('retained publication refuses a workspace owned by another uid before any g
 for (const requeueRefused of [false, true])
 test(`retained scope refusal preserves its follow-ups with requeue refused=${requeueRefused}`, async t => {
   const f = retainedFixture(t);
+  const configPath = join(f.rootDir, 'config.yaml');
+  // Before the reader exists, publication always enforces scope and the schema
+  // does not declare this key.
+  const config = { version: 1 };
+  if (typeof remediationScope.remediationScopeEnforced === 'function') {
+    config.roles = { adversarial: { remediation_scope_enforced: true } };
+  }
+  writeFileSync(configPath, JSON.stringify(config));
   writeFileSync(join(f.work, 'unrelated.txt'), 'unrelated repair\n');
   f.git('add', 'unrelated.txt');
   f.git('commit', '-qm', `outside scope\n\nWorker-Job-Id: ${f.job.jobId}`);
   f.job.unpublishedWork.commitSha = f.git('rev-parse', 'HEAD');
   writeFollowUpJob(f.jobPath, f.job);
   const result = await recoverEndedRemediationRound({ ...f.options,
+    publicationEnv: { ...gitEnv, AGENT_OS_CONFIG_PATH: configPath, AGENT_OS_ROOT: f.rootDir },
     ...(requeueRefused ? { requeueImpl: () => { throw new Error('synthetic requeue failure'); } } : {}),
     publishImpl: args => publishRemediation({ ...args, pushCommand: 'git' }) });
   assert.equal(result.recreated, !requeueRefused);

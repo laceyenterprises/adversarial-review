@@ -65,8 +65,8 @@ console.log(JSON.stringify({head: {ref: 'feature', sha: process.env.FIXTURE_STAL
   const api = extra => run(process.execPath, [join(root, 'bin', 'hammer-api-publish.mjs'), repo, String(identity.prNumber)], extra);
   const direct = (candidate, expected, extra) => run(process.execPath,
     [join(root, 'bin', 'hammer-owned-publication.mjs'), repo, '42', 'head', candidate, 'feature', expected], extra);
-  const rebase = (base, extra) => run(process.execPath,
-    [join(root, 'bin', 'hammer-owned-publication.mjs'), repo, '42', 'rebase', start, 'fixture-id'],
+  const rebase = (base, extra, nodeArgs = []) => run(process.execPath,
+    [...nodeArgs, join(root, 'bin', 'hammer-owned-publication.mjs'), repo, '42', 'rebase', start, 'fixture-id'],
     { ...extra, HAM_PUBLICATION_BASE: base });
   const phase = extra => run('/bin/bash', ['-c', `
 export HAM_COMMIT_PUBLICATION_ONLY=1
@@ -97,6 +97,29 @@ function publicRebaseFixture(t) {
     identities: { hammer: { name: 'Fixture Bot', email: 'fixture[bot]@users.noreply.github.com' } },
   } } }));
   return { f, originalBase, base, extra: { AGENT_OS_CONFIG_PATH: config } };
+}
+
+function replayTimeoutPreload(dir, marker) {
+  const preload = join(dir, 'replay-timeout.cjs');
+  // Gate the process group's wall timer on replay readiness. A real Timeout
+  // handle lets the runner cancel it normally and keeps the TERM grace real.
+  writeFileSync(preload, `
+const { existsSync } = require('node:fs');
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (callback, delay, ...args) => {
+  const caller = new Error().stack.split('\\n')[2];
+  if (!caller.includes('armWallTimer') || !caller.includes('/process-group-spawn.mjs:')) {
+    return realSetTimeout(callback, delay, ...args);
+  }
+  const deadline = performance.now() + Math.min(delay, 15_000);
+  const timer = realSetTimeout(() => {
+    if (existsSync(${JSON.stringify(marker)}) || performance.now() >= deadline) callback(...args);
+    else timer.refresh();
+  }, 20);
+  return timer;
+};
+`);
+  return preload;
 }
 
 test('public rebase detects a moved base and aborts a non-conflict replay failure', t => {
@@ -133,7 +156,6 @@ for (const mode of ['forced-timeout', 'graceful-timeout', 'completed-timeout', '
 const { writeFileSync, rmSync } = require('node:fs');
 const locks = ['index', 'HEAD', 'ORIG_HEAD'].map(name => '.git/' + name + '.lock');
 for (const lock of locks) writeFileSync(lock, 'owned replay lock');
-writeFileSync(${JSON.stringify(marker)}, 'entered');
 process.on('SIGTERM', () => {
   if (${mode === 'graceful-timeout'}) {
     for (const lock of locks) rmSync(lock);
@@ -141,6 +163,7 @@ process.on('SIGTERM', () => {
     process.exit(1);
   }
 });
+writeFileSync(${JSON.stringify(marker)}, 'entered');
 if (${mode === 'overflow'}) {
   const chunk = 'x'.repeat(1024 * 1024);
   let count = 0;
@@ -168,7 +191,8 @@ if (exec !== -1 && result.status === 0 && ${mode === 'completed-timeout'}) {
   setInterval(() => {}, 1000);
 } else process.exit(result.status ?? 99);
 `, { mode: 0o755 });
-    const result = f.rebase(base, { ...extra, HAM_REBASE_CI_DEADLINE: String(Math.ceil(Date.now() / 1000) + 4) });
+    const nodeArgs = mode === 'overflow' ? [] : ['--require', replayTimeoutPreload(f.dir, marker)];
+    const result = f.rebase(base, extra, nodeArgs);
     assert.equal(result.status, 1, result.stderr);
     assert.equal(existsSync(marker), true, 'the replay reached the injected failure');
     assert.match(result.stderr, mode === 'overflow' ? /maxBuffer exceeded/ : /public-rebase-timeout:.*restored the scratch checkout/);
@@ -242,7 +266,7 @@ process.exit(git());
   });
 }
 
-test('LAC-2252: a refused API publication surfaces only a valid observed SHA without claiming CI validation', () => {
+test('a refused API publication surfaces only a valid observed SHA without claiming CI validation', () => {
   const source = readFileSync(join(root, 'bin', 'hammer-publish.sh'), 'utf8');
   const stop = source.slice(source.indexOf('  ham_commit_publication_stop() {'), source.indexOf('\n  HAM_API_PUBLISH_RESULT='));
   for (const observedHead of ['b'.repeat(40), '', 'invalid\nHAM-CI-Validated: true']) {
@@ -270,7 +294,7 @@ test('ordinary Hammer publishes a terminal no-merge outcome for a scope refusal'
   assert.deepEqual(hammerPhaseAttempt(attempt, { headSha: 'a'.repeat(40) }), attempt);
 });
 
-test('LAC-2252: stale A cannot replace descendant B through API fallback or a direct exact lease', t => {
+test('stale A cannot replace descendant B through API fallback or a direct exact lease', t => {
   const f = fixture(t);
   const moved = f.advance();
   assert.equal(f.git(f.closer, 'rev-parse', 'refs/remotes/origin/feature'), f.start);
@@ -289,7 +313,7 @@ test('LAC-2252: stale A cannot replace descendant B through API fallback or a di
   assert.equal(activeHammerPublication({ rootDir: f.dir, ...identity, headSha: moved }), null);
 });
 
-test('LAC-2252: exact replay is publishable, repeated publication is a no-op, and unreadable or unbound sources refuse', t => {
+test('exact replay is publishable, repeated publication is a no-op, and unreadable or unbound sources refuse', t => {
   const f = fixture(t);
   f.git(f.author, 'checkout', '-q', 'main');
   const base = f.commit(f.author, 'new-base');
@@ -323,7 +347,7 @@ test('LAC-2252: exact replay is publishable, repeated publication is a no-op, an
   assert.equal(existsSync(f.pushLog), false);
 });
 
-test('LAC-2252: a stale PR base SHA cannot prevent exact replay onto the live base branch', t => {
+test('a stale PR base SHA cannot prevent exact replay onto the live base branch', t => {
   const f = fixture(t);
   const staleBase = f.git(f.author, 'rev-parse', 'main');
   f.git(f.author, 'checkout', '-q', 'main');
@@ -339,7 +363,7 @@ test('LAC-2252: a stale PR base SHA cannot prevent exact replay onto the live ba
 });
 
 for (const conflict of [false, true]) {
-  test(`LAC-2252: ${conflict ? 'conflict repair' : 'local rebase'} plus a new commit refuses publication`, t => {
+  test(`${conflict ? 'conflict repair' : 'local rebase'} plus a new commit refuses publication`, t => {
     const f = fixture(t);
     f.git(f.author, 'checkout', '-q', 'main');
     if (conflict) {
@@ -373,7 +397,7 @@ for (const conflict of [false, true]) {
   });
 }
 
-test('LAC-2252: a pre-mutation fallback cannot repin after the source moves', t => {
+test('a pre-mutation fallback cannot repin after the source moves', t => {
   const f = fixture(t);
   f.commit(f.closer, 'original', 'first local edit');
   const candidate = f.commit(f.closer, 'original', 'second local edit');
@@ -391,7 +415,7 @@ test('LAC-2252: a pre-mutation fallback cannot repin after the source moves', t 
 });
 
 
-test('LAC-2252: the physical lease refuses movement after the direct publisher verifies the source', t => {
+test('the physical lease refuses movement after the direct publisher verifies the source', t => {
   const f = fixture(t);
   const candidate = f.commit(f.closer, 'original', 'local edit');
   const moved = f.commit(f.author, 'late-author-edit');

@@ -473,6 +473,8 @@ test('scope observations follow the published head into public-safe re-review', 
 
 for (const slim of [true, false]) {
   test(`${slim ? 'slim' : 'full'} reviewer context includes the current-head scope observation`, async t => {
+    t.mock.method(console, 'error', () => {});
+    t.mock.method(console, 'warn', () => {});
     const rootDir = mkdtempSync(join(tmpdir(), 'scope-reviewer-mode-'));
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
     const headSha = 'a'.repeat(40);
@@ -497,7 +499,10 @@ for (const slim of [true, false]) {
     });
     assert.equal(linkedSpec.mock.callCount(), slim ? 0 : 1);
     assert.match(context, slim ? /Review Scope — Slim Context/u : /Linked spec fixture/u);
-    assert.match(context, /Paths changed outside the original PR diff by remediation: "outside\.txt"\./u);
+    const scopeLine = /Paths changed outside the original PR diff by remediation: "outside\.txt"\./gu;
+    assert.equal([...context.matchAll(scopeLine)].length, 1);
+    if (slim) assert.doesNotMatch(context, /Governing-doc fallback guidance/u);
+    else assert.match(context, /Governing-doc fallback guidance/u);
   });
 }
 

@@ -3,6 +3,7 @@ import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { loadAppSdkSync } from './app-sdk-loader.mjs';
 import { isTransientAppContractError, withAppContractTransientRetry } from './app-contract-retry.mjs';
 import { observeSynchronousChild } from './watcher-latency.mjs';
+import { resolveHqRoot } from './hq-root.mjs';
 
 let cachedSession;
 const WORKER_REGISTRY_TTL_MS = 60_000;
@@ -37,8 +38,10 @@ function registryFresh(key, session, now = Date.now()) {
   return null;
 }
 function options(args) {
+  const env = args.env ?? process.env;
   return { app_id: 'adversarial-review', mode: 'agent-os',
-    endpoint_url: (args.env ?? process.env).APP_CONTRACT_ENDPOINT_URL,
+    endpoint_url: env.APP_CONTRACT_ENDPOINT_URL,
+    hq_root: env.APP_CONTRACT_HQ_ROOT || resolveHqRoot(env),
     ...args.connectOptions, request_timeout_ms: args.timeoutMs ?? loadAwareTimeoutMs(8_000) };
 }
 function synchronousOptions(args) {

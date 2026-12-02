@@ -11236,7 +11236,7 @@ exact head, resolving the live repository/base within budget, and completing
 through the existing route, custody and merge checks. Retain the wrapper timing,
 head and merge/issuance receipts together. A read measured after merge and a
 receipt from the operator's scoped containment cannot establish native open-PR
-acceptance. [the validation evidence](https://github.com/laceyenterprises/adversarial-review/commit/5d5866a9c7cb1332035cb12fe62391b4b03500f9)
+acceptance. [The validation evidence](https://github.com/laceyenterprises/adversarial-review/commit/5d5866a9c7cb1332035cb12fe62391b4b03500f9).
 
 HAMLANEWAIT-01 bounds the legacy shell writer's lane-lock wait by the caller's
 absolute deadline (`--deadline-ms`; the closer computes a fresh now + 60 seconds
@@ -11461,7 +11461,7 @@ raw process-start evidence from the same fixture clock. The consumer also
 checks PID reuse through `captureCloserProcessSync`; a real host process
 table mixed with a fixed fixture timestamp makes ownership assertions
 host-dependent. Preserve the real parser, native lease writer and lease
-predicate, including a newer-process negative case. See the
+predicate, including a newer-process negative case. See
 [the owner-proof incident and bounded replay](https://github.com/laceyenterprises/adversarial-review/commit/fefcf9e0e743859d72afea369fad4e7aff69507f).
 This qualification does not establish a production custody failure or recovery.
 

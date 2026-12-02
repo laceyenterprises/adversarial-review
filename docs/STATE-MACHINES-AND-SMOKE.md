@@ -7,6 +7,9 @@ Offline in-place repair and dispatch-read fixtures verify the cap exclusion,
 same-key admission and scoped preflight, and counted retirement on uncertain
 start evidence. After rollout with the compatible dispatch producer, observe a
 naturally cancelled launch's void receipt and the next reservation for that key.
+Offline fixtures also verify that a missing project blocks a fresh same-key
+reservation before closer observation. A retained replay seeing only voided
+launch IDs reports unproven absence and leaves the reservation in place.
 
 ### Public review publication custody
 

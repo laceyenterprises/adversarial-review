@@ -142,9 +142,13 @@ export async function main(args, {
     // This read-only snapshot can reject an impossible new request before any
     // alias settlement or owner observation. Pending owners, replays and caps
     // still require ordinary admission; the flock remains the reservation fence.
-    if (!dispatchProjectRef && countRepairEpochsTowardCap(facts.epochs) < facts.epochCap
-      && !facts.epochs.some(epoch => epoch.ownerKey === ownerKey || !epoch.reviewHead && !epoch.terminalAt)) {
-      return projectRequired(repo);
+    if (!dispatchProjectRef && countRepairEpochsTowardCap(facts.epochs) < facts.epochCap) {
+      const previous = facts.epochs.findLast(epoch => epoch.ownerKey === ownerKey);
+      const needsProject = !previous || (previous.voidReason === 'owner-never-started'
+        && previous.baseHead?.toLowerCase() === headSha.toLowerCase());
+      if (needsProject && !facts.epochs.some(epoch => !epoch.reviewHead && !epoch.terminalAt)) {
+        return projectRequired(repo);
+      }
     }
     const prLease = (claim.claimedAt || recoveryEpochId || supersede)
       && findLiveAmaCloserLease(rootDir, { repo, prNumber, strict: Boolean(recoveryEpochId || supersede) });
@@ -213,10 +217,11 @@ export async function main(args, {
       if (!read.ok || read.roots?.length !== 0
         || read.absenceProof?.grant_id !== 'project-repository-dispatch-read') {
         if (!retainedReplay) return { ok: false, reason: 'final-fix-owner-absence-unproven' };
+        const ownerPresent = read.ok && read.roots?.some(id => !pending.voidedOwnerLaunches?.includes(id));
         const detail = read.scopeDenied ? 'dispatch-scope-denied'
           : read.timedOut ? 'dispatch-read-timeout'
           : read.selectorRefused ? 'dispatch-selector-refused'
-          : read.ok && read.roots?.length ? 'dispatch-owner-present' : 'dispatch-absence-unproven';
+          : ownerPresent ? 'dispatch-owner-present' : 'dispatch-absence-unproven';
         return { ok: false, reason: recoveryReason('owner-absence-unproven'), detail, scope: ownerScope };
       }
       const live = await verifyRecoveryHead();

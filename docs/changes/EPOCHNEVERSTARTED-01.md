@@ -10,7 +10,10 @@ A terminal epoch now stays in audit history as void when the canonical dispatch
 lookup proves that its launch family had no lease or worker run and the epoch
 had no publication. It frees a cap slot, and a same-key dispatch on the original
 head can reserve a new epoch after the usual read preflight. Started launches
-and terminal launches with uncertain start evidence remain counted.
+and terminal launches with uncertain start evidence remain counted. A fresh
+same-key reservation without a project is refused before closer observation.
+When retained replay sees only voided launch IDs, it reports unproven absence
+and keeps the existing reservation.
 
 ## Interface changes
 

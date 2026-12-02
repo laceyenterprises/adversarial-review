@@ -869,6 +869,29 @@ test('missing project refuses a new epoch but permits exact legacy replay', asyn
   assert.equal(calls.lookup, 1, 'only the preexisting owner lookup is made');
 });
 
+test('missing project checks a voided same-key epoch before closer observation', async t => {
+  const rootDir = exhaustedPr(t);
+  const identity = { repo, prNumber };
+  const request = argv(rootDir, '');
+  reserveRepairEpoch({ rootDir, ...identity, headSha: head, ownerKey: request[4],
+    cause: 'closure-retry-exhausted', dispatchProjectRef: project });
+  mutateRepairEpochs(rootDir, identity, ledger => {
+    const terminalAt = '2026-01-01T00:00:00Z';
+    Object.assign(ledger.repairEpochs[0], { terminalAt, voidReason: 'owner-never-started',
+      voidEvidence: { launchId: 'lrq_voided', terminalState: 'canceled', observedAt: terminalAt } });
+  });
+  closerLease(rootDir);
+  const before = readHammerRetryCapLedger(rootDir, identity);
+  const calls = mockSdk(t);
+  const refused = await main(request, { env: freshEnv() });
+  assert.equal(refused.reason, 'repair-dispatch-project-required');
+  assert.deepEqual(calls, { connect: 0, lookup: 0 });
+  const movedRequest = [...request];
+  movedRequest[3] = 'e'.repeat(40);
+  assert.equal((await main(movedRequest, { env: freshEnv() })).reason, 'repair-head-mismatch');
+  assert.deepEqual(readHammerRetryCapLedger(rootDir, identity), before);
+});
+
 test('missing project refuses before closer observation and leaves its lease intact', async t => {
   const rootDir = exhaustedPr(t);
   closerLease(rootDir);
@@ -938,6 +961,7 @@ for (const [scenario, reason, detail] of [
   ['grant denied', 'retained-repair-owner-absence-unproven', 'dispatch-scope-denied'],
   ['filtered empty', 'retained-repair-owner-absence-unproven', 'dispatch-absence-unproven'],
   ['owner appeared', 'retained-repair-owner-absence-unproven', 'dispatch-owner-present'],
+  ['only voided owners', 'retained-repair-owner-absence-unproven', 'dispatch-absence-unproven'],
   ['persisted live owner', 'retained-repair-reservation-changed'],
   ['wrong project', 'retained-repair-reservation-changed'],
   ['stale head', 'retained-repair-head-mismatch'],
@@ -950,6 +974,7 @@ for (const [scenario, reason, detail] of [
     cause: 'review-cycle-exhausted', dispatchProjectRef });
   mutateRepairEpochs(rootDir, identity, ledger => {
     Object.assign(ledger.repairEpochs[0], { ownerState: scenario === 'persisted live owner' ? 'live' : 'unknown', ownerLaunch: null });
+    if (scenario === 'only voided owners') ledger.repairEpochs[0].voidedOwnerLaunches = ['lrq_appeared'];
   });
   if (scenario === 'bootstrap missing during closer lease inspection') closerLease(rootDir);
   const before = readHammerRetryCapLedger(rootDir, identity);
@@ -957,8 +982,8 @@ for (const [scenario, reason, detail] of [
     assert.deepEqual(selector, { idempotency_key: ownerKey, project_ref: dispatchProjectRef, repo });
     if (scenario === 'grant denied') throw Object.assign(new Error('private endpoint reply'), { status: 403 });
     if (scenario === 'filtered empty') return { ...pairedDispatchAbsence(selector), scope_complete: false };
-    if (scenario === 'owner appeared') {
-      const row = { launch_request_id: 'lrq_appeared', status: 'running',
+    if (scenario === 'owner appeared' || scenario === 'only voided owners') {
+      const row = { launch_request_id: 'lrq_appeared', status: scenario === 'owner appeared' ? 'running' : 'canceled',
         idempotency_key: ownerKey, target_repo: repo, head_sha: head, project_ref: dispatchProjectRef };
       return { schema_version: 1, status: 'found', complete: true, roots: [row.launch_request_id],
         items: [row], retry_edges: [] };

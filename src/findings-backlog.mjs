@@ -188,6 +188,13 @@ export function retireExpiredFindings(db, { repo, reason, limit = 100, apply = f
 export function findingBacklogAlert(backlog, maxAgeMs = 48 * 3600000) {
   const held = backlog?.heldBatches || [];
   if (!backlog?.available || !(backlog.oldestBatchableAgeMs > maxAgeMs || backlog.outOfWindow > 0 || held.length)) return null;
+  const holdActions = new Map([
+    ['batch-dispatch-read-scope-denied', 'Grant the review app the named (project, repository) dispatch read.'],
+    ['batch-kb-source-agent-unattributable', 'Inspect the KB hold detail. Restore GitHub commit reads if unavailable, or correct the source trailer or repository policy identified by the hold.'],
+    ['batch-dispatch-receipt-unavailable', 'Restore keyed dispatch receipt reads and let the collector recover the launch or prove absence.'],
+  ]);
+  const guidance = [...new Set(held.map(({ reason }) => holdActions.get(reason.split(':', 1)[0])
+    ?? 'Preview bin/findings-batch-release.mjs with --mode retry or drop and a --reason, then add --apply.'))];
   return {
     code: 'review:findings_backlog_overdue',
     tier: 'ticket',
@@ -197,7 +204,7 @@ export function findingBacklogAlert(backlog, maxAgeMs = 48 * 3600000) {
     evidence: [`oldestBatchableAt=${backlog.oldestBatchableAt}`, `outOfWindow=${backlog.outOfWindow || 0}`, `maxAgeMs=${maxAgeMs}`,
       ...held.slice(0, 10).map(batch => `held=${batch.batchId}:${batch.reason}`)],
     recommendedAction: 'Inspect runner health, progress and batch errors; ended batches release automatically. The operator findings batch backfill can re-batch released findings regardless of source age. For never-claimed expired findings, preview review-findings retire-expired with an explicit DB, repo, limit and reason; operator-authorized --apply retains an out-of-window disposition. An explicit consensus-validated manifest can instead select verified real findings.'
-      + (held.length ? ' A held batch names its reason: for batch-dispatch-read-scope-denied, grant the review app the named (project, repository) dispatch read; otherwise preview bin/findings-batch-release.mjs with --mode retry or drop and a --reason, then add --apply.' : ''),
+      + (guidance.length ? ` ${guidance.join(' ')}` : ''),
     details: { ...backlog, maxAgeMs },
   };
 }

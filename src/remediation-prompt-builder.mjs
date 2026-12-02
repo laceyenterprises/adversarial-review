@@ -19,6 +19,7 @@ import { buildRemediationReply } from './follow-up-jobs.mjs';
 import { buildObviousDocsGuidance, formatSimplicityNoteContext, interpolatePromptTemplate } from './prompt-context.mjs';
 import { extractSimplicityNote } from './kernel/verdict.mjs';
 import { formatCiCheckList } from './ci-check-format.mjs';
+import { declarationRefreshScope } from './remediation-scope.mjs';
 import { operatorGatedRemediationInstructions } from './ama/operator-label-gates.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -178,11 +179,18 @@ This PR has a settled Comment only verdict. Address or explicitly account for it
     HQ_ROOT: replyContext.hqRoot || '',
     LRQ_ID: replyContext.launchRequestId || '',
   }, { strict: true });
-  const scopePrefix = /^## Remediation file scope[ \t]*$/mu.test(interpolatedTemplate) ? '' : `## Remediation file scope
+  const scopeRule = /^## Remediation file scope[ \t]*$(?:\n(?:[ \t]*\n)*(?![ \t]*$|#)[^\n]+(?:\n(?![ \t]*$|#)[^\n]+)*)?/mu;
+  const hasScope = scopeRule.test(interpolatedTemplate);
+  const scopedTemplate = hasScope
+    ? interpolatedTemplate.replace(scopeRule, rule => `${rule}\n\n${declarationRefreshScope}`)
+    : interpolatedTemplate;
+  const scopePrefix = hasScope ? '' : `## Remediation file scope
 Change only files in the original base-to-head PR diff, exact paths cited in the final review body, repository-paired change fragments or generated docs, and existing base-branch test or fixture files named by a failing required check on the exact PR head. Explicit instructions to leave a path alone cancel its review citation. Review and check evidence cannot admit \`.github/\`, \`.githooks/\` or \`.gitleaks.toml\` paths. Record other proposed work in the reply's \`followUps[]\` list. If a reviewer finding explicitly asks for a spec / governance / runbook update and names its exact path, closing the drift IS the remediation.
 
+${declarationRefreshScope}
+
 `;
-  return `${scopePrefix}${commentOnlyFinal ? `${finalRoundRules}\n\n` : ''}${interpolatedTemplate}
+  return `${scopePrefix}${commentOnlyFinal ? `${finalRoundRules}\n\n` : ''}${scopedTemplate}
 
 ## Trusted Job Metadata
 ${formatFencedBlock(JSON.stringify(trustedMetadata, null, 2), 'json')}

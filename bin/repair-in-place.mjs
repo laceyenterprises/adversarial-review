@@ -251,19 +251,23 @@ export async function main(args, {
       result = reserveRepairEpoch(reservation);
     }
   } finally { release?.(); }
-  // Replays retry a failed alert too; the existing per-PR latch deduplicates
-  // successful delivery across replacement chains, heads and process restarts.
+  // Replays retry an alert that could not be reserved. The per-PR latch
+  // keeps queued pages across replacement chains, heads and process restarts.
   const response = { ...result, refundedSpend: facts.refundedSpend, finalFixAll: facts.finalFixAll };
   try {
     const history = result.ok && result.epoch?.supersedesEpochId
       ? readHammerRetryCapLedger(rootDir, identity)?.repairEpochs : null;
     if (result.reason === 'repair-epoch-cap' || history?.length > facts.epochCap) {
-      await pageRepairCapImpl({ rootDir, repo, prNumber, epochs: history || result.epochs });
+      const page = await pageRepairCapImpl({ rootDir, repo, prNumber, env, epochs: history || result.epochs });
+      if (page?.alertDelivery?.status === 'queued' && page.alertDelivery.reason === 'alert-routing-unconfigured') {
+        response.notificationQueued = 'pending-routing';
+        console.error('repair-cap notification queued (alert-routing-unconfigured)');
+      }
     }
   } catch (error) {
-    const errorClass = ['Error', 'TypeError', 'RangeError', 'SqliteError'].includes(error?.name)
-      ? error.name : 'UnknownError';
-    console.error(`repair-cap-notification-failed (${errorClass})`);
+    const code = typeof error?.code === 'string' && /^[A-Za-z0-9_-]{1,80}$/u.test(error.code)
+      ? error.code : 'alert-delivery-failed';
+    console.error(`repair-cap notification failed (${code})`);
     // Reservation and notification have independent outcomes. The alert latch
     // releases a failed page for retry, while the caller still gets the epoch.
     response.notificationWarning = 'repair-cap-notification-failed';

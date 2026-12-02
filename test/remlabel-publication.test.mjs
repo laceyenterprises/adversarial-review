@@ -202,6 +202,7 @@ test('a governing doc cited only in Problem can be remediated', async t => {
 
 test('final review prose admits an exact path and leaves workflow paths refused', async t => {
   const f = fixture(t);
+  const publication = { ...f.publish, ownerTokens: { routedOwner: () => null } };
   const prose = '## Summary\nUpdate docs/example.md:12 and `.github/workflows/example.yml`.';
   assert.deepEqual(findingNamedPaths(prose), ['docs/example.md']);
   assert.deepEqual(findingNamedPaths('See https://example.invalid/(docs/example.md), ../docs/example.md, and `error.code`.'), []);
@@ -209,7 +210,7 @@ test('final review prose admits an exact path and leaves workflow paths refused'
   writeFileSync(join(f.work, 'docs/example.md'), 'Example contract.\n');
   f.git('add', 'docs/example.md');
   f.git('commit', '-m', 'Update the cited contract');
-  const published = await publishRemediation({ ...f.publish, readFindingPaths: () => findingNamedPaths(prose) });
+  const published = await publishRemediation({ ...publication, readFindingPaths: () => findingNamedPaths(prose) });
   assert.deepEqual(published.scopeAdmissions, [{ path: 'docs/example.md', source: 'review' }]);
 
   const job = { jobId: 'fixture-job', repo: 'fixture/repo', prNumber: 1, revisionRef: f.previousHead.toUpperCase(), reviewBody: prose };
@@ -249,7 +250,7 @@ test('final review prose admits an exact path and leaves workflow paths refused'
   writeFileSync(join(f.work, '.github/workflows/example.yml'), 'name: Example\n');
   f.git('add', '.github/workflows/example.yml');
   f.git('commit', '-m', 'Add example workflow');
-  await assert.rejects(publishRemediation({ ...f.publish, expectedRemoteSha: published.headSha,
+  await assert.rejects(publishRemediation({ ...publication, expectedRemoteSha: published.headSha,
     readFindingPaths: () => findingNamedPaths(prose) }), {
     code: 'remediation-scope-exceeded', followUps: ['.github/workflows/example.yml'],
   });
@@ -273,7 +274,7 @@ test('follow-up publication keeps a candidate when required CI evidence cannot b
     reads++;
     throw new Error('TLS handshake timeout');
   };
-  await assert.rejects(publishRemediation({ ...f.publish, execFileImpl }), error => {
+  await assert.rejects(publishRemediation({ ...f.publish, ownerTokens: { routedOwner: () => null }, execFileImpl }), error => {
     assert.equal(error.code, 'remediation-scope-unproven');
     assert.equal(error.followUps, undefined);
     assert.match(error.cause.message, /TLS handshake timeout/u);

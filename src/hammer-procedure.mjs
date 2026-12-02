@@ -2,6 +2,7 @@
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { declarationRefreshScope } from './remediation-scope.mjs';
 import { HAMMER_RETRYABLE_READ_OUTCOMES } from './ama/hammer-phase-outcome.mjs';
 import { HAMMER_QUEUE_CONTROLLER_OUTCOMES } from './ama/hammer-stop-origin.mjs';
 
@@ -49,7 +50,7 @@ export function splitHammerPrompt(template) {
       appendices.push(`## Appendix ${name}\n\n${content}`);
       return `Read **Appendix ${name}** in \`<<RUN_DIR>>/hammer-reference.md\` when the condition above applies.`;
     },
-  );
+  ).replaceAll('<!-- remediation-declaration-scope -->', declarationRefreshScope);
   if (/<!-- \/?hammer-reference:/.test(prompt)) {
     throw new Error('malformed hammer reference appendix');
   }

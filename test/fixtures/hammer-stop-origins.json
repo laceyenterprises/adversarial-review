@@ -223,6 +223,8 @@
   "reviewed-head-unavailable": "closer",
   "reviewer-untrusted": "world",
   "run-pin-invalid": "world",
+  "scope-mode-failed": "closer",
+  "scope-mode-timeout": "infrastructure",
   "source-publication-refused": "closer",
   "stacked-base-merged": "world",
   "stacked-base-read-failed": "infrastructure",

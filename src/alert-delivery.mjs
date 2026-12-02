@@ -507,6 +507,15 @@ function resolveAlertTransportDefaults(env = process.env, {
   };
 }
 
+function alertRouting(env, alertTo) {
+  return {
+    alertName: env.ALERT_NAME || DEFAULT_ALERT_NAME,
+    alertAgentId: env.ALERT_AGENT_ID || DEFAULT_ALERT_AGENT_ID,
+    alertChannel: env.ALERT_CHANNEL || DEFAULT_ALERT_CHANNEL,
+    alertTo,
+  };
+}
+
 function resolveAlertDefaults(env = process.env, options = {}) {
   const alertTo = firstNonEmpty(env.ALERT_TO);
   if (!alertTo) {
@@ -514,13 +523,7 @@ function resolveAlertDefaults(env = process.env, options = {}) {
       code: 'alert-routing-unconfigured',
     });
   }
-  return {
-    ...resolveAlertTransportDefaults(env, options),
-    alertChannel: env.ALERT_CHANNEL || DEFAULT_ALERT_CHANNEL,
-    alertTo,
-    alertAgentId: env.ALERT_AGENT_ID || DEFAULT_ALERT_AGENT_ID,
-    alertName: env.ALERT_NAME || DEFAULT_ALERT_NAME,
-  };
+  return { ...resolveAlertTransportDefaults(env, options), ...alertRouting(env, alertTo) };
 }
 
 async function resolveAlertRecipient(env) {
@@ -676,7 +679,7 @@ function httpRequestText(urlString, {
   });
 }
 
-function buildQueuedAlertDoc(text, { event, payload, config, now }) {
+function buildQueuedAlertDoc(text, { event, payload, delivery, now }) {
   const createdAt = (now instanceof Date ? now : new Date(now)).toISOString();
   return {
     version: 1,
@@ -688,12 +691,7 @@ function buildQueuedAlertDoc(text, { event, payload, config, now }) {
     attemptCount: 0,
     lastAttemptAt: null,
     nextAttemptAfter: createdAt,
-    delivery: {
-      alertName: config.alertName,
-      alertAgentId: config.alertAgentId,
-      alertChannel: config.alertChannel,
-      alertTo: config.alertTo,
-    },
+    delivery,
   };
 }
 
@@ -704,6 +702,11 @@ function buildQueuedAlertDoc(text, { event, payload, config, now }) {
 function alertPresentationForDoc(doc) {
   const event = String(doc?.event || 'adversarial_review.notice');
   const payload = doc?.payload && typeof doc.payload === 'object' ? doc.payload : {};
+  if (event === 'ama.repair_epoch_cap') {
+    return { severity: 'SEV1', headline: 'Repair epoch cap reached',
+      body: String(doc.text || ''), action: 'Inspect the repair history and take ownership of the PR.',
+      detail: `Event: ${event}` };
+  }
   if (event === 'adversarial_review.github_service_token_unavailable') {
     return {
       severity: 'SEV1',
@@ -846,6 +849,7 @@ const FIXED_RECOVERY_EVENTS = Object.freeze([
   'ama_closer.pre_receipt_inspection_required',
   'finalization.queue.infrastructure',
   'reviewer.agy_pinned_copy_stale',
+  'ama.repair_epoch_cap',
 ]);
 
 function sanitizeAlertIdPrefix(prefix) {
@@ -891,8 +895,10 @@ function validateAlertDocIdentity(filePath, doc) {
   return doc;
 }
 
-function validateQueuedAlertDelivery(filePath, doc) {
-  const delivery = doc?.delivery;
+function readQueuedAlert(filePath) {
+  const doc = validateAlertDocIdentity(filePath, readAlertDoc(filePath));
+  const delivery = doc.delivery;
+  if (delivery?.state === 'pending-routing' && Object.keys(delivery).length === 1) return doc;
   for (const field of ['alertTo', 'alertChannel', 'alertName', 'alertAgentId']) {
     if (typeof delivery?.[field] !== 'string' || !delivery[field].trim()) {
       throw new Error(`Alert document ${basename(filePath)} is missing delivery.${field}`);
@@ -1276,11 +1282,25 @@ async function drainSingleAlert(filePath, {
   const alertRoot = config.rootDir;
   const hookPath = notificationHookPath(config.alertBusUrl);
   const producer = 'adversarial-review';
-  const prior = validateQueuedAlertDelivery(
-    filePath,
-    validateAlertDocIdentity(filePath, readAlertDoc(filePath))
-  );
-  if (!isDueForRetry(prior, now instanceof Date ? now.getTime() : new Date(now).getTime())) {
+  const nowMs = new Date(now).getTime();
+  let prior = readQueuedAlert(filePath);
+  let resolvedRouting;
+  if (prior.delivery.state === 'pending-routing' && isDueForRetry(prior, nowMs)) {
+    const recipient = firstNonEmpty(env.ALERT_TO) || await resolveAlertRecipient(env);
+    if (!recipient) {
+      return { status: 'queued', reason: 'alert-routing-unconfigured', id: prior.id,
+        attemptCount: prior.attemptCount };
+    }
+    resolvedRouting = alertRouting(env, recipient);
+    // Another drain may have claimed the document during an asynchronous route read.
+    try {
+      prior = readQueuedAlert(filePath);
+    } catch (error) {
+      if (error.code === 'ENOENT') return { status: 'skipped', reason: 'already-claimed' };
+      throw error;
+    }
+  }
+  if (!isDueForRetry(prior, nowMs)) {
     return {
       status: 'skipped',
       reason: 'backoff-not-elapsed',
@@ -1297,9 +1317,10 @@ async function drainSingleAlert(filePath, {
     state: 'inflight',
   };
   writeFileAtomic(inflightPath, `${JSON.stringify(doc, null, 2)}\n`);
+  const delivery = doc.delivery.state === 'pending-routing' ? resolvedRouting : doc.delivery;
 
   try {
-    await postAlertDoc(doc, { env, requestText, fsImpl, loadConfigRuntimeImpl, runAlertScript });
+    await postAlertDoc({ ...doc, delivery }, { env, requestText, fsImpl, loadConfigRuntimeImpl, runAlertScript });
     const deliveredAt = (now instanceof Date ? now : new Date(now)).toISOString();
     const delivered = {
       ...doc,
@@ -1313,7 +1334,7 @@ async function drainSingleAlert(filePath, {
     return { status: 'delivered', id: delivered.id, attemptCount: delivered.attemptCount };
   } catch (error) {
     let lastError = String(error?.message || error);
-    for (const recipient of [doc.delivery.alertTo, firstNonEmpty(env.ALERT_TO)]) {
+    for (const recipient of [delivery.alertTo, firstNonEmpty(env.ALERT_TO)]) {
       if (!recipient) continue;
       const encoded = encodeURIComponent(recipient.toWellFormed());
       lastError = lastError.replaceAll(encoded, '[redacted]');
@@ -1342,8 +1363,7 @@ async function drainSingleAlert(filePath, {
       };
     }
     const nextAttemptAfter = new Date(
-      (now instanceof Date ? now.getTime() : new Date(now).getTime())
-      + Math.min(
+      nowMs + Math.min(
         config.maxRetryDelayMs,
         config.retryDelayMs * (2 ** Math.max(0, doc.attemptCount - 1))
       )
@@ -1613,6 +1633,7 @@ function quarantineEventCounts(rootDir, quarantineCount, fsImpl) {
 async function deliverAlert(text, {
   event = null,
   payload = null,
+  dedupKey = null,
   env = process.env,
   fsImpl = { readFileSync, existsSync },
   receiptFsImpl = { existsSync },
@@ -1620,13 +1641,25 @@ async function deliverAlert(text, {
   now = new Date(),
   loadConfigRuntimeImpl = null,
 } = {}) {
-  const resolved = firstNonEmpty(env.ALERT_TO) ? null : await resolveAlertRecipient(env);
-  const config = resolveAlertDefaults(resolved ? { ...env, ALERT_TO: resolved } : env, {
-    fsImpl: { existsSync: fsImpl.existsSync || existsSync },
-    loadConfigRuntimeImpl,
-  });
-  const rootDir = config.rootDir;
-  const doc = buildQueuedAlertDoc(text, { event, payload, config, now });
+  if (event === 'ama.repair_epoch_cap' && (typeof dedupKey !== 'string' || !dedupKey.trim())) {
+    throw Object.assign(new TypeError('ama.repair_epoch_cap requires a non-empty string dedupKey'), {
+      code: 'alert-dedup-key-required',
+    });
+  }
+  const recipient = firstNonEmpty(env.ALERT_TO) || await resolveAlertRecipient(env);
+  const rootDir = resolveAlertSinkStateRoot(env);
+  const delivery = recipient ? alertRouting(env, recipient) : { state: 'pending-routing' };
+  const doc = buildQueuedAlertDoc(text, { event, payload, delivery, now });
+  const scheduleDrain = () => {
+    if (recipient) scheduleAlertDrain({ env, requestText, fsImpl, loadConfigRuntimeImpl });
+  };
+  const routingWarning = recipient ? {} : { reason: 'alert-routing-unconfigured' };
+  const reuseAlert = (state, queuePath, id = doc.id) => {
+    const active = state === 'pending' || state === 'inflight';
+    if (active) scheduleDrain();
+    const result = { status: state, queued: false, id, queuePath };
+    return active && !recipient ? { ...result, status: 'queued', ...routingWarning } : result;
+  };
   // Deduplication must inspect the same real sink that queueAlertDoc writes.
   // fsImpl supplies token/config reads; virtual token presence is not a receipt.
   const progressStalled = event === 'adversarial_review.pr_progress_stalled';
@@ -1646,8 +1679,7 @@ async function deliverAlert(text, {
     for (const state of ['pending', 'inflight', 'delivered', 'dead-letter']) {
       const existingPath = alertDocPath(rootDir, state, doc.id);
       if ((receiptFsImpl?.existsSync || existsSync)(existingPath)) {
-        if (state === 'pending' || state === 'inflight') scheduleAlertDrain({ env, requestText, fsImpl, loadConfigRuntimeImpl });
-        return { status: state, queued: false, id: doc.id, queuePath: existingPath };
+        return reuseAlert(state, existingPath);
       }
     }
   }
@@ -1656,10 +1688,7 @@ async function deliverAlert(text, {
     doc.id = fixedAlertId('review-decision', crypto.createHash('sha256').update(JSON.stringify([payload.decisionId, payload.decisionSeriesId])).digest('hex'));
     for (const state of ['pending', 'inflight', 'delivered', 'dead-letter']) {
       const existingPath = alertDocPath(rootDir, state, doc.id);
-      if (existsSync(existingPath)) {
-        if (state === 'pending' || state === 'inflight') scheduleAlertDrain({ env, requestText, fsImpl, loadConfigRuntimeImpl });
-        return { status: state, queued: false, id: doc.id, queuePath: existingPath };
-      }
+      if (existsSync(existingPath)) return reuseAlert(state, existingPath);
     }
   }
   if (FIXED_RECOVERY_EVENTS.includes(event)) {
@@ -1684,11 +1713,12 @@ async function deliverAlert(text, {
           return { status: state, queued: false, id: legacyRecoveryId, queuePath: existingPath };
         }
         if (existing.event !== event || existing.payload?.reason !== payload?.reason) continue;
-        if (state === 'pending' || state === 'inflight') scheduleAlertDrain({ env, requestText, fsImpl, loadConfigRuntimeImpl });
-        return { status: state, queued: false, id: legacyRecoveryId, queuePath: existingPath };
+        return reuseAlert(state, existingPath, legacyRecoveryId);
       }
     }
-    if (event === 'ama.orphan_recovery.missing-transition') {
+    if (event === 'ama.repair_epoch_cap') {
+      doc.id = fixedAlertId(event, crypto.createHash('sha256').update(dedupKey).digest('hex'));
+    } else if (event === 'ama.orphan_recovery.missing-transition') {
       const selected = payload?.nextAction;
       doc.id = fixedAlertId(event, crypto.createHash('sha256').update(JSON.stringify([
         payload?.repo, payload?.prNumber, payload?.headSha,
@@ -1715,20 +1745,18 @@ async function deliverAlert(text, {
     }
     for (const state of ['pending', 'inflight', 'delivered', 'dead-letter']) {
       const existingPath = alertDocPath(rootDir, state, doc.id);
-      if (existsSync(existingPath)) {
-        if (state === 'pending' || state === 'inflight') scheduleAlertDrain({ env, requestText, fsImpl, loadConfigRuntimeImpl });
-        return { status: state, queued: false, id: doc.id, queuePath: existingPath };
-      }
+      if (existsSync(existingPath)) return reuseAlert(state, existingPath);
     }
   }
   const queued = queueAlertDoc(rootDir, doc);
-  scheduleAlertDrain({ env, requestText, fsImpl, loadConfigRuntimeImpl });
+  scheduleDrain();
   return {
     status: 'queued',
     queued: true,
     id: doc.id,
     queuePath: queued.filePath,
     receiptPath: queued.receipt,
+    ...routingWarning,
   };
 }
 

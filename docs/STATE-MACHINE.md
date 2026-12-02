@@ -2472,8 +2472,12 @@ deterministic refusals and confirmed publication rejections keep the charge.
 Every reservation counts toward backoff and the total attempt cap. Disabled recovery, a deterministic replay
 refusal, or an exhausted budget surfaces the deduplicated
 `canonical-validation-operator-decision` on the original target head. The
-watcher persists an HQ decision tied to the launch and exact attempt. A
-keep answer preserves custody. A discard answer releases custody after owner
+watcher persists an HQ decision tied to the launch and exact attempt. When the
+cap creates the decision, the custody source and decision records carry the
+applied cap, surfacing timestamp and available reservation binding. Preserved
+source evidence must match the current reservation. Existing decisions remain
+write-once, and do not cause later source evidence backfills. A keep answer preserves custody. A
+discard answer releases custody after owner
 and PR lease checks. A clean published head with a finalized deferrable UNKNOWN
 and declared contexts can continue directly to CI after owner expiry or terminal
 launch and a clear PR merge lease. A five-minute quiet wait starts at the
@@ -4534,8 +4538,8 @@ unreviewed heads to the closer without granting merge permission. Completed
 final pushes re-enter shared next-action evaluation on every pass, including
 satisfied or expired CI/mergeability waits; retry scheduling cannot hide them.
 Live owners, ownership reconciliation and closer exhaustion keep precedence.
-An undelivered custody-evidence alert refunds its closure-wait page reservation
-and leaves reconciliation running. The result records the delivery failure
+A custody-evidence enqueue failure refunds the closure-wait page reservation
+and leaves reconciliation running. The result records the enqueue failure
 separately from the closer’s ownership decision. [Closure runbook](RUNBOOK-ama-closure.md)
 Head changes discard previous next-action deadline anchors. A
 builder head awaiting review uses its persisted per-head wait anchor, never an

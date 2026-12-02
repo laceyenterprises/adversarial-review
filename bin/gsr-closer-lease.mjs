@@ -28,13 +28,14 @@ export async function main(args = process.argv.slice(2), options = {}) {
     throw Object.assign(new Error('usage: gsr-closer-lease.mjs readopt|release --root-dir DIR --lrq ID'
       + ' [--successor ID] [--hq-root DIR]'), { usage: true });
   }
+  const readOptions = { hqRoot, ...options.readOptions };
   if (action === 'release') {
-    const ready = await prepareDispatchReadContext({ env: options.readOptions?.env ?? process.env });
+    const ready = await prepareDispatchReadContext(readOptions);
     if (!ready.ok) throw new Error(`${ready.reason}: ${ready.detail}`);
   }
   const result = action === 'readopt'
     ? readoptSuspendedAmaCloserLeases(rootDir, { launchRequestId, successorLaunchRequestId })
-    : releaseSuspendedAmaCloserLeases(rootDir, { launchRequestId, hqRoot, ...options.readOptions });
+    : releaseSuspendedAmaCloserLeases(rootDir, { launchRequestId, ...readOptions });
   (options.print || console.log)(JSON.stringify(result));
   return result;
 }

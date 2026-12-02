@@ -19,6 +19,7 @@ import { hammerRetryCapFilePath, mutateRepairEpochs, readHammerRetryCapLedger } 
 import { bindRepairHead, pageRepairCap, pendingRepairEpoch, reconcileRepairOwner, reserveRepairEpoch,
   REPAIR_ABSENCE_ESCALATE_MS, REPAIR_OWNER_OBSERVE_MS } from '../src/repair-epochs.mjs';
 import { observeClosureWait } from '../src/ama/closure-wait.mjs';
+import { deliverAlert, drainPendingAlerts } from '../src/alert-delivery.mjs';
 import { recordPrRound, PR_ROUND_KINDS } from '../src/pr-round-ledger.mjs';
 import { pairedDispatchAbsence } from './helpers/repair-dispatch-scope.mjs';
 
@@ -80,11 +81,13 @@ let endpoint = 0;
 const freshEnv = () => ({ APP_CONTRACT_ENDPOINT_URL: `https://fixture.invalid/repair-${++endpoint}` });
 
 for (const { name, allowed, rounds = 2, state = 'absent-unfenced', lookupFailure,
-  automatic, legacy, movedHead, capped, counterBump, pageFailure } of [
+  automatic, legacy, movedHead, capped, counterBump, pageFailure, pendingRouting, drainFailure } of [
   { name: 'operator PR update after budget exhaustion', allowed: true },
   { name: 'scoped reservation at a moved head and at the cap', allowed: true, movedHead: true, capped: true },
   { name: 'legacy CWP conflict still needs an enqueue fence', legacy: true, movedHead: true, capped: true },
   { name: 'cap notification throws after commit', allowed: true, capped: true, pageFailure: true },
+  { name: 'cap notification is queued for the daemon', allowed: true, capped: true, pendingRouting: true },
+  { name: 'daemon retries the queued cap notification', allowed: true, capped: true, pendingRouting: true, drainFailure: true },
   { name: 'watcher increments absence during preflight', allowed: true, counterBump: true },
   { name: 'budget available', rounds: 0 },
   { name: 'persisted live owner', state: 'live' },
@@ -156,25 +159,38 @@ for (const { name, allowed, rounds = 2, state = 'absent-unfenced', lookupFailure
   const args = argv(rootDir);
   if (movedHead) args[3] = 'b'.repeat(40);
   const env = { ...freshEnv(), ...(!automatic && { HQ_REPAIR_REQUEST_KIND: 'operator-pr-update' }) };
+  if (pendingRouting) Object.assign(env, {
+    ADVERSARIAL_ALERT_DELIVERY_ROOT: rootDir,
+    ADVERSARIAL_ALERT_DELIVERY_RETRY_DELAY_MS: '5000',
+    AGENT_OS_ALERT_DELIVERY_SCRIPT: '',
+    AGENT_OS_GBI_ALERT_BUS_URL: 'http://127.0.0.1:18799/hooks/wake',
+  });
   const pages = [];
   let deliveries = 0;
+  let enqueue;
   let committedWhenPageFailed;
+  const queuedAt = new Date('2026-01-01T00:00:00Z');
+  const callerTransport = t.mock.fn(async () => assert.fail('caller attempted transport without routing'));
   const pageRepairCapImpl = async args => {
     pages.push(args);
     return pageRepairCap({ ...args, observeImpl: wait => observeClosureWait({
-      ...wait, pageImpl: async () => {
+      ...wait, pageImpl: async (text, options) => {
         if (pageFailure && pages.length === 1) {
           committedWhenPageFailed = pendingRepairEpoch(rootDir, identity);
-          throw new Error('synthetic private transport failure');
+          throw Object.assign(new Error('synthetic private transport failure'), { code: 'EACCES' });
         }
         deliveries++;
+        if (pendingRouting) {
+          enqueue = await deliverAlert(text, { ...options, now: queuedAt, requestText: callerTransport });
+          return enqueue;
+        }
       },
     }) });
   };
-  const errorLog = pageFailure ? t.mock.method(console, 'error', () => {}) : null;
+  const errorLog = pageFailure || pendingRouting ? t.mock.method(console, 'error', () => {}) : null;
   const result = await main(args, { env, pageRepairCapImpl });
   if (errorLog) assert.deepEqual(errorLog.mock.calls.map(call => call.arguments),
-    [['repair-cap-notification-failed (Error)']]);
+    [[pageFailure ? 'repair-cap notification failed (EACCES)' : 'repair-cap notification queued (alert-routing-unconfigured)']]);
   const after = readHammerRetryCapLedger(rootDir, identity);
   if (!allowed) {
     assert.equal(result.reason, legacy ? 'repair-cwp-enqueue-fence-required' : 'repair-owned');
@@ -184,6 +200,7 @@ for (const { name, allowed, rounds = 2, state = 'absent-unfenced', lookupFailure
   }
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.notificationWarning, pageFailure ? 'repair-cap-notification-failed' : undefined);
+  assert.equal(result.notificationQueued, pendingRouting ? 'pending-routing' : undefined);
   if (pageFailure) assert.deepEqual(committedWhenPageFailed, result.epoch);
   assert.equal(result.epoch.baseHead, args[3]);
   assert.equal(result.epoch.supersedesEpochId, prior.id);
@@ -203,7 +220,41 @@ for (const { name, allowed, rounds = 2, state = 'absent-unfenced', lookupFailure
     cause: 'conflict-without-owner' }).reason, 'repair-worker-terminal');
   assert.deepEqual(readHammerRetryCapLedger(rootDir, identity), after);
   if (capped) {
-    assert.equal((await main(args, { env, pageRepairCapImpl })).replayed, true);
+    const replay = async () => assert.equal((await main(args, { env, pageRepairCapImpl })).replayed, true);
+    if (pendingRouting) {
+      const posts = [];
+      const requestText = async (_url, { body }) => {
+        posts.push(body);
+        if (drainFailure && posts.length === 1) throw new Error('synthetic transport failure');
+      };
+      const drain = (route, elapsed = 0) => drainPendingAlerts({
+        env: { ...env, ...route }, now: new Date(queuedAt.getTime() + elapsed),
+        requestText, fsImpl: { existsSync: () => true, readFileSync: () => 'synthetic-token' },
+      });
+      const unrouted = await drain({});
+      assert.equal(unrouted.results[0].reason, 'alert-routing-unconfigured');
+      assert.equal(unrouted.results[0].attemptCount, 0);
+      assert.equal(posts.length, 0);
+      const route = { ALERT_TO: 'synthetic-daemon-recipient' };
+      const first = await drain(route);
+      assert.equal(first.results[0].id, enqueue.id);
+      await replay();
+      assert.equal(deliveries, 1, 'caller replay keeps the durable page reservation');
+      if (drainFailure) {
+        assert.equal(first.results[0].status, 'queued');
+        assert.equal(first.results[0].attemptCount, 1);
+        assert.equal((await drain(route, 4_999)).results[0].reason, 'backoff-not-elapsed');
+        assert.equal((await drain(route, 5_000)).drained, 1);
+      } else {
+        assert.equal(first.drained, 1);
+      }
+      assert.equal((await drain(route, 6_000)).drained, 0);
+      assert.equal(posts.length, drainFailure ? 2 : 1);
+      assert.ok(posts.every(body => body.to === route.ALERT_TO && body.mode === 'now'));
+      assert.equal(callerTransport.mock.callCount(), 0);
+    } else {
+      await replay();
+    }
     assert.equal(pages.length, 2, 'replay observes the cap page again');
     assert.deepEqual(readHammerRetryCapLedger(rootDir, identity), after);
     mutateRepairEpochs(rootDir, identity, ledger => {
@@ -220,6 +271,7 @@ for (const { name, allowed, rounds = 2, state = 'absent-unfenced', lookupFailure
     assert.equal(pages.length, 3, 'another above-cap replacement observes the same page');
     assert.equal(pages.at(-1).epochs.length, 4);
     assert.equal(deliveries, 1, 'delivery deduplicates across replays, heads and chains');
+    if (pendingRouting) assert.equal(errorLog.mock.callCount(), 1);
   }
 });
 

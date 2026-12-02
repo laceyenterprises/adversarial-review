@@ -48,6 +48,35 @@ test('classifies raw GitHub auth errors', () => {
   assert.equal(isGhAuthFailure('HTTP 403: Permission denied'), false);
 });
 
+test('classifies CLI connection diagnostics without a Node error code', () => {
+  const dnsError = ghError('error connecting to <host>\nlookup <host>: no such host\ncheck your internet connection',
+    { exitCode: 1 });
+  assert.equal(dnsError.code, undefined);
+  assert.equal(isTransientGhError(dnsError), true);
+  for (const detail of ['Error Connecting To', 'No Such Host', 'Could Not Resolve Host', 'Connection Refused', 'I/O Timeout']) {
+    assert.equal(isTransientGhError({ stderr: detail }), true, detail);
+    assert.equal(isTransientGhError({ message: detail }), true, detail);
+    assert.equal(isTransientGhError({ stderr: '', message: detail }), true, detail);
+  }
+});
+
+test('connection diagnostics in a command body do not retry permanent stderr failures', async () => {
+  for (const detail of ['connection refused', 'could not resolve host']) {
+    const args = ['pr', 'comment', '7', '--body', detail];
+    const error = ghError('gh: Validation Failed (HTTP 422)', {
+      message: `Command failed: gh ${args.join(' ')}\ngh: Validation Failed (HTTP 422)`,
+    });
+    assert.equal(isTransientGhError(error), false);
+    let attempts = 0;
+    await assert.rejects(execGhWithRetry({
+      args, env: {},
+      execFileImpl: async () => { attempts++; throw error; },
+      sleep: async () => { assert.fail('permanent failure must not back off'); },
+    }), thrown => thrown === error);
+    assert.equal(attempts, 1);
+  }
+});
+
 test('I/O and transport failures use bounded backoff without retrying permanent failures', async () => {
   for (const error of [
     ghError('spawn gh EIO', { code: 'EIO' }),

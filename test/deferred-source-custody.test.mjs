@@ -13,13 +13,15 @@ import { assertCustodyRedriveTarget } from '../src/ama/custody-redrive.mjs';
 import { registeredHammerStopOrigin } from '../src/ama/hammer-stop-origin.mjs';
 import { HAMMER_RETRYABLE_READ_OUTCOMES } from '../src/ama/hammer-phase-outcome.mjs';
 import { __testables__ } from '../src/ama/dispatch-closer.mjs';
-import { continueDeferredSourceCustody, deferredProcessInspectionUnavailable, deferredSourceNeedsDecision,
+import { observeClosureWait } from '../src/ama/closure-wait.mjs';
+import { DEFERRED_SOURCE_HOLD, deferredSourceNotice, retainDeferredValidation, continueDeferredSourceCustody, deferredProcessInspectionUnavailable, deferredSourceNeedsDecision,
   deferredSourceStatus, readDeferredSourceHold, retainDeferredControllerCleanup,
   startDeferredSourceCustody, readDeferredSourceRedrive, reserveDeferredSourceRedrive,
   completeDeferredSourceRedrive, deferredSourceRedriveObservation,
   refundDeferredSourceRedrive, reclaimExpiredDeferredSourceOwner, settleDeferredSourceRedrive,
   withCurrentDeferredSourceHold } from '../src/ama/deferred-source-custody.mjs';
 import { observeDeferredSourceDecision } from '../src/ama/closer-successor.mjs';
+import { deferredDecisionFiles, raiseDeferredDecision } from '../src/ama/deferred-source-decision.mjs';
 import { closerInconclusiveRetryFilePath, recordCloserInconclusiveRetry } from '../src/ama/closer-inconclusive-retry.mjs';
 
 const dispatchHead = 'a'.repeat(40);
@@ -335,6 +337,8 @@ test('disabled re-drive surfaces an exact-head bundle without waiting for admiss
   const decision = await observeDeferredSourceDecision({ ...options, enabled: false });
   assert.equal(decision.needsOperator, true);
   assert.equal(decision.custodyPath, f.hold.path);
+  const files = deferredDecisionFiles(f.root, f.hold);
+  assert.equal(JSON.parse(readFileSync(files.decision, 'utf8')).redrive, undefined);
   assert.equal(await observeDeferredSourceDecision({ ...options, headSha: dispatchHead }), null);
   assert.equal(notices.length, 1);
   assert.match(notices[0], /recovery is disabled/);
@@ -354,6 +358,8 @@ test('custody refunds only its own unlaunched reservation and surfaces once at t
   });
   const original = read();
   const refusedLaunch = reserve(original, 1_000);
+  assert.equal(refusedLaunch.surfaceAfterAttempts, 2);
+  assert.equal(refusedLaunch.surfacedByCap, undefined);
   assert.equal(refundDeferredSourceRedrive(original, refusedLaunch), true);
   assert.equal(read().source.redrive.count, 0);
   assert.equal(read().source.redrive.totalAttempts, 1);
@@ -372,14 +378,159 @@ test('custody refunds only its own unlaunched reservation and surfaces once at t
   assert.equal(reserve(exhausted, 10_000), null);
   assert.equal(deferredSourceRedriveObservation(exhausted, liveHead, retryPolicy), null);
   const pages = [];
-  const options = { rootDir: f.root, hqRoot: f.root, ...f.identity, retryPolicy,
+  // The policy can change between reservation and the watcher decision.
+  const options = { rootDir: f.root, hqRoot: f.root, ...f.identity,
+    retryPolicy: { ...retryPolicy, surfaceAfterAttempts: 1 },
     now: '2026-11-23T00:00:00Z', pageImpl: async message => pages.push(message) };
   for (let pass = 0; pass < 3; pass++) {
     assert.equal((await observeDeferredSourceDecision(options)).status, 'canonical-validation-operator-decision');
   }
   assert.equal(pages.length, 1);
   assert.match(pages[0], /attempt limit was reached/);
+  const evidence = read().source.redrive;
+  const { decision } = deferredDecisionFiles(f.root, f.hold);
+  assert.equal(evidence.surfaceAfterAttempts, 1);
+  assert.equal(evidence.surfacedByCap, true);
+  assert.equal(evidence.surfacedAt, '2026-11-23T00:00:00.000Z');
+  assert.deepEqual(JSON.parse(readFileSync(decision, 'utf8')).redrive, {
+    surfaceAfterAttempts: 1, surfacedByCap: true, surfacedAt: evidence.surfacedAt,
+    surfacedReservationId: launched.reservationId,
+  });
 });
+
+for (const initial of ['legacy cap', 'disabled recovery']) {
+  test(`an existing ${initial} decision is immutable and receives no fabricated cap evidence`, async t => {
+    const f = fixture(t);
+    writeFileSync(f.hold.path, JSON.stringify({ ...f.hold, clean: true }));
+    writeFileSync(join(f.dir, 'source.bundle'), 'fixture');
+    const sourcePath = join(f.dir, 'source.json');
+    writeFileSync(sourcePath, JSON.stringify({ status: 'bundled', bundle: 'source.bundle',
+      ref: `refs/hammer/deferred/${launchRequestId}/${sourceHead}`,
+      redrive: { count: 2, totalAttempts: 2, reservationId: 'current-reservation' } }));
+    writeFileSync(join(f.dir, 'bounded-cleanup.json'), JSON.stringify({ launchRequestId, head: sourceHead, cleanup: 'finished' }));
+    const files = deferredDecisionFiles(f.root, f.hold);
+    const options = { rootDir: f.root, hqRoot: f.root, ...f.identity,
+      retryPolicy: { surfaceAfterAttempts: 1 }, observeWaitImpl: async () => {} };
+    const createdAt = '2026-11-22T00:00:00Z';
+    if (initial === 'legacy cap') {
+      raiseDeferredDecision(files, 'The automatic recovery attempt limit was reached.', createdAt);
+    } else {
+      assert.equal((await observeDeferredSourceDecision({ ...options, enabled: false, now: createdAt })).needsOperator, true);
+      assert.match(JSON.parse(readFileSync(files.decision, 'utf8')).question, /recovery is disabled/);
+    }
+    const originalDecision = readFileSync(files.decision, 'utf8');
+    const originalSource = readFileSync(sourcePath, 'utf8');
+    assert.equal((await observeDeferredSourceDecision({ ...options, now: '2026-11-23T00:00:00Z' })).needsOperator, true);
+    assert.equal(readFileSync(files.decision, 'utf8'), originalDecision);
+    assert.equal(readFileSync(sourcePath, 'utf8'), originalSource);
+    // Even a direct caller offering newer evidence must not revise a decision.
+    raiseDeferredDecision(files, 'Changed question', '2026-11-24T00:00:00Z',
+      { surfaceAfterAttempts: 1, surfacedByCap: true, surfacedAt: '2026-11-24T00:00:00Z' });
+    assert.equal(readFileSync(files.decision, 'utf8'), originalDecision);
+  });
+}
+
+for (const originalReason of ['The automatic recovery attempt limit was reached.', 'Automatic recovery is disabled.']) {
+  test(`an already-paged custody decision keeps its notice: ${originalReason}`, async t => {
+    const f = fixture(t);
+    writeFileSync(f.hold.path, JSON.stringify({ ...f.hold, clean: true }));
+    writeFileSync(join(f.dir, 'source.bundle'), 'fixture');
+    writeFileSync(join(f.dir, 'source.json'), JSON.stringify({ status: 'bundled', bundle: 'source.bundle',
+      ref: `refs/hammer/deferred/${launchRequestId}/${sourceHead}`, redrive: { count: 2, totalAttempts: 2 } }));
+    writeFileSync(join(f.dir, 'bounded-cleanup.json'), JSON.stringify({ launchRequestId, head: sourceHead, cleanup: 'finished' }));
+    const hold = readDeferredSourceHold(f.root, f.identity);
+    const question = `${deferredSourceNotice(hold)} ${originalReason}`;
+    const files = deferredDecisionFiles(f.root, hold);
+    const createdAt = '2026-11-22T00:00:00Z';
+    const command = raiseDeferredDecision(files, question, createdAt);
+    const pages = [];
+    const options = { rootDir: f.root, hqRoot: f.root, ...f.identity, pageImpl: async message => pages.push(message) };
+    await observeClosureWait({ ...options, now: Date.parse(createdAt), immediate: true,
+      refreshOnReasonChange: true, waitClass: DEFERRED_SOURCE_HOLD,
+      reason: `${question} ${command} (or use --answer discard-remediation).` });
+    const result = await observeDeferredSourceDecision({ ...options, now: '2026-11-23T00:00:00Z',
+      retryPolicy: { surfaceAfterAttempts: 2 } });
+    assert.equal(result.decisionCommand, command);
+    assert.equal(pages.length, 1);
+    assert.ok(pages[0].includes(originalReason));
+  });
+}
+
+for (const overdue of [false, true]) {
+  test(overdue ? 'an overdue CI release at the attempt cap records no cap attribution'
+    : 'a malformed observation time still yields a cap decision with a valid timestamp', async t => {
+    const f = fixture(t);
+    const observedHead = overdue ? liveHead : sourceHead;
+    if (!overdue) writeFileSync(join(f.dir, 'source.bundle'), 'fixture');
+    writeFileSync(f.hold.path, JSON.stringify({ ...f.hold, sourceHead: observedHead, clean: true,
+      at: '2026-11-22T00:00:00Z' }));
+    const sourcePath = join(f.dir, 'source.json');
+    writeFileSync(sourcePath, JSON.stringify({ status: overdue ? 'matches-target' : 'bundled',
+      ...(!overdue && { bundle: 'source.bundle' }),
+      ref: `refs/hammer/deferred/${launchRequestId}/${observedHead}`, redrive: { count: 2, totalAttempts: 2 } }));
+    writeFileSync(join(f.dir, 'bounded-cleanup.json'), JSON.stringify({ launchRequestId, head: observedHead, cleanup: 'finished' }));
+    if (overdue) {
+      retainDeferredValidation(f.dir, { head: observedHead, validation: 'unknown', reason: 'absolute-timeout',
+        cleanCheckout: true, localFailureObserved: false }, { head: observedHead, checks: [] });
+    }
+    const pages = [];
+    const result = await observeDeferredSourceDecision({ rootDir: f.root, hqRoot: f.root, ...f.identity,
+      now: overdue ? '2026-11-23T00:00:00Z' : 'invalid', retryPolicy: { surfaceAfterAttempts: 2 },
+      requiredContexts: ['repo-guards'], readLaunch: async () => ({ ok: false }),
+      pageImpl: async message => pages.push(message) });
+    assert.ok(result.decisionCommand);
+    const { decision } = deferredDecisionFiles(f.root, readDeferredSourceHold(f.root, f.identity));
+    const record = JSON.parse(readFileSync(decision, 'utf8'));
+    const source = JSON.parse(readFileSync(sourcePath, 'utf8'));
+    assert.equal(pages.length, 1);
+    if (overdue) {
+      assert.match(pages[0], /Custody release is overdue/);
+      assert.equal(record.redrive, undefined);
+      assert.equal(source.redrive.surfacedByCap, undefined);
+    } else {
+      assert.match(pages[0], /attempt limit was reached/);
+      assert.equal(record.redrive.surfacedByCap, true);
+      assert.equal(record.redrive.surfacedAt, record.createdAt);
+      assert.ok(Number.isFinite(Date.parse(record.createdAt)));
+      assert.equal(source.redrive.surfacedAt, record.createdAt);
+    }
+  });
+}
+
+for (const stale of ['matching reservation', 'foreign reservation', 'missing binding', 'cap above total']) {
+  test(`cap surfacing validates preserved evidence: ${stale}`, async t => {
+    const f = fixture(t);
+    writeFileSync(f.hold.path, JSON.stringify({ ...f.hold, clean: true }));
+    writeFileSync(join(f.dir, 'source.bundle'), 'fixture');
+    const sourcePath = join(f.dir, 'source.json');
+    const priorTime = '2026-11-22T00:00:00.000Z';
+    const now = '2026-11-23T00:00:00.000Z';
+    const redrive = { count: 2, totalAttempts: 2, reservationId: 'current-reservation',
+      surfaceAfterAttempts: stale === 'cap above total' ? 3 : 2,
+      surfacedByCap: true, surfacedAt: priorTime,
+      ...(stale !== 'missing binding' && {
+        surfacedReservationId: stale === 'foreign reservation' ? 'old-reservation' : 'current-reservation',
+      }) };
+    writeFileSync(sourcePath, JSON.stringify({ status: 'bundled', bundle: 'source.bundle',
+      ref: `refs/hammer/deferred/${launchRequestId}/${sourceHead}`, redrive }));
+    writeFileSync(join(f.dir, 'bounded-cleanup.json'), JSON.stringify({ launchRequestId, head: sourceHead, cleanup: 'finished' }));
+    const options = { rootDir: f.root, hqRoot: f.root, ...f.identity, now,
+      retryPolicy: { surfaceAfterAttempts: 1 }, observeWaitImpl: async () => {} };
+    assert.equal((await observeDeferredSourceDecision(options)).needsOperator, true);
+    const expected = { surfaceAfterAttempts: stale === 'matching reservation' ? 2 : 1,
+      surfacedByCap: true, surfacedAt: stale === 'matching reservation' ? priorTime : now,
+      surfacedReservationId: 'current-reservation' };
+    const source = JSON.parse(readFileSync(sourcePath, 'utf8'));
+    assert.deepEqual(JSON.parse(readFileSync(deferredDecisionFiles(f.root, f.hold).decision, 'utf8')).redrive, expected);
+    for (const [key, value] of Object.entries(expected)) assert.equal(source.redrive[key], value);
+    const reserved = reserveDeferredSourceRedrive(readDeferredSourceRedrive(f.root, f.identity), {
+      now: Date.parse(now), policy: { surfaceAfterAttempts: 3, backoffBaseMs: 1_000, backoffMaxMs: 4_000 },
+      headSha: liveHead, reservationId: 'next-reservation',
+    });
+    assert.ok(reserved);
+    for (const key of ['surfacedAt', 'surfacedByCap', 'surfacedReservationId']) assert.equal(reserved[key], undefined);
+  });
+}
 
 async function exerciseCustodyRetry(t, failure) {
   const f = fixture(t);

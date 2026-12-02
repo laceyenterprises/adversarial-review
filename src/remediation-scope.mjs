@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from './kernel/review-findings.mjs';
 import { amaReviewerFamilyForLogin } from './ama/reviewer-authority.mjs';
 import { execGhWithRetry } from './gh-cli.mjs';
@@ -78,12 +78,67 @@ export function readRemediationJobFindingPaths({ rootDir, jobId, repo, prNumber,
   return findingNamedPaths(job.reviewBody);
 }
 
+const stateMachineIndex = 'docs/architecture/STATE-MACHINES.md';
+export const declarationRefreshScope = 'An existing `state-machines.json` may be refreshed when its base names an in-scope producer still changed in the PR.\nThe publisher can also admit the existing paired index at `' + stateMachineIndex + '`.';
+
 const generatedPairs = new Map([
   ['docs/data-model/catalog.json', /^docs\/data-model\/catalog\.d\//u],
-  ['docs/architecture/STATE-MACHINES.md', /(?:^|\/)state-machines\.json$/u],
+  [stateMachineIndex, /(?:^|\/)state-machines\.json$/u],
   ['docs/INDEX.md', /^docs\/(?!INDEX\.md$)/u],
   ['projects/INDEX.md', /^projects\/(?!INDEX\.md$)/u],
 ]);
+
+async function readDeclaration(git, ref, path) {
+  let blob;
+  try {
+    blob = await git(['cat-file', 'blob', `${ref}:${path}`]);
+  } catch (error) {
+    throw scopeUnproven(`Cannot read state-machine declaration ${path} at ${ref}`, error);
+  }
+  try {
+    return JSON.parse(blob);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+}
+
+function declarationProducers(declaration, path, directory) {
+  const producers = new Set();
+  if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration)) return producers;
+  const addProducer = source => {
+    if (typeof source === 'string' && source.includes('/')
+      && !source.includes('\\') && source.split('/').every(part => part && part !== '.' && part !== '..')) {
+      producers.add(source);
+    }
+  };
+  const machines = [...Object.values(declaration), ...(Array.isArray(declaration.objects) ? declaration.objects : [])];
+  for (const machine of machines) {
+    if (!machine || typeof machine !== 'object' || Array.isArray(machine)) continue;
+    if (typeof machine.source === 'string' && machine.source.startsWith(directory)) addProducer(machine.source);
+    addProducer(machine.codeSource);
+    if (Array.isArray(machine.codeSources)) {
+      for (const source of machine.codeSources) addProducer(source);
+    }
+    if (Array.isArray(machine.transitions)) {
+      for (const transition of machine.transitions) addProducer(transition?.codeSource);
+    }
+  }
+  producers.delete(path);
+  return producers;
+}
+
+async function generatedSiblingEvidence(path, { changed, inScope, regular, base, candidate }) {
+  const directory = posix.dirname(path);
+  // Trust the repository's directory naming convention, including executable
+  // outputs; no generator manifest or generated-content marker is required.
+  if (posix.basename(directory) !== 'generated') return;
+  if (!await regular(base, path) || !await regular(candidate, path)) return;
+  for (const input of changed) {
+    if (input !== path && inScope(input) && posix.dirname(input) === directory && await regular(candidate, input)) {
+      return input;
+    }
+  }
+}
 
 export async function validateRemediationScope({ git, base, originalHead, previous = originalHead, candidate,
   originalPaths, candidatePaths, readFindingPaths = () => [], readFailedChecks = () => [] }) {
@@ -96,9 +151,11 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   const prPathsAt = async head => paths(await diff(git, await baseAt(head), head));
   const allowed = new Set(originalPaths ?? await prPathsAt(originalHead));
   const previousPaths = previous === originalHead ? allowed : new Set(await prPathsAt(previous));
-  const prPaths = new Set([...previousPaths, ...(candidatePaths ?? await prPathsAt(candidate))]);
+  const candidatePrPaths = new Set(candidatePaths ?? await prPathsAt(candidate));
+  const prPaths = new Set([...previousPaths, ...candidatePrPaths]);
   // Endpoints alone miss paths edited and restored in the outgoing history.
-  const changedPaths = new Set(paths(await diff(git, previous, candidate)).filter(path => prPaths.has(path)));
+  const netChangedPaths = new Set(paths(await diff(git, previous, candidate)));
+  const changedPaths = new Set([...netChangedPaths].filter(path => prPaths.has(path)));
   const outgoingPaths = new Set(paths(await git(['log', '--right-only', '--cherry-pick', '--diff-merges=combined',
     '--format=', '--name-only', '--no-renames', '-z', `${previous}...${candidate}`, '--not', base])));
   // Whole-commit patch IDs can change when a rebase shifts surrounding lines.
@@ -117,42 +174,99 @@ export async function validateRemediationScope({ git, base, originalHead, previo
     changedPaths.add(path);
   }
   const changed = [...changedPaths].sort();
+  // Historical edits remain subject to scope checks, but edits restored at the
+  // tip cannot justify sibling outputs or state-machine declarations.
+  const evidenceChanges = changed.filter(path => netChangedPaths.has(path));
   const outsideDiff = changed.filter(path => !allowed.has(path));
   if (!outsideDiff.length) return [];
   const tree = (ref, path) => git(['ls-tree', ref, '--', `:(literal)${path}`]);
-  const regular = async (ref, path) => /^100644 blob /u.test(await tree(ref, path));
+  const regular = async (ref, path) => /^100(?:644|755) blob /u.test(await tree(ref, path));
   const pairedFragment = async (path, head) => {
     const fragment = /^((?:.+\/)?changes)\/[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\.md$/u.exec(path);
     return fragment && fragment[1] !== 'src/changes' && /^040000 tree /u.test(await tree(base, fragment[1]))
       && !await tree(originalHead, path) && !await tree(base, path) && await regular(head, path);
   };
+  const admissions = new Map();
+  const admit = (path, kind, evidencePath) => admissions.set(path, { path, kind, evidencePath });
+  const inScope = path => allowed.has(path) || admissions.has(path);
   for (const path of outsideDiff) {
-    if (await pairedFragment(path, candidate)) allowed.add(path);
+    if (await pairedFragment(path, candidate)) {
+      allowed.add(path);
+      admit(path, 'paired-fragment', path.slice(0, path.lastIndexOf('/')));
+    }
   }
-  const generated = async path => {
+  const declarations = new Map();
+  for (const path of outsideDiff) {
+    if (!/(?:^|\/)state-machines\.json$/u.test(path)) continue;
+    declarations.set(path, null);
+    if (await regular(base, path) && await regular(candidate, path)
+      && await readDeclaration(git, candidate, path) !== undefined) {
+      const directory = path.slice(0, path.lastIndexOf('/') + 1);
+      declarations.set(path, { directory });
+    }
+  }
+  const generated = async (path, declarationAdmissions = admissions) => {
     const source = generatedPairs.get(path);
-    if (!source || !await regular(base, path) || !await regular(candidate, path)) return false;
-    if (changed.some(input => allowed.has(input) && source.test(input))) return true;
+    if (!source || !await regular(base, path) || !await regular(candidate, path)) return;
+    const input = changed.find(input => source.test(input) && (allowed.has(input)
+      || (path === stateMachineIndex && declarationAdmissions.get(input)?.kind === 'state-machine-declaration')));
+    if (input) return input;
     if (previous !== originalHead && previousPaths.has(path)) {
       for (const input of previousPaths) {
-        if (source.test(input) && (allowed.has(input) || await pairedFragment(input, previous))) return true;
+        if (source.test(input) && (allowed.has(input) || await pairedFragment(input, previous))) return input;
       }
     }
-    return false;
   };
-  const unresolved = [];
-  for (const path of outsideDiff) {
-    if (!allowed.has(path) && !await generated(path)) unresolved.push(path);
+  const prBackedAdmissions = new Map();
+  const admitCompanions = async () => {
+    // An admission can supply evidence for a later pass, regardless of sort order.
+    let previousSize;
+    do {
+      previousSize = admissions.size;
+      for (const path of outsideDiff) {
+        if (inScope(path)) continue;
+        const declaration = declarations.get(path);
+        if (declaration === null) continue;
+        const evidencePath = declaration ? evidenceChanges.find(input => input !== path && input.startsWith(declaration.directory)
+            // Root declarations need direct PR/finding evidence, not a companion
+            // that this validator admitted (fragments and generated indexes).
+            && (declaration.directory === '' ? allowed.has(input) && !admissions.has(input)
+              : inScope(input))) : await generated(path);
+        if (evidencePath) {
+          admit(path, declaration ? 'state-machine-declaration' : 'generated', evidencePath);
+          continue;
+        }
+        const sibling = await generatedSiblingEvidence(path, { changed: evidenceChanges, inScope, regular, base, candidate });
+        if (sibling) admit(path, 'generated-sibling', sibling);
+      }
+    } while (admissions.size > previousSize);
+    // PR producer evidence extends scope only to the declaration and its paired index.
+    prBackedAdmissions.clear();
+    for (const [path, declaration] of declarations) {
+      if (!declaration || inScope(path)) continue;
+      // Ordinary directory evidence needs no producer proof from the base blob.
+      declaration.prProducers ??= [...declarationProducers(await readDeclaration(git, base, path), path, declaration.directory)]
+        .filter(input => candidatePrPaths.has(input));
+      const evidencePath = declaration.prProducers.find(input => allowed.has(input) && !admissions.has(input));
+      if (evidencePath) prBackedAdmissions.set(path, { path, kind: 'state-machine-declaration', evidencePath });
+    }
+    if (prBackedAdmissions.size && outsideDiff.includes(stateMachineIndex) && !inScope(stateMachineIndex)) {
+      const evidencePath = await generated(stateMachineIndex, prBackedAdmissions);
+      if (evidencePath) prBackedAdmissions.set(stateMachineIndex, { path: stateMachineIndex, kind: 'generated', evidencePath });
+    }
+    return outsideDiff.filter(path => !inScope(path) && !prBackedAdmissions.has(path));
+  };
+  let followUps = await admitCompanions();
+  const scopeAdmissions = [];
+  if (followUps.length) {
+    const reviewPaths = new Set((await readFindingPaths()).filter(safeScopePath));
+    for (const path of followUps.filter(candidatePath => reviewPaths.has(candidatePath))) {
+      scopeAdmissions.push({ path, source: 'review' });
+    }
+    for (const path of reviewPaths) allowed.add(path);
+    followUps = await admitCompanions();
   }
-  if (!unresolved.length) return [];
-  const reviewPaths = new Set((await readFindingPaths()).filter(safeScopePath));
-  const admissions = unresolved.filter(path => reviewPaths.has(path)).map(path => ({ path, source: 'review' }));
-  for (const path of reviewPaths) allowed.add(path);
-  const outsideReview = [];
-  for (const path of unresolved) {
-    if (!allowed.has(path) && !await generated(path)) outsideReview.push(path);
-  }
-  const testPaths = outsideReview.filter(isScopeTestPath);
+  const testPaths = followUps.filter(isScopeTestPath);
   const existingTests = [];
   for (const path of testPaths) {
     if (/^100(?:644|755) blob /u.test(await tree(base, path))) existingTests.push(path);
@@ -165,15 +279,19 @@ export async function validateRemediationScope({ git, base, originalHead, previo
       const match = evidence.find(item => item.path === path);
       if (!match) continue;
       allowed.add(path);
-      admissions.push(match);
+      scopeAdmissions.push(match);
     }
   }
-  const followUps = outsideReview.filter(path => !allowed.has(path));
+  followUps = await admitCompanions();
   if (followUps.length) {
     throw Object.assign(new Error(`Out-of-scope remediation paths: ${followUps.map(path => JSON.stringify(path)).join(', ')}`),
       { code: REMEDIATION_SCOPE_EXCEEDED, followUps });
   }
-  return admissions.sort((a, b) => a.path.localeCompare(b.path));
+  if (admissions.size || prBackedAdmissions.size) {
+    console.error(JSON.stringify({ event: 'remediation-scope-companions',
+      admissions: [...admissions.values(), ...prBackedAdmissions.values()] }));
+  }
+  return scopeAdmissions.sort((a, b) => a.path.localeCompare(b.path));
 }
 
 export function formatScopeAdmissions(admissions = []) {

@@ -79,6 +79,18 @@ Directory: `data/alert-delivery/`
   delivery authority belongs to the sink health/receipt state.
   GitHub rate-limit or deferred-budget scopes do not suppress enqueueing or
   delivery: the local outbox and notification transport use no GitHub quota.
+- When routing is unavailable, `delivery` contains only
+  `{ state: "pending-routing" }` and the enqueue result includes
+  `reason: "alert-routing-unconfigured"`. The caller leaves the alert for the
+  watcher drain. The drain resolves `ALERT_TO` or its configured secret
+  reference and uses its routing settings for the send. Without a recipient,
+  the document stays pending and spends no attempt. A transport failure
+  follows the normal retry policy. Resolved routing for these alerts exists
+  only in memory during the attempt.
+- Repair-cap pages hash the closure-wait deduplication key into the outbox ID.
+  Pending, inflight, delivered and dead-letter records all deduplicate that ID.
+  Emitters of `ama.repair_epoch_cap` must supply a non-empty string `dedupKey`;
+  invalid keys fail before enqueue with code `alert-dedup-key-required`.
 - Orphan recovery `exhausted`, `ownership-uncertain` and `store-error` events,
   and the hammer-owner SEV1 pages — CYCLECAPHAM-01
   `ama.review_cycle_cap.hammer_final` (review-cycle-cap PR) and CIBLOCKHAM-01

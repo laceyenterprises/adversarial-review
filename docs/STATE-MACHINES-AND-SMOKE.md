@@ -119,7 +119,12 @@ records `publish-head-read-failed` and refunds the charge. All reservations coun
 toward the existing `surfaceAfterAttempts` cap. The watcher settles legacy
 unsettled reservations on the next pass. On the original head, the existing
 decision surfaces disabled recovery, a deterministic replay refusal, or an
-exhausted total cap once for unchanged evidence. Unrelated live heads follow
+exhausted total cap once for unchanged evidence. Offline fixtures verify the
+applied cap on reservation and the matching cap, timestamp and reservation
+binding in both the source and newly created decision records on exhaustion.
+They also verify immutable legacy and disabled-recovery decisions without
+source backfills, and rejection of stale reservation evidence before decision
+creation. Lifecycle states and deployed smoke commands remain unchanged. Unrelated live heads follow
 normal closure routing. Successful exact-head
 publication moves `bundled` to `matches-target` and hands the published head
 to independent review. A successful push whose exact candidate remains
@@ -539,6 +544,24 @@ without consuming finding attempts or resetting invalid-receipt charges. Legacy
 raw command failures reset the old dispatch counter once. Only successful dispatch responses with invalid receipts
 consume the three-response dispatch cap; terminal/absent ledger evidence still
 fences charged release. See the [release contract](data-model/review-findings.md#releasing-batches-whose-launch-ended-findingsrequeue-01).
+
+Initial preparation for a declared knowledge-base repository requires one
+policy-permitted `KB-Source-Agent` across non-merge commits through each
+recorded reviewed head. The existing same-branch publisher uses the verified
+agent retained on the batch. Missing, conflicting or disallowed attribution records
+`batch-kb-source-agent-unattributable`. An uninterrupted commit-read outage
+becomes a visible hold after the configured timeout and preserves the dispatch
+receipt streak. Deterministic local KB holds pause reads and submission while
+reviewed sources and policy content match. A verified batch retries a dispatcher
+attribution refusal under the original key on the next full pass. Definite dispatch refusals are recorded
+even when the keyed receipt probe is unreadable. Three successive ambiguous
+submissions with unproven receipt custody record
+`batch-dispatch-receipt-unavailable` and pause submissions pending a matching
+receipt or proven absence. A full run takes up earlier claims with no launch or
+error through the same preparation checks. The offline findings-batch suite
+verifies mixed reviewed heads, capped commit lists, dispatcher retry, outage
+timing and receipt recovery across database reopen. After ordinary deployment, use the existing organic collection receipt
+to observe attributed launches or named holds for earlier unlaunched claims.
 
 After deployment, restart the watcher, then SRE runs
 `node bin/findings-batch-backfill.mjs --root <review-root> --db <review-root>/data/reviews.db --concurrency 2 --batch-size 100`.
@@ -1532,6 +1555,24 @@ and `test/alert-delivery.test.mjs`; see the
 [delivery contract](data-model/alert-delivery-state.md). After watcher
 deployment, inspect the effective timeout in any timeout error and the heartbeat
 field when investigating a failed SEV1 delivery; no live test page is required.
+
+An unrouted repair-cap page enters the existing outbox pending routing and
+keeps the per-PR closure-wait latch at `paged=1`. The watcher resolves routing
+when it drains the queue and owns transport retries under the existing
+attempt budget. The offline alert-delivery and repair-dispatch tests verify
+one delivery across caller replays, with and without a transient transport
+failure. Before updated CLI producers run, deploy the new watcher consumer and
+restart every watcher draining the affected root: older watchers quarantine
+`pending-routing` documents. Verify the helper and watcher use the same principal
+and default root, or the same explicit `ADVERSARIAL_ALERT_DELIVERY_ROOT` with
+appropriate filesystem ownership, and that the watcher has working routing.
+Before rollback, restore routing and drain all pending-routing documents with
+the new watcher, including inflight work, verifying delivery receipts first.
+Use the existing sink-health checks; no live test page is required.
+The helper returns `notificationQueued: "pending-routing"` on an unrouted handoff.
+Closure waits emit `ama.closure_alert_pending_routing` once per reservation;
+the returned queued status/reason is transient and is not the closer audit's
+`delivered: false` failure advisory.
 
 The follow-up graph maps operator-only review holds and preservation-refusal
 failures. A matching refusal sidecar fails an exited worker's round; successful

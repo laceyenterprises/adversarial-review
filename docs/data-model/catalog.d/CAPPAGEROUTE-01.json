@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "alert-delivery-state",
+      "pendingRouting": "delivery.state = pending-routing marks a durable alert without stored recipient settings. The watcher resolves routing at send time. Missing routing spends no transport attempt.",
+      "repairCapDedupe": "The repair-cap alert ID hashes the existing per-PR closure-wait deduplication key."
+    }
+  ]
+}

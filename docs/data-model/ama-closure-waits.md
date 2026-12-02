@@ -55,6 +55,15 @@ recovery while retaining custody; it never authorizes reclaim or duplicate
 dispatch. Later evidence reads can resume normal resolution. Alert failures
 refund the page reservation using the existing transaction path.
 
+A durable enqueue without routing retains `paged=1`. `observeClosureWait`
+returns `alertDelivery: { status: "queued", reason: "alert-routing-unconfigured" }`
+and emits the structured warning `ama.closure_alert_pending_routing` with
+`repo`, `prNumber`, `headSha`, `waitClass`, `status` and `reason` at that handoff.
+The retained latch suppresses repeat warnings on later observations.
+This transient return shape differs from the closer audit's enqueue-failure
+shape `{ delivered: false, reason }`; queued handoffs are not persisted there.
+Use outbox health and receipts for subsequent delivery state.
+
 An immediate transaction inserts the head/class with `INSERT OR IGNORE`, updates its
 reason and compares elapsed time against the wait bound. Later ticks, changed
 reasons and process restarts retain the original `started`. A new head starts
@@ -105,7 +114,10 @@ At exhaustion, an atomic `paged=0 → 1` update reserves one SEV1 alert before
 delivery. The alert names repo, PR, head and reason, with source
 `hamclose-closure-wait` and deduplication key
 `hamclose:<repo>:<prNumber>:<head>:<class>`.
-A thrown delivery error resets `paged` to 0 so a later observation can retry
+For `repair-epoch-cap`, the head is the fixed value `repair-epoch-cap`, so the
+reservation spans PR heads and repair epochs. A durable enqueue keeps
+`paged=1` while the watcher resolves routing and retries transport failures.
+A thrown handoff error resets `paged` to 0 so a later observation can retry
 without restarting the deadline. An interrupted process after reservation can
 leave `paged=1` without a delivered alert; this store has no automatic reservation
 expiry for ordinary once-only classes. Operators must verify delivery before

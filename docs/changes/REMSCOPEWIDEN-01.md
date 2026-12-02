@@ -41,3 +41,9 @@ passed all 169 tests across five files in a 600-second bounded foreground run.
 `bash demo/research-finding-walkthrough.sh` passed offline with byte-equivalent
 transcript assertions. `git diff --check` and the post-rebase duplicate audit
 passed. No full local suite was run.
+
+The final integration retains main's declaration refresh rules alongside
+review-cited and required-CI evidence. The follow-up producer declaration
+tracks the existing retry transition used for an unavailable evidence read.
+Focused tests cover exact review scope, unavailable CI evidence, custody
+retry, state-machine projection and prompt wording.

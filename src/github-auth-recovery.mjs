@@ -531,6 +531,25 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
         && Date.now() - Date.parse(publicationProof.observedAt) < 600000,
       ...(error ? { error: redactGithubAuthRecoveryDetail(githubAuthRecoveryErrorDetail(error)).slice(0, 600) } : {}) };
   };
+  // Resume verification must recompute scope before its early return, too.
+  if (scopeReviewBody !== undefined) {
+    try {
+      const git = async args => String((await execFileImpl('git', recoveryGitArgs(workspaceDir, args),
+        { ...localGitOptions(), env: pushEnv })).stdout ?? '');
+      if (!baseBranch || !FULL_SHA_PATTERN.test(fallbackRemoteSha || '') || !FULL_SHA_PATTERN.test(commitSha || '')) {
+        throw new Error('Remediation scope inputs are unavailable');
+      }
+      const ref = `refs/remotes/origin/${baseBranch}`;
+      await git(['check-ref-format', ref]);
+      const base = (await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
+      observation = await validateRemediationScope({ git, base, originalHead: fallbackRemoteSha.toLowerCase(),
+        previous: expectedHead.toLowerCase(), candidate: commitSha.toLowerCase(),
+        readFindingPaths: readScopeFindingPaths, enforce: remediationScopeEnforced(env) });
+    } catch (error) {
+      return { retried: false, pushed: false, reason: error.followUps ? error.code : 'remediation-publication-unproven',
+        ...(error.followUps && { followUps: error.followUps }) };
+    }
+  }
   if (requiresWorkflowPush) {
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repo || ''))
       || String(repo).split('/').some((part) => ['.', '..'].includes(part))) {
@@ -608,24 +627,6 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
         ? error.code : 'remediation-publication-unproven',
       ...(error.code === OWNER_AUTH_HOLD && { owner: error.owner, capability: error.capability }),
       error: redactGithubAuthRecoveryDetail(githubAuthRecoveryErrorDetail(error)).slice(0, 600) };
-  }
-  if (scopeReviewBody !== undefined) {
-    try {
-      const git = async args => String((await execFileImpl('git', recoveryGitArgs(workspaceDir, args),
-        { ...localGitOptions(), env: pushEnv })).stdout ?? '');
-      if (!baseBranch || !FULL_SHA_PATTERN.test(fallbackRemoteSha || '') || !FULL_SHA_PATTERN.test(commitSha || '')) {
-        throw new Error('Remediation scope inputs are unavailable');
-      }
-      const ref = `refs/remotes/origin/${baseBranch}`;
-      await git(['check-ref-format', ref]);
-      const base = (await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
-      observation = await validateRemediationScope({ git, base, originalHead: fallbackRemoteSha.toLowerCase(),
-        previous: expectedHead.toLowerCase(), candidate: commitSha.toLowerCase(),
-        readFindingPaths: readScopeFindingPaths, enforce: remediationScopeEnforced(env) });
-    } catch (error) {
-      return { retried: false, pushed: false, reason: error.followUps ? error.code : 'remediation-publication-unproven',
-        ...(error.followUps && { followUps: error.followUps }) };
-    }
   }
   const script = `
 set -euo pipefail

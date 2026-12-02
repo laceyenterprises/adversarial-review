@@ -232,7 +232,7 @@ Keep the cited primary-line reversals in the final publication commit for this r
 - Address the review findings directly in code, tests, or docs as needed.
 - Prefer an existing test file for regression coverage. If the fix needs a different or new test file outside the original PR diff, list it with the reason in \`followUps[]\`.
 - Before making architecture-sensitive changes, read the obvious governing docs already present in the checked-out repo (for example README.md, SPEC.md, docs/, runbooks, and prompt files) when relevant.
-- Apply reviewer-requested documentation changes. Use the remediation file scope guidance to report any additional paths in \`followUps[]\`.
+- Apply reviewer-requested documentation changes. If a reviewer finding explicitly asks for a spec / governance / runbook update, closing the drift IS the remediation, subject to the live build pack prohibition above. Use the remediation file scope guidance to report any additional paths in \`followUps[]\`.
 - The remediation workspace already has the worker-provenance \`commit-msg\` hook installed by the spawn path. Do not overwrite it from inside the worker; preserve any chained upstream hook behavior already present in the repo.
 - When you commit remediation changes, leave \`WORKER_CLASS\` unchanged because it selects the GitHub adapter entitlement. Set these env vars for the preinstalled provenance hook:
   \`WORKER_TRAILER_CLASS=${workerTrailerClass}\`

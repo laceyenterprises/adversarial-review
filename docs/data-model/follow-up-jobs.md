@@ -20,7 +20,11 @@ filename is the SHA-256 of the lowercase repository slug, PR number and full
 published commit SHA in `<repo>#<pr>@<head>` form. The record contains the same
 identity in `repo`, `prNumber` and `headSha`, plus `originalPaths`, `outsideDiff`
 and `admissions`. The reviewer reads the record for its exact head and uses
-`outsideDiff` as filename data. Older publications can lack this record.
+`outsideDiff` as untrusted filename data after the governing guidance, excluding
+paths listed in `admissions`. At most 32 paths are rendered; names longer than
+240 characters or outside ASCII letters, digits, underscore, dot, slash and
+hyphen are replaced by SHA-256 digests. Additional paths are counted.
+Older publications can lack this record.
 
 When explicit ended-round recovery attempts to publish retained work and scope
 validation refuses, `unpublishedWork.followUps` records the refused paths for
@@ -1285,6 +1289,8 @@ verification sets `retry.pushed: false`,
 for ten minutes from the update-evidence timestamp. The job stays in
 `in-progress/`; later reconcile ticks validate the saved job/repo/PR/branch/lease/
 commit identity and resume verification without another push or worker spawn.
+When scope review inputs are supplied, recovery recomputes scope before resuming
+verification and writes the observation for the confirmed published head.
 Permanent errors and expiration of that window stop active verification retries
 under normal settlement rules, while retaining update evidence for a later
 explicit recovery. Failed capability preparation also preserves saved evidence.

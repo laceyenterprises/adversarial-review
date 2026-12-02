@@ -189,6 +189,7 @@ test('buildRemediationPrompt includes file scope once for staged and custom temp
     assert.match(prompt, /Prefer (?:files|paths) in the original base-to-head PR diff/u);
     assert.match(prompt, /one-line reason[^.\n]*`followUps\[\]`/u);
     assert.match(prompt, /Never edit `\.github\/workflows\/` or add CI checks.*gates, ratchets, guards or override labels/u);
+    assert.match(prompt, /If a reviewer finding explicitly asks for a spec \/ governance \/ runbook update, closing the drift IS the remediation/u);
   }
 });
 

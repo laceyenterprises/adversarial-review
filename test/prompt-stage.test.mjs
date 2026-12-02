@@ -200,6 +200,8 @@ test('remediator invalid or partial context falls back to first instead of silen
 test('Hammer declares remediation file scope before its operating steps', () => {
   const prompt = readFileSync(join(ROOT, 'templates', 'hammer-prompt.md'), 'utf8');
   assert.match(prompt, /^## Remediation file scope\n\nPrefer paths in the original base-to-head PR diff[^#]+\n## Operating core/mu);
+  assert.match(prompt, /Unless the supplied context explicitly confirms `roles\.adversarial\.remediation_scope_enforced: false`, limit fixes, rebases and test\/CI repairs/u);
+  assert.match(prompt, /list other needed paths and proposed work under \*\*Follow-ups\*\* instead of editing them/u);
 });
 
 test('remediator prompts apply the path scope to data-model and module documentation', () => {

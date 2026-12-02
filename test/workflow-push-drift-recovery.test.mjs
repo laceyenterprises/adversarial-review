@@ -489,6 +489,26 @@ test('WFDRIFT-01: exhausted verification resumes from retained proof without ano
   }
 });
 
+test('native publication resume recomputes and records the exact-head scope observation', async t => {
+  const { args, calls, env } = fixture(t, { scopePaths: '.github/workflows/repair.yml\0outside.txt\0',
+    headReads: [oldHead, oldHead, oldHead, oldHead] });
+  const stateDir = join(env.HQ_REPO_ROOT, 'state');
+  env.ADVERSARIAL_REVIEW_STATE_DIR = stateDir;
+  writeFileSync(env.AGENT_OS_CONFIG_PATH, 'version: 1\n');
+  args.retryDelaysMs = [1, 2];
+  Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead, scopeReviewBody: '## Non-blocking issues\n- None.' });
+  const first = await retryGithubAuthPushOnce(args);
+  assert.equal(first.pushed, false);
+  assert.ok(first.pendingNativePublication);
+  const resumed = await retryGithubAuthPushOnce({ ...args, pendingNativePublication: first.pendingNativePublication });
+  assert.equal(resumed.pushed, true);
+  assert.equal(resumed.scopeObservation.headSha, fixedHead);
+  assert.deepEqual(resumed.scopeObservation.outsideDiff, ['outside.txt']);
+  const { formatRemediationScopeObservation } = await import('../src/remediation-scope-observation.mjs');
+  assert.match(formatRemediationScopeObservation({ env, repo: args.repo, prNumber: args.prNumber, headSha: fixedHead }), /"outside\.txt"/u);
+  assert.equal(calls.filter(call => call.type === 'bash').length, 1);
+});
+
 for (const kind of ['rewrite', 'forward', 'storage-error', 'legacy']) test(`HOLDERPROOF-01: reconciliation reuses receipt evidence: ${kind}`, async t => {
   const { args, calls, env } = fixture(t, { headReads: kind === 'legacy' ? [oldHead, fixedHead] : [oldHead, oldHead, oldHead, fixedHead] });
   env.HQ_ROOT = env.HQ_REPO_ROOT;

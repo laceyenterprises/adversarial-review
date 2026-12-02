@@ -14,6 +14,7 @@ import { fetchPrimaryChange } from '../src/ama/primary-change.mjs';
 import { normalizeVerifiedCloserCommit } from '../src/head-closer-commit-suppression.mjs';
 import { buildHamTerminalRemediationEvidenceFromGroundTruth } from '../src/ama/dispatch-closer.mjs';
 import { amaAuthoritativeReviewerLoginsForModel } from '../src/ama/reviewer-authority.mjs';
+import { hammerPublicationPath, withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/hammer-api-publish.mjs', import.meta.url));
@@ -137,6 +138,29 @@ test('hammer observes scope on the published API commit rather than the local ca
   const { hammerPublicationPath } = await import('../src/ama/hammer-publication-ownership.mjs');
   const sidecar = JSON.parse(readFileSync(hammerPublicationPath(f.root, { repo: 'fixture/repo', prNumber: 1 }), 'utf8'));
   assert.deepEqual(sidecar.scopeObservation, result.scopeObservation);
+});
+
+test('same-run Hammer publication clears the previous head scope observation before publishing', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hammer-scope-reset-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const controllerRecord = join(root, 'controller.json');
+  writeFileSync(controllerRecord, JSON.stringify({ state: 'running', controllerPid: process.pid,
+    startedAt: '2030-01-01T00:00:00.000Z', token: 'fixture' }));
+  const args = { rootDir: root, repo: 'fixture/repo', prNumber: 1,
+    env: { HAM_CONTROLLER_RECORD: controllerRecord, HAM_CONTROLLER_PID: String(process.pid), HAM_CONTROLLER_TOKEN: 'fixture' } };
+  const path = hammerPublicationPath(root, args);
+  const scopeObservation = { headSha: localSha, outsideDiff: ['outside.txt'] };
+  await withHammerPublication(args, async () => ({ head: localSha, scopeObservation }));
+  assert.deepEqual(JSON.parse(readFileSync(path)).scopeObservation, scopeObservation);
+  await withHammerPublication(args, async () => {
+    const intent = JSON.parse(readFileSync(path));
+    assert.equal(intent.publishing, true);
+    assert.equal(intent.scopeObservation, undefined);
+    return { head: publishedSha };
+  });
+  const record = JSON.parse(readFileSync(path));
+  assert.deepEqual(record.heads, [localSha, publishedSha]);
+  assert.equal(record.scopeObservation, undefined);
 });
 
 test('Hammer scope resolves the base SHA and fetches without changing scratch fetch state', async t => {

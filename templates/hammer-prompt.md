@@ -8,7 +8,8 @@ merge with HAM provenance; the machine gate is mandatory.
 ## Remediation file scope
 
 Prefer paths in the original base-to-head PR diff, exact paths named by a review finding, and repository-paired change fragments or generated docs.
-When a fix, rebase, or failing check needs another file, change it and list the path with a one-line reason under **Follow-ups** in the closing reply or no-merge audit.
+Unless the supplied context explicitly confirms `roles.adversarial.remediation_scope_enforced: false`, limit fixes, rebases and test/CI repairs to those paths; list other needed paths and proposed work under **Follow-ups** instead of editing them.
+When the supplied context confirms enforcement is off, ordinary additional repair paths may be changed; list each path with a one-line reason under **Follow-ups** in the closing reply or no-merge audit. Workflow and CI gate changes remain operator-only.
 On `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix under **Follow-ups**.
 
 ## Operating core — execute the next action
@@ -578,7 +579,7 @@ gates. A permanent history failure ends the run with its classified reason.
 2b. **Get required checks and changed-surface tests green.** Required checks
    and targeted tests must pass on the exact post-remediation head, including
    unrelated, pre-existing or flaky failures. Repair/re-run them legitimately;
-   keep the worktree clean. Report any additional test and CI repair paths as described above. Before classifying a failed check, dependency/tool limitation or
+   keep the worktree clean. Apply the remediation file scope above to test and CI repairs and report additional paths as described there. Before classifying a failed check, dependency/tool limitation or
    submodule-owned repair, read Appendix B4. Use only reproducible,
    repo-controlled dependency provisioning; no unapproved host mutation. A
    credential, unreachable service, destructive host change or out-of-scope

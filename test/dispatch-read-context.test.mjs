@@ -14,7 +14,7 @@ const files = new URL('../src/dispatch-files-client.mjs', import.meta.url).href;
 async function freshProcess(env, script) {
   const childEnv = { ...process.env };
   for (const key of Object.keys(childEnv)) {
-    if (/^(APP_CONTRACT_|HCP_|HQ_ROOT$|HQ_LAUNCH_REQUEST_ID$|ADVERSARIAL_(DISPATCH_READS|WORKER_OBSERVATIONS)_ENABLED$)/.test(key)) delete childEnv[key];
+    if (/^(APP_CONTRACT_|HCP_|HQ_ROOT$|AGENT_OS_HQ_ROOT$|HQ_LAUNCH_REQUEST_ID$|ADVERSARIAL_(DISPATCH_READS|WORKER_OBSERVATIONS)_ENABLED$)/.test(key)) delete childEnv[key];
   }
   // Cold registration is independent of the host CPU sampler. Keep the child
   // deterministic even where process-table access is restricted.
@@ -91,6 +91,7 @@ test('dispatch registration resolves the HQ root with caller and app-specific ov
   const root = mkdtempSync(join(tmpdir(), 'dispatch-context-roots-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { dispatchReadTransport, prepareDispatchReadContext } = await import(client);
+  t.after(() => prepareDispatchReadContext({ signal: AbortSignal.abort() }));
   const roots = [];
   t.mock.method(dispatchReadTransport, 'sdk', () => ({
     connect: async config => {
@@ -102,12 +103,57 @@ test('dispatch registration resolves the HQ root with caller and app-specific ov
   const appRoot = join(root, 'app');
   const callerRoot = join(root, 'caller');
   const appEnv = { ...env, APP_CONTRACT_HQ_ROOT: appRoot };
+  appEnv.HQ_ROOT = join(root, 'hq');
   assert.deepEqual(await prepareDispatchReadContext({ env }), { ok: true });
   assert.deepEqual(await prepareDispatchReadContext({ env: appEnv }), { ok: true });
   assert.deepEqual(await prepareDispatchReadContext({
     env: appEnv, connectOptions: { hq_root: callerRoot },
   }), { ok: true });
   assert.deepEqual(roots, [resolveHqRoot(env), appRoot, callerRoot]);
+});
+
+test('rootless caller environments use the SDK process fallback before the home default', async () => {
+  const { code, result } = await freshProcess({}, `
+    const { dispatchReadTransport, prepareDispatchReadContext } = await import(${JSON.stringify(client)});
+    const { join } = await import('node:path');
+    const { homedir } = await import('node:os');
+    const roots = [];
+    dispatchReadTransport.sdk = () => ({
+      connect: async config => {
+        roots.push(config.hq_root);
+        return { sessionToken: 'fixture-session' };
+      },
+    });
+    await prepareDispatchReadContext({ env: {} });
+    process.env.HQ_ROOT = join(homedir(), 'fixture-process-hq');
+    await prepareDispatchReadContext({ env: {} });
+    const callerRoot = join(homedir(), 'fixture-caller-hq');
+    await prepareDispatchReadContext({ env: { HQ_ROOT: callerRoot } });
+    console.log(JSON.stringify({ roots, expected: [
+      join(homedir(), 'agent-os-hq'), process.env.HQ_ROOT, callerRoot,
+    ] }));
+  `);
+  assert.equal(code, 0);
+  assert.deepEqual(result.roots, result.expected);
+});
+
+test('an explicit HQ root selects the matching session and partitions host identity', async t => {
+  const { dispatchReadTransport, prepareDispatchReadContext } = await import(client);
+  const { readHostIdentitySync } = await import(files);
+  t.after(() => prepareDispatchReadContext({ signal: AbortSignal.abort() }));
+  t.mock.method(dispatchReadTransport, 'sdk', () => ({
+    connect: async config => ({ sessionToken: config.hq_root }),
+    readWorkerObservationsSync: (_selector, config) => {
+      assert.equal(config.session_token, config.hq_root);
+      return { schema_version: 1, status: 'found', ownerUser: config.hq_root };
+    },
+  }));
+  const env = { APP_CONTRACT_HQ_ROOT: '/fixture-app-hq' };
+  const explicit = { env, hqRoot: '/fixture-explicit-hq' };
+  assert.deepEqual(await prepareDispatchReadContext(explicit), { ok: true });
+  assert.deepEqual(readHostIdentitySync(explicit), { ownerUser: explicit.hqRoot });
+  assert.deepEqual(await prepareDispatchReadContext({ env }), { ok: true });
+  assert.deepEqual(readHostIdentitySync({ env }), { ownerUser: env.APP_CONTRACT_HQ_ROOT });
 });
 
 test('the SDK uses the fallback bootstrap bearer to register without HQ_ROOT', async t => {

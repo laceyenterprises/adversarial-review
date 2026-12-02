@@ -37,12 +37,19 @@ function registryFresh(key, session, now = Date.now()) {
   deleteRegistryEntry(workerRegistries, key, session, entry);
   return null;
 }
+export function resolveDispatchHqRoot(args = {}) {
+  const env = args.env ?? process.env;
+  return args.connectOptions?.hq_root ?? (args.hqRoot
+    || env.APP_CONTRACT_HQ_ROOT || env.HQ_ROOT || env.AGENT_OS_HQ_ROOT
+    || process.env.APP_CONTRACT_HQ_ROOT || process.env.HQ_ROOT || resolveHqRoot(env));
+}
 function options(args) {
   const env = args.env ?? process.env;
   return { app_id: 'adversarial-review', mode: 'agent-os',
     endpoint_url: env.APP_CONTRACT_ENDPOINT_URL,
-    hq_root: env.APP_CONTRACT_HQ_ROOT || resolveHqRoot(env),
-    ...args.connectOptions, request_timeout_ms: args.timeoutMs ?? loadAwareTimeoutMs(8_000) };
+    ...args.connectOptions,
+    hq_root: resolveDispatchHqRoot(args),
+    request_timeout_ms: args.timeoutMs ?? loadAwareTimeoutMs(8_000) };
 }
 function synchronousOptions(args) {
   const config = options(args);

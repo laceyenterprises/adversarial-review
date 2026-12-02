@@ -15,6 +15,16 @@ same-key reservation without a project is refused before closer observation.
 When retained replay sees only voided launch IDs, it reports unproven absence
 and keeps the existing reservation.
 
+Final comment remediation replaces the remaining PR-number prefixes in
+`state-machines.json` with descriptive labels. Comparing
+`dafaa78cac989654bec7990e1f0ce685a9828dfa` with
+`ef65b0d4e015c91268508add446da3a0c18093a7` confirms that
+`post-merge-verify.json`'s `recordedCloserLaunchCustody` only lost the words
+"Native publication smoke" before its existing offline-fixture sentence.
+All verification obligations in that entry remain intact, and the authored
+void-epoch verification addition remains unchanged in `inPlaceRepairCustody`.
+No verification requirement needs restoration.
+
 ## Interface changes
 
 Repair epoch records can include `voidReason`, `voidEvidence` and
@@ -24,6 +34,7 @@ have held a lease or had a worker run.
 
 ## Verification
 
+- Final comment round after rebasing: `npm test -- test/smv.test.mjs test/inplacerepair-01.test.mjs test/repairdispatchread-01.test.mjs` passed all 186 tests. Lint, contract typecheck, the offline demo and `git diff --check` passed. Exact Git-history assertions confirmed wording-only reversal and preserved verification; no PR-number references remain in the state declarations.
 - `npm test -- test/inplacerepair-01.test.mjs test/repairdispatchread-01.test.mjs test/repairownerscope-01.test.mjs test/repairownerscope-02.test.mjs test/closer-next-action.test.mjs test/watcher-claim-loop.test.mjs` passed all 532 tests.
 - `npm run lint` reported zero errors.
 - `npm run typecheck:contracts` passed.

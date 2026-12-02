@@ -609,6 +609,7 @@ function buildRemediationOutcomeCommentBody({
   reply = null,
   reReview = null,
   failure = null,
+  scopeDisclosure = [],
 }) {
   const round = Number(job?.remediationPlan?.currentRound || 0) || 1;
   const maxRounds = Number(job?.remediationPlan?.maxRounds || 0) || null;
@@ -852,6 +853,8 @@ function buildRemediationOutcomeCommentBody({
     lines.push('');
     lines.push(`The hammer owns final validation and close of ${headDescription} once structural gates are green. No re-review is queued.`);
   }
+
+  if (scopeDisclosure.length) lines.push('', '## Remediation scope admissions', '', ...scopeDisclosure);
 
   // Worker-supplied fields below are *untrusted*. They go through
   // redaction.mjs (token / Bearer / private-key / labelled-secret

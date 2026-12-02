@@ -3,6 +3,8 @@ import { withHammerPublication } from '../src/ama/hammer-publication-ownership.m
 import { hammerNetworkCall, hammerLocalGit } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
 import { checkHammerRemediationScope, inspectHammerSource, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
+import { recordHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
+import { REMEDIATION_SCOPE_UNPROVEN } from '../src/remediation-scope.mjs';
 
 const [repo, pr] = process.argv.slice(2);
 const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toString();
@@ -10,7 +12,7 @@ const network = hammerNetworkCall;
 const api = async (path, input) => JSON.parse((await network('gh',
   ['api', path, ...(input ? ['--input', '-'] : [])], input ? JSON.stringify(input) : undefined)).toString());
 const number = String(pr).match(/\/pull\/([1-9]\d*)/)?.[1] || pr;
-let previousHead, pushedHead, localHead;
+let previousHead, pushedHead, localHead, scopeAdmissions;
 try {
   const result = await withHammerPublication({ repo, prNumber: number }, async beginMutation => {
     const source = await readHammerSource(repo, number);
@@ -40,7 +42,7 @@ try {
       api: async (path, input) => {
         if (input) {
           // A fallback never writes here; its Git publisher owns the scope check.
-          try { await checkHammerRemediationScope(source, localHead); }
+          try { scopeAdmissions = await checkHammerRemediationScope(source, localHead); }
           catch (error) { scopeFailure = error; throw error; }
           beginMutation();
         }
@@ -52,6 +54,7 @@ try {
   });
   if (result.route === 'published') {
     pushedHead = result.head;
+    recordHammerScopeDisclosure(process.env.HAM_RUN_DIR, pushedHead, scopeAdmissions);
     await network('git', ['fetch', '--no-recurse-submodules', 'origin', result.head]);
     if (git('rev-parse', `${result.head}^{tree}`).trim() !== result.tree) throw new Error('fetched tree mismatch');
     if (git('rev-parse', 'HEAD').trim() !== localHead || git('status', '--porcelain')) {
@@ -59,10 +62,13 @@ try {
     }
     git('reset', '--hard', result.head);
   }
-  process.stdout.write(`${JSON.stringify({ ...result, previousHead })}\n`);
+  process.stdout.write(`${JSON.stringify({ ...result, previousHead,
+    ...(result.route === 'published' && scopeAdmissions?.length && { scopeAdmissions }) })}\n`);
 } catch (error) {
+  const scopeUnproven = error.code === REMEDIATION_SCOPE_UNPROVEN;
   process.stdout.write(`${JSON.stringify({ route: 'refused', reason: hammerPublicationFailureReason(error),
-    phaseOutcome: error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed' : error.phaseOutcome ?? 'source-publication-refused',
-    ...(error.followUps && { code: error.code, followUps: error.followUps }),
-    pushedHead, previousHead })}\n`);
+    phaseOutcome: error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
+      : scopeUnproven ? 'publish-head-read-failed' : error.phaseOutcome ?? 'source-publication-refused',
+    ...((scopeUnproven || error.followUps) && { code: error.code, followUps: error.followUps }),
+    pushedHead, previousHead, ...(pushedHead && scopeAdmissions?.length && { scopeAdmissions }) })}\n`);
 }

@@ -12,7 +12,8 @@ import { proveRebaseResult } from '../src/ama/rebase-result.mjs';
 import { hammerTokenSession } from '../src/hammer-token.mjs';
 import { readCustodyRedriveIntent } from '../src/ama/custody-redrive.mjs';
 import { recordDeferredSourceRefusal } from '../src/ama/deferred-source-custody.mjs';
-import { REMEDIATION_SCOPE_EXCEEDED } from '../src/remediation-scope.mjs';
+import { REMEDIATION_SCOPE_EXCEEDED, REMEDIATION_SCOPE_UNPROVEN } from '../src/remediation-scope.mjs';
+import { recordHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
 
 const [repo, prNumber, mode, headSha, ...args] = process.argv.slice(2);
 const git = (args, options) => hammerLocalGit(['--no-replace-objects', ...args], options).toString().trim();
@@ -33,7 +34,7 @@ try {
       if (previousHead !== expectedHead && previousHead !== headSha) throw movedPublicationHead('PR head moved before Git publication');
       const kind = await inspectHammerSource({ ...source, localHead: headSha });
       if (kind === 'unchanged') return { route: 'unchanged', head: headSha, previousHead };
-      await checkHammerRemediationScope(source, headSha);
+      const scopeAdmissions = await checkHammerRemediationScope(source, headSha);
       if (source.custody) {
         const live = await readHammerSource(repo, prNumber);
         if (live.previousHead !== expectedHead || live.branch !== branch
@@ -66,7 +67,8 @@ try {
         }
         throw error;
       }
-      return { route: 'published', head: headSha, previousHead };
+      recordHammerScopeDisclosure(process.env.HAM_RUN_DIR, headSha, scopeAdmissions);
+      return { route: 'published', head: headSha, previousHead, ...(scopeAdmissions.length && { scopeAdmissions }) };
     }
     if (mode !== 'rebase' || args.length !== 1 || !/^[a-f0-9]{40}$/.test(headSha || '') || !args[0]) {
       throw new Error('invalid owned publication request');
@@ -216,8 +218,9 @@ try {
   process.stdout.write(`${JSON.stringify(result.result ?? result)}\n`);
   if (result.phaseOutcome === 'head-changed') process.exitCode = 20;
 } catch (error) {
+  const scopeUnproven = error.code === REMEDIATION_SCOPE_UNPROVEN;
   const phaseOutcome = error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
-    : error.phaseOutcome ?? (custody && !error.followUps ? 'publish-head-read-failed' : 'source-publication-refused');
+    : error.phaseOutcome ?? (scopeUnproven || (custody && !error.followUps) ? 'publish-head-read-failed' : 'source-publication-refused');
   let custodyRefusalRecorded;
   if (custody && error.code === REMEDIATION_SCOPE_EXCEEDED) {
     try {
@@ -231,7 +234,7 @@ try {
   if (mode === 'head') {
     process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error),
       ...(custodyRefusalRecorded !== undefined && { custodyRefusalRecorded }),
-      ...(error.followUps && { code: error.code, followUps: error.followUps }) })}\n`);
+      ...((scopeUnproven || error.followUps) && { code: error.code, followUps: error.followUps }) })}\n`);
   } else {
     process.stderr.write(`${diagnostic(error)}\n`);
   }

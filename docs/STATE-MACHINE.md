@@ -1475,12 +1475,22 @@ with a specific diagnostic. The native runner preserves group escalation after
 command exit during cancellation and preserves the command's actual exit
 status for publication classification.
 The same pre-publication validation refuses `remediation-scope-exceeded` when
-outgoing changes reach beyond the original PR paths, finding citations and
-repository-paired companions. A matching exited-worker refusal records the
+outgoing changes reach beyond the original PR paths, final-review citations,
+regular test or fixture files on the PR base named by exact-head failed
+required CI output or failure annotations, and repository-paired
+companions. A matching exited-worker refusal records the
 paths as follow-ups on the failed job. Hammer and closer check the same scope
-before their API or Git write. Ordinary Hammer uses the registered
+before their API or Git write, rechecking before each API mutation. Local
+validation receipts and whole Actions logs never grant scope. Follow-up
+disclosure independently recomputes admissions; the worker sidecar only triggers
+that read. These evidence changes preserve lifecycle states and transitions.
+Ordinary Hammer uses the registered
 `validation-failed` stop and includes the paths in the no-merge result.
 Custody uses that stop after recording the refusal durably.
+Unavailable required CI evidence produces `remediation-scope-unproven`.
+Hammer uses `publish-head-read-failed` and custody keeps the candidate without
+a refusal. On a matching live lease, follow-up reconciliation uses its
+existing bounded transient retry transition.
 REMEDIATEEXEC-01: watcher closure reconciliation requeues locally without network
 publication. Recovery supplied with an explicit worker environment can publish
 a verifiable retained checkout owned by the current uid before another round.

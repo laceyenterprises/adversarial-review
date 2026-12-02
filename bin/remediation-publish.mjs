@@ -48,6 +48,13 @@ try {
   if (values['failure-path']) {
     try { unlinkSync(values['failure-path']); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (result.scopeAdmissions?.length && values['failure-path'].endsWith('.publication-failure.json')) {
+      const report = values['failure-path'].replace(/\.publication-failure\.json$/u, '.scope-admissions.json');
+      try {
+        writeFileAtomic(report, JSON.stringify({ jobId: values['job-id'], repo: values.repo, prNumber: Number(values.pr),
+          previousHead: result.previousHead, headSha: result.headSha, scopeAdmissions: result.scopeAdmissions }), { mode: 0o600 });
+      } catch { process.stderr.write('Unable to retain the remediation scope disclosure.\n'); }
+    }
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);
 } catch (error) {

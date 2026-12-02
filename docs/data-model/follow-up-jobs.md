@@ -9,6 +9,22 @@ record and round store `failure.followUps`, an array of the refused
 repository-relative paths. This array is optional in existing job records.
 The optional `followUps[]` in a normal remediation reply records work the worker
 deferred without editing.
+The same sidecar can carry `remediation-scope-unproven` when required CI
+evidence was unavailable. It has no `followUps` list. A matching live lease
+and exited worker can use the existing transient retry history to requeue.
+
+A successful guarded publisher can write a private `.scope-admissions.json`
+sidecar beside the reply. It binds the job ID, repository, PR number, reviewed
+head and published head. `scopeAdmissions` lists paths outside the original
+diff admitted by review or CI evidence. Check-based entries include `check`
+and `via`. The sidecar is worker-writable and is only a notification. For a
+matching job/repository/PR and case-insensitive reviewed/published head identity,
+reconciliation independently reads the published changed paths, excludes the
+original PR paths, and recomputes citations from the captured review and
+exact-head required CI evidence. It never copies `scopeAdmissions` claims from
+the sidecar. Unreadable evidence or a possibly truncated compare file list
+(300 files) omits the disclosure without granting authority. Published-head recovery omits this optional disclosure
+because its terminal writer holds a synchronous queue lock.
 
 When explicit ended-round recovery attempts to publish retained work and scope
 validation refuses, `unpublishedWork.followUps` records the refused paths for

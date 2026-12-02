@@ -209,6 +209,14 @@ to `controller-shell-ended`.
 | `checks[].diagnostics[].exitStatus` | Raw command result when observed |
 | `checks[].diagnostics[].truncated` / `unavailable` | Output exceeded the cap or the writer could not retain a complete bounded file |
 
+Local validation never grants remediation scope. Legacy worker-written
+`remediation-scope-validation-<head>.json` artifacts are ignored and no longer
+produced. Tests outside the reviewed diff need a review citation or a regular
+file on the PR base named by exact-head required CI failure evidence. After publication,
+`remediation-scope-published-<head>.json` retains the admissions for comment
+retries on the published head. Its `head` and `admissions` fields include each
+`path`, `source` (`review` or `ci`), and CI `check` and `via` when applicable.
+
 Per-check statuses include `run`, `ci-covered`, `failed`, `interrupted` and `not-run`. Runners
 without per-check reporting produce a battery-level record. The controller
 uses these receipts for diagnosis. `run` without a result means the check

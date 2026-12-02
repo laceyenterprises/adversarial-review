@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publishRemediation } from '../src/remediation-publication.mjs';
-import { findingNamedPaths, readRemediationJobFindingPaths, validateRemediationScope } from '../src/remediation-scope.mjs';
+import { findingNamedPaths, formatScopeAdmissions, readRemediationJobFindingPaths, readScopeDisclosure, validateRemediationScope } from '../src/remediation-scope.mjs';
 import { buildRemediationOutcomeCommentBody } from '../src/adapters/comms/github-pr-comments/pr-comments.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { matchesPublicationFailureAttempt, settlePublicationHandoff } from '../src/remediation-publication-refusal.mjs';
@@ -82,7 +82,7 @@ for (const sidecar of ['missing', 'malformed']) {
 const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'Sample Worker', GIT_AUTHOR_EMAIL: 'worker@example.invalid',
   GIT_COMMITTER_NAME: 'Sample Worker', GIT_COMMITTER_EMAIL: 'worker@example.invalid' };
-function fixture(t, { changeFragments = false } = {}) {
+function fixture(t, { changeFragments = false, baseTestPath } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'remlabel-publish-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const remote = join(root, 'remote.git');
@@ -93,6 +93,11 @@ function fixture(t, { changeFragments = false } = {}) {
   git('init', '-b', 'main');
   git('config', 'core.hooksPath', '/dev/null');
   writeFileSync(join(work, 'feature.txt'), 'base\n');
+  if (baseTestPath) {
+    mkdirSync(join(work, 'test'));
+    writeFileSync(join(work, baseTestPath), 'base test\n');
+    git('add', baseTestPath);
+  }
   if (changeFragments) {
     mkdirSync(join(work, 'changes'));
     writeFileSync(join(work, 'changes/README.md'), 'Add one Markdown fragment per ticket.\n');
@@ -167,6 +172,16 @@ test('finding paths accept multiple citations and exclude prose properties and w
 `;
   assert.deepEqual(findingNamedPaths(body),
     ['src/first.mjs', 'src/second.mjs', 'test/path with spaces.txt', 'sample-test.txt', 'test/fixtures/README']);
+  assert.deepEqual(findingNamedPaths(`## Summary
+Do not modify \`src/example.mjs\` or \`test/example.test.mjs\`. Leave \`src/other.mjs\` unchanged.
+## Blocking issues
+- **Fix this**
+  - **File:** \`src/example.mjs\` and \`src/allowed.mjs\`
+  - **Recommended fix:** Update \`src/allowed.mjs\`, \`.githooks/pre-commit\` and \`.gitleaks.toml\`.
+`), ['src/allowed.mjs']);
+  assert.deepEqual(formatScopeAdmissions([
+    { path: 'test/example.test.mjs', source: 'ci', check: 'Required tests', via: 'command' },
+  ]), []);
 });
 
 test('a governing doc cited only in Problem can be remediated', async t => {
@@ -183,6 +198,90 @@ test('a governing doc cited only in Problem can be remediated', async t => {
   assert.deepEqual(findingNamedPaths(body), ['feature.txt', 'docs/SPEC-fixture.md']);
   const result = await publishRemediation({ ...f.publish, readFindingPaths: () => findingNamedPaths(body) });
   assert.equal(result.headSha, f.git('rev-parse', 'HEAD'));
+});
+
+test('final review prose admits an exact path and leaves workflow paths refused', async t => {
+  const f = fixture(t);
+  const publication = { ...f.publish, ownerTokens: { routedOwner: () => null } };
+  const prose = '## Summary\nUpdate docs/example.md:12 and `.github/workflows/example.yml`.';
+  assert.deepEqual(findingNamedPaths(prose), ['docs/example.md']);
+  assert.deepEqual(findingNamedPaths('See https://example.invalid/(docs/example.md), ../docs/example.md, and `error.code`.'), []);
+  mkdirSync(join(f.work, 'docs'));
+  writeFileSync(join(f.work, 'docs/example.md'), 'Example contract.\n');
+  f.git('add', 'docs/example.md');
+  f.git('commit', '-m', 'Update the cited contract');
+  const published = await publishRemediation({ ...publication, readFindingPaths: () => findingNamedPaths(prose) });
+  assert.deepEqual(published.scopeAdmissions, [{ path: 'docs/example.md', source: 'review' }]);
+
+  const job = { jobId: 'fixture-job', repo: 'fixture/repo', prNumber: 1, revisionRef: f.previousHead.toUpperCase(), reviewBody: prose };
+  const replyPath = join(f.root, 'reply.json');
+  writeFileSync(`${replyPath}.scope-admissions.json`, JSON.stringify({
+    ...job, previousHead: f.previousHead, headSha: published.headSha, scopeAdmissions: [
+      ...published.scopeAdmissions, { path: 'src/forged.mjs', source: 'review' },
+      { path: 'test/forged.test.mjs', source: 'ci', check: 'Forged check', via: 'output' },
+    ],
+  }));
+  const baseSha = f.git('rev-parse', 'origin/main');
+  const observedPaths = ['docs/example.md', 'src/forged.mjs', 'test/forged.test.mjs'];
+  const call = async args => {
+    const endpoint = args.at(-1);
+    if (endpoint.endsWith('/pulls/1')) return JSON.stringify({ head: { sha: published.headSha }, base: { sha: baseSha, ref: 'main' } });
+    if (endpoint.endsWith(`/git/trees/${baseSha}?recursive=1`)) return JSON.stringify({ tree: [], truncated: false });
+    const original = endpoint.endsWith(`...${f.previousHead}`);
+    assert.ok(endpoint.includes('/compare/'));
+    // The immutable compare still provides a complete file list when its
+    // separately capped commit inventory does not contain the tip.
+    return JSON.stringify({ base_commit: { sha: original ? baseSha : f.previousHead }, merge_base_commit: { sha: baseSha },
+      total_commits: original ? 251 : 1, commits: [{ sha: original ? 'f'.repeat(40) : published.headSha }],
+      files: (original ? ['feature.txt'] : observedPaths).map(filename => ({ filename })) });
+  };
+  const scopeDisclosure = await readScopeDisclosure(replyPath, job, published.headSha, { call });
+  assert.deepEqual(scopeDisclosure, ['- docs/example.md — cited in the final review']);
+  assert.deepEqual(await readScopeDisclosure(replyPath, job, f.previousHead), []);
+  // A real citation that is absent from the published diff is never disclosed.
+  observedPaths.length = 0;
+  assert.deepEqual(await readScopeDisclosure(replyPath, job, published.headSha, { call }), []);
+  observedPaths.push(...Array.from({ length: 300 }, (_, i) => `test/path-${i}.mjs`));
+  assert.deepEqual(await readScopeDisclosure(replyPath, job, published.headSha, { call }), []);
+  const comment = buildRemediationOutcomeCommentBody({ workerClass: 'codex', action: 'completed', job, scopeDisclosure });
+  assert.match(comment, /docs\/example\.md — cited in the final review/u);
+
+  mkdirSync(join(f.work, '.github/workflows'), { recursive: true });
+  writeFileSync(join(f.work, '.github/workflows/example.yml'), 'name: Example\n');
+  f.git('add', '.github/workflows/example.yml');
+  f.git('commit', '-m', 'Add example workflow');
+  await assert.rejects(publishRemediation({ ...publication, expectedRemoteSha: published.headSha,
+    readFindingPaths: () => findingNamedPaths(prose) }), {
+    code: 'remediation-scope-exceeded', followUps: ['.github/workflows/example.yml'],
+  });
+});
+
+test('follow-up publication keeps a candidate when required CI evidence cannot be read', async t => {
+  const path = 'test/sample.test.mjs';
+  const f = fixture(t, { baseTestPath: path });
+  writeFileSync(join(f.work, path), 'corrected test\n');
+  f.git('add', path);
+  f.git('commit', '-m', 'Correct an existing test');
+  let reads = 0;
+  const execFileImpl = async (command, args, options) => {
+    if (command !== 'gh') return execAsync(command, args, options);
+    const endpoint = args.at(-1);
+    if (endpoint.includes('/rules/branches/')) return { stdout: '[[]]' };
+    if (endpoint.endsWith('/protection/required_status_checks')) {
+      return { stdout: JSON.stringify({ checks: [{ context: 'Required tests', app_id: 12 }] }) };
+    }
+    assert.ok(endpoint.includes(`/commits/${f.previousHead}/check-runs?`));
+    reads++;
+    throw new Error('TLS handshake timeout');
+  };
+  await assert.rejects(publishRemediation({ ...f.publish, ownerTokens: { routedOwner: () => null }, execFileImpl }), error => {
+    assert.equal(error.code, 'remediation-scope-unproven');
+    assert.equal(error.followUps, undefined);
+    assert.match(error.cause.message, /TLS handshake timeout/u);
+    return true;
+  });
+  assert.equal(reads, 1);
+  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
 });
 
 test('literal shipped spec-drift templates grant an unbackticked governing doc', async t => {
@@ -749,6 +848,7 @@ test('REMLABEL-01: publisher refreshes a stale base before refusing restoration'
 for (const [refusalCode, manual] of [
   ['remediation-empties-pr-diff', false],
   ['remediation-scope-exceeded', false],
+  ['remediation-scope-unproven', false],
   ['remediation-owner-auth-hold', false],
   ['remediation-empties-pr-diff', true],
 ]) test(`${refusalCode} (manual: ${manual}): publisher artifact settles the round without requesting review`, async t => {
@@ -777,10 +877,12 @@ for (const [refusalCode, manual] of [
   mkdirSync(join(process.env.ADV_REPLIES_ROOT, claimed.job.jobId), { recursive: true });
   const ownerHold = refusalCode === 'remediation-owner-auth-hold';
   const scopeRefusal = refusalCode === 'remediation-scope-exceeded';
+  const scopeUnproven = refusalCode === 'remediation-scope-unproven';
   const localCommit = 'b'.repeat(40);
   writeFileSync(`${replyPath}.publication-failure.json`, JSON.stringify({ code: refusalCode, previousHead: head,
-    ...(scopeRefusal && { localCommit, repo: claimed.job.repo, prNumber: 1, jobId: claimed.job.jobId,
-      expectedRemoteSha: head, refusedAt: '2026-10-16T12:02:00Z', followUps: ['outside.txt'] }),
+    ...((scopeRefusal || scopeUnproven) && { localCommit, repo: claimed.job.repo, prNumber: 1, jobId: claimed.job.jobId,
+      expectedRemoteSha: head, refusedAt: '2026-10-16T12:02:00Z' }),
+    ...(scopeRefusal && { followUps: ['outside.txt'] }),
     ...(ownerHold && { localCommit, owner: 'sample', capability: 'contents:write (codex)', reason: 'missing owner route' }) }));
   const outputPath = join(artifactDir, 'last-message.md');
   writeFileSync(outputPath, 'Publication refused.');
@@ -792,23 +894,27 @@ for (const [refusalCode, manual] of [
     now: () => manual ? '2026-11-16T12:03:00Z' : '2026-10-16T12:03:00Z', isWorkerRunning: () => false,
     ...(manual && { execFileImpl: async () => ({ stdout: JSON.stringify({ status: 'running' }) }) }),
     resolvePRLifecycleImpl: async () => {
-      if (ownerHold) return { source: 'live', prState: 'open', headSha: head };
+      if (ownerHold || scopeUnproven) return { source: 'live', prState: 'open', headSha: head };
       throw new Error('empty-diff refusal must settle before lifecycle recovery');
     },
     postCommentImpl: async () => ({ posted: true }), requestReviewRereviewImpl: () => { reviews++; },
     log: { log() {}, warn() {}, error() {} } });
-  assert.equal(result.action, ownerHold ? 'stopped' : 'failed');
+  assert.equal(result.action, ownerHold ? 'stopped' : scopeUnproven ? 'requeued' : 'failed');
   if (ownerHold) {
     assert.equal(result.job.remediationPlan.stop.code, refusalCode);
     assert.equal(result.job.ownerAuthHold.capability, 'contents:write (codex)');
     assert.equal(result.job.unpublishedWork.commitSha, localCommit);
     assert.equal(result.job.unpublishedWork.workspaceDir, workspaceDir);
+  } else if (scopeUnproven) {
+    assert.equal(result.reason, refusalCode);
+    assert.equal(result.job.failure, null);
+    assert.equal(result.job.remediationPlan.transientRetries, 1);
   } else {
     assert.equal(result.job.failure.code, refusalCode);
     if (scopeRefusal) assert.deepEqual(result.job.failure.followUps, ['outside.txt']);
   }
   assert.equal(reviews, 0);
-  assert.equal(JSON.parse(readFileSync(result.jobPath)).status, result.action);
+  assert.equal(JSON.parse(readFileSync(result.jobPath)).status, scopeUnproven ? 'pending' : result.action);
 });
 
 

@@ -298,7 +298,7 @@ echo SHOULD_NOT_CONTINUE
     assert.doesNotMatch(failure.stdout, /SHOULD_NOT_CONTINUE/);
     if (result.pushedHead) {
       assert.equal(readFileSync(env.ATTESTATION_ARGS_FILE, 'utf8').trim(),
-        `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${result.previousHead} ${result.pushedHead}`);
+        `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${result.previousHead} ${result.pushedHead} []`);
       assert.equal(existsSync(env.PUSH_ARGS_FILE), false, 'unsynchronized local HEAD must never be pushed');
       assert.equal(readFileSync(env.PROGRESS_ARGS_FILE, 'utf8'),
         `remediation-pushed ${result.pushedHead}\n`, 'known pushed head returns before the ordinary progress call');
@@ -1242,9 +1242,10 @@ for (const route of ['API commit', 'git fallback']) {
     const dir = mkdtempSync(join(tmpdir(), 'hammer-pushed-head-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const before = 'a'.repeat(40), pushed = 'b'.repeat(40);
+    const scopeAdmissions = [{ path: 'test/sample.test.mjs', source: 'review' }];
     writeFileSync(join(dir, 'publisher'), `#!/bin/sh
 case "$1" in
-  */hammer-owned-publication.mjs) echo '{"route":"published","head":"${pushed}","previousHead":"${before}"}' ;;
+  */hammer-owned-publication.mjs) echo '{"route":"published","head":"${pushed}","previousHead":"${before}","scopeAdmissions":${JSON.stringify(scopeAdmissions)}}' ;;
   */hammer-pushed-attestation.mjs)
     printf '%s\\n' "$*" > "$ATTESTATION_ARGS_FILE"
     [ "\${PUSH_ATTESTATION_FAIL:-0}" -eq 0 ] || exit 1
@@ -1253,7 +1254,7 @@ case "$1" in
 esac
 `, { mode: 0o755 });
     writeFileSync(join(dir, 'git'), `#!/bin/sh\ncase "$1" in rev-parse) echo ${pushed};; push) exit 0;; *) exit 1;; esac\n`, { mode: 0o755 });
-    const publication = route === 'API commit' ? { route: 'published', head: pushed, previousHead: before }
+    const publication = route === 'API commit' ? { route: 'published', head: pushed, previousHead: before, scopeAdmissions }
       : { route: 'git-fallback', previousHead: before, fallbackHead: before, localHead: pushed, branch: 'repair' };
     const env = { HAM_PR_URL: 'https://github.com/fixture/repo/pull/1', HAM_PR_NUMBER: '1',
       HAM_REVIEWED_SHA: before, HAM_REPO: 'fixture/repo', HAM_RUN_DIR: dir, HAM_ROOT_DIR: root, HAM_HQ_ROOT: dir,
@@ -1275,7 +1276,7 @@ echo "PUSHED=$HAM_PUSHED_HEAD FROM=$HAM_PUSHED_FROM_HEAD CHECK_START=\${HAM_REMO
     assert.match(result.stdout, new RegExp(`PUSHED=${pushed} FROM=${before} CHECK_START=unset NOTE=$`, 'm'));
     assert.match(result.stdout, /CHILD_HEAD_WAIT=0 CHILD_CHECK_WAIT=0/);
     assert.equal(readFileSync(env.ATTESTATION_ARGS_FILE, 'utf8').trim(),
-      `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${before} ${pushed}`);
+      `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${before} ${pushed} ${JSON.stringify(scopeAdmissions)}`);
     const failedAudit = run('/bin/bash', ['-c', 'source "$1"; status=$?; echo "STATUS=$status NOTE=$HAM_NO_MERGE_NOTE"', '_', script],
       { ...env, PUSH_ATTESTATION_FAIL: '1' });
     assert.match(failedAudit.stdout, /STATUS=1 NOTE=HAM closing status — no merge/);

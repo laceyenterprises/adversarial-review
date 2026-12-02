@@ -15,7 +15,7 @@ try {
   if (![base, originalHead, candidate].every(sha => /^[a-f0-9]{40}$/u.test(sha))) {
     throw Object.assign(new Error(), { code: 'invalid-commit-identity' });
   }
-  await validateRemediationScope({
+  const scopeAdmissions = await validateRemediationScope({
     base, originalHead, candidate,
     git: localGit,
     readFindingPaths: async () => {
@@ -35,6 +35,7 @@ try {
       return applicable ? latestReviewerFindingPaths(normalized, applicable.commit_id) : [];
     },
   });
+  if (scopeAdmissions.length) process.stdout.write(`${JSON.stringify({ scopeAdmissions })}\n`);
 } catch (error) {
   if (error.code === REMEDIATION_SCOPE_EXCEEDED) {
     process.stdout.write(`${JSON.stringify({ code: error.code, followUps: error.followUps })}\n`);

@@ -7,8 +7,10 @@ An exited follow-up worker with a current publication failure sidecar carrying
 reviewed head, attempted remote lease, candidate and refusal time. The failed
 record and round store `failure.followUps`, an array of the refused
 repository-relative paths. This array is optional in existing job records.
-The optional `followUps[]` in a normal remediation reply records work the worker
-deferred without editing.
+The optional `followUps[]` in a normal remediation reply records additional
+paths the worker needed to change and the reason for each. It can also record
+deferred work.
+
 The same sidecar can carry `remediation-scope-unproven` when required CI
 evidence was unavailable. It has no `followUps` list. A matching live lease
 and exited worker can use the existing transient retry history to requeue.
@@ -25,6 +27,26 @@ exact-head required CI evidence. It never copies `scopeAdmissions` claims from
 the sidecar. Unreadable evidence or a possibly truncated compare file list
 (300 files) omits the disclosure without granting authority. Published-head recovery omits this optional disclosure
 because its terminal writer holds a synchronous queue lock.
+
+## Remediation scope observation
+
+The worker and Hammer publishers emit `remediation-scope-observed` in their
+audit output and write a JSON sidecar under
+`data/remediation-scope-observations/<sha256(repo#pr)>/<head>.json` when an
+observed publication changes paths outside the original PR diff. The record
+contains the lowercase `repo`, `prNumber`, full `headSha`, `originalPaths`,
+`outsideDiff` and `admissions`. Publishers exclude previously observed,
+unadmitted paths from the original-path set. Enforced publication also checks
+those paths when they remain in the candidate PR diff.
+
+The reviewer presents observations for the reviewed head alongside separately
+labeled history from other heads on the same PR. It excludes admitted
+companions and presents filenames as untrusted data after the governing
+guidance. It displays at most 32 paths across both sections and counts the
+rest. Names longer than 240 characters or containing characters outside ASCII
+letters, digits, underscore, dot, slash and hyphen appear as SHA-256 digests.
+Older flat records keyed by `sha256(repo#pr@head)` remain readable at their
+exact head.
 
 When explicit ended-round recovery attempts to publish retained work and scope
 validation refuses, `unpublishedWork.followUps` records the refused paths for
@@ -544,7 +566,7 @@ replay. The worker reply and its finding links are evidence for review.
 **Source of truth:** `src/remediation-builder-authorship.mjs`, `src/follow-up-jobs.mjs`, `src/follow-up-branch.mjs`, `src/remediation-unpublished.mjs`, `src/review-mode-selection.mjs`, `src/follow-up-remediation.mjs`, `src/follow-up-retrigger-review-label.mjs`, `src/remediation-quota-hold.mjs`, `src/remediation-claimed-requeue.mjs`, `src/remediation-worker-class-fallback.mjs`, `src/worker-token-pool.mjs`, `src/remediation-round-accounting.mjs`, `src/remediation-infrastructure-refund.mjs`, `src/remediation-credential-broker.mjs`, `src/github-auth-recovery.mjs`, `src/remediation-published-head.mjs`, `src/remediation-closeout.mjs`, `src/remediation-job-ownership.mjs`, `src/remediation-live-pr-owner.mjs`
 **Runtime surface:** `src/comment-only-final-round.mjs`, `src/comment-only-final-round-completion.mjs`, `src/ama-closure-orchestration.mjs`, `src/adapters/comms/github-pr-comments/comment-delivery.mjs`, `src/reviewer-ci-admission.mjs`
 
-## Alternate-owner Git authorization hold (LAC-2248)
+## Alternate-owner Git authorization hold (PR #1955)
 
 `ownerAuthHold` is optional evidence containing `code`, `owner`, `capability`,
 `reason` and `recordedAt`. Its code is `remediation-owner-auth-hold`. A
@@ -791,7 +813,7 @@ Recover genuinely unpublished work by inspecting the retained workspace and usin
 the guarded publisher with the original previous head and remote lease; the
 record never authorizes a merge or an unguarded push.
 
-### Stopped final advisory publication lineage (LAC-2418)
+### Stopped final advisory publication lineage (PR #2096)
 
 The read-only currency consumer correlates the stopped job's first round with
 its job-level mirrors. It reads `publishedHeadSha`,
@@ -1001,7 +1023,7 @@ The persisted accounting fields are:
   New local spawns always record `codexSessionRoot` as `<codexHome>/sessions`
   and persist session evidence there, independent of credential materialization.
 - `remediationWorker.codexAuthOwnerId`: optional opaque cleanup receipt
-  (LAC-2131), matched against `.service-auth-owner` in that temporary
+  (PR #1626), matched against `.service-auth-owner` in that temporary
   `codexHome`. Only an exited local worker may have its service-owned
   `auth.json` removed during reconciliation; sessions remain. Missing or
   mismatched legacy receipts authorize no cleanup. It never owns or deletes
@@ -1270,10 +1292,15 @@ update transcript, reconcile atomically saves
 `retry.pendingNativePublication` before querying the live PR head. Its shape is
 `{ schemaVersion: 1, source: "native-workflow-publisher", method: "git-update",
 jobId, repo, prNumber, branch, expectedRemoteSha, headSha, observedAt,
-rewriteEvidence }`.
+rewriteEvidence, scopeObservation }`.
 `observedAt` is the original update-evidence timestamp. No subprocess output or
 credential is stored. `retry.workflowPush` retains the proven outgoing paths,
 provider and lease/commit identity.
+
+`scopeObservation` holds the scope result at the time of publication or `null`
+when there was no observation. Live-head verification can finish after a mode
+change using the saved decision. Legacy proofs without the field recompute
+scope before resuming.
 
 `rewriteEvidence` retains `{ rewriteReceipt: <path> }`, `{ rewriteReceiptError:
 { repo, branch, oldHead, newHead, actor, code } }`, or `{}` for a fast forward.
@@ -1289,6 +1316,8 @@ verification sets `retry.pushed: false`,
 for ten minutes from the update-evidence timestamp. The job stays in
 `in-progress/`; later reconcile ticks validate the saved job/repo/PR/branch/lease/
 commit identity and resume verification without another push or worker spawn.
+When scope review inputs are supplied, recovery recomputes scope before resuming
+verification and writes the observation for the confirmed published head.
 Permanent errors and expiration of that window stop active verification retries
 under normal settlement rules, while retaining update evidence for a later
 explicit recovery. Failed capability preparation also preserves saved evidence.
@@ -1616,7 +1645,7 @@ holdUntil, modeRefusals? }` read from the latest held job's last
 `remediator-fallback-resolution` retry entry; it adds no new stored field.
 
 
-## Cancellation custody (LAC-2218)
+## Cancellation custody (PR #1926)
 
 Accepted HQ dispatch descriptors already persist `hqParentSession`. Cancellation
 uses that established caller when the monitor lacks `HQ_PARENT_SESSION`, without

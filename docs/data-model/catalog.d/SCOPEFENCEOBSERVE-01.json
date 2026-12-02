@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "remediation-scope-observation",
+      "title": "Remediation scope observation",
+      "path": "docs/data-model/follow-up-jobs.md",
+      "store": "data/remediation-scope-observations/<sha256(repo#pr)>/<head>.json",
+      "schemaSurface": "src/remediation-scope-observation.mjs",
+      "relatedSchemaSurfaces": [
+        "src/remediation-publication.mjs",
+        "src/ama/hammer-source-publication.mjs",
+        "src/reviewer-prompt.mjs"
+      ],
+      "owner": "remediation publishers",
+      "compatibility": "The reviewer labels the exact-head record separately from observations on other heads of the same PR. Legacy flat records remain readable by their exact head. Native recovery proofs without scopeObservation recompute it on resume."
+    }
+  ]
+}

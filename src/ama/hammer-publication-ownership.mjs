@@ -53,6 +53,7 @@ export async function withHammerPublication({ env = process.env, rootDir = env.A
       const result = await publish(() => { mutationStarted = true; });
       completed = true;
       record.uncertain = result?.mutationUncertain === true && !sha(result?.observedHead);
+      if (result?.scopeObservation) record.scopeObservation = result.scopeObservation;
       for (const head of [result?.route === 'unchanged' ? null : result?.head, result?.observedHead]) {
         if (sha(head) && !record.heads.includes(head)) record.heads.push(head);
       }

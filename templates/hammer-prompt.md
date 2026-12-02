@@ -6,10 +6,9 @@ TERMINAL: Adjudication is final. Resolve findings, validate, audit and merge wit
 
 ## Remediation file scope
 
-Change only paths in the original base-to-head PR diff, exact paths named by a review finding, and repository-paired change fragments or generated docs.
+Prefer paths in the original base-to-head PR diff, exact paths named by findings, and repository-paired change fragments or generated docs.
 <!-- remediation-declaration-scope -->
-List out-of-scope paths and proposed fixes, including CI and doc repairs, under **Follow-ups** in the closing reply or no-merge audit.
-On `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix under **Follow-ups**.
+In observe mode, change other ordinary repair paths when needed, such as a failing test outside the diff. When scope enforcement is active, keep changes within the allowed scope. List any additional changes or proposed out-of-scope fixes under **Follow-ups** with a one-line reason. Workflow and CI gate changes remain operator-only. If publication refuses with `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix under **Follow-ups**.
 
 ## Operating core — execute the next action
 
@@ -38,13 +37,12 @@ test -f "<<RUN_DIR>>/inputs.sh" || {
 source "<<RUN_DIR>>/inputs.sh"
 ```
 
-For an already initialized bootstrap, refresh before proceeding:
+For an already initialized bootstrap, refresh before proceeding and stop if the refresh exits nonzero:
 
 ```bash
 ham_read context "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-context.mjs" "<<REPO>>" "<<PR_NUMBER>>"
 ```
 
-Stop on a nonzero refresh exit.
 Close only through Appendix A's one shipped close command, in the foreground;
 it owns the controller, FD 4, phase order and lease. Preserve HQ environment.
 After failure, follow only the explicit conflict/deferred paths below.
@@ -230,7 +228,7 @@ not a failed test. If the mirror cannot establish the required local checks,
 follow Appendix G2. A genuine canonical check failure requires repair.
 <!-- /hammer-reference:G3 -->
 
-Never scan `/tmp`, `/private/tmp`, `$HOME`, `$HQ_ROOT` or whole checkouts for review state.
+Never scan system temporary directories, `$HOME`, `$HQ_ROOT` or whole checkouts for review state.
 Use live PR/review and inputs; without GraphQL quota use
 the canonical full-review helper below or run files.
 
@@ -357,7 +355,7 @@ the merge lease; name check/label in the single no-merge closing-status comment.
 The closer holds/pages once per head; independently verify its live label gate
 before PR 1261 refund reconciliation. Refund the retry cap, never the lifetime ceiling.
 
-## Preserve the PR primary change (HAMINTENT-02 / LAC-1833)
+## Preserve the PR primary change (HAMINTENT-02)
 
 Primary change: pre-hammer author head against its merge base. `hammer-context` supplies `primaryChange.primaryHead`, `mergeBase`,
 hunk summaries and PR-body `statedIntent`.
@@ -578,7 +576,7 @@ gates. A permanent history failure ends the run with its classified reason.
 2b. **Get required checks and changed-surface tests green.** Required checks
    and targeted tests must pass on the exact post-remediation head, including
    unrelated, pre-existing or flaky failures. Repair/re-run them legitimately;
-   keep the worktree clean. Limit test and CI fixes to the remediation file scope above. Before classifying a failed check, dependency/tool limitation or
+   keep the worktree clean. Apply the remediation file scope above to test and CI repairs and report additional paths as described there. Before classifying a failed check, dependency/tool limitation or
    submodule-owned repair, read Appendix B4. Use only reproducible,
    repo-controlled dependency provisioning; no unapproved host mutation. A
    credential, unreachable service, destructive host change or out-of-scope

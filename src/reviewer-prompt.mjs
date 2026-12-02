@@ -23,6 +23,7 @@ import { parseDiffEntries } from './reviewer-util.mjs';
 import { formatTenureReviewRange, readTenureReviewRange } from './pr-tenure.mjs';
 import { FILE_GROUNDING_GUIDANCE } from './reviewer-file-inventory.mjs';
 import { formatV1GrowthContext } from './v1-growth-ratchet.mjs';
+import { formatRemediationScopeObservation } from './remediation-scope-observation.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -124,6 +125,7 @@ async function buildReviewerExtraContext({
   reviewModeDecision = null,
   repoRoot = join(ROOT, '..', '..'),
   rootDir = ROOT,
+  env = process.env,
   readFindingDisputeReservationsImpl = readFindingDisputeReservations,
   fetchLinkedSpecContentsImpl = fetchLinkedSpecContents,
   buildHardeningReviewContextImpl = buildHardeningReviewContext,
@@ -138,9 +140,11 @@ async function buildReviewerExtraContext({
   // PR metadata can advance while a queued exact-head review is running.
   // Linked document reads and head-scoped context must use the reviewed head.
   if (reviewedHeadSha) prContext = { ...prContext, headRefOid: reviewedHeadSha };
-  const reversalContext = formatPrimaryReversalReviewContext(primaryReversalReview, reviewedHeadSha);
+  const trustedContext = formatPrimaryReversalReviewContext(primaryReversalReview, reviewedHeadSha);
+  const scopeContext = formatRemediationScopeObservation({ rootDir, repo, prNumber, env,
+    headSha: reviewedHeadSha || prContext?.headRefOid || prContext?.head?.sha, log });
   if (isPublicHygieneRepo(repo, getConfigImpl)) {
-    return reversalContext + PUBLIC_SAFE_REVIEW_ADDENDUM + formatGuardForbiddenPaths(guardForbiddenPaths) + fileInventoryContext;
+    return trustedContext + PUBLIC_SAFE_REVIEW_ADDENDUM + formatGuardForbiddenPaths(guardForbiddenPaths) + fileInventoryContext + scopeContext;
   }
   // The range is daemon-owned metadata, never inferred from PR prose.
   let tenureContext = '';
@@ -162,7 +166,7 @@ async function buildReviewerExtraContext({
   // RPL-08: slim mode trims context, never the review contract. See
   // buildSlimReviewerExtraContext for what is dropped and why.
   if (reviewModeDecision?.slim) {
-    return reversalContext + tenureContext + formatGuardForbiddenPaths(guardForbiddenPaths) + disputeContext + formatPrIntentContext(prContext?.body) + v1GrowthContext + buildSlimReviewerExtraContext({ repo, prNumber, decision: reviewModeDecision, advisoryFindings, log }) + fileInventoryContext;
+    return trustedContext + tenureContext + formatGuardForbiddenPaths(guardForbiddenPaths) + disputeContext + formatPrIntentContext(prContext?.body) + v1GrowthContext + buildSlimReviewerExtraContext({ repo, prNumber, decision: reviewModeDecision, advisoryFindings, log }) + fileInventoryContext + scopeContext;
   }
 
   let extraContext = buildObviousDocsGuidance();
@@ -200,7 +204,7 @@ async function buildReviewerExtraContext({
     log?.error?.(`[reviewer] WARN: failed to build hardening-ledger review context: ${err.message}`);
   }
 
-  return reversalContext + tenureContext + formatGuardForbiddenPaths(guardForbiddenPaths) + extraContext + formatPrIntentContext(prContext?.body) + v1GrowthContext + disputeContext + fileInventoryContext;
+  return trustedContext + tenureContext + formatGuardForbiddenPaths(guardForbiddenPaths) + extraContext + formatPrIntentContext(prContext?.body) + v1GrowthContext + disputeContext + fileInventoryContext + scopeContext;
 }
 
 function buildReviewerPrompt({ promptPrefix, extraContext = '', diff = '' } = {}) {

@@ -28,12 +28,12 @@ import {
 
 function makeJob(overrides = {}) {
   return {
-    jobId: 'laceyenterprises__agent-os-pr-428-2026-05-04T08-00-00-000Z',
-    repo: 'laceyenterprises/agent-os',
+    jobId: 'example__repo-pr-428-2026-05-04T08-00-00-000Z',
+    repo: 'example/repo',
     prNumber: 428,
     baseBranch: 'main',
     reviewerModel: 'claude',
-    linearTicketId: 'LAC-428',
+    linearTicketId: 'FIXTURE-428',
     reviewSummary: 'Stop committing remediation replies from the worktree.',
     reviewBody: '## Summary\nStop committing remediation replies from the worktree.\n\n## Verdict\nRequest changes',
     createdAt: '2026-05-04T08:00:00.000Z',
@@ -146,10 +146,10 @@ async function withOAuthTestEnv(workDir, run) {
 function makeQueuedJob(rootDir, overrides = {}) {
   const created = createFollowUpJob({ builderTag: 'claude-code', branch: 'fixture/remediation',
     rootDir,
-    repo: 'laceyenterprises/agent-os',
+    repo: 'example/repo',
     prNumber: 428,
     reviewerModel: 'claude',
-    linearTicketId: 'LAC-428',
+    linearTicketId: 'FIXTURE-428',
     reviewBody: '## Summary\nStop committing remediation replies from the worktree.\n\n## Verdict\nRequest changes',
     reviewPostedAt: '2026-05-04T08:00:00.000Z',
     critical: true,
@@ -165,12 +165,12 @@ function makeQueuedJob(rootDir, overrides = {}) {
 
 test('buildRemediationPrompt instructs workers to use only the HQ reply path and forbids the legacy worktree path', () => {
   const prompt = buildRemediationPrompt(makeJob(), {
-    remediationReplyPath: '/tmp/hq/dispatch/remediation-replies/lrq_428/remediation-reply.json',
+    remediationReplyPath: '/tmp/hq/dispatch/remediation-replies/fixture-launch-428/remediation-reply.json',
     hqRoot: '/tmp/hq',
-    launchRequestId: 'lrq_428',
+    launchRequestId: 'fixture-launch-428',
   });
 
-  assert.match(prompt, /\/tmp\/hq\/dispatch\/remediation-replies\/lrq_428\/remediation-reply\.json/);
+  assert.match(prompt, /\/tmp\/hq\/dispatch\/remediation-replies\/fixture-launch-428\/remediation-reply\.json/);
   assert.match(prompt, /Do NOT write or commit `.adversarial-follow-up\/remediation-reply\.json`/);
   for (const command of REMEDIATION_LEGACY_UNSTAGE_COMMANDS) {
     assert.match(prompt, new RegExp(command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -181,12 +181,15 @@ test('buildRemediationPrompt includes file scope once for staged and custom temp
   for (const template of [undefined, 'Custom remediation instructions.']) {
     const prompt = buildRemediationPrompt(makeJob(), {
       template,
-      remediationReplyPath: '/tmp/hq/dispatch/remediation-replies/lrq_428/remediation-reply.json',
+      remediationReplyPath: '/tmp/hq/dispatch/remediation-replies/fixture-launch-428/remediation-reply.json',
       hqRoot: '/tmp/hq',
-      launchRequestId: 'lrq_428',
+      launchRequestId: 'fixture-launch-428',
     });
     assert.equal([...prompt.matchAll(/^## Remediation file scope$/gmu)].length, 1);
-    assert.match(prompt, /original base-to-head PR diff/u);
+    assert.match(prompt, /Prefer (?:files|paths) in the original base-to-head PR diff/u);
+    assert.match(prompt, /one-line reason[^.\n]*`followUps\[\]`/u);
+    assert.match(prompt, /Never edit `\.github\/workflows\/` or add CI checks.*gates, ratchets, guards or override labels/u);
+    assert.match(prompt, /If a reviewer finding explicitly asks for a spec \/ governance \/ runbook update, closing the drift IS the remediation/u);
   }
 });
 
@@ -194,12 +197,12 @@ test('prepareHqReplyLandingPad creates the canonical HQ directory', () => {
   const hqRoot = mkdtempSync(path.join(tmpdir(), 'adversarial-review-hq-'));
   const landingPad = prepareHqReplyLandingPad({
     hqRoot,
-    launchRequestId: 'lrq_428',
+    launchRequestId: 'fixture-launch-428',
   });
 
   assert.equal(
     landingPad.replyPath,
-    path.join(hqRoot, 'dispatch', 'remediation-replies', 'lrq_428', 'remediation-reply.json'),
+    path.join(hqRoot, 'dispatch', 'remediation-replies', 'fixture-launch-428', 'remediation-reply.json'),
   );
   assert.equal(existsSync(landingPad.replyDir), true);
 });
@@ -210,10 +213,10 @@ test('consumeNextFollowUpJob exports the canonical reply env, pre-creates the HQ
   await withOAuthTestEnv(rootDir, async (hqRoot) => {
     createFollowUpJob({ builderTag: 'claude-code', branch: 'fixture/remediation',
       rootDir,
-      repo: 'laceyenterprises/agent-os',
+      repo: 'example/repo',
       prNumber: 428,
       reviewerModel: 'claude',
-      linearTicketId: 'LAC-428',
+      linearTicketId: 'FIXTURE-428',
       reviewBody: '## Summary\nStop committing remediation replies from the worktree.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-05-04T08:00:00.000Z',
       critical: true,
@@ -235,7 +238,7 @@ test('consumeNextFollowUpJob exports the canonical reply env, pre-creates the HQ
           return {
             stdout: JSON.stringify({
               base: { ref: 'main' },
-              head: { ref: 'remediation-head', repo: { full_name: 'laceyenterprises/agent-os' } },
+              head: { ref: 'remediation-head', repo: { full_name: 'example/repo' } },
             }),
             stderr: '',
           };
@@ -423,7 +426,7 @@ test('preserveUnpushedCommit creates a fetchable bundle for a raw commit SHA', a
   const rescue = await preserveUnpushedCommit({
     hqRoot,
     workspaceDir: repoDir,
-    repo: 'laceyenterprises/agent-os',
+    repo: 'example/repo',
     prNumber: 431,
     jobId: 'job/raw-sha-bundle',
     commitSha,
@@ -454,7 +457,7 @@ test('preserveUnpushedCommit refuses cross-user HQ rescue writes before creating
     preserveUnpushedCommit({
       hqRoot,
       workspaceDir: repoDir,
-      repo: 'laceyenterprises/agent-os',
+      repo: 'example/repo',
       prNumber: 431,
       jobId: 'job/raw-sha-bundle',
       commitSha: '4444444444444444444444444444444444444444',
@@ -495,7 +498,7 @@ test('retryGithubAuthPushOnce retries transient reminted push failures only with
       transientCalls.push({ command, args });
       if (transientCalls.length < 3) {
         const err = new Error('Command failed: git push');
-        err.stderr = 'fatal: unable to access https://github.com/laceyenterprises/agent-os.git/: TLS handshake timeout';
+        err.stderr = 'fatal: unable to access https://example.invalid/repo.git/: TLS handshake timeout';
         throw err;
       }
       return { stdout: '', stderr: '' };
@@ -510,6 +513,10 @@ test('retryGithubAuthPushOnce retries transient reminted push failures only with
     '1111111111111111111111111111111111111111', '2222222222222222222222222222222222222222']);
 
   const terminalCalls = [];
+  const syntheticPath = '/tmp/fixture/worktrees/auth-rescue';
+  const syntheticRemote = new URL('https://example.invalid/repo.git');
+  syntheticRemote.username = 'x-access-token';
+  syntheticRemote.password = 'ghp_1234567890abcdefghijklmnopqrstu';
   const terminalResult = await retryGithubAuthPushOnce({
     workspaceDir: '/tmp/workspace',
     workerClass: 'codex-remediation',
@@ -526,9 +533,9 @@ test('retryGithubAuthPushOnce retries transient reminted push failures only with
       terminalCalls.push(true);
       const err = new Error('Command failed: git push');
       err.stderr = '! [rejected] HEAD -> auth-rescue (stale info)\n'
-        + 'fatal: https://x-access-token:ghp_1234567890abcdefghijklmnopqrstu@github.com/laceyenterprises/agent-os.git\n'
+        + `fatal: ${syntheticRemote}\n`
         + 'diagnostic token ghp_abcdefghijklmnopqrstuvwx1234567890\n'
-        + 'error: failed to push some refs from /Users/airlock/agent-os-hq/worktrees/auth-rescue';
+        + `error: failed to push some refs from ${syntheticPath}`;
       throw err;
     },
   });
@@ -540,7 +547,7 @@ test('retryGithubAuthPushOnce retries transient reminted push failures only with
   assert.equal(terminalCalls.length, 1);
   assert.doesNotMatch(terminalResult.error, /ghp_1234567890abcdefghijklmnopqrstu/);
   assert.doesNotMatch(terminalResult.error, /ghp_abcdefghijklmnopqrstuvwx1234567890/);
-  assert.doesNotMatch(terminalResult.error, /\/Users\/airlock/);
+  assert.equal(terminalResult.error.includes(syntheticPath), false);
   assert.match(terminalResult.error, /\[REDACTED_GITHUB_TOKEN\]/);
   assert.match(terminalResult.error, /\[REDACTED_PATH\]/);
 });

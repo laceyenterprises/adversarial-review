@@ -10,6 +10,7 @@ import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { claimNextFollowUpJob, createFollowUpJob, markFollowUpJobSpawned } from '../src/follow-up-jobs.mjs';
 import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 import { validateRemediationScope } from '../src/remediation-scope.mjs';
+import { withoutConfigSchemaDiagnostics } from './helpers/config-schema-diagnostic.mjs';
 
 const execFileAsync = promisify(execFile);
 const oldHead = 'a'.repeat(40);
@@ -69,7 +70,7 @@ for (const { name, output = 'a/generated/y.sh', changeSibling = true, finding = 
     const diagnostics = [];
     t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
     let readFindings = false;
-    const check = () => validateRemediationScope({ git: args => f.git(...args),
+    const check = () => validateRemediationScope({ enforce: true, git: args => f.git(...args),
       base: f.git('rev-parse', 'main'), originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD'),
       readFindingPaths: () => {
         readFindings = true;
@@ -110,7 +111,13 @@ printf '%s\\n' '${brokerFails ? '{"ok":false,"code":"broker-unreachable"}'
     : '{"ok":true,"access_token":"ghs_fixture-scoped-token","provider":"github-app-merge-agent"}'}'
 exit ${brokerFails ? 75 : 0}
 `, { mode: 0o700 });
-  const env = { HQ_REPO_ROOT: root, GHA_ADAPTER_BIN: adapterPath,
+  const configPath = join(root, 'config.yaml');
+  writeFileSync(configPath, 'version: 1\n');
+  const modePath = join(dirname(configPath), 'state', 'remediation-scope.json');
+  mkdirSync(dirname(modePath));
+  writeFileSync(modePath, '{"enforced":true}');
+  const env = { HQ_REPO_ROOT: root, GHA_ADAPTER_BIN: adapterPath, AGENT_OS_CONFIG_PATH: configPath, AGENT_OS_ROOT: root,
+    ADVERSARIAL_REVIEW_STATE_DIR: dirname(modePath),
     GH_TOKEN: 'physical-harness-token', WORKER_CLASS: 'codex',
     ...(killSwitch ? { ADVERSARIAL_REMEDIATION_WORKFLOW_PUSH_ESCALATE_TO_MERGE_AGENT: 'false' } : {}) };
   const calls = [];
@@ -154,7 +161,7 @@ exit ${brokerFails ? 75 : 0}
       throw new Error('Unexpected fixture command: ' + command);
     },
   };
-  return { args, calls, env, mintCount };
+  return { args, calls, env, mintCount, modePath };
 }
 
 test('WFDRIFT-01: scope refusal preserves follow-ups and skips the privileged push', async t => {
@@ -200,7 +207,14 @@ for (const scopeReviewBody of ['', '  ', null]) {
 function scopeRepository(t, { baseFiles, topicFiles, executable = [], symlinks = {} }) {
   const work = mkdtempSync(join(tmpdir(), 'remediation-scope-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  const configPath = join(work, 'config.yaml');
+  writeFileSync(configPath, 'version: 1\n');
+  const modePath = join(dirname(configPath), 'state', 'remediation-scope.json');
+  mkdirSync(dirname(modePath));
+  writeFileSync(modePath, '{"enforced":true}');
+  const env = { ...process.env, AGENT_OS_CONFIG_PATH: configPath, AGENT_OS_ROOT: work,
+    ADVERSARIAL_REVIEW_STATE_DIR: dirname(modePath),
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'Fixture Author', GIT_AUTHOR_EMAIL: 'author@example.invalid',
     GIT_COMMITTER_NAME: 'Fixture Author', GIT_COMMITTER_EMAIL: 'author@example.invalid' };
   const git = (...args) => execFileSync('git', args, { cwd: work, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -327,7 +341,7 @@ test('generated sibling scope admits an ancestor declaration and its state index
   f.git('commit', '-m', 'Regenerate fixture state companions');
   const diagnostics = [];
   t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
-  await validateRemediationScope({ git: args => f.git(...args), base: f.git('rev-parse', 'main'),
+  await validateRemediationScope({ enforce: true, git: args => f.git(...args), base: f.git('rev-parse', 'main'),
     originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD') });
   assert.deepEqual(diagnostics, [{ event: 'remediation-scope-companions', admissions: [
     { path: output, kind: 'generated-sibling', evidencePath: sibling },
@@ -406,7 +420,7 @@ for (const { name, declaration = moduleDeclaration, producer = 'modules/sample/s
       assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-scope-exceeded', followUps: refused });
     } else {
       assert.equal(result.status, 0, result.stderr);
-      assert.deepEqual(JSON.parse(result.stderr), {
+      assert.deepEqual(JSON.parse(withoutConfigSchemaDiagnostics(result.stderr)), {
         event: 'remediation-scope-companions',
         admissions: [
           ...(fragment ? [{ path: fragment, kind: 'paired-fragment', evidencePath: dirname(fragment) }] : []),
@@ -437,6 +451,7 @@ for (const changeRoot of [false, true]) {
     const diagnostics = [];
     t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
     const validate = () => validateRemediationScope({
+      enforce: true,
       base: f.git('rev-parse', 'main'), originalHead: f.previousHead, previous,
       candidate: f.git('rev-parse', 'HEAD'), readFindingPaths: () => [],
       git: async args => (await execFileAsync('git', args, { cwd: f.work, env: f.env })).stdout,
@@ -559,6 +574,59 @@ test('WFDRIFT-01: exhausted verification resumes from retained proof without ano
     assert.equal(resumed.nativePublicationReceipt.headSha, fixedHead);
     assert.equal(calls.filter((call) => call.type === 'bash').length, 1);
   }
+});
+
+test('native publication resume replays the exact-head scope observation after a mode change', async t => {
+  const { args, calls, env, modePath } = fixture(t, { scopePaths: '.github/workflows/repair.yml\0outside.txt\0',
+    headReads: [oldHead, oldHead, oldHead, oldHead] });
+  rmSync(modePath);
+  args.retryDelaysMs = [1, 2];
+  Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead, scopeReviewBody: '## Non-blocking issues\n- None.' });
+  const first = await retryGithubAuthPushOnce(args);
+  assert.equal(first.pushed, false);
+  assert.deepEqual(first.pendingNativePublication.scopeObservation.outsideDiff, ['outside.txt']);
+  writeFileSync(modePath, '{"enforced":true}');
+  const resumed = await retryGithubAuthPushOnce({ ...args, pendingNativePublication: first.pendingNativePublication });
+  assert.equal(resumed.pushed, true);
+  assert.equal(resumed.scopeObservation.headSha, fixedHead);
+  assert.deepEqual(resumed.scopeObservation.outsideDiff, ['outside.txt']);
+  const { formatRemediationScopeObservation } = await import('../src/remediation-scope-observation.mjs');
+  assert.match(formatRemediationScopeObservation({ env, repo: args.repo, prNumber: args.prNumber, headSha: fixedHead }), /"outside\.txt"/u);
+  assert.equal(calls.filter(call => call.type === 'bash').length, 1);
+});
+
+test('legacy native proof still verifies an already attempted workflow publication', async t => {
+  const workflow = '.github/workflows/repair.yml';
+  const { args, calls } = fixture(t, { paths: `${workflow}\0`, scopePaths: `${workflow}\0`,
+    headReads: [fixedHead] });
+  const execute = args.execFileImpl;
+  args.execFileImpl = (command, argv, options) => command === 'git' && argv.includes('diff')
+    && argv.at(-1) === oldHead ? { stdout: 'feature.txt\0' } : execute(command, argv, options);
+  Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead,
+    scopeReviewBody: `## Blocking issues\n- Repair \`${workflow}\`.\n`,
+    pendingNativePublication: { schemaVersion: 1, source: 'native-workflow-publisher', method: 'git-update',
+      jobId: args.jobId, repo: args.repo, prNumber: args.prNumber, branch: args.branch,
+      expectedRemoteSha: oldHead, headSha: fixedHead, observedAt: new Date().toISOString() } });
+  const result = await retryGithubAuthPushOnce(args);
+  assert.equal(result.pushed, true);
+  assert.equal(result.nativePublicationReceipt.headSha, fixedHead);
+  assert.equal(calls.some(call => call.type === 'bash'), false);
+});
+
+test('observe-mode auth recovery refuses out-of-diff workflow paths before minting or pushing', async t => {
+  const workflow = '.github/workflows/repair.yml';
+  const { args, calls, mintCount, modePath } = fixture(t, { paths: `${workflow}\0`, scopePaths: `${workflow}\0` });
+  const execute = args.execFileImpl;
+  args.execFileImpl = (command, argv, options) => command === 'git' && argv.includes('diff')
+    && argv.at(-1) === oldHead ? { stdout: 'feature.txt\0' } : execute(command, argv, options);
+  rmSync(modePath);
+  Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead, scopeReviewBody: '## Non-blocking issues\n- None.' });
+  const result = await retryGithubAuthPushOnce(args);
+  assert.equal(result.pushed, false);
+  assert.equal(result.reason, 'remediation-scope-exceeded');
+  assert.deepEqual(result.followUps, [workflow]);
+  assert.equal(mintCount(), 0);
+  assert.equal(calls.some(call => call.type === 'bash'), false);
 });
 
 for (const kind of ['rewrite', 'forward', 'storage-error', 'legacy']) test(`HOLDERPROOF-01: reconciliation reuses receipt evidence: ${kind}`, async t => {

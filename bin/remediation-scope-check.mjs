@@ -4,20 +4,21 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
-import { latestReviewerFindingPaths, REMEDIATION_SCOPE_EXCEEDED, validateRemediationScope } from '../src/remediation-scope.mjs';
+import { latestReviewerFindingPaths, remediationScopeEnforced, REMEDIATION_SCOPE_EXCEEDED, validateRemediationScope } from '../src/remediation-scope.mjs';
 import { latestAuthoritativeReviewInAncestry } from '../src/ama/reviewer-authority.mjs';
 
 const [base, originalHead, candidate] = process.argv.slice(2);
 const git = promisify(execFile);
 const localGit = async args => (await git('git', ['--no-replace-objects', ...args],
   { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })).stdout;
-try {
+async function checkCandidate() {
   if (![base, originalHead, candidate].every(sha => /^[a-f0-9]{40}$/u.test(sha))) {
     throw Object.assign(new Error(), { code: 'invalid-commit-identity' });
   }
-  const scopeAdmissions = await validateRemediationScope({
+  const scope = await validateRemediationScope({
     base, originalHead, candidate,
     git: localGit,
+    enforce: remediationScopeEnforced(),
     readFindingPaths: async () => {
       const reviews = JSON.parse(readFileSync(0, 'utf8'));
       if (!Array.isArray(reviews)) throw Object.assign(new Error(), { code: 'invalid-review-evidence' });
@@ -35,7 +36,15 @@ try {
       return applicable ? latestReviewerFindingPaths(normalized, applicable.commit_id) : [];
     },
   });
-  if (scopeAdmissions.length) process.stdout.write(`${JSON.stringify({ scopeAdmissions })}\n`);
+  if (Array.isArray(scope)) {
+    if (scope.length) process.stdout.write(`${JSON.stringify({ scopeAdmissions: scope })}\n`);
+  } else if (scope?.outsideDiff.length) {
+    process.stdout.write(`${JSON.stringify(scope)}\n`);
+  }
+}
+
+try {
+  await checkCandidate();
 } catch (error) {
   if (error.code === REMEDIATION_SCOPE_EXCEEDED) {
     process.stdout.write(`${JSON.stringify({ code: error.code, followUps: error.followUps })}\n`);

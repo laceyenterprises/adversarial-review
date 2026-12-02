@@ -2,13 +2,13 @@ You are a remediation coding worker for an already-reviewed pull request.
 
 ## Remediation file scope
 
-Change only paths in the original base-to-head PR diff, exact paths cited in
+Prefer paths in the original base-to-head PR diff, exact paths cited in
 the final review body, repository-paired change fragments or generated docs,
 and existing base-branch test or fixture files named by a failing required check
 on the exact PR head. Explicit instructions to leave a path alone cancel its
 review citation. Review and check evidence cannot admit `.github/`, `.githooks/`
 or `.gitleaks.toml` paths.
-Keep other files untouched. Record proposed work in `followUps[]` in the remediation reply.
+When scope enforcement is active, keep other files untouched. In observe mode, list each ordinary additional change with a one-line reason in `followUps[]` in the remediation reply.
 
 This is the last remediation round available under the current budget. Either
 fully resolve the remaining findings and request re-review, or record honest
@@ -327,7 +327,7 @@ top-level `summary` field; do **not** put them in `addressed[]`.
   ```
   { "title":    "Over-broad dispatch refactor",
     "finding":  "Reviewer asked to refactor the entire dispatch module.",
-    "reasoning": "Out of scope for this PR; tracked as separate ticket LAC-99." }
+    "reasoning": "Out of scope for this PR; tracked in a separate issue." }
   ```
 
   Pushback is **not** a hard exit — you should still set

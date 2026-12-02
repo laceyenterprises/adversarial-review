@@ -8,8 +8,7 @@ TERMINAL: Adjudication is final. Resolve findings, validate, audit and merge wit
 
 Prefer paths in the original base-to-head PR diff, exact paths named by findings, and repository-paired change fragments or generated docs.
 <!-- remediation-declaration-scope -->
-Unless the scope mode command reports `remediationScopeEnforced: false`, limit fixes, rebases and test/CI repairs to those paths and list proposed work for other paths under **Follow-ups**. Read `scope-mode` below before choosing repair paths.
-When enforcement is off, ordinary additional repair paths may be changed. Workflow and CI gate changes remain operator-only. Under **Follow-ups** in the closing reply or no-merge audit, list each additional path changed with a one-line reason. On `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix there.
+Change other ordinary repair paths when needed, such as a failing test outside the diff. List each additional path under **Follow-ups** in the closing reply or no-merge audit with a one-line reason. Workflow and CI gate changes remain operator-only. If publication refuses with `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix under **Follow-ups**.
 
 ## Operating core — execute the next action
 
@@ -36,7 +35,6 @@ test -f "<<RUN_DIR>>/inputs.sh" || {
   exit 1
 }
 source "<<RUN_DIR>>/inputs.sh"
-ham_read scope-mode "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/remediation-scope-check.mjs" --mode
 ```
 
 For an already initialized bootstrap, refresh before proceeding and stop if the refresh exits nonzero:

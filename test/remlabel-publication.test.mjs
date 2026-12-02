@@ -267,19 +267,14 @@ test('native scope companion accepts REST and GraphQL findings from the applicab
   const review = { author: { login: 'lacey-claude-reviewer' }, commit: { oid: f.previousHead },
     state: 'CHANGES_REQUESTED', body };
   const emptyApproval = { ...review, author: { login: 'gemini-reviewer-lacey' }, state: 'APPROVED', body: null };
-  const readMode = () => JSON.parse(execFileSync(process.execPath, [
-    new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname, '--mode',
-  ], { cwd: f.work, env: f.env, encoding: 'utf8' })).remediationScopeEnforced;
   const check = (input, baseSha = base) => spawnSync(process.execPath, [
     new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname, baseSha, f.previousHead, candidate,
   ], { cwd: f.work, env: f.env, input, encoding: 'utf8' });
-  assert.equal(readMode(), false);
   const observed = check('[]');
   assert.equal(observed.status, 0, observed.stderr);
   assert.deepEqual(JSON.parse(observed.stdout), { event: 'remediation-scope-observed',
     outsideDiff: ['sample-test.txt'], admissions: [], originalPaths: ['feature.txt'] });
   f.enforce();
-  assert.equal(readMode(), true);
   const prior = { ...review, commit: { oid: base } };
   const rest = { user: { login: 'lacey-claude-reviewer' }, commit_id: f.previousHead,
     state: review.state, body };

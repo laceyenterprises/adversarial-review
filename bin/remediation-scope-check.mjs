@@ -40,11 +40,7 @@ async function checkCandidate() {
 }
 
 try {
-  if (base === '--mode' && process.argv.length === 3) {
-    process.stdout.write(`${JSON.stringify({ remediationScopeEnforced: remediationScopeEnforced() })}\n`);
-  } else {
-    await checkCandidate();
-  }
+  await checkCandidate();
 } catch (error) {
   if (error.code === REMEDIATION_SCOPE_EXCEEDED) {
     process.stdout.write(`${JSON.stringify({ code: error.code, followUps: error.followUps })}\n`);

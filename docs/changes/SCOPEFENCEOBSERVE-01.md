@@ -13,8 +13,10 @@ reasons in `followUps[]`.
 
 The review service reads `remediation-scope.json` from its state directory.
 `{"enforced":true}` activates `remediation-scope-exceeded` refusals for ordinary
-out-of-scope edits. `remediation-scope-check.mjs --mode` reports the same
-effective mode so Hammer can apply the right rule to fixes and CI repairs.
+out-of-scope edits. Hammer lists necessary additional repair paths and the
+reason for each under **Follow-ups**. Publication applies the configured
+policy. On refusal, Hammer keeps the local commit and lists every refused
+path and proposed fix under **Follow-ups**.
 The native scope companion prints `remediation-scope-observed` JSON and exits
 0 when observe mode permits the change. Scope refusals exit 3 with the refusal
 JSON in either mode. The successful worker and Hammer publication receipts include

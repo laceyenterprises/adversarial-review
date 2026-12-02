@@ -17,10 +17,9 @@ for that exact repository, PR, branch, and head. The native PR-update companion
 prints the observation in observe mode and reports refused paths as `followUps`
 in enforce mode.
 Deploy this overlay's `bin/remediation-scope-check.mjs` before that publisher.
-Hammer limits edits to the allowed paths unless `remediation-scope-check.mjs --mode` reports
-`remediationScopeEnforced: false`. In that case,
-ordinary additional repair paths require a reason under Follow-ups; workflow
-and CI gate changes still require the operator.
+Hammer prefers the allowed paths and can make necessary repairs to other
+ordinary paths. It lists each additional path and its reason under
+**Follow-ups**. Workflow and CI gate changes require the operator.
 
 A pre-existing required-check failure that requires a separate base-branch repair
 belongs to the team that owns the failing code on the base branch. Hammer keeps

@@ -203,9 +203,10 @@ test('remediator invalid or partial context falls back to first instead of silen
 test('Hammer declares remediation file scope before its operating steps', () => {
   const prompt = readFileSync(join(ROOT, 'templates', 'hammer-prompt.md'), 'utf8');
   assert.match(prompt, /^## Remediation file scope\n\nPrefer paths in the original base-to-head PR diff[\s\S]+?\n## Operating core/mu);
-  assert.match(prompt, /Unless the scope mode command reports `remediationScopeEnforced: false`, limit fixes, rebases and test\/CI repairs/u);
-  assert.match(prompt, /list proposed work for other paths under \*\*Follow-ups\*\*/u);
-  assert.match(prompt, /remediation-scope-check\.mjs" --mode/u);
+  assert.match(prompt, /Change other ordinary repair paths when needed,[^\n]+List each additional path under \*\*Follow-ups\*\*[^\n]+with a one-line reason/u);
+  assert.match(prompt, /Workflow and CI gate changes remain operator-only/u);
+  assert.match(prompt, /If publication refuses with `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix under \*\*Follow-ups\*\*/u);
+  assert.doesNotMatch(prompt, /scope-mode|remediation-scope-check\.mjs/u);
   const rendered = splitHammerPrompt(prompt).prompt;
   const scopeSection = rendered.match(/^## Remediation file scope\n[^#]*/mu)?.[0];
   assert.match(scopeSection, new RegExp(`^## Remediation file scope\\n\\nPrefer paths[^\\n]*\\n${declarationScope.source}`, 'u'));

@@ -6,11 +6,10 @@ TERMINAL: Adjudication is final. Resolve findings, validate, audit and merge wit
 
 ## Remediation file scope
 
-Prefer paths in the original base-to-head PR diff, exact paths named by a review finding, and repository-paired change fragments or generated docs.
+Read `scope-mode` below before choosing repair paths. By default, limit fixes, rebases and test/CI repairs to the original base-to-head PR diff, exact paths named by findings, and repository-paired change fragments or generated docs.
 <!-- remediation-declaration-scope -->
-Unless the scope mode command reports `remediationScopeEnforced: false`, limit fixes, rebases and test/CI repairs to those paths and list proposed work for other paths under **Follow-ups**.
-When enforcement is off, ordinary additional repair paths may be changed. List each path with a one-line reason under **Follow-ups** in the closing reply or no-merge audit. Workflow and CI gate changes remain operator-only.
-On `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix under **Follow-ups**.
+Only `remediationScopeEnforced: false` permits ordinary repairs to additional paths. Workflow and CI gate changes remain operator-only.
+Under **Follow-ups** in the closing reply or no-merge audit, list proposed work outside scope and each additional path changed with a one-line reason. On `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix there.
 
 ## Operating core — execute the next action
 
@@ -37,18 +36,15 @@ test -f "<<RUN_DIR>>/inputs.sh" || {
   exit 1
 }
 source "<<RUN_DIR>>/inputs.sh"
-ham_read scope_mode "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/remediation-scope-check.mjs" --mode
+ham_read scope-mode "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/remediation-scope-check.mjs" --mode
 ```
 
-Read the mode before choosing repair paths. If the read fails, use the enforced scope rule above.
-
-For an already initialized bootstrap, refresh before proceeding:
+For an already initialized bootstrap, refresh before proceeding and stop if the refresh exits nonzero:
 
 ```bash
 ham_read context "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-context.mjs" "<<REPO>>" "<<PR_NUMBER>>"
 ```
 
-Stop on a nonzero refresh exit.
 Close only through Appendix A's one shipped close command, in the foreground;
 it owns the controller, FD 4, phase order and lease. Preserve HQ environment.
 After failure, follow only the explicit conflict/deferred paths below.

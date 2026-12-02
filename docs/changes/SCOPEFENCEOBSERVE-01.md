@@ -3,7 +3,7 @@
 ## Summary
 
 The scope fence defaults to observe for ordinary paths. The guarded worker,
-Hammer and auth-recovery publishers refuse out-of-diff `.github/` edits before
+Hammer and auth-recovery publishers refuse out-of-diff protected CI and hook edits before
 publication, including before selection of a workflow-capable push route. In
 both modes, worker instructions reserve workflow and CI gate changes for
 operators. Prompts ask workers to record ordinary additional edits and their
@@ -60,3 +60,11 @@ The two retained-round refusal cases flagged by prior CI still need to enable
 enforcement in per-test state directories. The deployed strict publication
 preflight refused `test/remediateexec-01.test.mjs` as a path outside this
 repair's scope.
+
+
+The closeout keeps native verification available for legacy proofs of an
+already attempted push. A fresh push still requires scope authorization.
+An observed-only diff can remain nonempty, and corrupt history yields a
+named scope-read refusal while valid current observations remain visible to
+reviewers. Successful scope checks emit an observation only when paths
+outside the original diff exist.

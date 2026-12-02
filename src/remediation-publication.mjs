@@ -175,7 +175,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const observation = await validateRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
     candidate, originalPaths: paths, candidatePaths: changedPaths, previouslyObservedPaths, readFindingPaths,
     enforce: remediationScopeEnforced(env) });
-  if (!remaining || !prDiff || (paths.length && !originalRemaining)) {
+  if (!remaining || !prDiff || (originalPaths.length && !originalRemaining)) {
     throw Object.assign(new Error('Remediation publication refused: the result empties the PR diff or restores every originally changed file to base. The previous remote head is retained.'),
       { code: 'remediation-empties-pr-diff', previousHead, candidate });
   }

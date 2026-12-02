@@ -40,8 +40,9 @@ To enforce the remediation scope fence, put `{"enforced":true}` in
 Use the same state directory for the guarded publisher, recovery publisher,
 Hammer and reviewer. A missing file or `{"enforced":false}` selects observe
 mode. Invalid or unreadable policy refuses publication. Both modes refuse
-outgoing changes to `.github/` paths outside the original PR scope. This
-setting belongs to the review service and uses its own file.
+outgoing changes outside the original PR scope to `.github/`, `.githooks/`,
+`scripts/`, root npm manifests and lockfiles, `.gitleaks.toml`, or
+`test/run-tests.mjs`. This setting belongs to the review service and uses its own file.
 
 AFA-07 mirrors disabled-by-default `cloud_access.aws.enabled`, the fixed
 `us-east-2` region and private project/budget/activation-receipt inputs in the

@@ -36,7 +36,7 @@ async function checkCandidate() {
       return applicable ? latestReviewerFindingPaths(normalized, applicable.commit_id) : [];
     },
   });
-  if (observation) process.stdout.write(`${JSON.stringify(observation)}\n`);
+  if (observation?.outsideDiff.length) process.stdout.write(`${JSON.stringify(observation)}\n`);
 }
 
 try {

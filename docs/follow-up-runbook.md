@@ -454,7 +454,10 @@ diff, the job's recorded finding citations, and repository-paired companions.
 Replacing a stale remote lease keeps the previous-head scope. By default the
 publisher records ordinary out-of-diff paths and companion admissions with
 the published head and retains unadmitted paths for later rounds and rebases.
-Both modes refuse outgoing `.github/` changes outside the original PR scope.
+Both modes refuse [protected CI and hook paths](configuration.md) outside the original PR scope. If a scope history record is unreadable, publication returns
+`remediation-scope-unproven`. Inspect and recover the reported sidecar from
+trusted state before retrying. Reviewers still see valid current paths when
+only a historical record is unreadable.
 With [scope enforcement enabled](configuration.md), other out-of-scope edits
 also cause a refusal. A `remediation-scope-exceeded` sidecar lists the refused
 paths in `followUps`.

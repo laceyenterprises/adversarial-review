@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, execFile, spawnSync } from 'node:child_process';
 import { createServer as createTcpServer } from 'node:net';
 import { once } from 'node:events';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync, chmodSync, existsSync } from 'node:fs';
@@ -20,7 +20,7 @@ import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 import { observePublicationRefusal } from '../src/remediation-publication-refusal.mjs';
 import { createFollowUpJob, claimNextFollowUpJob, markFollowUpJobSpawned, readRemediationReplyArtifact } from '../src/follow-up-jobs.mjs';
 import { buildReviewerExtraContext } from '../src/reviewer-prompt.mjs';
-import { formatRemediationScopeObservation, recordRemediationScopeObservation } from '../src/remediation-scope-observation.mjs';
+import { formatRemediationScopeObservation, readPreviouslyObservedPaths, recordRemediationScopeObservation } from '../src/remediation-scope-observation.mjs';
 import { withoutConfigSchemaDiagnostics } from './helpers/config-schema-diagnostic.mjs';
 
 const execAsync = promisify(execFile);
@@ -371,14 +371,17 @@ test('scope observations follow the published head into public-safe re-review', 
   assert.doesNotMatch(await context(f.previousHead), /Paths changed outside the original PR diff by remediation/u);
 });
 
-test('observe-mode worker publication refuses out-of-diff GitHub files before a push route is selected', async t => {
+test('observe-mode worker publication refuses protected CI files before a push route is selected', async t => {
   const f = fixture(t);
   t.mock.method(githubOwnerTokens, 'routedOwner', () => null);
   const workflow = '.github/workflows/ci.yml';
   mkdirSync(join(f.work, '.github/workflows'), { recursive: true });
   writeFileSync(join(f.work, workflow), 'name: fixture\n');
   writeFileSync(join(f.work, '.github/CODEOWNERS'), '* @fixture\n');
-  f.git('add', '.github');
+  mkdirSync(join(f.work, 'scripts'));
+  writeFileSync(join(f.work, 'scripts/test.sh'), '# fixture\n');
+  writeFileSync(join(f.work, 'package.json'), '{}\n');
+  f.git('add', '.github', 'scripts/test.sh', 'package.json');
   f.git('commit', '-m', 'Change protected paths');
   const calls = [];
   await assert.rejects(publishRemediation({
@@ -394,7 +397,7 @@ test('observe-mode worker publication refuses out-of-diff GitHub files before a 
       };
       return execAsync(command, args, options);
     },
-  }), { code: 'remediation-scope-exceeded', followUps: ['.github/CODEOWNERS', workflow] });
+  }), { code: 'remediation-scope-exceeded', followUps: ['.github/CODEOWNERS', workflow, 'package.json', 'scripts/test.sh'] });
   assert.equal(calls.some(call => call.includes('push')), false);
   assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
 });
@@ -442,6 +445,37 @@ test('observed paths stay outside scope across a subsequent round and rebase', a
   f.git('commit', '-m', 'Remove the original feature');
   await assert.rejects(publishRemediation({ ...publication, previousHead: later.headSha }),
     { code: 'remediation-empties-pr-diff' });
+});
+
+test('a nonempty observed-only PR can publish in observe mode', async t => {
+  const f = fixture(t);
+  recordRemediationScopeObservation({ env: f.env, repo: f.publish.repo, prNumber: 1,
+    headSha: f.previousHead, observation: { event: 'remediation-scope-observed',
+      outsideDiff: ['feature.txt'], admissions: [], originalPaths: [] } });
+  writeFileSync(join(f.work, 'feature.txt'), 'The observed change remains.\n');
+  f.git('add', 'feature.txt');
+  f.git('commit', '-m', 'Update observed feature');
+  const result = await publishRemediation({ ...f.publish, ownerTokens: { routedOwner: () => null } });
+  assert.equal(result.headSha, f.git('rev-parse', 'HEAD'));
+  assert.deepEqual(result.scopeObservation.outsideDiff, ['feature.txt']);
+});
+
+test('unreadable history fails closed during publication and keeps current paths visible to reviewers', t => {
+  const root = mkdtempSync(join(tmpdir(), 'scope-history-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const current = { repo: 'fixture/repo', prNumber: 1, headSha: 'a'.repeat(40),
+    env: { ADVERSARIAL_REVIEW_STATE_DIR: root } };
+  recordRemediationScopeObservation({ ...current, observation: { event: 'remediation-scope-observed',
+    outsideDiff: ['current.txt'], admissions: [], originalPaths: [] } });
+  const directory = join(root, 'remediation-scope-observations',
+    createHash('sha256').update('fixture/repo#1').digest('hex'));
+  writeFileSync(join(directory, `${'b'.repeat(40)}.json`), '{');
+  const logs = [];
+  const prompt = formatRemediationScopeObservation({ ...current, log: { warn: message => logs.push(message) } });
+  assert.match(prompt, /historical remediation scope observations could not be read/u);
+  assert.match(prompt, /"current\.txt"/u);
+  assert.equal(logs.length, 1);
+  assert.throws(() => readPreviouslyObservedPaths(current), { code: 'remediation-scope-unproven' });
 });
 
 test('reviewer scope context bounds and hashes worker-chosen filenames after guidance', async t => {

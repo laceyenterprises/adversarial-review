@@ -541,8 +541,9 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
         && Date.now() - Date.parse(publicationProof.observedAt) < 600000,
       ...(error ? { error: redactGithubAuthRecoveryDetail(githubAuthRecoveryErrorDetail(error)).slice(0, 600) } : {}) };
   };
-  // Legacy proofs have no saved scope result. Recompute it before verification.
-  if (!hasRecordedScope && scopeReviewBody !== undefined) {
+  // A retained native proof can only verify its already attempted mutation.
+  // Authorize scope before a new push; an older proof must remain verifiable.
+  if (!resume && scopeReviewBody !== undefined) {
     try {
       const git = async args => String((await execFileImpl('git', recoveryGitArgs(workspaceDir, args),
         { ...localGitOptions(), env: pushEnv })).stdout ?? '');

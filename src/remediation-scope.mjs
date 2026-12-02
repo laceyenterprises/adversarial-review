@@ -197,7 +197,8 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   const refuse = followUps => Object.assign(
     new Error(`Out-of-scope remediation paths: ${followUps.map(path => JSON.stringify(path)).join(', ')}`),
     { code: REMEDIATION_SCOPE_EXCEEDED, followUps });
-  const protectedPaths = outsideDiff.filter(path => /^\.github\//iu.test(path));
+  const protectedPaths = outsideDiff.filter(path =>
+    /^(?:\.github\/|\.githooks\/|scripts\/|package(?:-lock)?\.json$|\.gitleaks\.toml$|test\/run-tests\.mjs$)/iu.test(path));
   if (!enforce && protectedPaths.length) throw refuse(protectedPaths);
   const tree = (ref, path) => git(['ls-tree', ref, '--', `:(literal)${path}`]);
   const regular = async (ref, path) => /^100(?:644|755) blob /u.test(await tree(ref, path));

@@ -595,6 +595,24 @@ test('native publication resume replays the exact-head scope observation after a
   assert.equal(calls.filter(call => call.type === 'bash').length, 1);
 });
 
+test('legacy native proof still verifies an already attempted workflow publication', async t => {
+  const workflow = '.github/workflows/repair.yml';
+  const { args, calls } = fixture(t, { paths: `${workflow}\0`, scopePaths: `${workflow}\0`,
+    headReads: [fixedHead] });
+  const execute = args.execFileImpl;
+  args.execFileImpl = (command, argv, options) => command === 'git' && argv.includes('diff')
+    && argv.at(-1) === oldHead ? { stdout: 'feature.txt\0' } : execute(command, argv, options);
+  Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead,
+    scopeReviewBody: `## Blocking issues\n- Repair \`${workflow}\`.\n`,
+    pendingNativePublication: { schemaVersion: 1, source: 'native-workflow-publisher', method: 'git-update',
+      jobId: args.jobId, repo: args.repo, prNumber: args.prNumber, branch: args.branch,
+      expectedRemoteSha: oldHead, headSha: fixedHead, observedAt: new Date().toISOString() } });
+  const result = await retryGithubAuthPushOnce(args);
+  assert.equal(result.pushed, true);
+  assert.equal(result.nativePublicationReceipt.headSha, fixedHead);
+  assert.equal(calls.some(call => call.type === 'bash'), false);
+});
+
 test('observe-mode auth recovery refuses out-of-diff workflow paths before minting or pushing', async t => {
   const workflow = '.github/workflows/repair.yml';
   const { args, calls, mintCount, modePath } = fixture(t, { paths: `${workflow}\0`, scopePaths: `${workflow}\0` });

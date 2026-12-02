@@ -294,6 +294,8 @@ test('every concrete hammer prompt helper call executes against the real helper 
   }
   // The real readers in the documented sequence produce the predicate inputs.
   writeFileSync(join(f.run, 'range.json'), JSON.stringify({ base: f.reviewed, head: f.head }));
+  // Exercise the local policy read with a value distinct from the observe default.
+  writeFileSync(join(f.dir, 'data', 'remediation-scope.json'), JSON.stringify({ enforced: true }));
   const seen = new Set();
   const executed = new Set();
   const tasks = [];
@@ -318,7 +320,7 @@ test('every concrete hammer prompt helper call executes against the real helper 
       'dispute-finding.mjs', 'stacked-base-check.mjs', 'hammer-pr-read.mjs', 'hammer-progress.mjs',
       'hammer-conflict-primary.mjs', 'hammer-predicate-inputs.mjs', 'hammer-claim-head.mjs',
       'primary-change-context.mjs', 'ama-check.mjs', 'hammer-close.sh', 'hammer-conflict-repair.sh',
-      'hammer-closing-comment.mjs']);
+      'hammer-closing-comment.mjs', 'remediation-scope-check.mjs']);
     for (const name of names) {
       assert.ok(known.has(name), `add a real-helper fixture for ${name} at prompt line ${line}`);
       seen.add(name);
@@ -385,6 +387,9 @@ test('every concrete hammer prompt helper call executes against the real helper 
         if (editPlan) assert.equal(JSON.parse(result.stdout).action, 'allow', detail);
         if (names.includes('hammer-lease-state.mjs')) assert.equal(result.stdout.trim(), 'none', detail);
         if (names.includes('ama-check.mjs')) assert.equal(typeof JSON.parse(result.stdout).eligible, 'boolean', detail);
+        if (names.includes('remediation-scope-check.mjs')) {
+          assert.deepEqual(JSON.parse(result.stdout), { remediationScopeEnforced: true }, detail);
+        }
         if (names.includes('hammer-conflict-primary.mjs')) {
           assert.equal(JSON.parse(result.stdout).proof, 'conflict-primary-preserved', detail);
         }

@@ -23,6 +23,12 @@ import { writeFileAtomic } from '../src/atomic-write.mjs';
 import { reviewerSignalAwareFailureClass } from '../src/adapters/reviewer-runtime/cli-direct/index.mjs';
 import { createGeminiReviewerProcessDeadline } from '../src/reviewer-process-deadline.mjs';
 import { __test__ as reviewerTest } from '../src/reviewer.mjs';
+import { reviewAgyOversizedInChunks } from '../src/reviewer-harness.mjs';
+import { buildReviewCommentBody } from '../src/review-comment-body.mjs';
+import { groundBlockingFindingsAtHead } from '../src/review-head-grounding.mjs';
+import { reviewerPostFailureExitCode, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS } from '../src/reviewer-outcomes.mjs';
+import { settleReviewerAttempt } from '../src/reviewer-spawn-settle.mjs';
+import { infraRecoverableFailureClass, unknownReviewerCommandFailureClass, reviewPopulationFailureClass } from '../src/reviewer-failure-classification.mjs';
 
 const HEAD = 'b2c5172002a3f090d6e97f062ef35b4f5ddd7ecc';
 const OTHER_HEAD = '1a5e19f8aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -103,6 +109,130 @@ function preserveOriginal(rootDir, options) {
     reviewerAttribution: ATTRIBUTION,
   }), true);
   return original;
+}
+
+for (const secondScanClean of [true, false]) {
+  test(`chunked review publication ${secondScanClean ? 'uses the rescanned rendering' : 'retains exact-head custody after a second refusal'}`, async (t) => {
+    const rootDir = tempRoot(t);
+    const fixtureRepo = 'laceyenterprises/demo';
+    const botTokenEnv = 'GH_CODEX_REVIEWER_TOKEN';
+    const priorToken = process.env[botTokenEnv];
+    process.env[botTokenEnv] = 'ghp_fixture';
+    t.after(() => {
+      if (priorToken === undefined) delete process.env[botTokenEnv];
+      else process.env[botTokenEnv] = priorToken;
+    });
+    const citation = ' (see ticket EXAMPLE-123)';
+    const review = [
+      '## Summary', 'Reviewed message parsing.', '',
+      '## Blocking issues',
+      '- **Empty messages are accepted**',
+      '  - **File:** `message.js`',
+      '  - **Lines:** `1`',
+      `  - **Problem:** Input or state: an empty message; Wrong outcome: \`acceptEmpty()\` accepts it${citation}.`,
+      '  - **Why it matters:** An empty message reaches the sender.',
+      '  - **Recommended fix:** Reject empty input.',
+      '', '## Non-blocking issues', '- None.',
+      '', '## Suggested fixes', '- None.',
+      '', '## Verdict', 'Request changes',
+    ].join('\n');
+    const largeDiff = '+message validation\n'.repeat(55_000);
+    let chunks = 0;
+    const chunked = await reviewAgyOversizedInChunks(largeDiff, '', {
+      reviewerModel: 'codex', maxBytes: 250_000,
+      dispatchReviewerModelImpl: async () => ({
+        reviewText: ++chunks === 1 ? review : RAW_REVIEW,
+      }),
+    });
+    assert.ok(chunks > 1);
+    assert.equal(chunked.chunked, true);
+    const { lines, log } = captureLog();
+    const generated = delivery(rootDir, { repo: fixtureRepo, botTokenEnv, reviewerModel: 'codex', diff: largeDiff }, { log });
+    assert.equal(generated.preserve({ rawReviewText: chunked.reviewText, dispatch: chunked }), true);
+    const guard = generated.armDeliveryDeadline();
+    const grounded = await groundBlockingFindingsAtHead(chunked.reviewText, {
+      repo: fixtureRepo, headSha: HEAD, requireEvidence: true, log,
+      fetchFileAtRefImpl: async (_repo, path, head) => {
+        assert.deepEqual([path, head], ['message.js', HEAD]);
+        return 'acceptEmpty();\n';
+      },
+    });
+    assert.equal(grounded.grounding.demoted.length, 0);
+    const reviewBody = buildReviewCommentBody({ reviewText: grounded.reviewText, publicHygiene: true });
+    assert.match(reviewBody, /## Verdict\nRequest changes/);
+    const scans = [];
+    const alerts = [];
+    const writes = [];
+    const captures = [];
+    const attestations = [];
+    const post = reviewerTest.postGitHubReviewWithCapture({
+      rootDir, repo: fixtureRepo, prNumber: 1700, attemptNumber: 1, reviewerModel: 'codex',
+      botTokenEnv, reviewerHeadSha: HEAD, currentHeadSha: HEAD, passKind: 'first-pass', reviewBody, log,
+      hygieneOptions: {
+        getConfigImpl: () => [fixtureRepo],
+        async execFileImpl(_cmd, args) {
+          const text = readFileSync(args[5], 'utf8');
+          scans.push(text);
+          if (scans.length === 2 && secondScanClean) return { stdout: '{"status":"clean"}' };
+          const needle = scans.length === 1 ? citation : '`acceptEmpty()`';
+          const line = text.split('\n').findIndex(value => value.includes(needle)) + 1;
+          assert.ok(line > 0);
+          throw Object.assign(new Error('synthetic scanner refusal'), {
+            code: 1, stdout: JSON.stringify({ status: 'hit', kind: 'text', line, rule: 2 }),
+          });
+        },
+        deliverAlertImpl: async (...args) => alerts.push(args),
+      },
+      onPublicHygieneHold: guard.holdPublicHygiene,
+      onBeforeReviewWrite: guard.markWriteStarted,
+      findCapturedReviewerBodyImpl: () => null,
+      findPendingReviewerBodyCaptureImpl: () => null,
+      prepareReviewWrite: async () => assert.equal(scans.length, 2),
+      execFileImpl: async (_cmd, _args, options) => {
+        writes.push(JSON.parse(options.input));
+        return { stdout: JSON.stringify({ id: 42, commit_id: HEAD }) };
+      },
+      captureReviewerBodyAfterPostImpl: async (_root, value) => captures.push(value),
+      emitReviewedAttestationImpl: async value => attestations.push(value),
+    });
+    if (secondScanClean) {
+      assert.deepEqual(await post, { reviewBody: reviewBody.replace(citation, '') });
+      assert.deepEqual(writes, [{ body: scans[1], event: 'REQUEST_CHANGES', commit_id: HEAD }]);
+      assert.equal(captures[0].reviewBody, scans[1]);
+      assert.equal(attestations[0].reviewBody, scans[1]);
+      assert.equal(attestations[0].headSha, HEAD);
+      assert.equal(alerts.length, 0);
+      guard.delivered();
+    } else {
+      await assert.rejects(post, error => {
+        const exit = reviewerPostFailureExitCode(error);
+        const failureClass = reviewerSignalAwareFailureClass(error, error.message, exit);
+        assert.equal(failureClass, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS);
+        const claim = [];
+        const result = settleReviewerAttempt({
+          repoPath: fixtureRepo, prNumber: 1700, result: { ok: false, failureClass },
+          reviewerHeadSha: HEAD, reviewerSessionUuid: ORIGIN_SESSION,
+          statements: { markClaimFailed: { run(...args) { claim.push(args); return { changes: 1 }; } } }, log,
+        });
+        assert.deepEqual(result, { posted: false, reason: failureClass });
+        assert.deepEqual(claim[0].slice(2), [fixtureRepo, 1700, HEAD, ORIGIN_SESSION]);
+        const row = { review_status: 'failed', failure_message: claim[0][1] };
+        assert.equal(infraRecoverableFailureClass(row), null);
+        assert.equal(unknownReviewerCommandFailureClass(row), null);
+        assert.equal(reviewPopulationFailureClass(row), null);
+        return error.code === 'PUBLIC_HYGIENE_HOLD';
+      });
+      assert.deepEqual([writes, captures, attestations], [[], [], []]);
+      const [{ record }] = records(rootDir);
+      assert.equal(record.headSha, HEAD);
+      assert.equal(record.chunked, true);
+      assert.equal(record.publicHygieneHold.reviewBody, scans[1]);
+      assert.equal(alerts[0][1].payload.headSha, HEAD);
+      assert.ok(alerts[0][1].payload.record);
+      assert.doesNotMatch(JSON.stringify({ alerts, lines }), /acceptEmpty|EXAMPLE-123/);
+    }
+    assert.deepEqual(scans, [reviewBody, reviewBody.replace(citation, '')]);
+  });
 }
 
 function writeThrottledCoreState(path) {
@@ -404,7 +534,7 @@ test('REVPOSTSTALL-01: postGitHubReview signals the write boundary after its thr
     },
     {
       rootDir,
-      env: { GH_CODEX_REVIEWER_TOKEN: 'ghp_fixture', PATH: '/usr/bin', HOME: '/Users/test' },
+      env: { GH_CODEX_REVIEWER_TOKEN: 'ghp_fixture', PATH: '/usr/bin', HOME: rootDir },
       reviewerIdentity: 'codex-reviewer-lacey',
       reviewerHeadSha: HEAD,
       prepareReviewWrite: async () => { order.push('prepare'); },

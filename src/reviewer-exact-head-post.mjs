@@ -59,11 +59,12 @@ async function postExactHeadReview({
   repo,
   prNumber,
   reviewBody,
+  bodyAlreadyFiltered = false,
   comments = [],
   reviewerHeadSha,
   env,
 } = {}) {
-  reviewBody = filterGitHubBody(reviewBody, { repo, reviewerHeadSha });
+  if (!bodyAlreadyFiltered) reviewBody = filterGitHubBody(reviewBody, { repo, reviewerHeadSha });
   const response = await meteredExecFile(execFileImpl,
     'gh',
     [

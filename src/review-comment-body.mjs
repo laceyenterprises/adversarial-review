@@ -1,4 +1,5 @@
 // Posted-review comment body assembly.
+import { mapUnfencedReviewLines } from './kernel/review-markdown.mjs';
 //
 // ARC-10: extracted from `reviewer.mjs`. This module owns the shape of what
 // lands on GitHub — the canonical `## Adversarial Review` marker heading, the
@@ -120,6 +121,27 @@ function buildReviewCommentBody({
   return header + auditBlocks + text;
 }
 
+// Simplify citation-only markup on finding prose fields. Keep titles, paths,
+// line anchors, fenced excerpts and inline code evidence as rendered.
+function renderReviewWithoutPrivateReferences(body, hitLine) {
+  let findingSection = false;
+  const candidate = mapUnfencedReviewLines(body, (line) => {
+    if (/^##[ \t]+/.test(line)) {
+      findingSection = /^##[ \t]+(?:Blocking|Non[- ]blocking)[ \t]+Issues?[ \t]*\r?$/i.test(line);
+    }
+    if (!findingSection || !/^[ \t]*(?:-[ \t]+)?\*\*(?:Problem|Why it matters|Recommended fix)(?::\*\*|\*\*:)/i.test(line)) {
+      return line;
+    }
+    // Leave a line with ambiguous inline code delimiters intact.
+    if (/(?:``|\\`)/.test(line) || (line.match(/`/g)?.length ?? 0) % 2 !== 0) return line;
+    return line.split(/(`[^`]+`)/).map((prose, index) => index % 2 ? prose : prose
+      .replace(/(?<!!)\[((?:ticket|issue|tracker) reference)\]\(<?https?:\/\/[^\s()<>\r\n]+>?\)/gi, '$1')
+      .replace(/[ \t]+\((?:see (?:ticket|issue)|(?:ticket|issue) reference) [A-Z][A-Z0-9]+-\d+\)/g, '')).join('');
+  });
+  // Only spend a second scan when the renderer could change the reported line.
+  return candidate.split('\n')[hitLine - 1] !== body.split('\n')[hitLine - 1] ? candidate : body;
+}
+
 export {
   ADVISORY_ONLY_REVIEW_HEADER_RE,
   ANY_ADVERSARIAL_REVIEW_HEADER_RE,
@@ -131,5 +153,6 @@ export {
   classifyReviewCommentHeader,
   insertAfterExistingReviewHeader,
   normalizeVerdictMode,
+  renderReviewWithoutPrivateReferences,
   startsWithReviewCommentHeader,
 };

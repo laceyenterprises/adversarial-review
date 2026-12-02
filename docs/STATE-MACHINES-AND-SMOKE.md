@@ -1,5 +1,30 @@
 # State machines and smoke verification (SMV v1)
 
+### Public review publication custody
+
+A conclusive public-hygiene text hit can trigger one citation-only rendering
+pass when it changes the reported finding prose. The publisher scans the
+entire candidate again and uses the scanned body for the exact-head GitHub
+write, capture and attestation. Findings, evidence and verdict stay bound to
+the original reviewer and reviewed commit.
+
+A final refusal records the scanner location and held body in the private
+generated-review record, with the review head and session. Watcher settlement
+uses the existing `failed` state and a head/session compare-and-set with reason
+`public-hygiene-hold`. That reason has no automatic same-head retry lane.
+Inspect the private record and scanner health before requesting exact-head
+recovery. A matching retained direct review remains eligible for redelivery by
+the ordinary explicit recovery path.
+
+After normal deployment, record the loaded watcher and reviewer revision and
+observe a held exact-head review through the ordinary lane. Collect the original
+generation and grounding evidence, the final complete scan outcome, and either
+one GitHub review whose commit, identity, verdict and capture match, or the
+private custody receipt and same-head `failed` row. In the hold case, observe a
+later eligible poll with zero fresh reviewer generations and GitHub review writes.
+Keep scan diagnostics and held text private. This is a live observation using
+the existing smoke commands and operator recovery controls.
+
 Public replay cleanup preserves existing lifecycle states and merge authority.
 The replay deadline is capped by remaining rebase/CI time; a local replay timeout
 stops update-branch retries. Settled kills allow a one-second TERM grace and

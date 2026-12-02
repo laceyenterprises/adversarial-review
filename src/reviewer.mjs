@@ -9,7 +9,7 @@ import { reviewerSizeFacts, reportReviewerSizeFailure } from './reviewer-size-ow
 import { meteredExecFile } from './metered-gh.mjs';
 import { filterGitHubBody } from './github-outbound-body.mjs';
 /**
- * LAC-12 + LAC-13: Reviewer Agent + Linear Integration
+ * Reviewer Agent and Linear Integration
  *
  * One-shot: fetch PR diff → adversarial review → post GitHub comment → update Linear.
  *
@@ -1048,7 +1048,7 @@ async function reconcileLocalReviewShadow({
   return { reconciled: true, requestPath: marked.requestPath, ...completed };
 }
 
-// LAC-545: forensic preservation of codex outputs that the sanitizer
+// Forensic preservation of codex outputs that the sanitizer
 // rejects. Persists into `data/codex-review-rejected/` with a stable
 // `<owner>__<repo>__pr-<N>__<iso>.md` name. The directory is gitignored
 // so the forensic snapshots don't accumulate into the repo. Capped at
@@ -1075,7 +1075,7 @@ function persistRejectedCodexOutput({ repo, prNumber, rejectionReason, rawReview
   const fileName = `${safeRepo}__pr-${prNumber}__${ts}${chunkSuffix}.md`;
   const filePath = join(rootDir, fileName);
   const header = [
-    `<!-- LAC-545 forensic dump of codex output that sanitizeCodexReviewPayload rejected -->`,
+    `<!-- Forensic dump of codex output that sanitizeCodexReviewPayload rejected -->`,
     `<!-- repo: ${repo} -->`,
     `<!-- prNumber: ${prNumber} -->`,
     `<!-- rejectedAt: ${new Date().toISOString()} -->`,
@@ -1413,8 +1413,8 @@ async function postGitHubReview(repo, prNumber, reviewBody, botTokenEnv, execFil
   let refreshedAfterAuthFailure = false;
 
   reviewBody = filterGitHubBody(reviewBody, { repo, reviewerHeadSha: opts.reviewerHeadSha, rootDir: opts.rootDir || ROOT, env: sourceEnv });
-  await assertPublicSafeReview({
-    ...opts.hygieneOptions, repo, prNumber, reviewBody, log,
+  reviewBody = await assertPublicSafeReview({
+    onHold: opts.onPublicHygieneHold, ...opts.hygieneOptions, repo, prNumber, reviewBody, headSha: reviewerHeadSha, log,
   });
   const stateDir = resolveAdversarialReviewStateDir(opts.rootDir || ROOT, sourceEnv);
   let reviewerFence = null;
@@ -1447,7 +1447,7 @@ async function postGitHubReview(repo, prNumber, reviewBody, botTokenEnv, execFil
         let adapterEnv = null;
         try {
           token = await githubTokenForTarget({ token, tokenEnv: botTokenEnv, env: sourceEnv, target: repo });
-          await awaitThrottleIfNeeded('core', githubCredential({ token })); // the posting bot token's budget, never anonymous (LAC-2075)
+          await awaitThrottleIfNeeded('core', githubCredential({ token })); // the posting bot token's budget, never anonymous
           opts.onBeforeReviewWrite?.(); // REVPOSTSTALL-01: from here the post path owns the outcome.
           adapterEnv = {
             PATH: sourceEnv.PATH ?? '/usr/bin:/bin',
@@ -1465,7 +1465,8 @@ async function postGitHubReview(repo, prNumber, reviewBody, botTokenEnv, execFil
           let adapterHandled = false;
           try {
             if (reviewerHeadSha) {
-              return await postExactHeadReview({ execFileImpl: execFileImpl === execFileAsync ? spawnCapturedProcessGroup : execFileImpl, repo, prNumber, reviewBody, reviewerHeadSha, env: adapterEnv });
+              return await postExactHeadReview({ execFileImpl: execFileImpl === execFileAsync ? spawnCapturedProcessGroup : execFileImpl,
+                repo, prNumber, reviewBody, bodyAlreadyFiltered: true, reviewerHeadSha, env: adapterEnv });
             }
             const adapterResult = await writeAdapterPullRequestReview(
               repo,
@@ -1595,9 +1596,9 @@ async function postGitHubReview(repo, prNumber, reviewBody, botTokenEnv, execFil
       durationMs: Date.now() - startedAt,
     });
     if (reviewerHeadSha) {
-      return { reviewArtifact: exactHeadReviewArtifact };
+      return { reviewArtifact: exactHeadReviewArtifact, reviewBody };
     }
-    return postResult;
+    return { ...postResult, reviewBody };
   } catch (err) {
     recordApiCall({
       category: 'review_post',
@@ -1636,6 +1637,8 @@ async function postGitHubReviewWithCapture({
   reviewerSpawnToken = null,
   reviewerIdentity = null,
   onBeforeReviewWrite = null,
+  onPublicHygieneHold,
+  hygieneOptions,
   reviewerTokenFetchTimeoutMs = undefined,
   lookupRetryBackoffMs = undefined,
   sleepImpl = undefined,
@@ -1685,7 +1688,7 @@ async function postGitHubReviewWithCapture({
   }
   const alreadyCaptured = capturedReviewBody !== null;
   const recoveringPendingCapture = pendingCapture !== null;
-  const effectiveReviewBody = filterGitHubBody(capturedReviewBody ?? pendingCapture?.bodyMd ?? reviewBody, { repo, reviewerHeadSha, rootDir });
+  let effectiveReviewBody = filterGitHubBody(capturedReviewBody ?? pendingCapture?.bodyMd ?? reviewBody, { repo, reviewerHeadSha, rootDir });
   let postedReviewArtifact = null;
   let initialToken = null;
   if (!alreadyCaptured) {
@@ -1701,11 +1704,12 @@ async function postGitHubReviewWithCapture({
     if (!recoveringPendingCapture) {
       const postResult = await postGitHubReview(repo, prNumber, effectiveReviewBody, botTokenEnv, execFileImpl, {
         rootDir, fetchImpl, tokenMintImpl, log, prepareReviewWrite,
-        reviewerSpawnToken, reviewerIdentity, onBeforeReviewWrite,
+        reviewerSpawnToken, reviewerIdentity, onBeforeReviewWrite, onPublicHygieneHold, hygieneOptions,
         reviewerTokenFetchTimeoutMs,
         reviewerHeadSha: normalizedHeadSha || null,
       });
       postedReviewArtifact = postResult?.reviewArtifact || null;
+      effectiveReviewBody = postResult.reviewBody;
     }
   }
 
@@ -1746,7 +1750,7 @@ async function postGitHubReviewWithCapture({
 
   if (!normalizedHeadSha) {
     log.warn?.(`[reviewer] reviewed attestation skipped for ${repo}#${prNumber}: reviewerHeadSha is unavailable`);
-    return;
+    return { reviewBody: effectiveReviewBody };
   }
 
   const reviewedAttestationArgs = {
@@ -1779,9 +1783,10 @@ async function postGitHubReviewWithCapture({
       botTokenEnv, token: process.env[botTokenEnv] || initialToken, execFileImpl, env: process.env, log,
     });
   }
+  return { reviewBody: effectiveReviewBody };
 }
 
-// ── Linear integration (LAC-13) ──────────────────────────────────────────────
+// ── Linear integration ──────────────────────────────────────────────
 let linearTriage;
 function getLinearTriage() {
   return linearTriage ||= createLinearTriageAdapter({ logger: console, criticalWords: CRITICAL_WORDS });
@@ -2136,7 +2141,7 @@ async function main() {
       } catch (sanitizeErr) {
         console.error(`[reviewer] SANITIZE FAILED: ${sanitizeErr.message}`);
         console.error(`[reviewer] SANITIZE INPUT PREVIEW: ${previewText(rawReviewText, 400)}`);
-        // LAC-545: forensic preservation. Persist the rejected raw codex
+        // Forensic preservation. Persist the rejected raw codex
         // output so a future fix to the sanitizer / prompt / codex CLI
         // can be diagnosed without re-triggering the failure. Before
         // this, every rejection was lost — the codex output file was
@@ -2282,7 +2287,7 @@ async function main() {
     scopeViolationFinding, repo, prNumber, diff, prContext,
     labels: verdictModeResolution.labels, reviewerHeadSha, log: console,
   })), guardForbiddenPaths, { log: console });
-  const fullComment = filterGitHubBody(buildReviewCommentBody({
+  let fullComment = filterGitHubBody(buildReviewCommentBody({
     publicHygiene: isPublicHygieneRepo(repo),
     reviewerMetadata,
     verdictMode,
@@ -2335,7 +2340,7 @@ async function main() {
     const captureAttemptNumber = Number.isFinite(Number(reviewDbAttemptNumber))
       ? Number(reviewDbAttemptNumber)
       : Number(reviewAttemptNumber);
-    await postGitHubReviewWithCapture({
+    ({ reviewBody: fullComment } = await postGitHubReviewWithCapture({
       rootDir: ROOT,
       repo,
       prNumber,
@@ -2347,6 +2352,7 @@ async function main() {
       reviewerAttribution: reviewerAttributionForModel(preservedDispatch ? preservedDispatch.reviewerAttribution : reviewerAttribution, effectiveModel),
       botTokenEnv: effectiveBotTokenEnv,
       passKind, onBeforeReviewWrite: deliveryGuard.markWriteStarted,
+      onPublicHygieneHold: deliveryGuard.holdPublicHygiene,
       reviewerSpawnToken,
       reviewerIdentity: resolveReviewerIdentityForBotTokenEnv(
         effectiveBotTokenEnv,
@@ -2356,7 +2362,7 @@ async function main() {
       currentHeadSha: verdictModeResolution.currentHeadSha || null,
       execFileImpl: execFileAsync,
       log: console,
-    });
+    }));
     console.log(`[reviewer] Review posted to ${repo}#${prNumber}`);
     geminiDeadline.dispose();
     deliveryGuard.delivered();
@@ -2430,7 +2436,7 @@ async function main() {
     });
   }
 
-  // 4. Update Linear (LAC-13)
+  // 4. Update Linear
   try {
     console.error(`[reviewer] DEBUG: updating Linear ticket ${linearTicketId || '<none>'}; critical=${critical}`);
     await getLinearTriage().recordReviewCompleted({

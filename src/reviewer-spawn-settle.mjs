@@ -1,5 +1,7 @@
 import { formatPrimaryReversalReviewContext } from './ama/primary-reversal-review.mjs';
 import { parseReviewerBudgetDeferral, REVIEWER_GITHUB_BUDGET_DEFERRED } from './reviewer-github-budget.mjs';
+import { PUBLIC_HYGIENE_HOLD_FAILURE_CLASS } from './reviewer-outcomes.mjs';
+import { createGeneratedReviewDelivery } from './reviewer-generated-review-delivery.mjs';
 import { formatTenureReviewRange, readTenureReviewRange } from './pr-tenure.mjs';
 import { withRepositoryStateCycle } from './repository-state-lock.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
@@ -221,6 +223,10 @@ async function readReviewerQuotaSnapshot(env, execFileImpl) {
   catch (err) { if (byTransport.get(execFileImpl) === entry) byTransport.delete(execFileImpl); throw err; }
 }
 
+function isCorporateClaudeProvider(provider) {
+  return reviewerCredentialKey('claude', provider) !== 'claude';
+}
+
 export async function readReviewerQuotaDecision({
   reviewerModel,
   codexBrokerProvider = 'codex',
@@ -242,7 +248,7 @@ export async function readReviewerQuotaDecision({
     const statuses = snapshot.filter(row => row.provider === provider);
     const corporateAccount = reviewerModel === 'codex'
       ? codexBrokerProvider === 'codex-corp'
-      : normalizeReviewerModel(reviewerModel) === 'claude' && claudeBrokerProvider === 'claude-code-corp';
+      : normalizeReviewerModel(reviewerModel) === 'claude' && isCorporateClaudeProvider(claudeBrokerProvider);
     const accountAuthPath = corporateAccount ? 'oauth-corp' : 'oauth';
     const accountStatuses = statuses.filter((entry) => corporateAccount
       ? entry.authPath === accountAuthPath : entry.authPath !== 'oauth-corp');
@@ -398,7 +404,7 @@ function resolveQuotaExhaustedBackoffMs(env = process.env) {
 }
 const QUOTA_EXHAUSTED_BACKOFF_MS = resolveQuotaExhaustedBackoffMs();
 
-// LAC-545: head+tail preview for diagnostic log lines. For short payloads
+// Head and tail preview for diagnostic log lines. For short payloads
 // (under 800 chars) emit verbatim; for longer ones, the first 400 +
 // `…<truncated N chars>…` + last 400. Newlines are collapsed to a single
 // space so the line stays grep-able. The intent is to surface enough of
@@ -420,7 +426,7 @@ function resultWithGitHubPostFailure(result, err) {
   return {
     ...result,
     ok: false,
-    failureClass: 'review-post',
+    failureClass: err?.code === 'PUBLIC_HYGIENE_HOLD' ? PUBLIC_HYGIENE_HOLD_FAILURE_CLASS : 'review-post',
     stderrTail: previewLogText([result?.stderrTail, detail].filter(Boolean).join('\n')),
     stdoutTail: result?.stdoutTail || null,
     error: detail || err?.message || String(err),
@@ -788,10 +794,11 @@ async function spawnReviewerOnce(args) {
       ...(normalizeReviewerModel(args.reviewerModel) === 'claude'
         ? { claudeAccountSelection: receipt } : { codexBrokerProvider: receipt.provider }) };
   }
+  const claudeProvider = args.claudeAccountSelection?.provider;
   const corporateClaude = normalizeReviewerModel(args.reviewerModel) === 'claude'
-    && args.claudeAccountSelection?.provider === 'claude-code-corp';
+    && isCorporateClaudeProvider(claudeProvider);
   const withAccount = result => ({ ...result,
-    ...(corporateClaude ? { claudeBrokerProvider: 'claude-code-corp' } : {}),
+    ...(corporateClaude ? { claudeBrokerProvider: claudeProvider } : {}),
     ...(receipt ? { reviewerAccountReceipt: receipt } : {}),
   });
   let renewal = Promise.resolve();
@@ -915,7 +922,7 @@ async function spawnReviewerOnceWithAccount({
     : '';
   const launchDescription = `(model: ${reviewerModel})${roundLabel}`
     + (normalizeReviewerModel(reviewerModel) === 'claude'
-      ? ` claude_account=${claudeAccountSelection?.provider === 'claude-code-corp' ? 'corporate' : 'primary'}`
+      ? ` claude_account=${isCorporateClaudeProvider(claudeAccountSelection?.provider) ? 'corporate' : 'primary'}`
       : normalizeReviewerModel(reviewerModel) === 'codex'
         ? ` codex_account=${codexBrokerProvider === 'codex-corp' ? 'corporate' : 'personal'}`
           + ` reason=${codexBrokerProvider === 'codex-corp' ? 'corporate-first-account-ready' : 'corporate-unavailable-personal-ready'}` : '');
@@ -1037,7 +1044,7 @@ async function spawnReviewerOnceWithAccount({
       passKind,
       workspacePath: workspacePath || rootDir,
       startedAt,
-      // LAC-1559: record the head this pass reviewed so the completed-rereview
+      // Record the head this pass reviewed so the completed-rereview
       // budget counter keys per (repo, pr, head) — a head move re-arms review.
       headSha: reviewerHeadSha || null,
       metadata: {
@@ -1056,7 +1063,7 @@ async function spawnReviewerOnceWithAccount({
       },
     });
 
-    // The reviewer-runtime adapter (LAC-563) owns the spawn contract:
+    // The reviewer-runtime adapter owns the spawn contract:
     // canonical OAuth env-strip, atomic run-state records, process-group
     // isolation, failure classification. The `forbiddenFallbacks` arg is
     // additive opt-in beyond the canonical 8-env set the adapter always
@@ -1158,7 +1165,7 @@ async function spawnReviewerOnceWithAccount({
           resetAt: resolveQuotaResetIso([runtimeResult.error, runtimeResult.stderr, runtimeResult.stderrTail].filter(Boolean).join('\n')) }); }
         catch (error) { console.warn(`[watcher] corporate Codex quota cooldown persistence failed: ${error.message}`); }
       }
-      if (normalizeReviewerModel(reviewerModel) === 'claude' && claudeBrokerProvider === 'claude-code-corp'
+      if (normalizeReviewerModel(reviewerModel) === 'claude' && isCorporateClaudeProvider(claudeBrokerProvider)
         && !runtimeResult.ok && runtimeResult.failureClass === QUOTA_EXHAUSTED_FAILURE_CLASS) {
         try { recordCorporateClaudeQuotaCooldown(rootDir, { env: quotaCheckEnv,
           resetAt: resolveQuotaResetIso([runtimeResult.error, runtimeResult.stderr, runtimeResult.stderrTail].filter(Boolean).join('\n')) }); }
@@ -1226,7 +1233,7 @@ async function spawnReviewerOnceWithAccount({
             verdict: normalizeEffectiveReviewVerdict(grounded.reviewText) };
           persistReviewGroundingMetadata({ rootDir, repo, prNumber, reviewDbAttemptNumber: captureAttemptNumber,
             reviewerClass: reviewerModel, passKind, headSha: reviewerHeadSha, headGrounding: grounded.grounding });
-          await postGitHubReviewWithCaptureImpl({
+          const posted = await postGitHubReviewWithCaptureImpl({
             reviewerAttribution,
             rootDir,
             repo,
@@ -1239,8 +1246,17 @@ async function spawnReviewerOnceWithAccount({
             passKind,
             reviewerSpawnToken,
             reviewerIdentity,
+            onPublicHygieneHold: (hold) => {
+              const generated = createGeneratedReviewDelivery({
+                rootDir, repo, prNumber, headSha: reviewerHeadSha, passKind, reviewerModel, botTokenEnv,
+                reviewAttemptNumber, reviewDbAttemptNumber, verdictOnly, sessionUuid: reviewerSessionUuid,
+              });
+              generated.preserve({ rawReviewText: result.reviewBody, reviewerAttribution });
+              return generated.holdPublicHygiene(hold);
+            },
             log: console,
           });
+          if (posted?.reviewBody) result = { ...result, reviewBody: posted.reviewBody };
           console.log(`[reviewer] Review posted to ${repo}#${prNumber}`);
         }
       } catch (err) {
@@ -1690,6 +1706,15 @@ function settleReviewerAttempt({
   markReviewHeartbeat = () => {},
 }) {
   reviewerModel = result.effectiveReviewerModel || reviewerModel;
+  if (!result.ok && result.failureClass === PUBLIC_HYGIENE_HOLD_FAILURE_CLASS) {
+    const message = `[${PUBLIC_HYGIENE_HOLD_FAILURE_CLASS}] Review publication held. `
+      + 'Inspect the exact-head generated review record and scanner location before requesting recovery.';
+    const { changes } = withSqliteBusyRetrySync(
+      () => statements.markClaimFailed.run(failureAt, message, repoPath, prNumber, reviewerHeadSha, reviewerSessionUuid),
+      { label: `reviewer-public-hygiene-hold:${repoPath}#${prNumber}`, log },
+    );
+    return { posted: false, reason: changes === 1 ? PUBLIC_HYGIENE_HOLD_FAILURE_CLASS : 'public-hygiene-claim-mismatch' };
+  }
   if (!result.ok && result.failureClass === REVIEWER_GITHUB_BUDGET_DEFERRED) {
     const receipt = parseReviewerBudgetDeferral([result.error, result.stderr, result.stderrTail].filter(Boolean).join('\n'));
     const current = statements.getReviewRow?.get(repoPath, prNumber);
@@ -1863,7 +1888,7 @@ function settleReviewerAttempt({
     return;
   }
 
-  // LAC-545: every reviewer failure now logs its captured stderr/stdout
+  // Every reviewer failure now logs its captured stderr/stdout
   // with the failure class. Previously these were swallowed by the
   // classifier — the silent-stall on every `[claude-code]` PR codex
   // reviewer attempt was invisible until forensic instrumentation got

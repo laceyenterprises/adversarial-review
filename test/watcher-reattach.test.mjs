@@ -17,7 +17,7 @@ import {
   fetchReviewerTokenFromBroker,
   refreshWatcherGithubToken,
 } from '../src/reviewer-broker-refresh.mjs';
-import { reconcileOrphanedReviewing } from '../src/reviewer-orphan-reconcile.mjs';
+import { reconcileOrphanedReviewing, shouldReconcileReviewerSession } from '../src/reviewer-orphan-reconcile.mjs';
 import { ensureReviewStateSchema } from '../src/review-state.mjs';
 import { fixtureAdapterBin, tokenFixture } from './helpers/github-adapter-token-fixture.mjs';
 import {
@@ -2174,13 +2174,26 @@ for (const scenario of ['success', 'broker failure', 'unexpected error', 'broker
         assert.match(log.lines.join('\n'), /reviewer_reattach_startup_auth_deferred/);
       }
       if (scenario === 'broker failure') {
-        // The helper suppresses another broker request inside its retry window.
-        await reconcileOrphanedReviewing(octokit, options);
+        const { refreshGithubTokenImpl, ...tickOptions } = options;
+        async function tick() {
+          await refreshGithubTokenImpl({ env, log });
+          await reconcileReviewerSessions({
+            ...tickOptions,
+            octokit,
+            shouldReconcileRow: (row, now) => shouldReconcileReviewerSession(row, now, { env }),
+          });
+        }
+        // The first poll runs inside the broker's retry window.
+        await tick();
         assert.deepEqual(brokerCalls, [REPO]);
-        assert.equal(readRow(db, repo).review_status, 'reviewing');
+        assert.equal(requests.length, 2);
+        const deferred = readRow(db, repo);
+        assert.equal(deferred.review_status, 'reviewing');
+        assert.equal(deferred.review_attempts, 2);
+        assert.equal(deferred.reviewer_lease_expires_at, lease);
         brokerUnavailable = false;
         clock += 60_001;
-        await reconcileOrphanedReviewing(octokit, options);
+        await tick();
         assert.deepEqual(brokerCalls, [REPO, REPO, repo]);
         assert.equal(readRow(db, repo).review_status, 'pending');
       }

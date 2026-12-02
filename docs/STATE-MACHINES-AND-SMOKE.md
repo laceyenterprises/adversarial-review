@@ -247,6 +247,14 @@ Focused offline coverage is in `test/interactiveprident-02.test.mjs`; the review
 orchestration projection is refreshed without changing the lifecycle graph or
 existing smoke commands.
 
+In watcher broker mode, startup and periodic reattachment preserve cross-owner
+claims in `reviewing` with their attempts and leases intact while the held
+credential lacks service role provenance. A periodic pass can still clean up a
+claim already confirmed merged. The normal refresh cadence resumes deferred
+probes when the role is established. Offline coverage in
+`test/watcher-reattach.test.mjs` exercises startup, broker backoff and the next
+successful refresh. See the [follow-up runbook](follow-up-runbook.md).
+
 Reviewer pass outcomes become terminal before delivery handoff and asynchronous
 token accounting. Late accounting enriches the same session atomically while
 retaining its terminal outcome, end time and final review evidence. Primary and

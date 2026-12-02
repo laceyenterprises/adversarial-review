@@ -71,6 +71,12 @@ const NULL_PGID_LAUNCH_GRACE_MS = 60 * 1000;
 //      --reason "verified no orphan review present"` to clear the
 //      sticky state and re-arm review_status='pending'.
 //
+function lacksReattachRole(row, env) {
+  return String(env.WATCHER_GH_AUTH_VIA_BROKER || '').trim() === 'true'
+    && !githubTokenRole(env.GITHUB_TOKEN, env)
+    && Boolean(githubOwnerTokens.routedOwner(row.repo));
+}
+
 // This remains the durable half of the duplicate-review guard; the
 // cross-process claim CAS below is still the only place new reviewer
 // subprocesses are admitted.
@@ -113,9 +119,7 @@ export async function reconcileOrphanedReviewing(octokit, {
       // A failed refresh (or its retry-cadence skip) cannot establish the shell
       // seed's role. Preserve cross-owner claims until a later tick refreshes
       // successfully; same-owner recovery can still use the existing token.
-      if (String(env.WATCHER_GH_AUTH_VIA_BROKER || '').trim() === 'true'
-        && !githubTokenRole(env.GITHUB_TOKEN, env)
-        && githubOwnerTokens.routedOwner(row.repo)) {
+      if (lacksReattachRole(row, env)) {
         log.warn?.(
           `[watcher] reviewer_reattach_startup_auth_deferred repo=${row.repo} pr=${row.pr_number} ` +
           `reason=${refresh?.failed || refresh?.skipped || 'service-role-unavailable'}; leaving review_status='reviewing' for retry`
@@ -226,7 +230,12 @@ export function shouldReconcileAdoptedReviewerSession(row, {
 export function shouldReconcileReviewerSession(row, now, options = {}) {
   // A terminal PR no longer needs its active reviewer. Do not wait for the
   // reviewer lease to expire before reclaiming the model slot.
-  if (['merged', 'closed'].includes(String(row?.pr_state || '').toLowerCase())) return true;
+  const prState = String(row?.pr_state || '').trim().toLowerCase();
+  if (prState === 'merged') return true;
+  // A poll during broker backoff still has only the shell seed. Leave the
+  // claim for a later tick, including closed rows that need a live PR read.
+  if (row && lacksReattachRole(row, options.env ?? process.env)) return false;
+  if (prState === 'closed') return true;
   if (hasReviewerCancellation(options.rootDir || ROOT, {
     sessionUuid: row?.reviewer_session_uuid,
     headSha: row?.reviewer_head_sha,

@@ -19,7 +19,9 @@ repository-scoped route is refused.
 Final remediation checks startup role provenance after refresh failure or an
 unexpected exception. Cross-owner claims without provenance stay `reviewing`
 without spending attempts or clearing leases; same-owner reconciliation proceeds.
-The existing refresh retry cadence owns later recovery.
+Periodic reattachment uses the same provenance requirement while the existing
+refresh retry cadence owns recovery. A claim already confirmed merged stays
+eligible for periodic cleanup.
 
 ## Interface changes
 

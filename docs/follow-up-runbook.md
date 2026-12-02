@@ -1845,7 +1845,9 @@ cross-organization claims remain `reviewing` with their attempts and leases
 intact; same-organization reconciliation continues with the held token.
 Returned refresh failures and unexpected exceptions do not abort startup.
 The existing token-refresh retry cadence (60 seconds by default) and later
-watcher ticks own recovery; startup does not add a broker retry loop.
+watcher ticks own recovery; startup does not add a broker retry loop. Periodic
+reattachment also defers cross-organization probes throughout broker backoff.
+Rows already confirmed merged remain eligible for periodic cleanup.
 Once provenance exists, repository-scoped authorization refusals retain the
 existing fail-closed recovery behavior.
 

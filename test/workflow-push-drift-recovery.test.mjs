@@ -234,6 +234,85 @@ const moduleDeclaration = 'modules/sample/state-machines.json';
 const rootDeclaration = 'state-machines.json';
 const stateIndex = 'docs/architecture/STATE-MACHINES.md';
 
+const priorProducer = 'modules/sample/src/producer.mjs';
+for (const { name, producer = priorProducer, sources = { objects: [{ codeSources: [producer] }] },
+  baseSources = sources,
+  declaration = moduleDeclaration, topicPath = producer, index = false, sibling, malformed = false,
+  unreadable, changeProducer = false, restore = false, refused = [], unproven = Boolean(unreadable) } of [
+  { name: 'uses a producer listed in codeSources', index: true },
+  { name: 'uses a transition codeSource on a root declaration', declaration: rootDeclaration,
+    sources: { objects: [{ transitions: [{ codeSource: priorProducer }] }] } },
+  { name: 'uses a source under the declaration directory', sources: { machine: { source: priorProducer } } },
+  { name: 'refuses a source outside the declaration directory', producer: 'src/other.mjs',
+    sources: { machine: { source: 'src/other.mjs' } }, refused: [moduleDeclaration] },
+  { name: 'refuses when the only PR change is an undeclared path in the same directory',
+    topicPath: 'modules/sample/src/other.mjs', refused: [moduleDeclaration] },
+  { name: 'refuses an unparseable candidate even with a changed producer',
+    malformed: true, refused: [moduleDeclaration] },
+  { name: 'leaves scope unproven when the candidate read fails despite in-directory evidence',
+    unreadable: 'candidate', changeProducer: true },
+  { name: 'uses directory evidence without reading the base blob',
+    unreadable: 'base', changeProducer: true, unproven: false },
+  { name: 'leaves scope unproven when the required base read fails', unreadable: 'base' },
+  { name: 'ignores a transition source field on a root declaration',
+    declaration: rootDeclaration, sources: { objects: [{ transitions: [{ source: priorProducer }] }] },
+    refused: [rootDeclaration] },
+  { name: 'ignores a bare module producer name', producer: 'producer.mjs', refused: [moduleDeclaration] },
+  { name: 'refuses candidate-only codeSources evidence for a declaration and its index',
+    producer: 'src/other.mjs', baseSources: {}, index: true, refused: [stateIndex, moduleDeclaration] },
+  { name: 'refuses candidate-only codeSource evidence from outside the declaration directory',
+    producer: 'src/other.mjs', baseSources: {},
+    sources: { objects: [{ transitions: [{ codeSource: 'src/other.mjs' }] }] }, refused: [moduleDeclaration] },
+  { name: 'refuses PR evidence from a producer restored to base', producer: 'src/other.mjs',
+    restore: true, refused: [moduleDeclaration] },
+  { name: 'does not authorize another output through the refreshed declaration',
+    declaration: 'generated/state-machines.json', sibling: 'generated/other.txt', refused: ['generated/other.txt'] },
+]) {
+  test(`declaration refresh ${name}`, async t => {
+    const originalSource = 'export const state = "pending";\n';
+    const declarationText = (entries, fingerprint) => `${JSON.stringify({ ...entries, sourceProjectionSha256: {
+      [producer]: fingerprint,
+    } })}\n`;
+    const f = scopeRepository(t, {
+      baseFiles: { [producer]: originalSource, [declaration]: declarationText(baseSources, 'old'),
+        ...(index && { [stateIndex]: '# States\n' }), ...(sibling && { [sibling]: 'old\n' }) },
+      topicFiles: { [topicPath]: 'export const state = "complete";\n' },
+    });
+    f.writeFiles({ [declaration]: malformed ? '{\n' : declarationText(sources, 'new'),
+      ...(changeProducer && { [producer]: 'export const state = "settled";\n' }),
+      ...(restore && { [producer]: originalSource }),
+      ...(index && { [stateIndex]: '# States\n\nComplete\n' }),
+      ...(sibling && { [sibling]: 'new\n' }) });
+    f.git('commit', '-m', 'Refresh fixture state companions');
+    const diagnostics = [];
+    t.mock.method(console, 'error', message => diagnostics.push(JSON.parse(message)));
+    const base = f.git('rev-parse', 'main');
+    const candidate = f.git('rev-parse', 'HEAD');
+    const unreadableRef = { base, candidate }[unreadable];
+    const readError = new Error('Fixture blob read failed');
+    const check = () => validateRemediationScope({
+      git: args => {
+        if (args[0] === 'cat-file' && args[2] === `${unreadableRef}:${declaration}`) throw readError;
+        return f.git(...args);
+      },
+      base, originalHead: f.previousHead, candidate,
+    });
+    if (unproven) {
+      await assert.rejects(check, { code: 'remediation-scope-unproven', cause: readError });
+      assert.deepEqual(diagnostics, []);
+    } else if (refused.length) {
+      await assert.rejects(check, { code: 'remediation-scope-exceeded', followUps: refused });
+      assert.deepEqual(diagnostics, []);
+    } else {
+      await check();
+      assert.deepEqual(diagnostics, [{ event: 'remediation-scope-companions', admissions: [
+        { path: declaration, kind: 'state-machine-declaration', evidencePath: producer },
+        ...(index ? [{ path: stateIndex, kind: 'generated', evidencePath: declaration }] : []),
+      ] }]);
+    }
+  });
+}
+
 test('generated sibling scope admits an ancestor declaration and its state index transitively', async t => {
   const sibling = 'modules/sample/generated/z-source.json';
   const output = 'modules/sample/generated/00-output.sh';

@@ -14,8 +14,8 @@ export const REMEDIATION_SCOPE_UNPROVEN = 'remediation-scope-unproven';
 export const REMEDIATION_SCOPE_OBSERVED = 'remediation-scope-observed';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-export const remediationScopeStateDir = (env, rootDir = ROOT) =>
-  env.ADVERSARIAL_REVIEW_STATE_DIR?.trim() || join(rootDir, 'data');
+export const remediationScopeStateDir = (env, rootDir) =>
+  env.ADVERSARIAL_REVIEW_STATE_DIR?.trim() || join(rootDir?.trim() ? rootDir : ROOT, 'data');
 
 export function remediationScopeEnforced(env = process.env) {
   let policy;

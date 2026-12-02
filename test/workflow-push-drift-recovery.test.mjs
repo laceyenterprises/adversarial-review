@@ -576,7 +576,7 @@ test('WFDRIFT-01: exhausted verification resumes from retained proof without ano
   }
 });
 
-test('native publication resume replays the exact-head scope observation after a mode change', async t => {
+test('native publication resume replays scope after enforcement is enabled and verifies the already-landed head', async t => {
   const { args, calls, env, modePath } = fixture(t, { scopePaths: '.github/workflows/repair.yml\0outside.txt\0',
     headReads: [oldHead, oldHead, oldHead, oldHead] });
   rmSync(modePath);
@@ -585,6 +585,7 @@ test('native publication resume replays the exact-head scope observation after a
   const first = await retryGithubAuthPushOnce(args);
   assert.equal(first.pushed, false);
   assert.deepEqual(first.pendingNativePublication.scopeObservation.outsideDiff, ['outside.txt']);
+  assert.equal(calls.filter(call => call.type === 'bash').length, 1);
   writeFileSync(modePath, '{"enforced":true}');
   const resumed = await retryGithubAuthPushOnce({ ...args, pendingNativePublication: first.pendingNativePublication });
   assert.equal(resumed.pushed, true);
@@ -593,6 +594,35 @@ test('native publication resume replays the exact-head scope observation after a
   const { formatRemediationScopeObservation } = await import('../src/remediation-scope-observation.mjs');
   assert.match(formatRemediationScopeObservation({ env, repo: args.repo, prNumber: args.prNumber, headSha: fixedHead }), /"outside\.txt"/u);
   assert.equal(calls.filter(call => call.type === 'bash').length, 1);
+});
+
+test('native publication retry enforces scope after an observe-mode push was rejected', async t => {
+  const { args, modePath } = fixture(t, { scopePaths: '.github/workflows/repair.yml\0outside.txt\0' });
+  rmSync(modePath);
+  const execute = args.execFileImpl;
+  let pushAttempts = 0;
+  Object.assign(args, {
+    baseBranch: 'main', fallbackRemoteSha: oldHead, scopeReviewBody: '## Non-blocking issues\n- None.',
+    execFileImpl: async (command, argv, options) => {
+      if (command === 'bash') {
+        pushAttempts++;
+        throw new Error('remote rejected fixture update');
+      }
+      return execute(command, argv, options);
+    },
+  });
+  const first = await retryGithubAuthPushOnce(args);
+  assert.equal(first.reason, 'push-failed-after-remint');
+  assert.equal(first.pendingNativePublication, undefined);
+  assert.equal(existsSync(join(dirname(modePath), 'remediation-scope-observations')), false);
+  assert.equal(pushAttempts, 1);
+
+  writeFileSync(modePath, '{"enforced":true}');
+  const resumed = await retryGithubAuthPushOnce(args);
+  assert.equal(resumed.pushed, false);
+  assert.equal(resumed.reason, 'remediation-scope-exceeded');
+  assert.deepEqual(resumed.followUps, ['outside.txt']);
+  assert.equal(pushAttempts, 1);
 });
 
 test('legacy native proof still verifies an already attempted workflow publication', async t => {

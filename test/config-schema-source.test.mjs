@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { loadConfig, loadConfigCached, loadConfigRuntime } from '../src/config-loader.mjs';
-import { remediationScopeEnforced } from '../src/remediation-scope.mjs';
+import { remediationScopeEnforced, remediationScopeStateDir } from '../src/remediation-scope.mjs';
 import { validateOsgShape } from '../src/config-policies.mjs';
 import { deployCheckoutFromReviewModule } from '../src/deploy-checkout-path.mjs';
 import { CFG_JSON_SCHEMA, contractSchemaPath, fromJsonSchema } from '../src/config-schema.mjs';
@@ -80,6 +80,11 @@ test('service-only remediation policy falls back to the Hammer checkout data dir
   mkdirSync(stateDir);
   writeFileSync(join(stateDir, 'remediation-scope.json'), '{"enforced":false}');
   assert.equal(remediationScopeEnforced({ ...env, ADVERSARIAL_REVIEW_STATE_DIR: stateDir }), false);
+
+  const moduleData = fileURLToPath(new URL('../data', import.meta.url));
+  for (const HAM_ROOT_DIR of ['', ' \t ']) {
+    assert.equal(remediationScopeStateDir({ HAM_ROOT_DIR }, HAM_ROOT_DIR), moduleData);
+  }
 });
 
 test('profile overlays validate contract-only keys in both document forms', t => {

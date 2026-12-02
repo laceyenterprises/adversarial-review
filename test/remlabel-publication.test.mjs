@@ -83,9 +83,10 @@ for (const sidecar of ['missing', 'malformed']) {
     assert.equal(result.currentPublicationFailure, false);
   });
 }
-const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+const gitEnv = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'Sample Worker', GIT_AUTHOR_EMAIL: 'worker@example.invalid',
   GIT_COMMITTER_NAME: 'Sample Worker', GIT_COMMITTER_EMAIL: 'worker@example.invalid' };
+const env = { ...process.env, ...gitEnv };
 function fixture(t, { changeFragments = false, baseTestPath } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'remlabel-publish-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -586,14 +587,17 @@ for (const useStateOverride of [false, true]) {
     const identity = { repo: 'fixture/repo', prNumber: 1 };
     const candidateHead = 'a'.repeat(40);
     const publishedHead = 'b'.repeat(40);
-    const scopeEnv = { ADVERSARIAL_REVIEW_STATE_DIR: useStateOverride ? join(root, 'state') : undefined };
+    const scopeEnv = useStateOverride ? { ADVERSARIAL_REVIEW_STATE_DIR: join(root, 'state') } : {};
+    const configPath = join(root, 'config.yaml');
+    writeFileSync(configPath, 'version: 1\n');
     const recorder = new URL('../src/ama/hammer-source-publication.mjs', import.meta.url).href;
     await execAsync(process.execPath, ['--input-type=module', '-e', `
       import { recordHammerScopeObservation } from ${JSON.stringify(recorder)};
       recordHammerScopeObservation(${JSON.stringify(identity)}, ${JSON.stringify(publishedHead)}, {
         event: 'remediation-scope-observed', outsideDiff: ['unrelated.txt'], admissions: [], originalPaths: ['feature.txt'],
       });
-    `], { env: { ...process.env, ...scopeEnv, HAM_ROOT_DIR: root } });
+    `], { cwd: root, env: { ...gitEnv, ...scopeEnv, HOME: root, HAM_ROOT_DIR: root,
+      AGENT_OS_CONFIG_PATH: configPath, AGENT_OS_ROOT: root } });
 
     const context = reviewedHeadSha => buildReviewerExtraContext({
       ...identity, rootDir: useStateOverride ? join(root, 'reviewer') : root, env: scopeEnv, reviewedHeadSha,

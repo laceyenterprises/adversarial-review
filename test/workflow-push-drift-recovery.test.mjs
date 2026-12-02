@@ -614,10 +614,11 @@ test('native publication retry enforces scope after an observe-mode push was rej
   const first = await retryGithubAuthPushOnce(args);
   assert.equal(first.reason, 'push-failed-after-remint');
   assert.equal(first.pendingNativePublication, undefined);
+  assert.equal(existsSync(join(dirname(modePath), 'remediation-scope-observations')), false);
   assert.equal(pushAttempts, 1);
 
   writeFileSync(modePath, '{"enforced":true}');
-  const resumed = await retryGithubAuthPushOnce({ ...args, pendingNativePublication: first.pendingNativePublication });
+  const resumed = await retryGithubAuthPushOnce(args);
   assert.equal(resumed.pushed, false);
   assert.equal(resumed.reason, 'remediation-scope-exceeded');
   assert.deepEqual(resumed.followUps, ['outside.txt']);

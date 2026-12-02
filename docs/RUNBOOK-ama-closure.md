@@ -323,9 +323,14 @@ For untagged work, the reader requires the trusted launch in builder history.
 When the launch SHA is absent after a rebase, the reader can map it through
 the existing Hammer App pushed-head attestation. It requires a complete linear
 replay onto a descendant base, with the same authors, messages and exact
-per-commit file changes. A later replay source also requires an authenticated
-publication chain from the original launch. Missing or mismatched proof
-leaves primary-change history unknown. The mapped launch identifies the
+per-commit file changes. Commits after the mapped launch must retain their
+Hammer identity classification in both directions. Recovery supports one
+rebase: the replay source history must still contain the original launch SHA.
+An authenticated publication chain alone cannot recover a launch rewritten
+through multiple rebases; that case remains unknown. A later replay source
+also requires an authenticated publication chain from the original launch.
+Missing or mismatched proof leaves primary-change history unknown.
+The mapped launch identifies the
 builder boundary. Preservation and reversal authorization still run separately.
 
 Both closer eligibility and daemon merge consume this shared preservation
@@ -337,6 +342,15 @@ reviewed/parent patch requirements as hammer proofs. Changed or shifted context
 does not establish preservation.
 Lane history is collected afresh on each evaluation; ordinary hammer history keeps
 its cache and durable verified-reversal behavior.
+Recovered launch-rebase history also bypasses the completed-history cache so
+publication comments are read live on each evaluation (at most ten pages).
+Replay proof considers at most eight candidate publication edges and the first
+32 commits. Exact per-commit comparisons walk tree inventories without blob
+or patch reads. The production history reader memoizes immutable tree reads
+within an evaluation; with an owned progress store, their checkpoints survive
+fresh evaluations for the same head until swept. Tree comparison work still
+repeats, and readers without a progress store can repeat API reads across
+evaluations. There is no cross-evaluation proof-result or comment cache.
 
 After both PRs land, SRE lets the submodule float through main-catchup and
 restarts the registered watcher and follow-up services through the deployment

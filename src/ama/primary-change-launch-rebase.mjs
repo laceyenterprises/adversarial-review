@@ -68,7 +68,7 @@ export async function provePrimaryChangeLaunchRebase({
     for (const [i, before] of original.commits.entries()) {
       const after = replayed[i];
       if (!sameAuthor(before, after) || before.commit?.message !== after.commit.message
-        || (i > index && hamCommitIdentityMatches(after) && !hamCommitIdentityMatches(before))) {
+        || (i > index && hamCommitIdentityMatches(after) !== hamCommitIdentityMatches(before))) {
         matched = false;
         break;
       }

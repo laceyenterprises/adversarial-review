@@ -210,7 +210,7 @@ test('a builder worktree holding the PR branch does not block conflict repair, w
   assert.equal(f.remoteHead(), repaired, 'the PR branch now names the rebased head');
   assert.match(f.events(), new RegExp(`^owned-publication fixture/repo 42 head ${repaired} feature ${f.reviewed}$`, 'm'),
     'publication uses an explicit refspec leased on the captured source');
-  assert.match(f.events(), new RegExp(`^pushed-attestation fixture/repo 42 ${f.reviewed} ${repaired}$`, 'm'));
+  assert.match(f.events(), new RegExp(`^pushed-attestation fixture/repo 42 ${f.reviewed} ${repaired} \\[\\]$`, 'm'));
   builderUntouched(f);
 });
 

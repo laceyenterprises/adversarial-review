@@ -8,6 +8,9 @@ import { proveRebaseResult } from './rebase-result.mjs';
 import { latestAuthoritativeReviewInAncestry } from './reviewer-authority.mjs';
 import { latestReviewerFindingPaths, remediationScopeEnforced, validateRemediationScope } from '../remediation-scope.mjs';
 import { readPreviouslyObservedPaths, recordRemediationScopeObservation } from '../remediation-scope-observation.mjs';
+import { readRequiredScopeEvidence, scopeEvidencePages } from '../remediation-scope-ci.mjs';
+import { withGitHubBudgetScope } from '../rate-limit-throttle.mjs';
+import { execGhWithRetry } from '../gh-cli.mjs';
 
 export const recordHammerScopeObservation = ({ repo, prNumber }, headSha, observation) =>
   recordRemediationScopeObservation({ repo, prNumber, headSha, observation, rootDir: process.env.HAM_ROOT_DIR });
@@ -68,7 +71,18 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
         return JSON.parse(await hammerGhCall(['api', `repos/${repo}/compare/${from}...${to}`]));
       });
       return applicable ? latestReviewerFindingPaths(reviews, applicable.commit_id) : [];
-    } });
+    },
+    readFailedChecks: async paths => {
+      const signal = AbortSignal.timeout(15_000);
+      const call = async args => (await execGhWithRetry({ args, signal, hammerToken: true,
+        timeoutMs: 8_000 })).stdout;
+      return withGitHubBudgetScope({ urgent: false }, () => readRequiredScopeEvidence({
+        repo, baseRef, heads: [previousHead, candidate], paths,
+        read: async path => JSON.parse(await call(['api', path])),
+        pages: (path, key) => scopeEvidencePages(call, path, key),
+      }));
+    },
+  });
 }
 
 export async function inspectHammerSource({ branch, previousHead, baseRef, localHead, custody }) {

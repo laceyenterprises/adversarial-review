@@ -319,6 +319,7 @@ test('custody retry CLI preserves PR commits and settles publication', t => exer
 test('custody retry CLI records a refusal when the PR head moves before prepare', t => exerciseCustodyRetry(t, 'moved'));
 test('custody retry CLI parks a base conflict', t => exerciseCustodyRetry(t, 'base'));
 test('custody retry CLI parks a failed canonical check', t => exerciseCustodyRetry(t, 'validation'));
+test('custody publication with unreadable CI evidence keeps its retained candidate eligible', t => exerciseCustodyRetry(t, 'scope-ci'));
 test('custody fast-forward publishes after the base advances', t => exerciseCustodyRetry(t, 'fast-forward-base-move'));
 test('custody rewrite refuses publication after the base advances', t => exerciseCustodyRetry(t, 'rewrite-base-move'));
 
@@ -534,6 +535,7 @@ for (const stale of ['matching reservation', 'foreign reservation', 'missing bin
 async function exerciseCustodyRetry(t, failure) {
   const f = fixture(t);
   const git = f.git;
+  const scopePath = 'test/sample.test.mjs';
   git('config', 'user.name', 'Synthetic Builder');
   git('config', 'user.email', 'synthetic@example.test');
   function commit(file, contents = file) {
@@ -542,7 +544,11 @@ async function exerciseCustodyRetry(t, failure) {
     git('commit', '-qm', file);
     return git('rev-parse', 'HEAD');
   }
-  const fork = commit('initial.txt');
+  let fork = commit('initial.txt');
+  if (failure === 'scope-ci') {
+    mkdirSync(join(f.workspace, 'test'));
+    fork = commit(scopePath);
+  }
   const rewrite = failure === 'rewrite-base-move';
   const rewriteBase = rewrite ? commit('base-for-replay.txt') : null;
   if (rewrite) git('switch', '-qd', fork);
@@ -550,6 +556,10 @@ async function exerciseCustodyRetry(t, failure) {
   if (rewrite) {
     git('switch', '-qd', rewriteBase);
     git('cherry-pick', originalTarget);
+  }
+  if (failure === 'scope-ci') {
+    writeFileSync(join(f.workspace, scopePath), 'retained test change\n');
+    git('add', scopePath);
   }
   const retained = commit('builder.txt', 'retained remediation');
   const ref = `refs/hammer/deferred/${launchRequestId}/${retained}`;
@@ -598,6 +608,21 @@ const assert = require('node:assert/strict');
 const file = ${JSON.stringify(responses)};
 const expected = ['api', 'repos/${repo}/pulls/${prNumber}'];
 const args = process.argv.slice(2);
+if (${JSON.stringify(failure === 'scope-ci')}) {
+  const endpoint = args.at(-1);
+  if (endpoint.includes('/reviews?') || endpoint.includes('/rules/branches/')) {
+    console.log('[[]]');
+    process.exit(0);
+  }
+  if (endpoint.endsWith('/protection/required_status_checks')) {
+    console.log(JSON.stringify({ checks: [{ context: 'Required tests', app_id: 12 }] }));
+    process.exit(0);
+  }
+  if (endpoint.includes('/check-runs?')) {
+    console.error('HTTP 503 (synthetic)');
+    process.exit(1);
+  }
+}
 const wantsHead = args.length === 4;
 assert.deepEqual(args, wantsHead ? [...expected, '--jq', '.head.sha'] : expected);
 const heads = JSON.parse(fs.readFileSync(file));
@@ -702,6 +727,19 @@ exec git "$@"
     `source=${originalTarget}\nhead=${candidate}\nbranch=synthetic-pr\nbase=${base}\n`);
   const publish = reads => runHelper('hammer-owned-publication', reads, repo, String(prNumber),
     'head', candidate, 'synthetic-pr', originalTarget);
+  if (failure === 'scope-ci') {
+    const publication = publish([originalTarget]);
+    assert.equal(publication.status, 1, publication.stderr);
+    assert.deepEqual(JSON.parse(publication.stdout), {
+      route: 'refused', phaseOutcome: 'publish-head-read-failed', code: 'remediation-scope-unproven',
+      reason: 'remediation-scope-unproven: Required CI evidence unavailable for remediation scope',
+    });
+    const observed = readDeferredSourceRedrive(f.root, identity);
+    assert.equal(observed.source.redrive.refusal, undefined);
+    assert.equal(observed.source.redrive.candidate, candidate);
+    assert.equal(recoveryGit('ls-remote', 'origin', 'refs/heads/synthetic-pr').split('\t')[0], originalTarget);
+    return;
+  }
   if (!failure) {
     const ghError = publish(['transient', 'transient', 'transient']);
     assert.equal(JSON.parse(ghError.stdout).phaseOutcome, 'publish-head-read-failed');

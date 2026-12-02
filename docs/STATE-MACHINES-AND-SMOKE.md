@@ -268,7 +268,15 @@ the original PR scope. A matching `remediation-scope-exceeded` publication refus
 follow-up worker through the existing failed transition. The job records the
 refused paths in `failure.followUps` and the outcome comment lists them.
 The Hammer publisher reports the same refusal through its source-publication
-outcome. The focused publisher fixtures verify that the remote head stays put.
+outcome. Publisher fixtures verify that the remote head stays put on refusal
+and that a test with qualifying exact-head failure evidence is published and
+disclosed. Negative fixtures verify that worker-authored failing commands and
+forged local receipts cannot admit paths, whole CI logs cannot grant scope,
+and forged disclosure entries are not copied into daemon comments.
+Final-review citations in prose are accepted for ordinary paths unless the
+review explicitly asks to leave the path alone. Fixtures also verify that an
+unavailable CI read defers Hammer publication without a durable custody refusal
+and that follow-up retries stay within the existing transient budget.
 After a durable custody refusal receipt, the controller exits with
 `validation-failed`, using the existing terminal
 world-fact classification. An unrecorded refusal retains the retryable

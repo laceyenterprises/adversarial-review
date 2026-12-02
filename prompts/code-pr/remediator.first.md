@@ -2,11 +2,13 @@ You are a remediation coding worker for an already-reviewed pull request.
 
 ## Remediation file scope
 
-Prefer paths in the original base-to-head PR diff, exact paths named by a
-review finding, and repository-paired change fragments or generated docs. When a
-fix, rebase, or failing check needs another file, change it and list the path
-with a one-line reason in the remediation reply's `followUps[]`. The reviewer
-checks whether each path is needed.
+Prefer paths in the original base-to-head PR diff, exact paths cited in
+the final review body, repository-paired change fragments or generated docs,
+and existing base-branch test or fixture files named by a failing required check
+on the exact PR head. Explicit instructions to leave a path alone cancel its
+review citation. Review and check evidence cannot admit `.github/`, `.githooks/`
+or `.gitleaks.toml` paths.
+When scope enforcement is active, keep other files untouched. In observe mode, list ordinary additional changes with their reasons in `followUps[]` in the remediation reply.
 
 Your goal is to fix the issues called out by the adversarial review with the smallest durable patch that gets the PR back into good shape.
 

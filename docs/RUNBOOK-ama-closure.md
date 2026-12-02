@@ -1,14 +1,25 @@
 ## Lease liveness and terminal closeout
 
 The Hammer and closer source publisher checks remediation paths before either
-the API or Git write. Both modes refuse outgoing `.github/` changes outside
-the original PR scope. Observe mode publishes and records other paths outside
-that scope for independent review, including after later rounds and rebases. The audit
-and publication records include any repository-paired artifacts admitted by
-the scope check. With [scope enforcement enabled](configuration.md),
-the original diff, cited finding paths and repository-paired artifacts
-establish the allowed set. A `remediation-scope-exceeded` refusal keeps the local
-candidate and lists the refused paths as follow-ups in the no-merge outcome. Ordinary Hammer records
+the API or Git write. Both modes refuse outgoing [protected CI and hook
+paths](configuration.md) outside the original PR scope. Observe mode publishes
+and records other paths for review and retains unadmitted paths across rounds
+and rebases. With enforcement enabled, the original reviewed PR diff, paths cited anywhere in
+the authoritative final review and repository-paired artifacts establish the
+allowed set. Obvious instructions to leave a path alone cancel its review
+citation. For tests and fixtures outside that set, Hammer accepts a regular
+file on the PR base named by a failed required CI check on the exact source
+or candidate commit. Earlier remediation edits can influence check output.
+Check output and failure annotations can name the path; whole Actions job logs
+and local validation commands or receipts cannot. A classic-protection HTTP 403
+falls back to available ruleset required contexts with a diagnostic. In enforced mode, other
+evidence collection failures produce `remediation-scope-unproven` and the
+retryable `publish-head-read-failed` outcome. Custody retains the candidate
+without recording a durable refusal. The API
+publisher rechecks scope before every mutation. The publication
+comment records the admitted paths and their reasons. A
+`remediation-scope-exceeded` refusal keeps the local candidate and lists the
+refused paths as follow-ups in the no-merge outcome. Ordinary Hammer records
 the existing world-fact outcome `validation-failed`, which carries no refunded
 re-drive. Finding evidence comes from the authoritative review on the
 applicable head. Dismissed reviews contribute no paths. If those changes belong in

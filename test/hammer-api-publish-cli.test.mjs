@@ -15,6 +15,7 @@ import { normalizeVerifiedCloserCommit } from '../src/head-closer-commit-suppres
 import { buildHamTerminalRemediationEvidenceFromGroundTruth } from '../src/ama/dispatch-closer.mjs';
 import { amaAuthoritativeReviewerLoginsForModel } from '../src/ama/reviewer-authority.mjs';
 import { hammerPublicationPath, withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
+import { readRequiredScopeEvidence } from '../src/remediation-scope-ci.mjs';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/hammer-api-publish.mjs', import.meta.url));
@@ -22,7 +23,8 @@ const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const beforeSha = 'a'.repeat(40), localSha = 'b'.repeat(40), publishedSha = 'c'.repeat(40);
 const networkClockFixture = join(repoRoot, 'test/fixtures/virtual-hammer-network-clock.mjs');
 
-function fixture(t, scenario, target = 'pr', { reviews = [], ancestry = 'ahead' } = {}) {
+function fixture(t, scenario, target = 'pr', { reviews = [], ancestry = 'ahead',
+  outsidePath = 'unrelated.txt', scopeCheck = null, onBase = Boolean(scopeCheck), failingCheckReads = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hammer-api-publish-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const callsFile = join(root, 'calls.json');
@@ -35,6 +37,10 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const command = ${JSON.stringify(command)};
 const scenario = ${JSON.stringify(scenario)};
 const target = ${JSON.stringify(target)};
+const outsidePath = ${JSON.stringify(outsidePath)};
+const scopeCheck = ${JSON.stringify(scopeCheck)};
+const onBase = ${JSON.stringify(onBase)};
+const failingCheckReads = ${JSON.stringify(failingCheckReads)};
 const callsFile = ${JSON.stringify(callsFile)};
 const args = process.argv.slice(2);
 if (args[0] === '--no-replace-objects') args.shift();
@@ -61,9 +67,20 @@ if (key === target) {
 }
 if (command === 'gh') {
   if (key === 'pr') process.stdout.write(JSON.stringify({ head: { ref: 'worker', sha: before },
-    base: { sha: '0'.repeat(40), ...(scenario === 'scope-base' ? { ref: 'main' } : {}) } }));
+    base: { sha: '0'.repeat(40), ...(scenario === 'scope-base' || scopeCheck ? { ref: 'main' } : {}) } }));
   else if (args.at(-1)?.includes('/reviews?')) process.stdout.write(JSON.stringify([${JSON.stringify(reviews)}]));
   else if (args.at(-1)?.includes('/compare/')) process.stdout.write(JSON.stringify({ status: ${JSON.stringify(ancestry)} }));
+  else if (scopeCheck && args.at(-1)?.includes('/rules/branches/')) process.stdout.write(JSON.stringify([[]]));
+  else if (scopeCheck && args.at(-1)?.endsWith('/protection/required_status_checks')) {
+    process.stdout.write(JSON.stringify({ checks: [{ context: 'Required tests', app_id: 12 }] }));
+  }
+  else if (scopeCheck && args.at(-1)?.includes('/check-runs?')) {
+    if (calls.filter(call => call.args.at(-1) === args.at(-1)).length <= failingCheckReads) {
+      fail('TLS handshake timeout');
+    }
+    const rows = args.at(-1).includes(before) ? [scopeCheck] : [];
+    process.stdout.write(JSON.stringify([{ total_count: rows.length, check_runs: rows }]));
+  }
   else if (key === 'source') process.stdout.write(JSON.stringify({ commit: { sha: scenario === 'head-race' ? 'd'.repeat(40) : before } }));
   else if (key === 'mutation') process.stdout.write(JSON.stringify({ data: { createCommitOnBranch: { commit: { oid: published } } } }));
   else if (key === 'verification') process.stdout.write(JSON.stringify({ commit: { tree: { sha: 'tree' } } }));
@@ -77,16 +94,20 @@ if (command === 'gh') {
   if (key === 'status' || key === 'check-ref-format' || key.startsWith('fetch-') || key === 'reset') process.exit(0);
   if (key === 'ls-remote') { process.stdout.write('0'.repeat(40) + '\\trefs/heads/main\\n'); process.exit(0); }
   if (key === 'ls-tree') {
+    if (args.at(-1) === ':(literal)' + outsidePath) {
+      if (onBase) process.stdout.write('100644 blob old\\t' + outsidePath);
+      process.exit(0);
+    }
     process.stdout.write((scenario === 'executable' ? '100755' : '100644') + ' blob ' + (args[2] === local ? 'new' : 'old') + '\\tfile\\0');
     if (scenario === 'out-of-scope' && args[2] === local && args[1] === '-rz') {
-      process.stdout.write('100644 blob new\\tunrelated.txt\\0');
+      process.stdout.write('100644 blob new\\t' + outsidePath + '\\0');
     }
   }
   else if (key === 'cat-file') process.stdout.write('a');
   else if (key === 'rev-parse') process.stdout.write(args.includes('--is-shallow-repository') ? 'false\\n' : args.at(-1).endsWith('^{tree}') ? 'tree\\n' : local + '\\n');
   else if (key === 'diff' || (key === 'log' && args.includes('--name-only'))) {
     process.stdout.write('file\\0');
-    if (scenario === 'out-of-scope' && args.includes(local)) process.stdout.write('unrelated.txt\\0');
+    if (scenario === 'out-of-scope' && args.includes(local)) process.stdout.write(outsidePath + '\\0');
     if (scenario === 'workflow-out-of-scope' && args.includes(local)) process.stdout.write('.github/workflows/ci.yml\\0');
   }
   else if (key === 'log') process.stdout.write('HAM\\ntrailers\\n');
@@ -147,7 +168,6 @@ test('hammer observes scope on the published API commit rather than the local ca
   assert.equal(result.route, 'published');
   assert.deepEqual(result.scopeObservation, { event: 'remediation-scope-observed', repo: 'fixture/repo',
     prNumber: 1, headSha: publishedSha, outsideDiff: ['unrelated.txt'], admissions: [], originalPaths: ['file'] });
-  const { hammerPublicationPath } = await import('../src/ama/hammer-publication-ownership.mjs');
   const sidecar = JSON.parse(readFileSync(hammerPublicationPath(f.root, { repo: 'fixture/repo', prNumber: 1 }), 'utf8'));
   assert.deepEqual(sidecar.scopeObservation, result.scopeObservation);
 });
@@ -175,11 +195,79 @@ test('same-run Hammer publication clears the previous head scope observation bef
   assert.equal(record.scopeObservation, undefined);
 });
 
+test('Hammer refuses worker-forged local scope receipts on both source and candidate', async t => {
+  const outsidePath = 'tests/sample.test.mjs';
+  const f = fixture(t, 'out-of-scope', 'pr', { outsidePath });
+  f.enforce();
+  for (const head of [beforeSha, localSha]) {
+    writeFileSync(join(f.root, `remediation-scope-validation-${head}.json`), JSON.stringify({ head, admissions: [
+      { path: outsidePath, source: 'local', check: 'Focused suite', via: 'command' },
+    ] }));
+    const result = await f.run({ HAM_RUN_DIR: f.root });
+    assert.equal(result.code, 'remediation-scope-exceeded');
+    assert.deepEqual(result.followUps, [outsidePath]);
+    assert.equal(f.calls().some(call => call.key === 'mutation'), false);
+  }
+});
+
+test('Hammer binds required failing CI evidence to the exact source head and only admits tests', async t => {
+  const testPath = 'tests/sample.test.mjs';
+  const sourcePath = 'src/sample.mjs';
+  const check = { id: 7, name: 'Required tests', status: 'completed', conclusion: 'failure', head_sha: beforeSha,
+    app: { id: 12 }, output: { summary: `Failures in ${testPath} and ${sourcePath}` } };
+  for (const [outsidePath, scopeCheck, admitted, onBase] of [
+    [testPath, check, true],
+    [testPath, check, false, false],
+    [testPath, { ...check, head_sha: 'e'.repeat(40) }, false],
+    [testPath, { ...check, name: 'Optional tests' }, false],
+    [testPath, { ...check, conclusion: 'success' }, false],
+    [testPath, { ...check, app: { id: 13 } }, false],
+    [testPath, { ...check, output: { summary: `Failures in ${sourcePath}` } }, false],
+    [sourcePath, check, false],
+  ]) {
+    const f = fixture(t, 'out-of-scope', 'pr', { outsidePath, scopeCheck, onBase });
+    f.enforce();
+    const result = await f.run();
+    if (admitted) {
+      assert.equal(result.route, 'published', JSON.stringify(result));
+      assert.deepEqual(result.scopeAdmissions, [{ path: outsidePath, source: 'ci', check: 'Required tests', via: 'output' }]);
+    } else {
+      assert.equal(result.code, 'remediation-scope-exceeded');
+      assert.deepEqual(result.followUps, [outsidePath]);
+      assert.equal(f.calls().some(call => call.key === 'mutation'), false);
+    }
+  }
+});
+
+test('Hammer retries required CI reads and defers publication if they stay unavailable', async t => {
+  const outsidePath = 'tests/sample.test.mjs';
+  const scopeCheck = { id: 7, name: 'Required tests', status: 'completed', conclusion: 'failure',
+    head_sha: beforeSha, app: { id: 12 }, output: { summary: `Failure in ${outsidePath}` } };
+  for (const failingCheckReads of [1, 3]) {
+    const f = fixture(t, 'out-of-scope', 'pr', { outsidePath, scopeCheck, failingCheckReads });
+    f.enforce();
+    const result = await f.run();
+    assert.equal(f.calls().filter(call => call.args.at(-1)?.includes('/check-runs?')).length,
+      failingCheckReads === 1 ? 2 : 3);
+    if (failingCheckReads === 1) {
+      assert.equal(result.route, 'published', JSON.stringify(result));
+    } else {
+      assert.equal(result.route, 'refused');
+      assert.equal(result.phaseOutcome, 'publish-head-read-failed');
+      assert.equal(result.code, 'remediation-scope-unproven');
+      assert.equal(result.followUps, undefined);
+      assert.equal(f.calls().some(call => call.input), false);
+    }
+  }
+});
+
 test('Hammer scope resolves the base SHA and fetches without changing scratch fetch state', async t => {
   const f = fixture(t, 'scope-base');
   assert.equal((await f.run()).route, 'published');
   const calls = f.calls();
   assert.ok(calls.some(call => call.key === 'ls-remote' && call.args.at(-1) === 'refs/heads/main'));
+  assert.equal(calls.filter(call => call.key === 'ls-remote').length,
+    calls.filter(call => call.input).length, 'recheck scope before each API mutation');
   const fetch = calls.find(call => call.args[0] === 'fetch' && call.args.at(-1) === '0'.repeat(40));
   assert.ok(fetch, 'the resolved base SHA must be fetched');
   assert.ok(fetch.args.includes('--no-write-fetch-head'));
@@ -621,3 +709,47 @@ source "$1"
     assert.equal(calls.some(args => args[1] === 'graphql' && args.includes('--input')), apiRoute);
   });
 }
+
+test('required CI scope uses failure output or annotations and never whole job logs', async () => {
+  const path = 'tests/anything.test.mjs';
+  const head = beforeSha;
+  const check = { id: 7, name: 'Required tests', head_sha: head, status: 'completed', conclusion: 'failure',
+    app: { id: 12, slug: 'github-actions' },
+    details_url: 'https://github.com/fixture/repo/actions/runs/20/job/30', output: {} };
+  const evidence = async (output, annotations = [], status = 404, rules = []) => {
+    let logReads = 0;
+    const result = await readRequiredScopeEvidence({ repo: 'fixture/repo', baseRef: 'main', heads: [head], paths: [path],
+      read: async () => {
+        if (status === 200) return { checks: [{ context: 'Required tests', app_id: 12 }] };
+        if (status instanceof Error) throw status;
+        throw new Error(`HTTP ${status}`);
+      },
+      pages: async endpoint => {
+        if (endpoint.includes('/rules/')) return rules;
+        if (endpoint.endsWith('/annotations')) return annotations;
+        return [{ ...check, output }];
+      },
+      readText: async () => { logReads++; return `Passing ${path}\n##[group]Run npm test -- ${path}\nnot ok 1 unrelated`; },
+    });
+    assert.equal(logReads, 0);
+    return result;
+  };
+  assert.deepEqual(await evidence({}, [], 200), []);
+  assert.deepEqual(await evidence({ summary: `Failure in ${path}` }, [], 200),
+    [{ path, source: 'ci', check: 'Required tests', via: 'output' }]);
+  assert.deepEqual(await evidence({ annotations_count: 2 }, [
+    { annotation_level: 'notice', path }, { annotation_level: 'failure', path: 'tests/failing.test.mjs' },
+  ], 200), []);
+  const rules = [{ type: 'required_status_checks', parameters: {
+    required_status_checks: [{ context: 'Required tests', integration_id: 12 }],
+  } }];
+  assert.deepEqual(await evidence({ annotations_count: 1 }, [{ annotation_level: 'failure', path }], 403, rules),
+    [{ path, source: 'ci', check: 'Required tests', via: 'failure location' }]);
+  assert.deepEqual(await evidence({ summary: `Failure in ${path}` }, [], 404, rules),
+    [{ path, source: 'ci', check: 'Required tests', via: 'output' }]);
+  await assert.rejects(evidence({ summary: `Failure in ${path}` }, [], 403), /HTTP 403/u);
+  const rateLimited = Object.assign(new Error('secondary rate limit'),
+    { stderr: 'gh: You have exceeded a secondary rate limit. (HTTP 403)' });
+  await assert.rejects(evidence({ summary: `Failure in ${path}` }, [], rateLimited, rules), rateLimited);
+  await assert.rejects(evidence({ summary: `Failure in ${path}` }, [], 500, rules), /HTTP 500/u);
+});

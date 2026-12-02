@@ -35,7 +35,7 @@ function fixture(t, changedPaths, baseFiles = {}) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const work = join(root, 'work');
   mkdirSync(work);
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  const env = { ...process.env, ADVERSARIAL_REVIEW_STATE_DIR: join(root, 'state'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
     GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
   const git = (...args) => execFileSync('git', args,
@@ -70,6 +70,7 @@ if (process.env.ARFINALCHECK_FAIL === ${JSON.stringify(path)}) throw Error('synt
   git('add', 'docs/fix.md'); git('commit', '-m', 'Final remediation');
   const calls = [];
   const publish = { workspaceDir: work, repo: 'fixture/repo', baseBranch: 'main', branch: 'topic', previousHead, env, pushCommand: 'git',
+    ownerTokens: { routedOwner: () => null },
     // Evidence for this fixture suite's deliberate out-of-diff edits.
     readFindingPaths: () => ['docs/fix.md', 'package.json', 'src/finalization/moved.mjs', 'src/moved.mjs',
       'src', 'node_modules', 'test/run-tests.mjs', latency, 'test/helpers'],
@@ -88,6 +89,7 @@ function realRunnerFixture(t, fail) {
   const f = fixture(t, ['migrations/additive.sql']);
   // A nested CLI must start outside the parent node:test worker context.
   delete f.publish.env.NODE_TEST_CONTEXT;
+  f.git('checkout', '-b', 'runner-fixture-author', f.publish.previousHead);
   const repoRoot = fileURLToPath(new URL('../', import.meta.url));
   f.write('test/run-tests.mjs', readFileSync(join(repoRoot, 'test/run-tests.mjs'), 'utf8'));
   mkdirSync(join(f.work, 'test/adapters'));
@@ -108,7 +110,12 @@ test('production runner sandbox and selected fixture', () => {
 });
 `);
   f.git('add', 'test', 'src', 'node_modules');
-  f.git('commit', '-m', 'Use production test runner');
+  f.git('commit', '-m', 'Author uses the production test runner');
+  f.publish.previousHead = f.git('rev-parse', 'HEAD');
+  f.git('push', 'origin', 'HEAD:refs/heads/topic');
+  f.write('docs/fix.md', 'remediation\n');
+  f.git('add', 'docs/fix.md');
+  f.git('commit', '-m', 'Final remediation');
   const execute = f.publish.execFileImpl;
   f.publish.execFileImpl = async (command, args, options) => {
     const result = await execute(command, args, options);
@@ -213,9 +220,9 @@ test('uncommitted manifest edits cannot disable selected fixtures', async t => {
 });
 
 test('other repositories retain their validation policy even with matching paths', async t => {
-  const f = fixture(t, ['migrations/additive.sql']);
-  f.write('package.json', '{"name":"another-repository","type":"module"}');
-  f.git('add', 'package.json'); f.git('commit', '-m', 'Different repository');
+  const f = fixture(t, ['migrations/additive.sql'], {
+    'package.json': '{"name":"another-repository","type":"module"}',
+  });
   await publishRemediation(f.publish);
   assert.deepEqual(f.ran(), []);
   assert.equal(f.calls.some(call => call.command === process.execPath), false);

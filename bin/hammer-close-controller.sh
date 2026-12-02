@@ -195,6 +195,13 @@ if [ "${HAM_CLOSE_PLAN##*/}" = custody-redrive.json ]; then
     <<< "$ham_custody_pushed" >/dev/null || ham_close_finish 75 publish-head-read-failed
   export POST_REMEDIATION_SHA="$ham_custody_head"
   "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-progress.mjs" remediation-pushed "$ham_custody_head" || true
+  ham_custody_admissions=$(jq -c '.scopeAdmissions // []' <<< "$ham_custody_pushed")
+  if [ "$ham_custody_admissions" != '[]' ]; then
+    "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-helper-step.mjs" mutation scope-disclosure 90 540 \
+      "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-pushed-attestation.mjs" \
+      "$HAM_REPO" "$HAM_PR_NUMBER" "$ham_custody_previous" "$ham_custody_head" "$ham_custody_admissions" --scope-only \
+      || echo "HAM remediation scope comment delivery unconfirmed" >&2
+  fi
   HAM_CLOSE_STAGE=custody-review-handoff
   # Completion retries a stale PR read. If it cannot confirm the candidate,
   # the watcher can reconcile custody once it observes that exact head.

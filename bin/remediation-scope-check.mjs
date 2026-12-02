@@ -15,7 +15,7 @@ async function checkCandidate() {
   if (![base, originalHead, candidate].every(sha => /^[a-f0-9]{40}$/u.test(sha))) {
     throw Object.assign(new Error(), { code: 'invalid-commit-identity' });
   }
-  const observation = await validateRemediationScope({
+  const scope = await validateRemediationScope({
     base, originalHead, candidate,
     git: localGit,
     enforce: remediationScopeEnforced(),
@@ -36,7 +36,11 @@ async function checkCandidate() {
       return applicable ? latestReviewerFindingPaths(normalized, applicable.commit_id) : [];
     },
   });
-  if (observation?.outsideDiff.length) process.stdout.write(`${JSON.stringify(observation)}\n`);
+  if (Array.isArray(scope)) {
+    if (scope.length) process.stdout.write(`${JSON.stringify({ scopeAdmissions: scope })}\n`);
+  } else if (scope?.outsideDiff.length) {
+    process.stdout.write(`${JSON.stringify(scope)}\n`);
+  }
 }
 
 try {

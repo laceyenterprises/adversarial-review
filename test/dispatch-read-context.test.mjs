@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { resolveHqRoot } from '../src/hq-root.mjs';
 
 const client = new URL('../src/dispatch-read-client.mjs', import.meta.url).href;
 const files = new URL('../src/dispatch-files-client.mjs', import.meta.url).href;
@@ -13,7 +14,7 @@ const files = new URL('../src/dispatch-files-client.mjs', import.meta.url).href;
 async function freshProcess(env, script) {
   const childEnv = { ...process.env };
   for (const key of Object.keys(childEnv)) {
-    if (/^(APP_CONTRACT_|HCP_|HQ_LAUNCH_REQUEST_ID$|ADVERSARIAL_(DISPATCH_READS|WORKER_OBSERVATIONS)_ENABLED$)/.test(key)) delete childEnv[key];
+    if (/^(APP_CONTRACT_|HCP_|HQ_ROOT$|AGENT_OS_HQ_ROOT$|HQ_LAUNCH_REQUEST_ID$|ADVERSARIAL_(DISPATCH_READS|WORKER_OBSERVATIONS)_ENABLED$)/.test(key)) delete childEnv[key];
   }
   // Cold registration is independent of the host CPU sampler. Keep the child
   // deterministic even where process-table access is restricted.
@@ -84,6 +85,100 @@ test('a missing existing bootstrap credential yields a fixed named failure in a 
   `);
   assert.equal(code, 1);
   assert.deepEqual(result, { ok: false, reason: 'dispatch-context-unavailable', detail: 'bootstrap-credential-missing' });
+});
+
+test('dispatch registration resolves the HQ root with caller and app-specific overrides', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dispatch-context-roots-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { dispatchReadTransport, prepareDispatchReadContext } = await import(client);
+  t.after(() => prepareDispatchReadContext({ signal: AbortSignal.abort() }));
+  const roots = [];
+  t.mock.method(dispatchReadTransport, 'sdk', () => ({
+    connect: async config => {
+      roots.push(config.hq_root);
+      return { sessionToken: 'fixture-session' };
+    },
+  }));
+  const env = { AGENT_OS_HQ_ROOT: root };
+  const appRoot = join(root, 'app');
+  const callerRoot = join(root, 'caller');
+  const appEnv = { ...env, APP_CONTRACT_HQ_ROOT: appRoot };
+  appEnv.HQ_ROOT = join(root, 'hq');
+  assert.deepEqual(await prepareDispatchReadContext({ env }), { ok: true });
+  assert.deepEqual(await prepareDispatchReadContext({ env: appEnv }), { ok: true });
+  assert.deepEqual(await prepareDispatchReadContext({
+    env: appEnv, connectOptions: { hq_root: callerRoot },
+  }), { ok: true });
+  assert.deepEqual(roots, [resolveHqRoot(env), appRoot, callerRoot]);
+});
+
+test('rootless caller environments use the SDK process fallback before the home default', async () => {
+  const { code, result } = await freshProcess({}, `
+    const { dispatchReadTransport, prepareDispatchReadContext } = await import(${JSON.stringify(client)});
+    const { join } = await import('node:path');
+    const { homedir } = await import('node:os');
+    const roots = [];
+    dispatchReadTransport.sdk = () => ({
+      connect: async config => {
+        roots.push(config.hq_root);
+        return { sessionToken: 'fixture-session' };
+      },
+    });
+    await prepareDispatchReadContext({ env: {} });
+    process.env.HQ_ROOT = join(homedir(), 'fixture-process-hq');
+    await prepareDispatchReadContext({ env: {} });
+    const callerRoot = join(homedir(), 'fixture-caller-hq');
+    await prepareDispatchReadContext({ env: { HQ_ROOT: callerRoot } });
+    console.log(JSON.stringify({ roots, expected: [
+      join(homedir(), 'agent-os-hq'), process.env.HQ_ROOT, callerRoot,
+    ] }));
+  `);
+  assert.equal(code, 0);
+  assert.deepEqual(result.roots, result.expected);
+});
+
+test('an explicit HQ root selects the matching session and partitions host identity', async t => {
+  const { dispatchReadTransport, prepareDispatchReadContext } = await import(client);
+  const { readHostIdentitySync } = await import(files);
+  t.after(() => prepareDispatchReadContext({ signal: AbortSignal.abort() }));
+  t.mock.method(dispatchReadTransport, 'sdk', () => ({
+    connect: async config => ({ sessionToken: config.hq_root }),
+    readWorkerObservationsSync: (_selector, config) => {
+      assert.equal(config.session_token, config.hq_root);
+      return { schema_version: 1, status: 'found', ownerUser: config.hq_root };
+    },
+  }));
+  const env = { APP_CONTRACT_HQ_ROOT: '/fixture-app-hq' };
+  const explicit = { env, hqRoot: '/fixture-explicit-hq' };
+  assert.deepEqual(await prepareDispatchReadContext(explicit), { ok: true });
+  assert.deepEqual(readHostIdentitySync(explicit), { ownerUser: explicit.hqRoot });
+  assert.deepEqual(await prepareDispatchReadContext({ env }), { ok: true });
+  assert.deepEqual(readHostIdentitySync({ env }), { ownerUser: env.APP_CONTRACT_HQ_ROOT });
+});
+
+test('the SDK uses the fallback bootstrap bearer to register without HQ_ROOT', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dispatch-context-fallback-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'apps/bootstrap'), { recursive: true });
+  writeFileSync(join(root, 'apps/bootstrap/adversarial-review.bearer'), 'fixture-bootstrap');
+  const { code, result } = await freshProcess({ AGENT_OS_HQ_ROOT: root }, `
+    const { prepareDispatchReadContext } = await import(${JSON.stringify(client)});
+    const requests = [];
+    globalThis.fetch = async (url, options) => {
+      requests.push([url, options.method, options.headers.Authorization, JSON.parse(options.body).app_id]);
+      return new Response(JSON.stringify({ session_token: 'fixture-session' }));
+    };
+    const ready = await prepareDispatchReadContext({
+      env: { AGENT_OS_HQ_ROOT: process.env.AGENT_OS_HQ_ROOT },
+      connectOptions: { endpoint_url: 'https://fixture.invalid' },
+    });
+    console.log(JSON.stringify({ ready, requests }));
+  `);
+  assert.equal(code, 0);
+  assert.deepEqual(result, {
+    ready: { ok: true },
+    requests: [['https://fixture.invalid/v1/register', 'POST', 'Bearer fixture-bootstrap', 'adversarial-review']],
+  });
 });
 
 test('synchronous launch reads only borrow the session for the same connection', async t => {

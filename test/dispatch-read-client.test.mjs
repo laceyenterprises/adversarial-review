@@ -259,7 +259,7 @@ test('an actual SDK 0.4.0 deployment loads the dispatch module and fails unavail
   const sdkDir = join(root, 'node_modules/@agent-os/app-sdk');
   mkdirSync(sdkDir, { recursive: true });
   mkdirSync(join(root, 'src'));
-  for (const name of ['dispatch-read-client', 'app-sdk-loader', 'app-contract-retry', 'watcher-latency']) {
+  for (const name of ['dispatch-read-client', 'app-sdk-loader', 'app-contract-retry', 'watcher-latency', 'hq-root']) {
     copyFileSync(new URL(`../src/${name}.mjs`, import.meta.url), join(root, `src/${name}.mjs`));
   }
   symlinkSync(fileURLToPath(new URL('../src/load-aware-timeout.mjs', import.meta.url)),
@@ -277,7 +277,7 @@ test('an actual SDK 0.4.0 deployment loads the dispatch module and fails unavail
   `], { cwd: root, timeout: 5000 });
 });
 
-// Negative mutations of the LAC-2120 additive producer envelope. These are
+// Negative mutations of the additive producer envelope. These are
 // synthetic corruption tests; end-to-end captures come from the producer suite.
 function authorizedAbsence(selector) {
   return { ...absent, scope_complete: true, absence_proof: {

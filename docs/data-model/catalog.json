@@ -2626,6 +2626,34 @@
         "decision.json redrive.surfaceAfterAttempts, surfacedByCap, surfacedAt and surfacedReservationId: matching source evidence at creation; decisions remain write-once without evidence backfills"
       ],
       "semantics": "Both schema-version-1 records match the hold identity exactly, including lowercase repo and numeric prNumber. The watcher creates an exact-attempt decision for unsafe custody or overdue CI-eligible release. An overdue saved discard gets a deduplicated notice. HQ projects settlement from the hold resolution."
+    },
+    {
+      "id": "hammer-remediation-scope-evidence",
+      "title": "Hammer remediation scope evidence",
+      "path": "docs/data-model/hammer-controllers.md",
+      "store": "<HAM_RUN_DIR>/remediation-scope-published-<head>.json",
+      "schemaSurface": "src/ama/hammer-scope-evidence.mjs",
+      "owner": "Hammer publisher",
+      "optionalFields": [
+        "head: exact published commit",
+        "admissions: repository paths, evidence sources, and check names and citation types when applicable"
+      ],
+      "compatibility": "Legacy worker-written validation scope receipts are ignored and no longer produced. Runs without admissions need no disclosure file."
+    },
+    {
+      "id": "follow-up-remediation-scope-admissions",
+      "title": "Follow-up remediation scope admissions",
+      "path": "docs/data-model/follow-up-jobs.md",
+      "store": "<remediation reply path>.scope-admissions.json",
+      "schemaSurface": "bin/remediation-publish.mjs",
+      "relatedSchemaSurfaces": [
+        "src/remediation-scope.mjs"
+      ],
+      "owner": "Follow-up remediation publisher",
+      "optionalFields": [
+        "scopeAdmissions: admitted paths and reasons on the observed published head"
+      ],
+      "compatibility": "The worker-writable sidecar is only a notification; daemon recomputes disclosure from published paths, captured review and required CI. Older publications need no sidecar."
     }
   ]
 }

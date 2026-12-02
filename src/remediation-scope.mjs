@@ -1,8 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from './kernel/review-findings.mjs';
 import { amaReviewerFamilyForLogin } from './ama/reviewer-authority.mjs';
+import { execGhWithRetry } from './gh-cli.mjs';
+import { withGitHubBudgetScope } from './rate-limit-throttle.mjs';
+import { readRequiredScopeEvidence, scopeEvidencePages } from './remediation-scope-ci.mjs';
+import { isScopeTestPath, normalizeScopePath as normalize, plausibleScopePath as plausibleProsePath,
+  safeScopePath, scopePathTokens } from './remediation-scope-paths.mjs';
 
 export const REMEDIATION_SCOPE_EXCEEDED = 'remediation-scope-exceeded';
 export const REMEDIATION_SCOPE_UNPROVEN = 'remediation-scope-unproven';
@@ -30,13 +35,13 @@ const scopeUnproven = (reason, cause) => Object.assign(new Error(reason, { cause
 
 const paths = output => output.split('\0').filter(Boolean);
 const diff = (git, before, after) => git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', before, after]);
+const checkAdmission = item => typeof item?.path === 'string' && isScopeTestPath(item.path)
+  && item.source === 'ci' && typeof item.check === 'string' && item.check.trim()
+  && ['output', 'failure location'].includes(item.via);
 
 export function findingNamedPaths(body) {
   const findings = [...(parseBlockingFindingsSection(body) ?? []), ...(parseNonBlockingFindingsSection(body) ?? [])];
-  const normalize = path => path.trim().replace(/:\d+(?:[-–]\d+)?$/u, '').replace(/^\.\//u, '');
-  const plausibleProsePath = path => /^[\w.@+-]+(?:\/[\w.@+-]+)+$/u.test(path)
-    || /^[\w.+-]+\.(?:[cm]?[jt]sx?|py|rb|rs|go|java|kt|swift|c|cc|cpp|h|hpp|sh|bash|fish|ps1|sql|vue|svelte|css|scss|html|svg|md|mdx|rst|txt|jsonc?|ya?ml|toml|ini|xml|csv|lock)$/iu.test(path);
-  return findings.flatMap(({ file, problem, recommendedFix }) => {
+  const structured = findings.flatMap(({ file, problem, recommendedFix }) => {
     const explicit = [...String(file ?? '').matchAll(/`([^`\r\n]+)`|([^`,;\r\n]+)/gu)]
       .flatMap(([, quoted, unquoted]) => quoted !== undefined ? [normalize(quoted)]
         : unquoted.split(/\s+and\s+/iu).map(normalize).filter(plausibleProsePath));
@@ -45,9 +50,17 @@ export function findingNamedPaths(body) {
     // The shipped spec-drift template names the governing doc without backticks.
     const specDrift = [...String(problem ?? '').matchAll(/Contract changed without spec update\. The diff modifies .+? in \S+, but (\S+) was not touched\./gu)]
       .map(([, token]) => normalize(token)).filter(plausibleProsePath);
-    return [...explicit, ...proposed, ...specDrift].filter(path => path && !/^\.github\//iu.test(path)
-      && !/[\r\n\0]/u.test(path) && path.split('/').every(part => !['', '.', '..'].includes(part)));
+    return [...explicit, ...proposed, ...specDrift].filter(safeScopePath);
   });
+  const prose = scopePathTokens(body).map(normalize).filter(plausibleProsePath);
+  const excluded = new Set();
+  const sentences = String(body ?? '').split(/[.!?](?=\s|$)|[;\r\n]/u);
+  for (const sentence of sentences) {
+    const instruction = /\b(?:do not|don['’]t|must not|never)\s+(?:modify|edit|change|touch|update|remove|delete|rename)\b(.*)|\bleave\b(.+?)\bunchanged\b/iu.exec(sentence);
+    if (!instruction) continue;
+    for (const path of scopePathTokens(instruction[1] ?? instruction[2]).map(normalize)) excluded.add(path);
+  }
+  return [...new Set([...structured, ...prose])].filter(path => !excluded.has(path));
 }
 
 // REST and GraphQL both provide reviews in submission order. A dismissal
@@ -148,8 +161,8 @@ async function generatedSiblingEvidence(path, { changed, inScope, regular, base,
 }
 
 export async function validateRemediationScope({ git, base, originalHead, previous = originalHead, candidate,
-  originalPaths, candidatePaths, previouslyObservedPaths = [], readFindingPaths = () => [], enforce = true }) {
-  if (previous === candidate && enforce) return;
+  originalPaths, candidatePaths, previouslyObservedPaths = [], readFindingPaths = () => [], readFailedChecks = () => [], enforce = true }) {
+  if (previous === candidate && enforce) return [];
   const bases = new Map();
   const baseAt = head => {
     if (!bases.has(head)) bases.set(head, Promise.resolve(git(['merge-base', base, head])).then(output => output.trim()));
@@ -193,7 +206,7 @@ export async function validateRemediationScope({ git, base, originalHead, previo
   const carriedPaths = enforce ? [...observed].filter(path => candidatePrPaths.has(path)) : [];
   const scopePaths = new Set([...changed, ...carriedPaths]);
   const outsideDiff = [...scopePaths].filter(path => !allowed.has(path)).sort();
-  if (!outsideDiff.length) return enforce ? undefined : observation;
+  if (!outsideDiff.length) return enforce ? [] : observation;
   const refuse = followUps => Object.assign(
     new Error(`Out-of-scope remediation paths: ${followUps.map(path => JSON.stringify(path)).join(', ')}`),
     { code: REMEDIATION_SCOPE_EXCEEDED, followUps });
@@ -278,6 +291,7 @@ export async function validateRemediationScope({ git, base, originalHead, previo
     return outsideDiff.filter(path => !inScope(path) && !prBackedAdmissions.has(path));
   };
   let followUps = await admitCompanions();
+  const scopeAdmissions = [];
   if (followUps.length) {
     let findingPaths;
     try { findingPaths = await readFindingPaths(); }
@@ -286,15 +300,113 @@ export async function validateRemediationScope({ git, base, originalHead, previo
       console.warn(`${REMEDIATION_SCOPE_OBSERVED}: reviewer finding evidence unavailable`);
       findingPaths = [];
     }
-    for (const path of findingPaths) allowed.add(path);
+    const reviewPaths = new Set(findingPaths.filter(safeScopePath));
+    for (const path of followUps.filter(candidatePath => reviewPaths.has(candidatePath))) {
+      scopeAdmissions.push({ path, source: 'review' });
+    }
+    for (const path of reviewPaths) allowed.add(path);
     followUps = await admitCompanions();
   }
+  const testPaths = followUps.filter(isScopeTestPath);
+  const existingTests = [];
+  for (const path of testPaths) {
+    if (/^100(?:644|755) blob /u.test(await tree(base, path))) existingTests.push(path);
+  }
+  if (existingTests.length) {
+    let evidence;
+    try { evidence = (await readFailedChecks(existingTests)).filter(checkAdmission); }
+    catch (error) {
+      if (enforce) throw scopeUnproven('Required CI evidence unavailable for remediation scope', error);
+      console.warn(`${REMEDIATION_SCOPE_OBSERVED}: required CI evidence unavailable`);
+      evidence = [];
+    }
+    for (const path of existingTests) {
+      const match = evidence.find(item => item.path === path);
+      if (!match) continue;
+      allowed.add(path);
+      scopeAdmissions.push(match);
+    }
+  }
+  followUps = await admitCompanions();
   if (enforce && (followUps.length || protectedPaths.length)) {
     throw refuse([...new Set([...followUps, ...protectedPaths])].sort());
   }
   const companionAdmissions = [...admissions.values(), ...prBackedAdmissions.values()];
-  if (!enforce) return { ...observation, outsideDiff, admissions: companionAdmissions };
+  scopeAdmissions.sort((a, b) => a.path.localeCompare(b.path));
+  if (!enforce) return { ...observation, outsideDiff, ...(scopeAdmissions.length && { scopeAdmissions }),
+    admissions: [...companionAdmissions, ...scopeAdmissions] };
   if (companionAdmissions.length) {
     console.error(JSON.stringify({ event: 'remediation-scope-companions', admissions: companionAdmissions }));
+  }
+  return scopeAdmissions;
+}
+
+export function formatScopeAdmissions(admissions = []) {
+  if (!Array.isArray(admissions)) return [];
+  const escape = value => value.replace(/[\\`*_{}[\]()#+!<>@|]/gu, '\\$&').replace(/\s+/gu, ' ');
+  return admissions.filter(item => item?.source === 'review'
+    ? typeof item.path === 'string' && safeScopePath(item.path) : checkAdmission(item))
+    .map(({ path, source, check, via }) => {
+      const reason = source === 'review' ? 'cited in the final review'
+        : `required CI check ${escape(check)} named it in its ${via}`;
+      return `- ${escape(path)} — ${reason}`;
+    });
+}
+
+// The worker-owned sidecar is only a notification. Recompute every public
+// claim from the captured review and exact published GitHub objects.
+export async function readScopeDisclosure(replyPath, job, headSha, { call: suppliedCall } = {}) {
+  if (!replyPath || !/^[a-f0-9]{40}$/iu.test(headSha ?? '')
+    || !/^[a-f0-9]{40}$/iu.test(job.revisionRef ?? '')) return [];
+  let fd;
+  try {
+    fd = openSync(`${replyPath}.scope-admissions.json`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return [];
+    const evidence = JSON.parse(readFileSync(fd, 'utf8'));
+    if (evidence.jobId !== job.jobId || evidence.repo !== job.repo || evidence.prNumber !== Number(job.prNumber)
+      || typeof evidence.previousHead !== 'string' || evidence.previousHead.toLowerCase() !== job.revisionRef.toLowerCase()
+      || typeof evidence.headSha !== 'string' || evidence.headSha.toLowerCase() !== headSha.toLowerCase()) return [];
+  } catch { return []; }
+  finally { if (fd !== undefined) closeSync(fd); }
+  const signal = AbortSignal.timeout(15_000);
+  const call = suppliedCall ?? (async args => (await execGhWithRetry({ args, signal, retries: 0,
+    timeoutMs: 8_000 })).stdout);
+  const read = async path => JSON.parse(await call(['api', path]));
+  const previous = job.revisionRef.toLowerCase();
+  const published = headSha.toLowerCase();
+  try {
+    return await withGitHubBudgetScope({ urgent: false }, async () => {
+      const pr = await read(`repos/${job.repo}/pulls/${job.prNumber}`);
+      if (pr.head?.sha !== published || !/^[a-f0-9]{40}$/u.test(pr.base?.sha ?? '') || !pr.base?.ref) return [];
+      const comparePaths = async (from, to) => {
+        const comparison = await read(`repos/${job.repo}/compare/${from}...${to}`);
+        // Both endpoints are immutable SHAs. GitHub caps the file inventory
+        // independently of the commit list, which can also be truncated.
+        if (comparison.base_commit?.sha !== from || !/^[a-f0-9]{40}$/u.test(comparison.merge_base_commit?.sha ?? '')
+          || !Array.isArray(comparison.files) || comparison.files.length >= 300
+          || comparison.files.some(file => typeof file.filename !== 'string')) throw new Error('incomplete scope comparison');
+        return comparison.files.map(file => file.filename);
+      };
+      const original = new Set(await comparePaths(pr.base.sha, previous));
+      const changed = (await comparePaths(previous, published)).filter(path => !original.has(path) && safeScopePath(path));
+      const cited = new Set(findingNamedPaths(job.reviewBody));
+      const admissions = changed.filter(path => cited.has(path)).map(path => ({ path, source: 'review' }));
+      const tests = changed.filter(path => !cited.has(path) && isScopeTestPath(path));
+      if (tests.length) {
+        const contents = await read(`repos/${job.repo}/git/trees/${pr.base.sha}?recursive=1`);
+        if (contents.truncated !== false || !Array.isArray(contents.tree)) throw new Error('incomplete base tree');
+        const baseFiles = new Set(contents.tree.filter(entry => entry.type === 'blob' && /^100(?:644|755)$/u.test(entry.mode))
+          .map(entry => entry.path));
+        admissions.push(...await readRequiredScopeEvidence({
+          repo: job.repo, baseRef: pr.base.ref, heads: [previous, published], paths: tests.filter(path => baseFiles.has(path)), read,
+          pages: (path, key) => scopeEvidencePages(call, path, key),
+        }));
+      }
+      return formatScopeAdmissions(admissions.sort((a, b) => a.path.localeCompare(b.path)));
+    });
+  } catch {
+    console.error('remediation scope: daemon disclosure evidence unavailable; no scope admissions disclosed.');
+    return [];
   }
 }

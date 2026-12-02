@@ -11,6 +11,23 @@ The optional `followUps[]` in a normal remediation reply records additional
 paths the worker needed to change and the reason for each. It can also record
 deferred work.
 
+The same sidecar can carry `remediation-scope-unproven` when required CI
+evidence was unavailable. It has no `followUps` list. A matching live lease
+and exited worker can use the existing transient retry history to requeue.
+
+A successful guarded publisher can write a private `.scope-admissions.json`
+sidecar beside the reply. It binds the job ID, repository, PR number, reviewed
+head and published head. `scopeAdmissions` lists paths outside the original
+diff admitted by review or CI evidence. Check-based entries include `check`
+and `via`. The sidecar is worker-writable and is only a notification. For a
+matching job/repository/PR and case-insensitive reviewed/published head identity,
+reconciliation independently reads the published changed paths, excludes the
+original PR paths, and recomputes citations from the captured review and
+exact-head required CI evidence. It never copies `scopeAdmissions` claims from
+the sidecar. Unreadable evidence or a possibly truncated compare file list
+(300 files) omits the disclosure without granting authority. Published-head recovery omits this optional disclosure
+because its terminal writer holds a synchronous queue lock.
+
 ## Remediation scope observation
 
 The worker and Hammer publishers emit `remediation-scope-observed` in their

@@ -73,7 +73,7 @@ export function readPreviouslyObservedPaths(options) {
 
 export function recordRemediationScopeObservation({ repo, prNumber, headSha, observation,
   rootDir = ROOT, env = process.env }) {
-  if (!observation?.outsideDiff.length) return;
+  if (!observation?.outsideDiff?.length) return;
   const target = identity(repo, prNumber, headSha);
   const record = { ...observation, repo: repo.toLowerCase(), prNumber: Number(prNumber) || null, headSha };
   console.error(JSON.stringify(record));

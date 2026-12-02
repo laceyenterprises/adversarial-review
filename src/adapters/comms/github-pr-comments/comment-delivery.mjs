@@ -107,6 +107,7 @@ function buildReconcileCommentDelivery({
   reply = null,
   reReview = null,
   failure = null,
+  scopeDisclosure = [],
   now = () => new Date().toISOString(),
 }) {
   const workerClass = resolveReconcileWorkerClass(job, worker);
@@ -118,6 +119,7 @@ function buildReconcileCommentDelivery({
     reply,
     reReview,
     failure,
+    scopeDisclosure,
   });
   const commentDelivery = buildOwedDelivery({
     body,

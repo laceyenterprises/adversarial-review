@@ -32,12 +32,12 @@ export async function proveConflictPrimary({ reviewedHead, sourceHead, head, bas
   if (!reviewedCommits || !replayedCommits || reviewedCommits.length !== replayedCommits.length) return refuse('conflict');
   const metadata = async (bottom, tip) => {
     const fields = (await git(['log', '--no-decorate', '--no-notes', '--no-show-signature',
-      '--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B', '-z', `${bottom}..${tip}`])).split('\0');
-    if (fields.pop() !== '' || fields.length % 6 !== 0) throw new Error('malformed conflict metadata');
+      '--format=%H%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%B', '-z', `${bottom}..${tip}`])).split('\0');
+    if (fields.pop() !== '' || fields.length % 7 !== 0) throw new Error('malformed conflict metadata');
     const commits = new Map();
-    for (let i = 0; i < fields.length; i += 6) {
-      const [commit, author, email, committer, committerEmail, message] = fields.slice(i, i + 6);
-      commits.set(commit, { author, email, committer, committerEmail, message });
+    for (let i = 0; i < fields.length; i += 7) {
+      const [commit, author, email, date, committer, committerEmail, message] = fields.slice(i, i + 7);
+      commits.set(commit, { author, email, date, committer, committerEmail, message });
     }
     return commits;
   };
@@ -55,15 +55,14 @@ export async function proveConflictPrimary({ reviewedHead, sourceHead, head, bas
   };
   for (let i = 0; i < reviewedCommits.length; i++) {
     const original = reviewedCommits[i], replay = replayedCommits[i];
-    // Public replays stamp the configured bot on rewritten commits. The
-    // reviewed message still determines whether the first commit is a HAM fix.
+    // A replay retains the source author. Public hygiene separately requires
+    // the configured publisher as committer and validates all outgoing identities.
     const before = reviewedMetadata.get(original);
     const after = replayedMetadata.get(replay);
     if (!before || !after || before.message !== after.message) return refuse('conflict');
-    if (publicIdentity) {
-      if (after.author !== publicIdentity.name || after.email !== publicIdentity.email
-        || after.committer !== publicIdentity.name || after.committerEmail !== publicIdentity.email) return refuse('unavailable');
-    } else if (before.author !== after.author || before.email !== after.email) return refuse('conflict');
+    if (before.author !== after.author || before.email !== after.email || before.date !== after.date) return refuse('conflict');
+    if (publicIdentity && original !== replay && (after.committer !== publicIdentity.name
+      || after.committerEmail !== publicIdentity.email)) return refuse('unavailable');
     if (i === 0 && hammer(before.message)) return refuse('conflict');
     const originalPatch = await patch(original);
     if (!originalPatch || originalPatch !== await patch(replay)) return refuse('conflict');

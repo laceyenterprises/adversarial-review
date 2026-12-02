@@ -6,7 +6,7 @@ import { withHammerPublication, settleHammerRebasePublication } from '../src/ama
 import { checkHammerRemediationScope, inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
 import { progressingOperationTimeoutMs } from '../src/load-aware-timeout.mjs';
 import { spawnCapturedProcessGroup } from '../src/process-group-spawn.mjs';
-import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publicIdentityUnavailable, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
+import { assertPublicPushIdentity, publicGitIdentity, publicIdentityUnavailable } from '../src/public-git-identity.mjs';
 import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
 import { proveRebaseResult } from '../src/ama/rebase-result.mjs';
 import { hammerTokenSession } from '../src/hammer-token.mjs';
@@ -100,7 +100,8 @@ try {
       if (fork !== base) {
         const pushUrl = git(['remote', 'get-url', '--push', '--all', 'origin']);
         if (!pushUrl || pushUrl.includes('\n')) throw new Error('public rebase push destination unavailable');
-        const env = { ...publicGitEnvironment(identity), GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' };
+        const env = { ...process.env, GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email,
+          GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' };
         const locks = ['index', 'HEAD', 'ORIG_HEAD'].map(name => ({
           name, path: `${git(['rev-parse', '--git-path', name])}.lock`,
         }));
@@ -110,7 +111,7 @@ try {
         if (deadline && !/^[1-9][0-9]*$/.test(deadline)) throw new Error('invalid public rebase CI deadline');
         let timeout;
         try {
-          // Each commit also runs an amend. Scale once, within the caller's deadline.
+          // Scale once, within the caller's deadline.
           timeout = progressingOperationTimeoutMs(Math.min(300_000, 30_000 + 1_000 * commitCount), {
             maxMs: 600_000, deadlineMs: deadline ? Number(deadline) * 1_000 : Infinity,
           });
@@ -125,7 +126,7 @@ try {
         try {
           const replay = await spawnCapturedProcessGroup('git', ['--no-replace-objects', '-c', 'commit.gpgsign=false', 'rebase',
             '--no-autostash', '--no-autosquash', '--no-rebase-merges', '--reapply-cherry-picks', '--keep-empty',
-            '--empty=keep', '--exec', resetPublicRebaseAuthor, '--onto', base, fork, headSha],
+            '--empty=keep', '--onto', base, fork, headSha],
           { env, timeout, maxBuffer: 64 * 1024 * 1024, progressTimeout: 0,
             killGraceMs: 1_000, reapGroupOnExit: true, settleAfterKillMs: 2_000 });
           if (replay.abandoned) throw Object.assign(new Error('local rebase output did not close'), { abandoned: true });

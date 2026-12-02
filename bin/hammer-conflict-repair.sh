@@ -75,12 +75,12 @@ ham_public_identity=$("$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-public-identity.
   }
 ham_public_rebase=()
 if [ "$ham_public_identity" != null ]; then
-  GIT_AUTHOR_NAME=$(jq -er '.name' <<< "$ham_public_identity") \
-    && GIT_AUTHOR_EMAIL=$(jq -er '.email' <<< "$ham_public_identity") \
-    || ham_conflict_stop 78 conflict-primary-failed
-  export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL
-  export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-  ham_public_rebase=(--reapply-cherry-picks --keep-empty --empty=keep --exec 'git commit --amend --no-edit --reset-author --allow-empty --no-gpg-sign --no-verify --cleanup=verbatim')
+  if ! GIT_COMMITTER_NAME=$(jq -er '.name' <<< "$ham_public_identity") \
+    || ! GIT_COMMITTER_EMAIL=$(jq -er '.email' <<< "$ham_public_identity"); then
+    ham_conflict_stop 78 conflict-primary-failed
+  fi
+  export GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+  ham_public_rebase=(--reapply-cherry-picks --keep-empty --empty=keep)
 fi
 
 # Git's default '#' comment marker would strip headings and issue references

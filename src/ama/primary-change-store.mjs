@@ -16,11 +16,11 @@ const progressName = name => /^progress-[a-f0-9]{64}$/.test(name);
 // REVERSALPROV-01: re-evaluate cached foreign-committer provenance refusals.
 // REVERSALPROV-02: recompute insertion and mixed-restoration proofs with
 // complete changed-content identities, including previously ambiguous hunks.
-// LAC-2101: recompute historical snapshot refusals made before literal
+// Recompute historical snapshot refusals made before literal
 // secondary/brace finding paths could cover the original HAM reversal.
 // SAFETYSTOPOWNER-01: discard refusals based only on the first superseding snapshot.
 // LANEREVERSAL-01: old entries did not classify builder lane reversals.
-// LAC-2202: recover trailers preceding consecutive Git rebase conflict footers.
+// Recover trailers preceding consecutive Git rebase conflict footers.
 const identity = args => [args.repo, Number(args.prNumber), args.baseSha, args.headSha, args.mergeBase, args.reviewKey || null, args.launchHead || null, 'reversalproof-v10'];
 const pathFor = args => join(directory(args.rootDir), `${createHash('sha256').update(JSON.stringify(identity(args))).digest('hex')}.json`);
 
@@ -147,6 +147,7 @@ async function storedPrimaryChangeWithinRepositoryState(args, compute) {
     const record = JSON.parse(readFileSync(path, 'utf8'));
     if (JSON.stringify(record.key) === JSON.stringify(identity(args))
       && record.history?.laneReversalHistory !== true
+      && record.history?.builderRebase !== true
       && record.history?.headSha === args.headSha
       && (!record.history.builderBoundary || !args.builderHead || record.history.builderBoundary === args.builderHead)
       && [true, false].includes(record.history.hasHammerCommits)
@@ -161,7 +162,8 @@ async function storedPrimaryChangeWithinRepositoryState(args, compute) {
   }
   const entry = { args, startedAt: Date.now() };
   entry.promise = Promise.resolve().then(compute).then(history => {
-    if (history.laneReversalHistory !== true && [true, false].includes(history.hasHammerCommits) && !history.readFailed && !history.headMismatch && !history.renameProofReadFailed
+    if (history.laneReversalHistory !== true && history.builderRebase !== true
+      && [true, false].includes(history.hasHammerCommits) && !history.readFailed && !history.headMismatch && !history.renameProofReadFailed
       && (!history.hasHammerCommits || (history.comparisonMergeBase || history.mergeBase) === args.mergeBase)) {
       assertStoreOwner(args.rootDir, path);
       mkdirSync(directory(args.rootDir), { recursive: true });

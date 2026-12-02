@@ -318,10 +318,15 @@ conflict footers left by repeated rebases. Each `# Conflicts:` or `; Conflicts:`
 section requires at least one same-marker tab-indented path and allows
 blank/comment-only lines. The reader stops at malformed sections or arbitrary
 prose and applies the usual duplicate-identity rejection to recovered trailers.
-Recovered provenance selects the actual first hammer parent in current history;
-it does not prove preservation or authorize a reversal. Truly untagged work
-still requires the trusted launch within builder history and otherwise defers
-as unknown. A rebased launch SHA alone supplies no replacement baseline.
+Recovered provenance selects the actual first hammer parent in current history.
+For untagged work, the reader requires the trusted launch in builder history.
+When the launch SHA is absent after a rebase, the reader can map it through
+the existing Hammer App pushed-head attestation. It requires a complete linear
+replay onto a descendant base, with the same authors, messages and exact
+per-commit file changes. A later replay source also requires an authenticated
+publication chain from the original launch. Missing or mismatched proof
+leaves primary-change history unknown. The mapped launch identifies the
+builder boundary. Preservation and reversal authorization still run separately.
 
 Both closer eligibility and daemon merge consume this shared preservation
 proof. Citation currency, ancestry, parent-state content, whole-region coverage
@@ -1294,8 +1299,10 @@ Exit 21 from verify-head or merge enters Appendix D: observe the lease state
 (the close command has already released its own lease), then run the shipped
 `bin/hammer-conflict-repair.sh <run-dir>/inputs.sh` (HAMCONFLICTSYNC-01). It
 sources `inputs.sh` itself, fetches through `ham_bounded_git_sync`, detaches at
-the exact fetched head and rebases it onto the live base without squashing
-author commits. It never checks out the PR branch by name
+the exact fetched head and rebases it onto the live base, retaining the original
+authors and messages. On public repositories the configured Hammer bot is the
+committer and guarded publication still requires configured bot attribution on
+every outgoing commit. It never checks out the PR branch by name
 (HAMCONFLICTCUSTODY-01): a builder's linked worktree sharing the git directory
 may still hold that branch, and the repair does not need its checkout slot. It
 refuses (`conflict-source-not-fetched-head`) when the worktree's HEAD has
@@ -9580,7 +9587,9 @@ release the lease before returning the timeout outcome. An unchanged already-gre
 base policy may close after a longer queue wait, with the fresh in-lease live
 gate and exact-head merge CAS; CI patience is not a new veto on ready heads.
 
-On public-hygiene repositories, local replay gets a nominal
+On public-hygiene repositories, local replay retains commit authors and uses the
+configured Hammer bot as committer. Publication checks the outgoing identities.
+Local replay gets a nominal
 `min(300000, 30000 + 1000 * commitCount)` milliseconds, scaled once for load
 and capped at 600000 milliseconds and the remaining absolute rebase/CI deadline
 (`HAM_REBASE_CI_DEADLINE`, passed by verify-head in epoch seconds). Expiry before

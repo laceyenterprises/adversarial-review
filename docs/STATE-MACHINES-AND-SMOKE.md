@@ -28,6 +28,12 @@ later eligible poll with zero fresh reviewer generations and GitHub review write
 Keep scan diagnostics and held text private. This is a live observation using
 the existing smoke commands and operator recovery controls.
 
+Guarded public Hammer rebases retain the original commit authors. Offline
+fixtures cover paused conflict continuation, clean publication and refusal
+of an unconfigured author. The native primary-change reader uses authenticated
+Hammer publication and exact replay evidence to recover the launch boundary
+when needed. The same preservation, reversal and exact-head CI gates apply.
+
 Public replay cleanup preserves existing lifecycle states and merge authority.
 The replay deadline is capped by remaining rebase/CI time; a local replay timeout
 stops update-branch retries. Settled kills allow a one-second TERM grace and

@@ -238,7 +238,7 @@ const priorProducer = 'modules/sample/src/producer.mjs';
 for (const { name, producer = priorProducer, sources = { objects: [{ codeSources: [producer] }] },
   baseSources = sources,
   declaration = moduleDeclaration, topicPath = producer, index = false, sibling, malformed = false,
-  unreadable, changeProducer = false, restore = false, refused = [] } of [
+  unreadable, changeProducer = false, restore = false, refused = [], unproven = Boolean(unreadable) } of [
   { name: 'uses a producer listed in codeSources', index: true },
   { name: 'uses a transition codeSource on a root declaration', declaration: rootDeclaration,
     sources: { objects: [{ transitions: [{ codeSource: priorProducer }] }] } },
@@ -251,7 +251,13 @@ for (const { name, producer = priorProducer, sources = { objects: [{ codeSources
     malformed: true, refused: [moduleDeclaration] },
   { name: 'leaves scope unproven when the candidate read fails despite in-directory evidence',
     unreadable: 'candidate', changeProducer: true },
-  { name: 'leaves scope unproven when the base read fails', unreadable: 'base' },
+  { name: 'uses directory evidence without reading the base blob',
+    unreadable: 'base', changeProducer: true, unproven: false },
+  { name: 'leaves scope unproven when the required base read fails', unreadable: 'base' },
+  { name: 'ignores a transition source field on a root declaration',
+    declaration: rootDeclaration, sources: { objects: [{ transitions: [{ source: priorProducer }] }] },
+    refused: [rootDeclaration] },
+  { name: 'ignores a bare module producer name', producer: 'producer.mjs', refused: [moduleDeclaration] },
   { name: 'refuses candidate-only codeSources evidence for a declaration and its index',
     producer: 'src/other.mjs', baseSources: {}, index: true, refused: [stateIndex, moduleDeclaration] },
   { name: 'refuses candidate-only codeSource evidence from outside the declaration directory',
@@ -291,7 +297,7 @@ for (const { name, producer = priorProducer, sources = { objects: [{ codeSources
       },
       base, originalHead: f.previousHead, candidate,
     });
-    if (unreadable) {
+    if (unproven) {
       await assert.rejects(check, { code: 'remediation-scope-unproven', cause: readError });
       assert.deepEqual(diagnostics, []);
     } else if (refused.length) {

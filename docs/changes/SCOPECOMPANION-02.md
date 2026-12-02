@@ -8,11 +8,15 @@ This admission covers the whole declaration, including lifecycle fields and
 source fingerprints. It can also cover the existing paired index
 `docs/architecture/STATE-MACHINES.md`. An owner document named by
 `documentationPath` needs independent scope. Invalid candidate JSON prevents
-companion admission. Invalid base JSON supplies no producer evidence. A Git
-blob read failure leaves scope unproven. The remediation and Hammer prompts
+companion admission. The validator reads the base blob only if directory
+evidence did not admit the declaration. Invalid base JSON supplies no producer
+evidence, and a required Git blob read failure leaves scope unproven. The remediation and Hammer prompts
 name the paired index and explain when the publisher allows this refresh.
-Hammer includes the guidance in its existing scope paragraph to stay within
-the rendered operating core's 150-line limit.
+Both prompts use the same wording after the scope restriction. Producer paths
+use repository-relative paths with a directory component. Named top-level
+blocks and `objects` entries supply `source`, `codeSource`, or `codeSources`
+fields. A machine transition can supply its explicit `codeSource`. A machine
+`source` must be within the declaration directory.
 
 ## Interface changes
 

@@ -2,6 +2,7 @@
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { declarationRefreshScope } from './remediation-scope.mjs';
 import { HAMMER_RETRYABLE_READ_OUTCOMES } from './ama/hammer-phase-outcome.mjs';
 import { HAMMER_QUEUE_CONTROLLER_OUTCOMES } from './ama/hammer-stop-origin.mjs';
 
@@ -43,15 +44,13 @@ export function renderHammerBootstrap(values) {
 // prompt retains the rule and the condition for consulting each appendix.
 export function splitHammerPrompt(template) {
   const appendices = [];
-  // Keep the companion rule on the scope line to preserve the operating core's line budget.
   const prompt = template.replace(
     /<!-- hammer-reference:([A-Z][0-9]+) -->\n([\s\S]*?)\n<!-- \/hammer-reference:\1 -->/g,
     (_match, name, content) => {
       appendices.push(`## Appendix ${name}\n\n${content}`);
       return `Read **Appendix ${name}** in \`<<RUN_DIR>>/hammer-reference.md\` when the condition above applies.`;
     },
-  ).replace(/^(## Remediation file scope[ \t]*\n\nChange only paths[^\n]*)$/mu, scope =>
-    `${scope} You may refresh an existing \`state-machines.json\`, for example to update a stale source fingerprint, when its base version names an in-scope producer that remains changed in the PR. The publisher can also admit the existing paired index at \`docs/architecture/STATE-MACHINES.md\`.`);
+  ).replaceAll('<!-- remediation-declaration-scope -->', declarationRefreshScope);
   if (/<!-- \/?hammer-reference:/.test(prompt)) {
     throw new Error('malformed hammer reference appendix');
   }

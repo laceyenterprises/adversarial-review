@@ -66,6 +66,8 @@ export function readRemediationJobFindingPaths({ rootDir, jobId, repo, prNumber,
 }
 
 const stateMachineIndex = 'docs/architecture/STATE-MACHINES.md';
+export const declarationRefreshScope = 'An existing `state-machines.json` may be refreshed when its base names an in-scope producer still changed in the PR.\nThe publisher can also admit the existing paired index at `' + stateMachineIndex + '`.';
+
 const generatedPairs = new Map([
   ['docs/data-model/catalog.json', /^docs\/data-model\/catalog\.d\//u],
   [stateMachineIndex, /(?:^|\/)state-machines\.json$/u],
@@ -89,17 +91,23 @@ async function readDeclaration(git, ref, path) {
 
 function declarationProducers(declaration, path, directory) {
   const producers = new Set();
-  const pending = [declaration];
-  while (pending.length) {
-    const entry = pending.pop();
-    if (!entry || typeof entry !== 'object') continue;
-    if (typeof entry.codeSource === 'string') producers.add(entry.codeSource);
-    if (Array.isArray(entry.codeSources)) {
-      for (const source of entry.codeSources) if (typeof source === 'string') producers.add(source);
+  if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration)) return producers;
+  const addProducer = source => {
+    if (typeof source === 'string' && source.includes('/')
+      && !source.includes('\\') && source.split('/').every(part => part && part !== '.' && part !== '..')) {
+      producers.add(source);
     }
-    if (typeof entry.source === 'string' && entry.source.startsWith(directory)) producers.add(entry.source);
-    for (const value of Object.values(entry)) {
-      if (value && typeof value === 'object') pending.push(value);
+  };
+  const machines = [...Object.values(declaration), ...(Array.isArray(declaration.objects) ? declaration.objects : [])];
+  for (const machine of machines) {
+    if (!machine || typeof machine !== 'object' || Array.isArray(machine)) continue;
+    if (typeof machine.source === 'string' && machine.source.startsWith(directory)) addProducer(machine.source);
+    addProducer(machine.codeSource);
+    if (Array.isArray(machine.codeSources)) {
+      for (const source of machine.codeSources) addProducer(source);
+    }
+    if (Array.isArray(machine.transitions)) {
+      for (const transition of machine.transitions) addProducer(transition?.codeSource);
     }
   }
   producers.delete(path);
@@ -181,9 +189,7 @@ export async function validateRemediationScope({ git, base, originalHead, previo
     if (await regular(base, path) && await regular(candidate, path)
       && await readDeclaration(git, candidate, path) !== undefined) {
       const directory = path.slice(0, path.lastIndexOf('/') + 1);
-      // Only the base declaration can vouch for a PR producer.
-      const producers = declarationProducers(await readDeclaration(git, base, path), path, directory);
-      declarations.set(path, { directory, prProducers: [...producers].filter(input => candidatePrPaths.has(input)) });
+      declarations.set(path, { directory });
     }
   }
   const generated = async (path, declarationAdmissions = admissions) => {
@@ -225,6 +231,9 @@ export async function validateRemediationScope({ git, base, originalHead, previo
     prBackedAdmissions.clear();
     for (const [path, declaration] of declarations) {
       if (!declaration || inScope(path)) continue;
+      // Ordinary directory evidence needs no producer proof from the base blob.
+      declaration.prProducers ??= [...declarationProducers(await readDeclaration(git, base, path), path, declaration.directory)]
+        .filter(input => candidatePrPaths.has(input));
       const evidencePath = declaration.prProducers.find(input => allowed.has(input) && !admissions.has(input));
       if (evidencePath) prBackedAdmissions.set(path, { path, kind: 'state-machine-declaration', evidencePath });
     }

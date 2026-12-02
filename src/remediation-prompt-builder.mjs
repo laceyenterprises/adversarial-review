@@ -19,6 +19,7 @@ import { buildRemediationReply } from './follow-up-jobs.mjs';
 import { buildObviousDocsGuidance, formatSimplicityNoteContext, interpolatePromptTemplate } from './prompt-context.mjs';
 import { extractSimplicityNote } from './kernel/verdict.mjs';
 import { formatCiCheckList } from './ci-check-format.mjs';
+import { declarationRefreshScope } from './remediation-scope.mjs';
 import { operatorGatedRemediationInstructions } from './ama/operator-label-gates.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -178,16 +179,15 @@ This PR has a settled Comment only verdict. Address or explicitly account for it
     HQ_ROOT: replyContext.hqRoot || '',
     LRQ_ID: replyContext.launchRequestId || '',
   }, { strict: true });
-  const scopeHeading = /^## Remediation file scope[ \t]*$/mu;
-  const declarationScope = 'You may refresh an existing `state-machines.json`, for example to update a stale source fingerprint, when its base version names an in-scope producer that remains changed in the PR. The publisher can also admit the existing paired index at `docs/architecture/STATE-MACHINES.md`.';
-  const hasScope = scopeHeading.test(interpolatedTemplate);
+  const scopeRule = /^## Remediation file scope[ \t]*$(?:\n(?:[ \t]*\n)*(?![ \t]*$|#)[^\n]+(?:\n(?![ \t]*$|#)[^\n]+)*)?/mu;
+  const hasScope = scopeRule.test(interpolatedTemplate);
   const scopedTemplate = hasScope
-    ? interpolatedTemplate.replace(scopeHeading, heading => `${heading}\n\n${declarationScope}`)
+    ? interpolatedTemplate.replace(scopeRule, rule => `${rule}\n\n${declarationRefreshScope}`)
     : interpolatedTemplate;
   const scopePrefix = hasScope ? '' : `## Remediation file scope
 Change only files in the original base-to-head PR diff, exact paths a review finding names, and existing repository-paired change fragments or generated docs. This applies to tests, CI repair, documentation, and self-found defects. Leave other files untouched and record the path and proposed work in the reply's \`followUps[]\` list. If a reviewer finding explicitly asks for a spec / governance / runbook update and names its exact path, closing the drift IS the remediation.
 
-${declarationScope}
+${declarationRefreshScope}
 
 `;
   return `${scopePrefix}${commentOnlyFinal ? `${finalRoundRules}\n\n` : ''}${scopedTemplate}

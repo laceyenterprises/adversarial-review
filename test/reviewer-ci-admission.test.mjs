@@ -303,6 +303,127 @@ test('guardRereviewCiBeforeReviewer defers an empty external rollup as unknown',
   assert.equal(result.ciGate.totalExternalChecks, 0);
 });
 
+test('Adversarial Review diagnoses a missing PR workflow with a green manual run once per PR head', async () => {
+  const headSha = 'a'.repeat(40);
+  const messages = [];
+  let workflowReads = 0;
+  let rollup = [];
+  const options = {
+    repo: 'laceyenterprises/adversarial-review', prNumber: 2148, baseBranch: 'main',
+    reviewerHeadSha: headSha, passKind: 'rereview', reviewKind: 'first-pass', env: {}, cfg: {},
+    log: { log: message => messages.push(message) },
+    execFileImpl: async (_command, args) => {
+      if (args[0] === 'pr') return { stdout: JSON.stringify({
+        headRefOid: headSha,
+        statusCheckRollup: rollup,
+      }) };
+      assert.deepEqual(args, ['api', `repos/laceyenterprises/adversarial-review/actions/workflows/test.yml/runs?head_sha=${headSha}&per_page=20`]);
+      workflowReads++;
+      return { stdout: JSON.stringify({ total_count: 1, workflow_runs: [{
+        id: 46935530494, head_sha: headSha, event: 'workflow_dispatch', status: 'completed',
+        conclusion: 'success', pull_requests: [{ number: 2148 }],
+      }] }) };
+    },
+  };
+  const results = await Promise.all([guardRereviewCiBeforeReviewer(options), guardRereviewCiBeforeReviewer(options)]);
+  for (const result of results) {
+    assert.equal(result.proceed, false);
+    assert.equal(result.reason, 'ci-pr-workflow-not-observed');
+    assert.equal(result.delivery.successfulManualRunId, 46935530494);
+  }
+  assert.equal(workflowReads, 1);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /Deferring first review.*successful manual run=46935530494/);
+  rollup = [{ name: 'npm test (Node 22, shard 1/2)', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+  const rereview = await guardRereviewCiBeforeReviewer({ ...options, reviewKind: 'rereview' });
+  assert.equal(rereview.proceed, false);
+  assert.equal(rereview.reason, 'ci-pr-workflow-not-observed');
+  assert.match(messages[1], /Deferring re-review/);
+  assert.equal(workflowReads, 1);
+});
+
+test('PR CI delivery diagnostics keep workflow runs and required checks distinct', async t => {
+  const headSha = 'c'.repeat(40);
+  const check = (major, status = 'COMPLETED', conclusion = 'SUCCESS') =>
+    ({ name: `npm test (Node ${major})`, status, conclusion });
+  const empty = [{ context: 'agent-os/adversarial-gate', state: 'SUCCESS' }];
+  const examples = [
+    { name: 'queued PR run', status: 'queued', reason: 'ci-pr-workflow-pending' },
+    { name: 'failed PR run without checks', status: 'completed', conclusion: 'failure', reason: 'ci-pr-workflow-unsuccessful' },
+    { name: 'successful PR run without checks', status: 'completed', conclusion: 'success', reason: 'ci-pr-checks-not-reported' },
+    { name: 'no runs', noRuns: true, reason: 'ci-pr-workflow-not-observed' },
+    { name: 'incomplete run listing', noRuns: true, total: 25, reason: 'ci-settlement-unknown' },
+    { name: 'unassociated PR run', status: 'queued', unassociated: true, reason: 'ci-settlement-unknown' },
+    { name: 'active older rerun takes priority over newer cancellation',
+      status: 'completed', conclusion: 'cancelled', olderRun: { status: 'in_progress', conclusion: null },
+      reason: 'ci-pr-workflow-pending', runId: 47036425124 },
+    { name: 'active older rerun takes priority over newer failure',
+      status: 'completed', conclusion: 'failure', olderRun: { status: 'queued', conclusion: null },
+      reason: 'ci-pr-workflow-pending', runId: 47036425124 },
+    { name: 'latest completed associated run takes priority',
+      status: 'completed', conclusion: 'failure', olderRun: { status: 'completed', conclusion: 'success' },
+      reason: 'ci-pr-workflow-unsuccessful', runId: 47036425125 },
+    ...[[], null, {}, [{ number: 'invalid' }]].map(pull_requests => ({
+      name: `newer ambiguous association ${JSON.stringify(pull_requests)} hides older completed run`,
+      status: 'completed', conclusion: 'success', newerAssociation: pull_requests,
+      olderRun: { status: 'completed', conclusion: 'failure' }, reason: 'ci-settlement-unknown',
+    })),
+    { name: 'unverified head with empty rollup', missingHead: true, rollup: [],
+      noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'unverified head with manual checks', missingHead: true,
+      rollup: [{ name: 'npm test (Node 22, shard 1/2)', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+      noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'unverified head with pending PR check', missingHead: true,
+      rollup: [check(22, 'QUEUED', '')], noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'unverified head with green PR checks', missingHead: true,
+      rollup: [check(22), check(26)], noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'wrong head in workflow response', status: 'queued', wrongHead: true, reason: 'ci-settlement-unknown' },
+    { name: 'denied Actions read', denied: true, reason: 'ci-settlement-unknown' },
+    { name: 'unreadable rollup', rollup: null, noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'real pending and missing required checks', rollup: [check(22, 'QUEUED', '')],
+      noLookup: true, reason: 'ci-settlement-pending' },
+    { name: 'failed check retains remediation ownership', rollup: [check(22, 'COMPLETED', 'FAILURE')],
+      noLookup: true, reason: 'ci-regression-remediation-active' },
+    { name: 'both required checks green', rollup: [check(22), check(26)], noLookup: true, reason: 'ci-green' },
+    { name: 'rollup from a moved head', moved: true, noLookup: true, reason: 'ci-head-moved' },
+    { name: 'different base uses ordinary admission', baseBranch: 'release', noLookup: true, reason: 'ci-settlement-unknown' },
+  ];
+  for (const [index, example] of examples.entries()) {
+    await t.test(example.name, async () => {
+      const prNumber = index + 2200;
+      let workflowReads = 0;
+      const result = await guardRereviewCiBeforeReviewer({
+        repo: 'laceyenterprises/adversarial-review', prNumber, baseBranch: example.baseBranch ?? 'main',
+        reviewerHeadSha: headSha, passKind: 'rereview', log: silentLog(), env: {}, cfg: {},
+        latestJobFinder: () => ({ jobPath: 'fixture.job', job: { status: 'pending' } }),
+        execFileImpl: async (_command, args) => {
+          if (args[0] === 'pr') return { stdout: JSON.stringify({
+            headRefOid: example.missingHead ? null : example.moved ? 'd'.repeat(40) : headSha,
+            statusCheckRollup: example.rollup === undefined ? empty : example.rollup,
+          }) };
+          workflowReads++;
+          if (example.denied) throw new Error('HTTP 403 Resource not accessible by integration');
+          const runs = example.noRuns ? [] : [{
+            id: 47036425125, head_sha: example.wrongHead ? 'd'.repeat(40) : headSha,
+            event: 'pull_request', status: example.status, conclusion: example.conclusion,
+            pull_requests: example.unassociated ? [] : [{ number: prNumber }],
+          }];
+          if (Object.hasOwn(example, 'newerAssociation')) runs[0].pull_requests = example.newerAssociation;
+          if (example.olderRun) runs.push({
+            id: 47036425124, head_sha: headSha, event: 'pull_request',
+            pull_requests: [{ number: prNumber }], ...example.olderRun,
+          });
+          return { stdout: JSON.stringify({ total_count: example.total ?? runs.length, workflow_runs: runs }) };
+        },
+      });
+      assert.equal(result.reason, example.reason);
+      assert.equal(result.proceed, example.reason === 'ci-green');
+      assert.equal(workflowReads, example.noLookup ? 0 : 1);
+      if (example.runId) assert.equal(result.delivery?.runId, example.runId);
+    });
+  }
+});
+
 test('guardRereviewCiBeforeReviewer requeues latest follow-up job on failed external CI', async () => {
   let requeueArgs = null;
   const result = await guardRereviewCiBeforeReviewer({

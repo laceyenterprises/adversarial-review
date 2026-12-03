@@ -1,5 +1,6 @@
 import './helpers/registry-session-fixture.mjs';
-import { fleetStatusWithClaudeAccountEvidence } from './helpers/claude-account-fixture.mjs';
+import { claudeAccountFixture, fleetStatusWithClaudeAccountEvidence } from './helpers/claude-account-fixture.mjs';
+import { selectClaudeAccountLaneFromSnapshot } from '../src/claude-account-routing.mjs';
 // RSP-01 — CFG-gated queue-depth trigger that spills first-pass review across
 // worker classes.
 //
@@ -952,7 +953,10 @@ test('discovery checks both canonical depth lanes before its lazy posted-review 
 test('pollonce-phases keeps rereview safety independent from queue-depth admission', () => {
   const src = readFileSync(new URL('../src/pollonce-phases.mjs', import.meta.url), 'utf8');
   assert.match(src, /depthPassKind \?\?= reviewerDispatchPassKind\(/);
-  assert.match(src, /const passKind = reviewerSafetyPassKind\(\{[\s\S]*?hasPriorCompletedReview: Boolean\(stmtHasCompletedReview\.get\(repoPath, prNumber\)\)/);
+  assert.match(src, /const hasPriorCompletedReview = Boolean\(stmtHasCompletedReview\.get\(repoPath, prNumber\)\)/);
+  assert.match(src, /const passKind = reviewerSafetyPassKind\(\{[\s\S]*?hasPriorCompletedReview,/);
+  assert.match(src, /reviewKind: hasPriorCompletedReview \|\| dispatchHasPriorPostedReview \|\| current\?\.posted_at \? 'rereview' : 'first-pass'/);
+  assert.match(src, /passKind: ciPassKind, reviewKind, reviewerHeadSha:/);
   assert.match(src, /closer: \(\) => preflightInputs\(\)\.passKind === 'rereview'[\s\S]*?getHeadCloserCommitSuppressionWithBoundedRetry\(/);
   assert.match(src, /if \(passKind === 'rereview'\) \{[\s\S]*?const closerHead = await readPreflight\('closer'\)/);
 });
@@ -1389,7 +1393,9 @@ for (const reason of ['poll', 'capacity-freed', 'startup']) {
         async reevaluateDepthSpill(pressure) {
           assert.equal(pressure.reason, 'review-max-wait');
           this.reviewerModel = 'claude';
-          this.claudeAccountSelection = { provider: 'claude-code-corp' };
+          this.claudeAccountSelection = selectClaudeAccountLaneFromSnapshot(claudeAccountFixture(), {
+            workerClass: 'claude-reviewer',
+          });
         },
         async run() { return { dispatched: true }; },
       };

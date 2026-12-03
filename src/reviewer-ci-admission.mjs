@@ -10,11 +10,32 @@ import { isCompletedFinalRemediationJob, scanArchivedStoppedFollowUpJobs } from 
 import { RECOVERY_SOURCE_PATH } from './comment-only-recovery-record.mjs';
 import { recoverCancelledChecks, recoverInfrastructureChecks } from './ci-recovery.mjs';
 import { addToDeliveryRetryIndex } from './adapters/comms/github-pr-comments/comment-delivery.mjs';
+import { observePullRequestCiDelivery, pullRequestCiContexts } from './pr-ci-delivery.mjs';
 
 const DEFAULT_CI_BLOCKED_REREVIEW_RECHECK_MS = 5 * 60 * 1000;
 const CI_BLOCKED_REREVIEW_RECHECK_ENV = 'ADVERSARIAL_REREVIEW_CI_BLOCKED_RECHECK_MS';
+const settlementDiagnostics = new Map();
 
-function buildRereviewCiRegressionReason({ repo, prNumber, ciGate }) {
+function logCiSettlement({ repo, prNumber, headSha, reviewLabel, reason, delivery, missingPrChecks, ciGate, log }) {
+  const key = JSON.stringify([repo, prNumber, headSha, reviewLabel]);
+  const pending = formatCiCheckList(ciGate?.pendingChecks);
+  const message = `[watcher] Deferring ${reviewLabel} for `
+    + `${repo}#${prNumber}@${headSha || 'unknown'}: ${reason}; pending=${pending}`
+    + (delivery?.runId ? `; PR run=${delivery.runId}` : '')
+    + (delivery?.successfulManualRunId ? `; successful manual run=${delivery.successfulManualRunId}` : '')
+    + (missingPrChecks && !delivery ? '; PR workflow evidence unavailable' : '')
+    + (ciGate?.error ? `; rollup read=${ciGate.readFailure || 'unavailable'}` : '');
+  if (settlementDiagnostics.get(key) === message) return;
+  settlementDiagnostics.delete(key);
+  if (settlementDiagnostics.size >= 512) settlementDiagnostics.delete(settlementDiagnostics.keys().next().value);
+  settlementDiagnostics.set(key, message);
+  log.log?.(message);
+}
+
+function buildRereviewCiRegressionReason({ repo, prNumber, ciGate, reviewKind }) {
+  if (reviewKind === 'first-pass') {
+    return `The current PR head for ${repo}#${prNumber} has failed CI before the first review: ${formatCiCheckList(ciGate?.failedChecks)}. Requeueing so the next remediation worker fixes CI before review.`;
+  }
   return `Remediation for ${repo}#${prNumber} introduced or left failed CI on the current PR head before re-review: ${formatCiCheckList(ciGate?.failedChecks)}. Requeueing so the next remediation worker fixes CI before re-review.`;
 }
 
@@ -33,12 +54,13 @@ export const CI_BLOCKED_HAMMER_RESCUE_PREFIXES = Object.freeze(
   ['ci-regression-stopped', 'ci-regression-hammer-owned'].map(reason => `[${reason}]`),
 );
 
-function buildRereviewCiBlockedFailureMessage({ repo, prNumber, ciGate, reason = 'ci-regression-no-job' }) {
+function buildRereviewCiBlockedFailureMessage({ repo, prNumber, ciGate, reason = 'ci-regression-no-job', reviewKind }) {
   const cause = CI_BLOCKED_PARK_CAUSES[reason] || CI_BLOCKED_PARK_CAUSES['ci-regression-no-job'];
-  return `[${reason}] Re-review for ${repo}#${prNumber} is parked because the current PR head has failed external CI and ${cause}: ${formatCiCheckList(ciGate?.failedChecks)}. Routed to the hammer for final adjudication; reviewer admission still requires green external CI, and the watcher will re-arm once the head changes or CI turns green.`;
+  const review = reviewKind === 'first-pass' ? 'First review' : 'Re-review';
+  return `[${reason}] ${review} for ${repo}#${prNumber} is parked because the current PR head has failed external CI and ${cause}: ${formatCiCheckList(ciGate?.failedChecks)}. Routed to the hammer for final adjudication; reviewer admission still requires green external CI, and the watcher will re-arm once the head changes or CI turns green.`;
 }
 
-function ciBlockedHammerOwnerResult({ repo, prNumber, ciGate, reason, ...rest }) {
+function ciBlockedHammerOwnerResult({ repo, prNumber, ciGate, reason, reviewKind, ...rest }) {
   return {
     proceed: false,
     reason,
@@ -47,7 +69,7 @@ function ciBlockedHammerOwnerResult({ repo, prNumber, ciGate, reason, ...rest })
     parkReview: true,
     parkReviewStatus: REREVIEW_CI_BLOCKED_STATUS,
     hammerOwner: true,
-    failureMessage: buildRereviewCiBlockedFailureMessage({ repo, prNumber, ciGate, reason }),
+    failureMessage: buildRereviewCiBlockedFailureMessage({ repo, prNumber, ciGate, reason, reviewKind }),
   };
 }
 
@@ -113,6 +135,8 @@ async function guardRereviewCiBeforeReviewer({
   repo,
   prNumber,
   passKind,
+  reviewKind = passKind,
+  baseBranch,
   reviewerHeadSha = null,
   execFileImpl,
   env = process.env,
@@ -132,6 +156,7 @@ async function guardRereviewCiBeforeReviewer({
     return { proceed: true, reason: 'not-rereview' };
   }
 
+  const prCiContexts = pullRequestCiContexts(repo, baseBranch);
   const ciGate = await inspectCiImpl({
     repo,
     prNumber,
@@ -139,12 +164,15 @@ async function guardRereviewCiBeforeReviewer({
     env,
     log,
     cfg,
+    additionalRequiredContexts: prCiContexts,
   });
   const state = normalizeCiAdmissionState(ciGate?.state);
+  const verifiedHead = !prCiContexts.length || Boolean(reviewerHeadSha && ciGate?.headSha === reviewerHeadSha);
+  const reviewLabel = reviewKind === 'first-pass' ? 'first review' : 're-review';
 
   if (ciGateHeadMoved({ ciGate, reviewerHeadSha })) {
     log.warn?.(
-      `[watcher] Refusing re-review for ${repo}#${prNumber}: CI head ` +
+      `[watcher] Refusing ${reviewLabel} for ${repo}#${prNumber}: CI head ` +
         `${String(ciGate.headSha).slice(0, 12)} no longer matches claimed reviewer head ` +
         `${String(reviewerHeadSha).slice(0, 12)}.`
     );
@@ -159,7 +187,7 @@ async function guardRereviewCiBeforeReviewer({
     return { proceed: false, reason: 'ci-infrastructure', ciGate };
   }
 
-  if (state === 'green') {
+  if (state === 'green' && verifiedHead) {
     return { proceed: true, reason: 'ci-green', ciGate };
   }
 
@@ -173,7 +201,8 @@ async function guardRereviewCiBeforeReviewer({
     } catch (error) {
       log.warn?.(`[watcher] CI recovery unavailable for ${repo}#${prNumber}: ${error.message}`);
     }
-    const reason = buildRereviewCiRegressionReason({ repo, prNumber, ciGate });
+    const reason = buildRereviewCiRegressionReason({ repo, prNumber, ciGate, reviewKind });
+    const parkBlocked = details => ciBlockedHammerOwnerResult({ repo, prNumber, ciGate, reviewKind, ...details });
     const blockOwnerless = async (result, detail) => {
       const stop = result.job?.remediationPlan?.stop?.code || result.job?.status || 'no-job';
       const plan = result.job?.remediationPlan;
@@ -205,7 +234,7 @@ async function guardRereviewCiBeforeReviewer({
         const { roundBudget, riskClass } = resolveRoundBudgetForJob({ riskClass: ledger.latestRiskClass,
           remediationPlan: { maxRounds: ledger.latestMaxRounds } }, { rootDir });
         if (ledger.completedRoundsForPR >= roundBudget) {
-          return blockOwnerless(ciBlockedHammerOwnerResult({ repo, prNumber, ciGate, reason: 'ci-regression-no-job' }),
+          return blockOwnerless(parkBlocked({ reason: 'ci-regression-no-job' }),
             `round-budget-exhausted (${ledger.completedRoundsForPR}/${roundBudget})`);
         }
         if (!ciGate.headSha) throw new Error('current CI head is unavailable');
@@ -239,7 +268,7 @@ async function guardRereviewCiBeforeReviewer({
     }
     if (!latest?.jobPath) {
       log.warn?.(
-        `[watcher] Refusing re-review for ${repo}#${prNumber}: failed external CI ` +
+        `[watcher] Refusing ${reviewLabel} for ${repo}#${prNumber}: failed external CI ` +
           `(${formatCiCheckList(ciGate.failedChecks)}) but no follow-up job exists to requeue.`
       );
       return createCurrentHeadJob();
@@ -250,8 +279,8 @@ async function guardRereviewCiBeforeReviewer({
       if (latest.job.completion?.publicationRecovery && latest.job.commentDelivery?.posted === false) {
         addToDeliveryRetryIndex(rootDir, latest.jobPath);
       }
-      return ciBlockedHammerOwnerResult({
-        repo, prNumber, ciGate, reason: 'ci-regression-hammer-owned',
+      return parkBlocked({
+        reason: 'ci-regression-hammer-owned',
         jobPath: latest.jobPath, job: latest.job,
       });
     }
@@ -259,8 +288,8 @@ async function guardRereviewCiBeforeReviewer({
     // Automatic CI admission must not reopen a no-progress hand-off. Explicit
     // operator retriggers retain their separate stopped-job allowlist.
     if (latest.job?.status === 'stopped' && latest.job?.remediationPlan?.stop?.code === 'no-progress') {
-      return blockOwnerless(ciBlockedHammerOwnerResult({
-        repo, prNumber, ciGate, reason: 'ci-regression-stopped',
+      return blockOwnerless(parkBlocked({
+        reason: 'ci-regression-stopped',
         jobPath: latest.jobPath, job: latest.job,
       }), 'automatic requeue cannot reopen a no-progress handoff');
     }
@@ -288,13 +317,13 @@ async function guardRereviewCiBeforeReviewer({
       });
       if (isCompletedFinalRemediationJob(requeued?.job)) {
         addToDeliveryRetryIndex(rootDir, requeued.jobPath);
-        return ciBlockedHammerOwnerResult({ repo, prNumber, ciGate, reason: 'ci-regression-hammer-owned',
+        return parkBlocked({ reason: 'ci-regression-hammer-owned',
           jobPath: requeued.jobPath, job: requeued.job });
       }
       const nextStatus = requeued?.job?.status || null;
       if (nextStatus === 'pending') {
         log.warn?.(
-          `[watcher] Requeued remediation instead of spawning re-review for ${repo}#${prNumber}: ` +
+          `[watcher] Requeued remediation; ${reviewLabel} deferred for ${repo}#${prNumber}: ` +
             formatCiCheckList(ciGate.failedChecks)
         );
         return {
@@ -306,7 +335,7 @@ async function guardRereviewCiBeforeReviewer({
         };
       }
       log.warn?.(
-        `[watcher] Refusing re-review for ${repo}#${prNumber}: failed external CI ` +
+        `[watcher] Refusing ${reviewLabel} for ${repo}#${prNumber}: failed external CI ` +
           `(${formatCiCheckList(ciGate.failedChecks)}) requeue produced status=${nextStatus || 'unknown'}.`
       );
       const jobFields = {
@@ -314,7 +343,7 @@ async function guardRereviewCiBeforeReviewer({
         job: requeued?.job || latest.job || null,
       };
       if (nextStatus === 'stopped') {
-        return blockOwnerless(ciBlockedHammerOwnerResult({ repo, prNumber, ciGate, reason: 'ci-regression-stopped', ...jobFields }), 'requeue stopped without a remediation owner');
+        return blockOwnerless(parkBlocked({ reason: 'ci-regression-stopped', ...jobFields }), 'requeue stopped without a remediation owner');
       }
       return blockOwnerless({ proceed: false, reason: 'ci-regression-not-requeued', ciGate, ...jobFields }, 'requeue produced no active remediation job');
     } catch (err) {
@@ -328,8 +357,7 @@ async function guardRereviewCiBeforeReviewer({
             const head = reviewerHeadSha || ciGate.headSha;
             if (isCompletedFinalRemediationJob(successor.job)
               && successor.job.completion?.workerPushedHeadSha === head) {
-              return ciBlockedHammerOwnerResult({ repo, prNumber, ciGate,
-                reason: 'ci-regression-hammer-owned', ...successor });
+              return parkBlocked({ reason: 'ci-regression-hammer-owned', ...successor });
             }
             if (['pending', 'in_progress', 'inProgress'].includes(successor.job.status)
               && successor.job.revisionRef === head && successor.job.publicationRecovery?.headSha === head) {
@@ -338,15 +366,14 @@ async function guardRereviewCiBeforeReviewer({
             if (successor.job.status === 'stopped'
               && successor.job.remediationPlan?.stop?.code === 'max-rounds-reached'
               && successor.job.publicationRecovery?.headSha === head) {
-              return blockOwnerless(ciBlockedHammerOwnerResult({ repo, prNumber, ciGate,
-                reason: 'ci-regression-stopped', ...successor }), 'concurrent admission exhausted the remediation round budget');
+              return blockOwnerless(parkBlocked({ reason: 'ci-regression-stopped', ...successor }), 'concurrent admission exhausted the remediation round budget');
             }
           }
         }
       }
       if (err?.code === 'ENOENT') {
         log.warn?.(
-          `[watcher] Refusing re-review for ${repo}#${prNumber}: failed external CI ` +
+          `[watcher] Refusing ${reviewLabel} for ${repo}#${prNumber}: failed external CI ` +
             `(${formatCiCheckList(ciGate.failedChecks)}) but the stopped follow-up job no longer exists. ` +
             'Nothing remains to requeue.'
         );
@@ -356,7 +383,7 @@ async function guardRereviewCiBeforeReviewer({
           jobPath: latest.jobPath, job: latest.job }, 'follow-up record disappeared during requeue');
       }
       log.warn?.(
-        `[watcher] Refusing re-review for ${repo}#${prNumber}: failed external CI ` +
+        `[watcher] Refusing ${reviewLabel} for ${repo}#${prNumber}: failed external CI ` +
           `(${formatCiCheckList(ciGate.failedChecks)}) and requeue failed: ${err?.message || err}`
       );
       return blockOwnerless({
@@ -370,13 +397,16 @@ async function guardRereviewCiBeforeReviewer({
     }
   }
 
-  const reason = state === 'pending' ? 'ci-settlement-pending' : 'ci-settlement-unknown';
-  log.log?.(
-    `[watcher] Deferring re-review for ${repo}#${prNumber}: external CI state=${state} ` +
-      `pending=${formatCiCheckList(ciGate?.pendingChecks)} ` +
-      `error=${ciGate?.error || 'none'}`
-  );
-  return { proceed: false, reason, ciGate };
+  const missingPrChecks = ciGate?.rollupKnown && verifiedHead
+    && prCiContexts.length > 0
+    && prCiContexts.every(context => ciGate.missingRequiredContexts?.includes(context));
+  const delivery = missingPrChecks
+    ? await observePullRequestCiDelivery({ repo, prNumber, headSha: reviewerHeadSha, execFileImpl, env }) : null;
+  const reason = delivery?.reason
+    || (state === 'pending' && verifiedHead && !missingPrChecks ? 'ci-settlement-pending' : 'ci-settlement-unknown');
+  logCiSettlement({ repo, prNumber, reviewLabel, headSha: reviewerHeadSha || ciGate?.headSha,
+    reason, delivery, missingPrChecks, ciGate, log });
+  return { proceed: false, reason, ciGate, ...(delivery ? { delivery } : {}) };
 }
 
 export {

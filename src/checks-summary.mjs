@@ -139,7 +139,7 @@ function classifyCheckRollup(statusCheckRollup, { requiredContexts = [], exclude
     ? statusCheckRollup.filter((item) => !isAdversarialOwnStatusContext(item, excludeContexts))
     : statusCheckRollup);
   if (relevant.length === 0) {
-    // Fail closed (LAC-1559): "no external checks reported" is unknown, not green.
+    // Fail closed while external check evidence is missing.
     return required.length > 0 ? 'PENDING' : null;
   }
 
@@ -169,16 +169,10 @@ function classifyCheckRollup(statusCheckRollup, { requiredContexts = [], exclude
 // The merge-agent and AMA must not gate on the adversarial-review pipeline's
 // own convergence check. Real external CI still gates.
 //
-// FAIL-CLOSED CONTRACT (LAC-1559) — read before "restoring" the old empty→SUCCESS
-// branch in `classifyCheckRollup`. This classifier used to fail OPEN: an EXPLICIT
-// empty array — including a rollup that became empty after the self-gate
-// exclusion — returned 'SUCCESS' so repos with no external CI could still
-// classify green. LAC-1559 RETIRED that: an empty relevant-checks rollup now
-// returns `null` (unknown), exactly like a non-array/missing rollup, so a PR with
-// zero external checks can never classify green. The retired behavior carried a
-// premature-merge hazard — a rollup read that races GitHub BEFORE any checks
-// register on a fresh head is indistinguishable from "no CI exists" and also read
-// 'SUCCESS', authorizing a merge on a head whose checks had not yet reported.
+// An empty relevant-checks rollup returns `null` (unknown), including when
+// excluding the self-gate leaves no checks. The former empty-to-success rule
+// could authorize a premature merge when the read raced GitHub's registration
+// of checks for a fresh head.
 //
 // Consumers of this classifier — both treat `null` as fail-closed already:
 //   - `fetchMergeAgentCandidate()` in `follow-up-merge-agent.mjs`
@@ -197,13 +191,13 @@ function classifyCheckRollup(statusCheckRollup, { requiredContexts = [], exclude
 // rollups': undefined→null, {}→null, []→null). Required check contexts are the
 // one exception: [] with configured required contexts means "waiting on those
 // named checks" and returns PENDING.
-function summarizeChecksConclusion(statusCheckRollup, { env = process.env, cfg = null } = {}) {
+function summarizeChecksConclusion(statusCheckRollup, { env = process.env, cfg = null, additionalRequiredContexts = [] } = {}) {
   if (!Array.isArray(statusCheckRollup)) {
     return null;
   }
   const config = cfg || loadConfigCached({ env });
   return classifyCheckRollup(statusCheckRollup, {
-    requiredContexts: resolveRequiredCheckContextsFromCfg(config),
+    requiredContexts: [...resolveRequiredCheckContextsFromCfg(config), ...additionalRequiredContexts],
     excludeContexts: adversarialOwnCheckContexts(env),
   });
 }

@@ -279,6 +279,10 @@ if [[ "\${1:-}" == "api" && "\${2:-}" =~ ^repos/[^/]+/[^/]+/commits/(.+)$ ]]; th
   exit 0
 fi
 if [[ "\${1:-}" == "pr" && "\${2:-}" == "view" ]]; then
+  if [[ "\${3:-}" == 101 && -n "\${WATCHER_CLAIM_LOOP_FIXTURE_HEAD_101:-}" ]]; then
+    printf '{"headRefOid":"%s","statusCheckRollup":[{"__typename":"CheckRun","name":"npm test (Node 22)","conclusion":"SUCCESS"},{"__typename":"CheckRun","name":"npm test (Node 26)","conclusion":"SUCCESS"}]}\\n' "$WATCHER_CLAIM_LOOP_FIXTURE_HEAD_101"
+    exit 0
+  fi
   printf '{"headRefOid":null,"statusCheckRollup":[{"__typename":"CheckRun","name":"fixture-ci","conclusion":"SUCCESS"}]}\\n'
   exit 0
 fi

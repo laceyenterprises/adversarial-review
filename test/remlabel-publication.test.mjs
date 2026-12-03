@@ -132,6 +132,224 @@ function fixture(t, { changeFragments = false, baseTestPath } = {}) {
       baseBranch: 'main', branch: 'topic', previousHead, pushCommand: 'git', env: fixtureEnv } };
 }
 
+for (const scenario of ['published', 'string PR numbers', 'invalid PR number', 'mismatched PR numbers',
+  'permission', 'preflight permission', 'preflight authentication retry', 'preflight unchanged',
+  'local move', 'local move from subdirectory', 'local move after auth retry',
+  'wrapper local move', 'invalid plan moved', 'invalid plan unchanged',
+  'PR move', 'receiver move', 'lease race', 'readback mismatch', 'transport retry landed', 'transport retry competing',
+  'transport retry unchanged', 'transport retry deleted', 'wrong launch branch', 'wrong launch lease', 'missing repo binding',
+  'malformed manifest', 'older companion', 'multiple owner push URLs']) {
+  test(`native guarded publication with a disposable receiver: ${scenario}`, async t => {
+    const f = fixture(t);
+    const fromSubdirectory = scenario === 'local move from subdirectory';
+    const subdirectory = join(f.work, 'package');
+    if (fromSubdirectory) {
+      mkdirSync(subdirectory);
+      writeFileSync(join(f.work, 'workspace.json'), '{');
+    }
+    writeFileSync(join(f.work, 'feature.txt'), 'corrected feature\n');
+    f.git('commit', '-am', 'Remediate');
+    const candidate = f.git('rev-parse', 'HEAD');
+    const ref = 'refs/heads/topic';
+    const lease = `--force-with-lease=${ref}:${f.previousHead}`;
+    const hookDir = join(f.root, 'hooks');
+    const hookMarker = join(f.root, 'pre-push-ran');
+    mkdirSync(hookDir);
+    writeFileSync(join(hookDir, 'pre-push'), `#!/bin/sh
+set -eu
+if [ "$FIXTURE_SCENARIO" = published ]; then
+  # A nested check for the newly published revision has a different lease scope.
+  standalone_head=$(git rev-parse HEAD)
+  printf '[]' | node "$FIXTURE_COMPANION" "$(git rev-parse main)" "$standalone_head" "$standalone_head"
+fi
+printf "%s\\n" "$1" >"$FIXTURE_HOOK_MARKER"
+`,
+      { mode: 0o755 });
+    f.git('config', 'core.hooksPath', hookDir);
+    const launch = { ...(scenario !== 'missing repo binding' && { repo: 'repo' }),
+      launchRequestId: 'fixture-launch', prNumber: scenario === 'string PR numbers' ? '1' : 1 };
+    const workerId = f.root.split('/').at(-1);
+    const alias = join(f.root, 'work-alias');
+    symlinkSync(f.work, alias);
+    writeFileSync(join(f.root, 'workspace.json'), scenario === 'malformed manifest' ? '{' : JSON.stringify({
+      ...launch, prNumber: scenario === 'invalid PR number' ? true : scenario === 'mismatched PR numbers' ? 2 : launch.prNumber,
+      branch: 'topic', worktreePath: alias, taskKind: 'coding',
+      expectedCompletionShape: 'branch-push', workerId }));
+    writeFileSync(join(f.root, 'launch-provenance.json'), JSON.stringify({ ...launch,
+      intendedBranch: 'topic', prRepoFullName: f.publish.repo, prHeadSha: f.previousHead }));
+    const command = join(f.root, 'modules/worker-pool/bin/git-safe');
+    const companion = join(f.root, 'tools/adversarial-review/bin/remediation-scope-check.mjs');
+    mkdirSync(join(command, '..'), { recursive: true });
+    mkdirSync(join(f.root, 'tools'));
+    symlinkSync(fileURLToPath(new URL('../', import.meta.url)), join(f.root, 'tools/adversarial-review'));
+    // Model the native adapter's argv boundary. Execute the deployed scope
+    // companion and the resulting immutable Git push against the bare receiver.
+    writeFileSync(command, `#!/bin/sh
+set -eu
+if [ "$#" -ne 7 ] || [ "$4" != push ] || [ "$5" != "$FIXTURE_LEASE" ] ||
+   [ "$6" != origin ] || [ "$7" != HEAD:refs/heads/topic ]; then
+  echo '[git-safe] worker publication refused: PR-update publication requires origin HEAD:refs/heads/topic and its exact launch lease' >&2
+  exit 1
+fi
+cd "$3"
+if [ "$FIXTURE_SCENARIO" = "PR move" ]; then
+  echo '[git-safe] PR fixture/repo#1 head changed; refresh ownership' >&2
+  exit 1
+fi
+if [ "$FIXTURE_SCENARIO" = "receiver move" ] || [ "$FIXTURE_SCENARIO" = "preflight permission" ] ||
+   [ "$FIXTURE_SCENARIO" = "preflight unchanged" ]; then
+  if [ "$FIXTURE_SCENARIO" = "preflight permission" ]; then
+    echo 'remote: Permission to read the receiver denied' >&2
+  fi
+  echo '[git-safe] guarded push preflight refused. Receipt: fixture' >&2
+  exit 1
+fi
+case "$FIXTURE_SCENARIO" in
+  'wrapper local move')
+    echo '[git-safe] local head moved before guarded push.' >&2
+    exit 1 ;;
+  'invalid plan '*)
+    echo '[git-safe] invalid pinned branch publication plan.' >&2
+    exit 1 ;;
+esac
+head=$(git rev-parse HEAD)
+(
+  if [ "$FIXTURE_SCENARIO" = 'local move from subdirectory' ]; then cd package; fi
+  printf '[]' | node "$FIXTURE_COMPANION" "$(git rev-parse main)" "\${FIXTURE_LEASE##*:}" "$head"
+)
+export HQ_PUSH_PINNED_HEAD="$head"
+if [ "$FIXTURE_SCENARIO" = permission ]; then
+  echo '[git-safe] GitHub push exited 1. phase=receive-pack httpStatus=403' >&2
+  exit 1
+fi
+case "$FIXTURE_SCENARIO" in
+  'transport retry '*)
+    if [ "$FIXTURE_SCENARIO" = 'transport retry landed' ]; then
+      git "$1" push --porcelain "$5" "$6" "$head:refs/heads/topic"
+    fi
+    echo '[git-safe] worker publication refused: PR-update candidate or destination changed during transport retry' >&2
+    exit 1 ;;
+  *) git "$1" push --porcelain "$5" "$6" "$head:refs/heads/topic" ;;
+esac
+`, { mode: 0o755 });
+    const managedEnv = { ...f.env, HQ_WORKER_ID: workerId, HQ_LAUNCH_REQUEST_ID: launch.launchRequestId,
+      FIXTURE_LEASE: lease, FIXTURE_COMPANION: companion, FIXTURE_SCENARIO: scenario, FIXTURE_HOOK_MARKER: hookMarker,
+      HQ_PUSH_PINNED_HEAD: scenario === 'local move' ? candidate : '' };
+    if (scenario === 'published') {
+      await assert.rejects(execAsync(command, ['--no-replace-objects', '-C', f.work, 'push',
+        lease, 'origin', `${candidate}:${ref}`], { env: managedEnv }),
+      { stderr: '[git-safe] worker publication refused: PR-update publication requires origin HEAD:refs/heads/topic and its exact launch lease\n' });
+    }
+    let pushes = 0;
+    let routes = 0;
+    let destinationReads = 0;
+    const preflightAuthRetry = scenario === 'preflight authentication retry';
+    const retry = preflightAuthRetry || scenario === 'local move after auth retry';
+    const multipleUrls = scenario === 'multiple owner push URLs';
+    const routed = retry || multipleUrls || scenario === 'preflight permission';
+    const movesReceiver = ['PR move', 'receiver move', 'lease race', 'transport retry competing'].includes(scenario);
+    const url = 'https://github.com/fixture/repo.git';
+    const competing = f.git('rev-parse', 'main');
+    if (multipleUrls) {
+      f.git('remote', 'set-url', '--push', 'origin', url);
+      f.git('remote', 'set-url', '--add', '--push', 'origin', url);
+    }
+    const publication = { ...f.publish, env: managedEnv, pushCommand: command,
+      workspaceDir: fromSubdirectory ? subdirectory : f.work,
+      ownerTokens: { routedOwner: () => routed ? 'fixture' : null },
+      selectReadRoute: async () => ({ url: 'origin', run: job => job() }),
+      selectPushRoute: async () => ({
+        url, gitEnv: managedEnv, ghEnv: { GH_TOKEN: `fixture-token-${++routes}` }, run: job => job(),
+      }),
+      branch: scenario === 'wrong launch branch' ? 'different-topic' : 'topic',
+      expectedRemoteSha: scenario === 'wrong launch lease' ? competing : f.previousHead,
+      execFileImpl: async (executable, args, options) => {
+        if (routed && executable === 'gh') {
+          return { stdout: JSON.stringify({ head: { ref: 'topic', repo: { full_name: f.publish.repo } }, base: { ref: 'main' } }) };
+        }
+        if (routed && !multipleUrls && args.includes('get-url')) {
+          return { stdout: `${url}\n` };
+        }
+        if (args.includes('ls-remote') && args.at(-1) === ref) destinationReads++;
+        if (executable === command) {
+          pushes++;
+          if (retry && pushes === 1) {
+            throw Object.assign(new Error('fixture rejected authentication'), {
+              stderr: preflightAuthRetry
+                ? 'remote: HTTP 401\n[git-safe] guarded push preflight refused. Receipt: fixture'
+                : '[git-safe] GitHub push exited 1. phase=receive-pack httpStatus=401',
+            });
+          }
+          if (['local move', 'local move from subdirectory', 'local move after auth retry',
+            'wrapper local move', 'invalid plan moved'].includes(scenario)) {
+            f.git('reset', '--hard', f.previousHead);
+          }
+          if (movesReceiver) {
+            f.git('--git-dir', f.remote, 'update-ref', ref, competing, f.previousHead);
+          }
+          if (scenario === 'transport retry deleted') {
+            f.git('--git-dir', f.remote, 'update-ref', '-d', ref, f.previousHead);
+            f.git('--git-dir', f.remote, 'update-ref', `refs/tags/${ref}`, f.previousHead);
+          }
+          const result = await execAsync(executable, args, options);
+          if (scenario === 'readback mismatch') f.git('--git-dir', f.remote, 'update-ref', ref, competing, candidate);
+          return result;
+        }
+        if (scenario === 'older companion' && args.includes('--publication-pin-contract')) return { stdout: '' };
+        return execAsync(executable, args, options);
+      } };
+    const request = publishRemediation(publication);
+    const code = {
+      permission: 'remediation-publication-auth-rejected',
+      'preflight permission': 'remediation-publication-auth-rejected',
+      'local move': 'remediation-publication-head-moved',
+      'local move from subdirectory': 'remediation-publication-head-moved',
+      'local move after auth retry': 'remediation-publication-head-moved',
+      'wrapper local move': 'remediation-publication-head-moved',
+      'invalid plan moved': 'remediation-publication-head-moved',
+      'PR move': 'remediation-publication-stale-lease',
+      'receiver move': 'remediation-publication-stale-lease',
+      'lease race': 'remediation-publication-stale-lease',
+      'transport retry competing': 'remediation-publication-stale-lease',
+      'transport retry deleted': 'remediation-publication-stale-lease',
+      'multiple owner push URLs': 'remediation-owner-auth-hold',
+    }[scenario] ?? 'remediation-publication-unproven';
+    if (scenario === 'published') {
+      assert.equal((await request).headSha, candidate);
+      writeFileSync(join(f.work, 'feature.txt'), 'subsequent CI repair\n');
+      f.git('commit', '--amend', '-a', '--no-edit');
+      await assert.rejects(publishRemediation({ ...publication, expectedRemoteSha: candidate }),
+        { code: 'remediation-publication-unproven', message: /exact launch lease/u });
+    }
+    else if (scenario === 'string PR numbers' || preflightAuthRetry) {
+      assert.equal((await request).headSha, candidate);
+    }
+    else if (['invalid PR number', 'mismatched PR numbers'].includes(scenario)) {
+      await assert.rejects(request, { code, message: /same positive integer PR number/u });
+    }
+    else if (scenario === 'malformed manifest') {
+      await assert.rejects(request, { code, message: /workspace\.json is invalid/u });
+    }
+    else if (scenario === 'preflight unchanged' || scenario === 'invalid plan unchanged') {
+      const stderr = scenario === 'preflight unchanged' ? /guarded push preflight refused/u : /invalid pinned branch publication plan/u;
+      await assert.rejects(request, { code: 1, stderr });
+    }
+    else await assert.rejects(request, { code });
+    const refusedBeforePush = ['wrong launch branch', 'wrong launch lease', 'malformed manifest', 'older companion',
+      'missing repo binding', 'multiple owner push URLs', 'invalid PR number', 'mismatched PR numbers'];
+    assert.equal(pushes, retry ? 2 : Number(!refusedBeforePush.includes(scenario)));
+    assert.equal(routes, retry ? 2 : Number(routed));
+    if (scenario === 'published') assert.equal(readFileSync(hookMarker, 'utf8'), 'origin\n');
+    if (scenario.startsWith('transport retry') || scenario === 'preflight unchanged') assert.equal(destinationReads, 1);
+    const remoteHead = ['published', 'string PR numbers', 'transport retry landed'].includes(scenario) || preflightAuthRetry ? candidate
+      : movesReceiver || scenario === 'readback mismatch' ? competing : f.previousHead;
+    const remoteRows = f.git('ls-remote', 'origin', ref);
+    assert.equal(remoteRows, scenario === 'transport retry deleted'
+      ? `${f.previousHead}\trefs/tags/${ref}` : `${remoteHead}\t${ref}`);
+    assert.equal(f.git('cat-file', '-t', candidate), 'commit');
+  });
+}
+
 test('enforced remediation without job evidence reports unproven scope before the remote branch moves', async t => {
   const f = fixture(t);
   f.enforce();

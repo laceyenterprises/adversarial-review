@@ -43,8 +43,17 @@ For home-owner repositories the publisher uses the worker's credentials.
 For alternate owners, the base fetch uses the recorded `reviewerRole` through
 the owner-pinned reviewer App. Publication uses the remediation harness's
 separate declared owner capability. The publisher selects executable `git-safe`
-from `PATH` when available, otherwise `git`; `--push-command` explicitly selects
-the push executable. A selected executable's failure never triggers a fallback.
+from `PATH` when available, otherwise `git` for standalone publication.
+`--push-command` explicitly selects the push executable. A selected executable's
+failure never triggers a fallback. A managed HQ PR update uses the launch-bound
+`origin` and branch with the exact launch lease. Its installed scope companion
+verifies that the managed wrapper pinned the same SHA as the guarded checks.
+Managed authorization and pre-push hooks run through the existing wrapper.
+If the managed wrapper reports candidate or destination movement during a
+transport retry, the publisher reads the exact destination branch. A missing
+branch or a head different from both the lease and the candidate is a stale
+lease. Seeing the candidate, the lease, or inconclusive evidence leaves
+publication unproven for independent recovery.
 It refuses an empty base-to-candidate or merge-base diff, and restoration of
 every originally changed path even if unrelated new files keep the diff
 nonempty. The original reviewed head defines those paths across rebases and
@@ -2251,10 +2260,11 @@ trusted as the complete failure record.
   `--branch <headRefName>`. The daemon resolves and persists that ref from
   GitHub PR metadata before dispatch so the worker attaches to the live PR head
   instead of a synthetic provisioning branch.
-- The daemon, not the worker prompt, owns commit-hook installation. The
-  checked-out remediation workspace already has the worker-provenance
-  `commit-msg` hook installed before the worker runs, and any pre-existing hook
-  must remain chained through `commit-msg.worker-provenance-chain`.
+- The workspace provisioner owns commit-hook installation. When it installs
+  the worker-provenance `commit-msg` hook, the wrapper preserves an existing
+  hook through `commit-msg.worker-provenance-chain`. HQ public-hygiene
+  provisioning omits the managed trailer hook, preserves foreign hooks, and
+  records worker provenance in launch and attestation evidence.
 - Before spawning a worker, `consume` must fail closed around workflow-file
   push capability. If the job has embedded changed-file paths, those decide
   whether `.github/workflows/*.yml` or `.yaml` is in scope; otherwise the daemon

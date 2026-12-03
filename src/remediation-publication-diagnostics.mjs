@@ -1,6 +1,6 @@
 const STDERR_TAIL_BYTES = 2048;
 const GITHUB_MESSAGE_BYTES = 384;
-const HTTP_STATUS = /\b(?:HTTP(?:\/[\d.]+)?\s+|HTTP(?: error)?:\s*|returned error:\s*)([45]\d\d)\b/giu;
+const HTTP_STATUS = /\b(?:HTTP(?:\/[\d.]+)?\s+|HTTP(?: error)?:\s*|returned error:\s*|httpStatus=)([45]\d\d)\b/giu;
 const PERMISSION_REFUSAL = /\b(?:GH006|GH013|protected branch|branch protection|repository rule violations?|write access[^\n]*not granted|permission[^\n]*denied|resource not accessible by integration|refus(?:ed|ing) to allow [^\n]*workflow)\b/iu;
 const CREDENTIAL_REFUSAL = /\b(?:bad credentials|authentication failed|(?:installation )?token (?:has )?expired|invalid username or (?:password|token))\b/iu;
 const SHIM_RETRIED = /^github_token_rejected_after_refresh;/mu;

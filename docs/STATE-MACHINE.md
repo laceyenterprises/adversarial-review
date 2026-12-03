@@ -1480,6 +1480,14 @@ reply cannot complete the round. The hold starts no new remediation or re-review
 Refusal observation and empty-diff settlement live in
 `src/remediation-publication-refusal.mjs`; the daemon invokes that helper before
 ordinary reply reconciliation. This extraction preserves the lifecycle and smoke promises.
+In a managed HQ PR update, the launch lease binds both the open PR and the
+receiving branch. A live PR head change or receiver lease miss uses the same
+stale-lease transition. A pre-write local candidate mismatch refuses the
+write. When a managed transport retry reports a changed candidate or
+destination, the publisher reads back the exact branch ref. A missing or
+different head outside the lease and candidate is stale. Other observations
+leave publication unproven for independent recovery. Stable authorization
+refusals retain their existing hold.
 Workers validate draft replies before writing the canonical artifact. In a
 final Comment-only round, proven publication with only pending CI uses a
 `partial` reply with a `pending-ci` operational blocker and no re-review

@@ -6,6 +6,7 @@ import './helpers/registry-session-fixture.mjs';
 import './helpers/dispatch-files-preload.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +17,7 @@ import {
   PROCESS_DEADLINE_MARGIN_MS,
   REDELIVERY_TOKEN_USAGE_SOURCE,
   createGeneratedReviewDelivery,
+  hasGeneratedReviewHygieneHold,
   resolveDeliveryDeadlineMs,
 } from '../src/reviewer-generated-review-delivery.mjs';
 import { createRateLimitThrottle } from '../src/rate-limit-throttle.mjs';
@@ -28,6 +30,11 @@ import { buildReviewCommentBody } from '../src/review-comment-body.mjs';
 import { groundBlockingFindingsAtHead } from '../src/review-head-grounding.mjs';
 import { reviewerPostFailureExitCode, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS } from '../src/reviewer-outcomes.mjs';
 import { settleReviewerAttempt } from '../src/reviewer-spawn-settle.mjs';
+import { ensureReviewStateSchema } from '../src/review-state.mjs';
+import { reconcileReviewerSessions } from '../src/reviewer-reattach.mjs';
+import { recoverReviewerRunRecords } from '../src/adapters/reviewer-runtime/index.mjs';
+import { writeReviewerRunRecord } from '../src/adapters/reviewer-runtime/run-state.mjs';
+import { reapRunningPassTimeouts } from '../src/reviewer-pass-reaper.mjs';
 import { infraRecoverableFailureClass, unknownReviewerCommandFailureClass, reviewPopulationFailureClass } from '../src/reviewer-failure-classification.mjs';
 
 const HEAD = 'b2c5172002a3f090d6e97f062ef35b4f5ddd7ecc';
@@ -230,6 +237,65 @@ for (const secondScanClean of [true, false]) {
       assert.equal(alerts[0][1].payload.headSha, HEAD);
       assert.ok(alerts[0][1].payload.record);
       assert.doesNotMatch(JSON.stringify({ alerts, lines }), /acceptEmpty|EXAMPLE-123/);
+      const binding = { repo: fixtureRepo, prNumber: 1700, headSha: HEAD, sessionUuid: ORIGIN_SESSION };
+      assert.equal(hasGeneratedReviewHygieneHold(rootDir, { ...binding, headSha: OTHER_HEAD }), false);
+      assert.equal(hasGeneratedReviewHygieneHold(rootDir, { ...binding, sessionUuid: RETRY_SESSION }), false);
+
+      // The watcher missed the reviewer's exit. Exercise the competing
+      // recovery paths against the real claim and the scanner's saved hold.
+      const db = new Database(':memory:');
+      t.after(() => db.close());
+      ensureReviewStateSchema(db);
+      const startedAt = '2026-11-03T07:30:00.000Z';
+      const recoveredAt = new Date('2026-11-03T12:00:00.000Z');
+      db.prepare(`INSERT INTO reviewed_prs
+        (repo, pr_number, reviewed_at, reviewer, pr_state, review_status, reviewer_head_sha,
+         reviewer_session_uuid, reviewer_pgid, reviewer_started_at, reviewer_lease_expires_at)
+        VALUES (?, 1700, ?, 'codex', 'open', 'reviewing', ?, ?, 4242, ?, ?)`)
+        .run(fixtureRepo, startedAt, HEAD, ORIGIN_SESSION, startedAt, startedAt);
+      db.prepare(`INSERT INTO reviewer_passes
+        (repo, pr_number, attempt_number, pass_kind, reviewer_class, started_at, status, head_sha, metadata_json)
+        VALUES (?, 1700, 1, 'first-pass', 'codex', ?, 'running', ?, ?)`)
+        .run(fixtureRepo, startedAt, HEAD, JSON.stringify({ reviewerSessionUuid: ORIGIN_SESSION, builderTag: 'grok' }));
+      writeReviewerRunRecord(rootDir, {
+        runtime: 'cli-direct', sessionUuid: ORIGIN_SESSION, state: 'spawned', pgid: 4242, spawnedAt: startedAt,
+        subjectContext: { repo: fixtureRepo, prNumber: 1700, reviewerHeadSha: HEAD, reviewerSessionUuid: ORIGIN_SESSION },
+      });
+      const readClaim = () => db.prepare('SELECT * FROM reviewed_prs WHERE pr_number = 1700').get();
+      let reattachments = 0;
+      await recoverReviewerRunRecords({
+        db, rootDir, now: recoveredAt, log, leaseRecoveryEnabled: true,
+        adapter: { async reattach() { reattachments++; return { failureClass: 'daemon-bounce' }; } },
+      });
+      assert.equal(reattachments, 1);
+      assert.equal(readClaim().review_status, 'reviewing');
+      reapRunningPassTimeouts({ db, rootDir, log, isReviewerAlive: () => false, now: () => recoveredAt });
+      assert.equal(readClaim().review_status, 'reviewing');
+      const terminal = [];
+      let postedProbes = 0;
+      const reconcile = () => reconcileReviewerSessions({
+        db, rootDir, now: recoveredAt, log, leaseRecoveryEnabled: true, probeAlive: () => false,
+        fetchHeadSha: async () => HEAD,
+        findPostedReview: async () => {
+          if (++postedProbes === 1) throw Object.assign(new Error('GitHub review read refused'), { status: 403 });
+          return null;
+        },
+        onTerminalDeadSession: async ({ state, reason }) => terminal.push({ state, reason }),
+        recordReviewLatencyEventImpl: () => {},
+      });
+      await reconcile();
+      assert.equal(readClaim().review_status, 'reviewing');
+      await reconcile();
+      await reconcile();
+      const claim = readClaim();
+      assert.equal(claim.review_status, 'failed');
+      assert.match(claim.failure_message, /^\[public-hygiene-hold\]/);
+      assert.equal(claim.reviewer_head_sha, HEAD);
+      assert.equal(claim.reviewer_session_uuid, ORIGIN_SESSION);
+      assert.equal(claim.infra_auto_recover_attempts, 0);
+      assert.equal(postedProbes, 2);
+      assert.deepEqual(terminal, [{ state: 'failed', reason: PUBLIC_HYGIENE_HOLD_FAILURE_CLASS }]);
+      assert.deepEqual([writes, captures, attestations], [[], [], []]);
     }
     assert.deepEqual(scans, [reviewBody, reviewBody.replace(citation, '')]);
   });

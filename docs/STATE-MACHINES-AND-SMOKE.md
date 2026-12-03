@@ -74,6 +74,13 @@ diagnostics, with unavailable `line` and `rule` values defaulting to zero.
 Raw scanner output and exceptions are not retained. Watcher settlement
 uses the existing `failed` state and a head/session compare-and-set with reason
 `public-hygiene-hold`. That reason has no automatic same-head retry lane.
+If the watcher misses the reviewer's exit, startup recovery and the pass
+reaper leave a matching hold with watcher reconciliation. Once the reviewer
+has exited and the GitHub probes show no posted review or moved head, the
+watcher parks the original claim from the private receipt. The receipt must
+match the repository, PR, reviewed head and reviewer session, and the held
+body must match its recorded digest. Unreadable GitHub evidence keeps the
+claim in reconciliation.
 Inspect the private record and scanner health before requesting exact-head
 recovery. A matching retained direct review remains eligible for redelivery by
 the ordinary explicit recovery path.
@@ -84,6 +91,9 @@ generation and grounding evidence, the final complete scan outcome, and either
 one GitHub review whose commit, identity, verdict and capture match, or the
 private custody receipt and same-head `failed` row. In the hold case, observe a
 later eligible poll with zero fresh reviewer generations and GitHub review writes.
+If an ordinary watcher replacement overlaps a held review, also retain the
+head and session of the recovered hold and verify that recovery spent no
+infrastructure retry.
 Keep scan diagnostics and held text private. This is a live observation using
 the existing smoke commands and operator recovery controls.
 

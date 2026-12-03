@@ -275,7 +275,12 @@ test('CLI zero response attributes its raw quota headers without retaining debug
 for (const [argv, included] of [
   [['api', 'rate_limit', '-i'], true],
   [['api', '--method', 'GET', 'rate_limit', '--include'], true],
+  [['api', 'rate_limit', '--include=true', '--silent'], true],
+  [['api', '-iX', 'GET', 'rate_limit', '--silent'], true],
+  [['api', '-i=false', 'rate_limit'], false],
+  [['api', '-i', 'rate_limit', '--include=false'], false],
   [['api', '--jq', '-i', 'rate_limit'], false],
+  [['api', '-q.i', 'rate_limit'], false],
   [['api', 'rate_limit', '--', '--include'], false],
 ]) {
   test(`CLI only meters stdout headers with an include flag for ${argv.join(' ')}`, t => {

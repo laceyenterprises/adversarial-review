@@ -12,7 +12,7 @@ import { proveRebaseResult } from '../src/ama/rebase-result.mjs';
 import { hammerTokenSession } from '../src/hammer-token.mjs';
 import { readCustodyRedriveIntent } from '../src/ama/custody-redrive.mjs';
 import { recordDeferredSourceRefusal } from '../src/ama/deferred-source-custody.mjs';
-import { REMEDIATION_SCOPE_EXCEEDED, REMEDIATION_SCOPE_UNPROVEN } from '../src/remediation-scope.mjs';
+import { REMEDIATION_PROTECTED_PATHS } from '../src/remediation-scope.mjs';
 import { recordHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
 
 const [repo, prNumber, mode, headSha, ...args] = process.argv.slice(2);
@@ -34,9 +34,8 @@ try {
       if (previousHead !== expectedHead && previousHead !== headSha) throw movedPublicationHead('PR head moved before Git publication');
       const kind = await inspectHammerSource({ ...source, localHead: headSha });
       if (kind === 'unchanged') return { route: 'unchanged', head: headSha, previousHead };
-      const scope = await checkHammerRemediationScope(source, headSha);
-      const observation = Array.isArray(scope) ? undefined : scope;
-      const scopeAdmissions = Array.isArray(scope) ? scope : scope?.scopeAdmissions;
+      const observation = await checkHammerRemediationScope(source, headSha);
+      const { scopeAdmissions } = observation;
       if (source.custody) {
         const live = await readHammerSource(repo, prNumber);
         if (live.previousHead !== expectedHead || live.branch !== branch
@@ -223,23 +222,21 @@ try {
   process.stdout.write(`${JSON.stringify(result.result ?? result)}\n`);
   if (result.phaseOutcome === 'head-changed') process.exitCode = 20;
 } catch (error) {
-  const scopeUnproven = error.code === REMEDIATION_SCOPE_UNPROVEN;
-  const phaseOutcome = error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
-    : error.phaseOutcome ?? (scopeUnproven || (custody && !error.followUps) ? 'publish-head-read-failed' : 'source-publication-refused');
-  let custodyRefusalRecorded;
-  if (custody && error.code === REMEDIATION_SCOPE_EXCEEDED) {
+  const protectedPaths = error.code === REMEDIATION_PROTECTED_PATHS;
+  let phaseOutcome = error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
+    : error.phaseOutcome ?? (custody ? 'publish-head-read-failed' : 'source-publication-refused');
+  if (custody && protectedPaths) {
+    phaseOutcome = 'source-publication-refused';
     try {
       const pending = readCustodyRedriveIntent(process.env);
-      custodyRefusalRecorded = pending.source.redrive.candidate === headSha
-        && recordDeferredSourceRefusal(pending, error.code);
-    } catch {
-      custodyRefusalRecorded = false;
-    }
+      if (pending.source.redrive.candidate === headSha && recordDeferredSourceRefusal(pending, error.code)) {
+        phaseOutcome = 'validation-failed';
+      }
+    } catch { /* A refusal without a durable custody receipt remains retryable. */ }
   }
   if (mode === 'head') {
     process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error),
-      ...(custodyRefusalRecorded !== undefined && { custodyRefusalRecorded }),
-      ...((scopeUnproven || error.followUps) && { code: error.code, followUps: error.followUps }) })}\n`);
+      ...(protectedPaths && { code: error.code }) })}\n`);
   } else {
     process.stderr.write(`${diagnostic(error)}\n`);
   }

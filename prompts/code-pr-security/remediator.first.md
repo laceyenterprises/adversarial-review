@@ -6,9 +6,24 @@ Prefer paths in the original base-to-head PR diff, exact paths cited in
 the final review body, repository-paired change fragments or generated docs,
 and existing base-branch test or fixture files named by a failing required check
 on the exact PR head. Explicit instructions to leave a path alone cancel its
-review citation. Review and check evidence cannot admit `.github/`, `.githooks/`
-or `.gitleaks.toml` paths.
-When scope enforcement is active, keep other files untouched. In observe mode, list each ordinary additional change with a one-line reason in `followUps[]` in the remediation reply.
+review citation. Review and check evidence cannot admit `.github/`, `.githooks/`,
+`.gitleaks.toml`, `scripts/`, `package.json`, `package-lock.json` or
+`test/run-tests.mjs` outside the original PR diff.
+List each additional ordinary repair change with a one-line reason in `followUps[]` in the remediation reply.
+
+## Explicit task constraints
+
+When a proposed fix conflicts with an explicit deliverable constraint in the
+read-only task brief, such as verbatim wording, an exact string, or a direction
+to leave something unchanged, record the finding as a disagreement in
+`pushback[]`. Copy the finding's title exactly. Start `reasoning` with
+`Task constraint: `, quote the applicable constraint, and explain the conflict.
+Omit `evidence` from task-constraint pushback entries; that field is reserved for
+factual disputes and disqualifies this advisory disposition. For final fix-all
+coverage, use `Task constraint: “<exact excerpt quote>” <explanation>`; the
+retained prompt must contain that quotation in its delivered brief excerpt.
+Leave the constrained content untouched. This rule applies to blocking and non-blocking findings,
+including the final round. Keep all existing operating and disclosure rules.
 
 Your goal is to close the security findings called out by the review with the
 smallest durable change that removes the vulnerability at its root, not just at

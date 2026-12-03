@@ -8,7 +8,7 @@ TERMINAL: Adjudication is final. Resolve findings, validate, audit and merge wit
 
 Prefer paths in the original base-to-head PR diff, exact paths named by findings, and repository-paired change fragments or generated docs.
 <!-- remediation-declaration-scope -->
-In observe mode, change other ordinary repair paths when needed, such as a failing test outside the diff. When scope enforcement is active, keep changes within the allowed scope. List any additional changes or proposed out-of-scope fixes under **Follow-ups** with a one-line reason. Workflow and CI gate changes remain operator-only. If publication refuses with `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix under **Follow-ups**.
+Change other ordinary repair paths when needed, such as a failing test outside the diff. List any additional changes or proposed follow-up fixes under **Follow-ups** with a one-line reason. Workflow and CI gate changes remain operator-only.
 
 ## Operating core — execute the next action
 

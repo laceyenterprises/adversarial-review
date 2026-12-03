@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publishRemediation } from '../src/remediation-publication.mjs';
-import { findingNamedPaths, formatScopeAdmissions, readRemediationJobFindingPaths, readScopeDisclosure, validateRemediationScope } from '../src/remediation-scope.mjs';
+import { findingNamedPaths, formatScopeAdmissions, readRemediationJobFindingPaths, readScopeDisclosure, observeRemediationScope } from '../src/remediation-scope.mjs';
 import { buildRemediationOutcomeCommentBody } from '../src/adapters/comms/github-pr-comments/pr-comments.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { matchesPublicationFailureAttempt, settlePublicationHandoff } from '../src/remediation-publication-refusal.mjs';
@@ -20,7 +20,7 @@ import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 import { observePublicationRefusal } from '../src/remediation-publication-refusal.mjs';
 import { createFollowUpJob, claimNextFollowUpJob, markFollowUpJobSpawned, readRemediationReplyArtifact } from '../src/follow-up-jobs.mjs';
 import { buildReviewerExtraContext } from '../src/reviewer-prompt.mjs';
-import { formatRemediationScopeObservation, readPreviouslyObservedPaths, recordRemediationScopeObservation } from '../src/remediation-scope-observation.mjs';
+import { formatRemediationScopeObservation, readRemediationScopeBaseline, recordRemediationScopeObservation } from '../src/remediation-scope-observation.mjs';
 import { withoutConfigSchemaDiagnostics } from './helpers/config-schema-diagnostic.mjs';
 
 const execAsync = promisify(execFile);
@@ -122,12 +122,7 @@ function fixture(t, { changeFragments = false, baseTestPath } = {}) {
   writeFileSync(configPath, 'version: 1\n');
   const fixtureEnv = { ...env, AGENT_OS_CONFIG_PATH: configPath, AGENT_OS_ROOT: root,
     ADVERSARIAL_REVIEW_STATE_DIR: join(root, 'data') };
-  const modePath = join(fixtureEnv.ADVERSARIAL_REVIEW_STATE_DIR, 'remediation-scope.json');
-  const enforce = () => {
-    mkdirSync(fixtureEnv.ADVERSARIAL_REVIEW_STATE_DIR, { recursive: true });
-    writeFileSync(modePath, '{"enforced":true}');
-  };
-  return { root, remote, work, git, previousHead, env: fixtureEnv, enforce, modePath,
+  return { root, remote, work, git, previousHead, env: fixtureEnv,
     publish: { workspaceDir: work, repo: 'fixture/repo', prNumber: 1,
       baseBranch: 'main', branch: 'topic', previousHead, pushCommand: 'git', env: fixtureEnv } };
 }
@@ -350,24 +345,6 @@ esac
   });
 }
 
-test('enforced remediation without job evidence reports unproven scope before the remote branch moves', async t => {
-  const f = fixture(t);
-  f.enforce();
-  writeFileSync(join(f.work, 'unrelated notes.txt'), 'outside the PR\n');
-  f.git('add', 'unrelated notes.txt'); f.git('commit', '-m', 'Expand remediation');
-  const failurePath = join(f.root, 'failure.json');
-  await assert.rejects(execAsync(process.execPath, [new URL('../bin/remediation-publish.mjs', import.meta.url).pathname,
-    '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo, '--failure-path', failurePath],
-  { cwd: f.work, env: f.env }), error => {
-    assert.match(error.stderr, /remediation-scope-unproven: Finding evidence has no valid remediation job ID/u);
-    return true;
-  });
-  const failure = JSON.parse(readFileSync(failurePath));
-  assert.equal(failure.code, 'remediation-scope-unproven');
-  assert.equal(failure.followUps, undefined);
-  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
-});
-
 test('job evidence distinguishes missing or mismatched records from a review with no paths', t => {
   const f = fixture(t);
   const job = { jobId: 'fixture-job', repo: f.publish.repo, prNumber: 1, status: 'in_progress',
@@ -486,14 +463,13 @@ test('final review prose admits an exact path and leaves workflow paths refused'
   f.git('commit', '-m', 'Add example workflow');
   await assert.rejects(publishRemediation({ ...publication, expectedRemoteSha: published.headSha,
     readFindingPaths: () => findingNamedPaths(prose) }), {
-    code: 'remediation-scope-exceeded', followUps: ['.github/workflows/example.yml'],
+    code: 'remediation-protected-paths',
   });
 });
 
-test('follow-up publication keeps a candidate when required CI evidence cannot be read', async t => {
+test('follow-up publication reports the repair when required CI evidence cannot be read', async t => {
   const path = 'test/sample.test.mjs';
   const f = fixture(t, { baseTestPath: path });
-  f.enforce();
   writeFileSync(join(f.work, path), 'corrected test\n');
   f.git('add', path);
   f.git('commit', '-m', 'Correct an existing test');
@@ -509,14 +485,11 @@ test('follow-up publication keeps a candidate when required CI evidence cannot b
     reads++;
     throw new Error('TLS handshake timeout');
   };
-  await assert.rejects(publishRemediation({ ...f.publish, ownerTokens: { routedOwner: () => null }, execFileImpl }), error => {
-    assert.equal(error.code, 'remediation-scope-unproven');
-    assert.equal(error.followUps, undefined);
-    assert.match(error.cause.message, /TLS handshake timeout/u);
-    return true;
-  });
+  const result = await publishRemediation({ ...f.publish, ownerTokens: { routedOwner: () => null }, execFileImpl });
   assert.equal(reads, 1);
-  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
+  assert.deepEqual(result.scopeObservation.outsideDiff, [path]);
+  assert.equal(result.scopeAdmissions, undefined);
+  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], result.headSha);
 });
 
 test('literal shipped spec-drift templates grant an unbackticked governing doc', async t => {
@@ -593,7 +566,6 @@ test('native scope companion accepts REST and GraphQL findings from the applicab
   assert.equal(observed.status, 0, observed.stderr);
   assert.deepEqual(JSON.parse(observed.stdout), { event: 'remediation-scope-observed',
     outsideDiff: ['sample-test.txt'], admissions: [], originalPaths: ['feature.txt'] });
-  f.enforce();
   const prior = { ...review, commit: { oid: base } };
   const rest = { user: { login: 'lacey-claude-reviewer' }, commit_id: f.previousHead,
     state: review.state, body };
@@ -602,25 +574,27 @@ test('native scope companion accepts REST and GraphQL findings from the applicab
     [prior, emptyApproval],
     [{ ...review, author: { login: 'unrelated-fixture' } }]]) {
     const result = check(JSON.stringify(reviews));
-    assert.equal(result.status, 3, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-scope-exceeded', followUps: ['sample-test.txt'] });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).admissions, []);
   }
   for (const reviews of [[emptyApproval, review], [rest], [prior], [{ ...rest, commit_id: base }]]) {
     const accepted = check(JSON.stringify(reviews));
     assert.equal(accepted.status, 0, accepted.stderr);
+    assert.deepEqual(JSON.parse(accepted.stdout).admissions, [{ path: 'sample-test.txt', source: 'review' }]);
   }
+  const invalidReview = check('{');
+  assert.equal(invalidReview.status, 0, invalidReview.stderr);
+  assert.match(invalidReview.stderr, /reviewer finding evidence unavailable \(invalid-review-json\)/u);
+  assert.deepEqual(JSON.parse(invalidReview.stdout).outsideDiff, ['sample-test.txt']);
   assert.deepEqual([null, undefined, body].flatMap(findingNamedPaths), ['sample-test.txt']);
   for (const [input, baseSha, cause] of [
-    ['{"fixture-secret"', base, 'invalid-review-json'],
-    ['{}', base, 'invalid-review-evidence'],
     ['[]', 'fixture-secret', 'invalid-commit-identity'],
     ['[]', 'f'.repeat(40), 'git exit 128'],
-    [JSON.stringify([{ ...rest, commit_id: 'f'.repeat(40) }]), base, 'git exit 128'],
   ]) {
     const result = check(input, baseSha);
     assert.equal(result.status, 1, result.stderr);
     assert.equal(withoutConfigSchemaDiagnostics(result.stderr),
-      `remediation-scope-unproven: unable to verify remediation scope inputs (${cause})\n`);
+      `remediation-scope-unproven: unable to read path inventory (${cause})\n`);
   }
 });
 
@@ -650,36 +624,52 @@ test('remediation publishes in-scope edits with root and nested change fragments
   assert.equal(result.headSha, f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0]);
 });
 
-test('a docs index edit without an allowed docs input is refused', async t => {
-  const f = fixture(t, { changeFragments: true });
-  f.enforce();
-  writeFileSync(join(f.work, 'feature.txt'), 'corrected feature\n');
-  writeFileSync(join(f.work, 'docs/INDEX.md'), '# Unrelated index edit\n');
-  f.git('add', 'feature.txt', 'docs/INDEX.md'); f.git('commit', '-m', 'Edit an unpaired index');
-  await assert.rejects(publishRemediation(f.publish), {
-    code: 'remediation-scope-exceeded', followUps: ['docs/INDEX.md'],
-  });
-  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
+test('native scope companion distinguishes protected paths from unreadable inventory', t => {
+  const f = fixture(t);
+  const protectedPath = 'scripts/fixture.sh';
+  mkdirSync(join(f.work, 'scripts'));
+  writeFileSync(join(f.work, protectedPath), '# fixture\n');
+  f.git('add', protectedPath);
+  f.git('commit', '-m', 'Add protected fixture');
+  const result = spawnSync(process.execPath, [new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname,
+    f.git('rev-parse', 'main'), f.previousHead, f.git('rev-parse', 'HEAD')],
+  { cwd: f.work, env: f.env, input: '{', encoding: 'utf8' });
+  assert.equal(result.status, 3, result.stderr);
+  assert.equal(withoutConfigSchemaDiagnostics(result.stderr), '');
+  assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-protected-paths',
+    protectedPaths: [protectedPath], followUps: [protectedPath] });
 });
 
-test('scope observations follow the published head into public-safe re-review', async t => {
+test('native scope companion admits a paired fragment when launched below the repository root', t => {
+  const f = fixture(t, { changeFragments: true });
+  const path = 'docs/changes/SAMPLE-01.md';
+  writeFileSync(join(f.work, path), 'Explain the change.\n');
+  f.git('add', path);
+  f.git('commit', '-m', 'Document the repair');
+  const result = spawnSync(process.execPath, [new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname,
+    f.git('rev-parse', 'main'), f.previousHead, f.git('rev-parse', 'HEAD')],
+  { cwd: join(f.work, 'docs'), env: f.env, input: '[]', encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).admissions, [{ path, kind: 'paired-fragment', evidencePath: 'docs/changes' }]);
+});
+
+test('ordinary repair publishes despite a legacy policy file and reaches exact-head review', async t => {
   const f = fixture(t, { changeFragments: true });
   writeFileSync(join(f.work, 'outside.txt'), 'Necessary integration adjustment\n');
   writeFileSync(join(f.work, 'docs/changes/SAMPLE-01.md'), 'Describe the adjustment\n');
   f.git('add', 'outside.txt', 'docs/changes/SAMPLE-01.md');
   f.git('commit', '-m', 'Adjust sample integration');
   const candidate = f.git('rev-parse', 'HEAD');
-  const publication = { ...f.publish, ownerTokens: { routedOwner: () => null } };
-  f.enforce();
-  await assert.rejects(publishRemediation(publication), { code: 'remediation-scope-exceeded', followUps: ['outside.txt'] });
-  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
-  rmSync(f.modePath);
+  const publication = { ...f.publish, ownerTokens: { routedOwner: () => null },
+    readFindingPaths: () => { throw new Error('Captured review unavailable'); } };
+  mkdirSync(f.env.ADVERSARIAL_REVIEW_STATE_DIR, { recursive: true });
+  writeFileSync(join(f.env.ADVERSARIAL_REVIEW_STATE_DIR, 'remediation-scope.json'), '{"enforced":true}');
   const result = await publishRemediation(publication);
   assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], candidate);
   assert.deepEqual(result.scopeObservation, { event: 'remediation-scope-observed', repo: 'fixture/repo',
     prNumber: 1, headSha: candidate, outsideDiff: ['docs/changes/SAMPLE-01.md', 'outside.txt'],
     admissions: [{ path: 'docs/changes/SAMPLE-01.md', kind: 'paired-fragment', evidencePath: 'docs/changes' }],
-    originalPaths: ['feature.txt'] });
+    originalPaths: ['feature.txt'], evidenceUnavailable: ['reviewer finding'] });
   const context = reviewedHeadSha => buildReviewerExtraContext({
     rootDir: f.root, env: f.env, repo: 'fixture/repo', prNumber: 1, reviewedHeadSha,
     prContext: { headRefOid: candidate },
@@ -751,7 +741,7 @@ test('observe-mode worker publication refuses protected CI files before a push r
       };
       return execAsync(command, args, options);
     },
-  }), { code: 'remediation-scope-exceeded', followUps: ['.github/CODEOWNERS', workflow, 'package.json', 'scripts/test.sh'] });
+  }), { code: 'remediation-protected-paths' });
   assert.equal(calls.some(call => call.includes('push')), false);
   assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
 });
@@ -782,11 +772,6 @@ test('observed paths stay outside scope across a subsequent round and rebase', a
   writeFileSync(join(f.work, 'feature.txt'), 'Feature correction\n');
   f.git('add', 'feature.txt');
   f.git('commit', '-m', 'Correct feature');
-  f.enforce();
-  await assert.rejects(publishRemediation({ ...publication, previousHead: rebased.headSha }),
-    { code: 'remediation-scope-exceeded', followUps: [path] });
-  rmSync(f.modePath);
-
   writeFileSync(join(f.work, path), 'Integration correction\n');
   f.git('add', path);
   f.git('commit', '-m', 'Correct integration');
@@ -814,7 +799,7 @@ test('a nonempty observed-only PR can publish in observe mode', async t => {
   assert.deepEqual(result.scopeObservation.outsideDiff, ['feature.txt']);
 });
 
-test('unreadable history fails closed during publication and keeps current paths visible to reviewers', t => {
+test('unreadable history preserves available paths for publication and review', t => {
   const root = mkdtempSync(join(tmpdir(), 'scope-history-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const current = { repo: 'fixture/repo', prNumber: 1, headSha: 'a'.repeat(40),
@@ -829,7 +814,23 @@ test('unreadable history fails closed during publication and keeps current paths
   assert.match(prompt, /historical remediation scope observations could not be read/u);
   assert.match(prompt, /"current\.txt"/u);
   assert.equal(logs.length, 1);
-  assert.throws(() => readPreviouslyObservedPaths(current), { code: 'remediation-scope-unproven' });
+  assert.deepEqual(readRemediationScopeBaseline(current), { previouslyObservedPaths: ['current.txt'], historyIncomplete: true });
+
+  const earlier = { ...current, headSha: 'c'.repeat(40) };
+  recordRemediationScopeObservation({ ...earlier, observation: { event: 'remediation-scope-observed',
+    outsideDiff: ['earlier.txt'], admissions: [], originalPaths: [] } });
+  writeFileSync(join(directory, `${current.headSha}.json`), '{');
+  assert.deepEqual(readRemediationScopeBaseline(current), { previouslyObservedPaths: ['earlier.txt'], historyIncomplete: true });
+  const withUnreadableCurrent = formatRemediationScopeObservation({ ...current, log: { warn() {} } });
+  assert.match(withUnreadableCurrent, /current-head remediation scope observation could not be read/u);
+  assert.match(withUnreadableCurrent, /"earlier\.txt"/u);
+  const successor = { ...current, headSha: 'd'.repeat(40) };
+  recordRemediationScopeObservation({ ...successor, observation: { event: 'remediation-scope-observed',
+    outsideDiff: [], admissions: [], originalPaths: [], historyIncomplete: readRemediationScopeBaseline(current).historyIncomplete } });
+  rmSync(join(directory, `${current.headSha}.json`));
+  rmSync(join(directory, `${'b'.repeat(40)}.json`));
+  assert.match(formatRemediationScopeObservation(successor), /used incomplete history/u);
+  assert.equal(readRemediationScopeBaseline(successor).historyIncomplete, true);
 });
 
 for (const useStateOverride of [false, true]) {
@@ -906,7 +907,7 @@ test('later remediation can update a paired change fragment and its generated in
   assert.equal((await publishRemediation({ ...f.publish, expectedRemoteSha: previous })).published, true);
 });
 
-test('a context-shifting rebase preserves prior transient edits but cannot add new ones', async t => {
+test('a context-shifting rebase preserves prior transient edits and reports new ones', async t => {
   const f = fixture(t);
   const path = 'transient.txt';
   const baseText = 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n';
@@ -937,30 +938,26 @@ test('a context-shifting rebase preserves prior transient edits but cannot add n
   assert.match(f.git('log', '--right-only', '--cherry-pick', '--format=', '--name-only',
     `${originalHead}...${candidate}`, '--not', base), /transient\.txt/u);
   const calls = [];
-  const check = head => validateRemediationScope({ enforce: true, git: args => {
+  const check = head => observeRemediationScope({ git: args => {
     calls.push(args);
     const output = f.git(...args);
     if (args.includes('--patch')) assert.ok(output.length < 4096, 'binary scope evidence stays bounded');
     return output;
   }, base, originalHead, candidate: head });
-  await check(candidate);
+  assert.deepEqual((await check(candidate)).outsideDiff, []);
   const baseCalls = calls.filter(args => args[0] === 'merge-base');
   assert.equal(baseCalls.length, 2, 'each distinct history base is read once across all transient paths');
   writeBinary(Buffer.concat([binary, Buffer.from('different transient edit')]));
   f.git('commit', '-am', 'Change the binary transient edit');
   writeBinary(binary);
   f.git('commit', '-am', 'Restore the binary again');
-  await assert.rejects(check(f.git('rev-parse', 'HEAD')), {
-    code: 'remediation-scope-exceeded', followUps: [binaryPath],
-  });
+  assert.deepEqual((await check(f.git('rev-parse', 'HEAD'))).outsideDiff, [binaryPath]);
   f.git('reset', '--hard', candidate);
   write(shifted.replace('five', 'new unrelated transient edit'));
   f.git('commit', '-am', 'Add an unrelated transient edit');
   write(shifted);
   f.git('commit', '-am', 'Restore the transient path again');
-  await assert.rejects(check(f.git('rev-parse', 'HEAD')), {
-    code: 'remediation-scope-exceeded', followUps: [path],
-  });
+  assert.deepEqual((await check(f.git('rev-parse', 'HEAD'))).outsideDiff, [path]);
 });
 
 test('remediation distinguishes unrelated outgoing commits from inherited base paths', async t => {
@@ -972,10 +969,7 @@ test('remediation distinguishes unrelated outgoing commits from inherited base p
   writeFileSync(join(f.work, 'transient.txt'), 'removed again in the next commit\n');
   f.git('add', 'transient.txt'); f.git('commit', '-m', 'Add unrelated file');
   f.git('rm', 'transient.txt'); f.git('commit', '-m', 'Remove unrelated file');
-  f.enforce();
-  await assert.rejects(publishRemediation(f.publish), { code: 'remediation-scope-exceeded', followUps: ['transient.txt'] });
-  f.git('reset', '--hard', 'HEAD~2');
-  assert.equal((await publishRemediation(f.publish)).published, true);
+  assert.deepEqual((await publishRemediation(f.publish)).scopeObservation.outsideDiff, ['transient.txt']);
 });
 
 for (const movement of ['none', 'before advertisement', 'during fetch']) {
@@ -1144,16 +1138,14 @@ for (const [scenario, failedReads, diagnostic, outcome] of [
 for (const unrelatedFile of [false, true]) {
   test(`REMLABEL-01: emptying remediation is refused before push (unrelated file: ${unrelatedFile})`, async t => {
     const f = fixture(t);
-    f.enforce();
-    writeFileSync(join(f.work, 'feature.txt'), 'base\n');
+      writeFileSync(join(f.work, 'feature.txt'), 'base\n');
     if (unrelatedFile) { writeFileSync(join(f.work, 'notes.txt'), 'unrelated\n'); f.git('add', 'notes.txt'); }
     f.git('add', 'feature.txt'); f.git('commit', '-m', 'Restore sample files');
     let pushCalls = 0;
     await assert.rejects(publishRemediation({ ...f.publish, execFileImpl: async (cmd, args, opts) => {
       if (args.includes('push')) pushCalls++;
       return execAsync(cmd, args, opts);
-    } }), unrelatedFile ? { code: 'remediation-scope-exceeded', followUps: ['notes.txt'] }
-      : { code: 'remediation-empties-pr-diff' });
+    } }), { code: 'remediation-empties-pr-diff' });
     assert.equal(pushCalls, 0);
     assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
   });
@@ -1318,8 +1310,7 @@ test('REMLABEL-01: publisher refreshes a stale base before refusing restoration'
 
 for (const [refusalCode, manual] of [
   ['remediation-empties-pr-diff', false],
-  ['remediation-scope-exceeded', false],
-  ['remediation-scope-unproven', false],
+  ['remediation-protected-paths', false],
   ['remediation-owner-auth-hold', false],
   ['remediation-empties-pr-diff', true],
 ]) test(`${refusalCode} (manual: ${manual}): publisher artifact settles the round without requesting review`, async t => {
@@ -1347,13 +1338,13 @@ for (const [refusalCode, manual] of [
   const replyPath = join(process.env.ADV_REPLIES_ROOT, claimed.job.jobId, 'remediation-reply.json');
   mkdirSync(join(process.env.ADV_REPLIES_ROOT, claimed.job.jobId), { recursive: true });
   const ownerHold = refusalCode === 'remediation-owner-auth-hold';
-  const scopeRefusal = refusalCode === 'remediation-scope-exceeded';
-  const scopeUnproven = refusalCode === 'remediation-scope-unproven';
+  const protectedPath = 'scripts/fixture.sh';
+  const protectedRefusal = refusalCode === 'remediation-protected-paths';
   const localCommit = 'b'.repeat(40);
   writeFileSync(`${replyPath}.publication-failure.json`, JSON.stringify({ code: refusalCode, previousHead: head,
-    ...((scopeRefusal || scopeUnproven) && { localCommit, repo: claimed.job.repo, prNumber: 1, jobId: claimed.job.jobId,
-      expectedRemoteSha: head, refusedAt: '2026-10-16T12:02:00Z' }),
-    ...(scopeRefusal && { followUps: ['outside.txt'] }),
+    ...(protectedRefusal && { protectedPaths: [protectedPath], jobId: claimed.job.jobId,
+      repo: claimed.job.repo, prNumber: claimed.job.prNumber, localCommit, expectedRemoteSha: head,
+      refusedAt: '2026-10-16T12:02:00Z' }),
     ...(ownerHold && { localCommit, owner: 'sample', capability: 'contents:write (codex)', reason: 'missing owner route' }) }));
   const outputPath = join(artifactDir, 'last-message.md');
   writeFileSync(outputPath, 'Publication refused.');
@@ -1361,31 +1352,33 @@ for (const [refusalCode, manual] of [
     worker: { processId: 12345, ...(manual && { dispatchMode: 'hq', dispatchId: 'running-dispatch', hqRoot: rootDir }), workspaceDir: relative(rootDir, workspaceDir),
       outputPath: relative(rootDir, outputPath), logPath: relative(rootDir, join(artifactDir, 'worker.log')), replyPath } });
   let reviews = 0;
+  let comment;
   const result = await reconcileFollowUpJob({ rootDir, job: spawned.job, jobPath: spawned.jobPath,
     now: () => manual ? '2026-11-16T12:03:00Z' : '2026-10-16T12:03:00Z', isWorkerRunning: () => false,
     ...(manual && { execFileImpl: async () => ({ stdout: JSON.stringify({ status: 'running' }) }) }),
     resolvePRLifecycleImpl: async () => {
-      if (ownerHold || scopeUnproven) return { source: 'live', prState: 'open', headSha: head };
+      if (ownerHold) return { source: 'live', prState: 'open', headSha: head };
       throw new Error('empty-diff refusal must settle before lifecycle recovery');
     },
-    postCommentImpl: async () => ({ posted: true }), requestReviewRereviewImpl: () => { reviews++; },
+    postCommentImpl: async ({ body }) => { comment = body; return { posted: true }; },
+    requestReviewRereviewImpl: () => { reviews++; },
     log: { log() {}, warn() {}, error() {} } });
-  assert.equal(result.action, ownerHold ? 'stopped' : scopeUnproven ? 'requeued' : 'failed');
+  assert.equal(result.action, ownerHold ? 'stopped' : 'failed');
   if (ownerHold) {
     assert.equal(result.job.remediationPlan.stop.code, refusalCode);
     assert.equal(result.job.ownerAuthHold.capability, 'contents:write (codex)');
     assert.equal(result.job.unpublishedWork.commitSha, localCommit);
     assert.equal(result.job.unpublishedWork.workspaceDir, workspaceDir);
-  } else if (scopeUnproven) {
-    assert.equal(result.reason, refusalCode);
-    assert.equal(result.job.failure, null);
-    assert.equal(result.job.remediationPlan.transientRetries, 1);
   } else {
     assert.equal(result.job.failure.code, refusalCode);
-    if (scopeRefusal) assert.deepEqual(result.job.failure.followUps, ['outside.txt']);
+  }
+  if (protectedRefusal) {
+    assert.deepEqual(result.job.failure.protectedPaths, [protectedPath]);
+    assert.deepEqual(result.job.failure.followUps, [protectedPath]);
+    assert.match(comment, /scripts\/fixture\.sh/u);
   }
   assert.equal(reviews, 0);
-  assert.equal(JSON.parse(readFileSync(result.jobPath)).status, scopeUnproven ? 'pending' : result.action);
+  assert.equal(JSON.parse(readFileSync(result.jobPath)).status, result.action);
 });
 
 

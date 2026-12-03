@@ -77,13 +77,34 @@ const API_VALUE_FLAGS = new Set(['--cache', '-F', '--field', '-H', '--header', '
 
 function ghApiIncludesHeaders(args) {
   if (args[0] !== 'api') return false;
+  let included = false;
+  const enabled = value => value === undefined || /^(?:1|t|true)$/i.test(value);
   for (let i = 1; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--') break;
-    if (arg === '-i' || arg === '--include') return true;
-    if (API_VALUE_FLAGS.has(arg)) i++;
+    if (arg.startsWith('--')) {
+      const [flag, value] = arg.split('=', 2);
+      if (flag === '--include') included = enabled(value);
+      else if (value === undefined && API_VALUE_FLAGS.has(flag)) i++;
+      continue;
+    }
+    if (!arg.startsWith('-')) continue;
+    for (let index = 1; index < arg.length; index++) {
+      const flag = arg[index];
+      if (API_VALUE_FLAGS.has(`-${flag}`)) {
+        if (index === arg.length - 1) i++;
+        break;
+      }
+      if (flag !== 'i') continue;
+      if (arg[index + 1] === '=') {
+        included = enabled(arg.slice(index + 2));
+        break;
+      }
+      included = true;
+    }
   }
-  return false;
+  // gh --silent suppresses the body. An explicit include still emits headers.
+  return included;
 }
 
 function parseGhDebug(stderr, resource = 'core') {

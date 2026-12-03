@@ -6,9 +6,24 @@ Prefer paths in the original base-to-head PR diff, exact paths cited in
 the final review body, repository-paired change fragments or generated docs,
 and existing base-branch test or fixture files named by a failing required check
 on the exact PR head. Explicit instructions to leave a path alone cancel its
-review citation. Review and check evidence cannot admit `.github/`, `.githooks/`
-or `.gitleaks.toml` paths.
-When scope enforcement is active, keep other files untouched. In observe mode, list each ordinary additional change with a one-line reason in `followUps[]` in the remediation reply.
+review citation. Review and check evidence cannot admit `.github/`, `.githooks/`,
+`.gitleaks.toml`, `scripts/`, `package.json`, `package-lock.json` or
+`test/run-tests.mjs` outside the original PR diff.
+List each additional ordinary repair change with a one-line reason in `followUps[]` in the remediation reply.
+
+## Explicit task constraints
+
+When a proposed fix conflicts with an explicit deliverable constraint in the
+read-only task brief, such as verbatim wording, an exact string, or a direction
+to leave something unchanged, record the finding as a disagreement in
+`pushback[]`. Copy the finding's title exactly. Start `reasoning` with
+`Task constraint: `, quote the applicable constraint, and explain the conflict.
+Omit `evidence` from task-constraint pushback entries; that field is reserved for
+factual disputes and disqualifies this advisory disposition. For final fix-all
+coverage, use `Task constraint: “<exact excerpt quote>” <explanation>`; the
+retained prompt must contain that quotation in its delivered brief excerpt.
+Leave the constrained content untouched. This rule applies to blocking and non-blocking findings,
+including the final round. Keep all existing operating and disclosure rules.
 
 Your goal is to fix the issues called out by the adversarial review with the smallest durable patch that gets the PR back into good shape.
 
@@ -234,16 +249,12 @@ review you read above, add exactly one entry to one of these three
 lists in the reply JSON — they are not redundant, they encode
 **different decisions**:
 
-**`addressed[]`, `pushback[]`, and `blockers[]` are BLOCKING-ONLY.**
-The validator counts `addressed.length + pushback.length + blockers.length`
-and rejects the reply unless that sum equals the number of findings in
-the review's `## Blocking Issues` section, exactly once each. Non-blocking
-findings (from the review's `## Non-blocking Issues` section) do NOT
-belong in those three arrays for any new code. If you over-count by
-even one, the entire remediation round is rejected as
-`invalid-remediation-reply`, the public PR comment never goes up, and
-an operator has to triage the failure. This is the single most common
-cause of remediation-round failures; treat it as load-bearing.
+The validator requires exactly one entry per blocking finding across
+`addressed[]`, `pushback[]`, and `blockers[]`. A `pushback[]` entry with
+an exact title unique to the non-blocking section and the task constraint
+reasoning above accounts for that advisory outside the blocking count. Put
+non-blocking fixes in `nonBlocking[]`.
+Miscounting blocking findings rejects the entire remediation reply.
 
 There is a narrow back-compat tolerance — entries in `addressed[]`
 whose `title` exactly matches a finding in the review's
@@ -322,7 +333,7 @@ top-level `summary` field; do **not** put them in `addressed[]`.
   ```
   { "title":    "Over-broad dispatch refactor",
     "finding":  "Reviewer asked to refactor the entire dispatch module.",
-    "reasoning": "Out of scope for this PR; tracked in a separate issue." }
+    "reasoning": "Out of scope for this PR; tracked as separate ticket EXAMPLE-99." }
   ```
 
   Pushback is **not** a hard exit — you should still set
@@ -396,7 +407,7 @@ A round that hits a hard exit on finding 3 produces partial entries in
 with `reReview.requested = false` and `outcome = "blocked"` (or
 `"partial"`). A round that also ships non-blocking fixes appends those
 to `nonBlocking[]`; the blocking-coverage check only inspects the
-three blocking-only arrays.
+three accountability arrays.
 
 The validator enforces these invariants — it will reject a reply that
 sets `reReview.requested = true` while `blockers` or

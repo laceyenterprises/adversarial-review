@@ -269,20 +269,6 @@ test('a refused API publication surfaces only a valid observed SHA without claim
   }
 });
 
-test('ordinary Hammer publishes a terminal no-merge outcome for a scope refusal', () => {
-  const source = readFileSync(join(root, 'bin', 'hammer-publish.sh'), 'utf8');
-  const stop = source.slice(source.indexOf('  ham_commit_publication_stop() {'), source.indexOf('\n  HAM_API_PUBLISH_RESULT='));
-  const result = spawnSync('/bin/bash', ['-c',
-    `${stop}\nstatus=0\nham_commit_publication_stop "$1" || status=$?\nprintf '%s\\n' "$HAM_PHASE_OUTCOME"\nexit "$status"`,
-    '_', JSON.stringify({ phaseOutcome: 'source-publication-refused', code: 'remediation-scope-exceeded',
-      followUps: ['outside.txt'] })], { encoding: 'utf8', timeout: 5000 });
-  assert.equal(result.status, 1, result.stderr);
-  assert.equal(result.stdout.trim(), 'validation-failed');
-  assert.match(result.stderr, /remediation-scope-exceeded\nFollow-ups: \["outside.txt"\]/u);
-  const attempt = { outcome: 'failed-without-merge', reason: result.stdout.trim() };
-  assert.deepEqual(hammerPhaseAttempt(attempt, { headSha: 'a'.repeat(40) }), attempt);
-});
-
 test('stale A cannot replace descendant B through API fallback or a direct exact lease', t => {
   const f = fixture(t);
   const moved = f.advance();

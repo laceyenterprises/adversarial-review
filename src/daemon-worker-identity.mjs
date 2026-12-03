@@ -38,24 +38,26 @@ export async function readDaemonBuildIdentity(args, {
   // pr_opened row. builder_identity:true deliberately selects later completions
   // for review routing and MUST NOT be used for this stable opener identity.
   // Size once for this selector. Registration, all pages, attempts and backoff
-  // share the original budget. Reserve time for retrying a timed-out attempt;
-  // giving the first request the whole budget would make timeout retries inert.
+  // share the original budget. Default identity reads reserve time for retries;
+  // best-effort callers can opt into a single attempt with retryDelaysMs: [].
   const budgetMs = args.timeoutMs ?? loadAwareTimeoutMs(8000);
   const deadline = nowMs() + budgetMs;
-  const maxAttempts = BUILD_IDENTITY_RETRY_DELAYS_MS.length + 1;
+  const retryDelaysMs = args.retryDelaysMs ?? BUILD_IDENTITY_RETRY_DELAYS_MS;
+  const maxAttempts = retryDelaysMs.length + 1;
   let result;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const remaining = deadline - nowMs();
     if (remaining <= 0) break;
     result = await readWorkerObservationImpl({observation:'provenance',repo:args.repo,
-      pr_number:Number(args.prNumber),head_sha:args.headSha || undefined,limit:100},
+      pr_number:Number(args.prNumber),head_sha:args.headSha || undefined,limit:100,
+      ...(args.includeTaskBrief === true && {include_task_brief: true})},
     {...args, timeoutMs: Math.min(remaining, Math.ceil(budgetMs / maxAttempts))});
     if (!isTransientIdentityRead(result)) {
       if (!result.ok) return {...result,reason:result.reason || 'missing-build-completion-signal'};
       if (result.rows.length !== 1) return {ok:false,reason:'unconfirmed-pr-opener-provenance'};
       return result;
     }
-    const delay = BUILD_IDENTITY_RETRY_DELAYS_MS[attempt];
+    const delay = retryDelaysMs[attempt];
     if (delay === undefined || deadline - nowMs() <= delay) break;
     await sleepImpl(delay);
   }

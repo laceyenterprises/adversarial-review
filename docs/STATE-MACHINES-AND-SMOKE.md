@@ -37,6 +37,18 @@ precedence over missing project scope. Repair reconciliation fixtures cover a
 failure-specific page on retirement, continued review admission after delivery
 failure, and daemon retry of an alert queued without routing.
 
+### Task-constrained final fix-all
+
+A final fix-all advisory may be fixed or covered by task-constraint pushback.
+The latter requires an exact quotation from the delivered task-brief excerpt in
+the retained worker prompt. Missing prompt evidence, no brief or an invented
+quotation leaves advisory coverage incomplete. This checks delivery and literal
+quotation; the worker still explains the semantic conflict. Native publication
+and exact-head custody remain required, including for pushback-only replies.
+Offline `test/remediation-rebase-prompt.test.mjs` fixtures verify these cases and
+the `no-proven-push` result without publication. Existing deployment observation
+steps and smoke commands remain unchanged.
+
 ### Advisory findings before inline merge
 
 In `code-pr` and `research-finding`, pending advisory-only jobs settle using
@@ -100,8 +112,12 @@ match the repository, PR, reviewed head and reviewer session, and the held
 body must match its recorded digest. Unreadable GitHub evidence keeps the
 claim in reconciliation. A non-transient probe error logs
 `reviewer_reattach_held_probe_failed` and records an event for the held session.
-When the claim settles, the matching running pass is marked failed with
-`public-hygiene-hold` in the same transaction.
+When the held claim settles on the same head, the matching running pass is
+marked failed with `public-hygiene-hold` in the same transaction.
+A verified new head supersedes an expired, unadopted claim with an exact hold
+even when the claim has no recorded process group or review-list evidence.
+The superseded claim returns to pending, and its session is cancelled with
+`stale-head-superseded` after the claim update succeeds.
 Inspect the private record and scanner health before requesting exact-head
 recovery. A matching retained direct review remains eligible for redelivery by
 the ordinary explicit recovery path.
@@ -404,28 +420,16 @@ code and HTTP status. The runtime owner verifies launch and
 publication separately after delivery. See the
 [follow-up runbook](follow-up-runbook.md#alternate-owner-follow-up-git).
 
-By default, the publishers record ordinary paths outside the original PR diff
-for review of the published head and retain unadmitted paths through later
-rounds and rebases. Both modes refuse outgoing `.github/` changes outside
-the original PR scope. A matching `remediation-scope-exceeded` publication refusal settles an exited
-follow-up worker through the existing failed transition. The job records the
-refused paths in `failure.followUps` and the outcome comment lists them.
-The Hammer publisher reports the same refusal through its source-publication
-outcome. Publisher fixtures verify that the remote head stays put on refusal
-and that a test with qualifying exact-head failure evidence is published and
-disclosed. Negative fixtures verify that worker-authored failing commands and
-forged local receipts cannot admit paths, whole CI logs cannot grant scope,
-and forged disclosure entries are not copied into daemon comments.
-Final-review citations in prose are accepted for ordinary paths unless the
-review explicitly asks to leave the path alone. Fixtures also verify that an
-unavailable CI read defers Hammer publication without a durable custody refusal
-and that follow-up retries stay within the existing transient budget.
-After a durable custody refusal receipt, the controller exits with
-`validation-failed`, using the existing terminal
-world-fact classification. An unrecorded refusal retains the retryable
-`source-publication-refused` outcome. The custody wrapper fixture verifies both
-paths and preservation of the scope diagnostic and refused files in the close
-result; lifecycle states and automated smoke commands are unchanged.
+Publishers record ordinary paths outside the original PR diff for review of the
+published head. Unexplained paths stay visible across rounds and rebases.
+When history is unreadable, successor observations retain an incomplete-history
+warning for the reviewer.
+Offline worker, Hammer API, and custody fixtures verify publication and path
+reporting, including missing required CI evidence and stale policy files.
+Protected CI and hook paths outside the original PR diff still stop publication.
+A durable custody refusal uses `validation-failed`. The failed transition for
+an exited worker uses a matching diff-preservation or protected-path sidecar.
+The protected-path outcome includes the refused paths for operator follow-up.
 
 Closer intents use distinct per-attempt worker IDs. A terminal launch and its
 complete terminal retry chain release closure ownership independently of retained
@@ -1168,9 +1172,14 @@ deployment and behavioral acceptance follow the
 A terminal flag means this attempt or decision is quiescent; explicit recovery
 may start another attempt. Closure owner is a computed decision, not a stored PR
 status. Its initial/final node is an evaluation boundary. Lease removal is not
-permission to merge. Semantic source fingerprints track state writers, guards and terminal sets:
-review the state/edge inventory, update the map and independent graph snapshot,
-then regenerate the diagrams with `diagrams()` in `test/helpers/smv-contracts.mjs`.
+permission to merge. Semantic source fingerprints track state writers, guards and terminal sets.
+`npm run typecheck:contracts` compares the declared producer projections with the
+reviewed fingerprints in `state-machines.json` before TypeScript runs. The managed
+worker pre-push mirror runs this command in its fast tier. If it reports drift,
+review the affected states and transitions and document the evidence in the PR,
+including any unchanged edges, before refreshing the fingerprint. When the
+lifecycle graph changes, update the map and independent graph snapshot, then
+regenerate the diagrams with `diagrams()` in `test/helpers/smv-contracts.mjs`.
 
 Producer contract readers preserve each caller’s literal terminal policy and fail
 loudly if its canonical members drift from the producer vocabulary. Legacy aliases
@@ -2277,7 +2286,7 @@ stateDiagram-v2
     s1 --> s4: follow-up-job.14 stacked-base-merged: hold before worker spawn and request rebase/retarget
     s1 --> s0: follow-up-job.15 base evidence unreadable: budget-neutral delayed recheck
     s1 --> s4: follow-up-job.16 operator-only findings after lifecycle admission: hold without spawning
-    s1 --> s3: follow-up-job.17 exited worker has a matching preservation or remediation-scope refusal sidecar
+    s1 --> s3: follow-up-job.17 exited worker has a matching diff-preservation or protected-path refusal sidecar
     s0 --> s0: follow-up-job.18 branch-unresolved remediation: up to three delayed head lookups without worker or round charge
     s1 --> s1: follow-up-job.19 infrastructure-only CI without retained publication work: bounded wait; moved/terminal head clears wait under lock
     s4 --> s2: follow-up-job.20 committed-unpublished live publication proven: ordinary completion/re-review without another worker; strict final-round reply validation restores hammer ownership; preserve spent rounds

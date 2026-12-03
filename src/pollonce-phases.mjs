@@ -781,6 +781,7 @@ async function runReviewSubjectPhases(entry, ctx) {
   const {
     octokit,
     operatorSurface,
+    readCurrentSubject,
     healthProbe,
     healthTick,
     afterClaim,
@@ -1400,9 +1401,29 @@ async function runReviewSubjectPhases(entry, ctx) {
         const emptyClose = await closeEmptyPullRequest({ repo: repoPath, prNumber,
           headSha: subject.headSha, execFileImpl: execFileAsync,
           withApiTelemetry });
-        if (emptyClose.nonempty) db.prepare('INSERT INTO nonempty_pr_heads(repo,pr_number,head) VALUES (?,?,?) ON CONFLICT(repo,pr_number) DO UPDATE SET head=excluded.head').run(repoPath, prNumber, subject.headSha);
         if (emptyClose.closed || emptyClose.terminal) return 'terminal';
-        if (emptyClose.reason === 'read-or-close-failed') return ['empty-diff-read-or-close-failed', 'watcher'];
+        if (emptyClose.draft) return ['draft', 'pr-author'];
+        let nonempty = emptyClose.nonempty;
+        if (emptyClose.initialMetadataFailed && readCurrentSubject) {
+          // The optional CLI probe can fail on an ordinary nonempty PR. Read
+          // through the subject adapter without reusing tick-start discovery.
+          const current = await readCurrentSubject(subject.ref).catch(error => {
+            console.warn(`[watcher] independent PR read deferred for ${repoPath} PR ${prNumber}: ${error.message}`);
+            return null;
+          });
+          if (current?.ref?.subjectExternalId === subject.ref.subjectExternalId) {
+            if (['closed', 'merged'].includes(current.state)) return 'terminal';
+            if (current.headSha && current.headSha !== subject.headSha) return ['empty-diff-head-changed', 'watcher'];
+            if (current.state === 'open' && current.isDraft === true) return ['draft', 'pr-author'];
+            nonempty = current.state === 'open' && current.headSha === subject.headSha
+              && Number.isInteger(current.changedFiles) && current.changedFiles > 0;
+          }
+        }
+        if (nonempty) {
+          db.prepare('INSERT INTO nonempty_pr_heads(repo,pr_number,head) VALUES (?,?,?) ON CONFLICT(repo,pr_number) DO UPDATE SET head=excluded.head').run(repoPath, prNumber, subject.headSha);
+        } else if (emptyClose.reason) {
+          return [`empty-diff-${emptyClose.reason}`, 'watcher'];
+        }
       }
 
       // ASR-04 — ADDITIVE, and this is the half of the ticket that is easiest to

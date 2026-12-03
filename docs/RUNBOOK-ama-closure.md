@@ -10120,6 +10120,13 @@ same base and head before closing with the empty-diff comment. Draft and held
 subjects skip this probe; missing draft or label evidence on live reads defers
 closure. In-progress placeholder drafts therefore retain their PR.
 
+If the initial CLI metadata read fails, the watcher can continue to ordinary
+review admission after a fresh GitHub subject read confirms the same open head
+and a positive changed-file count. Unreadable, possibly empty or moved heads
+wait for a later poll. Confirmed terminal PRs skip admission. The independent
+read grants review admission only. Compare, final-read and close failures
+retain the existing retry path.
+
 When delivered reviews reach the ceiling on a moved head, closure routing
 restores the latest completed, posted first-pass or re-review with a non-null
 head. Both capped closure routing and re-review admission derive their ceiling

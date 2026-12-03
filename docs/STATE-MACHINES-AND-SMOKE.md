@@ -15,6 +15,13 @@ launch IDs reports unproven absence and leaves the reservation in place.
 
 ### Closure recovery and repair successors
 
+An unreadable initial empty-close probe can release a PR to ordinary review
+admission when a fresh GitHub subject read confirms the same open, nonempty
+head. Unreadable, possibly empty and moved heads retain the next-poll wait,
+and terminal PRs skip admission. The watcher and empty-PR fixtures exercise
+empty CLI stdout, recovery without charging an attempt, closure with fresh
+base and head proof, and head or base movement during closure verification.
+
 Offline controller and closer fixtures cover a failure reproduced on the exact
 target branch during normal validation and custody redrive, five-minute
 parked probes, reuse of persisted release evidence, the two-refund cap, and

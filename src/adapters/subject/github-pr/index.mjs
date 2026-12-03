@@ -261,9 +261,8 @@ function createGitHubPRSubjectAdapter({
     return Boolean(resolveGitHubAdapterBin({ env, rootDir }));
   }
 
-  // Budget admission and header observations follow the requesting credential
-  // (LAC-2075): the watcher Octokit authenticates with GITHUB_TOKEN, and adapter
-  // reads with their bound token or selector. Never the anonymous bucket.
+  // Budget admission and header observations follow the requesting credential.
+  // Octokit uses GITHUB_TOKEN, and adapter reads use their bound token or selector.
   async function withApiTelemetry(category, {
     repo = null,
     prNumber = null,
@@ -311,9 +310,9 @@ function createGitHubPRSubjectAdapter({
     }, action);
   }
 
-  async function fetchPRSnapshot(ref) {
+  async function fetchPRSnapshot(ref, { fresh = false } = {}) {
     const { repo, prNumber } = parseSubjectExternalId(ref.subjectExternalId);
-    const cached = getFreshCache(ref.subjectExternalId);
+    const cached = fresh ? null : getFreshCache(ref.subjectExternalId);
     if (cached) return cached;
     try {
       const adapterPr = await withAdapterTelemetry('pr_view', {
@@ -323,8 +322,18 @@ function createGitHubPRSubjectAdapter({
       if (adapterPr) {
         if (adapterPr.base?.repo?.id) observeRepository?.(adapterPr.base.repo);
         const snapshot = normalizePRSnapshot(repo, adapterPr);
-        setCache(snapshot);
-        return snapshot;
+        // A terminal or moved PR already gives admission its answer. For an
+        // open, matching head, older adapter reads may need REST for the count.
+        if (!fresh) {
+          setCache(snapshot);
+          return snapshot;
+        }
+        const terminal = ['closed', 'merged'].includes(snapshot.state);
+        const hasCount = Number.isInteger(snapshot.changedFiles) && snapshot.changedFiles >= 0;
+        const moved = ref.revisionRef && snapshot.headSha !== ref.revisionRef;
+        const openWithEvidence = snapshot.state === 'open' && snapshot.headSha
+          && (moved || hasCount);
+        if (snapshot.subjectExternalId === ref.subjectExternalId && (terminal || openWithEvidence)) return snapshot;
       }
     } catch (error) {
       if (['REPOSITORY_STATE_BUSY', 'REPOSITORY_IDENTITY_CONFLICT'].includes(error.code)) throw error;
@@ -341,7 +350,7 @@ function createGitHubPRSubjectAdapter({
     }));
     if (data?.base?.repo?.id) observeRepository?.(data.base.repo);
     const snapshot = normalizePRSnapshot(repo, data);
-    setCache(snapshot);
+    if (!fresh) setCache(snapshot);
     return snapshot;
   }
 
@@ -479,8 +488,8 @@ function createGitHubPRSubjectAdapter({
       return refs;
     },
 
-    async fetchState(ref) {
-      const snapshot = await fetchPRSnapshot(ref);
+    async fetchState(ref, options) {
+      const snapshot = await fetchPRSnapshot(ref, options);
       return stateFromSnapshot(snapshot, { observedAt: now().toISOString() });
     },
 

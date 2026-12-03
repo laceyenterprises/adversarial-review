@@ -783,6 +783,26 @@ at completion. Without admission splitting, the completed review result (or
 pipeline rollup delivery receipt) supplies the durable timestamp for the
 `post_to_spawn_ms` handoff metric.
 
+Durable candidates that demand Gemini seats resolve their live route and warm
+preflight before entering the launch wave. Preparation is bounded by the
+configured pool width and holds no seat. The actual candidate replaces its
+durable placeholder in FIFO position when ready, unless discovery has already
+replaced that snapshot. Admission uses the prepared candidate's actual model,
+runtime and panel demand and still runs its normal pre-claim checks. Completion
+releases its preparation slot before signaling the retained admission queue.
+Once promoted, the queued candidate owns its spill reservation even if the
+admission signal fails. A preflight error clears cached preparation and leaves
+the failed placeholder for a later drain. Failed or superseded preflights free
+preparation slots for other eligible placeholders immediately. When the
+admission signal is absent or fails, the freed slot can warm another eligible
+placeholder while the reviewer pool is enabled and the watcher is accepting
+work. Each preflight uses its own short-lived admission read cache. A preflight
+refusal logs its reason, settles the matching durable snapshot and removes
+the placeholder before seat admission. After a successful head rebind, the
+placeholder's subject and row snapshot both carry the new revision. A
+placeholder promoted or removed during a drain no longer reports wait
+decisions or retains capacity wakes.
+
 At startup, refill contexts remain empty until the first poll refreshes the
 repository scope and registers each repo/domain's policy, runtime and subject
 adapter. After lifecycle synchronization, reviewer-session reconciliation,
@@ -811,13 +831,20 @@ candidate to proceed without another discovery poll. Pre-spawn refusals wake
 only the retained queue, without requesting another discovery poll. Capacity
 and live spawn guards still apply to every admission wave.
 
-If a capacity-freed wave starts nothing and every candidate is deferred for
-Gemini credential saturation, it retries up to three times, two seconds apart,
-only while no live Gemini reviewer or pipeline reservation is observed. Each
-retry re-probes capacity through the same guarded drain and logs
+If a capacity-freed wave starts nothing, at least one Gemini credential
+saturation deferral can trigger up to three retries, two seconds apart.
+Oversized panels are ignored when checking that every other deferral is due
+to saturation. Retries require no observed live Gemini reviewer or pipeline
+reservation. Each retry re-probes capacity through the same guarded drain and logs
 `capacity-freed drain retried: attempt=<n>`. Persistent saturation falls back
-to polling; a live reviewer, unavailable credentials, or other deferral does
-not trigger this retry.
+to polling. Effective Gemini limits below one are reported as zero capacity.
+A live reviewer, unavailable credentials, or a panel larger than
+the available credential pool does not trigger this retry. A standalone
+Gemini process inherited from an earlier watcher reserves a seat while it may
+still be live and its adopted identity lease cannot be established. Gemini
+deferrals log required seats, the credential limit and the contributions
+from registered spawns, detached reservations, persisted reservations and
+the current wave.
 
 Declared-pool account holds release the session claim without a review attempt
 charge, log repo/PR/reason, and engage the existing bounded per-PR cascade backoff

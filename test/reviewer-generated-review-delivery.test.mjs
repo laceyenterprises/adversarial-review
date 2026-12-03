@@ -123,6 +123,7 @@ for (const [scenario, secondScanClean, missingPgid, movedHead] of [
   ['retains exact-head custody after a second refusal', false, false, false],
   ['settles a held claim without a recorded PGID', false, true, false],
   ['releases a held claim when the head moves', false, false, true],
+  ['releases a held claim without a recorded PGID when the head moves', false, true, true],
 ]) {
   test(`chunked review publication ${scenario}`, async (t) => {
     const rootDir = tempRoot(t);
@@ -295,6 +296,8 @@ for (const [scenario, secondScanClean, missingPgid, movedHead] of [
       if (movedHead) {
         assert.equal(readClaim().review_status, 'pending');
         assert.equal(readClaim().reviewer_session_uuid, null);
+        assert.equal(readClaim().infra_auto_recover_attempts, 0);
+        assert.equal(postedProbes, 0, 'a verified new head supersedes the held claim before a review probe');
         assert.deepEqual(terminal, [{ state: 'cancelled', reason: 'stale-head-superseded' }]);
         assert.deepEqual([writes, captures, attestations], [[], [], []]);
         return;

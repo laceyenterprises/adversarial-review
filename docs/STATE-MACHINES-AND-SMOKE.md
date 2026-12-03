@@ -89,6 +89,8 @@ match the repository, PR, reviewed head and reviewer session, and the held
 body must match its recorded digest. Unreadable GitHub evidence keeps the
 claim in reconciliation. A non-transient probe error logs
 `reviewer_reattach_held_probe_failed` and records an event for the held session.
+A verified new head supersedes an expired, unadopted claim with an exact hold
+even when the claim has no recorded process group or review-list evidence.
 When the claim settles, the matching running pass is marked failed with
 `public-hygiene-hold` in the same transaction.
 Inspect the private record and scanner health before requesting exact-head

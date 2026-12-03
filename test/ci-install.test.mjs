@@ -177,6 +177,14 @@ gyp ERR! install error
 gyp ERR! stack Error: connect ECONNREFUSED 127.0.0.1:63666
 gyp ERR! stack at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)`;
 
+// Trimmed actual node-gyp 12.4.0 / undici 6.29.1 output from the same command
+// against a loopback server returning only 503; cache paths are normalized.
+const unavailableDownloadLog = `gyp http GET http://127.0.0.1:55051/v22.22.3/node-v22.22.3-headers.tar.gz
+gyp WARN install got an error, rolling back install
+gyp ERR! install error
+gyp ERR! stack RequestRetryError: Request failed
+gyp ERR! stack at RetryHandler.onHeaders (<node-gyp>/node_modules/undici/lib/handler/retry-handler.js:222:11)`;
+
 for (const [name, diagnostic] of Object.entries({
   'real node-gyp connection refusal': refusedDownloadLog,
   'connect timeout errno': 'gyp ERR! stack Error: connect ETIMEDOUT 127.0.0.1:443',
@@ -187,8 +195,7 @@ for (const [name, diagnostic] of Object.entries({
   'body timeout': 'gyp ERR! stack BodyTimeoutError: Body Timeout Error',
   'socket hang up': 'gyp ERR! stack Error: socket hang up',
   'undici socket closure': 'gyp ERR! stack SocketError: other side closed',
-  // Observed with node-gyp 12.4.0 against a loopback server returning only 503.
-  'HTTP 503 after undici retry exhaustion': 'gyp ERR! stack RequestRetryError: Request failed',
+  'HTTP 503 after undici retry exhaustion': unavailableDownloadLog,
   'tarball 503': 'gyp ERR! stack Error: 503 response downloading https://nodejs.org/headers.tar.gz',
   'checksum 500': 'gyp ERR! stack Error: 500  status code downloading checksum',
   'node.lib 599': 'gyp ERR! stack Error: 599 status code downloading node.lib',
@@ -206,6 +213,7 @@ for (const [name, diagnostic] of Object.entries({
 
 for (const [name, diagnostic] of Object.entries({
   'errno near miss': 'gyp ERR! stack Error: connect ETIMEDOUTX',
+  'undici retry message near miss': unavailableDownloadLog.replace('Request failed', 'Request failedX'),
   'undici content mismatch': 'gyp ERR! stack RequestRetryError: Content-Length mismatch',
   'HTTP 404': 'gyp ERR! stack Error: 404 response downloading https://nodejs.org/headers.tar.gz',
   'checksum mismatch mentioning errno': 'gyp ERR! stack Error: ETIMEDOUTX local checksum aa not match remote bb',

@@ -8,7 +8,6 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { classifyGithubAuthOperationalBlocker, extractCommitShaFromOperationalBlocker, preserveUnpushedCommit, recoverGithubAuthOperationalBlocker, retryGithubAuthPushOnce } from '../src/github-auth-recovery.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { claimNextFollowUpJob, createFollowUpJob, markFollowUpJobSpawned } from '../src/follow-up-jobs.mjs';
-import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 import { observeRemediationScope } from '../src/remediation-scope.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -366,6 +365,7 @@ for (const { name, declaration = moduleDeclaration, producer = 'modules/sample/s
       f.git('rev-parse', 'main'), f.previousHead, f.git('rev-parse', 'HEAD'),
     ], { cwd: f.work, env: f.env, input: JSON.stringify(reviews), encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
+    assert.notEqual(result.stdout, '', `Expected a scope observation for ${declaration}`);
     const { outsideDiff, admissions } = JSON.parse(result.stdout);
     if (unexplained.length) {
       assert.deepEqual(outsideDiff.filter(path => !admissions.some(item => item.path === path)), unexplained);
@@ -378,6 +378,21 @@ for (const { name, declaration = moduleDeclaration, producer = 'modules/sample/s
     }
   });
 }
+
+test('native scope companion exits successfully with empty stdout for an in-diff repair', t => {
+  const f = scopeRepository(t, {
+    baseFiles: { 'feature.txt': 'base\n' },
+    topicFiles: { 'feature.txt': 'feature\n' },
+  });
+  f.writeFiles({ 'feature.txt': 'corrected feature\n' });
+  f.git('commit', '-m', 'Repair the original PR path');
+  const result = spawnSync(process.execPath, [
+    new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname,
+    f.git('rev-parse', 'main'), f.previousHead, f.git('rev-parse', 'HEAD'),
+  ], { cwd: f.work, env: f.env, input: '[]', encoding: 'utf8' });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  assert.equal(result.stdout, '');
+});
 
 for (const changeRoot of [false, true]) {
   test(`remediation scope: previous-head generated evidence ${changeRoot ? 'cannot support a root declaration' : 'admits its index'}`, async t => {
@@ -516,11 +531,11 @@ test('native publication resume records scope on the verified head', async t => 
   const { args, calls, env } = fixture(t, { scopePaths: '.github/workflows/repair.yml\0outside.txt\0',
     headReads: [oldHead, oldHead, oldHead, oldHead] });
   args.retryDelaysMs = [1, 2];
-  Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead, scopeReviewBody: null });
+  Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead,
+    scopeReviewBody: '## Non-blocking issues\n- None.' });
   const first = await retryGithubAuthPushOnce(args);
   assert.equal(first.pushed, false);
   assert.deepEqual(first.pendingNativePublication.scopeObservation.outsideDiff, ['outside.txt']);
-  assert.equal(first.pendingNativePublication.scopeObservation.evidenceUnavailable, undefined);
   assert.equal(calls.filter(call => call.type === 'bash').length, 1);
   const resumed = await retryGithubAuthPushOnce({ ...args, pendingNativePublication: first.pendingNativePublication });
   assert.equal(resumed.pushed, true);

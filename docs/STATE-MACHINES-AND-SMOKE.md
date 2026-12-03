@@ -55,9 +55,11 @@ The handoff smoke and strict hammer-prompt examples use isolated strict domain
 fixtures so production advisory deferral cannot change their promised route.
 
 Offline advisory CI recovery fixtures exercise a native fixture repair directly
-on the failed head and after its ordered replay, with pending or green CI.
-They also exercise a runtime edit, a foreign push, actual blockers and an
-explicit operator receipt.
+on the reviewed head with failed CI and after its ordered replay, with pending
+or green CI on the repair. They verify that a foreign failed head owes review
+of the published head, and that a final-round runtime edit retains ordinary
+hammer handoff. Other cases cover a stale-review stop, a foreign push, actual
+blockers and an explicit operator receipt.
 The exact repair retains closer custody through the existing pending-CI
 observer and closer gates. An operator review request retains admission
 priority.

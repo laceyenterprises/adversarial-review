@@ -2172,9 +2172,9 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
           if (published) return published;
         }
         advisoryCiRepair = await proveAdvisoryCiRepair({ job, reply, publication: workerPublishedHead,
-          lifecycle: completionLifecycle, ciGate: closeoutCiGate, execFileImpl });
+          lifecycle: completionLifecycle, ciGate: closeoutCiGate, execFileImpl, log });
         const closeoutJob = advisoryCiRepair ? { ...job, finalRound: 'comment-only',
-          revisionRef: advisoryCiRepair.reviewedHeadSha, reviewBody: job.advisoryCiRecovery.reviewBody } : job;
+          reviewBody: job.advisoryCiRecovery.reviewBody } : job;
         closeout = remediationCloseout({ rootDir, job: closeoutJob, completedAt, lifecycle: completionLifecycle || lifecycle,
           headSha: (completionLifecycle?.source === 'live' ? completionLifecycle.headSha : null)
             || closeoutCiGate.headSha || lifecycle?.headSha || job.revisionRef,
@@ -2629,8 +2629,6 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
       commentDelivery: completedDelivery,
       jobUpdates: {
         ...(operationalBlockerRecovery ? { operationalBlockerRecovery } : {}),
-        ...(advisoryCiRepair ? { revisionRef: advisoryCiRepair.reviewedHeadSha,
-          reviewBody: job.advisoryCiRecovery.reviewBody } : {}),
       },
     });
 

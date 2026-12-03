@@ -72,14 +72,6 @@ existing declared reader role for non-review work. See the
 
 ## Closer priority queue
 
-When watcher CI admission requeues a settled Comment-only source, optional
-`advisoryCiRecovery` records `reviewedHeadSha`, `failedHeadSha` and the original
-`reviewBody` before the work order adds its synthetic CI finding. A qualifying
-native completion records `completion.advisoryCiRepair` with the reviewed,
-failed and published head SHAs. The completed job points back to the original
-review, and its round still records the failed-to-published edge. The reply
-and the daemon's `reReview` decision remain separate.
-
 **Source of truth:** `src/remediation-closer-queue.mjs`, `src/follow-up-jobs.mjs`, `src/watcher.mjs`.
 
 The completion writer atomically publishes a scheduling hint under
@@ -1198,6 +1190,17 @@ the sweep continues to the existing signal-and-requeue path. A reply file
 therefore cannot reserve a hung worker's slot indefinitely.
 
 ## Shared remediation closeout successor (NXA-04)
+
+When watcher CI admission requeues a settled Comment-only source at the
+reviewed head, optional `advisoryCiRecovery` records `reviewedHeadSha`,
+`failedHeadSha` and the original `reviewBody` before the work order adds its
+synthetic CI finding. A qualifying native completion records
+`completion.advisoryCiRepair` with the reviewed, failed and published head
+SHAs. The completed job retains the executed `revisionRef` and CI work order,
+and its round records the failed-to-published edge. After validating the
+receipt, the closer handoff selector presents the original review from
+`advisoryCiRecovery`. The reply and the daemon's `reReview` decision remain
+separate.
 
 REMJOBPHANTOM-01: `pendingAt` (falling back to initial `createdAt`) anchors
 five minutes of pending-job custody. `claimedAt` anchors five minutes for an

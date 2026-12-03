@@ -331,11 +331,13 @@ function hasFinalRemediationPush(job, headSha) {
     || job.completion.workerPushedHeadSha !== headSha
     || job.reReview?.nextAction?.head !== headSha
     || job.reReview.requested !== false) return false;
-  if (job.advisoryCiRecovery) {
-    const { failedHeadSha, reviewedHeadSha } = job.advisoryCiRecovery;
-    const proof = job.completion.advisoryCiRepair;
-    return job.status === 'completed' && proof?.headSha === headSha && proof.failedHeadSha === failedHeadSha
-      && proof.reviewedHeadSha === reviewedHeadSha && job.revisionRef === reviewedHeadSha
+  const advisoryProof = job.completion.advisoryCiRepair;
+  if (advisoryProof) {
+    const { failedHeadSha, reviewedHeadSha } = job.advisoryCiRecovery ?? {};
+    return job.status === 'completed' && advisoryProof.headSha === headSha && advisoryProof.failedHeadSha === failedHeadSha
+      && advisoryProof.reviewedHeadSha === reviewedHeadSha && SHA.test(reviewedHeadSha || '')
+      && reviewedHeadSha === failedHeadSha && job.revisionRef === failedHeadSha
+      && normalizeEffectiveReviewVerdict(job.advisoryCiRecovery.reviewBody) === 'comment-only'
       && job.remediationPlan?.rounds?.some(round => round.round === job.remediationPlan.currentRound
         && round.state === 'completed' && round.startHeadSha === failedHeadSha && round.publishedHeadSha === headSha
         && round.resultingHeadSha === headSha);
@@ -354,10 +356,13 @@ function hasFinalRemediationPush(job, headSha) {
 
 export function findFinalRemediationPushJob(rootDir, { repo, prNumber, headSha }, log = console) {
   if (!SHA.test(String(headSha || ''))) return null;
-  return terminalFollowUpJobs(rootDir, repo, prNumber, log)
+  const job = terminalFollowUpJobs(rootDir, repo, prNumber, log)
     .map(({ job }) => job)
     .filter(job => hasFinalRemediationPush(job, headSha))
     .sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || '')))[0] || null;
+  // Closer consumers of this selector use the source review. Keep the CI
+  // work order intact in the persisted job for queue, ledger and audit readers.
+  return job?.completion.advisoryCiRepair ? { ...job, reviewBody: job.advisoryCiRecovery.reviewBody } : job;
 }
 
 function isTerminalFinalRound(status, job) {
@@ -428,7 +433,8 @@ export function completedLocalCommentOnlyReplay(job) {
 
 export function isCompletedFinalRemediationJob(job) {
   if (job?.status !== 'completed') return false;
-  if (job.closureHandoff?.reason !== 'final-fix-all' && isCompletedCommentOnlyFinalRoundJob(job)) return true;
+  if (!job.completion?.advisoryCiRepair && job.closureHandoff?.reason !== 'final-fix-all'
+    && isCompletedCommentOnlyFinalRoundJob(job)) return true;
   const headSha = job.completion?.workerPushedHeadSha;
   return SHA.test(String(headSha || '')) && hasFinalRemediationPush(job, headSha);
 }

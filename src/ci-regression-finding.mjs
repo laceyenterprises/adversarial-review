@@ -6,8 +6,10 @@ const SHA = /^[a-f0-9]{40}$/u;
 export const CI_REGRESSION_FINDING_TITLE = '[ci-regression] Failed external CI';
 
 export function captureAdvisoryCiSource(job, failedHeadSha) {
+  const stopCode = job.remediationPlan?.stop?.code;
   if (job.closureHandoff || job.nonBlockingOnly !== true || !SHA.test(job.revisionRef || '')
-    || !SHA.test(failedHeadSha || '') || normalizeEffectiveReviewVerdict(job.reviewBody) !== 'comment-only') return null;
+    || failedHeadSha !== job.revisionRef || ['stale-review-head', 'revision-superseded'].includes(stopCode)
+    || normalizeEffectiveReviewVerdict(job.reviewBody) !== 'comment-only') return null;
   const { blocking, nonBlocking } = parseReviewFindings(job.reviewBody);
   if (blocking.state !== 'known' || blocking.count !== 0
     || nonBlocking.state !== 'known' || nonBlocking.count < 1) return null;

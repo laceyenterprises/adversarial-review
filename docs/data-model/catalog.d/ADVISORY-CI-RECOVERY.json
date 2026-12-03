@@ -9,7 +9,7 @@
       "schemaSurface": "src/follow-up-jobs.mjs",
       "owner": "Follow-up remediation",
       "optionalFields": [
-        "advisoryCiRecovery captures the reviewed head, failed CI head, and source review body",
+        "advisoryCiRecovery captures the matching reviewed and failed CI heads and the separate source review body",
         "completion.advisoryCiRepair binds the original review and failed CI head to the exact attested published head"
       ],
       "compatibility": "Jobs without captured advisory evidence use ordinary CI recovery."

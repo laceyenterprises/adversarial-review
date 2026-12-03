@@ -35,7 +35,8 @@ function writeValidReply(replyPath, job, overrides = {}) {
 }
 
 for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-only', 'runtime edit',
-  'foreign push', 'foreign parent', 'source blocker', 'reply blocker', 'operator review']) {
+  'final-round runtime edit', 'foreign failed head', 'foreign stale head', 'stale review stop', 'foreign push', 'foreign parent',
+  'source blocker', 'reply blocker', 'operator review']) {
   test(`Advisory CI recovery preserves review authority for ${scenario}`, async t => {
     const rootDir = mkdtempSync(path.join(tmpdir(), 'advisory-ci-repair-'));
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
@@ -59,8 +60,10 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-
     change('src/behavior.mjs', 'export const behavior = 1;');
     git('commit', '-qm', 'Reviewed source');
     const reviewedHead = git('rev-parse', 'HEAD');
-    change('src/behavior.mjs', 'export const behavior = 2;');
-    git('commit', '-qm', 'Advisory fixes');
+    if (['foreign failed head', 'foreign stale head'].includes(scenario)) {
+      change('src/behavior.mjs', 'export const behavior = 2;');
+      git('commit', '-qm', 'Foreign source change');
+    }
     const failedHead = git('rev-parse', 'HEAD');
 
     const repo = 'example/project';
@@ -72,10 +75,12 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-
     const reviewBody = `## Blocking issues\n${blockingSection}\n\n## Non-blocking issues\n- **Fixture coverage**\n\n## Verdict\n${verdict}`;
     const created = createFollowUpJob({ rootDir, repo, prNumber, reviewerModel: 'claude',
       builderTag: 'claude-code', branch: 'fixture/remediation', baseBranch: 'main', revisionRef: reviewedHead, reviewBody,
-      critical: scenario === 'source blocker', maxRemediationRounds: 2 });
-    const stopped = markFollowUpJobStopped({ rootDir, jobPath: created.jobPath, stopCode: 'stale-review-head',
+      critical: scenario === 'source blocker', maxRemediationRounds: scenario === 'final-round runtime edit' ? 1 : 2 });
+    const stopped = markFollowUpJobStopped({ rootDir, jobPath: created.jobPath,
+      stopCode: ['foreign stale head', 'stale review stop'].includes(scenario) ? 'stale-review-head' : 'branch-unresolved',
       commentDeliveryExemption: 'interrupted-without-reconciled-reply' });
-    const log = { log() {}, warn() {}, error() {} };
+    const warnings = [];
+    const log = { log() {}, warn(message) { warnings.push(message); }, error() {} };
     const admission = await guardRereviewCiBeforeReviewer({
       rootDir, repo, prNumber, passKind: 'rereview', reviewerHeadSha: failedHead,
       latestJobFinder: () => stopped, log,
@@ -84,7 +89,8 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-
     assert.equal(admission.reason, 'ci-regression-requeued');
     assert.equal(admission.job.nonBlockingOnly, false);
     assert.match(admission.job.reviewBody, /\[ci-regression\]/);
-    assert.equal(Boolean(admission.job.advisoryCiRecovery), scenario !== 'source blocker');
+    assert.equal(Boolean(admission.job.advisoryCiRecovery),
+      !['foreign failed head', 'foreign stale head', 'stale review stop', 'source blocker'].includes(scenario));
     const active = claimNextFollowUpJob({ rootDir });
     const { replyDir, replyPath } = resolveHqReplyPath({ hqRoot, launchRequestId: active.job.jobId });
     mkdirSync(replyDir, { recursive: true });
@@ -118,7 +124,7 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-
     }
     change('test/behavior.test.mjs', '// corrected expectation');
     change('docs/changes/sample.md', 'Corrected fixture expectation');
-    if (scenario === 'runtime edit') change('src/behavior.mjs', 'export const behavior = 3;');
+    if (scenario.endsWith('runtime edit')) change('src/behavior.mjs', 'export const behavior = 3;');
     git('commit', '-qm', 'Repair CI fixture', '-m', `Worker-Job-Id: ${active.job.jobId}`);
     const publishedHead = git('rev-parse', 'HEAD');
     if (scenario === 'foreign push') {
@@ -148,7 +154,9 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-
         return { stdout: execFileSync(bin, args, { encoding: 'utf8' }) };
       },
       auditWorkspaceForContaminationImpl: async () => ({ suspect: [], error: null }),
-      inspectRemediationCiRegressionImpl: async () => ({ state: scenario === 'green fixture-only' ? 'green' : 'pending', headSha: liveHead }),
+      inspectRemediationCiRegressionImpl: async () => ({
+        state: ['green fixture-only', 'final-round runtime edit'].includes(scenario) ? 'green' : 'pending', headSha: liveHead,
+      }),
       requestReviewRereviewImpl: request => { requests.push(request); return { triggered: true, status: 'pending' }; },
       requestRereviewWakeImpl: () => ({ requested: true }),
       requestWatcherWakeImpl: () => ({ requested: true }),
@@ -161,12 +169,23 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-
       assert.deepEqual(result.job.remediationReply.payload.reReview, reReview);
       assert.equal(result.job.reReview.requested, false);
       assert.deepEqual(requests, []);
+      assert.equal(result.job.revisionRef, failedHead);
+      assert.equal(result.job.reviewBody, admission.job.reviewBody);
       assert.equal(handoff?.revisionRef, reviewedHead, JSON.stringify({ completion: result.job.completion, reReview: result.job.reReview }));
       assert.deepEqual(handoff?.completion.advisoryCiRepair, { failedHeadSha: failedHead, reviewedHeadSha: reviewedHead, headSha: publishedHead });
+      assert.equal(handoff.reviewBody, reviewBody);
+      const legacyFailedHead = 'f'.repeat(40);
+      assert.equal(isCompletedFinalRemediationJob({
+        ...handoff,
+        advisoryCiRecovery: { ...handoff.advisoryCiRecovery, failedHeadSha: legacyFailedHead },
+        completion: { ...handoff.completion, advisoryCiRepair: { ...handoff.completion.advisoryCiRepair, failedHeadSha: legacyFailedHead } },
+        remediationPlan: { ...handoff.remediationPlan, rounds: handoff.remediationPlan.rounds.map(round =>
+          ({ ...round, startHeadSha: legacyFailedHead })) },
+      }), false);
       assert.equal(handoff.reReview.nextAction.action, scenario === 'green fixture-only' ? 'hammer' : 'wait-for-CI');
       const intent = priorityReviewIntent(pendingExplicitReviewIntent(db, { repo, prNumber, headSha: liveHead }));
       assert.equal(intent?.request_id, scenario === 'operator review' ? 'operator-review' : undefined);
-      const admission = claimWithExhaustedHeadMergeCustody({
+      const claim = claimWithExhaustedHeadMergeCustody({
         db, rootDir, repo, prNumber, headSha: liveHead, base: 'main',
         readRow: () => ({ revision_ref: liveHead, rereview_requested_at: new Date().toISOString(),
           rereview_reason: exhaustedHeadVerdictReason(liveHead) }),
@@ -175,8 +194,16 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-
         closureDeferral: () => isCompletedFinalRemediationJob(handoff) && handoff.revisionRef === reviewedHead
           ? 'completed-final-remediation-closure' : null,
       }, () => 'claimed');
-      assert.deepEqual(admission, scenario === 'operator review' ? { claim: 'claimed' }
+      assert.deepEqual(claim, scenario === 'operator review' ? { claim: 'claimed' }
         : { reason: 'completed-final-remediation-closure' });
+    } else if (scenario === 'final-round runtime edit') {
+      assert.equal(result.action, 'completed', detail);
+      assert.ok(handoff?.advisoryCiRecovery, detail);
+      assert.equal(handoff.completion.advisoryCiRepair, undefined);
+      assert.equal(isCompletedFinalRemediationJob(handoff), true);
+      assert.equal(handoff.reReview.nextAction.action, 'hammer');
+      assert.deepEqual(requests, []);
+      assert.ok(warnings.some(message => message.includes('repair diff exceeds test, fixture, and change note scope')));
     } else {
       assert.equal(handoff, null);
       assert.equal(requests[0]?.targetRevisionRef, liveHead, detail);

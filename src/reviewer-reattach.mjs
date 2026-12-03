@@ -739,16 +739,16 @@ async function reconcileReviewerSessions({
   }
 
   async function releaseSupersededClaim(row, currentHeadSha) {
-    await onTerminalDeadSession({
-      row,
-      state: 'cancelled',
-      settledAt: failureAt,
-      reason: 'stale-head-superseded',
-    });
     const { changes } = statements.releaseSuperseded.run(
       row.repo, row.pr_number, row.reviewer_session_uuid, row.reviewer_head_sha, row.reviewer_pgid ?? null,
     );
     if (changes === 1) {
+      await onTerminalDeadSession({
+        row,
+        state: 'cancelled',
+        settledAt: failureAt,
+        reason: 'stale-head-superseded',
+      });
       log.warn(
         `[watcher] reviewer_reattach_invalidated repo=${row.repo} pr=${row.pr_number} ` +
         `session=${row.reviewer_session_uuid} pgid=${row.reviewer_pgid || 'unknown'} ` +

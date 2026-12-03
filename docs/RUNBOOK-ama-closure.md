@@ -1,36 +1,16 @@
 ## Lease liveness and terminal closeout
 
-The Hammer and closer source publisher checks remediation paths before either
-the API or Git write. Both modes refuse outgoing [protected CI and hook
-paths](configuration.md) outside the original PR scope. Observe mode publishes
-and records other paths for review and retains unadmitted paths across rounds
-and rebases. With enforcement enabled, the original reviewed PR diff, paths cited anywhere in
-the authoritative final review and repository-paired artifacts establish the
-allowed set. Obvious instructions to leave a path alone cancel its review
-citation. For tests and fixtures outside that set, Hammer accepts a regular
-file on the PR base named by a failed required CI check on the exact source
-or candidate commit. Earlier remediation edits can influence check output.
-Check output and failure annotations can name the path; whole Actions job logs
-and local validation commands or receipts cannot. A classic-protection HTTP 403
-falls back to available ruleset required contexts with a diagnostic. In enforced mode, other
-evidence collection failures produce `remediation-scope-unproven` and the
-retryable `publish-head-read-failed` outcome. Custody retains the candidate
-without recording a durable refusal. The API
-publisher rechecks scope before every mutation. The publication
-comment records the admitted paths and their reasons. A
-`remediation-scope-exceeded` refusal keeps the local candidate and lists the
-refused paths as follow-ups in the no-merge outcome. Ordinary Hammer records
-the existing world-fact outcome `validation-failed`, which carries no refunded
-re-drive. Finding evidence comes from the authoritative review on the
-applicable head. Dismissed reviews contribute no paths. If those changes belong in
-the PR, the authenticated interactive rescue can authorize a native PR update
-for that exact repository, PR, branch, and head. The native PR-update companion
-prints the observation in observe mode and reports refused paths as `followUps`
-in enforce mode.
-Deploy this overlay's `bin/remediation-scope-check.mjs` before that publisher.
-Hammer prefers the allowed paths and can make necessary repairs to other
-ordinary paths. It lists each additional path and its reason under
-**Follow-ups**. Workflow and CI gate changes require the operator.
+Hammer and closer source publishers record ordinary paths outside the original
+PR diff on the published head for independent review. The reviewer sees paths
+that remain unexplained by final-review citations, exact-head failed required
+checks naming existing base test files, or repository-paired artifacts. Earlier
+unexplained paths remain visible across rounds and rebases. The API publisher
+rechecks [protected CI and hook paths](configuration.md) before each mutation.
+A protected-path edit outside the original diff still stops publication.
+
+The native PR-update companion `bin/remediation-scope-check.mjs` emits the
+observation as JSON for compatibility with the Agent OS publisher. Hammer lists
+each additional ordinary repair path and the reason under **Follow-ups**.
 
 If all failed local mirror checks reproduce on the exact target branch commit,
 Hammer records `waiting-on-main` on the live PR head. The watcher probes the
@@ -50,11 +30,9 @@ the durable five-minute backoff. Spent
 attempt budgets escalate when no repair owner has custody. Exact-head review,
 required CI and leases continue to govern closure.
 
-A custody scope refusal with a durable refusal receipt stops automatic redrive.
-The controller uses the registered world-fact outcome
-`validation-failed`; the close result retains `remediation-scope-exceeded` and the
-refused paths for the publication owner. If recording that receipt fails,
-`source-publication-refused` remains retryable so custody can be settled safely.
+For a protected-path refusal, custody records the reason before stopping with
+`validation-failed`. If the custody receipt cannot be written,
+`source-publication-refused` remains retryable.
 
 Automatic review defers an exact head owned by a live closer publication or
 merge lease, including rebased worker commits without closer trailers. Publication
@@ -165,9 +143,7 @@ attempts the existing guarded publisher with the exact old remote-head lease. Su
 publication must pass structural proof for the live PR head and its HQ
 destination ref before recovery clears the
 debt and uses the normal completion/re-review flow without another worker.
-Final-round completion still requires its validated reply. A scope refusal
-records the refused paths with the retained commit. The next bounded round
-carries that evidence forward when budget remains.
+Final-round completion still requires its validated reply.
 The publisher fetches only the superproject base, without recursive submodule
 fetches. A spent terminal execution attempt counts even when it never published: the
 shared watcher decision, hammer wake and read-only rescue budget projection
@@ -3305,6 +3281,17 @@ An unrelated head follows ordinary exact-head review. Existing terminal writers,
 delivery claims, rereview/wake effects, verdicts, budgets and execution gates
 remain authoritative. The final-push binding is intent, never merge evidence.
 
+For a native CI fixture repair after a settled advisory verdict, the failed
+CI head must equal the reviewed head. Jobs stopped for `stale-review-head`
+or `revision-superseded` cannot supply advisory evidence. With pending or
+green checks on the attested publication, a single repair commit on the failed head
+or its exact ordered replay takes the existing closer handoff if it modifies
+only regular test files, fixtures or optional change notes, with at least one
+test or fixture change. The closer still verifies source preservation, findings,
+current required checks and live ownership. If advisory proof fails, the
+ordinary route applies, including hammer handoff for a proven final push.
+An explicit operator request for the published head retains review priority.
+
 A final remedy's independently proven push retains its completed source edge
 when the worker's bounded check watch ends with checks pending or a read-only
 HTTP 401 or 403. The watcher takes exact-head CI observation on a pending or
@@ -4033,20 +4020,24 @@ This observation requires host traffic and is not established by offline tests.
 Offline tests clear the window with
 `resetFinalReviewHammerLatenciesForTesting()` during setup and teardown.
 
-The optional adapter's Node read seam uses the per-kind CLI subcommands in
-`ADAPTER_READ_COMMANDS` (`src/github-adapter-client.mjs`), with `--number` for
-PR references. Review head/author filtering stays local; review context combines
-`pr-state` with `issue-comments`. Current `pr-state` lacks mergeability, so full
-rollup/mergeability reads retain their existing fallback. Label events without
-head-scope evidence also retain the authoritative timeline fallback.
-Adapter CLI versions that lack a subcommand return structured `unsupported_command` evidence;
-subprocess failures are classified as `exec_error`, and API telemetry does not
-store the error message. After that specific capability refusal, the watcher
-logs that it is skipping the unsupported read transport for the rest of the
-tick and uses its existing fallback. Only that subcommand (including logical
-kinds sharing it) is skipped; other reads remain available. Every new tick probes again. Transient, authentication,
-timeout and unstructured failures do not disable the transport, and writes
-retain their existing path. Incomplete envelopes cannot become successful reads.
+The Node client uses the adapter's per-kind CLI subcommands in
+`ADAPTER_READ_COMMANDS` (`src/github-adapter-client.mjs`). Head-only reads use
+`pr-state` with the repository and PR number, the existing service role or
+explicit token, and a bounded deadline per attempt. Explicit-token reads for
+a routed owner resolve a repository-scoped token before execution. A rejected
+owner token triggers one fresh mint and retry on authentication rejection such
+as HTTP 401. A successful envelope must confirm the repository, PR number,
+live head and PR state. Permission denials, rate limits and incomplete reads
+leave the head unresolved. The adapter records its own HTTP
+responses. Full rollups and mergeability read directly through the native path
+because `pr-state` lacks mergeability. Label-complete reads, closed-unmerged
+timestamps and head-scoped label timelines also use the native evidence readers.
+Review head and author filtering stays local, and review context combines
+`pr-state` with `issue-comments` when available.
+
+A missing adapter or an explicit `unsupported_command` capability refusal lets
+head-only reads use the native path. The watcher caches the refusal for that
+subcommand within the tick and tries again on the next tick.
 Nested `withGitHubAdapterReadTick` calls share the enclosing tick's capability
 cache; only the outermost call clears it on exit.
 

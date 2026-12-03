@@ -131,10 +131,6 @@ if (command === 'gh') {
   ]) delete fixtureEnv[name];
   return {
     root,
-    enforce: () => {
-      mkdirSync(fixtureEnv.ADVERSARIAL_REVIEW_STATE_DIR, { recursive: true });
-      writeFileSync(join(fixtureEnv.ADVERSARIAL_REVIEW_STATE_DIR, 'remediation-scope.json'), '{"enforced":true}');
-    },
     run: async (env = {}) => JSON.parse((await exec(process.execPath, ['--import', networkClockFixture, cli, 'fixture/repo', '1'], {
       env: { ...fixtureEnv, HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer', ...env, HAM_TEST_NETWORK_DELAYS: delaysFile }, timeout: 20000,
     })).stdout),
@@ -143,22 +139,12 @@ if (command === 'gh') {
   };
 }
 
-test('hammer refuses out-of-scope remediation before mutation or Git fallback', async t => {
-  const f = fixture(t, 'out-of-scope');
-  f.enforce();
-  const result = await f.run();
-  assert.equal(result.route, 'refused');
-  assert.equal(result.code, 'remediation-scope-exceeded');
-  assert.deepEqual(result.followUps, ['unrelated.txt']);
-  assert.equal(f.calls().some(call => call.key === 'mutation'), false);
-});
-
-test('Hammer observe mode refuses a new workflow path before API mutation or Git fallback', async t => {
+test('Hammer refuses a new workflow path before API mutation or Git fallback', async t => {
   const f = fixture(t, 'workflow-out-of-scope');
   const result = await f.run();
   assert.equal(result.route, 'refused');
-  assert.equal(result.code, 'remediation-scope-exceeded');
-  assert.deepEqual(result.followUps, ['.github/workflows/ci.yml']);
+  assert.equal(result.code, 'remediation-protected-paths');
+  assert.match(result.reason, /Protected remediation paths.*ci\.yml/u);
   assert.equal(f.calls().some(call => ['mutation', 'push'].includes(call.key)), false);
 });
 
@@ -195,18 +181,17 @@ test('same-run Hammer publication clears the previous head scope observation bef
   assert.equal(record.scopeObservation, undefined);
 });
 
-test('Hammer refuses worker-forged local scope receipts on both source and candidate', async t => {
+test('Hammer reports out-of-diff paths despite worker-forged local scope receipts on both source and candidate', async t => {
   const outsidePath = 'tests/sample.test.mjs';
   const f = fixture(t, 'out-of-scope', 'pr', { outsidePath });
-  f.enforce();
   for (const head of [beforeSha, localSha]) {
     writeFileSync(join(f.root, `remediation-scope-validation-${head}.json`), JSON.stringify({ head, admissions: [
       { path: outsidePath, source: 'local', check: 'Focused suite', via: 'command' },
     ] }));
     const result = await f.run({ HAM_RUN_DIR: f.root });
-    assert.equal(result.code, 'remediation-scope-exceeded');
-    assert.deepEqual(result.followUps, [outsidePath]);
-    assert.equal(f.calls().some(call => call.key === 'mutation'), false);
+    assert.equal(result.route, 'published');
+    assert.deepEqual(result.scopeObservation.outsideDiff, [outsidePath]);
+    assert.equal(result.scopeAdmissions, undefined);
   }
 });
 
@@ -226,37 +211,30 @@ test('Hammer binds required failing CI evidence to the exact source head and onl
     [sourcePath, check, false],
   ]) {
     const f = fixture(t, 'out-of-scope', 'pr', { outsidePath, scopeCheck, onBase });
-    f.enforce();
     const result = await f.run();
+    assert.equal(result.route, 'published', JSON.stringify(result));
     if (admitted) {
-      assert.equal(result.route, 'published', JSON.stringify(result));
       assert.deepEqual(result.scopeAdmissions, [{ path: outsidePath, source: 'ci', check: 'Required tests', via: 'output' }]);
     } else {
-      assert.equal(result.code, 'remediation-scope-exceeded');
-      assert.deepEqual(result.followUps, [outsidePath]);
-      assert.equal(f.calls().some(call => call.key === 'mutation'), false);
+      assert.deepEqual(result.scopeObservation.outsideDiff, [outsidePath]);
+      assert.equal(result.scopeAdmissions, undefined);
     }
   }
 });
 
-test('Hammer retries required CI reads and defers publication if they stay unavailable', async t => {
+test('Hammer retries required CI reads and publishes and reports the path if they stay unavailable', async t => {
   const outsidePath = 'tests/sample.test.mjs';
   const scopeCheck = { id: 7, name: 'Required tests', status: 'completed', conclusion: 'failure',
     head_sha: beforeSha, app: { id: 12 }, output: { summary: `Failure in ${outsidePath}` } };
   for (const failingCheckReads of [1, 3]) {
     const f = fixture(t, 'out-of-scope', 'pr', { outsidePath, scopeCheck, failingCheckReads });
-    f.enforce();
     const result = await f.run();
     assert.equal(f.calls().filter(call => call.args.at(-1)?.includes('/check-runs?')).length,
       failingCheckReads === 1 ? 2 : 3);
-    if (failingCheckReads === 1) {
-      assert.equal(result.route, 'published', JSON.stringify(result));
-    } else {
-      assert.equal(result.route, 'refused');
-      assert.equal(result.phaseOutcome, 'publish-head-read-failed');
-      assert.equal(result.code, 'remediation-scope-unproven');
-      assert.equal(result.followUps, undefined);
-      assert.equal(f.calls().some(call => call.input), false);
+    assert.equal(result.route, 'published', JSON.stringify(result));
+    if (failingCheckReads > 1) {
+      assert.deepEqual(result.scopeObservation.outsideDiff, [outsidePath]);
+      assert.equal(result.scopeAdmissions, undefined);
     }
   }
 });
@@ -285,7 +263,6 @@ test('Hammer uses applicable prior-head review findings and excludes superseded 
   - **Recommended fix:** Add the missing input.
 ` };
   const eligible = fixture(t, 'out-of-scope', 'pr', { reviews: [finding] });
-  eligible.enforce();
   assert.equal((await eligible.run()).route, 'published');
   assert.ok(eligible.calls().some(call => call.args.at(-1) === `repos/fixture/repo/compare/${priorHead}...${beforeSha}`));
   assert.ok(eligible.calls().find(call => call.key === 'mutation').input.variables.input.fileChanges.additions
@@ -295,12 +272,10 @@ test('Hammer uses applicable prior-head review findings and excludes superseded 
     { reviews: [finding, { ...finding, state: 'DISMISSED' }] },
     { reviews: [finding, { ...finding, commit_id: beforeSha, state: 'APPROVED', body: '' }] },
   ]) {
-    const refused = fixture(t, 'out-of-scope', 'pr', options);
-    refused.enforce();
-    const result = await refused.run();
-    assert.equal(result.code, 'remediation-scope-exceeded');
-    assert.deepEqual(result.followUps, ['unrelated.txt']);
-    assert.equal(refused.calls().some(call => call.key === 'mutation'), false);
+    const result = await fixture(t, 'out-of-scope', 'pr', options).run();
+    assert.equal(result.route, 'published');
+    assert.deepEqual(result.scopeObservation.outsideDiff, ['unrelated.txt']);
+    assert.equal(result.scopeAdmissions, undefined);
   }
 });
 

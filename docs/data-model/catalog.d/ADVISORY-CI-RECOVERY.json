@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "follow-up-advisory-ci-recovery",
+      "title": "Follow-up advisory CI recovery",
+      "path": "docs/data-model/follow-up-jobs.md",
+      "store": "<adversarial review state dir>/data/follow-up-jobs/<status>/<job>.json",
+      "schemaSurface": "src/follow-up-jobs.mjs",
+      "owner": "Follow-up remediation",
+      "optionalFields": [
+        "advisoryCiRecovery captures the matching reviewed and failed CI heads and the separate source review body",
+        "completion.advisoryCiRepair binds the original review and failed CI head to the exact attested published head"
+      ],
+      "compatibility": "Jobs without captured advisory evidence use ordinary CI recovery."
+    }
+  ]
+}

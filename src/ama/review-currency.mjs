@@ -215,6 +215,14 @@ async function replayCurrency({ reviewedHead, currentHead, base, git, readDelta,
   return laneExtra ? 'reviewed-rebase-lane-suffix' : 'reviewed-rebase-replay';
 }
 
+// Reuse the ordered source proof without admitting any new commit suffix.
+export async function provesOrderedPrReplay({ cwd, reviewedHead, currentHead, base }) {
+  const signal = AbortSignal.timeout(loadAwareTimeoutMs(30000));
+  const git = (args, input, options) => currencyGit(args, input, { cwd, ...options, signal });
+  const readDelta = sha => treeDelta(git, `${sha}^`, sha);
+  return await replayCurrency({ reviewedHead, currentHead, base, git, readDelta }) === 'reviewed-rebase-replay';
+}
+
 // The HQ CLI reference is regenerated on main integration. It can sit
 // outside this lineage projection only when the authenticated closer changed
 // it and it was absent from the reviewed and worker-published source delta.

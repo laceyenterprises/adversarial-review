@@ -31,7 +31,7 @@ import { observeCloserBacklog } from '../src/ama/closure-lag.mjs';
 import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { readLaunchRequestStatusFromLedgerAsync, withClosureLaunchStatusBatch } from '../src/session-ledger-read-adapter.mjs';
 import { launchRequestOwned } from '../src/ama/launch-request-status.mjs';
-import { readAdapterPrRollup, readAdapterHeadAndState,
+import { readAdapterPullRequest, readAdapterHeadAndState,
   withGitHubAdapterReadTick } from '../src/github-adapter-client.mjs';
 import { recordFinalReviewHammerLatency, finalReviewHammerLatencySummary,
   resetFinalReviewHammerLatenciesForTesting } from '../src/ama-closure-orchestration.mjs';
@@ -386,7 +386,7 @@ test('unsupported subcommand falls back once per tick, retries next tick and lea
       stdout: JSON.stringify({ ok: false, failureClass: 'unsupported', code: 'unsupported_command', requested: 'pr-state' }) });
   } };
   const tick = () => withGitHubAdapterReadTick(async () => {
-    await assert.rejects(readAdapterPrRollup(repo, 1, options));
+    await assert.rejects(readAdapterPullRequest(repo, 1, options));
     assert.equal(await readAdapterHeadAndState(repo, 2, options), null);
   }, { logger: { warn: message => warnings.push(message) } });
   await tick(); await tick();
@@ -395,8 +395,8 @@ test('unsupported subcommand falls back once per tick, retries next tick and lea
   assert.match(warnings[0], /rest of the tick/);
   options.execFileImpl = async () => { calls++; throw Object.assign(new Error('synthetic transient'), { code: 1 }); };
   await withGitHubAdapterReadTick(async () => {
-    await assert.rejects(readAdapterPrRollup(repo, 1, options));
-    await assert.rejects(readAdapterPrRollup(repo, 1, options));
+    await assert.rejects(readAdapterPullRequest(repo, 1, options));
+    await assert.rejects(readAdapterPullRequest(repo, 1, options));
   });
   assert.equal(calls, 4);
 });
@@ -412,11 +412,11 @@ test('nested adapter scopes share capability refusals until the outer tick exits
   const logger = { warn: message => warnings.push(message) };
   await withGitHubAdapterReadTick(async () => {
     await withGitHubAdapterReadTick(async () => {
-      await assert.rejects(readAdapterPrRollup(repo, 1, options));
+      await assert.rejects(readAdapterPullRequest(repo, 1, options));
     });
     assert.equal(await readAdapterHeadAndState(repo, 2, options), null);
     await assert.rejects(withGitHubAdapterReadTick(async () => {
-      assert.equal(await readAdapterPrRollup(repo, 1, options), null);
+      assert.equal(await readAdapterPullRequest(repo, 1, options), null);
       throw new Error('nested failure');
     }), /nested failure/);
     assert.equal(await readAdapterHeadAndState(repo, 2, options), null);
@@ -424,7 +424,7 @@ test('nested adapter scopes share capability refusals until the outer tick exits
   assert.equal(calls, 1);
   assert.equal(warnings.length, 1);
   await withGitHubAdapterReadTick(async () => {
-    await assert.rejects(readAdapterPrRollup(repo, 1, options));
+    await assert.rejects(readAdapterPullRequest(repo, 1, options));
   }, { logger });
   assert.equal(calls, 2, 'a new tick retries the transport');
 });
@@ -592,7 +592,8 @@ test('unsupported-command evidence selects the real GitHub helper fallback witho
   await withGitHubAdapterReadTick(async () => {
     for (const prNumber of [1, 2]) {
       const result = await fetchPullRequestHeadAndState(repo, prNumber, {
-        execFileImpl, env: { GHA_ADAPTER_BIN: '/fixture/unsupported-adapter' },
+        execFileImpl, withLabels: false,
+        env: { GHA_ADAPTER_BIN: '/fixture/unsupported-adapter', GH_TOKEN: 'fixture-token' },
         recordApiCallImpl: event => events.push(event),
       });
       assert.equal(result.headRefOid, head);
@@ -600,7 +601,7 @@ test('unsupported-command evidence selects the real GitHub helper fallback witho
     }
   }, { logger: quiet });
   assert.deepEqual(transports, ['/fixture/unsupported-adapter', 'gh', 'gh']);
-  assert.equal(events.filter(event => event.status === 'exec_error').length, 1);
+  assert.deepEqual(events.map(event => event.status), [200, 200]);
 });
 
 test('priority preparation stays inside its tick deadline and leaves unprobed work available', async () => {

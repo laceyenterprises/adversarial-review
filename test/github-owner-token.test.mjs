@@ -13,7 +13,8 @@ import { __test__ as adapter, writeAdapterPullRequestReview, githubAdapterReadCr
 import { clearPendingReviewsForSelf } from '../src/reviewer-pre-write.mjs';
 import { assertWorkflowPushCapabilityForJob } from '../src/remediation-workflow-push-capability.mjs';
 import { fetchPRContext, refreshReviewerTokensForSideCalls } from '../src/reviewer-context-auth.mjs';
-import { __test__ as githubApi } from '../src/github-api.mjs';
+import { __test__ as githubApi, fetchPullRequestHeadAndState, fetchPullRequestReviewContext,
+  fetchReviewBodiesForHead } from '../src/github-api.mjs';
 import { __test__ as reviewer } from '../src/reviewer.mjs';
 import { githubCredential } from '../src/rate-limit-throttle.mjs';
 import { postExactHeadReview } from '../src/reviewer-exact-head-post.mjs';
@@ -369,6 +370,82 @@ test('adapter reviewer writes and service reads delegate routed credentials', as
   }
 });
 
+for (const { name, rejections, status } of [
+  { name: 'remints once after 401', rejections: 1, status: 401 },
+  { name: 'fails closed after the fresh token is also rejected', rejections: 2, status: 401 },
+  { name: 'fails closed on a permission denial without reminting', rejections: 2, status: 403 },
+]) {
+  test(`routed explicit-token head-state read ${name}`, async t => {
+    const homeToken = 'cropped-home-reviewer';
+    const previous = process.env[reviewerEnv];
+    process.env[reviewerEnv] = homeToken;
+    t.after(() => {
+      if (previous === undefined) delete process.env[reviewerEnv];
+      else process.env[reviewerEnv] = previous;
+    });
+    const env = Object.freeze({ GHA_ADAPTER_BIN: fixtureAdapterBin, GH_TOKEN: homeToken, GITHUB_TOKEN: homeToken });
+    const repo = 'other-org/x';
+    const { calls } = install();
+    const tokens = [];
+    const read = fetchPullRequestHeadAndState(repo, 1, {
+      withLabels: false, env,
+      execFileImpl: async (bin, args, { env: childEnv }) => {
+        assert.equal(bin, fixtureAdapterBin);
+        assert.equal(args[0], 'pr-state');
+        assert.ok(!args.includes('--role'));
+        assert.equal(args[args.indexOf('--auth-mode') + 1], 'env-token');
+        tokens.push(childEnv[args[args.indexOf('--pat-env') + 1]]);
+        if (tokens.length <= rejections) {
+          const stdout = JSON.stringify({
+            ok: false, failureClass: 'auth',
+            message: status === 401 ? 'Bad credentials (HTTP 401)' : 'Forbidden (HTTP 403)',
+          });
+          throw Object.assign(new Error('adapter refused'), { stdout });
+        }
+        return { stdout: JSON.stringify({
+          ok: true, complete: true, state: 'OPEN', headRefOid: 'fixture-head', pr: { fullRepo: repo, number: 1 },
+        }) };
+      },
+    });
+    if (rejections === 1) assert.equal((await read).headRefOid, 'fixture-head');
+    else await assert.rejects(read, { failureClass: 'auth' });
+    assert.deepEqual(tokens, status === 401 ? ['codex-reviewer@other-org-1', 'codex-reviewer@other-org-2'] : ['codex-reviewer@other-org-1']);
+    assert.deepEqual(calls.map(({ repo, role, force }) => ({ repo, role, force })), [
+      { repo, role: 'codex-reviewer', force: false },
+      ...(status === 401 ? [{ repo, role: 'codex-reviewer', force: true }] : []),
+    ]);
+    assert.equal(process.env[reviewerEnv], homeToken);
+    assert.equal(env.GH_TOKEN, homeToken);
+    assert.equal(env.GITHUB_TOKEN, homeToken);
+  });
+}
+
+test('routed review reads pass preflight credential context to the adapter', async t => {
+  const homeToken = 'preflight-home-reviewer';
+  const previous = process.env[reviewerEnv];
+  process.env[reviewerEnv] = homeToken;
+  t.after(() => {
+    if (previous === undefined) delete process.env[reviewerEnv];
+    else process.env[reviewerEnv] = previous;
+  });
+  const env = Object.freeze({ GH_TOKEN: homeToken, GHA_ADAPTER_BIN: fixtureAdapterBin });
+  const commands = [];
+  const execFileImpl = async (bin, args, options) => {
+    assert.equal(bin, fixtureAdapterBin);
+    assert.equal(args[args.indexOf('--role') + 1], 'codex-reviewer');
+    assert.equal(options.env.GH_TOKEN, undefined);
+    commands.push(args[0]);
+    const payload = args[0] === 'pr-reviews'
+      ? { reviews: [{ body: 'fixture review', state: 'COMMENTED', commitId: 'fixture-head', submittedAt: '2026-12-03T00:00:00Z' }] }
+      : { pr: { number: 1 }, state: 'OPEN', headRefOid: 'fixture-head', comments: [] };
+    return { stdout: JSON.stringify({ ok: true, ...payload }) };
+  };
+  const repo = 'other-org/x';
+  assert.deepEqual(await fetchReviewBodiesForHead(execFileImpl, repo, 1, 'fixture-head', { env }), ['fixture review']);
+  assert.equal((await fetchPullRequestReviewContext(repo, 1, { env, execFileImpl })).headRefOid, 'fixture-head');
+  assert.deepEqual(commands, ['pr-reviews', 'pr-state']);
+});
+
 test('pre-write cleanup selects owner token before raw REST and refuses failed mint', async () => {
   const seen = [], env = { [reviewerEnv]: 'reviewer-home' };
   const args = { repo: 'other-org/x', prNumber: 1, token: 'reviewer-home', tokenEnv: reviewerEnv, env, selfLogin: 'codex-reviewer', log: quiet,
@@ -419,11 +496,11 @@ test('one-PR reviewer context, side calls and posting all use owner tokens after
   const previous = Object.fromEntries([...Object.keys(values), ...Object.keys(brokerEnv)].map(key => [key, process.env[key]]));
   Object.assign(process.env, values);
   t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
-  const tokenMintImpl = legacyMint(async () => ok(response({ access_token: 'reviewer-owner-refreshed' })));
   Object.assign(process.env, brokerEnv);
   const seen = [], { calls } = install();
   const context = await fetchPRContext('other-org/x', 1, { botTokenEnv: reviewerEnv, log: quiet,
-    tokenMintImpl, recordApiCallImpl() {},
+    tokenMintImpl: () => assert.fail('context retry must use the repository-scoped selector'),
+    recordApiCallImpl() {},
     execFileImpl: async (_cmd, _args, options) => {
       seen.push(options.env.GH_TOKEN);
       if (seen.length === 1) throw Object.assign(new Error('Bad credentials (HTTP 401)'), { stderr: 'HTTP 401' });
@@ -431,14 +508,19 @@ test('one-PR reviewer context, side calls and posting all use owner tokens after
     },
   });
   assert.equal(context.number, 1);
-  assert.deepEqual(seen, ['codex-reviewer@other-org-1', 'reviewer-owner-refreshed']);
-  assert.equal(calls.length, 1);
+  assert.deepEqual(seen, ['codex-reviewer@other-org-1', 'codex-reviewer@other-org-2']);
+  assert.deepEqual(calls.map(({ repo, role, force }) => ({ repo, role, force })), [
+    { repo: 'other-org/x', role: 'codex-reviewer', force: false },
+    { repo: 'other-org/x', role: 'codex-reviewer', force: true },
+  ]);
   assert.equal(process.env[reviewerEnv], 'reviewer-home');
+  const tokenMintImpl = legacyMint(async () => ok(response({ access_token: 'reviewer-owner-refreshed' })));
   await refreshReviewerTokensForSideCalls([reviewerEnv], { repo: 'other-org/x', pinBotTokenEnv: reviewerEnv, env: process.env, tokenMintImpl, log: quiet });
   await clearPendingReviewsForSelf({ repo: 'other-org/x', prNumber: 1, token: process.env[reviewerEnv], tokenEnv: reviewerEnv, selfLogin: 'codex-reviewer', log: quiet,
     fetchImpl: async (_url, options) => { assert.equal(options.headers.Authorization, 'token reviewer-owner-refreshed'); return ok([]); } });
   await postExactHeadReview({ repo: 'other-org/x', prNumber: 1, reviewerHeadSha: 'a'.repeat(40), reviewBody: 'fixture review', env: process.env,
     execFileImpl: async (_cmd, _args, options) => { assert.equal(options.env.GH_TOKEN, 'reviewer-owner-refreshed'); return { stdout: '{}', stderr: '' }; } });
+  assert.equal(process.env[reviewerEnv], 'reviewer-home');
 });
 
 

@@ -76,7 +76,7 @@ function findPublishedHeadInWorkspace({ rootDir, job, headSha, execFileSyncImpl,
   } catch {
     // A missing/invalid reply cannot supply publish evidence.
   }
-  return { round, worker, headSha, startHead, source: 'workspace-worker-job-trailer', reply, replyPath };
+  return { round, worker, headSha, startHead, workspaceDir, source: 'workspace-worker-job-trailer', reply, replyPath };
 }
 
 // The same terminal writer as ordinary completion owns the round and job move.

@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { ADAPTER_READ_COMMANDS, __test__, readAdapterHeadAndState,
-  readAdapterIssueComments, readAdapterPrRollup, readAdapterPullRequest,
+import { ADAPTER_READ_COMMANDS, __test__,
+  readAdapterHeadAndState, readAdapterIssueComments, readAdapterPullRequest,
   readAdapterReviewContext, readAdapterReviewBodiesForHead,
   readAdapterLatestLabelEvent, withGitHubAdapterReadTick } from '../src/github-adapter-client.mjs';
-import { fetchPullRequestHeadAndState, fetchReviewBodiesForHead, fetchPullRequestRollup } from '../src/github-api.mjs';
+import { fetchReviewBodiesForHead, fetchPullRequestRollup } from '../src/github-api.mjs';
 
 const exec = promisify(execFile);
 const fixture = fileURLToPath(new URL('./fixtures/github-adapter/read-cli.mjs', import.meta.url));
@@ -17,6 +17,20 @@ const env = { GHA_ADAPTER_BIN: '/fixture/adapter' };
 const params = { repo, prNumber: 7, headSha: 'synthetic-head', reviewerLogins: ['fixture-reviewer'],
   currentHeadSha: 'synthetic-head', labelName: 'fixture-label', withLabels: false, limit: 10,
   head: 'synthetic-branch', ticket: 'ADAPTERREAD-01', graphql: false };
+
+test('head-state validates a numeric string PR and passes a GITHUB_TOKEN-only credential', async () => {
+  const result = await readAdapterHeadAndState(repo, '7', {
+    env: { ...env, GITHUB_TOKEN: 'fixture-token' },
+    execFileImpl: async (_bin, args, options) => {
+      assert.equal(args[args.indexOf('--number') + 1], '7');
+      const tokenEnv = args[args.indexOf('--pat-env') + 1];
+      assert.equal(options.env[tokenEnv], 'fixture-token');
+      return { stdout: JSON.stringify({ ok: true, complete: true, state: 'OPEN',
+        headRefOid: 'synthetic-head', pr: { fullRepo: repo, number: 7 } }) };
+    },
+  });
+  assert.equal(result.headRefOid, 'synthetic-head');
+});
 function fixtureOptions({ unsupported = '', fallback = null, adapterBin = env.GHA_ADAPTER_BIN } = {}) {
   const calls = [];
   return { calls, env: { ...env, GHA_ADAPTER_BIN: adapterBin }, execFileImpl: async (bin, args, options) => {
@@ -42,20 +56,22 @@ test('every read kind uses the documented subcommand and flags', async () => {
   const options = fixtureOptions();
   assert.deepEqual(ADAPTER_READ_COMMANDS, {
     'pull-request': 'pr-state', 'pull-request-head-state': 'pr-state',
-    'pull-request-rollup': 'pr-state', 'pull-request-review-context': 'pr-state',
+    'pull-request-review-context': 'pr-state',
     'pull-request-review-bodies-for-head': 'pr-reviews', 'latest-label-event': 'label-events',
     ...Object.fromEntries(Object.keys(expected).map(command => [command, command])),
   });
   for (const [kind, command] of Object.entries(ADAPTER_READ_COMMANDS)) {
     assert.deepEqual(__test__.makeAdapterArgs(kind, params), [command, '--json', ...expected[command]]);
-    assert.equal((await __test__.runGitHubAdapter(kind, params, options)).ok, true);
+    if (kind !== 'pull-request-head-state') {
+      assert.equal((await __test__.runGitHubAdapter(kind, params, options)).ok, true);
+    }
   }
   assert.ok(Object.isFrozen(ADAPTER_READ_COMMANDS));
 });
 
 test('real fixture subcommands serve reads without falling back', async () => {
   const options = fixtureOptions();
-  assert.equal((await readAdapterHeadAndState(repo, 7, options)).headRefOid, 'synthetic-head');
+  assert.equal((await readAdapterPullRequest(repo, 7, options)).headRefOid, 'synthetic-head');
   assert.equal((await readAdapterIssueComments(repo, 7, options))[0].body, 'Synthetic comment');
   const context = await readAdapterReviewContext(repo, 7, options);
   assert.equal(context.number, 7);
@@ -66,7 +82,6 @@ test('real fixture subcommands serve reads without falling back', async () => {
   const event = await readAdapterLatestLabelEvent(repo, 7, 'fixture-label', { ...options, currentHeadSha: 'synthetic-head' });
   assert.equal(event.actor.login, 'fixture-operator');
   assert.equal(await readAdapterLatestLabelEvent(repo, 7, 'fixture-label', { ...options, currentHeadSha: 'different-head' }), null);
-  assert.equal((await fetchPullRequestHeadAndState(repo, 7, { ...options, recordApiCallImpl() {} })).state, 'open');
   assert.deepEqual(await fetchReviewBodiesForHead(options.execFileImpl, repo, 7, 'synthetic-head', {
     env, authoritativeReviewerLogins: ['fixture-reviewer'], recordApiCallImpl() {},
   }), ['Synthetic review']);
@@ -89,7 +104,7 @@ test('an older adapter falls back once per subcommand per tick and retries next 
     await withGitHubAdapterReadTick(async () => {
       assert.deepEqual(await readReviews(), []);
       assert.deepEqual(await readReviews(), []);
-      assert.equal((await readAdapterHeadAndState(repo, 7, options)).state, 'OPEN');
+      assert.equal((await readAdapterPullRequest(repo, 7, options)).state, 'OPEN');
       assert.equal((await readAdapterIssueComments(repo, 7, options)).length, 1);
     }, { logger: { warn: message => warnings.push(message) } });
   }
@@ -103,7 +118,7 @@ test('unsupported unmapped kinds are isolated and incomplete reads are never cac
   await withGitHubAdapterReadTick(async () => {
     await assert.rejects(__test__.runGitHubAdapter('future-kind', { repo }, options));
     assert.equal(await __test__.runGitHubAdapter('future-kind', { repo }, options), null);
-    assert.equal((await readAdapterHeadAndState(repo, 7, options)).state, 'OPEN');
+    assert.equal((await readAdapterPullRequest(repo, 7, options)).state, 'OPEN');
   }, { logger: { warn() {} } });
   let attempts = 0;
   await withGitHubAdapterReadTick(async () => {
@@ -116,7 +131,7 @@ test('unsupported unmapped kinds are isolated and incomplete reads are never cac
 
 test('absent and malformed PR entities return the fallback sentinel without reading comments', async () => {
   for (const [read, key] of [
-    [readAdapterPrRollup, 'rollup'], [readAdapterPullRequest, 'pullRequest'],
+    [readAdapterPullRequest, 'pullRequest'],
     [readAdapterReviewContext, 'rollup'],
   ]) {
     for (const field of [key, 'data']) {
@@ -144,13 +159,13 @@ test('review context skips pr-state when comments are unsupported only for that 
       assert.deepEqual(options.calls.slice(before).map(call => call.args[0]), ['pr-state', 'issue-comments']);
       assert.equal(await readAdapterReviewContext(repo, 7, options), null);
       assert.equal(options.calls.length, before + 2);
-      assert.equal((await readAdapterHeadAndState(repo, 7, options)).state, 'OPEN');
+      assert.equal((await readAdapterPullRequest(repo, 7, options)).state, 'OPEN');
       assert.equal((await readAdapterReviewContext(repo, 7, other)).number, 7);
     }, { logger: { warn() {} } });
   }
 });
 
-test('pr-state without mergeability keeps the established full rollup fallback', async () => {
+test('the full rollup skips pr-state and obtains mergeability and checks together', async () => {
   const options = fixtureOptions({ fallback: () => ({ stdout: JSON.stringify({ data: { repository: {
     pullRequest: { number: 7, headRefOid: 'synthetic-head', state: 'OPEN',
       mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
@@ -158,6 +173,5 @@ test('pr-state without mergeability keeps the established full rollup fallback',
   } } }) }) });
   const result = await fetchPullRequestRollup(repo, 7, { ...options, recordApiCallImpl() {} });
   assert.equal(result.mergeable, 'MERGEABLE');
-  assert.equal(options.calls[0].args[0], 'pr-state');
-  assert.equal(options.calls[1].bin, 'gh');
+  assert.ok(options.calls.every(call => call.bin === 'gh'));
 });

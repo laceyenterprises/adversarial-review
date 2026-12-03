@@ -6,9 +6,10 @@ Prefer paths in the original base-to-head PR diff, exact paths cited in
 the final review body, repository-paired change fragments or generated docs,
 and existing base-branch test or fixture files named by a failing required check
 on the exact PR head. Explicit instructions to leave a path alone cancel its
-review citation. Review and check evidence cannot admit `.github/`, `.githooks/`
-or `.gitleaks.toml` paths.
-When scope enforcement is active, keep other files untouched. In observe mode, list each ordinary additional change with a one-line reason in `followUps[]` in the remediation reply.
+review citation. Review and check evidence cannot admit `.github/`, `.githooks/`,
+`.gitleaks.toml`, `scripts/`, `package.json`, `package-lock.json` or
+`test/run-tests.mjs` outside the original PR diff.
+List each additional ordinary repair change with a one-line reason in `followUps[]` in the remediation reply.
 
 This is the last remediation round available under the current budget. Either
 fully resolve the remaining findings and request re-review, or record honest

@@ -1,4 +1,4 @@
-import { githubTokenRole, githubOwnerTokens, GithubOwnerTokenUnavailableError, invalidateGithubOwnerTokenOnAuthFailure } from './github-owner-token.mjs';
+import { githubEnvForTarget, githubTokenRole, githubOwnerTokens, GithubOwnerTokenUnavailableError, invalidateGithubOwnerTokenOnAuthFailure } from './github-owner-token.mjs';
 import { loadAwareTimeoutMs, MAX_TIMER_DELAY_MS } from './load-aware-timeout.mjs';
 import { readAdapterReceipt } from './producer-contracts/publication-receipt.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -21,7 +21,6 @@ const adapterReadTick = new AsyncLocalStorage();
 export const ADAPTER_READ_COMMANDS = Object.freeze({
   'pull-request': 'pr-state',
   'pull-request-head-state': 'pr-state',
-  'pull-request-rollup': 'pr-state',
   'pull-request-review-context': 'pr-state',
   'pull-request-review-bodies-for-head': 'pr-reviews',
   'latest-label-event': 'label-events',
@@ -402,8 +401,12 @@ function appendMergeAgentServiceAuthAdapterArgs(args, kind, params = {}, env = {
   if (!params.repo || params.reviewerLogin) return args;
   const routed = githubOwnerTokens.routedOwner(params.repo);
   if (routed) {
-    const role = githubTokenRole(env.GITHUB_TOKEN || env.GH_TOKEN, env)
+    const token = env.GITHUB_TOKEN || env.GH_TOKEN;
+    const role = githubTokenRole(token, env)
       || ((env.WATCHER_GH_AUTH_VIA_BROKER === 'true' || env.FOLLOW_UP_GH_AUTH_VIA_BROKER === 'true') ? 'merge-agent' : null);
+    // The explicit head-state reader can resolve a role from the parent
+    // process when the caller's environment contains only the source token.
+    if (!role && kind === 'pull-request-head-state' && token) return args;
     if (!role) throw new GithubOwnerTokenUnavailableError();
     args.push('--role', role);
   } else if (kind !== 'pull-request-merge'
@@ -444,19 +447,52 @@ async function runGitHubAdapter(kind, params = {}, {
   const tick = adapterReadTick.getStore();
   const unsupported = tick?.open ? tick.unsupported.get(adapterBin) : null;
   if (unsupported?.has(ADAPTER_READ_COMMANDS[kind] ?? kind)) return null;
+  const headStateRead = kind === 'pull-request-head-state';
+  let routedExplicitToken;
   try {
     const args = makeAdapterArgs(kind, params, env);
-    const { stdout } = await execFileImpl(adapterBin, args, {
-      maxBuffer: ADAPTER_MAX_BUFFER,
-      timeout: loadAwareTimeoutMs(ADAPTER_TIMEOUT_MS),
-      env: adapterOperationEnv(args, env, params.repo),
-    });
-    const payload = parseAdapterJson(stdout, kind);
-    if (payload?.ok === false) throw Object.assign(new Error(`${payload.message || 'GitHub adapter read failed'}; ${readAdapterReceipt(payload).diagnostics.join('; ')}`), { stdout });
-    if (payload?.complete === false) throw new Error('GitHub adapter read is incomplete; agent_os_github_adapter.ResultEnvelope: $.complete=false');
-    return payload;
+    const timeout = loadAwareTimeoutMs(ADAPTER_TIMEOUT_MS);
+    if (headStateRead) {
+      if (!args.includes('--role')) {
+        const sourceToken = env.GITHUB_TOKEN || env.GH_TOKEN;
+        if (!sourceToken) return null;
+        if (githubOwnerTokens.routedOwner(params.repo)) routedExplicitToken = sourceToken;
+        args.push('--auth', 'review-service', '--auth-mode', 'env-token', '--pat-env', 'GH_TOKEN');
+      }
+      args.push('--timeout-seconds', String(timeout / 1000));
+    }
+    const execute = async (credentialEnv) => {
+      const childEnv = adapterOperationEnv(args, credentialEnv, params.repo);
+      if (headStateRead) {
+        childEnv.AGENT_OS_GITHUB_ADAPTER_TRANSPORT = 'gh-cli';
+        const { credential } = githubAdapterCredential(args, childEnv);
+        await awaitThrottleIfNeeded('core', credential, { env: credentialEnv });
+        await awaitThrottleIfNeeded('graphql', credential, { env: credentialEnv });
+      }
+      const { stdout } = await execFileImpl(adapterBin, args, {
+        maxBuffer: ADAPTER_MAX_BUFFER,
+        timeout: headStateRead ? timeout + 1000 : timeout,
+        env: childEnv,
+      });
+      const payload = parseAdapterJson(stdout, kind);
+      if (headStateRead && payload === null) throw new Error('GitHub pr-state returned no result envelope');
+      if (payload?.ok === false) throw Object.assign(new Error(`${payload.message || 'GitHub adapter read failed'}; ${readAdapterReceipt(payload).diagnostics.join('; ')}`), { stdout });
+      if (payload?.complete === false && !headStateRead) throw new Error('GitHub adapter read is incomplete; agent_os_github_adapter.ResultEnvelope: $.complete=false');
+      return payload;
+    };
+    if (!routedExplicitToken) return await execute(env);
+    for (let attempt = 0; ; attempt++) {
+      const credentialEnv = await githubEnvForTarget(env, params.repo, { token: routedExplicitToken });
+      try {
+        return await execute(credentialEnv);
+      } catch (error) {
+        if (error.budgetDeferred || error.authOutage) throw error;
+        const rejected = invalidateGithubOwnerTokenOnAuthFailure(error, credentialEnv.GH_TOKEN);
+        if (!rejected || attempt > 0) throw error;
+      }
+    }
   } catch (error) {
-    invalidateGithubOwnerTokenOnAuthFailure(error, env.GH_TOKEN || env.GITHUB_TOKEN);
+    if (!headStateRead) invalidateGithubOwnerTokenOnAuthFailure(error, env.GH_TOKEN || env.GITHUB_TOKEN);
     const capability = unsupportedReadCapability(error, kind);
     if (tick?.open && capability) {
       let unavailable = tick.unsupported.get(adapterBin);
@@ -465,6 +501,21 @@ async function runGitHubAdapter(kind, params = {}, {
         unavailable.add(capability);
         tick.logger?.warn?.(`[github-adapter] unsupported ${capability}; skipping this read transport for the rest of the tick; using existing fallback`);
       }
+    }
+    if (headStateRead) {
+      if (error?.budgetDeferred || error?.authOutage) throw error;
+      if (capability) return null;
+      let payload;
+      try { payload = JSON.parse(String(error.stdout)); } catch { /* The subprocess supplied no typed failure. */ }
+      const failures = Array.isArray(payload?.failures) ? [payload, ...payload.failures] : [payload];
+      const limited = failures.some(failure => failure?.failureClass === 'rate_limit');
+      const cooldowns = failures.map(failure => failure?.retryAfter).filter(Number.isFinite);
+      const failureClass = limited ? 'rate_limit' : payload?.failureClass || 'inconclusive';
+      throw Object.assign(new Error(`GitHub pr-state read failed (${failureClass})`, { cause: error }), {
+        failureClass,
+        retryAfter: cooldowns.length ? Math.max(...cooldowns) : null,
+        ...(limited ? { rateLimited: true, githubRateLimitKind: 'secondary' } : {}),
+      });
     }
     throw error;
   }
@@ -584,14 +635,6 @@ function unwrapPayload(payload, key, kind) {
   return object[key] ?? object.data ?? object;
 }
 
-async function readAdapterPrRollup(repo, prNumber, options) {
-  const payload = await runGitHubAdapter('pull-request-rollup', { repo, prNumber }, options);
-  if (!payload) return null;
-  // pr-state currently omits mergeability. The caller's existing rollup
-  // validator must refuse that partial shape and use its established fallback.
-  return normalizeAdapterPr(payload, 'rollup', 'pull-request-rollup');
-}
-
 function normalizeAdapterPr(payload, key, kind) {
   const object = asPayloadObject(payload, kind);
   // Preserve explicit absence instead of normalizing the envelope as a PR.
@@ -627,10 +670,23 @@ async function readAdapterReviewContext(repo, prNumber, options) {
   })) };
 }
 
-async function readAdapterHeadAndState(repo, prNumber, { withLabels = true, ...options } = {}) {
-  const payload = await runGitHubAdapter('pull-request-head-state', { repo, prNumber, withLabels }, options);
-  if (!payload) return null;
-  return unwrapPayload(payload, 'headState', 'pull-request-head-state');
+async function readAdapterHeadAndState(repo, prNumber, options) {
+  const expectedPrNumber = normalizePrNumber(prNumber);
+  const payload = await runGitHubAdapter('pull-request-head-state', { repo, prNumber: expectedPrNumber }, options);
+  if (payload === null) return null;
+  const state = typeof payload?.state === 'string' ? payload.state.toUpperCase() : null;
+  if (payload?.ok !== true || payload.complete !== true
+    || typeof payload.pr?.fullRepo !== 'string' || payload.pr.fullRepo.toLowerCase() !== repo.toLowerCase()
+    || payload.pr.number !== expectedPrNumber
+    || typeof payload.headRefOid !== 'string' || !payload.headRefOid.trim()
+    || !['OPEN', 'CLOSED', 'MERGED'].includes(state)
+    || (state === 'MERGED' ? typeof payload.merged_at !== 'string' || !Number.isFinite(Date.parse(payload.merged_at))
+      : payload.merged_at != null)) {
+    throw Object.assign(new Error('GitHub pr-state read did not verify the requested PR head and state'), {
+      failureClass: 'inconclusive',
+    });
+  }
+  return payload;
 }
 
 async function readAdapterReviewBodiesForHead(repo, prNumber, headSha, { reviewerLogins = null, ...options } = {}) {
@@ -830,7 +886,6 @@ export {
   readAdapterLatestLabelEvent,
   readAdapterOpenPullRequests,
   readAdapterPullRequestDiff,
-  readAdapterPrRollup,
   readAdapterPullRequest,
   readAdapterReviewBodiesForHead,
   readAdapterReviewContext,

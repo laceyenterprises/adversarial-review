@@ -203,11 +203,9 @@ test('remediator invalid or partial context falls back to first instead of silen
 test('Hammer declares remediation file scope before its operating steps', () => {
   const prompt = readFileSync(join(ROOT, 'templates', 'hammer-prompt.md'), 'utf8');
   assert.match(prompt, /^## Remediation file scope\n\nPrefer paths in the original base-to-head PR diff[\s\S]+?\n## Operating core/mu);
-  assert.match(prompt, /In observe mode, change other ordinary repair paths when needed/u);
-  assert.match(prompt, /When scope enforcement is active, keep changes within the allowed scope/u);
-  assert.match(prompt, /List any additional changes or proposed out-of-scope fixes under \*\*Follow-ups\*\* with a one-line reason/u);
+  assert.match(prompt, /Change other ordinary repair paths when needed/u);
+  assert.match(prompt, /List any additional changes or proposed follow-up fixes under \*\*Follow-ups\*\* with a one-line reason/u);
   assert.match(prompt, /Workflow and CI gate changes remain operator-only/u);
-  assert.match(prompt, /If publication refuses with `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix under \*\*Follow-ups\*\*/u);
   assert.doesNotMatch(prompt, /scope-mode|remediation-scope-check\.mjs/u);
   const rendered = splitHammerPrompt(prompt).prompt;
   const scopeSection = rendered.match(/^## Remediation file scope\n[^#]*/mu)?.[0];

@@ -1515,32 +1515,21 @@ Authentication or access refusal during verification retains publication debt
 with a specific diagnostic. The native runner preserves group escalation after
 command exit during cancellation and preserves the command's actual exit
 status for publication classification.
-Observe mode records paths outside the original PR diff for review and
-retains unadmitted paths across rounds. Both modes refuse protected CI and
-hook paths beyond the original scope. Enforced publication refuses `remediation-scope-exceeded` when
-outgoing changes or carried paths reach beyond the original PR paths, final-review citations,
-regular test or fixture files on the PR base named by exact-head failed
-required CI output or failure annotations, and repository-paired
-companions. A matching exited-worker refusal records the
-paths as follow-ups on the failed job. Hammer and closer check the same scope
-before their API or Git write, rechecking before each API mutation. Local
-validation receipts and whole Actions logs never grant scope. Follow-up
-disclosure independently recomputes admissions; the worker sidecar only triggers
-that read. These evidence changes preserve lifecycle states and transitions.
-Ordinary Hammer uses the registered
-`validation-failed` stop and includes the paths in the no-merge result.
-Custody uses that stop after recording the refusal durably.
-Unavailable required CI evidence produces `remediation-scope-unproven`.
-Hammer uses `publish-head-read-failed` and custody keeps the candidate without
-a refusal. On a matching live lease, follow-up reconciliation uses its
-existing bounded transient retry transition.
+Remediation publication records paths outside the original PR diff for review
+at the published head. Evidence from the final review, repository companions,
+and exact-head failed required checks can explain those paths. Unavailable
+supporting evidence leaves the paths visible to the reviewer. Protected CI and
+hook paths outside the original diff still refuse publication. Hammer reports
+that refusal as `validation-failed` once custody has recorded it durably, when
+applicable. The guarded worker publisher retains its original-diff preservation
+check. Follow-up disclosures are independently recomputed from the published
+head.
 REMEDIATEEXEC-01: watcher closure reconciliation requeues locally without network
 publication. Recovery supplied with an explicit worker environment can publish
 a verifiable retained checkout owned by the current uid before another round.
 An unpublished or execution-failed terminal round with findings transitions
 to `pending` once per head/round while ordinary budget remains; existing
-backoff and spent-round accounting survive. A scope refusal preserves the
-refused paths on the retained work and uses the same bounded transition.
+backoff and spent-round accounting survive.
 Missing initial follow-up work remains with the reviewer-pass
 reaper, which has the persisted review-mode and PR-wide budget evidence.
 Live queue owners and closer leases fence recovery.
@@ -1712,6 +1701,21 @@ round retain the validated worker payload, including `reReview.requested =
 false`. Reconciliation can complete the job after proving the exact worker
 publication and corroborating the CI wait. The separate closeout decision
 retains the exact-head CI observer until checks settle.
+
+When failed CI requeues a settled advisory review on the exact reviewed head,
+the work order adds the CI finding and stores the original review separately.
+Stops for `stale-review-head` or `revision-superseded` cannot supply that
+review for carry-forward. A completed native
+follow-up can hand the original review to the closer when its attested live
+commit directly follows the failed head or its exact ordered replay, and only
+modifies existing tests or fixtures and optional change notes. The completed
+reply accounts for failed CI with zero blockers, and the reconciler reads
+pending or green CI on that exact head. It records the executed work order,
+the worker's reply and the separate closure decision, without generating a review
+intent from the worker's request. An ineligible advisory repair keeps its
+ordinary route, including the existing handoff for a proven final push.
+Explicit operator review, independent review requirements and existing custody
+checks still take precedence.
 
 A proven final publication with only CI observation debt takes the completed
 transition even when the worker's check watch ends in HTTP 401 or the

@@ -165,7 +165,7 @@ test('HAMMERNOCI-01: every remediator stage declines CI work and records follow-
       finalRound: options.finalRound,
       remediationPlan: { currentRound: options.currentRound, maxRounds: 3 } },
     { remediationReplyPath: '/fixture/reply.json' });
-    assert.match(prompt, /scope rules take precedence over all-findings and CI-repair mandates/i);
+    assert.match(prompt, /operator-only CI rules take precedence over finding and CI repair requests/i);
     assert.match(prompt, /Never edit `\.github\/workflows\/` or add CI checks, CI suites, ci-mirror manifest entries, required checks, gates, ratchets, guards or override labels/);
     assert.match(prompt, /corresponding `pushback\[\]\.reasoning` field of the remediation reply as "declined: CI changes are operator-only"; change nothing for that finding/);
     assert.match(prompt, /recommends "track under a dedicated ticket" or "follow-up", record it in `followUps\[\]`; use `pushback\[\]` as well when blocking-finding accountability requires it/);

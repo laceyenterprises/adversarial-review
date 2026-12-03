@@ -8,8 +8,8 @@ import { spawnCapturedProcessGroup } from './process-group-spawn.mjs';
 import { fetchPRBranchMetadata, isWorkspaceAccessFailure, isWorkspaceAuthFailure,
   runWorkspaceNetworkCommandWithTransientRetry } from './remediation-git-pr-io.mjs';
 import { checkRemediationPublication } from './remediation-publication-checks.mjs';
-import { remediationScopeEnforced, REMEDIATION_SCOPE_EXCEEDED, validateRemediationScope } from './remediation-scope.mjs';
-import { readPreviouslyObservedPaths, recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
+import { REMEDIATION_PROTECTED_PATHS, observeRemediationScope } from './remediation-scope.mjs';
+import { readRemediationScopeBaseline, recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
 import { readRequiredScopeEvidence, scopeEvidencePages } from './remediation-scope-ci.mjs';
 import { withGitHubBudgetScope } from './rate-limit-throttle.mjs';
 import { meteredExecFile } from './metered-gh.mjs';
@@ -44,7 +44,7 @@ const REFUSAL_FINDINGS = new Map([
   [PUBLICATION_STALE_LEASE, 'The guarded publisher lease did not match the remote PR head.'],
   ['remediation-empties-pr-diff', 'The guarded publisher refused to empty the PR diff or restore every originally changed file to base.'],
   ['public-identity-refused', 'The guarded publisher found an outgoing commit without configured bot attribution.'],
-  [REMEDIATION_SCOPE_EXCEEDED, 'The guarded publisher refused edits outside the remediation scope.'],
+  [REMEDIATION_PROTECTED_PATHS, 'The guarded publisher refused edits to protected paths outside the original PR diff.'],
   [PUBLICATION_HEAD_MOVED, 'The local head moved during guarded publication validation.'],
 ]);
 
@@ -168,8 +168,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const anchor = await git(['merge-base', base, previousHead]);
   const paths = (await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', anchor, previousHead]))
     .split('\0').filter(Boolean);
-  const previouslyObservedPaths = readPreviouslyObservedPaths({ repo, prNumber, headSha: previousHead, env });
-  const observed = new Set(previouslyObservedPaths);
+  const scopeBaseline = readRemediationScopeBaseline({ repo, prNumber, headSha: previousHead, env });
+  const observed = new Set(scopeBaseline.previouslyObservedPaths);
   const originalPaths = paths.filter(path => !observed.has(path));
   const remaining = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', base, candidate]);
   const originalRemaining = originalPaths.length ? await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z',
@@ -178,9 +178,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const prAnchor = await git(['merge-base', base, candidate]);
   const prDiff = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', prAnchor, candidate]);
   const changedPaths = prDiff.split('\0').filter(Boolean);
-  const scope = await validateRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
-    candidate, originalPaths: paths, candidatePaths: changedPaths, previouslyObservedPaths, readFindingPaths,
-    enforce: remediationScopeEnforced(env),
+  const scope = await observeRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
+    candidate, originalPaths: paths, candidatePaths: changedPaths, ...scopeBaseline, readFindingPaths,
     readFailedChecks: async testPaths => {
       if (!/^[\w.-]+\/[\w.-]+$/u.test(repo)) throw new Error('invalid repository for required checks');
       const deadline = AbortSignal.timeout(15_000);
@@ -376,9 +375,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   if (exact.length !== 1 || exact[0] !== `${candidate}\t${remoteRef}`) {
     throw unconfirmedPush('Guarded push returned successfully, but its exact commit was not observed at the live destination.');
   }
-  const observation = Array.isArray(scope) ? undefined : scope;
-  const scopeAdmissions = Array.isArray(scope) ? scope : scope?.scopeAdmissions;
-  const scopeObservation = recordRemediationScopeObservation({ repo, prNumber, headSha: candidate, observation, env });
+  const { scopeAdmissions } = scope;
+  const scopeObservation = recordRemediationScopeObservation({ repo, prNumber, headSha: candidate, observation: scope, env });
   const receipt = await recordWorkspaceRewrite({ git, branch,
     oldHead: expectedRemoteSha, newHead: candidate, actor: 'review-service:remediation', env,
     repository: routed ? `github.com/${repo.toLowerCase()}` : null });

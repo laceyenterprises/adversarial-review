@@ -7,7 +7,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { loadConfig, loadConfigCached, loadConfigRuntime } from '../src/config-loader.mjs';
-import { remediationScopeEnforced, remediationScopeStateDir } from '../src/remediation-scope.mjs';
 import { validateOsgShape } from '../src/config-policies.mjs';
 import { deployCheckoutFromReviewModule } from '../src/deploy-checkout-path.mjs';
 import { CFG_JSON_SCHEMA, contractSchemaPath, fromJsonSchema } from '../src/config-schema.mjs';
@@ -53,38 +52,6 @@ test('checkout schema validates a contract-only key in local overlays and module
 
   writeFileSync(topPath, 'version: 1\nroots:\n  genuinely_unknown_example: 7\n');
   assert.throws(() => loadConfig(options), { key: 'roots.genuinely_unknown_example' });
-});
-
-test('service-only remediation policy defaults to observe and rejects invalid inputs', t => {
-  const { root } = fixture(t);
-  const env = { ADVERSARIAL_REVIEW_STATE_DIR: root };
-  const policy = join(root, 'remediation-scope.json');
-  assert.equal(remediationScopeEnforced(env), false);
-  writeFileSync(policy, '{"enforced":true}');
-  assert.equal(remediationScopeEnforced(env), true);
-  for (const content of ['{', '{"enforced":"true"}', '{"enforced":false,"extra":true}']) {
-    writeFileSync(policy, content);
-    assert.throws(() => remediationScopeEnforced(env), { code: 'remediation-scope-unproven' });
-  }
-});
-
-test('service-only remediation policy falls back to the Hammer checkout data directory', t => {
-  const { root } = fixture(t);
-  const env = { HAM_ROOT_DIR: root };
-  const data = join(root, 'data');
-  mkdirSync(data);
-  writeFileSync(join(data, 'remediation-scope.json'), '{"enforced":true}');
-  assert.equal(remediationScopeEnforced(env), true);
-
-  const stateDir = join(root, 'service-state');
-  mkdirSync(stateDir);
-  writeFileSync(join(stateDir, 'remediation-scope.json'), '{"enforced":false}');
-  assert.equal(remediationScopeEnforced({ ...env, ADVERSARIAL_REVIEW_STATE_DIR: stateDir }), false);
-
-  const moduleData = fileURLToPath(new URL('../data', import.meta.url));
-  for (const HAM_ROOT_DIR of ['', ' \t ']) {
-    assert.equal(remediationScopeStateDir({ HAM_ROOT_DIR }, HAM_ROOT_DIR), moduleData);
-  }
 });
 
 test('profile overlays validate contract-only keys in both document forms', t => {

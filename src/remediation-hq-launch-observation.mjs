@@ -12,11 +12,15 @@ export function recordHqLaunchObservation({ job, jobPath, liveness, observedAt }
   const read = hqLaunchObservation(liveness?.dispatchStatus, observedAt);
   const exited = liveness?.state === 'exited';
   if (!read.status && !exited) return job;
+  const failureClass = liveness?.dispatchStatus?.failureClass;
   const observation = exited
-    ? { ...read, status: read.status || String(liveness?.dispatchStatus?.status || 'exited'), terminal: true }
-    : read;
+    ? { ...read, status: read.status || String(liveness?.dispatchStatus?.status || 'exited'), terminal: true,
+      ...(typeof failureClass === 'string' && failureClass ? { failureClass } : {}) }
+    : { ...read, ...(liveness?.reason === 'hq-dispatch-publication-pending' ? { publicationPending: true } : {}) };
   const previous = job?.remediationWorker?.hqLaunch;
-  if (previous?.status === observation.status && previous?.terminal === observation.terminal) {
+  if (previous?.status === observation.status && previous?.terminal === observation.terminal
+    && previous?.failureClass === observation.failureClass
+    && previous?.publicationPending === observation.publicationPending) {
     if (observation.terminal) return job;
     const previousAt = Date.parse(previous.observedAt || '');
     const nowMs = Date.parse(observedAt);

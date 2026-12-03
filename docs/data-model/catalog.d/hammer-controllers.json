@@ -7,6 +7,7 @@
       "schemaSurface": "src/ama/hammer-controller.mjs",
       "owner": "Versioned closer controller",
       "optionalFields": [
+        "runId, repo, prNumber: controller binding for successful publication evidence; absent in legacy registrations",
         "censusFailure: latest failed series { requests, attempts, elapsedMs, lastErrno }, retained after recovery",
         "reasonDetail: census exhaustion { reason, requests, attempts, elapsedMs, lastErrno }, frozen when the stop begins"
       ]

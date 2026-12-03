@@ -419,15 +419,12 @@ function normalizeOperationalBlockers(reply, { expectedJob = null } = {}) {
   };
 }
 
-// LIVEPACKHANDOFF-01: a remediator may never edit a live build pack's
-// protected files, so a valid finding whose fix needs one is not resolved by
-// the worker: an operator owns it. A worker that reports such a finding as
+// Persisted replies from the former live-pack policy can report a deferral as
 // pushback, addressed or nonBlocking work ("Resolved-By-Policy: live-pack-plan
 // ...", "requires an operator live edit") is describing an unresolved finding.
 // Validation moves each of those entries into blockers[] with
 // `kind: live-pack-operator-edit`, so every consumer sees a human-owned blocker
-// and the reply can no longer read as complete. Worker text never resolves a
-// protected-pack finding; only an operator's published edit can.
+// and the reply cannot mistake a deferral for completed remediation.
 const LIVE_PACK_OPERATOR_EDIT_KIND = 'live-pack-operator-edit';
 const LIVE_PACK_OPERATOR_EDIT_MARKER = 'Operator-Live-Edit-Required: live-pack-plan';
 // The prose form ignores a negated claim ("does not require an operator live

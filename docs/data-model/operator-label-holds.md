@@ -27,7 +27,7 @@ most two uncached jobs are read per pass with a 3-second subprocess timeout, a
 5-second total read budget, and the closer abort signal. Read-cap, deadline and transport failures create a non-paging
 `operator-label-classification-pending` recovery wait; transient reads retry once
 within the budget. Missing required contexts prevent label-only paging. The registry currently maps
-CI cost, submodule pointers, live-pack cross edits and historical gym freeze
+CI cost, submodule pointers and historical gym freeze
 checks to their operator labels. Advisory/successful checks create no hold.
 
 The hold returns `dispatched: false`, `skipMergeAgent: true`,

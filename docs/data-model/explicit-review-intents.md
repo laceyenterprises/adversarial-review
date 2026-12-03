@@ -57,10 +57,6 @@ Without an explicit `--head-sha`, the retrigger CLI resolves the live GitHub hea
 before using an empty-response cache fallback. Lookup failures refuse the request
 without minting an intent. Explicit head requests retain their existing binding.
 
-The fresh review records an observed `live-pack-edit-approved` waiver in its
-body even when the live-pack evaluation throws, but only if guarded pack paths
-were actually waived. Historical findings and normal merge eligibility remain unchanged.
-
 Before dismissal, the watcher refreshes live PR head/state, reconciles moved/closed
 requests even during admission holds, and defers on unreadable state. Discovery
 snapshots cannot authorize dismissal against a newer head.

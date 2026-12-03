@@ -7,19 +7,23 @@ import { join } from 'node:path';
 import * as gates from '../src/ama/operator-label-gates.mjs';
 import { consumeNextFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { createFollowUpJob } from '../src/follow-up-jobs.mjs';
-import { applyLivePackCrossEditFindings, evaluateLivePackCrossEdits, formatLivePackRemediationContext } from '../src/live-pack-cross-edit.mjs';
 import { resolveSettledReviewVerdict } from '../src/adversarial-gate-status.mjs';
 import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
 
 const head = 'a'.repeat(40);
-const label = 'live-pack-edit-approved';
-const finding = { kind: 'live_pack_cross_edit', pack: 'sample-pack', runs: [{ run_id: 'run_sample', state: 'running' }],
-  run_ids: ['run_sample'], touched_files: ['projects/sample-pack/plan.json'], inconclusive: false };
+const label = 'allow-submodule-pointer-bump';
 const clean = '## Blocking issues\n- None.\n\n## Non-blocking issues\n- None.\n\n## Verdict\nComment only\n';
-const gatedBody = applyLivePackCrossEditFindings(clean, [finding]);
+const gatedBody = `## Blocking issues
+- **[submodule-pointer-gate]** operator-label-required:${label}
+
+## Non-blocking issues
+- None.
+
+## Verdict
+Request changes`;
 const log = { log() {}, warn() {}, error() {}, info() {} };
 
-test('REMLABEL-01: operator-only live-pack finding never dispatches; comment and page occur once', async t => {
+test('REMLABEL-01: operator-only submodule finding never dispatches; comment and page occur once', async t => {
   const oldRemediator = process.env.ADVERSARIAL_REVIEW_DEFAULT_REMEDIATOR;
   process.env.ADVERSARIAL_REVIEW_DEFAULT_REMEDIATOR = 'remediator-codex-corp';
   t.after(() => {
@@ -54,7 +58,7 @@ test('REMLABEL-01: operator-only live-pack finding never dispatches; comment and
   assert.equal(comments.length, 1);
   assert.equal(pages.length, 1);
   assert.equal(readdirSync(join(rootDir, 'data', 'operator-label-holds')).some(name => name.endsWith('.lock')), false);
-  assert.match(comments[0], /live-pack-edit-approved/);
+  assert.match(comments[0], /allow-submodule-pointer-bump/);
   assert.match(comments[0], /leave the guarded changes in place/);
 });
 
@@ -120,28 +124,6 @@ test('REMLABEL-01: mixed findings restrict the prompt to actionable fixes and pr
   assert.match(prompt, /Do not edit or restore/);
   assert.match(prompt, /Report them in blockers/);
 });
-
-test('REMLABEL-01: a fresh review observing the waiver proceeds without an operator-only remediation hold', async () => {
-  const evaluate = labels => evaluateLivePackCrossEdits({ repo: 'sample/repo', prNumber: 1,
-    changedPaths: finding.touched_files, baseRef: 'main', headRef: head, labels,
-    fetchFileAtRefImpl: async () => JSON.stringify({ planId: 'sample-plan', tickets: [] }),
-    readActiveDagRunsImpl: async () => ({ ok: true, runs: finding.runs }) });
-  const refused = await evaluate([]);
-  assert.equal(gates.classifyOperatorGatedFindings(applyLivePackCrossEditFindings(clean, refused.findings)).allGated, true);
-  const waived = await evaluate([{ name: label }]);
-  assert.equal(waived.waived, true);
-  assert.deepEqual(waived.findings, []);
-  assert.equal(gates.classifyOperatorGatedFindings(applyLivePackCrossEditFindings(clean, waived.findings)).allGated, false);
-});
-
-test('REMLABEL-01: live-pack guidance never directs restoration to base', () => {
-  const context = formatLivePackRemediationContext({ packs: [{ slug: 'sample-pack', planId: 'sample-plan',
-    live: true, runs: finding.runs, touchedFiles: finding.touched_files }] });
-  assert.doesNotMatch(context, /addressed by restoring|restoring.*is allowed/i);
-  assert.match(context, /never revert/);
-  assert.doesNotMatch(gatedBody, /Restore these files/);
-});
-
 
 test('REMLABEL-01: every staged remediator uses the guarded publisher and bounded lease replay', () => {
   for (const currentRound of [0, 1, 2]) {

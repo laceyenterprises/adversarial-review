@@ -1,7 +1,23 @@
 import { mapUnfencedReviewLines, maskReviewFences } from './kernel/review-markdown.mjs';
+import { parseReviewFindings } from './kernel/review-findings.mjs';
+import { normalizeEffectiveReviewVerdict } from './kernel/verdict.mjs';
+
+const SHA = /^[a-f0-9]{40}$/u;
+export const CI_REGRESSION_FINDING_TITLE = '[ci-regression] Failed external CI';
+
+export function captureAdvisoryCiSource(job, failedHeadSha) {
+  const stopCode = job.remediationPlan?.stop?.code;
+  if (job.closureHandoff || job.nonBlockingOnly !== true || !SHA.test(job.revisionRef || '')
+    || failedHeadSha !== job.revisionRef || ['stale-review-head', 'revision-superseded'].includes(stopCode)
+    || normalizeEffectiveReviewVerdict(job.reviewBody) !== 'comment-only') return null;
+  const { blocking, nonBlocking } = parseReviewFindings(job.reviewBody);
+  if (blocking.state !== 'known' || blocking.count !== 0
+    || nonBlocking.state !== 'known' || nonBlocking.count < 1) return null;
+  return { reviewedHeadSha: job.revisionRef, failedHeadSha, reviewBody: job.reviewBody };
+}
 
 export function addCiRegressionFinding(reviewBody, reason) {
-  const finding = '- **[ci-regression] Failed external CI**\n  - **File:** Current-head CI check output\n'
+  const finding = `- **${CI_REGRESSION_FINDING_TITLE}**\n  - **File:** Current-head CI check output\n`
     + `  - **Problem:** ${String(reason).replace(/\s+/g, ' ')}\n`
     + '  - **Why it matters:** The current head cannot be reviewed until external CI is green.\n'
     + '  - **Recommended fix:** Repair the failing checks on the current head within the remaining remediation budget.\n';

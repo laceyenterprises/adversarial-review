@@ -1713,6 +1713,21 @@ false`. Reconciliation can complete the job after proving the exact worker
 publication and corroborating the CI wait. The separate closeout decision
 retains the exact-head CI observer until checks settle.
 
+When failed CI requeues a settled advisory review on the exact reviewed head,
+the work order adds the CI finding and stores the original review separately.
+Stops for `stale-review-head` or `revision-superseded` cannot supply that
+review for carry-forward. A completed native
+follow-up can hand the original review to the closer when its attested live
+commit directly follows the failed head or its exact ordered replay, and only
+modifies existing tests or fixtures and optional change notes. The completed
+reply accounts for failed CI with zero blockers, and the reconciler reads
+pending or green CI on that exact head. It records the executed work order,
+the worker's reply and the separate closure decision, without generating a review
+intent from the worker's request. An ineligible advisory repair keeps its
+ordinary route, including the existing handoff for a proven final push.
+Explicit operator review, independent review requirements and existing custody
+checks still take precedence.
+
 A proven final publication with only CI observation debt takes the completed
 transition even when the worker's check watch ends in HTTP 401 or the
 reconciler cannot read the checks. The completed edge and original reply

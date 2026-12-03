@@ -18,6 +18,7 @@ import { prepareReleaseUnsettledPostedReview } from './review-state-statements.m
 import { readSingleReviewDecision } from './review-mode-latency.mjs';
 import { readReviewerRunRecord, TERMINAL_RUN_STATES } from './adapters/reviewer-runtime/run-state.mjs';
 import { inFlightReviewerSessions } from './reviewer-session-registry.mjs';
+import { hasGeneratedReviewHygieneHold } from './reviewer-generated-review-delivery.mjs';
 import { verifyPgidIdentitySync } from './process-group-identity.mjs';
 import { bouncedPostedReviewSettleSql, isDaemonBounceFailure } from './daemon-bounce-recovery.mjs';
 import { calculateReviewerCeilingSeconds, resolveReviewerCeilingConfig, resolveReviewerIdleTimeoutSeconds } from './reviewer-timeout-model.mjs';
@@ -653,6 +654,12 @@ function reapRunningPassTimeouts({
           : hasHeartbeat && idleAgeSeconds >= idleReapThresholdSeconds ? 'reviewer-stalled'
             : !hasHeartbeat && ageSeconds >= thresholdSeconds ? 'running-pass-timeout-legacy' : null;
       if (!failureReason) continue;
+      // The watcher reconciles held claims against GitHub before settling them.
+      if (sameSession && currentReview.review_status === 'reviewing'
+        && hasGeneratedReviewHygieneHold(rootDir, {
+          repo: row.repo, prNumber: row.pr_number,
+          headSha: currentReview.reviewer_head_sha, sessionUuid,
+        })) continue;
       const effectiveThresholdSeconds = failureReason === 'reviewer-ceiling' ? ceilingReapThresholdSeconds
         : failureReason === 'reviewer-stalled' ? idleReapThresholdSeconds : thresholdSeconds;
       const failureMessage = buildTimeoutFailureMessage({ thresholdSeconds: effectiveThresholdSeconds, ageSeconds, reason: failureReason });

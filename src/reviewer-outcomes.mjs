@@ -11,6 +11,8 @@ export const REVIEWER_GITHUB_BUDGET_DEFERRED_EXIT_CODE = 79;
 export const REVIEWER_STALLED_EXIT_CODE = 80;
 export const PUBLIC_HYGIENE_HOLD_EXIT_CODE = 81;
 export const PUBLIC_HYGIENE_HOLD_FAILURE_CLASS = 'public-hygiene-hold';
+export const PUBLIC_HYGIENE_HOLD_MESSAGE = `[${PUBLIC_HYGIENE_HOLD_FAILURE_CLASS}] Review publication held. `
+  + 'Inspect the exact-head generated review record and scanner location before requesting recovery.';
 
 export class ReviewerChunkBudgetExceededError extends Error {
   constructor(plan) {

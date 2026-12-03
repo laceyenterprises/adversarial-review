@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,9 +39,16 @@ function fixture(t) {
   for (const path of [run, checkout, fakeBin]) mkdirSync(path);
   mkdirSync(join(checkout, 'scripts/ci-mirror'), { recursive: true });
   writeFileSync(join(checkout, 'scripts/ci-mirror/run-ci-mirror.py'), '# Synthetic canonical runner transport fixture\n');
-  for (const name of ['bin', 'src', 'domains', 'node_modules', 'templates', 'migrations', 'test', 'package.json', 'package-lock.json']) {
+  for (const name of ['bin', 'src', 'node_modules', 'templates', 'migrations', 'test', 'package.json', 'package-lock.json']) {
     symlinkSync(join(root, name), join(dir, name));
   }
+  // These examples explicitly exercise strict advisory edits. Keep that
+  // fixture policy independent of the production code-pr deferral default.
+  cpSync(join(root, 'domains'), join(dir, 'domains'), { recursive: true, dereference: true });
+  const domainPath = join(dir, 'domains/code-pr.json');
+  const domain = JSON.parse(readFileSync(domainPath, 'utf8'));
+  domain.mergeAuthority.strictNonBlockingRemediation = true;
+  writeFileSync(domainPath, JSON.stringify(domain));
   writeFileSync(join(dir, 'config.json'), '{}\n');
   writeFileSync(join(dir, 'config.yaml'), '{}\n');
   writeFileSync(join(dir, 'root-config.yaml'), 'version: 1\n');

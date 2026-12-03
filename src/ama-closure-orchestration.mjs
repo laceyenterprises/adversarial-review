@@ -78,7 +78,6 @@ import {
 import {
   DAEMON_MERGE_DISPOSITION,
   isDaemonMergeReviewAllowed,
-  isFullyCleanSettledReview,
   sameFullReviewHead,
 } from './ama/daemon-merge.mjs';
 import * as amaDispatchCloser from './ama/dispatch-closer.mjs';
@@ -104,6 +103,7 @@ import { loadConfigCached } from './config-loader.mjs';
 import { abandonAmaCloserLease, reconcileAndAbandonAmaCloserLease } from './ama/abandoned-closer-lease.mjs';
 import { loadDomainConfig } from './domain-config.mjs';
 import { resolveMergeAuthorityConfigFromDomain } from './domain-policy.mjs';
+import { requiresNonBlockingRemediation } from './ama/effective-policy.mjs';
 import {
   AMA_LIVE_REVIEW_LOOKUP_RETRY_DELAYS_MS,
   fetchLatestHeadReviewBodiesWithRetry,
@@ -1896,6 +1896,7 @@ async function dispatchAmaClosureFor({
     checks: prMetadata.statusCheckRollup, mergeable: prMetadata.mergeableState,
   };
   const strictMode = cfg?.strictMode !== false;
+  const strictFindings = requiresNonBlockingRemediation(cfg);
   const autonomousMergeExecutionEnabled = cfg?.autonomousMergeExecutionEnabled !== false;
   const branchProtectionRequired = cfg?.branchProtection?.required !== false;
   const requiredGateContext = resolveGateStatusContext(env);
@@ -2085,7 +2086,7 @@ async function dispatchAmaClosureFor({
       ? countReviewCeilingUnits({ db: reviewStateDb, rootDir, repoPath, prNumber, headSha: currentPrHeadSha }) : 0,
     currentHead: currentPrHeadSha, strictMode, closerAuthoredStale, hammerHead, hammerResume,
     operatorLogins: cfg?.operatorLogins, operatorLabelActorEnforcement: cfg?.operatorLabelActorEnforcement,
-    strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
+    strictNonBlockingRemediation: strictFindings,
     retryExhausted: ownerCap.capExhausted, lifetimeExhausted: ownerCap.lifetimeCapExhausted,
     hammerCapRecordedAt: ownerCap.recordedAt,
     operatorApprovalApplied: ownerCap.operatorApprovalApplied === true,
@@ -2238,8 +2239,8 @@ async function dispatchAmaClosureFor({
       enabled: autonomousMergeExecutionEnabled, custodyRedriveEnabled: custodyEnabled, admitted: !prMetadata.isDraft
         && shared.decision.action === 'hammer' && shared.decision.reason !== 'automated-stop'
         && !['R05-structural', 'R10-conflict'].includes(shared.decision.row),
-      allowHammerFallback: cfg?.strictMode !== false && sameFullReviewHead(reviewState.headSha, currentPrHeadSha)
-        && shared.decision.action === 'hammer' && !isFullyCleanSettledReview(reviewState),
+      allowHammerFallback: strictMode && sameFullReviewHead(reviewState.headSha, currentPrHeadSha)
+        && shared.decision.action === 'hammer' && !isDaemonMergeReviewAllowed(reviewState, cfg),
       now: new Date(now()).toISOString(), riskClass: reviewState.riskClass,
       requiredContexts: declaredRequiredContexts(cfg, repoPath), retryPolicy: custodyPolicy,
       handoffImpl: handoffFinalFixAllImpl, observeWaitImpl: observeWait });
@@ -2258,7 +2259,7 @@ async function dispatchAmaClosureFor({
   }
   // LANEAUTO-01: spend one builder round before findings closure. Ownership,
   // operator holds and structural repair still take precedence in shared policy.
-  if (!successorHammerFallback && !custodyRedrive && autonomousMergeExecutionEnabled && prMetadata.isOpen && !prMetadata.isDraft
+  if (strictFindings && !successorHammerFallback && !custodyRedrive && autonomousMergeExecutionEnabled && prMetadata.isOpen && !prMetadata.isDraft
     && parseKnownPrefix(prMetadata.title) && reviewCycleExhausted
     && reviewState.headSha === currentPrHeadSha && reviewState.verdict === 'comment-only'
     && reviewState.blockingFindingState === 'known' && reviewState.blockingFindingCount === 0
@@ -2310,7 +2311,10 @@ async function dispatchAmaClosureFor({
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
       reason: shared.decision.reason }, { amaEnabled: true });
   }
-  const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState, { strictMode });
+  const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState,
+    reviewState.headSha === currentPrHeadSha ? cfg : {
+      strictMode, strictNonBlockingRemediation: requiresNonBlockingRemediation(cfg) || strictMode,
+    });
   const disabledEligibility = evaluateMergeEligibility({
     verdict: settledVerdict,
     operatorApprovedEvidence: reviewState.operatorApprovedEvidence,
@@ -2821,7 +2825,7 @@ async function dispatchAmaClosureFor({
     } catch (error) { logger?.warn?.(`[watcher] next-action observation failed: ${error.message}`); }
     const remediationJobRecovery = decision.action === 'remediate' && !hasLiveRemediationJob(shared.snapshot)
       ? await recoverMissingRemediationJob({ recoverImpl: recreateMissingRemediationJobImpl, rootDir, repoPath,
-        prNumber, decision, strictMode: cfg?.strictMode !== false, nowMs: now(), logger }) : null;
+        prNumber, decision, strictMode: strictFindings, nowMs: now(), logger }) : null;
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
       reason: remediationJobRecovery?.completed ? 'remediation-publication-completed' : decision.action === 'review' ? 'handed-to-review'
         : hasLiveRemediationJob(shared.snapshot) || remediationJobRecovery?.recreated
@@ -3146,7 +3150,7 @@ async function dispatchAmaClosureFor({
     } catch (error) { logger?.warn?.(`[watcher] next-action observation failed: ${error.message}`); }
     const remediationJobRecovery = decision.action === 'remediate' && !hasLiveRemediationJob(shared.snapshot)
       ? await recoverMissingRemediationJob({ recoverImpl: recreateMissingRemediationJobImpl, rootDir, repoPath,
-        prNumber, decision, strictMode: cfg?.strictMode !== false, nowMs: now(), logger }) : null;
+        prNumber, decision, strictMode: strictFindings, nowMs: now(), logger }) : null;
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
       reason: remediationJobRecovery?.completed ? 'remediation-publication-completed' : decision.action === 'review' ? 'handed-to-review' : decision.action === 'remediate'
         ? hasLiveRemediationJob(shared.snapshot) || remediationJobRecovery?.recreated
@@ -3216,7 +3220,7 @@ async function dispatchAmaClosureFor({
     authoritativeReviewerLogins,
     dismissStaleRequestChangesOnResolved: isDismissStaleRequestChangesOnResolvedEnabled({ env, logger }),
     mergedProtectiveDependents,
-    parentSession: process.env.HQ_PARENT_SESSION || 'session:unknown:airlock+watcher',
+    parentSession: process.env.HQ_PARENT_SESSION || 'session:unknown:unknown+watcher',
     dispatchedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
     orchestrationMode,
   };

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { basename, dirname, join } from 'node:path';
 
 import * as followUpJobs from './follow-up-jobs.mjs';
-import { loadEffectiveMergeAuthorityConfig } from './ama/effective-policy.mjs';
+import { resolveMergeAuthorityStrictMode } from './ama/effective-policy.mjs';
 import { findLatestFollowUpJob } from './operator-retrigger-helpers.mjs';
 import { currentProcessGroupId, isPgidAlive } from './process-group-identity.mjs';
 import { readWorkerCpuPercent, resolveWorkerArtifactProgressMs, resolveWorkerSessionProgressMs } from './follow-up-worker-progress.mjs';
@@ -61,17 +61,7 @@ function normalizeRevisionRef(value) {
 
 // STRICTSETTLED-01: the strict-mode read is merge authority's own resolver, so
 // the watcher and the closer cannot disagree about whether findings remain owed.
-// An unreadable policy keeps the strict default: holding a job costs at most
-// one remediation round, releasing it wrongly leaves the PR without an owner.
-function resolveMergeAuthorityStrictMode({ rootDir, loadPolicyImpl = loadEffectiveMergeAuthorityConfig } = {}) {
-  try {
-    return loadPolicyImpl({ rootDir })?.strictMode !== false;
-  } catch {
-    return true;
-  }
-}
-
-function isSettledCleanFollowUpJob(job, { strictMode = true } = {}) {
+function isSettledCleanFollowUpJob(job, options = {}) {
   const nextAction = job?.remediationPlan?.nextAction;
   if (nextAction?.operatorOverride === true) return false;
 
@@ -79,8 +69,7 @@ function isSettledCleanFollowUpJob(job, { strictMode = true } = {}) {
   // uses. Under strict mode a comment-only review with a non-blocking finding
   // still owes its remediation round, so its job is not released.
   if (String(job?.reviewBody ?? '').trim()) {
-    return followUpJobs.isSettledCleanClassification(
-      followUpJobs.classifyFollowUpCriticality(job.reviewBody), { strictMode });
+    return followUpJobs.isSettledReviewJob(job, options);
   }
 
   const action = job?.recommendedFollowUpAction || {};
@@ -95,17 +84,15 @@ function stopTerminalPendingFollowUpJob({
   stoppedAt = new Date().toISOString(),
   markStoppedImpl = followUpJobs.markFollowUpJobStopped,
   strictMode = null,
-  loadPolicyImpl = loadEffectiveMergeAuthorityConfig,
+  loadPolicyImpl,
 }) {
   const job = latest?.job;
   if (job?.status !== 'pending') {
     return null;
   }
 
-  const effectiveStrictMode = typeof strictMode === 'boolean'
-    ? strictMode
-    : resolveMergeAuthorityStrictMode({ rootDir, loadPolicyImpl });
-  const settledClean = isSettledCleanFollowUpJob(job, { strictMode: effectiveStrictMode });
+  const settledClean = isSettledCleanFollowUpJob(job,
+    typeof strictMode === 'boolean' ? { strictMode } : { rootDir, loadPolicyImpl });
   const jobRevisionRef = normalizeRevisionRef(job?.revisionRef);
   const headRevisionRef = normalizeRevisionRef(currentRevisionRef);
   const revisionSuperseded = Boolean(jobRevisionRef && headRevisionRef && jobRevisionRef !== headRevisionRef);

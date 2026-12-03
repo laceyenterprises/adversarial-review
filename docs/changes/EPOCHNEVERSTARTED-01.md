@@ -25,6 +25,11 @@ All verification obligations in that entry remain intact, and the authored
 void-epoch verification addition remains unchanged in `inPlaceRepairCustody`.
 No verification requirement needs restoration.
 
+The final Hammer pass confirmed that `27527124fd` changed only the wording
+prefix in `recordedCloserLaunchCustody`. It clarified the deployed non-start
+evidence to observe and limited the original exact-key custody rule to non-void
+epochs. The smoke declaration names the runtime owner for revision verification.
+
 ## Interface changes
 
 Repair epoch records can include `voidReason`, `voidEvidence` and

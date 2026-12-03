@@ -4,7 +4,7 @@ import { hammerNetworkCall, hammerLocalGit } from '../src/ama/hammer-api-network
 import { hammerPublicationFailureReason, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
 import { checkHammerRemediationScope, inspectHammerSource, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
 import { recordHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
-import { REMEDIATION_SCOPE_UNPROVEN } from '../src/remediation-scope.mjs';
+import { REMEDIATION_PROTECTED_PATHS } from '../src/remediation-scope.mjs';
 
 const [repo, pr] = process.argv.slice(2);
 const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toString();
@@ -43,9 +43,8 @@ try {
         if (input) {
           // A fallback never writes here; its Git publisher owns the scope check.
           try {
-            const scope = await checkHammerRemediationScope(source, localHead);
-            observation = Array.isArray(scope) ? undefined : scope;
-            scopeAdmissions = Array.isArray(scope) ? scope : scope?.scopeAdmissions;
+            observation = await checkHammerRemediationScope(source, localHead);
+            scopeAdmissions = observation.scopeAdmissions;
           }
           catch (error) { scopeFailure = error; throw error; }
           beginMutation();
@@ -73,10 +72,9 @@ try {
   process.stdout.write(`${JSON.stringify({ ...result, previousHead,
     ...(result.route === 'published' && scopeAdmissions?.length && { scopeAdmissions }) })}\n`);
 } catch (error) {
-  const scopeUnproven = error.code === REMEDIATION_SCOPE_UNPROVEN;
   process.stdout.write(`${JSON.stringify({ route: 'refused', reason: hammerPublicationFailureReason(error),
     phaseOutcome: error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
-      : scopeUnproven ? 'publish-head-read-failed' : error.phaseOutcome ?? 'source-publication-refused',
-    ...((scopeUnproven || error.followUps) && { code: error.code, followUps: error.followUps }),
+      : error.phaseOutcome ?? 'source-publication-refused',
+    ...(error.code === REMEDIATION_PROTECTED_PATHS && { code: error.code }),
     pushedHead, previousHead, ...(pushedHead && scopeAdmissions?.length && { scopeAdmissions }) })}\n`);
 }

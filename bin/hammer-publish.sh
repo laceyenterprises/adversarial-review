@@ -331,10 +331,8 @@ return 0
 # separate, under the merge lease, after remote CI validates the published SHA.
 if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
   ham_commit_publication_stop() {
-    local result="$1" status=1 observed_head code outcome
-    code=$(jq -r '.code // empty' <<< "$result")
+    local result="$1" status=1 observed_head outcome
     outcome=$(jq -r '.phaseOutcome // empty' <<< "$result")
-    if [ "$code" = remediation-scope-exceeded ]; then outcome=validation-failed; fi
     case "$outcome" in
       head-changed) HAM_PHASE_OUTCOME=head-changed; status=20 ;;
       git-credential-refresh-failed) HAM_PHASE_OUTCOME=git-credential-refresh-failed; status=76 ;;
@@ -344,11 +342,8 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
       *) HAM_PHASE_OUTCOME=source-publication-refused ;;
     esac
     HAM_NO_MERGE_NOTE="HAM closing status — no merge. Source publication stopped ($HAM_PHASE_OUTCOME); local commits retained."
-    if [ "$HAM_PHASE_OUTCOME" = public-identity-refused ]; then
+    if [ "$HAM_PHASE_OUTCOME" = public-identity-refused ] || [ "$HAM_PHASE_OUTCOME" = validation-failed ]; then
       HAM_NO_MERGE_NOTE+=" $(jq -r '.reason // empty' <<< "$result")"
-    elif [ "$code" = remediation-scope-exceeded ]; then
-      printf -v HAM_NO_MERGE_NOTE '%s\nremediation-scope-exceeded\nFollow-ups: %s' \
-        "$HAM_NO_MERGE_NOTE" "$(printf '%s\n' "$result" | jq -c '.followUps')"
     fi
     observed_head=$(printf '%s\n' "$result" | jq -r '.observedHead // empty')
     if [[ "$observed_head" =~ ^[0-9a-f]{40}$ ]]; then

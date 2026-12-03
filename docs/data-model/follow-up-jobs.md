@@ -1,19 +1,11 @@
 # Data Model - Follow-Up Remediation Jobs
 
-## Remediation scope refusal
+## Remediation publication records
 
-An exited follow-up worker with a current publication failure sidecar carrying
-`remediation-scope-exceeded` enters `failed`. The sidecar binds the job, PR,
-reviewed head, attempted remote lease, candidate and refusal time. The failed
-record and round store `failure.followUps`, an array of the refused
-repository-relative paths. This array is optional in existing job records.
-The optional `followUps[]` in a normal remediation reply records additional
-paths the worker needed to change and the reason for each. It can also record
-deferred work.
-
-The same sidecar can carry `remediation-scope-unproven` when required CI
-evidence was unavailable. It has no `followUps` list. A matching live lease
-and exited worker can use the existing transient retry history to requeue.
+Historical failures and retained work may carry `failure.followUps` or
+`unpublishedWork.followUps` from the retired scope policy. New records use the
+published-head observation described below. A remediation reply can still
+explain additional changes and deferred work in its optional `followUps[]`.
 
 A successful guarded publisher can write a private `.scope-admissions.json`
 sidecar beside the reply. It binds the job ID, repository, PR number, reviewed
@@ -36,22 +28,21 @@ audit output and write a JSON sidecar under
 observed publication changes paths outside the original PR diff. The record
 contains the lowercase `repo`, `prNumber`, full `headSha`, `originalPaths`,
 `outsideDiff` and `admissions`. Publishers exclude previously observed,
-unadmitted paths from the original-path set. Enforced publication also checks
-those paths when they remain in the candidate PR diff.
+unexplained paths from the original-path set.
+`historyIncomplete: true` marks a comparison made with unreadable observation
+history. Publishers retain the marker on successor heads even when there are
+no newly observed paths. `evidenceUnavailable` lists advisory evidence sources
+that could not be read (`companion`, `reviewer finding`, or `required CI`).
 
 The reviewer presents observations for the reviewed head alongside separately
-labeled history from other heads on the same PR. It excludes admitted
+labeled history from other heads on the same PR. If an observation cannot be
+read, the reviewer gets a warning alongside the readable records. It excludes admitted
 companions and presents filenames as untrusted data after the governing
 guidance. It displays at most 32 paths across both sections and counts the
 rest. Names longer than 240 characters or containing characters outside ASCII
 letters, digits, underscore, dot, slash and hyphen appear as SHA-256 digests.
 Older flat records keyed by `sha256(repo#pr@head)` remain readable at their
 exact head.
-
-When explicit ended-round recovery attempts to publish retained work and scope
-validation refuses, `unpublishedWork.followUps` records the refused paths for
-that retained commit. It stays on the terminal job if requeue fails and moves
-with the retained work when recovery queues the next round.
 
 ## Alternate-owner reviewer identity
 
@@ -873,6 +864,7 @@ beside the round's existing reply artifact:
 | `githubMessage` | optional string | Up to 384 UTF-8 bytes of the redacted refusal line when both the HTTP status and the line in the stderr tail are unavailable. |
 | `authRefusal`, `credentialRetried` | optional string and boolean | `authentication` or `permission` identifies the refusal class. `true` records a retry with a fresh credential. |
 | `previousHead` | string | Original reviewed head, matched to the job's `revisionRef` before reconciliation trusts the refusal. |
+| `protectedPaths` | optional string array | Repository-relative paths that triggered `remediation-protected-paths`. |
 | `localCommit` | SHA or null | Checkout tip captured before running the guarded publisher. |
 | `expectedRemoteSha` | SHA | Exact lease used by this invocation, including when failure precedes the push. |
 | `jobId`, `repo`, `prNumber` | string, string, integer | Job and PR identity for native follow-up invocations. |
@@ -887,7 +879,9 @@ independently: a missing or malformed artifact does not hide the other.
 Once the worker exits or requires manual inspection, a matching preservation refusal precedes lifecycle
 completion, reply validation, no-progress handling and published-head recovery.
 The job moves to `failed/` with `failure.code: remediation-empties-pr-diff`, an
-owed failure comment, and a failed worker; no re-review is requested. A sidecar
+owed failure comment, and a failed worker; no re-review is requested. A matching
+`remediation-protected-paths` refusal uses the same transition with its own code
+and carries `failure.protectedPaths` into the outcome comment as follow-ups. A sidecar
 for another reviewed head cannot fail this round. A successful guarded publication
 removes the supplied failure sidecar before reporting success; missing files are
 harmless and other unlink errors are reported. Retained failures follow existing

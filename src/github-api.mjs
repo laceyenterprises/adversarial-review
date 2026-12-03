@@ -720,13 +720,13 @@ function execReviewGh(execFileImpl, args, env = process.env) {
   });
 }
 
-async function execGhJson(execFileImpl, args) {
+async function execGhJson(execFileImpl, args, env) {
   const headerAware = args[0] === 'api';
   if (headerAware && args.includes('--paginate')) {
     throw new Error('execGhJson does not support `gh api --paginate` with header-aware rate-limit parsing; use an explicit page loop instead');
   }
   const effectiveArgs = headerAware ? ['api', '-i', ...args.slice(1)] : args;
-  const { stdout } = await execReviewGh(execFileImpl, effectiveArgs).catch(err => {
+  const { stdout } = await execReviewGh(execFileImpl, effectiveArgs, env).catch(err => {
     const payload = tryParseGraphqlErrorPayload(err);
     if (payload?.errors) err.graphqlErrors = payload.errors;
     throw err;
@@ -735,14 +735,14 @@ async function execGhJson(execFileImpl, args) {
   return JSON.parse(String(body || 'null'));
 }
 
-async function runGraphql(execFileImpl, query, variables) {
+async function runGraphql(execFileImpl, query, variables, env) {
   const args = ['api', 'graphql', '-f', `query=${query}`];
   for (const [key, value] of Object.entries(variables)) {
     if (value === null || value === undefined) continue;
     const flag = typeof value === 'number' ? '-F' : '-f';
     args.push(flag, `${key}=${value}`);
   }
-  return execGhJson(execFileImpl, args);
+  return execGhJson(execFileImpl, args, env);
 }
 
 async function runGraphqlWithTelemetry(execFileImpl, query, variables, {
@@ -750,10 +750,11 @@ async function runGraphqlWithTelemetry(execFileImpl, query, variables, {
   prNumber,
   category,
   recordApiCallImpl,
+  env,
 } = {}) {
   const startedAt = Date.now();
   try {
-    const result = await runGraphql(execFileImpl, query, variables);
+    const result = await runGraphql(execFileImpl, query, variables, env);
     recordApiCallImpl?.({
       category,
       repo,
@@ -783,11 +784,11 @@ async function runAdapterRead(repo, env, action) {
   return action(credentialEnv);
 }
 
-async function paginateRest(execFileImpl, basePath, mapPage) {
+async function paginateRest(execFileImpl, basePath, mapPage, env) {
   const rows = [];
   for (let page = 1; ; page += 1) {
     const separator = basePath.includes('?') ? '&' : '?';
-    const data = await execGhJson(execFileImpl, ['api', `${basePath}${separator}per_page=${PAGE_SIZE}&page=${page}`]);
+    const data = await execGhJson(execFileImpl, ['api', `${basePath}${separator}per_page=${PAGE_SIZE}&page=${page}`], env);
     const pageRows = mapPage(data);
     if (pageRows.length === 0) break;
     rows.push(...pageRows);
@@ -1221,17 +1222,18 @@ async function fetchLegacyChecks(execFileImpl, repo, headRefOid) {
   return [...byName.values()];
 }
 
-async function fetchLegacyHeadAndState(execFileImpl, repo, prNumber, { withLabels = true } = {}) {
+async function fetchLegacyHeadAndState(execFileImpl, repo, prNumber, { withLabels = true, env } = {}) {
   const normalizedPrNumber = normalizePrNumber(prNumber);
   const pr = await execGhJson(execFileImpl, [
     'api',
     `repos/${repo}/pulls/${normalizedPrNumber}`,
-  ]);
+  ], env);
   const labels = withLabels
     ? await paginateRest(
       execFileImpl,
       `repos/${repo}/issues/${normalizedPrNumber}/labels`,
       (data) => normalizeLabels(Array.isArray(data) ? data : []),
+      env,
     )
     : [];
   return {
@@ -1490,6 +1492,7 @@ async function fetchGraphqlConnectionPages(repo, prNumber, {
   extraVariables = {},
   recordApiCallImpl,
   telemetryCategory = 'graphql_pr_rollup',
+  env,
 } = {}) {
   const { owner, repo: repoName } = splitRepo(repo);
   const normalizedPrNumber = normalizePrNumber(prNumber);
@@ -1518,6 +1521,7 @@ async function fetchGraphqlConnectionPages(repo, prNumber, {
       prNumber: normalizedPrNumber,
       category: telemetryCategory,
       recordApiCallImpl,
+      env,
     });
     const pr = payload?.data?.repository?.pullRequest || payload?.repository?.pullRequest || null;
     const connection = extractConnection(pr, payload);
@@ -1537,6 +1541,7 @@ async function fetchGraphqlLabelPages(repo, prNumber, {
   startAfter = null,
   recordApiCallImpl,
   telemetryCategory = 'graphql_pr_rollup',
+  env,
 } = {}) {
   return fetchGraphqlConnectionPages(repo, prNumber, {
     execFileImpl,
@@ -1549,6 +1554,7 @@ async function fetchGraphqlLabelPages(repo, prNumber, {
     connectionName: 'labels',
     recordApiCallImpl,
     telemetryCategory,
+    env,
   });
 }
 
@@ -1785,7 +1791,7 @@ async function fetchPullRequestHeadAndState(repo, prNumber, {
   const readRest = async () => {
     const startedAt = Date.now();
     try {
-      const result = await fetchLegacyHeadAndState(execFileImpl, repo, normalizedPrNumber, { withLabels });
+      const result = await fetchLegacyHeadAndState(execFileImpl, repo, normalizedPrNumber, { withLabels, env });
       recordApiCallImpl({
         category: 'pr_head_state',
         repo,
@@ -1817,6 +1823,7 @@ async function fetchPullRequestHeadAndState(repo, prNumber, {
         prNumber: normalizedPrNumber,
         category: 'pr_head_state',
         recordApiCallImpl,
+        env,
       });
     const pr = extractGraphqlPr(payload);
     const labels = withLabels ? normalizeLabels(pr?.labels) : [];
@@ -1826,6 +1833,7 @@ async function fetchPullRequestHeadAndState(repo, prNumber, {
         startAfter: pr?.labels?.pageInfo?.endCursor || null,
         recordApiCallImpl,
         telemetryCategory: 'pr_head_state',
+        env,
       }), 'labels');
     }
     return normalizeHeadAndStateShape({

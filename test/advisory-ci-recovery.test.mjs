@@ -34,7 +34,9 @@ function writeValidReply(replyPath, job, overrides = {}) {
   }, null, 2)}\n`, 'utf8');
 }
 
-for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-only', 'runtime edit',
+const liveIdentityRefusals = ['retargeted base', 'moved head', 'closed PR', 'malformed base SHA', 'unreadable PR'];
+
+for (const scenario of ['fixture-only', 'replayed fixture-only', ...liveIdentityRefusals, 'green fixture-only', 'runtime edit',
   'final-round runtime edit', 'foreign failed head', 'foreign stale head', 'stale review stop', 'foreign push', 'foreign parent',
   'source blocker', 'reply blocker', 'operator review']) {
   test(`Advisory CI recovery preserves review authority for ${scenario}`, async t => {
@@ -108,15 +110,16 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-
     writeValidReply(replyPath, spawned.job, { reReview, addressed,
       ...(scenario === 'reply blocker' ? { outcome: 'partial', addressed: [],
         blockers: [{ title: ciTitle, finding: 'The test failed.', reasoning: 'A failing check still needs investigation.' }] } : {}) });
-    if (scenario === 'replayed fixture-only') {
+    let liveBase = originalBase;
+    if (scenario === 'replayed fixture-only' || liveIdentityRefusals.includes(scenario)) {
       git('checkout', '-q', '--detach', originalBase);
       change('README.md', 'Updated base');
       git('commit', '-qm', 'Base advanced');
-      const advancedBase = git('rev-parse', 'HEAD');
-      git('update-ref', 'refs/remotes/origin/main', advancedBase);
+      liveBase = git('rev-parse', 'HEAD');
       git('checkout', '-q', '--detach', failedHead);
-      git('rebase', '-q', '--onto', advancedBase, originalBase);
+      git('rebase', '-q', '--onto', liveBase, originalBase);
       assert.notEqual(git('rev-parse', 'HEAD'), failedHead);
+      assert.equal(git('rev-parse', 'refs/remotes/origin/main'), originalBase);
     }
     if (scenario === 'foreign parent') {
       change('src/behavior.mjs', 'export const behavior = 3;');
@@ -149,7 +152,28 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-
     const result = await reconcileFollowUpJob({
       rootDir, job: spawned.job, jobPath: spawned.jobPath, isWorkerRunning: () => false, log,
       resolvePRLifecycleImpl: async () => ({ source: 'live', prState: 'open', headSha: liveHead }),
-      execFileImpl: async (bin, args) => {
+      execFileImpl: async (bin, args, options) => {
+        if (bin === 'gh') {
+          assert.equal(options.env.GH_DEBUG, 'api', 'replay lookups must use the metered transport');
+          assert.match(args[1], new RegExp(`^repos/${repo}/`));
+        }
+        if (bin === 'gh' && args[1] === `repos/${repo}/pulls/${prNumber}`) {
+          if (scenario === 'unreadable PR') throw new Error('fixture GitHub transport failure');
+          return { stdout: JSON.stringify({
+            number: prNumber, repository: repo, state: scenario === 'closed PR' ? 'closed' : 'open',
+            merged_at: null, headSha: scenario === 'moved head' ? reviewedHead : liveHead,
+            baseBranch: scenario === 'retargeted base' ? 'release' : 'main',
+          }) };
+        }
+        if (bin === 'gh' && args[1].includes('/git/ref/heads/')) {
+          const branch = scenario === 'retargeted base' ? 'release' : 'main';
+          return { stdout: JSON.stringify({ ref: `refs/heads/${branch}`, object: {
+            type: 'commit', sha: scenario === 'malformed base SHA' ? 'not-a-commit' : liveBase,
+          } }) };
+        }
+        if (bin === 'gh' && args[1] === `repos/${repo}/branches/main` && scenario === 'malformed base SHA') {
+          return { stdout: JSON.stringify({ name: 'main', commit: { sha: 'not-a-commit' } }) };
+        }
         assert.equal(bin, 'git', `unexpected ${bin} call`);
         return { stdout: execFileSync(bin, args, { encoding: 'utf8' }) };
       },
@@ -208,6 +232,11 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-
       assert.equal(handoff, null);
       assert.equal(requests[0]?.targetRevisionRef, liveHead, detail);
       assert.equal(requests[0]?.explicitReviewRequest.actor, 'remediation-watch');
+      if (liveIdentityRefusals.includes(scenario)) {
+        const refusal = scenario === 'unreadable PR' ? 'live base read failed'
+          : 'live base is unavailable or the PR head or base branch changed';
+        assert.ok(warnings.some(message => message.includes(refusal)), warnings.join(' | '));
+      }
     }
   });
 }

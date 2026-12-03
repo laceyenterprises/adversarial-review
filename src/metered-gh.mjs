@@ -72,6 +72,41 @@ function ghResources(args) {
   return ['core', 'graphql'];
 }
 
+const API_VALUE_FLAGS = new Set(['--cache', '-F', '--field', '-H', '--header', '--hostname',
+  '--input', '-q', '--jq', '-X', '--method', '-p', '--preview', '-f', '--raw-field', '-t', '--template']);
+
+function ghApiIncludesHeaders(args) {
+  if (args[0] !== 'api') return false;
+  let included = false;
+  const enabled = value => value === undefined || /^(?:1|t|true)$/i.test(value);
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') break;
+    if (arg.startsWith('--')) {
+      const [flag, value] = arg.split('=', 2);
+      if (flag === '--include') included = enabled(value);
+      else if (value === undefined && API_VALUE_FLAGS.has(flag)) i++;
+      continue;
+    }
+    if (!arg.startsWith('-')) continue;
+    for (let index = 1; index < arg.length; index++) {
+      const flag = arg[index];
+      if (API_VALUE_FLAGS.has(`-${flag}`)) {
+        if (index === arg.length - 1) i++;
+        break;
+      }
+      if (flag !== 'i') continue;
+      if (arg[index + 1] === '=') {
+        included = enabled(arg.slice(index + 2));
+        break;
+      }
+      included = true;
+    }
+  }
+  // gh --silent suppresses the body. An explicit include still emits headers.
+  return included;
+}
+
 function parseGhDebug(stderr, resource = 'core') {
   const observations = [];
   const requests = [];
@@ -228,7 +263,7 @@ function meteredExecFile(execFileImpl = execFileAsync, command, args, { repoCred
   async function executeGh(active, session) {
     let credential = githubCredential({ env: active.env || process.env });
     const resource = args[0] === 'api' ? ghResources(args)[0] : 'graphql';
-    const includedHeaders = args[0] === 'api' && (args[1] === '-i' || args[1] === '--include');
+    const includedHeaders = ghApiIncludesHeaders(args);
     let waited = false;
     for (const res of ghResources(args)) waited = await awaitThrottleIfNeeded(res, credential, { env: active.env || process.env }) || waited;
     if (waited && session.managed) {

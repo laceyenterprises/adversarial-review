@@ -84,10 +84,12 @@ test('object reads recover after the original retry allowance', async () => {
   assert.equal(calls, 4);
 });
 
-test('a secondary rate limit honors Retry-After from the included headers', async () => {
+test('a secondary rate limit honors Retry-After from the included headers', async t => {
+  const clock = new FakeClock(t, { wall: Date.now() });
   const delays = [];
   let calls = 0;
-  const get = createHistoryReader({ env: fakeEnv(), sleep: async ms => { delays.push(ms); },
+  const get = createHistoryReader({ env: fakeEnv(), nowMs: () => clock.monotonic(),
+    sleep: async ms => { delays.push(ms); await clock.advance(ms); },
     execFileImpl: () => ++calls === 1
       ? fakeGh('HTTP/2.0 403 Forbidden\r\nRetry-After: 7\r\n\r\n', 'gh: secondary rate limit (HTTP 403)', 1)
       : fakeGh('HTTP/2.0 200 OK\r\n\r\n{"size":0}', '', 0) });

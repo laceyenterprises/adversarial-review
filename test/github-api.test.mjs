@@ -1307,8 +1307,9 @@ test('closed-unmerged head state keeps the native closure timestamp', async () =
     env: { GHA_ADAPTER_BIN: '/fixture/github-adapter', GH_TOKEN: 'fixture-token' },
     withLabels: false,
     recordApiCallImpl() {},
-    execFileImpl: async command => {
+    execFileImpl: async (command, _args, options) => {
       calls.push(command);
+      if (command === 'gh') assert.equal(options.env.GH_TOKEN, 'fixture-token');
       const pr = { state: 'CLOSED', headRefOid: 'exact-head' };
       return { stdout: JSON.stringify(command === '/fixture/github-adapter' ? {
         ...pr, ok: true, complete: true, pr: { fullRepo: FIXTURE_REPO, number: FIXTURE_PR },
@@ -3049,12 +3050,14 @@ test('head/state helper honors the GraphQL kill-switch with REST fallback', asyn
   const telemetry = makeTelemetrySink();
   const calls = [];
 
-  await withEnv({ GHO_DISABLE_GRAPHQL_ROLLUP: '1' }, async () => {
+  await withEnv({ GHO_DISABLE_GRAPHQL_ROLLUP: '0', GH_TOKEN: 'ambient-token' }, async () => {
     const result = await mod.fetchPullRequestHeadAndState(FIXTURE_REPO, FIXTURE_PR, {
+      env: { GHO_DISABLE_GRAPHQL_ROLLUP: '1', GH_TOKEN: 'scoped-rest-token' },
       recordApiCallImpl: telemetry.recordApiCallImpl,
-      execFileImpl: async (command, args) => {
+      execFileImpl: async (command, args, options) => {
         calls.push({ command, args: [...args] });
         assert.equal(command, 'gh');
+        assert.equal(options.env.GH_TOKEN, 'scoped-rest-token');
         const joined = args.join(' ');
         assert.doesNotMatch(joined, /graphql/);
         if (joined === `api -i repos/${FIXTURE_REPO}/pulls/${FIXTURE_PR}`) {
@@ -3157,10 +3160,12 @@ test('head/state helper paginates labels beyond the first page', async () => {
   const telemetry = makeTelemetrySink();
 
   const result = await mod.fetchPullRequestHeadAndState(FIXTURE_REPO, FIXTURE_PR, {
+    env: { GH_TOKEN: 'scoped-graphql-token' },
     recordApiCallImpl: telemetry.recordApiCallImpl,
-    execFileImpl: async (command, args) => {
+    execFileImpl: async (command, args, options) => {
       calls.push({ command, args: [...args] });
       assert.equal(command, 'gh');
+      assert.equal(options.env.GH_TOKEN, 'scoped-graphql-token');
       const vars = parseGhArgs(args);
       const query = String(vars.query || '');
       if (query.includes('query PullRequestHeadState(')) {

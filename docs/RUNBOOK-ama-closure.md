@@ -3287,9 +3287,11 @@ or `revision-superseded` cannot supply advisory evidence. With pending or
 green checks on the attested publication, a single repair commit on the failed head
 or its exact ordered replay takes the existing closer handoff if it modifies
 only regular test files, fixtures or optional change notes, with at least one
-test or fixture change. The closer still verifies source preservation, findings,
-current required checks and live ownership. If advisory proof fails, the
-ordinary route applies, including hammer handoff for a proven final push.
+test or fixture change. Replay verifies the published head and job base branch
+against live PR identity and uses the live base branch tip. The closer still
+verifies source preservation, findings, current required checks and live
+ownership. If advisory proof fails, the ordinary route applies, including
+hammer handoff for a proven final push.
 An explicit operator request for the published head retains review priority.
 
 A final remedy's independently proven push retains its completed source edge

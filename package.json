@@ -42,7 +42,7 @@
     "review-queue-depth": "node bin/review-queue-depth.mjs",
     "reconcile-posted-orphans": "node bin/reconcile-posted-orphans.mjs",
     "diagnose-stuck-rereview": "node src/diagnose-stuck-rereview.mjs",
-    "typecheck:contracts": "node ./node_modules/typescript/bin/tsc -p tsconfig.contracts.json"
+    "typecheck:contracts": "node bin/check-state-machine-projections.mjs && node ./node_modules/typescript/bin/tsc -p tsconfig.contracts.json"
   },
   "dependencies": {
     "@agent-os/app-sdk": "file:vendor/agent-os-app-sdk-0.12.0.tgz",

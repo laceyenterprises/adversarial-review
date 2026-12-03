@@ -1167,9 +1167,14 @@ deployment and behavioral acceptance follow the
 A terminal flag means this attempt or decision is quiescent; explicit recovery
 may start another attempt. Closure owner is a computed decision, not a stored PR
 status. Its initial/final node is an evaluation boundary. Lease removal is not
-permission to merge. Semantic source fingerprints track state writers, guards and terminal sets:
-review the state/edge inventory, update the map and independent graph snapshot,
-then regenerate the diagrams with `diagrams()` in `test/helpers/smv-contracts.mjs`.
+permission to merge. Semantic source fingerprints track state writers, guards and terminal sets.
+`npm run typecheck:contracts` compares the declared producer projections with the
+reviewed fingerprints in `state-machines.json` before TypeScript runs. The managed
+worker pre-push mirror runs this command in its fast tier. If it reports drift,
+review the affected states and transitions and document the evidence in the PR,
+including any unchanged edges, before refreshing the fingerprint. When the
+lifecycle graph changes, update the map and independent graph snapshot, then
+regenerate the diagrams with `diagrams()` in `test/helpers/smv-contracts.mjs`.
 
 Producer contract readers preserve each caller’s literal terminal policy and fail
 loudly if its canonical members drift from the producer vocabulary. Legacy aliases

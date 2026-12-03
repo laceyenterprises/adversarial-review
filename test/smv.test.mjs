@@ -4,7 +4,9 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { checkMap, diagrams, digest, stateProjection } from './helpers/smv-contracts.mjs';
+import { fileURLToPath } from 'node:url';
+import { checkSourceProjections, digest, stateProjection } from '../src/state-machine-projections.mjs';
+import { checkMap, diagrams } from './helpers/smv-contracts.mjs';
 const root = new URL('../', import.meta.url);
 const read = file => readFileSync(new URL(file, root), 'utf8');
 const map = JSON.parse(read('state-machines.json'));
@@ -27,6 +29,55 @@ for (const [name, before, after] of [
 });
 test('SMV detects imported state constant drift', () => {
   assert.throws(() => checkMap(map, file => file === 'src/review-statuses.mjs' ? read(file).replace('ci-blocked', 'invented') : read(file), GRAPH_HASH), /source drift/);
+});
+test('SMV producer check requires a reviewed projection after a transition changes', () => {
+  const file = 'src/follow-up-remediation.mjs';
+  const before = "if (ready) { job.status = 'dispatched'; }";
+  const after = "if (ready) {} else { job.status = 'dispatched'; }";
+  const fixture = { sourceProjectionSha256: { [file]: digest(stateProjection(before)) } };
+  assert.throws(() => checkSourceProjections(fixture, () => after),
+    /source drift: src\/follow-up-remediation\.mjs.*reviewed state and transition evidence/);
+  const reviewed = { sourceProjectionSha256: { [file]: digest(stateProjection(after)) } };
+  checkSourceProjections(reviewed, () => after);
+});
+test('SMV producer check reads only declared sources and ignores non-state edits', () => {
+  const file = 'src/tracked.mjs';
+  const source = "job.status = 'dispatched';";
+  const fixture = { sourceProjectionSha256: { [file]: digest(stateProjection(source)) } };
+  const files = {
+    [file]: `${source}\nconst unrelated = 42;`,
+    'src/out-of-scope.mjs': "job.status = 'invented';",
+  };
+  const reads = [];
+  checkSourceProjections(fixture, path => {
+    reads.push(path);
+    return files[path];
+  });
+  assert.deepEqual(reads, [file]);
+});
+test('SMV producer check reports all drifted sources', () => {
+  const before = "job.status = 'queued';";
+  const after = "job.status = 'finished';";
+  const expected = digest(stateProjection(before));
+  const tracked = { 'src/first.mjs': expected, 'src/second.mjs': expected, 'src/unchanged.mjs': expected };
+  assert.throws(() => checkSourceProjections(
+    { sourceProjectionSha256: tracked },
+    file => file === 'src/unchanged.mjs' ? before : after,
+  ), /source drift: src\/first\.mjs, src\/second\.mjs\./);
+});
+test('SMV projection CLI resolves the repository independently of cwd', () => {
+  const cli = new URL('../bin/check-state-machine-projections.mjs', import.meta.url);
+  const result = spawnSync(process.execPath, [fileURLToPath(cli)], {
+    cwd: tmpdir(), encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+});
+test('SMV producer check refuses an empty or unreadable inventory', () => {
+  for (const invalid of [null, 42, {}]) {
+    assert.throws(() => checkSourceProjections(invalid, read), /requires reviewed source projections/);
+  }
+  assert.throws(() => checkSourceProjections({ sourceProjectionSha256: {} }, read), /requires reviewed source projections/);
+  assert.throws(() => checkSourceProjections({ sourceProjectionSha256: { 'src/absent.mjs': 'abc' } }, read), /ENOENT/);
 });
 test('SMV rejects transition sources omitted from the object inventory', () => {
   for (const file of ['src/review-state-statements.mjs', 'src/posted-review-head-repair.mjs', 'src/orphan-post-reconcile.mjs', 'src/posted-review-row.mjs']) {

@@ -279,7 +279,6 @@ for (const [wake, onAdmissionReady] of [
       prepared.push(102);
       return { refusal: 'durable-refill-ineligible' };
     },
-    settlePreflightRefusal() {},
   });
   const drain = createReviewerDispatchDrain(options(queue, {
     reviewerPoolConfig: { enabled: true, maxConcurrent: 1 },
@@ -309,7 +308,6 @@ test('each chained preflight has fresh check reads while the originating drain i
       checkResults.push([await readChecks(), await readChecks()]);
       throw new Error('retry on a later drain');
     },
-    discardPreparation() {},
   }));
   let finishProbe;
   const probe = new Promise(resolve => { finishProbe = resolve; });

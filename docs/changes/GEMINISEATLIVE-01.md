@@ -38,7 +38,8 @@ They check that a refusal after rebind stays settled on the next drain and
 that a live standalone Gemini spawn reserves a seat when its adopted lease
 is unconfirmed.
 They also exercise cache isolation across chained preflights and preparation
-progress after a missing, throwing or rejecting wake.
+progress after a missing, throwing or rejecting wake, including when a
+candidate omits an optional preflight callback.
 
 Run the regression through `npm test -- test/watcher-reviewer-dispatch.test.mjs`
 and the native claim-loop fixture through

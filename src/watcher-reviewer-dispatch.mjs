@@ -49,22 +49,22 @@ export function createReviewerDispatchDrain({
         .then(result => {
           const index = reviewerDispatchCandidates.indexOf(candidate);
           if (index < 0) {
-            candidate.discardPreparation();
+            candidate.discardPreparation?.();
             return;
           }
           if (result.refusal) {
-            candidate.settlePreflightRefusal();
+            candidate.settlePreflightRefusal?.();
             reviewerDispatchCandidates.splice(index, 1);
             logReviewWaitDecision(logger, candidate, { admission: reason, decision: result.refusal });
           } else {
-            candidate.promotePreparation();
+            candidate.promotePreparation?.();
             prepared.add(candidate);
           }
           return true;
         })
         .catch(error => {
           failedPreparations.add(candidate);
-          candidate.discardPreparation();
+          candidate.discardPreparation?.();
           logger.warn?.(`[watcher] reviewer refill preflight failed for ${candidate.repoPath}#${candidate.prNumber}: ${error?.message || error}`);
         })
         .finally(() => {

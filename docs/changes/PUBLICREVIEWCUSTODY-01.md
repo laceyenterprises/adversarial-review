@@ -19,7 +19,10 @@ operator recovery. A changed head follows ordinary admission.
 
 When the watcher misses the reviewer's exit, it can settle the matching
 private hold after reconciling the dead session with GitHub. Startup recovery
-and pass timeout recovery defer to that reconciliation.
+and pass timeout recovery defer to that reconciliation. Startup logs the
+deferral, and non-transient GitHub probe errors record a distinct recovery
+event. Settling the claim also settles the running pass for that session and
+head with the hygiene hold reason.
 
 ## Verification
 

@@ -118,8 +118,13 @@ function preserveOriginal(rootDir, options) {
   return original;
 }
 
-for (const secondScanClean of [true, false]) {
-  test(`chunked review publication ${secondScanClean ? 'uses the rescanned rendering' : 'retains exact-head custody after a second refusal'}`, async (t) => {
+for (const [scenario, secondScanClean, missingPgid, movedHead] of [
+  ['uses the rescanned rendering', true, false, false],
+  ['retains exact-head custody after a second refusal', false, false, false],
+  ['settles a held claim without a recorded PGID', false, true, false],
+  ['releases a held claim when the head moves', false, false, true],
+]) {
+  test(`chunked review publication ${scenario}`, async (t) => {
     const rootDir = tempRoot(t);
     const fixtureRepo = 'laceyenterprises/demo';
     const botTokenEnv = 'GH_CODEX_REVIEWER_TOKEN';
@@ -251,31 +256,34 @@ for (const secondScanClean of [true, false]) {
       db.prepare(`INSERT INTO reviewed_prs
         (repo, pr_number, reviewed_at, reviewer, pr_state, review_status, reviewer_head_sha,
          reviewer_session_uuid, reviewer_pgid, reviewer_started_at, reviewer_lease_expires_at)
-        VALUES (?, 1700, ?, 'codex', 'open', 'reviewing', ?, ?, 4242, ?, ?)`)
-        .run(fixtureRepo, startedAt, HEAD, ORIGIN_SESSION, startedAt, startedAt);
+        VALUES (?, 1700, ?, 'codex', 'open', 'reviewing', ?, ?, ?, ?, ?)`)
+        .run(fixtureRepo, startedAt, HEAD, ORIGIN_SESSION, missingPgid ? null : 4242, startedAt, startedAt);
       db.prepare(`INSERT INTO reviewer_passes
         (repo, pr_number, attempt_number, pass_kind, reviewer_class, started_at, status, head_sha, metadata_json)
         VALUES (?, 1700, 1, 'first-pass', 'codex', ?, 'running', ?, ?)`)
         .run(fixtureRepo, startedAt, HEAD, JSON.stringify({ reviewerSessionUuid: ORIGIN_SESSION, builderTag: 'grok' }));
-      writeReviewerRunRecord(rootDir, {
-        runtime: 'cli-direct', sessionUuid: ORIGIN_SESSION, state: 'spawned', pgid: 4242, spawnedAt: startedAt,
-        subjectContext: { repo: fixtureRepo, prNumber: 1700, reviewerHeadSha: HEAD, reviewerSessionUuid: ORIGIN_SESSION },
-      });
       const readClaim = () => db.prepare('SELECT * FROM reviewed_prs WHERE pr_number = 1700').get();
-      let reattachments = 0;
-      await recoverReviewerRunRecords({
-        db, rootDir, now: recoveredAt, log, leaseRecoveryEnabled: true,
-        adapter: { async reattach() { reattachments++; return { failureClass: 'daemon-bounce' }; } },
-      });
-      assert.equal(reattachments, 1);
-      assert.equal(readClaim().review_status, 'reviewing');
-      reapRunningPassTimeouts({ db, rootDir, log, isReviewerAlive: () => false, now: () => recoveredAt });
-      assert.equal(readClaim().review_status, 'reviewing');
+      if (!missingPgid) {
+        writeReviewerRunRecord(rootDir, {
+          runtime: 'cli-direct', sessionUuid: ORIGIN_SESSION, state: 'spawned', pgid: 4242, spawnedAt: startedAt,
+          subjectContext: { repo: fixtureRepo, prNumber: 1700, reviewerHeadSha: HEAD, reviewerSessionUuid: ORIGIN_SESSION },
+        });
+        let reattachments = 0;
+        await recoverReviewerRunRecords({
+          db, rootDir, now: recoveredAt, log, leaseRecoveryEnabled: true,
+          adapter: { async reattach() { reattachments++; return { failureClass: 'daemon-bounce' }; } },
+        });
+        assert.equal(reattachments, 1);
+        assert.ok(lines.log.some(line => line.includes('result=daemon-bounce deferred=public-hygiene-hold')));
+        reapRunningPassTimeouts({ db, rootDir, log, isReviewerAlive: () => false, now: () => recoveredAt });
+        assert.equal(readClaim().review_status, 'reviewing');
+      }
       const terminal = [];
       let postedProbes = 0;
       const reconcile = () => reconcileReviewerSessions({
         db, rootDir, now: recoveredAt, log, leaseRecoveryEnabled: true, probeAlive: () => false,
-        fetchHeadSha: async () => HEAD,
+        findReviewerProcess: () => null,
+        fetchHeadSha: async () => movedHead ? OTHER_HEAD : HEAD,
         findPostedReview: async () => {
           if (++postedProbes === 1) throw Object.assign(new Error('GitHub review read refused'), { status: 403 });
           return null;
@@ -284,7 +292,15 @@ for (const secondScanClean of [true, false]) {
         recordReviewLatencyEventImpl: () => {},
       });
       await reconcile();
+      if (movedHead) {
+        assert.equal(readClaim().review_status, 'pending');
+        assert.equal(readClaim().reviewer_session_uuid, null);
+        assert.deepEqual(terminal, [{ state: 'cancelled', reason: 'stale-head-superseded' }]);
+        assert.deepEqual([writes, captures, attestations], [[], [], []]);
+        return;
+      }
       assert.equal(readClaim().review_status, 'reviewing');
+      assert.ok(lines.error.some(line => line.includes('reviewer_reattach_held_probe_failed') && line.includes('status=403')));
       await reconcile();
       await reconcile();
       const claim = readClaim();
@@ -295,6 +311,10 @@ for (const secondScanClean of [true, false]) {
       assert.equal(claim.infra_auto_recover_attempts, 0);
       assert.equal(postedProbes, 2);
       assert.deepEqual(terminal, [{ state: 'failed', reason: PUBLIC_HYGIENE_HOLD_FAILURE_CLASS }]);
+      reapRunningPassTimeouts({ db, rootDir, log, isReviewerAlive: () => false, now: () => recoveredAt });
+      const pass = db.prepare('SELECT status, metadata_json FROM reviewer_passes WHERE pr_number = 1700').get();
+      assert.equal(pass.status, 'failed');
+      assert.equal(JSON.parse(pass.metadata_json).failureClass, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS);
       assert.deepEqual([writes, captures, attestations], [[], [], []]);
     }
     assert.deepEqual(scans, [reviewBody, reviewBody.replace(citation, '')]);

@@ -80,7 +80,10 @@ has exited and the GitHub probes show no posted review or moved head, the
 watcher parks the original claim from the private receipt. The receipt must
 match the repository, PR, reviewed head and reviewer session, and the held
 body must match its recorded digest. Unreadable GitHub evidence keeps the
-claim in reconciliation.
+claim in reconciliation. A non-transient probe error logs
+`reviewer_reattach_held_probe_failed` and records an event for the held session.
+When the claim settles, the matching running pass is marked failed with
+`public-hygiene-hold` in the same transaction.
 Inspect the private record and scanner health before requesting exact-head
 recovery. A matching retained direct review remains eligible for redelivery by
 the ordinary explicit recovery path.

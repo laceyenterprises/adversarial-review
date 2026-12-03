@@ -140,7 +140,11 @@ async function recoverReviewerRunRecords({
       if (direct && hasGeneratedReviewHygieneHold(rootDir, {
         repo: direct.repo, prNumber: direct.prNumber,
         headSha: direct.reviewerHeadSha, sessionUuid: record.sessionUuid,
-      })) continue;
+      })) {
+        log.log?.(`[watcher] reviewer_runtime_reattach session=${record.sessionUuid} runtime=${record.runtime} ` +
+          'result=daemon-bounce deferred=public-hygiene-hold');
+        continue;
+      }
       // REVIEWBOUNCE-01: a bounce is infra, never a review attempt. The
       // re-queue is bounded by infra_auto_recover_attempts instead.
       const directFence = direct

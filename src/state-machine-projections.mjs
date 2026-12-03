@@ -1,3 +1,4 @@
+// Development tooling for the projection CLI and tests. Runtime modules do not import this.
 import { parse } from 'acorn';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -31,11 +32,13 @@ export function stateProjection(source) {
   return JSON.stringify(rows);
 }
 export function checkSourceProjections(map, readSource) {
-  const projections = map.sourceProjectionSha256;
+  const projections = map?.sourceProjectionSha256;
   assert.ok(projections && typeof projections === 'object' && !Array.isArray(projections)
     && Object.keys(projections).length > 0, 'state-machines.json requires reviewed source projections');
+  const drifted = [];
   for (const [file, hash] of Object.entries(projections)) {
-    assert.equal(digest(stateProjection(readSource(file))), hash,
-      `source drift: ${file}. Document the reviewed state and transition evidence (including any unchanged edges) in the PR before refreshing its fingerprint in state-machines.json.`);
+    if (digest(stateProjection(readSource(file))) !== hash) drifted.push(file);
   }
+  assert.ok(drifted.length === 0,
+    `source drift: ${drifted.join(', ')}. Document the reviewed state and transition evidence (including any unchanged edges) in the PR before refreshing the fingerprints in state-machines.json.`);
 }

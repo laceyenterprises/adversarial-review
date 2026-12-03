@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { checkSourceProjections, digest, stateProjection } from '../src/state-machine-projections.mjs';
 import { checkMap, diagrams } from './helpers/smv-contracts.mjs';
 const root = new URL('../', import.meta.url);
@@ -54,8 +55,27 @@ test('SMV producer check reads only declared sources and ignores non-state edits
   });
   assert.deepEqual(reads, [file]);
 });
+test('SMV producer check reports all drifted sources', () => {
+  const before = "job.status = 'queued';";
+  const after = "job.status = 'finished';";
+  const expected = digest(stateProjection(before));
+  const tracked = { 'src/first.mjs': expected, 'src/second.mjs': expected, 'src/unchanged.mjs': expected };
+  assert.throws(() => checkSourceProjections(
+    { sourceProjectionSha256: tracked },
+    file => file === 'src/unchanged.mjs' ? before : after,
+  ), /source drift: src\/first\.mjs, src\/second\.mjs\./);
+});
+test('SMV projection CLI resolves the repository independently of cwd', () => {
+  const cli = new URL('../bin/check-state-machine-projections.mjs', import.meta.url);
+  const result = spawnSync(process.execPath, [fileURLToPath(cli)], {
+    cwd: tmpdir(), encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+});
 test('SMV producer check refuses an empty or unreadable inventory', () => {
-  assert.throws(() => checkSourceProjections({}, read), /requires reviewed source projections/);
+  for (const invalid of [null, 42, {}]) {
+    assert.throws(() => checkSourceProjections(invalid, read), /requires reviewed source projections/);
+  }
   assert.throws(() => checkSourceProjections({ sourceProjectionSha256: {} }, read), /requires reviewed source projections/);
   assert.throws(() => checkSourceProjections({ sourceProjectionSha256: { 'src/absent.mjs': 'abc' } }, read), /ENOENT/);
 });

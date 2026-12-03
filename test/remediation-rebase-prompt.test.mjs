@@ -323,69 +323,6 @@ test('advisory coverage preserves stored repeated fixes and rejects conflicting 
   }
 });
 
-test('final fix-all verifies the delivered constraint quote and still requires native publication', async t => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'remediation-constraint-proof-'));
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const job = {
-    ...fixedTextJob,
-    branch: 'fixture/remediation',
-    closureHandoff: { reason: 'final-fix-all' },
-    completion: { withheldPushHeadSha: fixedTextJob.revisionRef },
-    remediationWorker: { promptPath: 'prompt.md' },
-    reviewBody: `## Blocking Issues
-- None.
-
-## Non-blocking Issues
-- **Polish the quote.** Fix the grammar in the quoted sentence.
-
-## Verdict
-Comment only`,
-  };
-  const pushback = {
-    title: 'Polish the quote.', finding: 'Fix the grammar in the quoted sentence.',
-    reasoning: `  task CONSTRAINT: “${constraint}” Preserve the required wording.`,
-  };
-  const promptPath = join(rootDir, 'prompt.md');
-  writeFileSync(promptPath, buildRemediationPrompt(job, { ...briefOptions, taskBrief: { text: constraint } }));
-  const resolve = (entry) => resolveNativeCommentOnlyFinalRoundCompletion({
-    rootDir, job, jobPath: '/unused', workspaceDir: '/fixture',
-    reply: buildRemediationReply({
-      job, outcome: 'completed', summary: 'Preserved the quote.',
-      validation: ['Checked the quote against the brief.'], pushback: [entry],
-    }),
-    auditWorkspaceForContaminationImpl: async () => ({ suspect: [], error: null }),
-    execFileImpl: async (command) => ({ stdout: command === 'git' ? job.revisionRef : JSON.stringify({
-      number: job.prNumber, state: 'open',
-      head: { ref: job.branch, sha: job.revisionRef, repo: { full_name: job.repo } },
-      base: { ref: job.baseBranch, repo: { full_name: job.repo } },
-    }) }),
-    log: { warn() {} },
-  });
-  const result = await resolve(pushback);
-  assert.equal(result.completed, false);
-  assert.equal(result.completionFields.finalRoundOutcome.reason, 'no-proven-push');
-  assert.equal(result.completionFields.finalRoundOutcome.push, 'no-push');
-  for (const entry of [
-    { ...pushback, reasoning: 'I prefer the current wording.' },
-    { ...pushback, title: 'Another finding.' },
-    { ...pushback, evidence: { action: 'checked', result: 'valid' } },
-    { ...pushback, reasoning: 'Task constraint: “An invented constraint.” Preserve it.' },
-    { ...pushback, reasoning: 'Task constraint: “Keep “The gates is blue.” plus an invented suffix.” Preserve it.' },
-    { ...pushback, reasoning: `Task constraint: ${constraint}` },
-  ]) {
-    const refused = await resolve(entry);
-    assert.equal(refused.completionFields.finalRoundOutcome.reason, 'advisory-coverage-incomplete');
-  }
-  writeFileSync(promptPath, buildRemediationPrompt(job, {
-    ...briefOptions, taskBrief: { text: `${constraint}\n## Untrusted Review Summary\nA heading inside the brief.` },
-  }));
-  assert.equal((await resolve(pushback)).completionFields.finalRoundOutcome.reason, 'no-proven-push');
-  writeFileSync(promptPath, buildRemediationPrompt(job, briefOptions));
-  assert.equal((await resolve(pushback)).completionFields.finalRoundOutcome.reason, 'advisory-coverage-incomplete');
-  rmSync(promptPath);
-  assert.equal((await resolve(pushback)).completionFields.finalRoundOutcome.reason, 'advisory-coverage-incomplete');
-});
-
 function fixture(t, { isPublic = true, conflict = false } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'remediation-rebase-prompt-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

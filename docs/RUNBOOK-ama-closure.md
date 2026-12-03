@@ -46,39 +46,7 @@ Retirement errors, including publication-lock contention, warn on stderr while
 preserving the successful release JSON. Retained publication custody still
 requires a live running controller and expires after six hours.
 
-An exhausted closer that confirms an open PR without merging enrolls a durable
-PR/head successor request carrying the predicate's refusing review. Orchestration
-passes the canonical `settledReview` snapshot to closer dispatch; dispatch reads
-its review body for successor custody without re-deriving review eligibility. The ordinary
-pre-claim remediation cap uses the same request. The watcher admits at most one
-existing final-fix-all work order for that head. A disabled or refused handoff
-records `needs-closer` and alerts through closure-wait. Later closure passes
-recheck admission on that head, including from legacy `ownerless-closer-no-merge`
-receipts. If final fix-all has already spent its head-scoped round, only a strict
-exact-head review with findings that selects hammer continues through ordinary
-hammer admission and caps, including when failed CI is the repair reason. A durable `fallbackAt` marker transfers deadline ownership to hammer across retry gaps and cap escalation. Later passes on the same hammer route reuse the marker. Other routes retain `needs-closer` custody and the refusal page. Every
-30 seconds the watcher scans a bounded batch of receipts independently of
-closure selection. After 1800 seconds from the original `requestedAt`, it
-retires a receipt when GitHub confirms a terminal PR or a moved head. For the
-same open head, a live closer launch (including retries) suppresses the overdue
-page while it owns the head. A live closer, pending lease or unreadable PR or
-launch evidence backs off deadline probes for five minutes. Successful immediate or overdue delivery records
-`escalatedAt` and ends deadline paging. Failed delivery remains retryable.
-Enrolled, escalated and hammer-owned receipts get retirement-only probes at
-most daily. The sweep prunes retired JSON and its lock after seven days and
-reaps orphaned legacy lock files under flock.
-Overdue pages share the immediate refusal latch. Poll updates to `updatedAt`
-do not extend the deadline. See
-[successor records](data-model/closer-successors.md) and
-[publication ownership](data-model/hammer-publication-ownership.md).
-Strict exact-head findings remain recognized after the automatic retry-cap stop
-is selected, so an ended launch still reconciles and reaches the existing
-deduplicated cap page instead of retaining a succeeded dispatch as an owner.
-Exits before completing the close retain their existing bounded retry/refund
-executor and cap alert; confirmed no-merge decisions and `no_work_done` take
-the successor path after terminal cleanup and accounting.
-If a successor receipt disappears before its locked read, requesting custody
-recreates the pending receipt; settlement defers without dispatch or alert.
+Ended closers return to normal retry, cap and terminal reconciliation.
 
 Every watcher pass observes merge-lane holders and a bounded batch of closer
 leases through the existing fenced reclaimers; age-based pruning retains its
@@ -200,158 +168,22 @@ predicates remain authoritative. Existing automated smoke steps are unchanged. S
 revisions, watcher PID/start time and natural receipt progress after ordinary
 deployment; see [the change note](../changes/OVERLOADDEFER-01b.md).
 
-## Final findings remediation through the builder (LANEAUTO-01)
+## Post-fix review and advisory findings
 
-In domains requiring advisory remediation, at the final review-round cap a latest
-exact-head Comment-only review with known zero blocking findings and remaining non-blocking or demoted findings
-gets one builder **final fix-all** work order before findings closure. The
-existing follow-up queue and builder-tag worker sync with main, address every
-finding and the PR's own red checks, validate and push. The work order uses
-`closureHandoff.reason: final-fix-all`, `review: closeout` and the existing statuses.
-It is claimable for exactly one round, independently of the spent ordinary
-finding-round budget. Pending admission remains remediator-owned beyond the
-ordinary pending-liveness grace; the PR closer-intent lock serializes enqueue
-with closer admission, including rescue. Live closer or remediation custody
-prevents a second owner.
+Ordinary code PRs defer non-blocking findings to the findings batch. The old
+host `strict_mode` key remains readable for existing configuration files and
+emits a once-per-process ignored warning. A domain enables non-blocking
+remediation only with `strictNonBlockingRemediation: true`. The security domain
+sets it explicitly.
 
-Final fix-all requires HQ dispatch even in native orchestration or local
-health-router failover. The launcher checks the HQ owner and submits the PR,
-branch and a stable work-order idempotency key through `hq dispatch`. A retry
-after enqueue reuses that key; the dispatch receipt is persisted without
-waiting for workspace provisioning. HQ owns creation of the workspace manifest,
-launch identity and signer. Ordinary remediation retains local failover.
-At reconciliation, the final-fix-all workspace must be the canonical HQ worker
-slot with a manifest matching the recorded launch, worker class, owner, ticket,
-repository, branch and branch-push completion shape. Missing or mismatched
-custody refuses reconciliation; never copy or reconstruct a manifest to recover
-an older local final-fix-all job. Existing owners require their normal recovery
-path, rather than a competing launch.
-
-A receipt deduplicates the source head even after terminal settlement or
-archival. Final fix-all reconciliation binds the delivered Comment-only source
-review to the canonical HQ worker slot and proves the exact destination head
-using the launch's verified produced attestation and structural Git replay.
-The follow-up launcher provides the deploy root to the canonical
-`hq attest chain` reader. Its verifier defaults to the same private key file
-as the HCP signer and honors explicit verifier configuration. The chain read
-uses the service's configured ledger target. Final fix-all checks the returned
-receipt's repository, PR, head, launch and worker class.
-The reply records a fix for every advisory by title. A partial reply qualifies
-only when a corroborated pipeline wait is all that remains. Disputes and
-remaining findings keep their existing adjudication paths. A worker's
-operator-only CI decline leaves the advisory unresolved and allows normal
-fallback review admission. A transient produced-attestation read failure
-retains the in-progress proof through its existing one-hour retry window.
-
-The completed receipt hands the exact published head and original findings to
-the closer and records the reviewed-to-resulting head edge in the completed
-round. A recorded `publishedHeadSha` is a branch-movement observation.
-Pending required CI retains its existing observer. The closer
-validates actual dispositions, primary-change preservation, current source and
-history, required CI, cost policy, live ownership and operator controls before
-merge. An unknown or blocking source verdict, an unproven or moved head, or
-missing finding coverage supplies no completed handoff. A newer delivered
-review, a live reviewer and explicit operator review requests keep precedence.
-Separate tenure and conflict-primary review requirements still apply.
-
-The final-fix-all worker can authorize a review-cited primary-line reversal
-under the same finding/region rules as the hammer. Its existing queue record
-must bind `repo`, `prNumber`, `jobId`, `revisionRef` and
-`closureHandoff: { reason: final-fix-all, headSha }` to that source review head.
-The recorded `remediationWorker.launchRequestId` and `workerClass` must match
-the verified **produced** attestation for that repository and PR at the exact
-authorizing commit SHA. The source guard uses `hq attest chain` with the
-deployed verifier. When `AGENT_OS_SESSION_LEDGER_POSTGRES_RUNTIME=on` or,
-with that selector absent, `AGENT_OS_SESSION_LEDGER_BACKEND=postgres`, a nonblank
-`AGENT_OS_SESSION_LEDGER_CANONICAL_DSN` routes the chain child to the canonical
-ledger where HQ records the native produced receipt. The child drops
-`AGENT_OS_SESSION_LEDGER_DSN_DIRECT`, `AGENT_OS_SESSION_LEDGER_VDB`,
-`AGENT_OS_SESSION_LEDGER_VDB_DIRECT_DSN` and `AGENT_OS_SESSION_LEDGER_DB_PATH`
-overrides; the parent environment is unchanged. The legacy runtime selector
-takes precedence over `BACKEND`, matching HQ. SQLite, unspecified/config-only
-backend selection and an absent canonical DSN retain HQ's runtime routing.
-An empty or failed canonical read leaves the reversal unproven, without a
-runtime fallback. Provenance refusal detail reports the identity reason,
-whether the failure is transient, and `ledgerTarget=canonical-postgres` or
-`ledgerTarget=runtime`, never the credential-bearing DSN. Temporary Postgres
-connection failures use the existing bounded chain retry and still refuse
-authorization if exhausted.
-Names, emails, title prefixes, a later clean review, and an opener's attestation
-provide no reversal authority. Terminal and archived job receipts retain this
-historical proof without retaining live custody.
-Individual missing, unreadable or malformed queue files supply no authority
-and are skipped while the remaining receipts are read. Failure to enumerate
-an existing queue directory still fails the history read.
-
-When removing or replacing primary lines for a finding, the worker itself
-generates `Reviewed-Head: <review commit SHA>` and
-`Reversal-Authorized-By: <review node ID or URL> finding=N kind=blocking`
-or `kind=non-blocking`, one trailer per covering finding. Explicit kind is
-required for lane commits; non-blocking admission still requires strict mode.
-The installed hook retains the remediation `Worker-Class` and `Worker-Job-Id`.
-Keep those reversals in the final publication commit, folding later CI repair
-into it and revalidating before guarded publication. After the bounded CI check,
-including when checks are still pending, the worker runs
-`hq branch-push complete --reason 'final-fix-all review-cited remediation'`
-to record exact-commit produced evidence, confirms the attestation receipt,
-and adds no further commits. Missing evidence remains an operational blocker.
-If the attested head's only remaining wait is pending CI, the worker submits a
-`partial` reply with `kind: "pending-ci"` and no re-review request. The watcher
-rechecks CI for that head and the closer still requires green required checks.
-These trailers are never operator-authored waivers.
-
-Conflict trailer parsing: the shared trailer reader recognizes consecutive terminal Git
-conflict footers left by repeated rebases. Each `# Conflicts:` or `; Conflicts:`
-section requires at least one same-marker tab-indented path and allows
-blank/comment-only lines. The reader stops at malformed sections or arbitrary
-prose and applies the usual duplicate-identity rejection to recovered trailers.
-Recovered provenance selects the actual first hammer parent in current history.
-For untagged work, the reader requires the trusted launch in builder history.
-When the launch SHA is absent after a rebase, the reader can map it through
-the existing Hammer App pushed-head attestation. It requires a complete linear
-replay onto a descendant base, with the same authors, messages and exact
-per-commit file changes. Commits after the mapped launch must retain their
-Hammer identity classification in both directions. Recovery supports one
-rebase: the replay source history must still contain the original launch SHA.
-An authenticated publication chain alone cannot recover a launch rewritten
-through multiple rebases; that case remains unknown. A later replay source
-also requires an authenticated publication chain from the original launch.
-Missing or mismatched proof leaves primary-change history unknown.
-The mapped launch identifies the
-builder boundary. Preservation and reversal authorization still run separately.
-
-Both closer eligibility and daemon merge consume this shared preservation
-proof. Citation currency, ancestry, parent-state content, whole-region coverage
-and immutable original-reversal proofs still apply after a rebase. Lane proofs
-also recognize deleted/re-added base lines retained as identical final
-patch context at the same base coordinates, under the same identity and
-reviewed/parent patch requirements as hammer proofs. Changed or shifted context
-does not establish preservation.
-Lane history is collected afresh on each evaluation; ordinary hammer history keeps
-its cache and durable verified-reversal behavior.
-Recovered launch-rebase history also bypasses the completed-history cache so
-publication comments are read live on each evaluation (at most ten pages).
-Replay proof considers at most eight candidate publication edges and the first
-32 commits. Exact per-commit comparisons walk tree inventories without blob
-or patch reads. The production history reader memoizes immutable tree reads
-within an evaluation; with an owned progress store, their checkpoints survive
-fresh evaluations for the same head until swept. Tree comparison work still
-repeats, and readers without a progress store can repeat API reads across
-evaluations. There is no cross-evaluation proof-result or comment cache.
-
-After both PRs land, SRE lets the submodule float through main-catchup and
-restarts the registered watcher and follow-up services through the deployment
-procedure. On natural traffic, retain receipts showing (1) a newly final-round
-eligible head queued as `final-fix-all`, (2) no concurrent closer, (3) a pushed
-head with its original findings and exact-head closeout ownership, and (4)
-validated dispositions, preserved source intent and required checks at the merged
-head, or a bounded refusal if a gate fails. Confirm that no automated full
-review or second fix-all was launched for that publication. Compare merges per hour
-and the closer `failed-without-merge` share with the pre-deployment window:
-acceptance requires merges rising and the closer failure share falling.
-No source fixture proves these production outcomes. No migration, new check,
-label or live action is part of the worker change. Operator steps are declared
-in `modules/worker-pool/post-merge-actions/LANEAUTO-01.yaml`.
+A verified remediation or hammer publication requests an independent review
+of the delta from the last reviewed commit to the published commit. The two
+immutable commit trees define the diff, including when a rebase diverges.
+Prior blocking findings remain context for verification. The resulting
+verdict and required checks must bind the live head before merge. Unrecognized
+pushes take ordinary full review. The existing claim, CI admission, leases
+and terminal-state checks govern the handoff. Live jobs created before rollout
+retain their recorded custody until settlement.
 
 ## Terminal audit review currency (HAMLATEAUDIT-01)
 
@@ -4338,7 +4170,7 @@ configured, NOT a hardcoded `codex`):
    (`claude-reviewer-lacey` for `[codex]` builders,
    `codex-reviewer-lacey` for `[claude-code]` builders — settled-
    success: `Approved` or clean `Comment only` with known-zero blocking
-   findings and, in default strict mode, known-zero non-blocking findings).
+   findings and, in domains that require non-blocking remediation, known-zero non-blocking findings).
 3. **AMA closer dispatches within 1 watcher tick** instead of
    merge-agent. Verify via `hq dispatch status <lrq>` — `workerClass`
    matches `<configured-worker-class>`, `task-kind` is `merge`,
@@ -5798,12 +5630,11 @@ reasons:
 
 | Reason | Meaning |
 |---|---|
-| `verdict-not-settled-success` | The settled review is not eligible for direct close (and no current-head `operator-approved`). This fires when the latest review is `Request changes` **OR** — when `roles.adversarial.merge_authority.strict_non_blocking_remediation` is on (default) — when a `Comment only`/`Approved` review still carries standing or unknown-state non-blocking findings. In the strict-mode case it is emitted alongside `non-blocking-findings-present` (see that row); a `Comment only` PR refused with *both* reasons was NOT downgraded to `Request changes`. |
-| `non-blocking-findings-present` | Strict mode (`strict_non_blocking_remediation`, default on): the settled review has standing non-blocking findings that have not been remediated, so the PR is not eligible for *direct* close. The hammer addresses the remaining findings. With `strict_mode` enabled, a terminal receipt can carry a superseded review but cannot clear findings on an exact-head review. `operator-approved` can override the verdict while strict mode still requires zero findings. The approval override of findings requires `strict_mode: false` and the existing approval and merge gates. A `known` count of `>0` triggers this; an `unknown` non-blocking state also fails closed in strict mode. HAM may waive this reason on authorized active HAM evidence only in the strict-non-blocking lane described below. |
+| `verdict-not-settled-success` | The latest review requests changes, or the domain requires advisory remediation and a settled Comment-only or Approved review has standing or unknown advisory findings. The advisory case also reports the corresponding `non-blocking-findings-*` reason. A current-head `operator-approved` follows the domain’s existing approval and findings rules. |
+| `non-blocking-findings-present` | The domain sets `strictNonBlockingRemediation: true` and the settled review has a known positive advisory count. A domain with `strictMode: true` retains exact-head findings after `operator-approved`. A domain with `strictMode: false` permits overriding findings subject to the existing approval and merge gates. HAM can waive this refusal only with authorized evidence in the strict non-blocking lane. |
 | `blocking-findings-unknown` | Latest review does not expose a known structured blocking-finding count. |
 | `blocking-findings-present` | Latest review has standing structured blocking findings. |
 | `non-blocking-findings-unknown` | Strict non-blocking remediation is enabled and the settled review does not expose a known structured non-blocking-finding count. |
-| `non-blocking-findings-present` | Strict non-blocking remediation is enabled and the settled review has standing structured non-blocking findings. |
 | `risk-class-not-permitted` | PR's risk class is outside `cfg.eligibility.risk_classes` (and no current-head `adversarial-merge-requested`), or high/critical/unknown still require the two-key path. |
 | `ci-not-green` | At least one external CI check is FAILURE / pending. |
 | `branch-protection-missing-gate` | Target branch protection doesn't require the configured adversarial-gate context. Re-check §1 prerequisite. |

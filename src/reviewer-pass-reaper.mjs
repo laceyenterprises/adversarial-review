@@ -181,7 +181,7 @@ function queueFollowUpForRecoveredPostedReview({
     ? (capturedDecision?.applied === true ? capturedDecision
       : readSingleReviewDecisionImpl({ rootDir, repo, prNumber, headSha: row.head_sha || null, attemptNumber: row.attempt_number ?? null }))
     : null;
-  const { jobPath, duplicateOf } = createFollowUpJobImpl({
+  const { jobPath, duplicateOf, settledClean } = createFollowUpJobImpl({
     rootDir,
     repo,
     prNumber,
@@ -199,11 +199,13 @@ function queueFollowUpForRecoveredPostedReview({
     reviewPostedAt,
     critical: classification.critical,
     verdictMode: VERDICT_MODE_ENFORCE,
+    skipSettledAdvisories: true,
     riskClass: tierResolution.riskClass,
     priorCompletedRounds: priorLedger.completedRoundsForPR,
     ...(elevatedPriorCap ? { maxRemediationRounds: elevatedPriorCap } : {}),
     ...(singleReview?.applied === true ? { singleReview } : {}),
   });
+  if (settledClean) return { queued: false, reason: 'settled-advisory-review' };
   // COMMENTCLOSE-01: the reviewer usually queued this same review already.
   if (duplicateOf) return { queued: false, reason: 'duplicate-review-follow-up', duplicateOf };
 

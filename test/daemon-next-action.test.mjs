@@ -69,7 +69,7 @@ for (const strictMode of [true, false]) {
         const reviews = { ...clean, verdict, nonBlockingFindingCount: 1 };
         assert.equal(pair({ policy, reviews }).decision.action, strictNonBlockingRemediation ? 'hammer' : 'daemon-merge');
         const stale = pair({ policy, reviews: { ...reviews, headSha: OLD } });
-        assert.equal(nextActionTestables.snapshotFacts(stale.snapshot).review.clean, !(strictNonBlockingRemediation || strictMode),
+        assert.equal(nextActionTestables.snapshotFacts(stale.snapshot).review.clean, !strictNonBlockingRemediation,
           'a stale head must preserve the domain findings requirement');
       }
       for (const reviews of [{ ...clean, blockingFindingCount: 1, verdict: 'request-changes' },

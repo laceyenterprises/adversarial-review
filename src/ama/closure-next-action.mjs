@@ -208,7 +208,7 @@ export function observeDaemonGate(shared, live, passSnapshot = null) {
     ...(Array.isArray(live.requiredChecks) ? { rollup: live.requiredChecks } : {}) };
   const primary = live.primaryChange ? checkPrimaryChange(live.primaryChange, live.candidateHead,
     { strictNonBlockingRemediation: (live.strictNonBlockingRemediation
-      ?? shared.snapshot.observations.policy?.value?.strictNonBlockingRemediation) !== false }) : null;
+      ?? shared.snapshot.observations.policy?.value?.strictNonBlockingRemediation) === true }) : null;
   const progress = { ...shared.snapshot.observations.progress?.value,
     ...(primary ? { primaryChange: { ok: primary.ok, reason: primary.reason, headSha: live.candidateHead,
       ...(primary.derivedChanges?.length ? { derivedChanges: primary.derivedChanges } : {}) } } : {}),

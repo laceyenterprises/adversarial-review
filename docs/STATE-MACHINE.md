@@ -1844,83 +1844,22 @@ recovery rereads GitHub before repairing the record without reposting.
 An entitled recovery invocation can use the original launch and run IDs after
 worker exit. The merge remains terminal throughout comment recovery.
 
-An exhausted closer that confirms an open PR without merging enrolls a durable
-PR/head successor request carrying the predicate's refusing review. The ordinary
-pre-claim remediation cap uses the same request. The watcher admits at most one
-existing final-fix-all work order for that head. A disabled or refused handoff
-records `needs-closer`, alerts through closure-wait and retains the receipt for
-later closure passes. A terminal final-fix-all result lets a strict exact-head
-review with findings that selects hammer proceed through ordinary admission and
-retry caps, including when failed CI is the repair reason. The receipt records `fallbackAt` to transfer deadline ownership to hammer across retry gaps and caps. Successor custody pages on
-refusal; the watcher deadline sweep also escalates after 1800 seconds from the
-original request if the receipt remains unenrolled on the same open head
-without hammer fallback ownership, prior successful escalation or a live closer
-dispatch or retry. A live closer, pending lease or unreadable PR or launch evidence backs off deadline probes for
-five minutes across restarts. Successful delivery records `escalatedAt` and
-ends deadline paging. Failed delivery remains retryable. Enrolled, escalated
-and hammer-owned receipts get retirement-only probes at most daily. Confirmed
-terminal or moved heads retire their receipts, and retired JSON is pruned after
-seven days under its lock, which the sweep also unlinks. Poll updates do not extend the deadline,
-and both observations share one page
-latch. See
-[successor records](data-model/closer-successors.md) and
-[publication ownership](data-model/hammer-publication-ownership.md).
-Exits before completing the close retain their existing bounded retry/refund
-executor and cap alert; confirmed no-merge decisions and `no_work_done` take
-the successor path after terminal cleanup and accounting.
-If a receipt disappears before the locked read, requests recreate
-`successor-pending`; settlement returns without dispatch or a refusal alert.
+Ordinary code PRs defer non-blocking findings to the findings batch. The old
+host `strict_mode` key remains readable for existing configuration files and
+emits a once-per-process ignored warning. A domain enables non-blocking
+remediation only with `strictNonBlockingRemediation: true`. The security domain
+sets it explicitly.
 
-The builder final-fix-all lane may authorize primary-line reversals only with
-its durable PR/source-head job owner and exact-commit produced attestation
-matching that owner's launch and worker class. Worker-generated
-`Reviewed-Head` and `Reversal-Authorized-By: <review> finding=N kind=...`
-trailers retain the shared finding admissibility, strictness, ancestry and
-region/content proof. Terminal/archived receipts preserve historical authority,
-not live ownership. Both closer and daemon enforce this contract; a clean
-re-review alone grants no reversal authority.
-Final fix-all dispatch is HQ-only, including native mode and local health
-failover. Stable work-order keys retain the same launch after enqueue response
-loss. Reconciliation refuses a missing or mismatched canonical HQ workspace
-manifest. SRE observes the next natural HQ launch and produced completion
-receipt matching its durable job; existing historical owners remain responsible
-for recovery.
-
-At the final review-round cap, a latest exact-head Comment-only review with
-known zero blocking findings and remaining non-blocking or demoted findings
-gets one builder **final fix-all** work order before findings closure. The
-existing follow-up queue and builder-tag worker sync with main, address every
-finding and the PR's own red checks, validate and push. The work order uses
-`closureHandoff.reason: final-fix-all`, `review: closeout` and the existing statuses.
-It is claimable for exactly one round, independently of the spent ordinary
-finding-round budget. Pending admission remains remediator-owned beyond the
-ordinary pending-liveness grace; the PR closer-intent lock serializes enqueue
-with closer admission, including rescue. Live closer or remediation custody
-prevents a second owner.
-
-A receipt deduplicates the source head even after terminal settlement or
-archival. Final fix-all reconciliation binds the delivered Comment-only source
-review to the canonical HQ worker slot and proves the exact destination head
-using the launch's verified produced attestation and structural Git replay.
-The follow-up daemon reads the canonical chain with the configured ledger and
-verifier and checks the receipt's repository and PR alongside the head and
-launch binding. The ordinary completion transition records the round's start
-and resulting heads after verification.
-The reply records a fix for every advisory by title. A partial reply qualifies
-only when a corroborated pipeline wait is all that remains. Disputes and
-remaining findings keep their existing adjudication paths, including
-operator-only CI declines. Transient attestation read failures use the existing
-in-progress proof retry window. A permanent failure or expired window withholds
-publication proof and allows the ordinary stopped path.
-
-The completed receipt hands the exact published head and original findings to
-the closer. Pending required CI retains its existing observer. The closer
-validates actual dispositions, primary-change preservation, current source and
-history, required CI, cost policy, live ownership and operator controls before
-merge. An unknown or blocking source verdict, an unproven or moved head, or
-missing finding coverage supplies no completed handoff. A newer delivered
-review, a live reviewer and explicit operator review requests keep precedence.
-Separate tenure and conflict-primary review requirements still apply.
+A verified remediation or patch-changing Hammer publication requests an
+independent review of the delta from the last reviewed commit to the published
+commit. Verified equivalent replays keep their Hammer closure path and require
+revalidation against the produced head. The two
+immutable commit trees define the diff, including when a rebase diverges.
+Prior blocking findings remain context for verification. The resulting
+verdict and required checks must bind the live head before merge. Unrecognized
+pushes take ordinary full review. The existing claim, CI admission, leases
+and terminal-state checks govern the handoff. Live jobs created before rollout
+retain their recorded custody until settlement.
 
 DAEMONSUPERSEDE-01: an owner that has done nothing yet does not outrank a
 completed clean verdict. When the shared decision sees a closer launch for the
@@ -2879,7 +2818,7 @@ guards still apply, and an already captured prompt path must remain unchanged.
 
 | Path | When | What happens |
 |---|---|---|
-| **Hammer (repair and fallback)** | Blocking final findings, conflicts, CI-only repair, or findings remaining after the bounded builder fix-all; configured eligibility still applies | The watcher dispatches exactly one hammer terminal-remediation worker (`templates/hammer-prompt.md`, via `src/ama/dispatch-closer.mjs`). In the default `watcher.ama_hammer_dispatch_mode: inline` mode, the posted-review phase awaits that `hq dispatch` attempt. In `background` mode, the phase submits the same closer call to a bounded in-process queue keyed by PR@head with durable pending intent under `data/ama-hammer-background/` (recovered through normal guards on the first adoption phase after restart), returns retained ownership (`ama-pending`) with reason `ama-closer-dispatch-backgrounded`, and lets the closer's lease/dispatch-record guards prevent duplicate launches on later ticks. The hammer remediates, rebases only when GitHub reports a conflict or strict/unknown BEHIND, holds the required-checks-plus-changed-surface-tests merge bar, waits out GitHub required checks on the exact post-remediation head inside a bounded remote-CI window, and merges under its own lease with `--match-head-commit`. LEASEFAIR-01 releases the lease during the first CI wait. HAMRESUMEOWED-01 retains CLEAN and known non-strict MERGEABLE BEHIND heads, including overlapping-file base advances; only GitHub conflict or strict/unknown BEHIND requires rebase. LEASEFAIR-02 handles a required rebase with one in-run rebase and at most `HAM_CI_RETRY_WAIT_SECONDS` (default/minimum 120) wall-clock seconds of exact-head CI while retaining that lease, then rebuilds audit and predicate authority. |
+| **Hammer (repair and fallback)** | Blocking final findings, conflicts, CI-only repair, or findings required by the domain policy; configured eligibility still applies | The watcher dispatches exactly one hammer terminal-remediation worker (`templates/hammer-prompt.md`, via `src/ama/dispatch-closer.mjs`). In the default `watcher.ama_hammer_dispatch_mode: inline` mode, the posted-review phase awaits that `hq dispatch` attempt. In `background` mode, the phase submits the same closer call to a bounded in-process queue keyed by PR@head with durable pending intent under `data/ama-hammer-background/` (recovered through normal guards on the first adoption phase after restart), returns retained ownership (`ama-pending`) with reason `ama-closer-dispatch-backgrounded`, and lets the closer's lease/dispatch-record guards prevent duplicate launches on later ticks. The hammer remediates, rebases only when GitHub reports a conflict or strict/unknown BEHIND, holds the required-checks-plus-changed-surface-tests merge bar, waits out GitHub required checks on the exact post-remediation head inside a bounded remote-CI window, and merges eligible heads under its own lease with `--match-head-commit`. REVIEWCONVERGE-01 hands an independently reviewed publication back through ordinary closure after releasing the lease and requesting exact-head review. LEASEFAIR-01 releases the lease during the first CI wait. HAMRESUMEOWED-01 retains CLEAN and known non-strict MERGEABLE BEHIND heads, including overlapping-file base advances; only GitHub conflict or strict/unknown BEHIND requires rebase. LEASEFAIR-02 handles a required rebase with one in-run rebase and at most `HAM_CI_RETRY_WAIT_SECONDS` (default/minimum 120) wall-clock seconds of exact-head CI while retaining that lease, then rebuilds audit and predicate authority. |
 | **Daemon inline merge (clean completion)** | Settled Comment-only or Approved exact-head review with known zero blocking findings and a known non-blocking count. `code-pr` and `research-finding` queue those advisories in the FINDINGS backlog before merge. `code-pr-security` requires zero non-blocking findings. Current-head `operator-approved` also follows its existing approval rules; green required checks, a MERGEABLE PR, and a live validated head remain mandatory. Advisory-only deferred merges require real green CI; explicit no-CI bootstrap evidence applies only to zero-finding reviews (or when `strict_mode` is off) | The watcher daemon clicks merge inline through a bounded `gh pr merge --match-head-commit` subprocess under the shared merge lease (`src/ama/daemon-merge.mjs`). An approval override records operator evidence and distinct closure authority in the audit. No agent is spawned. Dispositions: `merged`, `failed-closed` (conflicts, real CI failures and stale heads fall through to capped HAM; a current MERGEABLE clean head waiting on empty/no-CI evidence or cancelled recovery returns to the merge-agent path), `deferred` (lease contention; retry next tick), `not-taken` (a current MERGEABLE zero-finding settled head waiting on empty/no-CI evidence or cancelled recovery returns to the merge path; remediable failures and findings requiring remediation fall through to HAM). Protective predecessor and revoked-approval holds remain authoritative. |
 
 
@@ -3081,21 +3020,18 @@ classification uses check/step names because rollups omit output; the operator
 must inspect the actual failure before applying an override. Unchanged delivered
 receipts skip writes and paging locks.
 
-HAMNOREREVIEW-01 supersedes the LEASEDEFER-01 review recovery leaf and the
-HAMCLOSE-01 hammer review transfer. A validated hammer head remains the hammer's
-closure responsibility. If the captured remediation-round base cannot be proven,
-publication sets `HAM_BASE_HEAD` to the last reviewed SHA and certifies that whole
-range to the built head. A provable base keeps its existing range. Both routes
-retain the merge lease, live-head CAS, exact-head required checks, HAMINTENT,
-head-bound attestation and signer checks. Head movement or validation failure
-releases for another hammer pass when authenticated provenance carries the
-reviewed verdict. HAMATTEST-02 records `HAM-Base-Head` / `HAM-Pushed-Head`
-publication edges before validation and uses the same chain reader as validated
-edges. These edges do not certify CI. An unbound foreign head instead receives
-`rereview-exact-head`; with no live owner and certain ownership reads, the
-watcher queues that review once per head immediately and records why. The
-existing pending-review transition and orphan reservation execute the decision;
-no new lifecycle states or merge authority are introduced.
+REVIEWCONVERGE-01 transfers a HAM publication with a changed patch to independent
+exact-head review after recording the pushed-head attestation and releasing the
+merge lease. A verified equivalent replay retains hammer closure and repeats
+validation and the merge predicate for the produced head. For the default code
+PR domain, the reviewer uses the post-fix delta
+when it can materialize both recorded heads and verify a common merge base.
+It uses the full PR diff when that proof or delta is unavailable. An
+unprovable starting remediation base widens the attested publication range to
+the original reviewed SHA. A publication attestation records custody of the
+new head. The subsequent closure attempt still needs an exact-head settled
+verdict, green required checks, primary-change preservation and the merge
+lease. Foreign heads use the ordinary exact-head review admission.
 
 HAMVALIDORPHAN-01 repairs automatic review requests that have already lost the
 hammer owner. Before refresh or reviewer admission, the watcher recognizes an

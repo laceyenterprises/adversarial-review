@@ -82,11 +82,11 @@ export async function main(argv = process.argv.slice(2), {
   }
   rootDir ??= primaryChangeRoot();
   const review = await readReviewImpl(repo, pr, reviewId);
-  const policy = loadPolicy({ rootDir });
+  const policy = loadPolicy({ rootDir, repo, prNumber: Number(pr) });
   if (!policy) throw Error('merge-policy-unavailable');
   const result = checkHammerEditPlan(review, plan, {
     planParseError, runReviewedHead: reviewedHead,
-    strictNonBlockingRemediation: policy.strictNonBlockingRemediation !== false,
+    strictNonBlockingRemediation: policy.strictNonBlockingRemediation === true,
   });
   if (result.action === 'defer') {
     const nonBlocking = parseReviewFindings(review.body).nonBlocking;

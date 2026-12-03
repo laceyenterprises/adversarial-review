@@ -158,14 +158,18 @@ test('REMEDBRANCH-01: clean operator retriggers still require branch resolution'
 
 test('REMEDBRANCH-01: comment-only findings still hold for remediation branch evidence', t => {
   const options = input(t);
+  mkdirSync(join(options.rootDir, 'domains'));
+  writeFileSync(join(options.rootDir, 'domains/code-pr-security.json'), JSON.stringify({
+    id: 'code-pr-security', mergeAuthority: { strictNonBlockingRemediation: true },
+  }));
   const { job } = createFollowUpJob({ ...options,
+    domainId: 'code-pr-security',
     reviewBody: cleanReviewBody.replace('## Non-blocking issues\n- None.', '## Non-blocking issues\n- **Retry edge**: Repair the retry.'),
     readPRHeadImpl: () => { throw new Error('branch unavailable'); } });
   assert.equal(job.branchResolution.reason, 'branch-unresolved');
   assert.equal(job.remediationPlan.currentRound, 0);
-  const decision = pickAdversarialGateStatus({ repo: job.repo, prNumber: job.prNumber,
-    reviewRow: { review_status: 'posted', pr_state: 'open' }, latestJob: job });
-  assert.equal(decision.reason, 'branch-unresolved');
+  assert.equal(claimNextFollowUpJob({ rootDir: options.rootDir, claimedAt: job.createdAt,
+    readPRHeadImpl: () => { throw new Error('branch remains unavailable'); } }), null);
 });
 
 test('REMEDBRANCH-01: a branchless legacy prompt gives the publisher PR identity without an empty branch flag', t => {

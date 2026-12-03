@@ -10,7 +10,7 @@ import { loadConfigCached } from './config-loader.mjs';
 import { loadDomainConfig } from './domain-config.mjs';
 import { resolveMergeAuthorityConfigFromDomain } from './domain-policy.mjs';
 import { join } from 'node:path';
-import { tenureReviewReason } from './pr-tenure.mjs';
+import { postFixReviewReason } from './pr-tenure.mjs';
 import { isRemediationRoundBudgetSpent } from './remediation-round-recovery.mjs';
 import { digestWorkerFinalMessage, summarizeWorkerFinalMessage } from './remediation-reply-paths.mjs';
 
@@ -69,8 +69,12 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
   const sourceHead = normalizeHead(job.revisionRef);
   const workerPublishedHead = Boolean(workerPushedHeadSha && head)
     && normalizeHead(workerPushedHeadSha) === head;
-  const tenureRange = job.remediationWorker?.originTenureId && workerPublishedHead
-    ? tenureReviewReason(job.revisionRef, head) : null;
+  const requiresFullReview = job.closureHandoff?.review === 'full'
+    && job.closureHandoff.reason !== 'final-fix-all';
+  const reviewRange = !workerPublishedHead || requiresFullReview || job.domainId === 'code-pr-security' ? null : job.remediationWorker?.originTenureId
+    ? postFixReviewReason(sourceHead, head)
+    : (job.finalRound !== 'comment-only'
+      && job.closureHandoff?.reason !== 'final-fix-all' ? postFixReviewReason(sourceHead, head) : null);
   let leases = snapshot?.observations?.leases;
   if (!leases) {
     try { leases = { closer: readAmaCloserLease(rootDir, { repo: job.repo, prNumber: job.prNumber, headSha: head }) }; }
@@ -109,9 +113,8 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
     && isRemediationRoundBudgetSpent(plan) && Boolean(sourceHead)
     && normalizeHead(handoff.headSha) === sourceHead && normalizeHead(review.headSha) === sourceHead
     && isSettledCommentOnlyReview(review);
-  const fullReviewRequired = Boolean(tenureRange) || (workerPublishedHead && head !== sourceHead
-    && ((handoff?.reason === 'conflict-primary-unproven' && handoff.review === 'full')
-      || (finalFixAll && !boundFinalFixAll)));
+  const fullReviewRequired = Boolean(reviewRange) || (workerPublishedHead && head !== sourceHead
+    && (requiresFullReview || (finalFixAll && !boundFinalFixAll)));
   // Publication moves custody only. The shared closer still consumes the
   // original findings and must validate the live head before any merge.
   const finalPush = final && !fullReviewRequired && workerPublishedHead
@@ -169,11 +172,11 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
       // evidence. An unreadable descendant stays unknown in the shared table.
     } });
   const decision = nextAction(derived);
-  return Object.freeze({ snapshot: derived, decision, ...(tenureRange ? { tenureReviewRange: tenureRange } : {}) });
+  return Object.freeze({ snapshot: derived, decision, ...(reviewRange ? { reviewRange } : {}) });
 }
 
 export function closeoutRereview(shared, reason = null) {
-  reason = shared.tenureReviewRange || reason;
+  reason = shared.reviewRange || reason;
   const decision = shared.decision;
   // Register durable admission intent before completing a non-final job. The
   // watcher, rather than the terminal queue record, observes CI settlement:

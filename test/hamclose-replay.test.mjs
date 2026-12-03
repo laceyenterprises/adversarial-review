@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { checkPrimaryChange } from '../src/ama/primary-change.mjs';
 import { createFollowUpJob, getFollowUpJobDir, listFollowUpJobsInDir } from '../src/follow-up-jobs.mjs';
-import { handoffFinalFixAll } from '../src/ama/final-fix-all.mjs';
 import { consumeFollowUpJobsUntilCapacity } from '../src/follow-up-remediation.mjs';
 import { acquireAmaCloserLease, updateAmaCloserLease, rekeyAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { amaCloserDispatchFilePath, maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
@@ -92,7 +91,7 @@ test('CEILINGOWNER-01 replay B: admission and next action assign a capped non-cl
   assert.equal(closure.closerAuthoredStale.currentHead, headSha);
 });
 
-test('LAC-2231: a proven final fix-all push transfers original findings to the exact-head closer', async t => {
+test('Legacy publish proof: a proven final fix-all push transfers original findings to the exact-head closer', async t => {
   const rootDir = root(t), prNumber = 81, headSha = 'c'.repeat(40), reviewedHead = 'a'.repeat(40);
   const at = '2026-11-20T22:50:00.000Z';
   const { job, jobPath } = createFollowUpJob({ rootDir, repo, prNumber, revisionRef: reviewedHead,
@@ -264,46 +263,6 @@ test('ceiling routing preserves generic failures and logs every admitted transit
   db.prepare("UPDATE reviewed_prs SET rereview_reason='system-review-ceiling-closure'").run();
   assert.equal(routeCappedReviewToClosure({ ...args, row: db.prepare('SELECT * FROM reviewed_prs').get() }), true);
   assert.equal(logs.length, 1); assert.equal(logs[0].priorStatus, 'failed');
-});
-
-for (const findings of [false, true]) test(`HAMCLOSE-04 handed-off review closes with findings=${findings} after any final fix-all`, async t => {
-  const rootDir = root(t), headSha = 'b'.repeat(40), prNumber = 30;
-  const identity = { rootDir, repo, prNumber, headSha };
-  acquireAmaCloserLease(identity);
-  updateAmaCloserLease({ ...identity, status: 'handed-to-review' }); // Legacy receipt fixture.
-  const store = { merged: false };
-  let hammers = 0;
-  const args = { ...identity, evidence: { headSha, hasHammerCommits: false }, store, findings,
-    row: { review_status: 'posted', reviewer_head_sha: headSha, reviewer: 'gemini', review_body: findings ? findingsBody : cleanBody },
-    handoffFinalFixAllImpl: params => handoffFinalFixAll({ ...params,
-      execFileImpl: async (_bin, args) => ({ stdout: JSON.stringify(args[0] === 'api' ? [[]] : {
-        state: 'OPEN', headRefOid: headSha, headRefName: 'fixture/remediation', baseRefName: 'main',
-        title: '[codex] HAMCLOSE replay', reviews: [], comments: [],
-      }) }) }),
-    closerImpl: async () => {
-      if (!acquireAmaCloserLease({ ...identity, fromReviewHandoff: true }).acquired)
-        return { dispatched: false, reason: 'lease-held' };
-      hammers++;
-      updateAmaCloserLease({ ...identity, status: 'dispatched', lrqId: 'synthetic-hammer' });
-      return { dispatched: true, workerClass: 'hammer' };
-    } };
-  await watcherTick(args);
-  assert.equal(store.merged, !findings, JSON.stringify(store));
-  if (findings) {
-    assert.equal(hammers, 0);
-    assert.equal(store.lastClosure.reason, 'final-fix-all-builder-remediation');
-    const [{ job, jobPath }] = listFollowUpJobsInDir(rootDir, 'pending');
-    assert.equal(job.closureHandoff.reason, 'final-fix-all');
-    writeFileSync(jobPath, JSON.stringify({ ...job, status: 'stopped', stoppedAt: new Date().toISOString() }));
-    const stoppedDir = getFollowUpJobDir(rootDir, 'stopped');
-    mkdirSync(stoppedDir, { recursive: true });
-    renameSync(jobPath, join(stoppedDir, `${job.jobId}.json`));
-    await watcherTick(args);
-    assert.equal(listFollowUpJobsInDir(rootDir, 'pending').length, 0);
-  }
-  assert.equal(hammers, findings ? 1 : 0, JSON.stringify(store));
-  await watcherTick(args);
-  assert.equal(hammers, findings ? 1 : 0);
 });
 
 for (const guard of ['settled', 'unproven']) test(`HAMCLOSE-04 ${guard} comment-only guard admits only the lease-owned attempt`, t => {

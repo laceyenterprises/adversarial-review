@@ -399,7 +399,7 @@ function presentHardStopLabels(reviewState, prMetadata, recoveryEvidence, advers
  * `NEUTRAL`, `SKIPPED` accept set and its self-gate exclusion of the
  * adversarial-review pipeline's own status context.
  *
- * FAIL-CLOSED (LAC-1559): that classifier maps an explicit EMPTY rollup to
+ * FAIL-CLOSED (EMPTY-CHECKS): that classifier maps an explicit EMPTY rollup to
  * `null` (unknown), or `PENDING` when explicit required contexts are configured,
  * so this eligibility gate reads NOT green on a repo with no external CI — and
  * on a rollup fetched before GitHub registered the head's checks. This now
@@ -408,7 +408,7 @@ function presentHardStopLabels(reviewState, prMetadata, recoveryEvidence, advers
  * actual merge decision. A zero-external-check PR accrues `ci-not-green` here
  * rather than auto-closing; the daemon clean-park path emits an operator-visible
  * "manual close required" signal so a genuinely no-CI clean PR is observable
- * rather than silently held (LAC-1559 Fix 2). The merge-time
+ * rather than silently held (EMPTY-CHECKS Fix 2). The merge-time
  * `--match-head-commit <reviewedSha>` pin remains the head-move backstop.
  *
  * @param {PrMetadata} prMetadata
@@ -422,7 +422,7 @@ function classifyCiGreen(prMetadata, env) {
   );
   return {
     // `null` is unknown/fail-closed here: the classifier returns it for
-    // missing, malformed, AND (since LAC-1559) explicit-empty rollups, so a
+    // missing, malformed, AND (since EMPTY-CHECKS) explicit-empty rollups, so a
     // PR with zero external checks reads NOT green.
     green: conclusion === 'SUCCESS',
     conclusion,
@@ -1038,7 +1038,7 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
   const blockingFindings = currencyRefused ? { known: false, count: 0 } : classifyBlockingFindings(reviewState);
   if (currencyRefused) reasons.push('review-currency-unproven');
   const nonBlockingFindings = classifyNonBlockingFindings(reviewState);
-  const strictNonBlockingRemediation = cfg?.strictNonBlockingRemediation !== false;
+  const strictNonBlockingRemediation = cfg?.strictNonBlockingRemediation === true;
   const terminalReviewProof = options?.terminalReviewProof
     || options?.hamTerminalRemediationGroundTruth?.terminalReviewProof || null;
   if (terminalReviewProof?.ok === false) reasons.push(terminalReviewProof.reason);

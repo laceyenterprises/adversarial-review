@@ -207,7 +207,7 @@ export function closureOwnerShadowEvidence(input = {}, { subjectKey = null, cand
         ...(Array.isArray(checksRollup) ? { rollup: checksRollup } : {}) },
     policy: { ...(cfg?.mergeDisabledForRepository === true ? { mergeDisabledForRepository: true } : {}),
       strictMode: input.strictMode !== false,
-      strictNonBlockingRemediation: input.strictNonBlockingRemediation ?? (input.strictMode !== false),
+      strictNonBlockingRemediation: input.strictNonBlockingRemediation === true,
       ...(input.operatorLogins ? { operatorLogins: input.operatorLogins } : {}),
       ...(input.operatorLabelActorEnforcement ? { operatorLabelActorEnforcement: input.operatorLabelActorEnforcement } : {}),
       exhaustedBuilderHead,
@@ -240,7 +240,7 @@ export function closureOwnerShadowEvidence(input = {}, { subjectKey = null, cand
   const readLaunches = launchOwner && rootDir
     ? launchReferenceRead(rootDir, launchOwner, cap) : null;
   const primaryChangeInput = input.primaryChange ? { evidence: input.primaryChange, head,
-    strictNonBlockingRemediation: input.strictNonBlockingRemediation !== false } : null;
+    strictNonBlockingRemediation: input.strictNonBlockingRemediation === true } : null;
   return { subjectKey, head, observedAt, anchors, observations, readLaunches, primaryChangeInput };
 }
 

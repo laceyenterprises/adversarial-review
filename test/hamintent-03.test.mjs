@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadEffectiveMergeAuthorityConfig } from '../src/ama/effective-policy.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import { composeCloserPrompt } from '../src/ama/dispatch-closer.mjs';
 import { checkPrimaryChange, fetchPrimaryChange as fetchPrimaryChangeWithCost } from '../src/ama/primary-change.mjs';
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
@@ -127,7 +128,7 @@ test('rendered hammer merge gate and ama-check agree on non-blocking HAM citatio
   const root = fileURLToPath(new URL('../', import.meta.url));
   const evidence = await collect();
   const commit = evidence.reversalAuthorizations[0].commit;
-  const rollup = { headSha: head, headRefOid: head, state: 'OPEN', isDraft: false,
+  const rollup = { number: 1, headSha: head, headRefOid: head, state: 'OPEN', isDraft: false,
     mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', labels: [],
     statusCheckRollup: [{ name: 'test', conclusion: 'SUCCESS' }] };
   const comparison = { status: 'ahead', merge_base_commit: { sha: base }, files: [file] };
@@ -169,12 +170,18 @@ test('rendered hammer merge gate and ama-check agree on non-blocking HAM citatio
           'export async function execGhWithRetry({ args }) {' +
           'if (args[0] !== "api" || !(args[1] in responses)) throw new Error("Unexpected API: " + args);' +
           'return { stdout: JSON.stringify(responses[args[1]]) }; }';
+      } else if (url.endsWith('/better-sqlite3/lib/index.js')) {
+        // Load the real driver through require so the fixture loader preserves its CommonJS export.
+        source = 'import { createRequire } from "node:module";' +
+          'import { fileURLToPath } from "node:url";' +
+          'export default createRequire(import.meta.url)(fileURLToPath(import.meta.url));';
       }
       return source === undefined ? nextLoad(url, context) : { format: 'module', source, shortCircuit: true };
     }
   `);
   writeFileSync(join(directory, 'gh'), '#!/bin/sh\necho offline-fixture-gh >&2\nexit 1\n', { mode: 0o755 });
-  const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, HAM_RUN_DIR: directory, HAM_ROOT_DIR: root, HAM_REPO: 'fixture/repo', HAM_PR_NUMBER: '1',
+  const inheritedEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('HAM_')));
+  const env = { ...inheritedEnv, PATH: `${directory}:${process.env.PATH}`, HAM_RUN_DIR: directory, HAM_ROOT_DIR: root, HAM_REPO: 'fixture/repo', HAM_PR_NUMBER: '1',
     HAM_PR_URL: 'https://github.com/fixture/repo/pull/1',
     HAM_REVIEWED_SHA: author, HAM_TARGET_REMEDIATION_SHA: head, HAM_MERGE_METHOD: 'squash',
     HAM_HQ_ROOT: directory, HAM_REVIEWER: 'claude', HAM_RISK_CLASS: 'low',
@@ -196,19 +203,27 @@ test('rendered hammer merge gate and ama-check agree on non-blocking HAM citatio
     }] }), '--protection', json('protection', {}), '--timeline', json('timeline', []),
     '--primary-change', json('primary-change', evidence), '--reviewed-sha', head,
     '--reviewer', 'claude', '--risk-class', 'low', '--repo', 'fixture/repo', '--root-dir', directory];
-  for (const policy of [true, false, undefined]) {
-    const config = join(directory, 'global.yaml');
-    writeFileSync(config, `version: 1\nroles:\n  adversarial:\n    merge_authority:\n      enabled: true\n` +
-      (policy === undefined ? '' : `      strict_non_blocking_remediation: ${policy}\n`) +
-      '      eligibility:\n        risk_classes: [low]\n      branch_protection:\n        required: false\n');
+  const config = join(directory, 'global.yaml');
+  writeFileSync(config, 'version: 1\nroles:\n  adversarial:\n    merge_authority:\n      enabled: true\n' +
+    '      eligibility:\n        risk_classes: [low]\n      branch_protection:\n        required: false\n');
+  mkdirSync(join(directory, 'domains'));
+  const db = openReviewStateDb(directory);
+  ensureReviewStateSchema(db);
+  db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,revision_ref,domain_id)
+    VALUES ('fixture/repo',1,?,'codex','open',?,'code-pr')`).run('2026-10-04T12:00:00Z', author);
+  db.close();
+  for (const policy of [undefined, false, true]) {
+    writeFileSync(join(directory, 'domains/code-pr.json'), JSON.stringify({
+      mergeAuthority: { strictNonBlockingRemediation: policy },
+    }));
     const options = { env: { ...env, AGENT_OS_CONFIG_PATH: config } };
     const closure = JSON.parse(run(cliArgs, options));
     const merge = JSON.parse(run(['--experimental-loader', loader, '--input-type=module'], { ...options, input: gate.replaceAll(`rootDir: '${root}'`, `rootDir: '${directory}'`) }));
-    const expected = policy !== false;
+    const expected = policy === true;
     assert.equal(closure.eligible, expected, JSON.stringify(closure));
     assert.equal(merge.ok, closure.eligible, JSON.stringify(merge));
     assert.equal(closure.trace.primaryChange.ok, expected);
-    assert.deepEqual(merge.reasons, expected ? [] : ['primary-change-reverted']);
+    assert.deepEqual(merge.reasons, expected ? [] : ['primary-change-reverted'], JSON.stringify(merge));
   }
   // Blocking cost mode must defer pending CI without inventing cost evidence.
   // Once green, the real collector must still refuse unreadable cost evidence.
@@ -317,7 +332,7 @@ test('cross-family reviews stack only on the same head and supersede older-head 
   assert.equal(await isCurrentAuthoritativeFamilyReview(cited, [...reviews, { ...newer, user: { login: 'author' } }], head, compare), true);
 });
 
-test('effective merge policy uses module path, domain override and operator precedence', (t) => {
+test('effective findings policy uses the configured domain even with a global override', (t) => {
   const rootDir = mkdtempSync(join(tmpdir(), 'ham-policy-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   mkdirSync(join(rootDir, 'domains'));
@@ -330,7 +345,7 @@ test('effective merge policy uses module path, domain override and operator prec
       assert.deepEqual(modulePaths, [join(rootDir, 'config.yaml')]);
       return { sources: { [key]: source }, getMergeAuthorityConfig: () => ({ strictNonBlockingRemediation: true }) };
     } });
-    assert.equal(cfg.strictNonBlockingRemediation, source.startsWith('env:'));
+    assert.equal(cfg.strictNonBlockingRemediation, false);
   }
 });
 test('hammer prompt renders both effective strict policy values', () => {

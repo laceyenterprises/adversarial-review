@@ -21,7 +21,6 @@ import { continueDeferredSourceCustody, deferredSourceNeedsOperator, findDeferre
   readDeferredSourceHold, readDeferredSourceRedrive, reserveDeferredSourceRedrive,
   retainDeferredControllerCleanup, startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
 import { deferredDecisionFiles } from '../src/ama/deferred-source-decision.mjs';
-import { requestCloserSuccessor, settleCloserSuccessor } from '../src/ama/closer-successor.mjs';
 import { CloserCorrectionRequired, recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 import { updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { proveConflictPrimary } from '../src/ama/conflict-primary.mjs';
@@ -861,14 +860,6 @@ test('a canonical validation deferral stops same-head dispatch and asks for one 
   assert.equal(decisions.length, 1);
   assert.match(decisions[0].message, /cleanup unconfirmed/);
 
-  requestCloserSuccessor({ rootDir: root, ...identity, headSha: HEAD, source: 'fixture-pending-before-timeout' });
-  let handoffCalls = 0;
-  const successor = await settleCloserSuccessor({ rootDir: root, hqRoot: env.HAM_HQ_ROOT,
-    ...identity, headSha: HEAD, now: minutes(241), handoffImpl: () => { handoffCalls++; },
-    observeWaitImpl: args => observeClosureWait({ ...args, pageImpl: deps.deliverAlertImpl }) });
-  assert.equal(successor.status, 'canonical-validation-operator-decision');
-  assert.equal(handoffCalls, 0, 'orchestration cannot enroll an already-pending successor');
-  assert.equal(state.alerts.length, decisions.length, 'the two routes share the same decision notice');
 });
 
 test('a validation deferral after publication schedules the live head and refunds the source launch', async t => {

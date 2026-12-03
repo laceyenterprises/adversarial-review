@@ -21,7 +21,7 @@ const green = { name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS', starte
 const pr = { number: 7, title: 'Synthetic change', state: 'OPEN', headRefOid: head, baseRefOid: previous,
   mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', labels: [], statusCheckRollup: [green],
   createdAt: '2026-01-01T12:00:00Z', updatedAt: '2026-01-02T11:55:00Z' };
-const policy = { autonomousMergeExecutionEnabled: true, strictMode: true };
+const policy = { autonomousMergeExecutionEnabled: true, strictMode: true, strictNonBlockingRemediation: true };
 const observations = { leases: { closer: null }, launches: { closer: null },
   remediation: { roundsLeft: false } };
 const row = changes => buildPrBlocker({ repo, pr: structuredClone(pr), review, observations, policy, now, ...changes });

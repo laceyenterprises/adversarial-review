@@ -26,45 +26,21 @@ Offline controller and closer fixtures cover a failure reproduced on the exact
 target branch during normal validation and custody redrive, five-minute
 parked probes, reuse of persisted release evidence, the two-refund cap, and
 one escalation after 25 hours across repeated stops on the same head, including
-delivery retry after a failed handoff. The successor sweep uses its own deadline
-when only the audit exists and shares the main-wait page when a persisted hold
-reaches its deadline.
-Offline successor and closer fixtures verify deadline and cap escalation for
-repairable stops and continued deadline escalation when repair custody is
-unreadable. The repair reservation fixture verifies one extra worker per
+delivery retry after a failed handoff. The repair reservation fixture verifies one extra worker per
 head, a durable five-minute backoff for repairable stops, and cap exhaustion
 precedence over missing project scope. Repair reconciliation fixtures cover a
 failure-specific page on retirement, continued review admission after delivery
 failure, and daemon retry of an alert queued without routing.
 
-### Task-constrained final fix-all
+### Post-fix review and advisory findings
 
-A final fix-all advisory may be fixed or covered by task-constraint pushback.
-The latter requires an exact quotation from the delivered task-brief excerpt in
-the retained worker prompt. Missing prompt evidence, no brief or an invented
-quotation leaves advisory coverage incomplete. This checks delivery and literal
-quotation; the worker still explains the semantic conflict. Native publication
-and exact-head custody remain required, including for pushback-only replies.
-Offline `test/remediation-rebase-prompt.test.mjs` fixtures verify these cases and
-the `no-proven-push` result without publication. Existing deployment observation
-steps and smoke commands remain unchanged.
-
-### Advisory findings before inline merge
-
-In `code-pr` and `research-finding`, pending advisory-only jobs settle using
-the existing no-remediation stop. The daemon queues findings from the exact
-reviewed head before the merge command. The batch consumer can claim those
-findings after the source PR is confirmed merged. `code-pr-security` keeps
-advisory remediation. The offline daemon and follow-up fixtures verify these
-routes and the backlog row at the merge command. Missing database, PR identity or
-domain row retains strict remediation; an existing legacy row with a null domain
-uses `code-pr`. Domain reads allow up to one second for SQLite contention.
-Explicit caller findings policy takes precedence over domain lookup. Stale heads
-retain strict domain findings requirements, and a docs fast path without an
-exact-head review skips advisory capture. Advisory-only deferred merges require
-real green CI. Existing lifecycle values and smoke commands are unchanged.
-The handoff smoke and strict hammer-prompt examples use isolated strict domain
-fixtures so production advisory deferral cannot change their promised route.
+The offline fixtures verify that a settled advisory-only code PR skips
+remediation and that the daemon captures findings before exact-head merge.
+The findings batch selects earlier reviewed heads after the source merges.
+The delta fixture compares two commit trees after rebase and binds the
+review request to the published head. The security domain explicitly requires
+advisory remediation. Existing handoff smoke continues to exercise closure,
+publication barriers, review claims and terminal recovery.
 
 Offline advisory CI recovery fixtures exercise a native fixture repair directly
 on the reviewed head with failed CI and after its ordered replay onto the live
@@ -76,6 +52,7 @@ blockers and an explicit operator receipt.
 The exact repair retains closer custody through the existing pending-CI
 observer and closer gates. An operator review request retains admission
 priority.
+
 
 ### Native remediation publication custody
 
@@ -139,6 +116,11 @@ fixtures cover paused conflict continuation, clean publication and refusal
 of an unconfigured author. The native primary-change reader uses authenticated
 Hammer publication and exact replay evidence to recover the launch boundary
 when needed. The same preservation, reversal and exact-head CI gates apply.
+For Hammer publications that change the patch, verify that the pushed-head
+attestation and lease release precede the independent exact-head review request.
+If the earlier and published heads have different merge bases, verify that
+review uses the full PR diff. For a verified equivalent replay, verify that
+Hammer retains closure and revalidates the produced head before merge.
 
 Public replay cleanup preserves existing lifecycle states and merge authority.
 The replay deadline is capped by remaining rebase/CI time; a local replay timeout
@@ -347,6 +329,14 @@ controller drain and exact-head CI evidence reuse. The bootstrap test in
 [closure runbook](RUNBOOK-ama-closure.md) describes optional runtime pre-installation.
 Lifecycle states, merge gates and deployed smoke commands are unchanged.
 
+An authenticated Hammer publication can reach the watcher before the handoff
+receipt. The watcher checks for a nonempty single-parent commit on the reviewed
+head and confirms the prior lease is inactive before requesting a post-fix
+review. It reports review custody only when the request succeeds or an open
+exact-head review row already owns it. Equivalent replay and ambiguous custody
+retain their ordinary closure checks. Existing states and transition edges
+remain in the same graph.
+
 Merge-ready exact heads with durable identity absence retain page ownership
 under `daemon-identity-absent-parked` and record one stable park observation per
 pass. Unverified exact-head attestations retain the fail-closed hammer handoff.
@@ -446,15 +436,7 @@ start times and a natural failed closer getting its next closer or queued
 re-review within one pass without a retry-directory collision. Existing lifecycle
 states and automated smoke commands are unchanged.
 
-Consecutive nonblocking-cap refusals remain `stopped/max-rounds-reached` and
-carry an actionable `finalCapResult` for operator canonical rescue. The result
-records the nullable job revision at stop time and finding accounting and
-explicitly says no successor was dispatched. Requeue, infrastructure release,
-admission and later stops clear old evidence. Consume emits the structured
-`remediation.final_cap_operator_action_required` warning for the refused claim. Offline coverage is in
-`test/finalcaphandoff-01.test.mjs`; after deployment, passively inspect the next
-natural cap refusal for that result. Live rescue and loaded revision proof
-remain operator work. See [the queue contract](data-model/follow-up-jobs.md).
+An exhausted remediation round uses the existing cap stop and closure routing.
 
 The follow-up daemon repairs missing or unrecognized code-PR builder tags from
 agreeing recorded PR authorship before remediator selection, and persists
@@ -1154,17 +1136,6 @@ Custody ingestion requires an existing,
 owner-matched app store and does not advance queue merge eligibility currency.
 GSR receipts distinguish absent stores, accepted drains and released holds;
 token mismatches exit nonzero without changing the hold.
-Final-round exact-head Comment-only reviews with non-blocking or demoted
-findings receive one durable builder fix-all round before findings closure.
-The closer takes a proven fix-all publication and validates its exact head
-against the original findings, source preservation and required checks before
-eligible merge. Pending fix-all work retains ownership through admission delays;
-conflict and CI-only repair keep their hammer routes. A fix-all primary-line
-reversal requires worker-generated finding citations, a durable job bound to
-the reviewed head, and exact-commit produced attestation matching its owner
-launch/class. A later clean review cannot supply that authorization. See the
-[closure runbook](RUNBOOK-ama-closure.md#final-findings-remediation-through-the-builder-laneauto-01)
-for the state contract and SRE's natural-traffic acceptance procedure.
 MLR-13 adds launch custody observations with an explicit freshness bound and
 original source identity. These events grant no closure authority. The queue
 executor joins GSR through an original-token maintenance hold that fences
@@ -2482,24 +2453,6 @@ stateDiagram-v2
     s10 --> [*]
     s11 --> [*]
     s12 --> [*]
-```
-
-### closer-successor
-
-Head-scoped exhausted closer and pre-claim-cap successor custody; never merge authority. Legacy `ownerless-closer-no-merge` receipts follow the `needs-closer` transitions. Retirement overlays the status via `retiredAt`: terminal PRs and moved heads retire, retired receipts prune after seven days, and fresh admission to a returned head can clear retirement for non-enrolled receipts.
-
-```mermaid
-stateDiagram-v2
-    state "successor-pending" as s0
-    state "successor-enrolled" as s1
-    state "needs-closer" as s2
-    [*] --> s0: closer-successor.01 exhausted no-merge or pre-claim cap atomically enrolls head
-    s0 --> s1: closer-successor.02 existing final-fix-all confirms one remediation job
-    s0 --> s2: closer-successor.03 disabled, refused or failed handoff records recovery custody and alerts
-    s2 --> s1: closer-successor.04 later closure pass enrolls one successor when admission permits
-    s0 --> s0: closer-successor.05 watcher deadline sweep confirms the same open head without live closer, hammer fallback or prior escalation and pages once at the applicable successor or persisted target-branch deadline
-    s2 --> s2: closer-successor.06 watcher deadline sweep confirms the same open head without live closer, hammer fallback or prior escalation and pages once at the applicable successor or persisted target-branch deadline
-    s1 --> [*]
 ```
 
 <!-- smv:diagrams:end -->

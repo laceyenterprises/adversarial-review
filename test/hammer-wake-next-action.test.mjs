@@ -26,7 +26,7 @@ function pair(observations = {}, observedAt = AT) {
       pr: { headSha: HEAD, state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' },
       checks: { conclusion: 'SUCCESS' }, reviews: clean, remediation: { roundsLeft: false },
       leases: { closer: null }, launches: { closer: null }, controls: {}, progress: {},
-      policy: { strictMode: true, autonomousMergeExecutionEnabled: true }, ...observations } });
+      policy: { strictMode: true, strictNonBlockingRemediation: true, autonomousMergeExecutionEnabled: true }, ...observations } });
   return { snapshot, decision: nextAction(snapshot) };
 }
 

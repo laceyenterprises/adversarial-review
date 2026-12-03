@@ -154,7 +154,7 @@ export function completeWorkerPublishedHead({
           const outcome = requestReviewRereviewImpl({ rootDir, repo: job.repo, prNumber: job.prNumber,
             explicitReviewRequest: remediationReviewRequest(job.jobId, round.round),
             requestedAt: completedAt, reason: reReview.reason, targetRevisionRef: headSha,
-            ...(shared.tenureReviewRange ? { preserveBudgets: true } : {}) });
+            ...(shared.reviewRange ? { preserveBudgets: true } : {}) });
           if (!outcome?.triggered && outcome?.status !== 'already-pending') shared = refusedCloseout(shared, outcome);
           reReview = { ...buildRereviewResult({ requested: true, reason: reReview.reason,
             outcome: { ...outcome, requestedAt: completedAt } }), nextAction: shared.decision };

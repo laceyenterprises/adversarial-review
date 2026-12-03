@@ -1024,7 +1024,9 @@ function closerResumeFixture(scenario, { reviewedHead = HEAD, liveHead = 'H1', r
     args.candidate.mergeable = 'CONFLICTING';
     args.candidate.mergeStateStatus = 'DIRTY';
   }
-  args.loadConfigImpl = () => ({ getMergeAuthorityConfig: () => ({ enabled: true, branchProtection: { required: false } }) });
+  args.loadConfigImpl = () => ({ getMergeAuthorityConfig: () => ({
+    enabled: true, strictNonBlockingRemediation: true, branchProtection: { required: false },
+  }) });
   return { args, wakes, payloads, liveHeads };
 }
 
@@ -1035,8 +1037,9 @@ test('LEASEDEFER-01 HAM rebase resolves exact-head certification without a chain
     suppressed: headSha === 'H1', reason: headSha === 'H1' ? 'closer-commit-trailer' : 'worker' });
   let evidenceReads = 0;
   args.resolveHamTerminalRemediationEvidenceImpl = async () => { evidenceReads++; return null; };
-  await maybeDispatchAmaClosureFor(args);
+  const result = await maybeDispatchAmaClosureFor(args);
   assert.equal(evidenceReads, 1);
+  assert.equal(payloads.length, 1, JSON.stringify(result));
   assert.equal(payloads[0].dispatchContext.allowStaleReviewHeadHammerResume, true);
 });
 

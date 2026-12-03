@@ -72,8 +72,10 @@ export async function proveCloserAuthoredStaleHead({
   }
   // Complete supplied rollups retain authorship even when chain proof is capped.
   // The pagination sentinel has no comments from which to establish identity.
-  const read = Array.isArray(comments) ? { ...base, currentHeadHammerAttested: comments.some(comment =>
-    sha(hammerProvenanceEdge(comment)?.head).toLowerCase() === current.toLowerCase()) } : base;
+  const currentEdges = Array.isArray(comments) ? comments.map(hammerProvenanceEdge)
+    .filter(edge => sha(edge?.head).toLowerCase() === current.toLowerCase()) : null;
+  const read = currentEdges ? { ...base, currentHeadHammerAttested: currentEdges.length > 0,
+    currentHeadHammerPublicationOnly: currentEdges.length > 0 && !currentEdges.some(edge => edge.validated) } : base;
   if (hammerProvenanceCommentsCapped(comments, options.repoPath, options.prNumber)) {
     return { ...read, reason: HAMMER_COMMENTS_CAPPED };
   }

@@ -592,11 +592,11 @@ test('watcher suppresses completed auto-refresh rereviews at the budget without 
   }
 });
 
-test('watcher keys the completed-rereview budget per head so a moved head re-arms review (LAC-1559)', () => {
+test('watcher keys the completed-rereview budget per head so a moved head re-arms review', () => {
   // Regression for the live stall: a PR whose rereview budget was consumed on
   // one head stayed `posted` on a stale head after the head moved, because the
   // per-PR rereview count stayed at/over budget and the auto-refresh was
-  // budget-suppressed — so close refused `stale-review-head` forever. LAC-1559
+  // budget-suppressed — so close refused `stale-review-head` forever.
   // keys the counter per (repo, pr, head): the new head reads 0 completed
   // rounds and re-arms review, while the old head stays bounded.
   const rootDir = makeTempRoot();
@@ -967,7 +967,7 @@ test('watcher reports same-head suppression once the current head has been revie
 });
 
 test('watcher reports same-head suppression before standalone rereview budget exhaustion', () => {
-  // LAC-1559: the injected `countCompletedReviewerRereviewRoundsImpl` now
+  // the injected `countCompletedReviewerRereviewRoundsImpl` now
   // reports the CURRENT head's completed rereviews (the resolver passes
   // `currentHeadSha` to the real counter's per-head filter). An at/over-budget
   // per-head count stays suppressed. A genuinely-new head instead reads 0 and
@@ -1702,6 +1702,7 @@ test('MSM-04: exhausted stale posted review uses stable dispatch key with proved
           enabled: true,
           workerClass: 'hammer',
           autoHammerOnEligibilityMiss: true,
+          strictNonBlockingRemediation: true,
           mergeMethod: 'squash',
           eligibility: { riskClasses: ['medium'] },
           branchProtection: {},

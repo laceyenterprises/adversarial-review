@@ -1,13 +1,15 @@
 import './helpers/rate-limit-state-isolation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fetchPostFixReviewDiff } from '../src/reviewer-repo-checkout.mjs';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadConfig } from '../src/config-loader.mjs';
 import { loadRoleConfig } from '../src/role-config.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readPrTenure, tenureReviewReason, tenureReviewRange, tenureReviewerAllowed,
-  tenureHeadNeedsReview, queueTenureReview, readTenureReviewRange } from '../src/pr-tenure.mjs';
+  tenureHeadNeedsReview, postFixReviewReason, queueTenureReview, readTenureReviewRange } from '../src/pr-tenure.mjs';
 import { openReviewStateDb, ensureReviewStateSchema, requestReviewRereview } from '../src/review-state.mjs';
 import { dispatchRemediationViaHq } from '../src/follow-up-remediation.mjs';
 import { getHeadCloserCommitSuppression } from '../src/head-closer-commit-suppression.mjs';
@@ -304,7 +306,7 @@ test('final remediation queues independent review through the existing full-revi
   assert.equal(bound.decision.action, 'review');
   assert.equal(bound.decision.head, headSha);
   assert.equal(reReview.requested, true);
-  assert.equal(reReview.reason, tenureReviewReason(previousHead, headSha));
+  assert.equal(reReview.reason, postFixReviewReason(previousHead, headSha));
   assert.equal(reReview.suppressed, undefined);
   const unbound = decide({ ...job, remediationWorker: {} });
   assert.equal(unbound.decision.action, 'hammer');
@@ -344,11 +346,58 @@ test('closer class remains separate; rendered controller inputs and in-lease ref
   assert.equal(tenureReviewRange(tenureReviewReason(previousHead, headSha), otherHead), null);
 });
 
-test('strict_mode still rejects non-blocking findings and unknown classifications', () => {
+test('the domain policy controls non-blocking findings', () => {
   const review = { blockingFindingState: 'known', blockingFindingCount: 0,
     nonBlockingFindingState: 'known', nonBlockingFindingCount: 1 };
-  assert.equal(isDaemonMergeReviewAllowed(review), false);
+  assert.equal(isDaemonMergeReviewAllowed(review, { strictNonBlockingRemediation: true }), false);
+  assert.equal(isDaemonMergeReviewAllowed(review, { strictMode: true }), true);
   assert.equal(isDaemonMergeReviewAllowed(review, { strictMode: false }), true);
   assert.equal(isDaemonMergeReviewAllowed({ ...review, blockingFindingCount: 1 }, { strictMode: false }), false);
   assert.equal(isDaemonMergeReviewAllowed({ ...review, nonBlockingFindingState: 'unknown' }, { strictMode: false }), false);
+});
+
+
+test('ordinary remediation publishes one delta review on the new head', t => {
+  const rootDir = root(t);
+  const job = { repo, prNumber: 7, revisionRef: previousHead, status: 'in_progress',
+    reviewBody: '## Blocking issues\n- None.\n## Non-blocking issues\n- None.\n## Verdict\nComment only',
+    remediationPlan: { currentRound: 2, maxRounds: 2 } };
+  const snapshot = deriveNextActionSnapshot({ subjectKey: repo, head: headSha, observedAt: at,
+    observations: { policy: { autonomousMergeExecutionEnabled: true }, leases: { closer: null }, launches: { closer: null } } });
+  const closeout = remediationCloseout({ rootDir, job, snapshot, completedAt: at,
+    headSha, workerPushedHeadSha: headSha, ciGate: { state: 'green', headSha } });
+  assert.equal(closeout.decision.action, 'review');
+  const review = closeoutRereview(closeout);
+  assert.equal(review.requested, true);
+  assert.equal(review.reason, postFixReviewReason(previousHead, headSha));
+  assert.deepEqual(tenureReviewRange(review.reason, headSha), { previousHead, headSha, delta: true });
+  assert.equal(tenureReviewRange(review.reason, otherHead), null);
+});
+
+test('post-fix review rejects a moved merge base and accepts an unchanged base', async t => {
+  const checkoutDir = root(t);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'core.hooksPath=/dev/null', ...args], { cwd: checkoutDir, env, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('commit', '--allow-empty', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  writeFileSync(join(checkoutDir, 'feature.txt'), 'already-reviewed\nneeds-fix\n');
+  git('add', 'feature.txt');
+  git('commit', '-qm', 'reviewed implementation');
+  const reviewed = git('rev-parse', 'HEAD');
+  git('checkout', '-q', '--detach', base);
+  git('commit', '--allow-empty', '-qm', 'upstream moved');
+  const newBase = git('rev-parse', 'HEAD');
+  writeFileSync(join(checkoutDir, 'feature.txt'), 'already-reviewed\nrepaired\n');
+  git('add', 'feature.txt');
+  git('commit', '-qm', 'replayed implementation and fix');
+  const published = git('rev-parse', 'HEAD');
+  const range = { checkoutDir, previousHead: reviewed, headSha: published };
+  await assert.rejects(fetchPostFixReviewDiff({ ...range, baseSha: newBase }), /base changed between heads/);
+  const delta = await fetchPostFixReviewDiff({ ...range, baseSha: base });
+  assert.match(delta, /^-needs-fix$/m);
+  assert.match(delta, /^\+repaired$/m);
+  assert.doesNotMatch(delta, /^\+already-reviewed$/m);
 });

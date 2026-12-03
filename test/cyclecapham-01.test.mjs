@@ -4,7 +4,7 @@ import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs'
 // final decision, not to the operator. Operator decisions, 2026-10-10:
 //   "Hammers judgement is final"
 //   "they were mine" (the day's hand merges, including agent-os PR 7956)
-// agent-os PR 7956 (LAC-1928) hit the cap after 5 review-then-remediate cycles,
+// agent-os PR 7956 hit the cap after 5 review-then-remediate cycles,
 // was labelled `reviewer-cycle-cap-reached` with "operator attention required",
 // and sat ~10h at CHANGES_REQUESTED (last verdict 04:35Z) until a 14:51Z hand
 // merge.
@@ -594,7 +594,7 @@ for (const decision of ['absent', 'wrong-head', 'untrusted', 'unreadable']) {
   });
 }
 
-test('exhausted no-merge hands off even outside the review-cycle cap route', async (t) => {
+test('exhausted no-merge keeps a bounded Hammer retry outside the review-cycle cap route', async (t) => {
   _resetHammerRetryCapAlertDebounceForTests();
   const rootDir = tempRoot(t, 'cyclecapham-no-merge-scope-');
   await seedFinishedCapHammer(rootDir);
@@ -602,16 +602,15 @@ test('exhausted no-merge hands off even outside the review-cycle cap route', asy
   const args = closerArgs(rootDir, { reviewCycleCapReached: false, dispatchedAt: '2026-10-10T05:05:00Z' });
   const result = await maybeDispatchAmaCloser({
     ...args,
-    // A self-certified stale head still needs successor custody.
+    // The legacy audit can report a no-merge outside the capped route.
     dispatchContext: { ...args.dispatchContext, allowStaleReviewHeadHammerResume: true,
-      settledReview: { reviewBody: '## Blocking issues\n- None.\n## Non-blocking issues\n- [P2] Preserve the original error.\n## Verdict\nComment only' } },
+      settledReview: { reviewBody: '## Blocking issues\n- [P1] Preserve the original error.\n- [P1] Preserve output.\n## Non-blocking issues\n- None.\n## Verdict\nRequest changes' } },
     ...deps,
   });
-  assert.equal(result.dispatched, false, JSON.stringify(result));
-  assert.equal(result.reason, 'needs-closer');
-  assert.equal(result.successor.headSha, REMEDIATED_HEAD);
-  assert.match(result.successor.reviewBody, /Preserve the original error/);
-  assert.equal(deps.launches.length, 0);
+  assert.equal(result.dispatched, true, JSON.stringify(result));
+  assert.equal(result.workerClass, 'hammer');
+  assert.equal(result.launchRequestId, LRQ_SECOND);
+  assert.equal(deps.launches.length, 1);
   assert.deepEqual(deps.statusProbes, [LRQ_FIRST]);
 });
 

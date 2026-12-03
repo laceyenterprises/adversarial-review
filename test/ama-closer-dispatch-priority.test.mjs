@@ -130,6 +130,7 @@ function baseArgs(rootDir, overrides = {}) {
     cfg: {
       enabled: true,
       workerClass: 'hammer',
+      strictNonBlockingRemediation: true,
       mergeMethod: 'squash',
       eligibility: { riskClasses: ['low'], highRiskRequiresTwoKey: false },
       branchProtection: { required: true },
@@ -2899,10 +2900,7 @@ for (const scenario of ['audit', 'no audit', 'auto-merge armed', 'expired auto-m
     if (strictFindings) {
       Object.assign(input.reviewState, { headSha: HEAD.toUpperCase(), verdict: 'comment-only',
         blockingFindingCount: 0, nonBlockingFindingCount: 1 });
-      input.settleCloserSuccessorImpl = async ({ allowHammerFallback }) => {
-        assert.equal(allowHammerFallback, true, 'the reviewed and current full SHA differ only in case');
-        return { action: 'fallback' };
-      };
+      input.cfg.strictNonBlockingRemediation = true;
     }
     let result = await maybeDispatchAmaCloser(input);
     if (scenario.endsWith('fallback')) {
@@ -2912,12 +2910,6 @@ for (const scenario of ['audit', 'no audit', 'auto-merge armed', 'expired auto-m
     }
     if (scenario.startsWith('expired auto-merge')) {
       assert.equal(events.filter(event => event.event === 'ama_closer.auto_merge_hold_released').length, 1);
-    }
-    if (scenario === 'audit') {
-      assert.equal(result.reason, 'needs-closer');
-      assert.equal(result.successor.headSha, HEAD);
-      assert.equal(deps.calls.filter(c => c.args[0] === 'dispatch').length, 0);
-      return;
     }
     assert.equal(result.dispatched, true, JSON.stringify(result));
     assert.equal(result.launchRequestId, 'lrq_hammer_1');
@@ -4056,58 +4048,6 @@ test('CLOSERPENDINGDEAD-01: one poll re-takes a dead intent through ordinary dis
   assert.equal(deps.calls.filter(call => call.args[0] === 'dispatch').length, 1);
   assert.equal(readAmaCloserLease(rootDir, identity).status, 'dispatched');
 });
-
-for (const finalHammer of [false, true]) {
-  test(`LVR-02 producer no_work_done records failure and hands exhausted work to one successor (final=${finalHammer})`, async t => {
-    const rootDir = mkdtempSync(join(tmpdir(), 'no-work-done-'));
-    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-    const currentHead = 'b'.repeat(40);
-    const args = findingsRemediationArgs(rootDir, {
-      reviewState: { headSha: HEAD, reviewCycleExhausted: true },
-      prMetadata: { headSha: currentHead },
-      dispatchContext: { reviewedSha: HEAD, targetRemediationSha: currentHead, dispatchRecordHeadSha: HEAD,
-        allowStaleReviewHeadHammerResume: true,
-        ...(finalHammer ? { dispatchReason: 'exhausted-final-hammer' } : {}),
-        livePrProbeImpl: async () => ({ state: 'OPEN', headRefOid: currentHead, headBranchExists: true }) },
-    });
-    const identity = { repo: args.dispatchContext.repo, prNumber: 404, headSha: HEAD };
-    const now = args.dispatchContext.dispatchedAt;
-    acquireAmaCloserLease({ rootDir, ...identity, now });
-    updateAmaCloserLease({ rootDir, ...identity, now, status: 'dispatched', lrqId: 'synthetic-first' });
-    rekeyAmaCloserLease({ rootDir, ...identity, fromHeadSha: HEAD, toHeadSha: currentHead, now });
-    updateAmaCloserDispatchRecord(rootDir, identity, () => ({ ...identity, state: 'dispatched',
-      workerClass: 'hammer', launchRequestId: 'synthetic-first', retryCount: 1,
-      reviewedSha: HEAD, dispatchedAt: now, lastObservedAt: now, lastObservedStatus: 'starting',
-      ...(finalHammer ? { dispatchReason: 'exhausted-final-hammer' } : {}) }));
-    const { recordHammerRetryDispatch, readHammerRetryCapLedger } = await import('../src/ama/hammer-retry-cap.mjs');
-    recordHammerRetryDispatch(rootDir, identity, { jobKey: HEAD, headSha: HEAD, now });
-    const deps = testDeps();
-    const exec = deps.execFileImpl;
-    deps.execFileImpl = (cmd, argv, options) => argv[0] === 'dispatch' && argv[1] === 'status'
-      ? Promise.resolve({ stdout: JSON.stringify({ status: 'failed' }) }) : exec(cmd, argv, options);
-    const successorCalls = [];
-    const result = await maybeDispatchAmaCloser({ ...args, ...deps,
-      settleCloserSuccessorImpl: async input => {
-        successorCalls.push(input);
-        return { status: 'successor-enrolled', successorJobId: 'synthetic-successor' };
-      },
-      readLaunchRequestStatusImpl: () => ({ ok: true, row: { status: 'failed', failure_class: 'no_work_done' } }),
-      readPullRequestStateImpl: () => ({ state: 'OPEN', headRefOid: currentHead }),
-      fetchPullRequestRollupImpl: async () => ({ state: 'OPEN', headSha: currentHead, comments: [] }),
-    });
-    assert.equal(result.dispatched, false, JSON.stringify(result));
-    assert.equal(result.reason, 'successor-enrolled');
-    assert.equal(successorCalls.length, 1);
-    assert.equal(successorCalls[0].headSha, currentHead);
-    const record = readAmaCloserDispatchRecord(rootDir, identity);
-    assert.equal(record.lastObservedStatus, 'failed');
-    assert.equal(record.failure, 'no_work_done', JSON.stringify(record));
-    assert.match(record.failureReason, /open PR and no terminal audit/);
-    const ledger = readHammerRetryCapLedger(rootDir, identity);
-    assert.equal(ledger.lifetimeAttemptCount, 1);
-    assert.equal(ledger.attemptCount, finalHammer ? 1 : 0);
-  });
-}
 
 test('CLOSERINTENTRECON-01 admission fences the pre-rebase intent named by the current lease', async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'intent-admission-'));

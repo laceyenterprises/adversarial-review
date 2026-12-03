@@ -177,7 +177,7 @@ export const DAEMON_LEASE_CONTENTION_RETRY_DELAYS_MS = [250, 500];
  * @returns {boolean}
  */
 export function isFullyCleanSettledReview(reviewState = {}) {
-  return isDaemonMergeReviewAllowed(reviewState);
+  return isDaemonMergeReviewAllowed(reviewState, { strictNonBlockingRemediation: true });
 }
 
 export function sameFullReviewHead(left, right) {
@@ -601,16 +601,15 @@ async function attemptDaemonCleanMergeInner({
   // Head-closer self-cert bypass (stale-review-head spin fix, #5053): a settled
   // review whose live head is the terminal closer's own commit (proven upstream by
   // `getHeadCloserCommitSuppression`) may land over KNOWN NON-BLOCKING findings
-  // only. `isDaemonMergeReviewAllowed(_, { strictMode: false })` STILL hard-stops a
+  // only. `isDaemonMergeReviewAllowed(_, { strictNonBlockingRemediation: false })` STILL hard-stops a
   // blocking finding or an unknown classification, so this relaxes ONLY the strict
   // non-blocking gate — a blocking finding is never merged over.
   const headCloserCertifiedBypass =
     allowHeadCloserCertifiedNonBlocking === true &&
-    isDaemonMergeReviewAllowed(reviewState, { strictMode: false });
-  const findingsPolicy = strictMode !== false && reviewState.headSha !== validatedHead
-    ? { strictMode } : { strictMode, strictNonBlockingRemediation: liveGate.strictNonBlockingRemediation };
+    isDaemonMergeReviewAllowed(reviewState, { strictNonBlockingRemediation: false });
+  const findingsPolicy = { strictNonBlockingRemediation: liveGate.strictNonBlockingRemediation };
   const reviewAllowed = isDaemonMergeReviewAllowed(reviewState, findingsPolicy);
-  const operatorApprovedEvidence = strictMode !== false && !isDaemonMergeReviewAllowed(reviewState)
+  const operatorApprovedEvidence = strictMode !== false && !isDaemonMergeReviewAllowed(reviewState, findingsPolicy)
     ? null : observedOperatorApproval;
   const initialOperatorOverride = hasOperatorApprovedOverride({
     operatorApprovedEvidence,

@@ -57,7 +57,7 @@ const DEFAULT_PATIENCE_MS = 30 * 60 * 1000; // 30 min bounded patience per §3.
 /** The versioned policy defaults (merge-authority-v2 §3). */
 export const DEFAULT_ELIGIBILITY_POLICY = Object.freeze({
   policyVersion: 1,
-  strictMode: true,
+  strictNonBlockingRemediation: false,
   exhaustionAlwaysCloses: true,
   allCommentsBeforeMerge: true,
   consumeAttestations: false,
@@ -96,7 +96,7 @@ export function normalizePolicy(policy = {}) {
 
   return Object.freeze({
     policyVersion: Number(merged.policyVersion) || 1,
-    strictMode: merged.strictMode !== false,
+    strictNonBlockingRemediation: merged.strictNonBlockingRemediation === true,
     exhaustionAlwaysCloses: merged.exhaustionAlwaysCloses !== false,
     allCommentsBeforeMerge: merged.allCommentsBeforeMerge !== false,
     consumeAttestations: merged.consumeAttestations === true,
@@ -383,12 +383,12 @@ function eligibleCore(state, policy, { observedAt } = {}) {
 
   // 7. Does the subject need remediation before it can finalize?
   //    - a blocking verdict, OR
-  //    - a non-blocking verdict under strict_mode (unless operator-approved) —
+  //    - a non-blocking verdict under the domain remediation policy (unless operator-approved) —
   //      the final remediation addresses ALL comments before merge (§3), OR
   //    - checks settled but not green.
   const operatorApproved = override?.overrideKind === 'approve';
   const needsRemediation = disposition === 'blocking'
-    || (disposition === 'non-blocking' && pol.strictMode && !operatorApproved)
+    || (disposition === 'non-blocking' && pol.strictNonBlockingRemediation && !operatorApproved)
     || !checksGreen;
 
   if (!needsRemediation) {
@@ -403,7 +403,7 @@ function eligibleCore(state, policy, { observedAt } = {}) {
     ? `checks not green at current revision (${checks.conclusion})`
     : disposition === 'blocking'
       ? 'blocking review finding at current revision'
-      : 'non-blocking comments must be addressed before merge (strict_mode)';
+      : 'non-blocking comments must be addressed before merge (domain remediation policy)';
 
   if (!anyStageExhausted(state, stageId)) {
     const round = dispatchedRoundsForRev(state, rev) + 1;

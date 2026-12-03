@@ -136,8 +136,7 @@ async function replay(rootDir, {
 const R7332 = 'd57efeb2d68259ddd12a0d1b3fecfc4213e95766';
 const P7332 = '9b19705ca1bf4ac779163e5b366efbc6078352dc';
 const INCIDENT_7332_REASONS = [
-  'pr-not-mergeable', 'stale-review-head', 'verdict-not-settled-success',
-  'non-blocking-findings-present', 'ci-not-green',
+  'pr-not-mergeable', 'stale-review-head', 'ci-not-green',
 ];
 
 function setup7332(rootDir, candidateOverrides = {}) {
@@ -188,7 +187,7 @@ test('replay #7332: a conflicting, red-CI final-round head reaches one hammer in
   assert.deepEqual(
     isEligibleForAmaClosure(payload.reviewState, payload.prMetadata, CFG, { env: {} }).reasons,
     INCIDENT_7332_REASONS,
-    'the closer sees exactly the reasons production refused on',
+    'the closer retains the conflict, stale review, and red CI evidence',
   );
   assert.equal(payload.sharedNextAction.decision.action, 'hammer', 'CONFLICTING is a proven conflict');
   assert.equal(run.closerResults[0].dispatched, true, JSON.stringify(run.closerResults[0].reasons));

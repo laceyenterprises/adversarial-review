@@ -13,7 +13,7 @@ export function violations(s) {
   if (s.terminal === 'finalized' && (!s.merges.length || !s.activation)) failures.add('bounded-terminal');
   for (const merge of s.merges) {
     if (merge.revision !== merge.liveHead) failures.add('fresh-merge');
-    if (merge.blocking > 0 || merge.comments > 0) failures.add('addressed-findings');
+    if (merge.blocking > 0) failures.add('addressed-findings');
   }
   for (const cause of s.causes) {
     const pages = s.pages.filter(p => p === cause).length;

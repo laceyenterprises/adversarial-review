@@ -184,6 +184,7 @@ test('daemon terminal-audit reuse across a native round requires a settled comme
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const args = findingsReviewArgs(rootDir);
   args.cfg.autonomousCloserCommitCleanMergeEnabled = false;
+  args.cfg.strictNonBlockingRemediation = true;
   args.gateSnapshot.settledReview.verdict = 'comment-only';
   args.reviewState.blockingFindingCount = 0;
   args.reviewState.nonBlockingFindingCount = 1;

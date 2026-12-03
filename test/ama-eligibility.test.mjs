@@ -71,6 +71,7 @@ function eligibleFixture(overrides = {}) {
   };
   const cfg = {
     enabled: true,
+    strictNonBlockingRemediation: true,
     workerClass: 'codex',
     mergeMethod: 'squash',
     eligibility: {
@@ -152,14 +153,14 @@ test('not eligible: settled-success with unknown non-blocking state fails closed
   assert.equal(result.trace.verdict.settledSuccess, false);
 });
 
-test('eligible: strict_non_blocking_remediation=false ignores non-blocking findings like prior behavior', () => {
+test('eligible: omitted domain remediation policy defers non-blocking findings', () => {
   const { reviewState, prMetadata, cfg } = eligibleFixture({
     reviewState: {
       verdict: 'comment-only',
       nonBlockingFindingCount: 2,
       nonBlockingFindingState: 'known',
     },
-    cfg: { strictNonBlockingRemediation: false },
+    cfg: { strictNonBlockingRemediation: undefined },
   });
   const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, { env: ENV });
   assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
@@ -1178,15 +1179,15 @@ test('not eligible: malformed statusCheckRollup object fails closed as unknown C
   assert.equal(result.trace.ciGreen.conclusion, null);
 });
 
-test('not eligible: only the adversarial-review self-gate is present → CI fails closed (LAC-1559)', () => {
+test('not eligible: only the adversarial-review self-gate is present → CI fails closed (EMPTY-CHECKS)', () => {
   // SPEC §4.2 #5 — the classifier still excludes the adversarial-review
-  // pipeline's own status context to avoid circular gating. But LAC-1559
+  // pipeline's own status context to avoid circular gating. But EMPTY-CHECKS
   // retired the fail-open empty-rollup branch: once the self-gate is excluded
   // the relevant rollup is empty, which now classifies `null` (unknown), so a
   // PR with zero external checks is NOT eligible (accrues `ci-not-green`).
   // This converges with the MSM merge predicate, which already failed closed
   // on empty. The daemon clean-park path surfaces such a PR to operators
-  // (LAC-1559 Fix 2) rather than silently holding it.
+  // (EMPTY-CHECKS Fix 2) rather than silently holding it.
   const { reviewState, prMetadata, cfg } = eligibleFixture({
     prMetadata: {
       statusCheckRollup: [
@@ -3581,7 +3582,7 @@ test('HAMFINAL-02: validated hammer never transfers lease recovery to review', a
   assert.equal(reviews, 0);
 });
 
-for (const auditAuthor of ['clio-airlock', 'the-hammer-lacey[bot]']) {
+for (const auditAuthor of ['hammer-worker', 'the-hammer-lacey[bot]']) {
   test(`ham terminal remediation: server-rebased HAM commit proves reviewed head with trailer for ${auditAuthor}`, () => {
     const reviewedHead = 'abc12345';
     const rebasedParent = 'fc53d29b';

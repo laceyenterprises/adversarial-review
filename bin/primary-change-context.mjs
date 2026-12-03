@@ -10,7 +10,9 @@ if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo || '') || !/^[1-9]\d*$/.test
 }
 const args = { repo, prNumber, headSha, get: createHistoryReader() };
 const evidence = diagnostics ? await fetchPrimaryChangeContext(args, {
-  strictNonBlockingRemediation: loadEffectiveMergeAuthorityConfig({ rootDir: primaryChangeRoot() })?.strictNonBlockingRemediation !== false,
+  strictNonBlockingRemediation: loadEffectiveMergeAuthorityConfig({
+    rootDir: primaryChangeRoot(), repo, prNumber,
+  })?.strictNonBlockingRemediation === true,
 }) : await fetchPrimaryChange(args);
 process.stdout.write(`${JSON.stringify(evidence)}\n`);
 if (evidence.historyReadFailed) process.exitCode = 1;

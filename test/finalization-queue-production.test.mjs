@@ -602,6 +602,7 @@ for (const result of ['clean', 'ordinary', 'unknown']) {
       await assert.rejects(observe(parameters), /queue-exact-hammer-audit-unavailable/);
       assert.equal(signatures, 0);
       comment = { ...comment, body: auditBody(closer.launchRequestId) };
+      parameters.cfg = { ...cfg, strictNonBlockingRemediation: true };
       await assert.rejects(observe(parameters), /queue-exact-finding-fix-unavailable/);
       parameters.cfg = { ...cfg, strictNonBlockingRemediation: false };
       const fixed = files.pop();

@@ -92,7 +92,8 @@ import {
   ReviewerSnapshotBaseError,
   prepareReviewerWorkspace,
 } from './reviewer-workspace.mjs';
-import { resolveRepoCheckoutDir } from './reviewer-repo-checkout.mjs';
+import { fetchPostFixReviewDiff, resolveRepoCheckoutDir } from './reviewer-repo-checkout.mjs';
+import { formatTenureReviewRange, readTenureReviewRange } from './pr-tenure.mjs';
 import { normalizeEffectiveReviewVerdict, sanitizeCodexReviewPayload } from './kernel/verdict.mjs';
 import { reconcileReviewVerdict } from './reviewer-verdict-recovery.mjs';
 import { assertReviewerReply } from './kernel/review-reply.mjs';
@@ -1258,7 +1259,7 @@ function queueFollowUpForPostedReview({
     ? classifyFollowUpCriticality(reviewText)
     : { critical: legacyCritical };
 
-  const { jobPath, duplicateOf } = createFollowUpJobImpl({
+  const { jobPath, duplicateOf, settledClean } = createFollowUpJobImpl({
     rootDir,
     repo,
     prNumber,
@@ -1277,7 +1278,9 @@ function queueFollowUpForPostedReview({
     priorCompletedRounds: priorLedger.completedRoundsForPR,
     ...(elevatedPriorCap ? { maxRemediationRounds: elevatedPriorCap } : {}),
     singleReview,
+    skipSettledAdvisories: true,
   });
+  if (settledClean) return { queued: false, reason: 'settled-advisory-review' };
   let handoffWake = { attempted: false };
   try {
     const handoffConfig = resolveHandoffConfigImpl();
@@ -1888,6 +1891,10 @@ async function main() {
     }
   }
 
+  let checkoutUnavailable;
+  const checkoutDir = await resolveRepoCheckoutDir({
+    repo, rootDir: ROOT, onUnavailable: cause => { checkoutUnavailable = cause; },
+  });
   const { prContext, diff, reviewedPackLockhash, reviewDiffScope, reviewModeDecision, extraContext: prExtraContext, guardForbiddenPaths, emptyDiff } = await runReviewerPreModel(async () => {
     let prContext;
     try {
@@ -1898,25 +1905,41 @@ async function main() {
       throw err;
     }
 
-    // 1. Fetch diff
+    let range;
+    try {
+      range = readTenureReviewRange({ rootDir: ROOT, repo, prNumber, headSha: reviewerHeadSha });
+    } catch (err) {
+      if (err?.budgetDeferred) throw err;
+      console.warn(`[reviewer] tenure remediation range unavailable: ${err.code || 'read-failed'}`);
+    }
     let diff;
     let reviewedPackLockhash = null;
     try {
       console.error(`[reviewer] DEBUG: fetching diff for ${repo}#${prNumber}...`);
-      const diffBytes = await fetchPRDiff(repo, prNumber, reviewerHeadSha);
-      diff = diffBytes.toString('utf8');
-      console.error(`[reviewer] DEBUG: fetched diff (${diffBytes.byteLength} bytes)`);
+      if (range?.delta) {
+        try {
+          diff = await fetchPostFixReviewDiff({ repo, checkoutDir, ...range, baseSha: prContext?.baseRefOid });
+        } catch (err) {
+          if (err?.budgetDeferred) throw err;
+          console.warn(`[reviewer] post-fix delta unavailable for ${repo}#${prNumber}: ${err.code || 'read-failed'}`);
+          range = null;
+        }
+      }
+      if (!range?.delta) diff = (await fetchPRDiff(repo, prNumber, reviewerHeadSha)).toString('utf8');
+      console.error(`[reviewer] DEBUG: fetched diff (${Buffer.byteLength(diff)} bytes)`);
     } catch (err) {
       if (err?.budgetDeferred) throw err;
       console.error(`[reviewer] Failed to fetch diff for ${repo}#${prNumber}:`, err.message);
       throw err;
     }
 
-    if (!diff.trim() && (!primaryReversalReview || primaryReversalReview.headSha !== reviewerHeadSha)) {
+    if (!range?.delta && !diff.trim() && (!primaryReversalReview || primaryReversalReview.headSha !== reviewerHeadSha)) {
       return { prContext, diff, emptyDiff: true };
     }
     // REVIEWCHUNK-01: a stale stored base inflates `gh pr diff`; review merge-base(head, base tip)...head.
-    const { diff: ownDiff, scope: reviewDiffScope } = await resolvePrOwnReviewDiff({ repo, prNumber, headSha: reviewerHeadSha, baseRef: prContext?.baseRefName, prDiff: diff, log: console });
+    const { diff: ownDiff, scope: reviewDiffScope } = range?.delta
+      ? { diff, scope: { source: 'post-fix-delta', ...range } }
+      : await resolvePrOwnReviewDiff({ repo, prNumber, headSha: reviewerHeadSha, baseRef: prContext?.baseRefName, prDiff: diff, log: console });
     diff = ownDiff;
 
     try {
@@ -1959,6 +1982,7 @@ async function main() {
     });
     const extraContext = await buildReviewerExtraContext({
       fileInventoryContext: await loadReviewerFileInventory({ repo, headSha: reviewerHeadSha, diff }),
+      readTenureReviewRangeImpl: () => null,
       reviewedHeadSha: reviewerHeadSha,
       repo,
       prNumber,
@@ -1972,17 +1996,13 @@ async function main() {
       log: console,
     });
 
-    return { prContext, diff, reviewedPackLockhash, reviewDiffScope, reviewModeDecision, extraContext, guardForbiddenPaths };
+    return { prContext, diff, reviewedPackLockhash, reviewDiffScope, reviewModeDecision, extraContext: formatTenureReviewRange(range) + extraContext, guardForbiddenPaths };
   });
 
   if (emptyDiff) {
     console.log(`[reviewer] Empty diff for ${repo}#${prNumber} — nothing to review`);
     process.exit(0);
   }
-  let checkoutUnavailable;
-  const checkoutDir = await resolveRepoCheckoutDir({
-    repo, rootDir: ROOT, onUnavailable: cause => { checkoutUnavailable = cause; },
-  });
   let workspace;
   try {
     workspace = await prepareReviewerWorkspace({

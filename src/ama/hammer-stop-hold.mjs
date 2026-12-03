@@ -542,7 +542,7 @@ export async function evaluateHammerStopHold({
   reviewedSha,
   prMetadata,
   reviewState = null,
-  strictNonBlockingRemediation = true,
+  strictNonBlockingRemediation = false,
   sharedNextAction = null,
   excludeContexts = [],
   requiredCheckContexts = [],

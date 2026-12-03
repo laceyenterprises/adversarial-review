@@ -1,4 +1,3 @@
-import { requestCloserSuccessor } from './ama/closer-successor.mjs';
 import { enqueueRemediationCloser } from './remediation-closer-queue.mjs';
 import { legacyFollowUpReviewerRole } from './follow-up-reviewer-identity.mjs';
 import { addCiRegressionFinding, captureAdvisoryCiSource } from './ci-regression-finding.mjs';
@@ -28,7 +27,7 @@ import {
 } from './pr-round-ledger.mjs';
 import { findLiveAmaCloserLease, isHeldAmaCloserLease } from './ama/closer-lease.mjs';
 import { isDaemonMergeReviewAllowed } from './ama/daemon-merge.mjs';
-import { resolveMergeAuthorityStrictMode } from './ama/effective-policy.mjs';
+import { readMergeAuthorityDomain, resolveMergeAuthorityStrictMode } from './ama/effective-policy.mjs';
 import { isActiveAmaCloserDispatchRecord, readAmaCloserDispatchRecord, reconcileAmaCloserLease } from './ama/dispatch-closer.mjs';
 import { ensureWorkspaceTrashDir, launchWorkspaceTrashDeleter, workspaceTrashDir } from './follow-up-workspace-trash.mjs';
 import { getConfig } from './config-loader.mjs';
@@ -522,11 +521,14 @@ function isSettledReviewJob(job, { rootDir, loadPolicyImpl, ...policy } = {}) {
   // proceed even if the stored review body is still Comment-only.
   if (nextAction?.operatorOverride === true) return false;
 
+  // A legacy job can carry the default code-pr ID even when its PR domain is unknown.
+  const domainId = job?.domainId === 'code-pr' ? undefined : job?.domainId ?? undefined;
   const classification = classifyFollowUpCriticality(job?.reviewBody);
-  return isSettledCleanClassification(classification, policy)
-    || (Boolean(rootDir) && policy.strictMode === undefined && policy.strictNonBlockingRemediation === undefined
-      && !job?.closureHandoff && isSettledCleanClassification(classification, { strictMode: false })
-      && !resolveMergeAuthorityStrictMode({ rootDir, repo: job?.repo, prNumber: job?.prNumber, loadPolicyImpl }));
+  return !job?.closureHandoff && isSettledCleanClassification(classification, {
+    strictNonBlockingRemediation: policy.strictNonBlockingRemediation
+      ?? (rootDir ? resolveMergeAuthorityStrictMode({ rootDir, repo: job?.repo,
+        prNumber: job?.prNumber, domainId, loadPolicyImpl }) : false),
+  });
 }
 
 function isSettledCleanStopCode(code) {
@@ -2176,6 +2178,7 @@ function moveTerminalJobRecord({
 function buildFollowUpJob({
   repo,
   prNumber,
+  domainId,
   baseBranch = 'main',
   branch = null,
   revisionRef = null,
@@ -2210,7 +2213,7 @@ function buildFollowUpJob({
 
   const createdAt = reviewPostedAt || new Date().toISOString();
   const jobId = `${sanitizeRepo(repo)}-pr-${prNumber}-${sanitizeTimestamp(createdAt)}`;
-  const subjectIdentity = buildCodePrSubjectIdentity({ repo, prNumber, revisionRef });
+  const subjectIdentity = buildCodePrSubjectIdentity({ repo, prNumber, revisionRef, domainId });
   const basePlan = buildRemediationRoundPlan(maxRemediationRounds);
   const seededRounds = Number.isFinite(Number(priorCompletedRounds)) && priorCompletedRounds > 0
     ? Math.floor(Number(priorCompletedRounds))
@@ -2261,8 +2264,6 @@ function buildFollowUpJob({
     ...(closureHandoff ? { closureHandoff } : {}),
     critical: classification.critical,
     nonBlockingOnly,
-    ...(nonBlockingOnly && closureHandoff?.reason !== 'final-fix-all' && normalizeEffectiveReviewVerdict(reviewBody) === 'comment-only'
-      ? { finalRound: 'comment-only' } : {}),
     reviewSummary: extractReviewSummary(reviewBody),
     simplicityNote: extractSimplicityNote(reviewBody),
     reviewBody,
@@ -2309,8 +2310,10 @@ function isSingleReviewStop(job) {
     && job?.remediationPlan?.stop?.code === 'max-rounds-reached';
 }
 
-function createFollowUpJob({ rootDir, readPRHeadImpl, ...jobInput }) {
-  const baseJob = buildFollowUpJob(jobInput);
+function createFollowUpJob({ rootDir, readPRHeadImpl, skipSettledAdvisories = false, ...jobInput }) {
+  const domainId = readMergeAuthorityDomain({ rootDir, repo: jobInput.repo, prNumber: jobInput.prNumber });
+  const baseJob = buildFollowUpJob({ ...jobInput, domainId: jobInput.domainId ?? domainId });
+  const settledClean = isSettledReviewJob(baseJob, { rootDir });
   // COMMENTCLOSE-01: the reviewer and the reviewer-pass reaper can both queue a
   // follow-up for the same posted review; only the first creates a job. A
   // caller that meets an in-flight creation waits for it (see the claim module).
@@ -2323,8 +2326,12 @@ function createFollowUpJob({ rootDir, readPRHeadImpl, ...jobInput }) {
     return { job: null, jobPath: null, duplicateOf: reviewClaim.duplicateOf };
   }
   try {
+    if (skipSettledAdvisories && baseJob.nonBlockingOnly && settledClean) {
+      recordReviewPassRound(rootDir, baseJob);
+      return { settledClean };
+    }
     // Clean reviews never publish remediation, so branch evidence cannot hold settlement.
-    const job = isSettledReviewJob(baseJob) ? baseJob : resolveFollowUpBranch(baseJob, { readPRHeadImpl });
+    const job = settledClean ? baseJob : resolveFollowUpBranch(baseJob, { readPRHeadImpl });
     const created = writeNewFollowUpJob(rootDir, job, jobInput);
     recordReviewPassRound(rootDir, created.job);
     return created;
@@ -2737,32 +2744,6 @@ function claimNextFollowUpJob({
     const singleReviewFinal = isSingleReviewJob(job)
       && job?.remediationPlan?.nextAction?.operatorOverride !== true;
     if (currentRound >= maxRounds || nonBlockingCapReached || singleReviewFinal) {
-      // FINALCAPHANDOFF-01: this is a refusal, not proof that a hammer owns
-      // the PR. Persist an actionable terminal result in the same move as the
-      // cap stop, including when the consumer dies before returning it.
-      const finalCapResult = nonBlockingCapReached && !singleReviewFinal ? {
-        status: 'operator-action-required',
-        actor: 'operator',
-        action: 'canonical-rescue',
-        reason: 'nonblocking-final-cap',
-        jobId: job.jobId,
-        repo: job.repo,
-        prNumber: job.prNumber,
-        reviewedHeadSha: job.revisionRef || null,
-        recordedAt: claimedAt,
-        successorDispatched: false,
-        blockingFindings: classifyBlockingFindings(job.reviewBody),
-        nonBlockingFindings: classifyNonBlockingFindings(job.reviewBody),
-        nextAction: 'Operator: run canonical rescue after re-reading the live head, findings, CI, conflict state and reviewer/worker/closer ownership. A conflict requires the hammer route. This cap stop does not authorize merge, another remediation round or re-review.',
-      } : null;
-      // Enroll before the terminal move: a crash after stopping must not
-      // strand the PR between its cap receipt and successor custody.
-      if (!singleReviewFinal && job.closureHandoff?.reason !== 'final-fix-all') {
-        const successor = requestCloserSuccessor({ rootDir, repo: job.repo, prNumber: job.prNumber,
-          headSha: job.revisionRef, reviewBody: job.reviewBody, source: 'follow-up-pre-claim-cap',
-          refusingReasons: ['remediation-rounds-exhausted'], now: claimedAt });
-        if (finalCapResult) finalCapResult.successorState = successor?.status || 'needs-closer';
-      }
       let stopped = null;
       try {
         stopped = markStoppedImpl({
@@ -2775,10 +2756,10 @@ function claimNextFollowUpJob({
           stopReason: singleReviewFinal
             ? `single-review: super-small PR; the first review was the final round (${job.singleReview.basis || 'super-small'}); handing to the hammer without remediation.`
             : nonBlockingCapReached
-            ? `Reached non-blocking remediation rounds (${job.nonBlockingRoundsBefore}/${job.nonBlockingMaxRounds}) before claim. Successor enrollment requested; refusal requires an ownerless alert. ${finalCapResult.nextAction}`
+            ? `Reached non-blocking remediation rounds (${job.nonBlockingRoundsBefore}/${job.nonBlockingMaxRounds}) before claim.`
             : `Reached max remediation rounds (${currentRound}/${maxRounds}) before claim.${prRound?.liftTo
               ? ` PR round ledger: ${formatPrRoundLedgerSummary(prRound.summary)}.` : ''}`,
-          jobUpdates: { finalCapResult },
+          jobUpdates: { finalCapResult: null },
         });
       } catch (err) {
         handleClaimedStopFailure({
@@ -2794,7 +2775,6 @@ function claimNextFollowUpJob({
           jobPath: stopped.jobPath,
           stopped: true,
           reason: 'max-rounds-reached',
-          ...(finalCapResult ? { finalCapResult } : {}),
         };
       }
       continue;

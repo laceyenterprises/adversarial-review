@@ -11,7 +11,7 @@ const root = new URL('../', import.meta.url);
 const read = file => readFileSync(new URL(file, root), 'utf8');
 const map = JSON.parse(read('state-machines.json'));
 const verification = JSON.parse(read('post-merge-verify.json'));
-const GRAPH_HASH = '006a3bff63be9c49bb9680ed618d8874f524e2c8c16d057befd49604063497ff'; // Independent reviewed snapshot; not generated at test time.
+const GRAPH_HASH = '57a8614c3bcadea80d13efe3bd34c20a5f189797c67d4b195e364e84d5c8c49d'; // Independent reviewed snapshot; not generated at test time.
 test('SMV independent graph, producer state and transition drift', () => {
   checkMap(map, read, GRAPH_HASH);
   assert.equal(read(map.documentationPath).split('<!-- smv:diagrams:start -->\n')[1]?.split('\n<!-- smv:diagrams:end -->')[0], diagrams(map));
@@ -155,7 +155,7 @@ test('SMV canonical sandbox smoke merges only disposable Git', () => {
   assert.equal(report.steps.find(s => s.id === 'handoff').evidence.expiredWakeRearmed, true);
   assert.equal(report.steps.find(s => s.id === 'handoff').evidence.missingHeadAlertDeduplicated, true);
   assert.equal(report.steps.find(s => s.id === 'handoff').evidence.endedRoundRecovered, true);
-  for (const property of ['trailerlessPublicationDeferred', 'mergedPublicationRetired', 'successorEnrolledOnce', 'refusedSuccessorAlerted', 'legacySuccessorRecovered', 'overdueSuccessorsPagedOnce']) {
+  for (const property of ['trailerlessPublicationDeferred', 'mergedPublicationRetired']) {
     assert.equal(report.steps.find(s => s.id === 'handoff').evidence[property], true);
   }
   assert.equal(report.steps.find(s => s.id === 'handoff').evidence.spentRoundHammerOwned, true);

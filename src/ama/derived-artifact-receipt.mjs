@@ -4,7 +4,8 @@ import { join, dirname, basename } from 'node:path';
 import { isCurrentAuthoritativeFamilyReview } from './reviewer-authority.mjs';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from '../kernel/review-findings.mjs';
 import { normalizeEffectiveReviewVerdict } from '../kernel/verdict.mjs';
-import { loadEffectiveMergeAuthorityConfig } from './effective-policy.mjs';
+import { loadEffectiveMergeAuthorityConfig, readMergeAuthorityDomain } from './effective-policy.mjs';
+import { loadDomainConfig } from '../domain-config.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
 const RECIPE = 'npm-pack-ignore-scripts-v1';
@@ -88,7 +89,9 @@ export async function trustedArtifactRecipe({ rootDir, repo, prNumber, get }, ev
     const verdict = normalizeEffectiveReviewVerdict(review.body);
     if (!['request-changes', 'approved', 'comment-only'].includes(verdict)) return null;
     if (receipt.kind === 'non-blocking') {
-      if (loadEffectiveMergeAuthorityConfig({ rootDir })?.strictNonBlockingRemediation === false) return null;
+      const domainId = readMergeAuthorityDomain({ rootDir, repo, prNumber });
+      if (!domainId || !loadDomainConfig(rootDir, domainId)
+        || loadEffectiveMergeAuthorityConfig({ rootDir, domainId })?.strictNonBlockingRemediation !== true) return null;
     } else if (verdict !== 'request-changes') return null;
     const findings = receipt.kind === 'blocking' ? parseBlockingFindingsSection(review.body) : parseNonBlockingFindingsSection(review.body);
     if (!findings?.[receipt.finding - 1]?.problem) return null;

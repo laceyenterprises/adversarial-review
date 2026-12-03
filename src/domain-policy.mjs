@@ -124,10 +124,8 @@ const MERGE_AUTHORITY_KEYS = Object.freeze({
   workerClass: 'roles.adversarial.merge_authority.worker_class',
   workerClassFallback: 'roles.adversarial.merge_authority.worker_class_fallback',
   mergeMethod: 'roles.adversarial.merge_authority.merge_method',
-  strictNonBlockingRemediation: 'roles.adversarial.merge_authority.strict_non_blocking_remediation',
   autonomousMergeExecutionEnabled: 'roles.adversarial.merge_authority.autonomous_merge_execution_enabled',
   autonomousCloserCommitCleanMergeEnabled: 'roles.adversarial.merge_authority.autonomous_closer_commit_clean_merge_enabled',
-  strictMode: 'roles.adversarial.merge_authority.strict_mode',
   lhaConsumeAttestations: 'roles.adversarial.merge_authority.lha.consume_attestations',
   autoHammerOnEligibilityMiss: 'roles.adversarial.merge_authority.auto_hammer_on_eligibility_miss',
   hammerLifetimeDispatchCeiling: 'roles.adversarial.merge_authority.hammer_lifetime_ceiling',
@@ -145,6 +143,7 @@ export function resolveMergeAuthorityConfigFromDomain(domainConfig, fallbackCfg 
   }
   if (!policy) return {
     ...fallbackCfg,
+    strictNonBlockingRemediation: fallbackCfg.strictNonBlockingRemediation === true,
     eligibility: {
       ...(fallbackCfg?.eligibility || {}),
       riskClasses: [...(fallbackCfg?.eligibility?.riskClasses || [])],
@@ -180,13 +179,7 @@ export function resolveMergeAuthorityConfigFromDomain(domainConfig, fallbackCfg 
       MERGE_AUTHORITY_KEYS.mergeMethod,
       options,
     ),
-    strictNonBlockingRemediation:
-      preferredScalar(
-        fallbackCfg.strictNonBlockingRemediation,
-        policy.strictNonBlockingRemediation,
-        MERGE_AUTHORITY_KEYS.strictNonBlockingRemediation,
-        options,
-      ),
+    strictNonBlockingRemediation: policy.strictNonBlockingRemediation === true,
     autonomousMergeExecutionEnabled:
       preferredScalar(
         fallbackCfg.autonomousMergeExecutionEnabled,
@@ -201,12 +194,7 @@ export function resolveMergeAuthorityConfigFromDomain(domainConfig, fallbackCfg 
         MERGE_AUTHORITY_KEYS.autonomousCloserCommitCleanMergeEnabled,
         options,
       ),
-    strictMode: preferredScalar(
-      fallbackCfg.strictMode,
-      policy.strictMode,
-      MERGE_AUTHORITY_KEYS.strictMode,
-      options,
-    ),
+    strictMode: policy.strictMode ?? true,
     lha: {
       ...(fallbackCfg?.lha || {}),
       consumeAttestations:

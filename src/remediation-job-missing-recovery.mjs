@@ -49,7 +49,7 @@ function skipped(reason, job = null) {
  * @param {string} args.repo
  * @param {number} args.prNumber
  * @param {string} args.headSha      current PR head the closer decided on
- * @param {boolean} [args.strictMode=true] effective merge-authority strict mode
+ * @param {boolean} [args.strictNonBlockingRemediation=false] domain non-blocking policy
  * @param {string} [args.now]
  * @returns {{recreated: boolean, reason: string, jobId: string|null, jobPath?: string,
  *            previousStopCode?: string}}
@@ -59,7 +59,7 @@ export function recreateMissingRemediationJob({
   repo,
   prNumber,
   headSha,
-  strictMode = true,
+  strictNonBlockingRemediation = false,
   now = new Date().toISOString(),
   requeueImpl = followUpJobs.requeueFollowUpJobForNextRound,
   publicationRecovery = null,
@@ -104,7 +104,7 @@ export function recreateMissingRemediationJob({
     }
     if (!text(job.reviewBody)) return skipped('review-body-missing', job);
     const classification = followUpJobs.classifyFollowUpCriticality(job.reviewBody);
-    if (followUpJobs.isSettledCleanClassification(classification, { strictMode })) {
+    if (followUpJobs.isSettledCleanClassification(classification, { strictNonBlockingRemediation })) {
       return skipped('review-settled-clean', job);
     }
     const currentRound = Number(job.remediationPlan?.currentRound || 0);

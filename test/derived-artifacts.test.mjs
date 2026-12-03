@@ -13,6 +13,7 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { loadAwareTimeoutMs } from '../src/load-aware-timeout.mjs';
 import { redactAndCap } from '../src/adapters/comms/github-pr-comments/redaction.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 
 const originalExecFileSync = execFileSync;
 
@@ -53,7 +54,7 @@ const runFixtureBuild = async spec => {
 const proveFixture = (args, evidence) => proveDerivedArtifacts(args, evidence, { runBuildImpl: runFixtureBuild });
 const proveReceiptFixture = proveFixture;
 
-test('LAC-2107: fixture subprocess budgets scale once and stay bounded', () => {
+test('fixture subprocess budgets scale once and stay bounded', () => {
   const idle = { enabled: true, maxMultiplier: 6, loadAvg1m: 0, cpuCount: 4, cpuBusyPercent: 100 };
   const busy = { ...idle, loadAvg1m: 12 };
   for (const nominal of [5000, 15000]) {
@@ -66,7 +67,7 @@ test('LAC-2107: fixture subprocess budgets scale once and stay bounded', () => {
 });
 
 test('fixture build teardown restores CommonJS and ESM subprocess exports', async t => {
-  await t.test('LAC-2107: fixture build passes the loaded policy budget to the subprocess', async t => {
+  await t.test('fixture build passes the loaded policy budget to the subprocess', async t => {
     t.mock.method(os, 'loadavg', () => [os.cpus().length * 3, 0, 0]);
     const original = childProcess.execFileSync;
     const builds = [];
@@ -99,7 +100,7 @@ test('fixture build teardown restores CommonJS and ESM subprocess exports', asyn
   }), 'teardown-restored');
 });
 
-for (const receipt of [false, true]) test(`LAC-2107: ${receipt ? 'receipt' : 'declared'} fixture failure retains bounded redacted diagnostics`, async t => {
+for (const receipt of [false, true]) test(`${receipt ? 'receipt' : 'declared'} fixture failure retains bounded redacted diagnostics`, async t => {
   const f = fixture(t, { declared: !receipt });
   if (receipt) registerArtifactReceipt(f.root, legacyReceipt(f));
   const warnings = [];
@@ -423,7 +424,20 @@ function receiptArgs(f, reviews = [legacyReview(f)]) {
     : path.endsWith(`${f.evidence.primaryHead}...${f.evidence.headSha}`) ? { status: 'ahead' } : original(path) };
 }
 
-test('LAC-2101 #9084: legacy author archive requires trusted exact-head receipt and fresh byte proof', async t => {
+function useStrictReceiptPolicy(args) {
+  const { rootDir, repo, prNumber } = args;
+  mkdirSync(join(rootDir, 'domains'), { recursive: true });
+  writeFileSync(join(rootDir, 'domains/code-pr-security.json'), JSON.stringify({ id: 'code-pr-security',
+    mergeAuthority: { strictNonBlockingRemediation: true } }));
+  const db = openReviewStateDb(rootDir);
+  try {
+    ensureReviewStateSchema(db);
+    db.prepare(`INSERT INTO reviewed_prs(repo, pr_number, reviewed_at, reviewer, pr_state, domain_id)
+      VALUES (?, ?, ?, 'fixture', 'open', 'code-pr-security')`).run(repo, prNumber, new Date().toISOString());
+  } finally { db.close(); }
+}
+
+test('legacy author archive requires trusted exact-head receipt and fresh byte proof', async t => {
   const f = fixture(t, { declared: false, sdkDirectory: 'platform/app-sdk/node',
     packageName: '@agent-os/app-sdk', packageVersion: '0.4.0' });
   const saved = JSON.parse(readFileSync(new URL('./fixtures/lac-2101-preservation.json', import.meta.url)))['9084'];
@@ -436,6 +450,7 @@ test('LAC-2101 #9084: legacy author archive requires trusted exact-head receipt 
   assert.deepEqual(await proveReceiptFixture(args, f.evidence), []);
   const receipt = { ...legacyReceipt(f), review: saved.review, kind: 'non-blocking' };
   registerArtifactReceipt(f.root, receipt);
+  useStrictReceiptPolicy(args);
   const proofs = await proveReceiptFixture(args, f.evidence);
   assert.equal(proofs.length, 1);
   assert.equal(proofs[0].recipe, receipt.recipe);
@@ -527,9 +542,10 @@ test('legacy non-blocking receipt follows effective strict policy and cannot rev
   const review = legacyReview(f);
   review.body = review.body.replace('## Blocking issues', '## Non-blocking issues').replace('## Non-blocking issues\n- None.', '## Blocking issues\n- None.');
   const args = receiptArgs(f, [review]);
+  assert.deepEqual(await proveReceiptFixture(args, f.evidence), []);
+  useStrictReceiptPolicy(args);
   assert.equal((await proveReceiptFixture(args, f.evidence)).length, 1);
-  mkdirSync(join(f.root, 'domains'));
-  writeFileSync(join(f.root, 'domains/code-pr.json'), JSON.stringify({ id: 'code-pr',
+  writeFileSync(join(f.root, 'domains/code-pr-security.json'), JSON.stringify({ id: 'code-pr-security',
     mergeAuthority: { strictNonBlockingRemediation: false } }));
   assert.deepEqual(await proveReceiptFixture(args, f.evidence), []);
 });

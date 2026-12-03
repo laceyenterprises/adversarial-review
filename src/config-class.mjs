@@ -5,6 +5,8 @@ import { ENV_ALIASES } from './config-env-aliases.mjs';
 import { MISSING, getLeaf, schemaAliasTarget } from './config-paths.mjs';
 import { DEFAULT_PROFILE } from './config-profile.mjs';
 
+let warnedLegacyReviewPolicy = false;
+
 export class AgentOSConfig {
   constructor({
     values,
@@ -58,6 +60,11 @@ export class AgentOSConfig {
    * the schema above AND this getter together.
    */
   getMergeAuthorityConfig() {
+    if (!warnedLegacyReviewPolicy && this.resolutionTrace('roles.adversarial.merge_authority.strict_mode')
+      .some(entry => entry.source !== 'code-default')) {
+      warnedLegacyReviewPolicy = true;
+      console.warn('[config] roles.adversarial.merge_authority.strict_mode ignored; review policy is domain-owned');
+    }
     const hammerLifetimeCeiling = this.get(
       'roles.adversarial.merge_authority.hammer_lifetime_ceiling',
       6,
@@ -105,10 +112,7 @@ export class AgentOSConfig {
         'roles.adversarial.merge_authority.merge_method',
         'squash',
       ),
-      strictNonBlockingRemediation: this.get(
-        'roles.adversarial.merge_authority.strict_non_blocking_remediation',
-        true,
-      ),
+      strictNonBlockingRemediation: false,
       autonomousMergeExecutionEnabled: this.get(
         'roles.adversarial.merge_authority.autonomous_merge_execution_enabled',
         true,
@@ -123,10 +127,7 @@ export class AgentOSConfig {
         'roles.adversarial.merge_authority.autonomous_closer_commit_clean_merge_enabled',
         true,
       ),
-      strictMode: this.get(
-        'roles.adversarial.merge_authority.strict_mode',
-        true,
-      ),
+      strictMode: true,
       lha: {
         consumeAttestations: this.get(
           'roles.adversarial.merge_authority.lha.consume_attestations',

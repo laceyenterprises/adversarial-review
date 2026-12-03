@@ -141,7 +141,7 @@ test('fenced cards do not disable filtering or policy resolution of clean neighb
         const filtered = filterGuardForbiddenFindings(body, GUARDS, { log: {} });
         assert.deepEqual(parseNonBlockingFindingsSection(filtered), parseNonBlockingFindingsSection(REVIEW.replace(CARD, fenced)));
         assert.ok(filtered.includes(fenced));
-        const policy = resolveGuardForbiddenNonBlocking(body, GUARDS);
+        const policy = resolveGuardForbiddenNonBlocking(body, GUARDS, { strictNonBlockingRemediation: true });
         assert.deepEqual(policy.resolved.map(finding => finding.title), ['Missing generated catalog']);
         assert.deepEqual(policy.remaining, parseNonBlockingFindingsSection(REVIEW.replace(CARD, fenced)));
         assert.ok(policy.resolved.every(finding => finding.blocking === false));

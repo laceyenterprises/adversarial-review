@@ -46,6 +46,18 @@ function makeStubExec({ recordedCalls = [], errors = {} } = {}) {
   };
 }
 
+test('a merge-agent retrigger during a live review only removes its label', async () => {
+  const calls = [];
+  const result = await tryRetriggerReviewFromLabel({
+    repo: 'fixture/project', prNumber: 1, labelActor: 'lacey-merge-agent[bot]', reviewInFlight: true,
+    execFileImpl: makeStubExec({ recordedCalls: calls }),
+    rereviewImpl: () => assert.fail('a live review owns the current head'),
+    appendAuditRow: () => assert.fail('a redundant label request has no review mutation'),
+  });
+  assert.deepEqual(result, { outcome: 'review-in-flight', labelRemoved: true });
+  assert.deepEqual(calls.map(call => call.args.slice(-2)), [['--remove-label', RETRIGGER_REVIEW_LABEL]]);
+});
+
 function stubAuditAppender() {
   const rows = [];
   return {

@@ -1878,8 +1878,7 @@ async function main() {
   const { createFindingBatchTicker } = await import('./findings-batch.mjs');
   const findingBatchTicker = createFindingBatchTicker({ db, rootDir: ROOT });
   startWatcherAuthenticationRefreshTimer({ log: console });
-  startWatcherRecoveryTimers({ rootDir: ROOT, overloadRescueRetry,
-    readLive: (repo, prNumber) => fetchPullRequestHeadAndState(repo, prNumber, { withLabels: false }) });
+  startWatcherRecoveryTimers({ overloadRescueRetry });
 
   (async function pollLoop() {
     let nextStart = Date.now();

@@ -230,6 +230,7 @@ ham_close_live_head=$(jq -er '.headRefOid | select(type == "string") | select(te
   "$HAM_RUN_DIR/close-live-head.json") || ham_close_finish 1 starting-pr-state-unavailable
 ham_close_local_head=$(git rev-parse --verify 'HEAD^{commit}') || ham_close_finish 1 reviewed-head-unavailable
 ham_close_rebase_state=none
+ham_close_content_publication=
 ham_close_prevalidated_head=
 if [ -f "$HAM_RUN_DIR/conflict-repair-publish.env" ]; then
   ham_close_rebase_state=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-validate.mjs" --check-rebase-publication) \
@@ -285,6 +286,9 @@ if [ "$ham_close_local_head" != "$ham_close_live_head" ] \
     ham_close_finish "$HAM_PHASE_STATUS" "$HAM_PHASE_OUTCOME"
   fi
   unset HAM_COMMIT_PUBLICATION_ONLY HAM_CLOSE_REBASE_HEAD
+  if [ "$ham_close_rebase_state" = none ] && [ "${HAM_PUSHED_FROM_HEAD:-}" = "$ham_close_live_head" ]; then
+    ham_close_content_publication="${HAM_PUSHED_HEAD:-}"
+  fi
 fi
 
 # Settle source custody only after the exact repaired head is live.
@@ -301,16 +305,23 @@ if [[ "$ham_close_rebase_state" = ci || "$ham_close_rebase_state" = redrive ]]; 
   [ "$ham_close_completion_status" -eq 0 ] || ham_close_finish 75 canonical-validation-deferred
 fi
 
-# A replay whose patch changed gets an independent review after publication.
-if [ -f "$HAM_RUN_DIR/final-gate-review-head" ] \
-  && [ "$(cat "$HAM_RUN_DIR/final-gate-review-head")" = "$ham_close_local_head" ]; then
+# Transfer a verified publication to review before continuing to close.
+ham_close_review_publication() {
+  local head="$1"
+  [ -n "$head" ] && [ "$head" != "$HAM_REVIEWED_SHA" ] || return 0
   HAM_CLOSE_STAGE=review-handoff
-  export POST_REMEDIATION_SHA="$ham_close_local_head"
+  export POST_REMEDIATION_SHA="$head"
+  if declare -F ham_release_merge_lease >/dev/null; then ham_release_merge_lease; fi
   "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-review-handoff.mjs" \
-    "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$ham_close_local_head" --exact-head \
+    "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$head" --exact-head "$HAM_REVIEWED_SHA" \
     || ham_close_finish 75 review-handoff-unconfirmed
   ham_close_finish 20 exact-head-review-required
+}
+if [ -f "$HAM_RUN_DIR/final-gate-review-head" ] \
+  && [ "$(cat "$HAM_RUN_DIR/final-gate-review-head")" = "$ham_close_local_head" ]; then
+  ham_close_review_publication "$ham_close_local_head"
 fi
+ham_close_review_publication "${ham_close_content_publication:-}"
 
 # Without usable required checks, leave published-head continuation to the watcher.
 if [ "$ham_close_rebase_state" = redrive ]; then

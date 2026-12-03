@@ -9,35 +9,52 @@ import { resolveMergeAuthorityConfigFromDomain } from '../domain-policy.mjs';
 // Use the same module and domain precedence as AMA closure orchestration.
 export function loadEffectiveMergeAuthorityConfig({
   rootDir = fileURLToPath(new URL('../../', import.meta.url)),
-  domainId = 'code-pr',
+  domainId,
+  repo,
+  prNumber,
   loadConfigImpl = loadConfigCached,
 } = {}) {
   const loaded = loadConfigImpl({ modulePaths: [join(rootDir, 'config.yaml')] });
-  return resolveMergeAuthorityConfigFromDomain(loadDomainConfig(rootDir, domainId),
+  const prScoped = repo != null || prNumber != null;
+  const recordedDomain = domainId ?? (prScoped ? readMergeAuthorityDomain({ rootDir, repo, prNumber }) : 'code-pr');
+  const domain = loadDomainConfig(rootDir, recordedDomain ?? 'code-pr');
+  const policy = resolveMergeAuthorityConfigFromDomain(domain,
     loaded.getMergeAuthorityConfig(), { fallbackSources: loaded.sources || {} });
+  if (!recordedDomain || (recordedDomain !== 'code-pr' && !domain)) {
+    return { ...policy, strictNonBlockingRemediation: true };
+  }
+  return policy;
 }
 
 export function requiresNonBlockingRemediation(policy) {
-  return (policy?.strictNonBlockingRemediation ?? policy?.strictMode) !== false;
+  return policy?.strictNonBlockingRemediation === true;
 }
 
-export function resolveMergeAuthorityStrictMode({
-  rootDir, repo, prNumber, loadPolicyImpl = loadEffectiveMergeAuthorityConfig,
-} = {}) {
+// An existing legacy row can inherit code-pr policy. Missing evidence cannot.
+export function readMergeAuthorityDomain({ rootDir, repo, prNumber } = {}) {
   let db;
   try {
     const dbPath = join(rootDir, 'data', 'reviews.db');
-    if (!repo || !prNumber || !existsSync(dbPath)) return true;
+    if (!repo || !prNumber || !existsSync(dbPath)) return null;
     db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 1000 });
     const row = db.prepare('SELECT domain_id FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
       .get(repo, prNumber);
-    if (!row) return true;
-    // Only an existing legacy row can inherit the code-pr domain.
-    const domainId = row.domain_id ?? 'code-pr';
+    return row ? row.domain_id ?? 'code-pr' : null;
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+export function resolveMergeAuthorityStrictMode({
+  rootDir, repo, prNumber, domainId = readMergeAuthorityDomain({ rootDir, repo, prNumber }),
+  loadPolicyImpl = loadEffectiveMergeAuthorityConfig,
+} = {}) {
+  if (!domainId) return true;
+  try {
     return requiresNonBlockingRemediation(loadPolicyImpl({ rootDir, domainId }));
   } catch {
     return true;
-  } finally {
-    db?.close();
   }
 }

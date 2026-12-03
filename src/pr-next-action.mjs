@@ -138,11 +138,7 @@ function reviewFacts(reviews, head, policy, labels) {
   const reviewedHead = text(value.headSha) || text(value.reviewedHeadSha) || text(value.reviewer_head_sha) || null;
   const verdict = normalized ? lower(value.verdict) || null : null;
   const attestation = ['valid', 'invalid', 'unknown'].includes(lower(value.attestation)) ? lower(value.attestation) : null;
-  const findingsPolicy = sameHead(reviewedHead, head) ? policy : {
-    strictMode: policy?.strictMode,
-    strictNonBlockingRemediation: requiresNonBlockingRemediation(policy) || policy?.strictMode !== false,
-  };
-  const clean = Boolean(verdict && SETTLED_SUCCESS_VERDICTS.has(verdict) && isDaemonMergeReviewAllowed(value, findingsPolicy));
+  const clean = Boolean(verdict && SETTLED_SUCCESS_VERDICTS.has(verdict) && isDaemonMergeReviewAllowed(value, policy));
   return {
     known: reviews.state === 'complete',
     normalized,
@@ -157,7 +153,7 @@ function reviewFacts(reviews, head, policy, labels) {
     // non-blocking (including demoted) findings at all.
     zeroFindings: isFullyCleanSettledReview(value),
     hasFindings: (value.blockingFindingState === 'known' && value.blockingFindingCount > 0)
-      || (value.nonBlockingFindingState === 'known' && value.nonBlockingFindingCount > 0),
+      || (requiresNonBlockingRemediation(policy) && value.nonBlockingFindingState === 'known' && value.nonBlockingFindingCount > 0),
     operatorOverride: hasOperatorApprovedOverride({ operatorApprovedEvidence: value.operatorApprovedEvidence,
       operatorLogins: policy?.operatorLogins,
       operatorLabelActorEnforcement: clean ? policy?.operatorLabelActorEnforcement : 'enforce',
@@ -618,7 +614,7 @@ function selectRow(facts, options = {}) {
   const handedToReview = leaseForHead && lease.status === 'handed-to-review';
   const terminalReview = progress?.terminalReview;
   const strictMode = policy?.strictMode !== false;
-  const exactHeadFindingsUncleared = strictMode && sameHead(review.reviewedHead, head) && !review.zeroFindings;
+  const exactHeadFindingsUncleared = strictMode && sameHead(review.reviewedHead, head) && !review.clean;
   const terminalReceipt = terminalReview?.validated === true && sameHead(terminalReview.headSha, head)
     && sameHead(terminalReview.reviewedHeadSha, review.reviewedHead) && !handedToReview;
   // A terminal receipt can cover findings from a superseded review. A review

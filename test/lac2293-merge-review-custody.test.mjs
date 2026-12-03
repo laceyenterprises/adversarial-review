@@ -76,7 +76,7 @@ function repeat(run) {
 
 const refreshReason = `auto-refresh: posted review on stale head ${otherHead.slice(0, 12)}; current head is ${headSha.slice(0, 12)}`;
 
-test('LAC-2293: a full automatic refresh waits when an exact-head native closer grants first', () => {
+test('a full automatic refresh waits when an exact-head native closer grants first', () => {
   const trials = [];
   repeat(({ claim, grant, release, row, seed }) => {
     seed({ reason: refreshReason });
@@ -92,7 +92,7 @@ test('LAC-2293: a full automatic refresh waits when an exact-head native closer 
   })));
 });
 
-test('LAC-2293: refresh marker without a delivered review leaves first review admission intact', () => {
+test('refresh marker without a delivered review leaves first review admission intact', () => {
   repeat(({ claim, grant, release, row, seed }) => {
     seed({ reason: refreshReason });
     const lease = assertGranted(grant());
@@ -102,7 +102,7 @@ test('LAC-2293: refresh marker without a delivered review leaves first review ad
   });
 });
 
-test('LAC-2293: operator intent takes priority over a queued automatic refresh', () => {
+test('operator intent takes priority over a queued automatic refresh', () => {
   repeat(({ claim, grant, release, row, seed, human }) => {
     seed({ reason: refreshReason });
     const lease = assertGranted(grant());
@@ -114,7 +114,7 @@ test('LAC-2293: operator intent takes priority over a queued automatic refresh',
   });
 });
 
-for (const camelCase of [false, true]) test(`LAC-2315: a dispute review receipt does not bypass native merge custody (camelCase: ${camelCase})`, () => {
+for (const camelCase of [false, true]) test(`a dispute review receipt does not bypass native merge custody (camelCase: ${camelCase})`, () => {
   repeat(({ claim, dispute, grant, release, row, seed }) => {
     seed({ reason: DISPUTE_REVIEW_REASON });
     dispute();
@@ -130,7 +130,7 @@ for (const camelCase of [false, true]) test(`LAC-2315: a dispute review receipt 
   });
 });
 
-test('LAC-2293: scheduling precheck defers only automatic system verdicts', () => {
+test('scheduling precheck defers only automatic system verdicts', () => {
   repeat(({ identity, grant, release, row, seed, human }) => {
     seed();
     const lease = assertGranted(grant());
@@ -154,7 +154,7 @@ test('LAC-2293: scheduling precheck defers only automatic system verdicts', () =
   });
 });
 
-test('LAC-2293: liveness probe permits native release outside the mutation lock', () => {
+test('liveness probe permits native release outside the mutation lock', () => {
   repeat(({ identity, grant, release, row, seed, claim }) => {
     seed();
     const lease = assertGranted(grant());
@@ -171,7 +171,7 @@ test('LAC-2293: liveness probe permits native release outside the mutation lock'
   });
 });
 
-test('LAC-2293: a replacement holder cannot borrow a pre-lock death proof', () => {
+test('a replacement holder cannot borrow a pre-lock death proof', () => {
   repeat(({ grant, release, row, seed, claim }) => {
     seed();
     const lease = assertGranted(grant());
@@ -189,7 +189,7 @@ test('LAC-2293: a replacement holder cannot borrow a pre-lock death proof', () =
 });
 
 for (const mode of ['corrupt lease', 'unreadable lease', 'rename recovery', 'corrupt locked read']) {
-  test(`LAC-2293: ${mode} defers with no claim or attempt charge`, () => {
+  test(`${mode} defers with no claim or attempt charge`, () => {
     repeat(({ identity, grant, row, seed, claim }) => {
       seed();
       const path = mergeLeaseFilePath(identity.rootDir, identity);
@@ -219,7 +219,7 @@ for (const mode of ['corrupt lease', 'unreadable lease', 'rename recovery', 'cor
   });
 }
 
-test('LAC-2293: claim exceptions propagate and release the mutation lock', () => {
+test('claim exceptions propagate and release the mutation lock', () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'lac2293-claim-error-'));
   const identity = { rootDir, repo, base, prNumber: 1, headSha };
   try {
@@ -242,7 +242,7 @@ function assertNoClaim(claim, row, reason) {
 }
 
 for (const reason of [exhaustedHeadVerdictReason(headSha), repairReason, refreshReason]) {
-  test(`LAC-2293: a native lease granted after a precheck wins ${repeats}/${repeats} claims (${reason})`, () => {
+  test(`a native lease granted after a precheck wins ${repeats}/${repeats} claims (${reason})`, () => {
     let lateClaims = 0;
     repeat(({ identity, grant, release, row, claim, seed }) => {
       seed({ reason });
@@ -269,7 +269,7 @@ for (const reason of [exhaustedHeadVerdictReason(headSha), repairReason, refresh
     assert.equal(lateClaims, 0, `${lateClaims}/${repeats} claims while the grant was publishing`);
   });
 
-  test(`LAC-2293: reviewer-first commits before native owner check ${repeats}/${repeats} times (${reason})`, () => {
+  test(`reviewer-first commits before native owner check ${repeats}/${repeats} times (${reason})`, () => {
     let grantsBeforeCommit = 0;
     repeat(({ grant, release, row, claim, seed }) => {
       seed({ reason });
@@ -305,7 +305,7 @@ for (const [label, holderArgs, observations, priority, expected] of [
   ['another head', { holderHead: otherHead }, {}, false, null],
   ['new operator request', {}, {}, true, null],
 ]) {
-  test(`LAC-2293 recurrence: repair epoch and ${label}`, () => {
+  test(`Merge custody recurrence: repair epoch and ${label}`, () => {
     const outcomes = [];
     repeat(({ identity, grant, release, row, claim, seed, human }) => {
       seed({ reason: repairReason });
@@ -342,7 +342,7 @@ for (const [name, leaseArgs, claimArgs, mode] of [
   ['released failure retry', {}, {}, 'retry'],
   ['exhausted-but-unfixed findings', {}, {}, 'findings'],
 ]) {
-  test(`LAC-2293: ${name} ${repeats}/${repeats}`, () => {
+  test(`${name} ${repeats}/${repeats}`, () => {
     repeat(({ grant, release, row, claim, seed, human }) => {
       if (mode !== 'missing') seed({
         ...(mode === 'initial' ? { reason: null } : {}),
@@ -361,7 +361,7 @@ for (const [name, leaseArgs, claimArgs, mode] of [
           reviewCycleExhausted: true,
           blockingFindingState: 'known', blockingFindingCount: 0,
           nonBlockingFindingState: 'known', nonBlockingFindingCount: 1,
-        }), false);
+        }, { strictNonBlockingRemediation: true }), false);
       }
       release(lease);
       if (mode === 'findings') assert.equal(claim().claim.changes, 1);

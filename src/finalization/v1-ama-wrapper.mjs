@@ -120,7 +120,7 @@ function remediationBudgetRemaining(subjectState) {
  *
  * @param {{
  *   domainId?: string,
- *   strictMode?: boolean,
+ *   strictNonBlockingRemediation?: boolean,
  *   actions?: {
  *     merge?: (d: FinalizationDecision) => string | { disposition: string, detail?: string } | Promise<string | { disposition: string, detail?: string }>,
  *     remediate?: (d: FinalizationDecision) => unknown | Promise<unknown>,
@@ -130,7 +130,7 @@ function remediationBudgetRemaining(subjectState) {
  * }} [options]
  * @returns {FinalizationPort}
  */
-export function createV1AmaFinalizationPort({ domainId = 'code-pr', strictMode = true, actions = {} } = {}) {
+export function createV1AmaFinalizationPort({ domainId = 'code-pr', strictNonBlockingRemediation = false, actions = {} } = {}) {
   function requireAction(name) {
     const fn = actions?.[name];
     if (typeof fn !== 'function') {
@@ -161,7 +161,7 @@ export function createV1AmaFinalizationPort({ domainId = 'code-pr', strictMode =
 
       // The frozen v1 findings gate decides "is the review clean enough to
       // merge?" — the wrapper adds nothing on top of it.
-      if (isDaemonMergeReviewAllowed(reviewState, { strictMode })) {
+      if (isDaemonMergeReviewAllowed(reviewState, { strictNonBlockingRemediation })) {
         return finalizeNow(subjectState, fields);
       }
 

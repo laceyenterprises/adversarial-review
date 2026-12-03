@@ -222,11 +222,11 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', ...liveIdentity
         : { reason: 'completed-final-remediation-closure' });
     } else if (scenario === 'final-round runtime edit') {
       assert.equal(result.action, 'completed', detail);
-      assert.ok(handoff?.advisoryCiRecovery, detail);
-      assert.equal(handoff.completion.advisoryCiRepair, undefined);
-      assert.equal(isCompletedFinalRemediationJob(handoff), true);
-      assert.equal(handoff.reReview.nextAction.action, 'hammer');
-      assert.deepEqual(requests, []);
+      assert.equal(handoff, null);
+      assert.ok(result.job.advisoryCiRecovery, detail);
+      assert.equal(result.job.completion.advisoryCiRepair, undefined);
+      assert.equal(result.job.reReview.nextAction.action, 'review');
+      assert.equal(requests[0]?.targetRevisionRef, liveHead, detail);
       assert.ok(warnings.some(message => message.includes('repair diff exceeds test, fixture, and change note scope')));
     } else {
       assert.equal(handoff, null);

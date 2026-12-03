@@ -745,8 +745,10 @@ of age or provenance.
 Unassigned notes waiting for a source merge use `_simplicity` until assignment;
 assigned notes retain the owning batch's area. Missing schema/store reports
 `available: false`, never a healthy empty backlog. No new alert transport or per-item provider read is added.
-Ready captures superseded by the final merged review are retained as dropped
-with reason `stale-code-changed: Final posted review superseded this finding`; they cannot inflate a later batch.
+The latest delivered review on each reviewed head supplies batch candidates.
+A delta review on a newer head preserves advisories from earlier heads.
+Ready captures superseded by another review on the same head are retained as
+dropped with reason `stale-code-changed: Final posted review superseded this finding`.
 Live late posting receipts also enroll findings for already-observed merges.
 First automatic batch claims require a valid source `merged_at` within
 `ADVERSARIAL_FINDINGS_BACKLOG_MAX_AGE_MS` (default 48 hours) of the current clock;

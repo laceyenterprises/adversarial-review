@@ -1,5 +1,6 @@
 import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import test from 'node:test';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -1545,6 +1546,11 @@ test('ama-check fails closed when authoritative settled body is blank', () => {
 test('ama-check strict_non_blocking_remediation=false restores prior direct-close behavior', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'ama-check-nonblocking-strict-off-'));
   try {
+    const db = openReviewStateDb(tmp);
+    ensureReviewStateSchema(db);
+    db.prepare(`INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, pr_state, revision_ref)
+      VALUES (?, 1234, ?, 'codex', 'open', ?)`).run(REPO, '2026-06-15T12:00:00Z', HEAD_SHA);
+    db.close();
     const body = [
       '## Summary',
       'Looks good with follow-up.',

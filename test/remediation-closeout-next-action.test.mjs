@@ -82,29 +82,34 @@ for (const finalRound of [null, 'comment-only']) {
         ...(state === 'runnerless' ? { runnerless: [{}] } : {}) };
       const result = f.complete({ ciGate });
       const next = result.job.reReview.nextAction;
+      const reviewRequired = !finalRound;
+      const reviewNow = reviewRequired && state === 'green';
+      const reviewQueued = reviewRequired && ['green', 'pending'].includes(state);
+      const expectedEffects = reviewQueued ? ['review', 'rereview-wake'] : ['watcher-wake'];
       assert.equal(result.job.status, 'completed');
-      assert.equal(next.action, state === 'pending' ? 'wait-for-CI' : 'hammer');
-      assert.equal(next.actor, state === 'pending' ? 'ci' : 'hammer');
+      assert.equal(next.action, state === 'pending' ? 'wait-for-CI' : reviewNow ? 'review' : 'hammer');
+      assert.equal(next.actor, state === 'pending' ? 'ci' : reviewNow ? 'reviewer' : 'hammer');
       assert.ok(next.deadline.at.endsWith('Z'));
       assert.equal(next.deadline.anchoredAt, AT);
       assert.equal(result.job.completion.workerPushedHeadSha, HEAD);
-      assert.equal(result.job.completion.finalRemediationPush, true);
+      assert.equal(result.job.completion.finalRemediationPush, !reviewRequired);
       assert.equal(result.job.remediationPlan.currentRound, 2);
       assert.equal(result.job.remediationPlan.maxRounds, 2);
       assert.deepEqual(result.job.remediationPlan.rounds[0].reReview, result.job.reReview);
       assert.ok(result.job.commentDelivery.body.includes("**Owner:** `" + next.actor + "`"));
       assert.ok(result.job.commentDelivery.body.includes(next.deadline.at));
-      assert.ok(findFinalRemediationPushJob(f.rootDir, { repo: f.job.repo, prNumber: 4, headSha: HEAD }));
+      assert.equal(Boolean(findFinalRemediationPushJob(f.rootDir, { repo: f.job.repo, prNumber: 4, headSha: HEAD })),
+        !reviewRequired);
       assert.equal(findFinalRemediationPushJob(f.rootDir, { repo: f.job.repo, prNumber: 4, headSha: OTHER }), null);
-      assert.deepEqual(f.effects, ['watcher-wake']);
+      assert.deepEqual(f.effects, expectedEffects);
       assert.equal(f.complete(), null, 'a second sweep cannot duplicate rereview or wake');
-      assert.deepEqual(f.effects, ['watcher-wake']);
+      assert.deepEqual(f.effects, expectedEffects);
     });
   }
 }
 
-for (const state of ['green', 'failed']) test(`pending final push redecides on ${state} without another round`, async t => {
-  const f = fixture(t);
+for (const state of ['green', 'failed']) test(`pending legacy comment-only push redecides on ${state} without another round`, async t => {
+  const f = fixture(t, 'comment-only');
   const result = f.complete({ ciGate: { headSha: HEAD, state: 'pending' } });
   const initial = result.job.reReview.nextAction;
   const shared = f.decide({ job: result.job, completedAt: '2026-01-01T01:00:00.000Z', ciGate: { headSha: HEAD, state } });
@@ -186,8 +191,8 @@ test('delivery contention changes no records; retry retains one successor and on
   assert.equal(readFileSync(f.jobPath, 'utf8'), before);
   assert.deepEqual(f.effects, []);
   rmSync(deliveryLockPath(path));
-  assert.equal(f.complete().job.reReview.nextAction.actor, 'hammer');
-  assert.deepEqual(f.effects, ['watcher-wake']);
+  assert.equal(f.complete().job.reReview.nextAction.actor, 'reviewer');
+  assert.deepEqual(f.effects, ['review', 'rereview-wake']);
 });
 
 for (const state of ['pending', 'unknown']) {
@@ -255,7 +260,7 @@ for (const reason of ['review-row-missing', 'malformed-title-terminal', 'pr-not-
 }
 
 test('only the bound final push suppresses the otherwise owed last review', t => {
-  const f = fixture(t);
+  const f = fixture(t, 'comment-only');
   f.complete();
   const budget = headSha => resolveFirstPassReviewBudgetSuppression({ rootDir: f.rootDir, repoPath: f.job.repo,
     prNumber: 4, currentHeadSha: headSha, reviewRow: { reviewer_head_sha: OLD, review_status: 'posted', posted_at: AT },
@@ -304,7 +309,7 @@ for (const [observations, expected] of [
 
 for (const policy of [{ drain: { active: true } }, { capacity: { hammer: { inFlight: 1, cap: 1 } } }]) {
   test(`closeout retains queued intent under ${policy.drain ? 'drain' : 'capacity'}`, t => {
-    const f = fixture(t);
+    const f = fixture(t, 'comment-only');
     const snapshot = deriveNextActionSnapshot({ base: f.snapshot,
       observations: { policy: { autonomousMergeExecutionEnabled: true, ...policy } } });
     const shared = f.decide({ snapshot });
@@ -329,6 +334,7 @@ for (const [finalRound, currentRound] of [[null, 2], ['comment-only', 2], [null,
     const workspace = f.job.workspaceDir;
     const git = (...args) => execFileSync('git', ['-C', workspace, ...args], {
       encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env,
+        GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
         GIT_AUTHOR_NAME: 'Synthetic', GIT_AUTHOR_EMAIL: 'synthetic@example.invalid',
         GIT_COMMITTER_NAME: 'Synthetic', GIT_COMMITTER_EMAIL: 'synthetic@example.invalid' } }).trim();
     git('init', '-q', '-b', 'main');
@@ -386,7 +392,7 @@ for (const [finalRound, currentRound] of [[null, 2], ['comment-only', 2], [null,
     assert.equal(result.outcome, 'completed', JSON.stringify(result.job.failure || result.reason));
     const next = result.job.reReview.nextAction;
     assert.equal(next.action, ['pending', 'head-moved', 'infrastructure'].includes(state) ? 'wait-for-CI'
-      : currentRound === 1 ? state === 'failed' ? 'remediate' : 'review' : 'hammer');
+      : state === 'failed' ? currentRound === 1 ? 'remediate' : 'hammer' : finalRound ? 'hammer' : 'review');
     assert.equal(next.head, state === 'head-moved' ? OTHER : head);
     if (state === 'head-moved') {
       assert.equal(result.job.completion.finalRemediationPush, false);
@@ -397,7 +403,8 @@ for (const [finalRound, currentRound] of [[null, 2], ['comment-only', 2], [null,
     assert.equal(result.job.completion.workerPushedHeadSha, head);
     assert.equal(result.job.remediationPlan.currentRound, currentRound);
     assert.equal(result.job.remediationPlan.maxRounds, 2);
-    assert.deepEqual(f.effects, currentRound === 1 ? ['review', 'rereview-wake'] : ['watcher-wake']);
+    const reviewQueued = !finalRound && (currentRound === 1 || !['failed', 'head-moved'].includes(state));
+    assert.deepEqual(f.effects, reviewQueued ? ['review', 'rereview-wake'] : ['watcher-wake']);
     if (state === 'held-green') {
       assert.equal(result.job.completion.source, 'worker-published-head-recovery');
       assert.equal(result.job.remediationWorker.state, 'completed');

@@ -1027,7 +1027,7 @@ export interface EligibilityPolicy {
   codeVersion: string;
   subjectRoundCap: number;
   deadlineCeilingMs: number;
-  strictMode: boolean;
+  strictNonBlockingRemediation: boolean;
   exhaustionAlwaysCloses: boolean;
   allCommentsBeforeMerge: boolean;
   consumeAttestations: boolean;

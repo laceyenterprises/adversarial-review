@@ -74,7 +74,7 @@ test('comment-only WITH non-blocking findings is NOT settled clean under strict 
   assert.equal(c.critical, false, 'non-blocking findings must not make it critical');
   assert.equal(c.nonBlockingFindingCount, 1);
   assert.equal(
-    isSettledCleanClassification(c),
+    isSettledCleanClassification(c, { strictNonBlockingRemediation: true }),
     false,
     'this is the deadlock: it must owe a remediation round, not stop',
   );
@@ -118,10 +118,10 @@ test('approved WITH non-blocking findings is NOT settled clean under strict mode
   const c = classifyFollowUpCriticality(
     review({ verdict: 'Approved', nonBlocking: A_NON_BLOCKING_FINDING }),
   );
-  assert.equal(isSettledCleanClassification(c), false);
+  assert.equal(isSettledCleanClassification(c, { strictNonBlockingRemediation: true }), false);
 });
 
-test('strict_mode=false permits settling over known non-blocking findings', () => {
+test('strict_non_blocking_remediation=false permits settling over known non-blocking findings', () => {
   const c = classifyFollowUpCriticality(
     review({ verdict: 'Comment only', nonBlocking: A_NON_BLOCKING_FINDING }),
   );
@@ -151,7 +151,19 @@ test('isSettledReviewJob owes a round for a comment-only job with non-blocking f
   const job = {
     reviewBody: review({ verdict: 'Comment only', nonBlocking: A_NON_BLOCKING_FINDING }),
   };
-  assert.equal(isSettledReviewJob(job), false, 'must not be stopped as settled');
+  assert.equal(isSettledReviewJob(job, { strictNonBlockingRemediation: true }), false, 'must not be stopped as settled');
+});
+
+test('the default job domain cannot settle advisories while the PR domain is unknown', () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'remwaste-domain-'));
+  try {
+    const job = buildFollowUpJob({ repo: 'example/repo', prNumber: 72,
+      reviewBody: review({ verdict: 'Comment only', nonBlocking: A_NON_BLOCKING_FINDING }) });
+    assert.equal(job.domainId, 'code-pr');
+    assert.equal(isSettledReviewJob(job, { rootDir }), false);
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
+  }
 });
 
 test('isSettledReviewJob still settles a genuinely clean comment-only job', () => {

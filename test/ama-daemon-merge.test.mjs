@@ -367,21 +367,21 @@ test('isFullyCleanSettledReview: any finding or unknown state → not clean', ()
 });
 
 test('isDaemonMergeReviewAllowed: strict mode controls non-blocking daemon shortcut only', () => {
-  assert.equal(isDaemonMergeReviewAllowed(cleanReview(), { strictMode: true }), true);
+  assert.equal(isDaemonMergeReviewAllowed(cleanReview(), { strictNonBlockingRemediation: true }), true);
   assert.equal(
-    isDaemonMergeReviewAllowed(cleanReview({ nonBlockingFindingCount: 1 }), { strictMode: true }),
+    isDaemonMergeReviewAllowed(cleanReview({ nonBlockingFindingCount: 1 }), { strictNonBlockingRemediation: true }),
     false,
   );
   assert.equal(
-    isDaemonMergeReviewAllowed(cleanReview({ nonBlockingFindingCount: 1 }), { strictMode: false }),
+    isDaemonMergeReviewAllowed(cleanReview({ nonBlockingFindingCount: 1 }), { strictNonBlockingRemediation: false }),
     true,
   );
   assert.equal(
-    isDaemonMergeReviewAllowed(cleanReview({ blockingFindingCount: 1 }), { strictMode: false }),
+    isDaemonMergeReviewAllowed(cleanReview({ blockingFindingCount: 1 }), { strictNonBlockingRemediation: false }),
     false,
   );
   assert.equal(
-    isDaemonMergeReviewAllowed(cleanReview({ nonBlockingFindingState: 'unknown' }), { strictMode: false }),
+    isDaemonMergeReviewAllowed(cleanReview({ nonBlockingFindingState: 'unknown' }), { strictNonBlockingRemediation: false }),
     false,
   );
 });
@@ -481,9 +481,10 @@ test('current-head operator approval merges an older request-changes verdict wit
   }));
   assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
   assert.equal(h.lastMergeCtx.head, HEAD);
-  const strict = makeHarness({ liveGate: gate });
+  const strictGate = { ...gate, strictNonBlockingRemediation: true };
+  const strict = makeHarness({ liveGate: strictGate });
   const strictResult = await attemptDaemonCleanMerge(baseArgs(strict, {
-    verdict: 'request-changes', liveGate: gate, strictMode: true,
+    verdict: 'request-changes', liveGate: strictGate, strictMode: true,
     operatorApprovedEvidence: approval, operatorLogins: ['operator'],
     operatorLabelActorEnforcement: 'enforce',
     reviewState: cleanReview({ headSha: OTHER_HEAD, nonBlockingFindingCount: 1 }),
@@ -876,7 +877,7 @@ test('retryable failures exhaust the bounded budget → fail closed (non-permane
   const doc = h.auditStore.get('o/r#7@' + HEAD);
   const terminal = doc.attempts[doc.attempts.length - 1];
   assert.equal(terminal.permanent, false, 'exhaustion is not a permanent terminal');
-  // LAC-1559 Fix 2: a fail-closed clean review is parked with no hammer
+  // EMPTY-CHECKS Fix 2: a fail-closed clean review is parked with no hammer
   // fallback — the terminal audit carries an operator-visible manual-close
   // marker so ARR-02 can page on it, and the disposition surfaces it too.
   assert.equal(terminal.manualCloseRequired, true);
@@ -930,8 +931,8 @@ test('HAM terminal remediation verdict may merge over remediated findings after 
 });
 
 for (const path of ['approval', 'terminal HAM', 'closer certification']) {
-  test(`default strict mode forbids the ${path} daemon bypass for exact-head findings`, async () => {
-    const gate = greenGate({ labels: ['operator-approved'] });
+  test(`strict domain policy forbids the ${path} daemon bypass for exact-head findings`, async () => {
+    const gate = greenGate({ labels: ['operator-approved'], strictNonBlockingRemediation: true });
     const h = makeHarness({ liveGate: gate });
     const bypass = path === 'approval' ? {
       operatorApprovedEvidence: { applied: true, observedRevisionRef: HEAD, actor: 'operator',
@@ -954,9 +955,10 @@ for (const path of ['approval', 'terminal HAM', 'closer certification']) {
 }
 
 test('≥1 non-blocking finding → daemon declines (not-taken) under strict mode', async () => {
-  const h = makeHarness();
+  const liveGate = greenGate({ strictNonBlockingRemediation: true });
+  const h = makeHarness({ liveGate });
   const result = await attemptDaemonCleanMerge(
-    baseArgs(h, { reviewState: cleanReview({ nonBlockingFindingCount: 3 }) }),
+    baseArgs(h, { liveGate, reviewState: cleanReview({ nonBlockingFindingCount: 3 }) }),
   );
   assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
   assert.equal(result.reason, 'non-blocking-findings-present');
@@ -1773,7 +1775,7 @@ test('repeated daemon gate read failures back off without parking and recover on
 
 for (const abortAt of ['entry', 'preflight']) {
   for (const refreshed of [false, true]) {
-    test(`LAC-2432 pre-registration abort at ${abortAt} fences entry cleanup; refresh=${refreshed}`, async t => {
+    test(`DAEMON-CANCELLATION pre-registration abort at ${abortAt} fences entry cleanup; refresh=${refreshed}`, async t => {
       const rootDir = mkdtempSync(join(tmpdir(), 'aborted-reservation-'));
       t.after(() => rmSync(rootDir, { recursive: true, force: true }));
       const lane = { rootDir, repo: 'fixture/repo', base: 'main', holderPid: process.pid };
@@ -1813,7 +1815,7 @@ for (const abortAt of ['entry', 'preflight']) {
 }
 
 for (const aborted of [false, true]) {
-  test(`LAC-2432 in-lease interruption release distinguishes cancellation; aborted=${aborted}`, async () => {
+  test(`DAEMON-CANCELLATION in-lease interruption release distinguishes cancellation; aborted=${aborted}`, async () => {
     const h = makeHarness();
     const controller = new AbortController();
     const error = new Error(aborted ? 'deadline' : 'unexpected retry failure');
@@ -1831,7 +1833,7 @@ for (const aborted of [false, true]) {
   });
 }
 
-test('LAC-2432 cancellation preserves an explicit in-lease release outcome', async () => {
+test('DAEMON-CANCELLATION cancellation preserves an explicit in-lease release outcome', async () => {
   const h = makeHarness();
   const controller = new AbortController();
   h.deps.fetchLiveGateImpl = async () => {

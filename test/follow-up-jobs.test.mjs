@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
 import Database from 'better-sqlite3';
-import { openReviewStateDb } from '../src/review-state.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import { activeRemediationStopDecision } from '../src/follow-up-lifecycle.mjs';
 
 test('LABELSTOPOWNER-01: repeating a terminal stop preserves its own queue record and spent budget', t => {
@@ -145,7 +145,7 @@ function writePlanMappingFixture(rootDir, {
   planDir = 'projects/example-project',
   planFile = 'PLAN-track-x.json',
   planTicketId = 'T1',
-  linearTicketId = 'LAC-207',
+  linearTicketId = 'FIXTURE-207',
   riskClass = 'medium',
   corruptPlan = false,
 } = {}) {
@@ -188,7 +188,7 @@ test('buildFollowUpJob creates a pending durable handoff record', () => {
     prNumber: 42,
     revisionRef: 'review-head-sha',
     reviewerModel: 'codex',
-    linearTicketId: 'LAC-42',
+    linearTicketId: 'FIXTURE-42',
     reviewBody: '## Summary\nTighten null handling.\n\n## Verdict\nRequest changes',
     reviewPostedAt: '2026-04-21T07:46:00.000Z',
     critical: false,
@@ -393,11 +393,11 @@ test('buildFollowUpJob rejects advisory-only verdict mode', () => {
 
 test('createFollowUpJob writes the pending job JSON under data/follow-up-jobs/pending', () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
-  writePlanMappingFixture(rootDir, { linearTicketId: 'LAC-207', riskClass: 'high' });
+  writePlanMappingFixture(rootDir, { linearTicketId: 'FIXTURE-207', riskClass: 'high' });
   const { job, jobPath } = createFollowUpJob({ branch: 'fixture/remediation',
     ...makeJobInput(rootDir),
     baseBranch: 'release/2026.05',
-    linearTicketId: 'LAC-207',
+    linearTicketId: 'FIXTURE-207',
   });
 
   assert.match(jobPath, /data\/follow-up-jobs\/pending\/.+\.json$/);
@@ -437,15 +437,27 @@ test('createFollowUpJob persists settled-clean follow-up text for comment-only r
   assert.doesNotMatch(job.recommendedFollowUpAction.summary, /blocking review findings|adversarial review findings/i);
 });
 
-test('comment-only findings create a final remediation job; blocking findings do not', (t) => {
+test('advisory-only review skips the remediation queue', (t) => {
   const rootDir = makeTempRoot(t);
-  const commentOnly = createFollowUpJob({ branch: 'fixture/remediation',
+  const db = openReviewStateDb(rootDir);
+  try {
+    ensureReviewStateSchema(db);
+    const { repo, prNumber, reviewPostedAt } = makeJobInput(rootDir);
+    db.prepare(`INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, pr_state, domain_id)
+      VALUES (?, ?, ?, 'claude', 'open', 'code-pr')`).run(repo, prNumber, reviewPostedAt);
+  } finally {
+    db.close();
+  }
+  mkdirSync(path.join(rootDir, 'domains'));
+  writeFileSync(path.join(rootDir, 'domains', 'code-pr.json'),
+    JSON.stringify({ mergeAuthority: { strictNonBlockingRemediation: false } }));
+  const commentOnly = createFollowUpJob({ skipSettledAdvisories: true, branch: 'fixture/remediation',
     ...makeJobInput(rootDir),
     reviewBody: '## Blocking issues\n- None.\n## Non-blocking issues\n- Fix documentation.\n## Verdict\nComment only',
     critical: false,
-  }).job;
-  assert.equal(commentOnly.nonBlockingOnly, true);
-  assert.equal(commentOnly.finalRound, 'comment-only');
+  });
+  assert.deepEqual(commentOnly, { settledClean: true });
+  assert.equal(existsSync(getFollowUpJobDir(rootDir, 'pending')), false);
   const contradictory = buildFollowUpJob({
     ...makeJobInput(rootDir),
     reviewBody: '## Blocking issues\n- None.\n## Non-blocking issues\n- Fix documentation.\n## Verdict\nRequest changes',
@@ -474,6 +486,7 @@ test('completed comment-only final round is durable PR-wide evidence', (t) => {
   mkdirSync(completedDir, { recursive: true });
   writeFollowUpJob(path.join(completedDir, `${job.jobId}.json`), {
     ...job,
+    finalRound: 'comment-only',
     status: 'completed',
     completedAt: '2026-04-21T10:30:00.000Z',
     remediationWorker: { state: 'completed' },
@@ -500,6 +513,7 @@ test('a stopped comment-only final round keeps its pushed head in the PR ledger 
   mkdirSync(stoppedDir, { recursive: true });
   const stoppedJob = {
     ...job,
+    finalRound: 'comment-only',
     status: 'stopped',
     stoppedAt: '2026-04-21T10:31:00.000Z',
     remediationWorker: { state: 'completed' },
@@ -1497,7 +1511,7 @@ test('resolveRoundBudgetForJob falls back to medium for spec-less jobs', () => {
 test('resolveRoundBudgetForJob resolves risk class from plan mapping sidecars', () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
   writePlanMappingFixture(rootDir, {
-    linearTicketId: 'LAC-501',
+    linearTicketId: 'FIXTURE-501',
     planTicketId: 'PMO-A1',
     riskClass: 'critical',
   });
@@ -1505,7 +1519,7 @@ test('resolveRoundBudgetForJob resolves risk class from plan mapping sidecars', 
   const resolution = resolveRoundBudgetForJob({
     repo: 'laceyenterprises/clio',
     prNumber: 7,
-    linearTicketId: 'LAC-501',
+    linearTicketId: 'FIXTURE-501',
   }, { rootDir, preferPersisted: false });
 
   assert.equal(resolution.riskClass, 'critical');
@@ -1518,7 +1532,7 @@ test('resolveRoundBudgetForJob resolves risk class from plan mapping sidecars', 
 test('resolveRoundBudgetForJob falls back to medium when the linked plan file is corrupt', () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
   writePlanMappingFixture(rootDir, {
-    linearTicketId: 'LAC-999',
+    linearTicketId: 'FIXTURE-999',
     planTicketId: 'BROKEN-1',
     riskClass: 'critical',
     corruptPlan: true,
@@ -1527,7 +1541,7 @@ test('resolveRoundBudgetForJob falls back to medium when the linked plan file is
   const resolution = resolveRoundBudgetForJob({
     repo: 'laceyenterprises/clio',
     prNumber: 7,
-    linearTicketId: 'LAC-999',
+    linearTicketId: 'FIXTURE-999',
   }, { rootDir, preferPersisted: false });
 
   assert.equal(resolution.riskClass, 'medium');
@@ -1790,7 +1804,7 @@ test('claimNextFollowUpJob honors explicit operator requeues for settled reviews
     rootDir,
     jobPath: stopped.jobPath,
     requestedAt: '2026-04-21T10:05:00.000Z',
-    requestedBy: 'pr-label:VirtualPaul',
+    requestedBy: 'pr-label:fixture-operator',
     reason: 'Operator asked to address non-blocking review flags.',
   });
 
@@ -2129,7 +2143,7 @@ test('buildRemediationReply and validateRemediationReply accept a re-review requ
     repo: 'laceyenterprises/clio',
     prNumber: 42,
     reviewerModel: 'codex',
-    linearTicketId: 'LAC-42',
+    linearTicketId: 'FIXTURE-42',
     reviewBody: '## Summary\nTighten null handling.',
     reviewPostedAt: '2026-04-21T07:46:00.000Z',
     critical: false,
@@ -2157,7 +2171,7 @@ test('validateRemediationReply rejects non-string validation entries', () => {
     repo: 'laceyenterprises/clio',
     prNumber: 42,
     reviewerModel: 'codex',
-    linearTicketId: 'LAC-42',
+    linearTicketId: 'FIXTURE-42',
     reviewBody: '## Summary\nTighten null handling.',
     reviewPostedAt: '2026-04-21T07:46:00.000Z',
     critical: false,
@@ -2491,7 +2505,7 @@ test('validateRemediationReply rejects a re-review request without a durable rea
     repo: 'laceyenterprises/clio',
     prNumber: 42,
     reviewerModel: 'codex',
-    linearTicketId: 'LAC-42',
+    linearTicketId: 'FIXTURE-42',
     reviewBody: '## Summary\nTighten null handling.',
     reviewPostedAt: '2026-04-21T07:46:00.000Z',
     critical: false,
@@ -2522,7 +2536,7 @@ test('buildRemediationReply carries addressed[] and pushback[] entries through t
     repo: 'laceyenterprises/clio',
     prNumber: 51,
     reviewerModel: 'codex',
-    linearTicketId: 'LAC-51',
+    linearTicketId: 'FIXTURE-51',
     reviewBody: '## Summary\nThree blocking issues.',
     reviewPostedAt: '2026-05-02T10:00:00.000Z',
     critical: false,
@@ -2548,7 +2562,7 @@ test('buildRemediationReply carries addressed[] and pushback[] entries through t
     pushback: [
       {
         finding: 'Reviewer asked to refactor the entire dispatch module.',
-        reasoning: 'Out of scope for this PR; tracked as separate ticket LAC-99.',
+        reasoning: 'Out of scope for this PR; tracked as separate ticket FIXTURE-99.',
       },
     ],
     blockers: [],
@@ -2561,7 +2575,7 @@ test('buildRemediationReply carries addressed[] and pushback[] entries through t
   assert.equal(reply.addressed[0].finding, 'Race in retry path can double-submit.');
   assert.deepEqual(reply.addressed[0].files, ['src/worker.mjs']);
   assert.equal(reply.pushback.length, 1);
-  assert.equal(reply.pushback[0].reasoning, 'Out of scope for this PR; tracked as separate ticket LAC-99.');
+  assert.equal(reply.pushback[0].reasoning, 'Out of scope for this PR; tracked as separate ticket FIXTURE-99.');
   assert.deepEqual(validateRemediationReply(reply, { expectedJob: job }), reply);
 });
 
@@ -4111,7 +4125,7 @@ test('readRemediationReplyArtifact parses and validates the durable remediation 
     repo: 'laceyenterprises/clio',
     prNumber: 42,
     reviewerModel: 'codex',
-    linearTicketId: 'LAC-42',
+    linearTicketId: 'FIXTURE-42',
     reviewBody: '## Summary\nTighten null handling.',
     reviewPostedAt: '2026-04-21T07:46:00.000Z',
     critical: false,
@@ -4136,7 +4150,7 @@ test('readRemediationReplyArtifact wraps filesystem errors with artifact and job
     repo: 'laceyenterprises/clio',
     prNumber: 42,
     reviewerModel: 'codex',
-    linearTicketId: 'LAC-42',
+    linearTicketId: 'FIXTURE-42',
     reviewBody: '## Summary\nTighten null handling.',
     reviewPostedAt: '2026-04-21T07:46:00.000Z',
     critical: false,
@@ -4154,7 +4168,7 @@ test('readRemediationReplyArtifact wraps parse and validation errors with artifa
     repo: 'laceyenterprises/clio',
     prNumber: 42,
     reviewerModel: 'codex',
-    linearTicketId: 'LAC-42',
+    linearTicketId: 'FIXTURE-42',
     reviewBody: '## Summary\nTighten null handling.',
     reviewPostedAt: '2026-04-21T07:46:00.000Z',
     critical: false,

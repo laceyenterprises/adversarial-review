@@ -49,7 +49,7 @@ observable ownership, custody, progress, safety, paging and retry checks):
 | `owner-deadline` | One owner at the current head, with a finite unexpired deadline |
 | `bounded-terminal` | Finalized with merge and activation evidence, paged escalation, or explicit operator hold by the absolute bound |
 | `fresh-merge` | Actual merged revision equals the live head at the effect |
-| `addressed-findings` | No outstanding blocking or non-blocking finding at merge |
+| `addressed-findings` | No outstanding blocking finding at merge in the ordinary code-PR simulation |
 | `page-once` | Exactly one page receipt for each escalation cause; no unrelated page |
 | `transient-retry` | No terminal refusal or round charge for transient infrastructure/admission/kill outcomes |
 | `live-custody` | An agent owner has verified running evidence, never a terminal/dirty holder |

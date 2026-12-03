@@ -116,7 +116,7 @@ import {
   reviewWorkerClassFallback,
 } from './review-worker-class-fallback.mjs';
 import { geminiRemediatedReviewerExclusions } from './gemini-remediated-head.mjs';
-import { readPrTenure, tenureReviewRange, tenureReviewReason, queueTenureReview, tenureReviewerAllowed } from './pr-tenure.mjs';
+import { readPrTenure, tenureReviewRange, queueTenureReview, tenureReviewerAllowed } from './pr-tenure.mjs';
 import { packTokensForSubject } from './reviewer-burst-lease.mjs';
 import {
   fetchReviewsForHeadForDedup,
@@ -1091,7 +1091,7 @@ async function runReviewSubjectPhases(entry, ctx) {
             || existing.reviewer_head_sha || latestReviewedHeadSha({ db, repoPath, prNumber });
           tenureReviewRequired = Boolean(prTenure && previousHead && previousHead !== subject.headSha);
           const alreadyQueued = existing.revision_ref === subject.headSha
-            && existing.rereview_reason === tenureReviewReason(previousHead, subject.headSha);
+            && tenureReviewRange(existing.rereview_reason, subject.headSha)?.previousHead === previousHead;
           if (tenureReviewRequired && ['posted', 'pending', 'pending-upstream', 'ci-blocked'].includes(existing.review_status)
             && (existing.review_status === 'posted' || !alreadyQueued)) {
             queueTenureReview({ db, repo: repoPath, prNumber, previousHead, headSha: subject.headSha,
@@ -1534,21 +1534,7 @@ async function runReviewSubjectPhases(entry, ctx) {
         }
       }
 
-      // PR-side `retrigger-review` label (post-2026-05-16 refactor):
-      // any actor with PR-label permission (operator, merge-agent,
-      // codex/claude-code worker) can request a one-shot fresh
-      // adversarial review on the current HEAD by applying the label.
-      // The watcher resets the review row to 'pending' (so the next
-      // tick re-reviews), removes the label, and posts an ack comment.
-      // No remediation budget bump; no follow-up-job requeue. The
-      // fresh review verdict drives the downstream merge-agent vs
-      // remediation decision normally.
-      //
-      // Before this refactor, `retrigger-review` was a write-only marker
-      // applied by merge-agent.sh with no consumer — the label add was
-      // a noop and the merge-agent's `apply_retrigger_review_label`
-      // failing silently caused the 10-min poll_checks_green hang
-      // bug observed 2026-05-16T18Z.
+      // Consume attributable label requests through the review-row CAS.
       if (prLabelNames.includes(RETRIGGER_REVIEW_LABEL)) {
         try {
           const labelControl = await observeLabelControl(
@@ -1566,6 +1552,8 @@ async function runReviewSubjectPhases(entry, ctx) {
             prNumber,
             labelActor: labelEvent?.actor || 'unknown',
             labelEvent,
+            reviewInFlight: existing?.review_status === 'reviewing'
+              && existing.revision_ref === subject.ref.revisionRef,
             labelControlReason: labelControl?.reason,
             revisionRef: subject.ref.revisionRef,
             execFileImpl: execFileAsync,

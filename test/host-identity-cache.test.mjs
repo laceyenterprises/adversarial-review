@@ -222,7 +222,7 @@ test('closer mismatch refuses with the existing owner-mismatch diagnostic', asyn
   const fixture = closerFixture(t, () => found);
   fixture.args.dispatchContext.currentUser = 'other-fixture-user';
   // Admit the hammer findings path so its existing ownership assertion runs.
-  fixture.args.reviewState.nonBlockingFindingCount = 1;
+  fixture.args.reviewState.blockingFindingCount = 1;
   await assert.rejects(maybeDispatchAmaCloser(fixture.args), /current user 'other-fixture-user' does not match HQ ownerUser 'fixture-owner'/);
   assert.equal(readFileSync(fixture.leasePath, 'utf8'), fixture.before);
 });

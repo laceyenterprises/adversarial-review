@@ -388,7 +388,7 @@ const prNumber = Number('<<PR_NUMBER>>');
 const expectedHead = process.env.POST_REMEDIATION_SHA;
 const reviewProofRequired = process.env.HAM_REVIEW_PROOF_REQUIRED === '1';
 // Resolve the same effective policy as bin/ama-check.mjs, including its strict default.
-const cfg = loadEffectiveMergeAuthorityConfig({ rootDir: '<<ROOT_DIR>>' });
+const cfg = loadEffectiveMergeAuthorityConfig({ rootDir: '<<ROOT_DIR>>', repo, prNumber });
 // MRQ-20: a declared required context that has not reported reads PENDING.
 const requiredContexts = resolveRequiredCheckContextsFromCfg(cfg, { repository: repo });
 const rollup = await fetchHammerPr(repo, prNumber, { withReviews: snapshot =>
@@ -439,7 +439,7 @@ const eligibility = evaluateMergeEligibility({
   terminalReviewProof,
   primaryChange,
   requirePrimaryChange: checksConclusion === 'SUCCESS',
-  strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
+  strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation === true,
   verdict: 'settled-success',
   leaseHeld: true,
   requiredChecks: checks,
@@ -471,7 +471,7 @@ if (unknownValidation && !unknownValidation.ok && (!unknownDefersToCi || checksC
   eligibility.reasons.push(unknownValidation.reason);
 }
 const primaryIntent = primaryChange ? checkPrimaryChange(primaryChange, expectedHead, {
-  strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
+  strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation === true,
 }) : null;
 console.log(JSON.stringify({
   ok: eligibility.eligible,

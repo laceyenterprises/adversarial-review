@@ -2,13 +2,10 @@ import { deferredSourceNeedsOperator, deferredSourceRedriveEnabled, deferredSour
   readDeferredSourceHold, readDeferredSourceRedrive, reclaimExpiredDeferredSourceOwner, DEFERRED_SOURCE_HOLD } from './ama/deferred-source-custody.mjs';
 import { closerInconclusiveRetryPolicy } from './ama/closer-inconclusive-retry.mjs';
 import { applyRepositoryMergeOff, MERGE_DISABLED_FOR_REPOSITORY } from './merge-disabled-repositories.mjs';
-import { readPrTenure, queueTenureReview } from './pr-tenure.mjs';
+import { postFixReviewReason, readPrTenure, queueTenureReview } from './pr-tenure.mjs';
 import { openReviewStateDb, queuePrimaryReversalReview, requestReviewRereview } from './review-state.mjs';
-import { observeDeferredSourceDecision, readCloserSuccessor, requestCloserSuccessor,
-  settleCloserSuccessor } from './ama/closer-successor.mjs';
+import { observeDeferredSourceDecision } from './ama/closer-successor.mjs';
 import { repairEpochObservation } from './repair-epochs.mjs';
-import { handoffFinalFixAll } from './ama/final-fix-all.mjs';
-import { parseKnownPrefix } from './adapters/subject/github-pr/title-tagging.mjs';
 import { maybeDispatchCapRehead, capReheadCounters } from './ama/cap-rehead.mjs';
 import { escalateClosureBudget } from './ama/closure-budget-escalation.mjs';
 import { repositoryObservationCache } from './repository-state-cache.mjs';
@@ -79,7 +76,6 @@ import {
 import {
   DAEMON_MERGE_DISPOSITION,
   isDaemonMergeReviewAllowed,
-  sameFullReviewHead,
 } from './ama/daemon-merge.mjs';
 import * as amaDispatchCloser from './ama/dispatch-closer.mjs';
 import { companionOnlyStop, WAITING_ON_COMPANION } from './ama/companion-stop-wait.mjs';
@@ -1029,11 +1025,11 @@ async function recoverEndedRemediationRound(options) {
   return recovery.recoverEndedRemediationRound(options);
 }
 
-async function recoverMissingRemediationJob({ recoverImpl, rootDir, repoPath, prNumber, decision, strictMode, nowMs, logger }) {
+async function recoverMissingRemediationJob({ recoverImpl, rootDir, repoPath, prNumber, decision, strictNonBlockingRemediation, nowMs, logger }) {
   if (typeof recoverImpl !== 'function') return null;
   let recovery;
   try {
-    recovery = await recoverImpl({ rootDir, repo: repoPath, prNumber, headSha: decision?.head, strictMode,
+    recovery = await recoverImpl({ rootDir, repo: repoPath, prNumber, headSha: decision?.head, strictNonBlockingRemediation,
       now: new Date(Number.isFinite(nowMs) ? nowMs : Date.now()).toISOString() });
   } catch (error) {
     logger?.warn?.(`[watcher] remediation-job-missing recovery failed for ${repoPath}#${prNumber}: ${error.message}`);
@@ -1072,7 +1068,6 @@ async function dispatchAmaClosureFor({
   logger,
   loadConfigImpl = loadConfigCached,
   maybeDispatchAmaCloserImpl = maybeDispatchAmaCloser,
-  handoffFinalFixAllImpl = handoffFinalFixAll,
   resolveAmaHammerDispatchModeImpl = resolveAmaHammerDispatchMode,
   amaHammerBackgroundQueueImpl = amaHammerBackgroundQueue,
   fetchCurrentPrStateImpl = fetchCurrentPrStateForBackgroundDispatch,
@@ -1155,14 +1150,6 @@ async function dispatchAmaClosureFor({
     AMA_REUSABLE_PROOF_OPERATIONS.has(operation)
       ? runAmaProofOperation(getProofScope(), operation, fn, options)
       : runTimedCoexistenceOperation(operation, fn, options);
-  const unavailableSuccessor = async () => {
-    const headSha = candidate?.headSha || currentRevisionRef;
-    if (String(candidate?.prState || reviewStateRow?.pr_state).toLowerCase() !== 'open'
-      || !readCloserSuccessor(rootDir, { repo: repoPath, prNumber, headSha })) return null;
-    return settleCloserSuccessor({ rootDir, hqRoot: resolveHqRoot(env), repo: repoPath, prNumber, headSha, enabled: false,
-      now: new Date(now()).toISOString(),
-      observeWaitImpl: args => observeClosureWaitImpl(args) });
-  };
   let cfg;
   let loadedConfig;
   let orchestrationMode;
@@ -1193,9 +1180,6 @@ async function dispatchAmaClosureFor({
     // CFG load failure isn't an AMA problem; let the existing
     // merge-agent path handle the tick.
     logger?.warn?.(`[watcher] AMA cfg load failed: ${err?.message || err}`);
-    const successor = await unavailableSuccessor();
-    if (successor) return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-      reason: successor.status, successor }, { amaEnabled: false });
     return withAmaDispatchMetadata(
       { dispatched: false, reason: 'cfg-load-failed' },
       { amaEnabled: false },
@@ -1203,9 +1187,6 @@ async function dispatchAmaClosureFor({
   }
 
   if (!cfg?.enabled) {
-    const successor = await unavailableSuccessor();
-    if (successor) return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-      reason: successor.status, successor }, { amaEnabled: false });
     amaDispatchCloser.retireAmaCloserDrainHint(rootDir, {
       repo: repoPath, prNumber, headSha: candidate?.headSha || currentRevisionRef || reviewStateRow?.revision_ref,
     }, { logger });
@@ -1515,6 +1496,48 @@ async function dispatchAmaClosureFor({
       logger?.warn?.(`Closer-only review delta proof failed: ${error.message || error}`);
       closerHeadProof = { proven: false, reviewedHead: originalReviewedHead, currentHead: settledReviewHeadSha,
         closerCommits: [], reason: 'closer-proof-failed' };
+    }
+  }
+  // A verified closer publication can arrive before its review handoff receipt.
+  // Arm the same delta request from the observed head pair, preserving budgets.
+  if (domainId === 'code-pr' && !probeCloserAuthoredStale && cfg.autonomousMergeExecutionEnabled !== false
+    && reviewStateRow?.review_status === 'posted' && reviewStateRow.pr_state === 'open'
+    && String(candidate?.prState).toLowerCase() === 'open' && closerHeadProof?.proven === true
+    && closerHeadProof.reason === 'hammer-app-attestation-chain'
+    && closerHeadProof.currentHeadHammerPublicationOnly === true) {
+    const reason = postFixReviewReason(originalReviewedHead, settledReviewHeadSha);
+    if (reason) {
+      try {
+        const commit = await runCoexistenceOperation(
+          'closer-publication-patch',
+          ({ signal: operationSignal }) => cachedCommit({
+            repoPath, prNumber, headSha: settledReviewHeadSha, env, logger, signal: operationSignal,
+          }),
+          { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber },
+        );
+        throwIfAborted(signal);
+        // A pushed attestation authenticates custody for a replay too. A
+        // nonempty single-parent commit on the reviewed head proves a patch.
+        if (commit?.sha === settledReviewHeadSha && commit.parentCount === 1
+          && commit.parentSha === originalReviewedHead && commit.changedFiles?.length
+          && !findLiveAmaCloserLease(rootDir, { repo: repoPath, prNumber, strict: true })) {
+          const db = reviewStateDb || openReviewStateDb(rootDir);
+          try {
+            const result = queueTenureReview({ db, repo: repoPath, prNumber, previousHead: originalReviewedHead,
+              headSha: settledReviewHeadSha, reason: `system-orphan-head-review:${settledReviewHeadSha} ${reason}`,
+              request: args => requestReviewRereview({ rootDir, db, ...args }) });
+            if (result?.triggered === true || (result?.reviewRow?.pr_state === 'open'
+              && result.reviewRow.revision_ref === settledReviewHeadSha
+              && ['pending', 'pending-upstream', 'ci-blocked', 'reviewing'].includes(result.reviewRow.review_status))) {
+              return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+                reason: 'exact-head-review-queued', exactHeadReview: true, headSha: settledReviewHeadSha }, { amaEnabled: true });
+            }
+          } finally { if (!reviewStateDb) db.close(); }
+        }
+      } catch (error) {
+        throwIfAborted(signal);
+        logger?.warn?.(`Closer publication review handoff unavailable: ${error.message || error}`);
+      }
     }
   }
   // REVIEWCARRY-01: a recorded generated-only carry-forward for this exact pair
@@ -1935,7 +1958,7 @@ async function dispatchAmaClosureFor({
   let recordedStop = readHammerStopForHeadImpl({ hqRoot: resolveHqRoot(env), repo: repoPath,
     prNumber, headSha: currentPrHeadSha, reviewedSha: reviewState.headSha, logger });
   const primaryReviewIdentity = { repo: repoPath, prNumber, headSha: currentPrHeadSha };
-  const primaryReviewPolicy = { strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false };
+  const primaryReviewPolicy = { strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation === true };
   const primaryReviewAdmitted = autonomousMergeExecutionEnabled && !probeCloserAuthoredStale
     && (reviewStateDb || reviewStateRow?.pr_state === 'open')
     && prMetadata.isOpen && !prMetadata.isDraft && Array.isArray(labelNames)
@@ -2230,7 +2253,7 @@ async function dispatchAmaClosureFor({
         get: createHistoryReader({ env, signal: operationSignal }) }),
       { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
     const primary = checkPrimaryChange(refreshedPrimaryChange, currentPrHeadSha,
-      { strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false });
+      { strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation === true });
     if (primary.reason === 'primary-change-reverted' && !primary.reversalReview) {
       const handoff = await resolvePrimaryReversal(refreshedPrimaryChange);
       if (handoff.result) return handoff.result;
@@ -2240,68 +2263,12 @@ async function dispatchAmaClosureFor({
       primaryChange: primary.reversalReview ? null : { ...primary, headSha: currentPrHeadSha },
     } }, passSnapshot);
   }
-  const pendingSuccessor = readCloserSuccessor(rootDir, { repo: repoPath, prNumber, headSha: currentPrHeadSha });
-  let successorHammerFallback = false;
-  // Final-fix-all is a findings successor. A confirmed conflict goes through
-  // ordinary hammer admission and its exact-head custody checks.
-  const successorConflictRepair = prMetadata.mergeableState === 'CONFLICTING'
-    && shared.decision.action === 'hammer' && shared.decision.actor === 'hammer'
-    && shared.decision.queue?.intent === 'dispatch';
-  if (pendingSuccessor && pendingSuccessor.status !== 'successor-enrolled' && prMetadata.isOpen
-    && shared.decision.action !== 'daemon-merge' && !successorConflictRepair && !custodyRedrive) {
-    requestCloserSuccessor({ rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha,
-      source: pendingSuccessor.source, reviewBody: gateSnapshot.settledReview?.reviewBody,
-      refusingReasons: pendingSuccessor.refusingReasons, now: new Date(now()).toISOString() });
-    const successor = await settleCloserSuccessor({ rootDir, hqRoot: resolveHqRoot(env), repo: repoPath, prNumber, headSha: currentPrHeadSha,
-      enabled: autonomousMergeExecutionEnabled, custodyRedriveEnabled: custodyEnabled, admitted: !prMetadata.isDraft
-        && shared.decision.action === 'hammer' && shared.decision.reason !== 'automated-stop'
-        && !['R05-structural', 'R10-conflict'].includes(shared.decision.row),
-      allowHammerFallback: strictMode && sameFullReviewHead(reviewState.headSha, currentPrHeadSha)
-        && shared.decision.action === 'hammer' && !isDaemonMergeReviewAllowed(reviewState, cfg),
-      now: new Date(now()).toISOString(), riskClass: reviewState.riskClass,
-      requiredContexts: declaredRequiredContexts(cfg, repoPath), retryPolicy: custodyPolicy,
-      yieldToRecovery: (Boolean(mainWaitRelease) || isRepairableNoMerge(recordedStop)) && !prMetadata.isDraft,
-      handoffImpl: handoffFinalFixAllImpl, observeWaitImpl: observeWait });
-    successorHammerFallback = successor?.action === 'fallback';
-    if (!successorHammerFallback) {
-      return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-        reason: successor?.status || 'successor-pending', successor, nextAction: shared.decision }, { amaEnabled: true });
-    }
-  }
   if (shared.decision.reason === 'repair-in-place-owned') {
     return bindClosureNextAction(withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
       inFlight: true, reason: shared.decision.reason, nextAction: shared.decision,
       closureOwner: closureOwnerFromDecision(shared.decision),
       repairEpoch: shared.snapshot.observations.progress?.value?.repairEpoch?.id,
     }, { amaEnabled: true }), shared);
-  }
-  // LANEAUTO-01: spend one builder round before findings closure. Ownership,
-  // operator holds and structural repair still take precedence in shared policy.
-  if (strictFindings && !successorHammerFallback && !custodyRedrive && autonomousMergeExecutionEnabled && prMetadata.isOpen && !prMetadata.isDraft
-    && parseKnownPrefix(prMetadata.title) && reviewCycleExhausted
-    && reviewState.headSha === currentPrHeadSha && reviewState.verdict === 'comment-only'
-    && reviewState.blockingFindingState === 'known' && reviewState.blockingFindingCount === 0
-    && reviewState.nonBlockingFindingState === 'known' && reviewState.nonBlockingFindingCount > 0
-    && shared.decision.action === 'hammer' && shared.decision.reason !== 'automated-stop'
-    && !['R05-structural', 'R10-conflict'].includes(shared.decision.row)) {
-    let fixAll;
-    try {
-      fixAll = await handoffFinalFixAllImpl({ rootDir, repo: repoPath, prNumber,
-        headSha: currentPrHeadSha, reviewBody: gateSnapshot.settledReview.reviewBody, riskClass: reviewState.riskClass,
-        now: new Date(now()).toISOString() });
-    } catch (error) {
-      logger?.warn?.(`[watcher] final fix-all handoff deferred: ${error?.message || error}`);
-      fixAll = { action: 'hold', reason: 'final-fix-all-handoff-pending' };
-    }
-    if (fixAll.action !== 'fallback') {
-      if (fixAll.remediation) shared = reviseClosureNextAction(shared, {
-        remediation: { ...shared.snapshot.observations.remediation?.value, job: fixAll.remediation },
-      }, passSnapshot);
-      if (closureOwnerSink) { closureOwnerSink.shared = shared; closureOwnerSink.value = 'remediator'; }
-      return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
-        reason: fixAll.reason || 'final-fix-all-builder-remediation', ...fixAll,
-        nextAction: shared.decision }, { amaEnabled: true });
-    }
   }
   let closureOwner = closureOwnerFromDecision(shared.decision);
   if (closureOwnerSink) closureOwnerSink.shared = shared;
@@ -2329,10 +2296,7 @@ async function dispatchAmaClosureFor({
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
       reason: shared.decision.reason }, { amaEnabled: true });
   }
-  const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState,
-    reviewState.headSha === currentPrHeadSha ? cfg : {
-      strictMode, strictNonBlockingRemediation: requiresNonBlockingRemediation(cfg) || strictMode,
-    });
+  const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState, cfg);
   const disabledEligibility = evaluateMergeEligibility({
     verdict: settledVerdict,
     operatorApprovedEvidence: reviewState.operatorApprovedEvidence,
@@ -2851,7 +2815,7 @@ async function dispatchAmaClosureFor({
     } catch (error) { logger?.warn?.(`[watcher] next-action observation failed: ${error.message}`); }
     const remediationJobRecovery = decision.action === 'remediate' && !hasLiveRemediationJob(shared.snapshot)
       ? await recoverMissingRemediationJob({ recoverImpl: recreateMissingRemediationJobImpl, rootDir, repoPath,
-        prNumber, decision, strictMode: strictFindings, nowMs: now(), logger }) : null;
+        prNumber, decision, strictNonBlockingRemediation: strictFindings, nowMs: now(), logger }) : null;
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
       reason: remediationJobRecovery?.completed ? 'remediation-publication-completed' : decision.action === 'review' ? 'handed-to-review'
         : hasLiveRemediationJob(shared.snapshot) || remediationJobRecovery?.recreated
@@ -3009,7 +2973,7 @@ async function dispatchAmaClosureFor({
       reason: daemonCleanMerge.reasons?.find((reason) => reason.startsWith('primary-change-'))
         || daemonCleanMerge.reason });
     const missingEvidence = daemonCleanMerge.eligibilityTrace?.trace?.primaryChange?.missingEvidence
-      || checkPrimaryChange(daemonCleanMerge.liveGate?.primaryChange, currentPrHeadSha, { strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false }).missingEvidence;
+      || checkPrimaryChange(daemonCleanMerge.liveGate?.primaryChange, currentPrHeadSha, { strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation === true }).missingEvidence;
     try {
       await observeWait({ rootDir, repo: repoPath, prNumber,
         headSha: currentPrHeadSha, immediate: true, env,
@@ -3176,7 +3140,7 @@ async function dispatchAmaClosureFor({
     } catch (error) { logger?.warn?.(`[watcher] next-action observation failed: ${error.message}`); }
     const remediationJobRecovery = decision.action === 'remediate' && !hasLiveRemediationJob(shared.snapshot)
       ? await recoverMissingRemediationJob({ recoverImpl: recreateMissingRemediationJobImpl, rootDir, repoPath,
-        prNumber, decision, strictMode: strictFindings, nowMs: now(), logger }) : null;
+        prNumber, decision, strictNonBlockingRemediation: strictFindings, nowMs: now(), logger }) : null;
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
       reason: remediationJobRecovery?.completed ? 'remediation-publication-completed' : decision.action === 'review' ? 'handed-to-review' : decision.action === 'remediate'
         ? hasLiveRemediationJob(shared.snapshot) || remediationJobRecovery?.recreated

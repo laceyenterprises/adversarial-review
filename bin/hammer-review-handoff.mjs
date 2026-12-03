@@ -1,10 +1,9 @@
 #!/usr/bin/env node
-// Compatibility entry point for already-rendered prompts. New prompts never
-// hand hammer heads to review; an old invocation releases for another hammer.
 import { findLiveAmaCloserLease, readAmaCloserLease, rekeyAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { pathToFileURL } from 'node:url';
+import { postFixReviewReason } from '../src/pr-tenure.mjs';
 
-async function handoffExactHead({ rootDir, repo, prNumber, headSha }) {
+async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead }) {
   const { fetchHammerPr } = await import('../src/hammer-pr-read.mjs');
   const { requestBoundedOrphanReview } = await import('../src/ama/orphan-review-request.mjs');
   const { getReviewRow, openReviewStateDb, requestReviewRereview } = await import('../src/review-state.mjs');
@@ -29,12 +28,19 @@ async function handoffExactHead({ rootDir, repo, prNumber, headSha }) {
   if (lease.status === 'dispatched') {
     updateAmaCloserLease({ rootDir, ...identity, status: 'handed-to-review', expectedLease: lease });
   }
-  const request = await requestBoundedOrphanReview({ rootDir, ...identity, requestRereviewImpl: requestReviewRereview,
-    decisionReasons: ['final-gate-rebase-patch-changed'] });
+  const db = openReviewStateDb(rootDir);
+  let prior;
+  try { prior = getReviewRow(db, identity); } finally { db.close(); }
+  const previousHead = prior?.reviewer_head_sha || reviewedHead;
+  const alreadyPosted = prior?.review_status === 'posted' && previousHead === headSha;
+  const request = alreadyPosted ? null : await requestBoundedOrphanReview({ rootDir, ...identity, reviewStateRow: prior,
+    requestRereviewImpl: requestReviewRereview,
+    postFixReason: prior?.domain_id === 'code-pr-security' ? null : postFixReviewReason(previousHead, headSha),
+    decisionReasons: ['hammer-head-published'] });
   if (!request?.triggered) {
-    const db = openReviewStateDb(rootDir);
+    const stateDb = openReviewStateDb(rootDir);
     let row;
-    try { row = getReviewRow(db, identity); } finally { db.close(); }
+    try { row = getReviewRow(stateDb, identity); } finally { stateDb.close(); }
     const pending = row?.revision_ref === headSha
       && ['pending', 'pending-upstream', 'ci-blocked', 'reviewing'].includes(row.review_status);
     const posted = row?.reviewer_head_sha === headSha && row.review_status === 'posted';
@@ -60,11 +66,11 @@ export async function handoffHammerReview({ rootDir, repo, prNumber, headSha }) 
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [rootDir, repo, pr, headSha, mode] = process.argv.slice(2);
+  const [rootDir, repo, pr, headSha, mode, reviewedHead] = process.argv.slice(2);
   if (!rootDir || !repo || !Number.isInteger(Number(pr)) || !/^[a-f0-9]{40}$/.test(headSha || '')) {
     throw new Error('usage: hammer-review-handoff ROOT REPO PR HEAD');
   }
   const handoff = mode === '--exact-head' ? handoffExactHead : handoffHammerReview;
-  const result = await handoff({ rootDir, repo, prNumber: Number(pr), headSha });
+  const result = await handoff({ rootDir, repo, prNumber: Number(pr), headSha, reviewedHead });
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }

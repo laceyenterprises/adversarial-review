@@ -531,10 +531,15 @@ export async function tryRetriggerReviewFromLabel({
   rereviewImpl = requestReviewRereview,
   labelEvent = null,
   labelControlReason = null,
+  reviewInFlight = false,
   revisionRef = null,
   env = process.env,
   logger = console,
 }) {
+  if (reviewInFlight && /\[bot\]$/i.test(labelEvent?.actor || labelActor)) {
+    await removeLabelFromPR({ repo, prNumber, execFileImpl });
+    return { outcome: 'review-in-flight', labelRemoved: true };
+  }
   let labelEventKey = normalizeLabelEventKey({ repo, prNumber, labelEvent });
   if (!labelEventKey) {
     const labelRemoved = ['non-attributable', 'untrusted-actor'].includes(labelControlReason);

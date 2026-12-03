@@ -32,6 +32,8 @@ import {
   DAEMON_MERGE_SUBPROCESS_TIMEOUT_MS,
   DAEMON_MERGE_DISPOSITION,
   isDaemonMergeReviewAllowed,
+  isFullyCleanSettledReview,
+
   resolveDaemonMergeUncleanReason,
 } from './ama/daemon-merge.mjs';
 import { SETTLED_SUCCESS_VERDICTS, hasOperatorApprovedOverride } from './ama/eligibility.mjs';
@@ -465,11 +467,15 @@ async function runDaemonCleanMergeAttemptInner({
   const base = candidate?.baseBranch;
   const validatedHead = docsFastPath?.headSha || gateSnapshot?.reviewedHeadSha || reviewState?.headSha || null;
   const strictMode = cfg?.strictMode !== false;
-  const strictFindings = requiresNonBlockingRemediation(cfg)
-    || (strictMode && reviewState?.headSha !== (currentPrHeadSha || candidate?.headSha));
+  const strictFindings = requiresNonBlockingRemediation(cfg);
   const findingsPolicy = { strictNonBlockingRemediation: strictFindings };
   const reviewAllowed = isDaemonMergeReviewAllowed(reviewState, findingsPolicy);
   const NOT_TAKEN = (reason, extra = {}) => ({ disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, reason, ...extra });
+  if (!docsFastPath && !strictFindings && reviewState?.nonBlockingFindingCount > 0
+    && reviewState.headSha && validatedHead
+    && reviewState.headSha.toLowerCase() !== validatedHead.toLowerCase()) {
+    return NOT_TAKEN('non-blocking-findings-present');
+  }
   try {
     if (await readPrTenure({ repo: repoPath, prNumber, rootDir, env })
       && (candidate?.headSha !== reviewState?.headSha
@@ -536,12 +542,12 @@ async function runDaemonCleanMergeAttemptInner({
   // or spinning `not-eligible`. Blocking findings stay a HARD STOP: the guard
   // requires `resolveDaemonMergeUncleanReason` === 'non-blocking-findings-present'
   // (blocking count 0, known), and the daemon-merge Gate-1 bypass keyed on this
-  // flag ALSO re-checks blocking==0 via strictMode:false, so a blocking finding or
+  // flag ALSO re-checks blocking==0 via strictNonBlockingRemediation:false, so a blocking finding or
   // an unknown classification is never merged over.
   let headCloserCertifiedNonBlocking = false;
   let cleanCloserCommitAccountability = null;
   let cleanCloserCommitSuppression = null;
-  const operatorApprovedEvidence = !strictMode || isDaemonMergeReviewAllowed(reviewState)
+  const operatorApprovedEvidence = !strictMode || isDaemonMergeReviewAllowed(reviewState, findingsPolicy)
     ? reviewState?.operatorApprovedEvidence || null
     : null;
   const ordinaryReviewAllowed =
@@ -943,7 +949,7 @@ async function runDaemonCleanMergeAttemptInner({
   const primaryChange = await readPrimaryChange(liveHead);
   let ciMergePathPending = false;
   const bootstrapFor = async (rollup) => {
-    if ((!(settledVerdict === 'settled-success' && isDaemonMergeReviewAllowed(reviewState, { strictMode }))
+    if ((!(settledVerdict === 'settled-success' && isFullyCleanSettledReview(reviewState))
       && !hamTerminalRemediationHead)
       || cfg?.autonomousMergeExecutionEnabled === false
       || String(rollup?.state || '').toUpperCase() !== 'OPEN') return { mode: null };
@@ -1009,7 +1015,7 @@ async function runDaemonCleanMergeAttemptInner({
       : reviewCarryForward
         ? liveHead
         : validatedHead;
-  if ((!strictMode || !strictFindings) && reviewState?.nonBlockingFindingCount > 0
+  if (!strictFindings && reviewState?.nonBlockingFindingCount > 0
     && (!docsFastPath || reviewState?.headSha === liveHead)) {
     try {
       captureReadyFindings({ rootDir, repo: repoPath, prNumber, headSha: reviewState.headSha,

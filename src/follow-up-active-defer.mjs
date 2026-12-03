@@ -83,7 +83,7 @@ function stopTerminalPendingFollowUpJob({
   currentRevisionRef = null,
   stoppedAt = new Date().toISOString(),
   markStoppedImpl = followUpJobs.markFollowUpJobStopped,
-  strictMode = null,
+  strictNonBlockingRemediation = null,
   loadPolicyImpl,
 }) {
   const job = latest?.job;
@@ -92,7 +92,7 @@ function stopTerminalPendingFollowUpJob({
   }
 
   const settledClean = isSettledCleanFollowUpJob(job,
-    typeof strictMode === 'boolean' ? { strictMode } : { rootDir, loadPolicyImpl });
+    typeof strictNonBlockingRemediation === 'boolean' ? { strictNonBlockingRemediation } : { rootDir, loadPolicyImpl });
   const jobRevisionRef = normalizeRevisionRef(job?.revisionRef);
   const headRevisionRef = normalizeRevisionRef(currentRevisionRef);
   const revisionSuperseded = Boolean(jobRevisionRef && headRevisionRef && jobRevisionRef !== headRevisionRef);
@@ -339,7 +339,7 @@ function shouldDeferReviewForActiveFollowUp({
   nowMs = Date.now(),
   log = console,
   staleSignalImpl = signalStaleFollowUpWorker,
-  strictMode = null,
+  strictNonBlockingRemediation = null,
 }) {
   let latest = latestJobFinder(rootDir, { repo, prNumber });
   if (latest?.job?.status === 'pending' && currentRevisionRef) {
@@ -372,7 +372,7 @@ function shouldDeferReviewForActiveFollowUp({
     currentRevisionRef,
     stoppedAt: new Date(nowMs).toISOString(),
     markStoppedImpl,
-    strictMode,
+    strictNonBlockingRemediation,
   }) : null;
   if (terminalStopped?.deferred) return { defer: true, latestJobStatus: terminalStopped.job.status,
     jobPath: terminalStopped.jobPath, jobId: terminalStopped.job.jobId, reason: terminalStopped.reason };

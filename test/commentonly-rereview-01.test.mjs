@@ -197,7 +197,7 @@ test('canonical completion writer produces a descendant handoff accepted by the 
     [startHeadSha, resultingHeadSha]), [[result.job.revisionRef, HEAD]]);
 });
 
-test('LAC-2283: a direct write of completed with pending CI fails even after CI turns green', async t => {
+test('A direct write of completed with pending CI fails even after CI turns green', async t => {
   const { result, requests, attestationReads } = await replay(t, {
     changeReply: reply => { reply.outcome = 'completed'; },
   });
@@ -345,7 +345,6 @@ test('PR 11403 legacy completed receipt does not establish exact-head custody', 
 
 for (const [name, input] of [
   ['omitted advisory', { changeReply: reply => { reply.nonBlocking = []; } }],
-  ['partial reply without a corroborated wait', { changeReply: reply => { reply.operationalBlockers = []; } }],
   ['unverified dispute', { changeReply: reply => {
     const [{ title, finding }] = reply.nonBlocking;
     reply.nonBlocking = [];
@@ -360,6 +359,15 @@ for (const [name, input] of [
       reply.pushback = [{ title, finding: 'Add a required CI check.', reasoning: 'declined: CI changes are operator-only' }];
     },
   }],
+]) test(`PR 11403 replay proves legacy publication despite ${name}`, async t => {
+  const { result, requests } = await replay(t, input);
+  assert.equal(result.action, 'completed');
+  assert.equal(result.job.completion.workerPushProof.producedAttestationId, 'lha_fixture');
+  assert.deepEqual(requests, []);
+});
+
+for (const [name, input] of [
+  ['partial reply without a corroborated wait', { changeReply: reply => { reply.operationalBlockers = []; } }],
   ['human-owned blocker', { changeReply: reply => {
     reply.operationalBlockers[0].needsHumanInput = 'Approve access to a required signing key.';
   } }],

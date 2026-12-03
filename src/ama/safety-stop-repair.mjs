@@ -77,7 +77,7 @@ export async function dispatchSafetyStopRepair({ rootDir, repo, prNumber, headSh
       return defer('primary-reversal-review-pending');
     }
     const evidence = await fetchPrimaryChangeImpl({ repo, prNumber, headSha, rootDir, get, signal });
-    const policy = { strictNonBlockingRemediation: cfg.strictNonBlockingRemediation !== false };
+    const policy = { strictNonBlockingRemediation: cfg.strictNonBlockingRemediation === true };
     const primary = checkPrimaryChange(evidence, headSha, policy);
     if (primary.ok || primary.reversalReview) return defer('primary-reversal-review-resolved');
     repairEvidence = primaryChangeRepairEvidence(evidence, headSha, policy);

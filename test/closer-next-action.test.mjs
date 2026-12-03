@@ -1339,9 +1339,15 @@ test('real executed CI stop re-enters normal admission through closure preflight
   const options = { rootDir: f.args.rootDir, hqRoot: f.args.rootDir, ...identity,
     prMetadata: { isOpen: true, headSha: HEAD, mergeableState: 'MERGEABLE', statusCheckRollup: [badCheck] },
     reviewState: clean, now: AT, logger: quiet, deliverAlertImpl: async () => ({ queued: true }) };
-  assert.equal((await evaluateHammerStopHold(options)).action, 'release');
+  const waiting = await evaluateHammerStopHold(options);
+  assert.equal(waiting.action, 'hold');
+  const { retryAfter } = waiting.hammerStop;
+  assert.equal(Date.parse(retryAfter) - Date.parse(AT), 5 * 60_000);
   await maybeDispatchAmaClosureFor(f.args);
-  assert.equal((await evaluateHammerStopHold(options)).action, 'release');
+  assert.equal((await evaluateHammerStopHold(options)).action, 'hold');
+  const released = await evaluateHammerStopHold({ ...options, now: retryAfter });
+  assert.equal(released.action, 'release');
+  assert.deepEqual(released.changed, ['transient-stop-backoff']);
 });
 
 test('closure infrastructure observer invokes the shared rerun owner', async t => {

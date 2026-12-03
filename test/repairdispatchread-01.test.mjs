@@ -154,7 +154,10 @@ for (const { name, allowed, rounds = 2, state = 'absent-unfenced', lookupFailure
   const args = argv(rootDir);
   if (movedHead) args[3] = 'b'.repeat(40);
   const env = { ...freshEnv(), ...(!automatic && { HQ_REPAIR_REQUEST_KIND: 'operator-pr-update' }) };
-  const result = await main(args, { env });
+  const pages = [];
+  const result = await main(args, { env, observeWait: async wait => pages.push(wait) });
+  assert.equal(pages.length, Number(Boolean(allowed && capped)));
+  if (allowed && capped) assert.equal(pages[0].headSha, args[3]);
   const after = readHammerRetryCapLedger(rootDir, identity);
   if (!allowed) {
     assert.equal(result.reason, legacy ? 'repair-cwp-enqueue-fence-required' : 'repair-owned');
@@ -178,6 +181,29 @@ for (const { name, allowed, rounds = 2, state = 'absent-unfenced', lookupFailure
   assert.equal(reserveRepairEpoch({ rootDir, ...identity, headSha: head, ownerKey: oldKey,
     cause: 'conflict-without-owner' }).reason, 'repair-worker-terminal');
   assert.deepEqual(readHammerRetryCapLedger(rootDir, identity), after);
+});
+
+test('published successors make the CLI refuse and page at the PR cap even without a project', async t => {
+  const rootDir = exhaustedPr(t);
+  const identity = { rootDir, repo, prNumber };
+  let current = 'a'.repeat(40);
+  for (const [index, next] of ['b', 'c', 'e', 'd'].entries()) {
+    const { epoch } = reserveRepairEpoch({ ...identity, headSha: current,
+      ownerKey: `publisher-${index}`, cause: 'closure-retry-exhausted' });
+    current = next.repeat(40);
+    assert.equal(bindRepairHead({ ...identity, epochId: epoch.id, headSha: current }).reviewHead, current);
+  }
+  const calls = [];
+  const options = { env: freshEnv(), observeWait: async wait => calls.push(wait),
+    prepareDispatchReadContextImpl: async () => assert.fail('a cap refusal needs no project preflight') };
+  for (const project of ['', 'fixture-project']) {
+    const result = await main(argv(rootDir, project), options);
+    assert.equal(result.reason, 'repair-epoch-cap');
+    assert.equal(result.prBudgetSpent, true);
+  }
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(wait => wait.headSha === head && wait.waitClass === 'repair-epoch-cap' && wait.immediate));
+  assert.equal(readHammerRetryCapLedger(rootDir, identity).repairEpochs.length, 4);
 });
 
 test('final-fix recovery accepts a live publication after its reviewed revision', async t => {

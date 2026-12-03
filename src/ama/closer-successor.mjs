@@ -12,7 +12,7 @@ import { deferredDecisionFiles, raiseDeferredDecision, readDeferredDecision, rea
 import { observeClosureWait } from './closure-wait.mjs';
 import { resolveHqRoot } from '../hq-root.mjs';
 import { pendingRepairEpoch } from '../repair-epochs.mjs';
-import { readHammerStopForHead, readHammerStopHoldForHead } from './hammer-stop-hold.mjs';
+import { mainWaitReason, readHammerStopForHead, readHammerStopHoldForHead, WAITING_ON_MAIN } from './hammer-stop-hold.mjs';
 import { closerInconclusiveRetryPolicy, readCloserInconclusiveRetries } from './closer-inconclusive-retry.mjs';
 import { readMergeLeaseHolders } from './merge-lease.mjs';
 import { DEFERRED_SOURCE_HOLD, continueDeferredSourceCustody, deferredOwnerExpired, deferredProcessInspectionUnavailable,
@@ -394,20 +394,34 @@ export function createCloserSuccessorDeadlineSweep({ rootDir, hqRoot = resolveHq
         current.retiredAt = timestamp;
       } else if (closerLive === false && owesDeadline(current)) {
         const stop = readHammerStopForHead({ hqRoot, repo, prNumber, headSha, logger });
-        const park = stop?.baselineFailureBase
-          && !readHammerStopHoldForHead({ rootDir, repo, prNumber, headSha, stopKey: stop.stopKey })?.releasedAt;
-        let repairOwner;
-        if (!park) {
+        let hold;
+        if (stop?.baselineFailureBase) {
+          try { hold = readHammerStopHoldForHead({ rootDir, repo, prNumber, headSha, stopKey: stop.stopKey }); }
+          catch (error) {
+            logger.warn?.(`[closer-successor] main wait unreadable for ${entry.name}: ${error.message}`);
+          }
+        }
+        const mainDeadline = hold?.predicate === WAITING_ON_MAIN && !hold.releasedAt && hold.deadlineSource === 'deadline'
+          ? Date.parse(hold.deadline) : NaN;
+        if (Number.isFinite(mainDeadline)) {
+          if (observedAt >= mainDeadline) {
+            if (!hold.escalatedAt) await observeWaitImpl({ rootDir, repo, prNumber, headSha, now: observedAt,
+              startedAt: Date.parse(hold.firstObservedAt), reason: mainWaitReason(stop.baselineFailureBase),
+              immediate: true, waitClass: WAITING_ON_MAIN });
+            current.escalatedAt = timestamp;
+          } else current.lastProbedAt = timestamp;
+        } else {
+          let repairOwner;
           try { repairOwner = pendingRepairEpoch(rootDir, { repo, prNumber }); }
           catch (error) {
             logger.warn?.(`[closer-successor] repair custody unreadable for ${entry.name}: ${error.message}`);
           }
-        }
-        if (park || repairOwner) current.lastProbedAt = timestamp;
-        else {
-          await observeWaitImpl({ rootDir, repo, prNumber, headSha, now: observedAt,
-            reason: 'closer-successor-overdue', immediate: true, waitClass });
-          current.escalatedAt = timestamp;
+          if (repairOwner) current.lastProbedAt = timestamp;
+          else {
+            await observeWaitImpl({ rootDir, repo, prNumber, headSha, now: observedAt,
+              reason: 'closer-successor-overdue', immediate: true, waitClass });
+            current.escalatedAt = timestamp;
+          }
         }
       } else if (!owesDeadline(current) || owesDeadline(receipt)) {
         // A retirement-only probe cannot defer a newly reinstated deadline.

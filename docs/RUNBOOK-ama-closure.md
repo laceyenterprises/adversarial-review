@@ -36,11 +36,17 @@ If all failed local mirror checks reproduce on the exact target branch commit,
 Hammer records `waiting-on-main` on the live PR head. The watcher probes the
 target branch every five minutes while parked, including after restart, and
 logs unavailable evidence. It pages once per head after 25 hours from the first
-observed wait, even if relaunches have recorded newer stops. A fresh advance
+observed wait, even if relaunches have recorded newer stops. The successor
+sweep can page at that deadline if the closure pass has stopped evaluating
+the persisted hold. An audit alone leaves the ordinary successor deadline in
+force. A fresh advance
 for the same open head records a release reused until another audit supersedes
 it. Closure then uses ordinary admission and credits at most two matching
-target-branch wait charges per head. PR-specific validation,
-conflict and executed CI failures re-enter ordinary closer admission. Spent
+target-branch wait charges per head. Any proven target SHA advance qualifies,
+including changes unrelated to the failing checks. After two refunds, further
+base-branch churn spends ordinary closer attempts. PR-specific validation,
+conflict and executed CI failures re-enter ordinary closer admission after
+the durable five-minute backoff. Spent
 attempt budgets escalate when no repair owner has custody. Exact-head review,
 required CI and leases continue to govern closure.
 
@@ -1509,9 +1515,14 @@ submitter; operator supersession does not waive those fences.
 
 After two counted repair epochs, ordinary admission allows one fresh worker
 per head and at most two across the PR. Publishing a new head preserves this
-spend. The watcher sends the `repair-epoch-cap` page
-when that worker ends without a replacement head. The page identifies the
-launch and its terminal failure and deduplicates delivery per PR and head.
+spend. The watcher observes `repair-epoch-cap` when that worker ends without a
+replacement head, with the launch and terminal failure in the page. The repair
+CLI uses the same head-scoped latch when the PR-wide successor budget refuses
+a request or an authorized operator replaces an unresolved owner past the
+ordinary cap. A cap refusal takes precedence over a missing project when a
+fresh reservation has no capacity. Failed alert handoffs leave reconciliation
+and reservation results usable and can be retried. The outbox handles queued
+pages, including those waiting for routing.
 Canonical proof of no execution and no publication voids the charge, so the
 same key can reserve again after scoped preflight. Operator replacements still
 require the existing enqueue and custody evidence.

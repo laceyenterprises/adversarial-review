@@ -8,6 +8,10 @@ qualifying operator supersession may still replace a pending epoch through
 the existing custody fence. When a cap successor ends on its reservation head
 without publishing, the watcher records `ownerFailure` with the terminal launch
 and observes the existing `repair-epoch-cap` page on that retirement pass.
+`ownerFailurePagedAt` records successful alert handoff or durable enqueue.
+If handoff throws, review admission continues and a later observation can retry.
+PR-wide budget refusals and authorized above-cap replacements share the same
+head-scoped alert latch.
 Each reservation records `id`, dispatch idempotency `ownerKey`, `baseHead`,
 exhaustion `cause`, `reservedAt`, `priorSpend` (series/head/lifetime counters),
 `refundedSpend` and nullable `reviewHead`. It shares the existing retry-ledger

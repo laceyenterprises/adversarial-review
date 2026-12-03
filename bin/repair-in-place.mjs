@@ -5,9 +5,10 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  reserveRepairEpoch, observeRepairOwner, replayUnenqueuedRepairEpoch,
+  reserveRepairEpoch, observeRepairOwner, repairEpochBudget, replayUnenqueuedRepairEpoch,
   REPAIR_READ_PREFLIGHT_REQUIRED,
 } from '../src/repair-epochs.mjs';
+import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { automaticRemediationBudgetExhausted, readRepairFacts } from '../src/repair-facts.mjs';
 import { tryAcquireCloserIntentLock } from '../src/ama/pre-receipt-intent.mjs';
 import { readAmaCloserLease, abandonedAmaCloserLeaseOutcome, findLiveAmaCloserLease } from '../src/ama/closer-lease.mjs';
@@ -63,7 +64,7 @@ async function verifyRepairDispatchScope({ repo, dispatchProjectRef, readContext
 
 export async function main(args, {
   env = process.env, prepareDispatchReadContextImpl = prepareDispatchReadContext,
-  readLivePrImpl = readLivePullRequestIdentity,
+  readLivePrImpl = readLivePullRequestIdentity, observeWait = observeClosureWait, logger = console,
 } = {}) {
   if (args.length === 1 && args[0] === '--final-fix-recovery-protocol') {
     return { ok: true, protocol: 'final-fix-recovery-v1' };
@@ -138,13 +139,13 @@ export async function main(args, {
     const claim = checkClaim();
     if (!claim.ok) return claim;
     // This read-only snapshot can reject an impossible new request before any
-    // alias settlement or owner observation. Pending owners, replays and caps
-    // still require ordinary admission; the flock remains the reservation fence.
+    // alias settlement or owner observation. Preserve the cap refusal if this
+    // snapshot shows no capacity. The locked reservation confirms the result.
     if (!dispatchProjectRef) {
       const previous = facts.epochs.findLast(epoch => epoch.ownerKey === ownerKey);
       const needsProject = !previous || (previous.voidReason === 'owner-never-started'
         && previous.baseHead?.toLowerCase() === headSha.toLowerCase());
-      if (needsProject && !facts.epochs.some(epoch => !epoch.reviewHead && !epoch.terminalAt)) {
+      if (needsProject && !pending && !repairEpochBudget(facts.epochs, headSha).capSpent) {
         return projectRequired(repo);
       }
     }
@@ -254,6 +255,17 @@ export async function main(args, {
       result = reserveRepairEpoch(reservation);
     }
   } finally { release?.(); }
+  const replacementPastCap = result.ok && result.epoch?.supersedesEpochId && result.epoch.capSuccessor;
+  if ((result.reason === 'repair-epoch-cap' && result.prBudgetSpent) || replacementPastCap) {
+    try {
+      await observeWait({ rootDir, ...identity, headSha: headSha.toLowerCase(), env,
+        waitClass: 'repair-epoch-cap', immediate: true, reason: replacementPastCap
+          ? 'An authorized operator repair replaced an unresolved owner beyond the ordinary repair cap.'
+          : 'The PR-wide automatic repair successor budget is exhausted.' });
+    } catch (error) {
+      logger.warn?.(`[repair] cap exhaustion alert failed for ${repo}#${prNumber}: ${error?.message || error}`);
+    }
+  }
   return { ...result, refundedSpend: facts.refundedSpend, finalFixAll: facts.finalFixAll };
 }
 

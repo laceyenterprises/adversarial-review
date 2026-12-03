@@ -1731,14 +1731,19 @@ Legacy durable jobs created before `baseBranch` was persisted are hydrated from 
 The hammer's `waiting-on-main` terminal audit binds a reproduced local failure
 to the live PR head and tested target branch SHA. Closure probes parked heads
 at five-minute intervals and pages once per head after 25 hours from the first
-observed wait, across releases and repeated stops. Fresh branch advancement
+observed wait, across releases and repeated stops. An active persisted hold
+defers the successor's shorter deadline. That sweep shares the 25-hour page
+if the hold remains active. Fresh branch advancement
 records a reusable release to ordinary lease-aware admission. Each head can
-receive up to two matching target-branch wait refunds. A custody redrive that
+receive up to two matching target-branch wait refunds. Further advancement,
+including unrelated base changes, incurs ordinary attempt charges. A custody redrive that
 parks this way retains its source bundle.
 PR-specific validation and conflict failures can release to another closer
-under the normal retry policy. Exhaustion retains cap escalation when no
+after the durable five-minute backoff. Exhaustion retains cap escalation when no
 repair owner has custody. A cap-successor repair that ends at its original head
 without publishing triggers its deduplicated alert on the retirement pass.
+The repair CLI observes the same head-scoped latch for PR-wide budget refusals
+and authorized above-cap operator replacements.
 
 At the legacy closer's final gate, a confirmed conflict can yield the merge
 lease and re-enter local replay, validation and exact-head publication. The

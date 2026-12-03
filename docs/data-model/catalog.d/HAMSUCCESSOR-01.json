@@ -7,12 +7,12 @@
     },
     {
       "id": "ama-closure-waits",
-      "targetBranchWaitClass": "waiting-on-main anchors the first wait across stop keys for the same head and pages once after 25 hours.",
-      "repairCapWaitClass": "repair-epoch-cap pages once per PR head after a cap successor ends without publishing a replacement."
+      "targetBranchWaitClass": "waiting-on-main anchors the first wait across stop keys for the same head and pages once after 25 hours. The successor sweep shares this latch when a persisted hold reaches that deadline.",
+      "repairCapWaitClass": "repair-epoch-cap pages once per PR head for a terminal cap successor without publication, a PR-wide cap refusal, or an authorized above-cap operator replacement."
     },
     {
       "id": "hammer-stop-hold",
-      "targetBranchRecovery": "A waiting-on-main hold stores lastProbedAt and a deadline 25 hours after firstObservedAt. The closure-wait store anchors the clock to the exact head across stops. Failed and unchanged branch-ref reads defer the next probe by five minutes. A fresh same-open-head branch advance records a release reused until the audit changes."
+      "targetBranchRecovery": "A waiting-on-main hold stores lastProbedAt and a deadline 25 hours after firstObservedAt. lastAlertAttemptAt throttles retries and escalatedAt records successful handoff or durable enqueue. The closure-wait store anchors the clock to the exact head across stops. Failed and unchanged branch-ref reads defer the next probe by five minutes. A fresh same-open-head branch advance records a release reused until the audit changes."
     }
   ]
 }

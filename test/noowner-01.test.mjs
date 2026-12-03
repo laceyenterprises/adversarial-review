@@ -36,6 +36,7 @@ import {
   HAMMER_TRANSIENT_STOP_HOLD_REASON,
   HAMMER_TRANSIENT_STOP_BACKOFF_MS,
   readHammerStopForHead,
+  readHammerStopHoldForHead,
 } from '../src/ama/hammer-stop-hold.mjs';
 import { evaluateHammerRetryCap, HAMMER_RETRY_CAP_LIFETIME_TOTAL_DISPATCHES, readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
 import { recoverAmaAutomation } from '../src/ama/automated-recovery.mjs';
@@ -261,6 +262,16 @@ for (const reason of ['waiting-on-main', 'targeted-validation-failed']) {
       args.dispatchContext.dispatchedAt = minutesAfter(start, 10);
       args.dispatchContext.mainWaitRelease = await evaluateHammerStopHoldImpl({ ...identity, rootDir,
         hqRoot: args.dispatchContext.hqRoot, now: args.dispatchContext.dispatchedAt, logger: SILENT });
+    } else {
+      const start = args.dispatchContext.dispatchedAt;
+      for (const minute of [0, 1, 4]) {
+        args.dispatchContext.dispatchedAt = minutesAfter(start, minute);
+        const result = await tick();
+        assert.equal(result.reason, 'hammer-stop-transient-backoff');
+        assert.equal(Date.parse(result.hammerStop.retryAfter), Date.parse(minutesAfter(start, 5)));
+        assert.equal(hqLaunches(deps).length, 0);
+      }
+      args.dispatchContext.dispatchedAt = minutesAfter(start, 5);
     }
     const result = await tick();
     assert.equal(result.dispatched, true, JSON.stringify(result));
@@ -273,22 +284,35 @@ for (const reason of ['waiting-on-main', 'targeted-validation-failed']) {
   });
 }
 
-test('waiting-on-main pages once at its durable deadline and still requires fresh release evidence', async t => {
+for (const failsDelivery of [false, true]) test(`waiting-on-main pages once ${failsDelivery ? 'after retrying a delivery failure' : 'at its deadline'}`, async t => {
   const rootDir = tmpRoot(t, 'main-wait-deadline-');
   const headSha = 'a'.repeat(40), baselineFailureBase = 'b'.repeat(40);
   const identity = { rootDir, hqRoot: rootDir, repo: 'example/project', prNumber: 32, headSha };
   writeAmaAuditEntry({ ...identity, attempt: { path: 'hammer', outcome: 'failed-without-merge',
     reason: 'waiting-on-main', baselineFailureBase } });
-  let pages = 0, warnings = 0, probes = 0;
+  let pages = 0, attempts = 0, probes = 0;
+  const warnings = [];
   const observe = minutes => evaluateHammerStopHold({ ...identity, now: minutesAfter('2026-01-01T00:00:00Z', minutes),
-    logger: { ...SILENT, warn: () => warnings++ }, deliverAlertImpl: async () => { pages++; },
+    logger: { ...SILENT, warn: warning => warnings.push(warning) }, deliverAlertImpl: async () => {
+      attempts++;
+      if (failsDelivery && attempts === 1) throw new Error('synthetic outbox failure');
+      pages++;
+    },
     readLivePrImpl: async () => { probes++; throw new Error('synthetic branch read failure'); } });
   for (const minutes of [0, 1, 1499]) assert.equal((await observe(minutes)).action, 'hold');
   assert.equal(pages, 0);
-  for (const minutes of [1500, 1501, 1505]) assert.equal((await observe(minutes)).action, 'hold');
+  for (const minutes of [1500, 1501, 1504]) assert.equal((await observe(minutes)).action, 'hold');
+  assert.equal(attempts, 1, 'an outage does not retry on every tick');
+  for (const minutes of [1505, 1506, 1510]) assert.equal((await observe(minutes)).action, 'hold');
   assert.equal(pages, 1);
-  assert.equal(probes, 3);
-  assert.equal(warnings, probes);
+  assert.equal(attempts, failsDelivery ? 2 : 1);
+  assert.equal(warnings.length, probes + Number(failsDelivery));
+  if (failsDelivery) assert.ok(warnings.some(message => message.includes('synthetic outbox failure')));
+  const { stopKey } = readHammerStopForHead(identity);
+  const hold = readHammerStopHoldForHead({ ...identity, stopKey });
+  assert.equal(Date.parse(hold.lastAlertAttemptAt), Date.parse(hold.escalatedAt));
+  assert.equal(Date.parse(hold.escalatedAt),
+    Date.parse(minutesAfter('2026-01-01T00:00:00Z', failsDelivery ? 1505 : 1500)));
 });
 
 test('repeated target advances spend at most two refunds and preserve the head deadline', async t => {
@@ -335,6 +359,8 @@ for (const cap of ['series', 'lifetime']) {
       headSha: REVIEW_STOP_HEAD, now: REVIEW_STOP_T0 });
     const deps = closerDeps();
     const reason = cap === 'series' ? 'hammer-retry-cap-exhausted' : 'hammer-lifetime-ceiling-reached';
+    assert.equal((await maybeDispatchAmaCloser({ ...f.args, ...deps })).reason, 'hammer-stop-transient-backoff');
+    f.args.dispatchContext.dispatchedAt = minutesAfter(f.args.dispatchContext.dispatchedAt, 5);
     for (let i = 0; i < 2; i++) {
       const result = await maybeDispatchAmaCloser({ ...f.args, ...deps });
       assert.equal(result.reason, reason, JSON.stringify(result));

@@ -31,6 +31,14 @@ export function countRepairEpochsTowardCap(epochs) {
   return epochs.filter(epoch => epoch.voidReason !== NEVER_STARTED).length;
 }
 
+export function repairEpochBudget(epochs, headSha) {
+  const capSuccessor = countRepairEpochsTowardCap(epochs) >= REPAIR_EPOCH_CAP;
+  const successors = epochs.filter(entry => entry.capSuccessor && entry.voidReason !== NEVER_STARTED);
+  const prBudgetSpent = capSuccessor && successors.length >= REPAIR_CAP_SUCCESSORS_PER_PR;
+  return { capSuccessor, prBudgetSpent,
+    capSpent: prBudgetSpent || capSuccessor && successors.some(entry => sameIdentity(entry.baseHead, headSha)) };
+}
+
 function neverStartedTerminalStatus(row) {
   // Only the producer can prove historical lease and run absence.
   const meaning = launchRequestMeaning(row.status);
@@ -247,8 +255,22 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
   const isFailedSuccessor = entry => entry?.capSuccessor && entry.terminalAt && !entry.publicationHead
     && entry.ownerFailure && entry.voidReason !== NEVER_STARTED && sameIdentity(entry.baseHead, headSha);
   async function observeFailedSuccessor(entry) {
-    if (entry) await observeWait({ rootDir, repo, prNumber, headSha, now, waitClass: 'repair-epoch-cap', immediate: true,
-      reason: `Fresh repair ${entry.terminalLaunch} ended with ${entry.ownerFailure} without publishing a replacement for this head.` });
+    if (!entry || entry.ownerFailurePagedAt) return;
+    try {
+      const wait = await observeWait({ rootDir, repo, prNumber, headSha: entry.baseHead.toLowerCase(), now,
+        waitClass: 'repair-epoch-cap', immediate: true,
+        reason: `Fresh repair ${entry.terminalLaunch} ended with ${entry.ownerFailure} without publishing a replacement for this head.` });
+      if (!Number.isFinite(wait?.lastPagedAt)) return;
+      mutateRepairEpochs(rootDir, { repo, prNumber }, currentLedger => {
+        const current = currentLedger.repairEpochs?.find(candidate => candidate.id === entry.id);
+        if (!isFailedSuccessor(current) || current.ownerFailurePagedAt
+          || current.terminalLaunch !== entry.terminalLaunch || current.ownerFailure !== entry.ownerFailure) return false;
+        current.ownerFailurePagedAt = new Date(wait.lastPagedAt).toISOString();
+        return true;
+      }, { shouldWrite: changed => changed });
+    } catch (error) {
+      logger.warn?.(`[repair] cap successor alert failed for ${repo}#${prNumber}: ${error?.message || error}`);
+    }
   }
   // The watcher can resolve historical admission from this same snapshot.
   if (!epoch) {
@@ -406,16 +428,10 @@ export function reserveRepairEpoch({ rootDir, repo, prNumber, headSha, ownerKey,
     if (retiring) voidNeverStartedOwner(retiring, terminalOwner);
     const current = previous && (previous === ended ? retiring : previous);
     const replay = current?.voidReason === NEVER_STARTED ? null : current;
-    const capCount = countRepairEpochsTowardCap(epochs) - Number(retiring?.voidReason === NEVER_STARTED);
-    const capSuccessor = capCount >= REPAIR_EPOCH_CAP;
-    const countedSuccessors = epochs.filter(epoch => {
-      const entry = epoch === ended ? retiring : epoch;
-      return entry.capSuccessor && entry.voidReason !== NEVER_STARTED;
-    });
     // Publishing a new head permits another head-scoped repair only while
     // the PR still has automatic successor budget.
-    const capSpent = capSuccessor && (countedSuccessors.length >= REPAIR_CAP_SUCCESSORS_PER_PR
-      || countedSuccessors.some(entry => sameIdentity(entry.baseHead, headSha)));
+    const { capSuccessor, capSpent, prBudgetSpent } = repairEpochBudget(
+      ended ? epochs.map(epoch => epoch === ended ? retiring : epoch) : epochs, headSha);
     const headMatches = !previous || sameIdentity(previous.baseHead, headSha);
     const superseded = !replay && headMatches && pending && operatorAbsence?.ownerState === 'absent'
       && pending.ownerState === 'absent-unfenced' && pending.absentObservations >= 2
@@ -439,7 +455,7 @@ export function reserveRepairEpoch({ rootDir, repo, prNumber, headSha, ownerKey,
       ? { ok: false, reason: 'repair-worker-terminal', epoch: replay }
       : { ok: true, epoch: replay, replayed: true };
     if (pending && !superseded) return { ok: false, reason: 'repair-owned', epoch: pending };
-    if (!superseded && capSpent) return { ok: false, reason: 'repair-epoch-cap', epochs };
+    if (!superseded && capSpent) return { ok: false, reason: 'repair-epoch-cap', epochs, prBudgetSpent };
     const project = dispatchProjectRef ?? current?.dispatchProjectRef;
     const epoch = { id: `repair-${randomUUID()}`, ownerKey, baseHead: headSha, cause,
       reservedAt: now, reviewHead: null,

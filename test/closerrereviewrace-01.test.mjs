@@ -12,6 +12,8 @@ import { requestCloserSuccessor, settleCloserSuccessor, readCloserSuccessor, clo
 import { writeAmaAuditEntry } from '../src/ama/audit.mjs';
 import { acquireMergeLease, releaseMergeLease } from '../src/ama/merge-lease.mjs';
 import { hammerRetryCapFilePath } from '../src/ama/hammer-retry-cap.mjs';
+import { evaluateHammerStopHold } from '../src/ama/hammer-stop-hold.mjs';
+import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 
 const NOW = '2030-01-01T00:00:00.000Z';
 const HEAD = 'a'.repeat(40), OTHER = 'b'.repeat(40);
@@ -259,21 +261,35 @@ test('AMASTRICTROUTE-01: refused successor admission leaves a durable needs-clos
   assert.deepEqual(readCloserSuccessor(f.rootDir, input), result);
 });
 
-test('a legacy successor deadline yields to the recorded target-branch wait', async t => {
+for (const persisted of [false, true]) test(`a legacy successor deadline handles ${persisted ? 'a persisted' : 'an audit-only'} target-branch wait`, async t => {
   const f = fixture(t);
   const identity = { ...f, headSha: HEAD };
   requestCloserSuccessor({ ...identity, source: 'closer-ended-without-merge' });
   writeAmaAuditEntry({ ...identity, hqRoot: f.rootDir, attempt: {
     path: 'hammer', outcome: 'failed-without-merge', reason: 'waiting-on-main', baselineFailureBase: OTHER,
   } });
+  const evaluate = (now, deliverAlertImpl) => evaluateHammerStopHold({ ...identity, hqRoot: f.rootDir,
+    now, deliverAlertImpl, readLivePrImpl: async () => ({ prState: 'open', headSha: HEAD, baseSha: OTHER }) });
+  if (persisted) await evaluate(NOW);
+  let now = Date.parse(NOW) + 31 * 60_000;
+  const pages = [];
   const sweep = createCloserSuccessorDeadlineSweep({ rootDir: f.rootDir, hqRoot: f.rootDir,
-    now: () => Date.parse(NOW) + 31 * 60_000,
+    now: () => now,
     readLive: async () => ({ state: 'open', headRefOid: HEAD }), hasLiveCloserImpl: async () => false,
-    observeWaitImpl: async () => assert.fail('closure recovery owns the dependency wait') });
-  await sweep.tick();
-  await sweep.stop();
+    observeWaitImpl: args => observeClosureWait({ ...args, pageImpl: async () => pages.push(args.waitClass) }) });
+  try {
+    await sweep.tick();
+    if (persisted) {
+      assert.equal(pages.length, 0);
+      assert.ok(readCloserSuccessor(f.rootDir, identity).lastProbedAt);
+    }
+    now = Date.parse(NOW) + 25 * 60 * 60_000;
+    await sweep.tick();
+    if (persisted) await evaluate(new Date(now).toISOString(), async () => pages.push('duplicate'));
+  } finally { await sweep.stop(); }
   const receipt = readCloserSuccessor(f.rootDir, identity);
-  assert.ok(receipt.lastProbedAt);
+  assert.deepEqual(pages, [persisted ? 'waiting-on-main' : 'closer-successor']);
+  assert.ok(receipt.escalatedAt);
   assert.equal(receipt.fallbackAt, undefined);
 });
 

@@ -95,6 +95,8 @@ export function isRepairableNoMerge(stop) {
 
 const MAIN_WAIT_PROBE_INTERVAL_MS = 5 * 60_000;
 const MAIN_WAIT_DEADLINE_MS = 25 * 60 * 60_000;
+export const mainWaitReason = baseSha =>
+  `Closure recovery is still encountering a failure reproduced on target branch commit ${baseSha}.`;
 export const HAMMER_STOP_HOLD_REASON = 'hammer-stop-awaiting-input-change';
 export const HAMMER_TRANSIENT_STOP_HOLD_REASON = 'hammer-stop-transient-backoff';
 export const HAMMER_TRANSIENT_STOP_BACKOFF_MS = 5 * 60_000;
@@ -599,7 +601,7 @@ export async function evaluateHammerStopHold({
     if (prMetadata?.isOpen === false) return { action: 'none' };
     const nowMs = Date.parse(now);
     const wait = { rootDir, repo, prNumber, headSha, now: nowMs, waitClass: WAITING_ON_MAIN,
-      reason: `Closure recovery is still encountering a failure reproduced on target branch commit ${stop.baselineFailureBase}.` };
+      reason: mainWaitReason(stop.baselineFailureBase) };
     let hold = prior?.predicate === WAITING_ON_MAIN && prior.stopKey === stop.stopKey ? prior : null;
     if (hold?.releasedAt) return { action: 'release', hammerStop: stop, changed: hold.releasedBy };
     if (!hold) {
@@ -612,18 +614,27 @@ export async function evaluateHammerStopHold({
       }
       hold = { stopKey: stop.stopKey, predicate: WAITING_ON_MAIN, firstObservedAt: new Date(startedAt).toISOString(),
         deadline: new Date(startedAt + MAIN_WAIT_DEADLINE_MS).toISOString(),
+        ...(prior?.predicate === WAITING_ON_MAIN && {
+          escalatedAt: prior.escalatedAt, lastAlertAttemptAt: prior.lastAlertAttemptAt,
+        }),
         awaits: [{ kind: 'event', name: 'base-sha-change' }] };
     }
-    if (nowMs >= Date.parse(hold.deadline)) {
+    const probeAge = nowMs - Date.parse(hold.lastProbedAt);
+    const probeDue = !(probeAge >= 0 && probeAge < MAIN_WAIT_PROBE_INTERVAL_MS);
+    const alertAge = nowMs - Date.parse(hold.lastAlertAttemptAt);
+    const alertDue = nowMs >= Date.parse(hold.deadline) && !hold.escalatedAt
+      && !(alertAge >= 0 && alertAge < MAIN_WAIT_PROBE_INTERVAL_MS);
+    if (alertDue) {
+      hold.lastAlertAttemptAt = now;
       try {
-        await observeClosureWait({ ...wait, startedAt: Date.parse(hold.firstObservedAt), immediate: true,
+        const observed = await observeClosureWait({ ...wait, startedAt: Date.parse(hold.firstObservedAt), immediate: true,
           pageImpl: deliverAlertImpl || undefined });
+        if (Number.isFinite(observed.lastPagedAt)) hold.escalatedAt = new Date(observed.lastPagedAt).toISOString();
       } catch (error) {
         logger?.warn?.(`[ama-closer] ${WAITING_ON_MAIN} alert delivery failed: ${error?.message || error}`);
       }
     }
-    const probeAge = nowMs - Date.parse(hold.lastProbedAt);
-    if (!(probeAge >= 0 && probeAge < MAIN_WAIT_PROBE_INTERVAL_MS)) {
+    if (probeDue) {
       let live;
       try { live = await readLivePrImpl(repo, prNumber, { execFileImpl, includeBaseSha: true, timeoutMs: 15_000 }); }
       catch { /* Report unavailable evidence below, including missing branch refs. */ }
@@ -639,11 +650,32 @@ export async function evaluateHammerStopHold({
         logger?.warn?.(`[ama-closer] ${WAITING_ON_MAIN}: live base evidence unavailable for ${repo}#${prNumber}@${headSha}`);
       }
       persist({ ...hold, lastProbedAt: now });
+    } else if (alertDue) {
+      persist(hold);
     }
     return { action: 'hold', hammerStop: { ...stop, owner: 'closure-recovery' } };
   }
   if (isRepairableNoMerge(stop)) {
-    return { action: 'release', hammerStop: stop, changed: ['repairable-no-merge'] };
+    const firstObservedAt = prior?.stopKey === stop.stopKey ? prior.firstObservedAt : now;
+    const retryAfter = prior?.stopKey === stop.stopKey && prior.retryAfter
+      || new Date(Date.parse(firstObservedAt) + HAMMER_TRANSIENT_STOP_BACKOFF_MS).toISOString();
+    const entry = { stopKey: stop.stopKey, predicate: stop.predicate, mode: 'transient',
+      reasons: classifiedStopReasons(stop), firstObservedAt, retryAfter, deadline: retryAfter,
+      awaits: [{ kind: 'retry-at', at: retryAfter, changed: 'transient-stop-backoff' }] };
+    const hammerStop = { ...stop, deterministic: false, owner: 'closure-recovery', retryAfter,
+      since: firstObservedAt, deadline: entry.deadline, awaits: entry.awaits };
+    if (Date.parse(now) < Date.parse(retryAfter)) {
+      if (prior?.stopKey !== stop.stopKey || !prior.retryAfter) persist(entry);
+      const nextActionShared = observeClosureResult(sharedNextAction, { hammerStop });
+      return { action: 'hold', hammerStop, ...(nextActionShared && { nextActionShared }) };
+    }
+    const changed = ['transient-stop-backoff'];
+    if (prior?.stopKey !== stop.stopKey || !prior.releasedAt) {
+      persist({ ...entry, releasedAt: now, releasedBy: changed });
+      logger?.log?.(JSON.stringify({ event: 'ama_closer.hammer_stop_hold_released', repo, prNumber, headSha,
+        stopKey: stop.stopKey, predicate: stop.predicate, reasons: entry.reasons, changed }));
+    }
+    return { action: 'release', hammerStop, changed };
   }
   // CIBLOCKINFRA-01: zero-step CI is not a deterministic refusal. Retain the
   // audit while blocked; green current-head evidence retires the old stop and

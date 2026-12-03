@@ -120,7 +120,8 @@ At exhaustion, an atomic `paged=0 → 1` update reserves one SEV1 alert before
 delivery. The alert names repo, PR, head and reason, with source
 `hamclose-closure-wait` and deduplication key
 `hamclose:<repo>:<prNumber>:<head>:<class>`.
-For `repair-epoch-cap`, the head is the failed successor’s reservation SHA.
+For `repair-epoch-cap`, the head is the failed successor’s reservation SHA or
+the requested head for a PR-wide cap refusal or above-cap operator replacement.
 A durable enqueue keeps
 `paged=1` while the watcher resolves routing and retries transport failures.
 A thrown handoff error resets `paged` to 0 so a later observation can retry

@@ -1293,7 +1293,8 @@ for (const [reason, response, expectedClass] of [
         throw Object.assign(new Error('adapter refused'), { stdout });
       },
     }), error => error.failureClass === expectedClass
-      && (expectedClass !== 'rate_limit' || error.retryAfter === 120));
+      && (expectedClass !== 'rate_limit'
+        || (error.retryAfter === 120 && error.rateLimited === true && error.cause?.message.includes('adapter refused'))));
     assert.equal(calls, 1);
   });
 }

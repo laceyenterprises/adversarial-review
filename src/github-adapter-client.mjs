@@ -491,10 +491,10 @@ async function runGitHubAdapter(kind, params = {}, {
       const limited = failures.some(failure => failure?.failureClass === 'rate_limit');
       const cooldowns = failures.map(failure => failure?.retryAfter).filter(Number.isFinite);
       const failureClass = limited ? 'rate_limit' : payload?.failureClass || 'inconclusive';
-      throw Object.assign(new Error(`GitHub pr-state read failed (${failureClass})`), {
+      throw Object.assign(new Error(`GitHub pr-state read failed (${failureClass})`, { cause: error }), {
         failureClass,
         retryAfter: cooldowns.length ? Math.max(...cooldowns) : null,
-        ...(limited ? { githubRateLimitKind: 'secondary' } : {}),
+        ...(limited ? { rateLimited: true, githubRateLimitKind: 'secondary' } : {}),
       });
     }
     throw error;
@@ -651,12 +651,13 @@ async function readAdapterReviewContext(repo, prNumber, options) {
 }
 
 async function readAdapterHeadAndState(repo, prNumber, options) {
-  const payload = await runGitHubAdapter('pull-request-head-state', { repo, prNumber }, options);
+  const expectedPrNumber = normalizePrNumber(prNumber);
+  const payload = await runGitHubAdapter('pull-request-head-state', { repo, prNumber: expectedPrNumber }, options);
   if (payload === null) return null;
   const state = typeof payload?.state === 'string' ? payload.state.toUpperCase() : null;
   if (payload?.ok !== true || payload.complete !== true
     || typeof payload.pr?.fullRepo !== 'string' || payload.pr.fullRepo.toLowerCase() !== repo.toLowerCase()
-    || payload.pr.number !== prNumber
+    || payload.pr.number !== expectedPrNumber
     || typeof payload.headRefOid !== 'string' || !payload.headRefOid.trim()
     || !['OPEN', 'CLOSED', 'MERGED'].includes(state)
     || (state === 'MERGED' ? typeof payload.merged_at !== 'string' || !Number.isFinite(Date.parse(payload.merged_at))

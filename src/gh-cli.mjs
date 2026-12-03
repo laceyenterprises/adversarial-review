@@ -244,7 +244,7 @@ async function execGhWithRetry({
       if (err?.budgetDeferred) throw err;
       if (err.hammerAuthHandled) throw err;
       if (isGhAuthFailure(err)) {
-        if (!refreshGhAuthImpl) throw err;
+        if (!err.ownerTokenRejected && !refreshGhAuthImpl) throw err;
         if (authRemintAttempted) {
           // Re-minted once and GitHub still says no. This is an auth outage,
           // not this PR's reviewer misbehaving.

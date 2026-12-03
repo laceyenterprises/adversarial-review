@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { ADAPTER_READ_COMMANDS, __test__,
-  readAdapterIssueComments, readAdapterPullRequest,
+  readAdapterHeadAndState, readAdapterIssueComments, readAdapterPullRequest,
   readAdapterReviewContext, readAdapterReviewBodiesForHead,
   readAdapterLatestLabelEvent, withGitHubAdapterReadTick } from '../src/github-adapter-client.mjs';
 import { fetchReviewBodiesForHead, fetchPullRequestRollup } from '../src/github-api.mjs';
@@ -17,6 +17,20 @@ const env = { GHA_ADAPTER_BIN: '/fixture/adapter' };
 const params = { repo, prNumber: 7, headSha: 'synthetic-head', reviewerLogins: ['fixture-reviewer'],
   currentHeadSha: 'synthetic-head', labelName: 'fixture-label', withLabels: false, limit: 10,
   head: 'synthetic-branch', ticket: 'ADAPTERREAD-01', graphql: false };
+
+test('head-state validates a numeric string PR and passes a GITHUB_TOKEN-only credential', async () => {
+  const result = await readAdapterHeadAndState(repo, '7', {
+    env: { ...env, GITHUB_TOKEN: 'fixture-token' },
+    execFileImpl: async (_bin, args, options) => {
+      assert.equal(args[args.indexOf('--number') + 1], '7');
+      const tokenEnv = args[args.indexOf('--pat-env') + 1];
+      assert.equal(options.env[tokenEnv], 'fixture-token');
+      return { stdout: JSON.stringify({ ok: true, complete: true, state: 'OPEN',
+        headRefOid: 'synthetic-head', pr: { fullRepo: repo, number: 7 } }) };
+    },
+  });
+  assert.equal(result.headRefOid, 'synthetic-head');
+});
 function fixtureOptions({ unsupported = '', fallback = null, adapterBin = env.GHA_ADAPTER_BIN } = {}) {
   const calls = [];
   return { calls, env: { ...env, GHA_ADAPTER_BIN: adapterBin }, execFileImpl: async (bin, args, options) => {

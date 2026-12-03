@@ -780,7 +780,7 @@ async function runAdapterRead(repo, env, action) {
   const credentialEnv = githubOwnerTokens.routedOwner(repo)
     ? await githubEnvForTarget(env, repo, { token: env.GITHUB_TOKEN || env.GH_TOKEN }) : env;
   await awaitThrottleIfNeeded('core', githubAdapterReadCredential(credentialEnv, repo));
-  return action();
+  return action(credentialEnv);
 }
 
 async function paginateRest(execFileImpl, basePath, mapPage) {
@@ -915,9 +915,9 @@ async function fetchReviewBodiesForHead(execFileImpl, repo, prNumber, headSha, {
     return 0;
   };
   try {
-    const adapterReviews = await runAdapterRead(repo, env, () => readAdapterReviewBodiesForHead(repo, normalizedPrNumber, headSha, {
+    const adapterReviews = await runAdapterRead(repo, env, credentialEnv => readAdapterReviewBodiesForHead(repo, normalizedPrNumber, headSha, {
       execFileImpl,
-      env,
+      env: credentialEnv,
       reviewerLogins: loginList,
     }));
     if (Array.isArray(adapterReviews) && adapterReviews.length > 0) {
@@ -1899,7 +1899,10 @@ async function fetchPullRequestReviewContext(repo, prNumber, {
 } = {}) {
   const normalizedPrNumber = normalizePrNumber(prNumber);
   try {
-    const adapterResult = await runAdapterRead(repo, env, () => readAdapterReviewContext(repo, normalizedPrNumber, { execFileImpl, env }));
+    const adapterResult = await runAdapterRead(repo, env, credentialEnv => readAdapterReviewContext(repo, normalizedPrNumber, {
+      execFileImpl,
+      env: credentialEnv,
+    }));
     if (adapterResult) {
       return normalizeAdapterReviewContext(adapterResult);
     }

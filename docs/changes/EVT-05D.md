@@ -38,3 +38,6 @@ volume are measured during the operator rollout.
 The reviewer owner-token fixture verifies that a 401 on a routed native context
 read triggers one repository-scoped mint and retry, and that later side calls
 and posting use the target owner's token while the home credential stays pinned.
+It also verifies the same one-retry limit for explicit-token adapter head reads,
+fail-closed permission denials, and reuse of the preflight credential context
+for adapter review bodies and review context.

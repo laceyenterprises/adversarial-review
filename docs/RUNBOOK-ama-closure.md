@@ -4036,9 +4036,12 @@ Offline tests clear the window with
 The Node client uses the adapter's per-kind CLI subcommands in
 `ADAPTER_READ_COMMANDS` (`src/github-adapter-client.mjs`). Head-only reads use
 `pr-state` with the repository and PR number, the existing service role or
-explicit token, and a bounded deadline. A successful envelope must confirm that
-scope, the live head and the PR state. Authorization failures, rate limits and
-incomplete reads leave the head unresolved. The adapter records its own HTTP
+explicit token, and a bounded deadline per attempt. Explicit-token reads for
+a routed owner resolve a repository-scoped token before execution. A rejected
+owner token triggers one fresh mint and retry on authentication rejection such
+as HTTP 401. A successful envelope must confirm the repository, PR number,
+live head and PR state. Permission denials, rate limits and incomplete reads
+leave the head unresolved. The adapter records its own HTTP
 responses. Full rollups and mergeability read directly through the native path
 because `pr-state` lacks mergeability. Label-complete reads, closed-unmerged
 timestamps and head-scoped label timelines also use the native evidence readers.

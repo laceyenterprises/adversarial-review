@@ -1,4 +1,4 @@
-import { githubTokenRole, githubOwnerTokens, GithubOwnerTokenUnavailableError, invalidateGithubOwnerTokenOnAuthFailure } from './github-owner-token.mjs';
+import { githubEnvForTarget, githubTokenRole, githubOwnerTokens, GithubOwnerTokenUnavailableError, invalidateGithubOwnerTokenOnAuthFailure } from './github-owner-token.mjs';
 import { loadAwareTimeoutMs, MAX_TIMER_DELAY_MS } from './load-aware-timeout.mjs';
 import { readAdapterReceipt } from './producer-contracts/publication-receipt.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -401,8 +401,12 @@ function appendMergeAgentServiceAuthAdapterArgs(args, kind, params = {}, env = {
   if (!params.repo || params.reviewerLogin) return args;
   const routed = githubOwnerTokens.routedOwner(params.repo);
   if (routed) {
-    const role = githubTokenRole(env.GITHUB_TOKEN || env.GH_TOKEN, env)
+    const token = env.GITHUB_TOKEN || env.GH_TOKEN;
+    const role = githubTokenRole(token, env)
       || ((env.WATCHER_GH_AUTH_VIA_BROKER === 'true' || env.FOLLOW_UP_GH_AUTH_VIA_BROKER === 'true') ? 'merge-agent' : null);
+    // The explicit head-state reader can resolve a role from the parent
+    // process when the caller's environment contains only the source token.
+    if (!role && kind === 'pull-request-head-state' && token) return args;
     if (!role) throw new GithubOwnerTokenUnavailableError();
     args.push('--role', role);
   } else if (kind !== 'pull-request-merge'
@@ -444,35 +448,51 @@ async function runGitHubAdapter(kind, params = {}, {
   const unsupported = tick?.open ? tick.unsupported.get(adapterBin) : null;
   if (unsupported?.has(ADAPTER_READ_COMMANDS[kind] ?? kind)) return null;
   const headStateRead = kind === 'pull-request-head-state';
+  let routedExplicitToken;
   try {
     const args = makeAdapterArgs(kind, params, env);
     const timeout = loadAwareTimeoutMs(ADAPTER_TIMEOUT_MS);
     if (headStateRead) {
       if (!args.includes('--role')) {
-        if (!env.GH_TOKEN && !env.GITHUB_TOKEN) return null;
+        const sourceToken = env.GITHUB_TOKEN || env.GH_TOKEN;
+        if (!sourceToken) return null;
+        if (githubOwnerTokens.routedOwner(params.repo)) routedExplicitToken = sourceToken;
         args.push('--auth', 'review-service', '--auth-mode', 'env-token', '--pat-env', 'GH_TOKEN');
       }
       args.push('--timeout-seconds', String(timeout / 1000));
     }
-    const childEnv = adapterOperationEnv(args, env, params.repo);
-    if (headStateRead) {
-      childEnv.AGENT_OS_GITHUB_ADAPTER_TRANSPORT = 'gh-cli';
-      const { credential } = githubAdapterCredential(args, childEnv);
-      await awaitThrottleIfNeeded('core', credential, { env });
-      await awaitThrottleIfNeeded('graphql', credential, { env });
+    const execute = async (credentialEnv) => {
+      const childEnv = adapterOperationEnv(args, credentialEnv, params.repo);
+      if (headStateRead) {
+        childEnv.AGENT_OS_GITHUB_ADAPTER_TRANSPORT = 'gh-cli';
+        const { credential } = githubAdapterCredential(args, childEnv);
+        await awaitThrottleIfNeeded('core', credential, { env: credentialEnv });
+        await awaitThrottleIfNeeded('graphql', credential, { env: credentialEnv });
+      }
+      const { stdout } = await execFileImpl(adapterBin, args, {
+        maxBuffer: ADAPTER_MAX_BUFFER,
+        timeout: headStateRead ? timeout + 1000 : timeout,
+        env: childEnv,
+      });
+      const payload = parseAdapterJson(stdout, kind);
+      if (headStateRead && payload === null) throw new Error('GitHub pr-state returned no result envelope');
+      if (payload?.ok === false) throw Object.assign(new Error(`${payload.message || 'GitHub adapter read failed'}; ${readAdapterReceipt(payload).diagnostics.join('; ')}`), { stdout });
+      if (payload?.complete === false && !headStateRead) throw new Error('GitHub adapter read is incomplete; agent_os_github_adapter.ResultEnvelope: $.complete=false');
+      return payload;
+    };
+    if (!routedExplicitToken) return await execute(env);
+    for (let attempt = 0; ; attempt++) {
+      const credentialEnv = await githubEnvForTarget(env, params.repo, { token: routedExplicitToken });
+      try {
+        return await execute(credentialEnv);
+      } catch (error) {
+        if (error.budgetDeferred || error.authOutage) throw error;
+        const rejected = invalidateGithubOwnerTokenOnAuthFailure(error, credentialEnv.GH_TOKEN);
+        if (!rejected || attempt > 0) throw error;
+      }
     }
-    const { stdout } = await execFileImpl(adapterBin, args, {
-      maxBuffer: ADAPTER_MAX_BUFFER,
-      timeout: headStateRead ? timeout + 1000 : timeout,
-      env: childEnv,
-    });
-    const payload = parseAdapterJson(stdout, kind);
-    if (headStateRead && payload === null) throw new Error('GitHub pr-state returned no result envelope');
-    if (payload?.ok === false) throw Object.assign(new Error(`${payload.message || 'GitHub adapter read failed'}; ${readAdapterReceipt(payload).diagnostics.join('; ')}`), { stdout });
-    if (payload?.complete === false && !headStateRead) throw new Error('GitHub adapter read is incomplete; agent_os_github_adapter.ResultEnvelope: $.complete=false');
-    return payload;
   } catch (error) {
-    invalidateGithubOwnerTokenOnAuthFailure(error, env.GH_TOKEN || env.GITHUB_TOKEN);
+    if (!headStateRead) invalidateGithubOwnerTokenOnAuthFailure(error, env.GH_TOKEN || env.GITHUB_TOKEN);
     const capability = unsupportedReadCapability(error, kind);
     if (tick?.open && capability) {
       let unavailable = tick.unsupported.get(adapterBin);

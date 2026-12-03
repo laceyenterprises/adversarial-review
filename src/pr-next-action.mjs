@@ -3,6 +3,7 @@ import { isHammerOwnedHead } from './hammer-head-ownership.mjs';
 import { isRemediationRoundBudgetSpent, remediationBudgetHandoffAllowed } from './remediation-round-recovery.mjs';
 import { rollupInfrastructureOnly, rollupInfrastructureEvidencePending } from './ci-infrastructure.mjs';
 import { repairEpochMatchesFinalPublication, repairOperatorHoldReason, repairOwnerOperatorAction } from './repair-epochs.mjs';
+import { requiresNonBlockingRemediation } from './ama/effective-policy.mjs';
 // ── NXA-02: one shared next action per open PR ───────────────────────────────
 //
 // `nextAction(snapshot)` is pure and total. It reads one frozen NXA-01 pass
@@ -136,9 +137,12 @@ function reviewFacts(reviews, head, policy, labels) {
   const normalized = typeof value.verdict === 'string' || value.verdict === null;
   const reviewedHead = text(value.headSha) || text(value.reviewedHeadSha) || text(value.reviewer_head_sha) || null;
   const verdict = normalized ? lower(value.verdict) || null : null;
-  const strictMode = policy?.strictMode !== false;
   const attestation = ['valid', 'invalid', 'unknown'].includes(lower(value.attestation)) ? lower(value.attestation) : null;
-  const clean = Boolean(verdict && SETTLED_SUCCESS_VERDICTS.has(verdict) && isDaemonMergeReviewAllowed(value, { strictMode }));
+  const findingsPolicy = sameHead(reviewedHead, head) ? policy : {
+    strictMode: policy?.strictMode,
+    strictNonBlockingRemediation: requiresNonBlockingRemediation(policy) || policy?.strictMode !== false,
+  };
+  const clean = Boolean(verdict && SETTLED_SUCCESS_VERDICTS.has(verdict) && isDaemonMergeReviewAllowed(value, findingsPolicy));
   return {
     known: reviews.state === 'complete',
     normalized,
@@ -666,7 +670,7 @@ function selectRow(facts, options = {}) {
     if (!remediation.roundsLeft) {
       return { row: 'R09-ci-red', action: 'hammer', actor: 'hammer', reason: 'ci-red-final', deadlineKind: 'admission', queue: 'dispatch' };
     }
-    const jobWillBeCreated = review.known && review.verdict && review.hasFindings
+    const jobWillBeCreated = review.known && review.verdict && !review.clean && review.hasFindings
       && sameHead(review.reviewedHead, head) && review.postedMs !== null
       && (!sameHead(remediation.jobHead, head)
         || (remediation.jobCreatedMs !== null && remediation.jobCreatedMs < review.postedMs));

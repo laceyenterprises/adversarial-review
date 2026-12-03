@@ -13,6 +13,8 @@ Offline fixtures also verify that a missing project blocks a fresh same-key
 reservation before closer observation. A retained replay seeing only voided
 launch IDs reports unproven absence and leaves the reservation in place.
 
+### Closure recovery and repair successors
+
 Offline controller and closer fixtures cover a failure reproduced on the exact
 target branch during normal validation and custody redrive, five-minute
 parked probes, reuse of persisted release evidence, the two-refund cap, and
@@ -21,6 +23,23 @@ Offline successor and closer fixtures verify deadline and cap escalation for
 repairable stops and continued deadline escalation when repair custody is
 unreadable. The repair reservation fixture verifies one extra worker per
 head and one failure-specific page on the terminal reconciliation pass.
+
+### Advisory findings before inline merge
+
+In `code-pr` and `research-finding`, pending advisory-only jobs settle using
+the existing no-remediation stop. The daemon queues findings from the exact
+reviewed head before the merge command. The batch consumer can claim those
+findings after the source PR is confirmed merged. `code-pr-security` keeps
+advisory remediation. The offline daemon and follow-up fixtures verify these
+routes and the backlog row at the merge command. Missing database, PR identity or
+domain row retains strict remediation; an existing legacy row with a null domain
+uses `code-pr`. Domain reads allow up to one second for SQLite contention.
+Explicit caller findings policy takes precedence over domain lookup. Stale heads
+retain strict domain findings requirements, and a docs fast path without an
+exact-head review skips advisory capture. Advisory-only deferred merges require
+real green CI. Existing lifecycle values and smoke commands are unchanged.
+The handoff smoke and strict hammer-prompt examples use isolated strict domain
+fixtures so production advisory deferral cannot change their promised route.
 
 ### Public review publication custody
 

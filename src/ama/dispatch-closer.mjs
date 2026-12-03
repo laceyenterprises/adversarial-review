@@ -196,7 +196,7 @@ import {
   DAEMON_MERGE_DEFAULTS,
   DAEMON_MERGE_DISPOSITION,
   DAEMON_MERGE_SUBPROCESS_TIMEOUT_MS,
-  isFullyCleanSettledReview,
+  isDaemonMergeReviewAllowed,
   sameFullReviewHead,
 } from './daemon-merge.mjs';
 import { resolveRequiredCheckContextsFromCfg } from './required-check-contexts.mjs';
@@ -5670,7 +5670,7 @@ async function maybeDispatchAmaCloserAttempt({
     verdict?.trace?.hamTerminalRemediation?.ok === true && !repairCertifiedPark;
   // Recognition must survive R07: terminal reconciliation still owes the cap page.
   const strictExactHeadHammerFindings = cfg?.strictMode !== false
-    && sameFullReviewHead(reviewState.headSha, prMetadata.headSha) && !isFullyCleanSettledReview(reviewState);
+    && sameFullReviewHead(reviewState.headSha, prMetadata.headSha) && !isDaemonMergeReviewAllowed(reviewState, cfg);
   const templatePath = dispatchContext.templatePath || HAMMER_TEMPLATE_PATH;
   const templateBody = readTemplateImpl
     ? readTemplateImpl(templatePath)

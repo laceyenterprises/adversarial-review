@@ -55,7 +55,7 @@
   "mergeAuthority": {
     "autonomousMergeExecutionEnabled": true,
     "strictMode": true,
-    "strictNonBlockingRemediation": true,
+    "strictNonBlockingRemediation": false,
     "workerClass": "hammer",
     "workerClassFallback": ["hammer-claude"],
     "mergeMethod": "squash",

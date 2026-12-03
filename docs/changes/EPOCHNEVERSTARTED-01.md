@@ -48,3 +48,7 @@ the hang is exercised.
 - `npm run lint` reported zero errors.
 - `npm run typecheck:contracts` passed.
 - `bash demo/research-finding-walkthrough.sh` produced three byte-stable deliveries.
+
+The source-preservation check required the original native-publication
+wording in the recorded closer custody declaration. That wording is restored,
+and the separate non-start verification remains in place.

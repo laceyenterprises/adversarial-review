@@ -1208,7 +1208,7 @@ test('validateRemediationReply accepts an exact nested-bullet title that ends wi
   assert.deepEqual(validateRemediationReply(reply, { expectedJob }), reply);
 });
 
-// LAC-893: Claude remediators were inflating addressed[] by appending
+// Claude remediators were inflating addressed[] by appending
 // non-blocking findings (paraphrased, with no matching title in the
 // review's `## Non-blocking Issues` section). The validator's existing
 // title-match tolerance only filters non-blocking extras whose `title`
@@ -1389,13 +1389,7 @@ test('validateRemediationReply rejects nonBlocking[] entries with empty finding 
   );
 });
 
-test('remediator prompts state addressed/pushback/blockers are BLOCKING-ONLY', async () => {
-  // LAC-893: pin the load-bearing semantic ("blocking-only") so a
-  // well-meaning future edit that softens the language back to "you
-  // may include non-blocking findings in addressed[]" fails CI before
-  // it lands. The prompts are model-agnostic (codex is the default
-  // cross-model remediator; claude only remediates same-model) so the
-  // assertion is not tied to a specific reviewer model.
+test('remediator prompts require blocking coverage and route advisory fixes to nonBlocking[]', async () => {
   const promptRoot = join(dirname(fileURLToPath(import.meta.url)), '..', 'prompts', 'code-pr');
   const files = ['remediator.first.md', 'remediator.middle.md', 'remediator.last.md'];
 
@@ -1403,8 +1397,8 @@ test('remediator prompts state addressed/pushback/blockers are BLOCKING-ONLY', a
     const body = await readFile(join(promptRoot, file), 'utf8');
     assert.match(
       body,
-      /addressed\[\][^\n]*pushback\[\][^\n]*blockers\[\][^\n]*BLOCKING-ONLY/s,
-      `${file} is missing the BLOCKING-ONLY load-bearing semantic`,
+      /exactly one entry per blocking finding across\s+`addressed\[\]`, `pushback\[\]`, and `blockers\[\]`/u,
+      `${file} is missing the blocking coverage rule`,
     );
     assert.match(
       body,
@@ -1414,7 +1408,7 @@ test('remediator prompts state addressed/pushback/blockers are BLOCKING-ONLY', a
     assert.doesNotMatch(
       body,
       /you may include those fixes in[\s\n]+`addressed\[\]` too/i,
-      `${file} still permits non-blocking findings inside addressed[] — LAC-893 fix regressed`,
+      `${file} still permits non-blocking findings inside addressed[]`,
     );
   }
 });

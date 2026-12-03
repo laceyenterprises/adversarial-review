@@ -11,6 +11,20 @@ review citation. Review and check evidence cannot admit `.github/`, `.githooks/`
 `test/run-tests.mjs` outside the original PR diff.
 List each additional ordinary repair change with a one-line reason in `followUps[]` in the remediation reply.
 
+## Explicit task constraints
+
+When a proposed fix conflicts with an explicit deliverable constraint in the
+read-only task brief, such as verbatim wording, an exact string, or a direction
+to leave something unchanged, record the finding as a disagreement in
+`pushback[]`. Copy the finding's title exactly. Start `reasoning` with
+`Task constraint: `, quote the applicable constraint, and explain the conflict.
+Omit `evidence` from task-constraint pushback entries; that field is reserved for
+factual disputes and disqualifies this advisory disposition. For final fix-all
+coverage, use `Task constraint: “<exact excerpt quote>” <explanation>`; the
+retained prompt must contain that quotation in its delivered brief excerpt.
+Leave the constrained content untouched. This rule applies to blocking and non-blocking findings,
+including the final round. Keep all existing operating and disclosure rules.
+
 This is a follow-up remediation round. Focus on the security findings that remain
 unresolved after the prior reviewer pass, including rejected pushback and partial
 fixes the re-review flagged as still exploitable or as having opened a new sink.

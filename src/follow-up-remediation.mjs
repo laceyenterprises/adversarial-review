@@ -1,7 +1,7 @@
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
 import { readPrTenure } from './pr-tenure.mjs';
-import { prepareRemediationBuilder, readRemediationBuilderEvidence, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
+import { prepareRemediationBuilder, readRemediationBuilderEvidence, readRemediationTaskBrief, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
 import { cleanupServiceCodexAuth } from './codex-service-home.mjs';
 import { withRepositoryStateCycle } from './repository-state-lock.mjs';
 import { withFollowUpJobLock } from './follow-up-job-write.mjs';
@@ -1771,7 +1771,7 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
     let advisoryCiRepair = null;
     let observedFinalRound;
     const resolveFinalRound = async () => observedFinalRound ??= await resolveCommentOnlyFinalRoundCompletion({
-      job, jobPath, reply: parsedReply,
+      rootDir, job, jobPath, reply: parsedReply,
       workspaceDir: paths.workspaceDir,
       auditWorkspaceForContaminationImpl, inspectRemediationCiRegressionImpl, deliverAlertImpl, execFileImpl, log,
     });
@@ -3030,6 +3030,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
   deliverAlertImpl = deliverAlert,
   healthRouter = null,
   readBuilderEvidenceImpl = readRemediationBuilderEvidence,
+  readTaskBriefImpl = readRemediationTaskBrief,
   livePrOwnerLookupImpl = null, // REMEDIATIONOWNER-01: composition roots wire the HQ lookup.
   credentialBrokerReadyImpl = credentialBrokerReady,
   minTokenLifetimeMs = 0,
@@ -3375,6 +3376,9 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     }
 
     const shouldApplyOssReadinessBeforeSpawn = jobHasOssReadinessAuditFailure(claimed.job);
+    // Overlap the best-effort brief lookup with workspace/pre-spawn reads.
+    const taskBriefRead = Promise.resolve().then(() =>
+      readTaskBriefImpl({ rootDir, job: claimed.job, env: jobEnv, log })).catch(() => null);
     envPreparationMs = Date.now() - preparationStartedMs;
     const workspaceRootDir = resolveRemediationWorkspaceRoot({ rootDir, env: jobEnv });
     const artifactWorkspaceDir = join(workspaceRootDir, claimed.job.jobId);
@@ -3503,6 +3507,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       launchRequestId: replyStorageKey,
       governingDocContext,
       livePackContext: await resolveLivePackContextForJob({ job: claimed.job, execFileImpl }),
+      taskBrief: await taskBriefRead,
       // In hq-dispatch mode the worker-pool spawns the worker, so the prompt
       // (not our spawn env) carries the provenance trailer the commit-msg hook
       // stamps. Thread the resolved class through so a gemini / claude-code
@@ -3869,6 +3874,7 @@ async function consumeFollowUpJobsUntilCapacityWithinRepositoryCycle({
   execFileSyncImpl,
   now = () => new Date().toISOString(),
   promptTemplate = loadFollowUpPromptTemplate(rootDir),
+  readTaskBriefImpl,
   resolvePRLifecycleImpl = resolvePRLifecycle,
   postCommentImpl = postRemediationOutcomeComment,
   requestWatcherWakeImpl = requestWatcherWake,
@@ -3918,6 +3924,7 @@ async function consumeFollowUpJobsUntilCapacityWithinRepositoryCycle({
         execFileSyncImpl,
         now,
         promptTemplate,
+        readTaskBriefImpl,
         resolvePRLifecycleImpl,
         postCommentImpl,
         requestWatcherWakeImpl,

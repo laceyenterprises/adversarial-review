@@ -2034,6 +2034,20 @@ supports five accountability lanes:
   blocking-finding coverage. That tolerance is for pre-`nonBlocking[]` producers
   only and should not be relied on by new workers.
 - `pushback[]` for blocking review findings the worker deliberately left unchanged.
+  A finding that conflicts with an explicit task constraint uses this outcome.
+  Start `reasoning` with `Task constraint: ` and quote the applicable constraint
+  within the repository's disclosure rules. A matching title from the review's
+  non-blocking section is excluded from blocking coverage when the blocking
+  section has no matching title. Omit `evidence` from task-constraint
+  pushback entries: that field is reserved for factual disputes, and its presence
+  disqualifies task-constraint advisory coverage. Repeated fixed dispositions
+  within `nonBlocking[]` or across the legacy `addressed[]` lane remain readable;
+  contradictory decisions for the same advisory are rejected.
+  Final fix-all coverage additionally reads the retained worker prompt: reasoning
+  must start with `Task constraint: “<exact excerpt quote>” <explanation>`, and
+  the quoted text must occur in its delivered task-brief excerpt. Missing or
+  unreadable prompt evidence, no brief, and invented quotations cannot cover an
+  advisory. Stored reply parsing alone checks syntax, not brief provenance.
 - `blockers[]` for blocking review findings that hard-stop on required human input.
 - `operationalBlockers[]` for git/process failures that are not themselves review
   findings, such as `branch-contamination`, `stale-pr-head`,
@@ -2046,7 +2060,7 @@ supports five accountability lanes:
   nonetheless fixed in this round. Same per-entry shape as `addressed[]`
   (`{ title?, finding, action, files? }`). **Invisible to the blocking-coverage
   check** — the validator does not count `nonBlocking[]` entries toward the
-  `addressed + pushback + blockers === blocking_findings_in_review` invariant.
+  one-entry-per-blocking-finding invariant.
   Renderer emits it as its own `## Non-blocking improvements` section placed
   LAST among the per-finding sections (after Addressed → Pushback → Blockers →
   Operational blockers) so an operator skimming the comment hits the

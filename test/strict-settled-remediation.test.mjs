@@ -66,11 +66,24 @@ function reviewBody({ verdict, nonBlocking = '- None.' }) {
 const COMMENT_ONLY_WITH_FINDING = reviewBody({ verdict: 'Comment only', nonBlocking: NON_BLOCKING_FINDING });
 const APPROVED_CLEAN = reviewBody({ verdict: 'Approved' });
 
-test('code-pr resolves its clone reference under the invoking user home', () => {
-  const rootDir = new URL('../', import.meta.url);
-  const config = loadDomainConfig(fileURLToPath(rootDir), 'code-pr');
-  assert.equal(config.remediationCloneReferences['laceyenterprises/adversarial-review'],
-    join(homedir(), 'agent-os-hq/adversarial-review/clone-references/adversarial-review.git'));
+test('code-pr expands home-relative clone references with an optional absolute override', (t) => {
+  const envKey = 'ADVERSARIAL_CLONE_REFERENCE_HOME';
+  const previous = process.env[envKey];
+  t.after(() => {
+    if (previous === undefined) delete process.env[envKey];
+    else process.env[envKey] = previous;
+  });
+  const rootDir = fileURLToPath(new URL('../', import.meta.url));
+  const referencePath = 'agent-os-hq/adversarial-review/clone-references/adversarial-review.git';
+  const readReference = () => loadDomainConfig(rootDir, 'code-pr')
+    .remediationCloneReferences['laceyenterprises/adversarial-review'];
+
+  delete process.env[envKey];
+  assert.equal(readReference(), join(homedir(), referencePath));
+  process.env[envKey] = join(tmpdir(), 'shared-service-home');
+  assert.equal(readReference(), join(process.env[envKey], referencePath));
+  process.env[envKey] = 'relative-home';
+  assert.throws(readReference, /ADVERSARIAL_CLONE_REFERENCE_HOME must be an absolute path/);
 });
 
 function fixture(t, { body, prNumber = 41, maxRemediationRounds = 2 }) {

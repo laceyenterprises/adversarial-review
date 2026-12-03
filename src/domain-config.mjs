@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 
 function validateReviewerRuntimeConfig(config) {
   if (String(config?.reviewerRuntime || '').trim().toLowerCase() === 'acpx') {
@@ -43,7 +43,11 @@ function loadDomainConfig(rootDir, domainId) {
   const config = JSON.parse(raw);
   for (const [repo, reference] of Object.entries(config?.remediationCloneReferences ?? {})) {
     if (typeof reference === 'string' && reference.startsWith('~/')) {
-      config.remediationCloneReferences[repo] = join(homedir(), reference.slice(2));
+      const base = process.env.ADVERSARIAL_CLONE_REFERENCE_HOME || homedir();
+      if (!isAbsolute(base)) {
+        throw new Error('ADVERSARIAL_CLONE_REFERENCE_HOME must be an absolute path');
+      }
+      config.remediationCloneReferences[repo] = join(base, reference.slice(2));
     }
   }
   validateReviewerRuntimeConfig(config);

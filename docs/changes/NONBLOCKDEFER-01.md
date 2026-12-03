@@ -13,11 +13,13 @@ round. `code-pr-security` continues to remediate advisories.
 The two domain policies set `strictNonBlockingRemediation` to `false`. The
 strict-mode approval and terminal-evidence rules still apply. The `code-pr`
 clone references beginning with `~/` resolve relative to the invoking user's
-home. Both consumers (`cloneRemediationWorkspace` and AMA derived-artifact
-collection) use `loadDomainConfig`; direct JSON readers must expand paths
-themselves. Cross-user deployments should configure absolute reference paths in
-`domains/code-pr.json` when sharing a cache. Workspace cloning warns and falls
-back to a network clone when the optional reference is unavailable.
+home by default. Set `ADVERSARIAL_CLONE_REFERENCE_HOME` to an absolute service
+home when different accounts share a cache. Both consumers
+(`cloneRemediationWorkspace` and AMA derived-artifact collection) use
+`loadDomainConfig` and honor the override. Absolute references in
+`domains/code-pr.json` work independently of this setting. Workspace cloning
+warns and falls back to a network clone when the optional reference is
+unavailable.
 
 Domain resolution fails closed when PR identity, the database or the review row
 is missing; only an existing legacy row with a null domain inherits `code-pr`.

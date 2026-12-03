@@ -20,6 +20,8 @@ charged seats. The watcher reports `gemini-panel-demand-exceeds-capacity`
 when a panel exceeds its total credential limit. Oversized panels stay queued
 while fitting candidates can use the bounded saturation retries.
 Limits below one report `gemini-credential-concurrency-zero`.
+Durable preflight refusals include the same wait-decision log fields as
+drain-end decisions, including elapsed wait, Claude account and pass kind.
 
 ## Verification
 

@@ -418,6 +418,7 @@ for (const outcome of ['refused', 'promoted']) {
       async processSubject(_entry, context) { context.enqueueReviewerDispatchCandidate(inner); },
       enqueue(prepared) { queue.splice(0, 1, prepared); },
     });
+    durable.depthPassKind = 'rereview';
     durable.retainWakeForCapacity = () => retainedWakes.push(101);
     queue.push(durable);
     const drain = createReviewerDispatchDrain(options(queue, {
@@ -432,8 +433,12 @@ for (const outcome of ['refused', 'promoted']) {
     await pendingDrain;
 
     const decisions = logs.filter(line => line.includes('review-wait-decision') && line.includes('pr=101'));
-    assert.deepEqual(decisions.map(line => line.match(/\bdecision=(\S+)/)?.[1]),
-      outcome === 'refused' ? ['durable-refill-subject-changed'] : []);
+    if (outcome === 'refused') {
+      assert.equal(decisions.length, 1);
+      assert.match(decisions[0], /^.*admission="poll" pass_kind=rereview wait_seconds=\d+(?:\.\d+)? decision=durable-refill-subject-changed reviewer=gemini reason=durable-refill-subject-changed claude_account=none$/);
+    } else {
+      assert.deepEqual(decisions, []);
+    }
     assert.deepEqual(retainedWakes, []);
   });
 }

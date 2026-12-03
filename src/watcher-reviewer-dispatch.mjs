@@ -3,6 +3,23 @@ import { reviewerCredentialKey } from './claude-account-routing.mjs';
 import { prepareQueueDepthSpillover, reviewWaitPressure } from './review-queue-depth.mjs';
 import { compareReviewerDispatchCandidates, reviewerDispatchCandidateUsesGemini, reviewerSafetyPassKind, runBoundedReviewerDispatchQueue, sortReviewerDispatchCandidates } from './watcher-reviewer-pool.mjs';
 
+function waitDecisionPressure(candidate) {
+  const passKind = candidate.depthPassKind || reviewerSafetyPassKind(candidate);
+  return { passKind, ...reviewWaitPressure({ ...candidate, depthPassKind: passKind }) };
+}
+
+function logReviewWaitDecision(logger, candidate, {
+  admission, decision, reason = decision, pressure = waitDecisionPressure(candidate),
+}) {
+  const account = candidate.spawnClaudeAccountSelection || candidate.claudeAccountSelection;
+  const claudeAccount = reviewerCredentialKey('claude', account?.provider) !== 'claude'
+    ? 'corporate' : candidate.reviewerModel === 'claude' ? 'primary' : 'none';
+  logger.log?.(`[watcher] review-wait-decision repo=${candidate.repoPath} pr=${candidate.prNumber} `
+    + `admission=${JSON.stringify(admission)} pass_kind=${pressure.passKind} `
+    + `wait_seconds=${pressure.waitSeconds} decision=${decision} reviewer=${candidate.reviewerModel} `
+    + `reason=${reason} claude_account=${claudeAccount}`);
+}
+
 // Both poll and settlement admissions call this drain under the same mutex.
 // Keep capacity, ordering and reservation settlement in one implementation.
 export function createReviewerDispatchDrain({
@@ -38,9 +55,7 @@ export function createReviewerDispatchDrain({
           if (result.refusal) {
             candidate.settlePreflightRefusal();
             reviewerDispatchCandidates.splice(index, 1);
-            logger.log?.(`[watcher] review-wait-decision repo=${candidate.repoPath} pr=${candidate.prNumber} `
-              + `admission=${JSON.stringify(reason)} pass_kind=${reviewerSafetyPassKind(candidate)} `
-              + `decision=${result.refusal} reviewer=${candidate.reviewerModel} reason=${result.refusal}`);
+            logReviewWaitDecision(logger, candidate, { admission: reason, decision: result.refusal });
           } else {
             candidate.promotePreparation();
             prepared.add(candidate);
@@ -162,8 +177,7 @@ export function createReviewerDispatchDrain({
       // deferred list. Started candidates own their spawn/refusal settlement.
       for (const candidate of candidates) {
         const retired = waiting.has(candidate) && !reviewerDispatchCandidates.includes(candidate);
-        const passKind = candidate.depthPassKind || reviewerSafetyPassKind(candidate);
-        const pressure = reviewWaitPressure({ ...candidate, depthPassKind: passKind });
+        const pressure = waitDecisionPressure(candidate);
         const refused = admissionResults.get(candidate)?.dispatched === false;
         // A pending re-review refused before admission must name its filter on
         // every pass, not only once wait pressure engages.
@@ -175,13 +189,9 @@ export function createReviewerDispatchDrain({
             : spilled ? 'spilled' : candidate.admissionBlocked?.() ? candidate.admissionBlockReason?.() || 'admission-blocked'
             : candidate.pipelineGeminiSeats > 0 ? 'pipeline-requires-gemini'
             : started ? 'gemini-admitted' : candidate.spillDecisionReason || notStartedReason(candidate);
-          const account = candidate.spawnClaudeAccountSelection || candidate.claudeAccountSelection;
-          logger.log?.(`[watcher] review-wait-decision repo=${candidate.repoPath} pr=${candidate.prNumber} `
-            + `admission=${JSON.stringify(reason)} pass_kind=${passKind} `
-            + `wait_seconds=${pressure.waitSeconds} decision=${decision} reviewer=${candidate.reviewerModel} `
-            + `reason=${candidate.spillDecisionReason || decision} `
-            + `claude_account=${reviewerCredentialKey('claude', account?.provider) !== 'claude' ? 'corporate'
-              : candidate.reviewerModel === 'claude' ? 'primary' : 'none'}`);
+          logReviewWaitDecision(logger, candidate, {
+            admission: reason, decision, reason: candidate.spillDecisionReason || decision, pressure,
+          });
         }
         if (!startedCandidates.has(candidate)) {
           if (!retired) candidate.retainWakeForCapacity?.();

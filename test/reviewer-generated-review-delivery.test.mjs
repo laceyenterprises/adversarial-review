@@ -118,13 +118,17 @@ function preserveOriginal(rootDir, options) {
   return original;
 }
 
-for (const [scenario, { secondScanClean = false, missingPgid = false, currentHead = HEAD, overdue = false }] of [
+for (const [scenario, { secondScanClean = false, missingPgid = false, currentHead = HEAD, overdue = false, postKillProbeFailure = false, diesOn = 'SIGTERM' }] of [
   ['uses the rescanned rendering', { secondScanClean: true }],
   ['retains exact-head custody after a second refusal', {}],
   ['settles a held claim without a recorded PGID', { missingPgid: true }],
   ['settles a held claim without a recorded PGID or a reported head', { missingPgid: true, currentHead: null }],
+  ['preserves a recorded PGID claim when the head is unknown', { currentHead: null }],
   ['releases a held claim when the head moves', { currentHead: OTHER_HEAD }],
   ['settles a held claim after stopping an overdue reviewer', { overdue: true }],
+  ['escalates an overdue held reviewer to SIGKILL', { overdue: true, diesOn: 'SIGKILL' }],
+  ['keeps an overdue held reviewer sticky when it survives both signals', { overdue: true, diesOn: null }],
+  ['retains exact-head custody after a post-kill refusal', { overdue: true, postKillProbeFailure: true }],
 ]) {
   test(`chunked review publication ${scenario}`, async (t) => {
     const rootDir = tempRoot(t);
@@ -278,23 +282,28 @@ for (const [scenario, { secondScanClean = false, missingPgid = false, currentHea
         });
         assert.equal(reattachments, 1);
         assert.ok(lines.log.some(line => line.includes('result=daemon-bounce deferred=public-hygiene-hold')));
-        reapRunningPassTimeouts({ db, rootDir, log, isReviewerAlive: () => false, now: () => recoveredAt });
+        reapRunningPassTimeouts({ db, rootDir, log, isReviewerAlive: () => overdue, now: () => recoveredAt });
         assert.equal(readClaim().review_status, 'reviewing');
       }
       const terminal = [];
       const postedProbes = [];
       const signals = [];
+      const delays = [1, 2];
+      const sleeps = [];
       const reconcile = () => reconcileReviewerSessions({
         db, rootDir, now: recoveredAt, log, leaseRecoveryEnabled: true,
-        probeAlive: () => overdue && signals.length === 0,
+        probeAlive: () => overdue && (diesOn === null || !signals.some(({ signal }) => signal === diesOn)),
         verifyBouncedIdentity: async () => true,
         findReviewerProcess: () => null,
         killProcessGroup: (pgid, signal) => signals.push({ pgid, signal, priorReviewProbes: postedProbes.length }),
-        sleep: async () => {},
-        postKillReviewReprobeDelaysMs: [],
+        sleep: async delay => { sleeps.push(delay); },
+        postKillReviewReprobeDelaysMs: delays,
         fetchHeadSha: async () => currentHead,
         findPostedReview: async (_row, { refresh }) => {
-          if (postedProbes.push(refresh) === 1) throw Object.assign(new Error('GitHub review read refused'), { status: 403 });
+          const probe = postedProbes.push(refresh);
+          if (probe === 1 || (postKillProbeFailure && probe === 3)) {
+            throw Object.assign(new Error('GitHub review read refused'), { status: 403 });
+          }
           return null;
         },
         onTerminalDeadSession: async ({ state, reason }) => terminal.push({ state, reason }),
@@ -312,16 +321,43 @@ for (const [scenario, { secondScanClean = false, missingPgid = false, currentHea
       assert.equal(readClaim().review_status, 'reviewing');
       assert.ok(lines.error.some(line => line.includes('reviewer_reattach_held_probe_failed') && line.includes('status=403')));
       await reconcile();
+      if (postKillProbeFailure) {
+        const held = readClaim();
+        assert.equal(held.review_status, 'reviewing');
+        assert.equal(held.reviewer_head_sha, HEAD);
+        assert.equal(held.reviewer_session_uuid, ORIGIN_SESSION);
+        assert.equal(held.reviewer_pgid, 4242);
+        assert.deepEqual(terminal, []);
+        assert.deepEqual(postedProbes, [false, false, true]);
+      }
       await reconcile();
       const claim = readClaim();
+      const expectedSignals = overdue ? [{ pgid: 4242, signal: 'SIGTERM', priorReviewProbes: 2 }] : [];
+      if (overdue && diesOn !== 'SIGTERM') {
+        expectedSignals.push({ pgid: 4242, signal: 'SIGKILL', priorReviewProbes: 2 });
+      }
+      assert.deepEqual(signals, expectedSignals);
+      if (overdue && diesOn === null) {
+        assert.equal(claim.review_status, 'failed-orphan');
+        assert.match(claim.failure_message, /last_signal=SIGKILL/);
+        assert.equal(claim.reviewer_head_sha, HEAD);
+        assert.equal(claim.reviewer_session_uuid, ORIGIN_SESSION);
+        assert.deepEqual(postedProbes, [false, false]);
+        assert.deepEqual(terminal, []);
+        assert.deepEqual([writes, captures, attestations], [[], [], []]);
+        return;
+      }
       assert.equal(claim.review_status, 'failed');
       assert.match(claim.failure_message, /^\[public-hygiene-hold\]/);
       assert.equal(claim.reviewer_head_sha, HEAD);
       assert.equal(claim.reviewer_session_uuid, ORIGIN_SESSION);
       assert.equal(claim.infra_auto_recover_attempts, 0);
-      assert.deepEqual(signals, overdue ? [{ pgid: 4242, signal: 'SIGTERM', priorReviewProbes: 2 }] : []);
       const expectedProbes = missingPgid ? [true, true] : [false, false];
       if (overdue) expectedProbes.push(true);
+      if (postKillProbeFailure) expectedProbes.push(false);
+      else if (overdue) expectedProbes.push(true, true);
+      assert.deepEqual(sleeps.filter(delay => delays.includes(delay)),
+        overdue && !postKillProbeFailure ? delays : []);
       assert.deepEqual(postedProbes, expectedProbes);
       assert.deepEqual(terminal, [{ state: 'failed', reason: PUBLIC_HYGIENE_HOLD_FAILURE_CLASS }]);
       reapRunningPassTimeouts({ db, rootDir, log, isReviewerAlive: () => false, now: () => recoveredAt });

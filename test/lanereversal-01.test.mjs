@@ -29,7 +29,7 @@ function fixture(t, { owner = true, mutateJob = () => {}, mutateCommit = () => {
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const job = { jobId: JOB, repo: REPO, prNumber: 7, revisionRef: PRIMARY, status: 'completed',
     closureHandoff: { reason: 'final-fix-all', headSha: PRIMARY, review: 'full' },
-    remediationWorker: { workerClass: 'remediator-codex-corp', launchRequestId: 'lrq_fixture' } };
+    remediationWorker: { workerClass: 'remediator-codex-corp', launchRequestId: 'fixture-launch' } };
   mutateJob(job);
   const dir = join(rootDir, 'data', 'follow-up-jobs', bucket);
   mkdirSync(dir, { recursive: true });
@@ -47,7 +47,7 @@ function fixture(t, { owner = true, mutateJob = () => {}, mutateCommit = () => {
   const reviews = [review, ...(cleanReview ? [{ ...review, node_id: 'PRR_clean', commit_id: HEAD,
     state: 'APPROVED', body: '## Blocking issues\n- None.\n## Non-blocking issues\n- None.\n## Verdict\nApproved' }] : [])];
   const attestation = { repo: REPO, pr_number: 7, kind: 'produced', valid: true, head_sha: HEAD,
-    payload: { launch_request_id: 'lrq_fixture', worker_class: 'remediator-codex-corp' } };
+    payload: { launch_request_id: 'fixture-launch', worker_class: 'remediator-codex-corp' } };
   mutateAttestation(attestation);
   let identityReads = 0;
   const chainTargets = [];
@@ -107,14 +107,14 @@ test('produced-attestation delivery releases the primary-change refusal', async 
   assertGates(await f.collect(), true);
 });
 
-test('LAC-2235 reads the exact produced row from the configured canonical ledger', async t => {
+test('lane identity reads the exact produced row from the configured canonical ledger', async t => {
   const f = fixture(t, { receiptLedger: 'canonical', bucket: 'stopped', persistent: true });
   assertGates(await f.collect(), true);
   assert.deepEqual(f.chainTargets, [f.env.AGENT_OS_SESSION_LEDGER_CANONICAL_DSN]);
   assert.equal(f.env.AGENT_OS_SESSION_LEDGER_DSN, 'postgresql://runtime.invalid/ledger');
 });
 
-test('LAC-2235 an empty canonical chain cannot fall back to a runtime receipt', async t => {
+test('an empty canonical chain cannot fall back to a runtime receipt', async t => {
   const f = fixture(t, { receiptLedger: 'runtime' });
   assertGates(await f.collect(), false);
   assert.deepEqual(f.chainTargets, [f.env.AGENT_OS_SESSION_LEDGER_CANONICAL_DSN]);
@@ -326,7 +326,7 @@ for (const [name, options] of [
   ['wrong attested repository', { mutateAttestation: a => { a.repo = 'other/repo'; } }],
   ['wrong input head', { mutateJob: j => { j.closureHandoff.headSha = BASE; } }],
   ['other handoff', { mutateJob: j => { j.closureHandoff.reason = 'conflict-primary-unproven'; } }],
-  ['wrong launch', { mutateAttestation: a => { a.payload.launch_request_id = 'lrq_other'; } }],
+  ['wrong launch', { mutateAttestation: a => { a.payload.launch_request_id = 'other-launch'; } }],
   ['wrong class', { mutateAttestation: a => { a.payload.worker_class = 'remediator-claude'; } }],
   ['non-builder owner class', {
     mutateJob: j => { j.remediationWorker.workerClass = 'hammer'; },
@@ -405,6 +405,43 @@ for (const cited of [true, false]) test(`a later hammer cannot redefine the prim
   assertGates(evidence, cited);
 });
 
+test('a disjoint repair retains a freshly verified historical lane citation at both gates', async t => {
+  let produced = true;
+  const f = fixture(t, { receiptLedger: 'canonical', produced: () => produced });
+  const before = await f.collect();
+  assertGates(before, true);
+
+  const next = 'd'.repeat(40);
+  const repair = { sha: next, parents: [{ sha: HEAD }], commit: { message: 'Repair unrelated file' } };
+  const disjoint = { filename: 'src/other.mjs', status: 'modified', additions: 1, deletions: 1,
+    patch: '@@ -1 +1 @@\n-old_timeout()\n+new_timeout()' };
+  const get = async path => {
+    if (path === `repos/${REPO}/pulls/7`) return { base: { sha: BASE }, head: { sha: next } };
+    if (path === `repos/${REPO}/compare/${BASE}...${next}`) {
+      const history = await f.get(`repos/${REPO}/compare/${BASE}...${HEAD}`);
+      return { ...history, files: [disjoint], total_commits: 3, commits: [...history.commits, repair] };
+    }
+    return f.get(path);
+  };
+  const collect = () => fetchPrimaryChange({ repo: REPO, prNumber: 7, headSha: next,
+    rootDir: f.rootDir, get, readLaneIdentityImpl: f.readLaneIdentityImpl },
+  { fetchCiCostImpl: async () => ({ ok: true, headSha: next }) });
+  const current = await collect();
+  assert.deepEqual(current.primaryFiles, before.primaryFiles);
+  assert.equal(current.mergeBase, before.mergeBase);
+  assert.equal(current.reversalAuthorizations[0].laneIdentity.rowHeadSha, HEAD);
+  assertGates(current, true);
+
+  produced = false;
+  const missing = await collect();
+  assert.match(missing.rejectedReversalAuthorizations[0].detail, /missing-produced-head-attestation/);
+  assertGates(missing, false);
+
+  produced = true;
+  rmSync(f.ownerPath);
+  assertGates(await collect(), false);
+});
+
 for (const [superseded, replacementContext, failedOriginalRead] of [[false, false], [true, false], [false, true], [true, false, true]]) test(`rebased lane reversal ${superseded ? 'pinned by immutable later review' : 'with current citation'} retains patch proof${replacementContext ? ' beside unchanged replacement context' : ''}${failedOriginalRead ? ' and original read diagnostics' : ''}`, async t => {
   const source = await collectRebased({
     ...(superseded ? { originalRecorded: true, reviews: [rebasedReview(), rebasedReview({
@@ -453,7 +490,7 @@ for (const [superseded, replacementContext, failedOriginalRead] of [[false, fals
       failedOriginalRead && currentHeadSha !== HEAD
         ? { ok: false, reason: 'head-attestation-chain-read-failed', transient: true, ledgerTarget: 'canonical-postgres' }
         : { ok: true, resolvedBy: 'head-attestation', rowHeadSha: currentHeadSha,
-          launchRequestId: 'lrq_fixture', workerClass: 'remediator-codex-corp' },
+          launchRequestId: 'fixture-launch', workerClass: 'remediator-codex-corp' },
   }, { fetchCiCostImpl: async () => ({ ok: true, headSha: HEAD }) });
   if (failedOriginalRead) {
     assertGates(evidence, false);

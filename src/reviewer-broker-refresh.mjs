@@ -288,7 +288,12 @@ function verifiedBrokerToken(stdout, { role, env, owner, repo, now, requireInsta
     registerGitHubInstallationToken(token, appId, installationId, { env, expiresAtMs });
   }
   recordGithubToken(token, { role, owner: owner || githubOwnerTokens.routedOwner(repo) });
-  return { token, expiresAtMs, permissions: result.metadata?.permissions ?? null, provider: result.provider };
+  // Older adapter envelopes include the verified App and installation IDs
+  // but omit credential_source.
+  const installationVerified = result.metadata?.credential_source === 'github_app_installation'
+    || (result.metadata?.credential_source == null && /^\d+$/.test(appId) && /^\d+$/.test(installationId));
+  return { token, expiresAtMs, permissions: result.metadata?.permissions ?? null, provider: result.provider,
+    cached: result.metadata?.cached ?? null, installationVerified };
 }
 
 export async function fetchReviewerTokenFromBroker({ execFileImpl = exec, ...options }) {
@@ -369,6 +374,7 @@ export async function refreshReviewerBrokerTokens({
   reviewerRunTimeoutMs = null,
   nominalReviewerRunTimeoutMs = null,
   failureRetryMs = null,
+  renewShortTokens = false,
   force = false,
 } = {}) {
   // Operator-tunable knobs (documented in
@@ -471,14 +477,18 @@ export async function refreshReviewerBrokerTokens({
         continue;
       }
     }
+    const renewingShortToken = renewShortTokens
+      && scheduled?.configFingerprint === configFingerprint
+      && scheduled.expiresAtMs != null && scheduled.expiresAtMs - now <= heldLifetimeMs;
     try {
-      const { token, expiresAtMs } = await fetchReviewerTokenFromBroker({
+      const { token, expiresAtMs, cached } = await fetchReviewerTokenFromBroker({
         role,
         env,
         execFileImpl,
         repo,
         timeoutMs: effectiveTimeoutMs,
         now,
+        force: force || renewingShortToken,
       });
       // Only a held token from the current broker config, still in env, can be
       // compared. Its expiry is unknown at startup and after a config rotation.
@@ -528,9 +538,10 @@ export async function refreshReviewerBrokerTokens({
         role,
         envVar,
         expiresAtMs: expiresAtMs ?? null,
-            requiredLifetimeMs,
+        requiredLifetimeMs,
         loadScaledLifetimeMs,
         handoffShortfallMs,
+        ...(force || renewingShortToken ? { forced: true, cached } : {}),
       });
       if (handoffShortfallMs === 0) {
         warnedHandoffShortfall.delete(envVar);
@@ -550,7 +561,9 @@ export async function refreshReviewerBrokerTokens({
       // only apply a short backoff for a stale broker token while the held
       // token remains outside its handoff floor. Other broker failures still
       // retry next tick.
-      if (err instanceof ReviewerTokenNotFresherError) {
+      if (renewingShortToken && !force) {
+        refreshClock.set(envVar, { ...scheduled, nextRefreshAtMs: now + effectiveFailureRetryMs });
+      } else if (err instanceof ReviewerTokenNotFresherError) {
         const current = refreshClock.get(envVar);
         const currentExpiresAtMs = current?.expiresAtMs ?? null;
         const currentTooClose =
@@ -566,7 +579,8 @@ export async function refreshReviewerBrokerTokens({
           });
         }
       }
-      summary.failed.push({ role, reason: err?.message || String(err) });
+      summary.failed.push({ role, reason: err?.message || String(err),
+        ...(force || renewingShortToken ? { forced: true } : {}) });
       recordReviewerTokenHandoffState(summary, heldHandoff);
       log?.warn?.(
         `[reviewer-broker-refresh] keeping existing ${envVar}; broker refresh for ${role} failed: ${err?.message || err}`
@@ -579,9 +593,9 @@ export async function refreshReviewerBrokerTokens({
 // ── Watcher's OWN GitHub token ───────────────────────────────────────────────
 //
 // The watcher's poll-loop octokit AND its AMA-eligibility `gh` CLI calls
-// historically authenticated as the operator PAT (`gh auth token` →
-// clio-airlock), a single shared 5000/hr REST budget. Under a PR surge that
-// exhausts, the poll loop logs `API rate limit already exceeded` and PRs sit
+// historically authenticated as the operator PAT (`gh auth token`), a single
+// shared 5000/hr REST budget. When a PR surge exhausts that budget, the
+// poll loop logs `API rate limit already exceeded` and PRs sit
 // unreviewed. A GitHub App installation token has its own ~15000/hr budget,
 // isolated from the operator PAT — so route the watcher's token through the same
 // broker the reviewers use, refreshed per-tick. FAIL-SAFE: a broker blip leaves
@@ -601,6 +615,17 @@ export function resolveFollowUpGhBrokerRole() {
   return DEFAULT_FOLLOW_UP_GH_BROKER_ROLE;
 }
 
+const FOLLOW_UP_SERVICE_TOKEN_CLOCK_KEY = `__follow_up_gh__:${DEFAULT_FOLLOW_UP_GH_BROKER_ROLE}`;
+const FOLLOW_UP_SERVICE_BROKER_FLAG = 'FOLLOW_UP_GH_AUTH_VIA_BROKER';
+
+export function followUpServiceTokenCoversHandoff({ env, minTokenLifetimeMs, now = Date.now() }) {
+  if (String(env[FOLLOW_UP_SERVICE_BROKER_FLAG] || '').trim() !== 'true') return Boolean(env.GH_TOKEN || env.GITHUB_TOKEN);
+  const held = refreshClock.get(FOLLOW_UP_SERVICE_TOKEN_CLOCK_KEY);
+  return Boolean(held?.token && FOLLOW_UP_GH_TOKEN_ENV_VARS.every(envVar => env[envVar] === held.token)
+    && held.configFingerprint === brokerConfigFingerprint(env, FOLLOW_UP_SERVICE_BROKER_FLAG)
+    && held.expiresAtMs != null && held.expiresAtMs - now > minTokenLifetimeMs);
+}
+
 export async function refreshFollowUpGithubToken({
   env = process.env,
   repo,
@@ -610,10 +635,11 @@ export async function refreshFollowUpGithubToken({
   skewMs = REVIEWER_TOKEN_REFRESH_SKEW_MS,
   fallbackTtlMs = REVIEWER_TOKEN_FALLBACK_TTL_MS,
   timeoutMs = null,
+  minTokenLifetimeMs = 0,
   force = false,
 } = {}) {
   const summary = { refreshed: false, skipped: null, failed: null, role: null };
-  const flag = 'FOLLOW_UP_GH_AUTH_VIA_BROKER';
+  const flag = FOLLOW_UP_SERVICE_BROKER_FLAG;
   if (String(env[flag] || '').trim() !== 'true') {
     summary.skipped = 'broker-mode-disabled';
     return summary;
@@ -624,13 +650,26 @@ export async function refreshFollowUpGithubToken({
   }
   const role = resolveFollowUpGhBrokerRole();
   summary.role = role;
-  const clockKey = `__follow_up_gh__:${role}`;
+  const clockKey = FOLLOW_UP_SERVICE_TOKEN_CLOCK_KEY;
   const configFingerprint = brokerConfigFingerprint(env, flag);
   const scheduled = refreshClock.get(clockKey);
+  const heldTokenMatches = Boolean(scheduled?.token
+    && FOLLOW_UP_GH_TOKEN_ENV_VARS.every(envVar => env[envVar] === scheduled.token));
+  const handoffCovered = scheduled?.expiresAtMs != null
+    && scheduled.expiresAtMs - now > minTokenLifetimeMs;
+  // A short or unknown-expiry response still needs bounded retry. Reconsider
+  // that backoff when the requested floor or inherited credentials change.
+  const handoffRetryPending = scheduled?.handoffFloorMs === minTokenLifetimeMs
+    && now < scheduled?.failureRetryUntilMs
+    && (heldTokenMatches || (scheduled?.retryTokens && FOLLOW_UP_GH_TOKEN_ENV_VARS.every((envVar, index) =>
+      scheduled.retryTokens[index] === env[envVar])));
   if (
     !force
     && scheduled !== undefined
     && scheduled.configFingerprint === configFingerprint
+    && (minTokenLifetimeMs > 0
+      ? (heldTokenMatches && handoffCovered) || handoffRetryPending
+      : !scheduled.token || heldTokenMatches)
     && now < scheduled.nextRefreshAtMs
   ) {
     summary.skipped = 'token-still-valid';
@@ -638,25 +677,41 @@ export async function refreshFollowUpGithubToken({
   }
   const effectiveTimeoutMs =
     timeoutMs ?? loadAwareTimeoutMs(resolvePositiveMsEnv(env.REVIEWER_TOKEN_FETCH_TIMEOUT_MS, REVIEWER_TOKEN_FETCH_TIMEOUT_MS));
+  const retryAt = now + resolvePositiveMsEnv(env.REVIEWER_TOKEN_FAILURE_RETRY_MS, REVIEWER_TOKEN_FAILURE_RETRY_MS);
   try {
-    const { token, expiresAtMs } = await fetchReviewerTokenFromBroker({
+    const { token, expiresAtMs, installationVerified } = await fetchReviewerTokenFromBroker({
       role,
       env,
       execFileImpl,
       timeoutMs: effectiveTimeoutMs,
       repo,
       now,
-      force,
+      force: force || (minTokenLifetimeMs > 0 && scheduled?.configFingerprint === configFingerprint
+        && scheduled.expiresAtMs != null && scheduled.expiresAtMs - now <= minTokenLifetimeMs),
     });
+    if (minTokenLifetimeMs > 0 && !installationVerified) {
+      throw new BrokerTokenFetchError('adapter-token-installation-required');
+    }
+    if (minTokenLifetimeMs > 0 && scheduled?.configFingerprint === configFingerprint
+      && heldTokenMatches
+      && scheduled.expiresAtMs != null && (expiresAtMs == null || expiresAtMs < scheduled.expiresAtMs)) {
+      throw new ReviewerTokenNotFresherError('broker response would shorten the held follow-up token lifetime');
+    }
     for (const envVar of FOLLOW_UP_GH_TOKEN_ENV_VARS) {
       env[envVar] = token;
     }
-    const byExpiry = expiresAtMs != null ? expiresAtMs - skewMs : null;
-    const next = byExpiry != null ? Math.max(byExpiry, now + 1) : now + fallbackTtlMs;
+    const byExpiry = expiresAtMs != null ? expiresAtMs - Math.max(skewMs, minTokenLifetimeMs) : null;
+    const next = byExpiry == null ? (minTokenLifetimeMs > 0 ? retryAt : now + fallbackTtlMs) : byExpiry > now ? byExpiry
+      : minTokenLifetimeMs > 0 ? retryAt : now + 1;
     refreshClock.set(clockKey, {
       nextRefreshAtMs: next,
       configFingerprint,
       expiresAtMs: expiresAtMs ?? null,
+      token: minTokenLifetimeMs > 0 ? token : null,
+      handoffFloorMs: minTokenLifetimeMs,
+      failureRetryUntilMs: minTokenLifetimeMs > 0 && !(
+        expiresAtMs != null && expiresAtMs - now > minTokenLifetimeMs
+      ) ? retryAt : null,
     });
     summary.refreshed = true;
     log?.log?.(
@@ -664,11 +719,13 @@ export async function refreshFollowUpGithubToken({
     );
   } catch (err) {
     summary.failed = err?.message || String(err);
-    const retryAt = now + resolvePositiveMsEnv(env.REVIEWER_TOKEN_FAILURE_RETRY_MS, REVIEWER_TOKEN_FAILURE_RETRY_MS);
     refreshClock.set(clockKey, {
+      ...(scheduled?.configFingerprint === configFingerprint ? scheduled : {}),
       nextRefreshAtMs: retryAt,
       configFingerprint,
-      expiresAtMs: scheduled?.expiresAtMs ?? null,
+      handoffFloorMs: minTokenLifetimeMs,
+      failureRetryUntilMs: retryAt,
+      retryTokens: FOLLOW_UP_GH_TOKEN_ENV_VARS.map(envVar => env[envVar]),
     });
     log?.warn?.(
       `[reviewer-broker-refresh] keeping existing follow-up GITHUB_TOKEN; broker fetch for role ${role} failed: ${summary.failed}`

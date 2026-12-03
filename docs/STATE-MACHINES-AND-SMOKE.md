@@ -294,6 +294,16 @@ recorded independently of the execution model. Publication uses the canonical
 GitHub resolver for the target repository and requires a verified harness
 installation, future expiry and the broker's granted write capabilities.
 Before spawn a refusal returns the claim to pending without charging a round.
+The follow-up daemon applies the fixed handoff floor to an alternate owner's
+selected reader and to the credential handed to a local worker. Home-owner
+HQ launches obtain their worker credentials through HQ. An unsafe reviewer
+refresh does not prevent the drain from evaluating other jobs. The offline
+fixtures exercise a short alternate-owner reader followed by a ready Gemini
+finding, and a forced refresh followed by bounded retry.
+Local runtime fixtures also exercise unverified/short service and short
+alternate-owner push credentials, preserving pending custody and round refunds
+without preparing model credentials. A second lifetime check after model auth
+still fences spawn. No lifecycle states, transitions or live smoke steps change.
 After publication refusal the stopped job
 retains the local commit and workspace. A guarded push can retry once on an
 authentication refusal when the same route supplies a fresh credential.

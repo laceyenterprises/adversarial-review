@@ -617,13 +617,14 @@ async function assertWorkflowPushCapabilityForJob({
   retryDelaysMs = WORKFLOW_PUSH_PREFLIGHT_RETRY_DELAYS_MS,
   workerClass,
   ownerReadRoute,
+  minPushTokenValidityMs = 0,
 } = {}) {
   ownerReadRoute ??= await selectRemediationReadRoute({ repo: job?.repo, reviewerRole: job?.reviewerRole,
     reviewerModel: job?.reviewerModel, env });
   const workflowTouch = await remediationTouchesWorkflowFiles({ job, env, execFileImpl, log, retryDelaysMs, ownerReadRoute });
   if (ownerReadRoute) {
     const ownerPushRoute = await selectRemediationPushRoute({ repo: job.repo, workerClass, env, execFileImpl,
-      requiresWorkflowPush: workflowTouch.touches });
+      requiresWorkflowPush: workflowTouch.touches, minValidityMs: minPushTokenValidityMs });
     return { gated: false, workflowTouch, ownerPushRoute };
   }
   if (!workflowTouch.touches) {

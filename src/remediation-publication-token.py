@@ -15,8 +15,8 @@ from cwp_dispatch.broker_fetch_gate import BrokerFetchGateTimeout, broker_fetch_
 class PublicationBrokerClient(UrlLibBrokerClient):
     """Retain grant evidence that the adapter's identity envelope omits."""
 
-    def __init__(self, expected_provider):
-        super().__init__()
+    def __init__(self, expected_provider, *, force_refresh):
+        super().__init__(force_refresh=force_refresh)
         self.expected_provider = expected_provider
         self.metadata = {}
 
@@ -42,8 +42,8 @@ def matches_github_slug(value, expected):
     return isinstance(value, str) and value.isascii() and value.lower() == expected.lower()
 
 
-def resolve(repo, role, provider, capability):
-    client = PublicationBrokerClient(provider)
+def resolve(repo, role, provider, capability, *, force_refresh):
+    client = PublicationBrokerClient(provider, force_refresh=force_refresh)
     try:
         result = github_token_for_repo(
             repo, role, broker_client=client, use_cache=False
@@ -96,10 +96,12 @@ def resolve(repo, role, provider, capability):
 
 
 if __name__ == "__main__":
-    role, repo, provider, capability = sys.argv[1:]
+    role, repo, provider, capability, refresh = sys.argv[1:]
     try:
         with broker_fetch_gate(label=f"github-app:{role}"):
-            response = resolve(repo, role, provider, capability)
+            response = resolve(
+                repo, role, provider, capability, force_refresh=refresh == "force"
+            )
     except BrokerFetchGateTimeout:
         response = {"check": "broker fetch gate unavailable"}
     print(json.dumps(response))

@@ -28,6 +28,7 @@ import { readScopeDisclosure, REMEDIATION_SCOPE_UNPROVEN } from './remediation-s
 import { recordedInfrastructureReason, localWorkerErrorOutcome } from './remediation-infrastructure-refund.mjs';
 import { preserveUnsafeWorkspaceMetadata } from './workspace-identity.mjs';
 import { OWNER_AUTH_HOLD, ownerAuthHold, selectRemediationReadRoute, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
+import { followUpServiceTokenCoversHandoff } from './reviewer-broker-refresh.mjs';
 import { isHarnessIdentityEnforcementEnabled } from './remediation-identity-policy.mjs';
 import { execFile } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -353,6 +354,7 @@ function createRemediationRuntime({
   pollMs,
   mesExecFileImpl = null,
   prepareLocalModelAuth = async () => {},
+  minTokenLifetimeMs = 0,
 } = {}) {
   async function run(request = {}) {
     const mode = request.mode;
@@ -411,6 +413,16 @@ function createRemediationRuntime({
       if (!worker) {
         throw new Error(`unknown remediation worker class: ${workerClass}`);
       }
+      const assertHandoffLifetime = () => {
+        if (minTokenLifetimeMs <= 0) return;
+        const pushRoute = request.ownerPushRoute;
+        const eligible = pushRoute
+          ? pushRoute.expiresAtMs - Date.now() > minTokenLifetimeMs
+          : followUpServiceTokenCoversHandoff({ env, minTokenLifetimeMs });
+        if (!eligible) throw ownerAuthHold(request.repo, pushRoute?.capability || 'merge-agent',
+          'local worker token lifetime cannot cover handoff');
+      };
+      assertHandoffLifetime();
       await ensureWorkerRegistryReadyImpl({env});
       if (shouldStop()) throw Object.assign(new Error('remediation stopped before local spawn'), {code: 'remediation-shutting-down'});
       // Check the worker's repository-scoped commit identity and physical
@@ -445,6 +457,7 @@ function createRemediationRuntime({
       if (shouldStop()) throw Object.assign(new Error('remediation stopped before local auth'), {code: 'remediation-shutting-down'});
       await prepareLocalModelAuth(modelResolution);
       if (shouldStop()) throw Object.assign(new Error('remediation stopped before local spawn'), {code: 'remediation-shutting-down'});
+      assertHandoffLifetime();
       const spawnedWorker = worker({
         workspaceDir: request.workspaceDir,
         repo: request.repo,
@@ -805,9 +818,12 @@ async function prepareWorkspaceForJob({
   execFileImpl = execFileAsync,
   log = console,
   selectReadRoute = selectRemediationReadRoute,
+  ownerReadRoute,
 }) {
   const repo = assertValidRepoSlug(job.repo);
-  const ownerRoute = await selectReadRoute({ repo, reviewerRole: job.reviewerRole, reviewerModel: job.reviewerModel, env });
+  const ownerRoute = ownerReadRoute === undefined
+    ? await selectReadRoute({ repo, reviewerRole: job.reviewerRole, reviewerModel: job.reviewerModel, env })
+    : ownerReadRoute;
   const startedAt = Date.now();
   let checkoutStartedAt = startedAt;
   let cloneSource = 'reused';
@@ -3007,6 +3023,8 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
   readBuilderEvidenceImpl = readRemediationBuilderEvidence,
   livePrOwnerLookupImpl = null, // REMEDIATIONOWNER-01: composition roots wire the HQ lookup.
   credentialBrokerReadyImpl = credentialBrokerReady,
+  minTokenLifetimeMs = 0,
+  selectRemediationReadRouteImpl = selectRemediationReadRoute,
   topPath, loaderImpl,
   log = console,
 } = {}) {
@@ -3241,8 +3259,9 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       dispatchPath: remediationDispatchPath,
     });
     const hqDispatchEnabled = remediationMode === 'os';
-    const ownerReadRoute = await selectRemediationReadRoute({ repo: claimed.job.repo,
-      reviewerRole: claimed.job.reviewerRole, reviewerModel: claimed.job.reviewerModel, env: jobEnv });
+    const ownerReadRoute = await selectRemediationReadRouteImpl({ repo: claimed.job.repo,
+      reviewerRole: claimed.job.reviewerRole, reviewerModel: claimed.job.reviewerModel, env: jobEnv,
+      minValidityMs: minTokenLifetimeMs > 0 ? Math.floor(minTokenLifetimeMs) + 1 : 0 });
     const branchReadyJob = await ensureJobBranchMetadata({
       job: claimed.job,
       jobPath: claimed.jobPath,
@@ -3326,6 +3345,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       log,
       workerClass,
       ownerReadRoute,
+      minPushTokenValidityMs: hqDispatchEnabled ? 0 : minTokenLifetimeMs,
     });
 
     // OAuth pre-flight runs inside the try so an expired/missing OAuth
@@ -3363,6 +3383,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
         log,
         workerClass,
         env: jobEnv,
+        ownerReadRoute,
       });
       workspaceDir = prepared.workspaceDir;
       workspaceState = hqDispatchEnabled
@@ -3541,6 +3562,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     // ARC-08: the health-routed AgentRuntime handles OS or local dispatch and
     // returns the worker descriptor. The subject adapter owns git workspace prep.
     const remediationRuntime = createRemediationRuntime({
+      minTokenLifetimeMs,
       // MES-09: mint against the final pair after policy selection, before spawn.
       prepareLocalModelAuth: async (resolution) => {
         if (!['claude-code', 'remediator-claude'].includes(workerClass) || !mintClaudeCodeRemediationTokenImpl) return;
@@ -3851,6 +3873,8 @@ async function consumeFollowUpJobsUntilCapacityWithinRepositoryCycle({
   deliverAlertImpl = deliverAlert,
   healthRouter = null, livePrOwnerLookupImpl = null,
   credentialBrokerReadyImpl = credentialBrokerReady,
+  minTokenLifetimeMs = 0,
+  selectRemediationReadRouteImpl = selectRemediationReadRoute,
   log = console,
 } = {}) {
   const concurrencyCap = normalizeMaxConcurrentFollowUpJobs(maxConcurrent);
@@ -3902,6 +3926,8 @@ async function consumeFollowUpJobsUntilCapacityWithinRepositoryCycle({
         resolveRemediationWorkerClassImpl,
         ensureWorkerRegistryReadyImpl,
         credentialBrokerReadyImpl,
+        minTokenLifetimeMs,
+        selectRemediationReadRouteImpl,
         mintClaudeCodeRemediationTokenImpl,
         conflictedBaseGateImpl,
         guardStackedBaseImpl,

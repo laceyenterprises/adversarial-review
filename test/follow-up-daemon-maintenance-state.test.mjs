@@ -13,9 +13,7 @@ import {
   runFollowUpDaemonIteration,
   resolveRemediationWorkerTokenMinLifetimeMs,
   resolveTelemetryListenerStartTimeoutMs,
-  reviewerTokenHandoffUnsafeRoles,
   runStoppedArchiveSweepIfDue,
-  shouldConsumeAfterReviewerTokenRefresh,
   sleepForNextFollowUpDaemonIteration,
   startFollowUpTelemetryListener,
   writeMaintenanceSweepState,
@@ -465,7 +463,8 @@ test('follow-up daemon iteration preserves reconcile and closer reaper on wake-d
     },
     resolveMaxConcurrentJobsImpl: () => 8,
     writeConfigSignatureStatusImpl: () => null,
-    consumeFollowUpJobsUntilCapacityImpl: async ({ maxConcurrent }) => {
+    consumeFollowUpJobsUntilCapacityImpl: async ({ maxConcurrent, minTokenLifetimeMs }) => {
+      assert.equal(minTokenLifetimeMs, DEFAULT_REMEDIATION_WORKER_TOKEN_MIN_LIFETIME_MS);
       observedMaxConcurrent = maxConcurrent;
       calls.push('consume');
       return {
@@ -577,7 +576,7 @@ remediation:
 test('test runner cannot write config status to a live HQ root', () => {
   assert.ok(process.env.NODE_TEST_CONTEXT);
   assert.throws(
-    () => writeConfigSignatureStatus({ env: { HQ_ROOT: '/Users/airlock/agent-os-hq' } }),
+    () => writeConfigSignatureStatus({ env: { HQ_ROOT: '/opt/fixture-live-hq' } }),
     /outside temporary HQ_ROOT/
   );
 });
@@ -793,17 +792,13 @@ remediation:
     'bad config should keep consuming with the last successfully resolved cap'
   );
 
-  handoffSafe = [{ role: 'claude', safe: false }];
+  handoffSafe = [{ role: 'codex-reviewer', safe: false }, { role: 'gemini-reviewer', safe: true }];
   tickClockMs += 6 * 60 * 1000;
   await runFollowUpDaemonIteration(iterationOptions());
-  const skippedStatus = JSON.parse(readFileSync(path.join(hqRoot, '.adversarial-follow-up', 'config-status.json'), 'utf8'));
-  assert.equal(skippedStatus.consumeSkippedReason, 'unsafe-reviewer-token-handoff');
-  assert.equal(skippedStatus.lastConsumeAt, status.lastConsumeAt);
-  handoffSafe = [];
-  tickClockMs += 6 * 60 * 1000;
-  await runFollowUpDaemonIteration(iterationOptions());
-  const resumedStatus = JSON.parse(readFileSync(path.join(hqRoot, '.adversarial-follow-up', 'config-status.json'), 'utf8'));
-  assert.equal(resumedStatus.consumeIntervalMs, 12 * 60 * 1000);
+  const mixedStatus = JSON.parse(readFileSync(path.join(hqRoot, '.adversarial-follow-up', 'config-status.json'), 'utf8'));
+  assert.equal(mixedStatus.consumeSkippedReason, null);
+  assert.equal(mixedStatus.lastConsumeAt, new Date(tickClockMs).toISOString());
+  assert.deepEqual(consumedMaxConcurrent, [2, 2, 2]);
 });
 
 test('follow-up keeps local maintenance running without a service token', async () => {
@@ -908,7 +903,7 @@ test('tick loop refreshes the reviewer broker token before any GitHub step', () 
   assert.ok(retryIdx > refreshIdx, 'refresh must run before retry-comments (direct post)');
   assert.match(
     src,
-    /minTokenLifetimeMs:\s*resolveRemediationWorkerTokenMinLifetimeMs\(env\)/,
+    /const minTokenLifetimeMs = resolveRemediationWorkerTokenMinLifetimeMs\(env\)/,
     'daemon must pass an explicit remediation-worker handoff floor',
   );
 });
@@ -995,30 +990,4 @@ test('resolves telemetry listener startup timeout from env', () => {
     resolveTelemetryListenerStartTimeoutMs({ ADVERSARIAL_REVIEW_TELEMETRY_LISTENER_START_TIMEOUT_MS: 'nope' }),
     5000,
   );
-});
-
-test('consume gate blocks only unsafe reviewer token handoff summaries', () => {
-  assert.equal(shouldConsumeAfterReviewerTokenRefresh({ handoffSafe: [] }), true);
-  assert.equal(
-    shouldConsumeAfterReviewerTokenRefresh({
-      handoffSafe: [
-        { role: 'claude-reviewer', envVar: 'GH_CLAUDE_REVIEWER_TOKEN', safe: true },
-      ],
-    }),
-    true,
-  );
-
-  const unsafeSummary = {
-    handoffSafe: [
-      { role: 'claude-reviewer', envVar: 'GH_CLAUDE_REVIEWER_TOKEN', safe: true },
-      {
-        role: 'codex-reviewer',
-        envVar: 'GH_CODEX_REVIEWER_TOKEN',
-        safe: false,
-        reason: 'token-below-handoff-floor',
-      },
-    ],
-  };
-  assert.equal(shouldConsumeAfterReviewerTokenRefresh(unsafeSummary), false);
-  assert.deepEqual(reviewerTokenHandoffUnsafeRoles(unsafeSummary), [unsafeSummary.handoffSafe[1]]);
 });

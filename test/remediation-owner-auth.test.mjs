@@ -71,6 +71,7 @@ function publicationFixture(t, { legacyPins = false, brokerEnabled = true, confi
   env.FIXTURE_PROVIDER = configuredProvider ?? provider;
   env.FIXTURE_REFUSED = refused ? '1' : '0';
   env.FIXTURE_MINT_RECEIPT = join(rootDir, 'mint.json');
+  env.FIXTURE_REFRESH_LOG = join(rootDir, 'refresh.log');
   env.HQ_GITHUB_TARGET_REPO = HOME;
   env.HQ_GITHUB_TARGET_OWNER = 'home-org';
   if (disableEscalation) env.ADVERSARIAL_REMEDIATION_WORKFLOW_PUSH_ESCALATE_TO_MERGE_AGENT = 'false';
@@ -125,12 +126,19 @@ class AuthResolutionError(Exception):
         self.code = code
 
 class UrlLibBrokerClient:
+    def __init__(self, *, force_refresh=False):
+        self.force_refresh = force_refresh
+
     def fetch_token(self, *, provider, repo, owner):
         assert not os.getenv('GH_TOKEN') and not os.getenv('ADVERSARIAL_REMEDIATION_PUSH_TOKEN')
         assert os.environ['OAUTH_BROKER_SHARED_SECRET_FILE'] == '/nonexistent-fixture-bearer'
         Path(os.environ['FIXTURE_MINT_RECEIPT']).write_text(json.dumps([provider, repo, owner]))
+        with open(os.environ['FIXTURE_REFRESH_LOG'], 'a') as log:
+            log.write(json.dumps(self.force_refresh) + '\\n')
         if os.environ['FIXTURE_REFUSED'] == '1':
             raise AuthResolutionError('broker returned HTTP 403')
+        if self.force_refresh and os.getenv('FIXTURE_BROKER_REFRESH_REPLY'):
+            return json.loads(os.environ['FIXTURE_BROKER_REFRESH_REPLY'])
         return json.loads(os.environ['FIXTURE_BROKER_REPLY'])
 
 def role_identity(role):
@@ -160,6 +168,31 @@ def github_token_for_repo(repo, role, *, broker_client, use_cache):
   const mintReceipt = () => existsSync(env.FIXTURE_MINT_RECEIPT)
     ? JSON.parse(readFileSync(env.FIXTURE_MINT_RECEIPT, 'utf8')) : null;
   return { rootDir, env, tokens, mintReceipt, provider };
+}
+
+for (const renews of [true, false]) {
+  test(`short alternate-owner push token forces one renewal (${renews ? 'sufficient' : 'still short'})`, async t => {
+    const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
+    const { env, tokens } = publicationFixture(t, { expiresAt });
+    const refreshedExpiry = '2099-01-01T00:00:00Z';
+    env.FIXTURE_BROKER_REFRESH_REPLY = JSON.stringify({
+      ...JSON.parse(env.FIXTURE_BROKER_REPLY),
+      expires_at: renews ? refreshedExpiry : expiresAt,
+    });
+    const pushRoute = selectRemediationPushRoute({
+      repo: ALT, workerClass: 'codex', minValidityMs: 22 * 60_000, env, execFileImpl: execAsync, tokens,
+    });
+
+    if (renews) {
+      assert.equal((await pushRoute).expiresAtMs, Date.parse(refreshedExpiry));
+    } else {
+      await assert.rejects(pushRoute, {
+        code: OWNER_AUTH_HOLD,
+        message: /minted token lifetime cannot cover handoff/,
+      });
+    }
+    assert.equal(readFileSync(env.FIXTURE_REFRESH_LOG, 'utf8'), 'false\ntrue\n');
+  });
 }
 
 function header(env, repo) {

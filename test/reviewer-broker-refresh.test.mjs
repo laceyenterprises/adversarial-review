@@ -26,6 +26,7 @@ import {
   fetchReviewerTokenFromBroker,
   fetchReviewerTokenFromBrokerSync,
   brokerTokenTimeoutMs,
+  followUpServiceTokenCoversHandoff,
   SYNC_TOKEN_TIMEOUT_MS,
 } from '../src/reviewer-broker-refresh.mjs';
 
@@ -921,9 +922,12 @@ test('REVTOKENFLOOR-01: a fetched token that expires sooner than the held one is
     ...opts,
     now: t0 + MINUTE_MS,
     force: true,
-    fetchImpl: async () => brokerOk('github-app-claude-reviewer', 'ghs_older', {
-      expiresAt: new Date(t0 + HOUR_MS - MINUTE_MS).toISOString(),
-    }),
+    fetchImpl: async url => {
+      assert.equal(new URL(url).searchParams.get('force'), '1');
+      return brokerOk('github-app-claude-reviewer', 'ghs_older', {
+        expiresAt: new Date(t0 + HOUR_MS - MINUTE_MS).toISOString(),
+      });
+    },
   });
   assert.equal(env.GH_CLAUDE_REVIEWER_TOKEN, 'ghs_held');
   assert.equal(summary.refreshed.length, 0);
@@ -1008,13 +1012,16 @@ for (const minTokenLifetimeMs of [null, 50 * MINUTE_MS]) {
     const due = t0 + HOUR_MS - floorMs;
     let calls = 0;
     const opts = {
-      env, minTokenLifetimeMs, reviewerRunTimeoutMs: NORMAL_LOAD_RUN_MS,
+      env, minTokenLifetimeMs, renewShortTokens: minTokenLifetimeMs != null,
+      reviewerRunTimeoutMs: minTokenLifetimeMs == null ? NORMAL_LOAD_RUN_MS : 6 * NORMAL_LOAD_RUN_MS,
       nominalReviewerRunTimeoutMs: NORMAL_LOAD_RUN_MS, failureRetryMs: retryMs,
       readFileImpl: readSecret, log: silentLog,
-      fetchImpl: async () => {
+      fetchImpl: async url => {
         calls += 1;
+        assert.equal(new URL(url).searchParams.has('force'), minTokenLifetimeMs != null && calls > 1);
         return brokerOk('github-app-claude-reviewer', calls < 3 ? 'ghs_cached' : 'ghs_rotated', {
           expiresAt: new Date(calls < 3 ? t0 + HOUR_MS : due + retryMs + HOUR_MS).toISOString(),
+          metadata: { cached: calls === 2 },
         });
       },
     };
@@ -1022,6 +1029,12 @@ for (const minTokenLifetimeMs of [null, 50 * MINUTE_MS]) {
     const cached = await refreshReviewerBrokerTokens({ ...opts, now: due });
     assert.equal(calls, 2);
     assert.equal(cached.handoffSafe[0].safe, false);
+    if (minTokenLifetimeMs != null) {
+      assert.equal(cached.refreshed[0].forced, true);
+      assert.equal(cached.refreshed[0].cached, true);
+      assert.equal(cached.handoffSafe[0].requiredLifetimeMs, minTokenLifetimeMs);
+      assert.equal(cached.handoffSafe[0].loadScaledLifetimeMs, minTokenLifetimeMs);
+    }
     assert.equal(env.GH_CLAUDE_REVIEWER_TOKEN, 'ghs_cached');
     for (const offset of [1, 1_000, retryMs - 1]) {
       const waiting = await refreshReviewerBrokerTokens({ ...opts, now: due + offset });
@@ -1034,6 +1047,127 @@ for (const minTokenLifetimeMs of [null, 50 * MINUTE_MS]) {
     assert.equal(rotated.handoffSafe[0].safe, true);
   });
 }
+
+test('local broker-backed remediation requires the verified service token above the floor', async () => {
+  _resetReviewerTokenRefreshClockForTest();
+  const now = 24_000_000;
+  const minTokenLifetimeMs = 22 * MINUTE_MS;
+  const env = makeFollowUpEnv();
+  const covers = (overrides = {}) => followUpServiceTokenCoversHandoff({ env, now, minTokenLifetimeMs, ...overrides });
+  assert.equal(covers(), false, 'the startup token has no tracked installation proof');
+  let calls = 0;
+  const opts = { env, minTokenLifetimeMs, log: silentLog, execFileImpl: tokenFixture(async ({ role, force }) => {
+    assert.equal(role, 'merge-agent');
+    assert.equal(force, calls > 0);
+    const remainingMs = calls++ === 0 ? minTokenLifetimeMs : HOUR_MS;
+    return { provider: 'github-app-merge-agent', access_token: 'synthetic-service-token',
+      expires_at: new Date(now + remainingMs).toISOString(),
+      metadata: calls < 3 ? { app_id: '123', installation_id: '456' } : {} };
+  }) };
+  await refreshFollowUpGithubToken({ ...opts, now });
+  assert.equal(covers(), false, 'the exact floor is insufficient');
+  await refreshFollowUpGithubToken({ ...opts, now: now + 1 });
+  assert.equal(calls, 1);
+  await refreshFollowUpGithubToken({ ...opts, now: now + REVIEWER_TOKEN_FAILURE_RETRY_MS });
+  assert.equal(calls, 2);
+  assert.equal(covers(), true);
+  assert.equal(covers({ env: { ...env, GH_TOKEN: 'different-token' } }), false);
+  assert.equal(covers({ now: now + HOUR_MS - minTokenLifetimeMs }), false);
+  const unproven = await refreshFollowUpGithubToken({ ...opts, now, force: true });
+  assert.equal(unproven.failed, 'adapter-token-installation-required');
+  assert.equal(covers(), true, 'an unproven replacement leaves the verified held token in place');
+});
+
+test('follow-up service refresh repairs either divergent token variable before handoff', async () => {
+  for (const envVar of ['GH_TOKEN', 'GITHUB_TOKEN']) {
+    _resetReviewerTokenRefreshClockForTest();
+    const now = 24_000_000;
+    const minTokenLifetimeMs = 22 * MINUTE_MS;
+    const env = makeFollowUpEnv();
+    let calls = 0;
+    const opts = { env, now, minTokenLifetimeMs, log: silentLog,
+      execFileImpl: tokenFixture(async () => ({
+        provider: 'github-app-merge-agent', access_token: `service-${++calls}`,
+        expires_at: new Date(now + HOUR_MS).toISOString(),
+        metadata: { app_id: '123', installation_id: '456' },
+      })) };
+    await refreshFollowUpGithubToken(opts);
+    env[envVar] = 'divergent-token';
+    assert.equal(followUpServiceTokenCoversHandoff(opts), false);
+    const repaired = await refreshFollowUpGithubToken({ ...opts, now: now + 1 });
+    assert.equal(repaired.refreshed, true);
+    assert.equal(calls, 2);
+    assert.equal(followUpServiceTokenCoversHandoff(opts), true);
+  }
+});
+
+test('follow-up service refresh reconsiders a clock populated with a lower handoff floor', async () => {
+  for (const initialFloor of [0, 5 * MINUTE_MS]) {
+    _resetReviewerTokenRefreshClockForTest();
+    const now = 24_000_000;
+    const env = makeFollowUpEnv();
+    const forces = [];
+    const opts = { env, now, log: silentLog,
+      execFileImpl: tokenFixture(async ({ force }) => {
+        forces.push(force);
+        return { provider: 'github-app-merge-agent', access_token: 'service-token',
+          expires_at: new Date(now + 20 * MINUTE_MS).toISOString(),
+          metadata: { app_id: '123', installation_id: '456' } };
+      }) };
+    await refreshFollowUpGithubToken({ ...opts, minTokenLifetimeMs: initialFloor });
+    const raised = await refreshFollowUpGithubToken({ ...opts, now: now + 1,
+      minTokenLifetimeMs: 22 * MINUTE_MS });
+    assert.equal(raised.refreshed, true);
+    assert.deepEqual(forces, [false, true]);
+  }
+});
+
+test('follow-up unknown expiry retries at the failure boundary rather than the fallback TTL', async () => {
+  _resetReviewerTokenRefreshClockForTest();
+  const now = 24_000_000;
+  const minTokenLifetimeMs = 22 * MINUTE_MS;
+  const env = makeFollowUpEnv();
+  let calls = 0;
+  const opts = { env, minTokenLifetimeMs, log: silentLog,
+    execFileImpl: tokenFixture(async () => ({
+      provider: 'github-app-merge-agent', access_token: `service-${++calls}`,
+      metadata: { app_id: '123', installation_id: '456' },
+    })) };
+  await refreshFollowUpGithubToken({ ...opts, now });
+  assert.equal(followUpServiceTokenCoversHandoff({ env, now, minTokenLifetimeMs }), false);
+  for (const offset of [1, REVIEWER_TOKEN_FAILURE_RETRY_MS - 1]) {
+    const waiting = await refreshFollowUpGithubToken({ ...opts, now: now + offset });
+    assert.equal(waiting.skipped, 'token-still-valid');
+    assert.equal(calls, 1);
+  }
+  await refreshFollowUpGithubToken({ ...opts, now: now + REVIEWER_TOKEN_FAILURE_RETRY_MS });
+  assert.equal(calls, 2);
+  delete env.GH_TOKEN;
+  delete env.GITHUB_TOKEN;
+  await refreshFollowUpGithubToken({ ...opts, now: now + REVIEWER_TOKEN_FAILURE_RETRY_MS + 1 });
+  assert.equal(calls, 3, 'removing inherited credentials invalidates the response backoff');
+});
+
+test('follow-up cold broker failures back off without proving a safe handoff', async () => {
+  _resetReviewerTokenRefreshClockForTest();
+  const now = 24_000_000;
+  const minTokenLifetimeMs = 22 * MINUTE_MS;
+  const env = makeFollowUpEnv();
+  let calls = 0;
+  const opts = { env, minTokenLifetimeMs, log: silentLog, execFileImpl: async () => {
+    calls++;
+    throw new Error('fixture broker unavailable');
+  } };
+  assert.ok((await refreshFollowUpGithubToken({ ...opts, now })).failed);
+  assert.equal(followUpServiceTokenCoversHandoff({ env, now, minTokenLifetimeMs }), false);
+  await refreshFollowUpGithubToken({ ...opts, now: now + 1 });
+  assert.equal(calls, 1);
+  env.GITHUB_TOKEN = 'changed-credential';
+  assert.ok((await refreshFollowUpGithubToken({ ...opts, now: now + 2 })).failed);
+  assert.equal(calls, 2, 'changed credentials invalidate the failure backoff');
+  await refreshFollowUpGithubToken({ ...opts, now: now + 2 + REVIEWER_TOKEN_FAILURE_RETRY_MS });
+  assert.equal(calls, 3);
+});
 
 test('REVTOKENFLOOR-01: a startup token inside the refresh skew waits the default retry interval', async () => {
   _resetReviewerTokenRefreshClockForTest();

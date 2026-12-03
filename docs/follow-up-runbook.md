@@ -38,13 +38,39 @@ admission path.
 The comment identifies the final fix-all round and reports the PR-wide spend
 alongside the ordinary remediation budget.
 
-The shared remediation CI probe reports an empty external check rollup as
-`unknown`, including a rollup containing only the excluded adversarial gate.
-This prevents a just-pushed head from passing admission before checks register.
-Re-review admission returns `ci-settlement-unknown`, and a `ci-blocked` review
-cannot auto-release as green on that evidence. A repository intentionally
-running without external CI needs operator resolution of this admission hold;
-the separate no-CI merge bootstrap does not waive re-review CI admission.
+An empty external check rollup, including one containing only the excluded
+adversarial gate, cannot satisfy CI admission or turn a `ci-blocked` review
+green. For re-review and explicit review requests subject to the same CI
+preflight, the watcher labels the deferral using prior review evidence.
+An ordinary first review continues through its existing admission path.
+A repository intentionally running without external CI needs operator
+resolution of the re-review hold. The separate no-CI merge bootstrap does
+not waive it.
+
+### Missing pull request CI
+
+On Adversarial Review PRs targeting `main`, the gated reviewer preflight
+expects `npm test (Node 22)` and `npm test (Node 26)`. If both are absent from
+a readable current-head rollup, it looks up the Test workflow by exact head
+SHA. The lookup uses the existing GitHub read budget, at most one page every
+five minutes per PR and head. The watcher logs changes in evidence and
+coalesces repeated observations in a bounded in-memory cache.
+
+| Watcher reason | Evidence |
+| --- | --- |
+| `ci-pr-workflow-not-observed` | The exact-head workflow listing shows no `pull_request` run for this PR. A successful `workflow_dispatch` run, if present, is logged separately by run ID. |
+| `ci-pr-workflow-pending` | GitHub lists an active PR run. The listed run explains the wait while checks register. |
+| `ci-pr-workflow-unsuccessful` | GitHub lists a completed unsuccessful PR run. Inspect the logged run for its conclusion and annotations. |
+| `ci-pr-checks-not-reported` | The PR workflow reports success, while the two PR checks are absent from the rollup. |
+| `ci-settlement-unknown` | The rollup or workflow evidence is unavailable or inconclusive. A failed, truncated or unassociated Actions read cannot establish absence. |
+
+Use the PR checks view and the [workflow runs endpoint](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
+with `head_sha` to compare job names, events and PR association. A missing run
+is an observation at read time. GitHub can deliver events late, and the listing
+does not explain why an event failed to create a run. Pending and failed checks
+already reported on the PR follow the existing admission and remediation
+rules. Workflow observations cannot satisfy the required-check gate or trigger
+an Actions retry.
 
 For a final remediation with independently proven publication, a worker's
 pending-check report or read-only CI watch failure can complete the source

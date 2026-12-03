@@ -2419,7 +2419,7 @@ async function runReviewSubjectPhases(entry, ctx) {
         }
         if (selection?.pooled) return selection;
         if (!blockedClaudeWorkerClasses().length) return selection;
-        if (selection?.provider && selection.provider !== 'claude-code-corp') return selection;
+        if (selection?.provider && reviewerCredentialKey('claude', selection.provider) === 'claude') return selection;
         if (afhGrounding?.staleIfError || !afhGrounding?.claudeAccountSnapshot) {
           return { ...selection, hold: true, reason: 'claude-account-evidence-unknown' };
         }
@@ -2736,8 +2736,7 @@ async function runReviewSubjectPhases(entry, ctx) {
       }
       updateCrossModelWaiverReason();
 
-      // (stale-drift check already ran at the top of the per-PR loop;
-      // duplicate block removed — caused SyntaxError on import per LAC-439.)
+      // The stale-drift check already ran at the top of the per-PR loop.
 
       let liveLabels = null;
       const preRoutingUpdateRow = existing;
@@ -3618,10 +3617,12 @@ async function runReviewSubjectPhases(entry, ctx) {
       const preflightInputs = () => {
         const ledger = summarizePRRemediationLedger(ROOT, { repo: repoPath, prNumber });
         const completedRemediationRounds = Math.max(0, Number(ledger.completedRoundsForPR) || 0);
+        const hasPriorCompletedReview = Boolean(stmtHasCompletedReview.get(repoPath, prNumber));
         const passKind = reviewerSafetyPassKind({ current, hasPriorPostedReview: dispatchHasPriorPostedReview,
-          hasPriorCompletedReview: Boolean(stmtHasCompletedReview.get(repoPath, prNumber)), completedRemediationRounds });
+          hasPriorCompletedReview, completedRemediationRounds });
         const intent = explicitIntentForHead();
         return { passKind: intent ? 'rereview' : passKind,
+          reviewKind: hasPriorCompletedReview || dispatchHasPriorPostedReview || current?.posted_at ? 'rereview' : 'first-pass',
           // Older rescue builds wrote this intent only when no row existed.
           // Keep its dispatch fences without parking an actual first review on red CI.
           ciPassKind: intent && intent.actor !== 'merge-agent-rescue' ? 'rereview' : passKind };
@@ -3639,9 +3640,13 @@ async function runReviewSubjectPhases(entry, ctx) {
           botTokenEnv: route.botTokenEnv, currentHeadSha: subject?.headSha || null,
           respawnAgeSeconds: resolvePendingDraftRespawnAgeSeconds(), now: new Date() }),
         hcp: () => getHcpHealthzForTick(),
-        ci: () => guardRereviewCiBeforeReviewer({ rootDir: ROOT, repo: repoPath, prNumber,
-          passKind: preflightInputs().ciPassKind, reviewerHeadSha: subject?.headSha || null,
-          execFileImpl: execFileAsync, env: process.env, log: console, cfg: domainAdapterSet?.domainConfig }),
+        ci: () => {
+          const { ciPassKind, reviewKind } = preflightInputs();
+          return guardRereviewCiBeforeReviewer({ rootDir: ROOT, repo: repoPath, prNumber,
+            passKind: ciPassKind, reviewKind, reviewerHeadSha: subject?.headSha || null,
+            baseBranch: subject.baseRefName || subject.baseBranch,
+            execFileImpl: execFileAsync, env: process.env, log: console, cfg: domainAdapterSet?.domainConfig });
+        },
         fatigue: () => preflightInputs().passKind === 'rereview'
           ? computeVocabularyFatigueFindingForPR({ repoPath, prNumber }) : null,
         closer: () => preflightInputs().passKind === 'rereview'
@@ -4342,7 +4347,7 @@ async function runReviewSubjectPhases(entry, ctx) {
               }
               if (ciAdmission.parkReview && ciAdmission.parkReviewStatus === REREVIEW_CI_BLOCKED_STATUS) {
                 const failureMessage = ciAdmission.failureMessage
-                  || `[ci-regression-no-job] Re-review for ${repoPath}#${prNumber} is parked because external CI failed and no follow-up job exists to requeue.`;
+                  || `[ci-regression-no-job] Review for ${repoPath}#${prNumber} is parked because external CI failed and no follow-up job exists to requeue.`;
                 const parked = stmtMarkRereviewCiBlocked.run(
                   attemptAt,
                   failureMessage,
@@ -4355,7 +4360,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                 );
                 if (parked.changes === 1) {
                   console.warn(
-                    `[watcher] Parked CI-blocked re-review for ${repoPath}#${prNumber}: ` +
+                    `[watcher] Parked CI-blocked review for ${repoPath}#${prNumber}: ` +
                       `failed external CI with no remediation job left (${ciAdmission.reason}).`
                   );
                   // CIBLOCKHAM-01: the hammer owns the red head from this tick.
@@ -4381,10 +4386,6 @@ async function runReviewSubjectPhases(entry, ctx) {
                 previous_status: current?.review_status || existing?.review_status || null,
                 reviewer_head_sha: reviewerHeadSha,
               });
-              console.log(
-                `[watcher] Released reviewer claim for ${repoPath}#${prNumber} after ` +
-                  `${ciAdmission.reason}; reviewer admission requires green external CI for rereview.`
-              );
               return { dispatched: false, reason: ciAdmission.reason };
             }
             const vocabularyFatigueFinding = await readPreflight('fatigue');

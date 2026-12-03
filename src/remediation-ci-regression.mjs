@@ -70,9 +70,9 @@ function normalizeCheckForRecord(item) {
   };
 }
 
-function summarizeExternalChecks(statusCheckRollup, { env = process.env, cfg = null } = {}) {
+function summarizeExternalChecks(statusCheckRollup, { env = process.env, cfg = null, additionalRequiredContexts = [] } = {}) {
   const rollupKnown = Array.isArray(statusCheckRollup);
-  const conclusion = summarizeChecksConclusion(statusCheckRollup, { env, cfg });
+  const conclusion = summarizeChecksConclusion(statusCheckRollup, { env, cfg, additionalRequiredContexts });
   const items = rollupKnown ? statusCheckRollup : [];
   const external = latestCheckRollupItems(items.filter((item) => !isOwnGateItem(item, env)));
   const failedChecks = [];
@@ -82,7 +82,7 @@ function summarizeExternalChecks(statusCheckRollup, { env = process.env, cfg = n
       .map((item) => String(item?.context || item?.name || '').trim().toLowerCase())
       .filter(Boolean)
   );
-  const requiredContexts = resolveRequiredCheckContextsFromCfg(cfg)
+  const requiredContexts = [...new Set([...resolveRequiredCheckContextsFromCfg(cfg), ...additionalRequiredContexts])]
     .map((context) => String(context).trim())
     .filter(Boolean);
 
@@ -96,8 +96,8 @@ function summarizeExternalChecks(statusCheckRollup, { env = process.env, cfg = n
       failedChecks.push(normalizeCheckForRecord(item));
     }
   }
-  for (const context of requiredContexts) {
-    if (reportedContexts.has(context.toLowerCase())) continue;
+  const missingRequiredContexts = requiredContexts.filter(context => !reportedContexts.has(context.toLowerCase()));
+  for (const context of missingRequiredContexts) {
     pendingChecks.push({
       name: context,
       state: 'PENDING',
@@ -111,6 +111,7 @@ function summarizeExternalChecks(statusCheckRollup, { env = process.env, cfg = n
     rollupKnown,
     failedChecks,
     pendingChecks,
+    missingRequiredContexts,
     totalExternalChecks: external.length,
   };
 }
@@ -150,6 +151,7 @@ async function inspectRemediationCiRegression({
   env = process.env,
   log = console,
   cfg = null,
+  additionalRequiredContexts = [],
 } = {}) {
   let payload;
   try {
@@ -169,7 +171,8 @@ async function inspectRemediationCiRegression({
 
   payload.statusCheckRollup = await enrichCiInfrastructureEvidence({ rollup: payload.statusCheckRollup,
     repo, headSha: payload.headSha, execFileImpl, env });
-  const summary = { ...summarizeExternalChecks(payload.statusCheckRollup, { env, cfg }), rollup: payload.statusCheckRollup };
+  const summary = { ...summarizeExternalChecks(payload.statusCheckRollup, { env, cfg, additionalRequiredContexts }),
+    rollup: payload.statusCheckRollup };
   if (infrastructureOnlyFailures(summary.failedChecks)) return {
     ...summary, state: 'infrastructure', headSha: payload.headSha, infrastructureOnly: true,
   };

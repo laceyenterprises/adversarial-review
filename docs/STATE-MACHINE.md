@@ -777,6 +777,10 @@ wait, and assigning a reviewer clears it without consuming a review attempt.
 An active repair reservation retains custody until its normal publication
 or retirement transition. First-pass review can run with red external CI.
 Re-review CI admission and merge eligibility retain their separate checks.
+An explicit request can apply the CI preflight to a PR awaiting its first
+review. Deferral logs use prior review evidence to name the stage. The
+[missing PR CI diagnostic](follow-up-runbook.md#missing-pull-request-ci)
+uses current-head workflow evidence while the required PR checks are absent.
 
 Durable candidates forward the posted timestamp at split capacity release and
 at completion. Without admission splitting, the completed review result (or

@@ -22,6 +22,7 @@ import { loadGuardForbiddenPaths } from './guard-forbidden-paths.mjs';
 import { proveCloserAuthoredStaleHead, closerAuthoredStaleEligible } from './closer-authored-stale.mjs';
 import { summarizeExternalChecks } from './remediation-ci-regression.mjs';
 import { enrichCiInfrastructureEvidence } from './ci-infrastructure.mjs';
+import { readPendingMissingCompanion } from './ama/hammer-stop-hold.mjs';
 import { buildPrBlocker, makePrBlockersReport, reviewFacts } from './pr-blockers.mjs';
 
 const exec = promisify(execFile);
@@ -217,13 +218,14 @@ export async function collectPrBlockers({ repos, root, checkouts = {}, cfg, now 
       };
       // Independent reads settle together; no read dispatches work or writes
       // lease/state records. The final PR read below fences moving heads.
-      const [prRaw, store, reviews, leases, receipts, remediation] = await Promise.all([
+      const [prRaw, store, reviews, leases, receipts, remediation, companionHold] = await Promise.all([
         attempt('PR', () => fetchPr(repo, number), null),
         attempt('review store', () => readStore(root, repo, number), null),
         attempt('submitted reviews', () => readPages(get, `repos/${repo}/pulls/${number}/reviews`), null),
         attempt('closer leases', () => leasesRead(root, repo, number), null),
         attempt('closer receipts', () => receiptsRead(root, repo, number), null),
         attempt('remediation', () => remediationRead(root, repo, number), null),
+        attempt('companion hold', () => readPendingMissingCompanion({ rootDir: root, repo, prNumber: number }), null),
       ]);
       if (remediation?.ownershipUnknown && !remediation.launchRequestId) {
         rowErrors.push('active remediation has no launch-request ID; ownership unknown');
@@ -367,7 +369,7 @@ export async function collectPrBlockers({ repos, root, checkouts = {}, cfg, now 
       }
       const row = buildPrBlocker({ repo, pr, review: ambiguousReview ? null : review || storedReview, comparison,
         comments: comments === HAMMER_COMMENTS_CAPPED ? null : comments,
-        conflicts, observations, policy, cfg: checksCfg, now, errors: rowErrors,
+        conflicts, observations, companionHold, policy, cfg: checksCfg, now, errors: rowErrors,
         reviewKnown: reviews !== null && !storedReview && !ambiguousReview
           && (authoritative || !retainedRepairRefusal) && !rowErrors.includes('review authority unavailable'), currencyKnown });
       rows.push(row);

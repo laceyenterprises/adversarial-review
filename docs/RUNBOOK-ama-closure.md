@@ -2149,7 +2149,7 @@ even when the pass ends before a dispatch audit is written. The normal lease
 and head checks still determine if a closer can launch.
 
 Alert enqueue uses `ALERT_TO` first. With `OP_SERVICE_ACCOUNT_TOKEN` set, it
-otherwise selects the first trimmed `op://` reference from
+otherwise selects the first trimmed 1Password reference from
 `ADVERSARIAL_REVIEW_ALERT_TO_OP_REF` and `ALERT_TO_OP_REF`, in that order.
 A malformed primary override does not mask a valid fallback reference.
 A failed read leaves the document pending routing for the watcher drain.
@@ -5574,6 +5574,18 @@ forwards its optional `deliverAlertImpl` to companion escalation; omitted handle
 use the production alert deliverer. PR state is normalized from `candidate.prState`
 before applying the companion fence, accepting both `open` and `OPEN`.
 
+A missing companion PR is a world stop. `waiting-on-companion` identifies the
+known repository, branch and any PR number. The watcher can discover a PR from
+the recorded branch and waits for its merge or movement of the corresponding
+superproject base pointer from its first verified read of that submodule.
+Missing-companion launches retain their retry charges.
+For the closure-sweep and rescue view in this repository, run
+`npm run pr-blockers -- --repo example/project`. The report reads the active
+watcher hold and shows `waiting-on-companion` when the next action is held
+closer or merge admission. The rescue classifier then uses `wait-closer` with
+the same reason. When another action applies, both preserve it and carry the
+known dependency in `companionWait`.
+
 HOLDGATEVERSION-01 records the loaded review-service commit (or packaged
 version) and optional predicate version on deterministic refusal holds. A new
 nonempty revision releases with `gate-revision-change`, including in skipped
@@ -7275,6 +7287,9 @@ its reason detail and overload evidence carry forward to the park attempt.
 If an ended inconclusive launch's retry record is unreadable, the watcher logs
 `retry-record-unreadable`, keeps the record, and pauses that head's retry with
 one operator notice. Restore a validated copy before resuming that retry.
+An ended unregistered stop whose record cannot be written pauses admission
+with `retry-record-unwritable` and a separate once-per-head notice. Restore
+the watcher's write access to the retry record directory to resume pacing.
 
 #### Automatic retry of a retained bundle
 
@@ -7427,6 +7442,10 @@ class. An inconclusive outcome:
 Attempts below N retry on the next pass. From attempt N the delay doubles from
 the base up to the max, and one notice goes through the existing closure-wait
 page (`class=closer-inconclusive`, event `ama_closer.inconclusive_retry_surfaced`).
+An audited `unregistered-stop-code` enters this same owner from the ended
+infrastructure read-abort path. It waits from attempt one, doubling from five
+minutes to a maximum of sixty minutes by default. The notice still goes out at
+the configured attempt threshold.
 The record keeps the PR owned with its deadline. The former
 `closer-self-error-budget-exhausted` park is gone. When a correction-required
 closer fault ends the run before correction, its diagnostic last-phase receipt

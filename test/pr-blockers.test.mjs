@@ -401,6 +401,42 @@ const collectorOptions = changes => ({
   }, ...changes,
 });
 
+test('the read-only report names a missing companion across head changes until release', async t => {
+  const root = await fixture(t);
+  const dir = join(root, 'data', 'follow-up-jobs', 'hammer-stop-hold');
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, 'example-project-pr-7.json');
+  const companionWait = { repo: 'example/component', branch: 'topic/component', prNumber: 8 };
+  const hold = { predicate: 'companion-submodule-pr-missing', status: 'waiting-on-companion', companionWait };
+  const save = async entry => {
+    const contents = JSON.stringify({ currentHead: previous, heads: { [previous]: entry } });
+    await writeFile(file, contents);
+    return contents;
+  };
+  const original = await save(hold);
+  const report = await collectPrBlockers(collectorOptions({ root }));
+  const schema = JSON.parse(await readFile(new URL('../docs/pr-blockers.schema.json', import.meta.url), 'utf8'));
+  validateSchema(report, schema);
+  assert.equal(report.rows[0].headSha, head);
+  assert.equal(report.rows[0].nextAction, 'rereview-exact-head');
+  assert.equal(report.rows[0].eligible, false);
+  assert.deepEqual(report.rows[0].companionWait, companionWait);
+  assert.match(formatPrBlockers(report), /rereview-exact-head.*\(companion: example\/component branch topic\/component PR 8\)/);
+  assert.equal(await readFile(file, 'utf8'), original);
+
+  const merge = row({ companionHold: hold });
+  assert.equal(merge.nextAction, 'waiting-on-companion');
+  assert.match(formatPrBlockers(makePrBlockersReport([merge], now)), /waiting-on-companion \/ example\/component branch topic\/component PR 8/);
+  const red = row({ companionHold: hold, pr: { ...pr, statusCheckRollup: [{ ...green, conclusion: 'FAILURE' }] } });
+  assert.equal(red.nextAction, 'ci-fix');
+  assert.deepEqual(red.companionWait, companionWait);
+
+  await save({ ...hold, releasedAt: new Date(now).toISOString(), releasedBy: ['companion-merged'] });
+  const released = await collectPrBlockers(collectorOptions({ root }));
+  assert.equal(released.rows[0].nextAction, 'rereview-exact-head');
+  assert.equal(Object.hasOwn(released.rows[0], 'companionWait'), false);
+});
+
 test('collector refuses low or unreadable core rate budgets before any PR reads', async () => {
   for (const rate of [{ resources: { core: { remaining: 999 } } }, {}]) {
     const calls = [];
@@ -504,7 +540,7 @@ test('review selection walks ancestry past a newer review from a discarded branc
 });
 
 for (const applicable of [true, false]) {
-  test(`LAC-2429: retained repair refusal ${applicable ? 'yields to an applicable review' : 'requires owner inspection without authority'}`, async () => {
+  test(`Retained repair refusal ${applicable ? 'yields to an applicable review' : 'requires owner inspection without authority'}`, async () => {
     const refusal = 'review-service owner inspection required for retained repair currency';
     const candidates = [head, previous].map(commit_id => ({
       user: { login: 'lacey-claude-reviewer' }, state: 'COMMENTED', commit_id,

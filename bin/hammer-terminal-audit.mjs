@@ -4,13 +4,21 @@ import { REPAIRABLE_CONFLICT, RepairableConflictError, CloserCorrectionRequired,
 // --final marks the run's last command: no retry, remediation or phase follows.
 const args = process.argv.slice(2);
 const final = args[0] === '--final';
-const [reason, headSha] = final ? args.slice(1) : args;
+const [reason, headSha, companionJson] = final ? args.slice(1) : args;
 if (!/^[a-z][a-z0-9:-]*$/.test(reason || '')) {
-  process.stderr.write('usage: hammer-terminal-audit [--final] <reason-code> [head-sha]\n');
+  process.stderr.write('usage: hammer-terminal-audit [--final] <reason-code> [head-sha [companion-wait-json]]\n');
   process.exitCode = 64;
 } else {
+  let companionWait;
+  if (companionJson !== undefined) {
+    try {
+      companionWait = JSON.parse(companionJson);
+    } catch {
+      process.stderr.write('HAM: invalid companion wait JSON. Recording the stop without companion metadata.\n');
+    }
+  }
   try {
-    const audit = recordHammerEarlyFailure(reason, { headSha, final });
+    const audit = recordHammerEarlyFailure(reason, { headSha, final, companionWait });
     if (!audit && !(reason === REPAIRABLE_CONFLICT && !final)) throw new Error('missing audit identity');
   } catch (error) {
     if (error instanceof CloserCorrectionRequired) {

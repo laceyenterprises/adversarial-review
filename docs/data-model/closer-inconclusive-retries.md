@@ -47,6 +47,9 @@ record through the runtime owner before retrying, using the runbook's
 Preserve the corrupt bytes and every head's accounting; do not reset the file
 to bypass the hold. A new head requires its own
 ended-launch evidence. Matching unsafe custody evidence still holds its own head.
+When an ended unregistered stop cannot write its retry record for the live
+head, `retry-record-unwritable` holds admission and issues a separate
+deduplicated closure-wait notice.
 `closure-budget-escalation` reads `launches[].launchRequestId` across heads and
 refunds each open series charge whose launch is listed (CLOSERRETRYREFUND-01:
 per charge, not only when every charge is listed). It also records launches it
@@ -62,6 +65,10 @@ without explicit custody evidence do not create operator holds. Readable holds
 with clean matching-target source and confirmed cleanup resume ordinary per-head
 backoff and once-only notification. Corrupt retry files remain preserved for
 recovery; admission holds only heads with matching unsafe custody evidence.
+
+Ended, audited `unregistered-stop-code` deferrals also write this receipt.
+Their `nextAttemptAt` uses the configured exponential delay starting at the
+first attempt. `surfaceAfterAttempts` still controls the once-per-head notice.
 
 `reviewServiceRevision` (optional, CLOSERRETRYREFUND-01) is the service revision
 that recorded the entry's latest launch. When the running revision differs, the

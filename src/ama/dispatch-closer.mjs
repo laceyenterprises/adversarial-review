@@ -19,7 +19,7 @@ import { ownershipReadBudgets as closerScanBudgets, boundedOwnershipRead as boun
 import { HAMMER_RETRYABLE_READ_OUTCOMES } from './hammer-phase-outcome.mjs';
 import { HAMMER_WRITER_HOLD, writerHoldDrainElapsed, writerHoldOpenUnchanged, hammerWriterInputsChanged, observeHammerWriterHold, pageHammerWriterHold, readHammerWriterHold } from './hammer-writer-hold.mjs';
 import { readLivePullRequestIdentity } from '../github-pr-identity.mjs';
-import { HAMMER_CLOSER_FAULTS, UNREGISTERED_STOP_CODE } from './hammer-stop-origin.mjs';
+import { COMPANION_PR_MISSING, HAMMER_CLOSER_FAULTS, UNREGISTERED_STOP_CODE } from './hammer-stop-origin.mjs';
 import { readLaunchWorldRefusal, worldRefusalLeaseOutcome } from './closer-head-pin.mjs';
 import { refundCloserSelfError } from './hammer-retry-cap.mjs';
 import { CLOSER_INCONCLUSIVE_BACKOFF_REASON, CLOSER_INCONCLUSIVE_WAIT_CLASS, classifyCloserOutcome,
@@ -511,6 +511,19 @@ async function ownInconclusiveCloserRetry({ rootDir, hqRoot, repo, prNumber, hea
     }
   } catch (error) {
     logger?.warn?.(`[ama-closer] inconclusive retry record failed for ${repo}#${prNumber}: ${error?.message || error}`);
+    if (reason === UNREGISTERED_STOP_CODE && currentHeadSha === headSha) {
+      try {
+        await observeClosureWait({ rootDir, repo, prNumber, headSha, waitClass: 'retry-record-unwritable',
+          reason: 'Closer retry record could not be written. Restore write access before retrying this head.',
+          immediate: true, now: Date.parse(now),
+          pageImpl: message => deliverAlertImpl(message, { event: 'ama_closer.inconclusive_retry_record_unwritable',
+            payload: { repo, prNumber, headSha } }) });
+      } catch (noticeError) {
+        logger?.warn?.(`[ama-closer] retry-record-unwritable notice failed for ${repo}#${prNumber}: ${noticeError.message}`);
+      }
+      return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
+        needsOperator: true, reason: 'retry-record-unwritable' });
+    }
   }
   if (custodyRequired) return null;
   return currentHeadSha === headSha
@@ -5352,10 +5365,12 @@ async function maybeDispatchAmaCloserAttempt({
       });
       sharedNextAction = selectShared(evidenceStopHold.nextActionShared || sharedNextAction);
       if (evidenceStopHold.action === 'hold') return noAmaDispatch({ dispatched: false,
-        skipMergeAgent: true, recoveryWait: true, reason: evidenceStopHold.hammerStop.baselineFailureBase ? WAITING_ON_MAIN
-          : evidenceStopHold.hammerStop.companionWait || evidenceStopHold.hammerStop.awaitedEvent
+        skipMergeAgent: true, recoveryWait: true, reason: evidenceStopHold.hammerStop.baselineFailureBase
+          ? WAITING_ON_MAIN
+          : evidenceStopHold.hammerStop.status
+          || (evidenceStopHold.hammerStop.companionWait || evidenceStopHold.hammerStop.awaitedEvent
           ? 'hammer-stop-awaiting-companion' : evidenceStopHold.hammerStop.deterministic === false
-          ? HAMMER_TRANSIENT_STOP_HOLD_REASON : HAMMER_STOP_HOLD_REASON,
+          ? HAMMER_TRANSIENT_STOP_HOLD_REASON : HAMMER_STOP_HOLD_REASON),
         hammerStop: evidenceStopHold.hammerStop, nextActionShared: sharedNextAction });
       if (evidenceStopHold.action === 'release') {
         hammerStopRelease = evidenceStopHold;
@@ -5892,10 +5907,10 @@ async function maybeDispatchAmaCloserAttempt({
     : (headAdvancedDuringDispatch ? targetHeadAuditTerminalOutcome : reviewedHeadAuditTerminalOutcome);
   const queuedHead = prMetadata?.headSha;
   const sourceAttempt = existingRecordAudit?.attempts?.at(-1);
-  const sourceValidationAudit = existingRecordAudit?.status === 'deferred'
-    && sourceAttempt?.reason === 'canonical-validation-deferred'
+  const sourceRetryAudit = existingRecordAudit?.status === 'deferred'
+    && ['canonical-validation-deferred', UNREGISTERED_STOP_CODE].includes(sourceAttempt?.reason)
     && sourceAttempt.launchRequestId === existingRecord?.launchRequestId ? existingRecordAudit : null;
-  const parkAudit = queuedParkAudit || sourceValidationAudit;
+  const parkAudit = queuedParkAudit || sourceRetryAudit;
   const parkAttempt = parkAudit?.attempts?.at(-1);
   const parkReason = parkAttempt?.reason;
   const rebaseRepairOwed = parkAudit?.status === 'deferred' && parkReason === 'needs-rebase-repair'
@@ -5931,14 +5946,15 @@ async function maybeDispatchAmaCloserAttempt({
       || isAmaHammerLaunchTicket(infrastructureAbortProbe.row.ticket_ref, prNumber))
     && ['succeeded', 'failed'].includes(infrastructureAbortProbe.row?.status);
   const validationPark = parkReason === 'canonical-validation-deferred';
-  let validationRetryHead = existingRecord?.headSha;
+  const pacedReadPark = validationPark || parkReason === UNREGISTERED_STOP_CODE;
+  let pacedRetryHead = existingRecord?.headSha;
   // A live-head audit can describe an unpushed repair. Move its retry only
   // when the ended run also recorded publication of that exact head.
-  if (validationPark && endedReadAbort && queuedHead !== validationRetryHead
+  if (pacedReadPark && endedReadAbort && queuedHead !== pacedRetryHead
     && parkAudit === queuedParkAudit && parkAttempt.launchRequestId === existingRecord.launchRequestId) {
     const { pushedHeadSha } = hammerNoMergeDetails({ hqRoot, launchRequestId: existingRecord.launchRequestId,
       runId: infrastructureAbortProbe.row.run_id || existingRecord.workerRunId });
-    if (pushedHeadSha === queuedHead) validationRetryHead = queuedHead;
+    if (pushedHeadSha === queuedHead) pacedRetryHead = queuedHead;
   }
   if (chargedWriterRefusal && !endedReadAbort) {
     return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: 'dispatch-status-unknown',
@@ -5985,13 +6001,12 @@ async function maybeDispatchAmaCloserAttempt({
       repo, prNumber, headSha: queuedHead, launchRequestId: existingRecord.launchRequestId,
       outcome: 'no-merge', retryable: true, phaseOutcome: classifyHammerExit(parkReason), lastPhase: parkReason,
     });
-    // Validation can deterministically defer on every launch in this sandbox.
-    // Keep the infrastructure refund, but let the shared owner pace and surface
-    // repeated same-head launches rather than immediately relaunching forever.
-    if (parkLedger && validationPark) {
+    // The read-abort fast path bypasses ordinary ended-launch accounting.
+    // Record deferred validation and unknown stops with the retry owner here.
+    if ((parkLedger && validationPark) || parkReason === UNREGISTERED_STOP_CODE) {
       const backoff = await ownInconclusiveCloserRetry({ rootDir, hqRoot, repo, prNumber,
-        headSha: validationRetryHead, currentHeadSha: queuedHead,
-        sourcePublished: validationRetryHead !== existingRecord.headSha, launchRequestId: existingRecord.launchRequestId,
+        headSha: pacedRetryHead, currentHeadSha: queuedHead,
+        sourcePublished: pacedRetryHead !== existingRecord.headSha, launchRequestId: existingRecord.launchRequestId,
         reason: parkReason, cfg, now: dispatchContext.dispatchedAt, deliverAlertImpl, logger });
       if (backoff) {
         finalizeAmaCloserLeaseBestEffort({ rootDir, leaseIdentity: existingRecordLeaseIdentity,
@@ -6018,7 +6033,7 @@ async function maybeDispatchAmaCloserAttempt({
       logger?.warn?.(`[ama-closer] lane-busy alert failed; retry next pass: ${error?.message || error}`);
     }
   }
-  const parkAppliesToLiveHead = !validationPark || validationRetryHead === queuedHead;
+  const parkAppliesToLiveHead = !pacedReadPark || pacedRetryHead === queuedHead;
   if (deferredPark && parkLedger
     && (parkLedger.overloadDeferral || (parkAppliesToLiveHead && (!certifiedPark || laneBusyPark)))) {
     const { expired, backoff } = evaluateHammerDeferralQueue(parkLedger, dispatchContext.dispatchedAt);
@@ -6801,8 +6816,11 @@ async function maybeDispatchAmaCloserAttempt({
           // Legacy infrastructure/exit audits without review input retain the
           // bounded retry/cap-alert executor. Production predicate refusals
           // carry the current refusing review into the final-fix-all work order.
-          hammerShouldHandoff = reportedNoWork || (noMergeAuditForCurrentHead === true
-            && Boolean(String(dispatchContext.settledReview?.reviewBody || '').trim()));
+          const releasedCompanion = hammerStopRelease?.hammerStop;
+          const dependencyRearmed = releasedCompanion?.predicate === COMPANION_PR_MISSING
+            && releasedCompanion.launchRequestId === existingRecord.launchRequestId;
+          hammerShouldHandoff = !dependencyRearmed && (reportedNoWork || (noMergeAuditForCurrentHead === true
+            && Boolean(String(dispatchContext.settledReview?.reviewBody || '').trim())));
           const noMergeOutcome = hammerOutcome.outcome;
           const exitedWithoutClose = noMergeOutcome === HAMMER_EXITED_WITHOUT_CLOSE;
           finalHammerRetryReason = noMergeOutcome;
@@ -6853,7 +6871,7 @@ async function maybeDispatchAmaCloserAttempt({
           }
           // An exit without a close never ran its close, so its re-arm is
           // refunded (bounded) instead of spending the series' real retry.
-          const retryRefund = exitedWithoutClose
+          const retryRefund = exitedWithoutClose && !dependencyRearmed
             && !(inconclusiveRefund?.refunded || inconclusiveRefund?.reason === 'already-refunded')
             && existingRecord.dispatchReason !== 'exhausted-final-hammer'
             && dispatchContext.dispatchReason !== 'exhausted-final-hammer'

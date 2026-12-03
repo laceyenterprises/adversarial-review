@@ -40,6 +40,33 @@ function inputFor(name, overrides = {}) {
   };
 }
 
+test('rescue reports a parked companion on an open PR and preserves terminal decisions', () => {
+  const companionWait = { repo: 'example/component', branch: 'topic/component', prNumber: 8 };
+  const input = { headSha: HEAD_SHA, prState: 'OPEN',
+    companionHold: { status: 'waiting-on-companion', companionWait } };
+  const shared = decision => ({ ...input, sharedNextAction: { decision: { head: HEAD_SHA, queue: { intent: 'dispatch' }, ...decision } } });
+  const waiting = classify(shared({ action: 'hammer', actor: 'hammer', reason: 'hammer-owned-head', row: 'R08-retry' }));
+  assert.equal(waiting.decision, 'wait-closer');
+  assert.equal(waiting.reason, 'waiting-on-companion');
+  assert.equal(waiting.closureOwner.owner, 'closure-recovery');
+  assert.deepEqual(waiting.companionWait, companionWait);
+
+  for (const [row, action, actor, reason, expected] of [
+    ['R14-findings', 'remediate', 'remediator', 'review-findings', 'remediation-eligible'],
+    ['R09-ci-red', 'hammer', 'hammer', 'ci-red-clean-verdict', 'hammer-eligible'],
+    ['R10-conflict', 'hammer', 'hammer', 'conflict-rebase', 'repair-in-place'],
+  ]) {
+    const actionable = classify(shared({ row, action, actor, reason }));
+    assert.equal(actionable.decision, expected);
+    assert.equal(actionable.reason, reason);
+    assert.deepEqual(actionable.companionWait, companionWait);
+  }
+
+  const merged = classify({ ...input, prState: 'MERGED' });
+  assert.equal(merged.decision, 'inconclusive');
+  assert.equal(Object.hasOwn(merged, 'companionWait'), false);
+});
+
 function withEnv(name, value, fn) {
   const previous = process.env[name];
   if (value == null) delete process.env[name];
@@ -65,7 +92,7 @@ const decisionFixtures = [
   ['operator-approved-override.md', 'merge-eligible', {
     operatorApprovalHeadSha: HEAD_SHA,
     operatorApprovalLabelEventId: 'evt-operator-approved',
-    operatorApprovalActor: 'VirtualPaul',
+    operatorApprovalActor: 'fixture-operator',
     operatorApprovalLabeledAt: '2026-06-23T12:00:00.000Z',
   }],
   ['stale-review.md', 'escalate-stale-review', { reviewHeadSha: 'older-head' }],

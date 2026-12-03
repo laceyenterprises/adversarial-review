@@ -10,7 +10,9 @@ import { HISTORY_READ_ERROR_LIMIT } from './history-read-policy.mjs';
 import { refundOperatorHeldHammerStop } from './operator-hold-refund.mjs';
 import { readLatestHoldRelease } from '../operator-hold-release.mjs';
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
-import { companionOnlyStop, evaluateCompanionWait, COMPANION_FLOAT_WAIT_MS, refundDependencyWaits } from './companion-stop-wait.mjs';
+import { companionOnlyStop, evaluateCompanionWait, COMPANION_FLOAT_WAIT_MS,
+  WAITING_ON_COMPANION, refundDependencyWaits } from './companion-stop-wait.mjs';
+import { COMPANION_PR_MISSING } from './hammer-stop-origin.mjs';
 import { reviseClosureNextAction } from './closure-next-action.mjs';
 import { observeClosureWait } from './closure-wait.mjs';
 // CLOSERSTOPTRANSIENT-01: the historical input-change rule below applies only
@@ -297,6 +299,16 @@ export function readHammerStopHoldForHead({ rootDir, repo, prNumber, headSha, st
   return { ...normalizeHammerStopHold(entry, { repo, prNumber, headSha }), deadlineSource };
 }
 
+function pendingMissingCompanion(state) {
+  const entry = state.heads[state.currentHead];
+  return entry?.predicate === COMPANION_PR_MISSING && entry.status === WAITING_ON_COMPANION
+    && !entry.releasedAt ? entry : null;
+}
+
+export function readPendingMissingCompanion({ rootDir, repo, prNumber }) {
+  return pendingMissingCompanion(readHoldState(rootDir, repo, prNumber));
+}
+
 function writeHoldState(rootDir, repo, prNumber, state) {
   const path = holdStatePath(rootDir, repo, prNumber);
   mkdirSync(join(rootDir, 'data', 'follow-up-jobs', 'hammer-stop-hold'), { recursive: true });
@@ -412,6 +424,7 @@ export function readHammerStopForHead({
   const refusal = deterministicRefusal(attempt, { repo, prNumber, headSha });
   return {
     headSha,
+    launchRequestId: latest.launchRequestId,
     // Auditable stops in this review series let release refund multiple
     // hold-only runs without handing back any genuine code-work attempt.
     refundStops: terminal.filter(item => STOP_OUTCOMES.has(item.outcome)).map(item => ({
@@ -545,9 +558,10 @@ export async function evaluateHammerStopHold({
 } = {}) {
   if (!rootDir || !headSha) return { action: 'none' };
   const state = readHoldState(rootDir, repo, prNumber);
+  const carriedCompanion = pendingMissingCompanion(state);
   if (state.currentHead && state.currentHead !== headSha) {
     // A force-push away and back is still a changed head, not the old refusal.
-    state.heads = {};
+    state.heads = carriedCompanion ? { [headSha]: { ...carriedCompanion, headSha } } : {};
     state.currentHead = headSha;
     writeHoldState(rootDir, repo, prNumber, state);
   }
@@ -592,6 +606,12 @@ export async function evaluateHammerStopHold({
   for (const [head, value] of Object.entries(state.heads)) state.heads[head] = normalizeHammerStopHold(value, { repo, prNumber, headSha: head, now });
   const prior = state.heads[headSha];
   const gateRevision = { serviceRevision: reviewServiceRevision, predicateVersion: gatePredicateVersion };
+  // The dependency belongs to the open PR. A new head still needs its own
+  // review and admission after this same dependency releases.
+  if (!stop && carriedCompanion) {
+    stop = { predicate: carriedCompanion.predicate, stopKey: carriedCompanion.stopKey,
+      companionWait: carriedCompanion.companionWait, recordedAt: carriedCompanion.recordedAt };
+  }
   // External dependency events own this wait, before legacy transient upgrade,
   // changed-input, conflict and timer releases can widen closer admission.
   if (companionOnlyStop(stop)) return evaluateCompanionWait({ rootDir, repo, prNumber, headSha,

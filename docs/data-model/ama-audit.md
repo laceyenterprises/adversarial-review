@@ -21,6 +21,11 @@ A retryable hammer deferral carries optional `attempts[].continuation`
 `lease=fresh`): the durable continuation the watcher owns. Readers also accept
 `kind=park` with a non-empty `owner` and `operatorAction`.
 
+`companion-submodule-pr-missing` is a world stop. Its optional
+`attempts[].companionWait` records the known companion `repo`, `branch`, and,
+when available, numeric `prNumber`, `submodulePath` and `baseGitlinkSha`. The
+last field records the submodule pointer at the observed superproject base.
+
 HAMWRITERREFUND-01 adds optional `attempts[].mergeWriter` on
 `hammer-gh-pr-merge` attempts. `merge-writer-intent` records the exact
 `validatedHead`, `baseRef`, `baseSha` and the initial `phase: review-proof`
@@ -83,6 +88,10 @@ classification for exact-charge accounting. Closing status names automated
 closure recovery and the companion-merge/base-gitlink event. Mixed blockers
 retain their actual reason and ordinary accounting. See the
 [companion hold contract](hammer-stop-hold.md#companion-dependency-waits-companionfloat-01).
+
+A `companion-submodule-pr-missing` audit may carry known companion identity.
+The terminal CLI warns on malformed companion JSON and records the stop with
+no companion metadata. Legacy `baseGitlinkSha` values are audit evidence only.
 
 **Owner:** AMA merge authority
 **Store:** `$HQ_ROOT/dispatch/audit/adversarial-merge-authority/`

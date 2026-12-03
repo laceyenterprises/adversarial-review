@@ -1,9 +1,10 @@
 // INCONCLUSIVERETRY-01b: closer infrastructure failures become owned retries
 // and never spend the closer budget. Synthetic fixtures only.
 import './helpers/dispatch-read-fixture.mjs';
+import './helpers/rate-limit-state-isolation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -14,6 +15,7 @@ import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
 import { beginReviewerPass, completeReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { recordHammerProgress } from '../src/ama/hammer-progress.mjs';
+import { COMPANION_PR_MISSING, UNREGISTERED_STOP_CODE } from '../src/ama/hammer-stop-origin.mjs';
 import { runHammerController } from '../src/ama/hammer-controller.mjs';
 import { continueDeferredSourceCustody, deferredSourceNeedsOperator, findDeferredSourceHold,
   readDeferredSourceHold, readDeferredSourceRedrive, reserveDeferredSourceRedrive,
@@ -189,6 +191,134 @@ function harness(root, lastPhase, endedStatus = 'failed') {
 }
 
 const minutes = n => new Date(Date.parse('2026-11-01T00:00:00Z') + n * 60_000).toISOString();
+
+test('the ended read-deferral path paces unknown stops starting at five minutes and surfaces once', async t => {
+  const root = scratch(t);
+  const { state, deps, endCurrent, identity } = harness(root, null, 'succeeded');
+  const run = at => {
+    const args = dispatchArgs(root, minutes(at));
+    args.cfg.closerInconclusiveRetry = { surfaceAfterAttempts: 2 };
+    return maybeDispatchAmaCloser({ ...args, ...deps });
+  };
+  const surfaced = () => state.alerts.filter(alert => alert.options?.event === 'ama_closer.inconclusive_retry_surfaced');
+  let at = 0;
+  assert.equal((await run(at)).dispatched, true);
+  for (const [index, delay] of [5, 10, 20, 40, 60, 60].entries()) {
+    endCurrent();
+    recordHammerEarlyFailure('synthetic-unregistered-deferral', { final: true, env: {
+      HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
+      HAM_TARGET_REMEDIATION_SHA: HEAD, HQ_LAUNCH_REQUEST_ID: state.ended,
+    } });
+    at += 15;
+    const result = await run(at);
+    assert.equal(result.reason, 'closer-inconclusive-retry-backoff', JSON.stringify(result));
+    assert.equal(result.retryAfterMs, delay * 60_000);
+    const retry = readCloserInconclusiveRetries(root, identity).heads[HEAD];
+    assert.equal(retry.reason, UNREGISTERED_STOP_CODE);
+    assert.equal(retry.attempt, index + 1);
+    assert.equal(retry.nextAttemptAt, minutes(at + delay));
+    assert.equal(surfaced().length, index === 0 ? 0 : 1);
+    assert.equal((await run(at + delay - 1)).reason, 'closer-inconclusive-retry-backoff');
+    assert.equal(state.launches, index + 1);
+    at += delay;
+    assert.equal((await run(at)).dispatched, true);
+  }
+});
+
+test('an unwritable unregistered-stop retry record holds and pages once for the head', async t => {
+  const root = scratch(t);
+  const { state, deps, endCurrent, identity } = harness(root, null, 'succeeded');
+  const run = at => maybeDispatchAmaCloser({ ...dispatchArgs(root, minutes(at)), ...deps });
+  assert.equal((await run(0)).dispatched, true);
+  endCurrent();
+  recordHammerEarlyFailure('synthetic-unregistered-deferral', { final: true, env: {
+    HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
+    HAM_TARGET_REMEDIATION_SHA: HEAD, HQ_LAUNCH_REQUEST_ID: state.ended,
+  } });
+  const retryDir = dirname(closerInconclusiveRetryFilePath(root, identity));
+  mkdirSync(retryDir, { recursive: true });
+  chmodSync(retryDir, 0o500);
+  try {
+    for (const at of [15, 20]) {
+      const held = await run(at);
+      assert.equal(held.reason, 'retry-record-unwritable', JSON.stringify(held));
+      assert.equal(held.needsOperator, true);
+    }
+    const notices = state.alerts.filter(alert => alert.options?.event === 'ama_closer.inconclusive_retry_record_unwritable');
+    assert.equal(notices.length, 1);
+    assert.deepEqual(notices[0].options.payload, { repo: REPO, prNumber: PR, headSha: HEAD });
+    assert.equal(state.launches, 1);
+  } finally {
+    chmodSync(retryDir, 0o700);
+  }
+  assert.equal((await run(25)).reason, 'closer-inconclusive-retry-backoff');
+});
+
+for (const wake of ['merge', 'gitlink']) test(`a missing companion holds closer admission until ${wake} and admits one successor`, async t => {
+  const root = scratch(t);
+  const { state, deps, endCurrent, identity } = harness(root, COMPANION_PR_MISSING, 'succeeded');
+  const companion = { repo: 'synthetic/component', branch: 'topic/component', submodulePath: 'deps/component',
+    baseGitlinkSha: 'a'.repeat(40) };
+  let pull = null;
+  let gitlink = 'b'.repeat(40);
+  let baseSha = OTHER;
+  const calls = [];
+  const ordinaryExec = deps.execFileImpl;
+  deps.execFileImpl = async (cmd, argv, options) => {
+    if (cmd === 'gh' && argv[0] === 'api') {
+      calls.push(argv[1]);
+      if (argv[1] === 'repos/synthetic/component/pulls?head=synthetic%3Atopic%2Fcomponent&state=all') {
+        return { stdout: JSON.stringify(pull ? [pull] : []) };
+      }
+      if (argv[1] === 'repos/synthetic/component/pulls/8') return { stdout: JSON.stringify(pull) };
+      if (argv[1] === `repos/synthetic/repo/contents/deps/component?ref=${baseSha}`) {
+        return { stdout: JSON.stringify({ sha: gitlink, submodule_git_url: 'https://github.com/synthetic/component.git' }) };
+      }
+    }
+    return ordinaryExec(cmd, argv, options);
+  };
+  const run = at => maybeDispatchAmaCloser({ ...dispatchArgs(root, minutes(at), { prMetadata: { baseSha } }), ...deps });
+  const recordStop = () => recordHammerEarlyFailure(COMPANION_PR_MISSING, { companionWait: companion, final: true, env: {
+    HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
+    HAM_TARGET_REMEDIATION_SHA: HEAD, HQ_LAUNCH_REQUEST_ID: state.ended, HQ_WORKER_RUN_ID: `wrun_synthetic-${state.launches}`,
+  } });
+  assert.equal((await run(0)).dispatched, true);
+  endCurrent();
+  recordStop();
+  const held = await run(15);
+  assert.equal(held.reason, 'waiting-on-companion');
+  assert.equal(held.hammerStop.companionWait.branch, companion.branch);
+  assert.equal(held.hammerStop.companionWait.repo, companion.repo);
+  assert.equal(held.hammerStop.companionWait.verifiedBaseGitlinkSha, gitlink);
+  pull = { number: 8, state: 'open', head: { ref: companion.branch, repo: { full_name: companion.repo } } };
+  assert.equal((await run(20)).reason, 'waiting-on-companion');
+  assert.equal((await run(25)).hammerStop.companionWait.prNumber, 8, JSON.stringify(calls));
+  assert.equal(state.launches, 1);
+  const advanced = dispatchArgs(root, minutes(26), { prMetadata: { headSha: OTHER, baseSha: OTHER },
+    reviewState: { headSha: OTHER } });
+  advanced.dispatchContext.reviewedSha = OTHER;
+  assert.equal((await maybeDispatchAmaCloser({ ...advanced, ...deps })).reason, 'waiting-on-companion');
+  assert.equal(state.launches, 1);
+  if (wake === 'merge') pull = { ...pull, state: 'closed', merged_at: minutes(27) };
+  else {
+    baseSha = 'e'.repeat(40);
+    gitlink = OTHER;
+  }
+  const released = await run(30);
+  assert.equal(released.dispatched, true, JSON.stringify(released));
+  assert.equal(readAmaCloserDispatchRecord(root, identity).launchRequestId, 'lrq_synthetic-2');
+  await run(35);
+  assert.equal(state.launches, 2);
+  const ledger = readHammerRetryCapLedger(root, identity);
+  assert.equal(ledger.lifetimeAttemptCount, 2);
+  assert.equal(Object.values(ledger.dispatchCharges).some(charge => charge.companionWaitRefund), false);
+  if (wake === 'gitlink') {
+    endCurrent();
+    recordStop();
+    assert.equal((await run(45)).reason, 'waiting-on-companion');
+    assert.equal(state.launches, 2);
+  }
+});
 
 function recordControlledDeferral(root, launchRequestId, { reason = 'absolute-timeout', reasonDetail, overloadEvidence } = {}) {
   const env = { HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),

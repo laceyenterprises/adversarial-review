@@ -20,7 +20,7 @@ import { join } from 'node:path';
 
 import { writeFileAtomic } from '../atomic-write.mjs';
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
-import { registeredHammerStopOrigin } from './hammer-stop-origin.mjs';
+import { registeredHammerStopOrigin, UNREGISTERED_STOP_CODE } from './hammer-stop-origin.mjs';
 import { isHarnessFault, SOCKET_PATH_HARNESS_FAULT } from '../harness-fault.mjs';
 
 export const CLOSER_INCONCLUSIVE_RETRY_OWNER = 'watcher';
@@ -119,9 +119,11 @@ export function closerInconclusiveRetryPolicy(cfg = null) {
 
 // The first N-1 retries keep the next-pass cadence the HAMSELFERRORS-01
 // in-run correction already uses. From attempt N on, the delay doubles.
-export function closerInconclusiveRetryDelayMs(attempt, policy = CLOSER_INCONCLUSIVE_RETRY_DEFAULTS) {
-  if (attempt < policy.surfaceAfterAttempts) return 0;
-  return Math.min(policy.backoffMaxMs, policy.backoffBaseMs * 2 ** (attempt - policy.surfaceAfterAttempts));
+export function closerInconclusiveRetryDelayMs(attempt, policy = CLOSER_INCONCLUSIVE_RETRY_DEFAULTS, reason) {
+  // Unclassified infrastructure has no known short-lived recovery condition.
+  const firstPacedAttempt = reason === UNREGISTERED_STOP_CODE ? 1 : policy.surfaceAfterAttempts;
+  if (attempt < firstPacedAttempt) return 0;
+  return Math.min(policy.backoffMaxMs, policy.backoffBaseMs * 2 ** (attempt - firstPacedAttempt));
 }
 
 function safeSegment(value) {
@@ -183,7 +185,7 @@ export function recordCloserInconclusiveRetry(rootDir, identity, {
     return { recorded: false, reason: 'already-recorded', entry: prior };
   }
   const attempt = Number(prior?.attempt || 0) + 1;
-  const nextAttemptAt = new Date(Date.parse(now) + closerInconclusiveRetryDelayMs(attempt, policy)).toISOString();
+  const nextAttemptAt = new Date(Date.parse(now) + closerInconclusiveRetryDelayMs(attempt, policy, reason)).toISOString();
   const entry = {
     owner: CLOSER_INCONCLUSIVE_RETRY_OWNER, attempt, reason, lastAttemptAt: now, nextAttemptAt,
     // The owner must act again by this time; a retry is due, never a park.

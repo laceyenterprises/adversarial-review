@@ -34,7 +34,8 @@ import { fleetStopReason } from './fleet-stop.mjs';
 import { recordOperatorNoticeCloserOutcome } from './operator-decision-notice.mjs';
 import { buildPrimaryReversalReviewContext, checkPrimaryChange, fetchPrimaryChange } from './ama/primary-change.mjs';
 import { readPrimaryReversalReview } from './ama/primary-reversal-review.mjs';
-import { readHammerStopForHead, readHammerStopHoldForHead, isInfrastructureStop, canEnrichCiInfrastructureStop, isLegacyReviewHandoffStop } from './ama/hammer-stop-hold.mjs';
+import { readHammerStopForHead, readHammerStopHoldForHead, readPendingMissingCompanion,
+  isInfrastructureStop, canEnrichCiInfrastructureStop, isLegacyReviewHandoffStop } from './ama/hammer-stop-hold.mjs';
 import {
   evaluateHammerRetryCap, readHammerRetryCapLedger, rearmOperatorApprovedCloser, resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
@@ -81,7 +82,7 @@ import {
   sameFullReviewHead,
 } from './ama/daemon-merge.mjs';
 import * as amaDispatchCloser from './ama/dispatch-closer.mjs';
-import { companionOnlyStop } from './ama/companion-stop-wait.mjs';
+import { companionOnlyStop, WAITING_ON_COMPANION } from './ama/companion-stop-wait.mjs';
 import { deliverAlert } from './alert-delivery.mjs';
 import { isEligibleForAmaClosure, SETTLED_SUCCESS_VERDICTS } from './ama/eligibility.mjs';
 import { evaluateMergeEligibility } from './ama/merge-eligibility.mjs';
@@ -950,7 +951,7 @@ async function maybeDispatchAmaClosureForInner({
       observeWaitImpl: options.observeClosureWaitImpl || observeClosureWait }));
   } catch (error) { options.logger?.warn?.(`[watcher] snapshot-refresh loop observation failed: ${error.message}`); }
   const finalRoundObservable = finalRoundSink.value
-    && result?.reason !== 'hammer-stop-awaiting-companion'
+    && !['hammer-stop-awaiting-companion', WAITING_ON_COMPANION].includes(result?.reason)
     && !(result?.boundedWait && ['review', 'remediate', 'wait-for-CI'].includes(result.nextAction?.action))
     && !result?.daemonCleanMerge?.reason?.startsWith('fleet-stop-')
     && !(options.labelNames || []).some(label => OPERATOR_HOLD_LABELS.includes(label));
@@ -2012,14 +2013,19 @@ async function dispatchAmaClosureFor({
       logger, deliverAlertImpl, now: new Date(now()).toISOString() });
     if (wait.action === 'release') recordedStop = null;
   }
-  if (autonomousMergeExecutionEnabled && prMetadata.isOpen && (companionOnlyStop(recordedStop) || recordedStop?.baselineFailureBase)) {
+  if (autonomousMergeExecutionEnabled && prMetadata.isOpen && (companionOnlyStop(recordedStop)
+    || recordedStop?.baselineFailureBase
+    || (!recordedStop && readPendingMissingCompanion({ rootDir, repo: repoPath, prNumber })))) {
     const wait = await evaluateHammerStopHoldImpl({ rootDir, hqRoot: resolveHqRoot(env), repo: repoPath, prNumber,
       headSha: currentPrHeadSha, reviewedSha: reviewState.headSha, prMetadata,
       logger, deliverAlertImpl, now: new Date(now()).toISOString() });
     if (wait.action === 'hold') return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-      recoveryWait: true, reason: recordedStop.baselineFailureBase ? WAITING_ON_MAIN : 'hammer-stop-awaiting-companion', hammerStop: wait.hammerStop }, { amaEnabled: true });
+      recoveryWait: true,
+      reason: recordedStop?.baselineFailureBase ? WAITING_ON_MAIN
+        : wait.hammerStop?.status || 'hammer-stop-awaiting-companion',
+      hammerStop: wait.hammerStop }, { amaEnabled: true });
     if (wait.action === 'release') {
-      if (recordedStop.baselineFailureBase) mainWaitRelease = wait;
+      if (recordedStop?.baselineFailureBase) mainWaitRelease = wait;
       recordedStop = null;
     }
   }

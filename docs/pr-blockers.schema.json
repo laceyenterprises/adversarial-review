@@ -24,6 +24,19 @@
           "ageMs": { "type": ["number", "null"], "minimum": 0 },
           "eligible": { "type": "boolean" },
           "nextAction": { "type": "string" },
+          "companionWait": {
+            "description": "Dependency from the active closer hold. Null means the dependency has yet to be identified.",
+            "type": ["object", "null"],
+            "required": ["repo"],
+            "additionalProperties": false,
+            "properties": {
+              "repo": { "type": "string" },
+              "branch": { "type": "string" },
+              "prNumber": { "type": "integer", "minimum": 1 },
+              "submodulePath": { "type": "string" },
+              "baseGitlinkSha": { "type": "string" }
+            }
+          },
           "errors": { "type": "array", "items": { "type": "string" } },
           "review": {
             "type": "object",

@@ -2822,6 +2822,13 @@ caps. Closed-unmerged companions or a missing float after the 24-hour backstop
 plus one-hour margin escalate once, naming the dependency and automated owner.
 See the hold-store companion contract for fields, migration and offline fixtures.
 
+A `companion-submodule-pr-missing` world stop parks the open PR as
+`waiting-on-companion`, including after a superproject head change. The watcher
+releases the hold once it confirms that companion PR merged or that the
+matching base gitlink moved after its first verified observation. The
+successor enters ordinary closer admission with missing-companion launches
+still charged to the retry budgets.
+
 STOPHOLDINFRA-01 skips holds and hold pages for missing dispatch phase scripts
 and unrendered phase-script placeholders. Existing infrastructure holds release
 once with `infrastructure-stop`; packaging failures preserve unrelated

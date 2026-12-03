@@ -149,6 +149,20 @@ credited once per launch through the existing PR-scoped ledger lock. Mixed and
 genuine failures remain charged. The per-head dispatch bound subtracts these
 credits too; see [retry-cap accounting](hammer-retry-cap.md#companion-wait-credits-companionfloat-01).
 
+`companion-submodule-pr-missing` uses the same companion receipt with
+`status: waiting-on-companion` while pending and `recordedAt` from the audit.
+It carries the known repository, branch and optional PR number in
+`companionWait`. If a later branch lookup identifies one PR, the receipt
+retains its number. `companionWait.verifiedBaseGitlinkSha` anchors pointer
+comparisons at the watcher's first successful read of the matching submodule
+from the live superproject base. Existing holds without that field establish
+the anchor on their next successful read. A legacy gitlink release without a
+verified anchor is evaluated again.
+The open PR keeps the wait across head changes. A confirmed companion merge
+or a changed pointer releases the wait and records `companion-merged` or
+`companion-gitlink-changed` in `releasedBy`. The same stop's verified release
+is durable. Missing-companion launches retain their retry charges.
+
 ## Operator approval release (APPROVALREARM-01)
 
 Refusals may carry `awaitedInputs: [{ kind: "operator-label", label }]`.

@@ -617,6 +617,7 @@ export async function load(url, context, nextLoad) {
       format: 'module',
       shortCircuit: true,
       source: ${JSON.stringify(`
+        import { createGitHubPRSubjectAdapter as createRealAdapter } from '${subjectAdapterUrl}?actual';
         const REPO = 'laceyenterprises/adversarial-review';
         const subjectHeadOverrides = ${JSON.stringify(subjectHeads)};
         const subjectRevisionRefOverrides = ${JSON.stringify(subjectRevisionRefs)};
@@ -692,12 +693,22 @@ export async function load(url, context, nextLoad) {
         }
 
         export function createGitHubPRSubjectAdapter({ octokit, repos } = {}) {
+          const realAdapter = createRealAdapter({
+            octokit: { rest: { pulls: { get: async params => {
+              if (params.pull_number === 101 && globalThis.__watcherClaimLoopFreshMetadata) {
+                return globalThis.__watcherClaimLoopFreshMetadata();
+              }
+              return octokit.rest.pulls.get(params);
+            } } } },
+            repos, env: { AGENT_OS_GITHUB_ADAPTER_AUTO_DISCOVERY: 'false' },
+          });
           return {
             async discoverSubjects() {
               ${discoveryHookSource}
               return subjects.map((subject) => subject.ref);
             },
-            async fetchState(ref) {
+            async fetchState(ref, options) {
+              if (options?.fresh) return realAdapter.fetchState(ref, options);
               const subject = subjects.find((candidate) => candidate.ref.subjectExternalId === ref.subjectExternalId);
               if (!subject) throw new Error('unknown subject ' + ref.subjectExternalId);
               if (subject.missingDetail) {
@@ -4182,6 +4193,57 @@ fi
     assert.doesNotMatch(`${result.stdout || ''}${result.stderr || ''}`, /unexpected gh fixture call/);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
+
+for (const scenario of ['nonempty', 'unreadable', 'zero files', 'moved', 'terminal']) {
+  test(`empty CLI metadata response with ${scenario} authoritative PR state`, () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-empty-metadata-'));
+    try {
+      const head = 'b'.repeat(40), movedHead = 'c'.repeat(40);
+      const loaderPath = path.join(tmp, 'loader.mjs'), registerPath = path.join(tmp, 'register.mjs');
+      const runnerPath = path.join(tmp, 'runner.mjs');
+      writeFileSync(loaderPath, buildLoaderSource({ subjectHeads: { 101: head },
+        subject101Overrides: { state: 'open', changedFiles: 4 } }));
+      writeFileSync(registerPath, buildRegisterSource(loaderPath));
+      writeFileSync(runnerPath, buildRunnerSource({ freshHeads: { 101: head }, prePollSetup: `
+        let reads = 0;
+        globalThis.__watcherClaimLoopFreshMetadata = () => {
+          reads++;
+          ${scenario === 'unreadable' ? "if (reads === 1) throw new Error('synthetic PR detail outage');" : ''}
+          return { data: { number: 101, state: '${scenario === 'terminal' ? 'closed' : 'open'}',
+            draft: false, labels: [], changed_files: ${scenario === 'zero files' ? 0 : 4},
+            head: { sha: '${scenario === 'moved' ? movedHead : head}' } } };
+        };
+      `, afterFirstPoll: `
+        const spawnsForPR = () => globalThis.__watcherClaimLoopReviewerSpawns.filter(spawn => spawn.subjectContext?.prNumber === 101);
+        const cachedHead = () => db.prepare('SELECT head FROM nonempty_pr_heads WHERE pr_number=101').get()?.head;
+        assert.equal(reads, 1);
+        assert.equal(spawnsForPR().length, ${Number(scenario === 'nonempty')});
+        assert.equal(cachedHead(), ${scenario === 'nonempty' ? JSON.stringify(head) : 'undefined'});
+        ${scenario === 'unreadable' ? `
+          assert.ok(!claims.some(claim => claim.prNumber === 101));
+          assert.equal(db.prepare('SELECT review_attempts FROM reviewed_prs WHERE pr_number=101').get().review_attempts, 0);
+          await pollOnce(octokit, pollOptions);
+          assert.equal(reads, 2);
+          assert.equal(spawnsForPR().length, 1);
+          assert.equal(cachedHead(), '${head}');
+        ` : ''}
+        ${scenario === 'nonempty' || scenario === 'unreadable' ? `
+          assert.equal(spawnsForPR()[0].subjectContext.reviewerHeadSha, '${head}');
+        ` : 'assert.ok(!claims.some(claim => claim.prNumber === 101));'}
+      ` }));
+      const env = installGhFixture(tmp), ghPath = path.join(tmp, 'gh');
+      writeFileSync(ghPath, readFileSync(ghPath, 'utf8').replace('set -euo pipefail', `set -euo pipefail
+if [[ "\${1:-}" == api && "\${2:-}" == repos/laceyenterprises/adversarial-review/pulls/101 ]]; then exit 0; fi
+`));
+      const result = spawnSync(process.execPath, ['--no-warnings', '--import', pathToFileURL(registerPath).href, runnerPath],
+        { cwd: REPO_ROOT, encoding: 'utf8', env: fixtureEnv(env), timeout: 60000 });
+      const output = `${result.stdout || ''}${result.stderr || ''}`;
+      assert.equal(result.status, 0, output);
+      assert.match(output, /initial PR metadata returned empty stdout/);
+      assert.doesNotMatch(output, /unexpected gh fixture call: (?:api .*\/compare\/|pr (?:close|comment))/);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+}
 
 for (const phase of ['initial', 'compare', 'fresh', 'close']) {
   test(`empty PR ${phase} transport failure defers admission and retries next tick`, () => {

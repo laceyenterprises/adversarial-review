@@ -1672,6 +1672,12 @@ leaves the epoch in place. Verify the original epoch records
 `canonical-enqueue-fenced` before admitting any successor. The original
 launch family stays fenced and the epoch's spend history is retained.
 
+The committed-read adapter normalizes nonzero producer CLI returns and
+`SystemExit` failures to exit 75. It scans captured stderr for a safe refusal
+token, including after blank lines or warnings, and strips private suffixes.
+If no safe token is present, it reports
+`repair-fence-refused:scoped-committed-proof-unavailable`.
+
 <a id="retire-one-fenced-legacy-repair-reservation-lac-2297"></a>
 
 ### Retire one fenced legacy repair reservation

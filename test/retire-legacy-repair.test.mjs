@@ -163,6 +163,124 @@ test('scoped retirement refuses fresh, live, and competing custody', async t => 
   assert.equal(f.read(), before);
 });
 
+for (const selector of [scopedIdentity, scopedFinalFixIdentity]) {
+  test(`scoped ${selector.ownerKey.split('-')[0]} retirement requires a valid project and unchanged head`, async t => {
+    for (const project of [undefined, null, '', 'invalid project', 42]) {
+      const f = fixture(t, epoch => {
+        observeAbsence(epoch);
+        if (project === undefined) delete epoch.dispatchProjectRef;
+        else epoch.dispatchProjectRef = project;
+      }, selector);
+      const before = f.read();
+      await assert.rejects(f.inspect(), /reservation-mismatch/);
+      assert.throws(() => f.attempt(f.proof, 'unavailable'), /reservation-mismatch/);
+      assert.equal(f.read(), before);
+    }
+    const f = fixture(t, observeAbsence, selector);
+    const before = f.read();
+    assert.throws(() => f.attempt(f.proof, 'unavailable', args => {
+      args[args.indexOf('--current-head') + 1] = 'e'.repeat(40);
+      return args;
+    }), /required:.*same as base/);
+    assert.equal(f.read(), before);
+  });
+}
+
+test('scoped Python adapter wires committed reads and sanitizes producer returns and exits', () => {
+  const fixturePath = fileURLToPath(new URL('fixtures/legacy-repair-fence-reader.py', import.meta.url));
+  const script = `
+import json
+import runpy
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from types import ModuleType
+from unittest.mock import Mock, patch
+
+fixture = runpy.run_path(sys.argv[1])
+
+class ScopedReaderTest(fixture["FenceReaderFixture"]):
+    def setUp(self):
+        super().setUp()
+        self.producer = sys.modules["cwp_dispatch.cli_repair_enqueue_fence"]
+        package = ModuleType("cwp_dispatch")
+        package.cli_repair_enqueue_fence = self.producer
+        self.enterContext(patch.dict(sys.modules, {"cwp_dispatch": package}))
+        self.producer._scoped_ledger_absence = Mock()
+        self.argv = ["fixture/repo", "5", "b" * 40, "epoch", self.key,
+                     "b" * 40, "scoped-ledger-absence"]
+        self.expected = ["--repo", "fixture/repo", "--pr", "5",
+                         "--base-head", "b" * 40, "--epoch", "epoch",
+                         "--owner-key", self.key, "--current-head", "b" * 40,
+                         "--ledger-absence", "--read-committed"]
+
+    def invoke(self, result=0, diagnostic="", error=None):
+        def main(argv):
+            print(diagnostic, file=sys.stderr, end="")
+            if error is not None:
+                raise error
+            if result == 0:
+                print(json.dumps(self.receipt))
+            return result
+        self.producer.main = Mock(side_effect=main)
+        stdout, stderr = StringIO(), StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            status = self.reader.run(self.argv)
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def test_success_preserves_receipt_and_exact_read_only_arguments(self):
+        for key in ("in-place-repair-" + "a" * 64, "ffa-" + "d" * 64):
+            with self.subTest(key=key):
+                self.argv[4] = self.expected[9] = key
+                status, stdout, stderr = self.invoke()
+                self.assertEqual(status, 0)
+                self.assertEqual(json.loads(stdout), self.receipt)
+                self.assertEqual(stderr, "")
+                self.producer.main.assert_called_once_with(self.expected)
+
+    def test_nonzero_returns_and_exits_find_safe_reason_after_warnings(self):
+        for error in (None, SystemExit(2), SystemExit("private path /secret")):
+            for diagnostic in (
+                "committed-enqueue-fence-required\\n",
+                "\\n  RuntimeWarning: private connection details\\n"
+                "warning: private library details\\n"
+                "  committed-enqueue-fence-required: /private/handoff\\n",
+            ):
+                with self.subTest(error=error, diagnostic=diagnostic):
+                    self.assertEqual(self.invoke(75, diagnostic, error),
+                        (75, "", "repair-fence-refused:committed-enqueue-fence-required\\n"))
+
+    def test_no_safe_diagnostic_fails_closed_without_private_details(self):
+        for diagnostic in ("", "\\n", "usage: private argv\\nerror: unrecognized flag\\n",
+                           "postgresql://private@host/db\\n", "x" * 121):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertEqual(self.invoke(2, diagnostic, SystemExit(2)),
+                    (75, "", "repair-fence-refused:scoped-committed-proof-unavailable\\n"))
+
+    def test_successful_cli_exit_is_normalized(self):
+        for code in (None, 0):
+            self.assertEqual(self.invoke(error=SystemExit(code)), (0, "", ""))
+
+    def test_capability_and_checkout_guards_precede_producer(self):
+        self.producer.main = Mock()
+        self.producer._scoped_ledger_absence = None
+        with self.assertRaisesRegex(fixture["FenceRefused"], "scoped-fence-producer-unsupported"):
+            self.reader._read_scoped_proof(self.argv)
+        self.producer._scoped_ledger_absence = Mock()
+        self.producer._adversarial_review_root.return_value = Path("/foreign")
+        with self.assertRaisesRegex(fixture["FenceRefused"], "canonical-review-root-mismatch"):
+            self.reader._read_scoped_proof(self.argv)
+        self.producer.main.assert_not_called()
+
+unittest.main(argv=["scoped-reader"], verbosity=2)
+`;
+  const result = spawnSync('python3', ['-B', '-c', script, fixturePath],
+    { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+});
+
 test('same-head capability observes exact custody without writing and consumes a committed two-key receipt', async t => {
   const f = fixture(t, observeAbsence, sameHeadIdentity);
   f.proof.evidence.ownerState = 'absent-unfenced';

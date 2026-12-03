@@ -198,29 +198,35 @@ def _read_scoped_proof(argv):
         raise RepairFenceRefused("canonical-review-root-mismatch")
     diagnostic = io.StringIO()
     with redirect_stderr(diagnostic):
-        result = producer.main(
-            [
-                "--repo",
-                repo,
-                "--pr",
-                pr,
-                "--base-head",
-                base_head,
-                "--epoch",
-                epoch,
-                "--owner-key",
-                owner_key,
-                "--current-head",
-                current_head,
-                "--ledger-absence",
-                "--read-committed",
-            ]
-        )
+        try:
+            result = producer.main(
+                [
+                    "--repo",
+                    repo,
+                    "--pr",
+                    pr,
+                    "--base-head",
+                    base_head,
+                    "--epoch",
+                    epoch,
+                    "--owner-key",
+                    owner_key,
+                    "--current-head",
+                    current_head,
+                    "--ledger-absence",
+                    "--read-committed",
+                ]
+            )
+        except SystemExit as exc:
+            result = 0 if exc.code is None else exc.code
     if result != 0:
-        reason = diagnostic.getvalue().splitlines()
-        raise RepairFenceRefused(
-            reason[0] if reason else "scoped-committed-proof-unavailable"
-        )
+        for line in diagnostic.getvalue().splitlines():
+            reason = line.strip().partition(": ")[0]
+            if reason in {"usage", "error", "warning"}:
+                continue
+            if re.fullmatch(r"[a-z][a-z0-9-]{0,119}", reason):
+                raise RepairFenceRefused(reason)
+        raise RepairFenceRefused("scoped-committed-proof-unavailable")
     return 0
 
 

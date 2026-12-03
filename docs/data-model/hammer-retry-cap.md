@@ -1,11 +1,17 @@
 # Data Model - Hammer Retry Cap Ledger
 
-`repairEpochs` is an optional ordered array. Ordinary admissions are capped at
-two non-void entries per PR. A qualifying operator supersession may append a replacement
-for the pending epoch even at the cap. Both the superseded epoch and its successor
-count unless voided. A replacement beyond two counted entries observes the existing per-PR
-`repair-epoch-cap` SEV1 page with full history; successful delivery is deduplicated
-across heads and replacement chains, and replay retries failed delivery.
+`repairEpochs` is an optional ordered array. After two non-void entries,
+ordinary admission allows one epoch marked `capSuccessor` per `baseHead`
+and at most two counted cap successors per PR. A published head preserves
+successor spend. Proven never-started epochs are excluded from both bounds. A
+qualifying operator supersession may still replace a pending epoch through
+the existing custody fence. When a cap successor ends on its reservation head
+without publishing, the watcher records `ownerFailure` with the terminal launch
+and observes the existing `repair-epoch-cap` page on that retirement pass.
+`ownerFailurePagedAt` records successful alert handoff or durable enqueue.
+If handoff throws, review admission continues and a later observation can retry.
+PR-wide budget refusals and authorized above-cap replacements share the same
+head-scoped alert latch.
 Each reservation records `id`, dispatch idempotency `ownerKey`, `baseHead`,
 exhaustion `cause`, `reservedAt`, `priorSpend` (series/head/lifetime counters),
 `refundedSpend` and nullable `reviewHead`. It shares the existing retry-ledger
@@ -325,18 +331,23 @@ predicates remain authoritative. Label presence grants retry admission only;
 a worker/bot-applied label may spend it, while the merge gate still checks
 operator authority. A consumed receipt also identifies a fresh cap-alert episode. No config or label is added.
 
-## Companion wait credits (COMPANIONFLOAT-01)
+## Companion and target-branch wait credits
 
 `src/ama/companion-stop-wait.mjs` credits only exactly matched dispatch charges
 whose terminal audit names solely a companion dependency wait. Matching requires
 the launch ID, audit job key and target head. A genuine blocker for the same
 launch prevents credit. Unmatched legacy or unreadable accounting stays charged.
 Each `dispatchCharges[key]` may add `companionWaitRefund: { stopKey, refundedAt }`.
+Pure `waiting-on-main` audits use the same match and write
+`mainWaitRefund: { stopKey, refundedAt }` after fresh target-branch movement.
+At most two charges receive `mainWaitRefund` per PR head, across stop keys,
+review series and restarts. Later launches stay charged.
 Existing `refundedBudgets` tracks PR, current head/epoch and lifetime credits;
 series changes cannot credit unrelated counters. Refunded launches join
 `unexecutedLaunchRequestIds` to prevent sibling consumers crediting them again.
 Repeated polls leave counters unchanged. The dispatch-record retry bound
-subtracts companion credits for its head without resetting monotonic
+subtracts both kinds of credited head charges via `dependencyWaitRefundCount`
+without resetting monotonic
 `retryCount`. Ordinary caps still block genuine failures after float, and
 ordinary lease admission retains single-flight dispatch.
 

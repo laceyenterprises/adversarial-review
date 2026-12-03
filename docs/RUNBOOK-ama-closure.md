@@ -32,12 +32,23 @@ Hammer prefers the allowed paths and can make necessary repairs to other
 ordinary paths. It lists each additional path and its reason under
 **Follow-ups**. Workflow and CI gate changes require the operator.
 
-A pre-existing required-check failure that requires a separate base-branch repair
-belongs to the team that owns the failing code on the base branch. Hammer keeps
-the PR open and names the check run, affected paths, and base-branch repair in
-the no-merge status. The repository operator uses the existing closure-wait
-handoff to route the repair to that team. Closure recovery rechecks the PR after
-the base fix reaches the branch and exact-head checks pass.
+If all failed local mirror checks reproduce on the exact target branch commit,
+Hammer records `waiting-on-main` on the live PR head. The watcher probes the
+target branch every five minutes while parked, including after restart, and
+logs unavailable evidence. It pages once per head after 25 hours from the first
+observed wait, even if relaunches have recorded newer stops. The successor
+sweep can page at that deadline if the closure pass has stopped evaluating
+the persisted hold. An audit alone leaves the ordinary successor deadline in
+force. A fresh advance
+for the same open head records a release reused until another audit supersedes
+it. Closure then uses ordinary admission and credits at most two matching
+target-branch wait charges per head. Any proven target SHA advance qualifies,
+including changes unrelated to the failing checks. After two refunds, further
+base-branch churn spends ordinary closer attempts. PR-specific validation,
+conflict and executed CI failures re-enter ordinary closer admission after
+the durable five-minute backoff. Spent
+attempt budgets escalate when no repair owner has custody. Exact-head review,
+required CI and leases continue to govern closure.
 
 A custody scope refusal with a durable refusal receipt stops automatic redrive.
 The controller uses the registered world-fact outcome
@@ -1502,15 +1513,19 @@ procedure below, including `--ledger-absence` when original boot evidence is
 unavailable. A canonical absence read cannot stop an already delayed CWP
 submitter; operator supersession does not waive those fences.
 
-Ordinary admission remains capped at two counted entries. A terminal repair
-with explicit canonical proof of no lease, worker run or epoch publication
-is voided and remains visible in the audit history. A same-key dispatch on
-that base head can reserve a new epoch after the usual scoped preflight.
-Unknown start evidence keeps the terminal epoch charged. Operator replacements may
-append beyond that cap, but each such admission observes the existing
-`repair-epoch-cap` SEV1 page with the full ledger history. Its per-PR latch
-deduplicates successful delivery across heads and replacement chains. A failed
-delivery is retried on replay of the replacement reservation.
+After two counted repair epochs, ordinary admission allows one fresh worker
+per head and at most two across the PR. Publishing a new head preserves this
+spend. The watcher observes `repair-epoch-cap` when that worker ends without a
+replacement head, with the launch and terminal failure in the page. The repair
+CLI uses the same head-scoped latch when the PR-wide successor budget refuses
+a request or an authorized operator replaces an unresolved owner past the
+ordinary cap. A cap refusal takes precedence over a missing project when a
+fresh reservation has no capacity. Failed alert handoffs leave reconciliation
+and reservation results usable and can be retried. The outbox handles queued
+pages, including those waiting for routing.
+Canonical proof of no execution and no publication voids the charge, so the
+same key can reserve again after scoped preflight. Operator replacements still
+require the existing enqueue and custody evidence.
 
 The local helper currently receives operator intent through
 `HQ_REPAIR_REQUEST_KIND=operator-pr-update`. This is a trusted-caller hint,
@@ -1839,32 +1854,11 @@ history and preserve the reservation until an authoritative recovery path is
 available. The [fenced CWP retirement procedure](#retire-one-fenced-cwp-conflict-reservation) is limited to unscoped legacy
 CWP conflict reservations.
 
-When the caller has no alert routing, the helper writes
-`repair-cap notification queued (alert-routing-unconfigured)` to stderr and
-returns `notificationQueued: "pending-routing"` in JSON, keeping the per-PR
-closure-wait reservation. This is a durable handoff, not confirmation of delivery.
-The watcher resolves the recipient when it drains the shared outbox and owns
-any transport retries. Run the helper as the principal whose watcher drains
-`$HOME/.config/adversarial-review`, or set the same
-`ADVERSARIAL_ALERT_DELIVERY_ROOT` for both processes with appropriate filesystem
-ownership. A different UID's default root is not drained by that watcher.
-The draining watcher must have working routing; degraded
-`ADVERSARIAL_REVIEW_ALLOW_MISSING_ALERT_TO=1` operation can leave these pages
-pending indefinitely without spending attempts. On this response, Agent OS
-should verify the draining watcher/root and restore routing, then inspect sink
-health and the delivery receipt.
-
-Deploy the new watcher consumer and restart every watcher draining the affected
-root before running updated CLI producers. Older watchers quarantine
-`pending-routing` documents as invalid. Before rollback, use the new watcher
-with restored routing to drain all such documents, including inflight work,
-and verify delivery receipts; do not roll back while any remain.
-
-If the helper cannot reserve the notification, it returns the original
-reservation outcome with `notificationWarning: repair-cap-notification-failed`
-and writes `repair-cap notification failed (<code>)` to stderr. Agent OS keeps
-the reservation reply and can retry the ordinary request with the same owner
-key to reserve the page, or alert the operator directly.
+The watcher reserves and delivers the cap-successor alert after terminal
+reconciliation. A durable pending-routing enqueue keeps its head-scoped
+reservation in the existing outbox. A failed handoff is retried on a later
+watcher pass. Inspect outbox routing and delivery receipts in the watcher's
+configured alert root.
 
 For a new epoch, the helper requires a selector-bound canonical reply under the
 existing exact review-app project/repository grant before it writes the reservation.
@@ -1882,8 +1876,8 @@ means the read did not establish visibility. Check endpoint and producer
 availability and retry through native admission. The helper returns the app,
 project and repository in its refusal JSON, and HQ surfaces the reason and
 short diagnostic. These refusals create no epoch and spend no attempt.
-When the read-only ledger snapshot has no replay or pending epoch and remains
-below the cap, a missing project refuses before any closer alias settlement or
+When the read-only ledger snapshot has no replay or pending epoch, a missing
+project refuses before any closer alias settlement or
 owner read. Existing pending epochs still undergo ordinary owner observation;
 terminal closer aliases may settle before a later successor's missing-project
 or scope refusal. Such terminal-evidence settlement is independent of new
@@ -7074,27 +7068,21 @@ require repair.
 
 When a completed mirror battery on a clean committed candidate reports failed
 checks, the closer uses its remaining validation budget to replay those checks
-once in a private scratch checkout of the PR's merge base. A check qualifies as
-`baseline-red` when both runs have the same command exit sequence and complete
-failure output that matches after normalizing checkout and scratch roots and
-recognized TAP and pytest reporter durations. Setup and import faults cannot
-qualify. Checkout setup uses the remaining validation budget. The validator
-logs why a comparison was declined. The receipt records both exit sequences
-and the merge-base SHA. Revalidation clears the disclosure for the same head in
-the current run directory. The legacy closing comment uses exact merged-head
-audit evidence, which can include earlier attempts.
+once in a private scratch checkout of the exact target branch commit. A check
+qualifies as `baseline-red` when both runs have the same command exit sequence
+and complete failure output after normalizing checkout paths, scratch paths
+and recognized TAP and pytest durations. Setup and import faults cannot
+qualify. The receipt records both exit sequences and the target branch SHA.
+When all failures match, the controller stops with `waiting-on-main` before
+publication. Custody redrive records the same stop on the live PR head and
+retains the source bundle for the next eligible redrive. The watcher resumes
+ordinary admission on target branch movement.
 
-A passing base check, a timeout or unavailable comparison evidence preserves
-the candidate failure. The validator finalizes that failure receipt before
-replay. On replay timeout the remaining check processes are stopped within
-the controller group and the controller confirms drain. Unconfirmed cleanup
-still triggers controller teardown. Whole-battery runners
-without per-check evidence and queue-v2 lanes keep the candidate failure.
-When all failures are `baseline-red` and the battery is otherwise settled, the
-legacy closer can publish and continue to the exact-head required GitHub checks.
-The comparison creates no source custody. During an existing custody redrive,
-the same result can certify the restored candidate for source-fenced publication
-and its exact-head review handoff.
+A passing base check, an unmatched failure, a timeout or unavailable comparison
+evidence preserves the candidate failure. The validator finalizes the failure
+receipt before replay. On timeout the controller confirms process drain.
+Whole-battery runners without per-check evidence and queue-v2 lanes retain
+the candidate failure.
 
 Canonical absolute, idle, check and SIGALRM deadlines, mirror budget stops,
 unexpected kills, unconfirmed validation drain and the Telegram guard's

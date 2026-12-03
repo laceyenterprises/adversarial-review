@@ -90,16 +90,28 @@ export async function probeCompanionWait({ repo, prNumber, headSha, prMetadata, 
 }
 
 export function refundCompanionWaits(rootDir, identity, stop, now) {
+  return refundDependencyWaits(rootDir, identity, stop, now, 'companionOnly', 'companionWaitRefund');
+}
+
+const MAIN_WAIT_REFUNDS_PER_HEAD = 2;
+
+export function refundDependencyWaits(rootDir, identity, stop, now, evidence, receipt) {
   return updateHammerRetryCapLedger(rootDir, identity, ledger => {
     if (![ledger.attemptCount, ledger.targetAttemptCount, ledger.lifetimeAttemptCount]
       .every(value => Number.isSafeInteger(value) && value >= 0)) return false;
+    const charges = Object.values(ledger.dispatchCharges || {});
+    const mainWait = receipt === 'mainWaitRefund';
+    let remaining = mainWait ? MAIN_WAIT_REFUNDS_PER_HEAD - charges.filter(charge =>
+      charge.headSha === stop.headSha && charge.mainWaitRefund).length : Infinity;
     let changed = false;
     for (const item of stop.refundStops || []) {
-      if (!item.companionOnly || !item.launchRequestId) continue;
-      if (stop.refundStops.some(other => other.launchRequestId === item.launchRequestId && !other.companionOnly)) continue;
-      const charge = Object.values(ledger.dispatchCharges || {}).find(value => value.launchRequestId === item.launchRequestId
+      if (remaining <= 0) break;
+      if (!item[evidence] || !item.launchRequestId) continue;
+      if (mainWait && item.headSha !== stop.headSha) continue;
+      if (stop.refundStops.some(other => other.launchRequestId === item.launchRequestId && !other[evidence])) continue;
+      const charge = charges.find(value => value.launchRequestId === item.launchRequestId
         && value.headSha === item.headSha && value.jobKey === item.auditHead);
-      if (!charge || charge.companionWaitRefund) continue;
+      if (!charge || charge[receipt]) continue;
       const credited = charge.refundedBudgets || {};
       const budgets = { pr: !credited.pr && ledger.jobKey === charge.jobKey,
         head: !credited.head && ledger.targetRemediationSha === charge.headSha && ledger.targetChargeEpoch === charge.targetEpoch,
@@ -108,7 +120,8 @@ export function refundCompanionWaits(rootDir, identity, stop, now) {
       if (budgets.head) ledger.targetAttemptCount = Math.max(0, ledger.targetAttemptCount - 1);
       if (budgets.lifetime) ledger.lifetimeAttemptCount = Math.max(0, ledger.lifetimeAttemptCount - 1);
       creditHammerDispatchBudgets(ledger, item.launchRequestId, budgets);
-      charge.companionWaitRefund = { stopKey: item.stopKey, refundedAt: now };
+      charge[receipt] = { stopKey: item.stopKey, refundedAt: now };
+      remaining--;
       ledger.unexecutedLaunchRequestIds = [...new Set([...(ledger.unexecutedLaunchRequestIds || []), item.launchRequestId])];
       changed = true;
     }
@@ -120,10 +133,10 @@ export function refundCompanionWaits(rootDir, identity, stop, now) {
   });
 }
 
-export function companionWaitRefundCount(rootDir, identity, headSha) {
+export function dependencyWaitRefundCount(rootDir, identity, headSha) {
   const ledger = readHammerRetryCapLedger(rootDir, identity);
   return Object.values(ledger?.dispatchCharges || {}).filter(charge => charge.headSha === headSha
-    && charge.companionWaitRefund && charge.refundedBudgets?.head).length;
+    && (charge.companionWaitRefund || charge.mainWaitRefund) && charge.refundedBudgets?.head).length;
 }
 
 export async function evaluateCompanionWait({ rootDir, repo, prNumber, headSha, prMetadata, stop, prior,

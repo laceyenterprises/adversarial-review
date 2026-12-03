@@ -73,6 +73,7 @@ The close command's `close-result.json` `stage` is the phase; `status` is its ex
 | verify-head / merge | 21 | Run **Appendix D — Resolving merge conflicts**, starting with its lease-state query/release block. Repair, commit, then rerun the close command. |
 | merge | 21 (`needs-rebase-repair`) | The automatic replay is already stopped at conflict markers. Verify lease release, then use Appendix D `--continue` after staging a safe resolution. If you cannot resolve it safely, preserve the recorded continuation and end with `needs-rebase-repair`. |
 | publish | nonzero | Stop; preserve pushed-head provenance and the named failure. No merge or source re-review. |
+| local-validation | nonzero (`waiting-on-main`) | End the run with the recorded outcome. The watcher resumes closure after the tested target branch advances. |
 | local-validation | nonzero | Repair proven test failures. For `canonical-validation-deferred`, preserve logs and use the existing cleanup and handoff in Appendix G2. |
 | merge | 20 / 75 / other nonzero | Stop with the printed outcome. Preserve retryable deferrals such as `lane-busy`. Report a possibly accepted merge without a verified own-merge receipt for operator follow-up. |
 | other | nonzero | Stop with the printed reason; 75 is a retryable deferral. Release/audit via the stop conditions below. |

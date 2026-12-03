@@ -641,7 +641,10 @@ test('a committed fence retires exactly one legacy reservation and retains the c
   const reserve = ownerKey => reserveRepairEpoch({ ...identity, rootDir: f.root, headSha: identity.baseHead,
     ownerKey, cause: 'closure-retry-exhausted' });
   assert.equal(reserve(identity.ownerKey).reason, 'repair-worker-terminal');
-  assert.equal(reserve('different-owner').reason, 'repair-epoch-cap');
+  const successor = reserve('different-owner');
+  assert.equal(successor.epoch.capSuccessor, true);
+  bindRepairHead({ ...identity, rootDir: f.root, headSha: 'd'.repeat(40), epochId: successor.epoch.id });
+  assert.equal(reserve('another-owner').reason, 'repair-epoch-cap');
 });
 
 test('watcher observation changes do not change the reservation selected for retirement', t => {

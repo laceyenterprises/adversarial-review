@@ -1,5 +1,18 @@
 # Data Model - Hammer Stop Hold
 
+A `waiting-on-main` audit is the durable anchor for a reproduced failure on the
+exact branch commit. The matching hold stores `lastProbedAt` after a branch-ref
+read and throttles parked probes to five minutes, including across restarts.
+Unavailable evidence holds and is logged at probe time. The closure-wait store
+preserves `firstObservedAt` across stop keys on the same head and deduplicates
+escalation after 25 hours. The hold remembers successful handoff and retries
+failed handoffs at five-minute intervals. A different live base SHA for the same open PR head
+releases the hold. Watcher and closer reuse that persisted release until the
+audit changes. The [retry-cap ledger](hammer-retry-cap.md#companion-and-target-branch-wait-credits)
+limits matching target-branch wait credits to two per head. Additional base
+movement spends the ordinary budget, including movement unrelated to the
+failing checks.
+
 ## Conflict-primary handoff
 
 `conflict-primary-unproven` is handled before ordinary transient/conflict
@@ -193,6 +206,9 @@ One atomically rewritten JSON object per `(repo, PR)` lives at
 | `heads[sha].reasons` | optional string array | Sorted transient stop predicates, retained for recovery audit. |
 | `heads[sha].retryAfter` | optional ISO timestamp | Five minutes after first observation of a new transient stop; durable across restart. Upgrade release uses the upgrade observation time. |
 | `heads[sha].firstObservedAt` | ISO timestamp | First closer observation of this stop. |
+| `heads[sha].lastProbedAt` | optional ISO timestamp | Most recent target branch probe for this `waiting-on-main` stop. |
+| `heads[sha].lastAlertAttemptAt` | optional ISO timestamp | Most recent deadline alert observation for this `waiting-on-main` stop. |
+| `heads[sha].escalatedAt` | optional ISO timestamp | Successful head-scoped deadline alert handoff, including durable enqueue. Repeated `waiting-on-main` stops on this head reuse it. |
 | `heads[sha].inputs` | object | Baseline `{ headSha, baseSha, mergeability, checks, review }`; comparable terminal audit head/base/mergeability readings take precedence, with first-observation or prior-release inputs filling unrecorded dimensions. SHA fields are strings or null; mergeability is `MERGEABLE`, `CONFLICTING`, or null. `checks` is a sorted, pipe-joined string of lowercase check identities and normalized latest states. `review` is the canonical closer review evidence fingerprint described below, never reconstructed from an eligibility trace. |
 | `heads[sha].pagedAt` | ISO timestamp or null | Successful operator alert delivery. Carried forward for the same deterministic refusal, or subsequent legacy stops on the same head. |
 | `heads[sha].releasedAt` | optional ISO timestamp | First release observation (changed inputs, timed backoff or upgrade). A released stop remains released across ticks and restarts. |

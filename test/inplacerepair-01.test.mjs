@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
-import { reserveRepairEpoch, bindRepairHead, repairCause, pageRepairCap, REPAIR_READ_PREFLIGHT_REQUIRED,
+import { reserveRepairEpoch, bindRepairHead, repairCause, REPAIR_READ_PREFLIGHT_REQUIRED,
   pendingRepairEpoch, observeRepairOwner, reconcileRepairOwner, repairEpochForHead,
   REPAIR_OWNER_OBSERVE_MS, REPAIR_ABSENCE_ESCALATE_MS } from '../src/repair-epochs.mjs';
 import { admitExhaustedHeadVerdict, isExhaustedHeadVerdictRequested,
@@ -25,6 +25,8 @@ import { amaCloserDispatchFilePath } from '../src/ama/dispatch-record-read.mjs';
 import { tryAcquireCloserIntentLock } from '../src/ama/pre-receipt-intent.mjs';
 import { mockRepairDispatchScope } from './helpers/repair-dispatch-scope.mjs';
 import { withFixtureProcesses } from './helpers/repeated-fixture-process.mjs';
+import { observeClosureWait } from '../src/ama/closure-wait.mjs';
+import { deliverAlert, drainPendingAlerts } from '../src/alert-delivery.mjs';
 
 const repo = 'example/widgets', prNumber = 17;
 const old = 'a'.repeat(40), head = 'b'.repeat(40), later = 'c'.repeat(40);
@@ -398,24 +400,100 @@ for (const storedSha of [old, old.toUpperCase(), 'aA'.repeat(20)]) {
   });
 }
 
-test('cap pages once with full history across heads and never opens a PR', async t => {
+for (const mode of ['delivered', 'transport-failure', 'pending-routing']) test(`epoch cap pages after terminal failure (${mode})`, async t => {
   const f = fixture(t);
   const one = reserveRepairEpoch(f).epoch;
   bindRepairHead({ ...f, headSha: head, epochId: one.id });
   const two = reserveRepairEpoch({ ...f, headSha: head, ownerKey: 'second' }).epoch;
   bindRepairHead({ ...f, headSha: later, epochId: two.id });
-  const capped = reserveRepairEpoch({ ...f, headSha: later, ownerKey: 'third' });
-  assert.equal(capped.reason, 'repair-epoch-cap');
-  let pages = 0;
-  const { observeClosureWait } = await import('../src/ama/closure-wait.mjs');
-  const observeImpl = args => observeClosureWait({ ...args, pageImpl: async text => {
-    pages++;
-    assert.match(text, new RegExp(one.id));
-    assert.match(text, new RegExp(two.id));
-    return { ok: true };
-  } });
-  for (let n = 0; n < 3; n++) await pageRepairCap({ ...f, epochs: capped.epochs, observeImpl });
-  assert.equal(pages, 1);
+  const attempt = { ...f, headSha: later, ownerKey: 'third' };
+  assert.equal(reserveRepairEpoch({ ...attempt, requireReadPreflight: true }).reason, REPAIR_READ_PREFLIGHT_REQUIRED);
+  const { epoch } = reserveRepairEpoch(attempt);
+  assert.equal(epoch.capSuccessor, true);
+  assert.equal(reserveRepairEpoch(attempt).epoch.id, epoch.id);
+  assert.equal(reserveRepairEpoch({ ...attempt, ownerKey: 'duplicate' }).reason, 'repair-owned');
+  const start = Date.now();
+  const env = { ADVERSARIAL_ALERT_DELIVERY_ROOT: f.rootDir,
+    ADVERSARIAL_ALERT_DELIVERY_RETRY_DELAY_MS: '5000', AGENT_OS_ALERT_DELIVERY_SCRIPT: '',
+    AGENT_OS_GBI_ALERT_BUS_URL: 'http://127.0.0.1:18799/hooks/wake' };
+  const warnings = [];
+  if (mode === 'pending-routing') t.mock.method(console, 'warn', () => {});
+  let observations = 0, deliveries = 0, enqueue;
+  const stored = () => readHammerRetryCapLedger(f.rootDir, f).repairEpochs.find(entry => entry.id === epoch.id);
+  const observeWait = args => {
+    observations++;
+    return observeClosureWait({ ...args, env, pageImpl: async (text, options) => {
+      assert.match(text, /test_failure/);
+      assert.match(text, new RegExp(later));
+      assert.ok(stored().terminalAt, 'owner retirement is committed before transport');
+      if (mode === 'transport-failure' && observations === 1) {
+        throw Object.assign(new Error('synthetic EACCES'), { code: 'EACCES' });
+      }
+      deliveries++;
+      if (mode === 'pending-routing') {
+        enqueue = await deliverAlert(text, { ...options, now: new Date(args.now),
+          requestText: async () => assert.fail('routing is not configured') });
+        return enqueue;
+      }
+    } });
+  };
+  const reconcile = (state, delta) => reconcileRepairOwner({ ...attempt, now: start + delta,
+    includeReviewedHead: true, observeWait, logger: { warn: message => warnings.push(message) }, readImpl: async () => {
+      const read = launchRead(epoch, state);
+      if (state === 'failed') read.rows[0].failure_class = 'test_failure';
+      return read;
+    } });
+  await reconcile('running', 0);
+  assert.equal(observations, 0);
+  assert.equal((await reconcile('failed', 31_000)).id, two.id, 'review admission survives an alert failure');
+  assert.equal(observations, 1, 'the retirement pass observes the page');
+  if (mode === 'transport-failure') {
+    assert.equal(stored().ownerFailurePagedAt, undefined);
+    assert.deepEqual(warnings, [`[repair] cap successor alert failed for ${repo}#${prNumber}: synthetic EACCES`]);
+  }
+  await reconcile('failed', 62_000);
+  await reconcile('failed', 93_000);
+  assert.equal(deliveries, 1);
+  assert.equal(observations, mode === 'transport-failure' ? 2 : 1, 'the durable marker skips later observations');
+  assert.ok(stored().ownerFailurePagedAt);
+  if (mode === 'pending-routing') {
+    assert.equal(enqueue.reason, 'alert-routing-unconfigured');
+    const queuedAt = start + 31_000;
+    let posts = 0;
+    const drain = (route, elapsed = 0) => drainPendingAlerts({
+      env: { ...env, ...route }, now: new Date(queuedAt + elapsed),
+      requestText: async () => { if (++posts === 1) throw new Error('synthetic transport failure'); },
+      fsImpl: { existsSync: () => true, readFileSync: () => 'synthetic-token' },
+    });
+    const unrouted = await drain({});
+    assert.equal(unrouted.results[0].attemptCount, 0);
+    const route = { ALERT_TO: 'synthetic-daemon-recipient' };
+    const first = await drain(route);
+    assert.equal(first.results[0].id, enqueue.id);
+    assert.equal(first.results[0].attemptCount, 1);
+    assert.equal((await drain(route, 4_999)).results[0].reason, 'backoff-not-elapsed');
+    assert.equal((await drain(route, 5_000)).drained, 1);
+    assert.equal((await drain(route, 6_000)).drained, 0);
+    assert.equal(posts, 2);
+  }
+  assert.equal(reserveRepairEpoch({ ...attempt, ownerKey: 'duplicate' }).reason, 'repair-epoch-cap');
+  assert.equal(reserveRepairEpoch({ ...attempt, headSha: 'd'.repeat(40), ownerKey: 'new-head' }).epoch.capSuccessor, true);
+});
+
+test('published cap successors spend a shared PR budget across heads', t => {
+  const f = fixture(t);
+  let current = f.headSha;
+  for (const [index, next] of [head, later, 'd'.repeat(40), 'e'.repeat(40)].entries()) {
+    const reservation = reserveRepairEpoch({ ...f, headSha: current, ownerKey: `publisher-${index}` });
+    assert.equal(reservation.ok, true);
+    assert.equal(Boolean(reservation.epoch.capSuccessor), index >= 2);
+    assert.equal(bindRepairHead({ ...f, headSha: next, epochId: reservation.epoch.id }).reviewHead, next);
+    current = next;
+  }
+  const refused = { ...f, headSha: current, ownerKey: 'publisher-over-cap' };
+  assert.equal(reserveRepairEpoch({ ...refused, requireReadPreflight: true }).reason, 'repair-epoch-cap');
+  assert.equal(reserveRepairEpoch(refused).reason, 'repair-epoch-cap');
+  assert.equal(readHammerRetryCapLedger(f.rootDir, f).repairEpochs.length, 4);
 });
 
 test('only terminal launch and complete retry evidence permit a successor epoch', async t => {
@@ -497,7 +575,7 @@ for (const scenario of ['started', 'missing start evidence', 'ambiguous start ev
     assert.equal(replay.epoch.voidReason, undefined);
     const second = reserveRepairEpoch({ ...f, ownerKey: 'second-owner' }).epoch;
     await reconcileRepairOwner({ ...f, readImpl: async () => launchRead(second, 'failed') });
-    assert.equal(reserveRepairEpoch({ ...f, ownerKey: 'third-owner' }).reason, 'repair-epoch-cap');
+    assert.equal(reserveRepairEpoch({ ...f, ownerKey: 'third-owner' }).epoch.capSuccessor, true);
   });
 }
 

@@ -158,7 +158,7 @@ case "\${path##*/}" in
       assert-owner) log assert-owner ;;
       resolve-environment) [ -n "\${HAM_RUN_DIR:-}" ] || { log 'resolve-before-inputs'; exit 125; }; log resolve-environment ;;
       run) shift; ctl="$1"; shift; log "controller-run \${ctl##*/}"
-        if [[ "\${FIXTURE_BASELINE_MODE:-}" = fail || "\${FIXTURE_BASELINE_MODE:-}" = timeout || "\${FIXTURE_BASELINE_MODE:-}" = controller-timeout ]]; then
+        if [[ "\${FIXTURE_BASELINE_MODE:-}" = fail || "\${FIXTURE_BASELINE_MODE:-}" = custody-redrive || "\${FIXTURE_BASELINE_MODE:-}" = timeout || "\${FIXTURE_BASELINE_MODE:-}" = controller-timeout ]]; then
           exec ${shellQuote(process.execPath)} --input-type=module -e ${shellQuote(`
             import { pathToFileURL } from 'node:url';
             const [root, script, ...args] = process.argv.slice(1);
@@ -189,6 +189,9 @@ case "\${path##*/}" in
         fi
         exec /bin/bash -c 'IFS= read -r ready || true; source "$@"' hammer-controller "$ctl" "$@" < /dev/null ;;
     esac ;;
+  hammer-custody-redrive.mjs)
+    log "custody-redrive $*"
+    if [ "$1" = prepare ]; then cat "$FIXTURE_CUSTODY_PREPARE"; else exit 125; fi ;;
   hammer-validate.mjs)
     if [ "$1" = --check-custody ] && [ "\${FIXTURE_CUSTODY_HOLD:-0}" -eq 1 ]; then exit 75; fi
     if [ "$1" = --check-custody ] && [ -n "\${FIXTURE_TIMEOUT_ONCE:-}" ]; then exit 0; fi
@@ -373,7 +376,7 @@ return 0
     HQ_LAUNCH_REQUEST_ID: 'lrq_fixture', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   };
   const events = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
-  const close = (extra = {}) => runDetached(join(root, 'bin/hammer-close.sh'), [join(run, 'close-plan.json')],
+  const close = (extra = {}, planName = 'close-plan.json') => runDetached(join(root, 'bin/hammer-close.sh'), [join(run, planName)],
     { ...env, ...extra }, checkout).then(result => ({ ...result,
     closeResult: existsSync(join(run, 'close-result.json')) ? JSON.parse(readFileSync(join(run, 'close-result.json'), 'utf8')) : null }));
   return { dir, run, checkout, shas, env, events, close, plan, bin,
@@ -837,15 +840,15 @@ function conflictRebaseFixture(t, { declared = true, queue = false } = {}) {
   writeFileSync(config, declared
     ? 'version: 1\nroles:\n  adversarial:\n    reviewer:\n      load_aware:\n        enabled: false\n    merge_authority:\n      required_check_contexts: [unit]\n'
     : 'version: 1\n');
-  const close = (extra = {}) => f.close({ FIXTURE_REBASE_REMOTE: remote, AGENT_OS_CONFIG_PATH: config,
-    FIXTURE_DECLARED_CI: String(declared), ...extra });
+  const close = (extra = {}, planName) => f.close({ FIXTURE_REBASE_REMOTE: remote, AGENT_OS_CONFIG_PATH: config,
+    FIXTURE_DECLARED_CI: String(declared), ...extra }, planName);
   return { ...f, close, head, remoteHead: () => git(`--git-dir=${remote}`, 'rev-parse', 'refs/heads/feature'),
     timeout: join(f.dir, 'timed-out') };
 }
 
-for (const mode of ['fail', 'pass', 'timeout', 'volatile-output', 'partial', 'different-exit', 'different-output', 'missing-dependency',
+for (const mode of ['fail', 'custody-redrive', 'pass', 'timeout', 'volatile-output', 'partial', 'different-exit', 'different-output', 'missing-dependency',
   'different-phase', 'unavailable', 'controller-timeout', 'queue-v2']) {
-  test(`a failing mirror check with merge-base result ${mode} reaches only the appropriate close phase`, async t => {
+  test(`a failing mirror check with exact target-base result ${mode} reaches only the appropriate close phase`, async t => {
     const f = conflictRebaseFixture(t, { queue: mode === 'queue-v2' });
     const trace = join(f.dir, 'check-trace');
     const git = (...args) => execFileSync('git', args, {
@@ -895,7 +898,6 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
 `);
     git('add', 'scripts/ci-mirror/run-ci-mirror.py', 'check.py', '.gitignore');
     git('commit', '-qm', 'Synthetic mirror on the base');
-    const mergeBase = git('rev-parse', 'HEAD');
     git('checkout', '-q', '--detach', f.head);
     git('rebase', 'upstream');
     if (mode === 'unavailable') {
@@ -906,11 +908,10 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
     git('add', 'candidate', 'scripts/ci-mirror/run-ci-mirror.py');
     git('commit', '-qm', 'Synthetic candidate selection');
     const candidate = git('rev-parse', 'HEAD');
-    // Use a target tip beyond the merge base. Running its tree would give a
-    // different result and leave a different trace.
+    // Use a target tip beyond the fork point and require its exact SHA in the receipt.
     git('checkout', '-q', 'upstream');
-    writeFileSync(join(f.checkout, 'candidate'), 'synthetic upstream-only marker\n');
-    git('add', 'candidate');
+    writeFileSync(join(f.checkout, 'upstream-only'), 'synthetic upstream-only marker\n');
+    git('add', 'upstream-only');
     git('commit', '-qm', 'Synthetic target tip advancement');
     const target = git('rev-parse', 'HEAD');
     git('checkout', '-q', '--detach', candidate);
@@ -919,27 +920,36 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
     if (mode === 'pass') writeFileSync(disclosure, JSON.stringify({ head: candidate, checks: [{ name: 'stale' }] }));
     writeFileSync(join(f.run, 'conflict-repair-publish.env'),
       `source=${f.shas.head}\nhead=${candidate}\nbranch=feature\nbase=${target}\n`);
+    const custody = mode === 'custody-redrive';
+    const prepare = join(f.run, 'custody-redrive.json');
+    if (custody) writeFileSync(prepare, JSON.stringify({ head: candidate, baseHead: target,
+      branch: 'feature', previousHead: f.shas.head }));
     const result = await f.close({ PATH: `${f.bin}:${process.env.PATH}`, FIXTURE_REAL_VALIDATE: '1',
       HAM_LOCAL_VALIDATION_CI_DEDUP: '0', FIXTURE_BASELINE_TRACE: trace, FIXTURE_BASELINE_MODE: mode,
-      FIXTURE_GREEN_HEAD: f.shas.head });
-    const continued = ['fail', 'volatile-output'].includes(mode);
-    assert.equal(result.status, continued ? 75 : 42, `${result.stderr}\n${result.stdout}`);
-    assert.equal(result.closeResult.outcome, continued ? 'required-checks-pending' : 'targeted-validation-failed');
-    assert.equal(f.remoteHead(), continued ? candidate : f.shas.head);
+      FIXTURE_GREEN_HEAD: f.shas.head, FIXTURE_CUSTODY_PREPARE: prepare, ...(custody && { HQ_ROOT: f.dir }) },
+    custody ? 'custody-redrive.json' : undefined);
+    const parked = ['fail', 'volatile-output', 'custody-redrive'].includes(mode);
+    assert.equal(result.status, 42, `${result.stderr}\n${result.stdout}`);
+    assert.equal(result.closeResult.outcome, parked ? 'waiting-on-main' : 'targeted-validation-failed');
+    assert.equal(f.remoteHead(), f.shas.head);
     const [receipt] = result.closeResult.localValidation;
     assert.equal(receipt.head, candidate);
-    assert.equal(receipt.status, continued ? 0 : 42);
-    const matched = continued || mode === 'partial';
+    assert.equal(receipt.status, 42);
+    const matched = parked || mode === 'partial';
     assert.deepEqual(receipt.checks.map(check => check.result),
       ['pass', matched ? 'baseline-red' : 'fail', ...(mode === 'partial' ? ['fail'] : [])]);
-    if (continued) {
-      assert.equal(receipt.localFailureObserved, false);
-      assert.deepEqual(receipt.checks[1].candidate, { result: 'fail', exitStatuses: [1] });
-      assert.deepEqual(receipt.checks[1].base, { head: mergeBase, result: 'fail', exitStatuses: [1] });
-      const disclosed = JSON.parse(readFileSync(disclosure));
-      assert.equal(disclosed.head, candidate);
-      assert.equal(disclosed.checks[0].name, 'regression');
-    } else assert.equal(existsSync(disclosure), false);
+    if (parked) {
+      assert.equal(receipt.baseSha, target);
+      assert.equal(result.closeResult.postRemediationSha, f.shas.head);
+      assert.deepEqual(receipt.checks[1].base, { head: target, result: 'fail', exitStatuses: [1] });
+    }
+    if (custody) {
+      assert.deepEqual(f.events().filter(event => event.startsWith('custody-redrive ')), ['custody-redrive prepare']);
+      const audit = readAmaAuditEntry(f.dir, f.auditIdentity.repo, f.auditIdentity.prNumber, f.shas.head);
+      assert.equal(audit.attempts.at(-1).reason, 'waiting-on-main');
+      assert.equal(audit.attempts.at(-1).baselineFailureBase, target);
+    }
+    assert.equal(existsSync(disclosure), false);
     if (mode === 'controller-timeout' || mode === 'timeout') {
       const reason = mode === 'timeout' ? 'child-check-timeout' : 'absolute-timeout';
       assert.match(result.stderr, new RegExp(`${reason} .*cleanup=finished status=124`));
@@ -952,7 +962,7 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
       ...(['unavailable', 'different-phase', 'queue-v2'].includes(mode) ? [] : ['base regression']),
       ...(['timeout', 'controller-timeout'].includes(mode) ? ['base descendant'] : []),
       ...(mode === 'partial' ? ['base extra-failure'] : [])]);
-    assert.equal(f.events().includes(`required-ci head=${candidate}`), continued);
+    assert.ok(!f.events().includes(`required-ci head=${candidate}`));
     assert.ok(!f.events().some(event => event.startsWith('gh pr merge')));
     assert.equal(existsSync(join(f.run, `validation-deferred-${candidate}.json`)), false);
     assert.equal(git('status', '--porcelain'), '');

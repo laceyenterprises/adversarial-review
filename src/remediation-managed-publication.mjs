@@ -1,0 +1,61 @@
+import { readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
+
+const PIN_ENV = 'ADV_REMEDIATION_EXPECTED_CANDIDATE';
+export const MANAGED_PUBLICATION_PIN_CONTRACT = 'remediation-candidate-pin-v1';
+export const PUBLICATION_HEAD_MOVED = 'remediation-publication-head-moved';
+
+export function assertManagedPublicationCandidate(candidate, env) {
+  if (Object.hasOwn(env, PIN_ENV) && env[PIN_ENV] !== candidate) {
+    throw Object.assign(new Error('Remediation head moved before the managed publisher pinned it.'),
+      { code: PUBLICATION_HEAD_MOVED });
+  }
+}
+
+function bindingFile(directory, name) {
+  try { return JSON.parse(readFileSync(join(directory, name), 'utf8')); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+export async function managedPublicationPin({ workspaceDir, repo, prNumber, branch, expectedRemoteSha,
+  candidate, command, env, execFileImpl }) {
+  const refusal = message => Object.assign(new Error(message), { code: 'remediation-publication-unproven' });
+  const workspace = realpathSync(workspaceDir, { throwIfNoEntry: false }) ?? resolve(workspaceDir);
+  const slot = dirname(workspace);
+  const manifest = bindingFile(slot, 'workspace.json');
+  if (!manifest && env.HQ_LAUNCH_REQUEST_ID && env.HQ_WORKER_ID === basename(slot)) {
+    throw refusal('The managed remediation workspace manifest is unavailable.');
+  }
+  if (manifest?.taskKind !== 'coding' || manifest.expectedCompletionShape !== 'branch-push'
+    || !manifest.prNumber) return null;
+  const launch = bindingFile(slot, 'launch-provenance.json');
+  if (!launch || launch.operatorRescueRepair === true || !env.HQ_LAUNCH_REQUEST_ID
+    || env.HQ_LAUNCH_REQUEST_ID !== manifest.launchRequestId
+    || env.HQ_LAUNCH_REQUEST_ID !== launch.launchRequestId
+    || env.HQ_WORKER_ID !== basename(slot) || manifest.workerId !== env.HQ_WORKER_ID
+    || resolve(manifest.worktreePath || '.') !== workspace
+    || launch.repo !== manifest.repo || launch.prRepoFullName?.toLowerCase() !== repo.toLowerCase()
+    || Number(prNumber) !== manifest.prNumber || manifest.prNumber !== launch.prNumber
+    || branch !== manifest.branch || branch !== launch.intendedBranch
+    || expectedRemoteSha !== launch.prHeadSha) {
+    throw refusal('Managed remediation requires the original launch repository, PR branch and exact launch lease.');
+  }
+  // managed_push resolves this companion from the same runtime as git-safe.
+  // An older companion ignores the pin, so prove support before submitting HEAD.
+  try {
+    const wrapper = realpathSync(command);
+    const runtime = resolve(dirname(wrapper), '../../..');
+    if (wrapper !== join(runtime, 'modules/worker-pool/bin/git-safe')) throw new Error('unrecognized wrapper');
+    const companion = join(runtime, 'tools/adversarial-review/bin/remediation-scope-check.mjs');
+    const { stdout } = await execFileImpl('node', [companion, '--publication-pin-contract'],
+      { cwd: workspace, env, timeout: loadAwareTimeoutMs(15_000), maxBuffer: 1024 * 1024 });
+    if (stdout.trim() !== MANAGED_PUBLICATION_PIN_CONTRACT) throw new Error('unsupported companion');
+  } catch {
+    throw refusal('Managed remediation requires the deployed candidate-pin scope companion and git-safe.');
+  }
+  return { [PIN_ENV]: candidate };
+}

@@ -479,7 +479,14 @@ The guarded worker publisher (`bin/remediation-publish.mjs`) retries transient
 base-fetch failures up to three attempts with 250/750 ms backoff, retaining the
 worker's credentials. It uses executable `git-safe` from `PATH` when present,
 otherwise `git`; `--push-command` overrides that selection without fallback on
-failure. A successful push clears the supplied `--failure-path` sidecar before
+failure. A managed HQ PR update requires the provisioned `git-safe` and submits
+`origin HEAD:refs/heads/<branch>` with the exact launch lease. Its deployed
+scope companion compares the SHA pinned by `git-safe` with the candidate
+already inspected by the guarded publisher. A missing pin-capable companion,
+an incompatible launch, or a different candidate refuses the update. The
+wrapper still controls PR lifecycle, scope, credentials and connected hooks.
+Standalone publication continues to pass the inspected object ID.
+A successful push clears the supplied `--failure-path` sidecar before
 reporting success. Missing sidecars are harmless; other cleanup failures are
 reported rather than leaving a prior refusal silently authoritative.
 
@@ -1022,16 +1029,35 @@ the guarded publisher. See the [failure evidence contract](data-model/follow-up-
 
 For recovery, the recorded owner confirms the worker exited and checks for
 another active PR owner or an operator stop. Verify the GitHub route, the open PR's exact
-recorded lease, and the retained checkout or bundle at the full recorded commit. Run
-`bin/remediation-publish.mjs` with that job's repository, PR, base, original
-reviewed head, worker class and reviewer model. Include the job's declared
-`--reviewer-role` when recorded. An explicit unknown role requires owner
-inspection. Also pass
-`--expected-candidate <localCommit>` and `--expected-remote-sha <expectedRemoteSha>`.
-An unavailable broker leaves the handoff held. A stale head or unavailable
-source requires owner inspection before publication. The held job starts no
-worker or re-review. Verify actual publication and later follow-up completion
-independently.
+recorded lease, and the retained checkout or verified bundle at the full recorded
+commit. For a managed PR update, confirm the owner-authorized publication context
+still binds that repository, PR number, branch and exact lease. Verify the scope
+companion in the Agent OS runtime used by `git-safe` with
+`node tools/adversarial-review/bin/remediation-scope-check.mjs --publication-pin-contract`
+from that runtime's root. It must print `remediation-candidate-pin-v1`.
+The source publisher and companion ship in the same adversarial-review update.
+Agent OS must deploy that submodule revision before retained managed publication.
+
+From the authorized, clean workspace with `HEAD` equal to the retained candidate,
+invoke the deployed publisher using the original record's values:
+
+```bash
+node "$publisher" --repo "$repo" --pr "$pr" --branch "$branch" \
+  --base-branch "$base" --previous-head "$reviewed_sha" \
+  --expected-remote-sha "$lease_sha" --expected-candidate "$candidate_sha" \
+  --job-id "$job_id" --worker-class "$worker_class" --reviewer-model "$reviewer_model"
+```
+
+Append `--reviewer-role` and `--requires-workflow-push` when declared in the
+record. An unknown role, unavailable broker, missing source, conflicting
+owner or moved ref leaves recovery held. Verify both the exact source branch
+and the open PR head at the candidate. For managed completion, use the existing
+owner-authorized `hq branch-push complete --reason 'retained remediation publication'`
+path and verify the produced attestation for that SHA. Preserve the original
+retention record until publication and follow-up completion are independently
+verified. For public-hygiene workspaces, retain worker provenance in the launch
+and attestation records. A candidate that fails public hygiene or a downstream
+provenance gate requires separate owner review.
 
 ## Auth-context troubleshooting
 

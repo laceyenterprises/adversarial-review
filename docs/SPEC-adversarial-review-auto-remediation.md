@@ -43,8 +43,12 @@ For home-owner repositories the publisher uses the worker's credentials.
 For alternate owners, the base fetch uses the recorded `reviewerRole` through
 the owner-pinned reviewer App. Publication uses the remediation harness's
 separate declared owner capability. The publisher selects executable `git-safe`
-from `PATH` when available, otherwise `git`; `--push-command` explicitly selects
-the push executable. A selected executable's failure never triggers a fallback.
+from `PATH` when available, otherwise `git` for standalone publication.
+`--push-command` explicitly selects the push executable. A selected executable's
+failure never triggers a fallback. A managed HQ PR update uses the launch-bound
+`origin` and branch with the exact launch lease. Its installed scope companion
+verifies that the managed wrapper pinned the same SHA as the guarded checks.
+Managed authorization and pre-push hooks run through the existing wrapper.
 It refuses an empty base-to-candidate or merge-base diff, and restoration of
 every originally changed path even if unrelated new files keep the diff
 nonempty. The original reviewed head defines those paths across rebases and

@@ -17,6 +17,7 @@ import { credentialBrokerReady, credentialRefreshUnavailable, credentialRefreshN
   CREDENTIAL_REFRESH_UNAVAILABLE } from './remediation-credential-broker.mjs';
 import { OWNER_AUTH_HOLD, ownerAuthHold, remediationOwner, selectRemediationReadRoute, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
 import { publicationPushDiagnostic } from './remediation-publication-diagnostics.mjs';
+import { managedPublicationPin, PUBLICATION_HEAD_MOVED } from './remediation-managed-publication.mjs';
 
 const SHA = /^[a-f0-9]{40}$/i;
 const FAST_MIRROR_BUDGET_SECONDS = 45;
@@ -44,7 +45,7 @@ const REFUSAL_FINDINGS = new Map([
   ['remediation-empties-pr-diff', 'The guarded publisher refused to empty the PR diff or restore every originally changed file to base.'],
   ['public-identity-refused', 'The guarded publisher found an outgoing commit without configured bot attribution.'],
   [REMEDIATION_SCOPE_EXCEEDED, 'The guarded publisher refused edits outside the remediation scope.'],
-  ['remediation-publication-head-moved', 'The local head moved during guarded publication validation.'],
+  [PUBLICATION_HEAD_MOVED, 'The local head moved during guarded publication validation.'],
 ]);
 
 export function publicationBlocker({ code, localCommit, expectedRemoteSha }) {
@@ -202,9 +203,9 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const outgoingWorkflowPaths = routed ? await git(['log', '--format=', '--name-only', '--no-renames', '-z',
     `${expectedRemoteSha}..${candidate}`, '--', '.github/workflows/']) : '';
   await checkRemediationPublication({ workspaceDir, candidate, paths: changedPaths, git, execFileImpl, env });
-  if (await git(['rev-parse', 'HEAD']) !== candidate) {
-    throw Object.assign(new Error('Remediation head moved during publication validation.'), { code: 'remediation-publication-head-moved' });
-  }
+  const headMoved = () => Object.assign(new Error('Remediation head moved during publication validation.'),
+    { code: PUBLICATION_HEAD_MOVED });
+  if (await git(['rev-parse', 'HEAD']) !== candidate) throw headMoved();
   // Pin the inspected commit as well as the expected old remote head. Neither
   // a concurrent local checkout nor a competing branch push can swap the result.
   const credentialUnavailable = () => Object.assign(
@@ -213,6 +214,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const unconfirmedPush = (message, cause) => Object.assign(new Error(message, { cause }),
     { code: 'remediation-publication-unproven' });
   const command = pushCommand ?? defaultPushCommand(env);
+  const managedPin = await managedPublicationPin({ workspaceDir, repo, prNumber, branch, expectedRemoteSha,
+    candidate, command, env, execFileImpl });
   const resolvePushRoute = () => selectPushRoute({ repo, workerClass, env, execFileImpl, tokens: ownerTokens,
     requiresWorkflowPush: Boolean(requiresWorkflowPush || outgoingWorkflowPaths.trim()
       || changedPaths.some(path => /^\.github\/workflows\//i.test(path))) });
@@ -223,12 +226,20 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const attemptPush = () => {
     const push = async () => {
       const activeEnv = pushRoute?.gitEnv ?? env;
+      if (managedPin && pushRoute) {
+        const { stdout } = await execFileImpl('git', ['-C', workspaceDir, 'remote', 'get-url', '--push', '--all', 'origin'],
+          { env: activeEnv, timeout: loadAwareTimeoutMs(15_000), maxBuffer: 1024 * 1024 });
+        if (stdout.trim() !== pushRoute.url) {
+          throw ownerAuthHold(repo, pushRoute.capability, 'registered origin does not use the selected owner push route');
+        }
+      }
       try {
-        await execFileImpl(command, ['-C', workspaceDir, 'push',
-          `--force-with-lease=${remoteRef}:${expectedRemoteSha}`, pushRoute?.url ?? 'origin', `${candidate}:${remoteRef}`],
+        await execFileImpl(command, [...(managedPin ? ['--no-replace-objects'] : []), '-C', workspaceDir, 'push',
+          `--force-with-lease=${remoteRef}:${expectedRemoteSha}`, managedPin ? 'origin' : pushRoute?.url ?? 'origin',
+          `${managedPin ? 'HEAD' : candidate}:${remoteRef}`],
         {
           // Scoped owner routes already carry an installation credential and own its refresh.
-          env: { ...activeEnv, ...(pushRoute && { HQ_ENTITLEMENT_GH_TOKEN_REFRESH_COMMAND: '' }),
+          env: { ...activeEnv, ...managedPin, ...(pushRoute && { HQ_ENTITLEMENT_GH_TOKEN_REFRESH_COMMAND: '' }),
             PPH_SKIP: '0', PPH_WORKER_FAST_ONLY: '1', PPH_STRICT: '1',
             PPH_TOTAL_BUDGET_SECONDS: String(FAST_MIRROR_BUDGET_SECONDS) },
           timeout: pushTimeoutMs ?? loadAwareTimeoutMs(120_000) + FAST_MIRROR_BUDGET_SECONDS * 1000,
@@ -236,6 +247,12 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
         });
       } catch (error) {
         pushError = error;
+        if (managedPin && !error.killed && !error.signal && !error.abandoned
+          && (/^(?:remediation-publication-head-moved:|\[git-safe\] local head moved before guarded push\.|\[git-safe\] worker publication refused: PR-update candidate or destination changed during transport retry$)/mu.test(error.stderr || '')
+            || (/\[git-safe\] invalid pinned branch publication plan\./u.test(error.stderr || '')
+              && await git(['rev-parse', 'HEAD']).catch(() => candidate) !== candidate))) {
+          throw headMoved();
+        }
         if (error.killed || error.signal || error.abandoned) {
           diagnostic = publicationPushDiagnostic({ exitCode: error.exitCode }, { credentialRetried });
           const reason = error.runnerKillReason ?? (error.signal ? `received ${error.signal}` : 'output was incomplete');
@@ -265,12 +282,16 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
     pushRoute = nextRoute;
     return true;
   };
-  const pushStaleLease = () => /\[rejected\][^\n]*\(stale info\)/iu.test(String(pushError?.stderr || ''));
+  const pushStaleLease = () => /\[rejected\][^\n]*\(stale info\)/iu.test(pushError?.stderr || '')
+    || String(pushError?.stdout || '').split(/\r?\n/u)
+      .includes(`!\t${candidate}:${remoteRef}\t[rejected] (stale info)`)
+    || (managedPin && /^(?:\[git-safe\] PR [\w.-]+\/[\w.-]+#\d+ head changed; refresh ownership|\[git-safe\] guarded push preflight refused\.)/mu
+      .test(pushError?.stderr || ''));
 
   try {
     try { await attemptPush(); }
     catch (error) {
-      const cannotRetry = error.budgetDeferred || error.code === 'remediation-publication-unproven'
+      const cannotRetry = error.budgetDeferred || error.code === 'remediation-publication-unproven' || error.code === PUBLICATION_HEAD_MOVED
         || pushStaleLease()
         || credentialRefreshUnavailable(error) || credentialRefreshNeedsBrokerEvidence(error)
         || diagnostic?.authRefusal !== 'authentication' || diagnostic.credentialRetried;

@@ -1,0 +1,37 @@
+# Guarded managed remediation publication
+
+## Summary
+
+Native PR-update launches submit the existing `origin HEAD:<branch-ref>`
+command and exact launch lease to `git-safe`. The managed scope companion
+checks the resolved candidate against the guarded publisher's inspected SHA
+before the wrapper can hand off a pinned write to Git. Exact branch readback
+is still required. Ref movement and stable authorization refusals produce
+separate diagnostics and retain the candidate.
+
+HQ's public-hygiene provisioner intentionally omits the managed `commit-msg`
+trailer hook and preserves any foreign hook. The remediation prompt now
+reflects that policy. The launch and produced attestation supply host-side
+provenance. Existing source-preservation predicates still govern primary-line
+reversals that require trailers.
+
+## Interface changes
+
+The guarded publisher checks `--publication-pin-contract` against the managed
+companion's deployed entry point before submitting a native update. Both
+pieces ship together. The Agent OS deployment must carry the matching
+adversarial-review submodule revision and the managed PR-update adapter.
+The [owner recovery procedure](../follow-up-runbook.md#alternate-owner-follow-up-git)
+uses the recorded candidate, reviewed head and lease, and verifies branch and
+PR head independently.
+
+## Verification
+
+`npm test -- test/remlabel-publication.test.mjs` covers the raw-SHA command
+refusal, permission refusal, local and remote ref movement, a stale Git lease,
+failed readback and an older companion. The fixture uses a disposable bare
+receiver, the real scope companion and a connected pre-push hook.
+A separate offline run against the deployed `pin_pr_update` reproduced the
+raw-SHA refusal, refused a changed local candidate and published the exact
+leased candidate to a local receiver. Lint reported zero errors, and contract
+typecheck and the byte-equivalence walkthrough passed.

@@ -77,6 +77,32 @@ function generatedReviewDir(rootDir) {
   return join(rootDir, ...GENERATED_REVIEW_DIR_PARTS);
 }
 
+export function hasGeneratedReviewHygieneHold(rootDir, { repo, prNumber, headSha, sessionUuid }) {
+  const head = normalizeHeadSha(headSha);
+  if (!head || !sessionUuid) return false;
+  const dir = generatedReviewDir(rootDir);
+  const prefix = headPrefix({ repo, prNumber, headSha: head });
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return false;
+  }
+  return names.some(name => {
+    if (!name.startsWith(prefix) || !name.endsWith('.json')) return false;
+    try {
+      const record = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+      const hold = record?.publicHygieneHold;
+      return record?.schemaVersion === SCHEMA_VERSION && record.repo === repo && record.prNumber === prNumber
+        && record.headSha === head && REUSABLE_STATES.has(record.deliveryState)
+        && hold?.sessionUuid === sessionUuid && typeof hold.reviewBody === 'string'
+        && sha256(hold.reviewBody) === hold.reviewBodySha256;
+    } catch {
+      return false;
+    }
+  });
+}
+
 function resolveDeliveryDeadlineMs({
   env = process.env,
   processDeadlineAt = null,

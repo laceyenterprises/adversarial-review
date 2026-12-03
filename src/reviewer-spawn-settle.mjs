@@ -1,6 +1,6 @@
 import { formatPrimaryReversalReviewContext } from './ama/primary-reversal-review.mjs';
 import { parseReviewerBudgetDeferral, REVIEWER_GITHUB_BUDGET_DEFERRED } from './reviewer-github-budget.mjs';
-import { PUBLIC_HYGIENE_HOLD_FAILURE_CLASS } from './reviewer-outcomes.mjs';
+import { PUBLIC_HYGIENE_HOLD_FAILURE_CLASS, PUBLIC_HYGIENE_HOLD_MESSAGE } from './reviewer-outcomes.mjs';
 import { createGeneratedReviewDelivery } from './reviewer-generated-review-delivery.mjs';
 import { formatTenureReviewRange, readTenureReviewRange } from './pr-tenure.mjs';
 import { withRepositoryStateCycle } from './repository-state-lock.mjs';
@@ -1707,10 +1707,8 @@ function settleReviewerAttempt({
 }) {
   reviewerModel = result.effectiveReviewerModel || reviewerModel;
   if (!result.ok && result.failureClass === PUBLIC_HYGIENE_HOLD_FAILURE_CLASS) {
-    const message = `[${PUBLIC_HYGIENE_HOLD_FAILURE_CLASS}] Review publication held. `
-      + 'Inspect the exact-head generated review record and scanner location before requesting recovery.';
     const { changes } = withSqliteBusyRetrySync(
-      () => statements.markClaimFailed.run(failureAt, message, repoPath, prNumber, reviewerHeadSha, reviewerSessionUuid),
+      () => statements.markClaimFailed.run(failureAt, PUBLIC_HYGIENE_HOLD_MESSAGE, repoPath, prNumber, reviewerHeadSha, reviewerSessionUuid),
       { label: `reviewer-public-hygiene-hold:${repoPath}#${prNumber}`, log },
     );
     return { posted: false, reason: changes === 1 ? PUBLIC_HYGIENE_HOLD_FAILURE_CLASS : 'public-hygiene-claim-mismatch' };

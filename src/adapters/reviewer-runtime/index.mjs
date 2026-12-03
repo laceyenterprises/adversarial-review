@@ -6,6 +6,7 @@ import { pruneReviewerRunRecords, readRecoverableReviewerRunRecords } from './ru
 import { resolveReviewerLeaseRecoveryEnabled } from '../../reviewer-lease.mjs';
 import { directReviewerIdentity } from '../../reviewer-process-identity.mjs';
 import { isDaemonBounceFailure } from '../../daemon-bounce-recovery.mjs';
+import { hasGeneratedReviewHygieneHold } from '../../reviewer-generated-review-delivery.mjs';
 import { loadDomainConfig } from '../../domain-config.mjs';
 import {
   KNOWN_REVIEWER_RUNTIME_NAMES,
@@ -134,6 +135,16 @@ async function recoverReviewerRunRecords({
       continue;
     }
     if (result.failureClass === 'daemon-bounce' && db) {
+      // Let GitHub reconciliation settle the held claim even if its initial
+      // startup probe was deferred.
+      if (direct && hasGeneratedReviewHygieneHold(rootDir, {
+        repo: direct.repo, prNumber: direct.prNumber,
+        headSha: direct.reviewerHeadSha, sessionUuid: record.sessionUuid,
+      })) {
+        log.log?.(`[watcher] reviewer_runtime_reattach session=${record.sessionUuid} runtime=${record.runtime} ` +
+          'result=daemon-bounce deferred=public-hygiene-hold');
+        continue;
+      }
       // REVIEWBOUNCE-01: a bounce is infra, never a review attempt. The
       // re-queue is bounded by infra_auto_recover_attempts instead.
       const directFence = direct

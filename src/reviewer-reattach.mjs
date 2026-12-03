@@ -24,6 +24,8 @@ import { prepareMarkClaimFailed, prepareReleaseUnsettledPostedReview } from './r
 import { isDaemonBounceFailure, verifyBouncedReviewerIdentity } from './daemon-bounce-recovery.mjs';
 import { settleDaemonBouncePostedReview } from './daemon-bounce-posted-review.mjs';
 import { directReviewerIdentity } from './reviewer-process-identity.mjs';
+import { hasGeneratedReviewHygieneHold } from './reviewer-generated-review-delivery.mjs';
+import { PUBLIC_HYGIENE_HOLD_FAILURE_CLASS, PUBLIC_HYGIENE_HOLD_MESSAGE } from './reviewer-outcomes.mjs';
 
 const LEGACY_ORPHAN_FAILURE_MESSAGE =
   'Watcher restarted while review subprocess was in flight. ' +
@@ -366,6 +368,16 @@ function prepareStatements(db) {
     ),
     releaseUnsettledPostedReview: prepareReleaseUnsettledPostedReview(db),
     markClaimFailed: prepareMarkClaimFailed(db),
+    failHeldPass: db.prepare(`UPDATE reviewer_passes
+      SET status = 'failed', ended_at = ?,
+          metadata_json = json_set(metadata_json, '$.failureClass', ?, '$.failureReason', ?)
+      WHERE repo = ? AND pr_number = ? AND head_sha = ?
+        AND status = 'running' AND gh_comment_id IS NULL
+        AND pass_kind IN ('first-pass', 'rereview', 're-review')
+        AND CASE WHEN json_valid(metadata_json) THEN
+          COALESCE(NULLIF(json_extract(metadata_json, '$.reviewerSessionUuid'), ''),
+                   NULLIF(json_extract(metadata_json, '$.sessionUuid'), ''),
+                   json_extract(metadata_json, '$.session_uuid')) END = ?`),
     listReviewing: db.prepare(
       `SELECT repo, pr_number, reviewer, review_status, review_attempts, last_attempted_at, linear_ticket,
               reviewer_session_uuid, reviewer_pgid, reviewer_started_at,
@@ -716,6 +728,47 @@ async function reconcileReviewerSessions({
     );
   }
 
+  function hasHeldPublication(row) {
+    return hasGeneratedReviewHygieneHold(rootDir, {
+      repo: row.repo, prNumber: row.pr_number,
+      headSha: row.reviewer_head_sha, sessionUuid: row.reviewer_session_uuid,
+    });
+  }
+
+  function deferHeldProbeFailure(row, probe, error) {
+    if (isTransientGithubProbeError(error) || !hasHeldPublication(row)) return false;
+    log.error?.(`[watcher] reviewer_reattach_held_probe_failed repo=${row.repo} pr=${row.pr_number} ` +
+      `session=${row.reviewer_session_uuid} probe=${probe} status=${error?.status ?? 'unknown'}`);
+    recordRecoveryEvent(row, {
+      eventType: 'reviewer_reattached', reason: `public-hygiene-hold-${probe}-probe-failed`,
+      payload: { outcome: 'awaiting-github-evidence' },
+    });
+    return true;
+  }
+
+  const failHeldClaimAndPass = db.transaction((row, reason) => {
+    const { changes } = statements.markClaimFailed.run(
+      failureAt, PUBLIC_HYGIENE_HOLD_MESSAGE,
+      row.repo, row.pr_number, row.reviewer_head_sha, row.reviewer_session_uuid,
+    );
+    if (changes !== 1) return false;
+    statements.failHeldPass.run(failureAt, reason, reason,
+      row.repo, row.pr_number, row.reviewer_head_sha, row.reviewer_session_uuid);
+    return true;
+  });
+
+  async function settleHeldPublication(row) {
+    if (!hasHeldPublication(row)) return false;
+    const reason = PUBLIC_HYGIENE_HOLD_FAILURE_CLASS;
+    if (failHeldClaimAndPass.immediate(row, reason)) {
+      await onTerminalDeadSession({ row, state: 'failed', settledAt: failureAt, reason });
+      recordRecoveryEvent(row, {
+        eventType: 'reviewer_reattached', reason, at: failureAt, payload: { outcome: 'failed' },
+      });
+    }
+    return true;
+  }
+
   function markRecoveryCapFailed(row, message) {
     const attempts = Number(row.infra_auto_recover_attempts || 0);
     statements.markFailed.run(
@@ -953,6 +1006,7 @@ async function reconcileReviewerSessions({
         try {
           currentHeadSha = await fetchHeadSha(row);
         } catch (err) {
+          if (deferHeldProbeFailure(row, 'head', err)) continue;
           if (isTransientGithubProbeError(err)) {
             log.warn(
               `[watcher] reviewer_reattach_null_pgid_head_probe_transient repo=${row.repo} pr=${row.pr_number} ` +
@@ -987,6 +1041,7 @@ async function reconcileReviewerSessions({
             ...(cancelled ? { headSha: row.reviewer_head_sha } : {}),
           });
         } catch (err) {
+          if (deferHeldProbeFailure(row, 'review', err)) continue;
           if (isTransientGithubProbeError(err)) {
             log.warn(
               `[watcher] reviewer_reattach_null_pgid_review_probe_transient repo=${row.repo} pr=${row.pr_number} ` +
@@ -1045,6 +1100,7 @@ async function reconcileReviewerSessions({
             continue;
           }
         }
+        if ((!currentHeadSha || currentHeadSha === row.reviewer_head_sha) && await settleHeldPublication(row)) continue;
         const canRecover = recoveryCapAvailable(row);
         await onTerminalDeadSession({
           row,
@@ -1101,6 +1157,7 @@ async function reconcileReviewerSessions({
     try {
       currentHeadSha = await fetchHeadSha(row);
     } catch (err) {
+      if (deferHeldProbeFailure(row, 'head', err)) continue;
       if (adoptedBounce || isTransientGithubProbeError(err)) {
         log.warn(
           `[watcher] reviewer_reattach_head_probe_transient repo=${row.repo} pr=${row.pr_number} ` +
@@ -1139,6 +1196,7 @@ async function reconcileReviewerSessions({
         postedReview = await findPostedReview(row, { refresh, ...(headSha ? { headSha } : {}) });
         return true;
       } catch (err) {
+        if (deferHeldProbeFailure(row, 'review', err)) return false;
         if (adoptedBounce || isTransientGithubProbeError(err)) {
           log.warn(
             `[watcher] reviewer_reattach_review_probe_transient repo=${row.repo} pr=${row.pr_number} ` +
@@ -1216,6 +1274,7 @@ async function reconcileReviewerSessions({
               return true;
             }
 
+            if (await settleHeldPublication(row)) return true;
             const canRecover = leaseRecoveryEnabled && recoveryCapAvailable(row);
             await onTerminalDeadSession({
               row,
@@ -1430,6 +1489,7 @@ async function reconcileReviewerSessions({
       await settleCancelledClaim(row);
       continue;
     }
+    if (await settleHeldPublication(row)) continue;
     if (adoptedBounce) {
       const released = statements.releaseAdoptedBounce.run(
         leaseRecoveryEnabled ? 'pending' : 'failed', row.repo, row.pr_number,

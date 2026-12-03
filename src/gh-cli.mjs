@@ -201,6 +201,9 @@ async function execGhWithRetry({
   args,
   env = process.env,
   hammerToken = false,
+  childEnv = buildAllowlistedGhEnv,
+  maxBuffer = GH_LOOKUP_MAX_BUFFER,
+  killSignal = 'SIGTERM',
   signal,
   timeoutMs = loadAwareTimeoutMs(GH_LOOKUP_TIMEOUT_MS),
   retries = 2,
@@ -227,12 +230,12 @@ async function execGhWithRetry({
         'gh',
         args,
         {
-          env: buildAllowlistedGhEnv(env),
+          env: childEnv(env),
           credentialEnv: env,
           hammerToken,
-          maxBuffer: GH_LOOKUP_MAX_BUFFER,
+          maxBuffer,
           timeout: Math.min(timeoutMs, remainingMs),
-          killSignal: 'SIGTERM',
+          killSignal,
           ...(signal ? { signal } : {}),
         }
       );
@@ -241,6 +244,7 @@ async function execGhWithRetry({
       if (err?.budgetDeferred) throw err;
       if (err.hammerAuthHandled) throw err;
       if (isGhAuthFailure(err)) {
+        if (!err.ownerTokenRejected && !refreshGhAuthImpl) throw err;
         if (authRemintAttempted) {
           // Re-minted once and GitHub still says no. This is an auth outage,
           // not this PR's reviewer misbehaving.

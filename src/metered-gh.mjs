@@ -19,8 +19,25 @@ import {
 const execFileAsync = promisify(execFile);
 const bridge = fileURLToPath(new URL('../bin/metered-gh.mjs', import.meta.url));
 
-// Fixed free endpoint only: this must bypass admission to avoid recursively
-// waiting on the same exhausted bucket. All raw gh execution stays in this seam.
+export function parseGhApiHttpEnvelope(stdout) {
+  const text = String(stdout || '');
+  const boundary = /\r?\n\r?\n/.exec(text);
+  if (!text.startsWith('HTTP/') || !boundary) return { headers: {}, bodyText: text };
+  const [statusLine, ...headerLines] = text.slice(0, boundary.index).split(/\r?\n/);
+  const headers = {};
+  for (const line of headerLines) {
+    const colon = line.indexOf(':');
+    if (colon > 0) headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+  }
+  return {
+    status: Number(statusLine.match(/^HTTP\/\S+\s+(\d{3})/)?.[1]),
+    headers,
+    bodyText: text.slice(boundary.index + boundary[0].length),
+  };
+}
+
+// Fixed free endpoint only: bypass admission to avoid recursively waiting on
+// the same exhausted bucket.
 export async function readUnthrottledGitHubRateLimit(env) {
   const baseUrl = env.GITHUB_API_URL || env.GH_API_URL
     || (env.GH_HOST && env.GH_HOST !== 'github.com' ? `https://${env.GH_HOST}/api/v3` : null);
@@ -34,15 +51,8 @@ export async function readUnthrottledGitHubRateLimit(env) {
     });
   } catch (err) { result = err; failure = err; }
   const text = String(result.stdout || '');
-  const boundary = text.search(/\r?\n\r?\n/);
-  if (!text.startsWith('HTTP/') || boundary < 0) throw failure || new Error('Missing rate_limit response headers');
-  const headerText = text.slice(0, boundary);
-  const bodyText = text.slice(boundary).replace(/^\r?\n\r?\n/, '');
-  const status = Number(headerText.match(/^HTTP\/\S+\s+(\d{3})/)?.[1]);
-  const headers = Object.fromEntries(headerText.split(/\r?\n/).slice(1).map(line => {
-    const colon = line.indexOf(':');
-    return [line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim()];
-  }));
+  const { headers, status, bodyText } = parseGhApiHttpEnvelope(text);
+  if (!status) throw failure || new Error('Missing rate_limit response headers');
   recordApiCall({ category: 'github_request', status, extra: {
     credential: githubCredential({ env }), resource: 'core', requestCategory: 'rate_limit',
     unit: 'http_response', budgetExempt: true,
@@ -177,9 +187,15 @@ function responseRateLimited(result, parsed, failed) {
   return limited;
 }
 
-async function finish(result, { failed = false, resource = 'core', credential = 'default' } = {}) {
+async function finish(result, { failed = false, resource = 'core', credential = 'default', includedHeaders = false } = {}) {
   if (result?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || result?.code === 'ENOBUFS') return result;
   const parsed = parseGhDebug(result?.stderr, resource);
+  if (includedHeaders && !parsed.observations.length) {
+    const { headers, status } = parseGhApiHttpEnvelope(result?.stdout);
+    const kind = classifyGitHubRateLimit({ status, headers });
+    const observation = extractRateLimitObservation(headers, { resource, status, kind, rateLimited: Boolean(kind) });
+    if (observation) parsed.observations.push({ ...observation, rateLimited: Boolean(kind) });
+  }
   recordRequests(parsed, credential);
   const limited = responseRateLimited(result, parsed, failed);
   let recordedLimit;
@@ -212,6 +228,7 @@ function meteredExecFile(execFileImpl = execFileAsync, command, args, { repoCred
   async function executeGh(active, session) {
     let credential = githubCredential({ env: active.env || process.env });
     const resource = args[0] === 'api' ? ghResources(args)[0] : 'graphql';
+    const includedHeaders = args[0] === 'api' && (args[1] === '-i' || args[1] === '--include');
     let waited = false;
     for (const res of ghResources(args)) waited = await awaitThrottleIfNeeded(res, credential, { env: active.env || process.env }) || waited;
     if (waited && session.managed) {
@@ -219,10 +236,10 @@ function meteredExecFile(execFileImpl = execFileAsync, command, args, { repoCred
       credential = githubCredential({ env: active.env });
     }
     try {
-      return await finish(await execFileImpl(command, args, active), { credential, resource });
+      return await finish(await execFileImpl(command, args, active), { credential, resource, includedHeaders });
     } catch (err) {
       if (!session.managed && invalidateGithubOwnerTokenOnAuthFailure(err, active.env.GH_TOKEN || active.env.GITHUB_TOKEN)) err.ownerTokenRejected = true;
-      await finish(err, { failed: true, credential, resource });
+      await finish(err, { failed: true, credential, resource, includedHeaders });
       throw err;
     }
   }

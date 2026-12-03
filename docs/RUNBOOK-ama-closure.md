@@ -3281,6 +3281,17 @@ An unrelated head follows ordinary exact-head review. Existing terminal writers,
 delivery claims, rereview/wake effects, verdicts, budgets and execution gates
 remain authoritative. The final-push binding is intent, never merge evidence.
 
+For a native CI fixture repair after a settled advisory verdict, the failed
+CI head must equal the reviewed head. Jobs stopped for `stale-review-head`
+or `revision-superseded` cannot supply advisory evidence. With pending or
+green checks on the attested publication, a single repair commit on the failed head
+or its exact ordered replay takes the existing closer handoff if it modifies
+only regular test files, fixtures or optional change notes, with at least one
+test or fixture change. The closer still verifies source preservation, findings,
+current required checks and live ownership. If advisory proof fails, the
+ordinary route applies, including hammer handoff for a proven final push.
+An explicit operator request for the published head retains review priority.
+
 A final remedy's independently proven push retains its completed source edge
 when the worker's bounded check watch ends with checks pending or a read-only
 HTTP 401 or 403. The watcher takes exact-head CI observation on a pending or
@@ -4009,20 +4020,24 @@ This observation requires host traffic and is not established by offline tests.
 Offline tests clear the window with
 `resetFinalReviewHammerLatenciesForTesting()` during setup and teardown.
 
-The optional adapter's Node read seam uses the per-kind CLI subcommands in
-`ADAPTER_READ_COMMANDS` (`src/github-adapter-client.mjs`), with `--number` for
-PR references. Review head/author filtering stays local; review context combines
-`pr-state` with `issue-comments`. Current `pr-state` lacks mergeability, so full
-rollup/mergeability reads retain their existing fallback. Label events without
-head-scope evidence also retain the authoritative timeline fallback.
-Adapter CLI versions that lack a subcommand return structured `unsupported_command` evidence;
-subprocess failures are classified as `exec_error`, and API telemetry does not
-store the error message. After that specific capability refusal, the watcher
-logs that it is skipping the unsupported read transport for the rest of the
-tick and uses its existing fallback. Only that subcommand (including logical
-kinds sharing it) is skipped; other reads remain available. Every new tick probes again. Transient, authentication,
-timeout and unstructured failures do not disable the transport, and writes
-retain their existing path. Incomplete envelopes cannot become successful reads.
+The Node client uses the adapter's per-kind CLI subcommands in
+`ADAPTER_READ_COMMANDS` (`src/github-adapter-client.mjs`). Head-only reads use
+`pr-state` with the repository and PR number, the existing service role or
+explicit token, and a bounded deadline per attempt. Explicit-token reads for
+a routed owner resolve a repository-scoped token before execution. A rejected
+owner token triggers one fresh mint and retry on authentication rejection such
+as HTTP 401. A successful envelope must confirm the repository, PR number,
+live head and PR state. Permission denials, rate limits and incomplete reads
+leave the head unresolved. The adapter records its own HTTP
+responses. Full rollups and mergeability read directly through the native path
+because `pr-state` lacks mergeability. Label-complete reads, closed-unmerged
+timestamps and head-scoped label timelines also use the native evidence readers.
+Review head and author filtering stays local, and review context combines
+`pr-state` with `issue-comments` when available.
+
+A missing adapter or an explicit `unsupported_command` capability refusal lets
+head-only reads use the native path. The watcher caches the refusal for that
+subcommand within the tick and tries again on the next tick.
 Nested `withGitHubAdapterReadTick` calls share the enclosing tick's capability
 cache; only the outermost call clears it on exit.
 
@@ -10095,6 +10110,13 @@ base/head compare. A final metadata read must retain those conditions and the
 same base and head before closing with the empty-diff comment. Draft and held
 subjects skip this probe; missing draft or label evidence on live reads defers
 closure. In-progress placeholder drafts therefore retain their PR.
+
+If the initial CLI metadata read fails, the watcher can continue to ordinary
+review admission after a fresh GitHub subject read confirms the same open head
+and a positive changed-file count. Unreadable, possibly empty or moved heads
+wait for a later poll. Confirmed terminal PRs skip admission. The independent
+read grants review admission only. Compare, final-read and close failures
+retain the existing retry path.
 
 When delivered reviews reach the ceiling on a moved head, closure routing
 restores the latest completed, posted first-pass or re-review with a non-null

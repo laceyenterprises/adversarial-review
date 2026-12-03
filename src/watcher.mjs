@@ -564,7 +564,7 @@ function apiStatusFromResult(result, fallback = 200) {
 }
 
 async function withApiTelemetry(category, { repo = null, prNumber = null, successStatus = 200 } = {}, action) {
-  const startedAt = Date.now(), credential = githubCredential({ token: process.env.GITHUB_TOKEN || null }); // the watcher Octokit's token, never anonymous (LAC-2075)
+  const startedAt = Date.now(), credential = githubCredential({ token: process.env.GITHUB_TOKEN || null }); // Match the watcher Octokit credential.
   try {
     await awaitThrottleIfNeeded('core', credential);
     const result = await action();
@@ -1293,6 +1293,7 @@ async function pollOnceWithinBudget(
     const reviewContext = {
       octokit,
       operatorSurface,
+      readCurrentSubject: ref => subjectAdapter.fetchState(ref, { fresh: true }),
       healthProbe,
       healthTick,
       afterClaim,

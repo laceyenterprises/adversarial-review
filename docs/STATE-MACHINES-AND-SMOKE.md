@@ -15,6 +15,13 @@ launch IDs reports unproven absence and leaves the reservation in place.
 
 ### Closure recovery and repair successors
 
+An unreadable initial empty-close probe can release a PR to ordinary review
+admission when a fresh GitHub subject read confirms the same open, nonempty
+head. Unreadable, possibly empty and moved heads retain the next-poll wait,
+and terminal PRs skip admission. The watcher and empty-PR fixtures exercise
+empty CLI stdout, recovery without charging an attempt, closure with fresh
+base and head proof, and head or base movement during closure verification.
+
 Offline controller and closer fixtures cover a failure reproduced on the exact
 target branch during normal validation and custody redrive, five-minute
 parked probes, reuse of persisted release evidence, the two-refund cap, and
@@ -47,6 +54,16 @@ real green CI. Existing lifecycle values and smoke commands are unchanged.
 The handoff smoke and strict hammer-prompt examples use isolated strict domain
 fixtures so production advisory deferral cannot change their promised route.
 
+Offline advisory CI recovery fixtures exercise a native fixture repair directly
+on the reviewed head with failed CI and after its ordered replay, with pending
+or green CI on the repair. They verify that a foreign failed head owes review
+of the published head, and that a final-round runtime edit retains ordinary
+hammer handoff. Other cases cover a stale-review stop, a foreign push, actual
+blockers and an explicit operator receipt.
+The exact repair retains closer custody through the existing pending-CI
+observer and closer gates. An operator review request retains admission
+priority.
+
 ### Native remediation publication custody
 
 An HQ remediation launch with a confirmed dead process and a pending
@@ -74,6 +91,16 @@ diagnostics, with unavailable `line` and `rule` values defaulting to zero.
 Raw scanner output and exceptions are not retained. Watcher settlement
 uses the existing `failed` state and a head/session compare-and-set with reason
 `public-hygiene-hold`. That reason has no automatic same-head retry lane.
+If the watcher misses the reviewer's exit, startup recovery and the pass
+reaper leave a matching hold with watcher reconciliation. Once the reviewer
+has exited and the GitHub probes show no posted review or moved head, the
+watcher parks the original claim from the private receipt. The receipt must
+match the repository, PR, reviewed head and reviewer session, and the held
+body must match its recorded digest. Unreadable GitHub evidence keeps the
+claim in reconciliation. A non-transient probe error logs
+`reviewer_reattach_held_probe_failed` and records an event for the held session.
+When the claim settles, the matching running pass is marked failed with
+`public-hygiene-hold` in the same transaction.
 Inspect the private record and scanner health before requesting exact-head
 recovery. A matching retained direct review remains eligible for redelivery by
 the ordinary explicit recovery path.
@@ -84,6 +111,9 @@ generation and grounding evidence, the final complete scan outcome, and either
 one GitHub review whose commit, identity, verdict and capture match, or the
 private custody receipt and same-head `failed` row. In the hold case, observe a
 later eligible poll with zero fresh reviewer generations and GitHub review writes.
+If an ordinary watcher replacement overlaps a held review, also retain the
+head and session of the recovered hold and verify that recovery spent no
+infrastructure retry.
 Keep scan diagnostics and held text private. This is a live observation using
 the existing smoke commands and operator recovery controls.
 

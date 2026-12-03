@@ -1,7 +1,6 @@
-import { hammerTokenSession } from './hammer-token.mjs';
 import { githubEnvForTarget, githubOwnerTokens } from './github-owner-token.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
-import { meteredExecFile } from './metered-gh.mjs';
+import { parseGhApiHttpEnvelope } from './metered-gh.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -9,13 +8,12 @@ import { apiStatusFromError, recordApiCall } from './api-telemetry.mjs';
 import {
   githubAdapterReadCredential,
   readAdapterHeadAndState,
-  readAdapterPrRollup,
   readAdapterReviewBodiesForHead,
   readAdapterReviewContext,
   resolveGitHubAdapterBin,
 } from './github-adapter-client.mjs';
 import { execGhWithRetry, isTransientGhError } from './gh-cli.mjs';
-import { awaitThrottleIfNeeded, extractRateLimitObservation, githubCredential, recordResponseRateLimit } from './rate-limit-throttle.mjs';
+import { awaitThrottleIfNeeded } from './rate-limit-throttle.mjs';
 
 const execFileAsync = promisify(execFile);
 const PAGE_SIZE = 100;
@@ -47,10 +45,6 @@ const GRAPHQL_COMPLEXITY_ERROR_TYPES = new Set([
   'RESOURCE_LIMIT_EXCEEDED',
 ]);
 const SUBMITTED_REVIEW_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED']);
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 const GRAPHQL_ROLLUP_QUERY = `
 query PullRequestRollup(
@@ -598,34 +592,6 @@ function normalizeRollup(pr, {
   };
 }
 
-function normalizeAdapterRollup(payload) {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new Error('GitHub adapter rollup payload must be an object');
-  }
-  if (!Object.hasOwn(payload, 'labels')) {
-    throw new Error('GitHub adapter rollup payload missing labels');
-  }
-  const normalized = normalizeRollup(payload, {
-    labels: normalizeLabels(payload.labels),
-    comments: Array.isArray(payload.comments) ? payload.comments.map(normalizeComment) : [],
-    reviews: Array.isArray(payload.reviews) ? payload.reviews.map(normalizeReview) : [],
-    checks: Array.isArray(payload.checks) ? payload.checks.map(normalizeCheck).filter(Boolean) : [],
-  });
-  if (!Number.isInteger(normalized.number)) {
-    throw new Error('GitHub adapter rollup payload missing PR number');
-  }
-  if (!normalized.headRefOid) {
-    throw new Error('GitHub adapter rollup payload missing headRefOid');
-  }
-  if (!normalized.mergeable) {
-    throw new Error('GitHub adapter rollup payload missing mergeable');
-  }
-  if (!normalized.mergeStateStatus) {
-    throw new Error('GitHub adapter rollup payload missing mergeStateStatus');
-  }
-  return normalized;
-}
-
 function normalizeAdapterReviewContext(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error('GitHub adapter review-context payload must be an object');
@@ -672,26 +638,6 @@ function normalizeHeadAndStateShape({
       ? { truncated: true, truncatedConnections }
       : {}),
   };
-}
-
-function normalizeAdapterHeadAndState(payload, { withLabels = true } = {}) {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new Error('GitHub adapter head/state payload must be an object');
-  }
-  const labels = withLabels ? normalizeLabels(payload.labels) : [];
-  const headRefOid = payload?.headRefOid || payload?.head_sha || payload?.headSha || null;
-  if (!headRefOid) {
-    throw new Error('GitHub adapter head/state payload missing headRefOid');
-  }
-  return normalizeHeadAndStateShape({
-    state: payload?.state,
-    mergedAt: payload?.mergedAt || payload?.merged_at,
-    closedAt: payload?.closedAt || payload?.closed_at,
-    headRefOid,
-    author: payload?.author || payload?.user,
-    labels,
-    truncatedConnections: payload?.truncated ? payload.truncatedConnections || [] : [],
-  });
 }
 
 function markGraphqlTruncated(items, connectionName) {
@@ -760,31 +706,18 @@ function buildGhEnv(env = process.env) {
   return ghEnv;
 }
 
-function parseGhApiHttpEnvelope(stdout) {
-  const text = String(stdout || '');
-  const crlfSeparator = text.indexOf('\r\n\r\n');
-  const lfSeparator = text.indexOf('\n\n');
-  let separator = -1;
-  let separatorLength = 0;
-  if (crlfSeparator >= 0 && (lfSeparator < 0 || crlfSeparator <= lfSeparator)) {
-    separator = crlfSeparator;
-    separatorLength = 4;
-  } else if (lfSeparator >= 0) {
-    separator = lfSeparator;
-    separatorLength = 2;
-  }
-  if (separator < 0) {
-    return { headers: {}, bodyText: text };
-  }
-  const headerText = text.slice(0, separator).replace(/\r\n/g, '\n');
-  const bodyText = text.slice(separator + separatorLength);
-  const headers = {};
-  for (const line of headerText.split('\n').slice(1)) {
-    const colon = line.indexOf(':');
-    if (colon <= 0) continue;
-    headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
-  }
-  return { headers, bodyText };
+function execReviewGh(execFileImpl, args, env = process.env) {
+  return execGhWithRetry({
+    execFileImpl, args, env,
+    childEnv: buildGhEnv,
+    timeoutMs: loadAwareTimeoutMs(GH_EXEC_TIMEOUT_MS),
+    retries: GH_EXEC_RETRIES,
+    retryDelayMs: (err, attempt) => !err.rateLimited && isTransientGhError(err)
+      ? GH_EXEC_RETRY_BACKOFF_MS * (2 ** attempt) : null,
+    maxBuffer: GH_MAX_BUFFER,
+    killSignal: 'SIGKILL',
+    refreshGhAuthImpl: null,
+  });
 }
 
 async function execGhJson(execFileImpl, args) {
@@ -792,48 +725,14 @@ async function execGhJson(execFileImpl, args) {
   if (headerAware && args.includes('--paginate')) {
     throw new Error('execGhJson does not support `gh api --paginate` with header-aware rate-limit parsing; use an explicit page loop instead');
   }
-  const throttleResource = args[0] === 'api' && args[1] === 'graphql' ? 'graphql' : 'core';
-  for (let attempt = 0; attempt <= GH_EXEC_RETRIES; attempt += 1) {
-    // Admission and header observations belong to the token gh actually sends
-    // (LAC-2075), never the anonymous bucket. An unscoped wait can outlive a
-    // token refresh, so the observed credential is re-read from the sent env.
-    let credential = githubCredential({ env: buildGhEnv() });
-    try {
-      const routed = !hammerTokenSession({ env: process.env }).managed && githubOwnerTokens.routedOwner(args);
-      if (routed) credential = githubCredential({ env: await githubEnvForTarget(process.env, args) });
-      await awaitThrottleIfNeeded(throttleResource, credential);
-      const ghEnv = buildGhEnv(routed ? await githubEnvForTarget(process.env, args) : process.env);
-      credential = githubCredential({ env: ghEnv });
-      const effectiveArgs = headerAware ? ['api', '-i', ...args.slice(1)] : args;
-      const { stdout } = await meteredExecFile(execFileImpl, 'gh', effectiveArgs, {
-        maxBuffer: GH_MAX_BUFFER,
-        timeout: loadAwareTimeoutMs(GH_EXEC_TIMEOUT_MS),
-        killSignal: 'SIGKILL',
-        env: ghEnv,
-        credentialEnv: process.env,
-      });
-      if (headerAware) {
-        const response = parseGhApiHttpEnvelope(stdout);
-        await recordResponseRateLimit({ ...extractRateLimitObservation(response.headers), credential });
-        return JSON.parse(String(response.bodyText || 'null'));
-      }
-      return JSON.parse(String(stdout || 'null'));
-    } catch (err) {
-      if (headerAware) {
-        const response = parseGhApiHttpEnvelope(err?.stdout || '');
-        await recordResponseRateLimit({ ...extractRateLimitObservation(response.headers), credential });
-      }
-      const payload = tryParseGraphqlErrorPayload(err);
-      if (payload?.errors) {
-        err.graphqlErrors = payload.errors;
-      }
-      if (attempt < GH_EXEC_RETRIES && isTransientGhError(err)) {
-        await sleep(GH_EXEC_RETRY_BACKOFF_MS * (2 ** attempt));
-        continue;
-      }
-      throw err;
-    }
-  }
+  const effectiveArgs = headerAware ? ['api', '-i', ...args.slice(1)] : args;
+  const { stdout } = await execReviewGh(execFileImpl, effectiveArgs).catch(err => {
+    const payload = tryParseGraphqlErrorPayload(err);
+    if (payload?.errors) err.graphqlErrors = payload.errors;
+    throw err;
+  });
+  const body = headerAware ? parseGhApiHttpEnvelope(stdout).bodyText : stdout;
+  return JSON.parse(String(body || 'null'));
 }
 
 async function runGraphql(execFileImpl, query, variables) {
@@ -876,41 +775,12 @@ async function runGraphqlWithTelemetry(execFileImpl, query, variables, {
   }
 }
 
-async function runAdapterReadWithTelemetry(category, {
-  repo,
-  prNumber,
-  recordApiCallImpl,
-  env = process.env,
-  adapterAvailable = Boolean(resolveGitHubAdapterBin({ env })),
-}, action) {
-  if (!adapterAvailable) return null;
-  const startedAt = Date.now();
-  try {
-    const credentialEnv = githubOwnerTokens.routedOwner(repo) ? await githubEnvForTarget(env, repo, { token: env.GITHUB_TOKEN || env.GH_TOKEN }) : env;
-    await awaitThrottleIfNeeded('core', githubAdapterReadCredential(credentialEnv, repo));
-    const result = await action();
-    if (result !== null && result !== undefined) {
-      recordApiCallImpl?.({
-        category,
-        repo,
-        prNumber,
-        status: 200,
-        durationMs: Date.now() - startedAt,
-        extra: { transport: 'github-adapter' },
-      });
-    }
-    return result;
-  } catch (err) {
-    recordApiCallImpl?.({
-      category,
-      repo,
-      prNumber,
-      status: apiStatusFromError(err),
-      durationMs: Date.now() - startedAt,
-      extra: { transport: 'github-adapter' },
-    });
-    throw err;
-  }
+async function runAdapterRead(repo, env, action) {
+  if (!resolveGitHubAdapterBin({ env })) return null;
+  const credentialEnv = githubOwnerTokens.routedOwner(repo)
+    ? await githubEnvForTarget(env, repo, { token: env.GITHUB_TOKEN || env.GH_TOKEN }) : env;
+  await awaitThrottleIfNeeded('core', githubAdapterReadCredential(credentialEnv, repo));
+  return action(credentialEnv);
 }
 
 async function paginateRest(execFileImpl, basePath, mapPage) {
@@ -1007,7 +877,6 @@ async function fetchReviewBodiesForHead(execFileImpl, repo, prNumber, headSha, {
   authoritativeReviewerLogins = null,
   authoritativeReviewerLogin = null,
   env = process.env,
-  recordApiCallImpl = recordApiCall,
 } = {}) {
   if (!headSha) return [];
   // Accept reviews from ANY login in the trusted reviewer-bot set (anti-spoof).
@@ -1046,14 +915,9 @@ async function fetchReviewBodiesForHead(execFileImpl, repo, prNumber, headSha, {
     return 0;
   };
   try {
-    const adapterReviews = await runAdapterReadWithTelemetry('reviews_list', {
-      repo,
-      prNumber: normalizedPrNumber,
-      recordApiCallImpl,
-      env,
-    }, () => readAdapterReviewBodiesForHead(repo, normalizedPrNumber, headSha, {
+    const adapterReviews = await runAdapterRead(repo, env, credentialEnv => readAdapterReviewBodiesForHead(repo, normalizedPrNumber, headSha, {
       execFileImpl,
-      env,
+      env: credentialEnv,
       reviewerLogins: loginList,
     }));
     if (Array.isArray(adapterReviews) && adapterReviews.length > 0) {
@@ -1905,19 +1769,18 @@ async function fetchPullRequestHeadAndState(repo, prNumber, {
 } = {}) {
   const { owner, repo: repoName } = splitRepo(repo);
   const normalizedPrNumber = normalizePrNumber(prNumber);
-  try {
-    const adapterResult = await runAdapterReadWithTelemetry('pr_head_state', {
-      repo,
-      prNumber: normalizedPrNumber,
-      recordApiCallImpl,
-      env,
-    }, () => readAdapterHeadAndState(repo, normalizedPrNumber, { execFileImpl, withLabels, env }));
-    if (adapterResult) {
-      return normalizeAdapterHeadAndState(adapterResult, { withLabels });
+  // Label completeness and historical closure timestamps still need the native reader.
+  if (!withLabels && !isGraphqlRollupDisabled(env)) {
+    const adapterResult = await readAdapterHeadAndState(repo, normalizedPrNumber, { execFileImpl, env });
+    if (adapterResult && adapterResult.state.toUpperCase() !== 'CLOSED') {
+      return normalizeHeadAndStateShape({
+        state: adapterResult.state,
+        headRefOid: adapterResult.headRefOid,
+        author: adapterResult.author,
+        mergedAt: adapterResult.merged_at,
+        closedAt: adapterResult.merged_at,
+      });
     }
-  } catch {
-    // Adapter is optional during the migration window; fall back to the current
-    // GraphQL/REST path and keep that path's established safety behavior.
   }
   const readRest = async () => {
     const startedAt = Date.now();
@@ -1942,7 +1805,7 @@ async function fetchPullRequestHeadAndState(repo, prNumber, {
       throw err;
     }
   };
-  if (isGraphqlRollupDisabled()) return readRest();
+  if (isGraphqlRollupDisabled(env)) return readRest();
 
   try {
     const payload = await runGraphqlWithTelemetry(execFileImpl, withLabels ? GRAPHQL_PR_HEAD_STATE_QUERY : GRAPHQL_PR_HEAD_ONLY_QUERY, {
@@ -1975,7 +1838,7 @@ async function fetchPullRequestHeadAndState(repo, prNumber, {
       truncatedConnections: labels.graphqlTruncated ? labels.graphqlTruncatedConnections : [],
     });
   } catch {
-    // LAC-2206: a failed posting-time GraphQL read must not erase a live
+    // A failed posting-time GraphQL read must not erase a live
     // approval when REST can still read the current head and all labels.
     // Never reuse dispatch/context labels; a failed REST read still throws.
     return readRest();
@@ -1985,23 +1848,8 @@ async function fetchPullRequestHeadAndState(repo, prNumber, {
 async function fetchPullRequestRollup(repo, prNumber, {
   execFileImpl = execFileAsync,
   recordApiCallImpl = recordApiCall,
-  env = process.env,
 } = {}) {
   const normalizedPrNumber = normalizePrNumber(prNumber);
-  try {
-    const adapterResult = await runAdapterReadWithTelemetry('graphql_pr_rollup', {
-      repo,
-      prNumber: normalizedPrNumber,
-      recordApiCallImpl,
-      env,
-    }, () => readAdapterPrRollup(repo, normalizedPrNumber, { execFileImpl, env }));
-    if (adapterResult) {
-      return normalizeAdapterRollup(adapterResult);
-    }
-  } catch {
-    // Optional adapter failed or returned a non-contract payload. The legacy
-    // implementation remains authoritative until the superproject cutover.
-  }
   if (isGraphqlRollupDisabled()) {
     return fetchLegacyWithTelemetry(repo, normalizedPrNumber, { execFileImpl, recordApiCallImpl });
   }
@@ -2051,12 +1899,10 @@ async function fetchPullRequestReviewContext(repo, prNumber, {
 } = {}) {
   const normalizedPrNumber = normalizePrNumber(prNumber);
   try {
-    const adapterResult = await runAdapterReadWithTelemetry('pr_review_context', {
-      repo,
-      prNumber: normalizedPrNumber,
-      recordApiCallImpl,
-      env,
-    }, () => readAdapterReviewContext(repo, normalizedPrNumber, { execFileImpl, env }));
+    const adapterResult = await runAdapterRead(repo, env, credentialEnv => readAdapterReviewContext(repo, normalizedPrNumber, {
+      execFileImpl,
+      env: credentialEnv,
+    }));
     if (adapterResult) {
       return normalizeAdapterReviewContext(adapterResult);
     }
@@ -2106,53 +1952,11 @@ async function fetchPullRequestMergeability(repo, prNumber, {
   env = process.env,
 } = {}) {
   const normalizedPrNumber = normalizePrNumber(prNumber);
-  try {
-    const adapterResult = await runAdapterReadWithTelemetry('pr_mergeability', {
-      repo,
-      prNumber: normalizedPrNumber,
-      recordApiCallImpl,
-      env,
-    }, () => readAdapterPrRollup(repo, normalizedPrNumber, { execFileImpl, env }));
-    if (adapterResult && typeof adapterResult === 'object' && !Array.isArray(adapterResult)) {
-      const mergeable = adapterResult.mergeable ?? null;
-      const mergeStateStatus = adapterResult.mergeStateStatus ?? null;
-      if (mergeable && mergeStateStatus) {
-        return { mergeable, mergeStateStatus };
-      }
-    }
-  } catch {
-    // Optional adapter failures must not make mergeability sampling mandatory.
-  }
-
   const startedAt = Date.now();
   try {
-    let stdout = null;
-    for (let attempt = 0; attempt <= GH_EXEC_RETRIES; attempt += 1) {
-      try {
-        ({ stdout } = await meteredExecFile(execFileImpl, 'gh', [
-          'pr',
-          'view',
-          String(normalizedPrNumber),
-          '--repo',
-          repo,
-          '--json',
-          'mergeable,mergeStateStatus',
-        ], {
-          maxBuffer: GH_MAX_BUFFER,
-          timeout: loadAwareTimeoutMs(GH_EXEC_TIMEOUT_MS),
-          killSignal: 'SIGKILL',
-          env: buildGhEnv(env),
-          credentialEnv: env,
-        }));
-        break;
-      } catch (err) {
-        if (attempt < GH_EXEC_RETRIES && isTransientGhError(err)) {
-          await sleep(GH_EXEC_RETRY_BACKOFF_MS * (2 ** attempt));
-          continue;
-        }
-        throw err;
-      }
-    }
+    const { stdout } = await execReviewGh(execFileImpl, [
+      'pr', 'view', String(normalizedPrNumber), '--repo', repo, '--json', 'mergeable,mergeStateStatus',
+    ], env);
     const parsed = JSON.parse(String(stdout || '{}'));
     recordApiCallImpl?.({
       category: 'pr_mergeability',
@@ -2197,17 +2001,13 @@ const __test__ = {
   fetchPullRequestMergeability,
   fetchReviewBodiesForHead,
   standingChangesRequestedReviews,
-  normalizeAdapterHeadAndState,
   normalizeAdapterReviewContext,
-  normalizeAdapterRollup,
   normalizeCheck,
   normalizeComment,
   normalizeCommitSubject,
   normalizePrNumber,
   normalizeReview,
   normalizeRollup,
-  parseGhApiHttpEnvelope,
-  runAdapterReadWithTelemetry,
   runGraphql,
   splitRepo,
   isGraphqlComplexityError,

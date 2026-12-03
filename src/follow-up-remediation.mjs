@@ -14,6 +14,7 @@ import { resolveLocalRemediationMes } from './mes-shadow-hook.mjs';
 import { readDispatchStatus } from './producer-contracts/launch-status.mjs';
 import { findCommittedUnpublishedWork } from './remediation-unpublished.mjs';
 import { remediationCloseout, closeoutRereview, refusedCloseout, buildRemediationCompletionMetadata, publishedCiRound } from './remediation-closeout.mjs';
+import { canCarryAdvisoryCiSource, proveAdvisoryCiRepair } from './advisory-ci-recovery.mjs';
 import { remediationReviewRequest } from './explicit-review-intent.mjs';
 import { reportsCompletedPipelineWait } from './remediation-blocker-ownership.mjs';
 import { guardStackedBase } from './ama/stacked-base.mjs';
@@ -1283,9 +1284,12 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
           if (proof) {
             job = clearCiInfrastructureWait({ rootDir, jobPath, expectedWait: job.ciInfrastructureWait });
             if (job.ciInfrastructureWait) return { action: 'active', reason: 'ci-infrastructure', job, jobPath };
-            const completed = completeKnownWorkerPublish({ proof, rootDir, jobPath, ciGate, lifecycle,
-              completedAt: now(), requestReviewRereviewImpl, requestRereviewWakeImpl, requestWatcherWakeImpl });
-            if (completed) return completed;
+            // Advisory CI scope needs the ordinary audited closeout below.
+            if (!canCarryAdvisoryCiSource(job, proof.reply, proof)) {
+              const completed = completeKnownWorkerPublish({ proof, rootDir, jobPath, ciGate, lifecycle,
+                completedAt: now(), requestReviewRereviewImpl, requestRereviewWakeImpl, requestWatcherWakeImpl });
+              if (completed) return completed;
+            }
           }
         }
         if (ciGate.state === 'infrastructure') {
@@ -1764,6 +1768,7 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
     let pendingCiCompletion = false;
     let evidenceOnlyCompletion = false;
     let completedPipelineWait = false;
+    let advisoryCiRepair = null;
     let observedFinalRound;
     const resolveFinalRound = async () => observedFinalRound ??= await resolveCommentOnlyFinalRoundCompletion({
       job, jobPath, reply: parsedReply,
@@ -1786,7 +1791,8 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
         if (evidenceOnlyCompletion) rereview = { requested: false, status: 'suppressed', reason: DISPUTED_COMPLETION };
       }
 
-      if (!finalFixAll && (reply.reReview.requested || completedPipelineWait)
+      if (!finalFixAll && (reply.reReview.requested || completedPipelineWait
+          || canCarryAdvisoryCiSource(job, reply, workerPublishedHead))
         && job?.finalRound !== 'comment-only' && !evidenceOnlyCompletion) {
         // Pre-rereview branch-contamination gate. Even though the
         // remediator prompt forbids pushing patch-id duplicates of
@@ -2153,11 +2159,15 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
             requestReviewRereviewImpl, requestRereviewWakeImpl, requestWatcherWakeImpl });
           if (published) return published;
         }
-        closeout = remediationCloseout({ rootDir, job, completedAt, lifecycle: completionLifecycle || lifecycle,
+        advisoryCiRepair = await proveAdvisoryCiRepair({ job, reply, publication: workerPublishedHead,
+          lifecycle: completionLifecycle, ciGate: closeoutCiGate, execFileImpl, log });
+        const closeoutJob = advisoryCiRepair ? { ...job, finalRound: 'comment-only',
+          reviewBody: job.advisoryCiRecovery.reviewBody } : job;
+        closeout = remediationCloseout({ rootDir, job: closeoutJob, completedAt, lifecycle: completionLifecycle || lifecycle,
           headSha: (completionLifecycle?.source === 'live' ? completionLifecycle.headSha : null)
             || closeoutCiGate.headSha || lifecycle?.headSha || job.revisionRef,
           workerPushedHeadSha: workerPublishedHead?.headSha, ciGate: closeoutCiGate });
-        rereview = closeoutRereview(closeout, reply.reReview.reason);
+        rereview = closeoutRereview(closeout, advisoryCiRepair ? null : reply.reReview.reason);
         // Proven publications complete above and leave failed CI to watcher
         // admission. Only an unproven current head can retry inside this job.
         if (workerPublishedHead?.headSha !== closeout.decision.head
@@ -2378,6 +2388,7 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
       job, worker, parsedReply, finalRound, workerPublishedHead, closeout, finalFixAll, pendingCiCompletion,
       hasNonEmptyNarrative, finalMessage, liveness,
     });
+    if (advisoryCiRepair) completionMetadata.advisoryCiRepair = advisoryCiRepair;
 
     // A re-review request alone does not queue another pass. Require the watcher
     // to accept the reset before marking the job completed and telling the PR.
@@ -2427,7 +2438,7 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
       };
     }
 
-    if (!rereview.requested && !finalRound.completed && !pendingCiCompletion && !evidenceOnlyCompletion
+    if (!rereview.requested && !finalRound.completed && !pendingCiCompletion && !evidenceOnlyCompletion && !advisoryCiRepair
       && !(closeout && job.finalRound !== 'comment-only'
         && (parsedReply?.reReview?.requested || workerPublishedHead || completedPipelineWait))) {
       const published = operationalBlockerRecovery?.rescue?.preserved && worker.dispatchMode !== 'hq' && completeKnownWorkerPublish({ proof: workerPublishedHead, rootDir, jobPath, completedAt, requestReviewRereviewImpl, requestRereviewWakeImpl, requestWatcherWakeImpl });
@@ -2594,7 +2605,8 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
       jobPath,
       completedAt,
       resultingHeadSha,
-      publishedRound: publishedCiRound(job, completionMetadata),
+      publishedRound: advisoryCiRepair ? { round: job.remediationPlan.currentRound, startHeadSha: advisoryCiRepair.failedHeadSha }
+        : publishedCiRound(job, completionMetadata),
       remediationWorker: {
         ...workerState,
         state: 'completed',
@@ -2603,7 +2615,9 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
       remediationReply,
       reReview: rereview,
       commentDelivery: completedDelivery,
-      jobUpdates: operationalBlockerRecovery ? { operationalBlockerRecovery } : null,
+      jobUpdates: {
+        ...(operationalBlockerRecovery ? { operationalBlockerRecovery } : {}),
+      },
     });
 
     if ((closeout || evidenceOnlyCompletion) && !rereview.requested && !completed.alreadyTerminal) {

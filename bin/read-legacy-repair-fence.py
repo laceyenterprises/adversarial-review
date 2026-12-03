@@ -1,7 +1,8 @@
 """Internal read-only evidence adapter for retire-legacy-repair.mjs."""
 
+import io
 import json
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr
 from pathlib import Path
 import re
 import sys
@@ -134,8 +135,7 @@ def main(argv):
     _require_hq_root_owner(hq_root)
     if cwp and args.current_head == args.base_head:
         producer = sys.modules["cwp_dispatch.cli_repair_enqueue_fence"]
-        # This is a pinned LAC-2427 build marker, not a public protocol version.
-        # Fresh evidence equality below still validates each committed receipt.
+        # The producer capability and receipt evidence are checked independently.
         if not callable(getattr(producer, "_same_head_retirement_status", None)):
             raise RepairFenceRefused("same-head-fence-producer-unsupported")
     root = _adversarial_review_root()
@@ -185,8 +185,49 @@ def _read_current_proof(root, args, hq_root, target, cwp):
     return receipt
 
 
+def _read_scoped_proof(argv):
+    repo, pr, base_head, epoch, owner_key, current_head, _ = argv
+    from cwp_dispatch import cli_repair_enqueue_fence as producer
+
+    if not callable(getattr(producer, "_scoped_ledger_absence", None)):
+        raise RepairFenceRefused("scoped-fence-producer-unsupported")
+    if (
+        producer._adversarial_review_root().resolve()
+        != Path(__file__).resolve().parents[1]
+    ):
+        raise RepairFenceRefused("canonical-review-root-mismatch")
+    diagnostic = io.StringIO()
+    with redirect_stderr(diagnostic):
+        result = producer.main(
+            [
+                "--repo",
+                repo,
+                "--pr",
+                pr,
+                "--base-head",
+                base_head,
+                "--epoch",
+                epoch,
+                "--owner-key",
+                owner_key,
+                "--current-head",
+                current_head,
+                "--ledger-absence",
+                "--read-committed",
+            ]
+        )
+    if result != 0:
+        reason = diagnostic.getvalue().splitlines()
+        raise RepairFenceRefused(
+            reason[0] if reason else "scoped-committed-proof-unavailable"
+        )
+    return 0
+
+
 def run(argv):
     try:
+        if len(argv) == 7 and argv[-1] == "scoped-ledger-absence":
+            return _read_scoped_proof(argv)
         print(json.dumps(main(argv)))
         return 0
     except RepairFenceRefused as exc:

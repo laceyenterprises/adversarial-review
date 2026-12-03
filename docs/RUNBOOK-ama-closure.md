@@ -1648,6 +1648,30 @@ retirement readback and the independently authorized first review at the live
 head of the original PR. Its ordinary adversarial review, required checks and
 merge must settle before the owner closes acceptance.
 
+### Retire a fenced scoped same-head reservation
+
+For an abandoned scoped `in-place-repair-…` or `ffa-…` reservation, use the
+same-head ledger-absence procedure from the deployed HQ checkout. The native
+`hq dispatch repair-enqueue-fence` command must confirm the unchanged PR
+head, exact reservation, operator decision and canonical ledger before it
+commits the owner-key and epoch fences. Pre-enrollment final-fix reservations
+remain held when the ledger cannot establish complete enqueue history.
+
+After the fence commits, run the retirement command as the HQ owner from
+the deployed checkout using the same selectors as the producer:
+
+```sh
+node tools/adversarial-review/bin/retire-legacy-repair.mjs --apply \
+  --repo OWNER/REPO --pr PR --base-head FULL_SHA --current-head FULL_SHA \
+  --epoch EPOCH_ID --owner-key EXACT_IDEMPOTENCY_KEY --ledger-absence
+```
+
+The command rereads the native committed proof inside the PR custody locks.
+A changed head, competing owner, unproven read or different reservation
+leaves the epoch in place. Verify the original epoch records
+`canonical-enqueue-fenced` before admitting any successor. The original
+launch family stays fenced and the epoch's spend history is retained.
+
 <a id="retire-one-fenced-legacy-repair-reservation-lac-2297"></a>
 
 ### Retire one fenced legacy repair reservation

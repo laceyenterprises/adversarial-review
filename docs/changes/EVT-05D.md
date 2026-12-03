@@ -34,3 +34,7 @@ native rollup, mergeability, label pagination and REST failover fixtures cover
 the removed speculative rollup paths. The adapter can leave explicit-token GraphQL responses without repository and
 PR attribution. Live broker access, matched attribution and production request
 volume are measured during the operator rollout.
+
+The reviewer owner-token fixture verifies that a 401 on a routed native context
+read triggers one repository-scoped mint and retry, and that later side calls
+and posting use the target owner's token while the home credential stays pinned.

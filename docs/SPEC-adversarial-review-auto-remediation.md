@@ -2034,6 +2034,11 @@ supports five accountability lanes:
   blocking-finding coverage. That tolerance is for pre-`nonBlocking[]` producers
   only and should not be relied on by new workers.
 - `pushback[]` for blocking review findings the worker deliberately left unchanged.
+  A finding that conflicts with an explicit task constraint uses this outcome.
+  Start `reasoning` with `Task constraint: ` and quote the applicable constraint
+  within the repository's disclosure rules. A matching title from the review's
+  non-blocking section is excluded from blocking coverage when the blocking
+  section has no matching title.
 - `blockers[]` for blocking review findings that hard-stop on required human input.
 - `operationalBlockers[]` for git/process failures that are not themselves review
   findings, such as `branch-contamination`, `stale-pr-head`,
@@ -2046,7 +2051,7 @@ supports five accountability lanes:
   nonetheless fixed in this round. Same per-entry shape as `addressed[]`
   (`{ title?, finding, action, files? }`). **Invisible to the blocking-coverage
   check** — the validator does not count `nonBlocking[]` entries toward the
-  `addressed + pushback + blockers === blocking_findings_in_review` invariant.
+  one-entry-per-blocking-finding invariant.
   Renderer emits it as its own `## Non-blocking improvements` section placed
   LAST among the per-finding sections (after Addressed → Pushback → Blockers →
   Operational blockers) so an operator skimming the comment hits the

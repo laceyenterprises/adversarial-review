@@ -48,7 +48,8 @@ export async function readDaemonBuildIdentity(args, {
     const remaining = deadline - nowMs();
     if (remaining <= 0) break;
     result = await readWorkerObservationImpl({observation:'provenance',repo:args.repo,
-      pr_number:Number(args.prNumber),head_sha:args.headSha || undefined,limit:100},
+      pr_number:Number(args.prNumber),head_sha:args.headSha || undefined,limit:100,
+      ...(args.includeTaskBrief === true && {include_task_brief: true})},
     {...args, timeoutMs: Math.min(remaining, Math.ceil(budgetMs / maxAttempts))});
     if (!isTransientIdentityRead(result)) {
       if (!result.ok) return {...result,reason:result.reason || 'missing-build-completion-signal'};

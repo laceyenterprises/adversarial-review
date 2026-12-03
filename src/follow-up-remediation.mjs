@@ -1,7 +1,7 @@
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
 import { readPrTenure } from './pr-tenure.mjs';
-import { prepareRemediationBuilder, readRemediationBuilderEvidence, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
+import { prepareRemediationBuilder, readRemediationBuilderEvidence, readRemediationTaskBrief, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
 import { cleanupServiceCodexAuth } from './codex-service-home.mjs';
 import { withRepositoryStateCycle } from './repository-state-lock.mjs';
 import { withFollowUpJobLock } from './follow-up-job-write.mjs';
@@ -3042,6 +3042,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
   deliverAlertImpl = deliverAlert,
   healthRouter = null,
   readBuilderEvidenceImpl = readRemediationBuilderEvidence,
+  readTaskBriefImpl = readRemediationTaskBrief,
   livePrOwnerLookupImpl = null, // REMEDIATIONOWNER-01: composition roots wire the HQ lookup.
   credentialBrokerReadyImpl = credentialBrokerReady,
   minTokenLifetimeMs = 0,
@@ -3515,6 +3516,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       launchRequestId: replyStorageKey,
       governingDocContext,
       livePackContext: await resolveLivePackContextForJob({ job: claimed.job, execFileImpl }),
+      taskBrief: await readTaskBriefImpl({ rootDir, job: claimed.job, env: jobEnv }),
       // In hq-dispatch mode the worker-pool spawns the worker, so the prompt
       // (not our spawn env) carries the provenance trailer the commit-msg hook
       // stamps. Thread the resolved class through so a gemini / claude-code

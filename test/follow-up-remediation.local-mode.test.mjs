@@ -99,6 +99,7 @@ function greenCiGate() {
 
 test('local drain skips a short-role job and hands off a Gemini finding through the normal reply path', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-local-'));
+  const repo = 'example/local-mode';
 
   await withLocalReplyEnv(rootDir, async (repliesRoot) => {
     const short = createFollowUpJob({
@@ -109,7 +110,7 @@ test('local drain skips a short-role job and hands off a Gemini finding through 
     });
     createFollowUpJob({ builderTag: 'claude-code', branch: 'fixture/remediation',
       rootDir,
-      repo: 'laceyenterprises/agent-os',
+      repo,
       prNumber: 428,
       reviewerModel: 'gemini',
       reviewerRole: 'gemini-reviewer',
@@ -138,6 +139,10 @@ test('local drain skips a short-role job and hands off a Gemini finding through 
       guardStackedBaseImpl: async () => null,
         rootDir,
         promptTemplate: 'Reply path: ${REPLY_PATH}',
+        readTaskBriefImpl: async ({ job }) => {
+          assert.equal(job.prNumber, 428);
+          return { text: 'Keep the example heading exactly as written.', truncated: false };
+        },
         now: () => '2026-05-04T09:30:00.000Z',
         execFileImpl: async (command, args) => {
           if (command === 'git' && args[0] === 'clone') {
@@ -176,6 +181,8 @@ test('local drain skips a short-role job and hands off a Gemini finding through 
     assert.equal(capturedEnv.LRQ_ID, consumed.job.replyStorageKey);
     assert.match(prompt, new RegExp(replyPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.doesNotMatch(prompt, /dispatch\/remediation-replies/);
+    assert.match(prompt, /## Task constraints \(from the brief that created this PR\)/u);
+    assert.match(prompt, /Keep the example heading exactly as written\./u);
 
     writeValidReply(replyPath, consumed.job);
 

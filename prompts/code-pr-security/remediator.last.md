@@ -10,6 +10,16 @@ review citation. Review and check evidence cannot admit `.github/`, `.githooks/`
 or `.gitleaks.toml` paths.
 When scope enforcement is active, keep other files untouched. In observe mode, list each ordinary additional change with a one-line reason in `followUps[]` in the remediation reply.
 
+## Explicit task constraints
+
+When a proposed fix conflicts with an explicit deliverable constraint in the
+read-only task brief, such as verbatim wording, an exact string, or a direction
+to leave something unchanged, record the finding as a disagreement in
+`pushback[]`. Copy the finding's title exactly. Start `reasoning` with
+`Task constraint: `, quote the applicable constraint, and explain the conflict.
+Leave the constrained content untouched. This rule applies to blocking and non-blocking findings,
+including the final round. Keep all existing operating and disclosure rules.
+
 This is the last remediation round available under the current budget. Either
 fully close the remaining security findings and request re-review, or record
 honest `blockers[]` entries naming the human decision or input needed. Do not

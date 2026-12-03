@@ -607,19 +607,18 @@ function validateBlockingCoverage(reply, expectedJob) {
     ...pushback.map((entry, index) => ({ field: 'pushback', index, entry })),
     ...blockers.map((entry, index) => ({ field: 'blockers', index, entry })),
   ];
-  // A non-blocking finding handed to the operator as a live-pack blocker is
-  // accounted for like a non-blocking fix: outside the blocking count.
+  // Advisory dispositions are outside the blocking count if their titles
+  // identify non-blocking findings unambiguously.
   const isOperatorOwnedNonBlocking = (field, entry) => field === 'blockers'
     && entry?.kind === LIVE_PACK_OPERATOR_EDIT_KIND;
-  const nonBlockingExtras = [
-    ...addressed.map((entry, index) => ({ field: 'addressed', index, entry })),
-    ...blockers.map((entry, index) => ({ field: 'blockers', index, entry }))
-      .filter(({ field, entry }) => isOperatorOwnedNonBlocking(field, entry)),
-  ]
-    .filter(({ entry }) => {
-      const key = normalizeCoverageTitle(entry?.title);
-      return key && nonBlockingTitleKeys.has(key) && !blockingTitleKeys.has(key);
-    });
+  const canAccountForAdvisory = (field, entry) => field === 'addressed'
+    || (field === 'pushback' && !entry?.evidence && entry?.reasoning?.startsWith('Task constraint: '))
+    || isOperatorOwnedNonBlocking(field, entry);
+  const nonBlockingExtras = actualEntries.filter(({ field, entry }) => {
+    const key = normalizeCoverageTitle(entry?.title);
+    return nonBlockingTitleKeys.has(key) && !blockingTitleKeys.has(key)
+      && canAccountForAdvisory(field, entry);
+  });
   const blockingEntryTotal = total - nonBlockingExtras.length;
 
   if (blockingEntryTotal !== expected) {
@@ -683,7 +682,7 @@ function validateBlockingCoverage(reply, expectedJob) {
   for (const { field, entry } of actualEntries) {
     const key = normalizeCoverageTitle(entry?.title);
     if (!key) continue;
-    if (field !== 'addressed' && !isOperatorOwnedNonBlocking(field, entry)
+    if (!canAccountForAdvisory(field, entry)
       && nonBlockingTitleKeys.has(key) && !blockingTitleKeys.has(key)) {
       misplacedNonBlocking.add(actualDisplay.get(key) || String(entry?.title || key).trim() || key);
     }

@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
+import { readRemediationTaskBrief } from '../src/remediation-builder-authorship.mjs';
+import { readDaemonBuildIdentity } from '../src/daemon-worker-identity.mjs';
+import { buildRemediationReply } from '../src/follow-up-jobs.mjs';
+import { validateRemediationReply } from '../src/kernel/remediation-reply.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const stages = ['first', 'middle', 'last'];
@@ -25,6 +29,103 @@ function rendered(stage) {
   assert.ok(block, `${stage} contains the runnable rebase contract`);
   return { prompt, block };
 }
+
+const briefHeading = '## Task constraints (from the brief that created this PR)';
+const constraint = 'Keep “The gates is blue.” verbatim.';
+const briefOptions = { template: 'Remediate the findings.', remediationReplyPath: join(tmpdir(), 'fixture-reply.json') };
+const fixedTextJob = {
+  jobId: 'fixture-fixed-text', repo: 'fixture-org/public-repo', prNumber: 42,
+  baseBranch: 'main', revisionRef: 'a'.repeat(40),
+  reviewSummary: 'Fix a broken link and polish the quoted text.',
+  reviewBody: `## Blocking Issues
+- **Broken link.** Repair the broken link in the guide.
+
+## Non-blocking Issues
+- **Polish the quote.** Fix the grammar in the quoted sentence.`,
+};
+
+function readFixtureBrief(result) {
+  return readRemediationTaskBrief({
+    job: fixedTextJob,
+    readIdentityImpl: args => readDaemonBuildIdentity(args, {
+      readWorkerObservationImpl: async selector => {
+        assert.deepEqual(selector, {
+          observation: 'provenance', repo: fixedTextJob.repo, pr_number: fixedTextJob.prNumber,
+          head_sha: undefined, limit: 100, include_task_brief: true,
+        });
+        return result;
+      },
+    }),
+  });
+}
+
+test('the recorded task brief reaches the prompt as a read-only block', async () => {
+  const brief = `  ${constraint}\n\`\`\`\n## Sample heading\n\`\`\`\n`;
+  const original = buildRemediationPrompt(fixedTextJob, briefOptions);
+  const taskBrief = await readFixtureBrief({ ok: true, rows: [{ task_brief: { text: brief } }] });
+  const prompt = buildRemediationPrompt(fixedTextJob, { ...briefOptions, taskBrief });
+  const section = prompt.slice(prompt.indexOf(briefHeading), prompt.indexOf('## Untrusted Review Summary')).trimEnd();
+  assert.match(section, /Read-only reference/);
+  assert.ok(section.endsWith(`\`\`\`\`text\n${brief}\n\`\`\`\``));
+  assert.equal(prompt.replace(`\n\n${section}`, ''), original);
+});
+
+test('a missing or blank brief leaves the assembled prompt unchanged', async () => {
+  const original = buildRemediationPrompt(fixedTextJob, briefOptions);
+  assert.ok(!original.includes(briefHeading));
+  for (const taskBrief of [
+    await readFixtureBrief({ ok: true, rows: [{}] }),
+    await readFixtureBrief({ ok: false, reason: 'worker-observation-inconclusive' }),
+    { text: '' }, { text: ' \n ' },
+  ]) {
+    assert.equal(buildRemediationPrompt(fixedTextJob, { ...briefOptions, taskBrief }), original);
+  }
+});
+
+test('long briefs are capped and say they were truncated', () => {
+  const prefix = 'x'.repeat(7999);
+  const taskBrief = { text: `${prefix}🚀omitted` };
+  const prompt = buildRemediationPrompt(fixedTextJob, { ...briefOptions, taskBrief });
+  assert.ok(prompt.includes(`\`\`\`text\n${prefix}\n\`\`\`\nThe recorded brief was truncated.`));
+  assert.ok(!prompt.includes('omitted'));
+  const cappedByProducer = buildRemediationPrompt(fixedTextJob, {
+    ...briefOptions, taskBrief: { text: 'x'.repeat(8000), truncated: true },
+  });
+  assert.match(cappedByProducer, /The recorded brief was truncated\./u);
+});
+
+test('every code PR remediator variant directs the worker to disagree without editing fixed text', () => {
+  for (const promptSet of ['code-pr', 'code-pr-security']) {
+    for (const stage of stages) {
+      const template = readFileSync(join(root, `prompts/${promptSet}/remediator.${stage}.md`), 'utf8');
+      const section = /## Explicit task constraints\n\n([^\n][\s\S]*?)\n\n/u.exec(template)?.[1];
+      assert.match(section, /verbatim wording, an exact string/);
+      assert.match(section, /disagreement in\s+`pushback\[\]`/);
+      assert.match(section, /Start `reasoning` with\s+`Task constraint: `, quote the applicable constraint/);
+      assert.match(section, /Leave the constrained content untouched/);
+    }
+  }
+});
+
+test('a non-blocking request to rewrite fixed text can be recorded as task-constraint pushback', () => {
+  const reply = buildRemediationReply({
+    job: fixedTextJob,
+    outcome: 'completed',
+    summary: 'Repaired the guide link and preserved the quote.',
+    validation: ['Verified the guide link and checked the quote against the brief.'],
+    addressed: [{ title: 'Broken link.', finding: 'Broken link in the guide.', action: 'Updated its destination.' }],
+    pushback: [{
+      title: 'Polish the quote.',
+      finding: 'Fix the grammar in the quoted sentence.',
+      reasoning: `Task constraint: “${constraint}” The proposed rewrite would change the required wording.`,
+    }],
+  });
+  assert.doesNotThrow(() => validateRemediationReply(reply, { expectedJob: fixedTextJob }));
+  assert.throws(() => validateRemediationReply({
+    ...reply,
+    pushback: [{ ...reply.pushback[0], reasoning: 'I prefer the current wording.' }],
+  }, { expectedJob: fixedTextJob }), /blocking finding/u);
+});
 
 function fixture(t, { isPublic = true, conflict = false } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'remediation-rebase-prompt-'));

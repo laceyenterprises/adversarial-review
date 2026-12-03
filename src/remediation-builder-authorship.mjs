@@ -5,6 +5,19 @@ import { execGhWithRetry } from './gh-cli.mjs';
 import { requeueClaimedFollowUpJobBeforeSpawn } from './remediation-claimed-requeue.mjs';
 import { writeFollowUpJob, markFollowUpJobStopped } from './follow-up-jobs.mjs';
 
+export async function readRemediationTaskBrief({ rootDir, job, env = process.env,
+  readIdentityImpl = readDaemonBuildIdentity }) {
+  if (job.domainId && !['code-pr', 'code-pr-security'].includes(job.domainId)) return null;
+  try {
+    const opener = await readIdentityImpl({
+      rootDir, repo: job.repo, prNumber: job.prNumber, env, includeTaskBrief: true,
+    });
+    return opener?.ok ? opener.rows?.[0]?.task_brief ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
 // Read the stable opener, without head binding: remediation can move the head.
 // Only the recovery path reads these sources; ordinary tagged jobs keep their route.
 export async function readRemediationBuilderEvidence({ rootDir, job, execFileImpl, env = process.env,

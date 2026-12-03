@@ -14,14 +14,18 @@ export function assertManagedPublicationCandidate(candidate, env) {
 }
 
 function bindingFile(directory, name, refusal) {
+  let binding;
   try {
-    const value = JSON.parse(readFileSync(join(directory, name), 'utf8'));
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid manifest');
-    return value;
+    binding = JSON.parse(readFileSync(join(directory, name), 'utf8'));
   } catch (error) {
     if (error.code === 'ENOENT') return null;
-    throw refusal('Managed remediation could not read its publication binding.');
+    const problem = error instanceof SyntaxError ? 'invalid' : 'unreadable';
+    throw refusal(`The managed remediation binding file ${name} is ${problem}.`);
   }
+  if (!binding || typeof binding !== 'object' || Array.isArray(binding)) {
+    throw refusal(`The managed remediation binding file ${name} is invalid.`);
+  }
+  return binding;
 }
 
 export async function managedPublicationPin({ workspaceDir, repo, prNumber, branch, expectedRemoteSha,
@@ -46,7 +50,8 @@ export async function managedPublicationPin({ workspaceDir, repo, prNumber, bran
     || env.HQ_LAUNCH_REQUEST_ID !== launch.launchRequestId
     || env.HQ_WORKER_ID !== basename(slot) || manifest.workerId !== env.HQ_WORKER_ID
     || recordedWorktree !== workspace
-    || launch.repo !== manifest.repo || launch.prRepoFullName?.toLowerCase() !== repo.toLowerCase()
+    || launch.repo !== manifest.repo || typeof launch.prRepoFullName !== 'string'
+    || launch.prRepoFullName.toLowerCase() !== repo.toLowerCase()
     || Number(prNumber) !== manifest.prNumber || manifest.prNumber !== launch.prNumber
     || branch !== manifest.branch || branch !== launch.intendedBranch
     || expectedRemoteSha !== launch.prHeadSha) {

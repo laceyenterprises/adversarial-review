@@ -27,6 +27,10 @@ The [owner recovery procedure](../follow-up-runbook.md#alternate-owner-follow-up
 uses the recorded candidate, reviewed head and lease, and verifies branch and
 PR head independently.
 
+The final fix-all prompt gives the owner the published SHA, any retained
+candidate and failed checks. The publisher accepts symlinked paths to the same
+registered worktree and names invalid binding files in its coded refusal.
+
 ## Verification
 
 `npm test -- test/remlabel-publication.test.mjs` covers the raw-SHA command

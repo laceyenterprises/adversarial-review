@@ -20,7 +20,15 @@ the existing no-remediation stop. The daemon queues findings from the exact
 reviewed head before the merge command. The batch consumer can claim those
 findings after the source PR is confirmed merged. `code-pr-security` keeps
 advisory remediation. The offline daemon and follow-up fixtures verify these
-routes and the backlog row at the merge command.
+routes and the backlog row at the merge command. Missing database, PR identity or
+domain row retains strict remediation; an existing legacy row with a null domain
+uses `code-pr`. Domain reads allow up to one second for SQLite contention.
+Explicit caller findings policy takes precedence over domain lookup. Stale heads
+retain strict domain findings requirements, and a docs fast path without an
+exact-head review skips advisory capture. Advisory-only deferred merges require
+real green CI. Existing lifecycle values and smoke commands are unchanged.
+The handoff smoke and strict hammer-prompt examples use isolated strict domain
+fixtures so production advisory deferral cannot change their promised route.
 
 ### Public review publication custody
 

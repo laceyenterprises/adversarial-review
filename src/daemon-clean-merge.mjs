@@ -466,7 +466,7 @@ async function runDaemonCleanMergeAttemptInner({
   const validatedHead = docsFastPath?.headSha || gateSnapshot?.reviewedHeadSha || reviewState?.headSha || null;
   const strictMode = cfg?.strictMode !== false;
   const strictFindings = requiresNonBlockingRemediation(cfg)
-    || (strictMode && validatedHead !== (currentPrHeadSha || candidate?.headSha));
+    || (strictMode && reviewState?.headSha !== (currentPrHeadSha || candidate?.headSha));
   const findingsPolicy = { strictNonBlockingRemediation: strictFindings };
   const reviewAllowed = isDaemonMergeReviewAllowed(reviewState, findingsPolicy);
   const NOT_TAKEN = (reason, extra = {}) => ({ disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, reason, ...extra });
@@ -1009,9 +1009,10 @@ async function runDaemonCleanMergeAttemptInner({
       : reviewCarryForward
         ? liveHead
         : validatedHead;
-  if ((!strictMode || !strictFindings) && reviewState?.nonBlockingFindingCount > 0) {
+  if ((!strictMode || !strictFindings) && reviewState?.nonBlockingFindingCount > 0
+    && (!docsFastPath || reviewState?.headSha === liveHead)) {
     try {
-      captureReadyFindings({ rootDir, repo: repoPath, prNumber, headSha: validatedHead,
+      captureReadyFindings({ rootDir, repo: repoPath, prNumber, headSha: reviewState.headSha,
         version: reviewState.refusalReviewVersion || gateSnapshot?.settledReview?.evidenceVersion,
         count: reviewState.nonBlockingFindingCount });
     } catch (error) {

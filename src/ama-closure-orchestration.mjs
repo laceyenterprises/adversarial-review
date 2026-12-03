@@ -2312,7 +2312,9 @@ async function dispatchAmaClosureFor({
       reason: shared.decision.reason }, { amaEnabled: true });
   }
   const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState,
-    reviewState.headSha === currentPrHeadSha ? cfg : { strictMode });
+    reviewState.headSha === currentPrHeadSha ? cfg : {
+      strictMode, strictNonBlockingRemediation: requiresNonBlockingRemediation(cfg) || strictMode,
+    });
   const disabledEligibility = evaluateMergeEligibility({
     verdict: settledVerdict,
     operatorApprovedEvidence: reviewState.operatorApprovedEvidence,

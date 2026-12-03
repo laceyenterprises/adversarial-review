@@ -524,8 +524,9 @@ function isSettledReviewJob(job, { rootDir, loadPolicyImpl, ...policy } = {}) {
 
   const classification = classifyFollowUpCriticality(job?.reviewBody);
   return isSettledCleanClassification(classification, policy)
-    || (Boolean(rootDir) && !job.closureHandoff && isSettledCleanClassification(classification, { strictMode: false })
-      && !resolveMergeAuthorityStrictMode({ rootDir, repo: job.repo, prNumber: job.prNumber, loadPolicyImpl }));
+    || (Boolean(rootDir) && policy.strictMode === undefined && policy.strictNonBlockingRemediation === undefined
+      && !job?.closureHandoff && isSettledCleanClassification(classification, { strictMode: false })
+      && !resolveMergeAuthorityStrictMode({ rootDir, repo: job?.repo, prNumber: job?.prNumber, loadPolicyImpl }));
 }
 
 function isSettledCleanStopCode(code) {

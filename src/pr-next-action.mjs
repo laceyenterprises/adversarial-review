@@ -3,6 +3,7 @@ import { isHammerOwnedHead } from './hammer-head-ownership.mjs';
 import { isRemediationRoundBudgetSpent, remediationBudgetHandoffAllowed } from './remediation-round-recovery.mjs';
 import { rollupInfrastructureOnly, rollupInfrastructureEvidencePending } from './ci-infrastructure.mjs';
 import { repairEpochMatchesFinalPublication, repairOperatorHoldReason, repairOwnerOperatorAction } from './repair-epochs.mjs';
+import { requiresNonBlockingRemediation } from './ama/effective-policy.mjs';
 // ── NXA-02: one shared next action per open PR ───────────────────────────────
 //
 // `nextAction(snapshot)` is pure and total. It reads one frozen NXA-01 pass
@@ -137,7 +138,10 @@ function reviewFacts(reviews, head, policy, labels) {
   const reviewedHead = text(value.headSha) || text(value.reviewedHeadSha) || text(value.reviewer_head_sha) || null;
   const verdict = normalized ? lower(value.verdict) || null : null;
   const attestation = ['valid', 'invalid', 'unknown'].includes(lower(value.attestation)) ? lower(value.attestation) : null;
-  const findingsPolicy = sameHead(reviewedHead, head) ? policy : { strictMode: policy?.strictMode };
+  const findingsPolicy = sameHead(reviewedHead, head) ? policy : {
+    strictMode: policy?.strictMode,
+    strictNonBlockingRemediation: requiresNonBlockingRemediation(policy) || policy?.strictMode !== false,
+  };
   const clean = Boolean(verdict && SETTLED_SUCCESS_VERDICTS.has(verdict) && isDaemonMergeReviewAllowed(value, findingsPolicy));
   return {
     known: reviews.state === 'complete',

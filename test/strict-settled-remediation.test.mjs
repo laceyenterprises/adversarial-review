@@ -13,11 +13,13 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:f
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 
 import {
   claimNextFollowUpJob,
   createFollowUpJob,
   getFollowUpJobDir,
+  isSettledReviewJob,
   markFollowUpJobStopped,
   readFollowUpJob,
 } from '../src/follow-up-jobs.mjs';
@@ -64,7 +66,7 @@ function reviewBody({ verdict, nonBlocking = '- None.' }) {
 const COMMENT_ONLY_WITH_FINDING = reviewBody({ verdict: 'Comment only', nonBlocking: NON_BLOCKING_FINDING });
 const APPROVED_CLEAN = reviewBody({ verdict: 'Approved' });
 
-test('code-pr resolves its clone reference under the service home', () => {
+test('code-pr resolves its clone reference under the invoking user home', () => {
   const rootDir = new URL('../', import.meta.url);
   const config = loadDomainConfig(fileURLToPath(rootDir), 'code-pr');
   assert.equal(config.remediationCloneReferences['laceyenterprises/adversarial-review'],
@@ -91,6 +93,28 @@ function fixture(t, { body, prNumber = 41, maxRemediationRounds = 2 }) {
 }
 
 const policy = strictMode => () => ({ strictMode });
+
+function recordDomain(rootDir, prNumber, domainId = null) {
+  const db = openReviewStateDb(rootDir);
+  ensureReviewStateSchema(db);
+  db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,revision_ref,domain_id)
+    VALUES (?,?,?,'codex','open',?,?)`).run(REPO, prNumber, AT, HEAD, domainId);
+  db.close();
+}
+
+test('explicit findings policy takes precedence over rootDir domain lookup', t => {
+  const { rootDir, created, prNumber } = fixture(t, { body: COMMENT_ONLY_WITH_FINDING });
+  recordDomain(rootDir, prNumber);
+  const job = readFollowUpJob(created.jobPath);
+  assert.equal(isSettledReviewJob(job, { rootDir, loadPolicyImpl: policy(false) }), true);
+  for (const explicit of [{ strictMode: true }, { strictNonBlockingRemediation: true }]) {
+    assert.equal(isSettledReviewJob(job, { rootDir, ...explicit,
+      loadPolicyImpl: () => assert.fail('explicit policy must not read domain policy') }), false);
+  }
+  for (const job of [null, undefined]) {
+    assert.equal(isSettledReviewJob(job, { rootDir }), false);
+  }
+});
 
 test('watcher settled-clean uses merge authority predicate for every classification', () => {
   for (const body of [COMMENT_ONLY_WITH_FINDING, APPROVED_CLEAN, reviewBody({ verdict: 'Comment only' })]) {
@@ -125,7 +149,8 @@ test('strict on: a comment-only review with a non-blocking finding keeps its rem
 });
 
 test('strict off: the same comment-only review is released as settled-clean as before', t => {
-  const { rootDir, created } = fixture(t, { body: COMMENT_ONLY_WITH_FINDING });
+  const { rootDir, created, prNumber } = fixture(t, { body: COMMENT_ONLY_WITH_FINDING });
+  recordDomain(rootDir, prNumber);
   const latest = { job: readFollowUpJob(created.jobPath), jobPath: created.jobPath };
 
   const released = stopTerminalPendingFollowUpJob({
@@ -176,10 +201,50 @@ test('approved with zero findings is released under strict mode', t => {
   assert.equal(released.job.remediationPlan?.stop?.code, 'settled-clean');
 });
 
-test('an unreadable merge-authority policy keeps the strict default', () => {
-  assert.equal(resolveMergeAuthorityStrictMode({ rootDir: '/nonexistent',
+test('missing domain evidence fails closed; only an existing legacy row defaults to code-pr', t => {
+  const { rootDir, prNumber } = fixture(t, { body: COMMENT_ONLY_WITH_FINDING });
+  const loadPolicyImpl = ({ domainId }) => {
+    assert.equal(domainId, 'code-pr');
+    return { strictNonBlockingRemediation: false };
+  };
+  const args = { rootDir, repo: REPO, prNumber, loadPolicyImpl };
+  assert.equal(resolveMergeAuthorityStrictMode(args), true, 'missing database');
+  recordDomain(rootDir, prNumber);
+  assert.equal(resolveMergeAuthorityStrictMode({ ...args, repo: null }), true);
+  assert.equal(resolveMergeAuthorityStrictMode({ ...args, prNumber: null }), true);
+  assert.equal(resolveMergeAuthorityStrictMode({ ...args, prNumber: prNumber + 1 }), true);
+  assert.equal(resolveMergeAuthorityStrictMode(args), false, 'legacy row with null domain');
+  assert.equal(resolveMergeAuthorityStrictMode({ ...args,
     loadPolicyImpl: () => { throw new Error('synthetic policy read failure'); } }), true);
-  assert.equal(resolveMergeAuthorityStrictMode({ rootDir: '/x', loadPolicyImpl: policy(false) }), false);
+});
+
+test('domain lookup tolerates a brief SQLite exclusive lock', async t => {
+  const { rootDir, prNumber } = fixture(t, { body: COMMENT_ONLY_WITH_FINDING });
+  recordDomain(rootDir, prNumber);
+  const ready = new SharedArrayBuffer(4);
+  const worker = new Worker(`
+    const { workerData } = require('node:worker_threads');
+    const Database = require('better-sqlite3');
+    const db = new Database(workerData.path);
+    db.pragma('journal_mode = DELETE');
+    db.exec('BEGIN EXCLUSIVE');
+    const ready = new Int32Array(workerData.ready);
+    Atomics.store(ready, 0, 1);
+    Atomics.notify(ready, 0);
+    Atomics.wait(ready, 0, 1, 150);
+    db.exec('ROLLBACK');
+    db.close();
+  `, { eval: true, workerData: { path: join(rootDir, 'data', 'reviews.db'), ready } });
+  t.after(() => worker.terminate());
+  const exited = new Promise((resolve, reject) => {
+    worker.once('error', reject);
+    worker.once('exit', code => code === 0 ? resolve() : reject(new Error(`lock worker exited ${code}`)));
+  });
+  Atomics.wait(new Int32Array(ready), 0, 0, 5000);
+  assert.equal(Atomics.load(new Int32Array(ready), 0), 1, 'worker acquired lock');
+  assert.equal(resolveMergeAuthorityStrictMode({ rootDir, repo: REPO, prNumber,
+    loadPolicyImpl: policy(false) }), false, 'read succeeds after the brief lock instead of falling back to strict');
+  await exited;
 });
 
 function releasedAsSettled(t, body = COMMENT_ONLY_WITH_FINDING) {

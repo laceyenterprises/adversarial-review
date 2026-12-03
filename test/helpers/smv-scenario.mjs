@@ -1,7 +1,7 @@
 // Child of smv-smoke: only synthetic records and file-protocol Git are permitted.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os, { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import net from 'node:net';
@@ -71,6 +71,19 @@ const tick = (overrides = {}) => watcherTick({ ...identity(), evidence: { headSh
   row: { review_status: 'posted', reviewer_head_sha: headSha, reviewer: 'gemini', review_body: cleanBody },
   runMerge: async expected => { assert.equal(expected, headSha); git('checkout', '-q', 'main'); git('merge', '--ff-only', expected); git('push', '-q', 'origin', 'main'); }, ...overrides });
 const scenario = process.argv[2];
+if (scenario === 'handoff') {
+  // This smoke promises strict advisory handoff. Isolate its domain policy
+  // from the production code-pr default without changing the shared symlink.
+  const domains = join(rootDir, 'domains');
+  const isolatedDomains = join(rootDir, 'strict-domains');
+  cpSync(domains, isolatedDomains, { recursive: true, dereference: true });
+  unlinkSync(domains);
+  renameSync(isolatedDomains, domains);
+  const domainPath = join(domains, 'code-pr.json');
+  const domain = JSON.parse(readFileSync(domainPath, 'utf8'));
+  domain.mergeAuthority.strictNonBlockingRemediation = true;
+  writeFileSync(domainPath, JSON.stringify(domain));
+}
 let evidence = {};
 if (scenario === 'clean') {
   // LRQSTATUS-01: scheduling terminality does not release a parked PR owner.

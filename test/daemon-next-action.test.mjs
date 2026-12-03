@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
+import { deriveNextActionSnapshot, nextAction, __testables__ as nextActionTestables } from '../src/pr-next-action.mjs';
 import { resolveSharedNextAction } from '../src/pr-next-action-shadow.mjs';
 import { observeDaemonGate, observeDaemonResult, reviseClosureNextAction } from '../src/ama/closure-next-action.mjs';
 import { attemptDaemonCleanMerge } from '../src/ama/daemon-merge.mjs';
@@ -68,6 +68,9 @@ for (const strictMode of [true, false]) {
       for (const verdict of ['approved', 'comment-only']) {
         const reviews = { ...clean, verdict, nonBlockingFindingCount: 1 };
         assert.equal(pair({ policy, reviews }).decision.action, strictNonBlockingRemediation ? 'hammer' : 'daemon-merge');
+        const stale = pair({ policy, reviews: { ...reviews, headSha: OLD } });
+        assert.equal(nextActionTestables.snapshotFacts(stale.snapshot).review.clean, !(strictNonBlockingRemediation || strictMode),
+          'a stale head must preserve the domain findings requirement');
       }
       for (const reviews of [{ ...clean, blockingFindingCount: 1, verdict: 'request-changes' },
         { ...clean, blockingFindingState: 'unknown' }, { ...clean, nonBlockingFindingState: 'unknown' }]) {

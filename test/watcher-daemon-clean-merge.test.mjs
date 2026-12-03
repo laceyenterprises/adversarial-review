@@ -4626,6 +4626,63 @@ test('FINDINGSBATCH-01 handed-off non-blocking review merges without a hammer on
   }
 });
 
+test('closure pre-check retains strict domain findings on a stale head with strict mode off', async t => {
+  const rootDir = tempRoot();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const args = findingsArgs(rootDir);
+  let audit;
+  const result = await maybeDispatchAmaClosureFor({ ...args,
+    reviewStateRow: { ...args.reviewStateRow, reviewer_head_sha: 'old-reviewed-head' },
+    loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({
+      enabled: true, autonomousMergeExecutionEnabled: false, strictMode: false,
+      strictNonBlockingRemediation: true, lha: { consumeAttestations: false },
+    }), getOrchestrationMode: () => 'native' }),
+    writeAutonomousMergeDisabledAuditImpl: input => { audit = input; return { written: true }; },
+  });
+  assert.equal(result.autonomousMergeDisabled.path, 'hammer-merge');
+  assert.equal(audit.path, 'hammer-merge');
+});
+
+test('a current gate snapshot cannot defer findings from a stale review', async t => {
+  const rootDir = tempRoot();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const args = realRollupHelpers({ rootDir });
+  const result = await runDaemonCleanMergeAttempt({ ...args,
+    cfg: { ...args.cfg, strictNonBlockingRemediation: false },
+    reviewState: { ...args.reviewState, headSha: 'old-reviewed-head', nonBlockingFindingCount: 1 },
+    headHasValidatedHamTerminalRemediationImpl: () => false,
+    resolveHeadCloserCommitSuppressionImpl: async () => ({ suppressed: false }),
+    fetchRollupImpl: () => assert.fail('stale findings must decline before live reads'),
+    attemptDaemonCleanMergeImpl: () => assert.fail('stale findings must not reach executor'),
+  });
+  assert.equal(result.reason, 'non-blocking-findings-present');
+});
+
+for (const strictMode of [true, false]) {
+  test(`docs fast path skips advisory capture without an exact-head review (strict=${strictMode})`, async t => {
+    const rootDir = tempRoot();
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const head = 'docs-head';
+    const args = realRollupHelpers({ rootDir, head });
+    let attempts = 0;
+    const result = await runDaemonCleanMergeAttempt({ ...args,
+      cfg: { ...args.cfg, strictMode, strictNonBlockingRemediation: false },
+      docsFastPath: { headSha: head, baseBranch: 'main', baseSha: 'base' },
+      reviewState: { ...args.reviewState, headSha: 'old-reviewed-head', nonBlockingFindingCount: 1 },
+      fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: head, labels: [],
+        checks: [{ name: 'unit', conclusion: 'SUCCESS' }], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }),
+      attemptDaemonCleanMergeImpl: async input => {
+        attempts++;
+        assert.equal(input.validatedHead, head);
+        assert.equal(input.liveGate.strictNonBlockingRemediation, strictMode);
+        return { disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, reason: 'fixture-executor-reached' };
+      },
+    });
+    assert.equal(attempts, 1, 'missing capture at the docs head must not stall the executor');
+    assert.equal(result.reason, 'fixture-executor-reached');
+  });
+}
+
 test('code-pr merges an advisory-only Comment-only review with the backlog queued under the real daemon executor', async t => {
   const { createHash } = await import('node:crypto');
   const { openReviewStateDb, ensureReviewStateSchema } = await import('../src/review-state.mjs');

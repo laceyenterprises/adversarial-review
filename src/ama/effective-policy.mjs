@@ -27,11 +27,13 @@ export function resolveMergeAuthorityStrictMode({
   let db;
   try {
     const dbPath = join(rootDir, 'data', 'reviews.db');
-    if (repo && prNumber && existsSync(dbPath)) {
-      db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 0 });
-    }
-    const domainId = db?.prepare('SELECT domain_id FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
-      .get(repo, prNumber)?.domain_id || 'code-pr';
+    if (!repo || !prNumber || !existsSync(dbPath)) return true;
+    db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 1000 });
+    const row = db.prepare('SELECT domain_id FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
+      .get(repo, prNumber);
+    if (!row) return true;
+    // Only an existing legacy row can inherit the code-pr domain.
+    const domainId = row.domain_id ?? 'code-pr';
     return requiresNonBlockingRemediation(loadPolicyImpl({ rootDir, domainId }));
   } catch {
     return true;

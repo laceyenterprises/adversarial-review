@@ -19,6 +19,7 @@ const REPO = /^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/;
 const EPOCH = /^repair-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const STATES = [undefined, null, 'unknown', 'absent', 'absent-unfenced'];
 const LEDGER_ABSENCE = { kind: 'canonical-cwp-ledger-absence' };
+const PROJECT = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,255}$/;
 
 /**
  * @typedef {{repo: string, prNumber: number, baseHead: string, epochId: string, ownerKey: string}
@@ -57,7 +58,8 @@ function readCanonicalProof(rootDir, identity) {
   }
 }
 
-function pendingRepairReservation(ledger, { repo, prNumber, baseHead, epochId, ownerKey, variant }) {
+function pendingRepairReservation(ledger, identity) {
+  const { repo, prNumber, baseHead, epochId, ownerKey, variant, ledgerAbsence, currentHead } = identity;
   if (!ledger) return null;
   const epochs = ledger.repairEpochs;
   if (ledger.repo !== repo || ledger.prNumber !== prNumber || !Array.isArray(epochs)
@@ -70,7 +72,10 @@ function pendingRepairReservation(ledger, { repo, prNumber, baseHead, epochId, o
     && (variant !== 'cwp' || epoch.cause === 'conflict-without-owner')
     && Number.isFinite(Date.parse(epoch.reservedAt))
     && epochs.filter(entry => entry.ownerKey === ownerKey || entry.id === epochId).length === 1
-    && !Object.hasOwn(epoch, 'dispatchProjectRef') && !Object.hasOwn(epoch, 'enqueueFenceReceipt')
+    && (!Object.hasOwn(epoch, 'dispatchProjectRef')
+      || (variant === 'cwp' && ledgerAbsence && baseHead === currentHead
+        && typeof epoch.dispatchProjectRef === 'string' && PROJECT.test(epoch.dispatchProjectRef)))
+    && !Object.hasOwn(epoch, 'enqueueFenceReceipt')
     && STATES.includes(epoch.ownerState) && epoch.ownerLaunch == null && epoch.publicationHead == null
     && epoch.publicationLaunch == null && epoch.publisherObservation == null && epoch.terminalLaunch == null
     && epoch.terminalReason == null && (epoch.retryLaunches == null || isDeepStrictEqual(epoch.retryLaunches, []))
@@ -94,6 +99,7 @@ function matchesProof(proof, epoch, identity) {
     || !(Date.parse(proof.recordedAt) >= Date.parse(epoch.reservedAt))
     || evidence?.repo !== repo || evidence.prNumber !== prNumber || evidence.baseHead !== epoch.baseHead
     || evidence.epochId !== epoch.id || evidence.ownerKey !== ownerKey || evidence.reservedAt !== epoch.reservedAt
+    || evidence.dispatchProjectRef !== epoch.dispatchProjectRef
     || typeof evidence.operator !== 'string' || evidence.operator.trim() === ''
     || !DIGEST.test(evidence.reservationSha256)
     || !isDeepStrictEqual(proof.absenceProof, {
@@ -145,7 +151,7 @@ function requireAbsenceGrace(epoch) {
   }
 }
 
-// LAC-2427 calls this readiness probe under the native submission key lock,
+// HQ calls this readiness probe under the native submission key lock,
 // including during canonical apply. Only the producer can commit a fence.
 export function inspectSameHeadRepairRetirement(rootDir, evidence) {
   const { repo, prNumber, baseHead, currentHead, epochId, ownerKey, reservedAt,
@@ -164,7 +170,9 @@ export function inspectSameHeadRepairRetirement(rootDir, evidence) {
     withLockedHammerRetryCapLedger(rootDir, identity, ledger => {
       if (!ledger) throw new Error('repair-ledger-unavailable');
       const epoch = pendingRepairReservation(ledger, identity);
-      if (!epoch || epoch.reservedAt !== reservedAt) throw new Error('same-head-retirement-reservation-mismatch');
+      if (!epoch || epoch.reservedAt !== reservedAt || epoch.dispatchProjectRef !== evidence.dispatchProjectRef) {
+        throw new Error('same-head-retirement-reservation-mismatch');
+      }
       requireSameHeadNativeAbsence(epoch);
       requireAbsenceGrace(epoch);
       checkCompetingCustody(rootDir, identity);

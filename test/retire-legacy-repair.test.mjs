@@ -151,6 +151,96 @@ test('same-head inspection and apply refuse incompatible evidence and exact sele
   assert.equal(f.read(), before);
 });
 
+test('same-head retirement binds the reservation project to the committed fence', async t => {
+  const project = 'fixture-project';
+  const f = fixture(t, epoch => {
+    observeAbsence(epoch);
+    epoch.dispatchProjectRef = project;
+  }, sameHeadIdentity);
+  f.proof.evidence.ownerState = 'absent-unfenced';
+  const before = f.read();
+  for (const dispatchProjectRef of [undefined, 'other-project']) {
+    const evidence = { ...f.proof.evidence, dispatchProjectRef };
+    await assert.rejects(f.inspect(evidence), /same-head-retirement-reservation-mismatch/);
+    assert.throws(() => f.attempt({ ...f.proof, evidence }), /proof-mismatch/);
+    assert.equal(f.read(), before);
+  }
+  f.proof.evidence.dispatchProjectRef = project;
+  assert.equal(await f.inspect(), 'ready');
+  assert.equal(f.attempt().epoch.dispatchProjectRef, project);
+  assert.equal(pendingRepairEpoch(f.root, sameHeadIdentity), null);
+});
+
+test('scope is still excluded for a moved head', t => {
+  const f = fixture(t, epoch => { epoch.dispatchProjectRef = 'fixture-project'; }, absenceIdentity);
+  assert.throws(() => f.attempt(), /cwp-repair-reservation-mismatch/);
+});
+
+test('an unscoped reservation rejects a project supplied only by the receipt', async t => {
+  const f = fixture(t, observeAbsence, sameHeadIdentity);
+  f.proof.evidence.ownerState = 'absent-unfenced';
+  const before = f.read();
+  for (const dispatchProjectRef of ['fixture-project', null]) {
+    const evidence = { ...f.proof.evidence, dispatchProjectRef };
+    await assert.rejects(f.inspect(evidence), /same-head-retirement-reservation-mismatch/);
+    assert.throws(() => f.attempt({ ...f.proof, evidence }), /proof-mismatch/);
+    assert.equal(f.read(), before);
+  }
+});
+
+for (const dispatchProjectRef of ['', null, 42, false, {}, 'team/project', '.', '..', '-f', '.project',
+  'a'.repeat(257)]) {
+  test(`same-head retirement rejects malformed project ${JSON.stringify(dispatchProjectRef)}`, async t => {
+    const f = fixture(t, epoch => {
+      observeAbsence(epoch);
+      epoch.dispatchProjectRef = dispatchProjectRef;
+    }, sameHeadIdentity);
+    Object.assign(f.proof.evidence, { ownerState: 'absent-unfenced', dispatchProjectRef });
+    const before = f.read();
+    await assert.rejects(f.inspect(), /same-head-retirement-reservation-mismatch/);
+    assert.throws(() => f.attempt(), /cwp-repair-reservation-mismatch/);
+    assert.equal(f.read(), before);
+  });
+}
+
+for (const dispatchProjectRef of ['A', `0${'a'.repeat(252)}_.-`]) {
+  test(`same-head retirement accepts an alphanumeric project of length ${dispatchProjectRef.length}`, async t => {
+    const f = fixture(t, epoch => {
+      observeAbsence(epoch);
+      epoch.dispatchProjectRef = dispatchProjectRef;
+    }, sameHeadIdentity);
+    Object.assign(f.proof.evidence, { ownerState: 'absent-unfenced', dispatchProjectRef });
+    assert.equal(await f.inspect(), 'ready');
+    assert.equal(f.attempt().epoch.dispatchProjectRef, dispatchProjectRef);
+  });
+}
+
+test('a scoped reservation with an existing fence receipt cannot be retired again', async t => {
+  const f = fixture(t, epoch => {
+    observeAbsence(epoch);
+    Object.assign(epoch, { dispatchProjectRef: 'fixture-project', enqueueFenceReceipt: null });
+  }, sameHeadIdentity);
+  Object.assign(f.proof.evidence, { ownerState: 'absent-unfenced', dispatchProjectRef: 'fixture-project' });
+  const before = f.read();
+  await assert.rejects(f.inspect(), /same-head-retirement-reservation-mismatch/);
+  assert.throws(() => f.attempt(), /cwp-repair-reservation-mismatch/);
+  assert.equal(f.read(), before);
+});
+
+for (const currentHead of [sameHeadIdentity.currentHead, cwpIdentity.currentHead]) {
+  test(`native boot evidence cannot retire a scoped reservation at head ${currentHead[0]}`, t => {
+    const f = fixture(t, epoch => {
+      observeAbsence(epoch);
+      epoch.dispatchProjectRef = 'fixture-project';
+    }, { ...cwpIdentity, currentHead, ledgerAbsence: false });
+    f.proof.evidence.dispatchProjectRef = 'fixture-project';
+    const before = f.read();
+    const refusal = currentHead === cwpIdentity.baseHead ? /required:/ : /cwp-repair-reservation-mismatch/;
+    assert.throws(() => f.attempt(), refusal);
+    assert.equal(f.read(), before);
+  });
+}
+
 test('same-head retirement requires native observations and leaves new custody to ordinary admission', async t => {
   const f = fixture(t, (epoch, ledger) => {
     observeAbsence(epoch);

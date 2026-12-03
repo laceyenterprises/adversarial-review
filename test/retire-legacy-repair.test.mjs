@@ -23,6 +23,8 @@ const cwpIdentity = { repo: identity.repo, prNumber: identity.prNumber, baseHead
   conflictWorkerId: 'codex-conflict-pr-17-rebase-a1b2c3d4', bootTraceOffset: 163 };
 const absenceIdentity = { ...cwpIdentity, ledgerAbsence: true };
 const sameHeadIdentity = { ...absenceIdentity, currentHead: absenceIdentity.baseHead };
+const scopedIdentity = { ...identity, currentHead: identity.baseHead, ledgerAbsence: true, scoped: true };
+const scopedFinalFixIdentity = { ...scopedIdentity, ownerKey: `ffa-${'d'.repeat(64)}` };
 const observeAbsence = epoch => Object.assign(epoch, { ownerState: 'absent-unfenced', absentObservations: 2 });
 const reservedAt = '2026-11-21T00:00:00Z';
 const cliSource = new URL('../bin/retire-legacy-repair.mjs', import.meta.url);
@@ -47,7 +49,8 @@ function fixture(t, changeEpoch = () => {}, selector = identity) {
   const epoch = { id: selector.epochId, ownerKey: selector.ownerKey, baseHead: selector.baseHead,
     reservedAt, ownerState: 'unknown', ownerLaunch: null, reviewHead: null, priorSpend: { series: 3 },
     refundedSpend: { old: ['closer'] }, ownerObservedAt: reservedAt };
-  if (selector.currentHead) epoch.cause = 'conflict-without-owner';
+  if (selector.scoped) epoch.dispatchProjectRef = 'fixture-project';
+  else if (selector.currentHead) epoch.cause = 'conflict-without-owner';
   const ledger = { repo: identity.repo, prNumber: identity.prNumber, repairEpochs: [historical, epoch],
     attemptCount: 3, targetAttemptCount: 2, lifetimeAttemptCount: 5, suppressed: true,
     dispatchCharges: { opener: { started: true } }, selfErrorRefunds: { closer: ['old'] },
@@ -75,7 +78,7 @@ function fixture(t, changeEpoch = () => {}, selector = identity) {
     enqueueFence: { kind: 'canonical-repair-owner-family-fence', ownerKey: identity.ownerKey } };
   let variantArgs = ['--handoff-round', String(identity.handoffRound)];
   if (currentHead) {
-    proof.kind = 'cwp-repair-retirement-proof';
+    proof.kind = selector.scoped ? 'scoped-repair-retirement-proof' : 'cwp-repair-retirement-proof';
     Object.assign(proof.evidence, { currentHead, branch: 'original-pr-branch',
       submitter: { kind: 'native-auto-merge-conflict-dispatch', workerId: conflictWorkerId,
         jobSha256: '1'.repeat(64), resultSha256: '2'.repeat(64), bootTraceSha256: '3'.repeat(64), bootTraceOffset } });
@@ -84,10 +87,13 @@ function fixture(t, changeEpoch = () => {}, selector = identity) {
     variantArgs = ['--current-head', currentHead, '--conflict-worker-id', conflictWorkerId,
       '--boot-trace-offset', String(bootTraceOffset)];
     if (selector.ledgerAbsence) {
-      proof.evidence.submitter = { kind: 'canonical-cwp-ledger-absence' };
+      proof.evidence.submitter = { kind: selector.scoped
+        ? 'canonical-scoped-repair-ledger-absence' : 'canonical-cwp-ledger-absence' };
       variantArgs = ['--current-head', currentHead, '--ledger-absence'];
     }
   }
+  if (selector.scoped) Object.assign(proof.evidence,
+    { ownerState: 'absent-unfenced', dispatchProjectRef: epoch.dispatchProjectRef });
   const readerInput = join(root, 'fixture-reader-input.json');
   const attempt = (receipt = proof, action = 'read', changeArgs = args => args) => {
     write(readerInput, { receipt, action, identity: selector });
@@ -107,9 +113,173 @@ function fixture(t, changeEpoch = () => {}, selector = identity) {
     return JSON.parse(result.stdout);
   };
   const read = () => readFileSync(path, 'utf8');
-  const inspect = async (evidence = proof.evidence) => retirement.inspectSameHeadRepairRetirement(root, evidence);
+  const inspect = async (evidence = proof.evidence) => (selector.scoped
+    ? retirement.inspectScopedSameHeadRepairRetirement(root, evidence)
+    : retirement.inspectSameHeadRepairRetirement(root, evidence));
   return { root, ledger, path, proof, attempt, inspect, read, write };
 }
+
+for (const selector of [scopedIdentity, scopedFinalFixIdentity]) {
+  test(`scoped retirement proves and retires only the exact ${selector === scopedIdentity ? 'in-place' : 'final-fix'} reservation`, async t => {
+    const f = fixture(t, observeAbsence, selector);
+    const before = f.read();
+    assert.equal(await f.inspect(), 'ready');
+    assert.equal(f.read(), before);
+    assert.throws(() => f.attempt(f.proof, 'refused'), /committed-enqueue-fence-required/);
+    assert.throws(() => f.attempt({ ...f.proof,
+      evidence: { ...f.proof.evidence, dispatchProjectRef: 'other-project' } }), /proof-mismatch/);
+    assert.throws(() => f.attempt({ ...f.proof,
+      enqueueFence: { ...f.proof.enqueueFence, epochId: 'different' } }), /proof-mismatch/);
+    assert.equal(f.read(), before);
+    const result = f.attempt();
+    const expected = structuredClone(f.ledger);
+    Object.assign(expected.repairEpochs[1], { terminalAt: result.epoch.terminalAt,
+      terminalReason: 'canonical-enqueue-fenced', enqueueFenceReceipt: f.proof });
+    assert.deepEqual(JSON.parse(f.read()), expected);
+    assert.equal(pendingRepairEpoch(f.root, selector), null);
+  });
+}
+test('scoped retirement refuses fresh, live, and competing custody', async t => {
+  for (const changeEpoch of [
+    epoch => { epoch.ownerState = 'live'; },
+    epoch => { epoch.publicationHead = 'b'.repeat(40); },
+    epoch => { epoch.absentObservations = 1; },
+    epoch => { epoch.reservedAt = new Date().toISOString(); },
+  ]) {
+    const f = fixture(t, epoch => {
+      observeAbsence(epoch);
+      changeEpoch(epoch);
+    }, scopedIdentity);
+    f.proof.evidence.reservedAt = f.ledger.repairEpochs[1].reservedAt;
+    const before = f.read();
+    const refusal = /reservation-mismatch|native-absence-unproven|grace-active/;
+    await assert.rejects(f.inspect(), refusal);
+    assert.throws(() => f.attempt(), refusal);
+    assert.equal(f.read(), before);
+  }
+  const f = fixture(t, observeAbsence, scopedIdentity);
+  const before = f.read();
+  assert.throws(() => f.attempt(f.proof, 'queue-follow-up'), /remediation-owned/);
+  assert.equal(f.read(), before);
+});
+
+for (const selector of [scopedIdentity, scopedFinalFixIdentity]) {
+  test(`scoped ${selector.ownerKey.split('-')[0]} retirement requires a valid project and unchanged head`, async t => {
+    for (const project of [undefined, null, '', 'invalid project', 42]) {
+      const f = fixture(t, epoch => {
+        observeAbsence(epoch);
+        if (project === undefined) delete epoch.dispatchProjectRef;
+        else epoch.dispatchProjectRef = project;
+      }, selector);
+      const before = f.read();
+      await assert.rejects(f.inspect(), /reservation-mismatch/);
+      assert.throws(() => f.attempt(f.proof, 'unavailable'), /reservation-mismatch/);
+      assert.equal(f.read(), before);
+    }
+    const f = fixture(t, observeAbsence, selector);
+    const before = f.read();
+    assert.throws(() => f.attempt(f.proof, 'unavailable', args => {
+      args[args.indexOf('--current-head') + 1] = 'e'.repeat(40);
+      return args;
+    }), /required:.*same as base/);
+    assert.equal(f.read(), before);
+  });
+}
+
+test('scoped Python adapter wires committed reads and sanitizes producer returns and exits', () => {
+  const fixturePath = fileURLToPath(new URL('fixtures/legacy-repair-fence-reader.py', import.meta.url));
+  const script = `
+import json
+import runpy
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from types import ModuleType
+from unittest.mock import Mock, patch
+
+fixture = runpy.run_path(sys.argv[1])
+
+class ScopedReaderTest(fixture["FenceReaderFixture"]):
+    def setUp(self):
+        super().setUp()
+        self.producer = sys.modules["cwp_dispatch.cli_repair_enqueue_fence"]
+        package = ModuleType("cwp_dispatch")
+        package.cli_repair_enqueue_fence = self.producer
+        self.enterContext(patch.dict(sys.modules, {"cwp_dispatch": package}))
+        self.producer._scoped_ledger_absence = Mock()
+        self.argv = ["fixture/repo", "5", "b" * 40, "epoch", self.key,
+                     "b" * 40, "scoped-ledger-absence"]
+        self.expected = ["--repo", "fixture/repo", "--pr", "5",
+                         "--base-head", "b" * 40, "--epoch", "epoch",
+                         "--owner-key", self.key, "--current-head", "b" * 40,
+                         "--ledger-absence", "--read-committed"]
+
+    def invoke(self, result=0, diagnostic="", error=None):
+        def main(argv):
+            print(diagnostic, file=sys.stderr, end="")
+            if error is not None:
+                raise error
+            if result == 0:
+                print(json.dumps(self.receipt))
+            return result
+        self.producer.main = Mock(side_effect=main)
+        stdout, stderr = StringIO(), StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            status = self.reader.run(self.argv)
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def test_success_preserves_receipt_and_exact_read_only_arguments(self):
+        for key in ("in-place-repair-" + "a" * 64, "ffa-" + "d" * 64):
+            with self.subTest(key=key):
+                self.argv[4] = self.expected[9] = key
+                status, stdout, stderr = self.invoke()
+                self.assertEqual(status, 0)
+                self.assertEqual(json.loads(stdout), self.receipt)
+                self.assertEqual(stderr, "")
+                self.producer.main.assert_called_once_with(self.expected)
+
+    def test_nonzero_returns_and_exits_find_safe_reason_after_warnings(self):
+        for error in (None, SystemExit(2), SystemExit("private path /secret")):
+            for diagnostic in (
+                "committed-enqueue-fence-required\\n",
+                "\\n  RuntimeWarning: private connection details\\n"
+                "warning: private library details\\n"
+                "  committed-enqueue-fence-required: /private/handoff\\n",
+            ):
+                with self.subTest(error=error, diagnostic=diagnostic):
+                    self.assertEqual(self.invoke(75, diagnostic, error),
+                        (75, "", "repair-fence-refused:committed-enqueue-fence-required\\n"))
+
+    def test_no_safe_diagnostic_fails_closed_without_private_details(self):
+        for diagnostic in ("", "\\n", "usage: private argv\\nerror: unrecognized flag\\n",
+                           "postgresql://private@host/db\\n", "x" * 121):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertEqual(self.invoke(2, diagnostic, SystemExit(2)),
+                    (75, "", "repair-fence-refused:scoped-committed-proof-unavailable\\n"))
+
+    def test_successful_cli_exit_is_normalized(self):
+        for code in (None, 0):
+            self.assertEqual(self.invoke(error=SystemExit(code)), (0, "", ""))
+
+    def test_capability_and_checkout_guards_precede_producer(self):
+        self.producer.main = Mock()
+        self.producer._scoped_ledger_absence = None
+        with self.assertRaisesRegex(fixture["FenceRefused"], "scoped-fence-producer-unsupported"):
+            self.reader._read_scoped_proof(self.argv)
+        self.producer._scoped_ledger_absence = Mock()
+        self.producer._adversarial_review_root.return_value = Path("/foreign")
+        with self.assertRaisesRegex(fixture["FenceRefused"], "canonical-review-root-mismatch"):
+            self.reader._read_scoped_proof(self.argv)
+        self.producer.main.assert_not_called()
+
+unittest.main(argv=["scoped-reader"], verbosity=2)
+`;
+  const result = spawnSync('python3', ['-B', '-c', script, fixturePath],
+    { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+});
 
 test('same-head capability observes exact custody without writing and consumes a committed two-key receipt', async t => {
   const f = fixture(t, observeAbsence, sameHeadIdentity);

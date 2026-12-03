@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchHammerPr } from '../src/hammer-pr-read.mjs';
 import { fetchPrimaryChange } from '../src/ama/primary-change.mjs';
@@ -19,8 +19,13 @@ import { readRequiredScopeEvidence } from '../src/remediation-scope-ci.mjs';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/hammer-api-publish.mjs', import.meta.url));
+const ownedCli = fileURLToPath(new URL('../bin/hammer-owned-publication.mjs', import.meta.url));
+const progressCli = fileURLToPath(new URL('../bin/hammer-progress.mjs', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const beforeSha = 'a'.repeat(40), localSha = 'b'.repeat(40), publishedSha = 'c'.repeat(40);
+const rebasedSha = 'd'.repeat(40);
+const launchRequestId = 'lrq_publication-fixture', runId = 'wrun_publication-fixture';
+const subject = { repo: 'fixture/repo', prNumber: 1 };
 const networkClockFixture = join(repoRoot, 'test/fixtures/virtual-hammer-network-clock.mjs');
 
 function fixture(t, scenario, target = 'pr', { reviews = [], ancestry = 'ahead',
@@ -46,7 +51,9 @@ const args = process.argv.slice(2);
 if (args[0] === '--no-replace-objects') args.shift();
 const before = ${JSON.stringify(beforeSha)}, local = ${JSON.stringify(localSha)}, published = ${JSON.stringify(publishedSha)};
 const input = args.includes('--input') ? JSON.parse(readFileSync(0, 'utf8')) : undefined;
-const key = command === 'gh' ? (args[0] === 'pr' || args[1]?.endsWith('/pulls/1') ? 'pr' : args[1] === 'graphql' ? 'mutation' : args[1]?.includes('/branches/') ? 'source' : 'verification')
+const key = command === 'gh' ? (args[0] === 'pr' || args[1]?.endsWith('/pulls/1') ? 'pr' : args[1] === 'graphql'
+  ? (args.some(arg => arg.includes('updatePullRequestBranch')) ? 'rebase' : 'mutation')
+  : args[1]?.includes('/branches/') ? 'source' : 'verification')
   : args[0] === 'fetch' ? 'fetch-' + (args.at(-1) === before ? 'before' : 'published') : args[0];
 const calls = JSON.parse(readFileSync(callsFile, 'utf8'));
 const attempt = calls.filter(call => call.key === key).length + 1;
@@ -66,7 +73,9 @@ if (key === target) {
   if (scenario === 'malformed') { process.stdout.write('{'); process.exit(0); }
 }
 if (command === 'gh') {
-  if (key === 'pr') process.stdout.write(JSON.stringify({ head: { ref: 'worker', sha: before },
+  if (args[0] === 'pr') process.stdout.write(JSON.stringify({ headRefOid: ${JSON.stringify(rebasedSha)} }));
+  else if (key === 'pr') process.stdout.write(JSON.stringify({ head: { ref: 'worker', sha: before,
+    repo: { full_name: process.env.FIXTURE_SOURCE_REPO || 'fixture/repo' } },
     base: { sha: '0'.repeat(40), ...(scenario === 'scope-base' || scopeCheck ? { ref: 'main' } : {}) } }));
   else if (args.at(-1)?.includes('/reviews?')) process.stdout.write(JSON.stringify([${JSON.stringify(reviews)}]));
   else if (args.at(-1)?.includes('/compare/')) process.stdout.write(JSON.stringify({ status: ${JSON.stringify(ancestry)} }));
@@ -83,7 +92,11 @@ if (command === 'gh') {
   }
   else if (key === 'source') process.stdout.write(JSON.stringify({ commit: { sha: scenario === 'head-race' ? 'd'.repeat(40) : before } }));
   else if (key === 'mutation') process.stdout.write(JSON.stringify({ data: { createCommitOnBranch: { commit: { oid: published } } } }));
-  else if (key === 'verification') process.stdout.write(JSON.stringify({ commit: { tree: { sha: 'tree' } } }));
+  else if (key === 'rebase') process.stdout.write(JSON.stringify({ data: { updatePullRequestBranch: { pullRequest: {
+    headRefOid: ${JSON.stringify(rebasedSha)}, number: Number(process.env.FIXTURE_REBASE_PR || 1),
+    repository: { nameWithOwner: process.env.FIXTURE_REBASE_REPO || 'fixture/repo' }
+  } } } }));
+  else if (key === 'verification') process.stdout.write(JSON.stringify({ commit: { tree: { sha: scenario === 'tree-mismatch' ? 'wrong' : 'tree' } } }));
   else fail('unexpected gh call');
 } else {
   if (key === 'merge-base') {
@@ -92,7 +105,17 @@ if (command === 'gh') {
   }
   if (key === 'rev-list') { process.stdout.write(args.includes('--count') ? (scenario === 'multiple' ? '2' : '1') : (scenario === 'merge' ? 'local before other' : 'local before')); process.exit(0); }
   if (key === 'status' || key === 'check-ref-format' || key.startsWith('fetch-') || key === 'reset') process.exit(0);
-  if (key === 'ls-remote') { process.stdout.write('0'.repeat(40) + '\\trefs/heads/main\\n'); process.exit(0); }
+  if (key === 'ls-remote') {
+    const ref = args.at(-1);
+    process.stdout.write((ref === 'refs/heads/worker' ? before : '0'.repeat(40)) + '\\t' + ref + '\\n');
+    process.exit(0);
+  }
+  if (key === 'push') {
+    const flag = process.env.FIXTURE_GIT_UP_TO_DATE ? '=' : ' ';
+    const remote = process.env.FIXTURE_GIT_REMOTE || 'https://github.com/fixture/repo.git';
+    process.stdout.write('To ' + remote + '\\n' + flag + '\\t' + args.at(-1) + '\\tfixture update\\nDone\\n');
+    process.exit(0);
+  }
   if (key === 'ls-tree') {
     if (args.at(-1) === ':(literal)' + outsidePath) {
       if (onBase) process.stdout.write('100644 blob old\\t' + outsidePath);
@@ -116,28 +139,103 @@ if (command === 'gh') {
 `, { mode: 0o755 });
   }
   const controllerPath = join(root, 'controller.json');
-  writeFileSync(controllerPath, JSON.stringify({ state: 'running', controllerPid: process.pid,
+  writeFileSync(controllerPath, JSON.stringify({ schemaVersion: 1, launchRequestId, runId, ...subject,
+    state: 'running', controllerPid: process.pid,
     startedAt: '2030-01-01T00:00:00.000Z', token: 'synthetic' }));
   const configPath = join(root, 'config.yaml');
   writeFileSync(configPath, 'version: 1\n');
   const fixtureEnv = { ...process.env, PATH: `${root}:${process.env.PATH}`,
     AGENT_OS_CONFIG_PATH: configPath, AGENT_OS_ROOT: root, ADVERSARIAL_REVIEW_STATE_DIR: join(root, 'data'),
-    HAM_ROOT_DIR: root, HAM_CONTROLLER_RECORD: controllerPath, HAM_CONTROLLER_PID: String(process.pid), HAM_CONTROLLER_TOKEN: 'synthetic' };
+    HAM_ROOT_DIR: root, HAM_HQ_ROOT: root, HQ_WORKER_RUN_ID: runId,
+    HQ_LAUNCH_REQUEST_ID: launchRequestId, AGENT_OS_WORKER_LRQ_ID: launchRequestId, LAUNCH_REQUEST_ID: launchRequestId,
+    HAM_CONTROLLER_RECORD: controllerPath, HAM_CONTROLLER_PID: String(process.pid), HAM_CONTROLLER_TOKEN: 'synthetic' };
   for (const name of [
     'GH_TOKEN', 'GITHUB_TOKEN', 'HAMMER_LACEY_GH_TOKEN', 'MERGE_AGENT_GH_TOKEN',
     'HAMMER_LACEY_GH_TOKEN_EXPIRES_AT', 'MERGE_AGENT_GH_TOKEN_EXPIRES_AT',
     'HAMMER_LACEY_GH_TOKEN_REFRESH_COMMAND', 'MERGE_AGENT_GH_TOKEN_REFRESH_COMMAND',
     'HQ_ENTITLEMENT_GH_TOKEN_REFRESH_COMMAND',
   ]) delete fixtureEnv[name];
+  const invoke = (args, env = {}) => exec(process.execPath, ['--import', networkClockFixture, ...args], {
+    env: { ...fixtureEnv, HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer', ...env, HAM_TEST_NETWORK_DELAYS: delaysFile }, timeout: 20000,
+  });
+  const owned = async (args, env) => JSON.parse((await invoke([ownedCli, subject.repo, String(subject.prNumber), ...args], env)).stdout);
   return {
     root,
-    run: async (env = {}) => JSON.parse((await exec(process.execPath, ['--import', networkClockFixture, cli, 'fixture/repo', '1'], {
-      env: { ...fixtureEnv, HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer', ...env, HAM_TEST_NETWORK_DELAYS: delaysFile }, timeout: 20000,
-    })).stdout),
+    run: async (env = {}) => JSON.parse((await invoke([cli, subject.repo, String(subject.prNumber)], env)).stdout),
+    rebase: (head, env) => owned(['rebase', head, 'fixture-pr-id'], { HAM_PUBLICATION_BASE: '0'.repeat(40), ...env }),
+    push: env => owned(['head', localSha, 'worker', beforeSha], env),
+    progress: head => invoke([progressCli, 'remediation-pushed', head]),
     calls: () => JSON.parse(readFileSync(callsFile, 'utf8')),
     delays: () => readFileSync(delaysFile, 'utf8').trim().split('\n').filter(Boolean).map(Number),
   };
 }
+
+const evidencePath = (root, launch = launchRequestId, run = runId) =>
+  join(root, 'dispatch', launch, 'hammer-publications', run, basename(hammerPublicationPath(root, subject)));
+
+test('a successful API publication and rebase retain both exact heads while the first milestone stays fixed', async t => {
+  const f = fixture(t, 'success');
+  const path = evidencePath(f.root);
+  const milestone = join(f.root, 'dispatch', launchRequestId, 'hammer-progress', runId, 'remediation-pushed.json');
+  const started = Date.now();
+  assert.equal((await f.run()).head, publishedSha);
+  await f.progress(publishedSha);
+  const firstMilestone = readFileSync(milestone, 'utf8');
+  const first = JSON.parse(readFileSync(path, 'utf8'));
+  assert.equal((await f.rebase(publishedSha)).data.updatePullRequestBranch.pullRequest.headRefOid, rebasedSha);
+  await f.progress(rebasedSha);
+  const evidence = readFileSync(path, 'utf8');
+  const { publications, ...binding } = JSON.parse(evidence);
+  assert.deepEqual(binding, { schemaVersion: 1, launchRequestId, runId, ...subject });
+  assert.deepEqual(publications.map(entry => entry.headSha), [publishedSha, rebasedSha]);
+  assert.deepEqual(publications.slice(0, 1), first.publications);
+  for (const entry of publications) assert.ok(Date.parse(entry.publishedAt) >= started && Date.parse(entry.publishedAt) <= Date.now());
+
+  await f.progress(rebasedSha);
+  await f.rebase(publishedSha); // A repeated success cannot refresh its time.
+  await f.rebase(rebasedSha); // A successful no-op cannot earn evidence.
+  await f.run();
+  assert.equal(readFileSync(path, 'utf8'), evidence);
+  assert.equal(JSON.parse(firstMilestone).headSha, publishedSha);
+  assert.equal(readFileSync(milestone, 'utf8'), firstMilestone);
+});
+
+test('unverified and mismatched publication results never create evidence', async t => {
+  const f = fixture(t, 'tree-mismatch');
+  assert.equal((await f.run()).observedHead, publishedSha);
+  await f.rebase(publishedSha, { FIXTURE_REBASE_PR: '2' });
+  await f.rebase(publishedSha, { FIXTURE_REBASE_REPO: 'fixture/other' });
+  await f.rebase(publishedSha, { HQ_WORKER_RUN_ID: 'wrun_other' });
+  await f.rebase(publishedSha, { HQ_LAUNCH_REQUEST_ID: 'lrq_other',
+    AGENT_OS_WORKER_LRQ_ID: 'lrq_other', LAUNCH_REQUEST_ID: 'lrq_other' });
+  assert.equal(existsSync(join(f.root, 'dispatch')), false);
+});
+
+test('Git evidence requires an actual update of the PR source on the matching remote', async t => {
+  const f = fixture(t, 'success');
+  for (const env of [{ FIXTURE_GIT_UP_TO_DATE: '1' }, { FIXTURE_GIT_REMOTE: 'https://github.com/fixture/other' },
+    { FIXTURE_GIT_REMOTE: 'git@github.com:fixture/repo.git' },
+    { FIXTURE_SOURCE_REPO: 'fixture/fork' }]) {
+    assert.equal((await f.push(env)).head, localSha);
+    assert.equal(existsSync(evidencePath(f.root)), false);
+  }
+  assert.equal((await f.push()).head, localSha);
+  const { publications } = JSON.parse(readFileSync(evidencePath(f.root), 'utf8'));
+  assert.deepEqual(publications.map(entry => entry.headSha), [localSha]);
+});
+
+test('publication evidence preserves earlier entries when the per-run head cap is reached', async t => {
+  const f = fixture(t, 'success');
+  const path = evidencePath(f.root);
+  const evidence = JSON.stringify({ schemaVersion: 1, launchRequestId, runId, ...subject,
+    publications: Array.from({ length: 64 }, (_, index) => ({
+      headSha: index.toString(16).padStart(40, '0'), publishedAt: '2030-01-01T00:00:00.000Z',
+    })) });
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, evidence, { mode: 0o600 });
+  assert.equal((await f.rebase(publishedSha)).data.updatePullRequestBranch.pullRequest.headRefOid, rebasedSha);
+  assert.equal(readFileSync(path, 'utf8'), evidence);
+});
 
 test('Hammer refuses a new workflow path before API mutation or Git fallback', async t => {
   const f = fixture(t, 'workflow-out-of-scope');
@@ -319,8 +417,12 @@ for (const target of ['pr', 'mutation', 'verification', 'fetch-before', 'fetch-p
       assert.ok(!f.calls().some(call => call.key === 'reset'));
       assert.equal(result.fallbackHead, undefined);
       if (target === 'verification') assert.equal(result.observedHead, publishedSha);
-      if (target === 'fetch-published') assert.equal(result.pushedHead, publishedSha,
-        'scratch fetch failure must retain the verified API publication for provenance');
+      if (target === 'fetch-published') {
+        assert.equal(result.pushedHead, publishedSha,
+          'scratch fetch failure must retain the verified API publication for provenance');
+        const { publications } = JSON.parse(readFileSync(evidencePath(f.root), 'utf8'));
+        assert.equal(publications[0].headSha, publishedSha);
+      }
     });
   }
 }

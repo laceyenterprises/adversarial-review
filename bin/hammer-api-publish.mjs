@@ -14,7 +14,7 @@ const api = async (path, input) => JSON.parse((await network('gh',
 const number = String(pr).match(/\/pull\/([1-9]\d*)/)?.[1] || pr;
 let previousHead, pushedHead, localHead, scopeAdmissions;
 try {
-  const result = await withHammerPublication({ repo, prNumber: number }, async beginMutation => {
+  const result = await withHammerPublication({ repo, prNumber: number }, async (beginMutation, confirmPublication) => {
     const source = await readHammerSource(repo, number);
     const { branch } = source;
     previousHead = source.previousHead;
@@ -54,6 +54,7 @@ try {
     // Keep the scope diagnostic rather than the API transport's generic refusal.
     if (scopeFailure) throw scopeFailure;
     if (result.route === 'published') {
+      if (source.sameRepository) confirmPublication(previousHead, result.head);
       const scopeObservation = recordHammerScopeObservation(source, result.head, observation);
       if (scopeObservation) return { ...result, scopeObservation };
     }

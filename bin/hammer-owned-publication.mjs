@@ -20,8 +20,18 @@ const git = (args, options) => hammerLocalGit(['--no-replace-objects', ...args],
 const exists = path => Boolean(lstatSync(path, { throwIfNoEntry: false }));
 const diagnostic = error => String(error.stderr ?? '').trim() || error.message;
 const custody = mode === 'head' && isCustodyPublication();
+
+function confirmsGitUpdate(output, source, head, ref) {
+  if (!source.sameRepository) return false;
+  const lines = output.toString().split('\n');
+  const destinations = lines.filter(line => line.startsWith('To '));
+  const remote = destinations[0]?.match(/^To https:\/\/github\.com\/([^/\s]+\/[^/\s]+?)(?:\.git)?$/i);
+  return destinations.length === 1 && remote?.[1].toLowerCase() === source.repo.toLowerCase()
+    && lines.some(line => line.startsWith(` \t${head}:${ref}\t`) || line.startsWith(`+\t${head}:${ref}\t`));
+}
+
 try {
-  const result = await withHammerPublication({ repo, prNumber }, async beginMutation => {
+  const result = await withHammerPublication({ repo, prNumber }, async (beginMutation, confirmPublication) => {
     if (mode === 'head' && args.length === 2) {
       const [branch, expectedHead] = args;
       if (!/^[a-f0-9]{40}$/.test(expectedHead)) throw new Error('expected Git source head unavailable');
@@ -56,8 +66,9 @@ try {
           hammerLocalGit(['--no-replace-objects', ...args]) });
       }
       beginMutation();
+      let output;
       try {
-        await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${expectedHead}`, 'origin', `${headSha}:${ref}`]);
+        output = await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${expectedHead}`, 'origin', `${headSha}:${ref}`]);
       } catch (error) {
         if (/\[rejected\]\s+\(stale info\)/.test(String(error.stdout))) {
           return { route: 'refused', phaseOutcome: 'head-changed', reason: 'Git exact-head lease refused publication' };
@@ -68,6 +79,7 @@ try {
         }
         throw error;
       }
+      if (confirmsGitUpdate(output, source, headSha, ref)) confirmPublication(previousHead, headSha);
       const scopeObservation = recordHammerScopeObservation(source, headSha, observation);
       recordHammerScopeDisclosure(process.env.HAM_RUN_DIR, headSha, scopeAdmissions);
       return { route: 'published', head: headSha, previousHead,
@@ -80,7 +92,8 @@ try {
       const identity = publicGitIdentity(repo, process.env.WORKER_CLASS || 'hammer');
       const base = process.env.HAM_PUBLICATION_BASE;
       if (!/^[a-f0-9]{40}$/.test(base || '')) throw publicIdentityUnavailable('captured rebase base unavailable');
-      const { branch, baseRef, previousHead } = await readHammerSource(repo, prNumber);
+      const source = await readHammerSource(repo, prNumber);
+      const { branch, baseRef, previousHead } = source;
       const ref = `refs/heads/${branch}`;
       const target = `refs/heads/${baseRef}`;
       git(['check-ref-format', target]);
@@ -180,7 +193,8 @@ try {
         }
         beginMutation();
         try {
-          await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${headSha}`, 'origin', `${head}:${ref}`]);
+          const output = await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${headSha}`, 'origin', `${head}:${ref}`]);
+          if (confirmsGitUpdate(output, source, head, ref)) confirmPublication(headSha, head);
         } catch (error) {
           // Read back under the ownership barrier. Only our proved candidate
           // can settle the write, and only the original tip permits a retry.
@@ -206,13 +220,19 @@ try {
     if (!hammerTokenSession({ hammerToken: true }).managed) throw new Error('hammer publication credential unavailable');
     beginMutation();
     const result = JSON.parse(await hammerNetworkCall('gh', ['api', 'graphql',
-      '-f', 'query=mutation($id: ID!, $head: GitObjectID!) { updatePullRequestBranch(input: {pullRequestId: $id, expectedHeadOid: $head, updateMethod: REBASE}) { pullRequest { headRefOid } } }',
+      '-f', 'query=mutation($id: ID!, $head: GitObjectID!) { updatePullRequestBranch(input: {pullRequestId: $id, expectedHeadOid: $head, updateMethod: REBASE}) { pullRequest { headRefOid number repository { nameWithOwner } } } }',
       '-f', `id=${args[0]}`, '-f', `head=${headSha}`]));
     const head = await settleHammerRebasePublication({ result, oldHead: headSha, base: process.env.HAM_PUBLICATION_BASE,
       readHead: async () => JSON.parse(await hammerNetworkCall('gh', ['pr', 'view', prNumber, '--repo', repo,
         '--json', 'headRefOid'])).headRefOid,
       fetchHead: head => hammerNetworkCall('git', ['-c', 'fetch.recurseSubmodules=false', 'fetch', '--no-tags', 'origin', head]),
       git: async args => hammerLocalGit(args).toString() });
+    const pr = result.data.updatePullRequestBranch.pullRequest;
+    const publishedRepo = pr.repository?.nameWithOwner;
+    if (!result.errors?.length && pr.number === Number(prNumber)
+      && typeof publishedRepo === 'string' && publishedRepo.toLowerCase() === repo.toLowerCase()) {
+      confirmPublication(headSha, head);
+    }
     return { head, result };
   });
   if (result.publicationError) {

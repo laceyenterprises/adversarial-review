@@ -41,3 +41,38 @@ lease release for this cleanup failure. An exact live closer merge lease also
 provides `active-closer-merge-lease`; a daemon lease does not. These reasons are
 scheduling evidence only, never a verdict, validation certificate or merge
 permission. Explicit operator re-review keeps its existing bypass.
+
+## Successful publication evidence
+
+The publisher records successful publication under the same exclusive PR
+lock, before scratch synchronization, CI, or comment delivery. The controller
+registration must bind the current launch and run to the repository and PR.
+An API-created commit qualifies after its tree matches the scratch candidate
+and the PR source belongs to the target repository. A Git push qualifies when
+its porcelain output confirms the update of that exact source ref on the
+matching GitHub HTTPS remote. A server rebase qualifies when its successful
+mutation identifies the target PR and repository and returns a changed head
+or settles it through the existing exact replay proof. Intent, unchanged
+results, and observations of uncertain or foreign publications confer only
+their existing custody semantics.
+
+**Store** `<HQ root>/dispatch/<launchRequestId>/hammer-publications/<runId>/<sha256(repo#pr)>.json`.
+The HQ root uses the same resolution as the progress receipts. Hash the
+lowercase `owner/repo`, `#`, and the decimal PR number as UTF-8 and encode the
+digest as lowercase hex. The version 1 JSON object contains `schemaVersion`,
+`launchRequestId`, `runId`, lowercase `repo`, numeric `prNumber`, and a
+`publications` array. Each entry contains the exact lowercase 40-character
+`headSha` and `publishedAt`, the producer's UTC ISO timestamp at successful
+verification. Entries are listed in verification order.
+
+The mode-0600 atomic update keeps the first entry and timestamp for each head.
+The producer caps each file at 64 heads and 8 KiB. If the cap is reached or
+the store is malformed or unavailable, the existing entries are retained
+and the publisher emits a warning while continuing normal publication handling.
+The dispatch directory retains this evidence after scratch cleanup and custody
+retirement, under the existing dispatch retention policy.
+
+Closeout can select an entry by the exact launch, run, repo, PR and refusal
+head, then check its time and the applicable live PR and refusal evidence.
+The receipt establishes publication only. The first `remediation-pushed`
+milestone continues to drive the watchdog.

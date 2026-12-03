@@ -20,6 +20,16 @@
       ]
     },
     {
+      "id": "hammer-successful-publication",
+      "title": "Hammer Successful Publication Evidence",
+      "path": "docs/data-model/hammer-publication-ownership.md",
+      "store": "<HQ root>/dispatch/<launchRequestId>/hammer-publications/<runId>/<sha256(repo#pr)>.json",
+      "schemaSurface": "src/ama/hammer-publication-ownership.mjs",
+      "relatedSchemaSurfaces": ["src/ama/hammer-controller.mjs", "bin/hammer-api-publish.mjs", "bin/hammer-owned-publication.mjs"],
+      "owner": "Hammer publication controller",
+      "fields": ["schemaVersion", "launchRequestId", "runId", "repo", "prNumber", "publications[].headSha", "publications[].publishedAt"]
+    },
+    {
       "id": "closer-successors",
       "title": "Closer Successor Custody",
       "path": "docs/data-model/closer-successors.md",

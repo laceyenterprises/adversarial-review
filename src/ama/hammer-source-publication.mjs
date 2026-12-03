@@ -38,7 +38,9 @@ export async function readHammerSource(repo, prNumber) {
   const { ref: branch, sha: previousHead } = live.head ?? {};
   if (!sha(previousHead) || typeof branch !== 'string' || !branch) throw refusal('PR source branch or head unavailable');
   git('check-ref-format', `refs/heads/${branch}`);
+  const sourceRepo = live.head?.repo?.full_name;
   return { repo, prNumber, branch, previousHead, baseRef: live.base?.ref, baseSha: live.base?.sha,
+    sameRepository: typeof sourceRepo === 'string' && sourceRepo.toLowerCase() === repo.toLowerCase(),
     ...(custody ? { custody } : {}) };
 }
 

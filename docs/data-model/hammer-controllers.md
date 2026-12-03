@@ -27,7 +27,7 @@ Absent or non-string/non-`"1"` activation in the adapter file remains disabled b
 the unchanged reader. This file supplies environment provenance only: launch
 status still comes exclusively from the SDK/HCP own-launch read. The Agent OS
 adapter records and explicitly delivers `"1"` for reviewed hammer classes
-before spawn. No controller registration fields or lifecycle states change.
+before spawn.
 ## Launch environment receipt (HAMMERLAUNCHREAD-01)
 
 **Store:** `<HAM_RUN_DIR>/launch-environment-<own-lrq>.json`, mode 0600, written
@@ -63,8 +63,12 @@ Nested controllers are refused. Lease/validator admission requires the actual
 caller PGID to match the registered shell, as well as its parent and generation;
 copying the environment into another detached group does not enroll that group.
 
-Version 1 fields: `schemaVersion`, random `token`, exact `launchRequestId`,
+Version 1 fields include `schemaVersion`, random `token`, exact `launchRequestId`,
 `controllerPid`, isolated `shellPid` (also the PGID), ISO `startedAt`, and `state`.
+The registration also binds `runId` from `HQ_WORKER_RUN_ID`, `repo` from
+`HAM_REPO` and numeric `prNumber` from `HAM_PR_NUMBER` before releasing the
+child. These fields scope [verified publication evidence](hammer-publication-ownership.md#successful-publication-evidence).
+Legacy records may lack this binding.
 States are `running`, `stopping`, `quiescent`, and `cleanup-unconfirmed`.
 Normal shell exit, TERM/INT/HUP/ALRM, the absolute two-hour ceiling, validator
 timeout, or terminal/parked/foreign exact-launch evidence starts stopping.

@@ -27,6 +27,7 @@ the existing HQ launch and worker run without introducing database foreign keys.
 | `runId` | string | `HQ_WORKER_RUN_ID`, matching `wrun_[A-Za-z0-9-]+` |
 | `milestone` | string | `verify-head`, `remediation-committed`, `validation-passed`, `validation-failed`, `remediation-pushed`, `merge-attempted`, or `terminal-stop` |
 | `at` | ISO timestamp | Time of the first successful write |
+| `headSha` | optional string | Exact first `remediation-pushed` head when available |
 | `reason` | optional string | Required only for `terminal-stop`; 1–96 characters matching `^[a-z][a-z0-9:-]{0,95}$` |
 
 ```mermaid
@@ -51,6 +52,9 @@ does not add expiry or cleanup.
 The phase scripts record head verification and successful remediation
 publication. `bin/metered-gh.mjs` records an actual HAM `pr merge` invocation
 after known repository flags are parsed; script inspection emits no receipt.
+For closeout on a later head in the same run, the publisher records
+[successful publication evidence](hammer-publication-ownership.md#successful-publication-evidence)
+under the dispatch directory. Watchdog renewal still uses the first milestone.
 
 `templates/hammer-prompt.md` invokes `bin/hammer-progress.mjs remediation-committed`
 after the commit step. `bin/hammer-validate.mjs` also checks for that receipt

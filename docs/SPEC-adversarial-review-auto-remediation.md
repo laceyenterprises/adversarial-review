@@ -49,6 +49,11 @@ failure never triggers a fallback. A managed HQ PR update uses the launch-bound
 `origin` and branch with the exact launch lease. Its installed scope companion
 verifies that the managed wrapper pinned the same SHA as the guarded checks.
 Managed authorization and pre-push hooks run through the existing wrapper.
+If the managed wrapper reports candidate or destination movement during a
+transport retry, the publisher reads the exact destination branch. A missing
+branch or a head different from both the lease and the candidate is a stale
+lease. Seeing the candidate, the lease, or inconclusive evidence leaves
+publication unproven for independent recovery.
 It refuses an empty base-to-candidate or merge-base diff, and restoration of
 every originally changed path even if unrelated new files keep the diff
 nonempty. The original reviewed head defines those paths across rebases and

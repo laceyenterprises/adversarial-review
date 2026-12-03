@@ -50,7 +50,8 @@ export async function managedPublicationPin({ workspaceDir, repo, prNumber, bran
     || env.HQ_LAUNCH_REQUEST_ID !== launch.launchRequestId
     || env.HQ_WORKER_ID !== basename(slot) || manifest.workerId !== env.HQ_WORKER_ID
     || recordedWorktree !== workspace
-    || launch.repo !== manifest.repo || typeof launch.prRepoFullName !== 'string'
+    || typeof manifest.repo !== 'string' || !manifest.repo.trim() || launch.repo !== manifest.repo
+    || typeof launch.prRepoFullName !== 'string'
     || launch.prRepoFullName.toLowerCase() !== repo.toLowerCase()
     || Number(prNumber) !== manifest.prNumber || manifest.prNumber !== launch.prNumber
     || branch !== manifest.branch || branch !== launch.intendedBranch

@@ -486,9 +486,22 @@ already inspected by the guarded publisher. A missing pin-capable companion,
 an incompatible launch, or a different candidate refuses the update. The
 wrapper still controls PR lifecycle, scope, credentials and connected hooks.
 Later CI repair that needs a different managed lease requires a fresh
-owner-bound launch. Alternate-owner managed pushes require the registered
+owner-bound launch. Report `outcome: "partial"` with an `operationalBlockers[]`
+entry titled `managed-ci-repair-needs-fresh-launch`, omitting `kind`. Name the
+failed checks and their run IDs when available in `finding`, and record the
+published SHA and any retained repair SHA in `reasoning`. Set
+`reReview.requested` to `false` and `reReview.reason` to `null`. The recorded
+publication owner verifies the current PR head and retained repair, then
+arranges a new HQ PR-update launch against that head through the existing
+admission and round limits. The blocker alone does not queue a launch.
+Alternate-owner managed pushes require the registered
 origin's single push receiver to match the selected scoped HTTPS route so the
 owner credential configuration applies to that receiver.
+If the wrapper reports a changed candidate or destination on a transport
+retry, the publisher reads the exact branch ref through the existing read
+route. A confirmed missing branch or third SHA is a stale lease. The candidate,
+the original lease, or inconclusive readback leaves publication unproven.
+The publication owner verifies the branch and PR head independently before recovery.
 Standalone publication continues to pass the inspected object ID.
 A successful push clears the supplied `--failure-path` sidecar before
 reporting success. Missing sidecars are harmless; other cleanup failures are

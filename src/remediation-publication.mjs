@@ -223,6 +223,9 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   let diagnostic;
   let pushError;
   let credentialRetried = false;
+  const transportRetryRefused = () => managedPin && pushError
+    && !pushError.killed && !pushError.signal && !pushError.abandoned
+    && /^\[git-safe\] worker publication refused: PR-update candidate or destination changed during transport retry$/mu.test(pushError.stderr || '');
   const attemptPush = () => {
     diagnostic = undefined;
     pushError = undefined;
@@ -251,7 +254,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
       } catch (error) {
         pushError = error;
         if (managedPin && !error.killed && !error.signal && !error.abandoned
-          && (/^(?:remediation-publication-head-moved:|\[git-safe\] local head moved before guarded push\.|\[git-safe\] worker publication refused: PR-update candidate or destination changed during transport retry$)/mu.test(error.stderr || '')
+          && !transportRetryRefused()
+          && (/^(?:remediation-publication-head-moved:|\[git-safe\] local head moved before guarded push\.)/mu.test(error.stderr || '')
             || (/\[git-safe\] invalid pinned branch publication plan\./u.test(error.stderr || '')
               && await git(['rev-parse', 'HEAD']).catch(() => candidate) !== candidate))) {
           throw headMoved();
@@ -298,7 +302,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
     try { await attemptPush(); }
     catch (error) {
       const cannotRetry = error.budgetDeferred || error.code === 'remediation-publication-unproven' || error.code === PUBLICATION_HEAD_MOVED
-        || pushStaleLease() || preflightRefused()
+        || transportRetryRefused() || pushStaleLease() || preflightRefused()
         || credentialRefreshUnavailable(error) || credentialRefreshNeedsBrokerEvidence(error)
         || diagnostic?.authRefusal !== 'authentication' || diagnostic.credentialRetried;
       if (cannotRetry) throw error;
@@ -310,13 +314,14 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
     }
   } catch (error) {
     const withDiagnostic = refusal => Object.assign(refusal, { pushDiagnostic: diagnostic });
-    if (error.code !== 'remediation-publication-unproven' && pushStaleLease()) {
+    const retryRefused = transportRetryRefused();
+    if (!retryRefused && error.code !== 'remediation-publication-unproven' && pushStaleLease()) {
       throw withDiagnostic(staleLease());
     }
     if (error.code === PUBLICATION_HEAD_MOVED) throw withDiagnostic(error);
-    if (preflightRefused() && !diagnostic?.authRefusal) {
-      // The wrapper's summary is generic. A failed read leaves its refusal
-      // intact, and a matching receiver head never converts it to success.
+    if (retryRefused || (preflightRefused() && !diagnostic?.authRefusal)) {
+      // A changed destination can explain either refusal. An earlier
+      // transport attempt may have landed, so the candidate alone is not proof.
       const observed = await gitRead(['ls-remote', '--refs', readRemoteUrl, remoteRef], 1024 * 1024, true)
         .catch(() => null);
       signal?.throwIfAborted();
@@ -326,6 +331,9 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
         if (!String(observed.stdout || '').trim() || (SHA.test(head || '') && head !== expectedRemoteSha && head !== candidate)) {
           throw withDiagnostic(staleLease());
         }
+      }
+      if (retryRefused) {
+        throw withDiagnostic(unconfirmedPush('Guarded transport retry was refused; publication requires independent confirmation.', error));
       }
     }
     if (!routed && (credentialRefreshUnavailable(error)

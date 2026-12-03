@@ -328,7 +328,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
       if (observed) {
         const rows = remoteDestinationRows(observed.stdout);
         const head = rows.length === 1 ? rows[0].split('\t')[0] : null;
-        if (!String(observed.stdout || '').trim() || (SHA.test(head || '') && head !== expectedRemoteSha && head !== candidate)) {
+        if (rows.length === 0 || (SHA.test(head || '') && head !== expectedRemoteSha && head !== candidate)) {
           throw withDiagnostic(staleLease());
         }
       }

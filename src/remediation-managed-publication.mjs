@@ -1,16 +1,31 @@
+import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 
-const PIN_ENV = 'ADV_REMEDIATION_EXPECTED_CANDIDATE';
-export const MANAGED_PUBLICATION_PIN_CONTRACT = 'remediation-candidate-pin-v1';
+export const MANAGED_PUBLICATION_PIN_CONTRACT = 'remediation-candidate-pin-v2';
 export const PUBLICATION_HEAD_MOVED = 'remediation-publication-head-moved';
 
-export function assertManagedPublicationCandidate(candidate, env) {
-  if (Object.hasOwn(env, PIN_ENV) && env[PIN_ENV] !== candidate) {
+function publicationPinKey(workspace, originalHead) {
+  const scope = createHash('sha256').update(workspace).update('\0').update(originalHead).digest('hex');
+  return `ADV_REMEDIATION_PUBLICATION_PIN_${scope}`;
+}
+
+export function assertManagedPublicationCandidate({ candidate, originalHead, workspaceDir, env }) {
+  // The wrapper sets HQ_PUSH_PINNED_HEAD only after scope validation.
+  // A companion invoked from a connected hook is outside that validation.
+  if (env.HQ_PUSH_PINNED_HEAD) return;
+  const key = publicationPinKey(realpathSync(workspaceDir), originalHead);
+  if (Object.hasOwn(env, key) && env[key] !== candidate) {
     throw Object.assign(new Error('Remediation head moved before the managed publisher pinned it.'),
       { code: PUBLICATION_HEAD_MOVED });
   }
+}
+
+function positivePrNumber(value) {
+  if (typeof value !== 'number' && !(typeof value === 'string' && /^[0-9]+$/u.test(value))) return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number > 0 ? number : null;
 }
 
 function bindingFile(directory, name, refusal) {
@@ -39,9 +54,13 @@ export async function managedPublicationPin({ workspaceDir, repo, prNumber, bran
   if (!manifest && env.HQ_LAUNCH_REQUEST_ID && env.HQ_WORKER_ID === basename(slot)) {
     throw refusal('The managed remediation workspace manifest is unavailable.');
   }
-  if (manifest?.taskKind !== 'coding' || manifest.expectedCompletionShape !== 'branch-push'
-    || !manifest.prNumber) return null;
+  if (manifest?.taskKind !== 'coding' || manifest.expectedCompletionShape !== 'branch-push') return null;
   const launch = bindingFile(slot, 'launch-provenance.json', refusal);
+  if (manifest.prNumber == null && launch?.prNumber == null) return null;
+  const number = positivePrNumber(prNumber);
+  if (number === null || number !== positivePrNumber(manifest.prNumber) || number !== positivePrNumber(launch?.prNumber)) {
+    throw refusal('Managed remediation requires the same positive integer PR number in the request, workspace and launch.');
+  }
   let recordedWorktree;
   try { recordedWorktree = realpathSync(manifest.worktreePath); }
   catch { throw refusal('The recorded managed remediation worktree is unavailable.'); }
@@ -53,7 +72,6 @@ export async function managedPublicationPin({ workspaceDir, repo, prNumber, bran
     || typeof manifest.repo !== 'string' || !manifest.repo.trim() || launch.repo !== manifest.repo
     || typeof launch.prRepoFullName !== 'string'
     || launch.prRepoFullName.toLowerCase() !== repo.toLowerCase()
-    || Number(prNumber) !== manifest.prNumber || manifest.prNumber !== launch.prNumber
     || branch !== manifest.branch || branch !== launch.intendedBranch
     || expectedRemoteSha !== launch.prHeadSha) {
     throw refusal('Managed remediation requires the original launch repository, PR branch and exact launch lease.');
@@ -71,5 +89,5 @@ export async function managedPublicationPin({ workspaceDir, repo, prNumber, bran
   } catch {
     throw refusal('Managed remediation requires the deployed candidate-pin scope companion and git-safe.');
   }
-  return { [PIN_ENV]: candidate };
+  return { [publicationPinKey(workspace, expectedRemoteSha)]: candidate };
 }

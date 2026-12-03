@@ -35,6 +35,9 @@ retry refusal now reads the exact branch ref. It distinguishes a stale lease
 from an unproven publication, including when the remote already has the candidate.
 The runbook gives the publication owner the reply format and recovery steps
 for a CI repair that requires a fresh launch.
+The publisher accepts positive PR numbers in numeric or decimal string form
+when the request, manifest and launch agree. The v2 pin is scoped to the
+worktree and launch lease and applies before the wrapper runs connected hooks.
 
 ## Verification
 
@@ -45,7 +48,9 @@ receiver, the real scope companion and a connected pre-push hook.
 The matrix also covers the wrapper's local-head and invalid-plan refusals,
 a preflight refusal with the lease still live, multiple push URLs, and
 transport retry refusals with the candidate, a competing head, or the lease
-on the receiver.
+on the receiver, plus a deleted destination with a matching ref suffix.
+The disposable receiver also covers string PR numbers, mismatched or invalid
+PR numbers, and a nested standalone scope check inside a connected hook.
 A separate offline run against the deployed `pin_pr_update` reproduced the
 raw-SHA refusal, refused a changed local candidate and published the exact
 leased candidate to a local receiver. Lint reported zero errors, and contract

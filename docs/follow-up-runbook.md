@@ -482,7 +482,9 @@ otherwise `git`; `--push-command` overrides that selection without fallback on
 failure. A managed HQ PR update requires the provisioned `git-safe` and submits
 `origin HEAD:refs/heads/<branch>` with the exact launch lease. Its deployed
 scope companion compares the SHA pinned by `git-safe` with the candidate
-already inspected by the guarded publisher. A missing pin-capable companion,
+already inspected by the guarded publisher for the same worktree and launch
+lease. Scope checks started by connected pre-push hooks run after `git-safe`
+has pinned the write and use their own input commits. A missing pin-capable companion,
 an incompatible launch, or a different candidate refuses the update. The
 wrapper still controls PR lifecycle, scope, credentials and connected hooks.
 Later CI repair that needs a different managed lease requires a fresh
@@ -490,10 +492,15 @@ owner-bound launch. Report `outcome: "partial"` with an `operationalBlockers[]`
 entry titled `managed-ci-repair-needs-fresh-launch`, omitting `kind`. Name the
 failed checks and their run IDs when available in `finding`, and record the
 published SHA and any retained repair SHA in `reasoning`. Set
-`reReview.requested` to `false` and `reReview.reason` to `null`. The recorded
-publication owner verifies the current PR head and retained repair, then
-arranges a new HQ PR-update launch against that head through the existing
-admission and round limits. The blocker alone does not queue a launch.
+`reReview.requested` to `false` and `reReview.reason` to `null`. The review
+service's recorded publication owner takes this handoff after the worker
+exits. The owner verifies the open PR and exact branch head, checks that the
+reported failures apply to that head, and verifies any retained repair. The
+owner then requests a fresh HQ PR-update launch for the same PR and branch
+with the verified head as its lease, subject to normal admission and the
+remaining round budget. If admission or the round budget prevents a launch,
+the owner retains the repair and escalates through the existing operator
+handoff. The blocker alone does not queue a launch.
 Alternate-owner managed pushes require the registered
 origin's single push receiver to match the selected scoped HTTPS route so the
 owner credential configuration applies to that receiver.
@@ -1051,7 +1058,7 @@ commit. For a managed PR update, confirm the owner-authorized publication contex
 still binds that repository, PR number, branch and exact lease. Verify the scope
 companion in the Agent OS runtime used by `git-safe` with
 `node tools/adversarial-review/bin/remediation-scope-check.mjs --publication-pin-contract`
-from that runtime's root. It must print `remediation-candidate-pin-v1`.
+from that runtime's root. It must print `remediation-candidate-pin-v2`.
 The source publisher and companion ship in the same adversarial-review update.
 Agent OS must deploy that submodule revision before retained managed publication.
 

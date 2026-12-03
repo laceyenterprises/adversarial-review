@@ -16,7 +16,8 @@ async function checkCandidate() {
   if (![base, originalHead, candidate].every(sha => /^[a-f0-9]{40}$/u.test(sha))) {
     throw Object.assign(new Error(), { code: 'invalid-commit-identity' });
   }
-  assertManagedPublicationCandidate({ candidate, originalHead, workspaceDir: process.cwd(), env: process.env });
+  const worktreeRoot = (await localGit(['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
+  assertManagedPublicationCandidate({ candidate, originalHead, workspaceDir: worktreeRoot, env: process.env });
   const scope = await validateRemediationScope({
     base, originalHead, candidate,
     git: localGit,

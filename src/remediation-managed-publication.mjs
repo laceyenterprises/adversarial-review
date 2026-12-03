@@ -89,5 +89,6 @@ export async function managedPublicationPin({ workspaceDir, repo, prNumber, bran
   } catch {
     throw refusal('Managed remediation requires the deployed candidate-pin scope companion and git-safe.');
   }
-  return { [publicationPinKey(workspace, expectedRemoteSha)]: candidate };
+  // Only the wrapper may mark the transition from scope validation to hooks.
+  return { HQ_PUSH_PINNED_HEAD: '', [publicationPinKey(workspace, expectedRemoteSha)]: candidate };
 }

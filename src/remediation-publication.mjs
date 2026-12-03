@@ -214,7 +214,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const unconfirmedPush = (message, cause) => Object.assign(new Error(message, { cause }),
     { code: 'remediation-publication-unproven' });
   const command = pushCommand ?? defaultPushCommand(env);
-  const managedPin = await managedPublicationPin({ workspaceDir, repo, prNumber, branch, expectedRemoteSha,
+  const worktreeRoot = await git(['rev-parse', '--show-toplevel']);
+  const managedPin = await managedPublicationPin({ workspaceDir: worktreeRoot, repo, prNumber, branch, expectedRemoteSha,
     candidate, command, env, execFileImpl });
   const resolvePushRoute = () => selectPushRoute({ repo, workerClass, env, execFileImpl, tokens: ownerTokens,
     requiresWorkflowPush: Boolean(requiresWorkflowPush || outgoingWorkflowPaths.trim()
@@ -240,7 +241,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
         }
       }
       try {
-        await execFileImpl(command, [...(managedPin ? ['--no-replace-objects'] : []), '-C', workspaceDir, 'push',
+        await execFileImpl(command, [...(managedPin ? ['--no-replace-objects'] : []), '-C',
+          managedPin ? worktreeRoot : workspaceDir, 'push',
           `--force-with-lease=${remoteRef}:${expectedRemoteSha}`, managedPin ? 'origin' : pushRoute?.url ?? 'origin',
           `${managedPin ? 'HEAD' : candidate}:${remoteRef}`],
         {
@@ -302,7 +304,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
     try { await attemptPush(); }
     catch (error) {
       const cannotRetry = error.budgetDeferred || error.code === 'remediation-publication-unproven' || error.code === PUBLICATION_HEAD_MOVED
-        || transportRetryRefused() || pushStaleLease() || preflightRefused()
+        || transportRetryRefused() || pushStaleLease()
         || credentialRefreshUnavailable(error) || credentialRefreshNeedsBrokerEvidence(error)
         || diagnostic?.authRefusal !== 'authentication' || diagnostic.credentialRetried;
       if (cannotRetry) throw error;

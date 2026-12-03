@@ -34,7 +34,9 @@ function run(command, args, { env = process.env, stdin = 'inherit', stderr = pro
   });
 }
 
-const transientDownloadError = /^gyp ERR! stack (?:(?:ConnectTimeoutError|HeadersTimeoutError|BodyTimeoutError):|Error: (?:connect |read |getaddrinfo )?(?:ETIMEDOUT|ECONNRESET|EAI_AGAIN)\b)/m;
+// node-gyp 12.4.0's download.js unwraps fetch's .cause before logging err.stack.
+// Match the underlying network error, or install.js's download HTTP status.
+const transientDownloadError = /^gyp ERR! stack (?:(?:ConnectTimeoutError|HeadersTimeoutError|BodyTimeoutError):|SocketError: other side closed\b|Error: (?:(?:connect |read |getaddrinfo )?(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN)\b|socket hang up\b|5\d\d +(?:response|status code) downloading\b))/m;
 
 async function prepareHeaders() {
   const args = [

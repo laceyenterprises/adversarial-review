@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-async function fixture(t, scenario) {
+async function fixture(t, scenario, headerError = '') {
   const root = mkdtempSync(join(tmpdir(), 'ci-install-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   // TMPDIR may sit inside an ES-module package; the executable stubs use require.
@@ -30,6 +30,10 @@ const count = calls.filter(c => c.tool === tool).length;
 const scenario = process.env.INSTALL_SCENARIO;
 if (tool === 'npx') {
   if (scenario === 'headers' || (scenario === 'refresh' && count === 2)) process.exit(19);
+  if (scenario === 'header-error' && count === 1) {
+    console.error(process.env.HEADER_ERROR);
+    process.exit(19);
+  }
   if (scenario === 'checksum-mismatch') {
     console.error('gyp ERR! stack Error: node-headers.tar.gz local checksum aa not match remote bb');
     process.exit(19);
@@ -57,7 +61,7 @@ if (scenario === 'stream') {
     }
   }, 10);
 } else {
-  if (['ok', 'header-timeout'].includes(scenario)
+  if (['ok', 'header-timeout', 'header-error'].includes(scenario)
       || (['retry', 'ansi-retry', 'refresh-timeout'].includes(scenario) && count === 2)) process.exit(0);
   fs.writeFileSync(path.join(headers, 'stale'), 'synthetic');
   if (scenario === 'unrelated') console.error('npm error registry unavailable; fs-ext is a dependency');
@@ -75,7 +79,8 @@ if (scenario === 'stream') {
   for (const name of ['npm', 'npx']) writeFileSync(join(bin, name), stub, { mode: 0o700 });
   const child = spawn(process.execPath, [resolve(import.meta.dirname, '../bin/ci-install.mjs')], {
     cwd: root,
-    env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`, INSTALL_SCENARIO: scenario },
+    env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`,
+      INSTALL_SCENARIO: scenario, HEADER_ERROR: headerError },
     timeout: 15_000,
     killSignal: 'SIGKILL',
   });
@@ -160,6 +165,56 @@ test('checksum download timeout retries exact-version preparation before npm ci'
   assert.deepEqual(calls[1].args, calls[0].args);
   assert.match(result.stderr, /SHASUMS256\.txt[\s\S]*ConnectTimeoutError[\s\S]*retrying preparation once/);
 });
+
+// Trimmed actual node-gyp 12.4.0 output, reproduced with:
+// node-gyp install --ensure --target=22.22.3 --devdir=<empty temp directory>
+//   --dist-url=http://127.0.0.1:<closed port> --verbose
+// download.js throws fetch's underlying cause; bin/node-gyp.js logs its stack.
+const refusedDownloadLog = `gyp info using node-gyp@12.4.0
+gyp http GET http://127.0.0.1:63666/v22.22.3/node-v22.22.3-headers.tar.gz
+gyp WARN install got an error, rolling back install
+gyp ERR! install error
+gyp ERR! stack Error: connect ECONNREFUSED 127.0.0.1:63666
+gyp ERR! stack at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)`;
+
+for (const [name, diagnostic] of Object.entries({
+  'real node-gyp connection refusal': refusedDownloadLog,
+  'connect timeout errno': 'gyp ERR! stack Error: connect ETIMEDOUT 127.0.0.1:443',
+  'read reset errno': 'gyp ERR! stack Error: read ECONNRESET',
+  'DNS retry errno': 'gyp ERR! stack Error: getaddrinfo EAI_AGAIN nodejs.org',
+  'bare timeout errno': 'gyp ERR! stack Error: ETIMEDOUT',
+  'headers timeout': 'gyp ERR! stack HeadersTimeoutError: Headers Timeout Error',
+  'body timeout': 'gyp ERR! stack BodyTimeoutError: Body Timeout Error',
+  'socket hang up': 'gyp ERR! stack Error: socket hang up',
+  'undici socket closure': 'gyp ERR! stack SocketError: other side closed',
+  'tarball 503': 'gyp ERR! stack Error: 503 response downloading https://nodejs.org/headers.tar.gz',
+  'checksum 500': 'gyp ERR! stack Error: 500  status code downloading checksum',
+  'node.lib 599': 'gyp ERR! stack Error: 599 status code downloading node.lib',
+  'ANSI connect timeout': '\x1b[37;40mgyp\x1b[0m \x1b[31;40mERR!\x1b[0m \x1b[35mstack\x1b[0m Error: connect ETIMEDOUT 127.0.0.1:443',
+})) {
+  test(`${name} retries header preparation once before installing`, async t => {
+    const { result, calls } = await fixture(t, 'header-error', diagnostic);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(calls.map(c => c.tool), ['npx', 'npx', 'npm']);
+    assert.deepEqual(calls[1].args, calls[0].args);
+    assert.ok(result.stderr.includes(diagnostic));
+    assert.match(result.stderr, /retrying preparation once/);
+  });
+}
+
+for (const [name, diagnostic] of Object.entries({
+  'errno near miss': 'gyp ERR! stack Error: connect ETIMEDOUTX',
+  'HTTP 404': 'gyp ERR! stack Error: 404 response downloading https://nodejs.org/headers.tar.gz',
+  'checksum mismatch mentioning errno': 'gyp ERR! stack Error: ETIMEDOUTX local checksum aa not match remote bb',
+  'unclassified fetch error': 'gyp ERR! stack TypeError: fetch failed',
+})) {
+  test(`${name} fails header preparation without retrying`, async t => {
+    const { result, calls } = await fixture(t, 'header-error', diagnostic);
+    assert.equal(result.status, 19);
+    assert.deepEqual(calls.map(c => c.tool), ['npx']);
+    assert.doesNotMatch(result.stderr, /retrying preparation once/);
+  });
+}
 
 test('persistent header timeout retains both diagnostics and the second exit status', async t => {
   const { result, calls } = await fixture(t, 'persistent-header-timeout');

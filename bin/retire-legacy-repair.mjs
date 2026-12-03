@@ -19,7 +19,7 @@ const REPO = /^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/;
 const EPOCH = /^repair-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const STATES = [undefined, null, 'unknown', 'absent', 'absent-unfenced'];
 const LEDGER_ABSENCE = { kind: 'canonical-cwp-ledger-absence' };
-const PROJECT = /^[a-zA-Z0-9_.-]{1,256}$/;
+const PROJECT = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,255}$/;
 
 /**
  * @typedef {{repo: string, prNumber: number, baseHead: string, epochId: string, ownerKey: string}

@@ -97,6 +97,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
     { env, timeout: loadAwareTimeoutMs(30_000), maxBuffer: 16 * 1024 * 1024 })).stdout.replace(/\n$/, '');
   const candidate = await git(['rev-parse', '--verify', 'HEAD^{commit}']);
   if (expectedCandidate && candidate !== expectedCandidate) throw unproven();
+  // Scope and restoration checks use paths relative to the worktree root.
+  workspaceDir = await git(['rev-parse', '--show-toplevel']);
   const routed = remediationOwner(repo, ownerTokens);
   const ownerReadRoute = routed ? await selectReadRoute({ repo, reviewerRole, reviewerModel, env, tokens: ownerTokens }) : null;
   if (routed || typeof branch !== 'string' || !branch.trim()) {
@@ -214,8 +216,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const unconfirmedPush = (message, cause) => Object.assign(new Error(message, { cause }),
     { code: 'remediation-publication-unproven' });
   const command = pushCommand ?? defaultPushCommand(env);
-  const worktreeRoot = await git(['rev-parse', '--show-toplevel']);
-  const managedPin = await managedPublicationPin({ workspaceDir: worktreeRoot, repo, prNumber, branch, expectedRemoteSha,
+  const managedPin = await managedPublicationPin({ workspaceDir, repo, prNumber, branch, expectedRemoteSha,
     candidate, command, env, execFileImpl });
   const resolvePushRoute = () => selectPushRoute({ repo, workerClass, env, execFileImpl, tokens: ownerTokens,
     requiresWorkflowPush: Boolean(requiresWorkflowPush || outgoingWorkflowPaths.trim()
@@ -241,8 +242,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
         }
       }
       try {
-        await execFileImpl(command, [...(managedPin ? ['--no-replace-objects'] : []), '-C',
-          managedPin ? worktreeRoot : workspaceDir, 'push',
+        await execFileImpl(command, [...(managedPin ? ['--no-replace-objects'] : []), '-C', workspaceDir, 'push',
           `--force-with-lease=${remoteRef}:${expectedRemoteSha}`, managedPin ? 'origin' : pushRoute?.url ?? 'origin',
           `${managedPin ? 'HEAD' : candidate}:${remoteRef}`],
         {

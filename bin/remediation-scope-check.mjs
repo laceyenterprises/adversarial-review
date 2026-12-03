@@ -10,14 +10,15 @@ import { assertManagedPublicationCandidate, MANAGED_PUBLICATION_PIN_CONTRACT, PU
 
 const [base, originalHead, candidate] = process.argv.slice(2);
 const git = promisify(execFile);
+let workspaceDir = process.cwd();
 const localGit = async args => (await git('git', ['--no-replace-objects', ...args],
-  { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })).stdout;
+  { cwd: workspaceDir, timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })).stdout;
 async function checkCandidate() {
   if (![base, originalHead, candidate].every(sha => /^[a-f0-9]{40}$/u.test(sha))) {
     throw Object.assign(new Error(), { code: 'invalid-commit-identity' });
   }
-  const worktreeRoot = (await localGit(['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
-  assertManagedPublicationCandidate({ candidate, originalHead, workspaceDir: worktreeRoot, env: process.env });
+  workspaceDir = (await localGit(['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
+  assertManagedPublicationCandidate({ candidate, originalHead, workspaceDir, env: process.env });
   const scope = await validateRemediationScope({
     base, originalHead, candidate,
     git: localGit,

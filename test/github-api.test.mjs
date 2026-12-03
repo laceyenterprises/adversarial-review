@@ -1035,114 +1035,7 @@ function makeTelemetrySink() {
   };
 }
 
-test('adapter-present rollup path returns the normalized PR rollup shape without gh', async () => {
-  const expected = makeExpectedRollup();
-  const mod = await importGithubApiFresh();
-  const calls = [];
-  const telemetry = makeTelemetrySink();
-
-  const result = await mod.fetchPullRequestRollup(FIXTURE_REPO, FIXTURE_PR, {
-    env: { GHA_ADAPTER_BIN: '/fixture/github-adapter' },
-    recordApiCallImpl: telemetry.recordApiCallImpl,
-    execFileImpl: async (command, args) => {
-      calls.push({ command, args: [...args] });
-      assert.equal(command, '/fixture/github-adapter');
-      assert.deepEqual(args, [
-        'pr-state',
-        '--json',
-        '--repo',
-        FIXTURE_REPO,
-        '--number',
-        String(FIXTURE_PR),
-      ]);
-      return { stdout: JSON.stringify({ rollup: expected }) };
-    },
-  });
-  assert.deepEqual(result, expected);
-
-  assert.equal(calls.length, 1);
-  assert.equal(telemetry.events.length, 1);
-  assert.equal(telemetry.events[0].category, 'graphql_pr_rollup');
-  assert.equal(telemetry.events[0].status, 200);
-  assert.deepEqual(telemetry.events[0].extra, { transport: 'github-adapter' });
-});
-
-test('adapter-present mergeability read uses optional adapter payload without gh', async () => {
-  const mod = await importGithubApiFresh();
-  const telemetry = makeTelemetrySink();
-  const calls = [];
-
-  const result = await mod.fetchPullRequestMergeability(FIXTURE_REPO, FIXTURE_PR, {
-    env: { GHA_ADAPTER_BIN: '/fixture/github-adapter' },
-    recordApiCallImpl: telemetry.recordApiCallImpl,
-    execFileImpl: async (command, args) => {
-      calls.push({ command, args: [...args] });
-      assert.equal(command, '/fixture/github-adapter');
-      assert.deepEqual(args, [
-        'pr-state',
-        '--json',
-        '--repo',
-        FIXTURE_REPO,
-        '--number',
-        String(FIXTURE_PR),
-      ]);
-      return {
-        stdout: JSON.stringify({
-          rollup: {
-            number: FIXTURE_PR,
-            mergeable: 'MERGEABLE',
-            mergeStateStatus: 'CLEAN',
-          },
-        }),
-      };
-    },
-  });
-
-  assert.deepEqual(result, { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' });
-  assert.equal(calls.length, 1);
-  assert.equal(telemetry.events[0].category, 'pr_mergeability');
-  assert.deepEqual(telemetry.events[0].extra, { transport: 'github-adapter' });
-});
-
-test('malformed adapter mergeability output falls back to existing gh implementation', async () => {
-  const mod = await importGithubApiFresh();
-  const telemetry = makeTelemetrySink();
-  const calls = [];
-
-  const result = await mod.fetchPullRequestMergeability(FIXTURE_REPO, FIXTURE_PR, {
-    env: { GHA_ADAPTER_BIN: '/fixture/github-adapter' },
-    recordApiCallImpl: telemetry.recordApiCallImpl,
-    execFileImpl: async (command, args) => {
-      calls.push({ command, args: [...args] });
-      if (command === '/fixture/github-adapter') {
-        return { stdout: '{not json' };
-      }
-      assert.equal(command, 'gh');
-      assert.deepEqual(args, [
-        'pr',
-        'view',
-        String(FIXTURE_PR),
-        '--repo',
-        FIXTURE_REPO,
-        '--json',
-        'mergeable,mergeStateStatus',
-      ]);
-      return {
-        stdout: JSON.stringify({
-          mergeable: 'CONFLICTING',
-          mergeStateStatus: 'DIRTY',
-        }),
-      };
-    },
-  });
-
-  assert.deepEqual(result, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' });
-  assert.deepEqual(calls.map((call) => call.command), ['/fixture/github-adapter', 'gh']);
-  assert.deepEqual(telemetry.events.map((entry) => entry.category), ['pr_mergeability', 'pr_mergeability']);
-  assert.deepEqual(telemetry.events.map((entry) => entry.extra || null), [{ transport: 'github-adapter' }, null]);
-});
-
-test('null adapter mergeability output falls back to sanitized gh implementation', async () => {
+test('mergeability uses the sanitized native read without a pr-state probe', async () => {
   const mod = await importGithubApiFresh();
   const telemetry = makeTelemetrySink();
   const calls = [];
@@ -1157,17 +1050,6 @@ test('null adapter mergeability output falls back to sanitized gh implementation
     recordApiCallImpl: telemetry.recordApiCallImpl,
     execFileImpl: async (command, args, options = {}) => {
       calls.push({ command, args: [...args], options });
-      if (command === '/fixture/github-adapter') {
-        return {
-          stdout: JSON.stringify({
-            rollup: {
-              number: FIXTURE_PR,
-              mergeable: null,
-              mergeStateStatus: null,
-            },
-          }),
-        };
-      }
       assert.equal(command, 'gh');
       assert.deepEqual(args, [
         'pr',
@@ -1192,14 +1074,13 @@ test('null adapter mergeability output falls back to sanitized gh implementation
   });
 
   assert.deepEqual(result, { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' });
-  assert.deepEqual(calls.map((call) => call.command), ['/fixture/github-adapter', 'gh']);
-  assert.deepEqual(telemetry.events.map((entry) => entry.category), ['pr_mergeability', 'pr_mergeability']);
-  assert.deepEqual(telemetry.events.map((entry) => entry.extra || null), [{ transport: 'github-adapter' }, null]);
+  assert.deepEqual(calls.map((call) => call.command), ['gh']);
+  assert.deepEqual(telemetry.events.map((entry) => entry.category), ['pr_mergeability']);
 });
 
 test('github adapter auto-discovery reaches the superproject path and ignores unsafe binaries', async () => {
   const { __test__ } = await importGithubAdapterClientFresh();
-  const rootDir = '/Users/airlock/agent-os/tools/adversarial-review';
+  const rootDir = '/fixture/agent-os/tools/adversarial-review';
   const superprojectCandidate = path.resolve(
     rootDir,
     '..',
@@ -1357,140 +1238,81 @@ test('CIUNKNOWN-01 normalization preserves cancellation recovery URL and status-
   assert.deepEqual(__test__.normalizeCheck(ownGate), ownGate);
 });
 
-test('adapter telemetry helper skips action and telemetry when adapter is unavailable', async () => {
-  const mod = await importGithubApiFresh();
+test('repo-keyed adapter verifies a merged head using the published pr-state envelope', async () => {
+  const { fetchPullRequestHeadAndState } = await importGithubApiFresh();
   const telemetry = makeTelemetrySink();
-  let actionCalled = false;
-
-  const result = await mod.__test__.runAdapterReadWithTelemetry('graphql_pr_rollup', {
-    repo: FIXTURE_REPO,
-    prNumber: FIXTURE_PR,
+  const mergedAt = '2026-06-15T02:10:00Z';
+  const result = await fetchPullRequestHeadAndState(FIXTURE_REPO, FIXTURE_PR, {
+    env: { GHA_ADAPTER_BIN: '/fixture/github-adapter', WATCHER_GH_AUTH_VIA_BROKER: 'true', GH_TOKEN: 'unused-token' },
+    withLabels: false,
     recordApiCallImpl: telemetry.recordApiCallImpl,
-    adapterAvailable: false,
-  }, async () => {
-    actionCalled = true;
-    return { status: 200 };
-  });
-
-  assert.equal(result, null);
-  assert.equal(actionCalled, false);
-  assert.deepEqual(telemetry.events, []);
-});
-
-test('malformed adapter rollup output falls back to the legacy implementation', async () => {
-  const expected = makeExpectedRollup();
-  const mod = await importGithubApiFresh();
-  const legacyExec = makeLegacyExecStub(expected);
-  const calls = [];
-
-  await withEnv({ GHO_DISABLE_GRAPHQL_ROLLUP: '1' }, async () => {
-    const result = await mod.fetchPullRequestRollup(FIXTURE_REPO, FIXTURE_PR, {
-      env: { GHA_ADAPTER_BIN: '/fixture/github-adapter' },
-      recordApiCallImpl: () => {},
-      execFileImpl: async (command, args, options) => {
-        calls.push({ command, args: [...args] });
-        if (command === '/fixture/github-adapter') return { stdout: '{not json' };
-        return legacyExec.execFileImpl(command, args, options);
-      },
-    });
-    assert.deepEqual(result, expected);
-  });
-
-  assert.equal(calls[0].command, '/fixture/github-adapter');
-  assert.equal(legacyExec.calls.length > 0, true);
-});
-
-test('adapter rollup missing mergeability falls back to the legacy implementation', async () => {
-  const expected = makeExpectedRollup();
-  const mod = await importGithubApiFresh();
-  const legacyExec = makeLegacyExecStub(expected);
-  const calls = [];
-
-  await withEnv({ GHO_DISABLE_GRAPHQL_ROLLUP: '1' }, async () => {
-    const result = await mod.fetchPullRequestRollup(FIXTURE_REPO, FIXTURE_PR, {
-      env: { GHA_ADAPTER_BIN: '/fixture/github-adapter' },
-      recordApiCallImpl: () => {},
-      execFileImpl: async (command, args, options) => {
-        calls.push({ command, args: [...args] });
-        if (command === '/fixture/github-adapter') {
-          return {
-            stdout: JSON.stringify({
-              rollup: {
-                ...expected,
-                mergeable: null,
-                mergeStateStatus: null,
-              },
-            }),
-          };
-        }
-        return legacyExec.execFileImpl(command, args, options);
-      },
-    });
-    assert.deepEqual(result, expected);
-  });
-
-  assert.equal(calls[0].command, '/fixture/github-adapter');
-  assert.equal(legacyExec.calls.length > 0, true);
-});
-
-test('adapter rollup missing labels falls back to the legacy implementation', async () => {
-  const expected = makeExpectedRollup();
-  const mod = await importGithubApiFresh();
-  const legacyExec = makeLegacyExecStub(expected);
-  const calls = [];
-  const { labels: _labels, ...withoutLabels } = expected;
-
-  await withEnv({ GHO_DISABLE_GRAPHQL_ROLLUP: '1' }, async () => {
-    const result = await mod.fetchPullRequestRollup(FIXTURE_REPO, FIXTURE_PR, {
-      env: { GHA_ADAPTER_BIN: '/fixture/github-adapter' },
-      recordApiCallImpl: () => {},
-      execFileImpl: async (command, args, options) => {
-        calls.push({ command, args: [...args] });
-        if (command === '/fixture/github-adapter') {
-          return { stdout: JSON.stringify({ rollup: withoutLabels }) };
-        }
-        return legacyExec.execFileImpl(command, args, options);
-      },
-    });
-    assert.deepEqual(result, expected);
-  });
-
-  assert.equal(calls[0].command, '/fixture/github-adapter');
-  assert.equal(legacyExec.calls.length > 0, true);
-});
-
-test('adapter-present head/state path preserves existing normalized payload shape', async () => {
-  const expected = makeExpectedRollup();
-  const mod = await importGithubApiFresh();
-
-  const result = await mod.fetchPullRequestHeadAndState(FIXTURE_REPO, FIXTURE_PR, {
-    env: { GHA_ADAPTER_BIN: '/fixture/github-adapter' },
-    recordApiCallImpl: () => {},
-    execFileImpl: async (command, args) => {
+    execFileImpl: async (command, args, { env }) => {
       assert.equal(command, '/fixture/github-adapter');
-      assert.equal(args.includes('pr-state'), true);
-      return {
-        stdout: JSON.stringify({
-          headState: {
-            state: 'OPEN',
-            mergedAt: expected.mergedAt,
-            closedAt: expected.closedAt,
-            headRefOid: expected.headRefOid,
-            author: expected.author,
-            labels: expected.labels,
-          },
-        }),
-      };
+      assert.deepEqual(args.slice(0, 8), [
+        'pr-state', '--json', '--repo', FIXTURE_REPO, '--number', String(FIXTURE_PR), '--role', 'merge-agent',
+      ]);
+      assert.equal(args[8], '--timeout-seconds');
+      assert.equal(env.AGENT_OS_GITHUB_ADAPTER_TRANSPORT, 'gh-cli');
+      assert.equal(env.GH_TOKEN, undefined);
+      return { stdout: JSON.stringify({
+        ok: true, complete: true, source: 'gh-cli', pr: { fullRepo: FIXTURE_REPO, number: FIXTURE_PR },
+        state: 'MERGED', merged_at: mergedAt, headRefOid: 'exact-head', author: { login: 'fixture-author' },
+      }) };
     },
   });
   assert.deepEqual(result, {
-    state: expected.state,
-    mergedAt: expected.mergedAt,
-    closedAt: expected.closedAt,
-    headRefOid: expected.headRefOid,
-    author: expected.author,
-    labels: expected.labels,
+    state: 'merged', mergedAt, closedAt: mergedAt, headRefOid: 'exact-head', author: { login: 'fixture-author' }, labels: [],
   });
+  assert.deepEqual(telemetry.events, []);
+});
+
+for (const [reason, response, expectedClass] of [
+  ['forbidden', { ok: false, failureClass: 'auth' }, 'auth'],
+  ['server cooldown', { ok: false, failureClass: 'transport', failures: [
+    { ok: false, failureClass: 'rate_limit', retryAfter: 120 }, { ok: false, failureClass: 'transport' },
+  ] }, 'rate_limit'],
+  ['timeout', { ok: false, failureClass: 'transport' }, 'transport'],
+  ['not found', { ok: false, failureClass: 'not_found' }, 'not_found'],
+  ['incomplete', { ok: true, complete: false }, 'inconclusive'],
+  ['wrong scope', { ok: true, complete: true, state: 'OPEN', headRefOid: 'other-head', pr: { fullRepo: 'fixture/other', number: FIXTURE_PR } }, 'inconclusive'],
+]) {
+  test(`adapter ${reason} leaves current-head evidence unresolved`, async () => {
+    const { fetchPullRequestHeadAndState } = await importGithubApiFresh();
+    let calls = 0;
+    await assert.rejects(fetchPullRequestHeadAndState(FIXTURE_REPO, FIXTURE_PR, {
+      env: { GHA_ADAPTER_BIN: '/fixture/github-adapter', GH_TOKEN: 'fixture-token' },
+      withLabels: false,
+      execFileImpl: async (command) => {
+        calls++;
+        assert.equal(command, '/fixture/github-adapter');
+        const stdout = JSON.stringify(response);
+        if (response.ok) return { stdout };
+        throw Object.assign(new Error('adapter refused'), { stdout });
+      },
+    }), error => error.failureClass === expectedClass
+      && (expectedClass !== 'rate_limit' || error.retryAfter === 120));
+    assert.equal(calls, 1);
+  });
+}
+
+test('closed-unmerged head state keeps the native closure timestamp', async () => {
+  const { fetchPullRequestHeadAndState } = await importGithubApiFresh();
+  const calls = [];
+  const closedAt = '2026-06-15T02:10:00Z';
+  const result = await fetchPullRequestHeadAndState(FIXTURE_REPO, FIXTURE_PR, {
+    env: { GHA_ADAPTER_BIN: '/fixture/github-adapter', GH_TOKEN: 'fixture-token' },
+    withLabels: false,
+    recordApiCallImpl() {},
+    execFileImpl: async command => {
+      calls.push(command);
+      const pr = { state: 'CLOSED', headRefOid: 'exact-head' };
+      return { stdout: JSON.stringify(command === '/fixture/github-adapter' ? {
+        ...pr, ok: true, complete: true, pr: { fullRepo: FIXTURE_REPO, number: FIXTURE_PR },
+      } : { data: { repository: { pullRequest: { ...pr, closedAt } } } }) };
+    },
+  });
+  assert.equal(result.closedAt, closedAt);
+  assert.deepEqual(calls, ['/fixture/github-adapter', 'gh']);
 });
 
 test('adapter-present review bodies path preserves fail-closed authoritative body shape', async () => {
@@ -2839,9 +2661,9 @@ test('execGhJson retries transient gh subprocess timeouts before escalating', as
 });
 
 test('parseGhApiHttpEnvelope normalizes only headers and preserves body text', async () => {
-  const mod = await importGithubApiFresh();
+  const { parseGhApiHttpEnvelope } = await import('../src/metered-gh.mjs');
   const body = '{"message":"line\\r\\ninside body"}';
-  const parsed = mod.__test__.parseGhApiHttpEnvelope(
+  const parsed = parseGhApiHttpEnvelope(
     `HTTP/2 200\r\nx-ratelimit-resource: core\r\nx-ratelimit-remaining: 4999\r\n\r\n${body}`,
   );
 
@@ -2930,15 +2752,7 @@ test('adapter-present review context does not require or surface mergeability fi
   assert.deepEqual(result.reviews, []);
   assert.deepEqual(result.checks, []);
   assert.equal(calls.length, 1);
-  assert.deepEqual(telemetry.events.map((entry) => ({
-    category: entry.category,
-    status: entry.status,
-    transport: entry.extra?.transport,
-  })), [{
-    category: 'pr_review_context',
-    status: 200,
-    transport: 'github-adapter',
-  }]);
+  assert.deepEqual(telemetry.events, []);
 });
 
 test('legacy review context matches GraphQL by leaving labels empty', async () => {

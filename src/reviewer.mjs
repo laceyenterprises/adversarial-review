@@ -123,10 +123,10 @@ import { spawnCapturedProcessGroup } from './process-group-spawn.mjs';
 import { fetchLatestLabelEvent } from './github-label-events.mjs';
 import { writeFileAtomic } from './atomic-write.mjs';
 import {
+  appendScopeViolationFinding,
   resolveAdditiveOnlyScopeReview,
   reviewBodyHasScopeViolationFinding,
 } from './additive-only-scope.mjs';
-import { applyReviewScopeGates } from './reviewer-scope-gates.mjs';
 import { resolveGeminiRuntime } from './role-config.mjs';
 import {
   alertClioOAuthFailure,
@@ -2283,10 +2283,8 @@ async function main() {
   reviewText = headGrounding.reviewText;
   persistReviewGroundingMetadata({ rootDir: ROOT, repo, prNumber, reviewDbAttemptNumber, reviewAttemptNumber, reviewerClass: effectiveModel,
     passKind, headSha: reviewerHeadSha, execution: reviewerExecution, headGrounding: headGrounding.grounding, reviewDiffScope });
-  const reviewTextForPost = filterGuardForbiddenFindings(await deliveryGuard.track('scope-gates', applyReviewScopeGates(reviewText, {
-    scopeViolationFinding, repo, prNumber, diff, prContext,
-    labels: verdictModeResolution.labels, reviewerHeadSha, log: console,
-  })), guardForbiddenPaths, { log: console });
+  const scopedReview = scopeViolationFinding ? appendScopeViolationFinding(reviewText, scopeViolationFinding) : reviewText;
+  const reviewTextForPost = filterGuardForbiddenFindings(scopedReview, guardForbiddenPaths, { log: console });
   let fullComment = filterGitHubBody(buildReviewCommentBody({
     publicHygiene: isPublicHygieneRepo(repo),
     reviewerMetadata,

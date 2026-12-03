@@ -203,7 +203,6 @@ the default one-hour policy cap, but remain bounded by the platform timer limit.
 | `src/hammer-pr-read.mjs:90` | `30000 ms` | fetchHammerPr |
 | `src/hcp-health.mjs:15` | `DEFAULT_HCP_HEALTHZ_TIMEOUT_MS = 8000 ms` | checkHcpHealthz |
 | `src/head-closer-commit-suppression.mjs:163` | `LOCAL_GIT_TIMEOUT_MS = 5000 ms` | fetchVerifiedCommitFromLocalGit |
-| `src/live-pack-merge-check.mjs:16` | `15000 ms` | checkLivePackMerge |
 | `src/merge-agent-phantom-handoff-comment.mjs:87` | `PHANTOM_HANDOFF_COMMENT_TIMEOUT_MS = 10000 ms` | postPhantomHandoffEscalationComment |
 | `src/pipeline-health-github.mjs:25` | `20000 ms` | readPipelineGithub |
 | `src/pollonce-phases.mjs:857` | `15000 ms` | processReviewSubject |
@@ -376,7 +375,7 @@ polls. Age comparisons and persisted expiry values do not arm a timer.
 | --- | --- | --- |
 | `reviewer-harness.mjs:2269` — fallback lock `waitMs` | No; lock deadline comparison, fixed short retry sleeps | Once; reviewer deadlines are clamped last to the shared absolute ceiling |
 | `argus-security-verdict.mjs:265` — stall deadline | No; elapsed-age comparison | Independent configured no-progress bound; never load-inflated |
-| `reviewer-timeout.mjs:28` — chunk cap | Yes, through accepted chunk plan and process deadline | Requested call scales once; unscaled cap bounds equal chunk shares after chunk/process slack (LAC-2100); infeasible positive allocations refuse |
+| `reviewer-timeout.mjs:28` — chunk cap | Yes, through accepted chunk plan and process deadline | Requested call scales once; unscaled cap bounds equal chunk shares after chunk/process slack. Infeasible positive allocations refuse |
 | `reviewer-timeout.mjs:64` — reviewer timeout | Yes; subprocess, wall-clock and poll watchdog budgets | Once; centrally clamped, poll no longer re-scales |
 | `reviewer-timeout.mjs:75` — progress timeout | Yes; subprocess idle timer | Once; centrally clamped |
 | `reviewer-timeout.mjs:91` — first-output timeout | Yes when enabled; zero remains disabled | Once; centrally clamped |

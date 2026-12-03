@@ -6203,7 +6203,7 @@ test('Authenticated exact-head Hammer validation supersedes a queued exhausted v
 
 test('LABELREARM-01: discovery arms a fresh exact-head review from an operator-gated posted pass', () => {
   const wakeUrl = fileUrl('src', 'operator-label-review-wake.mjs');
-  const body = '## Blocking issues\n- **[live-pack-cross-edit]** operator-label-required:live-pack-edit-approved\n\n## Verdict\nChanges requested';
+  const body = '## Blocking issues\n- **[submodule-pointer-gate]** operator-label-required:allow-submodule-pointer-bump\n\n## Verdict\nChanges requested';
   runHoldReleaseRegression({
     transformRunner: source => source.replaceAll('laceyenterprises/adversarial-review', 'example/project')
       .replace("name: 'adversarial-review', archived: false", "name: 'project', full_name: 'example/project', archived: false"),
@@ -6220,7 +6220,7 @@ test('LABELREARM-01: discovery arms a fresh exact-head review from an operator-g
       return nextLoad(url, context);
     `),
     setup: `
-      globalThis.__holdReleaseLabels = ['risk:medium', 'live-pack-edit-approved'];
+      globalThis.__holdReleaseLabels = ['risk:medium', 'allow-submodule-pointer-bump'];
       const reviewed = new Date(Date.now() - 3600000).toISOString();
       db.prepare(\`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,review_status,
         review_attempts,reviewer_head_sha,revision_ref,posted_at)

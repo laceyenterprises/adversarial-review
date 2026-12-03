@@ -13,16 +13,16 @@ import { findLatestFollowUpJob } from '../src/operator-retrigger-helpers.mjs';
 import { recordNoProgressLaneRun, readNoProgressLane, operatorDecisionAlertStateDir } from '../src/watcher-no-progress-lane.mjs';
 import { createLabelControlObservationCache, observeOperatorLabelWakes } from '../src/operator-label-wake.mjs';
 import { createGitHubPRLabelControlsAdapter } from '../src/adapters/operator/github-pr-label-controls/index.mjs';
-import { applyLivePackCrossEditFindings } from '../src/live-pack-cross-edit.mjs';
 
 const repo = 'example/review-fixture', prNumber = 17, headSha = 'a'.repeat(40);
 const before = '2026-01-01T10:00:00Z', appliedAt = '2026-01-01T11:00:00Z', now = '2026-01-01T12:00:00Z';
-const label = 'live-pack-edit-approved';
+const label = 'allow-submodule-pointer-bump';
 const logger = { log() {}, warn() {} };
-const body = applyLivePackCrossEditFindings('## Blocking issues\n- None.\n\n## Verdict\nApproved', [{
-  kind: 'live_pack_cross_edit', pack: 'sample-pack', runs: [{ run_id: 'sample-run', state: 'running' }],
-  run_ids: ['sample-run'], touched_files: ['projects/sample-pack/prompts/sample.md'], inconclusive: false,
-}]);
+const body = `## Blocking issues
+- **[submodule-pointer-gate]** operator-label-required:${label}
+
+## Verdict
+Request changes`;
 function fixture(t, reviewBody = body) {
   const rootDir = mkdtempSync(join(tmpdir(), 'label-review-wake-'));
   const db = openReviewStateDb(rootDir); ensureReviewStateSchema(db);

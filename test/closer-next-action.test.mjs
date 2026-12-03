@@ -565,15 +565,15 @@ test('HAMCONFLICTOWNER-01: an unproven stop hands off before closer caps and ret
 });
 
 for (const advisory of ['None.', '**Repair diagnostic** — name the failed input.']) {
-  test(`LIVEPACKREMEDIATE-01: label-only closure parks before remediation with advisory: ${advisory}`, async t => {
-    const body = `## Blocking issues\n- **[live_pack_cross_edit] Live pack** — operator waiver needed.\n## Non-blocking issues\n- ${advisory}\n## Verdict\nRequest changes`;
+  test(`Operator label: label-only closure parks before remediation with advisory: ${advisory}`, async t => {
+    const body = `## Blocking issues\n- **[submodule-pointer-gate]** — operator waiver needed.\n## Non-blocking issues\n- ${advisory}\n## Verdict\nRequest changes`;
     const pages = [];
     const f = closureFixture(t, { dispatchJob: {}, fetchLatestHeadReviewBodiesImpl: async () => [body],
       deliverAlertImpl: async (...args) => pages.push(args) });
     f.args.reviewStateRow.review_body = body;
     for (let poll = 0; poll < 2; poll++) {
       const result = await maybeDispatchAmaClosureFor(f.args);
-      assert.equal(result.reason, 'operator-label-required:live-pack-edit-approved');
+      assert.equal(result.reason, 'operator-label-required:allow-submodule-pointer-bump');
       assert.equal(result.needsOperator, true);
       assert.equal(result.nextAction.action, 'operator-hold');
       assert.equal(result.nextAction.actor, 'operator');
@@ -584,11 +584,11 @@ for (const advisory of ['None.', '**Repair diagnostic** — name the failed inpu
   });
 }
 
-test('LIVEPACKREMEDIATE-01: operator hold returned before shared owner initialization does not dereference the sink', async t => {
+test('Operator label: operator hold returned before shared owner initialization does not dereference the sink', async t => {
   const hold = { dispatched: false, needsOperator: true, skipMergeAgent: true,
-    reason: 'operator-label-required:live-pack-edit-approved',
-    operatorLabelGates: [{ check: 'live-pack-cross-edit', label: 'live-pack-edit-approved',
-      reason: 'operator-label-required:live-pack-edit-approved' }] };
+    reason: 'operator-label-required:allow-submodule-pointer-bump',
+    operatorLabelGates: [{ check: 'submodule-pointer-gate', label: 'allow-submodule-pointer-bump',
+      reason: 'operator-label-required:allow-submodule-pointer-bump' }] };
   const f = closureFixture(t);
   f.args.candidate.stackedBaseHold = hold;
   const result = await maybeDispatchAmaClosureFor(f.args);

@@ -834,7 +834,7 @@ function pickAdversarialGateStatus({
   }
 
   const latestJobStatus = normalizeFollowUpJobStatus(latestJob?.status);
-  // LIVEPACKREMEDIATE-01: waivers remain visible during active remediation.
+  // Registered waivers remain visible during active remediation.
   const labelFindings = reviewStatus === 'posted' && headSha && reviewRowReviewerHeadSha(reviewRow) === headSha
     ? (settledReview?.reviewedHeadSha === headSha && settledReview?.operatorLabelFindings
       || classifyOperatorGatedFindings((latestJob?.revisionRef === headSha && latestJob.reviewBody)
@@ -1051,8 +1051,7 @@ function pickAdversarialGateStatus({
     );
   }
 
-  // LIVEPACKREMEDIATE-01: a waiver is a parallel operator obligation, not a
-  // reason to stop ordinary remediation or wait for a closer outcome to page.
+  // Registered waivers page alongside ordinary remediation.
   if (labelFindings) {
     const realStop = ['stopped', 'failed'].includes(latestJobStatus)
       && !latestJob?.remediationPlan?.stop?.code?.startsWith('operator-label-required:');

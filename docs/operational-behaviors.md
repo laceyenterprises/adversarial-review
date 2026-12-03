@@ -646,8 +646,7 @@ Intents survive restart and admission holds regardless of age. The load-scaled
 waiting threshold, **900 seconds nominal**, produces one informational notice,
 never an expiry. Ceiling, head-change and terminal-PR refusals receive a visible
 explanation. A positively unstarted launch returns only its own consumed intent
-under the session CAS without charging an attempt. A fresh review records an
-observed live-pack waiver in its body. Queued/running requests dismiss strictly
+under the session CAS without charging an attempt. Queued/running requests dismiss strictly
 superseded configured bot reviews after live verification. Successful checks
 are memoized per request/head in a bounded process-local cache; unchanged live
 probes and failed dismissal retries run at most once per five minutes. New

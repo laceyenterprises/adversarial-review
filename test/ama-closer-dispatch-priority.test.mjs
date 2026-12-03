@@ -2659,7 +2659,7 @@ test('REMLABEL-01: operator-only findings hold the terminal hammer and page once
   const { classifyOperatorGatedFindings } = await import('../src/ama/operator-label-gates.mjs');
   const rootDir = mkdtempSync(join(tmpdir(), 'remlabel-hammer-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const operatorLabelFindings = classifyOperatorGatedFindings('## Blocking issues\n- **[live_pack_cross_edit] Live pack** — operator waiver needed.');
+  const operatorLabelFindings = classifyOperatorGatedFindings('## Blocking issues\n- **[submodule-pointer-gate]** — operator waiver needed.');
   const args = findingsRemediationArgs(rootDir, { reviewState: { reviewCycleExhausted: true, operatorLabelFindings } });
   let pages = 0;
   let comments = 0;
@@ -2673,7 +2673,7 @@ test('REMLABEL-01: operator-only findings hold the terminal hammer and page once
   for (let i = 0; i < 2; i++) {
     const result = await maybeDispatchAmaCloser({ ...args, ...deps });
     assert.equal(result.dispatched, false);
-    assert.equal(result.reason, 'operator-label-required:live-pack-edit-approved');
+    assert.equal(result.reason, 'operator-label-required:allow-submodule-pointer-bump');
   }
   assert.equal(pages, 1);
   assert.equal(comments, 1);

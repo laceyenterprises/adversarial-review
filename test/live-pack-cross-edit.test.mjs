@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   changedPathsFromDiff, listBasePlanPaths, resolveLivePackContextForJob, resolveLivePackRemediationContext,
   resolvePackLiveness, touchedPacksFromPaths,
@@ -11,6 +14,7 @@ import { exactHeadReviewEventForBody } from '../src/reviewer-exact-head-post.mjs
 import { classifyOperatorGatedFindings } from '../src/ama/operator-label-gates.mjs';
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
 import { DEFAULT_ADVERSARIAL_GATE_CONTEXT } from '../src/adversarial-gate-context.mjs';
+import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
 
 // Synthetic base/head fixtures for new-pack collision and retry decisions.
 function newPackFixture({ collision = false } = {}) {
@@ -195,6 +199,29 @@ test('job adapter routes the new base-tree scan and pinned plan fetch through in
   assert.equal(reads.length, 6);
 });
 
+test('job file-list failure returns remediation facts fallback and preserves remediation guidance', async () => {
+  const context = await resolveLivePackContextForJob({
+    job: { repo: 'example/review-fixture', prNumber: 1, baseBranch: 'base' },
+    execFileImpl: async () => { throw Object.assign(new Error('private read diagnostic'), { code: 'ENOENT' }); },
+    readActiveDagRunsImpl: () => assert.fail('file-list failure must not read the ledger'),
+  });
+  assert.match(context, /could not read build pack facts/);
+  assert.match(context, /Address live build pack findings through ordinary remediation/);
+  assert.doesNotMatch(context, /private read diagnostic/);
+});
+
+test('remediation prompt embeds resolved live-pack facts and the remediation rule', async () => {
+  const job = { jobId: 'fixture-job', repo, prNumber: 1, baseBranch: base, reviewBody: '' };
+  const livePackContext = await resolveFixture({ repo, baseBranch: base, changedPaths: [path] });
+  const prompt = buildRemediationPrompt(job, {
+    template: 'Remediate', livePackContext, remediationReplyPath: '/tmp/fixture/reply.json',
+  });
+  assert.ok(prompt.includes(livePackContext));
+  assert.match(prompt, /Address live build pack findings through ordinary remediation/);
+  assert.match(prompt, /Preserve the acceptance criteria, scope and dependencies of running or pending tickets/);
+  assert.doesNotMatch(prompt, /only when the exact-head diff changes/);
+});
+
 test('touchedPacksFromPaths guards only spec, spec meta, plan and prompts', () => {
   const touched = touchedPacksFromPaths([
     'projects/a/SPEC.md',
@@ -368,13 +395,18 @@ for (const [name, patch, simulatedReview, event] of [
     '', '## Non-blocking issues', '- None.', '', '## Verdict', 'Request changes', '',
   ].join('\n'), 'REQUEST_CHANGES'],
 ]) {
-  test(`exact-head ${name} review receives ticket facts and uses the ordinary verdict`, async () => {
+  test(`exact-head ${name} review receives ticket facts and uses the ordinary verdict`, async (t) => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'live-pack-review-'));
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    let tenureReads = 0;
+    let disputeReads = 0;
     const diff = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n${patch}\n`;
     const extraContext = await buildReviewerExtraContext({
       repo, prNumber: 1, reviewedHeadSha, diff, log: quiet,
+      rootDir, env: {}, getConfigImpl: (_key, fallback) => fallback,
       prContext: { baseRefOid: base, headRefOid: 'c'.repeat(40), body: 'This pack has no DAG runs.' },
-      readTenureReviewRangeImpl: () => null,
-      readFindingDisputeReservationsImpl: () => [],
+      readTenureReviewRangeImpl: () => { tenureReads++; return null; },
+      readFindingDisputeReservationsImpl: () => { disputeReads++; return []; },
       fetchLinkedSpecContentsImpl: async () => '',
       buildHardeningReviewContextImpl: async () => '',
       resolveLivePackContextImpl: (options) => {
@@ -383,6 +415,8 @@ for (const [name, patch, simulatedReview, event] of [
         return resolveFixture(options);
       },
     });
+    assert.equal(tenureReads, 1);
+    assert.equal(disputeReads, 1);
     const prompt = buildReviewerPrompt({ extraContext, diff });
     assert.match(prompt, /Trusted Live Build Pack Facts/);
     assert.match(prompt, /only when the exact-head diff changes the acceptance criteria, scope or dependencies of a ticket that is running or pending/);
@@ -437,6 +471,67 @@ test('review observations distinguish unknown liveness, missing ticket states an
     assert.deepEqual(pack.runs, []);
     assert.doesNotMatch(context, /private-details/);
   }
+});
+
+test('ticket-state projection accepts the captured hq run-show contract', async () => {
+  // Field/state projection of `hq dag run show
+  // dagrun_01M5K5TWK4Q3ZQSQ696EN92DEE --json`, captured 2026-12-03.
+  // Identifiers are redacted; two representative steps replace the 45-step list.
+  const snapshot = {
+    runId, planId: 'sample-pack-v1', state: 'running',
+    steps: [{ ticketId: 'SAMPLE-01', state: 'succeeded' }, { ticketId: 'SAMPLE-02', state: 'pending' }],
+  };
+  const context = await resolveFixture({ repo, baseBranch: base, changedPaths: [path], forReview: true }, snapshot);
+  assert.deepEqual(factsFrom(context)[0].runs[0].tickets, snapshot.steps);
+});
+
+test('ticket-state failures emit bounded redacted reasons and retain unknown facts', async (t) => {
+  const warnings = [];
+  t.mock.method(console, 'warn', message => warnings.push(message));
+  const snapshot = { runId, planId: 'sample-pack-v1', state: 'running', steps };
+  for (const [reason, reply] of [
+    ['command-failure', () => { throw Object.assign(new Error('private stderr token'), { code: 'ENOENT' }); }],
+    ['timeout', () => { throw Object.assign(new Error('private timeout'), { killed: true }); }],
+    ['parse-failure', () => ({ stdout: 'private invalid JSON' })],
+    ['shape-mismatch', () => ({ stdout: 'null' })],
+    ['shape-mismatch', () => ({ stdout: JSON.stringify({ run_id: runId, plan_id: snapshot.planId, state: 'running', steps }) })],
+    ['shape-mismatch', () => ({ stdout: JSON.stringify({ ...snapshot, steps: [{ ticketId: 'SAMPLE-01', state: 'INVALID' }] }) })],
+    ['shape-mismatch', () => ({ stdout: JSON.stringify({ ...snapshot, steps: [steps[0], steps[0]] }) })],
+  ]) {
+    warnings.length = 0;
+    const context = await resolveLivePackRemediationContext({
+      repo, baseBranch: base, changedPaths: [path], forReview: true,
+      fetchFileAtRefImpl: async () => '{"planId":"sample-pack-v1"}',
+      readActiveDagRunsImpl: async () => ({ ok: true, runs: [{ run_id: runId, state: 'running' }] }),
+      execFileImpl: reply,
+    });
+    assert.deepEqual(factsFrom(context)[0].runs[0].tickets, null);
+    assert.deepEqual(warnings, [`[live-pack-cross-edit] ticket-state read unavailable: ${reason}`]);
+    assert.doesNotMatch(context, /private|command-failure|timeout|parse-failure|shape-mismatch/);
+  }
+});
+
+test('exhausted shared ticket-read deadline logs a reason without starting another command', async (t) => {
+  let now = 0;
+  let commands = 0;
+  const warnings = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(console, 'warn', message => warnings.push(message));
+  const context = await resolveLivePackRemediationContext({
+    repo, baseBranch: base, changedPaths: [path], forReview: true,
+    fetchFileAtRefImpl: async () => '{"planId":"sample-pack-v1"}',
+    readActiveDagRunsImpl: async () => ({ ok: true, runs: [
+      { run_id: runId, state: 'running' }, { run_id: 'dagrun_SECOND', state: 'running' },
+    ] }),
+    execFileImpl: async (_command, _args, options) => {
+      commands++;
+      now += options.timeout;
+      return { stdout: JSON.stringify({ runId, planId: 'sample-pack-v1', state: 'running', steps }) };
+    },
+  });
+  assert.equal(commands, 1);
+  assert.deepEqual(factsFrom(context)[0].runs[1].tickets, null);
+  assert.deepEqual(warnings, ['[live-pack-cross-edit] ticket-state read unavailable: shared-deadline-exhausted']);
 });
 
 test('a quoted rename out of the pack retains the source path in the review facts', () => {

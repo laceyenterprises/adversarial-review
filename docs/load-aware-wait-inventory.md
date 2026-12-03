@@ -14,6 +14,8 @@ the default one-hour policy cap, but remain bounded by the platform timer limit.
 
 | File:line | Nominal value | Waits on |
 | --- | --- | --- |
+| `src/live-pack-cross-edit.mjs` (`readPackRunsWithRetry`) | `8000 ms` per attempt, up to three attempts plus `100 + 200 ms` backoff per pack | Pack-touching reviewer pre-model context awaits base-plan reads, the optional base-tree scan, then active DAG runs; remediation uses the same reader. GitHub reads retain their existing read budgets. |
+| `src/live-pack-cross-edit.mjs` (`resolveLivePackRemediationContext`) | One shared `8000 ms` deadline, scaled once | Sequential `hq dag run show --json` ticket reads across all observed runs after pack liveness; each subprocess consumes the remaining deadline. Unreadable states remain null with a bounded reason-code diagnostic. |
 | `src/adapters/agent-runtime/canary.mjs:102` | `DEFAULT_CANARY_TIMEOUT_MS = 300000 ms` | buildCanaryRequest |
 | `src/adapters/agent-runtime/failover-drill.mjs:97` | `600000 ms` | reviewerRequest |
 | `src/adapters/agent-runtime/os-dispatch/index.mjs:619` | `DEFAULT_APP_CONTRACT_REQUEST_TIMEOUT_MS = 75000 ms` | withDefaultConnectOptions |

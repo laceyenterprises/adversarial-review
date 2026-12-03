@@ -8231,6 +8231,18 @@ Historical compact findings still count as review evidence and historical
 live-pack deferrals still contribute no remediation credit. A fresh exact-head
 review evaluates the current diff under the new rule.
 
+One-time deployment migration: inspect open PRs parked on
+`operator-label-required:live-pack-edit-approved`, including stopped follow-up
+jobs and posted `[live_pack_cross_edit]` blocking cards. Request a fresh review
+on each current head with the existing `retrigger-review` operator control, or
+run `node src/retrigger-review.mjs --repo OWNER/REPO --pr NUMBER --reason "retired live-pack gate migration" --no-bump-budget`
+from the deployed checkout. The retired label does not wake these holds.
+Do this before sending the historical finding to ordinary remediation; do not
+apply the retired label, rewrite pack files, or reset the remediation budget.
+The request preserves the stopped job and historical review, and schedules a
+fresh exact-head review through normal CI admission. Verify the new review is
+published for the current head before closure consumes its findings.
+
 `roles.adversarial.merge_authority.strict_non_blocking_remediation` is **on by
 default**. Because adversarial reviewers almost always emit at least one
 non-blocking polish suggestion, this means the common `Comment only` /

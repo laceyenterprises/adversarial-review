@@ -9,9 +9,22 @@ effect. The protected CI and hook path rules still apply.
 ## Interface changes
 
 The native PR-update companion still accepts the same commit identities and
-prints the observation as JSON. The Agent OS publisher's native handoff is
-owned by the companion ticket. Existing publication observation records and
-reviewer context remain readable.
+prints the observation as JSON. Exit 3 reports a permanent protected-path
+refusal on stdout with `code: "remediation-protected-paths"` and `protectedPaths`.
+Exit 1 reports an unreadable path inventory. The Agent OS publisher's native
+handoff is owned by the companion ticket. Deploy its exit-3 handling before
+updating the companion on a native publisher. Existing publication observation
+records and reviewer context remain readable.
+
+Before deploying, drain or settle in-flight follow-up jobs whose publication
+failure sidecars carry `remediation-scope-exceeded` or `remediation-scope-unproven`
+with the old consumer. Those sidecars no longer receive dedicated settlement
+or transient requeue after the upgrade.
+
+On a protected-path refusal, the worker may rebuild the commit without the
+refused path edits and retry the guarded publisher once. The reviewer still
+sees readable history when an observation cannot be read and gets an explicit
+warning about the incomplete comparison.
 
 ## Verification
 

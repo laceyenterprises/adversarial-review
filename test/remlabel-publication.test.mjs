@@ -582,6 +582,10 @@ test('native scope companion accepts REST and GraphQL findings from the applicab
     assert.equal(accepted.status, 0, accepted.stderr);
     assert.deepEqual(JSON.parse(accepted.stdout).admissions, [{ path: 'sample-test.txt', source: 'review' }]);
   }
+  const invalidReview = check('{');
+  assert.equal(invalidReview.status, 0, invalidReview.stderr);
+  assert.match(invalidReview.stderr, /reviewer finding evidence unavailable \(invalid-review-json\)/u);
+  assert.deepEqual(JSON.parse(invalidReview.stdout).outsideDiff, ['sample-test.txt']);
   assert.deepEqual([null, undefined, body].flatMap(findingNamedPaths), ['sample-test.txt']);
   for (const [input, baseSha, cause] of [
     ['[]', 'fixture-secret', 'invalid-commit-identity'],
@@ -618,6 +622,21 @@ test('remediation publishes in-scope edits with root and nested change fragments
   f.git('commit', '-m', 'Fix and document sample feature');
   const result = await publishRemediation(f.publish);
   assert.equal(result.headSha, f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0]);
+});
+
+test('native scope companion distinguishes protected paths from unreadable inventory', t => {
+  const f = fixture(t);
+  const protectedPath = 'scripts/fixture.sh';
+  mkdirSync(join(f.work, 'scripts'));
+  writeFileSync(join(f.work, protectedPath), '# fixture\n');
+  f.git('add', protectedPath);
+  f.git('commit', '-m', 'Add protected fixture');
+  const result = spawnSync(process.execPath, [new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname,
+    f.git('rev-parse', 'main'), f.previousHead, f.git('rev-parse', 'HEAD')],
+  { cwd: f.work, env: f.env, input: '{', encoding: 'utf8' });
+  assert.equal(result.status, 3, result.stderr);
+  assert.equal(withoutConfigSchemaDiagnostics(result.stderr), '');
+  assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-protected-paths', protectedPaths: [protectedPath] });
 });
 
 test('ordinary repair publishes despite a legacy policy file and reaches exact-head review', async t => {
@@ -782,6 +801,15 @@ test('unreadable history preserves available paths for publication and review', 
   assert.match(prompt, /"current\.txt"/u);
   assert.equal(logs.length, 1);
   assert.deepEqual(readPreviouslyObservedPaths(current), ['current.txt']);
+
+  const earlier = { ...current, headSha: 'c'.repeat(40) };
+  recordRemediationScopeObservation({ ...earlier, observation: { event: 'remediation-scope-observed',
+    outsideDiff: ['earlier.txt'], admissions: [], originalPaths: [] } });
+  writeFileSync(join(directory, `${current.headSha}.json`), '{');
+  assert.deepEqual(readPreviouslyObservedPaths(current), ['earlier.txt']);
+  const withUnreadableCurrent = formatRemediationScopeObservation({ ...current, log: { warn() {} } });
+  assert.match(withUnreadableCurrent, /current-head remediation scope observation could not be read/u);
+  assert.match(withUnreadableCurrent, /"earlier\.txt"/u);
 });
 
 for (const useStateOverride of [false, true]) {

@@ -23,7 +23,13 @@ async function checkCandidate() {
     base, originalHead, candidate,
     git: localGit,
     readFindingPaths: async () => {
-      const reviews = JSON.parse(readFileSync(0, 'utf8'));
+      let reviews;
+      try {
+        reviews = JSON.parse(readFileSync(0, 'utf8'));
+      } catch (error) {
+        if (error instanceof SyntaxError) error.code = 'invalid-review-json';
+        throw error;
+      }
       if (!Array.isArray(reviews)) throw Object.assign(new Error(), { code: 'invalid-review-evidence' });
       const normalized = reviews.map(review => ({ ...review,
         user: review?.user ?? review?.author, commit_id: review?.commit_id ?? review?.commit?.oid }));
@@ -50,11 +56,14 @@ try {
   if (error.code === PUBLICATION_HEAD_MOVED) {
     process.stderr.write(`${PUBLICATION_HEAD_MOVED}: ${error.message}\n`);
     process.exitCode = 1;
+  } else if (error.code === REMEDIATION_PROTECTED_PATHS) {
+    process.stdout.write(`${JSON.stringify({ code: error.code, protectedPaths: error.protectedPaths })}\n`);
+    process.exitCode = 3;
   } else {
     // Git diagnostics can include untrusted command arguments or review text.
     const cause = error.killed && error.signal ? `git interrupted (${error.signal})`
       : Number.isInteger(error.code) ? `git exit ${error.code}` : error.code ?? 'unknown-error';
-    process.stderr.write(`${cause === REMEDIATION_PROTECTED_PATHS ? cause : `remediation-scope-unproven: unable to read path inventory (${cause})`}\n`);
+    process.stderr.write(`remediation-scope-unproven: unable to read path inventory (${cause})\n`);
     process.exitCode = 1;
   }
 }

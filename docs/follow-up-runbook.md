@@ -519,7 +519,9 @@ review of the published head. It keeps the original comparison head on a stale
 lease retry and retains unexplained paths across later rounds. A missing or
 unreadable observation or supporting evidence produces a diagnostic.
 [Protected CI and hook paths](configuration.md) still require the original PR
-diff to cover them.
+diff to cover them. On a protected-path refusal, the worker can retain the
+refused commit, rebuild the candidate without the protected path edits, and
+retry the guarded publisher once after validating the remaining repairs.
 
 The worker sidecar prompts the daemon to recompute optional disclosures from
 published changed paths, captured review citations, and required check output

@@ -193,15 +193,21 @@ export async function observeRemediationScope({ git, base, originalHead, previou
     /^(?:\.github\/|\.githooks\/|scripts\/|package(?:-lock)?\.json$|\.gitleaks\.toml$|test\/run-tests\.mjs$)/iu.test(path));
   if (protectedPaths.length) {
     throw Object.assign(new Error(`Protected remediation paths: ${protectedPaths.map(path => JSON.stringify(path)).join(', ')}`),
-      { code: REMEDIATION_PROTECTED_PATHS, phaseOutcome: 'validation-failed' });
+      { code: REMEDIATION_PROTECTED_PATHS, phaseOutcome: 'validation-failed', protectedPaths });
   }
   try {
     return await describeScope({ git, base, originalHead, previous, candidate, candidatePrPaths, previousPaths,
       changed, evidenceChanges, allowed, outsideDiff, observation, readFindingPaths, readFailedChecks });
-  } catch {
-    console.warn(`${REMEDIATION_SCOPE_OBSERVED}: companion evidence unavailable`);
+  } catch (error) {
+    warnUnavailableScopeEvidence('companion', error);
     return { ...observation, outsideDiff };
   }
+}
+
+function warnUnavailableScopeEvidence(source, error) {
+  if (error instanceof TypeError || error instanceof ReferenceError) throw error;
+  const category = [error?.code, error?.name].find(value => typeof value === 'string' && /^[a-z0-9_-]+$/iu.test(value));
+  console.warn(`${REMEDIATION_SCOPE_OBSERVED}: ${source} evidence unavailable (${category ?? 'read-failed'})`);
 }
 
 async function describeScope({ git, base, originalHead, previous, candidate, candidatePrPaths, previousPaths,
@@ -288,8 +294,8 @@ async function describeScope({ git, base, originalHead, previous, candidate, can
   if (followUps.length) {
     let findingPaths;
     try { findingPaths = await readFindingPaths(); }
-    catch {
-      console.warn(`${REMEDIATION_SCOPE_OBSERVED}: reviewer finding evidence unavailable`);
+    catch (error) {
+      warnUnavailableScopeEvidence('reviewer finding', error);
       findingPaths = [];
     }
     const reviewPaths = new Set(findingPaths.filter(safeScopePath));
@@ -307,8 +313,8 @@ async function describeScope({ git, base, originalHead, previous, candidate, can
   if (existingTests.length) {
     let evidence;
     try { evidence = (await readFailedChecks(existingTests)).filter(checkAdmission); }
-    catch {
-      console.warn(`${REMEDIATION_SCOPE_OBSERVED}: required CI evidence unavailable`);
+    catch (error) {
+      warnUnavailableScopeEvidence('required CI', error);
       evidence = [];
     }
     for (const path of existingTests) {

@@ -31,7 +31,8 @@ contains the lowercase `repo`, `prNumber`, full `headSha`, `originalPaths`,
 unexplained paths from the original-path set.
 
 The reviewer presents observations for the reviewed head alongside separately
-labeled history from other heads on the same PR. It excludes admitted
+labeled history from other heads on the same PR. If an observation cannot be
+read, the reviewer gets a warning alongside the readable records. It excludes admitted
 companions and presents filenames as untrusted data after the governing
 guidance. It displays at most 32 paths across both sections and counts the
 rest. Names longer than 240 characters or containing characters outside ASCII

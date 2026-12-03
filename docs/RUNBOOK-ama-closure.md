@@ -6046,7 +6046,10 @@ authoritative posted review with known zero blocking findings authorizes the
 recorded regions at that head, and closure records its review ID and head as
 `Reversal-Authorized-By` evidence. A subsequent push requires a fresh
 preservation evaluation even when the protected file has identical bytes.
-The contextual review stays bound to its reviewed commit. An independently
+The contextual review stays bound to its reviewed commit. If authority is still
+missing at a new head, that head is eligible for its own contextual review
+request: the earlier head's consumed request does not exhaust it, and the
+PR-wide review-attempt and retry counters remain preserved. An independently
 verified historical lane citation can still cover the same source region at
 the new head under the usual attestation, ancestry and finding checks.
 Blocking findings enter ordinary remediation.

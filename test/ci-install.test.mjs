@@ -187,6 +187,8 @@ for (const [name, diagnostic] of Object.entries({
   'body timeout': 'gyp ERR! stack BodyTimeoutError: Body Timeout Error',
   'socket hang up': 'gyp ERR! stack Error: socket hang up',
   'undici socket closure': 'gyp ERR! stack SocketError: other side closed',
+  // Observed with node-gyp 12.4.0 against a loopback server returning only 503.
+  'HTTP 503 after undici retry exhaustion': 'gyp ERR! stack RequestRetryError: Request failed',
   'tarball 503': 'gyp ERR! stack Error: 503 response downloading https://nodejs.org/headers.tar.gz',
   'checksum 500': 'gyp ERR! stack Error: 500  status code downloading checksum',
   'node.lib 599': 'gyp ERR! stack Error: 599 status code downloading node.lib',
@@ -204,6 +206,7 @@ for (const [name, diagnostic] of Object.entries({
 
 for (const [name, diagnostic] of Object.entries({
   'errno near miss': 'gyp ERR! stack Error: connect ETIMEDOUTX',
+  'undici content mismatch': 'gyp ERR! stack RequestRetryError: Content-Length mismatch',
   'HTTP 404': 'gyp ERR! stack Error: 404 response downloading https://nodejs.org/headers.tar.gz',
   'checksum mismatch mentioning errno': 'gyp ERR! stack Error: ETIMEDOUTX local checksum aa not match remote bb',
   'unclassified fetch error': 'gyp ERR! stack TypeError: fetch failed',

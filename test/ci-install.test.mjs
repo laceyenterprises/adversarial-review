@@ -30,6 +30,18 @@ const count = calls.filter(c => c.tool === tool).length;
 const scenario = process.env.INSTALL_SCENARIO;
 if (tool === 'npx') {
   if (scenario === 'headers' || (scenario === 'refresh' && count === 2)) process.exit(19);
+  if (scenario === 'checksum-mismatch') {
+    console.error('gyp ERR! stack Error: node-headers.tar.gz local checksum aa not match remote bb');
+    process.exit(19);
+  }
+  if ((scenario === 'header-timeout' && count === 1)
+      || scenario === 'persistent-header-timeout'
+      || (scenario === 'refresh-timeout' && count === 2)) {
+    console.error('gyp http GET https://nodejs.org/download/release/v'
+      + process.versions.node + '/SHASUMS256.txt');
+    console.error('gyp ERR! stack ConnectTimeoutError: Connect Timeout Error (timeout 10000ms)');
+    process.exit(18 + count);
+  }
   fs.mkdirSync(headers, { recursive: true });
   fs.mkdirSync(sibling, { recursive: true });
   process.exit(0);
@@ -45,7 +57,8 @@ if (scenario === 'stream') {
     }
   }, 10);
 } else {
-  if (scenario === 'ok' || (['retry', 'ansi-retry'].includes(scenario) && count === 2)) process.exit(0);
+  if (['ok', 'header-timeout'].includes(scenario)
+      || (['retry', 'ansi-retry', 'refresh-timeout'].includes(scenario) && count === 2)) process.exit(0);
   fs.writeFileSync(path.join(headers, 'stale'), 'synthetic');
   if (scenario === 'unrelated') console.error('npm error registry unavailable; fs-ext is a dependency');
   else if (scenario === 'other-addon') console.error('gyp ERR! cwd /synthetic/node_modules/other-addon');
@@ -131,11 +144,35 @@ test('a second fs-ext failure remains red with no third attempt', async t => {
   assert.match(result.stdout, /compiler-output-2/);
 });
 
-for (const scenario of ['headers', 'refresh']) {
+for (const scenario of ['headers', 'refresh', 'checksum-mismatch']) {
   test(`${scenario} preparation failure stops before another npm install`, async t => {
     const { result, calls } = await fixture(t, scenario);
     assert.equal(result.status, 19);
     assert.deepEqual(calls.map(c => c.tool),
-      scenario === 'headers' ? ['npx'] : ['npx', 'npm', 'npx']);
+      scenario === 'refresh' ? ['npx', 'npm', 'npx'] : ['npx']);
   });
 }
+
+test('checksum download timeout retries exact-version preparation before npm ci', async t => {
+  const { result, calls } = await fixture(t, 'header-timeout');
+  assert.equal(result.status, 0);
+  assert.deepEqual(calls.map(c => c.tool), ['npx', 'npx', 'npm']);
+  assert.deepEqual(calls[1].args, calls[0].args);
+  assert.match(result.stderr, /SHASUMS256\.txt[\s\S]*ConnectTimeoutError[\s\S]*retrying preparation once/);
+});
+
+test('persistent header timeout retains both diagnostics and the second exit status', async t => {
+  const { result, calls } = await fixture(t, 'persistent-header-timeout');
+  assert.equal(result.status, 20);
+  assert.deepEqual(calls.map(c => c.tool), ['npx', 'npx']);
+  assert.match(result.stderr, /ConnectTimeoutError[\s\S]*retrying preparation once[\s\S]*ConnectTimeoutError/);
+});
+
+test('header timeout during fs-ext refresh retries preparation and permits one build retry', async t => {
+  const { result, calls } = await fixture(t, 'refresh-timeout');
+  assert.equal(result.status, 0);
+  assert.deepEqual(calls.map(c => c.tool), ['npx', 'npm', 'npx', 'npx', 'npm']);
+  assert.deepEqual(calls[3].args, calls[2].args);
+  assert.equal(calls[3].stale, false);
+  assert.equal(calls[3].sibling, true);
+});

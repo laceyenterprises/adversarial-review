@@ -17,7 +17,7 @@ import { fetchPRBranchMetadata, runWorkspaceGitWithTransientRetry } from './reme
 import { publishRemediation } from './remediation-publication.mjs';
 import { reportedCiReadFailure } from './remediation-blocker-ownership.mjs';
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
-import { findingNamedPaths, remediationScopeEnforced, validateRemediationScope } from './remediation-scope.mjs';
+import { findingNamedPaths, observeRemediationScope, REMEDIATION_PROTECTED_PATHS } from './remediation-scope.mjs';
 import { readPreviouslyObservedPaths, recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -403,7 +403,6 @@ async function retryGithubAuthPushOnce({
     }
   } catch (error) {
     return { retried: false, pushed: false, reason: error.code || 'owner-publication-refused',
-      ...(error.followUps && { followUps: error.followUps }),
       ...(error.code === OWNER_AUTH_HOLD && { owner: error.owner, capability: error.capability }) };
   }
   // An explicit HQ_REPO_ROOT is authoritative, matching the spawn adapter.
@@ -542,7 +541,6 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
       ...(error ? { error: redactGithubAuthRecoveryDetail(githubAuthRecoveryErrorDetail(error)).slice(0, 600) } : {}) };
   };
   // A retained native proof can only verify its already attempted mutation.
-  // Authorize scope before a new push; an older proof must remain verifiable.
   if (!resume && scopeReviewBody !== undefined) {
     try {
       const git = async args => String((await execFileImpl('git', recoveryGitArgs(workspaceDir, args),
@@ -554,12 +552,11 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
       await git(['check-ref-format', ref]);
       const base = (await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
       const previouslyObservedPaths = readPreviouslyObservedPaths({ repo, prNumber, headSha: fallbackRemoteSha.toLowerCase(), env });
-      observation = await validateRemediationScope({ git, base, originalHead: fallbackRemoteSha.toLowerCase(),
+      observation = await observeRemediationScope({ git, base, originalHead: fallbackRemoteSha.toLowerCase(),
         previous: expectedHead.toLowerCase(), candidate: commitSha.toLowerCase(), previouslyObservedPaths,
-        readFindingPaths: readScopeFindingPaths, enforce: remediationScopeEnforced(env) });
+        readFindingPaths: readScopeFindingPaths });
     } catch (error) {
-      return { retried: false, pushed: false, reason: error.followUps ? error.code : 'remediation-publication-unproven',
-        ...(error.followUps && { followUps: error.followUps }) };
+      return { retried: false, pushed: false, reason: error.code === REMEDIATION_PROTECTED_PATHS ? error.code : 'remediation-publication-unproven' };
     }
   }
   if (requiresWorkflowPush) {

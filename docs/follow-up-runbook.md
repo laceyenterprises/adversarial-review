@@ -514,35 +514,19 @@ A successful push clears the supplied `--failure-path` sidecar before
 reporting success. Missing sidecars are harmless; other cleanup failures are
 reported rather than leaving a prior refusal silently authoritative.
 
-Before a push, the publisher compares outgoing paths with the original PR
-diff, path citations anywhere in the job's final review, and repository-paired
-companions. Tests or fixtures can also qualify when they are regular files on
-the PR base and a failed required CI check on the exact source or candidate
-commit named them. Earlier remediation edits can influence check output.
-The outcome comment lists these admissions with their reasons when it confirms
-the publication.
-Obvious instructions to leave a path alone cancel its review citation.
-Both modes refuse [protected CI and hook paths](configuration.md) outside the original scope.
-CI evidence uses check output and failure
-annotations, excluding whole Actions logs.
-Classic-protection HTTP 403 falls back to available ruleset contexts with a
-diagnostic. When enforcement is active, unavailable evidence produces `remediation-scope-unproven`.
-When the worker has exited and the live head still matches the publication
-lease, reconciliation can retry the same round within its transient budget.
-The worker-owned scope sidecar triggers independent daemon recomputation from
-the published changed paths, captured review and required CI. Its claimed
-admissions are never copied into the public comment. If evidence is unavailable
-or a compare file list reaches GitHub's 300-file cap, the disclosure is omitted
-without changing publication, findings or merge authority. Published-head recovery omits this optional disclosure
-because its terminal writer holds a synchronous queue lock.
-Replacing a stale remote lease keeps the previous-head scope. Observe mode
-records ordinary out-of-diff changes and retains unadmitted paths across
-rounds. An unreadable observation history produces `remediation-scope-unproven`.
-Reviewers still see valid current paths when only the history is unreadable. A
-`remediation-scope-exceeded` sidecar lists the refused paths in `followUps`.
-Reconciliation records those paths on the failed job after worker exit. The
-outcome comment includes both refused paths and deferred work from the reply's
-`followUps[]` field, listing refused paths first.
+The publisher records ordinary paths outside the original PR diff for the next
+review of the published head. It keeps the original comparison head on a stale
+lease retry and retains unexplained paths across later rounds. A missing or
+unreadable observation or supporting evidence produces a diagnostic.
+[Protected CI and hook paths](configuration.md) still require the original PR
+diff to cover them.
+
+The worker sidecar prompts the daemon to recompute optional disclosures from
+published changed paths, captured review citations, and required check output
+or annotations on the exact heads. Classic protection HTTP 403 falls back to
+available ruleset contexts. Unavailable evidence or a compare result at
+GitHub's 300-file cap omits the disclosure. Published-head recovery omits this
+disclosure while its terminal writer holds the synchronous queue lock.
 
 For this repository, ARFINALCHECK-01 supplements worker-selected focused tests
 at the guarded publication boundary. The full merge-base-to-candidate PR diff

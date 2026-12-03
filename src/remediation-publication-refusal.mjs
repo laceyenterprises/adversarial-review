@@ -9,7 +9,6 @@ import { publicationBlocker, PUBLICATION_AUTH_REJECTED, PUBLICATION_STALE_LEASE 
 import { resolvePublicationWorkspace } from './remediation-publication-workspace.mjs';
 import { preserveUnpushedCommit } from './github-auth-recovery.mjs';
 import { normalizePublicationPushDiagnostic, publicationPushDiagnosticText } from './remediation-publication-diagnostics.mjs';
-import { REMEDIATION_SCOPE_EXCEEDED } from './remediation-scope.mjs';
 
 const SHA = /^[a-f0-9]{40}$/iu;
 const normalizeSha = value => typeof value === 'string' ? value.toLowerCase() : value;
@@ -151,22 +150,17 @@ export async function observePublicationRefusal({
     }
     currentPublicationFailure = matchesPublicationFailureAttempt(publicationFailure, job, worker, handoffAt);
     const preservesDiff = publicationFailure?.code === 'remediation-empties-pr-diff';
-    const scopeRefusal = currentPublicationFailure && publicationFailure.code === REMEDIATION_SCOPE_EXCEEDED;
     const protectsCustody = currentPublicationFailure && (isPublicationHandoffCode(publicationFailure.code)
-      || preservesDiff || scopeRefusal);
+      || preservesDiff);
     if (protectsCustody && liveness.state === 'exited' && isHqWorker
       && liveness.reason !== 'hq-dispatch-not-found'
       && !readDispatchStatus(liveness.dispatchStatus).terminal) {
       return { result: { action: 'active', reason: 'publication-handoff-worker-exit-unproven', job, jobPath } };
     }
-    if (scopeRefusal || (preservesDiff
-      && (currentPublicationFailure || (!publicationFailure.jobId && publicationFailure.previousHead === job.revisionRef)))) {
-      const followUps = scopeRefusal && Array.isArray(publicationFailure.followUps)
-        ? publicationFailure.followUps.filter(path => typeof path === 'string' && path.length) : [];
-      const failure = scopeRefusal ? { code: REMEDIATION_SCOPE_EXCEEDED, followUps,
-        message: 'Remediation publication refused because the candidate edited paths outside the allowed scope.' }
-        : { code: 'remediation-empties-pr-diff',
-          message: 'Remediation publication refused: the result empties the PR diff or restores every originally changed file to base. The previous remote head is retained.' };
+    if (preservesDiff
+      && (currentPublicationFailure || (!publicationFailure.jobId && publicationFailure.previousHead === job.revisionRef))) {
+      const failure = { code: 'remediation-empties-pr-diff',
+        message: 'Remediation publication refused: the result empties the PR diff or restores every originally changed file to base. The previous remote head is retained.' };
       const { commentDelivery } = buildCommentDelivery({ job, worker, action: 'failed', failure, now });
       const failed = markFollowUpJobFailed({ rootDir, jobPath, failedAt: now(), failureCode: failure.code,
         error: new Error(failure.message), failure, remediationWorker: { ...worker, state: 'failed', reconciledAt: now() }, commentDelivery });

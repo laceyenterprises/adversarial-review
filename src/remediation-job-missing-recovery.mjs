@@ -64,7 +64,6 @@ export function recreateMissingRemediationJob({
   requeueImpl = followUpJobs.requeueFollowUpJobForNextRound,
   publicationRecovery = null,
   expectedDigest = null,
-  followUps = null,
 } = {}) {
   const head = text(headSha);
   if (!rootDir || !text(repo) || !Number.isInteger(Number(prNumber)) || !head) {
@@ -107,12 +106,6 @@ export function recreateMissingRemediationJob({
     const classification = followUpJobs.classifyFollowUpCriticality(job.reviewBody);
     if (followUpJobs.isSettledCleanClassification(classification, { strictMode })) {
       return skipped('review-settled-clean', job);
-    }
-    // Record the refusal on the exact retained candidate before attempting to
-    // move the job. The bounded requeue carries unpublishedWork forward.
-    if (followUps?.length && endedRound && job.unpublishedWork?.commitSha) {
-      job.unpublishedWork = { ...job.unpublishedWork, followUps };
-      followUpJobs.writeFollowUpJob(latest.jobPath, job);
     }
     const currentRound = Number(job.remediationPlan?.currentRound || 0);
     const maxRounds = Number(job.remediationPlan?.maxRounds || 0);

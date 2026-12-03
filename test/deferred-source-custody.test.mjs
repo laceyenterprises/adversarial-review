@@ -10,8 +10,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertCustodyRedriveTarget } from '../src/ama/custody-redrive.mjs';
-import { registeredHammerStopOrigin } from '../src/ama/hammer-stop-origin.mjs';
-import { HAMMER_RETRYABLE_READ_OUTCOMES } from '../src/ama/hammer-phase-outcome.mjs';
 import { __testables__ } from '../src/ama/dispatch-closer.mjs';
 import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { DEFERRED_SOURCE_HOLD, deferredSourceNotice, retainDeferredValidation, continueDeferredSourceCustody, deferredProcessInspectionUnavailable, deferredSourceNeedsDecision,
@@ -319,7 +317,7 @@ test('custody retry CLI preserves PR commits and settles publication', t => exer
 test('custody retry CLI records a refusal when the PR head moves before prepare', t => exerciseCustodyRetry(t, 'moved'));
 test('custody retry CLI parks a base conflict', t => exerciseCustodyRetry(t, 'base'));
 test('custody retry CLI parks a failed canonical check', t => exerciseCustodyRetry(t, 'validation'));
-test('custody publication with unreadable CI evidence keeps its retained candidate eligible', t => exerciseCustodyRetry(t, 'scope-ci'));
+test('custody publishes and reports a test repair even if CI evidence is unreadable', t => exerciseCustodyRetry(t, 'scope-ci'));
 test('custody fast-forward publishes after the base advances', t => exerciseCustodyRetry(t, 'fast-forward-base-move'));
 test('custody rewrite refuses publication after the base advances', t => exerciseCustodyRetry(t, 'rewrite-base-move'));
 
@@ -727,22 +725,6 @@ exec git "$@"
     `source=${originalTarget}\nhead=${candidate}\nbranch=synthetic-pr\nbase=${base}\n`);
   const publish = reads => runHelper('hammer-owned-publication', reads, repo, String(prNumber),
     'head', candidate, 'synthetic-pr', originalTarget);
-  if (failure === 'scope-ci') {
-    env.ADVERSARIAL_REVIEW_STATE_DIR = join(f.root, 'scope-policy');
-    mkdirSync(env.ADVERSARIAL_REVIEW_STATE_DIR);
-    writeFileSync(join(env.ADVERSARIAL_REVIEW_STATE_DIR, 'remediation-scope.json'), '{"enforced":true}');
-    const publication = publish([originalTarget]);
-    assert.equal(publication.status, 1, publication.stderr);
-    assert.deepEqual(JSON.parse(publication.stdout), {
-      route: 'refused', phaseOutcome: 'publish-head-read-failed', code: 'remediation-scope-unproven',
-      reason: 'remediation-scope-unproven: Required CI evidence unavailable for remediation scope',
-    });
-    const observed = readDeferredSourceRedrive(f.root, identity);
-    assert.equal(observed.source.redrive.refusal, undefined);
-    assert.equal(observed.source.redrive.candidate, candidate);
-    assert.equal(recoveryGit('ls-remote', 'origin', 'refs/heads/synthetic-pr').split('\t')[0], originalTarget);
-    return;
-  }
   if (!failure) {
     const ghError = publish(['transient', 'transient', 'transient']);
     assert.equal(JSON.parse(ghError.stdout).phaseOutcome, 'publish-head-read-failed');
@@ -777,7 +759,12 @@ exec git "$@"
     return;
   }
   assert.equal(publication.status, 0, publication.stdout + publication.stderr);
-  assert.equal(JSON.parse(publication.stdout).route, 'published');
+  const publishedResult = JSON.parse(publication.stdout);
+  assert.equal(publishedResult.route, 'published');
+  if (failure === 'scope-ci') {
+    assert.deepEqual(publishedResult.scopeObservation.outsideDiff, [scopePath]);
+    assert.equal(publishedResult.scopeAdmissions, undefined);
+  }
   const published = recoveryGit('ls-remote', 'origin', 'refs/heads/synthetic-pr').split('\t')[0];
   assert.equal(published, candidate);
   for (const reads of [[originalTarget, movedHead], [originalTarget, originalTarget, originalTarget]]) {
@@ -823,8 +810,7 @@ case "\${1##*/}:$2" in
       rejected) echo '{"route":"refused","phaseOutcome":"source-publication-refused"}' ;;
       identity) echo '{"route":"refused","phaseOutcome":"public-identity-refused","reason":"outgoing commit requires configured bot attribution"}'; exit 1 ;;
       unavailable) echo '{"route":"refused","phaseOutcome":"publish-head-read-failed","reason":"public-identity-unavailable: outgoing history is unreadable"}'; exit 1 ;;
-      scope-recorded) echo '{"route":"refused","phaseOutcome":"source-publication-refused","code":"remediation-scope-exceeded","followUps":["outside.txt"],"custodyRefusalRecorded":true}' ;;
-      scope-unrecorded) echo '{"route":"refused","phaseOutcome":"source-publication-refused","code":"remediation-scope-exceeded","followUps":["outside.txt"],"custodyRefusalRecorded":false}' ;;
+      protected) echo '{"route":"refused","phaseOutcome":"validation-failed","reason":"Protected remediation paths: .github/workflows/ci.yml"}'; exit 1 ;;
       failed) exit 75 ;;
       yes) echo '${JSON.stringify({ route: 'published', head })}' ;;
     esac ;;
@@ -864,19 +850,13 @@ esac
   assert.equal(receipt.stage, 'custody-review-handoff');
   assert.equal(receipt.postRemediationSha, head);
   assert.deepEqual(receipt.localValidation, [{ status: 0 }]);
-  for (const recorded of [false, true]) {
-    const scoped = run(recorded ? 'scope-recorded' : 'scope-unrecorded');
-    assert.equal(scoped.status, recorded ? 1 : 75, scoped.stderr);
-    const scopeReceipt = JSON.parse(readFileSync(join(f.root, 'close-result.json'), 'utf8'));
-    const outcome = recorded ? 'validation-failed' : 'source-publication-refused';
-    assert.equal(scopeReceipt.outcome, outcome);
-    assert.equal(scopeReceipt.stage, 'custody-publication');
-    assert.equal(scopeReceipt.leaseHeld, false);
-    assert.match(scopeReceipt.noMergeNote, /remediation-scope-exceeded\nFollow-ups: \["outside\.txt"\]/u);
-    assert.equal(registeredHammerStopOrigin(outcome), recorded ? 'world' : 'closer');
-    assert.equal(HAMMER_RETRYABLE_READ_OUTCOMES.has(outcome), !recorded);
-    assert.equal(readFileSync(join(f.root, 'audits'), 'utf8').trim().split('\n').at(-1), outcome);
-  }
+  const protectedResult = run('protected');
+  assert.equal(protectedResult.status, 1, protectedResult.stderr);
+  const protectedReceipt = JSON.parse(readFileSync(join(f.root, 'close-result.json'), 'utf8'));
+  assert.equal(protectedReceipt.outcome, 'validation-failed');
+  assert.equal(protectedReceipt.stage, 'custody-publication');
+  assert.equal(protectedReceipt.leaseHeld, false);
+  assert.match(protectedReceipt.noMergeNote, /Protected remediation paths.*ci\.yml/u);
 });
 
 test('custody publication refuses authoritative terminal, held and fork targets', () => {

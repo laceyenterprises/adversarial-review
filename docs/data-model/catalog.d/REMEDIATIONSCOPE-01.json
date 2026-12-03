@@ -13,7 +13,7 @@
         "failure.followUps: repository-relative paths refused by publication validation",
         "unpublishedWork.followUps: repository-relative paths refused when explicitly attempting retained publication"
       ],
-      "compatibility": "Only a matching remediation-scope-exceeded refusal records the field. Earlier records and other failures may omit it."
+      "compatibility": "These optional fields are historical. Current publishers record scope observations on the published head."
     }
   ]
 }

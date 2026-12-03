@@ -1,19 +1,11 @@
 # Data Model - Follow-Up Remediation Jobs
 
-## Remediation scope refusal
+## Remediation publication records
 
-An exited follow-up worker with a current publication failure sidecar carrying
-`remediation-scope-exceeded` enters `failed`. The sidecar binds the job, PR,
-reviewed head, attempted remote lease, candidate and refusal time. The failed
-record and round store `failure.followUps`, an array of the refused
-repository-relative paths. This array is optional in existing job records.
-The optional `followUps[]` in a normal remediation reply records additional
-paths the worker needed to change and the reason for each. It can also record
-deferred work.
-
-The same sidecar can carry `remediation-scope-unproven` when required CI
-evidence was unavailable. It has no `followUps` list. A matching live lease
-and exited worker can use the existing transient retry history to requeue.
+Historical failures and retained work may carry `failure.followUps` or
+`unpublishedWork.followUps` from the retired scope policy. New records use the
+published-head observation described below. A remediation reply can still
+explain additional changes and deferred work in its optional `followUps[]`.
 
 A successful guarded publisher can write a private `.scope-admissions.json`
 sidecar beside the reply. It binds the job ID, repository, PR number, reviewed
@@ -36,8 +28,7 @@ audit output and write a JSON sidecar under
 observed publication changes paths outside the original PR diff. The record
 contains the lowercase `repo`, `prNumber`, full `headSha`, `originalPaths`,
 `outsideDiff` and `admissions`. Publishers exclude previously observed,
-unadmitted paths from the original-path set. Enforced publication also checks
-those paths when they remain in the candidate PR diff.
+unexplained paths from the original-path set.
 
 The reviewer presents observations for the reviewed head alongside separately
 labeled history from other heads on the same PR. It excludes admitted
@@ -47,11 +38,6 @@ rest. Names longer than 240 characters or containing characters outside ASCII
 letters, digits, underscore, dot, slash and hyphen appear as SHA-256 digests.
 Older flat records keyed by `sha256(repo#pr@head)` remain readable at their
 exact head.
-
-When explicit ended-round recovery attempts to publish retained work and scope
-validation refuses, `unpublishedWork.followUps` records the refused paths for
-that retained commit. It stays on the terminal job if requeue fails and moves
-with the retained work when recovery queues the next round.
 
 ## Alternate-owner reviewer identity
 

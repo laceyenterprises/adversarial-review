@@ -67,8 +67,14 @@ function readRemediationScopeHistory({ repo, prNumber, headSha, rootDir = ROOT, 
 }
 
 export function readPreviouslyObservedPaths(options) {
-  const { current, historical } = readRemediationScopeHistory(options);
-  return [...new Set([...current, ...historical])];
+  const warn = error => console.warn(`[remediation-scope] observation history unavailable (${error.code || 'read-failed'})`);
+  try {
+    const { current, historical } = readRemediationScopeHistory({ ...options, onHistoricalError: warn });
+    return [...new Set([...current, ...historical])];
+  } catch (error) {
+    warn(error);
+    return [];
+  }
 }
 
 export function recordRemediationScopeObservation({ repo, prNumber, headSha, observation,

@@ -1515,32 +1515,21 @@ Authentication or access refusal during verification retains publication debt
 with a specific diagnostic. The native runner preserves group escalation after
 command exit during cancellation and preserves the command's actual exit
 status for publication classification.
-Observe mode records paths outside the original PR diff for review and
-retains unadmitted paths across rounds. Both modes refuse protected CI and
-hook paths beyond the original scope. Enforced publication refuses `remediation-scope-exceeded` when
-outgoing changes or carried paths reach beyond the original PR paths, final-review citations,
-regular test or fixture files on the PR base named by exact-head failed
-required CI output or failure annotations, and repository-paired
-companions. A matching exited-worker refusal records the
-paths as follow-ups on the failed job. Hammer and closer check the same scope
-before their API or Git write, rechecking before each API mutation. Local
-validation receipts and whole Actions logs never grant scope. Follow-up
-disclosure independently recomputes admissions; the worker sidecar only triggers
-that read. These evidence changes preserve lifecycle states and transitions.
-Ordinary Hammer uses the registered
-`validation-failed` stop and includes the paths in the no-merge result.
-Custody uses that stop after recording the refusal durably.
-Unavailable required CI evidence produces `remediation-scope-unproven`.
-Hammer uses `publish-head-read-failed` and custody keeps the candidate without
-a refusal. On a matching live lease, follow-up reconciliation uses its
-existing bounded transient retry transition.
+Remediation publication records paths outside the original PR diff for review
+at the published head. Evidence from the final review, repository companions,
+and exact-head failed required checks can explain those paths. Unavailable
+supporting evidence leaves the paths visible to the reviewer. Protected CI and
+hook paths outside the original diff still refuse publication. Hammer reports
+that refusal as `validation-failed` once custody has recorded it durably, when
+applicable. The guarded worker publisher retains its original-diff preservation
+check. Follow-up disclosures are independently recomputed from the published
+head.
 REMEDIATEEXEC-01: watcher closure reconciliation requeues locally without network
 publication. Recovery supplied with an explicit worker environment can publish
 a verifiable retained checkout owned by the current uid before another round.
 An unpublished or execution-failed terminal round with findings transitions
 to `pending` once per head/round while ordinary budget remains; existing
-backoff and spent-round accounting survive. A scope refusal preserves the
-refused paths on the retained work and uses the same bounded transition.
+backoff and spent-round accounting survive.
 Missing initial follow-up work remains with the reviewer-pass
 reaper, which has the persisted review-mode and PR-wide budget evidence.
 Live queue owners and closer leases fence recovery.

@@ -118,13 +118,15 @@ function preserveOriginal(rootDir, options) {
   return original;
 }
 
-for (const [scenario, { secondScanClean = false, missingPgid = false, currentHead = HEAD, overdue = false, postKillProbeFailure = false, diesOn = 'SIGTERM' }] of [
+for (const [scenario, { secondScanClean = false, missingPgid = false, currentHead = HEAD, overdue = false, postKillProbeFailure = false, diesOn = 'SIGTERM', staleSnapshot = false }] of [
   ['uses the rescanned rendering', { secondScanClean: true }],
   ['retains exact-head custody after a second refusal', {}],
   ['settles a held claim without a recorded PGID', { missingPgid: true }],
   ['settles a held claim without a recorded PGID or a reported head', { missingPgid: true, currentHead: null }],
   ['preserves a recorded PGID claim when the head is unknown', { currentHead: null }],
   ['releases a held claim when the head moves', { currentHead: OTHER_HEAD }],
+  ['releases a held claim without a recorded PGID when the head moves', { missingPgid: true, currentHead: OTHER_HEAD }],
+  ['retains a newer held claim when the old snapshot loses the release CAS', { missingPgid: true, currentHead: OTHER_HEAD, staleSnapshot: true }],
   ['settles a held claim after stopping an overdue reviewer', { overdue: true }],
   ['escalates an overdue held reviewer to SIGKILL', { overdue: true, diesOn: 'SIGKILL' }],
   ['keeps an overdue held reviewer sticky when it survives both signals', { overdue: true, diesOn: null }],
@@ -298,7 +300,10 @@ for (const [scenario, { secondScanClean = false, missingPgid = false, currentHea
         killProcessGroup: (pgid, signal) => signals.push({ pgid, signal, priorReviewProbes: postedProbes.length }),
         sleep: async delay => { sleeps.push(delay); },
         postKillReviewReprobeDelaysMs: delays,
-        fetchHeadSha: async () => currentHead,
+        fetchHeadSha: async () => {
+          if (staleSnapshot) db.prepare('UPDATE reviewed_prs SET reviewer_pgid=4343 WHERE pr_number=1700').run();
+          return currentHead;
+        },
         findPostedReview: async (_row, { refresh }) => {
           const probe = postedProbes.push(refresh);
           if (probe === 1 || (postKillProbeFailure && probe === 3)) {
@@ -310,9 +315,20 @@ for (const [scenario, { secondScanClean = false, missingPgid = false, currentHea
         recordReviewLatencyEventImpl: () => {},
       });
       await reconcile();
+      if (staleSnapshot) {
+        const claim = readClaim();
+        assert.equal(claim.review_status, 'reviewing');
+        assert.equal(claim.reviewer_pgid, 4343);
+        assert.equal(claim.reviewer_session_uuid, ORIGIN_SESSION);
+        assert.deepEqual(terminal, []);
+        assert.deepEqual(postedProbes, []);
+        return;
+      }
       if (currentHead === OTHER_HEAD) {
         assert.equal(readClaim().review_status, 'pending');
         assert.equal(readClaim().reviewer_session_uuid, null);
+        assert.equal(readClaim().infra_auto_recover_attempts, 0);
+        assert.deepEqual(postedProbes, [], 'a verified new head supersedes the held claim before a review probe');
         assert.deepEqual(terminal, [{ state: 'cancelled', reason: 'stale-head-superseded' }]);
         assert.deepEqual(postedProbes, []);
         assert.deepEqual([writes, captures, attestations], [[], [], []]);

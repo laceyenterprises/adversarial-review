@@ -460,7 +460,10 @@ function prepareStatements(db) {
               review_population_retry_head_sha = NULL
         WHERE repo = ?
           AND pr_number = ?
-          AND review_status = 'reviewing'`
+          AND review_status = 'reviewing'
+          AND reviewer_session_uuid = ?
+          AND reviewer_head_sha = ?
+          AND reviewer_pgid IS ?`
     ),
     markPosted: db.prepare(
       `UPDATE reviewed_prs
@@ -733,6 +736,25 @@ async function reconcileReviewerSessions({
       repo: row.repo, prNumber: row.pr_number,
       headSha: row.reviewer_head_sha, sessionUuid: row.reviewer_session_uuid,
     });
+  }
+
+  async function releaseSupersededClaim(row, currentHeadSha) {
+    const { changes } = statements.releaseSuperseded.run(
+      row.repo, row.pr_number, row.reviewer_session_uuid, row.reviewer_head_sha, row.reviewer_pgid ?? null,
+    );
+    if (changes === 1) {
+      await onTerminalDeadSession({
+        row,
+        state: 'cancelled',
+        settledAt: failureAt,
+        reason: 'stale-head-superseded',
+      });
+      log.warn(
+        `[watcher] reviewer_reattach_invalidated repo=${row.repo} pr=${row.pr_number} ` +
+        `session=${row.reviewer_session_uuid} pgid=${row.reviewer_pgid || 'unknown'} ` +
+        `spawn_head=${row.reviewer_head_sha} current_head=${currentHeadSha}`
+      );
+    }
   }
 
   function deferHeldProbeFailure(row, probe, error) {
@@ -1026,6 +1048,14 @@ async function reconcileReviewerSessions({
             log,
             event: 'reviewer_reattach_missing_pgid_probe_failed',
           });
+          continue;
+        }
+
+        // The private hold belongs to the old head. A verified new head
+        // supersedes it even if GitHub review-list evidence is unavailable.
+        if (row.reviewer_head_sha && currentHeadSha && currentHeadSha !== row.reviewer_head_sha
+          && hasHeldPublication(row)) {
+          await releaseSupersededClaim(row, currentHeadSha);
           continue;
         }
 
@@ -1351,18 +1381,7 @@ async function reconcileReviewerSessions({
       if (headChanged) {
         if (adoptedBounce) continue;
         killProcessGroup(row.reviewer_pgid, 'SIGKILL');
-        await onTerminalDeadSession({
-          row,
-          state: 'cancelled',
-          settledAt: failureAt,
-          reason: 'stale-head-superseded',
-        });
-        statements.releaseSuperseded.run(row.repo, row.pr_number);
-        log.warn(
-          `[watcher] reviewer_reattach_invalidated repo=${row.repo} pr=${row.pr_number} ` +
-          `session=${row.reviewer_session_uuid} pgid=${row.reviewer_pgid} ` +
-          `spawn_head=${row.reviewer_head_sha} current_head=${currentHeadSha}`
-        );
+        await releaseSupersededClaim(row, currentHeadSha);
         continue;
       }
 
@@ -1419,18 +1438,7 @@ async function reconcileReviewerSessions({
     }
 
     if (headChanged) {
-      await onTerminalDeadSession({
-        row,
-        state: 'cancelled',
-        settledAt: failureAt,
-        reason: 'stale-head-superseded',
-      });
-      statements.releaseSuperseded.run(row.repo, row.pr_number);
-      log.warn(
-        `[watcher] reviewer_reattach_invalidated repo=${row.repo} pr=${row.pr_number} ` +
-        `session=${row.reviewer_session_uuid} pgid=${row.reviewer_pgid || 'unknown'} ` +
-        `spawn_head=${row.reviewer_head_sha} current_head=${currentHeadSha}`
-      );
+      await releaseSupersededClaim(row, currentHeadSha);
       continue;
     }
 

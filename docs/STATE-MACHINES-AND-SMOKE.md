@@ -421,14 +421,19 @@ publication separately after delivery. See the
 
 Publishers record ordinary paths outside the original PR diff for review of the
 published head. Unexplained paths stay visible across rounds and rebases.
-When history is unreadable, successor observations retain an incomplete-history
-warning for the reviewer.
+When history is unreadable, the affected published head carries an
+incomplete-history warning for its reviewer. Later publications recompute the
+warning from their own reads.
 Offline worker, Hammer API, and custody fixtures verify publication and path
 reporting, including missing required CI evidence and stale policy files.
 Protected CI and hook paths outside the original PR diff still stop publication.
 A durable custody refusal uses `validation-failed`. The failed transition for
 an exited worker uses a matching diff-preservation or protected-path sidecar.
 The protected-path outcome includes the refused paths for operator follow-up.
+A matching legacy `remediation-scope-unproven` sidecar can use the existing
+transient retry edge once worker exit is proven and a live read confirms the
+PR is open at the sidecar's expected head. The retry consumes the existing
+transient budget and reuses the same round.
 
 Closer intents use distinct per-attempt worker IDs. A terminal launch and its
 complete terminal retry chain release closure ownership independently of retained

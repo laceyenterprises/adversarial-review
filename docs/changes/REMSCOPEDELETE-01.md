@@ -18,10 +18,11 @@ updating the companion on a native publisher. Existing publication observation
 records and reviewer context remain readable.
 
 Before deploying, drain or settle in-flight follow-up jobs whose publication
-failure sidecars carry `remediation-scope-exceeded` or `remediation-scope-unproven`
-with the old consumer. Those sidecars no longer receive dedicated settlement
-or transient requeue after the upgrade. Reconciliation logs matching retired
-sidecars with the affected job and head.
+failure sidecars carry `remediation-scope-exceeded` with the old consumer.
+Reconciliation logs matching legacy sidecars with the affected job and head.
+Matching `remediation-scope-unproven` sidecars can still use the bounded
+transient retry after worker exit if the live PR remains open at the expected
+head.
 
 On a protected-path refusal, the worker may rebuild the commit without the
 refused path edits and retry the guarded publisher once. The reviewer still

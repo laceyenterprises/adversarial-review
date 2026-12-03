@@ -525,6 +525,12 @@ diff to cover them. On a protected-path refusal, the worker can retain the
 refused commit, rebuild the candidate without the protected path edits, and
 retry the guarded publisher once after validating the remaining repairs.
 
+During an upgrade from the earlier publisher, a matching
+`remediation-scope-unproven` sidecar can requeue an exited worker's round
+within its transient retry budget. This requires a live open PR at the expected
+remote head. Reconciliation logs `remediation-scope-exceeded` sidecars for
+inspection and handles their replies through ordinary reconciliation.
+
 The worker sidecar prompts the daemon to recompute optional disclosures from
 published changed paths, captured review citations, and required check output
 or annotations on the exact heads. Classic protection HTTP 403 falls back to

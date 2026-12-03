@@ -6,7 +6,7 @@ import { withFollowUpJobLock } from './follow-up-job-write.mjs';
 import { CREDENTIAL_REFRESH_UNAVAILABLE } from './remediation-credential-broker.mjs';
 import { OWNER_AUTH_HOLD } from './remediation-owner-auth.mjs';
 import { publicationBlocker, PUBLICATION_AUTH_REJECTED, PUBLICATION_STALE_LEASE } from './remediation-publication.mjs';
-import { REMEDIATION_PROTECTED_PATHS } from './remediation-scope.mjs';
+import { REMEDIATION_PROTECTED_PATHS, REMEDIATION_SCOPE_UNPROVEN } from './remediation-scope.mjs';
 import { resolvePublicationWorkspace } from './remediation-publication-workspace.mjs';
 import { preserveUnpushedCommit } from './github-auth-recovery.mjs';
 import { normalizePublicationPushDiagnostic, publicationPushDiagnosticText } from './remediation-publication-diagnostics.mjs';
@@ -152,12 +152,13 @@ export async function observePublicationRefusal({
     currentPublicationFailure = matchesPublicationFailureAttempt(publicationFailure, job, worker, handoffAt);
     const preservesDiff = publicationFailure?.code === 'remediation-empties-pr-diff';
     const protectsPaths = publicationFailure?.code === REMEDIATION_PROTECTED_PATHS;
-    if (currentPublicationFailure && ['remediation-scope-exceeded', 'remediation-scope-unproven'].includes(publicationFailure.code)) {
+    const legacyScopeRetry = publicationFailure?.code === REMEDIATION_SCOPE_UNPROVEN;
+    if (currentPublicationFailure && (legacyScopeRetry || publicationFailure.code === 'remediation-scope-exceeded')) {
       log?.warn?.(JSON.stringify({ event: 'retired-publication-refusal', jobId: job.jobId,
         code: publicationFailure.code, head: job.revisionRef }));
     }
     const protectsCustody = currentPublicationFailure && (isPublicationHandoffCode(publicationFailure.code)
-      || preservesDiff || protectsPaths);
+      || preservesDiff || protectsPaths || legacyScopeRetry);
     if (protectsCustody && liveness.state === 'exited' && isHqWorker
       && liveness.reason !== 'hq-dispatch-not-found'
       && !readDispatchStatus(liveness.dispatchStatus).terminal) {

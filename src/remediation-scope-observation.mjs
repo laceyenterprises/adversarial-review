@@ -38,7 +38,7 @@ function unadmittedPaths(file, { repo, prNumber, headSha }, onIncomplete) {
     throw Object.assign(new Error(`Remediation scope observation is unreadable: ${file}`, { cause }),
       { code: REMEDIATION_SCOPE_UNPROVEN });
   }
-  if (record.historyIncomplete === true) onIncomplete();
+  if (record.historyIncomplete === true) onIncomplete?.();
   const admitted = new Set(record.admissions.map(entry => entry?.path));
   return record.outsideDiff.filter(path => !admitted.has(path));
 }
@@ -65,7 +65,7 @@ function readRemediationScopeHistory({ repo, prNumber, headSha, rootDir = ROOT, 
     const head = entry.slice(0, -5);
     if (entry === sameHead || !entry.endsWith('.json') || !headPattern.test(head)) continue;
     try {
-      for (const path of unadmittedPaths(join(directory, entry), { ...target, headSha: head }, markIncomplete)) historical.add(path);
+      for (const path of unadmittedPaths(join(directory, entry), { ...target, headSha: head })) historical.add(path);
     } catch (error) {
       if (!onHistoricalError) throw error;
       onHistoricalError(error);
@@ -81,11 +81,11 @@ export function readRemediationScopeBaseline(options) {
     console.warn(`[remediation-scope] observation history unavailable (${error.code || 'read-failed'})`);
   };
   try {
-    const { current, historical, historyIncomplete } = readRemediationScopeHistory({
+    const { current, historical } = readRemediationScopeHistory({
       ...options, onCurrentError: warn, onHistoricalError: warn,
     });
     return { previouslyObservedPaths: [...new Set([...current, ...historical])],
-      historyIncomplete: readFailed || historyIncomplete === true };
+      historyIncomplete: readFailed };
   } catch (error) {
     warn(error);
     return { previouslyObservedPaths: [], historyIncomplete: true };

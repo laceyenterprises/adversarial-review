@@ -6044,7 +6044,12 @@ Each entry names the file, the span on the protected author head and the commit
 that removed it. The closer keeps merge closed while the review is pending. An
 authoritative posted review with known zero blocking findings authorizes the
 recorded regions at that head, and closure records its review ID and head as
-`Reversal-Authorized-By` evidence. Blocking findings enter ordinary remediation.
+`Reversal-Authorized-By` evidence. A subsequent push requires a fresh
+preservation evaluation even when the protected file has identical bytes.
+The contextual review stays bound to its reviewed commit. An independently
+verified historical lane citation can still cover the same source region at
+the new head under the usual attestation, ancestry and finding checks.
+Blocking findings enter ordinary remediation.
 An exhausted request or a new unverified region on the same head follows the
 existing operator route. Structural or unreadable evidence uses its existing
 route. CI, strict non-blocking remediation and all other merge predicates still

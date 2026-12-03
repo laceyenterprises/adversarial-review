@@ -723,8 +723,8 @@ logged and retried on a later poll. See the
   remains subject to deduplication and the delivered-review ceiling. At capped
   Comment-only convergence, the watcher can restore the last delivered verdict
   for the closer and settle the worker receipt atomically. A final fix-all
-  reply with a fix for each advisory and verified native publication uses the
-  exact-head closer handoff and carries the source findings into validation.
+  reply with each advisory fixed or covered by task-constraint pushback,
+  together with verified native publication, uses the exact-head closer handoff and carries the source findings into validation.
   An exact-head operator request retains its existing priority.
 - Final Comment-only reconciliation retains the worker's original reply,
   including a `partial` outcome, pending-CI evidence and disabled re-review.
@@ -2730,8 +2730,7 @@ no live push, PR rescue, worker-slot change or service action.
 
 Pending-owner offline fixtures must supply both PID liveness and raw process
 start evidence consistent with their clock. Keep PID-reuse rejection and
-unreadable-evidence custody in the regression cases; see the
-LEASECIPROOF-01 qualification record.
+unreadable-evidence custody in the regression cases.
 
 Scoped project/repository selectors use the existing paired grant and require
 canonical absence before retiring dead submissions. Asynchronous lease
@@ -2834,7 +2833,8 @@ A published `CONFLICTING`/`DIRTY` head enters bounded native repair before
 waiting for absent PR checks. Initial verify-head and the pre-predicate CI wait
 share the existing fenced rebase path; exit 21 releases the lane and directs
 Appendix D. Reacquisition repeats cancellation, hold and immutable-head checks.
-UNKNOWN alone observes; nonconflicting main movement retains the integration behavior described above.
+UNKNOWN alone observes. CLEAN and non-strict MERGEABLE BEHIND heads retain
+their source SHA and checks across unrelated main movement.
 Repair preserves reviewed source and current-main semantics, stops on publication
 failure, and requires new-head checks and normal merge authority. Existing native
 owners retain custody. See [the governing state contract](STATE-MACHINE.md#conflictbeforeci-01--positive-conflict-precedes-absent-ci)

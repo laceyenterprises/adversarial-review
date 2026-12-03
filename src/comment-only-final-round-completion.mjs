@@ -12,8 +12,8 @@
 // Pending CI is classified structurally: the reply's `kind: 'pending-ci'` field,
 // corroborated by this reconciler's own CI probe of the proven pushed head.
 // The worker's free-text title is never read to decide that CI is merely pending.
-// Native final fix-all also requires a verified HQ publication and a fix
-// entry for every source advisory before its reply can hand off to closure.
+// Native final fix-all requires verified HQ publication and an explicit
+// disposition for every source advisory before handoff to closure.
 import { writeFileAtomic } from './atomic-write.mjs';
 import { classifyRemediationBlockers, operationalBlockerOwner, reportedCiReadFailure,
   reportsCompletedPipelineWait, reportsOnlyCiObservation } from './remediation-blocker-ownership.mjs';
@@ -24,6 +24,7 @@ import {
   OPERATIONAL_BLOCKER_KIND_PENDING_CI,
   extractNonBlockingFindingIdentities,
   isDeclaredOperationalBlockerCode,
+  isTaskConstraintPushback,
   normalizeCoverageTitle,
   normalizeCiPendingOnlyReply,
 } from './kernel/remediation-reply.mjs';
@@ -252,13 +253,17 @@ function coversFinalFixAllFindings(job, reply) {
     blockingFindingState: findings.blocking.state, blockingFindingCount: findings.blocking.count,
     nonBlockingFindingState: findings.nonBlocking.state })) return false;
   const expected = extractNonBlockingFindingIdentities(job.reviewBody);
-  // Ambiguous identities supply no per-finding evidence. Each distinct
-  // advisory needs an explicit fix entry in the validated worker reply.
+  // Ambiguous identities supply no per-finding evidence.
   if (!expected?.length || expected.length !== findings.nonBlocking.count
-    || new Set(expected).size !== expected.length || reply.pushback?.length) return false;
-  const fixed = new Set([...(reply.nonBlocking || []), ...(reply.addressed || [])]
+    || new Set(expected).size !== expected.length) return false;
+  const covered = new Set([...(reply.nonBlocking || []), ...(reply.addressed || [])]
     .map(entry => normalizeCoverageTitle(entry.title || entry.finding)));
-  return expected.every(title => fixed.has(title));
+  for (const entry of reply.pushback || []) {
+    const title = normalizeCoverageTitle(entry?.title);
+    if (!isTaskConstraintPushback(entry) || !expected.includes(title) || covered.has(title)) return false;
+    covered.add(title);
+  }
+  return expected.every(title => covered.has(title));
 }
 
 // Historical generated-index recovery owns its workspace through the native

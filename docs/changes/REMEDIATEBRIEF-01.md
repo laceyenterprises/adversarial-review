@@ -14,12 +14,17 @@ The remediation prompt builder accepts a read-only task brief excerpt of up to
 8,000 UTF-16 code units and marks truncation. A missing brief adds no section.
 The reply validator accepts a task-constraint `pushback[]` entry for a
 non-blocking finding without counting it toward blocking coverage when its
-title matches only a non-blocking finding.
+title matches only a non-blocking finding. Comment-only final fix-all accepts
+the same disposition for a matching advisory and still requires verified
+native publication.
 
 The remediation daemon requests the recorded, redacted brief through the
 authorized PR-opener observation. The lookup uses the opener even after the PR
-head moves. An older producer, a missing record, or an unavailable read leaves
-the prompt without a brief section.
+head moves and has a two-second budget. The producer returns `text` and
+`truncated` together. A legacy string is also accepted. An older producer
+that omits the field, a missing record, or an unavailable read leaves the
+prompt without a brief section. The prompt builder applies public-text
+redaction before embedding the excerpt.
 
 ## Verification
 

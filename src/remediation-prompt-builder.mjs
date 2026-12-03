@@ -12,6 +12,7 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireWorkerReplyContext } from './remediation-reply-paths.mjs';
+import { redactPublicSafeText } from './adapters/comms/github-pr-comments/redaction.mjs';
 import { pickRemediatorStage } from './kernel/prompt-stage.mjs';
 import { buildMarkdownFence, formatFencedBlock, loadFollowUpPromptTemplate } from './remediation-prompt.mjs';
 import { requireJobBaseBranch } from './remediation-git-pr-io.mjs';
@@ -37,8 +38,9 @@ const MAX_TASK_BRIEF_CHARS = 8000;
 function taskConstraintsBlock(taskBrief) {
   const brief = taskBrief?.text;
   if (typeof brief !== 'string' || !brief.trim()) return '';
-  let excerpt = brief.slice(0, MAX_TASK_BRIEF_CHARS);
-  const truncated = excerpt.length < brief.length;
+  const redacted = redactPublicSafeText(brief, Infinity);
+  let excerpt = redacted.slice(0, MAX_TASK_BRIEF_CHARS);
+  const truncated = excerpt.length < redacted.length;
   if (truncated) excerpt = excerpt.replace(/[\uD800-\uDBFF]$/u, '');
   const fence = buildMarkdownFence(excerpt);
   return `

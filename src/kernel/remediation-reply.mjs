@@ -567,6 +567,11 @@ function usesPerFindingReplyContract(reply) {
 // blocking section. Legacy replies (string-array blockers, no
 // addressed/pushback) skip the check so re-reading old persisted
 // artifacts doesn't fail.
+export function isTaskConstraintPushback(entry) {
+  return !entry?.evidence && typeof entry?.reasoning === 'string'
+    && /^\s*Task constraint:\s+\S/iu.test(entry.reasoning);
+}
+
 function validateBlockingCoverage(reply, expectedJob) {
   if (!expectedJob || typeof expectedJob !== 'object') return;
   const usesNewSchema = usesPerFindingReplyContract(reply);
@@ -612,7 +617,7 @@ function validateBlockingCoverage(reply, expectedJob) {
   const isOperatorOwnedNonBlocking = (field, entry) => field === 'blockers'
     && entry?.kind === LIVE_PACK_OPERATOR_EDIT_KIND;
   const canAccountForAdvisory = (field, entry) => field === 'addressed'
-    || (field === 'pushback' && !entry?.evidence && entry?.reasoning?.startsWith('Task constraint: '))
+    || (field === 'pushback' && isTaskConstraintPushback(entry))
     || isOperatorOwnedNonBlocking(field, entry);
   const nonBlockingExtras = actualEntries.filter(({ field, entry }) => {
     const key = normalizeCoverageTitle(entry?.title);

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
 import { readRemediationTaskBrief } from '../src/remediation-builder-authorship.mjs';
 import { readDaemonBuildIdentity } from '../src/daemon-worker-identity.mjs';
+import { resolveNativeCommentOnlyFinalRoundCompletion } from '../src/comment-only-final-round-completion.mjs';
 import { buildRemediationReply } from '../src/follow-up-jobs.mjs';
 import { validateRemediationReply } from '../src/kernel/remediation-reply.mjs';
 
@@ -47,15 +48,18 @@ const fixedTextJob = {
 function readFixtureBrief(result) {
   return readRemediationTaskBrief({
     job: fixedTextJob,
-    readIdentityImpl: args => readDaemonBuildIdentity(args, {
-      readWorkerObservationImpl: async selector => {
-        assert.deepEqual(selector, {
-          observation: 'provenance', repo: fixedTextJob.repo, pr_number: fixedTextJob.prNumber,
-          head_sha: undefined, limit: 100, include_task_brief: true,
-        });
-        return result;
-      },
-    }),
+    readIdentityImpl: args => {
+      assert.equal(args.timeoutMs, 2000);
+      return readDaemonBuildIdentity(args, {
+        readWorkerObservationImpl: async selector => {
+          assert.deepEqual(selector, {
+            observation: 'provenance', repo: fixedTextJob.repo, pr_number: fixedTextJob.prNumber,
+            head_sha: undefined, limit: 100, include_task_brief: true,
+          });
+          return result;
+        },
+      });
+    },
   });
 }
 
@@ -80,6 +84,21 @@ test('a missing or blank brief leaves the assembled prompt unchanged', async () 
   ]) {
     assert.equal(buildRemediationPrompt(fixedTextJob, { ...briefOptions, taskBrief }), original);
   }
+});
+
+test('the opener brief contract preserves truncation and accepts a legacy string', async () => {
+  // The endpoint's authorized provenance row carries redacted text and a truncation flag.
+  const brief = { text: 'Keep the heading in <host-path>/task.md verbatim.', truncated: true };
+  assert.deepEqual(await readFixtureBrief({ ok: true, rows: [{ task_brief: brief }] }), brief);
+  assert.deepEqual(await readFixtureBrief({ ok: true, rows: [{ task_brief: constraint }] }), { text: constraint });
+  assert.equal(await readFixtureBrief({ ok: true, rows: [{ task_brief: { text: 42 } }] }), null);
+});
+
+test('public-text redaction masks credentials and host paths before a brief reaches the prompt', () => {
+  const taskBrief = { text: `${constraint}\nBearer synthetic-credential\n/home/fixture-user/private/task.md` };
+  const prompt = buildRemediationPrompt(fixedTextJob, { ...briefOptions, taskBrief });
+  assert.ok(prompt.includes(`${constraint}\nBearer [REDACTED]\n<path-redacted>/task.md`));
+  assert.doesNotMatch(prompt, /synthetic-credential|fixture-user/u);
 });
 
 test('long briefs are capped and say they were truncated', () => {
@@ -125,6 +144,53 @@ test('a non-blocking request to rewrite fixed text can be recorded as task-const
     ...reply,
     pushback: [{ ...reply.pushback[0], reasoning: 'I prefer the current wording.' }],
   }, { expectedJob: fixedTextJob }), /blocking finding/u);
+});
+
+test('final fix-all counts task-constraint pushback and still requires native publication', async () => {
+  const job = {
+    ...fixedTextJob,
+    branch: 'fixture/remediation',
+    closureHandoff: { reason: 'final-fix-all' },
+    completion: { withheldPushHeadSha: fixedTextJob.revisionRef },
+    reviewBody: `## Blocking Issues
+- None.
+
+## Non-blocking Issues
+- **Polish the quote.** Fix the grammar in the quoted sentence.
+
+## Verdict
+Comment only`,
+  };
+  const pushback = {
+    title: 'Polish the quote.', finding: 'Fix the grammar in the quoted sentence.',
+    reasoning: `  task CONSTRAINT: ${constraint}`,
+  };
+  const resolve = (entry) => resolveNativeCommentOnlyFinalRoundCompletion({
+    job, jobPath: '/unused', workspaceDir: '/fixture',
+    reply: buildRemediationReply({
+      job, outcome: 'completed', summary: 'Preserved the quote.',
+      validation: ['Checked the quote against the brief.'], pushback: [entry],
+    }),
+    auditWorkspaceForContaminationImpl: async () => ({ suspect: [], error: null }),
+    execFileImpl: async (command) => ({ stdout: command === 'git' ? job.revisionRef : JSON.stringify({
+      number: job.prNumber, state: 'open',
+      head: { ref: job.branch, sha: job.revisionRef, repo: { full_name: job.repo } },
+      base: { ref: job.baseBranch, repo: { full_name: job.repo } },
+    }) }),
+    log: { warn() {} },
+  });
+  const result = await resolve(pushback);
+  assert.equal(result.completed, false);
+  assert.equal(result.completionFields.finalRoundOutcome.reason, 'no-proven-push');
+  assert.equal(result.completionFields.finalRoundOutcome.push, 'no-push');
+  for (const entry of [
+    { ...pushback, reasoning: 'I prefer the current wording.' },
+    { ...pushback, title: 'Another finding.' },
+    { ...pushback, evidence: { action: 'checked', result: 'valid' } },
+  ]) {
+    const refused = await resolve(entry);
+    assert.equal(refused.completionFields.finalRoundOutcome.reason, 'advisory-coverage-incomplete');
+  }
 });
 
 function fixture(t, { isPublic = true, conflict = false } = {}) {

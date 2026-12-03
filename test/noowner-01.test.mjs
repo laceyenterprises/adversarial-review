@@ -32,11 +32,12 @@ import {
   hammerStopInputs,
   hammerStopPrIsConflicting,
   isInfrastructureStop,
+  isRepairableNoMerge,
   HAMMER_TRANSIENT_STOP_HOLD_REASON,
   HAMMER_TRANSIENT_STOP_BACKOFF_MS,
   readHammerStopForHead,
 } from '../src/ama/hammer-stop-hold.mjs';
-import { HAMMER_RETRY_CAP_LIFETIME_TOTAL_DISPATCHES, readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
+import { evaluateHammerRetryCap, HAMMER_RETRY_CAP_LIFETIME_TOTAL_DISPATCHES, readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
 import { recoverAmaAutomation } from '../src/ama/automated-recovery.mjs';
 import {
   closerHeadRereviewDeclinedReason,
@@ -218,6 +219,131 @@ for (const genuineAttempts of [0, 2]) test(`COMPANIONFLOAT-01 float admits one l
   assert.equal(hqLaunches(deps).length, 1);
   assert.equal(deps.alerts.length, 0);
 });
+
+for (const reason of ['waiting-on-main', 'targeted-validation-failed']) {
+  test(`${reason} hands one launch to ordinary closer admission without paging`, async t => {
+    const rootDir = tmpRoot(t, 'hammer-successor-');
+    const identity = { repo: 'example/project', prNumber: 3, headSha: 'a'.repeat(40) };
+    const args = closerArgs(rootDir, { ...identity, reviewedSha: identity.headSha,
+      dispatchContext: { dispatchedAt: '2026-01-01T00:00:00Z' } });
+    const baselineFailureBase = 'b'.repeat(40);
+    let baseSha = baselineFailureBase;
+    const waiting = reason === 'waiting-on-main';
+    for (const launchRequestId of waiting ? ['wait-one', 'wait-two'] : ['first-validation']) {
+      recordHammerRetryDispatch(rootDir, identity, { jobKey: identity.headSha, headSha: identity.headSha,
+        launchRequestId, now: args.dispatchContext.dispatchedAt });
+      writeAmaAuditEntry({ hqRoot: args.dispatchContext.hqRoot, ...identity,
+        attempt: { outcome: 'failed-without-merge', reason, path: 'hammer', head: identity.headSha,
+          launchRequestId, ...(waiting && { baselineFailureBase }) } });
+    }
+    updateAmaCloserDispatchRecord(rootDir, identity, () => ({ ...identity, state: 'dispatch-failed',
+      retryCount: waiting ? 2 : 1 }));
+    const deps = closerDeps();
+    let probes = 0;
+    const evaluateHammerStopHoldImpl = options => evaluateHammerStopHold({ ...options,
+      readLivePrImpl: async () => {
+        probes++;
+        return { prState: 'open', headSha: identity.headSha.toUpperCase(), baseSha };
+      } });
+    const tick = () => maybeDispatchAmaCloser({ ...args, ...deps, evaluateHammerStopHoldImpl });
+    if (waiting) {
+      const start = args.dispatchContext.dispatchedAt;
+      assert.equal((await tick()).reason, 'waiting-on-main');
+      baseSha = null;
+      args.dispatchContext.dispatchedAt = minutesAfter(start, 1);
+      assert.equal((await tick()).reason, 'waiting-on-main');
+      assert.equal(probes, 1);
+      args.dispatchContext.dispatchedAt = minutesAfter(start, 5);
+      assert.equal((await tick()).reason, 'waiting-on-main');
+      assert.equal(probes, 2);
+      assert.equal(hqLaunches(deps).length, 0);
+      baseSha = 'c'.repeat(40);
+      args.dispatchContext.dispatchedAt = minutesAfter(start, 10);
+      args.dispatchContext.mainWaitRelease = await evaluateHammerStopHoldImpl({ ...identity, rootDir,
+        hqRoot: args.dispatchContext.hqRoot, now: args.dispatchContext.dispatchedAt, logger: SILENT });
+    }
+    const result = await tick();
+    assert.equal(result.dispatched, true, JSON.stringify(result));
+    if (waiting) assert.equal(probes, 3, 'the release tick reuses the watcher probe');
+    assert.equal(readAmaCloserLease(rootDir, identity).status, 'dispatched');
+    await tick();
+    assert.equal(hqLaunches(deps).length, 1);
+    assert.equal(deps.alerts.length, 0);
+    assert.equal(readHammerRetryCapLedger(rootDir, identity).attemptCount, waiting ? 1 : 2);
+  });
+}
+
+test('waiting-on-main pages once at its durable deadline and still requires fresh release evidence', async t => {
+  const rootDir = tmpRoot(t, 'main-wait-deadline-');
+  const headSha = 'a'.repeat(40), baselineFailureBase = 'b'.repeat(40);
+  const identity = { rootDir, hqRoot: rootDir, repo: 'example/project', prNumber: 32, headSha };
+  writeAmaAuditEntry({ ...identity, attempt: { path: 'hammer', outcome: 'failed-without-merge',
+    reason: 'waiting-on-main', baselineFailureBase } });
+  let pages = 0, warnings = 0, probes = 0;
+  const observe = minutes => evaluateHammerStopHold({ ...identity, now: minutesAfter('2026-01-01T00:00:00Z', minutes),
+    logger: { ...SILENT, warn: () => warnings++ }, deliverAlertImpl: async () => { pages++; },
+    readLivePrImpl: async () => { probes++; throw new Error('synthetic branch read failure'); } });
+  for (const minutes of [0, 1, 1499]) assert.equal((await observe(minutes)).action, 'hold');
+  assert.equal(pages, 0);
+  for (const minutes of [1500, 1501, 1505]) assert.equal((await observe(minutes)).action, 'hold');
+  assert.equal(pages, 1);
+  assert.equal(probes, 3);
+  assert.equal(warnings, probes);
+});
+
+test('repeated target advances spend at most two refunds and preserve the head deadline', async t => {
+  const rootDir = tmpRoot(t, 'main-wait-relaunch-');
+  const headSha = 'a'.repeat(40);
+  const identity = { rootDir, hqRoot: rootDir, repo: 'example/project', prNumber: 33, headSha };
+  const chargeIdentity = { jobKey: headSha, headSha };
+  const start = '2026-01-01T00:00:00Z';
+  let baseSha = 'b'.repeat(40), probes = 0, pages = 0;
+  const observe = minutes => evaluateHammerStopHold({ ...identity, now: minutesAfter(start, minutes),
+    logger: SILENT, deliverAlertImpl: async () => { pages++; },
+    readLivePrImpl: async () => {
+      probes++;
+      return { prState: 'open', headSha, baseSha };
+    } });
+  const ledger = () => readHammerRetryCapLedger(rootDir, identity);
+  for (const [index, minute] of [0, 300, 900, 1499].entries()) {
+    assert.equal(evaluateHammerRetryCap(ledger(), chargeIdentity).capExhausted, false);
+    const launchRequestId = `main-wait-${index}`;
+    const now = minutesAfter(start, minute);
+    recordHammerRetryDispatch(rootDir, identity, { ...chargeIdentity, launchRequestId, now });
+    writeAmaAuditEntry({ ...identity, now, attempt: { path: 'hammer', outcome: 'failed-without-merge',
+      head: headSha, reason: 'waiting-on-main', launchRequestId, baselineFailureBase: baseSha } });
+    assert.equal((await observe(minute)).action, 'hold');
+    baseSha = (index + 1).toString().repeat(40);
+    assert.equal((await observe(minute + 5)).action, 'release');
+    assert.equal((await observe(minute + 6)).action, 'release');
+    assert.equal(probes, 2 * (index + 1), 'a released stop does not probe again');
+    assert.equal(pages, Number(index === 3), 'the wait expires 25 hours after the first stop');
+  }
+  assert.equal(evaluateHammerRetryCap(ledger(), chargeIdentity).capExhausted, true);
+  assert.equal(ledger().lifetimeAttemptCount, 2);
+  assert.equal(Object.values(ledger().dispatchCharges).filter(charge => charge.mainWaitRefund).length, 2);
+});
+
+for (const cap of ['series', 'lifetime']) {
+  test(`repairable validation failure still pages at the ${cap} cap without a repair owner`, async t => {
+    _resetHammerRetryCapAlertDebounceForTests();
+    const f = reviewStopFixture(t, 'targeted-validation-failed');
+    const count = cap === 'series' ? 2 : HAMMER_RETRY_CAP_LIFETIME_TOTAL_DISPATCHES;
+    const identity = { repo: f.args.dispatchContext.repo, prNumber: 42 };
+    for (let i = 0; i < count; i++) recordHammerRetryDispatch(f.rootDir, identity, {
+      jobKey: cap === 'lifetime' ? `other-series-${i}` : REVIEW_STOP_HEAD,
+      headSha: REVIEW_STOP_HEAD, now: REVIEW_STOP_T0 });
+    const deps = closerDeps();
+    const reason = cap === 'series' ? 'hammer-retry-cap-exhausted' : 'hammer-lifetime-ceiling-reached';
+    for (let i = 0; i < 2; i++) {
+      const result = await maybeDispatchAmaCloser({ ...f.args, ...deps });
+      assert.equal(result.reason, reason, JSON.stringify(result));
+    }
+    assert.equal(hqLaunches(deps).length, 0);
+    assert.equal(deps.alerts.length, 1);
+    assert.match(deps.alerts[0].text, /targeted-validation-failed/);
+  });
+}
 
 const INFRA_REASONS = ['missing-dispatch-phase-scripts', 'unrendered-dispatch-phase-scripts',
   'unrendered-dispatch-phase-script-placeholders'];
@@ -528,7 +654,7 @@ function minutesAfter(iso, minutes) {
 const AOS = 'laceyenterprises/agent-os';
 const HEAD_7997 = '7de4ca99c03720ab7968a58f8761d34aa3287248';
 const HAM_ADOPT_REFUSAL = "[hq] error: hammer close branch-holder resolution refused or did not free branch "
-  + "'codex-7997/LAC-7997' at /Users/airlock/agent-os-hq/workers/codex-7997/agent-os; inspect the HAM-ADOPT-01 audit record";
+  + "'fixture/closer-branch' at /fixture/hq/workers/synthetic-closer/repository; inspect the HAM-ADOPT-01 audit record";
 
 function seedRefusedRecord(rootDir, { repo, prNumber, headSha, lastError, retryCount = 2, at }) {
   updateAmaCloserDispatchRecord(rootDir, { repo, prNumber, headSha }, () => ({
@@ -1636,6 +1762,9 @@ for (const legacy of ['exact-head-review-required', 'stale-review-head']) {
 
 test('CIBLOCKINFRA-01 infrastructure stop classification rejects mixed and unproven CI failures', () => {
   const badChecks = [{ name: 'unit', conclusion: 'FAILURE', steps: [] }];
+  assert.equal(isRepairableNoMerge({ predicate: 'ci-not-green', failedChecks: badChecks }), false);
+  assert.equal(isRepairableNoMerge({ predicate: 'ci-not-green',
+    failedChecks: [{ ...badChecks[0], steps: [{ name: 'test', conclusion: 'failure' }] }] }), true);
   const stop = { reason: 'github-gate-not-green', githubGate: { reasons: ['ci-not-green'], badChecks } };
   assert.equal(isInfrastructureStop(stop), true);
   assert.equal(isInfrastructureStop({ ...stop, reasons: ['primary-change-reverted'] }), false);

@@ -20,7 +20,7 @@ import { closureOwnerFromDecision, hasHammerDispatchIntent, observeClosureResult
   reconcileRepairClosureDecision, resolveClosureNextAction, revalidateClosurePr, reviseClosureNextAction, readClosureNextAction, observeDaemonGate } from '../src/ama/closure-next-action.mjs';
 import { migrationRenumberFixture } from './helpers/migration-renumber.mjs';
 import { proveMigrationRenumbers } from '../src/ama/migration-renumber.mjs';
-import { requestCloserSuccessor, settleCloserSuccessor } from '../src/ama/closer-successor.mjs';
+import { readCloserSuccessor, requestCloserSuccessor, settleCloserSuccessor } from '../src/ama/closer-successor.mjs';
 import { DEFERRED_SOURCE_HOLD, readDeferredSourceHold, readDeferredSourceRedrive, retainDeferredValidation,
   startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
 import { maybeDispatchAmaClosureFor, resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
@@ -633,6 +633,38 @@ test('COMPANIONFLOAT-01 orchestration forwards the injected companion escalation
   assert.equal((await maybeDispatchAmaClosureFor(f.args)).reason, 'hammer-stop-awaiting-companion');
   assert.deepEqual(alerts, [['companion timeout', { event: 'ama_closer.hammer_stop_hold' }]]);
   assert.deepEqual(f.effects, []);
+});
+
+test('closure escalates an exhausted repairable stop without dispatching another hammer', async t => {
+  const { recordHammerRetryDispatch } = await import('../src/ama/hammer-retry-cap.mjs');
+  const f = closureFixture(t, {
+    readHammerStopForHeadImpl: () => ({ headSha: HEAD, predicate: 'targeted-validation-failed' }),
+    handoffFinalFixAllImpl: async () => assert.fail('exhausted admission cannot enroll a successor'),
+  });
+  f.args.env = { HQ_ROOT: f.args.rootDir };
+  requestCloserSuccessor({ rootDir: f.args.rootDir, ...identity, source: 'closer-ended-without-merge', now: AT });
+  writeAmaAuditEntry({ hqRoot: f.args.rootDir, ...identity, now: AT,
+    attempt: { path: 'hammer', outcome: 'failed-without-merge', reason: 'targeted-validation-failed' } });
+  for (let i = 0; i < 2; i++) recordHammerRetryDispatch(f.args.rootDir, identity, {
+    jobKey: HEAD, headSha: HEAD, launchRequestId: `spent-validation-${i}`, now: AT });
+  const result = await maybeDispatchAmaClosureFor(f.args);
+  assert.equal(result.reason, 'closure-retry-exhausted', JSON.stringify(result));
+  assert.equal(result.needsOperator, true);
+  assert.equal(f.waits.filter(wait => wait.waitClass === 'closure-retry-exhausted').length, 1);
+  assert.equal(readCloserSuccessor(f.args.rootDir, identity).fallbackAt, undefined);
+  assert.equal(f.effects.some(([kind]) => kind === 'closer'), false);
+});
+
+test('a repairable stop yields to ordinary admission without waiving the successor deadline', async t => {
+  const f = closureFixture(t, {
+    readHammerStopForHeadImpl: () => ({ headSha: HEAD, predicate: 'targeted-validation-failed' }),
+    handoffFinalFixAllImpl: async () => assert.fail('the repairable stop should bypass successor enrollment'),
+  });
+  const receipt = { rootDir: f.args.rootDir, ...identity, source: 'closer-ended-without-merge', now: AT };
+  requestCloserSuccessor(receipt);
+  const result = await maybeDispatchAmaClosureFor(f.args);
+  assert.equal(result.dispatched, true, JSON.stringify(result));
+  assert.equal(readCloserSuccessor(f.args.rootDir, identity).fallbackAt, undefined);
 });
 
 test('orchestration routes one shared hammer decision despite overdue reports', async t => {
@@ -1296,7 +1328,7 @@ test('STRICTSETTLED-01: remediation-job-missing recreates a released job once pe
   assert.equal(fs.readdirSync(pending).filter(name => name.endsWith('.json')).length, 1);
 });
 
-test('real executed CI stop keeps its review baseline through closure preflight and closer evaluation', async t => {
+test('real executed CI stop re-enters normal admission through closure preflight and closer evaluation', async t => {
   const f = closureFixture(t);
   const badCheck = { name: 'unit', conclusion: 'FAILURE', steps: [{ conclusion: 'failure' }] };
   f.args.candidate.statusCheckRollup = [badCheck];
@@ -1307,9 +1339,9 @@ test('real executed CI stop keeps its review baseline through closure preflight 
   const options = { rootDir: f.args.rootDir, hqRoot: f.args.rootDir, ...identity,
     prMetadata: { isOpen: true, headSha: HEAD, mergeableState: 'MERGEABLE', statusCheckRollup: [badCheck] },
     reviewState: clean, now: AT, logger: quiet, deliverAlertImpl: async () => ({ queued: true }) };
-  assert.equal((await evaluateHammerStopHold(options)).action, 'hold');
+  assert.equal((await evaluateHammerStopHold(options)).action, 'release');
   await maybeDispatchAmaClosureFor(f.args);
-  assert.equal((await evaluateHammerStopHold(options)).action, 'hold');
+  assert.equal((await evaluateHammerStopHold(options)).action, 'release');
 });
 
 test('closure infrastructure observer invokes the shared rerun owner', async t => {

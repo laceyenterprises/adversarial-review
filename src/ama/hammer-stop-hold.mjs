@@ -1,3 +1,4 @@
+import { readLivePullRequestIdentity } from '../github-pr-identity.mjs';
 import { repositoryObservationCache } from '../repository-state-cache.mjs';
 import { operatorLabelInputs, awaitedOperatorLabelsApplied } from './operator-label-inputs.mjs';
 import { assertHoldRecord, createHoldRecord, normalizeHoldRecord, inputChangePredicates, changedHoldInputs, evaluateHoldRecord, markHoldEscalated, resetHoldEscalationsForTests } from './hold-record.mjs';
@@ -9,8 +10,9 @@ import { HISTORY_READ_ERROR_LIMIT } from './history-read-policy.mjs';
 import { refundOperatorHeldHammerStop } from './operator-hold-refund.mjs';
 import { readLatestHoldRelease } from '../operator-hold-release.mjs';
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
-import { companionOnlyStop, evaluateCompanionWait, COMPANION_FLOAT_WAIT_MS } from './companion-stop-wait.mjs';
+import { companionOnlyStop, evaluateCompanionWait, COMPANION_FLOAT_WAIT_MS, refundDependencyWaits } from './companion-stop-wait.mjs';
 import { reviseClosureNextAction } from './closure-next-action.mjs';
+import { observeClosureWait } from './closure-wait.mjs';
 // CLOSERSTOPTRANSIENT-01: the historical input-change rule below applies only
 // to explicitly listed deterministic refusals. Other no-merge stops use a
 // durable five-minute backoff; ordinary retry and lifetime caps still apply.
@@ -77,6 +79,22 @@ import { checkItemState, classifyCheckRollup, isAdversarialOwnStatusContext, lat
 import { closureGateMergeability, isGithubMergeConflict } from '../github-mergeability.mjs';
 import { readAmaAuditEntry } from './audit.mjs';
 
+export const WAITING_ON_MAIN = 'waiting-on-main';
+const FULL_SHA = /^[0-9a-f]{40}$/i;
+const mainWait = attempt => attempt.reason === WAITING_ON_MAIN && FULL_SHA.test(attempt.baselineFailureBase || '');
+const CI_REDRIVE_REASONS = new Set(['ci-not-green', 'github-gate-not-green', 'github-gate-timeout']);
+const AUTO_REDRIVE_REASONS = new Set(['targeted-validation-failed', 'ci-red', 'needs-rebase-repair', 'conflict',
+  'rebase-conflict', 'conflict-markers-pending', 'conflict-repair-exhausted', ...CI_REDRIVE_REASONS]);
+
+export function isRepairableNoMerge(stop) {
+  return !stop?.refusal && AUTO_REDRIVE_REASONS.has(stop?.predicate)
+    && (stop.reasons || []).every(reason => AUTO_REDRIVE_REASONS.has(reason))
+    && (!CI_REDRIVE_REASONS.has(stop.predicate) || stop.failedChecks?.length > 0)
+    && !isInfrastructureStop(stop);
+}
+
+const MAIN_WAIT_PROBE_INTERVAL_MS = 5 * 60_000;
+const MAIN_WAIT_DEADLINE_MS = 25 * 60 * 60_000;
 export const HAMMER_STOP_HOLD_REASON = 'hammer-stop-awaiting-input-change';
 export const HAMMER_TRANSIENT_STOP_HOLD_REASON = 'hammer-stop-transient-backoff';
 export const HAMMER_TRANSIENT_STOP_BACKOFF_MS = 5 * 60_000;
@@ -398,6 +416,7 @@ export function readHammerStopForHead({
       auditHead: item.fileHead,
       headSha: attemptHead(item.attempt, item.fileHead),
       companionOnly: companionOnlyStop(item.attempt),
+      mainOnly: mainWait(item.attempt),
       ciInfrastructureOnly: isInfrastructureStop(item.attempt) && infrastructureOnlyFailures(recordedCiFailures(item.attempt)),
       launchRequestId: item.launchRequestId,
       noExecution: item.attempt?.noExecution === true || item.attempt?.workerState === 'never-spawned'
@@ -407,6 +426,7 @@ export function readHammerStopForHead({
       stopKey: `${item.fileHead}:${item.attempt?.attemptNumber ?? item.order}:${item.attempt?.startedAt || item.attempt?.timestamp || item.attempt?.recordedAt || ''}`,
     })),
     failedChecks: recordedCiFailures(attempt),
+    ...(mainWait(attempt) && { baselineFailureBase: attempt.baselineFailureBase }),
     companionWait: attempt?.companionWait || attempt?.githubGate?.companionWait || null,
     companionEvidence: [attempt?.closingStatus, attempt?.next].filter(Boolean).join('\n'),
     predicate: oneLine(attempt?.reason, 120) || 'reason-not-recorded',
@@ -519,6 +539,7 @@ export async function evaluateHammerStopHold({
   gatePredicateVersion = null,
   fetchPrimaryChangeImpl = fetchPrimaryChange,
   execFileImpl = execFileAsync,
+  readLivePrImpl = readLivePullRequestIdentity,
 } = {}) {
   if (!rootDir || !headSha) return { action: 'none' };
   const state = readHoldState(rootDir, repo, prNumber);
@@ -574,6 +595,56 @@ export async function evaluateHammerStopHold({
   if (companionOnlyStop(stop)) return evaluateCompanionWait({ rootDir, repo, prNumber, headSha,
     prMetadata, stop, prior, execFileImpl, deliverAlertImpl, logger, now, persist,
     pageEvent: HAMMER_STOP_HOLD_PAGE_EVENT, pagedInProcess: PAGED_IN_PROCESS });
+  if (stop?.baselineFailureBase) {
+    if (prMetadata?.isOpen === false) return { action: 'none' };
+    const nowMs = Date.parse(now);
+    const wait = { rootDir, repo, prNumber, headSha, now: nowMs, waitClass: WAITING_ON_MAIN,
+      reason: `Closure recovery is still encountering a failure reproduced on target branch commit ${stop.baselineFailureBase}.` };
+    let hold = prior?.predicate === WAITING_ON_MAIN && prior.stopKey === stop.stopKey ? prior : null;
+    if (hold?.releasedAt) return { action: 'release', hammerStop: stop, changed: hold.releasedBy };
+    if (!hold) {
+      const priorStart = Date.parse(prior?.predicate === WAITING_ON_MAIN ? prior.firstObservedAt : now);
+      let startedAt = priorStart;
+      try {
+        ({ startedAt } = await observeClosureWait({ ...wait, startedAt, anchorOnly: true }));
+      } catch (error) {
+        logger?.warn?.(`[ama-closer] ${WAITING_ON_MAIN} wait anchor unavailable: ${error?.message || error}`);
+      }
+      hold = { stopKey: stop.stopKey, predicate: WAITING_ON_MAIN, firstObservedAt: new Date(startedAt).toISOString(),
+        deadline: new Date(startedAt + MAIN_WAIT_DEADLINE_MS).toISOString(),
+        awaits: [{ kind: 'event', name: 'base-sha-change' }] };
+    }
+    if (nowMs >= Date.parse(hold.deadline)) {
+      try {
+        await observeClosureWait({ ...wait, startedAt: Date.parse(hold.firstObservedAt), immediate: true,
+          pageImpl: deliverAlertImpl || undefined });
+      } catch (error) {
+        logger?.warn?.(`[ama-closer] ${WAITING_ON_MAIN} alert delivery failed: ${error?.message || error}`);
+      }
+    }
+    const probeAge = nowMs - Date.parse(hold.lastProbedAt);
+    if (!(probeAge >= 0 && probeAge < MAIN_WAIT_PROBE_INTERVAL_MS)) {
+      let live;
+      try { live = await readLivePrImpl(repo, prNumber, { execFileImpl, includeBaseSha: true, timeoutMs: 15_000 }); }
+      catch { /* Report unavailable evidence below, including missing branch refs. */ }
+      const matchingHead = FULL_SHA.test(live?.headSha || '') && live.headSha.toLowerCase() === headSha.toLowerCase();
+      if (live?.prState === 'open' && matchingHead && FULL_SHA.test(live.baseSha || '')) {
+        if (live.baseSha.toLowerCase() !== stop.baselineFailureBase.toLowerCase()) {
+          refundDependencyWaits(rootDir, { repo, prNumber }, stop, now, 'mainOnly', 'mainWaitRefund');
+          const changed = ['base-sha-change'];
+          persist({ ...hold, lastProbedAt: now, releasedAt: now, releasedBy: changed });
+          return { action: 'release', hammerStop: stop, changed };
+        }
+      } else {
+        logger?.warn?.(`[ama-closer] ${WAITING_ON_MAIN}: live base evidence unavailable for ${repo}#${prNumber}@${headSha}`);
+      }
+      persist({ ...hold, lastProbedAt: now });
+    }
+    return { action: 'hold', hammerStop: { ...stop, owner: 'closure-recovery' } };
+  }
+  if (isRepairableNoMerge(stop)) {
+    return { action: 'release', hammerStop: stop, changed: ['repairable-no-merge'] };
+  }
   // CIBLOCKINFRA-01: zero-step CI is not a deterministic refusal. Retain the
   // audit while blocked; green current-head evidence retires the old stop and
   // credits only its infrastructure charges, once.

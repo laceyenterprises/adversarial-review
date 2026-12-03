@@ -10,6 +10,9 @@ import { isTerminalLaunchRequestStatus, launchRequestInFlight } from './launch-r
 import { closureOwnerStopped } from './closure-owner-expiry.mjs';
 import { deferredDecisionFiles, raiseDeferredDecision, readDeferredDecision, readDeferredDecisionAnswer } from './deferred-source-decision.mjs';
 import { observeClosureWait } from './closure-wait.mjs';
+import { resolveHqRoot } from '../hq-root.mjs';
+import { pendingRepairEpoch } from '../repair-epochs.mjs';
+import { readHammerStopForHead, readHammerStopHoldForHead } from './hammer-stop-hold.mjs';
 import { closerInconclusiveRetryPolicy, readCloserInconclusiveRetries } from './closer-inconclusive-retry.mjs';
 import { readMergeLeaseHolders } from './merge-lease.mjs';
 import { DEFERRED_SOURCE_HOLD, continueDeferredSourceCustody, deferredOwnerExpired, deferredProcessInspectionUnavailable,
@@ -259,7 +262,7 @@ export function requestCloserSuccessor({ rootDir, repo, prNumber, headSha, revie
 
 export async function settleCloserSuccessor({ rootDir, hqRoot, repo, prNumber, headSha, enabled = true,
   custodyRedriveEnabled = enabled,
-  admitted = true, allowHammerFallback = false, now = new Date().toISOString(), riskClass, handoffImpl,
+  admitted = true, allowHammerFallback = false, yieldToRecovery = false, now = new Date().toISOString(), riskClass, handoffImpl,
   requiredContexts = [], retryPolicy, observeWaitImpl = observeClosureWait }) {
   headSha = String(headSha).toLowerCase();
   const identity = { repo, prNumber, headSha };
@@ -283,6 +286,7 @@ export async function settleCloserSuccessor({ rootDir, hqRoot, repo, prNumber, h
       delete record.lastProbedAt;
       writeFileAtomic(path, `${JSON.stringify(record)}\n`);
     }
+    if (enabled && yieldToRecovery) return { ...record, action: 'fallback' };
     if (enabled && admitted && allowHammerFallback && record.fallbackAt) return { ...record, action: 'fallback' };
     let result;
     try {
@@ -321,7 +325,7 @@ async function hasLiveCloser(rootDir, identity) {
 
 // Scan independently of dispatch selection. An old receipt only warrants a
 // page if GitHub still confirms the same open head.
-export function createCloserSuccessorDeadlineSweep({ rootDir, readLive, now = Date.now,
+export function createCloserSuccessorDeadlineSweep({ rootDir, hqRoot = resolveHqRoot(), readLive, now = Date.now,
   hasLiveCloserImpl = hasLiveCloser, observeWaitImpl = observeClosureWait, logger = console }) {
   const directory = join(rootDir, 'data', 'closer-successors');
   let cursor;
@@ -389,9 +393,22 @@ export function createCloserSuccessorDeadlineSweep({ rootDir, readLive, now = Da
       if (retire) {
         current.retiredAt = timestamp;
       } else if (closerLive === false && owesDeadline(current)) {
-        await observeWaitImpl({ rootDir, repo, prNumber, headSha, now: observedAt,
-          reason: 'closer-successor-overdue', immediate: true, waitClass });
-        current.escalatedAt = timestamp;
+        const stop = readHammerStopForHead({ hqRoot, repo, prNumber, headSha, logger });
+        const park = stop?.baselineFailureBase
+          && !readHammerStopHoldForHead({ rootDir, repo, prNumber, headSha, stopKey: stop.stopKey })?.releasedAt;
+        let repairOwner;
+        if (!park) {
+          try { repairOwner = pendingRepairEpoch(rootDir, { repo, prNumber }); }
+          catch (error) {
+            logger.warn?.(`[closer-successor] repair custody unreadable for ${entry.name}: ${error.message}`);
+          }
+        }
+        if (park || repairOwner) current.lastProbedAt = timestamp;
+        else {
+          await observeWaitImpl({ rootDir, repo, prNumber, headSha, now: observedAt,
+            reason: 'closer-successor-overdue', immediate: true, waitClass });
+          current.escalatedAt = timestamp;
+        }
       } else if (!owesDeadline(current) || owesDeadline(receipt)) {
         // A retirement-only probe cannot defer a newly reinstated deadline.
         current.lastProbedAt = timestamp;

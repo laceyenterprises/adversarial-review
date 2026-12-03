@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
-import { reserveRepairEpoch, bindRepairHead, repairCause, pageRepairCap, REPAIR_READ_PREFLIGHT_REQUIRED,
+import { reserveRepairEpoch, bindRepairHead, repairCause, REPAIR_READ_PREFLIGHT_REQUIRED,
   pendingRepairEpoch, observeRepairOwner, reconcileRepairOwner, repairEpochForHead,
   REPAIR_OWNER_OBSERVE_MS, REPAIR_ABSENCE_ESCALATE_MS } from '../src/repair-epochs.mjs';
 import { admitExhaustedHeadVerdict, isExhaustedHeadVerdictRequested,
@@ -398,24 +398,57 @@ for (const storedSha of [old, old.toUpperCase(), 'aA'.repeat(20)]) {
   });
 }
 
-test('cap pages once with full history across heads and never opens a PR', async t => {
+test('epoch cap reserves one successor per head and pages after terminal failure', async t => {
   const f = fixture(t);
   const one = reserveRepairEpoch(f).epoch;
   bindRepairHead({ ...f, headSha: head, epochId: one.id });
   const two = reserveRepairEpoch({ ...f, headSha: head, ownerKey: 'second' }).epoch;
   bindRepairHead({ ...f, headSha: later, epochId: two.id });
-  const capped = reserveRepairEpoch({ ...f, headSha: later, ownerKey: 'third' });
-  assert.equal(capped.reason, 'repair-epoch-cap');
-  let pages = 0;
+  const attempt = { ...f, headSha: later, ownerKey: 'third' };
+  assert.equal(reserveRepairEpoch({ ...attempt, requireReadPreflight: true }).reason, REPAIR_READ_PREFLIGHT_REQUIRED);
+  const { epoch } = reserveRepairEpoch(attempt);
+  assert.equal(epoch.capSuccessor, true);
+  assert.equal(reserveRepairEpoch(attempt).epoch.id, epoch.id);
+  assert.equal(reserveRepairEpoch({ ...attempt, ownerKey: 'duplicate' }).reason, 'repair-owned');
   const { observeClosureWait } = await import('../src/ama/closure-wait.mjs');
-  const observeImpl = args => observeClosureWait({ ...args, pageImpl: async text => {
+  let pages = 0;
+  const observeWait = args => observeClosureWait({ ...args, pageImpl: async text => {
     pages++;
-    assert.match(text, new RegExp(one.id));
-    assert.match(text, new RegExp(two.id));
+    assert.match(text, /test_failure/);
+    assert.match(text, new RegExp(later));
     return { ok: true };
   } });
-  for (let n = 0; n < 3; n++) await pageRepairCap({ ...f, epochs: capped.epochs, observeImpl });
+  const reconcile = (state, delta) => reconcileRepairOwner({ ...attempt, now: Date.now() + delta,
+    observeWait, readImpl: async () => {
+      const read = launchRead(epoch, state);
+      if (state === 'failed') read.rows[0].failure_class = 'test_failure';
+      return read;
+    } });
+  await reconcile('running', 0);
+  assert.equal(pages, 0);
+  await reconcile('failed', 31_000);
+  assert.equal(pages, 1, 'the retirement pass observes the page');
+  await reconcile('failed', 62_000);
+  await reconcile('failed', 93_000);
   assert.equal(pages, 1);
+  assert.equal(reserveRepairEpoch({ ...attempt, ownerKey: 'duplicate' }).reason, 'repair-epoch-cap');
+  assert.equal(reserveRepairEpoch({ ...attempt, headSha: 'd'.repeat(40), ownerKey: 'new-head' }).epoch.capSuccessor, true);
+});
+
+test('published cap successors spend a shared PR budget across heads', t => {
+  const f = fixture(t);
+  let current = f.headSha;
+  for (const [index, next] of [head, later, 'd'.repeat(40), 'e'.repeat(40)].entries()) {
+    const reservation = reserveRepairEpoch({ ...f, headSha: current, ownerKey: `publisher-${index}` });
+    assert.equal(reservation.ok, true);
+    assert.equal(Boolean(reservation.epoch.capSuccessor), index >= 2);
+    assert.equal(bindRepairHead({ ...f, headSha: next, epochId: reservation.epoch.id }).reviewHead, next);
+    current = next;
+  }
+  const refused = { ...f, headSha: current, ownerKey: 'publisher-over-cap' };
+  assert.equal(reserveRepairEpoch({ ...refused, requireReadPreflight: true }).reason, 'repair-epoch-cap');
+  assert.equal(reserveRepairEpoch(refused).reason, 'repair-epoch-cap');
+  assert.equal(readHammerRetryCapLedger(f.rootDir, f).repairEpochs.length, 4);
 });
 
 test('only terminal launch and complete retry evidence permit a successor epoch', async t => {
@@ -497,7 +530,7 @@ for (const scenario of ['started', 'missing start evidence', 'ambiguous start ev
     assert.equal(replay.epoch.voidReason, undefined);
     const second = reserveRepairEpoch({ ...f, ownerKey: 'second-owner' }).epoch;
     await reconcileRepairOwner({ ...f, readImpl: async () => launchRead(second, 'failed') });
-    assert.equal(reserveRepairEpoch({ ...f, ownerKey: 'third-owner' }).reason, 'repair-epoch-cap');
+    assert.equal(reserveRepairEpoch({ ...f, ownerKey: 'third-owner' }).epoch.capSuccessor, true);
   });
 }
 

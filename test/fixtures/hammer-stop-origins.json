@@ -234,6 +234,7 @@
   "submodule-sync-failed": "closer",
   "submodule-sync-timeout": "infrastructure",
   "targeted-validation-failed": "world",
+  "waiting-on-main": "world",
   "terminal-review-evidence-unavailable": "infrastructure",
   "terminal-review-issuer-unverifiable": "world",
   "timeline-read-failed": "world",

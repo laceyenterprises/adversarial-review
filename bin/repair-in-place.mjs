@@ -5,11 +5,10 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  reserveRepairEpoch, countRepairEpochsTowardCap, pageRepairCap, observeRepairOwner, replayUnenqueuedRepairEpoch,
+  reserveRepairEpoch, observeRepairOwner, replayUnenqueuedRepairEpoch,
   REPAIR_READ_PREFLIGHT_REQUIRED,
 } from '../src/repair-epochs.mjs';
 import { automaticRemediationBudgetExhausted, readRepairFacts } from '../src/repair-facts.mjs';
-import { readHammerRetryCapLedger } from '../src/ama/hammer-retry-cap.mjs';
 import { tryAcquireCloserIntentLock } from '../src/ama/pre-receipt-intent.mjs';
 import { readAmaCloserLease, abandonedAmaCloserLeaseOutcome, findLiveAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { readLaunchRequestStatusFromLedgerAsync } from '../src/session-ledger-read-adapter.mjs';
@@ -64,7 +63,6 @@ async function verifyRepairDispatchScope({ repo, dispatchProjectRef, readContext
 
 export async function main(args, {
   env = process.env, prepareDispatchReadContextImpl = prepareDispatchReadContext,
-  pageRepairCapImpl = pageRepairCap,
   readLivePrImpl = readLivePullRequestIdentity,
 } = {}) {
   if (args.length === 1 && args[0] === '--final-fix-recovery-protocol') {
@@ -142,7 +140,7 @@ export async function main(args, {
     // This read-only snapshot can reject an impossible new request before any
     // alias settlement or owner observation. Pending owners, replays and caps
     // still require ordinary admission; the flock remains the reservation fence.
-    if (!dispatchProjectRef && countRepairEpochsTowardCap(facts.epochs) < facts.epochCap) {
+    if (!dispatchProjectRef) {
       const previous = facts.epochs.findLast(epoch => epoch.ownerKey === ownerKey);
       const needsProject = !previous || (previous.voidReason === 'owner-never-started'
         && previous.baseHead?.toLowerCase() === headSha.toLowerCase());
@@ -256,28 +254,7 @@ export async function main(args, {
       result = reserveRepairEpoch(reservation);
     }
   } finally { release?.(); }
-  // Replays retry an alert that could not be reserved. The per-PR latch
-  // keeps queued pages across replacement chains, heads and process restarts.
-  const response = { ...result, refundedSpend: facts.refundedSpend, finalFixAll: facts.finalFixAll };
-  try {
-    const history = result.ok && result.epoch?.supersedesEpochId
-      ? readHammerRetryCapLedger(rootDir, identity)?.repairEpochs : null;
-    if (result.reason === 'repair-epoch-cap' || (history && countRepairEpochsTowardCap(history) > facts.epochCap)) {
-      const page = await pageRepairCapImpl({ rootDir, repo, prNumber, env, epochs: history || result.epochs });
-      if (page?.alertDelivery?.status === 'queued' && page.alertDelivery.reason === 'alert-routing-unconfigured') {
-        response.notificationQueued = 'pending-routing';
-        console.error('repair-cap notification queued (alert-routing-unconfigured)');
-      }
-    }
-  } catch (error) {
-    const code = typeof error?.code === 'string' && /^[A-Za-z0-9_-]{1,80}$/u.test(error.code)
-      ? error.code : 'alert-delivery-failed';
-    console.error(`repair-cap notification failed (${code})`);
-    // Reservation and notification have independent outcomes. The alert latch
-    // releases a failed page for retry, while the caller still gets the epoch.
-    response.notificationWarning = 'repair-cap-notification-failed';
-  }
-  return response;
+  return { ...result, refundedSpend: facts.refundedSpend, finalFixAll: facts.finalFixAll };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

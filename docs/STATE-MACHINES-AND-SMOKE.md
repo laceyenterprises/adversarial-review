@@ -13,6 +13,15 @@ Offline fixtures also verify that a missing project blocks a fresh same-key
 reservation before closer observation. A retained replay seeing only voided
 launch IDs reports unproven absence and leaves the reservation in place.
 
+Offline controller and closer fixtures cover a failure reproduced on the exact
+target branch during normal validation and custody redrive, five-minute
+parked probes, reuse of persisted release evidence, the two-refund cap, and
+one escalation after 25 hours across repeated stops on the same head.
+Offline successor and closer fixtures verify deadline and cap escalation for
+repairable stops and continued deadline escalation when repair custody is
+unreadable. The repair reservation fixture verifies one extra worker per
+head and one failure-specific page on the terminal reconciliation pass.
+
 ### Public review publication custody
 
 A conclusive public-hygiene text hit can trigger one citation-only rendering
@@ -214,9 +223,10 @@ so configured no-CI proof cannot authorize merge. Offline coverage is in
 `test/finalization-queue-production.test.mjs`. Deployed smoke commands are unchanged.
 
 A completed mirror battery can classify matching command failures as
-`baseline-red` on the merge base and continue in the legacy lane to exact-head
-GitHub CI without starting custody. An existing redrive can use that receipt
-for source-fenced publication and exact-head review handoff. The close-controller
+`baseline-red` on the exact target branch. When all failures match, the
+controller records `waiting-on-main` on the live PR head before publication,
+including during custody redrive. The retained source remains in custody.
+The close-controller
 fixtures cover selective replay through the same controller, missing
 dependencies, reporter normalization, mixed matching and unmatched failures,
 per-check and absolute timeouts with live descendants under the controller,
@@ -1621,23 +1631,13 @@ and `test/alert-delivery.test.mjs`; see the
 deployment, inspect the effective timeout in any timeout error and the heartbeat
 field when investigating a failed SEV1 delivery; no live test page is required.
 
-An unrouted repair-cap page enters the existing outbox pending routing and
-keeps the per-PR closure-wait latch at `paged=1`. The watcher resolves routing
-when it drains the queue and owns transport retries under the existing
-attempt budget. The offline alert-delivery and repair-dispatch tests verify
-one delivery across caller replays, with and without a transient transport
-failure. Before updated CLI producers run, deploy the new watcher consumer and
-restart every watcher draining the affected root: older watchers quarantine
-`pending-routing` documents. Verify the helper and watcher use the same principal
-and default root, or the same explicit `ADVERSARIAL_ALERT_DELIVERY_ROOT` with
-appropriate filesystem ownership, and that the watcher has working routing.
-Before rollback, restore routing and drain all pending-routing documents with
-the new watcher, including inflight work, verifying delivery receipts first.
-Use the existing sink-health checks; no live test page is required.
-The helper returns `notificationQueued: "pending-routing"` on an unrouted handoff.
-Closure waits emit `ama.closure_alert_pending_routing` once per reservation;
-the returned queued status/reason is transient and is not the closer audit's
-`delivered: false` failure advisory.
+The watcher queues a cap-successor failure under the PR head's closure-wait
+latch. An unrouted page remains in the existing outbox for the draining watcher.
+A durable enqueue keeps `paged=1` across retries and restarts. Offline repair
+and alert-delivery fixtures cover terminal failure, deduplication and routing.
+The repair fixture also verifies that two published cap successors exhaust
+ordinary repair admission across the PR.
+Existing sink-health checks verify outbox operation.
 
 The follow-up graph maps operator-only review holds and preservation-refusal
 failures. A matching refusal sidecar fails an exited worker's round; successful
@@ -2397,8 +2397,8 @@ stateDiagram-v2
     s0 --> s1: closer-successor.02 existing final-fix-all confirms one remediation job
     s0 --> s2: closer-successor.03 disabled, refused or failed handoff records recovery custody and alerts
     s2 --> s1: closer-successor.04 later closure pass enrolls one successor when admission permits
-    s0 --> s0: closer-successor.05 watcher deadline sweep confirms the same open head and the absence of a live closer, hammer fallback and prior escalation, then pages once
-    s2 --> s2: closer-successor.06 watcher deadline sweep confirms the same open head and the absence of a live closer, hammer fallback and prior escalation, then pages once
+    s0 --> s0: closer-successor.05 watcher deadline sweep confirms the same open head with no live closer, active target-branch wait, proven repair reservation, durable hammer fallback or prior escalation, then pages once
+    s2 --> s2: closer-successor.06 watcher deadline sweep confirms the same open head with no live closer, active target-branch wait, proven repair reservation, durable hammer fallback or prior escalation, then pages once
     s1 --> [*]
 ```
 

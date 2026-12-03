@@ -52,7 +52,7 @@ import { dispatchConfigurationRefusal, pageDispatchConfigurationRefusal } from '
 import { HAMMER_PHASES, renderHammerBootstrap, renderHammerProcedure, splitHammerPrompt } from '../hammer-procedure.mjs';
 import { meteredExecFile, meteredExecFileSync } from '../metered-gh.mjs';
 import { filterGitHubBody } from '../github-outbound-body.mjs';
-import { companionWaitRefundCount } from './companion-stop-wait.mjs';
+import { dependencyWaitRefundCount } from './companion-stop-wait.mjs';
 import { observeClosureWait } from './closure-wait.mjs';
 import { hammerDispatchMismatch, closureDecisionMatches, hasHammerDispatchIntent, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction, bindClosureNextAction } from './closure-next-action.mjs';
 import { createHistoryReader } from './history-reader.mjs';
@@ -259,7 +259,7 @@ import {
   recordCloserRepeatSkipped,
 } from './closer-no-delivery.mjs';
 import {
-  evaluateHammerStopHold,
+  evaluateHammerStopHold, isRepairableNoMerge, WAITING_ON_MAIN,
   isInfrastructureStop,
   canEnrichCiInfrastructureStop,
   HAMMER_TRANSIENT_STOP_HOLD_REASON,
@@ -5333,7 +5333,12 @@ async function maybeDispatchAmaCloserAttempt({
     // closures. Legacy transient evidence stops keep their recovery probes.
     // With no audit stop, the evaluator still retires legacy on-disk packaging holds.
     {
-      evidenceStopHold = await evaluateHammerStopHoldImpl({
+      const mainWaitRelease = dispatchContext?.mainWaitRelease;
+      const sameMainWait = stop?.baselineFailureBase && mainWaitRelease?.action === 'release'
+        && mainWaitRelease.hammerStop?.stopKey === stop.stopKey
+        && mainWaitRelease.hammerStop.baselineFailureBase === stop.baselineFailureBase
+        && sameFullReviewHead(mainWaitRelease.hammerStop.headSha, prMetadata.headSha);
+      evidenceStopHold = sameMainWait ? mainWaitRelease : await evaluateHammerStopHoldImpl({
         sharedNextAction,
         rootDir: dispatchContext?.rootDir || SUBMODULE_ROOT,
         hqRoot: dispatchContext?.hqRoot || DEFAULT_HQ_ROOT,
@@ -5347,7 +5352,8 @@ async function maybeDispatchAmaCloserAttempt({
       });
       sharedNextAction = selectShared(evidenceStopHold.nextActionShared || sharedNextAction);
       if (evidenceStopHold.action === 'hold') return noAmaDispatch({ dispatched: false,
-        skipMergeAgent: true, recoveryWait: true, reason: evidenceStopHold.hammerStop.companionWait || evidenceStopHold.hammerStop.awaitedEvent
+        skipMergeAgent: true, recoveryWait: true, reason: evidenceStopHold.hammerStop.baselineFailureBase ? WAITING_ON_MAIN
+          : evidenceStopHold.hammerStop.companionWait || evidenceStopHold.hammerStop.awaitedEvent
           ? 'hammer-stop-awaiting-companion' : evidenceStopHold.hammerStop.deterministic === false
           ? HAMMER_TRANSIENT_STOP_HOLD_REASON : HAMMER_STOP_HOLD_REASON,
         hammerStop: evidenceStopHold.hammerStop, nextActionShared: sharedNextAction });
@@ -7683,6 +7689,7 @@ async function maybeDispatchAmaCloserAttempt({
       // an attempt to close: it spends no key.
       if (status === 'failed' && !endedCustodyRetry && !existingDispatchHeadAdvanced && existingRecord.headSha
         && !laneBusyPark && !infrastructureReadPark && !inconclusiveOutcome
+        && !hammerStopRelease?.hammerStop?.baselineFailureBase
         && deadHammerRearmOutcome?.rearmed !== true && !hostRestartVoided) {
         try {
           recordCloserNoDeliveryAttempt(rootDir, { repo, prNumber }, {
@@ -7700,7 +7707,9 @@ async function maybeDispatchAmaCloserAttempt({
           logger?.warn?.(`[ama-closer] no-delivery attempt record failed for ${repo}#${prNumber}: ${error?.message || error}`);
         }
       }
-      if (hammerEndedWithoutMerge && hammerShouldHandoff && !inconclusiveOutcome && reviewState?.reviewCycleExhausted === true) {
+      if (hammerEndedWithoutMerge && hammerShouldHandoff && !inconclusiveOutcome
+        && !isRepairableNoMerge(hammerStopRelease?.hammerStop) && !hammerStopRelease?.hammerStop?.baselineFailureBase
+        && reviewState?.reviewCycleExhausted === true) {
         const successor = await handoffEndedCloser(hammerEndedHead, {
           allowHammerFallback: strictExactHeadHammerFindings && sameFullReviewHead(hammerEndedHead, prMetadata.headSha),
         });
@@ -7786,7 +7795,7 @@ async function maybeDispatchAmaCloserAttempt({
     && !custodyPending
     && !approvalCap.operatorApprovalApplied
     && Number(existingRecord.retryCount || 0) - Number(existingRecord.unexecutedRefundCount || 0)
-      - companionWaitRefundCount(rootDir, { repo, prNumber }, existingRecord.headSha) >= AMA_CLOSER_REDISPATCH_BOUND
+      - dependencyWaitRefundCount(rootDir, { repo, prNumber }, existingRecord.headSha) >= AMA_CLOSER_REDISPATCH_BOUND
     && !existingRecordIsReclaimableInterruption
     && !existingRecordIsBranchHolderBlocked
     && !existingRecordIsRevalidatableBranchMissing

@@ -2,14 +2,16 @@ import './helpers/rate-limit-state-isolation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fsExt from 'fs-ext';
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { withHammerPublication, activeHammerPublication, retireHammerPublication, settleHammerRebasePublication, hammerPublicationPath } from '../src/ama/hammer-publication-ownership.mjs';
 import { getHeadCloserCommitSuppression } from '../src/head-closer-commit-suppression.mjs';
 import { hammerHeadOwnership } from '../src/hammer-head-ownership.mjs';
 import { requestCloserSuccessor, settleCloserSuccessor, readCloserSuccessor, closerSuccessorPath, createCloserSuccessorDeadlineSweep } from '../src/ama/closer-successor.mjs';
+import { writeAmaAuditEntry } from '../src/ama/audit.mjs';
 import { acquireMergeLease, releaseMergeLease } from '../src/ama/merge-lease.mjs';
+import { hammerRetryCapFilePath } from '../src/ama/hammer-retry-cap.mjs';
 
 const NOW = '2030-01-01T00:00:00.000Z';
 const HEAD = 'a'.repeat(40), OTHER = 'b'.repeat(40);
@@ -255,6 +257,45 @@ test('AMASTRICTROUTE-01: refused successor admission leaves a durable needs-clos
   assert.equal(result.reason, 'successor-admission-refused');
   assert.equal(result.status, 'needs-closer');
   assert.deepEqual(readCloserSuccessor(f.rootDir, input), result);
+});
+
+test('a legacy successor deadline yields to the recorded target-branch wait', async t => {
+  const f = fixture(t);
+  const identity = { ...f, headSha: HEAD };
+  requestCloserSuccessor({ ...identity, source: 'closer-ended-without-merge' });
+  writeAmaAuditEntry({ ...identity, hqRoot: f.rootDir, attempt: {
+    path: 'hammer', outcome: 'failed-without-merge', reason: 'waiting-on-main', baselineFailureBase: OTHER,
+  } });
+  const sweep = createCloserSuccessorDeadlineSweep({ rootDir: f.rootDir, hqRoot: f.rootDir,
+    now: () => Date.parse(NOW) + 31 * 60_000,
+    readLive: async () => ({ state: 'open', headRefOid: HEAD }), hasLiveCloserImpl: async () => false,
+    observeWaitImpl: async () => assert.fail('closure recovery owns the dependency wait') });
+  await sweep.tick();
+  await sweep.stop();
+  const receipt = readCloserSuccessor(f.rootDir, identity);
+  assert.ok(receipt.lastProbedAt);
+  assert.equal(receipt.fallbackAt, undefined);
+});
+
+for (const corrupt of [false, true]) test(`a repairable audit leaves the successor deadline due with ${corrupt ? 'a corrupt' : 'no'} repair ledger`, async t => {
+  const f = fixture(t), identity = { ...f, headSha: HEAD };
+  requestCloserSuccessor({ ...identity, source: 'closer-ended-without-merge' });
+  writeAmaAuditEntry({ ...identity, hqRoot: f.rootDir, attempt: {
+    path: 'hammer', outcome: 'failed-without-merge', reason: 'targeted-validation-failed',
+  } });
+  if (corrupt) {
+    const path = hammerRetryCapFilePath(f.rootDir, identity);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, '{');
+  }
+  const pages = [];
+  const sweep = createCloserSuccessorDeadlineSweep({ rootDir: f.rootDir, hqRoot: f.rootDir,
+    now: () => Date.parse(NOW) + 31 * 60_000,
+    readLive: async () => ({ state: 'open', headRefOid: HEAD }), hasLiveCloserImpl: async () => false,
+    observeWaitImpl: async args => pages.push(args.reason) });
+  try { await sweep.tick(); } finally { await sweep.stop(); }
+  assert.deepEqual(pages, ['closer-successor-overdue']);
+  assert.ok(readCloserSuccessor(f.rootDir, identity).escalatedAt);
 });
 
 test('successor deadline survives repeated poll updates, including during the live-head read', async t => {

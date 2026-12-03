@@ -191,6 +191,7 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   'merged': 'world',
   'merge-retry-budget-exhausted': 'world',
   'targeted-validation-failed': 'world',
+  'waiting-on-main': 'world',
   'operator-cancelled': 'world',
   'predicate-not-eligible': 'world',
   'protective-predecessor-open': 'world',

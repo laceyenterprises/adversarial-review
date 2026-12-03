@@ -114,8 +114,10 @@ update can replace an `absent-unfenced` repair reservation with fresh canonical
 absence and the existing custody checks. Unscoped CWP conflict reservations
 retain custody with `repair-cwp-enqueue-fence-required` until fenced retirement.
 The ledger atomically retires the old epoch and reserves the successor, which
-publishes against its reserved head. If the replacement raises the number of
-counted epochs above two, it observes the existing deduplicated `repair-epoch-cap` SEV1 page.
+publishes against its reserved head. After two counted epochs, ordinary
+admission reserves at most one fresh worker per head and two across the PR.
+Publishing a replacement preserves the PR's successor spend. The watcher
+pages once per head if the extra worker ends without a replacement.
 The [operator PR update procedure](RUNBOOK-ama-closure.md#operator-pr-update-after-the-automatic-remediation-budget-is-spent)
 describes caller provenance, the publication lease and recovery when the head moves.
 
@@ -1725,6 +1727,18 @@ Legacy durable jobs created before `baseBranch` was persisted are hydrated from 
 ---
 
 ## MSM two-path merge authority (current)
+
+The hammer's `waiting-on-main` terminal audit binds a reproduced local failure
+to the live PR head and tested target branch SHA. Closure probes parked heads
+at five-minute intervals and pages once per head after 25 hours from the first
+observed wait, across releases and repeated stops. Fresh branch advancement
+records a reusable release to ordinary lease-aware admission. Each head can
+receive up to two matching target-branch wait refunds. A custody redrive that
+parks this way retains its source bundle.
+PR-specific validation and conflict failures can release to another closer
+under the normal retry policy. Exhaustion retains cap escalation when no
+repair owner has custody. A cap-successor repair that ends at its original head
+without publishing triggers its deduplicated alert on the retirement pass.
 
 At the legacy closer's final gate, a confirmed conflict can yield the merge
 lease and re-enter local replay, validation and exact-head publication. The

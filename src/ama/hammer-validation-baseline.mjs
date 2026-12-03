@@ -114,7 +114,7 @@ export async function compareMirrorFailures({ observed, candidateReceipt, candid
   const failures = new Set(checks.filter(check => failureStatuses(check) && counts.get(identity(check)) === 1));
   if (!failures.size) return null;
   const decline = reason => {
-    console.error(`hammer-validate: merge-base comparison declined (${reason})`);
+    console.error(`hammer-validate: target-base comparison declined (${reason})`);
     return null;
   };
   if (Date.now() >= deadline) return decline('validation-budget-exhausted');
@@ -122,13 +122,11 @@ export async function compareMirrorFailures({ observed, candidateReceipt, candid
   let scratch;
   let cleanup;
   let replayStarted = false;
-  let phase = 'resolve-merge-base';
+  let phase = 'resolve-target-base';
   try {
     const base = await targetBase(head, capturedBase, env, deadline);
     if (!base) return decline('target-base-unavailable');
     if (Date.now() >= deadline) return decline('validation-budget-exhausted');
-    const mergeBase = git(env, 'merge-base', '--all', head, base);
-    if (!sha.test(mergeBase)) return decline('unique-merge-base-unavailable');
     const candidateCheckout = git(env, 'rev-parse', '--show-toplevel');
     phase = 'prepare-base-checkout';
     scratch = await createValidationScratch();
@@ -142,8 +140,8 @@ export async function compareMirrorFailures({ observed, candidateReceipt, candid
     };
     // Borrow local objects without registering a worktree in the shared gitdir.
     setupGit('clone', '--shared', '--no-checkout', '--', candidateCheckout, checkout);
-    setupGit('-C', checkout, '-c', 'core.hooksPath=/dev/null', 'checkout', '--detach', mergeBase);
-    const cleanBase = () => git(baseEnv, '-C', checkout, 'rev-parse', 'HEAD') === mergeBase
+    setupGit('-C', checkout, '-c', 'core.hooksPath=/dev/null', 'checkout', '--detach', base);
+    const cleanBase = () => git(baseEnv, '-C', checkout, 'rev-parse', 'HEAD') === base
       && git(baseEnv, '-C', checkout, 'status', '--porcelain', '--untracked-files=normal') === '';
     if (!cleanBase()) return decline('base-checkout-changed');
     const baseNode = resolveValidationNode(checkout, process.env);
@@ -154,7 +152,7 @@ export async function compareMirrorFailures({ observed, candidateReceipt, candid
     const receipt = join(scratch, 'baseline-receipt.json');
     const baselineChecks = Array.from(failures, ({ name, cwd, commandSha256 }) => ({ name, cwd, commandSha256 }));
     writeFileAtomic(plan, JSON.stringify({ manifests: {}, reason: 'baseline-comparison', baselineChecks }), { mode: 0o600 });
-    writeFileAtomic(receipt, JSON.stringify({ schemaVersion: 1, head: mergeBase, checks: [] }), { mode: 0o600 });
+    writeFileAtomic(receipt, JSON.stringify({ schemaVersion: 1, head: base, checks: [] }), { mode: 0o600 });
     if (Date.now() >= deadline) return decline('validation-budget-exhausted');
     if (!prepareReplay()) return decline('candidate-receipt-unavailable');
     const remainingMs = deadline - Date.now();
@@ -171,7 +169,7 @@ export async function compareMirrorFailures({ observed, candidateReceipt, candid
     if (!cleanBase()) return decline('base-checkout-changed');
     phase = 'read-base-evidence';
     const replayed = JSON.parse(readFileSync(receipt, 'utf8'));
-    if (replayed.head !== mergeBase || !replayed.perCheck || !Array.isArray(replayed.checks)) return decline('base-evidence-unavailable');
+    if (replayed.head !== base || !replayed.perCheck || !Array.isArray(replayed.checks)) return decline('base-evidence-unavailable');
     const classified = checks.map(check => {
       if (!failures.has(check)) return check;
       const matches = replayed.checks.filter(row => identity(row) === identity(check));
@@ -182,7 +180,7 @@ export async function compareMirrorFailures({ observed, candidateReceipt, candid
       if (!fingerprint || fingerprint !== failureFingerprint(matches[0], baseStatuses, receipt, baseRoots)) return check;
       return { ...check, status: 'baseline-red', result: 'baseline-red',
         candidate: { result: 'fail', exitStatuses: candidateStatuses },
-        base: { head: mergeBase, result: 'fail', exitStatuses: baseStatuses } };
+        base: { head: base, result: 'fail', exitStatuses: baseStatuses } };
     });
     if (!classified.some(check => check.result === 'baseline-red')) return decline('no-matching-failure-evidence');
     return { ...observed, checks: classified, localFailureObserved: classified.some(check => check.result === 'fail'),

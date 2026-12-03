@@ -49,6 +49,15 @@ sweep confirms there is no live closer dispatch or retry on that head. The sweep
 records optional `lastProbedAt` (UTC ISO 8601) under the receipt lock for an
 inconclusive or retirement-only probe. A live closer, pending lease or unreadable PR or launch evidence backs
 off deadline probes for five minutes across restarts.
+
+An unreleased `waiting-on-main` audit delegates escalation to the target-branch
+hold deadline while the stop is current. During the independent deadline
+sweep, that hold or a proven pending repair reservation defers an overdue
+receipt until the next probe. Repair-ledger read errors are logged and the
+receipt can still page when closer absence is confirmed. A released
+target-branch wait or repairable no-merge audit yields normal admission to
+hammer without recording `fallbackAt` or waiving the successor deadline.
+
 The immediate refusal and overdue escalation share one page latch.
 After either observation succeeds, optional `escalatedAt` (UTC ISO 8601) is
 written under the receipt flock. It ends deadline paging across restarts.

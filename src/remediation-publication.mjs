@@ -224,11 +224,14 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   let pushError;
   let credentialRetried = false;
   const attemptPush = () => {
+    diagnostic = undefined;
+    pushError = undefined;
     const push = async () => {
       const activeEnv = pushRoute?.gitEnv ?? env;
       if (managedPin && pushRoute) {
         const { stdout } = await execFileImpl('git', ['-C', workspaceDir, 'remote', 'get-url', '--push', '--all', 'origin'],
           { env: activeEnv, timeout: loadAwareTimeoutMs(15_000), maxBuffer: 1024 * 1024 });
+        // The owner installation header is scoped to this concrete HTTPS URL.
         if (stdout.trim() !== pushRoute.url) {
           throw ownerAuthHold(repo, pushRoute.capability, 'registered origin does not use the selected owner push route');
         }
@@ -285,14 +288,17 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const pushStaleLease = () => /\[rejected\][^\n]*\(stale info\)/iu.test(pushError?.stderr || '')
     || String(pushError?.stdout || '').split(/\r?\n/u)
       .includes(`!\t${candidate}:${remoteRef}\t[rejected] (stale info)`)
-    || (managedPin && /^(?:\[git-safe\] PR [\w.-]+\/[\w.-]+#\d+ head changed; refresh ownership|\[git-safe\] guarded push preflight refused\.)/mu
-      .test(pushError?.stderr || ''));
+    || (managedPin && /^\[git-safe\] PR [\w.-]+\/[\w.-]+#\d+ head changed; refresh ownership$/mu.test(pushError?.stderr || ''));
+  const remoteDestinationRows = stdout => String(stdout ?? '').split(/\r?\n/u)
+    .filter(line => line.split('\t')[1] === remoteRef);
+  const preflightRefused = () => managedPin
+    && /^\[git-safe\] guarded push preflight refused\./mu.test(pushError?.stderr || '');
 
   try {
     try { await attemptPush(); }
     catch (error) {
       const cannotRetry = error.budgetDeferred || error.code === 'remediation-publication-unproven' || error.code === PUBLICATION_HEAD_MOVED
-        || pushStaleLease()
+        || pushStaleLease() || preflightRefused()
         || credentialRefreshUnavailable(error) || credentialRefreshNeedsBrokerEvidence(error)
         || diagnostic?.authRefusal !== 'authentication' || diagnostic.credentialRetried;
       if (cannotRetry) throw error;
@@ -305,7 +311,22 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   } catch (error) {
     const withDiagnostic = refusal => Object.assign(refusal, { pushDiagnostic: diagnostic });
     if (error.code !== 'remediation-publication-unproven' && pushStaleLease()) {
-      throw withDiagnostic(Object.assign(new Error('The guarded publisher lease did not match the remote PR head.'), { code: PUBLICATION_STALE_LEASE }));
+      throw withDiagnostic(staleLease());
+    }
+    if (error.code === PUBLICATION_HEAD_MOVED) throw withDiagnostic(error);
+    if (preflightRefused() && !diagnostic?.authRefusal) {
+      // The wrapper's summary is generic. A failed read leaves its refusal
+      // intact, and a matching receiver head never converts it to success.
+      const observed = await gitRead(['ls-remote', '--refs', readRemoteUrl, remoteRef], 1024 * 1024, true)
+        .catch(() => null);
+      signal?.throwIfAborted();
+      if (observed) {
+        const rows = remoteDestinationRows(observed.stdout);
+        const head = rows.length === 1 ? rows[0].split('\t')[0] : null;
+        if (!String(observed.stdout || '').trim() || (SHA.test(head || '') && head !== expectedRemoteSha && head !== candidate)) {
+          throw withDiagnostic(staleLease());
+        }
+      }
     }
     if (!routed && (credentialRefreshUnavailable(error)
       || (credentialRefreshNeedsBrokerEvidence(error) && !(await credentialBrokerReadyImpl({ env })).ready))) {
@@ -341,8 +362,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
     throw unconfirmedPush('Guarded push returned successfully, but its live destination could not be read.', error);
   }
   // ls-remote patterns can also return refs whose tail matches the requested ref.
-  const exact = String(remoteResult.stdout ?? '').split(/\r?\n/u)
-    .filter(line => line.split('\t')[1] === remoteRef);
+  const exact = remoteDestinationRows(remoteResult.stdout);
   if (exact.length !== 1 || exact[0] !== `${candidate}\t${remoteRef}`) {
     throw unconfirmedPush('Guarded push returned successfully, but its exact commit was not observed at the live destination.');
   }

@@ -485,6 +485,10 @@ scope companion compares the SHA pinned by `git-safe` with the candidate
 already inspected by the guarded publisher. A missing pin-capable companion,
 an incompatible launch, or a different candidate refuses the update. The
 wrapper still controls PR lifecycle, scope, credentials and connected hooks.
+Later CI repair that needs a different managed lease requires a fresh
+owner-bound launch. Alternate-owner managed pushes require the registered
+origin's single push receiver to match the selected scoped HTTPS route so the
+owner credential configuration applies to that receiver.
 Standalone publication continues to pass the inspected object ID.
 A successful push clears the supplied `--failure-path` sidecar before
 reporting success. Missing sidecars are harmless; other cleanup failures are

@@ -20,7 +20,9 @@ reversals that require trailers.
 The guarded publisher checks `--publication-pin-contract` against the managed
 companion's deployed entry point before submitting a native update. Both
 pieces ship together. The Agent OS deployment must carry the matching
-adversarial-review submodule revision and the managed PR-update adapter.
+adversarial-review submodule revision and the managed PR-update adapter that
+turns the validated candidate into an immutable Git refspec. Later CI repair
+requiring a new lease needs a fresh owner-bound launch.
 The [owner recovery procedure](../follow-up-runbook.md#alternate-owner-follow-up-git)
 uses the recorded candidate, reviewed head and lease, and verifies branch and
 PR head independently.

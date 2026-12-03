@@ -2255,10 +2255,11 @@ trusted as the complete failure record.
   `--branch <headRefName>`. The daemon resolves and persists that ref from
   GitHub PR metadata before dispatch so the worker attaches to the live PR head
   instead of a synthetic provisioning branch.
-- The daemon, not the worker prompt, owns commit-hook installation. The
-  checked-out remediation workspace already has the worker-provenance
-  `commit-msg` hook installed before the worker runs, and any pre-existing hook
-  must remain chained through `commit-msg.worker-provenance-chain`.
+- The workspace provisioner owns commit-hook installation. When it installs
+  the worker-provenance `commit-msg` hook, the wrapper preserves an existing
+  hook through `commit-msg.worker-provenance-chain`. HQ public-hygiene
+  provisioning omits the managed trailer hook, preserves foreign hooks, and
+  records worker provenance in launch and attestation evidence.
 - Before spawning a worker, `consume` must fail closed around workflow-file
   push capability. If the job has embedded changed-file paths, those decide
   whether `.github/workflows/*.yml` or `.yaml` is in scope; otherwise the daemon

@@ -13,31 +13,39 @@ export function assertManagedPublicationCandidate(candidate, env) {
   }
 }
 
-function bindingFile(directory, name) {
-  try { return JSON.parse(readFileSync(join(directory, name), 'utf8')); }
-  catch (error) {
+function bindingFile(directory, name, refusal) {
+  try {
+    const value = JSON.parse(readFileSync(join(directory, name), 'utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid manifest');
+    return value;
+  } catch (error) {
     if (error.code === 'ENOENT') return null;
-    throw error;
+    throw refusal('Managed remediation could not read its publication binding.');
   }
 }
 
 export async function managedPublicationPin({ workspaceDir, repo, prNumber, branch, expectedRemoteSha,
   candidate, command, env, execFileImpl }) {
   const refusal = message => Object.assign(new Error(message), { code: 'remediation-publication-unproven' });
-  const workspace = realpathSync(workspaceDir, { throwIfNoEntry: false }) ?? resolve(workspaceDir);
+  let workspace;
+  try { workspace = realpathSync(workspaceDir); }
+  catch { throw refusal('The remediation worktree is unavailable.'); }
   const slot = dirname(workspace);
-  const manifest = bindingFile(slot, 'workspace.json');
+  const manifest = bindingFile(slot, 'workspace.json', refusal);
   if (!manifest && env.HQ_LAUNCH_REQUEST_ID && env.HQ_WORKER_ID === basename(slot)) {
     throw refusal('The managed remediation workspace manifest is unavailable.');
   }
   if (manifest?.taskKind !== 'coding' || manifest.expectedCompletionShape !== 'branch-push'
     || !manifest.prNumber) return null;
-  const launch = bindingFile(slot, 'launch-provenance.json');
+  const launch = bindingFile(slot, 'launch-provenance.json', refusal);
+  let recordedWorktree;
+  try { recordedWorktree = realpathSync(manifest.worktreePath); }
+  catch { throw refusal('The recorded managed remediation worktree is unavailable.'); }
   if (!launch || launch.operatorRescueRepair === true || !env.HQ_LAUNCH_REQUEST_ID
     || env.HQ_LAUNCH_REQUEST_ID !== manifest.launchRequestId
     || env.HQ_LAUNCH_REQUEST_ID !== launch.launchRequestId
     || env.HQ_WORKER_ID !== basename(slot) || manifest.workerId !== env.HQ_WORKER_ID
-    || resolve(manifest.worktreePath || '.') !== workspace
+    || recordedWorktree !== workspace
     || launch.repo !== manifest.repo || launch.prRepoFullName?.toLowerCase() !== repo.toLowerCase()
     || Number(prNumber) !== manifest.prNumber || manifest.prNumber !== launch.prNumber
     || branch !== manifest.branch || branch !== launch.intendedBranch

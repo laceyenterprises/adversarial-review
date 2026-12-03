@@ -132,7 +132,7 @@ function fixture(t, { changeFragments = false, baseTestPath } = {}) {
       baseBranch: 'main', branch: 'topic', previousHead, pushCommand: 'git', env: fixtureEnv } };
 }
 
-for (const scenario of ['published', 'permission', 'local move', 'PR move', 'receiver move',
+for (const scenario of ['published', 'permission', 'preflight permission', 'local move', 'PR move', 'receiver move',
   'lease race', 'readback mismatch', 'wrong launch branch', 'wrong launch lease', 'older companion']) {
   test(`native guarded publication with a disposable receiver: ${scenario}`, async t => {
     const f = fixture(t);
@@ -149,8 +149,10 @@ for (const scenario of ['published', 'permission', 'local move', 'PR move', 'rec
     f.git('config', 'core.hooksPath', hookDir);
     const launch = { repo: 'repo', launchRequestId: 'fixture-launch', prNumber: 1 };
     const workerId = f.root.split('/').at(-1);
+    const recordedWorktree = join(f.root, 'recorded-worktree');
+    symlinkSync(f.work, recordedWorktree);
     writeFileSync(join(f.root, 'workspace.json'), JSON.stringify({ ...launch, branch: 'topic',
-      worktreePath: f.git('rev-parse', '--show-toplevel'), taskKind: 'coding',
+      worktreePath: recordedWorktree, taskKind: 'coding',
       expectedCompletionShape: 'branch-push', workerId }));
     writeFileSync(join(f.root, 'launch-provenance.json'), JSON.stringify({ ...launch,
       intendedBranch: 'topic', prRepoFullName: f.publish.repo, prHeadSha: f.previousHead }));
@@ -173,7 +175,10 @@ if [ "$FIXTURE_SCENARIO" = "PR move" ]; then
   echo '[git-safe] PR fixture/repo#1 head changed; refresh ownership' >&2
   exit 1
 fi
-if [ "$FIXTURE_SCENARIO" = "receiver move" ]; then
+if [ "$FIXTURE_SCENARIO" = "receiver move" ] || [ "$FIXTURE_SCENARIO" = "preflight permission" ]; then
+  if [ "$FIXTURE_SCENARIO" = "preflight permission" ]; then
+    echo 'remote: Permission to read the receiver denied' >&2
+  fi
   echo '[git-safe] guarded push preflight refused. Receipt: fixture' >&2
   exit 1
 fi
@@ -214,6 +219,7 @@ git "$1" push --porcelain "$5" "$6" "$head:refs/heads/topic"
       } });
     const code = {
       permission: 'remediation-publication-auth-rejected',
+      'preflight permission': 'remediation-publication-auth-rejected',
       'local move': 'remediation-publication-head-moved',
       'PR move': 'remediation-publication-stale-lease',
       'receiver move': 'remediation-publication-stale-lease',
@@ -222,7 +228,16 @@ git "$1" push --porcelain "$5" "$6" "$head:refs/heads/topic"
     if (scenario === 'published') assert.equal((await request).headSha, candidate);
     else await assert.rejects(request, { code });
     assert.equal(pushes, ['wrong launch branch', 'wrong launch lease', 'older companion'].includes(scenario) ? 0 : 1);
-    if (scenario === 'published') assert.equal(readFileSync(hookMarker, 'utf8'), 'origin\n');
+    if (scenario === 'published') {
+      assert.equal(readFileSync(hookMarker, 'utf8'), 'origin\n');
+      writeFileSync(join(f.work, 'feature.txt'), 'repair after CI\n');
+      f.git('commit', '-am', 'Repair CI');
+      // The first publication proves the old launch worked. A second lease
+      // belongs to a fresh owner-bound launch, even for this worker's own head.
+      await assert.rejects(publishRemediation({ ...f.publish, env: managedEnv, pushCommand: command,
+        expectedRemoteSha: candidate, ownerTokens: { routedOwner: () => null },
+      }), { code: 'remediation-publication-unproven', message: /exact launch lease/u });
+    }
     const remoteHead = scenario === 'published' ? candidate
       : ['PR move', 'receiver move', 'lease race', 'readback mismatch'].includes(scenario) ? competing : f.previousHead;
     assert.equal(f.git('ls-remote', 'origin', ref), `${remoteHead}\t${ref}`);

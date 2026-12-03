@@ -108,15 +108,16 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-
     writeValidReply(replyPath, spawned.job, { reReview, addressed,
       ...(scenario === 'reply blocker' ? { outcome: 'partial', addressed: [],
         blockers: [{ title: ciTitle, finding: 'The test failed.', reasoning: 'A failing check still needs investigation.' }] } : {}) });
+    let liveBase = originalBase;
     if (scenario === 'replayed fixture-only') {
       git('checkout', '-q', '--detach', originalBase);
       change('README.md', 'Updated base');
       git('commit', '-qm', 'Base advanced');
-      const advancedBase = git('rev-parse', 'HEAD');
-      git('update-ref', 'refs/remotes/origin/main', advancedBase);
+      liveBase = git('rev-parse', 'HEAD');
       git('checkout', '-q', '--detach', failedHead);
-      git('rebase', '-q', '--onto', advancedBase, originalBase);
+      git('rebase', '-q', '--onto', liveBase, originalBase);
       assert.notEqual(git('rev-parse', 'HEAD'), failedHead);
+      assert.equal(git('rev-parse', 'refs/remotes/origin/main'), originalBase);
     }
     if (scenario === 'foreign parent') {
       change('src/behavior.mjs', 'export const behavior = 3;');
@@ -150,6 +151,14 @@ for (const scenario of ['fixture-only', 'replayed fixture-only', 'green fixture-
       rootDir, job: spawned.job, jobPath: spawned.jobPath, isWorkerRunning: () => false, log,
       resolvePRLifecycleImpl: async () => ({ source: 'live', prState: 'open', headSha: liveHead }),
       execFileImpl: async (bin, args) => {
+        if (bin === 'gh' && args[1] === `repos/${repo}/pulls/${prNumber}`) {
+          return { stdout: JSON.stringify({
+            number: prNumber, repository: repo, state: 'open', merged_at: null, headSha: liveHead, baseBranch: 'main',
+          }) };
+        }
+        if (bin === 'gh' && args[1] === `repos/${repo}/git/ref/heads/main`) {
+          return { stdout: JSON.stringify({ ref: 'refs/heads/main', object: { type: 'commit', sha: liveBase } }) };
+        }
         assert.equal(bin, 'git', `unexpected ${bin} call`);
         return { stdout: execFileSync(bin, args, { encoding: 'utf8' }) };
       },

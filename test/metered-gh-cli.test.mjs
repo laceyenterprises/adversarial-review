@@ -272,6 +272,26 @@ test('CLI zero response attributes its raw quota headers without retaining debug
   assert.equal(result.stderr.includes('never-retain'), false);
 });
 
+for (const [argv, included] of [
+  [['api', 'rate_limit', '-i'], true],
+  [['api', '--method', 'GET', 'rate_limit', '--include'], true],
+  [['api', '--jq', '-i', 'rate_limit'], false],
+  [['api', 'rate_limit', '--', '--include'], false],
+]) {
+  test(`CLI only meters stdout headers with an include flag for ${argv.join(' ')}`, t => {
+    const envelope = 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4999\r\nX-Ratelimit-Reset: 4102444800\r\n\r\n{}';
+    const env = fixture(t, `process.stdout.write(${JSON.stringify(envelope)});`);
+    const result = spawnSync(process.execPath, [helper, 'exec', ...argv], { env, encoding: 'utf8', timeout: 5000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, envelope);
+    assert.equal(existsSync(env.GHO_RATE_LIMIT_SHARED_STATE_PATH), included);
+    if (included) {
+      const { buckets } = JSON.parse(readFileSync(env.GHO_RATE_LIMIT_SHARED_STATE_PATH, 'utf8'));
+      assert.equal(Object.values(buckets)[0]?.remaining, 4999);
+    }
+  });
+}
+
 for (const [status, kind] of [[403, 'primary'], [429, 'secondary'], [404, null]]) {
   test(`hammer CLI carries only structured ${status} evidence into shell retry classification`, t => {
     const transcript = `* Request at fixture\n< HTTP/2.0 ${status}\n< X-Ratelimit-Remaining: ${kind === 'primary' ? 0 : 4000}\n< X-Ratelimit-Reset: 4102444800\n\n{}\n* Request took 1ms\ngh: HTTP ${status} rate limit exceeded\n`;

@@ -1,6 +1,7 @@
 import { hasWorkerJobTrailer } from './comment-only-final-round.mjs';
 import { provesOrderedPrReplay } from './ama/review-currency.mjs';
 import { CI_REGRESSION_FINDING_TITLE } from './ci-regression-finding.mjs';
+import { readLivePullRequestIdentity } from './github-pr-identity.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 
 const SHA = /^[a-f0-9]{40}$/u;
@@ -64,12 +65,19 @@ export async function proveAdvisoryCiRepair({ job, reply, publication, lifecycle
     }
     if (!testChanged) return refuse('repair diff contains no test or fixture modification');
     if (parent !== failedHeadSha) {
-      step = 'workspace base read';
-      const base = (await git(['rev-parse', '--verify', `refs/remotes/origin/${job.baseBranch}^{commit}`])).stdout.trim();
-      if (!SHA.test(base)) return refuse('workspace base did not resolve to a commit SHA');
+      step = 'live base read';
+      const timeoutMs = loadAwareTimeoutMs(5000);
+      const live = await readLivePullRequestIdentity(job.repo, job.prNumber,
+        { includeBaseSha: true, execFileImpl, timeoutMs, signal: AbortSignal.timeout(timeoutMs) });
+      if (live?.prState !== 'open' || live.headSha !== headSha || live.baseBranch !== job.baseBranch
+        || !SHA.test(live.baseSha || '')) {
+        return refuse('live base is unavailable or the PR head or base branch changed');
+      }
       step = 'ordered replay proof';
       if (!await provesOrderedPrReplay({ cwd: publication.workspaceDir,
-        reviewedHead: failedHeadSha, currentHead: parent, base })) return refuse('repair parent lacks an exact ordered replay');
+        reviewedHead: failedHeadSha, currentHead: parent, base: live.baseSha })) {
+        return refuse('repair parent lacks an exact ordered replay');
+      }
     }
     return { failedHeadSha, reviewedHeadSha, headSha };
   } catch (error) {

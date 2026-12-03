@@ -147,7 +147,8 @@ async function generatedSiblingEvidence(path, { changed, inScope, regular, base,
 }
 
 export async function observeRemediationScope({ git, base, originalHead, previous = originalHead, candidate,
-  originalPaths, candidatePaths, previouslyObservedPaths = [], readFindingPaths = () => [], readFailedChecks = () => [] }) {
+  originalPaths, candidatePaths, previouslyObservedPaths = [], historyIncomplete = false,
+  readFindingPaths = () => [], readFailedChecks = () => [] }) {
   const bases = new Map();
   const baseAt = head => {
     if (!bases.has(head)) bases.set(head, Promise.resolve(git(['merge-base', base, head])).then(output => output.trim()));
@@ -157,7 +158,8 @@ export async function observeRemediationScope({ git, base, originalHead, previou
   const observed = new Set(previouslyObservedPaths);
   const originalDiff = originalPaths ?? await prPathsAt(originalHead);
   const original = originalDiff.filter(path => !observed.has(path));
-  const observation = { event: REMEDIATION_SCOPE_OBSERVED, outsideDiff: [], admissions: [], originalPaths: original };
+  const observation = { event: REMEDIATION_SCOPE_OBSERVED, outsideDiff: [], admissions: [], originalPaths: original,
+    ...(historyIncomplete && { historyIncomplete }) };
   if (previous === candidate) return observation;
   const allowed = new Set(original);
   const previousPaths = new Set(previous === originalHead ? originalDiff : await prPathsAt(previous));
@@ -200,7 +202,7 @@ export async function observeRemediationScope({ git, base, originalHead, previou
       changed, evidenceChanges, allowed, outsideDiff, observation, readFindingPaths, readFailedChecks });
   } catch (error) {
     warnUnavailableScopeEvidence('companion', error);
-    return { ...observation, outsideDiff };
+    return { ...observation, outsideDiff, evidenceUnavailable: [...(observation.evidenceUnavailable ?? []), 'companion'] };
   }
 }
 
@@ -296,6 +298,7 @@ async function describeScope({ git, base, originalHead, previous, candidate, can
     try { findingPaths = await readFindingPaths(); }
     catch (error) {
       warnUnavailableScopeEvidence('reviewer finding', error);
+      observation.evidenceUnavailable = ['reviewer finding'];
       findingPaths = [];
     }
     const reviewPaths = new Set(findingPaths.filter(safeScopePath));
@@ -315,6 +318,7 @@ async function describeScope({ git, base, originalHead, previous, candidate, can
     try { evidence = (await readFailedChecks(existingTests)).filter(checkAdmission); }
     catch (error) {
       warnUnavailableScopeEvidence('required CI', error);
+      (observation.evidenceUnavailable ??= []).push('required CI');
       evidence = [];
     }
     for (const path of existingTests) {

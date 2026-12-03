@@ -10,8 +10,9 @@ import { assertManagedPublicationCandidate, MANAGED_PUBLICATION_PIN_CONTRACT, PU
 
 const [base, originalHead, candidate] = process.argv.slice(2);
 const git = promisify(execFile);
+let workspaceDir = process.cwd();
 const localGit = async args => (await git('git', ['--no-replace-objects', ...args],
-  { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })).stdout;
+  { cwd: workspaceDir, timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })).stdout;
 async function checkCandidate() {
   if (process.argv.length === 3 && base === '--publication-pin-contract') {
     process.stdout.write(`${MANAGED_PUBLICATION_PIN_CONTRACT}\n`);
@@ -20,7 +21,7 @@ async function checkCandidate() {
   if (![base, originalHead, candidate].every(sha => /^[a-f0-9]{40}$/u.test(sha))) {
     throw Object.assign(new Error(), { code: 'invalid-commit-identity' });
   }
-  const workspaceDir = (await localGit(['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
+  workspaceDir = (await localGit(['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
   assertManagedPublicationCandidate({ candidate, originalHead, workspaceDir, env: process.env });
   const scope = await observeRemediationScope({
     base, originalHead, candidate,
@@ -55,7 +56,8 @@ try {
   await checkCandidate();
 } catch (error) {
   if (error.code === REMEDIATION_PROTECTED_PATHS) {
-    process.stdout.write(`${JSON.stringify({ code: error.code, protectedPaths: error.protectedPaths })}\n`);
+    const { code, protectedPaths } = error;
+    process.stdout.write(`${JSON.stringify({ code, protectedPaths, followUps: protectedPaths })}\n`);
     process.exitCode = 3;
   } else if (error.code === PUBLICATION_HEAD_MOVED) {
     process.stderr.write(`${PUBLICATION_HEAD_MOVED}: ${error.message}\n`);

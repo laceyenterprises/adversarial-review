@@ -18,7 +18,7 @@ import { publishRemediation } from './remediation-publication.mjs';
 import { reportedCiReadFailure } from './remediation-blocker-ownership.mjs';
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
 import { findingNamedPaths, observeRemediationScope, REMEDIATION_PROTECTED_PATHS } from './remediation-scope.mjs';
-import { readPreviouslyObservedPaths, recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
+import { readRemediationScopeBaseline, recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -373,12 +373,7 @@ async function retryGithubAuthPushOnce({
   forceWorkflowRoute = false,
   publishRemediationImpl = publishRemediation,
 }) {
-  const readScopeFindingPaths = () => {
-    if (typeof scopeReviewBody !== 'string' || !scopeReviewBody.trim()) {
-      throw Object.assign(new Error('Remediation review evidence is unavailable'), { code: 'remediation-publication-unproven' });
-    }
-    return findingNamedPaths(scopeReviewBody);
-  };
+  const readScopeFindingPaths = () => findingNamedPaths(scopeReviewBody);
   let routedOwner, ownerReadRoute, metadata;
   try {
     routedOwner = remediationOwner(repo);
@@ -505,7 +500,6 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
   const hasRecordedScope = resume && Object.hasOwn(pendingNativePublication, 'scopeObservation');
   let observation = hasRecordedScope ? pendingNativePublication.scopeObservation : null;
   const recordScope = () => {
-    if (!observation?.outsideDiff?.length) return {};
     const scopeObservation = recordRemediationScopeObservation({ repo, prNumber,
       headSha: commitSha.toLowerCase(), observation, env });
     return scopeObservation ? { scopeObservation } : {};
@@ -551,9 +545,9 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
       const ref = `refs/remotes/origin/${baseBranch}`;
       await git(['check-ref-format', ref]);
       const base = (await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
-      const previouslyObservedPaths = readPreviouslyObservedPaths({ repo, prNumber, headSha: fallbackRemoteSha.toLowerCase(), env });
+      const scopeBaseline = readRemediationScopeBaseline({ repo, prNumber, headSha: fallbackRemoteSha.toLowerCase(), env });
       observation = await observeRemediationScope({ git, base, originalHead: fallbackRemoteSha.toLowerCase(),
-        previous: expectedHead.toLowerCase(), candidate: commitSha.toLowerCase(), previouslyObservedPaths,
+        previous: expectedHead.toLowerCase(), candidate: commitSha.toLowerCase(), ...scopeBaseline,
         readFindingPaths: readScopeFindingPaths });
     } catch (error) {
       return { retried: false, pushed: false, reason: error.code === REMEDIATION_PROTECTED_PATHS ? error.code : 'remediation-publication-unproven' };

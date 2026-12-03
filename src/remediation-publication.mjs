@@ -9,7 +9,7 @@ import { fetchPRBranchMetadata, isWorkspaceAccessFailure, isWorkspaceAuthFailure
   runWorkspaceNetworkCommandWithTransientRetry } from './remediation-git-pr-io.mjs';
 import { checkRemediationPublication } from './remediation-publication-checks.mjs';
 import { REMEDIATION_PROTECTED_PATHS, observeRemediationScope } from './remediation-scope.mjs';
-import { readPreviouslyObservedPaths, recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
+import { readRemediationScopeBaseline, recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
 import { readRequiredScopeEvidence, scopeEvidencePages } from './remediation-scope-ci.mjs';
 import { withGitHubBudgetScope } from './rate-limit-throttle.mjs';
 import { meteredExecFile } from './metered-gh.mjs';
@@ -168,8 +168,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const anchor = await git(['merge-base', base, previousHead]);
   const paths = (await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', anchor, previousHead]))
     .split('\0').filter(Boolean);
-  const previouslyObservedPaths = readPreviouslyObservedPaths({ repo, prNumber, headSha: previousHead, env });
-  const observed = new Set(previouslyObservedPaths);
+  const scopeBaseline = readRemediationScopeBaseline({ repo, prNumber, headSha: previousHead, env });
+  const observed = new Set(scopeBaseline.previouslyObservedPaths);
   const originalPaths = paths.filter(path => !observed.has(path));
   const remaining = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', base, candidate]);
   const originalRemaining = originalPaths.length ? await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z',
@@ -179,7 +179,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const prDiff = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', prAnchor, candidate]);
   const changedPaths = prDiff.split('\0').filter(Boolean);
   const scope = await observeRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
-    candidate, originalPaths: paths, candidatePaths: changedPaths, previouslyObservedPaths, readFindingPaths,
+    candidate, originalPaths: paths, candidatePaths: changedPaths, ...scopeBaseline, readFindingPaths,
     readFailedChecks: async testPaths => {
       if (!/^[\w.-]+\/[\w.-]+$/u.test(repo)) throw new Error('invalid repository for required checks');
       const deadline = AbortSignal.timeout(15_000);

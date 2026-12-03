@@ -69,6 +69,7 @@ try {
   const failure = { localCommit, code, message, blocker, ...diagnostic,
     jobId: values['job-id'], repo: values.repo, prNumber: Number(values.pr) || undefined,
     previousHead, expectedRemoteSha, refusedAt: new Date().toISOString(),
+    ...(error.protectedPaths && { protectedPaths: error.protectedPaths }),
     ...(error.code === OWNER_AUTH_HOLD && { owner: error.owner, capability: error.capability, reason: error.reason }) };
   if (values['failure-path']) writeFileAtomic(values['failure-path'], JSON.stringify(failure));
   process.stderr.write(`${failure.code}: ${failure.message}\n`);

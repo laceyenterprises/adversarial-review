@@ -6,6 +6,7 @@ import { withFollowUpJobLock } from './follow-up-job-write.mjs';
 import { CREDENTIAL_REFRESH_UNAVAILABLE } from './remediation-credential-broker.mjs';
 import { OWNER_AUTH_HOLD } from './remediation-owner-auth.mjs';
 import { publicationBlocker, PUBLICATION_AUTH_REJECTED, PUBLICATION_STALE_LEASE } from './remediation-publication.mjs';
+import { REMEDIATION_PROTECTED_PATHS } from './remediation-scope.mjs';
 import { resolvePublicationWorkspace } from './remediation-publication-workspace.mjs';
 import { preserveUnpushedCommit } from './github-auth-recovery.mjs';
 import { normalizePublicationPushDiagnostic, publicationPushDiagnosticText } from './remediation-publication-diagnostics.mjs';
@@ -122,7 +123,7 @@ export async function settlePublicationHandoff({
   }
 }
 
-// Observe refusal evidence and settle empty-diff refusals before ordinary reply handling.
+// Settle deterministic publisher refusals before ordinary reply handling.
 export async function observePublicationRefusal({
   rootDir, job, jobPath, worker, liveness, isHqWorker, now, log,
   resolvePaths, buildCommentDelivery, postOutcomeComment, postCommentImpl,
@@ -150,16 +151,25 @@ export async function observePublicationRefusal({
     }
     currentPublicationFailure = matchesPublicationFailureAttempt(publicationFailure, job, worker, handoffAt);
     const preservesDiff = publicationFailure?.code === 'remediation-empties-pr-diff';
+    const protectsPaths = publicationFailure?.code === REMEDIATION_PROTECTED_PATHS;
+    if (currentPublicationFailure && ['remediation-scope-exceeded', 'remediation-scope-unproven'].includes(publicationFailure.code)) {
+      log?.warn?.(JSON.stringify({ event: 'retired-publication-refusal', jobId: job.jobId,
+        code: publicationFailure.code, head: job.revisionRef }));
+    }
     const protectsCustody = currentPublicationFailure && (isPublicationHandoffCode(publicationFailure.code)
-      || preservesDiff);
+      || preservesDiff || protectsPaths);
     if (protectsCustody && liveness.state === 'exited' && isHqWorker
       && liveness.reason !== 'hq-dispatch-not-found'
       && !readDispatchStatus(liveness.dispatchStatus).terminal) {
       return { result: { action: 'active', reason: 'publication-handoff-worker-exit-unproven', job, jobPath } };
     }
-    if (preservesDiff
-      && (currentPublicationFailure || (!publicationFailure.jobId && publicationFailure.previousHead === job.revisionRef))) {
-      const failure = { code: 'remediation-empties-pr-diff',
+    const legacyPreservation = preservesDiff && !publicationFailure.jobId && publicationFailure.previousHead === job.revisionRef;
+    if (legacyPreservation || (currentPublicationFailure && (preservesDiff || protectsPaths))) {
+      const protectedPaths = Array.isArray(publicationFailure.protectedPaths)
+        ? publicationFailure.protectedPaths.filter(path => typeof path === 'string') : [];
+      const failure = protectsPaths ? { code: REMEDIATION_PROTECTED_PATHS, protectedPaths, followUps: protectedPaths,
+        message: 'Remediation publication refused: a protected path was outside the original PR diff. The previous remote head is retained.' }
+        : { code: 'remediation-empties-pr-diff',
         message: 'Remediation publication refused: the result empties the PR diff or restores every originally changed file to base. The previous remote head is retained.' };
       const { commentDelivery } = buildCommentDelivery({ job, worker, action: 'failed', failure, now });
       const failed = markFollowUpJobFailed({ rootDir, jobPath, failedAt: now(), failureCode: failure.code,

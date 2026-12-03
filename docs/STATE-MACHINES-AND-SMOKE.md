@@ -375,11 +375,14 @@ publication separately after delivery. See the
 
 Publishers record ordinary paths outside the original PR diff for review of the
 published head. Unexplained paths stay visible across rounds and rebases.
+When history is unreadable, successor observations retain an incomplete-history
+warning for the reviewer.
 Offline worker, Hammer API, and custody fixtures verify publication and path
 reporting, including missing required CI evidence and stale policy files.
 Protected CI and hook paths outside the original PR diff still stop publication.
 A durable custody refusal uses `validation-failed`. The failed transition for
-an exited worker with a matching diff-preservation sidecar still applies.
+an exited worker uses a matching diff-preservation or protected-path sidecar.
+The protected-path outcome includes the refused paths for operator follow-up.
 
 Closer intents use distinct per-attempt worker IDs. A terminal launch and its
 complete terminal retry chain release closure ownership independently of retained
@@ -2231,7 +2234,7 @@ stateDiagram-v2
     s1 --> s4: follow-up-job.14 stacked-base-merged: hold before worker spawn and request rebase/retarget
     s1 --> s0: follow-up-job.15 base evidence unreadable: budget-neutral delayed recheck
     s1 --> s4: follow-up-job.16 operator-only findings after lifecycle admission: hold without spawning
-    s1 --> s3: follow-up-job.17 exited worker has a matching diff-preservation refusal sidecar
+    s1 --> s3: follow-up-job.17 exited worker has a matching diff-preservation or protected-path refusal sidecar
     s0 --> s0: follow-up-job.18 branch-unresolved remediation: up to three delayed head lookups without worker or round charge
     s1 --> s1: follow-up-job.19 infrastructure-only CI without retained publication work: bounded wait; moved/terminal head clears wait under lock
     s4 --> s2: follow-up-job.20 committed-unpublished live publication proven: ordinary completion/re-review without another worker; strict final-round reply validation restores hammer ownership; preserve spent rounds

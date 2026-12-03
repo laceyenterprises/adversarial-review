@@ -20,7 +20,7 @@ import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 import { observePublicationRefusal } from '../src/remediation-publication-refusal.mjs';
 import { createFollowUpJob, claimNextFollowUpJob, markFollowUpJobSpawned, readRemediationReplyArtifact } from '../src/follow-up-jobs.mjs';
 import { buildReviewerExtraContext } from '../src/reviewer-prompt.mjs';
-import { formatRemediationScopeObservation, readPreviouslyObservedPaths, recordRemediationScopeObservation } from '../src/remediation-scope-observation.mjs';
+import { formatRemediationScopeObservation, readRemediationScopeBaseline, recordRemediationScopeObservation } from '../src/remediation-scope-observation.mjs';
 import { withoutConfigSchemaDiagnostics } from './helpers/config-schema-diagnostic.mjs';
 
 const execAsync = promisify(execFile);
@@ -636,7 +636,21 @@ test('native scope companion distinguishes protected paths from unreadable inven
   { cwd: f.work, env: f.env, input: '{', encoding: 'utf8' });
   assert.equal(result.status, 3, result.stderr);
   assert.equal(withoutConfigSchemaDiagnostics(result.stderr), '');
-  assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-protected-paths', protectedPaths: [protectedPath] });
+  assert.deepEqual(JSON.parse(result.stdout), { code: 'remediation-protected-paths',
+    protectedPaths: [protectedPath], followUps: [protectedPath] });
+});
+
+test('native scope companion admits a paired fragment when launched below the repository root', t => {
+  const f = fixture(t, { changeFragments: true });
+  const path = 'docs/changes/SAMPLE-01.md';
+  writeFileSync(join(f.work, path), 'Explain the change.\n');
+  f.git('add', path);
+  f.git('commit', '-m', 'Document the repair');
+  const result = spawnSync(process.execPath, [new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname,
+    f.git('rev-parse', 'main'), f.previousHead, f.git('rev-parse', 'HEAD')],
+  { cwd: join(f.work, 'docs'), env: f.env, input: '[]', encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).admissions, [{ path, kind: 'paired-fragment', evidencePath: 'docs/changes' }]);
 });
 
 test('ordinary repair publishes despite a legacy policy file and reaches exact-head review', async t => {
@@ -655,7 +669,7 @@ test('ordinary repair publishes despite a legacy policy file and reaches exact-h
   assert.deepEqual(result.scopeObservation, { event: 'remediation-scope-observed', repo: 'fixture/repo',
     prNumber: 1, headSha: candidate, outsideDiff: ['docs/changes/SAMPLE-01.md', 'outside.txt'],
     admissions: [{ path: 'docs/changes/SAMPLE-01.md', kind: 'paired-fragment', evidencePath: 'docs/changes' }],
-    originalPaths: ['feature.txt'] });
+    originalPaths: ['feature.txt'], evidenceUnavailable: ['reviewer finding'] });
   const context = reviewedHeadSha => buildReviewerExtraContext({
     rootDir: f.root, env: f.env, repo: 'fixture/repo', prNumber: 1, reviewedHeadSha,
     prContext: { headRefOid: candidate },
@@ -800,16 +814,23 @@ test('unreadable history preserves available paths for publication and review', 
   assert.match(prompt, /historical remediation scope observations could not be read/u);
   assert.match(prompt, /"current\.txt"/u);
   assert.equal(logs.length, 1);
-  assert.deepEqual(readPreviouslyObservedPaths(current), ['current.txt']);
+  assert.deepEqual(readRemediationScopeBaseline(current), { previouslyObservedPaths: ['current.txt'], historyIncomplete: true });
 
   const earlier = { ...current, headSha: 'c'.repeat(40) };
   recordRemediationScopeObservation({ ...earlier, observation: { event: 'remediation-scope-observed',
     outsideDiff: ['earlier.txt'], admissions: [], originalPaths: [] } });
   writeFileSync(join(directory, `${current.headSha}.json`), '{');
-  assert.deepEqual(readPreviouslyObservedPaths(current), ['earlier.txt']);
+  assert.deepEqual(readRemediationScopeBaseline(current), { previouslyObservedPaths: ['earlier.txt'], historyIncomplete: true });
   const withUnreadableCurrent = formatRemediationScopeObservation({ ...current, log: { warn() {} } });
   assert.match(withUnreadableCurrent, /current-head remediation scope observation could not be read/u);
   assert.match(withUnreadableCurrent, /"earlier\.txt"/u);
+  const successor = { ...current, headSha: 'd'.repeat(40) };
+  recordRemediationScopeObservation({ ...successor, observation: { event: 'remediation-scope-observed',
+    outsideDiff: [], admissions: [], originalPaths: [], historyIncomplete: readRemediationScopeBaseline(current).historyIncomplete } });
+  rmSync(join(directory, `${current.headSha}.json`));
+  rmSync(join(directory, `${'b'.repeat(40)}.json`));
+  assert.match(formatRemediationScopeObservation(successor), /used incomplete history/u);
+  assert.equal(readRemediationScopeBaseline(successor).historyIncomplete, true);
 });
 
 for (const useStateOverride of [false, true]) {
@@ -1289,6 +1310,7 @@ test('REMLABEL-01: publisher refreshes a stale base before refusing restoration'
 
 for (const [refusalCode, manual] of [
   ['remediation-empties-pr-diff', false],
+  ['remediation-protected-paths', false],
   ['remediation-owner-auth-hold', false],
   ['remediation-empties-pr-diff', true],
 ]) test(`${refusalCode} (manual: ${manual}): publisher artifact settles the round without requesting review`, async t => {
@@ -1316,8 +1338,13 @@ for (const [refusalCode, manual] of [
   const replyPath = join(process.env.ADV_REPLIES_ROOT, claimed.job.jobId, 'remediation-reply.json');
   mkdirSync(join(process.env.ADV_REPLIES_ROOT, claimed.job.jobId), { recursive: true });
   const ownerHold = refusalCode === 'remediation-owner-auth-hold';
+  const protectedPath = 'scripts/fixture.sh';
+  const protectedRefusal = refusalCode === 'remediation-protected-paths';
   const localCommit = 'b'.repeat(40);
   writeFileSync(`${replyPath}.publication-failure.json`, JSON.stringify({ code: refusalCode, previousHead: head,
+    ...(protectedRefusal && { protectedPaths: [protectedPath], jobId: claimed.job.jobId,
+      repo: claimed.job.repo, prNumber: claimed.job.prNumber, localCommit, expectedRemoteSha: head,
+      refusedAt: '2026-10-16T12:02:00Z' }),
     ...(ownerHold && { localCommit, owner: 'sample', capability: 'contents:write (codex)', reason: 'missing owner route' }) }));
   const outputPath = join(artifactDir, 'last-message.md');
   writeFileSync(outputPath, 'Publication refused.');
@@ -1325,6 +1352,7 @@ for (const [refusalCode, manual] of [
     worker: { processId: 12345, ...(manual && { dispatchMode: 'hq', dispatchId: 'running-dispatch', hqRoot: rootDir }), workspaceDir: relative(rootDir, workspaceDir),
       outputPath: relative(rootDir, outputPath), logPath: relative(rootDir, join(artifactDir, 'worker.log')), replyPath } });
   let reviews = 0;
+  let comment;
   const result = await reconcileFollowUpJob({ rootDir, job: spawned.job, jobPath: spawned.jobPath,
     now: () => manual ? '2026-11-16T12:03:00Z' : '2026-10-16T12:03:00Z', isWorkerRunning: () => false,
     ...(manual && { execFileImpl: async () => ({ stdout: JSON.stringify({ status: 'running' }) }) }),
@@ -1332,7 +1360,8 @@ for (const [refusalCode, manual] of [
       if (ownerHold) return { source: 'live', prState: 'open', headSha: head };
       throw new Error('empty-diff refusal must settle before lifecycle recovery');
     },
-    postCommentImpl: async () => ({ posted: true }), requestReviewRereviewImpl: () => { reviews++; },
+    postCommentImpl: async ({ body }) => { comment = body; return { posted: true }; },
+    requestReviewRereviewImpl: () => { reviews++; },
     log: { log() {}, warn() {}, error() {} } });
   assert.equal(result.action, ownerHold ? 'stopped' : 'failed');
   if (ownerHold) {
@@ -1342,6 +1371,11 @@ for (const [refusalCode, manual] of [
     assert.equal(result.job.unpublishedWork.workspaceDir, workspaceDir);
   } else {
     assert.equal(result.job.failure.code, refusalCode);
+  }
+  if (protectedRefusal) {
+    assert.deepEqual(result.job.failure.protectedPaths, [protectedPath]);
+    assert.deepEqual(result.job.failure.followUps, [protectedPath]);
+    assert.match(comment, /scripts\/fixture\.sh/u);
   }
   assert.equal(reviews, 0);
   assert.equal(JSON.parse(readFileSync(result.jobPath)).status, result.action);

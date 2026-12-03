@@ -76,7 +76,8 @@ for (const { name, output = 'a/generated/y.sh', changeSibling = true, finding = 
     const { outsideDiff, admissions } = await check();
     assert.ok(outsideDiff.includes(output));
     if (unexplained) {
-      assert.ok(admissions.every(item => item.path !== output));
+      assert.deepEqual(admissions, []);
+      assert.deepEqual(outsideDiff, [output]);
     } else {
       assert.equal(readFindings, finding);
       assert.deepEqual(admissions.filter(item => item.source !== 'review'), [
@@ -253,14 +254,20 @@ for (const { name, producer = priorProducer, sources = { objects: [{ codeSources
     const candidate = f.git('rev-parse', 'HEAD');
     const unreadableRef = { base, candidate }[unreadable];
     const readError = new Error('Fixture blob read failed');
+    let threwReadError = false;
     const check = () => observeRemediationScope({
       git: args => {
-        if (args[0] === 'cat-file' && args[2] === `${unreadableRef}:${declaration}`) throw readError;
+        if (args[0] === 'cat-file' && args[2] === `${unreadableRef}:${declaration}`) {
+          threwReadError = true;
+          throw readError;
+        }
         return f.git(...args);
       },
       base, originalHead: f.previousHead, candidate,
     });
-    const { outsideDiff, admissions } = await check();
+    const { outsideDiff, admissions, evidenceUnavailable } = await check();
+    assert.equal(threwReadError, unproven);
+    assert.deepEqual(evidenceUnavailable, unproven ? ['companion'] : undefined);
     if (unproven || unexplained.length) {
       assert.deepEqual(outsideDiff.filter(path => !admissions.some(item => item.path === path)), unproven ? [declaration] : unexplained);
     } else {
@@ -509,10 +516,11 @@ test('native publication resume records scope on the verified head', async t => 
   const { args, calls, env } = fixture(t, { scopePaths: '.github/workflows/repair.yml\0outside.txt\0',
     headReads: [oldHead, oldHead, oldHead, oldHead] });
   args.retryDelaysMs = [1, 2];
-  Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead, scopeReviewBody: '## Non-blocking issues\n- None.' });
+  Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead, scopeReviewBody: null });
   const first = await retryGithubAuthPushOnce(args);
   assert.equal(first.pushed, false);
   assert.deepEqual(first.pendingNativePublication.scopeObservation.outsideDiff, ['outside.txt']);
+  assert.equal(first.pendingNativePublication.scopeObservation.evidenceUnavailable, undefined);
   assert.equal(calls.filter(call => call.type === 'bash').length, 1);
   const resumed = await retryGithubAuthPushOnce({ ...args, pendingNativePublication: first.pendingNativePublication });
   assert.equal(resumed.pushed, true);

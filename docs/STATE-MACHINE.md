@@ -798,8 +798,10 @@ admission signal is absent or fails, the freed slot can warm another eligible
 placeholder while the reviewer pool is enabled and the watcher is accepting
 work. Each preflight uses its own short-lived admission read cache. A preflight
 refusal logs its reason, settles the matching durable snapshot and removes
-the placeholder before seat admission. A placeholder promoted or removed
-during a drain no longer reports wait decisions or retains capacity wakes.
+the placeholder before seat admission. After a successful head rebind, the
+placeholder's subject and row snapshot both carry the new revision. A
+placeholder promoted or removed during a drain no longer reports wait
+decisions or retains capacity wakes.
 
 At startup, refill contexts remain empty until the first poll refreshes the
 repository scope and registers each repo/domain's policy, runtime and subject

@@ -112,7 +112,7 @@ export function createDurableReviewerCandidate(row, { subjectAdapter, context, p
   };
 
   async function prepare() {
-    const revisionRef = candidate.subject.headSha;
+    const revisionRef = candidate.current.revision_ref;
     const subject = await subjectAdapter.fetchState({
       domainId: row.domain_id || context.domainId,
       subjectExternalId: row.subject_external_id || `${row.repo}#${row.pr_number}`,
@@ -121,7 +121,8 @@ export function createDurableReviewerCandidate(row, { subjectAdapter, context, p
     // A moved head follows the still-pending request under the row CAS.
     const movedHead = !subject.terminal && subject.headSha && subject.headSha !== revisionRef
       && subject.labelsKnown !== false && !isOperatorHeld(subject.labels);
-    if (movedHead && rebindHead?.({ ...row, revision_ref: revisionRef }, subject.headSha) === true) {
+    if (movedHead && rebindHead?.(candidate.current, subject.headSha) === true) {
+      candidate.current = { ...candidate.current, revision_ref: subject.headSha };
       candidate.subject = { headSha: subject.headSha };
     } else if (subject.terminal || subject.headSha !== revisionRef || subject.labelsKnown === false || isOperatorHeld(subject.labels)) {
       return { refusal: 'durable-refill-subject-changed' };

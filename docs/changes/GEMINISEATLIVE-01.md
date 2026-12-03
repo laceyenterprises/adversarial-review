@@ -12,6 +12,8 @@ immediately. Retired placeholders stop emitting wait decisions and retaining
 capacity wakes. Non-Gemini durable runs fetch fresh subject state on retry.
 Each preflight uses a fresh admission read cache. A missing or failed wake
 allows other eligible placeholders to fill freed preparation slots.
+Successful head rebinds update both the subject and the durable row snapshot
+used during subsequent preparation and refusal settlement.
 
 ## Interface changes
 
@@ -32,6 +34,9 @@ pending. Additional fixtures exercise oversized panels and release after
 registered, detached or unresolved persisted owners settle. The remediation
 fixtures exercise retry after a transient preflight error following a head
 rebind and retirement of both preflight refusal outcomes during saturation.
+They check that a refusal after rebind stays settled on the next drain and
+that a live standalone Gemini spawn reserves a seat when its adopted lease
+is unconfirmed.
 They also exercise cache isolation across chained preflights and preparation
 progress after a missing, throwing or rejecting wake.
 

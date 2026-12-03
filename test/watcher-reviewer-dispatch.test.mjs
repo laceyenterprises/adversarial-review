@@ -132,6 +132,30 @@ for (const owner of ['registered', 'detached', 'persisted-unknown']) {
   });
 }
 
+test('a live standalone Gemini spawn reserves a seat only without a confirmed adopted lease', () => {
+  const record = {
+    reviewerModel: 'gemini', spawnToken: 'fixture-owner', repo: 'example/review-fixture',
+    pr: 101, spawnedAt: new Date().toISOString(),
+  };
+  for (const holdsLease of [true, false]) {
+    const leaseProbes = [];
+    const tracker = createDetachedReviewerDispatchTracker({
+      loadPersistedSpawnRecords: () => [record],
+      isPersistedSpawnLive: () => true,
+      persistedSpawnHoldsAgyIdentityLease: spawn => {
+        leaseProbes.push(spawn);
+        return holdsLease;
+      },
+      logger: quiet,
+    });
+    let persistedSeats;
+    const counts = tracker.activeCounts({ onGeminiCounts: capacity => { persistedSeats = capacity.persistedSeats; } });
+    assert.deepEqual(leaseProbes, [record]);
+    assert.equal(persistedSeats, holdsLease ? 0 : 1);
+    assert.equal(counts.get('gemini') || 0, persistedSeats);
+  }
+});
+
 test('a panel larger than the Gemini pool defers without retrying or blocking a fitting candidate', async () => {
   const delays = [];
   const panel = { ...candidate(101, () => assert.fail('oversized panel')), pipelineGeminiSeats: 3 };
@@ -342,6 +366,8 @@ test('a rejected durable preflight retries outside the launch wave and preserves
   await admission.drain('poll');
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(admission.candidates, [durable]);
+  assert.equal(durable.current.revision_ref, 'rebased-head');
+  assert.equal(durable.subject.headSha, durable.current.revision_ref);
   assert.deepEqual(warnings, ['[watcher] reviewer refill preflight failed for example/review-fixture#101: transient preflight error']);
   assert.deepEqual(refunds, ['candidate-refreshed']);
   assert.equal(wake.length, 0, 'a failure does not schedule its own retry');
@@ -463,15 +489,19 @@ test('a non-Gemini durable candidate can retry after its subject fetch rejects',
   assert.equal(reads, 2);
 });
 
-for (const terminal of [true, false]) {
-  test(`a durable preflight refusal retires during Gemini saturation (terminal=${terminal})`, async t => {
+for (const [scenario, headSha, terminal] of [
+  ['terminal', 'fixture-head', true],
+  ['ineligible', 'fixture-head', false],
+  ['ineligible after rebind', 'rebased-head', false],
+]) {
+  test(`a durable preflight refusal retires during Gemini saturation (${scenario})`, async t => {
     const db = new Database(':memory:');
     ensureReviewStateSchema(db);
     t.after(() => db.close());
     const repo = candidate(101).repoPath;
     db.prepare(`INSERT INTO reviewed_prs (repo, pr_number, reviewer, revision_ref, pr_state, review_status, reviewed_at)
       VALUES (?, 101, 'gemini', 'fixture-head', 'open', 'pending', ?)`).run(repo, new Date().toISOString());
-    const logs = [], wake = [];
+    const logs = [], wake = [], reads = [];
     const logger = { ...quiet, log: line => logs.push(line) };
     const admission = createReviewerAdmissionQueue({ schedule: callback => wake.push(callback), logger });
     const tracker = createDetachedReviewerDispatchTracker({ logger });
@@ -482,7 +512,10 @@ for (const terminal of [true, false]) {
       db, admission,
       contexts: new Map([[`code-pr:${repo}`, {
         context: { hasPriorPostedReview: () => false },
-        subjectAdapter: { async fetchState() { return { headSha: 'fixture-head', labels: [], terminal }; } },
+        subjectAdapter: { async fetchState({ revisionRef }) {
+          reads.push(revisionRef);
+          return { headSha, labels: [], terminal };
+        } },
       }]]),
       readScope: () => ({ primaryDomainId: 'code-pr', repos: [repo], domains: ['code-pr'] }),
       async processSubject() {},
@@ -503,7 +536,9 @@ for (const terminal of [true, false]) {
     const refusal = terminal ? 'durable-refill-subject-changed' : 'durable-refill-ineligible';
     assert.ok(logs.some(line => line.includes(`pr=101`) && line.includes(`decision=${refusal}`)));
     assert.equal(wake.length, 1);
+    assert.equal(db.prepare('SELECT revision_ref FROM reviewed_prs WHERE repo = ? AND pr_number = 101').get(repo).revision_ref, headSha);
     assert.equal((await admission.drain('capacity-freed')).refillFound, 0, 'the unchanged refused row stays settled');
+    assert.deepEqual(reads, ['fixture-head']);
     assert.deepEqual(probes, [[]], 'the refused placeholder never reaches capacity admission');
   });
 }

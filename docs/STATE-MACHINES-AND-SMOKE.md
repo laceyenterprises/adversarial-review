@@ -1655,7 +1655,9 @@ The reviewer dispatch fixtures cover durable Gemini refill preflight without a
 seat reservation and check that live or unresolved spawn ownership retains
 capacity. The same fixtures exercise admission using the prepared panel's
 full demand, recovery from a transient preflight error alongside ready work,
-and retirement of refused placeholders while Gemini capacity is occupied.
+and retirement of refused placeholders while Gemini capacity is occupied,
+including a refusal after head rebind. The fixtures verify that an adopted
+identity lease accounts for a live standalone Gemini reviewer's seat.
 They verify that a synchronous admission wake can use the released preparation
 slot, that a failed wake preserves the promoted candidate's spill reservation,
 and that oversized panels leave bounded saturation retries available.

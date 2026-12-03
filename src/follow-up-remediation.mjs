@@ -1783,7 +1783,7 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
     let advisoryCiRepair = null;
     let observedFinalRound;
     const resolveFinalRound = async () => observedFinalRound ??= await resolveCommentOnlyFinalRoundCompletion({
-      job, jobPath, reply: parsedReply,
+      rootDir, job, jobPath, reply: parsedReply,
       workspaceDir: paths.workspaceDir,
       auditWorkspaceForContaminationImpl, inspectRemediationCiRegressionImpl, deliverAlertImpl, execFileImpl, log,
     });
@@ -3388,6 +3388,9 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     }
 
     const shouldApplyOssReadinessBeforeSpawn = jobHasOssReadinessAuditFailure(claimed.job);
+    // Overlap the best-effort brief lookup with workspace/pre-spawn reads.
+    const taskBriefRead = Promise.resolve().then(() =>
+      readTaskBriefImpl({ rootDir, job: claimed.job, env: jobEnv, log })).catch(() => null);
     envPreparationMs = Date.now() - preparationStartedMs;
     const workspaceRootDir = resolveRemediationWorkspaceRoot({ rootDir, env: jobEnv });
     const artifactWorkspaceDir = join(workspaceRootDir, claimed.job.jobId);
@@ -3516,7 +3519,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       launchRequestId: replyStorageKey,
       governingDocContext,
       livePackContext: await resolveLivePackContextForJob({ job: claimed.job, execFileImpl }),
-      taskBrief: await readTaskBriefImpl({ rootDir, job: claimed.job, env: jobEnv }),
+      taskBrief: await taskBriefRead,
       // In hq-dispatch mode the worker-pool spawns the worker, so the prompt
       // (not our spawn env) carries the provenance trailer the commit-msg hook
       // stamps. Thread the resolved class through so a gemini / claude-code
@@ -3883,6 +3886,7 @@ async function consumeFollowUpJobsUntilCapacityWithinRepositoryCycle({
   execFileSyncImpl,
   now = () => new Date().toISOString(),
   promptTemplate = loadFollowUpPromptTemplate(rootDir),
+  readTaskBriefImpl,
   resolvePRLifecycleImpl = resolvePRLifecycle,
   postCommentImpl = postRemediationOutcomeComment,
   requestWatcherWakeImpl = requestWatcherWake,
@@ -3932,6 +3936,7 @@ async function consumeFollowUpJobsUntilCapacityWithinRepositoryCycle({
         execFileSyncImpl,
         now,
         promptTemplate,
+        readTaskBriefImpl,
         resolvePRLifecycleImpl,
         postCommentImpl,
         requestWatcherWakeImpl,

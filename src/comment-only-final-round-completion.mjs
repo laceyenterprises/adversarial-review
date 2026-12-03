@@ -15,6 +15,9 @@
 // Native final fix-all requires verified HQ publication and an explicit
 // disposition for every source advisory before handoff to closure.
 import { writeFileAtomic } from './atomic-write.mjs';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { classifyRemediationBlockers, operationalBlockerOwner, reportedCiReadFailure,
   reportsCompletedPipelineWait, reportsOnlyCiObservation } from './remediation-blocker-ownership.mjs';
 import { ciReadFailureKind } from './remediation-ci-regression.mjs';
@@ -247,7 +250,7 @@ async function verifyNativeFixAllHead({ job, hqWorker, headSha, remainingMs, exe
   return proof;
 }
 
-function coversFinalFixAllFindings(job, reply) {
+function coversFinalFixAllFindings(job, reply, rootDir) {
   const findings = parseReviewFindings(job.reviewBody);
   if (!isSettledCommentOnlyReview({ verdict: normalizeEffectiveReviewVerdict(job.reviewBody),
     blockingFindingState: findings.blocking.state, blockingFindingCount: findings.blocking.count,
@@ -258,9 +261,16 @@ function coversFinalFixAllFindings(job, reply) {
     || new Set(expected).size !== expected.length) return false;
   const covered = new Set([...(reply.nonBlocking || []), ...(reply.addressed || [])]
     .map(entry => normalizeCoverageTitle(entry.title || entry.finding)));
+  let deliveredPrompt = null;
+  const worker = hqPublicationWorker(job) || job.remediationWorker;
+  if (reply.pushback?.length && worker?.promptPath) {
+    try {
+      deliveredPrompt = readFileSync(resolve(rootDir, worker.promptPath), 'utf8');
+    } catch { /* Missing delivery evidence cannot cover an advisory. */ }
+  }
   for (const entry of reply.pushback || []) {
     const title = normalizeCoverageTitle(entry?.title);
-    if (!isTaskConstraintPushback(entry) || !expected.includes(title) || covered.has(title)) return false;
+    if (!isTaskConstraintPushback(entry, deliveredPrompt) || !expected.includes(title) || covered.has(title)) return false;
     covered.add(title);
   }
   return expected.every(title => covered.has(title));
@@ -274,6 +284,7 @@ export function resolveNativeCommentOnlyFinalRoundCompletion(options) {
 }
 
 async function evaluateCommentOnlyFinalRoundCompletion({
+  rootDir = dirname(dirname(fileURLToPath(import.meta.url))),
   job,
   jobPath,
   reply,
@@ -358,7 +369,7 @@ async function evaluateCommentOnlyFinalRoundCompletion({
   });
   if (blockers.length > 0) {
     classification = { pendingCiOnly: false, reason: 'review-blockers' };
-  } else if (finalFixAll && !coversFinalFixAllFindings(job, reply)) {
+  } else if (finalFixAll && !coversFinalFixAllFindings(job, reply, rootDir)) {
     classification = { pendingCiOnly: false, reason: 'advisory-coverage-incomplete' };
   } else if (finalFixAll && reply.outcome !== 'completed'
     && !(reply.outcome === 'partial' && historicalOperationalBlockers.length)) {

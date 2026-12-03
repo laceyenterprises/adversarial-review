@@ -567,9 +567,21 @@ function usesPerFindingReplyContract(reply) {
 // blocking section. Legacy replies (string-array blockers, no
 // addressed/pushback) skip the check so re-reading old persisted
 // artifacts doesn't fail.
-export function isTaskConstraintPushback(entry) {
-  return !entry?.evidence && typeof entry?.reasoning === 'string'
+export function isTaskConstraintPushback(entry, deliveredPrompt = undefined) {
+  const valid = !entry?.evidence && typeof entry?.reasoning === 'string'
     && /^\s*Task constraint:\s+\S/iu.test(entry.reasoning);
+  // Stored reply parsing remains compatible. Automatic final handoff also
+  // requires the quoted constraint in the excerpt actually given to the worker.
+  if (!valid || deliveredPrompt === undefined) return valid;
+  if (typeof deliveredPrompt !== 'string') return false;
+  const section = deliveredPrompt.match(/^## Task constraints \(from the brief that created this PR\)\n[^\n]*\n(`{3,}|~{3,})text\n([\s\S]*?)\n\1(?:\n|$)/mu);
+  const reviewStartsAt = deliveredPrompt.indexOf('\n## Untrusted Review Summary');
+  // A reviewer cannot manufacture a delivered brief by quoting this heading.
+  if (!section || reviewStartsAt < 0 || section.index >= reviewStartsAt) return false;
+  const quote = entry.reasoning.replace(/^\s*Task constraint:\s+/iu, '')
+    .match(/^(?:"([^\n]+)"|“([^\n]+)”|‘([^\n]+)’|'([^\n]+)'|`([^\n]+)`)\s+\S/u);
+  const constraint = quote?.slice(1).find(value => value !== undefined);
+  return Boolean(constraint?.trim() && section[2].includes(constraint));
 }
 
 function validateBlockingCoverage(reply, expectedJob) {
@@ -624,17 +636,20 @@ function validateBlockingCoverage(reply, expectedJob) {
     return nonBlockingTitleKeys.has(key) && !blockingTitleKeys.has(key)
       && canAccountForAdvisory(field, entry);
   });
-  const advisoryTitles = new Set();
-  for (const { entry } of [
+  const advisoryTitles = new Map();
+  for (const { field, entry } of [
     ...nonBlockingExtras,
-    ...(reply.nonBlocking || []).map(entry => ({ entry })),
+    ...(reply.nonBlocking || []).map(entry => ({ field: 'nonBlocking', entry })),
   ]) {
     const key = normalizeCoverageTitle(entry?.title);
     if (!nonBlockingTitleKeys.has(key) || blockingTitleKeys.has(key)) continue;
-    if (advisoryTitles.has(key)) {
+    // Legacy producers sometimes repeated a fix in addressed[] and nonBlocking[].
+    // Preserve those stored replies; only contradictory decisions are refused.
+    const disposition = ['addressed', 'nonBlocking'].includes(field) ? 'fixed' : field;
+    if (advisoryTitles.has(key) && advisoryTitles.get(key) !== disposition) {
       throw new Error(`Remediation reply records duplicate or conflicting advisory dispositions: ${entry.title}`);
     }
-    advisoryTitles.add(key);
+    advisoryTitles.set(key, disposition);
   }
   if (expected === 0) return;
   const blockingEntryTotal = total - nonBlockingExtras.length;

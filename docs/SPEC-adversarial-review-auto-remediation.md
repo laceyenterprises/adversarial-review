@@ -2040,8 +2040,14 @@ supports five accountability lanes:
   non-blocking section is excluded from blocking coverage when the blocking
   section has no matching title. Omit `evidence` from task-constraint
   pushback entries: that field is reserved for factual disputes, and its presence
-  disqualifies task-constraint advisory coverage. Each advisory title may have
-  only one disposition across the accountability lanes.
+  disqualifies task-constraint advisory coverage. Repeated fixed dispositions
+  within `nonBlocking[]` or across the legacy `addressed[]` lane remain readable;
+  contradictory decisions for the same advisory are rejected.
+  Final fix-all coverage additionally reads the retained worker prompt: reasoning
+  must start with `Task constraint: “<exact excerpt quote>” <explanation>`, and
+  the quoted text must occur in its delivered task-brief excerpt. Missing or
+  unreadable prompt evidence, no brief, and invented quotations cannot cover an
+  advisory. Stored reply parsing alone checks syntax, not brief provenance.
 - `blockers[]` for blocking review findings that hard-stop on required human input.
 - `operationalBlockers[]` for git/process failures that are not themselves review
   findings, such as `branch-contamination`, `stale-pr-head`,

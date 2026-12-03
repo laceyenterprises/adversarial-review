@@ -37,6 +37,18 @@ precedence over missing project scope. Repair reconciliation fixtures cover a
 failure-specific page on retirement, continued review admission after delivery
 failure, and daemon retry of an alert queued without routing.
 
+### Task-constrained final fix-all
+
+A final fix-all advisory may be fixed or covered by task-constraint pushback.
+The latter requires an exact quotation from the delivered task-brief excerpt in
+the retained worker prompt. Missing prompt evidence, no brief or an invented
+quotation leaves advisory coverage incomplete. This checks delivery and literal
+quotation; the worker still explains the semantic conflict. Native publication
+and exact-head custody remain required, including for pushback-only replies.
+Offline `test/remediation-rebase-prompt.test.mjs` fixtures verify these cases and
+the `no-proven-push` result without publication. Existing deployment observation
+steps and smoke commands remain unchanged.
+
 ### Advisory findings before inline merge
 
 In `code-pr` and `research-finding`, pending advisory-only jobs settle using

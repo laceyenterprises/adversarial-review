@@ -725,6 +725,10 @@ logged and retried on a later poll. See the
   for the closer and settle the worker receipt atomically. A final fix-all
   reply with each advisory fixed or covered by task-constraint pushback,
   together with verified native publication, uses the exact-head closer handoff and carries the source findings into validation.
+  Task-constraint coverage requires an exact quotation from the brief excerpt
+  in the retained worker prompt. A pushback-only final fix-all still needs a
+  verified published change; with nothing published it records `no-proven-push`
+  and does not qualify for this handoff.
   An exact-head operator request retains its existing priority.
 - Final Comment-only reconciliation retains the worker's original reply,
   including a `partial` outcome, pending-CI evidence and disabled re-review.
@@ -1732,8 +1736,16 @@ constraint within the repository's disclosure rules. A task-constraint
 pushback with a title that matches only a non-blocking finding is excluded
 from blocking coverage. Omit `evidence` from task-constraint pushback entries;
 it is reserved for factual disputes and disqualifies this advisory disposition.
-Each advisory title may have only one disposition across the accountability
-lanes, including reviews with no blocking findings. The canonical count failure is:
+Contradictory advisory decisions across accountability lanes are rejected,
+including reviews with no blocking findings. Repeated fixed dispositions within
+`nonBlocking[]` or across the legacy `addressed[]` lane remain readable so older
+replies retain comment-delivery and recovery evidence. Final fix-all coverage
+also reads the retained worker prompt and requires reasoning in the form
+`Task constraint: “<exact excerpt quote>” <explanation>`. The quote must occur in
+the delivered brief excerpt; missing prompt evidence or a missing brief does
+not qualify. This checks delivery and literal quotation, not the semantic claim
+that the proposed edit conflicts with the constraint.
+The canonical count failure is:
 
 ```text
 Remediation reply does not account for every blocking finding:

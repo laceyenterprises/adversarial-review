@@ -99,7 +99,7 @@ function greenCiGate() {
 
 test('local drain skips a short-role job and hands off a Gemini finding through the normal reply path', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-local-'));
-  const repo = 'example/local-mode';
+  const repo = 'laceyenterprises/agent-os';
 
   await withLocalReplyEnv(rootDir, async (repliesRoot) => {
     const short = createFollowUpJob({
@@ -152,7 +152,7 @@ test('local drain skips a short-role job and hands off a Gemini finding through 
             return {
               stdout: JSON.stringify({
                 base: { ref: 'main' },
-                head: { ref: 'remediation-head', repo: { full_name: 'laceyenterprises/agent-os' } },
+                head: { ref: 'remediation-head', repo: { full_name: repo } },
               }),
               stderr: '',
             };

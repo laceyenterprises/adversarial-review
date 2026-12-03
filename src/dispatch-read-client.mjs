@@ -427,7 +427,12 @@ export async function readWorkerObservation(selector, args = {}) {
       offset = reply.next_offset;
     }
     return truncatedObservation(rows, selector.observation, offset);
-  } catch (error) { cachedSession = null; return observationFailure(error); }
+  } catch (error) {
+    if (!(args.preserveSessionOnTimeout === true && hostObservationFailure(error).reason === 'timeout')) {
+      cachedSession = null;
+    }
+    return observationFailure(error);
+  }
 }
 export function readWorkerObservationSync(selector, args = {}) {
   try {

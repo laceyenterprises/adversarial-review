@@ -122,6 +122,7 @@ for (const outcome of ['rewrite', 'forward', 'rejected', 'storage-failed', 'unkn
         if (outcome === 'remote-unavailable') throw Object.assign(new Error('remote unavailable'), { code: 128 });
         return { stdout: outcome === 'invalid-remote' ? 'unverified remote' : 'git@github.com:example/repo.git\n' };
       }
+      if (args.at(-1) === '--show-toplevel') return { stdout: f.root };
       if (args.includes('rev-parse')) return { stdout: args.some(x => x.includes('origin/main')) ? base : newHead };
       if (args.includes('merge-base')) return { stdout: base };
       if (args.includes('diff')) return { stdout: 'feature.txt\0' };

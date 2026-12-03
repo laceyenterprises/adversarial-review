@@ -496,7 +496,7 @@ test('postGitHubReview retries transient review-post transport errors without re
             },
           },
       );
-      assert.deepEqual(result, { reviewArtifact: null });
+      assert.deepEqual(result, { reviewArtifact: null, reviewBody: 'body' });
     });
     assert.equal(reviewWriteCalls, 2);
     assert.equal(reviewListCalls, 1);

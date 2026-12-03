@@ -37,6 +37,8 @@ else console.log('[]');
       GITHUB_TOKEN: 'synthetic-runner-token', GH_TOKEN: 'synthetic-builder-token' };
     if (credential !== 'missing') env[credential] = credential.endsWith('_REFRESH_COMMAND')
       ? "printf '%s' synthetic-hammer-token" : 'synthetic-hammer-token';
+    env.HAM_ATTESTATION_SCOPE_ADMISSIONS = credential === 'HAMMER_LACEY_GH_TOKEN'
+      ? JSON.stringify([{ path: 'docs/published.md', source: 'review' }]) : '';
     const result = spawnSync(process.execPath,
       [resolve(import.meta.dirname, '../bin/hammer-pushed-attestation.mjs'), 'fixture/repo', '42', baseHead, pushedHead],
       { env, encoding: 'utf8', timeout: 30000 });
@@ -49,6 +51,9 @@ else console.log('[]');
       const requests = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse);
       assert.equal(requests.length, 3, 'viewer, existing comments and publication all use the entitled token');
       assert.ok(requests.at(-1).some(arg => arg.includes(`HAM-Pushed-Head: ${pushedHead}`)));
+      if (env.HAM_ATTESTATION_SCOPE_ADMISSIONS) {
+        assert.ok(requests.at(-1).some(arg => arg.includes('docs/published.md — cited in the final review')));
+      }
     }
   });
 }
@@ -65,6 +70,24 @@ function fixture(author = 'hammer-worker') {
   };
   return { comments, writes, args: { repo: 'example/repo', prNumber: 42, baseHead, pushedHead, api } };
 }
+
+test('remediation comments disclose each admitted path and its specific reason', async () => {
+  const scopeAdmissions = [
+    { path: 'tests/sample.test.mjs', source: 'local', check: 'Focused suite', via: 'command' },
+    { path: 'fixtures/sample.txt', source: 'ci', check: 'Required tests', via: 'failure location' },
+    { path: 'docs/sample.md', source: 'review' },
+  ];
+  for (const scopeOnly of [false, true]) {
+    const f = fixture();
+    await publishPushedHammerAttestation({ ...f.args, scopeAdmissions, scopeOnly });
+    const [{ body }] = f.comments;
+    assert.doesNotMatch(body, /tests\/sample\.test\.mjs/u);
+    assert.match(body, /fixtures\/sample\.txt — required CI check Required tests named it in its failure location/u);
+    assert.match(body, /docs\/sample\.md — cited in the final review/u);
+    assert.equal(Boolean(hammerAttestationChain(f.comments, baseHead, pushedHead)), !scopeOnly);
+    assert.equal((await publishPushedHammerAttestation({ ...f.args, scopeAdmissions, scopeOnly })).duplicate, true);
+  }
+});
 
 test('HAMATTEST-02: pushed provenance survives an unvalidated no-merge exit and all readers agree', async () => {
   const f = fixture();

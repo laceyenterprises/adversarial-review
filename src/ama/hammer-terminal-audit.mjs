@@ -57,7 +57,9 @@ export class RepairableConflictError extends Error {
 // Reasons are fixed codes, never transport output (which can contain secrets).
 // The terminal-stop progress receipt is written only when the caller declares
 // the run's final exit; helper failures the closer may still retry write none.
-export function recordHammerEarlyFailure(reason, { env = process.env, headSha, final = false, overloadEvidence, companionWait } = {}) {
+export function recordHammerEarlyFailure(reason, {
+  env = process.env, headSha, baseSha, final = false, overloadEvidence, companionWait,
+} = {}) {
   if (!/^[a-z][a-z0-9:-]*$/.test(reason || '')) throw new TypeError('invalid hammer failure reason');
   // A later controller step must not terminalize with its previous phase's
   // success. The procedure exports a step identity before non-phase commands.
@@ -166,6 +168,7 @@ export function recordHammerEarlyFailure(reason, { env = process.env, headSha, f
       ...(unregistered ? { originalReason } : {}),
       ...(companion ? { companionWait: companion } : {}),
       ...(continuation ? { continuation } : {}),
+      ...(reason === 'waiting-on-main' && /^[a-f0-9]{40}$/i.test(baseSha || '') ? { baselineFailureBase: baseSha } : {}),
       attemptPhase: 'hammer-early-exit', ...(overloadEvidence ? { overloadEvidence } : {}) },
     { headSha: identity.headSha }),
     metadata: { closureAuthority: 'ham-terminal-remediation', stopOrigin: origin },

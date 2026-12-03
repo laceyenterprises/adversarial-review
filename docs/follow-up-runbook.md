@@ -1,6 +1,6 @@
 # Follow-Up Remediation Runbook
 
-LAC-2131: local Codex launch preparation bridges broker/per-worker OAuth into
+PR #1626: local Codex launch preparation bridges broker/per-worker OAuth into
 the isolated CLI file store and requires offline ChatGPT login recognition
 before catalog retrieval or execution. An effective-auth failure follows the
 existing `oauth-preflight-failure` path; do not retry it as an unauthenticated
@@ -38,13 +38,47 @@ admission path.
 The comment identifies the final fix-all round and reports the PR-wide spend
 alongside the ordinary remediation budget.
 
-The shared remediation CI probe reports an empty external check rollup as
-`unknown`, including a rollup containing only the excluded adversarial gate.
-This prevents a just-pushed head from passing admission before checks register.
-Re-review admission returns `ci-settlement-unknown`, and a `ci-blocked` review
-cannot auto-release as green on that evidence. A repository intentionally
-running without external CI needs operator resolution of this admission hold;
-the separate no-CI merge bootstrap does not waive re-review CI admission.
+An empty external check rollup, including one containing only the excluded
+adversarial gate, cannot satisfy CI admission or turn a `ci-blocked` review
+green. For re-review and explicit review requests subject to the same CI
+preflight, the watcher labels the deferral using prior review evidence.
+An ordinary first review continues through its existing admission path.
+A repository intentionally running without external CI needs operator
+resolution of the re-review hold. The separate no-CI merge bootstrap does
+not waive it.
+
+### Missing pull request CI
+
+On Adversarial Review PRs targeting `main`, the gated reviewer preflight
+expects `npm test (Node 22)` and `npm test (Node 26)`. If both are absent from
+a readable current-head rollup, it looks up the Test workflow by exact head
+SHA. The lookup uses the existing GitHub read budget, at most one page every
+five minutes per PR and head. The watcher logs changes in evidence and
+coalesces repeated observations in a bounded in-memory cache.
+
+| Watcher reason | Evidence |
+| --- | --- |
+| `ci-pr-workflow-not-observed` | The exact-head workflow listing shows no `pull_request` run for this PR. A successful `workflow_dispatch` run, if present, is logged separately by run ID. |
+| `ci-pr-workflow-pending` | GitHub lists an active PR run. The listed run explains the wait while checks register. |
+| `ci-pr-workflow-unsuccessful` | GitHub lists a completed unsuccessful PR run. Inspect the logged run for its conclusion and annotations. |
+| `ci-pr-checks-not-reported` | The PR workflow reports success, while the two PR checks are absent from the rollup. |
+| `ci-settlement-unknown` | The rollup or workflow evidence is unavailable or inconclusive. A failed, truncated or unassociated Actions read cannot establish absence. |
+
+Use the PR checks view and the [workflow runs endpoint](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
+with `head_sha` to compare job names, events and PR association. A missing run
+is an observation at read time. GitHub can deliver events late, and the listing
+does not explain why an event failed to create a run. Pending and failed checks
+already reported on the PR follow the existing admission and remediation
+rules. Workflow observations cannot satisfy the required-check gate or trigger
+an Actions retry.
+
+The gated preflight requires a confirmed rollup head before reporting pending
+settlement or green admission; an omitted head leaves settlement unknown.
+Workflow diagnostics validate every listed PR run's association before trusting
+a matching run. Missing, empty or malformed association metadata leaves the
+observation unknown. Among associated runs for this PR, an active run takes
+priority over completed runs, including an older run re-run in place; otherwise
+the latest listed matching run supplies the diagnostic.
 
 For a final remediation with independently proven publication, a worker's
 pending-check report or read-only CI watch failure can complete the source
@@ -107,7 +141,9 @@ routes stop with a named operator and retrigger action. Body evidence accepts
 explicit bare or HTML-comment Worker-Class metadata outside fenced examples.
 See the [job contract](data-model/follow-up-jobs.md#builder-authorship-recovery).
 
-## Interrupted dispatch intents (LAC-2081)
+<a id="interrupted-dispatch-intents-lac-2081"></a>
+
+## Interrupted dispatch intents (PR #1453)
 
 CLOSERINTENT-01: a new attempt clears predecessor receipt IDs. Dispatch output
 and live-retry adoption must name the exact `AMA-PR-<number>` closer ticket;
@@ -286,7 +322,7 @@ Empty ticket or idempotency lookups therefore return unavailable with
 intent and charged retry. A missing launch in a positive snapshot also retains
 ownership. Positive receipts remain eligible for ordinary recovery. Ordinary project/repository
 grants remain a deployment prerequisite, but do not enable absence settlement.
-The LAC-2120 exact operator entitlement and selector-bound producer proof can
+The PR #1556 exact operator entitlement and selector-bound producer proof can
 qualify empty key/ticket reads; ordinary grants alone cannot. See the exact
 absence recovery contract below. There is no canonical-ledger fallback.
 
@@ -333,14 +369,14 @@ recorded `app-contract` / `app-sdk` evidence and complete grants instead.
 Dry-run preserves intent, lease and budget bytes; a companion lock file may be
 created. `preReceipt` counts report recovered, no-launch, retired, unknown and held cases.
 A source-code change does not authorize production apply. Do not run apply
-against PR 8918 under the LAC-2081 source-fix authorization.
+against PR 8918 under the PR #1453 source-fix authorization.
 Missing credentials or inaccessible rows mean unknown, not absence. Preserve
 prompt/scratch evidence while ownership remains unknown. No new configuration
 keys, launch route, retry allowance or merge/finalization gate is introduced.
 
 ## SDK cutover gate
 
-Full SDK cutover remains blocked until the airlock-owned deploy host returns
+Full SDK cutover remains blocked until the review service deploy host returns
 `cutover: READY` from the ARC-32 aggregation check, which evaluates the shipped
 ARC-25 through ARC-31 gates:
 
@@ -353,7 +389,7 @@ requires healthy hybrid routing, a zero-duplicate standalone failover drill,
 AgentRuntime branch-push remediation, durable alert delivery, branch protection,
 dispatch/no-progress SLOs, and the audited current-head re-review recovery path.
 
-This runbook covers the shipped bounded remediation loop for adversarial-review after `LAC-206`, `LAC-209`, `LAC-210`, `LAC-211`, and the 2026-05-01 automation pass.
+This runbook covers the shipped bounded remediation loop for adversarial-review after `PR #7`, `PR #9`, `PR #10`, `PR #11`, and the 2026-05-01 automation pass.
 
 Use this when a review has already been posted to GitHub and you need to inspect, reconcile, stop, requeue, or debug the follow-up remediation flow without re-reading the implementation.
 
@@ -443,13 +479,66 @@ The guarded worker publisher (`bin/remediation-publish.mjs`) retries transient
 base-fetch failures up to three attempts with 250/750 ms backoff, retaining the
 worker's credentials. It uses executable `git-safe` from `PATH` when present,
 otherwise `git`; `--push-command` overrides that selection without fallback on
-failure. A successful push clears the supplied `--failure-path` sidecar before
+failure. A managed HQ PR update requires the provisioned `git-safe` and submits
+`origin HEAD:refs/heads/<branch>` with the exact launch lease. Its deployed
+scope companion compares the SHA pinned by `git-safe` with the candidate
+already inspected by the guarded publisher for the same worktree and launch
+lease. Scope checks started by connected pre-push hooks run after `git-safe`
+has pinned the write and use their own input commits. A missing pin-capable companion,
+an incompatible launch, or a different candidate refuses the update. The
+wrapper still controls PR lifecycle, scope, credentials and connected hooks.
+Later CI repair that needs a different managed lease requires a fresh
+owner-bound launch. Report `outcome: "partial"` with an `operationalBlockers[]`
+entry titled `managed-ci-repair-needs-fresh-launch`, omitting `kind`. Name the
+failed checks and their run IDs when available in `finding`, and record the
+published SHA and any retained repair SHA in `reasoning`. Set
+`reReview.requested` to `false` and `reReview.reason` to `null`. The review
+service's recorded publication owner takes this handoff after the worker
+exits. The owner verifies the open PR and exact branch head, checks that the
+reported failures apply to that head, and verifies any retained repair. The
+owner then requests a fresh HQ PR-update launch for the same PR and branch
+with the verified head as its lease, subject to normal admission and the
+remaining round budget. If admission or the round budget prevents a launch,
+the owner retains the repair and escalates through the existing operator
+handoff. The blocker alone does not queue a launch.
+Alternate-owner managed pushes require the registered
+origin's single push receiver to match the selected scoped HTTPS route so the
+owner credential configuration applies to that receiver.
+If the wrapper reports a changed candidate or destination on a transport
+retry, the publisher reads the exact branch ref through the existing read
+route. A confirmed missing branch or third SHA is a stale lease. The candidate,
+the original lease, or inconclusive readback leaves publication unproven.
+The publication owner verifies the branch and PR head independently before recovery.
+Standalone publication continues to pass the inspected object ID.
+A successful push clears the supplied `--failure-path` sidecar before
 reporting success. Missing sidecars are harmless; other cleanup failures are
 reported rather than leaving a prior refusal silently authoritative.
 
 Before a push, the publisher compares outgoing paths with the original PR
-diff, the job's recorded finding citations, and repository-paired companions.
-Replacing a stale remote lease keeps the previous-head scope. A
+diff, path citations anywhere in the job's final review, and repository-paired
+companions. Tests or fixtures can also qualify when they are regular files on
+the PR base and a failed required CI check on the exact source or candidate
+commit named them. Earlier remediation edits can influence check output.
+The outcome comment lists these admissions with their reasons when it confirms
+the publication.
+Obvious instructions to leave a path alone cancel its review citation.
+Both modes refuse [protected CI and hook paths](configuration.md) outside the original scope.
+CI evidence uses check output and failure
+annotations, excluding whole Actions logs.
+Classic-protection HTTP 403 falls back to available ruleset contexts with a
+diagnostic. When enforcement is active, unavailable evidence produces `remediation-scope-unproven`.
+When the worker has exited and the live head still matches the publication
+lease, reconciliation can retry the same round within its transient budget.
+The worker-owned scope sidecar triggers independent daemon recomputation from
+the published changed paths, captured review and required CI. Its claimed
+admissions are never copied into the public comment. If evidence is unavailable
+or a compare file list reaches GitHub's 300-file cap, the disclosure is omitted
+without changing publication, findings or merge authority. Published-head recovery omits this optional disclosure
+because its terminal writer holds a synchronous queue lock.
+Replacing a stale remote lease keeps the previous-head scope. Observe mode
+records ordinary out-of-diff changes and retains unadmitted paths across
+rounds. An unreadable observation history produces `remediation-scope-unproven`.
+Reviewers still see valid current paths when only the history is unreadable. A
 `remediation-scope-exceeded` sidecar lists the refused paths in `followUps`.
 Reconciliation records those paths on the failed job after worker exit. The
 outcome comment includes both refused paths and deferred work from the reply's
@@ -493,10 +582,9 @@ for persisted proof and completion fields.
 
 ### Finding currency after a stopped publication
 
-The blocking-finding parser counts the compact live-pack cross-edit finding
-when the policy adds it after ordinary review cards. The reply must account
-for that finding under its exact title, including when it remains with the
-operator. A pending-CI report belongs under `operationalBlockers`.
+The blocking-finding parser still counts compact live-pack findings in historical
+review bodies. Their exact titles remain part of reply accounting. A pending-CI
+report belongs under `operationalBlockers`.
 
 For an older bare remediation that hit the CI retry cap after that specific
 reply-count refusal, closure can recover the source review as finding evidence.
@@ -521,7 +609,7 @@ that App and verified by GitHub ancestry. Each accepted commit must carry the
 same original job ID and worker class in its trailers. A missing artifact,
 publication refusal, conflicting job record, later force-push or unproven
 ancestry defeats this proof. The job and round stay stopped. Current findings,
-owner custody, live-pack approval, CI and merge eligibility are evaluated
+owner custody, CI and merge eligibility are evaluated
 separately.
 
 A bare final Comment-only follow-up can also stop with `no-progress` after
@@ -552,7 +640,7 @@ Unreadable live reviews or activity produce a scoped stopped-advisory-lineage
 diagnostic; cancellation still propagates to the caller.
 The result admits the original findings for
 current evaluation. Completion, finding dispositions, owner custody,
-live-pack approval, required CI, source preservation and merge leases still
+required CI, source preservation and merge leases still
 require their normal evidence.
 
 ## Operator decision notices (REVIEWNOTICE-01)
@@ -589,15 +677,11 @@ lookup. `remediation-job-missing` does not claim a live hammer actor in the
 no-progress lane, and the ownerless clock keeps accruing. Closer-owned live work,
 hammer wake eligibility and real operator-decision stops are unchanged.
 
-LIVEPACKREMEDIATE-01: registered operator-label findings use the existing
-`ama_closer.operator_label_required` notice and durable label receipt immediately
-on the current open reviewed head. That notice runs alongside ordinary
-remediation, without waiting for any route outcome. Intended live-pack edits
-remain in place; reviews with ordinary blocking findings keep their remediation
-owner. Advisory notes do not prevent a label-only hold when every blocking
-finding requires a waiver. Such a review parks as
-`operator-label-required:<label>` instead of waiting for a missing remediation job. A fresh review observing the waiver
-clears the finding; labels never waive independent CI or merge preflights.
+Registered operator-label findings use `ama_closer.operator_label_required` and
+its durable receipt on the current open reviewed head. The notice runs alongside
+ordinary remediation. A review whose blocking findings all require a waiver
+parks as `operator-label-required:<label>`, even when it contains advisory notes.
+Live pack findings follow the [ordinary remediation contract](RUNBOOK-ama-closure.md#live-build-pack-review).
 
 Before delivery, the watcher reads the live PR and requires it to remain open
 at the observed head, then checks again for a new launch or pending re-dispatch.
@@ -653,12 +737,12 @@ logged and retried on a later poll. See the
   review request or newer review takes priority. Closure repeats the proof
   before selecting the ordinary final hammer at the live integration head.
   [Proof and refusal cases](RUNBOOK-ama-closure.md#completed-final-remediation-followed-by-main-integration)
-- **Auto-remediation defaults to cross-model (adversarial) routing per PR's `builderTag`** (restored 2026-05-29 PM by PR #175 after PR #172's same-model attempt): `[codex]` PRs → claude-code remediates, `[claude-code]` PRs → codex remediates, `[clio-agent]` PRs → claude-code remediates (Clio dispatches codex writers, so claude-code is the opposite). Both reviewer AND remediator are adversarial-by-default. Operators can override that default with `ADVERSARIAL_REVIEW_DEFAULT_REMEDIATOR=codex|claude-code|gemini`; aliases `claude`, `claude-code-remediation`, `codex-remediation`, and `gemini-remediation` are accepted, while unknown non-empty values are configuration errors. When `builderTag` is missing or unknown (job-schema-migration field loss, hand-edited triage records), the derivation falls through to a degraded same-model fallback to `codex`; the operator can pin via `ADVERSARIAL_REVIEW_DEFAULT_REMEDIATOR` to bypass. The durable `builderTag` is still preserved on the job ledger for downstream queue/audit purposes. Codex remediation commits still use the remediation trailer class configured by the spawn path, and reconcile-time public PR comments post under the selected worker bot identity when the worker model is known; `never-spawned` reconcile paths fall back to the configured/default worker class. Historical note: LAC-358 (March 2026) previously hard-routed all remediation to codex regardless of builderTag — that override has been reverted, restored, reverted, and re-restored over the intervening months; today's default is the cross-model adversarial routing documented above.
+- **Auto-remediation defaults to cross-model (adversarial) routing per PR's `builderTag`** (restored 2026-05-29 PM by PR #175 after PR #172's same-model attempt): `[codex]` PRs → claude-code remediates, `[claude-code]` PRs → codex remediates, `[clio-agent]` PRs → claude-code remediates (Clio dispatches codex writers, so claude-code is the opposite). Both reviewer AND remediator are adversarial-by-default. Operators can override that default with `ADVERSARIAL_REVIEW_DEFAULT_REMEDIATOR=codex|claude-code|gemini`; aliases `claude`, `claude-code-remediation`, `codex-remediation`, and `gemini-remediation` are accepted, while unknown non-empty values are configuration errors. When `builderTag` is missing or unknown (job-schema-migration field loss, hand-edited triage records), the derivation falls through to a degraded same-model fallback to `codex`; the operator can pin via `ADVERSARIAL_REVIEW_DEFAULT_REMEDIATOR` to bypass. The durable `builderTag` is still preserved on the job ledger for downstream queue/audit purposes. Codex remediation commits still use the remediation trailer class configured by the spawn path, and reconcile-time public PR comments post under the selected worker bot identity when the worker model is known; `never-spawned` reconcile paths fall back to the configured/default worker class. Historical note: PR #35 (March 2026) previously hard-routed all remediation to codex regardless of builderTag — that override has been reverted, restored, reverted, and re-restored over the intervening months; today's default is the cross-model adversarial routing documented above.
 - When the routed remediator has a confirmed quota cap, the follow-up consumer checks both Claude and Codex as automatic fallback candidates and selects only a candidate with confirmed available quota. The primary route resumes after its quota recovers. Reconcile reads quota evidence from both the worker log and final-message artifact; a generic account 429 in the artifact is held as `quota-exhausted`, not accepted as a completed remediation narrative.
 - When a worker exits without a usable final-message artifact, workspace resume takes precedence. If resume is unavailable and the terminal log diagnostic shows provider capacity or overload, reconcile requeues the same round as `provider-capacity` on the shared `remediationPlan.transientRetries` budget. The pending hold starts at five minutes and follows normal exponential backoff; `retryHistory[]` records the reason. In JSONL logs, the newest provider-level failure decides the classification; later progress closes the scan, and plain-text trailers are ignored. In plain-text logs, later normal output means an earlier capacity error was recovered. The missing artifact then remains an artifact failure. An unsuccessful HQ dispatch follows HQ failure classification. Exhaustion of the transient budget after a terminal capacity diagnostic ends with `failure.code = "provider-capacity"` and structured `failure.transientRetryBudget` evidence. A worker log containing `dyld[...]: Library not loaded` means the worker CLI died in the dynamic loader: the host node lost a Homebrew dylib. It is requeued as `infra-runtime-missing-library` on the same budget and ends with that code. Run `hq doctor dylib-drift` on the host and restart the named daemons; retrying without fixing the host only spends the budget.
-- Advancing from one remediation round to another runs **automatically** via the `ai.laceyenterprises.adversarial-follow-up` LaunchAgent (long-lived, internal 120s tick loop running entirely in a single node process). On startup the daemon registers App Contract telemetry subscriptions for configured `health.worker.*` topics. In `agent-os` mode this registration is staged until an inbound App Contract topic transport feeds `session.emitTopic(...)`; until then, no production telemetry wakeup is expected and the periodic scanner remains authoritative. Registration is best-effort and bounded by `ADVERSARIAL_REVIEW_TELEMETRY_LISTENER_START_TIMEOUT_MS` (default 5000ms), so a slow broker disables only the listener for that start rather than blocking the tick loop. Once delivery is wired, delivered `health.worker.terminal.<launchRequestId>` events can wake `handleRemediationTelemetryEvent` before the next periodic tick. At boot, the daemon checks its GitHub App roles across configured organizations concurrently with startup. Unstructured invocation failures retry twice with 100/250ms backoff and the primary/standby token budget per attempt; structured failures or exhausted probes page through durable outbox deduplication by service, role, lowercase owner, code and UTC half-hour window. With `FOLLOW_UP_GH_AUTH_VIA_BROKER=true`, it resolves its `merge-agent` credential through the GitHub adapter. Each tick refreshes the service and reviewer tokens before GitHub-dependent work. If the service credential is missing, GitHub-dependent work, including stale-claim sweeps and closer worktree reaping, waits for the next refresh; local heartbeat and archive maintenance continue. Environment-token mode requires an explicitly supplied GITHUB_TOKEN. The reviewer refresh re-resolves broker-enabled `GH_CLAUDE_REVIEWER_TOKEN`, `GH_CODEX_REVIEWER_TOKEN`, and `GH_GEMINI_REVIEWER_TOKEN` values before `consume` can spawn remediation workers that snapshot `process.env` and before `retry-comments` can post directly. For worker spawn handoff, the daemon passes the remediation-specific minimum remaining lifetime `ADVERSARIAL_REMEDIATION_WORKER_TOKEN_MIN_LIFETIME_MS` (existing code default 22m), so cached broker tokens that are still long enough for a reviewer subprocess but too short for remediation handoff are rejected before `consume`. Broker failures leave any prior runtime/reviewer token in place and retry on a bounded schedule. A separate stopped-job archive sweep also runs on its own cadence within the same daemon loop. Capacity defaults to one active remediation worker; set `ADVERSARIAL_REMEDIATION_MAX_CONCURRENT_JOBS=<n>` to allow bounded parallel workers across different PRs. The daemon clamps that env knob to `8` and logs when it had to clamp, so a typo cannot fan out an unbounded number of worker spawns in one tick. The daemon still refuses to spawn a second active remediation worker for the same `repo`/`prNumber`, using a case-insensitive repo/pr exclusion key because workers mutate the existing PR branch. If a SIGTERM arrives or one pending job fails during launch preparation, the daemon stops the current drain after the in-flight iteration and keeps filling any remaining safe capacity for unrelated PRs instead of aborting the whole tick. The tick loop itself runs in-process (no `node` subprocess fork on every tick), so macOS TCC trust is granted once for the daemon's `node` binary and reused for the daemon's lifetime — eliminates the per-tick "node would like to access data from other apps" prompts that an earlier subprocess-per-tick design produced. Per-spawn TCC popups when a fresh subprocess starts (a different problem, and one that fires on **both** the watcher's first-pass reviewer subprocess and the follow-up daemon's remediation worker — see `docs/MACOS-TCC.md` for which binaries each path execs and why FDA on those binaries is a security tradeoff worth reading before granting).
+- Advancing from one remediation round to another runs **automatically** via the `ai.laceyenterprises.adversarial-follow-up` LaunchAgent (long-lived, internal 120s tick loop running entirely in a single node process). On startup the daemon registers App Contract telemetry subscriptions for configured `health.worker.*` topics. In `agent-os` mode this registration is staged until an inbound App Contract topic transport feeds `session.emitTopic(...)`; until then, no production telemetry wakeup is expected and the periodic scanner remains authoritative. Registration is best-effort and bounded by `ADVERSARIAL_REVIEW_TELEMETRY_LISTENER_START_TIMEOUT_MS` (default 5000ms), so a slow broker disables only the listener for that start rather than blocking the tick loop. Once delivery is wired, delivered `health.worker.terminal.<launchRequestId>` events can wake `handleRemediationTelemetryEvent` before the next periodic tick. At boot, the daemon checks its GitHub App roles across configured organizations concurrently with startup. Unstructured invocation failures retry twice with 100/250ms backoff and the primary/standby token budget per attempt; structured failures or exhausted probes page through durable outbox deduplication by service, role, lowercase owner, code and UTC half-hour window. With `FOLLOW_UP_GH_AUTH_VIA_BROKER=true`, it resolves its `merge-agent` credential through the GitHub adapter. Each tick refreshes the service and reviewer tokens before GitHub-dependent work. If the service credential is missing, GitHub-dependent work, including stale-claim sweeps and closer worktree reaping, waits for the next refresh; local heartbeat and archive maintenance continue. Environment-token mode requires an explicitly supplied GITHUB_TOKEN. The reviewer refresh renews broker-enabled reviewer credentials for direct comment delivery. A due refresh for a known short reviewer credential requests a forced mint for that role. If it still comes back short, renewal waits for `REVIEWER_TOKEN_FAILURE_RETRY_MS` (default 60s). The refresh log reports the role, remaining lifetime, floor, whether a forced request ran and whether the response reported a cache hit. A separate stopped-job archive sweep also runs on its own cadence within the same daemon loop. Capacity defaults to one active remediation worker; set `ADVERSARIAL_REMEDIATION_MAX_CONCURRENT_JOBS=<n>` to allow bounded parallel workers across different PRs. The daemon clamps that env knob to `8` and logs when it had to clamp, so a typo cannot fan out an unbounded number of worker spawns in one tick. The daemon still refuses to spawn a second active remediation worker for the same `repo`/`prNumber`, using a case-insensitive repo/pr exclusion key because workers mutate the existing PR branch. If a SIGTERM arrives or one pending job fails during launch preparation, the daemon stops the current drain after the in-flight iteration and keeps filling any remaining safe capacity for unrelated PRs instead of aborting the whole tick. The tick loop itself runs in-process (no `node` subprocess fork on every tick), so macOS TCC trust is granted once for the daemon's `node` binary and reused for the daemon's lifetime — eliminates the per-tick "node would like to access data from other apps" prompts that an earlier subprocess-per-tick design produced. Per-spawn TCC popups when a fresh subprocess starts (a different problem, and one that fires on **both** the watcher's first-pass reviewer subprocess and the follow-up daemon's remediation worker — see `docs/MACOS-TCC.md` for which binaries each path execs and why FDA on those binaries is a security tradeoff worth reading before granting).
 - Follow-up consumption treats unresolved `dispatching` records as same-PR
-  reservations without an age escape; see LAC-2081 above. The established
+  reservations without an age escape; see [Interrupted dispatch intents](#interrupted-dispatch-intents-pr-1453). The established
   receipted `dispatched` status/observation rules remain separate.
 - A final lease-acquisition refusal occurs before HQ admission. Its persisted intent is settled as `state: no-dispatch`, `reason: lease-held`, with the prior retry count restored; the competing holder's existing lease and any historical receipt remain unchanged. This prevents a lease refusal from creating a separate same-PR reservation that blocks remediation after the real holder settles. The refusing dispatcher does not release the competing holder’s live lease, cancel its worker, or certify a merge.
 - Pre-admission rollback and PR-probe settlement update an existing intent only. If a concurrent cleanup removed that record, they do not recreate a partial receipt; the existing remediation/PR outcome and lease settlement still apply.
@@ -669,7 +753,17 @@ logged and retried on a later poll. See the
 - WFDRIFT-01 covers workflows first added after remediation starts. An explicit workflow-scope/permission `github-auth` operational blocker is a recovery candidate rather than a blanket terminal auth failure. Native reconcile first preserves a verified Git bundle, then proves workflow paths from the actual outgoing committed history against the recorded remote-head lease (including intermediate edits reverted at the tip). It uses the existing scoped merge-agent App capability and provider/pin wiring only in the publisher environment; it disables operator/PAT fallback there and respects the workflow escalation kill switch. Unknown, malformed, empty or non-workflow path evidence, failed capability evidence and changed remote heads withhold publication. Workflow recovery publishes to one explicit broker-authenticated HTTPS destination. An already published target is recorded without claiming a new recovery push; an attempted push, including a multi-transport error, requires an actual Git update transcript and a fresh exact-target remote read to prove publication. Live PR-head preflight retries transient subprocess failures with 250/750 ms backoff. After a matching native Git update transcript, reconcile saves `operationalBlockerRecovery.retry.pendingNativePublication` before verifying the live head. Verification retries transient errors and stale head observations with the same bounded backoff. Exhausted transient/stale verification keeps the job in progress for ten minutes from the original update evidence; later ticks resume verification from identity-matched saved proof without pushing again or spawning a worker. Permanent errors or window expiry retain that proof but allow normal blocked settlement. Only a fresh exact-target read creates the full native receipt. See [the evidence contract](data-model/follow-up-jobs.md#native-workflow-publication-evidence-wfdrift-01). Only that native receipt, matched to the independent worker/trailer/patch-equivalence proof and exact-head pending/green CI, can resolve the corresponding historical workflow blocker in a recorded projection; the reply stays immutable. Foreign publication, missing proof, failed recovery, generic auth and unrelated blockers remain blocked. This does not reset a round cap, spawn a model worker, manufacture worker completion or waive final-round/CI/merge gates. See [the RCA](RCA-workflow-push-capability-drift-2026-10-09.md).
 - On the home-owner remediation path, raw git/gh commands treat GitHub authentication rejection as distinct from transient network failure. For ambient follow-up/remediation credentials, the worker forces one broker re-mint of `GITHUB_TOKEN`/`GH_TOKEN` through the GitHub adapter for `merge-agent` and the workspace repository, rebuilds the git credential-helper environment, and retries the rejected command once immediately. If no replacement ambient credential lands, the worker fails fast and reports that the work is committed locally but unpushed. If the selected push credential is configured/static (`ADVERSARIAL_REMEDIATION_PUSH_GITHUB_TOKEN`, `ADVERSARIAL_REMEDIATION_PUSH_TOKEN`, `REMEDIATION_PUSH_GITHUB_TOKEN`, or `REMEDIATION_PUSH_TOKEN`), the worker does not refresh unrelated ambient credentials or retry with the same token; rotate that selected token or update its broker-managed source, then requeue/rerun the remediation.
 - A comment-only final round can hand its worker-pushed PR head to AMA only when reconciliation recorded that the workspace `HEAD` matched a fresh PR-head lookup and its commit carried the matching `Worker-Job-Id` trailer, its reviewed head has a settled comment-only job, and the push is proven by replay: every reviewed commit is patch-equivalent in the pushed head and every other added commit carries the job's trailer, so the mandatory base rebase no longer defeats the proof (GitHub compare may report `diverged` for such a head). Later heads return to review. A withheld proof on a moved head logs its reason and records `completion.withheldPushHeadSha`. HELDHEAD-01 requests one automatic exact-head review when that head remains current and has no reviewer or closer owner. The terminal job's `completion.withheldHeadReReview` is a durable intent: a request exception or SQLite commit rollback retries its original timestamp until the row confirms the request or an exact-head reviewer. A missing terminal file or absent archive defers recovery without resetting the row. Once armed, recovery cannot reset again; a failed review pages once through the operator-blocked lane. No withheld proof grants merge authority. Because the final round always moves the head, the AMA closer (COMMENTCLOSE-01) resolves the settled verdict and blockers from the REVIEWED head's final-round job, and reconciles the live review of that reviewed head, but only when the live head is exactly a recorded push; the resolved `reviewedHeadSha` stays the reviewed head, so the published gate status and every merge predicate still see `stale-review-head`. That proof only dispatches the hammer's terminal validation of the live head; the merge still needs its exact-head `ham_terminal_remediation_validated` evidence. A human push or any other descendant resolves no verdict and fails closed. While PR-head CI on a proven final-round head is pending with no failed check, the closer holds with `commentOnlyFinalRoundAwaitingCi` and does not spend the retain-loop cap that routes to AWAIT_OPERATOR_ACTION; red CI still counts. The ancestry lookup retries transient `gh` failures with bounded backoff; exhausted or permanent failures deny the handoff for that tick. If a final-round worker reports a GitHub-auth operational blocker, reconciliation attempts commit preservation and credential recovery; a reusable workspace is requeued when recovery succeeds, without requesting another adversarial review. Job scans skip files moved between queue directories during a scan and skip malformed JSON with a warning.
-- When the follow-up daemon's broker refresh cannot prove every broker-enabled reviewer token is still safe for remediation-worker subprocess handoff, the tick continues through reconcile, heartbeat, stale-claim sweep, comment retry, and maintenance, but skips only `consume` for that tick so no worker snapshots a token below `ADVERSARIAL_REMEDIATION_WORKER_TOKEN_MIN_LIFETIME_MS`.
+- Consume checks GitHub authority for the selected job. Home-owner service reads use `merge-agent` in broker mode. A home-owner HQ launch receives worker credentials through HQ, and a local launch checks the remaining lifetime of its inherited service installation token. For an alternate owner, the job's declared reviewer role (or its recognized legacy model) selects the repository-scoped read token. An alternate-owner local launch also checks the push token selected for the harness and required GitHub permissions. These handoffs use `ADVERSARIAL_REMEDIATION_WORKER_TOKEN_MIN_LIFETIME_MS` (default 22m), a fixed threshold. If required authority or expiry cannot be proven, the job returns to pending with `remediation-owner-auth-hold` and no round charge. The drain can continue with other PRs. Outcome comments select the comment bot for the execution class and use the existing delivery retry path.
+  Local runtime admission checks lifetime before model resolution and model
+  credential preparation, then rechecks immediately before spawn. Workspace
+  preparation remains with consume. Alternate-owner publication resolves through
+  the adapter with `use_cache=False`. For a local handoff, a valid push token at
+  or below the floor triggers one forced broker renewal before workspace
+  preparation. If renewal cannot meet the floor, the job returns to pending.
+  Service refresh compares both inherited
+  GitHub token variables and reconsiders a cached schedule when the handoff floor
+  increases. Short or unknown-expiry service tokens retain the bounded failure
+  retry interval (default 60s); they never prove a safe handoff.
 - During shutdown, the parallel consume drain stops admitting new launches but waits for already in-flight preparations to settle. With `ADVERSARIAL_REMEDIATION_MAX_CONCURRENT_JOBS` above `1`, up to that cap of already-claimed jobs may finish workspace preparation and spawn before the daemon exits; reconcile remains responsible for recovering any claimed job whose worker never writes a terminal record.
 - The adversarial-watcher heartbeat path resolves in order from `ADVERSARIAL_WATCHER_HEARTBEAT_PATH`, then `HQ_ROOT/.adversarial-watcher/heartbeat.json`, then `data/watcher-heartbeat.json` under the tool root. When the stable `HQ_ROOT` heartbeat path is selected, the watcher asserts the caller UID matches the canonical owner of `HQ_ROOT` or the existing heartbeat directory before writing; cross-user callers fail the heartbeat write closed instead of creating wrong-owned liveness state under another operator's HQ root. If the canonical daemon finds an existing heartbeat file owned by another UID, it logs the degraded state, unlinks that file, rechecks ownership, and writes a fresh heartbeat so a prior rogue run cannot permanently wedge liveness.
 - Before each reviewer spawn, the watcher may probe the local routing tier (LiteLLM) at `WATCHER_ROUTING_TIER_READINESS_URL` (default `http://127.0.0.1:4000/health/readiness`) with timeout `WATCHER_ROUTING_TIER_READINESS_TIMEOUT_MS` (default `2000`). Set `WATCHER_ROUTING_TIER_READINESS_PROBE_DISABLED=1` to bypass the gate. Probe failures do not consume `review_attempts`; ordinary routing failures settle through the transient `cascade` path, while HTTP 529/backend capacity signals settle as `provider-overloaded`. The watcher retries a failed probe with short bounded backoff before deferring a PR, caches successful probes for the rest of the current poll tick, and caches failed probes only briefly so later PRs in the same tick can re-probe after a short proxy bounce. At the start of every poll, the watcher also runs a durable reviewer-pass timeout sweep. It first recovers posted review artifacts, then skips in-flight watcher sessions and process groups whose start time matches the recorded reviewer. A completed run record gets five minutes of settle grace, while dead reviewers retain a one-hour reconciliation window before requeueing. Streamed passes use `reviewer.idle_timeout_seconds` (default 600) with 1.5× plus 30 seconds of reaper grace, and a load-scaled ceiling (`reviewer.ceiling_base_seconds` default 1800) clamped last by the shared absolute `reviewer.ceiling_max_seconds` (default 10800), plus ten minutes of reaper slack. Claims, chunk/fallback compositions and process timers obey that same absolute ceiling. Model no-progress patience is independently bounded by `reviewer.no_progress_timeout_ms` (default 900000); diagnostic stderr does not renew streamed progress. Typed GitHub budget deferrals retain their reset hold and claim release. A safe timeout records `failureClass=reviewer-timeout` and `failureReason=reviewer-dead`, `reviewer-stalled`, or `reviewer-ceiling`; passes without heartbeats use `reviewer.running_pass_timeout_seconds` (default 3600) and `running-pass-timeout-legacy`. The sweep compares session or legacy start/head evidence before releasing a matching `reviewed_prs.reviewing` claim to `pending-upstream`, increments `infra_auto_recover_attempts`, and records backoff; cap exhaustion marks it `failed`. Rows completed after selection or with changed claim evidence remain intact. `npm run pipeline-health -- --json` and `--prometheus` surface active `provider-overloaded` backoffs and `quota-exhausted` holds under reviewer degradation.
@@ -760,7 +854,7 @@ To pause the daemon during an outage:
 launchctl bootout gui/$UID/ai.laceyenterprises.adversarial-follow-up
 ```
 
-To resume (the install layout deploys the plist with the `.placey` suffix dropped — see README "Install LaunchAgents" — so resume uses the deployed filename, NOT the per-user template name from `launchd/`):
+To resume, use the installed plist filename shown below. See “Install LaunchAgents” in the README for the install layout.
 
 ```bash
 launchctl bootstrap gui/$UID ~/Library/LaunchAgents/ai.laceyenterprises.adversarial-follow-up.plist
@@ -788,7 +882,7 @@ Leave `ADVERSARIAL_REVIEW_DEFAULT_REVIEWER` unset for the normal reviewer routin
 
 The opt-in local OSS shadow path is enabled per PR by applying the `run-local-review-shadow` label and setting `ADVERSARIAL_REVIEW_LOCAL_SHADOW_MODEL` to a known local model family. This path is non-gating: the hosted review is posted and the follow-up handoff is queued independently, while the local shadow artifact remains a diagnostic under `data/local-review-shadow/`. The authoritative env knobs are `ADVERSARIAL_REVIEW_LOCAL_SHADOW_MODEL`, `ADVERSARIAL_REVIEW_LOCAL_SHADOW_BASE_URL`, `ADVERSARIAL_REVIEW_LOCAL_SHADOW_TIMEOUT_MS`, and `ADVERSARIAL_REVIEW_LOCAL_SHADOW_API_KEY` (falling back to `LITELLM_API_KEY` for auth). The LiteLLM base URL must be HTTP(S) loopback (`localhost`, `127.0.0.1`, or `::1`) before the PR diff or hosted review body is sent. Retryable failures such as timeouts, transport errors, 429s, and 5xx responses write a `warn-skip` state and can be retried later; permanent local configuration, auth, non-retryable 4xx client, invalid JSON, empty-response, and non-loopback URL failures write a terminal `skipped` state with a classified reason.
 
-Leave `ADVERSARIAL_REVIEW_DEFAULT_REMEDIATOR` unset for the cross-model adversarial default (per-PR mapping: `[codex]`→claude-code, `[claude-code]`→codex, `[clio-agent]`→claude-code; missing `builderTag` falls through to codex). The shipped airlock watcher and follow-up LaunchAgent templates currently pin this knob to `claude-code`, making `claude-code` the effective fleet default until that template value is changed or explicitly overridden. Set it to `codex`, `claude-code`, or `gemini` to pin every PR's remediator globally — useful during a codex weekly-budget squeeze or when one model is temporarily unavailable. `gemini` (GMW-03) runs remediation on the native gemini CLI headless (`gemini --approval-mode yolo --skip-trust -m <best-model>`, prompt via stdin, scrubbed OAuth env), giving the fleet a third remediator when both the codex and claude lanes are capped; its commits carry the `gemini-remediation` provenance trailer. Unknown non-empty values fail closed instead of silently falling back to an expensive or unintended agent. The follow-up daemon validates this knob at startup before consuming work, and the claimed-job failure path also traps invalid values so a direct helper call cannot strand a job in `in-progress/`; because this is a global config error rather than a job-specific worker failure, the claimed job is restored to `pending/` with `lastConfigValidationFailure.code=config-validation-failure` so it can run after the env is corrected.
+Leave `ADVERSARIAL_REVIEW_DEFAULT_REMEDIATOR` unset for the cross-model adversarial default (per-PR mapping: `[codex]`→claude-code, `[claude-code]`→codex, `[clio-agent]`→claude-code; missing `builderTag` falls through to codex). The shipped watcher and follow-up LaunchAgent templates currently pin this knob to `claude-code`, making `claude-code` the effective fleet default until that template value is changed or explicitly overridden. Set it to `codex`, `claude-code`, or `gemini` to pin every PR's remediator globally — useful during a codex weekly-budget squeeze or when one model is temporarily unavailable. `gemini` (GMW-03) runs remediation on the native gemini CLI headless (`gemini --approval-mode yolo --skip-trust -m <best-model>`, prompt via stdin, scrubbed OAuth env), giving the fleet a third remediator when both the codex and claude lanes are capped; its commits carry the `gemini-remediation` provenance trailer. Unknown non-empty values fail closed instead of silently falling back to an expensive or unintended agent. The follow-up daemon validates this knob at startup before consuming work, and the claimed-job failure path also traps invalid values so a direct helper call cannot strand a job in `in-progress/`; because this is a global config error rather than a job-specific worker failure, the claimed job is restored to `pending/` with `lastConfigValidationFailure.code=config-validation-failure` so it can run after the env is corrected.
 
 Local remediation spawners select an explicit env pin, then the session-scoped worker registry default, then the packaged `src/adapters/agent-runtime/local/worker-model-seed.json` default only when the registry snapshot is unavailable. A readable registry that omits a class or supplies an invalid default fails closed; the seed cannot restore a retired class. There is no HQ mirror, other-checkout seed or code-constant fallback. Seed warnings and selection logs are rate-limited per class for 60 seconds; execution records always retain the selected model and source.
 
@@ -954,16 +1048,35 @@ the guarded publisher. See the [failure evidence contract](data-model/follow-up-
 
 For recovery, the recorded owner confirms the worker exited and checks for
 another active PR owner or an operator stop. Verify the GitHub route, the open PR's exact
-recorded lease, and the retained checkout or bundle at the full recorded commit. Run
-`bin/remediation-publish.mjs` with that job's repository, PR, base, original
-reviewed head, worker class and reviewer model. Include the job's declared
-`--reviewer-role` when recorded. An explicit unknown role requires owner
-inspection. Also pass
-`--expected-candidate <localCommit>` and `--expected-remote-sha <expectedRemoteSha>`.
-An unavailable broker leaves the handoff held. A stale head or unavailable
-source requires owner inspection before publication. The held job starts no
-worker or re-review. Verify actual publication and later follow-up completion
-independently.
+recorded lease, and the retained checkout or verified bundle at the full recorded
+commit. For a managed PR update, confirm the owner-authorized publication context
+still binds that repository, PR number, branch and exact lease. Verify the scope
+companion in the Agent OS runtime used by `git-safe` with
+`node tools/adversarial-review/bin/remediation-scope-check.mjs --publication-pin-contract`
+from that runtime's root. It must print `remediation-candidate-pin-v2`.
+The source publisher and companion ship in the same adversarial-review update.
+Agent OS must deploy that submodule revision before retained managed publication.
+
+From the authorized, clean workspace with `HEAD` equal to the retained candidate,
+invoke the deployed publisher using the original record's values:
+
+```bash
+node "$publisher" --repo "$repo" --pr "$pr" --branch "$branch" \
+  --base-branch "$base" --previous-head "$reviewed_sha" \
+  --expected-remote-sha "$lease_sha" --expected-candidate "$candidate_sha" \
+  --job-id "$job_id" --worker-class "$worker_class" --reviewer-model "$reviewer_model"
+```
+
+Append `--reviewer-role` and `--requires-workflow-push` when declared in the
+record. An unknown role, unavailable broker, missing source, conflicting
+owner or moved ref leaves recovery held. Verify both the exact source branch
+and the open PR head at the candidate. For managed completion, use the existing
+owner-authorized `hq branch-push complete --reason 'retained remediation publication'`
+path and verify the produced attestation for that SHA. Preserve the original
+retention record until publication and follow-up completion are independently
+verified. For public-hygiene workspaces, retain worker provenance in the launch
+and attestation records. A candidate that fails public hygiene or a downstream
+provenance gate requires separate owner review.
 
 ## Auth-context troubleshooting
 
@@ -1147,7 +1260,7 @@ The stale-posted-review auto-refresh path uses the same current-head semantics. 
 
 Merge-agent dispatch priority is trigger-scoped, not universal. Clean-verdict launches, `operator-approved`, and `final-pass-on-budget-exhausted` dispatch with `--priority normal`. Only a scoped `merge-agent-requested` launch uses `--priority critical`, because that label is the operator's explicit memory-pressure / stuck-branch escape hatch. Clean-verdict launches also use the merge-agent's merge-by-default convergence contract now: they run `comment_only_followups.py`, apply bounded in-PR follow-ups inline, wait only for real external CI on the pushed head, ignore the adversarial-review gate status as a blocking check, and request re-review only for genuinely major in-PR refactors. Every dispatch record under `data/follow-up-jobs/merge-agent-dispatches/` persists `trigger`, the resolved `priority`, `priorityFlagSupported`, and the dispatch-time `hqRoot` / `hqOwnerUser`; check that JSON before inferring which admission lane or account owned the worker. Merge/close cleanup uses that persisted owner for authoritative status probes after ambiguous cancel failures. If the owner is absent on a legacy record or the probe fails transiently, cleanup remains retryable and preserves the lifecycle label instead of treating another account's `not-found` response as terminal. If `priorityFlagSupported` is `false`, the watcher hit an older `hq` binary, retried without `--priority`, and the launch ran in legacy compatibility mode instead of a named lane.
 
-The critical lane is the worker-pool reserved lane controlled by `HQ_PRIORITY_LANE_CAPACITY` (default `1`). If `HQ_PRIORITY_LANE_CAPACITY=0`, the reservation is disabled and `critical` no longer bypasses `refuse_admit_memory_pressure`; expect the request to behave like ordinary high-priority work. To inspect contention, run `hq priority-lane status --root /Users/airlock/agent-os-hq` and compare the output with the recorded merge-agent dispatch JSON plus `hq dispatch status <dispatchId>` for the LRQ you are debugging.
+The critical lane is the worker-pool reserved lane controlled by `HQ_PRIORITY_LANE_CAPACITY` (default `1`). If `HQ_PRIORITY_LANE_CAPACITY=0`, the reservation is disabled and `critical` no longer bypasses `refuse_admit_memory_pressure`; expect the request to behave like ordinary high-priority work. To inspect contention, run `hq priority-lane status --root "$HQ_ROOT"` and compare the output with the recorded merge-agent dispatch JSON plus `hq dispatch status <dispatchId>` for the LRQ you are debugging.
 
 `merge-agent-skip`, `do-not-merge`, and `no-merge-hold` are unbypassable skip labels. They win over both override labels and surface as `skip-operator-skip`. `merge-agent-stuck` remains the terminal handoff marker for watcher-owned auto-retries and phantom-handoff escalation, but a scoped current-head `merge-agent-requested` label is the explicit operator recovery action for that state and can bypass `merge-agent-stuck` for one recovery dispatch. Stale or unattributed requests still fail closed as `skip-merge-agent-requested-stale`.
 
@@ -1188,11 +1301,11 @@ Credential-less calls through the helper use the separate `operator-cli`
 budget identity instead of the legacy `default` bucket. Explicit tokens retain
 their normal token or installation budget identity.
 
-LAC-2092: the Linear adapter leaves incident acceptance to the incident owner.
+PR #1473: the Linear adapter leaves incident acceptance to the incident owner.
 Live Linear labels `incident`, `sev`, or `sev0` through `sev4` (also `sev-3`
 and `sev 3`, case insensitive) identify incidents. Legacy manually filed issues
 with a leading `SEV`, `SEV3:`, `SEV-3`, `SEV 3`, or `[SEV3]` title are also protected;
-LAC-2089 had no labels. Before removing a legacy SEV title, the incident owner
+The incident ticket had no labels. Before removing a legacy SEV title, the incident owner
 should retain an incident/severity label; an unlabeled, unprefixed issue has no
 incident binding exposed to this adapter. PR titles, PR labels and review prose do not establish
 incident identity. This adapter has no existing authoritative native-incident
@@ -1551,7 +1664,7 @@ Current worker authority and expectations:
 - do not open a new PR
 - do not merge the PR
 
-Operator-triggered retriggers use a separate durable ledger under `data/operator-mutations/` by default. The storage is repo-local so the CLIs stay writable under the normal `placey` runtime account; `--audit-root-dir` can relocate that ledger when an operator intentionally wants it elsewhere. Successful mutations are idempotent by key; previously refused attempts stay in the ledger for operator history but do not block a later retry after conditions change. PR-label retriggers are keyed to the GitHub `labeled` event id, not just the current job, so a stale `retrigger-remediation` label can retry audit/label cleanup without authorizing another budget bump after a later halt.
+Operator-triggered retriggers use a separate durable ledger under `data/operator-mutations/` by default. The storage is repo-local so the CLIs stay writable under the configured runtime account; `--audit-root-dir` can relocate that ledger when an operator intentionally wants it elsewhere. Successful mutations are idempotent by key; previously refused attempts stay in the ledger for operator history but do not block a later retry after conditions change. PR-label retriggers are keyed to the GitHub `labeled` event id, not just the current job, so a stale `retrigger-remediation` label can retry audit/label cleanup without authorizing another budget bump after a later halt.
 
 `reset-pr` is also an operator mutation and reserves a `pending` receipt in `data/operator-mutations/` before moving queue files into `_operator-reset/`. A successful run rewrites that receipt with the final moved list. If a move fails after partial mutation, the same receipt is rewritten with `outcome: "partial"` and the moved entries known so far, leaving operators with a durable audit trail instead of a silent filesystem change.
 
@@ -1567,7 +1680,7 @@ The detached worker is expected to leave two important workspace artifacts plus 
 
 - final message: `.adversarial-follow-up/codex-last-message.md`
 - worker log: `.adversarial-follow-up/codex-worker.log`
-- reply JSON: `~/agent-os-hq/dispatch/remediation-replies/<storage-key>/remediation-reply.json`
+- reply JSON: `${HQ_ROOT}/dispatch/remediation-replies/<storage-key>/remediation-reply.json`
 
 The worktree's `.adversarial-follow-up/` directory is now a prompt/log sandbox only. It should not contain `remediation-reply.json` for newly spawned jobs.
 
@@ -1608,7 +1721,7 @@ titles with normalization for case, dash variants, quote variants, and
 whitespace so humans are not punished for harmless typography, while
 errors still show the original expected and supplied text.
 
-**Blocking-only invariant (LAC-893).** `addressed[]`, `pushback[]`, and
+**Blocking-only invariant (PR #178).** `addressed[]`, `pushback[]`, and
 `blockers[]` are blocking-only. The validator enforces
 `addressed.length + pushback.length + blockers.length === blocking_findings_in_review`
 (exactly once per finding) and rejects the reply as
@@ -1801,7 +1914,7 @@ eligibility; retrigger does not waive the policy or the existing round cap.
 - The watchdog reads the locally cached `reviewed_prs.pr_state` as a candidate pre-filter only. It deliberately does not make the merged/closed call — that decision is owned by the watcher's claim guard, which derives it authoritative-live before spawning. A locally stale `open` row therefore costs at most the per-`(repo, pr, head)` cap in watcher wakes and never mutates the review row.
 - The follow-up job buckets are listed once per `diagnose-stuck-rereview` invocation and indexed by the exact candidate `(repo, pr)` filename prefixes, not re-scanned per candidate row. `main()` is synchronous and runs inside the daemon tick, so the directory cost must stay independent of candidate count; the `completed` bucket grows monotonically.
 - To disarm the daemon's `stuck-rereview-apply` tick step during an incident, set `ADVERSARIAL_STUCK_REREVIEW_APPLY_ENABLED=0` (also accepts `false`/`no`/`off`) in the follow-up daemon's environment and bounce the daemon. The tick then logs `stuck-rereview-apply skipped disarmed via ...` and takes no watchdog action; unset or empty keeps it armed, and the read-only `diagnose-stuck-rereview` diagnostic is unaffected either way.
-- Both commands default their durable mutation ledger to `data/operator-mutations/` under the tool root, not `HQ_ROOT/dispatch/`, so they remain writable from the documented `placey` LaunchAgent topology.
+- Both commands default their durable mutation ledger to `data/operator-mutations/` under the tool root, not `HQ_ROOT/dispatch/`, so they remain writable from the deployed LaunchAgent account.
 - Both commands derive a default idempotency key from `(verb, repo, pr, reason)`. A previously successful key replays as a no-op success; a previously refused key is re-evaluated so operators can retry after state changes without minting a new key.
 
 Fresh transient reviewer failures (`cascade`, PR-local `oauth-broken`, `provider-overloaded`, `reviewer-timeout`, `launchctl-bootstrap`, and `daemon-bounce`) settle directly to `review_status='pending-upstream'`, increment `infra_auto_recover_attempts` immediately, and wait for reviewer-lane/routing-tier recovery rather than first becoming `failed`. This is the documented path for those classes; they intentionally bypass the `failed` SQL compare-and-swap claim. Repeated `oauth-broken` failures across distinct PRs also open a model-scoped outage file under `data/reviewer-credential-outages/`; the watcher preflight holds further spawns for that model until the file's `nextProbeAt`, then records a fresh probe reservation and lets one normal reviewer attempt through as a recovery probe. The first two failed recovery probes record outage-transient evidence without charging `infra_auto_recover_attempts`; the third ends the model hold and resumes per-PR charging without resetting earlier attempts. Success clears the outage and re-arms only open, lease-free `pending` / `pending-upstream` rows parked with the outage-transient marker, including rows whose reviewer route changed; in-flight `reviewing` rows and terminal `failed` evidence are left unchanged.
@@ -1809,6 +1922,23 @@ Fresh transient reviewer failures (`cascade`, PR-local `oauth-broken`, `provider
 For `review_status='failed'`, the watcher may auto-retry only when the row matches the bounded infrastructure-recovery classifier for legacy or explicitly terminal failed evidence. The row must be rediscovered as a current open PR in an active repo, watcher drain must be inactive, active follow-up/backoff/merge-agent handoff gates must allow the spawn, memory admission must pass, routing-tier readiness must be healthy, and the dedicated infrastructure SQL compare-and-swap must promote the row to `reviewing`. The prior `failed_at` and `failure_message` remain intact until that claim succeeds. Infrastructure-class failed rows (`cascade`, `provider-overloaded`, `reviewer-timeout`, `launchctl-bootstrap`, reviewer-spawn `oauth-broken` including untagged GitHub credential-rejection messages such as `gh: Bad credentials (HTTP 401)`, `quota-exhausted`, and `reviewer-command-failed` rows carrying the explicit tag or legacy `[unknown] Command failed` evidence) use that dedicated claim to atomically increment `infra_auto_recover_attempts` only if the row is still the same infrastructure class. The same dedicated claim also accepts lease-released `pending` rows that still carry the exact `failed_at` and `reviewer_head_sha` evidence the watcher just classified, so infra retries consume the infra budget instead of falling through to the generic pending claim. Once that counter reaches the cap, failed rows remain `failed` for operator inspection, while lease-released pending rows are finalized to `failed` without incrementing attempts so they stop polling as pending work while preserving the evidence. `quota-exhausted` is special: before any recovery claim, the watcher holds the row until `quota_reset_at_utc`, a parsed reset from `failure_message`, or the fixed fallback window has cleared, and that hold does not consume `infra_auto_recover_attempts`. Before retrying `reviewer-command-failed`, the watcher uses the persisted reviewer session/start evidence to query GitHub for a matching reviewer-bot review; an already-posted review is reconciled by marking the row `posted`, while missing evidence or a failed review probe leaves the row `failed` rather than risking a duplicate review. The counter resets after a successful posted review or an intentional re-review re-arm. `forbidden-fallback`, unknown/non-infrastructure failures, inactive repos, PRs missing from GitHub discovery, closed or merged PRs, and rows skipped during watcher drain are not silently reset.
 
 For `review_status='failed-orphan'`, inspect the GitHub PR first if the bounded auto-reclaim pass does not clear it. Auto-reclaim may reset the row only after the stored reviewer lease expires, the infrastructure recovery cap has room, no late reviewer post is found, and the local process evidence proves the original reviewer is gone: the reviewer PGID no longer exists, or the PGID exists but its command line does not contain the stored `reviewer_session_uuid` and is therefore a recycled process group. If a late reviewer post is found during auto-reclaim, or if reviewer reattach finds a matching posted review on the current head while the matching reviewer PGID is still alive, the watcher sends `SIGKILL` to the confirmed matching process group before marking the row `posted`, so the same failed-orphan row does not burn GitHub API quota on every tick and cannot immediately become a duplicate-review spawn window. For the live-PGID posted-review case, the watcher performs the bounded cleanup recheck after the kill attempt and writes `data/reviewer-cleanup-findings/<session>.json` only if the confirmed matching process group remains alive, logging `reviewer_posted_process_group_cleanup_finding` as the cleanup signal and rechecking the finding on later ticks until the process exits or the PGID no longer matches the original reviewer session. Rows that already became sticky before this reconciliation existed can be backfilled with `npm run reconcile-posted-orphans -- --apply --limit <n>`; the command scans open `failed-orphan` rows, accepts matching reviewer-bot reviews on the stored head, uses `last_attempted_at` when the reviewer start timestamp is missing or corrupt, refuses rows where neither timestamp is parseable instead of omitting the lower time bound, links a previously unlinked reviewer pass artifact, and queues recovered follow-up work only for that newly linked artifact when no same-revision follow-up job already exists. If no orphaned reviewer post landed, run `npm run retrigger-review -- --repo <slug> --pr <n> --reason "<verified reason>"`; that is the supported manual clear path and lets the next watcher tick publish the next non-failure `agent-os/adversarial-gate` state. Do not hand-edit `data/reviews.db` or the local gate-record file to clear it. During reviewer reattach, transient GitHub head/review probe failures such as timeouts, rate limits, and 5xx responses leave the row in `reviewing` for the next watcher tick instead of creating a sticky `failed-orphan`; non-transient probe failures still fail closed because safe recovery cannot be proven. When null-PGID recovery has no historical reviewer start timestamp, the GitHub review lookup omits the lower time bound rather than using the current time, so operators should not assume a recovered review had to be newer than the watcher restart.
+
+On watcher startup, reattachment awaits the watcher GitHub App token refresh
+before checking current PR heads. The refresh registers the watcher's
+`merge-agent` role so reads for another organization can request an installation
+token scoped to the PR's repository.
+The first refresh is not suppressed by a shell-seeded token: its schedule is
+process-local and its default repository comes from watcher configuration.
+If broker mode is enabled and startup still lacks service-token role provenance,
+cross-organization claims remain `reviewing` with their attempts and leases
+intact; same-organization reconciliation continues with the held token.
+Returned refresh failures and unexpected exceptions do not abort startup.
+The existing token-refresh retry cadence (60 seconds by default) and later
+watcher ticks own recovery; startup does not add a broker retry loop. Periodic
+reattachment also defers cross-organization probes throughout broker backoff.
+Rows already confirmed merged remain eligible for periodic cleanup.
+Once provenance exists, repository-scoped authorization refusals retain the
+existing fail-closed recovery behavior.
 
 ### 4. Reconcile detached completion
 
@@ -2146,14 +2276,14 @@ HQ_ROOT/adversarial-review/follow-up-workspaces/<jobId>/
 HQ_ROOT/adversarial-review/follow-up-workspaces/<jobId>/.adversarial-follow-up/prompt.md
 HQ_ROOT/adversarial-review/follow-up-workspaces/<jobId>/.adversarial-follow-up/codex-last-message.md
 HQ_ROOT/adversarial-review/follow-up-workspaces/<jobId>/.adversarial-follow-up/codex-worker.log
-~/agent-os-hq/dispatch/remediation-replies/<storage-key>/remediation-reply.json
+${HQ_ROOT}/dispatch/remediation-replies/<storage-key>/remediation-reply.json
 ```
 
 What each tells you:
 
 - `prompt.md`: exact worker contract and trusted metadata passed to the worker
 - `codex-last-message.md`: worker’s final narrative summary, used as the completion artifact
-- `~/agent-os-hq/dispatch/remediation-replies/<storage-key>/remediation-reply.json`: machine-readable outcome and re-review intent
+- `${HQ_ROOT}/dispatch/remediation-replies/<storage-key>/remediation-reply.json`: machine-readable outcome and re-review intent
 - `codex-worker.log`: launch/runtime stderr/stdout trail
 
 ### In SQLite
@@ -2230,15 +2360,15 @@ Common reasons:
 
 The HQ directory name is the persisted reply storage key: `<launchRequestId>` when the job carries one, otherwise `<jobId>`.
 
-If a rereview didn’t happen, first inspect:
+If a rereview didn’t happen, set `storage_key` to that key and inspect the reply.
 
 ```bash
-jq '.' ~/agent-os-hq/dispatch/remediation-replies/<storage-key>/remediation-reply.json
+jq '.' "$HQ_ROOT/dispatch/remediation-replies/$storage_key/remediation-reply.json"
 ```
 
 The most common root cause is simply that `reReview.requested` was absent or false.
 
-During the one-week cutover window after LAC-373, reconcile also falls back once to the legacy worktree path `.adversarial-follow-up/remediation-reply.json` for in-flight jobs that started before deploy, and logs a deprecation warning when that fallback fires.
+During the one-week cutover window after PR #31, reconcile also falls back once to the legacy worktree path `.adversarial-follow-up/remediation-reply.json` for in-flight jobs that started before deploy, and logs a deprecation warning when that fallback fires.
 
 ### 2. Reconcile is not automatic
 
@@ -2335,19 +2465,19 @@ Both paths converge on the same TCC subjects, but their CLI resolution is **diff
 
 ### 10. Manually editing a queued job file — do it AS THE DAEMON OWNER, never as another user
 
-When you hand-edit a job under `data/follow-up-jobs/{pending,in-progress}/` to rescue a stranded item (e.g. clearing a stale `remediationPlan.retryAfter` quota hold so a requeued job re-dispatches), **the edit must leave the file owned by, and readable by, the user the follow-up daemon runs as** (here: `airlock`, `airlock:staff` mode `0640`/`0644`).
+When you hand-edit a job under `data/follow-up-jobs/{pending,in-progress}/` to rescue a stranded item (e.g. clearing a stale `remediationPlan.retryAfter` quota hold so a requeued job re-dispatches), **keep the file owned by and readable by the follow-up daemon user**. Check the owner, group and mode on a neighboring job before editing.
 
-The footgun: a "safe" atomic write performed as the *wrong* user silently re-owns the file. `python3` `tempfile.mkstemp()` + `os.replace()` run under `sudo -u placey` creates a **`placey:placey` mode `0600`** temp file and renames it over the original — so the airlock daemon can no longer open it.
+An atomic write performed as another user can change ownership. Python's `tempfile.mkstemp()` creates a `0600` file owned by the editing user. When `os.replace()` renames it over the job, the daemon loses read access.
 
 Blast radius is the **entire queue**, not just the edited job: `consumeFollowUpJobsUntilCapacity` reads pending jobs in a single pass, and one unreadable file makes the whole `consume` step **throw and abort every tick** (`consume: threw: EACCES: permission denied, open '.../pending/<job>.json'` in `~/Library/Logs/adversarial-follow-up.log`). No remediation worker spawns for *any* PR until the bad file is fixed. On 2026-06-22 a single such file stalled the queue for ~45 min — see `docs/POSTMORTEM-followup-consume-eaccess-self-inflicted-stall-2026-06-22.md`.
 
 Safe manual-rescue procedure:
 
-1. Edit as the daemon owner: `sudo -A -H -u airlock python3 - <<'PY' ...` (or any in-place edit that does not change ownership). The `-H` matters for any subcommand that reads `$HOME`.
-2. After the edit, **verify ownership + mode against a sibling**: `ls -la data/follow-up-jobs/pending/` — the rescued file must match its neighbors (`airlock:staff`, group-readable), not show `placey`/`0600`.
+1. Set `DAEMON_USER` to the deployed daemon user and edit under that account using `sudo -A -H -u "$DAEMON_USER"`. The `-H` matters for any subcommand that reads `$HOME`.
+2. Run `ls -la data/follow-up-jobs/pending/` and verify that the rescued file's owner, group and mode match its neighbors.
 3. Confirm the daemon recovered: the next `consume:` line in `~/Library/Logs/adversarial-follow-up.log` should read `consume: ok` (not `consume: threw: EACCES`).
 
-If you already clobbered ownership, repair it: `sudo -A chown airlock:staff <file> && sudo -A chmod 640 <file>` (chowning across users needs root, hence `sudo` not `sudo -u`). The daemon self-heals on the next tick — no bounce required.
+If ownership changed, set `DAEMON_GROUP` from a neighboring file and restore it with `sudo -A chown "$DAEMON_USER:$DAEMON_GROUP" <file>`. Restore the neighboring mode with `sudo -A chmod`. The daemon recovers on the next tick.
 
 > Hardening gap (owed): `consume` should quarantine-and-skip an individual unreadable/corrupt job instead of throwing and aborting the whole pass, so one bad file degrades to a single dropped job rather than a full-queue stall. Tracked as a follow-up fix.
 
@@ -2358,7 +2488,7 @@ If you already clobbered ownership, repair it: `sudo -A chown airlock:staff <fil
 ### A. “A remediation worker finished. Why didn’t we get another review?”
 
 1. run `npm run follow-up:reconcile`
-2. inspect `~/agent-os-hq/dispatch/remediation-replies/<storage-key>/remediation-reply.json`
+2. inspect `${HQ_ROOT}/dispatch/remediation-replies/<storage-key>/remediation-reply.json`
 3. verify `reReview.requested = true`
 4. inspect `data/reviews.db` row for the PR
 5. confirm the PR is still `pr_state='open'`
@@ -2537,7 +2667,7 @@ keeps the source record and its publication evidence. Concurrent
 admission that finds the same job reclassified in place as `max-rounds-reached`
 reports budget exhaustion at that proven head and retains operator escalation.
 
-## Exact operator absence evidence (LAC-2120)
+## Exact operator absence evidence (PR #1556)
 
 See [the recovery contract](dispatch-absence-recovery.md) for the exact expiring producer
 entitlement, selector-bound proof and native audited settlement composition.
@@ -2593,7 +2723,7 @@ no live push, PR rescue, worker-slot change or service action.
 Pending-owner offline fixtures must supply both PID liveness and raw process
 start evidence consistent with their clock. Keep PID-reuse rejection and
 unreadable-evidence custody in the regression cases; see the
-[LEASECIPROOF-01 qualification record](postmortems/LAC-2145-pending-owner-proof-qualification.md).
+[LEASECIPROOF-01 qualification record](https://github.com/laceyenterprises/adversarial-review/pull/1690/files).
 
 Scoped project/repository selectors use the existing paired grant and require
 canonical absence before retiring dead submissions. Asynchronous lease
@@ -2617,7 +2747,7 @@ offline fixture is not evidence that historical findings are resolved.
 
 1. The runtime owner selects one batch from the read-only `pipeline-health`
    `nonBlockingBacklog.batchErrors` report and records batch ID, repository,
-   area, finding/note IDs, original preparation LRQ and error on LAC-2143.
+   area, finding/note IDs, original preparation LRQ and error on PR #1689.
    Record the deployed source SHA and loaded process/build identity through the
    normal deployment owner. Do not restart the service for this investigation.
 2. Preserve a read-only evidence copy and hashes of that batch's original
@@ -2696,8 +2826,8 @@ A published `CONFLICTING`/`DIRTY` head enters bounded native repair before
 waiting for absent PR checks. Initial verify-head and the pre-predicate CI wait
 share the existing fenced rebase path; exit 21 releases the lane and directs
 Appendix D. Reacquisition repeats cancellation, hold and immutable-head checks.
-UNKNOWN alone observes; nonconflicting main movement retains LAC-2097 behavior.
+UNKNOWN alone observes; nonconflicting main movement retains PR #1562 behavior.
 Repair preserves reviewed source and current-main semantics, stops on publication
 failure, and requires new-head checks and normal merge authority. Existing native
 owners retain custody. See [the governing state contract](STATE-MACHINE.md#conflictbeforeci-01--positive-conflict-precedes-absent-ci)
-and [RCA/activation boundary](postmortems/LAC-2148-conflict-before-ci.md).
+and [RCA/activation boundary](https://github.com/laceyenterprises/adversarial-review/pull/1693/files).

@@ -8,6 +8,7 @@ import {
 } from './adapters/reviewer-runtime/cli-direct/classification.mjs';
 import { QUOTA_EXHAUSTED_FAILURE_CLASS } from './quota-exhaustion.mjs';
 import { INFRA_RUNTIME_MISSING_LIBRARY_FAILURE_CLASS } from './runtime-missing-library.mjs';
+import { PUBLIC_HYGIENE_HOLD_FAILURE_CLASS } from './reviewer-outcomes.mjs';
 
 // The classifier's complete bounded-retry vocabulary. Consumers and invariant
 // tests enumerate this list; SQL claims only fence the classified snapshot.
@@ -69,6 +70,7 @@ function storedRowFailureSignal(reviewRow) {
 function reviewerFailureClassFromStoredRow(reviewRow) {
   const rawMessage = storedRowFailureSignal(reviewRow);
   const message = rawMessage.toLowerCase();
+  if (message.startsWith(`[${PUBLIC_HYGIENE_HOLD_FAILURE_CLASS}]`)) return PUBLIC_HYGIENE_HOLD_FAILURE_CLASS;
   if (message.startsWith('[cancelled]')) return 'cancelled';
   if (message.includes('review cli resolution unavailable for ')) return 'cli-resolution-transient';
   if (message.includes('[reviewer-configuration-error]')) return 'reviewer-configuration-error';
@@ -196,7 +198,7 @@ function infraRecoverableFailureClass(reviewRow) {
   }
   const reviewCreateClass = classifyGitHubReviewCreateFailure(reviewRow?.failure_message);
   if (reviewCreateClass) return reviewCreateClass.recoverable ? reviewCreateClass.failureClass : null;
-  // LAC-1359: a reviewer that exited non-zero WITHOUT posting a verdict
+  // A reviewer that exited non-zero WITHOUT posting a verdict
   // (`[unknown] Command failed with code N`, with stdout showing it had already
   // begun the review) is an infrastructure crash, not a review outcome — the
   // reviewer process died mid-run for a non-categorized reason (transient host

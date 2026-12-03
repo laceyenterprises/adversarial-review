@@ -1,7 +1,7 @@
 // Child of smv-smoke: only synthetic records and file-protocol Git are permitted.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os, { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import net from 'node:net';
@@ -71,6 +71,19 @@ const tick = (overrides = {}) => watcherTick({ ...identity(), evidence: { headSh
   row: { review_status: 'posted', reviewer_head_sha: headSha, reviewer: 'gemini', review_body: cleanBody },
   runMerge: async expected => { assert.equal(expected, headSha); git('checkout', '-q', 'main'); git('merge', '--ff-only', expected); git('push', '-q', 'origin', 'main'); }, ...overrides });
 const scenario = process.argv[2];
+if (scenario === 'handoff') {
+  // This smoke promises strict advisory handoff. Isolate its domain policy
+  // from the production code-pr default without changing the shared symlink.
+  const domains = join(rootDir, 'domains');
+  const isolatedDomains = join(rootDir, 'strict-domains');
+  cpSync(domains, isolatedDomains, { recursive: true, dereference: true });
+  unlinkSync(domains);
+  renameSync(isolatedDomains, domains);
+  const domainPath = join(domains, 'code-pr.json');
+  const domain = JSON.parse(readFileSync(domainPath, 'utf8'));
+  domain.mergeAuthority.strictNonBlockingRemediation = true;
+  writeFileSync(domainPath, JSON.stringify(domain));
+}
 let evidence = {};
 if (scenario === 'clean') {
   // LRQSTATUS-01: scheduling terminality does not release a parked PR owner.
@@ -191,7 +204,7 @@ if (scenario === 'clean') {
   const atLeaseSecond = seconds => new Date(Date.now() + seconds * 1000).toISOString();
   const leaseArgs = { rootDir: join(rootDir, 'leasefair'), repo, base: 'main', now: atLeaseSecond(0),
     holderPid: process.pid, holderHost: 'synthetic-host', pidAliveFn: () => true };
-  // LAC-2098: a dead acquiring child cannot inherit its live parent's lifetime.
+  // A dead acquiring child cannot inherit its live parent's lifetime.
   const cliLane = { ...leaseArgs, rootDir: join(rootDir, 'abandoned-cli') };
   const deadPid = process.pid + 1; // Synthetic probe below; never inspect/kill it.
   upsertMergeLeaseWaiter({ ...cliLane, pr: 10, head: 'canceled',
@@ -1347,11 +1360,11 @@ if (scenario === 'clean') {
     execFileImpl: refuse, deliverAlertImpl: refuse, log: quiet });
   assert.equal(incompleteAdmission.reason, 'ci-regression-requeued');
   const labelJob = buildFollowUpJob({ repo, prNumber: 43, branch: 'synthetic', reviewerModel: 'codex', revisionRef: base,
-    reviewBody: '## Blocking issues\n- **Guarded change**\n  - **File:** fixture.md\n  - **Problem:** operator-label-required:live-pack-edit-approved\n\n## Verdict\nRequest changes\n' });
+    reviewBody: '## Blocking issues\n- **Guarded change**\n  - **File:** fixture.md\n  - **Problem:** operator-label-required:allow-submodule-pointer-bump\n\n## Verdict\nRequest changes\n' });
   labelJob.status = 'stopped';
   labelJob.remediationPlan.currentRound = 1;
   labelJob.remediationPlan.maxRounds = 3;
-  labelJob.remediationPlan.stop = { code: 'operator-label-required:live-pack-edit-approved' };
+  labelJob.remediationPlan.stop = { code: 'operator-label-required:allow-submodule-pointer-bump' };
   const labelPath = join(rootDir, 'data/follow-up-jobs/stopped', `${labelJob.jobId}.json`);
   writeFollowUpJob(labelPath, labelJob);
   let labelPages = 0;
@@ -1360,10 +1373,10 @@ if (scenario === 'clean') {
     deliverAlertImpl: async () => { labelPages++; }, readOperatorLabelImpl: () => null };
   const absentLabel = await guardRereviewCiBeforeReviewer(labelAdmissionArgs);
   assert.equal(absentLabel.needsOperator, true);
-  assert.match(absentLabel.closureBlocker, /operator-label-required:live-pack-edit-approved/);
+  assert.match(absentLabel.closureBlocker, /operator-label-required:allow-submodule-pointer-bump/);
   assert.equal(labelPages, 1);
   const satisfiedLabel = await guardRereviewCiBeforeReviewer({ ...labelAdmissionArgs,
-    readOperatorLabelImpl: () => ({ repo, prNumber: 43, label: 'live-pack-edit-approved', eventId: 'synthetic-label',
+    readOperatorLabelImpl: () => ({ repo, prNumber: 43, label: 'allow-submodule-pointer-bump', eventId: 'synthetic-label',
       actor: 'synthetic-operator', appliedAt: '2026-01-01', observedAt: '2026-01-01', headSha }) });
   assert.equal(satisfiedLabel.reason, 'ci-regression-requeued');
   assert.equal(satisfiedLabel.job.revisionRef, headSha);
@@ -1802,13 +1815,13 @@ if (scenario === 'clean') {
   const result = await consumeNextFollowUpJob(drain);
   assert.equal(result.reason, 'max-rounds-reached'); assert.equal(result.job.status, 'stopped');
   createFollowUpJob({ branch: 'fixture/remediation', ...identity(), prNumber: prNumber + 1, revisionRef: headSha, reviewerModel: 'gemini',
-    reviewBody: '## Blocking issues\n- **[live_pack_cross_edit] Live pack** — operator waiver needed.\n## Verdict\nRequest changes' });
+    reviewBody: '## Blocking issues\n- **[submodule-pointer-gate]** — operator waiver needed.\n## Verdict\nRequest changes' });
   let holdPages = 0, holdComments = 0;
   const held = await consumeNextFollowUpJob({ ...drain,
     resolvePRLifecycleImpl: async () => ({ prState: 'open', headSha, source: 'live' }),
     deliverAlertImpl: async () => { holdPages++; },
     postCommentImpl: async () => { holdComments++; return { posted: true }; } });
-  assert.equal(held.reason, 'operator-label-required:live-pack-edit-approved');
+  assert.equal(held.reason, 'operator-label-required:allow-submodule-pointer-bump');
   assert.equal(held.job.status, 'stopped'); assert.equal(held.job.remediationWorker.state, 'never-spawned');
   assert.equal(holdPages, 1); assert.equal(holdComments, 1);
   await tick({ runMerge: async () => { throw new Error('GH013: Repository rule violations: commits must have verified signatures'); } });

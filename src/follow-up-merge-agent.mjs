@@ -770,7 +770,7 @@ function _probeDispatchStatusViaHq({ hqPath, lrq, asOwner = null, execFileImpl, 
   // value as a plain object, not a promise). spawnSync is the right
   // tool — execFileImpl from the outer scope is async.
   // --as-owner: `hq dispatch status` scopes to the calling OS user, but the
-  // merge-agent dispatch is owned by the HQ-root owner (e.g. airlock) while the
+  // merge-agent dispatch is owned by the HQ-root owner while the
   // watcher runs as a different account — without it the probe is blind to its
   // own worker. It's a read; HQ filesystem perms already gate cross-account.
   const args = asOwner
@@ -824,8 +824,8 @@ async function probeDispatchStatusViaHq({
 } = {}) {
   if (!hqPath || !_isValidLrqId(lrq)) return null;
   // --as-owner makes the watcher's cross-account dispatch status visible (see
-  // _probeDispatchStatusViaHq). Without it the placey watcher gets "no dispatch
-  // with id" for its airlock-owned merge-agent and can never see `failed`.
+  // _probeDispatchStatusViaHq). Without it a watcher running under a separate
+  // account misses the dispatch and cannot observe its terminal status.
   const args = asOwner
     ? ['dispatch', 'status', lrq, '--json', '--as-owner', asOwner]
     : ['dispatch', 'status', lrq, '--json'];
@@ -1023,7 +1023,6 @@ function describeStaleDispatch(recordedDispatch, {
 // PR #719 hit exactly this: 33-minute admit delay due to memory pressure,
 // no stuck-alert ever logged, operator only discovered it via manual
 // review of `data/follow-up-jobs/merge-agent-dispatches/`. CLAUDE.md
-// memory `LAC-648` covers the related rate-limit cascade.
 //
 // This scan classifies only PRs still active in the merge-agent
 // lifecycle: ones whose current GitHub snapshot still carries the
@@ -2157,7 +2156,7 @@ async function dispatchMergeAgentForPRWithinRepositoryCycle({
   // came back failed doesn't sit forever behind `skip-already-dispatched`. The
   // probe passes --as-owner so the cross-account (HQ-root-owned) status is
   // visible; without it the watcher only ever sees "no dispatch with id" for its
-  // own airlock-owned worker. Recovery-first + bounded so this can never become
+  // own worker under the HQ account. Bounded recovery keeps this from becoming
   // an unbounded re-dispatch loop (cf. the 2026-05-24 reap storm).
   const recordedDispatchStatus = recordedDispatch?.launchRequestId
     ? await probeDispatchStatusViaHq({

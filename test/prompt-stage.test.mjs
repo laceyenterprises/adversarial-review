@@ -12,8 +12,11 @@ import {
   pickRemediatorStage,
 } from '../src/kernel/prompt-stage.mjs';
 import { buildReviewerPromptPrefix } from '../src/reviewer.mjs';
+import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
+import { splitHammerPrompt } from '../src/hammer-procedure.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const declarationScope = /An existing `state-machines\.json` may be refreshed when its base names an in-scope producer still changed in the PR\.\nThe publisher can also admit the existing paired index at `docs\/architecture\/STATE-MACHINES\.md`\./u;
 
 function readPrompt(...parts) {
   const prompt = readFileSync(join(ROOT, 'prompts', ...parts), 'utf8').trim();
@@ -199,7 +202,42 @@ test('remediator invalid or partial context falls back to first instead of silen
 
 test('Hammer declares remediation file scope before its operating steps', () => {
   const prompt = readFileSync(join(ROOT, 'templates', 'hammer-prompt.md'), 'utf8');
-  assert.match(prompt, /^## Remediation file scope\n\nChange only paths in the original base-to-head PR diff[^#]+\n## Operating core/mu);
+  assert.match(prompt, /^## Remediation file scope\n\nPrefer paths in the original base-to-head PR diff[\s\S]+?\n## Operating core/mu);
+  assert.match(prompt, /In observe mode, change other ordinary repair paths when needed/u);
+  assert.match(prompt, /When scope enforcement is active, keep changes within the allowed scope/u);
+  assert.match(prompt, /List any additional changes or proposed out-of-scope fixes under \*\*Follow-ups\*\* with a one-line reason/u);
+  assert.match(prompt, /Workflow and CI gate changes remain operator-only/u);
+  assert.match(prompt, /If publication refuses with `remediation-scope-exceeded`, keep the local commit and list every refused path and proposed fix under \*\*Follow-ups\*\*/u);
+  assert.doesNotMatch(prompt, /scope-mode|remediation-scope-check\.mjs/u);
+  const rendered = splitHammerPrompt(prompt).prompt;
+  const scopeSection = rendered.match(/^## Remediation file scope\n[^#]*/mu)?.[0];
+  assert.match(scopeSection, new RegExp(`^## Remediation file scope\\n\\nPrefer paths[^\\n]*\\n${declarationScope.source}`, 'u'));
+});
+
+test('remediation prompt explains when a declaration can be refreshed', () => {
+  const job = {
+    jobId: 'fixture-job', repo: 'fixture-owner/fixture-repo', prNumber: 1,
+    baseBranch: 'main', reviewerModel: 'fixture', reviewBody: '## Verdict\nRequest changes',
+  };
+  for (const template of [undefined, 'Custom remediation instructions.', `## Remediation file scope
+
+Change only reviewed files.
+List follow-ups separately.
+
+Other custom instructions.`]) {
+    const prompt = buildRemediationPrompt(job, {
+      template,
+      remediationReplyPath: '/tmp/fixture/dispatch/remediation-replies/fixture-launch/remediation-reply.json',
+      hqRoot: '/tmp/fixture',
+      launchRequestId: 'fixture-launch',
+    });
+    assert.equal([...prompt.matchAll(/^## Remediation file scope$/gmu)].length, 1);
+    const scopeSection = prompt.match(/^## Remediation file scope\n[^#]*/mu)?.[0];
+    assert.match(scopeSection, new RegExp(`^## Remediation file scope\\n+(?:Prefer (?:files|paths)|Change only)[^\\n]*(?:\\n[^\\n]+)*\\n\\n${declarationScope.source}`, 'u'));
+    if (template?.startsWith('##')) {
+      assert.match(scopeSection, new RegExp(`List follow-ups separately\\.\\n\\n${declarationScope.source}`, 'u'));
+    }
+  }
 });
 
 test('remediator prompts apply the path scope to data-model and module documentation', () => {
@@ -212,7 +250,8 @@ test('remediator prompts apply the path scope to data-model and module documenta
     });
 
     assert.match(prompt, /Canonical doc-currency scope/);
-    assert.match(prompt, /original base-to-head PR diff, exact paths named by a\s+review finding/);
+    assert.match(prompt, /original base-to-head PR diff, exact paths cited in\s+the final review body/u);
+    assert.match(prompt, /existing base-branch test or fixture files named by a failing required check/u);
     assert.match(prompt, /`followUps\[\]` in the remediation reply/);
     assert.match(prompt, /Apply doc-currency corrections within the remediation file scope/);
     assert.match(prompt, /docs\/data-model\/NN-\*\.md/);

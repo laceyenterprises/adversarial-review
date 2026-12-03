@@ -1,5 +1,6 @@
 import './helpers/rate-limit-state-isolation.mjs';
 import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt } from '../src/ama/hammer-phase-outcome.mjs';
+import { UNREGISTERED_STOP_CODE } from '../src/ama/hammer-stop-origin.mjs';
 import fsExt from 'fs-ext';
 import { openSync, closeSync } from 'node:fs';
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
@@ -517,14 +518,26 @@ for (const reason of HAMMER_RETRYABLE_READ_OUTCOMES) {
     const run = dispatchedAt => maybeDispatchAmaCloser({
       ...hammerDispatchArgs(rootDir, { dispatchContext: { dispatchedAt } }), ...deps,
     });
-    assert.equal((await run('2026-01-01T00:00:00Z')).dispatched, true);
+    const at = minutes => new Date(Date.parse('2026-01-01T00:00:00Z') + minutes * 60_000).toISOString();
+    assert.equal((await run(at(0))).dispatched, true);
     for (let i = 1; i <= 2; i++) {
       const record = readAmaCloserDispatchRecord(rootDir, identity);
       endedLaunch = record.launchRequestId;
+      const observedAt = i * 15;
       writeAmaAuditEntry({ hqRoot: join(rootDir, 'hq-root'), ...identity,
         attempt: hammerPhaseAttempt({ outcome: 'failed-without-merge', reason, launchRequestId: endedLaunch }),
-        now: `2026-01-01T00:0${i}:00Z` });
-      const result = await run(`2026-01-01T00:0${i}:30Z`);
+        now: at(observedAt - 1) });
+      let result = await run(at(observedAt));
+      if (reason === UNREGISTERED_STOP_CODE) {
+        const delayMinutes = i === 1 ? 5 : 10;
+        assert.equal(result.reason, 'closer-inconclusive-retry-backoff', JSON.stringify(result));
+        assert.equal(result.retryAfterMs, delayMinutes * 60_000);
+        const refunded = readHammerRetryCapLedger(rootDir, identity);
+        assert.equal(refunded.attemptCount, 0);
+        assert.equal(refunded.targetAttemptCount, 0);
+        assert.equal(refunded.lifetimeAttemptCount, 0);
+        result = await run(at(observedAt + delayMinutes));
+      }
       assert.equal(result.dispatched, true, JSON.stringify(result));
       assert.notEqual(result.reason, 'hammer-final-no-merge');
       const owner = readAmaCloserLease(rootDir, identity);

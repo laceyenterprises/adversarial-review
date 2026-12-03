@@ -225,6 +225,7 @@ try {
   const fixtureBin = path.join(sandboxRoot, 'fixture-bin');
   mkdirSync(fixtureBin);
   writeFileSync(path.join(fixtureBin, 'gh'), '#!/bin/sh\necho "offline fixture: inject a GitHub executor or fake gh" >&2\nexit 78\n', { mode: 0o755 });
+  writeFileSync(path.join(fixtureBin, 'op'), '#!/bin/sh\necho "offline fixture: inject a fake op" >&2\nexit 78\n', { mode: 0o755 });
   writeFileSync(path.join(fixtureBin, 'codex'), '#!/bin/sh\necho "offline fixture: inject a catalog executor or fake codex" >&2\nexit 78\n', { mode: 0o755 });
   // Home-derived defaults must not be bypassed by inherited auth/session or
   // config paths. Worker run-as users also belong to fixtures, not the host.
@@ -256,6 +257,7 @@ try {
   // Synthetic phase fixtures must supply their own state instead of inheriting it.
   const testEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !inheritedStatePaths.has(key)
+    && !/^OP_/.test(key)
     && !key.startsWith('HCP_') && !key.startsWith('HAM_') && !/^(?:GH_.*TOKEN|GITHUB_.*TOKEN|.*_GH_TOKEN)(?:_REFRESH_COMMAND|_EXPIRES_AT)?$/.test(key)));
   child = spawn(process.execPath, [path.join(testDir, 'helpers', 'parallel-runner.mjs'), configPath], {
     cwd: sandboxRoot,

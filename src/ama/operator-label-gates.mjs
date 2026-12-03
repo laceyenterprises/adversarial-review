@@ -17,7 +17,6 @@ import { parseBlockingFindingsSection } from '../kernel/review-findings.mjs';
 export const OPERATOR_LABEL_GATES = Object.freeze([
   { label: 'ci-cost-approved', checks: ['ci-cost-guard', 'ci-cost', 'ci-cost guard'], source: 'scripts/ci-cost-guard.py; src/ama/ci-cost.mjs' },
   { label: 'allow-submodule-pointer-bump', checks: ['submodule-pointer-gate', 'run submodule pointer gate'], source: 'agent-os/scripts/submodule-pointer-gate.py' },
-  { label: 'live-pack-edit-approved', checks: ['live-pack-cross-edit', 'live_pack_cross_edit'], source: 'src/live-pack-cross-edit.mjs' },
   { label: 'gym-freeze-port', checks: ['gym-freeze-guard', 'gym-freeze', 'gym freeze guard'], source: 'agent-os/scripts/check-gym-freeze.py (historical blocking mode)' },
 ].map(gate => Object.freeze({ ...gate, checks: Object.freeze(gate.checks) })));
 

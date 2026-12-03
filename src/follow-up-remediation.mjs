@@ -24,9 +24,11 @@ import { filterGitHubBody } from './github-outbound-body.mjs';
 import { logRoundBudgetDecision, settleInfrastructureRemediationRound, recordLocalRemediationOutcome } from './remediation-round-accounting.mjs';
 import { deferForCredentialBroker, credentialBrokerReady, CREDENTIAL_REFRESH_UNAVAILABLE } from './remediation-credential-broker.mjs';
 import { isPublicationHandoffCode, observePublicationRefusal, settlePublicationHandoff } from './remediation-publication-refusal.mjs';
+import { readScopeDisclosure, REMEDIATION_SCOPE_UNPROVEN } from './remediation-scope.mjs';
 import { recordedInfrastructureReason, localWorkerErrorOutcome } from './remediation-infrastructure-refund.mjs';
 import { preserveUnsafeWorkspaceMetadata } from './workspace-identity.mjs';
 import { OWNER_AUTH_HOLD, ownerAuthHold, selectRemediationReadRoute, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
+import { followUpServiceTokenCoversHandoff } from './reviewer-broker-refresh.mjs';
 import { isHarnessIdentityEnforcementEnabled } from './remediation-identity-policy.mjs';
 import { execFile } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -352,6 +354,7 @@ function createRemediationRuntime({
   pollMs,
   mesExecFileImpl = null,
   prepareLocalModelAuth = async () => {},
+  minTokenLifetimeMs = 0,
 } = {}) {
   async function run(request = {}) {
     const mode = request.mode;
@@ -410,6 +413,16 @@ function createRemediationRuntime({
       if (!worker) {
         throw new Error(`unknown remediation worker class: ${workerClass}`);
       }
+      const assertHandoffLifetime = () => {
+        if (minTokenLifetimeMs <= 0) return;
+        const pushRoute = request.ownerPushRoute;
+        const eligible = pushRoute
+          ? pushRoute.expiresAtMs - Date.now() > minTokenLifetimeMs
+          : followUpServiceTokenCoversHandoff({ env, minTokenLifetimeMs });
+        if (!eligible) throw ownerAuthHold(request.repo, pushRoute?.capability || 'merge-agent',
+          'local worker token lifetime cannot cover handoff');
+      };
+      assertHandoffLifetime();
       await ensureWorkerRegistryReadyImpl({env});
       if (shouldStop()) throw Object.assign(new Error('remediation stopped before local spawn'), {code: 'remediation-shutting-down'});
       // Check the worker's repository-scoped commit identity and physical
@@ -444,6 +457,7 @@ function createRemediationRuntime({
       if (shouldStop()) throw Object.assign(new Error('remediation stopped before local auth'), {code: 'remediation-shutting-down'});
       await prepareLocalModelAuth(modelResolution);
       if (shouldStop()) throw Object.assign(new Error('remediation stopped before local spawn'), {code: 'remediation-shutting-down'});
+      assertHandoffLifetime();
       const spawnedWorker = worker({
         workspaceDir: request.workspaceDir,
         repo: request.repo,
@@ -804,9 +818,12 @@ async function prepareWorkspaceForJob({
   execFileImpl = execFileAsync,
   log = console,
   selectReadRoute = selectRemediationReadRoute,
+  ownerReadRoute,
 }) {
   const repo = assertValidRepoSlug(job.repo);
-  const ownerRoute = await selectReadRoute({ repo, reviewerRole: job.reviewerRole, reviewerModel: job.reviewerModel, env });
+  const ownerRoute = ownerReadRoute === undefined
+    ? await selectReadRoute({ repo, reviewerRole: job.reviewerRole, reviewerModel: job.reviewerModel, env })
+    : ownerReadRoute;
   const startedAt = Date.now();
   let checkoutStartedAt = startedAt;
   let cloneSource = 'reused';
@@ -1076,6 +1093,7 @@ async function postReconcileOutcomeCommentSafe({
   reply = null,
   reReview = null,
   failure = null,
+  scopeDisclosure,
   postCommentImpl,
   alreadyTerminal = false,
   now = () => new Date().toISOString(),
@@ -1108,6 +1126,7 @@ async function postReconcileOutcomeCommentSafe({
       reply,
       reReview,
       failure,
+      scopeDisclosure,
     });
     if (jobPath) {
       await recordInitialCommentDelivery({
@@ -1292,7 +1311,7 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
     }
     // Ordinary authoritative lifecycle gates still own closed/moved heads.
   }
-  const worker = job?.remediationWorker;
+  let worker = job?.remediationWorker;
   const isHqWorker = worker?.dispatchMode === 'hq' && typeof worker?.dispatchId === 'string' && worker.dispatchId.trim();
   if ((!isHqWorker && !worker?.processId && !recordedInfrastructureReason(worker?.recordedOutcome)) || worker?.state !== 'spawned') {
     // Restart/reclaim can lose top-level runtime metadata while the round survives.
@@ -1326,7 +1345,14 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
     workerTerminalEvent,
     workerTerminalReplyPath: paths?.replyPath || null,
   });
-  if (isHqWorker) job = recordHqLaunchObservation({ job, jobPath, liveness, observedAt: now() }); // CLOSERREVIVE-01
+  if (isHqWorker) {
+    job = recordHqLaunchObservation({ job, jobPath, liveness, observedAt: now() });
+    worker = job.remediationWorker;
+  }
+  if (liveness.reason === 'hq-dispatch-publication-pending') {
+    // HQ still owns the publication decision, so reconciliation waits for its terminal status.
+    return { action: 'active', reason: liveness.reason, job, jobPath };
+  }
   if (!isHqWorker && liveness.state === 'exited') cleanupServiceCodexAuth(worker);
   const publication = await observePublicationRefusal({ rootDir, job, jobPath, worker, liveness, isHqWorker, now, log,
     resolvePaths: () => buildReconciliationPaths(rootDir, job), buildCommentDelivery: buildReconcileCommentDelivery,
@@ -1346,6 +1372,18 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
     buildReconciliationPathsImpl: buildReconciliationPaths,
     parseHqWorkerWorkspaceFromPayloadImpl: parseHqWorkerWorkspaceFromPayload,
   });
+  if (liveness.state === 'exited' && currentPublicationFailure && publicationFailure.code === REMEDIATION_SCOPE_UNPROVEN
+    && (!isHqWorker || readDispatchStatus(liveness.dispatchStatus).terminal || liveness.reason === 'hq-dispatch-not-found')
+    && !lifecycleStop && lifecycle?.source === 'live' && lifecycle.prState === 'open'
+    && lifecycle.headSha === publicationFailure.expectedRemoteSha
+    && Number(job.remediationPlan?.transientRetries || 0) < resolveMaxTransientRemediationRetries()) {
+    const requeued = requeueInProgressFollowUpJobForRetry({
+      rootDir, jobPath, requeuedAt: handoffAt, allowDirectWorkerRetry: true,
+      retryReason: 'Required remediation scope evidence was unavailable.',
+      retryMetadata: { code: REMEDIATION_SCOPE_UNPROVEN },
+    });
+    return { action: 'requeued', reason: REMEDIATION_SCOPE_UNPROVEN, ...requeued };
+  }
   if (liveness.state === 'exited' && currentPublicationFailure && isPublicationHandoffCode(publicationFailure.code)
     && !['merged', 'closed'].includes(lifecycle?.prState)) {
     // A job-bound sidecar must retain the existing credential-only refund.
@@ -2553,19 +2591,21 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
       };
     }
 
-    const { commentDelivery: completedDelivery } = buildReconcileCommentDelivery({
-      job: { ...job, completion: completionMetadata }, worker, action: 'completed',
-      reply: parsedReply, reReview: rereview, now,
-    });
     // The daemon observes the resulting head; worker replies cannot attest it.
     completionLifecycle ||= await resolveJobPRLifecycleSafe({
       rootDir, job, resolvePRLifecycleImpl, execFileImpl, log,
+    });
+    const resultingHeadSha = closeout?.decision.head || (completionLifecycle?.source === 'live' ? completionLifecycle.headSha || null : null);
+    const scopeDisclosure = await readScopeDisclosure(paths.replyPath, job, resultingHeadSha);
+    const { commentDelivery: completedDelivery } = buildReconcileCommentDelivery({
+      job: { ...job, completion: completionMetadata }, worker, action: 'completed',
+      reply: parsedReply, reReview: rereview, scopeDisclosure, now,
     });
     const completed = markFollowUpJobCompleted({
       rootDir,
       jobPath,
       completedAt,
-      resultingHeadSha: closeout?.decision.head || (completionLifecycle?.source === 'live' ? completionLifecycle.headSha || null : null),
+      resultingHeadSha,
       publishedRound: publishedCiRound(job, completionMetadata),
       remediationWorker: {
         ...workerState,
@@ -2601,6 +2641,7 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
       action: 'completed',
       reply: parsedReply,
       reReview: rereview,
+      scopeDisclosure,
       postCommentImpl,
       alreadyTerminal: completed.alreadyTerminal,
       now,
@@ -2989,6 +3030,8 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
   readBuilderEvidenceImpl = readRemediationBuilderEvidence,
   livePrOwnerLookupImpl = null, // REMEDIATIONOWNER-01: composition roots wire the HQ lookup.
   credentialBrokerReadyImpl = credentialBrokerReady,
+  minTokenLifetimeMs = 0,
+  selectRemediationReadRouteImpl = selectRemediationReadRoute,
   topPath, loaderImpl,
   log = console,
 } = {}) {
@@ -3223,8 +3266,9 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       dispatchPath: remediationDispatchPath,
     });
     const hqDispatchEnabled = remediationMode === 'os';
-    const ownerReadRoute = await selectRemediationReadRoute({ repo: claimed.job.repo,
-      reviewerRole: claimed.job.reviewerRole, reviewerModel: claimed.job.reviewerModel, env: jobEnv });
+    const ownerReadRoute = await selectRemediationReadRouteImpl({ repo: claimed.job.repo,
+      reviewerRole: claimed.job.reviewerRole, reviewerModel: claimed.job.reviewerModel, env: jobEnv,
+      minValidityMs: minTokenLifetimeMs > 0 ? Math.floor(minTokenLifetimeMs) + 1 : 0 });
     const branchReadyJob = await ensureJobBranchMetadata({
       job: claimed.job,
       jobPath: claimed.jobPath,
@@ -3308,6 +3352,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       log,
       workerClass,
       ownerReadRoute,
+      minPushTokenValidityMs: hqDispatchEnabled ? 0 : minTokenLifetimeMs,
     });
 
     // OAuth pre-flight runs inside the try so an expired/missing OAuth
@@ -3345,6 +3390,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
         log,
         workerClass,
         env: jobEnv,
+        ownerReadRoute,
       });
       workspaceDir = prepared.workspaceDir;
       workspaceState = hqDispatchEnabled
@@ -3523,6 +3569,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     // ARC-08: the health-routed AgentRuntime handles OS or local dispatch and
     // returns the worker descriptor. The subject adapter owns git workspace prep.
     const remediationRuntime = createRemediationRuntime({
+      minTokenLifetimeMs,
       // MES-09: mint against the final pair after policy selection, before spawn.
       prepareLocalModelAuth: async (resolution) => {
         if (!['claude-code', 'remediator-claude'].includes(workerClass) || !mintClaudeCodeRemediationTokenImpl) return;
@@ -3833,6 +3880,8 @@ async function consumeFollowUpJobsUntilCapacityWithinRepositoryCycle({
   deliverAlertImpl = deliverAlert,
   healthRouter = null, livePrOwnerLookupImpl = null,
   credentialBrokerReadyImpl = credentialBrokerReady,
+  minTokenLifetimeMs = 0,
+  selectRemediationReadRouteImpl = selectRemediationReadRoute,
   log = console,
 } = {}) {
   const concurrencyCap = normalizeMaxConcurrentFollowUpJobs(maxConcurrent);
@@ -3884,6 +3933,8 @@ async function consumeFollowUpJobsUntilCapacityWithinRepositoryCycle({
         resolveRemediationWorkerClassImpl,
         ensureWorkerRegistryReadyImpl,
         credentialBrokerReadyImpl,
+        minTokenLifetimeMs,
+        selectRemediationReadRouteImpl,
         mintClaudeCodeRemediationTokenImpl,
         conflictedBaseGateImpl,
         guardStackedBaseImpl,

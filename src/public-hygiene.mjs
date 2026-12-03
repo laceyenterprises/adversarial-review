@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getConfig } from './config-loader.mjs';
 import { deliverAlert } from './alert-delivery.mjs';
+import { renderReviewWithoutPrivateReferences } from './review-comment-body.mjs';
 
 export const PUBLIC_SAFE_REVIEW_ADDENDUM = `
 
@@ -34,17 +35,9 @@ function scanLocation(record) {
   };
 }
 
-export async function assertPublicSafeReview({
-  repo, prNumber, reviewBody,
-  getConfigImpl = getConfig,
-  execFileImpl = promisify(execFile),
-  deliverAlertImpl = deliverAlert,
-  log = console,
-}) {
-  let record;
+async function scanReview({ repo, reviewBody, execFileImpl, log }) {
   let directory;
   try {
-    if (!isPublicHygieneRepo(repo, getConfigImpl)) return;
     directory = await mkdtemp(join(tmpdir(), 'review-hygiene-'));
     const textFile = join(directory, 'review.txt');
     await writeFile(textFile, reviewBody, { mode: 0o600 });
@@ -58,10 +51,11 @@ export async function assertPublicSafeReview({
       exitCode = error.code;
       output = { stdout: error.stdout };
     }
-    record = JSON.parse(output.stdout);
-    if (exitCode === 0 && record.status === 'clean') return;
+    const record = JSON.parse(output.stdout);
+    if (exitCode === 0 && record.status === 'clean') return null;
+    return { ...scanLocation(record), textHit: exitCode === 1 && record.status === 'hit' && record.kind === 'text' };
   } catch {
-    record = null;
+    return scanLocation(null);
   } finally {
     if (directory) {
       try {
@@ -71,13 +65,43 @@ export async function assertPublicSafeReview({
       }
     }
   }
+}
+
+export async function assertPublicSafeReview({
+  repo, prNumber, reviewBody, headSha = null,
+  getConfigImpl = getConfig,
+  execFileImpl = promisify(execFile),
+  deliverAlertImpl = deliverAlert,
+  onHold = () => null,
+  log = console,
+}) {
+  let refused;
+  try {
+    if (!isPublicHygieneRepo(repo, getConfigImpl)) return reviewBody;
+    refused = await scanReview({ repo, reviewBody, execFileImpl, log });
+    if (!refused) return reviewBody;
+    if (refused.textHit) {
+      const candidate = renderReviewWithoutPrivateReferences(reviewBody, refused.line);
+      if (candidate !== reviewBody) {
+        reviewBody = candidate;
+        refused = await scanReview({ repo, reviewBody, execFileImpl, log });
+        if (!refused) {
+          log.log?.(JSON.stringify({ event: 'reviewer.public_hygiene_rerendered', repo, prNumber, headSha }));
+          return reviewBody;
+        }
+      }
+    }
+  } catch {
+    refused = { ...scanLocation(null), class: 'configuration' };
+  }
+  const { class: scanClass, line, rule } = refused;
   const hold = {
-    event: 'reviewer.public_hygiene_hold', repo, prNumber,
-    ...scanLocation(record),
+    event: 'reviewer.public_hygiene_hold', repo, prNumber, headSha,
+    class: scanClass, line, rule, record: onHold({ scanClass, line, rule, reviewBody }),
   };
   log.error(JSON.stringify(hold));
   try {
-    await deliverAlertImpl('Review posting held by public-hygiene scan. Repair the flagged text or scanner and retry.', {
+    await deliverAlertImpl('Review posting held by public-hygiene scan. Inspect the private exact-head review record and scanner location before requesting recovery.', {
       event: hold.event, payload: hold,
     });
   } catch {

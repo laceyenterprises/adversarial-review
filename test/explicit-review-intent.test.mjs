@@ -14,19 +14,15 @@ import { closeoutRereview, remediationCloseout } from '../src/remediation-closeo
 import { deriveNextActionSnapshot } from '../src/pr-next-action.mjs';
 import { resolveAlreadyReviewedHeadDedup, createHeadDispatchLease } from '../src/reviewed-head-dispatch-gate.mjs';
 import { tryRetriggerReviewFromLabel } from '../src/follow-up-retrigger-review-label.mjs';
-import { applyLivePackCrossEditReview, evaluateLivePackCrossEdits } from '../src/live-pack-cross-edit.mjs';
-import { classifyOperatorGatedFindings } from '../src/ama/operator-label-gates.mjs';
-import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
 import { recoverAmaAutomation } from '../src/ama/automated-recovery.mjs';
 import { matrixPair, clean, OLD } from './helpers/next-action-matrix.mjs';
-import { DEFAULT_ADVERSARIAL_GATE_CONTEXT } from '../src/adversarial-gate-context.mjs';
 import { main as retriggerReview } from '../src/retrigger-review.mjs';
 
 const repo = 'example/review-fixture', prNumber = 71, headSha = 'a'.repeat(40);
 const quiet = { log() {}, warn() {}, error() {} };
 for (const requestKey of ['request_id', 'requestId']) {
   for (const headKey of ['head_sha', 'headSha']) {
-    test(`LAC-2315: dispute intent matches exact identity using ${requestKey}/${headKey}`, () => {
+    test(`dispute intent matches exact identity using ${requestKey}/${headKey}`, () => {
       const request = disputedFindingsReviewRequest(headSha);
       const intent = { actor: request.actor, [requestKey]: request.requestId, [headKey]: headSha };
       assert.equal(isDisputedFindingsReviewIntent(intent, headSha), true);
@@ -37,7 +33,7 @@ for (const requestKey of ['request_id', 'requestId']) {
   }
 }
 
-test('LAC-2315: dispute intent normalization preserves database identity precedence', () => {
+test('dispute intent normalization preserves database identity precedence', () => {
   const request = disputedFindingsReviewRequest(headSha);
   const intent = { ...request, headSha };
   assert.equal(isDisputedFindingsReviewIntent(null, headSha), false);
@@ -305,43 +301,6 @@ test('RETRIGGERDEDUP-01: different heads cannot spend the request and refused re
   f.db.prepare("UPDATE reviewed_prs SET review_status = 'reviewing'").run();
   assert.equal(f.request({ explicitReviewRequest: { requestId: 'other', actor: 'fixture-operator' } }).reason, 'review-in-flight');
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM explicit_review_intents').get().n, 1);
-});
-
-test('RETRIGGERDEDUP-01: accepted waiver-label re-review produces a clean audited review and normal AMA eligibility', async t => {
-  const f = fixture(t);
-  const diff = 'diff --git a/projects/sample-pack/SPEC.md b/projects/sample-pack/SPEC.md\n--- a/projects/sample-pack/SPEC.md\n+++ b/projects/sample-pack/SPEC.md\n@@ -1 +1 @@\n-old\n+new\n';
-  const text = '## Blocking issues\n- None.\n\n## Non-blocking issues\n- None.\n\n## Verdict\nApproved\n';
-  const review = labels => applyLivePackCrossEditReview(text, { repo, prNumber, diff, labels, reviewerHeadSha: headSha,
-    prContext: { title: '[codex] SAMPLE-02: fixture', baseRefName: 'main' }, log: quiet,
-    evaluateImpl: args => evaluateLivePackCrossEdits({ ...args,
-      fetchFileAtRefImpl: async () => JSON.stringify({ planId: 'synthetic-plan', tickets: [{ id: 'SAMPLE-01' }] }),
-      readActiveDagRunsImpl: async () => ({ ok: true, runs: [{ run_id: 'synthetic-run', state: 'running' }] }),
-    }),
-  });
-  const oldBody = await review([]);
-  assert.equal(classifyOperatorGatedFindings(oldBody).allGated, true);
-  const calls = [];
-  const accepted = await tryRetriggerReviewFromLabel({ rootDir: f.rootDir, repo, prNumber, revisionRef: headSha,
-    labelActor: 'fixture-operator', labelEvent: { id: 'fixture-label-event', actor: 'fixture-operator', createdAt: new Date().toISOString() },
-    execFileImpl: async (_file, args) => { calls.push(args); return { stdout: '', stderr: '' }; },
-    appendAuditRow() {}, findAuditRow() { return null; }, logger: quiet });
-  assert.equal(accepted.rereviewResult.triggered, true);
-  assert.equal((await dedup(f.intent())).alreadyReviewed, false);
-  assert.equal(claimAndConsume(f, f.intent()), true);
-  const body = await review(['live-pack-edit-approved']);
-  assert.equal(classifyOperatorGatedFindings(oldBody).allGated, true, 'label never rewrites historical findings');
-  assert.equal(classifyOperatorGatedFindings(body).gated.length, 0);
-  assert.match(body, /Operator waiver observed by this fresh review.*live-pack-edit-approved/);
-  const state = { verdict: 'approved', headSha, riskClass: 'low', remediationPending: false,
-    blockingFindingCount: 0, blockingFindingState: 'known', nonBlockingFindingCount: 0,
-    nonBlockingFindingState: 'known', prAuthor: 'fixture-builder', reviewerFamily: 'claude' };
-  const metadata = { prNumber, headSha, isOpen: true, isDraft: false, mergeableState: 'MERGEABLE',
-    labels: ['live-pack-edit-approved'], statusCheckRollup: [{ name: 'fixture-ci', conclusion: 'SUCCESS' }],
-    branchProtection: { requiredContexts: [DEFAULT_ADVERSARIAL_GATE_CONTEXT] }, author: 'fixture-builder' };
-  const config = { enabled: true, workerClass: 'codex', eligibility: { riskClasses: ['low'] }, branchProtection: {} };
-  assert.equal(isEligibleForAmaClosure(state, metadata, config).eligible, true, JSON.stringify(isEligibleForAmaClosure(state, metadata, config)));
-  assert.equal((await dedup(f.intent())).alreadyReviewed, true);
-  assert.ok(calls.some(args => args.includes('--remove-label')));
 });
 
 test('RETRIGGERDEDUP-01: the rescue rereview mutation records the same durable intent once', async t => {

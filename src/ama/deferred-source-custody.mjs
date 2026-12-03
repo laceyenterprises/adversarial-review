@@ -393,12 +393,44 @@ function totalRedriveAttempts(redrive) {
   return redrive?.totalAttempts ?? redrive?.count ?? 0;
 }
 
-export function deferredSourceRetryAvailable(pending, policy = closerInconclusiveRetryPolicy()) {
-  const redrive = pending?.source.redrive;
+function validRedriveTotal(redrive) {
   const count = redrive?.count ?? 0;
   const total = totalRedriveAttempts(redrive);
-  return Boolean(pending && !redrive?.refusal && Number.isSafeInteger(count) && count >= 0
-    && Number.isSafeInteger(total) && total >= count && total < policy.surfaceAfterAttempts);
+  return Number.isSafeInteger(count) && count >= 0 && Number.isSafeInteger(total) && total >= count ? total : null;
+}
+
+export function deferredSourceRetryAvailable(pending, policy = closerInconclusiveRetryPolicy()) {
+  if (!pending || pending.source.redrive?.refusal) return false;
+  const total = validRedriveTotal(pending.source.redrive);
+  return total !== null && total < policy.surfaceAfterAttempts;
+}
+
+// Call under the current hold lock, with bundle evidence read under that lock.
+export function recordDeferredSourceCapSurface(pending, policy, observedAtMs) {
+  const redrive = pending?.source.redrive;
+  if (!redrive || redrive.refusal || redrive.unsettled) return null;
+  const total = validRedriveTotal(redrive);
+  const cap = policy.surfaceAfterAttempts;
+  if (total === null || !Number.isSafeInteger(cap) || cap < 1 || total < cap) return null;
+  const { surfaceAfterAttempts, surfacedByCap, surfacedAt, surfacedReservationId, reservationId } = redrive;
+  if (surfacedByCap === true && Number.isSafeInteger(surfaceAfterAttempts) && surfaceAfterAttempts > 0
+    && total >= surfaceAfterAttempts && Number.isFinite(Date.parse(surfacedAt))
+    && typeof reservationId === 'string' && reservationId.length > 0 && surfacedReservationId === reservationId) {
+    return { surfaceAfterAttempts, surfacedByCap, surfacedAt, surfacedReservationId };
+  }
+  const observedAt = new Date(observedAtMs);
+  if (!Number.isFinite(observedAt.getTime())) return null;
+  const surface = {
+    surfaceAfterAttempts: cap,
+    surfacedByCap: true,
+    surfacedAt: observedAt.toISOString(),
+    ...(typeof reservationId === 'string' && reservationId.length > 0 && { surfacedReservationId: reservationId }),
+  };
+  const updated = { ...redrive, ...surface };
+  if (!surface.surfacedReservationId) delete updated.surfacedReservationId;
+  writeFileAtomic(join(pending.hold.evidenceDir, 'source.json'),
+    JSON.stringify({ ...pending.source, redrive: updated }), { mode: 0o600 });
+  return surface;
 }
 
 export function deferredSourceRedriveEnabled(cfg) {
@@ -458,9 +490,14 @@ export function reserveDeferredSourceRedrive(pending, { now, policy, headSha, re
       || total !== totalRedriveAttempts(pending.source.redrive)
       || Date.parse(source.redrive?.nextAttemptAt) > now) return null;
     const delay = Math.min(policy.backoffMaxMs, policy.backoffBaseMs * 2 ** total);
-    return { ...source, redrive: { ...source.redrive, count: count + 1, totalAttempts: total + 1, headSha,
+    const redrive = { ...source.redrive, count: count + 1, totalAttempts: total + 1, headSha,
+      surfaceAfterAttempts: policy.surfaceAfterAttempts,
       reservationId: reservationId ?? randomUUID(), ...(reservationId ? { unsettled: true } : {}),
-      nextAttemptAt: new Date(now + delay).toISOString() } };
+      nextAttemptAt: new Date(now + delay).toISOString() };
+    delete redrive.surfacedByCap;
+    delete redrive.surfacedAt;
+    delete redrive.surfacedReservationId;
+    return { ...source, redrive };
   });
   return reserved ? reserved.redrive : null;
 }

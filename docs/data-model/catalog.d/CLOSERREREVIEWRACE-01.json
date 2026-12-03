@@ -14,7 +14,10 @@
         "src/head-closer-commit-suppression.mjs",
         "src/pollonce-phases.mjs"
       ],
-      "owner": "hammer publication controller"
+      "owner": "hammer publication controller",
+      "optionalFields": [
+        "scopeObservation: remediation-scope-observed record for a successful publication with out-of-diff paths"
+      ]
     },
     {
       "id": "closer-successors",

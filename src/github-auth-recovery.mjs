@@ -17,7 +17,8 @@ import { fetchPRBranchMetadata, runWorkspaceGitWithTransientRetry } from './reme
 import { publishRemediation } from './remediation-publication.mjs';
 import { reportedCiReadFailure } from './remediation-blocker-ownership.mjs';
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
-import { findingNamedPaths, validateRemediationScope } from './remediation-scope.mjs';
+import { findingNamedPaths, remediationScopeEnforced, validateRemediationScope } from './remediation-scope.mjs';
+import { readPreviouslyObservedPaths, recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -493,6 +494,23 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
   let ownerPushRoute = null;
   let workflowPush = null;
   let publicationProof = null;
+  const resume = requiresWorkflowPush && pendingNativePublication?.schemaVersion === 1
+    && pendingNativePublication.source === 'native-workflow-publisher'
+    && pendingNativePublication.method === 'git-update'
+    && pendingNativePublication.jobId === jobId && pendingNativePublication.repo === repo
+    && pendingNativePublication.prNumber === Number(prNumber)
+    && pendingNativePublication.branch === targetBranch
+    && pendingNativePublication.expectedRemoteSha === expectedHead
+    && pendingNativePublication.headSha === commitSha
+    && Number.isFinite(Date.parse(pendingNativePublication.observedAt));
+  const hasRecordedScope = resume && Object.hasOwn(pendingNativePublication, 'scopeObservation');
+  let observation = hasRecordedScope ? pendingNativePublication.scopeObservation : null;
+  const recordScope = () => {
+    if (!observation?.outsideDiff?.length) return {};
+    const scopeObservation = recordRemediationScopeObservation({ repo, prNumber,
+      headSha: commitSha.toLowerCase(), observation, env });
+    return scopeObservation ? { scopeObservation } : {};
+  };
   const readHead = (expectedHead = null) => readRecoveryPrHead({
     repo, prNumber, execFileImpl, env: ownerReadRoute?.ghEnv ?? pushEnv, retryDelaysMs, sleepImpl, expectedHead,
   });
@@ -507,7 +525,7 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
     let error = null;
     try {
       if (await readHead(commitSha) === commitSha) {
-        return { retried: true, pushed: true, reason: 'push-succeeded-remote-confirmed',
+        return { retried: true, pushed: true, reason: 'push-succeeded-remote-confirmed', ...recordScope(),
           ...rewriteEvidence, workflowPush, pendingNativePublication: publicationProof,
           nativePublicationReceipt: { ...publicationProof, method: 'git-update-and-live-pr-head',
             observedAt: new Date().toISOString() } };
@@ -523,6 +541,27 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
         && Date.now() - Date.parse(publicationProof.observedAt) < 600000,
       ...(error ? { error: redactGithubAuthRecoveryDetail(githubAuthRecoveryErrorDetail(error)).slice(0, 600) } : {}) };
   };
+  // A retained native proof can only verify its already attempted mutation.
+  // Authorize scope before a new push; an older proof must remain verifiable.
+  if (!resume && scopeReviewBody !== undefined) {
+    try {
+      const git = async args => String((await execFileImpl('git', recoveryGitArgs(workspaceDir, args),
+        { ...localGitOptions(), env: pushEnv })).stdout ?? '');
+      if (!baseBranch || !FULL_SHA_PATTERN.test(fallbackRemoteSha || '') || !FULL_SHA_PATTERN.test(commitSha || '')) {
+        throw new Error('Remediation scope inputs are unavailable');
+      }
+      const ref = `refs/remotes/origin/${baseBranch}`;
+      await git(['check-ref-format', ref]);
+      const base = (await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
+      const previouslyObservedPaths = readPreviouslyObservedPaths({ repo, prNumber, headSha: fallbackRemoteSha.toLowerCase(), env });
+      observation = await validateRemediationScope({ git, base, originalHead: fallbackRemoteSha.toLowerCase(),
+        previous: expectedHead.toLowerCase(), candidate: commitSha.toLowerCase(), previouslyObservedPaths,
+        readFindingPaths: readScopeFindingPaths, enforce: remediationScopeEnforced(env) });
+    } catch (error) {
+      return { retried: false, pushed: false, reason: error.followUps ? error.code : 'remediation-publication-unproven',
+        ...(error.followUps && { followUps: error.followUps }) };
+    }
+  }
   if (requiresWorkflowPush) {
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repo || ''))
       || String(repo).split('/').some((part) => ['.', '..'].includes(part))) {
@@ -536,20 +575,12 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
     pushEnv = prepared.env;
     ownerPushRoute = prepared.route;
     workflowPush = prepared.evidence;
-    if (pendingNativePublication?.schemaVersion === 1
-      && pendingNativePublication.source === 'native-workflow-publisher'
-      && pendingNativePublication.method === 'git-update'
-      && pendingNativePublication.jobId === jobId && pendingNativePublication.repo === repo
-      && pendingNativePublication.prNumber === Number(prNumber)
-      && pendingNativePublication.branch === targetBranch
-      && pendingNativePublication.expectedRemoteSha === expectedHead
-      && pendingNativePublication.headSha === commitSha
-      && Number.isFinite(Date.parse(pendingNativePublication.observedAt))) {
+    if (resume) {
       rewriteEvidence = pendingNativePublication.rewriteEvidence ?? await recordRewrite();
-      publicationProof = { ...pendingNativePublication, rewriteEvidence };
+      publicationProof = { ...pendingNativePublication, rewriteEvidence, scopeObservation: observation ?? null };
       // Upgrade legacy proof once; verification retries reuse even failed or
       // empty (fast-forward) receipt evidence without retrying storage.
-      if (pendingNativePublication.rewriteEvidence == null) {
+      if (pendingNativePublication.rewriteEvidence == null || !hasRecordedScope) {
         await recordNativePublicationImpl(publicationProof, workflowPush);
       }
       return verifyPublication();
@@ -600,24 +631,6 @@ export GH_TOKEN="$HQ_ENTITLEMENT_GH_TOKEN" GITHUB_TOKEN="$HQ_ENTITLEMENT_GH_TOKE
         ? error.code : 'remediation-publication-unproven',
       ...(error.code === OWNER_AUTH_HOLD && { owner: error.owner, capability: error.capability }),
       error: redactGithubAuthRecoveryDetail(githubAuthRecoveryErrorDetail(error)).slice(0, 600) };
-  }
-  if (scopeReviewBody !== undefined) {
-    try {
-      const git = async args => String((await execFileImpl('git', recoveryGitArgs(workspaceDir, args),
-        { ...localGitOptions(), env: pushEnv })).stdout ?? '');
-      if (!baseBranch || !FULL_SHA_PATTERN.test(fallbackRemoteSha || '') || !FULL_SHA_PATTERN.test(commitSha || '')) {
-        throw new Error('Remediation scope inputs are unavailable');
-      }
-      const ref = `refs/remotes/origin/${baseBranch}`;
-      await git(['check-ref-format', ref]);
-      const base = (await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
-      await validateRemediationScope({ git, base, originalHead: fallbackRemoteSha.toLowerCase(),
-        previous: expectedHead.toLowerCase(), candidate: commitSha.toLowerCase(),
-        readFindingPaths: readScopeFindingPaths });
-    } catch (error) {
-      return { retried: false, pushed: false, reason: error.followUps ? error.code : 'remediation-publication-unproven',
-        ...(error.followUps && { followUps: error.followUps }) };
-    }
   }
   const script = `
 set -euo pipefail
@@ -686,7 +699,7 @@ export GIT_TERMINAL_PROMPT=0
         // Persist the native update before the fallible live-head verification.
         // A later reconcile can finish verification without losing attribution.
         rewriteEvidence = await recordRewrite();
-        publicationProof = { ...publicationProof, rewriteEvidence };
+        publicationProof = { ...publicationProof, rewriteEvidence, scopeObservation: observation ?? null };
         await recordNativePublicationImpl(publicationProof, workflowPush);
         return { ...await verifyPublication(), attempts: attemptsMade };
       }
@@ -702,7 +715,7 @@ export GIT_TERMINAL_PROMPT=0
         return { retried: true, pushed: false, reason: 'workflow-push-publication-unproven',
           attempts: attemptsMade, workflowPush };
       }
-      return { retried: true, pushed: true, reason: 'push-succeeded', attempts: attemptsMade, ...await recordRewrite() };
+      return { retried: true, pushed: true, reason: 'push-succeeded', attempts: attemptsMade, ...recordScope(), ...await recordRewrite() };
     }
     const err = pushError;
     if (workflowPush) {

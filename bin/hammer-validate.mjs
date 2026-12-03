@@ -778,23 +778,13 @@ async function validate() {
   } finally {
     const { canContinue, ...evidence } = baselineComparison ?? {};
     if (canContinue) {
-      delete evidence.perCheck;
-      if (writeValidationReceipt({ ...evidence, status: 0, validation: 'baseline-red', outcome: 'baseline-red',
-        runnerStatus: runnerExit })) {
-        try {
-          if (baselinePath) {
-            const checks = evidence.checks.filter(check => check.result === 'baseline-red')
-              .map(({ name, candidate, base }) => ({ name, candidate, base }));
-            writeFileAtomic(baselinePath, JSON.stringify({ head, checks }), { mode: 0o600 });
-          }
-          process.exitCode = 0;
-          console.error('hammer-validate: baseline-red checks are disclosed in the receipt; continue to the exact-head GitHub gate.');
-        } catch {
-          console.error('hammer-validate: could not record baseline-red closeout evidence');
-          finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic, evidence);
-        }
-      }
-    } else if (closeReceipt && !finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic,
+      process.exitCode = runnerExit;
+      const baseSha = evidence.checks.find(check => check.result === 'baseline-red').base.head;
+      evidence.outcome = 'waiting-on-main';
+      evidence.baseSha = baseSha;
+      console.error(`hammer-validate: the same validation failed on target base ${baseSha}.`);
+    }
+    if (closeReceipt && !finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic,
       baselineComparison ? evidence : undefined)) ciAuthoritative = false;
     if (ownsDeferral) {
       try {

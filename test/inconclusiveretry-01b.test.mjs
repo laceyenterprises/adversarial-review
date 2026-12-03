@@ -489,7 +489,7 @@ for (const [reason, failureClass, charged] of [
   ['controller-shell-ended', 'worker_killed', false],
 ]) {
   test(`custody settles ${failureClass || reason} and raises one decision at the total attempt limit`, async t => {
-    const surfaceAfterAttempts = 3;
+    const surfaceAfterAttempts = 2;
     const { root, state, endCurrent, env, identity, run, readRetry } = await bundledCustodyFixture(t, surfaceAfterAttempts);
     const readHold = () => readDeferredSourceHold(env.HAM_HQ_ROOT, identity);
     const getDecision = () => deferredDecisionFiles(env.HAM_HQ_ROOT, readHold()).decision;
@@ -502,6 +502,9 @@ for (const [reason, failureClass, charged] of [
       assert.equal((await run(at)).reason, 'custody-redrive');
       const due = at + 5 * 2 ** (attempt - 1);
       assert.equal(readRetry().nextAttemptAt, minutes(due));
+      assert.equal(readRetry().surfaceAfterAttempts, surfaceAfterAttempts);
+      assert.equal(readRetry().surfacedByCap, undefined);
+      assert.equal(readRetry().surfacedAt, undefined);
       assert.equal(needsOperator(), false, 'the unsettled reservation retains custody');
       assert.throws(() => readFileSync(getDecision()), { code: 'ENOENT' });
       endCurrent(reason === 'canonical-validation-deferred' ? null : reason, failureClass);
@@ -518,6 +521,7 @@ for (const [reason, failureClass, charged] of [
         const path = join(readHold().evidenceDir, 'source.json');
         const source = JSON.parse(readFileSync(path, 'utf8'));
         delete source.redrive.totalAttempts;
+        delete source.redrive.surfaceAfterAttempts;
         writeFileSync(path, JSON.stringify(source));
       }
       const expected = attempt === surfaceAfterAttempts ? decisionReason : 'custody-redrive-backoff';
@@ -527,6 +531,8 @@ for (const [reason, failureClass, charged] of [
       assert.equal(readRetry().totalAttempts, attempt);
       assert.equal(readRetry().unsettled, undefined);
       assert.equal(needsOperator(), attempt === surfaceAfterAttempts);
+      assert.equal(readRetry().surfacedByCap, attempt === surfaceAfterAttempts ? true : undefined);
+      assert.equal(readRetry().surfacedAt, attempt === surfaceAfterAttempts ? minutes(at + 1) : undefined);
       at = due;
     }
     const decision = JSON.parse(readFileSync(getDecision(), 'utf8'));
@@ -534,6 +540,10 @@ for (const [reason, failureClass, charged] of [
     assert.equal(decision.attempt, readHold().attempt);
     assert.equal(decision.targetHead, HEAD);
     assert.deepEqual(decision.options, ['keep-custody', 'discard-remediation']);
+    assert.deepEqual(decision.redrive, {
+      surfaceAfterAttempts, surfacedByCap: true, surfacedAt: readRetry().surfacedAt,
+      surfacedReservationId: readRetry().reservationId,
+    });
     assert.equal((await run(at)).reason, decisionReason);
     assert.equal(state.launches, surfaceAfterAttempts + 1);
     assert.equal(state.alerts.filter(alert => alert.options?.event === 'ama_closer.deferred_source_decision').length, 1);
@@ -1171,7 +1181,11 @@ test('conflict-primary: a real primary-line conflict refuses; missing proof evid
   const git = async args => {
     if (args[0] === 'merge-base') return `${sha('f')}\n`;
     if (args[0] === 'rev-list') return args.at(-1).endsWith(sha('a')) ? `${sha('a')} ${sha('f')}\n` : `${sha('b')} ${sha('c')}\n`;
-    if (args[0] === 'log') return 'x\0author\0a@example.invalid\0committer\0c@example.invalid\0subject\n\0'.replace(/^x/, args.at(-1).endsWith(sha('a')) ? sha('a') : sha('b'));
+    if (args[0] === 'log') {
+      const commit = args.at(-1).endsWith(sha('a')) ? sha('a') : sha('b');
+      return [commit, 'author', 'a@example.invalid', '2026-01-01T00:00:00+00:00',
+        'committer', 'c@example.invalid', 'subject\n', ''].join('\0');
+    }
     if (args[0] === 'diff') return args.at(-2).startsWith(sha('a')) ? '@@ -1 +1 @@\n-old\n+author line\n' : '@@ -1 +1 @@\n-old\n+other line\n';
     return '';
   };

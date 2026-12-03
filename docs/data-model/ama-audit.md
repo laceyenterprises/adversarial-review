@@ -100,6 +100,10 @@ no companion metadata. Legacy `baseGitlinkSha` values are audit evidence only.
 
 ## Purpose
 
+A `waiting-on-main` early stop records `baselineFailureBase`, the exact target
+branch SHA where local mirror failures reproduced. The audit is keyed to the
+live PR head so the watcher can check the branch ref before retrying.
+
 Legacy hammer terminal attempts can include `baselineRedChecks` when the
 exact-head validation attempt allowed continuation after a merge-base
 comparison. A new canonical validation attempt clears the previous disclosure
@@ -140,7 +144,7 @@ at mode `0640`.
 | `attempts[].reviewServiceRevision` | string or null | HOLDGATEVERSION-01: loaded review-service checkout commit (`git:<sha>`) or packaged version (`package:<version>`), captured by the audit writer unless supplied by the producer. Missing legacy provenance remains unknown. Deterministic stop holds retain this decision baseline across deployment. |
 | `attempts[].gatePredicateVersion` | optional string | Producer-supplied predicate version, retained by deterministic hold readers alongside the service revision. |
 | `attempts[].outcome` | string | `in_progress`, `deferred`, `superseded`, `succeeded`, or `failed-without-merge`. Other attempt fields carry caller evidence, including `closingStatus` for gate-cap parks. |
-| `attempts[].alertDelivery` | optional object | An undelivered custody-evidence alert seen during admission. Contains `delivered: false` and `reason` (`alert-routing-unconfigured` or `alert-delivery-failed`). Advisory only. |
+| `attempts[].alertDelivery` | optional object | A custody-evidence alert enqueue failure during admission. Contains `delivered: false` and `reason` (`alert-delivery-failed`, or `alert-routing-unconfigured` in legacy records). A durable alert pending routing keeps its reservation and does not produce this audit advisory. |
 | `attempts[].reason`, `attempts[].reasonDetail`, `attempts[].historyReadError`, `attempts[].historyReadAttempts` | optional string, string, string, non-negative integer | Transient classified stops use registered `reason=history-read-failed` with `history-read-failed:transient:<detail>` in `reasonDetail`, yielding an uncounted `deferred` audit. Permanent stops retain `history-read-failed:permanent:<detail>` in `reason` and a counted audit. `historyReadError` retains the bounded, redacted diagnostic; `historyReadAttempts` counts child invocations when available. |
 | `attempts[].waited_s` | optional number or null | Merge-lease timeout elapsed seconds from the lease CLI; missing or null duration evidence is recorded as JSON `null` so the deferred audit remains valid. |
 | `attempts[].configured_s` | optional number | Procedure-enforced merge-lease wait budget in seconds for a timeout attempt. |
@@ -162,7 +166,7 @@ at mode `0640`.
 | `attempts[].remoteCiStatus` | optional string | UNKNOWN deferral uses `mergeability-unknown` when checks passed and `mergeability-unknown-ci-timeout` when CI remained unsettled at the deadline. The reason stays `pr-mergeability-unknown` for recovery routing. Deadline expiry before the next read preserves this classification from the last validated-head snapshot when no other hold is present. |
 | `attempts[].githubGate` | optional object | Last exact-head gate snapshot, including `checksConclusion`, `state`, `headMatches`, and mergeability; preserves pending or unreadable CI evidence alongside UNKNOWN deferral. |
 | `attempts[].githubGate.reviewValidatedAt` | optional ISO timestamp or null | Authenticated HAM audit publication time used as the terminal review-proof cutoff; null when no terminal review proof is required. |
-| `attempts[].githubGate.terminalReviewProof`, `attempts[].eligibilityTrace.trace.hamTerminalRemediation.terminalReviewProof` | optional `{ ok, reason?, reviewId?, family?, operatorLogin?, needsOperator? }` or null | HAMLATEAUDIT-01 compares each authoritative family's applicable review head/body before authenticated audit publication with current evidence. `ok:false` refuses terminal authority with `review-changed-since-validation`, `live-head-moved-before-merge`, `terminal-review-evidence-unavailable` or `terminal-review-issuer-unverifiable` (permanent issuer gaps, with `needsOperator:true`). Identical same-head comments preserve proof. Timestamp ties cannot establish prior consideration. `hamTerminalRemediation.auditComment.createdAt` binds the cutoff to the audited proof. LAC-2305 adds `operator-review-changes-requested` for a standing any-head operator veto (survives rebases), with `reviewId` and `operatorLogin` when the live snapshot identifies it. The post-admission refusal can appear in `attempts[].reason` when the earlier GitHub gate snapshot was still green. Merge boundaries recompute review currency. The projection carries no review body. |
+| `attempts[].githubGate.terminalReviewProof`, `attempts[].eligibilityTrace.trace.hamTerminalRemediation.terminalReviewProof` | optional `{ ok, reason?, reviewId?, family?, operatorLogin?, needsOperator? }` or null | HAMLATEAUDIT-01 compares each authoritative family's applicable review head/body before authenticated audit publication with current evidence. `ok:false` refuses terminal authority with `review-changed-since-validation`, `live-head-moved-before-merge`, `terminal-review-evidence-unavailable` or `terminal-review-issuer-unverifiable` (permanent issuer gaps, with `needsOperator:true`). Identical same-head comments preserve proof. Timestamp ties cannot establish prior consideration. `hamTerminalRemediation.auditComment.createdAt` binds the cutoff to the audited proof. The operator veto gate adds `operator-review-changes-requested` for a standing any-head operator veto (survives rebases), with `reviewId` and `operatorLogin` when the live snapshot identifies it. The post-admission refusal can appear in `attempts[].reason` when the earlier GitHub gate snapshot was still green. Merge boundaries recompute review currency. The projection carries no review body. |
 | `closureAuthority`, `reviewer`, `riskClass`, `flagState`, `ciMode` | optional provenance | Watcher-owned metadata, or caller-provided metadata when an append creates a missing record. `ciMode` is `github-checks` or `no-ci-bootstrap`. |
 | `closureAuthority: daemon-review-carry-forward` | optional provenance value | Daemon clean merge authorized by a recorded generated-only review carry-forward. Existing docs, operator and closer authorities take precedence. Exact-head clean reviews retain their ordinary authority. |
 | `ciConfigurationAdmission`, `attempts[].ciConfiguration` | optional `{ reason, repo, base, head, baseHead, checkedAt }` | Only the operator-authorized no-CI daemon route. Top-level admission metadata holds the pre-lease proof; the successful `daemon-merged` attempt holds its latest in-lease proof. All identity fields are strings; `checkedAt` is an ISO timestamp and `reason` is `no CI configured`. |
@@ -433,7 +437,7 @@ legacy lane-lock `owner-operation-in-flight` exit 75. It is not a terminal
 no-merge attempt. No schema or migration changes; the wrapper reports measured
 `waitedMs` in its refusal diagnostic. Other refusals keep their prior outcomes.
 
-## Hammer captured-base provenance (LAC-2097)
+## Hammer captured-base provenance
 
 Hammer's existing `rebasedOntoBase` string records the captured base only when
 `git merge-base --is-ancestor` proves it is contained in the produced head after

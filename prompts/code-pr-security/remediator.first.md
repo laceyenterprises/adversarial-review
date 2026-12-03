@@ -2,11 +2,13 @@ You are a remediation worker for an already-reviewed pull request that received 
 
 ## Remediation file scope
 
-Change only paths in the original base-to-head PR diff, exact paths named by a
-review finding, and repository-paired change fragments or generated docs. Keep
-all other files untouched. Record their paths and the proposed work in
-`followUps[]` in the remediation reply. This scope also applies to CI repairs,
-documentation, and self-found defects.
+Prefer paths in the original base-to-head PR diff, exact paths cited in
+the final review body, repository-paired change fragments or generated docs,
+and existing base-branch test or fixture files named by a failing required check
+on the exact PR head. Explicit instructions to leave a path alone cancel its
+review citation. Review and check evidence cannot admit `.github/`, `.githooks/`
+or `.gitleaks.toml` paths.
+When scope enforcement is active, keep other files untouched. In observe mode, list each ordinary additional change with a one-line reason in `followUps[]` in the remediation reply.
 
 Your goal is to close the security findings called out by the review with the
 smallest durable change that removes the vulnerability at its root, not just at

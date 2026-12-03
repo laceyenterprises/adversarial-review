@@ -1,13 +1,13 @@
 # Operational behaviors
 
-LAC-2131: native Codex reviewer, discovery and direct remediation homes expose
+Native Codex reviewer, discovery and direct remediation homes expose
 OAuth through the CLI-supported file store and fail before provider requests
 when the effective store is unavailable. Config isolation, broker refresh
 ownership and retained remediation sessions remain intact; owned credentials
 are cleaned on exit or terminal reconciliation. Offline tests include dummy
 credentials against the deployed CLI and a supported file-store boundary.
 See the [service-home contract](RUNBOOK-reviewer-workspace.md) and
-[SEV2 RCA](postmortems/SEV2-LAC-2131-codex-service-home-auth-2026-10-30.md).
+[SEV2 RCA](https://github.com/laceyenterprises/adversarial-review/commit/b8474e00b9c38dcc3e9dd8d28cbdaa8f132a64cb).
 Source review/merge, parent pointer, deployment and organic remediation success
 remain separate recovery proofs.
 
@@ -27,12 +27,12 @@ and exec share the returned immutable path. See the
 HUP-09 owns administrator deployment, service refresh/restart and the live
 managed review consumer receipt with a real tool event; merge is source evidence.
 
-LAC-2127: SQL-origin migration proofs can certify an ancestral filename/metadata
+SQL-origin migration proofs can certify an ancestral filename/metadata
 repair only after verifying every snapshot, monotonic declared revisions, exact
 adjacent ancestry and base-identical predecessor operations. The immutable
 PR9692 replay and negative boundaries remain offline. See the
 [renumber contract](RUNBOOK-ama-closure.md#mechanical-migration-renumbers-migrenumberderived-01)
-and [SEV3 RCA](postmortems/SEV3-LAC-2127-migration-metadata-repair-2026-10-29.md).
+and [SEV3 RCA](https://github.com/laceyenterprises/adversarial-review/commit/c0a7867c5f8687c69b192445bd1f2e6621525ae0).
 Lifecycle states and existing smoke promises are unchanged. Reviewed source
 merge, normal deployment and organic queue recovery remain separate acceptance.
 
@@ -117,10 +117,10 @@ Offline regressions cover queued recovery and crashed-worker retry exhaustion;
 read-only observation after normal deployment remains pending. Existing smoke
 promises are unchanged.
 
-LAC-2094: finite CLI result entrypoints allow pending stdout/stderr writes to
+Finite CLI result entrypoints allow pending stdout/stderr writes to
 finish before exiting. Merge-lease `status`/`list` preserve the complete JSON
 document and retained attempts on pipes, including slow consumers. See the
-[output contract](RUNBOOK-ama-closure.md#cli-output-completion-lac-2094)
+[output contract](RUNBOOK-ama-closure.md#cli-output-completion)
 and [offline proof and sibling sweep](validation/cli-output-lifecycle.md).
 This changes no persistent schema/model, lifecycle states/transitions or
 declared smoke promises. Live recovery acceptance remains separate from source
@@ -237,7 +237,7 @@ five minutes for preparation and posting (25 minutes at idle defaults). Once
 its chunk plan exists, local IPC extends the parent's process timer and the
 matching session's persisted timeout and lease to that plan plus process slack.
 The load multiplier applies only to each requested call budget; neither composed deadlines
-nor the aggregate cap are scaled again. LAC-2100 bounds each chunk to the smaller
+nor the aggregate cap are scaled again. The allocator bounds each chunk to the smaller
 of that requested budget and `floor((cap - 120000 - 300000) / chunks)` ms,
 reserving two minutes of chunk slack and five minutes of process slack. Shares
 are static; a fast chunk does not increase a later chunk's allocation. The
@@ -359,7 +359,7 @@ clears inherited limits. See the [search configuration runbook](RUNBOOK-search-c
 for rollout order, provenance and the companion superproject contract obligation.
 No persistent store, lifecycle state or declared smoke promise changes here.
 
-## Exact absence recovery (LAC-2120)
+## Exact absence recovery
 
 The [recovery contract](dispatch-absence-recovery.md) permits empty key or
 ticket evidence only with an exact, expiring operator entitlement and matching
@@ -646,8 +646,7 @@ Intents survive restart and admission holds regardless of age. The load-scaled
 waiting threshold, **900 seconds nominal**, produces one informational notice,
 never an expiry. Ceiling, head-change and terminal-PR refusals receive a visible
 explanation. A positively unstarted launch returns only its own consumed intent
-under the session CAS without charging an attempt. A fresh review records an
-observed live-pack waiver in its body. Queued/running requests dismiss strictly
+under the session CAS without charging an attempt. Queued/running requests dismiss strictly
 superseded configured bot reviews after live verification. Successful checks
 are memoized per request/head in a bounded process-local cache; unchanged live
 probes and failed dismissal retries run at most once per five minutes. New

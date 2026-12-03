@@ -2,6 +2,7 @@ import { readPrTenure } from './pr-tenure.mjs';
 import { queueAdmissionCallback } from './finalization/queue-closer.mjs';
 import { routeFinalizationWriter } from './finalization/queue-routing-boundary.mjs';
 import { captureReadyFindings } from './findings-backlog.mjs';
+import { requiresNonBlockingRemediation } from './ama/effective-policy.mjs';
 import { observeDaemonGate, observeDaemonResult } from './ama/closure-next-action.mjs';
 import { readDocsFastPath } from './docs-only.mjs';
 import { emitDocsFastPathAttestation } from './reviewed-attestation.mjs';
@@ -192,7 +193,7 @@ export function resolveAutonomousCloserCommitAccountability({
  * NEITHER field is present, so the caller can apply its own default (e.g. the
  * watcher candidate snapshot). An EMPTY `checks` array is returned as-is,
  * never masked by a stale candidate. The shared classifier rejects that empty
- * rollup (LAC-1559); only an explicitly authorized no-CI configuration proof can
+ * rollup; only an explicitly authorized no-CI configuration proof can
  * substitute for the daemon's CI predicate.
  */
 function resolveRollupRequiredChecks(rollup) {
@@ -464,11 +465,15 @@ async function runDaemonCleanMergeAttemptInner({
   const base = candidate?.baseBranch;
   const validatedHead = docsFastPath?.headSha || gateSnapshot?.reviewedHeadSha || reviewState?.headSha || null;
   const strictMode = cfg?.strictMode !== false;
+  const strictFindings = requiresNonBlockingRemediation(cfg)
+    || (strictMode && reviewState?.headSha !== (currentPrHeadSha || candidate?.headSha));
+  const findingsPolicy = { strictNonBlockingRemediation: strictFindings };
+  const reviewAllowed = isDaemonMergeReviewAllowed(reviewState, findingsPolicy);
   const NOT_TAKEN = (reason, extra = {}) => ({ disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, reason, ...extra });
   try {
     if (await readPrTenure({ repo: repoPath, prNumber, rootDir, env })
       && (candidate?.headSha !== reviewState?.headSha
-        || !isDaemonMergeReviewAllowed(reviewState, { strictMode }))) {
+        || !reviewAllowed)) {
       return NOT_TAKEN('tenure-independent-review-required', { exactHeadReview: true });
     }
   } catch {
@@ -536,8 +541,7 @@ async function runDaemonCleanMergeAttemptInner({
   let headCloserCertifiedNonBlocking = false;
   let cleanCloserCommitAccountability = null;
   let cleanCloserCommitSuppression = null;
-  const reviewAllowed = isDaemonMergeReviewAllowed(reviewState, { strictMode });
-  const operatorApprovedEvidence = !strictMode || reviewAllowed
+  const operatorApprovedEvidence = !strictMode || isDaemonMergeReviewAllowed(reviewState)
     ? reviewState?.operatorApprovedEvidence || null
     : null;
   const ordinaryReviewAllowed =
@@ -555,7 +559,7 @@ async function runDaemonCleanMergeAttemptInner({
   }, { headSha: hamAuditHead, labels: candidate?.labels });
   if (!docsFastPath && !snapshotOperatorOverride && !reviewAllowed) {
     const uncleanReason =
-      resolveDaemonMergeUncleanReason(reviewState, { strictMode }) || 'findings-unknown';
+      resolveDaemonMergeUncleanReason(reviewState, findingsPolicy) || 'findings-unknown';
     // These proofs cannot clear strict exact-head findings in the executor.
     if (strictExactHead) return NOT_TAKEN(uncleanReason);
     hamTerminalRemediationHead =
@@ -939,8 +943,8 @@ async function runDaemonCleanMergeAttemptInner({
   const primaryChange = await readPrimaryChange(liveHead);
   let ciMergePathPending = false;
   const bootstrapFor = async (rollup) => {
-    if ((!(settledVerdict === 'settled-success'
-      && isDaemonMergeReviewAllowed(reviewState, { strictMode })) && !hamTerminalRemediationHead)
+    if ((!(settledVerdict === 'settled-success' && isDaemonMergeReviewAllowed(reviewState, { strictMode }))
+      && !hamTerminalRemediationHead)
       || cfg?.autonomousMergeExecutionEnabled === false
       || String(rollup?.state || '').toUpperCase() !== 'OPEN') return { mode: null };
     try {
@@ -958,7 +962,7 @@ async function runDaemonCleanMergeAttemptInner({
   const checkSummary = summarizeExternalChecks(resolveRollupRequiredChecks(liveRollup), { cfg, env });
   let recoveringCancelled = false;
   if (cfg?.autonomousMergeExecutionEnabled !== false
-    && ((settledVerdict === 'settled-success' && isDaemonMergeReviewAllowed(reviewState, { strictMode }))
+    && ((settledVerdict === 'settled-success' && reviewAllowed)
       || hamTerminalRemediationHead)
     && String(liveRollup?.state || '').toUpperCase() === 'OPEN') {
     try {
@@ -1005,9 +1009,10 @@ async function runDaemonCleanMergeAttemptInner({
       : reviewCarryForward
         ? liveHead
         : validatedHead;
-  if (!strictMode && reviewState?.nonBlockingFindingCount > 0) {
+  if ((!strictMode || !strictFindings) && reviewState?.nonBlockingFindingCount > 0
+    && (!docsFastPath || reviewState?.headSha === liveHead)) {
     try {
-      captureReadyFindings({ rootDir, repo: repoPath, prNumber, headSha: validatedHead,
+      captureReadyFindings({ rootDir, repo: repoPath, prNumber, headSha: reviewState.headSha,
         version: reviewState.refusalReviewVersion || gateSnapshot?.settledReview?.evidenceVersion,
         count: reviewState.nonBlockingFindingCount });
     } catch (error) {
@@ -1037,7 +1042,7 @@ async function runDaemonCleanMergeAttemptInner({
     ciRecoveryPending: ciMergePathPending,
     primaryChange,
     requirePrimaryChange: true,
-    strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
+    strictNonBlockingRemediation: strictFindings,
     candidateHead: liveHead,
     requiredChecks: ciBootstrap.mode === 'no-ci-bootstrap' ? true : resolveRollupRequiredChecks(liveRollup)
       ?? (Array.isArray(candidate?.statusCheckRollup) ? candidate.statusCheckRollup : []),
@@ -1234,7 +1239,7 @@ async function runDaemonCleanMergeAttemptInner({
         docsFastPath: freshDocs?.baseBranch === docsFastPath?.baseBranch ? freshDocs : null,
         primaryChange: await readPrimaryChange(rollup?.headSha || rollup?.headRefOid || ''),
         requirePrimaryChange: true,
-        strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
+        strictNonBlockingRemediation: strictFindings,
         candidateHead: rollup?.headSha || rollup?.headRefOid || '',
         requiredChecks: freshBootstrap.mode === 'no-ci-bootstrap' ? true : resolveRollupRequiredChecks(rollup) ?? [],
         mergeable: rollup?.mergeable,

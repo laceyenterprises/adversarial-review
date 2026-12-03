@@ -6,7 +6,14 @@ import { hammerGhCall, hammerLocalGit, hammerNetworkCall } from './hammer-api-ne
 import { hammerTokenSession } from '../hammer-token.mjs';
 import { proveRebaseResult } from './rebase-result.mjs';
 import { latestAuthoritativeReviewInAncestry } from './reviewer-authority.mjs';
-import { latestReviewerFindingPaths, validateRemediationScope } from '../remediation-scope.mjs';
+import { latestReviewerFindingPaths, remediationScopeEnforced, validateRemediationScope } from '../remediation-scope.mjs';
+import { readPreviouslyObservedPaths, recordRemediationScopeObservation } from '../remediation-scope-observation.mjs';
+import { readRequiredScopeEvidence, scopeEvidencePages } from '../remediation-scope-ci.mjs';
+import { withGitHubBudgetScope } from '../rate-limit-throttle.mjs';
+import { execGhWithRetry } from '../gh-cli.mjs';
+
+export const recordHammerScopeObservation = ({ repo, prNumber }, headSha, observation) =>
+  recordRemediationScopeObservation({ repo, prNumber, headSha, observation, rootDir: process.env.HAM_ROOT_DIR });
 
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toString().trim();
@@ -52,8 +59,9 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
     try { git('cat-file', '-e', `${base}^{commit}`); }
     catch { await hammerNetworkCall('git', ['fetch', '--no-write-fetch-head', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin', base]); }
   }
-  await validateRemediationScope({ git: args => hammerLocalGit(['--no-replace-objects', ...args]).toString(),
-    base, originalHead, previous: previousHead, candidate,
+  const previouslyObservedPaths = readPreviouslyObservedPaths({ repo, prNumber, headSha: originalHead, rootDir: process.env.HAM_ROOT_DIR });
+  return validateRemediationScope({ git: args => hammerLocalGit(['--no-replace-objects', ...args]).toString(),
+    base, originalHead, previous: previousHead, candidate, previouslyObservedPaths, enforce: remediationScopeEnforced(),
     readFindingPaths: async () => {
       const pages = JSON.parse(await hammerGhCall(['api', '--paginate', '--slurp',
         `repos/${repo}/pulls/${prNumber}/reviews?per_page=100`]));
@@ -63,7 +71,18 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
         return JSON.parse(await hammerGhCall(['api', `repos/${repo}/compare/${from}...${to}`]));
       });
       return applicable ? latestReviewerFindingPaths(reviews, applicable.commit_id) : [];
-    } });
+    },
+    readFailedChecks: async paths => {
+      const signal = AbortSignal.timeout(15_000);
+      const call = async args => (await execGhWithRetry({ args, signal, hammerToken: true,
+        timeoutMs: 8_000 })).stdout;
+      return withGitHubBudgetScope({ urgent: false }, () => readRequiredScopeEvidence({
+        repo, baseRef, heads: [previousHead, candidate], paths,
+        read: async path => JSON.parse(await call(['api', path])),
+        pages: (path, key) => scopeEvidencePages(call, path, key),
+      }));
+    },
+  });
 }
 
 export async function inspectHammerSource({ branch, previousHead, baseRef, localHead, custody }) {

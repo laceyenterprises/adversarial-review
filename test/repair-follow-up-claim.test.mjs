@@ -7,7 +7,6 @@ import { syncBuiltinESMExports } from 'node:module';
 import { main } from '../bin/repair-in-place.mjs';
 import { tryAcquireCloserIntentLock } from '../src/ama/pre-receipt-intent.mjs';
 import { amaCloserLeaseFilePath } from '../src/ama/closer-lease.mjs';
-import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { claimNextFollowUpJob, createFollowUpJob, getFollowUpJobDir } from '../src/follow-up-jobs.mjs';
 import { persistRemediationDispatchPath } from '../src/remediation-dispatch-mode.mjs';
@@ -276,18 +275,20 @@ test('unproven absence of an earlier repair still blocks the claimed job', async
   assert.deepEqual(pendingRepairEpoch(rootDir, identity), previous);
 });
 
-test('the repair epoch cap still refuses an otherwise eligible claim', async t => {
+test('the repair epoch cap refuses a claim after its same-head successor is spent', async t => {
   const { rootDir, argv } = fixture(t);
-  for (const [key, reviewedHead] of [['one', 'b'.repeat(40)], ['two', 'c'.repeat(40)]]) {
+  for (const [key, reviewedHead, capSuccessor] of [
+    ['one', 'b'.repeat(40), false],
+    ['two', 'c'.repeat(40), false],
+    ['successor', 'd'.repeat(40), true],
+  ]) {
     const { epoch } = reserveRepairEpoch({ rootDir, ...identity, ownerKey: key, cause: 'closure-retry-exhausted' });
+    assert.equal(Boolean(epoch.capSuccessor), capSuccessor);
     bindRepairHead({ rootDir, ...identity, headSha: reviewedHead, epochId: epoch.id });
   }
-  // Record the existing cap page through the normal API with a fixture sink.
-  await observeClosureWait({ rootDir, repo, prNumber, headSha: 'repair-epoch-cap',
-    waitClass: 'repair-epoch-cap', immediate: true, pageImpl: async () => {} });
   const result = await main(argv);
   assert.equal(result.reason, 'repair-epoch-cap');
-  assert.equal(result.epochs.length, 2);
+  assert.equal(result.epochs.length, 3);
   assert.equal(pendingRepairEpoch(rootDir, identity), null);
 });
 

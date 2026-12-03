@@ -92,7 +92,7 @@ const decisionFixtures = [
   ['operator-approved-override.md', 'merge-eligible', {
     operatorApprovalHeadSha: HEAD_SHA,
     operatorApprovalLabelEventId: 'evt-operator-approved',
-    operatorApprovalActor: 'VirtualPaul',
+    operatorApprovalActor: 'fixture-operator',
     operatorApprovalLabeledAt: '2026-06-23T12:00:00.000Z',
   }],
   ['stale-review.md', 'escalate-stale-review', { reviewHeadSha: 'older-head' }],

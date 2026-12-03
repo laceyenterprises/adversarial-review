@@ -5,11 +5,11 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  reserveRepairEpoch, pageRepairCap, observeRepairOwner, replayUnenqueuedRepairEpoch,
+  reserveRepairEpoch, observeRepairOwner, repairEpochBudget, replayUnenqueuedRepairEpoch,
   REPAIR_READ_PREFLIGHT_REQUIRED,
 } from '../src/repair-epochs.mjs';
+import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { automaticRemediationBudgetExhausted, readRepairFacts } from '../src/repair-facts.mjs';
-import { readHammerRetryCapLedger } from '../src/ama/hammer-retry-cap.mjs';
 import { tryAcquireCloserIntentLock } from '../src/ama/pre-receipt-intent.mjs';
 import { readAmaCloserLease, abandonedAmaCloserLeaseOutcome, findLiveAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { readLaunchRequestStatusFromLedgerAsync } from '../src/session-ledger-read-adapter.mjs';
@@ -64,8 +64,7 @@ async function verifyRepairDispatchScope({ repo, dispatchProjectRef, readContext
 
 export async function main(args, {
   env = process.env, prepareDispatchReadContextImpl = prepareDispatchReadContext,
-  pageRepairCapImpl = pageRepairCap,
-  readLivePrImpl = readLivePullRequestIdentity,
+  readLivePrImpl = readLivePullRequestIdentity, observeWait = observeClosureWait, logger = console,
 } = {}) {
   if (args.length === 1 && args[0] === '--final-fix-recovery-protocol') {
     return { ok: true, protocol: 'final-fix-recovery-v1' };
@@ -140,11 +139,15 @@ export async function main(args, {
     const claim = checkClaim();
     if (!claim.ok) return claim;
     // This read-only snapshot can reject an impossible new request before any
-    // alias settlement or owner observation. Pending owners, replays and caps
-    // still require ordinary admission; the flock remains the reservation fence.
-    if (!dispatchProjectRef && facts.epochs.length < facts.epochCap
-      && !facts.epochs.some(epoch => epoch.ownerKey === ownerKey || !epoch.reviewHead && !epoch.terminalAt)) {
-      return projectRequired(repo);
+    // alias settlement or owner observation. Preserve the cap refusal if this
+    // snapshot shows no capacity. The locked reservation confirms the result.
+    if (!dispatchProjectRef) {
+      const previous = facts.epochs.findLast(epoch => epoch.ownerKey === ownerKey);
+      const needsProject = !previous || (previous.voidReason === 'owner-never-started'
+        && previous.baseHead?.toLowerCase() === headSha.toLowerCase());
+      if (needsProject && !pending && !repairEpochBudget(facts.epochs, headSha).capSpent) {
+        return projectRequired(repo);
+      }
     }
     const prLease = (claim.claimedAt || recoveryEpochId || supersede)
       && findLiveAmaCloserLease(rootDir, { repo, prNumber, strict: Boolean(recoveryEpochId || supersede) });
@@ -213,10 +216,11 @@ export async function main(args, {
       if (!read.ok || read.roots?.length !== 0
         || read.absenceProof?.grant_id !== 'project-repository-dispatch-read') {
         if (!retainedReplay) return { ok: false, reason: 'final-fix-owner-absence-unproven' };
+        const ownerPresent = read.ok && read.roots?.some(id => !pending.voidedOwnerLaunches?.includes(id));
         const detail = read.scopeDenied ? 'dispatch-scope-denied'
           : read.timedOut ? 'dispatch-read-timeout'
           : read.selectorRefused ? 'dispatch-selector-refused'
-          : read.ok && read.roots?.length ? 'dispatch-owner-present' : 'dispatch-absence-unproven';
+          : ownerPresent ? 'dispatch-owner-present' : 'dispatch-absence-unproven';
         return { ok: false, reason: recoveryReason('owner-absence-unproven'), detail, scope: ownerScope };
       }
       const live = await verifyRecoveryHead();
@@ -251,24 +255,18 @@ export async function main(args, {
       result = reserveRepairEpoch(reservation);
     }
   } finally { release?.(); }
-  // Replays retry a failed alert too; the existing per-PR latch deduplicates
-  // successful delivery across replacement chains, heads and process restarts.
-  const response = { ...result, refundedSpend: facts.refundedSpend, finalFixAll: facts.finalFixAll };
-  try {
-    const history = result.ok && result.epoch?.supersedesEpochId
-      ? readHammerRetryCapLedger(rootDir, identity)?.repairEpochs : null;
-    if (result.reason === 'repair-epoch-cap' || history?.length > facts.epochCap) {
-      await pageRepairCapImpl({ rootDir, repo, prNumber, epochs: history || result.epochs });
+  const replacementPastCap = result.ok && result.epoch?.supersedesEpochId && result.epoch.capSuccessor;
+  if ((result.reason === 'repair-epoch-cap' && result.prBudgetSpent) || replacementPastCap) {
+    try {
+      await observeWait({ rootDir, ...identity, headSha: headSha.toLowerCase(), env,
+        waitClass: 'repair-epoch-cap', immediate: true, reason: replacementPastCap
+          ? 'An authorized operator repair replaced an unresolved owner beyond the ordinary repair cap.'
+          : 'The PR-wide automatic repair successor budget is exhausted.' });
+    } catch (error) {
+      logger.warn?.(`[repair] cap exhaustion alert failed for ${repo}#${prNumber}: ${error?.message || error}`);
     }
-  } catch (error) {
-    const errorClass = ['Error', 'TypeError', 'RangeError', 'SqliteError'].includes(error?.name)
-      ? error.name : 'UnknownError';
-    console.error(`repair-cap-notification-failed (${errorClass})`);
-    // Reservation and notification have independent outcomes. The alert latch
-    // releases a failed page for retry, while the caller still gets the epoch.
-    response.notificationWarning = 'repair-cap-notification-failed';
   }
-  return response;
+  return { ...result, refundedSpend: facts.refundedSpend, finalFixAll: facts.finalFixAll };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

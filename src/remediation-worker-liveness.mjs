@@ -164,13 +164,14 @@ async function assessWorkerLivenessDetailed(job, {
     }
     return {
       state: 'active',
-      reason: `hq-dispatch-${statusPayload.status}`,
+      reason: statusPayload.executionCustody === 'dead' && statusPayload.publicationPending === true
+        ? 'hq-dispatch-publication-pending' : `hq-dispatch-${statusPayload.status}`,
       ageMs,
       dispatchStatus: statusPayload,
     };
   } catch (err) {
     const detail = [err?.message, err?.stdout, err?.stderr].filter(Boolean).join('\n');
-    if (/no dispatch with id|not found/i.test(detail)) {
+    if (/\bno dispatch with id\b/i.test(detail)) {
       return {
         state: 'exited',
         reason: 'hq-dispatch-not-found',

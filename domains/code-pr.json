@@ -24,10 +24,10 @@
     ]
   },
   "remediationCloneReferences": {
-    "laceyenterprises/agent-os": "/Users/airlock/agent-os-hq/worker-base/agent-os",
-    "laceyenterprises/adversarial-review": "/Users/airlock/agent-os-hq/adversarial-review/clone-references/adversarial-review.git",
-    "laceyenterprises/foundry": "/Users/airlock/agent-os/.git/modules/tools/foundry",
-    "laceyenterprises/podium": "/Users/airlock/agent-os/.git/modules/tools/podium"
+    "laceyenterprises/agent-os": "~/agent-os-hq/worker-base/agent-os",
+    "laceyenterprises/adversarial-review": "~/agent-os-hq/adversarial-review/clone-references/adversarial-review.git",
+    "laceyenterprises/foundry": "~/agent-os/.git/modules/tools/foundry",
+    "laceyenterprises/podium": "~/agent-os/.git/modules/tools/podium"
   },
   "riskClasses": {
     "low": {
@@ -71,7 +71,7 @@
   "mergeAuthority": {
     "autonomousMergeExecutionEnabled": true,
     "strictMode": true,
-    "strictNonBlockingRemediation": true,
+    "strictNonBlockingRemediation": false,
     "workerClass": "hammer",
     "workerClassFallback": ["hammer-claude"],
     "mergeMethod": "squash",

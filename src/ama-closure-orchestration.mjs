@@ -22,7 +22,7 @@ import { recoverInfrastructureChecks } from './ci-recovery.mjs';
 import { recoverInfrastructureCiStops } from './remediation-ci-infrastructure.mjs';
 import { remediationBudgetHandoffAllowed } from './remediation-round-recovery.mjs';
 import { remediationJobMissingDetail } from './remediation-hold-cause.mjs';
-import { evaluateHammerStopHold } from './ama/hammer-stop-hold.mjs';
+import { evaluateHammerStopHold, isRepairableNoMerge, WAITING_ON_MAIN } from './ama/hammer-stop-hold.mjs';
 import { HAMMER_WRITER_HOLD } from './ama/hammer-writer-hold.mjs';
 import { closerSupersedeOf, deriveNextActionSnapshot, hasLiveRemediationJob, isClosureRecoveryDecision, nextAction } from './pr-next-action.mjs';
 import { supersedeHeadMovedCloser, supersedeNotBootedCloser } from './ama/closer-supersede.mjs';
@@ -79,7 +79,6 @@ import {
 import {
   DAEMON_MERGE_DISPOSITION,
   isDaemonMergeReviewAllowed,
-  isFullyCleanSettledReview,
   sameFullReviewHead,
 } from './ama/daemon-merge.mjs';
 import * as amaDispatchCloser from './ama/dispatch-closer.mjs';
@@ -105,6 +104,7 @@ import { loadConfigCached } from './config-loader.mjs';
 import { abandonAmaCloserLease, reconcileAndAbandonAmaCloserLease } from './ama/abandoned-closer-lease.mjs';
 import { loadDomainConfig } from './domain-config.mjs';
 import { resolveMergeAuthorityConfigFromDomain } from './domain-policy.mjs';
+import { requiresNonBlockingRemediation } from './ama/effective-policy.mjs';
 import {
   AMA_LIVE_REVIEW_LOOKUP_RETRY_DELAYS_MS,
   fetchLatestHeadReviewBodiesWithRetry,
@@ -890,6 +890,8 @@ async function maybeDispatchAmaClosureForInner({
   }
   // The durable queue acknowledgement ends legacy closure ownership. Let the
   // queue report its own checks/deadline instead of observing another v1 wait.
+  if (result?.reason === WAITING_ON_MAIN) return { ...result,
+    closureOwner: { owner: 'closure-recovery', reason: result.reason } };
   if (result?.queued === true) return { ...result, closureOwner: { owner: 'queue-v2', reason: result.reason } };
   if (result?.primaryReversalReviewPending || result?.primaryReversalReviewExhausted) {
     return { ...result, closureOwner: closureOwnerSink.value };
@@ -1897,6 +1899,7 @@ async function dispatchAmaClosureFor({
     checks: prMetadata.statusCheckRollup, mergeable: prMetadata.mergeableState,
   };
   const strictMode = cfg?.strictMode !== false;
+  const strictFindings = requiresNonBlockingRemediation(cfg);
   const autonomousMergeExecutionEnabled = cfg?.autonomousMergeExecutionEnabled !== false;
   const branchProtectionRequired = cfg?.branchProtection?.required !== false;
   const requiredGateContext = resolveGateStatusContext(env);
@@ -1928,6 +1931,7 @@ async function dispatchAmaClosureFor({
       }),
     }));
   }
+  let mainWaitRelease = null;
   let recordedStop = readHammerStopForHeadImpl({ hqRoot: resolveHqRoot(env), repo: repoPath,
     prNumber, headSha: currentPrHeadSha, reviewedSha: reviewState.headSha, logger });
   const primaryReviewIdentity = { repo: repoPath, prNumber, headSha: currentPrHeadSha };
@@ -2010,14 +2014,20 @@ async function dispatchAmaClosureFor({
     if (wait.action === 'release') recordedStop = null;
   }
   if (autonomousMergeExecutionEnabled && prMetadata.isOpen && (companionOnlyStop(recordedStop)
+    || recordedStop?.baselineFailureBase
     || (!recordedStop && readPendingMissingCompanion({ rootDir, repo: repoPath, prNumber })))) {
     const wait = await evaluateHammerStopHoldImpl({ rootDir, hqRoot: resolveHqRoot(env), repo: repoPath, prNumber,
       headSha: currentPrHeadSha, reviewedSha: reviewState.headSha, prMetadata,
       logger, deliverAlertImpl, now: new Date(now()).toISOString() });
     if (wait.action === 'hold') return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-      recoveryWait: true, reason: wait.hammerStop?.status || 'hammer-stop-awaiting-companion',
+      recoveryWait: true,
+      reason: recordedStop?.baselineFailureBase ? WAITING_ON_MAIN
+        : wait.hammerStop?.status || 'hammer-stop-awaiting-companion',
       hammerStop: wait.hammerStop }, { amaEnabled: true });
-    if (wait.action === 'release') recordedStop = null;
+    if (wait.action === 'release') {
+      if (recordedStop?.baselineFailureBase) mainWaitRelease = wait;
+      recordedStop = null;
+    }
   }
   let infrastructureOwnerReleased = false;
   if (isInfrastructureStop(recordedStop) || canEnrichCiInfrastructureStop(recordedStop, repoPath)) {
@@ -2080,7 +2090,11 @@ async function dispatchAmaClosureFor({
   const suppressedFinalRoundInProgress = Boolean(currentPrHeadSha && reviewState.headSha
     && currentPrHeadSha !== reviewState.headSha
     && hasInProgressCommentOnlyFinalRound(rootDir, { repo: repoPath, prNumber, reviewedHead: reviewState.headSha }));
-  const closureOwnerInput = { hammerStop: recordedStop && (!recordedStop.refusal || !releasedStop) && !isInfrastructureStop(recordedStop) ? recordedStop : null,
+  // A repairable audit can drive reconciliation while budget remains. At the
+  // cap, projecting it as an automated stop would mask the spent-budget row.
+  const exhaustedRepairableStop = ownerCap.capExhausted && isRepairableNoMerge(recordedStop);
+  const closureOwnerInput = { hammerStop: recordedStop && (!recordedStop.refusal || !releasedStop)
+    && !isInfrastructureStop(recordedStop) && !exhaustedRepairableStop ? recordedStop : null,
     ...(recordedTerminalReview ? { terminalReview: { validated: true,
       headSha: currentPrHeadSha, reviewedHeadSha: reviewState.headSha } } : {}),
     rootDir, reviewState, reviewAdmissionRow: reviewStateRow,
@@ -2088,7 +2102,7 @@ async function dispatchAmaClosureFor({
       ? countReviewCeilingUnits({ db: reviewStateDb, rootDir, repoPath, prNumber, headSha: currentPrHeadSha }) : 0,
     currentHead: currentPrHeadSha, strictMode, closerAuthoredStale, hammerHead, hammerResume,
     operatorLogins: cfg?.operatorLogins, operatorLabelActorEnforcement: cfg?.operatorLabelActorEnforcement,
-    strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
+    strictNonBlockingRemediation: strictFindings,
     retryExhausted: ownerCap.capExhausted, lifetimeExhausted: ownerCap.lifetimeCapExhausted,
     hammerCapRecordedAt: ownerCap.recordedAt,
     operatorApprovalApplied: ownerCap.operatorApprovalApplied === true,
@@ -2141,7 +2155,8 @@ async function dispatchAmaClosureFor({
     anchors: { postedAt: reviewState.postedAt || reviewStateRow?.posted_at || null, finalRoundCompletedAt },
     checksRollup: candidate?.statusCheckRollup,
     candidate: { ...candidate, ...mergeabilityForGate }, labels: prMetadata.labels });
-  let shared = (ownerCap.operatorApprovalApplied || infrastructureOwnerReleased || conflictPrimaryHandoff || staleBudgetHandoff
+  let shared = (ownerCap.operatorApprovalApplied || exhaustedRepairableStop
+    || infrastructureOwnerReleased || conflictPrimaryHandoff || staleBudgetHandoff
     ? null : resolvedNextAction) || await resolveOwner();
   if (resolvedNextAction) shared = reviseClosureNextAction(shared, {
     progress: { ...shared.snapshot.observations.progress?.value, hammerResume,
@@ -2241,10 +2256,11 @@ async function dispatchAmaClosureFor({
       enabled: autonomousMergeExecutionEnabled, custodyRedriveEnabled: custodyEnabled, admitted: !prMetadata.isDraft
         && shared.decision.action === 'hammer' && shared.decision.reason !== 'automated-stop'
         && !['R05-structural', 'R10-conflict'].includes(shared.decision.row),
-      allowHammerFallback: cfg?.strictMode !== false && sameFullReviewHead(reviewState.headSha, currentPrHeadSha)
-        && shared.decision.action === 'hammer' && !isFullyCleanSettledReview(reviewState),
+      allowHammerFallback: strictMode && sameFullReviewHead(reviewState.headSha, currentPrHeadSha)
+        && shared.decision.action === 'hammer' && !isDaemonMergeReviewAllowed(reviewState, cfg),
       now: new Date(now()).toISOString(), riskClass: reviewState.riskClass,
       requiredContexts: declaredRequiredContexts(cfg, repoPath), retryPolicy: custodyPolicy,
+      yieldToRecovery: (Boolean(mainWaitRelease) || isRepairableNoMerge(recordedStop)) && !prMetadata.isDraft,
       handoffImpl: handoffFinalFixAllImpl, observeWaitImpl: observeWait });
     successorHammerFallback = successor?.action === 'fallback';
     if (!successorHammerFallback) {
@@ -2261,7 +2277,7 @@ async function dispatchAmaClosureFor({
   }
   // LANEAUTO-01: spend one builder round before findings closure. Ownership,
   // operator holds and structural repair still take precedence in shared policy.
-  if (!successorHammerFallback && !custodyRedrive && autonomousMergeExecutionEnabled && prMetadata.isOpen && !prMetadata.isDraft
+  if (strictFindings && !successorHammerFallback && !custodyRedrive && autonomousMergeExecutionEnabled && prMetadata.isOpen && !prMetadata.isDraft
     && parseKnownPrefix(prMetadata.title) && reviewCycleExhausted
     && reviewState.headSha === currentPrHeadSha && reviewState.verdict === 'comment-only'
     && reviewState.blockingFindingState === 'known' && reviewState.blockingFindingCount === 0
@@ -2313,7 +2329,10 @@ async function dispatchAmaClosureFor({
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
       reason: shared.decision.reason }, { amaEnabled: true });
   }
-  const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState, { strictMode });
+  const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState,
+    reviewState.headSha === currentPrHeadSha ? cfg : {
+      strictMode, strictNonBlockingRemediation: requiresNonBlockingRemediation(cfg) || strictMode,
+    });
   const disabledEligibility = evaluateMergeEligibility({
     verdict: settledVerdict,
     operatorApprovedEvidence: reviewState.operatorApprovedEvidence,
@@ -2545,6 +2564,14 @@ async function dispatchAmaClosureFor({
       `[watcher] eligible hammer wake failed for ${repoPath}#${prNumber}; continuing AMA closure: ` +
       `${err?.message || err}`,
     );
+  }
+
+  if (isRepairableNoMerge(recordedStop) && ['retry-exhausted', 'lifetime-exhausted'].includes(shared.decision.reason)) {
+    // The outer closure observer escalates the spent budget unless a real
+    // repair owner or cap-rehead executor has already taken custody.
+    return bindClosureNextAction(withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+      recoveryWait: true, reason: `closure-${shared.decision.reason}`,
+      nextAction: shared.decision }, { amaEnabled: true }), shared);
   }
 
   // The closeout's final-push evidence must not turn a pending-check decision
@@ -2824,7 +2851,7 @@ async function dispatchAmaClosureFor({
     } catch (error) { logger?.warn?.(`[watcher] next-action observation failed: ${error.message}`); }
     const remediationJobRecovery = decision.action === 'remediate' && !hasLiveRemediationJob(shared.snapshot)
       ? await recoverMissingRemediationJob({ recoverImpl: recreateMissingRemediationJobImpl, rootDir, repoPath,
-        prNumber, decision, strictMode: cfg?.strictMode !== false, nowMs: now(), logger }) : null;
+        prNumber, decision, strictMode: strictFindings, nowMs: now(), logger }) : null;
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
       reason: remediationJobRecovery?.completed ? 'remediation-publication-completed' : decision.action === 'review' ? 'handed-to-review'
         : hasLiveRemediationJob(shared.snapshot) || remediationJobRecovery?.recreated
@@ -3149,7 +3176,7 @@ async function dispatchAmaClosureFor({
     } catch (error) { logger?.warn?.(`[watcher] next-action observation failed: ${error.message}`); }
     const remediationJobRecovery = decision.action === 'remediate' && !hasLiveRemediationJob(shared.snapshot)
       ? await recoverMissingRemediationJob({ recoverImpl: recreateMissingRemediationJobImpl, rootDir, repoPath,
-        prNumber, decision, strictMode: cfg?.strictMode !== false, nowMs: now(), logger }) : null;
+        prNumber, decision, strictMode: strictFindings, nowMs: now(), logger }) : null;
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
       reason: remediationJobRecovery?.completed ? 'remediation-publication-completed' : decision.action === 'review' ? 'handed-to-review' : decision.action === 'remediate'
         ? hasLiveRemediationJob(shared.snapshot) || remediationJobRecovery?.recreated
@@ -3199,6 +3226,7 @@ async function dispatchAmaClosureFor({
     targetRemediationSha: currentPrHeadSha || reviewState.headSha,
     dispatchRecordHeadSha: closerOnlyHeadDelta ? currentPrHeadSha : reviewState.headSha,
     closerOnlyHeadDelta,
+    mainWaitRelease,
     closerAuthoredStale,
     dispatchReason: reviewCycleExhausted || commentOnlyFinalRoundProven ? 'exhausted-final-hammer' : null,
     reviewCycleCapReached,
@@ -3219,7 +3247,7 @@ async function dispatchAmaClosureFor({
     authoritativeReviewerLogins,
     dismissStaleRequestChangesOnResolved: isDismissStaleRequestChangesOnResolvedEnabled({ env, logger }),
     mergedProtectiveDependents,
-    parentSession: process.env.HQ_PARENT_SESSION || 'session:unknown:airlock+watcher',
+    parentSession: process.env.HQ_PARENT_SESSION || 'session:unknown:unknown+watcher',
     dispatchedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
     orchestrationMode,
   };
@@ -3816,6 +3844,7 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
   // must still dispatch or report its blocker; all safety/lease gates apply.
   // The closure-recovery executor already ran this pass and owns its one
   // escalation (CLOSURERECOVERYEXEC-01); the watchdog must not page it again.
+  if (amaClosureResult?.reason === WAITING_ON_MAIN) return { outcome: 'ama-pending', amaClosureResult };
   const recoveryExecuted = ['executing', 'pending', 'escalated'].includes(amaClosureResult?.closureRecovery?.outcome);
   if (!recoveryExecuted && (!mergeAgentRequestedScoped || isClosureRecoveryDecision(amaClosureResult?.nextAction))
     && overdueNextAction(amaClosureResult?.nextAction, candidate?.headSha || currentRevisionRef,

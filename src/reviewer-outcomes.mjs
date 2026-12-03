@@ -9,6 +9,8 @@ export const REPOSITORY_STATE_BUSY_EXIT_CODE = 78;
 export const REVIEWER_GITHUB_BUDGET_DEFERRED_EXIT_CODE = 79;
 // The wrapper owns this status. Provider text and terminal results cannot set it.
 export const REVIEWER_STALLED_EXIT_CODE = 80;
+export const PUBLIC_HYGIENE_HOLD_EXIT_CODE = 81;
+export const PUBLIC_HYGIENE_HOLD_FAILURE_CLASS = 'public-hygiene-hold';
 
 export class ReviewerChunkBudgetExceededError extends Error {
   constructor(plan) {
@@ -41,6 +43,7 @@ export function reviewerExecutionFailureExitCode(error) {
 }
 
 export function reviewerPostFailureExitCode(error) {
+  if (error?.code === 'PUBLIC_HYGIENE_HOLD') return PUBLIC_HYGIENE_HOLD_EXIT_CODE;
   return error?.failureClass === 'stale-review-head' ? STALE_REVIEW_HEAD_EXIT_CODE : 1;
 }
 

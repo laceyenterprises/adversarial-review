@@ -23,6 +23,7 @@ import { hamCommitIdentityMatches, isHamWorkerTicket, parseCommitTrailers, parse
 import { isRemediationCommit, readLaneReversalOwners, laneReversalOwner,
   laneReversalIdentityMatches, laneReversalIdentityFailureDetail, readLaneReversalIdentity } from './lane-reversal.mjs';
 import { proveSourceRemediationParent } from './source-remediation-parent.mjs';
+import { provePrimaryChangeLaunchRebase } from './primary-change-launch-rebase.mjs';
 import { proveDerivedArtifacts, proveGeneratedBlocks } from './derived-artifacts.mjs';
 import { proveLegacyGeneratedPreservation, verifiedLegacyGeneratedPreservation } from './legacy-generated-preservation.mjs';
 import { proveMigrationRenumbers, verifiedMigrationRenumbers } from './migration-renumber.mjs';
@@ -1791,6 +1792,7 @@ async function fetchPrimaryChangeHistory({ repo, prNumber, headSha, get, rootDir
         || typeof commit?.commit?.message !== 'string')) return unknown('missing, malformed or capped commit history');
     let launchIndex = -1;
     let builderBoundary = null;
+    let builderRebase = false;
     const untagged = history.commits.some((commit) => !isHammerCommit(commit)
       && hamCommitIdentityMatches(commit));
     if (untagged) {
@@ -1809,9 +1811,15 @@ async function fetchPrimaryChangeHistory({ repo, prNumber, headSha, get, rootDir
         if (!SHA.test(boundary || '')) return unknown('missing builder head for untagged hammer provenance');
         const ancestry = boundary === launchHead ? { status: 'identical' }
           : await metadata(`repos/${repo}/compare/${boundary}...${launchHead}`);
-        launchIndex = history.commits.findIndex((commit) => commit.sha === launchHead);
-        if (!['ahead', 'identical'].includes(ancestry.status) || launchIndex < 0) {
+        if (!['ahead', 'identical'].includes(ancestry.status)) {
           return unknown('untagged hammer launch is outside builder history');
+        }
+        launchIndex = history.commits.findIndex((commit) => commit.sha === launchHead);
+        if (launchIndex < 0) {
+          launchIndex = await provePrimaryChangeLaunchRebase({ repo, prNumber, launchHead, history, read, readCommitHistory,
+            metadata, exactFileChanges: get.exactFileChanges });
+          if (launchIndex < 0) return unknown('untagged hammer launch is outside builder history');
+          builderRebase = true;
         }
         builderBoundary = boundary;
       }
@@ -1827,7 +1835,8 @@ async function fetchPrimaryChangeHistory({ repo, prNumber, headSha, get, rootDir
       || isRemediationCommit(commit) && parseCommitTrailers(commit.commit.message)['reversal-authorized-by'];
     const first = history.commits.find((commit, index) => isHammerCommit(commit,
       launchIndex >= 0 && index > launchIndex) || isLaneClosure(commit));
-    const laneHistory = hasLaneCandidates ? { laneReversalHistory: true } : {};
+    const laneHistory = { ...(hasLaneCandidates && { laneReversalHistory: true }),
+      ...(builderRebase && { builderRebase: true, builderBoundary }) };
     if (!first) return { headSha, hasHammerCommits: false, ...laneHistory };
     if (historyOnly) return { headSha, hasHammerCommits: true, ...laneHistory };
     if (first && (!first.parents?.length || first.parents.length > 2

@@ -87,6 +87,7 @@ ham_close_validate() {
   export HAM_PROCEDURE_STEP=local-validation
   HAM_PHASE_OUTCOME=targeted-validation-failed
   HAM_CLOSE_VALIDATION_OUTCOME=
+  HAM_CLOSE_VALIDATION_LIVE_HEAD="$remote_head"
   rm -f "$HAM_RUN_DIR/validation-baseline-red-$head.json" || return 1
   if [ "${#files[@]}" -eq 0 ]; then
     changed_paths=$(mktemp "$HAM_RUN_DIR/validation-files.XXXXXX") || return 1
@@ -126,7 +127,11 @@ ham_close_validate() {
 ham_close_validation_stop() {
   local status="$1" head="$2"
   HAM_CLOSE_STAGE=local-validation
-  if [ "$status" -eq 75 ] && [ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = harness-fault:socket-path ]; then
+  if [ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = waiting-on-main ]; then
+    POST_REMEDIATION_SHA="$HAM_CLOSE_VALIDATION_LIVE_HEAD"
+    HAM_NO_MERGE_NOTE="Validation reproduced on the target branch. Closure will resume after the base advances."
+    ham_close_finish "$status" waiting-on-main
+  elif [ "$status" -eq 75 ] && [ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = harness-fault:socket-path ]; then
     ham_close_finish 75 harness-fault:socket-path
   elif [ "$status" -eq 78 ] && [[ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = node-pin-unavailable || "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = node-pin-undeclared ]]; then
     "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" "$HAM_CLOSE_VALIDATION_OUTCOME" "$head" \
@@ -137,6 +142,7 @@ ham_close_validation_stop() {
   elif [ "$status" -eq 78 ]; then
     ham_close_finish 78 validation-environment-failed
   else
+    POST_REMEDIATION_SHA="$HAM_CLOSE_VALIDATION_LIVE_HEAD"
     ham_close_finish "$status" targeted-validation-failed
   fi
 }
@@ -156,6 +162,9 @@ if [ "${HAM_CLOSE_PLAN##*/}" = custody-redrive.json ]; then
   ham_close_validate "$ham_custody_head" "$ham_custody_base" "$ham_custody_previous" "$ham_custody_fork" \
     || ham_custody_validation_status=$?
   if [ "$ham_custody_validation_status" -ne 0 ]; then
+    if [ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = waiting-on-main ]; then
+      ham_close_validation_stop "$ham_custody_validation_status" "$ham_custody_head"
+    fi
     if [ "${#ham_close_validation_receipts[@]}" -eq 1 ]; then
       "$HAM_NODE_BIN" "$ham_custody_helper" validated "$ham_custody_head" "${ham_close_validation_receipts[0]}" || true
     fi
@@ -195,6 +204,13 @@ if [ "${HAM_CLOSE_PLAN##*/}" = custody-redrive.json ]; then
     <<< "$ham_custody_pushed" >/dev/null || ham_close_finish 75 publish-head-read-failed
   export POST_REMEDIATION_SHA="$ham_custody_head"
   "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-progress.mjs" remediation-pushed "$ham_custody_head" || true
+  ham_custody_admissions=$(jq -c '.scopeAdmissions // []' <<< "$ham_custody_pushed")
+  if [ "$ham_custody_admissions" != '[]' ]; then
+    "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-helper-step.mjs" mutation scope-disclosure 90 540 \
+      "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-pushed-attestation.mjs" \
+      "$HAM_REPO" "$HAM_PR_NUMBER" "$ham_custody_previous" "$ham_custody_head" "$ham_custody_admissions" --scope-only \
+      || echo "HAM remediation scope comment delivery unconfirmed" >&2
+  fi
   HAM_CLOSE_STAGE=custody-review-handoff
   # Completion retries a stale PR read. If it cannot confirm the candidate,
   # the watcher can reconcile custody once it observes that exact head.

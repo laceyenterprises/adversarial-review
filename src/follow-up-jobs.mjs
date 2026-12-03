@@ -28,6 +28,7 @@ import {
 } from './pr-round-ledger.mjs';
 import { findLiveAmaCloserLease, isHeldAmaCloserLease } from './ama/closer-lease.mjs';
 import { isDaemonMergeReviewAllowed } from './ama/daemon-merge.mjs';
+import { resolveMergeAuthorityStrictMode } from './ama/effective-policy.mjs';
 import { isActiveAmaCloserDispatchRecord, readAmaCloserDispatchRecord, reconcileAmaCloserLease } from './ama/dispatch-closer.mjs';
 import { ensureWorkspaceTrashDir, launchWorkspaceTrashDeleter, workspaceTrashDir } from './follow-up-workspace-trash.mjs';
 import { getConfig } from './config-loader.mjs';
@@ -476,43 +477,21 @@ function classifyFollowUpCriticality(reviewBody) {
 }
 
 /**
- * Whether a classified review counts as "settled clean" — i.e. no remediation
- * round is owed.
- *
- * This MUST agree with `isEligibleForAmaClosure`'s `settledSuccess` in
- * `src/ama/eligibility.mjs`. When it did not, the two components deadlocked: a
- * comment-only review carrying non-blocking findings was classified here as
- * settled-clean (so the follow-up job stopped with "no remediation coding
- * session is required"), while eligibility refused closure with
- * `non-blocking-findings-present`. Nothing remediated, nothing merged, and
- * nothing escalated — agent-os#5671/#5672/#5673 sat 90-140 minutes with no
- * closer lease ever acquired.
- *
- * `docs/SPEC-merge-authority-v2.md` is explicit that this is not allowed:
- * strict_mode (default on) means non-blocking findings "route to `remediate`",
- * and "Exhaustion always closes by landing, never by abandoning… never an
- * indefinite `wait`".
- *
- * STRICTSETTLED-01: the finding test is merge authority's own predicate,
- * `isDaemonMergeReviewAllowed` — the one `pr-next-action` uses to decide
- * `clean` versus `remediate`. Under strict mode a known non-blocking finding,
- * or an unknown non-blocking section, owes a round. Callers that release jobs
- * outside the follow-up daemon pass the effective `strictMode` from
- * `loadEffectiveMergeAuthorityConfig`; absence means strict.
+ * STRICTSETTLED-01: share the daemon findings predicate so a follow-up job
+ * only settles when merge authority accepts the same findings. Unknown
+ * findings require remediation. Known advisories follow the domain policy.
  *
  * @param {{critical: boolean, verdict: string|null, blockingFindingCount: number,
  *          blockingFindingState: string, nonBlockingFindingCount: number,
  *          nonBlockingFindingState: string}} classification
  * @param {{strictMode?: boolean, strictNonBlockingRemediation?: boolean}} [options]
- *   `strictNonBlockingRemediation` is the legacy spelling of `strictMode`.
  */
 function isSettledCleanClassification(classification, options = {}) {
   if (classification?.critical !== false) return false;
   if (classification?.verdict !== 'comment-only' && classification?.verdict !== 'approved') {
     return false;
   }
-  const strictMode = (options?.strictMode ?? options?.strictNonBlockingRemediation) !== false;
-  return isDaemonMergeReviewAllowed(classification, { strictMode });
+  return isDaemonMergeReviewAllowed(classification, options);
 }
 
 function resolveDurableFollowUpClassification(reviewBody, _fallbackCritical, options = {}) {
@@ -536,14 +515,18 @@ function resolveDurableFollowUpClassification(reviewBody, _fallbackCritical, opt
   };
 }
 
-function isSettledReviewJob(job, options = {}) {
+function isSettledReviewJob(job, { rootDir, loadPolicyImpl, ...policy } = {}) {
   const nextAction = job?.remediationPlan?.nextAction;
   // An explicit operator retrigger requeues a settled job back to pending
   // with a durable one-shot override. Allow exactly that next claim to
   // proceed even if the stored review body is still Comment-only.
   if (nextAction?.operatorOverride === true) return false;
 
-  return isSettledCleanClassification(classifyFollowUpCriticality(job?.reviewBody), options);
+  const classification = classifyFollowUpCriticality(job?.reviewBody);
+  return isSettledCleanClassification(classification, policy)
+    || (Boolean(rootDir) && policy.strictMode === undefined && policy.strictNonBlockingRemediation === undefined
+      && !job?.closureHandoff && isSettledCleanClassification(classification, { strictMode: false })
+      && !resolveMergeAuthorityStrictMode({ rootDir, repo: job?.repo, prNumber: job?.prNumber, loadPolicyImpl }));
 }
 
 function isSettledCleanStopCode(code) {
@@ -2635,7 +2618,8 @@ function claimNextFollowUpJob({
       continue;
     }
 
-    const branchBlocked = pendingJob.branchResolution?.state === 'blocked' && !isSettledReviewJob(pendingJob);
+    const settled = isSettledReviewJob(pendingJob, { rootDir });
+    const branchBlocked = pendingJob.branchResolution?.state === 'blocked' && !settled;
     if (branchBlocked
       && Date.parse(pendingJob.branchResolution.retryAfter) > Date.parse(claimedAt)) continue;
 
@@ -2704,7 +2688,7 @@ function claimNextFollowUpJob({
       };
     }
 
-    if (isSettledReviewJob(job)) {
+    if (settled) {
       let stopped = null;
       try {
         stopped = markStoppedImpl({
@@ -3014,7 +2998,7 @@ function stopPendingNoRemediationJobs({
       throw err;
     }
 
-    if (excluded.has(followUpJobRepoPrKey(job)) || !isSettledReviewJob(job)) continue;
+    if (excluded.has(followUpJobRepoPrKey(job)) || !isSettledReviewJob(job, { rootDir })) continue;
 
     const inProgressPath = join(getFollowUpJobDir(rootDir, 'inProgress'), basename(pendingPath));
     try {
@@ -3082,7 +3066,7 @@ function markFollowUpJobSpawned({
   let nextJob = {
     ...currentJob,
     status: 'in_progress',
-    // Seed lastHeartbeatAt so the stale-claim sweep (LAC-957) sees a
+    // Seed lastHeartbeatAt so the stale-claim sweep sees a
     // fresh timestamp on the very next tick. Without seeding, jobs
     // spawned just before a tick boundary could read as "no heartbeat
     // yet" and fall back to mtime — usually fine, but a spawn that

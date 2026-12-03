@@ -16,9 +16,8 @@ import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.mjs';
 import { amaCloserLeaseFilePath } from '../src/ama/closer-lease.mjs';
 import { hammerRetryCapFilePath, mutateRepairEpochs, readHammerRetryCapLedger } from '../src/ama/hammer-retry-cap.mjs';
-import { bindRepairHead, pageRepairCap, pendingRepairEpoch, reconcileRepairOwner, reserveRepairEpoch,
+import { bindRepairHead, pendingRepairEpoch, reconcileRepairOwner, reserveRepairEpoch,
   REPAIR_ABSENCE_ESCALATE_MS, REPAIR_OWNER_OBSERVE_MS } from '../src/repair-epochs.mjs';
-import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { recordPrRound, PR_ROUND_KINDS } from '../src/pr-round-ledger.mjs';
 import { pairedDispatchAbsence } from './helpers/repair-dispatch-scope.mjs';
 
@@ -80,11 +79,10 @@ let endpoint = 0;
 const freshEnv = () => ({ APP_CONTRACT_ENDPOINT_URL: `https://fixture.invalid/repair-${++endpoint}` });
 
 for (const { name, allowed, rounds = 2, state = 'absent-unfenced', lookupFailure,
-  automatic, legacy, movedHead, capped, counterBump, pageFailure } of [
+  automatic, legacy, movedHead, capped, counterBump } of [
   { name: 'operator PR update after budget exhaustion', allowed: true },
   { name: 'scoped reservation at a moved head and at the cap', allowed: true, movedHead: true, capped: true },
   { name: 'legacy CWP conflict still needs an enqueue fence', legacy: true, movedHead: true, capped: true },
-  { name: 'cap notification throws after commit', allowed: true, capped: true, pageFailure: true },
   { name: 'watcher increments absence during preflight', allowed: true, counterBump: true },
   { name: 'budget available', rounds: 0 },
   { name: 'persisted live owner', state: 'live' },
@@ -157,34 +155,16 @@ for (const { name, allowed, rounds = 2, state = 'absent-unfenced', lookupFailure
   if (movedHead) args[3] = 'b'.repeat(40);
   const env = { ...freshEnv(), ...(!automatic && { HQ_REPAIR_REQUEST_KIND: 'operator-pr-update' }) };
   const pages = [];
-  let deliveries = 0;
-  let committedWhenPageFailed;
-  const pageRepairCapImpl = async args => {
-    pages.push(args);
-    return pageRepairCap({ ...args, observeImpl: wait => observeClosureWait({
-      ...wait, pageImpl: async () => {
-        if (pageFailure && pages.length === 1) {
-          committedWhenPageFailed = pendingRepairEpoch(rootDir, identity);
-          throw new Error('synthetic private transport failure');
-        }
-        deliveries++;
-      },
-    }) });
-  };
-  const errorLog = pageFailure ? t.mock.method(console, 'error', () => {}) : null;
-  const result = await main(args, { env, pageRepairCapImpl });
-  if (errorLog) assert.deepEqual(errorLog.mock.calls.map(call => call.arguments),
-    [['repair-cap-notification-failed (Error)']]);
+  const result = await main(args, { env, observeWait: async wait => pages.push(wait) });
+  assert.equal(pages.length, Number(Boolean(allowed && capped)));
+  if (allowed && capped) assert.equal(pages[0].headSha, args[3]);
   const after = readHammerRetryCapLedger(rootDir, identity);
   if (!allowed) {
     assert.equal(result.reason, legacy ? 'repair-cwp-enqueue-fence-required' : 'repair-owned');
     assert.deepEqual(after, before);
-    assert.equal(pages.length, 0);
     return;
   }
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(result.notificationWarning, pageFailure ? 'repair-cap-notification-failed' : undefined);
-  if (pageFailure) assert.deepEqual(committedWhenPageFailed, result.epoch);
   assert.equal(result.epoch.baseHead, args[3]);
   assert.equal(result.epoch.supersedesEpochId, prior.id);
   const retired = after.repairEpochs.at(-2);
@@ -196,31 +176,34 @@ for (const { name, allowed, rounds = 2, state = 'absent-unfenced', lookupFailure
       supersededBy: { kind: 'operator-repair', launch: args[4], at: retired.terminalAt } },
     result.epoch,
   ] });
-  assert.equal(pages.length, capped ? 1 : 0, 'supersession beyond the cap must page');
-  if (capped) assert.deepEqual(pages[0].epochs, after.repairEpochs);
+  assert.equal(result.epoch.capSuccessor, capped || undefined);
   assert.equal(bindRepairHead({ rootDir, ...identity, epochId: prior.id, headSha: 'f'.repeat(40) }), null);
   assert.equal(reserveRepairEpoch({ rootDir, ...identity, headSha: head, ownerKey: oldKey,
     cause: 'conflict-without-owner' }).reason, 'repair-worker-terminal');
   assert.deepEqual(readHammerRetryCapLedger(rootDir, identity), after);
-  if (capped) {
-    assert.equal((await main(args, { env, pageRepairCapImpl })).replayed, true);
-    assert.equal(pages.length, 2, 'replay observes the cap page again');
-    assert.deepEqual(readHammerRetryCapLedger(rootDir, identity), after);
-    mutateRepairEpochs(rootDir, identity, ledger => {
-      Object.assign(ledger.repairEpochs.at(-1), {
-        reservedAt: '2026-01-01T00:00:00Z', ownerObservedAt: '2026-01-01T00:11:00Z',
-        ownerState: 'absent-unfenced', absentObservations: 2,
-      });
-    });
-    const nextArgs = [...args];
-    nextArgs[3] = 'c'.repeat(40);
-    nextArgs[4] += '-next';
-    const next = await main(nextArgs, { env, pageRepairCapImpl });
-    assert.equal(next.epoch.supersedesEpochId, result.epoch.id);
-    assert.equal(pages.length, 3, 'another above-cap replacement observes the same page');
-    assert.equal(pages.at(-1).epochs.length, 4);
-    assert.equal(deliveries, 1, 'delivery deduplicates across replays, heads and chains');
+});
+
+test('published successors make the CLI refuse and page at the PR cap even without a project', async t => {
+  const rootDir = exhaustedPr(t);
+  const identity = { rootDir, repo, prNumber };
+  let current = 'a'.repeat(40);
+  for (const [index, next] of ['b', 'c', 'e', 'd'].entries()) {
+    const { epoch } = reserveRepairEpoch({ ...identity, headSha: current,
+      ownerKey: `publisher-${index}`, cause: 'closure-retry-exhausted' });
+    current = next.repeat(40);
+    assert.equal(bindRepairHead({ ...identity, epochId: epoch.id, headSha: current }).reviewHead, current);
   }
+  const calls = [];
+  const options = { env: freshEnv(), observeWait: async wait => calls.push(wait),
+    prepareDispatchReadContextImpl: async () => assert.fail('a cap refusal needs no project preflight') };
+  for (const project of ['', 'fixture-project']) {
+    const result = await main(argv(rootDir, project), options);
+    assert.equal(result.reason, 'repair-epoch-cap');
+    assert.equal(result.prBudgetSpent, true);
+  }
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(wait => wait.headSha === head && wait.waitClass === 'repair-epoch-cap' && wait.immediate));
+  assert.equal(readHammerRetryCapLedger(rootDir, identity).repairEpochs.length, 4);
 });
 
 test('final-fix recovery accepts a live publication after its reviewed revision', async t => {
@@ -668,8 +651,13 @@ for (const [kind, lookupCount, remaining, exitCode, legacy = false] of [
   ['canonical empty', 1, 1, 75], ['moved head', 0, 1, 75],
   ['filtered empty', 1, 1, 75, true], ['canonical empty', 1, 1, 75, true],
   ['terminal', 3, 2, 0, true], ['denied successor', 3, 1, 75], ['denied initial', 1, 0, 75],
+  ['never started', 3, 2, 0], ['never started, preflight denied', 3, 1, 75],
 ]) test(`installed SDK repair CLI ${legacy ? 'legacy unscoped ' : ''}${kind}`, async t => {
   const rootDir = exhaustedPr(t);
+  const sameKey = kind.startsWith('never started');
+  const successorKey = sameKey ? ownerKey : 'fresh-key';
+  const successorProject = sameKey ? project : 'new-project';
+  const denyPreflight = ['denied successor', 'never started, preflight denied'].includes(kind);
   const bootstrap = join(rootDir, 'apps', 'bootstrap');
   mkdirSync(bootstrap, { recursive: true });
   writeFileSync(join(bootstrap, 'adversarial-review.bearer'), 'fixture-bootstrap');
@@ -694,7 +682,7 @@ for (const [kind, lookupCount, remaining, exitCode, legacy = false] of [
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/v1/register') return res.end(JSON.stringify({ session_token: 'fixture-session' }));
     const denied = kind === 'grant denied' || kind === 'denied initial'
-      || (kind === 'denied successor' && isPreflight(selector));
+      || (denyPreflight && isPreflight(selector));
     if (denied || (kind === 'retry unavailable' && selector.include_retry_chain)) {
       res.writeHead(403);
       return res.end(JSON.stringify({ error: { code: 'dispatch_scope_denied', message: 'synthetic denial' } }));
@@ -709,7 +697,8 @@ for (const [kind, lookupCount, remaining, exitCode, legacy = false] of [
         observed_at: new Date().toISOString() } }));
     const row = { launch_request_id: launch, idempotency_key: ownerKey, status: 'canceled',
       target_repo: kind === 'foreign repo' ? 'other/widgets' : repo,
-      head_sha: kind === 'foreign head' ? 'e'.repeat(40) : head, identity_ambiguous: false };
+      head_sha: kind === 'foreign head' ? 'e'.repeat(40) : head, identity_ambiguous: false,
+      ...(sameKey && { execution_started: false }) };
     const retry = selector.include_retry_chain && kind === 'live retry';
     return res.end(JSON.stringify({ ...empty, status: 'found', roots: [launch],
       items: retry ? [row, { launch_request_id: 'lrq_fixture_retry', status: 'running' }] : [row],
@@ -742,20 +731,25 @@ for (const [kind, lookupCount, remaining, exitCode, legacy = false] of [
     });
   }
   const before = readHammerRetryCapLedger(rootDir, { repo, prNumber });
-  const successor = await run(kind === 'moved head' ? 'e'.repeat(40) : head, 'fresh-key', 'new-project');
+  const successor = await run(kind === 'moved head' ? 'e'.repeat(40) : head, successorKey, successorProject);
   assert.equal(successor.code, exitCode);
   assert.equal(successor.receipt.ok, exitCode === 0);
   if (exitCode === 75) assert.equal(successor.receipt.reason,
-    kind === 'denied successor' ? 'repair-dispatch-read-scope-denied' : 'repair-owned');
+    denyPreflight ? 'repair-dispatch-read-scope-denied' : 'repair-owned');
   const { repairEpochs } = readHammerRetryCapLedger(rootDir, { repo, prNumber });
   assert.equal(repairEpochs.length, remaining);
   assert.equal(repairEpochs[0].ownerKey, ownerKey);
   assert.equal(repairEpochs[0].reviewHead, null);
   assert.equal(Boolean(repairEpochs[0].terminalAt), exitCode === 0);
-  if ((legacy && exitCode === 75) || kind === 'denied successor') {
+  if ((legacy && exitCode === 75) || denyPreflight) {
     assert.deepEqual(readHammerRetryCapLedger(rootDir, { repo, prNumber }), before);
   }
-  assert.equal(pendingRepairEpoch(rootDir, { repo, prNumber }).ownerKey, exitCode === 0 ? 'fresh-key' : ownerKey);
+  if (kind === 'never started') {
+    assert.equal(repairEpochs[0].voidReason, 'owner-never-started');
+    assert.equal(repairEpochs[1].id, successor.receipt.epoch.id);
+    assert.equal(pendingRepairEpoch(rootDir, { repo, prNumber }).id, successor.receipt.epoch.id);
+  }
+  assert.equal(pendingRepairEpoch(rootDir, { repo, prNumber }).ownerKey, exitCode === 0 ? successorKey : ownerKey);
   if (!lookupCount) {
     assert.deepEqual(requests, []);
     return;
@@ -773,7 +767,7 @@ for (const [kind, lookupCount, remaining, exitCode, legacy = false] of [
   if (lookupCount >= 2) assert.deepEqual(requests[2].selector, {
     launch_request_ids: [launch], include_retry_chain: true,
   });
-  if (lookupCount === 3) assertScopeProbe(requests[3].selector, 'new-project');
+  if (lookupCount === 3) assertScopeProbe(requests[3].selector, successorProject);
 });
 
 test('the first reservation records the exact project after an affirmative scoped read', async t => {
@@ -805,6 +799,33 @@ test('missing project refuses a new epoch but permits exact legacy replay', asyn
   assert.equal(replay.replayed, true);
   assert.deepEqual(replay.epoch, prior);
   assert.equal(calls.lookup, 1, 'only the preexisting owner lookup is made');
+});
+
+test('missing project checks a voided same-key epoch before closer observation', async t => {
+  const rootDir = exhaustedPr(t);
+  const identity = { repo, prNumber };
+  const request = argv(rootDir, '');
+  reserveRepairEpoch({ rootDir, ...identity, headSha: head, ownerKey: request[4],
+    cause: 'closure-retry-exhausted', dispatchProjectRef: project });
+  mutateRepairEpochs(rootDir, identity, ledger => {
+    const terminalAt = '2026-01-01T00:00:00Z';
+    Object.assign(ledger.repairEpochs[0], { terminalAt, voidReason: 'owner-never-started',
+      voidEvidence: { launchId: 'lrq_voided', terminalState: 'canceled', observedAt: terminalAt } });
+  });
+  closerLease(rootDir);
+  const before = readHammerRetryCapLedger(rootDir, identity);
+  const leaseFile = amaCloserLeaseFilePath(rootDir, { ...identity, headSha: head });
+  const leaseBefore = readFileSync(leaseFile, 'utf8');
+  const calls = mockSdk(t);
+  const refused = await main(request, { env: freshEnv() });
+  assert.equal(refused.reason, 'repair-dispatch-project-required');
+  assert.deepEqual(calls, { connect: 0, lookup: 0 });
+  assert.equal(readFileSync(leaseFile, 'utf8'), leaseBefore);
+  const movedRequest = [...request];
+  movedRequest[3] = 'e'.repeat(40);
+  assert.equal((await main(movedRequest, { env: freshEnv() })).reason, 'repair-head-mismatch');
+  assert.equal(readFileSync(leaseFile, 'utf8'), leaseBefore);
+  assert.deepEqual(readHammerRetryCapLedger(rootDir, identity), before);
 });
 
 test('missing project refuses before closer observation and leaves its lease intact', async t => {
@@ -876,6 +897,7 @@ for (const [scenario, reason, detail] of [
   ['grant denied', 'retained-repair-owner-absence-unproven', 'dispatch-scope-denied'],
   ['filtered empty', 'retained-repair-owner-absence-unproven', 'dispatch-absence-unproven'],
   ['owner appeared', 'retained-repair-owner-absence-unproven', 'dispatch-owner-present'],
+  ['only voided owners', 'retained-repair-owner-absence-unproven', 'dispatch-absence-unproven'],
   ['persisted live owner', 'retained-repair-reservation-changed'],
   ['wrong project', 'retained-repair-reservation-changed'],
   ['stale head', 'retained-repair-head-mismatch'],
@@ -888,6 +910,7 @@ for (const [scenario, reason, detail] of [
     cause: 'review-cycle-exhausted', dispatchProjectRef });
   mutateRepairEpochs(rootDir, identity, ledger => {
     Object.assign(ledger.repairEpochs[0], { ownerState: scenario === 'persisted live owner' ? 'live' : 'unknown', ownerLaunch: null });
+    if (scenario === 'only voided owners') ledger.repairEpochs[0].voidedOwnerLaunches = ['lrq_appeared'];
   });
   if (scenario === 'bootstrap missing during closer lease inspection') closerLease(rootDir);
   const before = readHammerRetryCapLedger(rootDir, identity);
@@ -895,8 +918,8 @@ for (const [scenario, reason, detail] of [
     assert.deepEqual(selector, { idempotency_key: ownerKey, project_ref: dispatchProjectRef, repo });
     if (scenario === 'grant denied') throw Object.assign(new Error('private endpoint reply'), { status: 403 });
     if (scenario === 'filtered empty') return { ...pairedDispatchAbsence(selector), scope_complete: false };
-    if (scenario === 'owner appeared') {
-      const row = { launch_request_id: 'lrq_appeared', status: 'running',
+    if (scenario === 'owner appeared' || scenario === 'only voided owners') {
+      const row = { launch_request_id: 'lrq_appeared', status: scenario === 'owner appeared' ? 'running' : 'canceled',
         idempotency_key: ownerKey, target_repo: repo, head_sha: head, project_ref: dispatchProjectRef };
       return { schema_version: 1, status: 'found', complete: true, roots: [row.launch_request_id],
         items: [row], retry_edges: [] };

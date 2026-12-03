@@ -114,8 +114,10 @@ update can replace an `absent-unfenced` repair reservation with fresh canonical
 absence and the existing custody checks. Unscoped CWP conflict reservations
 retain custody with `repair-cwp-enqueue-fence-required` until fenced retirement.
 The ledger atomically retires the old epoch and reserves the successor, which
-publishes against its reserved head. Replacement history beyond the ordinary
-two-entry cap observes the existing deduplicated `repair-epoch-cap` SEV1 page.
+publishes against its reserved head. After two counted epochs, ordinary
+admission reserves at most one fresh worker per head and two across the PR.
+Publishing a replacement preserves the PR's successor spend. The watcher
+pages once per head if the extra worker ends without a replacement.
 The [operator PR update procedure](RUNBOOK-ama-closure.md#operator-pr-update-after-the-automatic-remediation-budget-is-spent)
 describes caller provenance, the publication lease and recovery when the head moves.
 
@@ -204,7 +206,7 @@ cycle; discovery then obtains its ordinary exclusive migration fence, followed
 by the shared poll cycle. No fence is held across the exclusive migration, and
 no lifecycle state or producer projection changes for this ordering repair.
 
-LAC-2131 keeps the existing OAuth preflight failure and remediation lifecycle
+The credential check keeps the existing OAuth preflight failure and remediation lifecycle
 transitions. The new `liveness.state === "exited"` guard performs credential-only
 cleanup for a matching local service-home receipt; it cannot change job state,
 release a lease or authorize merge. Active/unknown/HQ workers and legacy receipts
@@ -585,7 +587,7 @@ pass, before settling the overall review attempt.
 ## End-to-end flow
 
 Linear incident acceptance is outside this review/remediation state machine.
-LAC-2092 guards the shared Linear writer using live incident/severity labels
+Incident acceptance enforcement guards the shared Linear writer using live incident/severity labels
 and the legacy leading SEV title. Review completion and PR merge cannot move an
 incident into a terminal state; a terminal incident cannot be reopened by stale
 pipeline progress. Already-matched state sync completes without a label read or
@@ -777,11 +779,35 @@ wait, and assigning a reviewer clears it without consuming a review attempt.
 An active repair reservation retains custody until its normal publication
 or retirement transition. First-pass review can run with red external CI.
 Re-review CI admission and merge eligibility retain their separate checks.
+An explicit request can apply the CI preflight to a PR awaiting its first
+review. Deferral logs use prior review evidence to name the stage. The
+[missing PR CI diagnostic](follow-up-runbook.md#missing-pull-request-ci)
+uses current-head workflow evidence while the required PR checks are absent.
 
 Durable candidates forward the posted timestamp at split capacity release and
 at completion. Without admission splitting, the completed review result (or
 pipeline rollup delivery receipt) supplies the durable timestamp for the
 `post_to_spawn_ms` handoff metric.
+
+Durable candidates that demand Gemini seats resolve their live route and warm
+preflight before entering the launch wave. Preparation is bounded by the
+configured pool width and holds no seat. The actual candidate replaces its
+durable placeholder in FIFO position when ready, unless discovery has already
+replaced that snapshot. Admission uses the prepared candidate's actual model,
+runtime and panel demand and still runs its normal pre-claim checks. Completion
+releases its preparation slot before signaling the retained admission queue.
+Once promoted, the queued candidate owns its spill reservation even if the
+admission signal fails. A preflight error clears cached preparation and leaves
+the failed placeholder for a later drain. Failed or superseded preflights free
+preparation slots for other eligible placeholders immediately. When the
+admission signal is absent or fails, the freed slot can warm another eligible
+placeholder while the reviewer pool is enabled and the watcher is accepting
+work. Each preflight uses its own short-lived admission read cache. A preflight
+refusal logs its reason, settles the matching durable snapshot and removes
+the placeholder before seat admission. After a successful head rebind, the
+placeholder's subject and row snapshot both carry the new revision. A
+placeholder promoted or removed during a drain no longer reports wait
+decisions or retains capacity wakes.
 
 At startup, refill contexts remain empty until the first poll refreshes the
 repository scope and registers each repo/domain's policy, runtime and subject
@@ -811,13 +837,20 @@ candidate to proceed without another discovery poll. Pre-spawn refusals wake
 only the retained queue, without requesting another discovery poll. Capacity
 and live spawn guards still apply to every admission wave.
 
-If a capacity-freed wave starts nothing and every candidate is deferred for
-Gemini credential saturation, it retries up to three times, two seconds apart,
-only while no live Gemini reviewer or pipeline reservation is observed. Each
-retry re-probes capacity through the same guarded drain and logs
+If a capacity-freed wave starts nothing, at least one Gemini credential
+saturation deferral can trigger up to three retries, two seconds apart.
+Oversized panels are ignored when checking that every other deferral is due
+to saturation. Retries require no observed live Gemini reviewer or pipeline
+reservation. Each retry re-probes capacity through the same guarded drain and logs
 `capacity-freed drain retried: attempt=<n>`. Persistent saturation falls back
-to polling; a live reviewer, unavailable credentials, or other deferral does
-not trigger this retry.
+to polling. Effective Gemini limits below one are reported as zero capacity.
+A live reviewer, unavailable credentials, or a panel larger than
+the available credential pool does not trigger this retry. A standalone
+Gemini process inherited from an earlier watcher reserves a seat while it may
+still be live and its adopted identity lease cannot be established. Gemini
+deferrals log required seats, the credential limit and the contributions
+from registered spawns, detached reservations, persisted reservations and
+the current wave.
 
 Declared-pool account holds release the session claim without a review attempt
 charge, log repo/PR/reason, and engage the existing bounded per-PR cascade backoff
@@ -1045,7 +1078,7 @@ new PR
   active, open session's timeout and lease, before its parent timer is extended.
   Deadlines measure total time from process start, are scaled once through the
   per-call budgets, and cannot exceed the unscaled chunk cap or timer limit.
-  LAC-2100 allocates each chunk the smaller of the requested load-scaled call
+  Gemini chunk budgeting allocates each chunk the smaller of the requested load-scaled call
   budget and its static equal share of the cap after existing chunk/process slack.
   Explicit call allocations clamp agy print time to allocation minus 30 seconds
   (one-second CLI floor); the call abort timer still bounds preparation/retries
@@ -1430,7 +1463,7 @@ An exited worker reporting a retained commit that could not publish transitions
 to `stopped` with `committed-unpublished`, retaining `unpublishedWork` and the
 workspace beyond terminal TTL. The PR comment names job/commit and the gate
 reports publication failure, without asking for an operator verdict on findings.
-LAC-2283: The guarded publisher's current-attempt sidecar preserves auth,
+The guarded publisher's current-attempt sidecar preserves auth,
 broker and stale-lease refusals after worker exit. A proven credential-only
 broker refusal, including a job-bound sidecar,
 returns to pending uncharged after thirty seconds through the existing refund
@@ -1449,6 +1482,14 @@ reply cannot complete the round. The hold starts no new remediation or re-review
 Refusal observation and empty-diff settlement live in
 `src/remediation-publication-refusal.mjs`; the daemon invokes that helper before
 ordinary reply reconciliation. This extraction preserves the lifecycle and smoke promises.
+In a managed HQ PR update, the launch lease binds both the open PR and the
+receiving branch. A live PR head change or receiver lease miss uses the same
+stale-lease transition. A pre-write local candidate mismatch refuses the
+write. When a managed transport retry reports a changed candidate or
+destination, the publisher reads back the exact branch ref. A missing or
+different head outside the lease and candidate is stale. Other observations
+leave publication unproven for independent recovery. Stable authorization
+refusals retain their existing hold.
 Workers validate draft replies before writing the canonical artifact. In a
 final Comment-only round, proven publication with only pending CI uses a
 `partial` reply with a `pending-ci` operational blocker and no re-review
@@ -1468,19 +1509,31 @@ HQ publication requires the launch owner's selected repository under its
 registered worker slot and agreement between the durable job, live PR and
 destination ref. A failed terminal write preserves the source job. Publication
 leaves signed source-policy evidence and reviewer findings to their existing gates.
-LAC-2441 requires an exact destination ref observation after native push
+Native publication verification requires an exact destination ref observation after native push
 success. Transient read failures may retry within the original read budget.
 Authentication or access refusal during verification retains publication debt
 with a specific diagnostic. The native runner preserves group escalation after
 command exit during cancellation and preserves the command's actual exit
 status for publication classification.
-The same pre-publication validation refuses `remediation-scope-exceeded` when
-outgoing changes reach beyond the original PR paths, finding citations and
-repository-paired companions. A matching exited-worker refusal records the
+Observe mode records paths outside the original PR diff for review and
+retains unadmitted paths across rounds. Both modes refuse protected CI and
+hook paths beyond the original scope. Enforced publication refuses `remediation-scope-exceeded` when
+outgoing changes or carried paths reach beyond the original PR paths, final-review citations,
+regular test or fixture files on the PR base named by exact-head failed
+required CI output or failure annotations, and repository-paired
+companions. A matching exited-worker refusal records the
 paths as follow-ups on the failed job. Hammer and closer check the same scope
-before their API or Git write. Ordinary Hammer uses the registered
+before their API or Git write, rechecking before each API mutation. Local
+validation receipts and whole Actions logs never grant scope. Follow-up
+disclosure independently recomputes admissions; the worker sidecar only triggers
+that read. These evidence changes preserve lifecycle states and transitions.
+Ordinary Hammer uses the registered
 `validation-failed` stop and includes the paths in the no-merge result.
 Custody uses that stop after recording the refusal durably.
+Unavailable required CI evidence produces `remediation-scope-unproven`.
+Hammer uses `publish-head-read-failed` and custody keeps the candidate without
+a refusal. On a matching live lease, follow-up reconciliation uses its
+existing bounded transient retry transition.
 REMEDIATEEXEC-01: watcher closure reconciliation requeues locally without network
 publication. Recovery supplied with an explicit worker environment can publish
 a verifiable retained checkout owned by the current uid before another round.
@@ -1674,6 +1727,23 @@ Legacy durable jobs created before `baseBranch` was persisted are hydrated from 
 ---
 
 ## MSM two-path merge authority (current)
+
+The hammer's `waiting-on-main` terminal audit binds a reproduced local failure
+to the live PR head and tested target branch SHA. Closure probes parked heads
+at five-minute intervals and pages once per head after 25 hours from the first
+observed wait, across releases and repeated stops. An active persisted hold
+defers the successor's shorter deadline. That sweep shares the 25-hour page
+if the hold remains active. Fresh branch advancement
+records a reusable release to ordinary lease-aware admission. Each head can
+receive up to two matching target-branch wait refunds. Further advancement,
+including unrelated base changes, incurs ordinary attempt charges. A custody redrive that
+parks this way retains its source bundle.
+PR-specific validation and conflict failures can release to another closer
+after the durable five-minute backoff. Exhaustion retains cap escalation when no
+repair owner has custody. A cap-successor repair that ends at its original head
+without publishing triggers its deduplicated alert on the retirement pass.
+The repair CLI observes the same head-scoped latch for PR-wide budget refusals
+and authorized above-cap operator replacements.
 
 At the legacy closer's final gate, a confirmed conflict can yield the merge
 lease and re-enter local replay, validation and exact-head publication. The
@@ -1919,7 +1989,7 @@ consumers and retains review commit SHAs in production rollups. The daemon's
 closer own-commit certification remains independent of HAM terminal audit
 currency. Lifecycle states, transitions and existing smoke promises are unchanged.
 
-LAC-2305 refreshes the review proof inside the legacy lane writer before a
+Standing operator review refreshes the review proof inside the legacy lane writer before a
 HAM terminal merge attempt. A standing request on any head from a configured
 human operator or proven repository admin defers under
 `operator-review-changes-requested` until dismissal or a later same-issuer
@@ -2041,7 +2111,7 @@ no blocking-finding, exact-head, lease or dispatch-cap gate. The final fix-all
 work order described above is the one additional builder round for eligible
 exact-head final reviews.
 
-LAC-2442 uses the same posted lane and queued-request CAS after one direct
+Final-remediation integration uses the same posted lane and queued-request CAS after one direct
 `main` integration of a protected completed final handoff. The watcher
 proves the exact destination and tree and observes the latest submitted
 source review before selecting that lane. Closure shares the matching
@@ -2075,21 +2145,20 @@ head. MIGRENUMBERDERIVED-03 also binds author-SQL proofs to unchanged SQL and a
 literal module/registry insertion against each snapshot's base. Declared Alembic
 revisions remain monotonic through every snapshot, including diverged histories.
 Filename resets require head-bound divergence evidence, `rebased: true`, and no
-slot below the author slot, or the SQL-origin ancestral metadata repair proof
-(LAC-2127): exact adjacent ancestry, an advancing declared revision on a filename
+slot below the author slot, or the SQL-origin ancestral metadata repair proof: exact adjacent ancestry, an advancing declared revision on a filename
 reset, and independently base-identical predecessor wrapper/SQL/module operations
 in the primary and every snapshot. The latter carries `metadataRepair: true`,
 `ahead` ancestry and ordered `parentOperations`; same-path metadata corrections
 also require those certificates. Other filename chains remain strictly
-increasing. The LAC-2127 Agent OS ledger continuation can certify a move to
+increasing. The Agent OS ledger continuation can certify a move to
 slot 341 over the applied `successful_rss_index_339` revision in slot 340 using
 the immutable main integration, full first-parent history, registered parent
 operations and unchanged child operations. The current evaluation binds that
-certificate to the exact repository, heads, paths and blobs. LAC-2246 permits
+certificate to the exact repository, heads, paths and blobs. First-parent integration proof permits
 later first-parent integrations when each second parent advances the prior
 trusted main parent, belongs to the observed main ancestry and has the same
 migration tree as the original RSS main. The last integrated parent must be
-the comparison merge base. LAC-2278 covers a protected slot 341 child of the
+the comparison merge base. Successor slot collision proof covers a protected slot 341 child of the
 historical RSS revision moving to slot 342 after main registers its successor
 in slot 341. Both predecessors, both registry insertions, the unchanged child
 SQL and all first-parent snapshots must agree with the immutable ledger trees
@@ -2108,11 +2177,11 @@ unmatched renames retain the existing reversal refusal. Proofs are transient
 and recomputed outside the history cache; lifecycle states and merge gates are
 unchanged. See the [renumber contract](RUNBOOK-ama-closure.md#mechanical-migration-renumbers-migrenumberderived-01).
 
-LAC-2229 allows one refused insertion to be proved by the immutable Agent OS
+Catalog field placement allows one refused insertion to be proved by the immutable Agent OS
 catalog and field-fragment snapshots. A standalone new top-level string field
 must retain its exact identity and value at the final head and move into the
 documented identity order. The shared predicate still evaluates every other
-primary-change unit. See the [catalog field proof](RUNBOOK-ama-closure.md#agent-os-catalog-field-placement-lac-2229).
+primary-change unit. See the [catalog field proof](RUNBOOK-ama-closure.md#agent-os-catalog-field-placement).
 
 HOSTIDCACHE-01: uncached host-owner reads share one bounded retry budget and
 cache only success for the process lifetime. Transient timeout, spawn failure
@@ -2258,10 +2327,10 @@ and lease ownership before merge. After normal deployment, observe the next
 naturally clean-reviewed red-CI head selecting hammer; offline fixtures alone
 do not establish production recovery. Existing smoke promises are unchanged.
 
-LAC-2101 adds evidence within the shared primary-change gate: literal secondary
+Legacy generated-content proof adds evidence within the shared primary-change gate: literal secondary
 finding locations, boundary-preserving generated-block proof, and an optional
 owner-registered exact-head fixed npm-pack receipt for legacy author heads.
-[Registration and refusal semantics](RUNBOOK-ama-closure.md#legacy-review-required-npm-rebuilds-lac-2101)
+[Registration and refusal semantics](RUNBOOK-ama-closure.md#legacy-review-required-npm-rebuilds)
 leave both merge routes, terminal guards, caps, leases and lifecycle states unchanged.
 
 NXA-05 adopts `nextAction(snapshot)` for closer routing, queued preflight and
@@ -2352,7 +2421,7 @@ The former `fast-merge:docs` label shortcut is retired; it cannot waive review
 for Markdown outside `docs/`. Other explicit fast-merge categories are unchanged.
 
 
-LAC-2093 bounds local validation with
+Local validation uses a deadline enforced by
 `bin/hammer-validate.mjs`: 120 seconds without child output returns 124,
 independent of the load-scaled 360-second nominal absolute ceiling. Real pytest
 phase events expose collection/setup/call/teardown progress. TERM/INT/HUP
@@ -2361,7 +2430,7 @@ leader exit. Incomplete validation exits through the existing lease-release trap
 before any validated-head audit or merge; retry reacquires and rechecks unchanged
 head/base/file-overlap safety. Existing review-row and closer-lease states are unchanged.
 See [source evidence and pending deployment acceptance](validation/lac-2093.md).
-LAC-2097 runs targeted revalidation outside the shared lease using a
+Targeted revalidation runs outside the shared lease using a
 `local-validation` yield. Save the produced head/base pair before testing and
 record it only on success with unchanged local HEAD; verify-head re-entry uses
 that pair only for the exact head and rechecks overlapping base drift. The
@@ -2377,7 +2446,7 @@ environment contract. Missing, malformed or foreign records refuse startup;
 later worker exports cannot replace the recorded value. The unchanged reader
 requires exactly the string `"1"` before its mandatory own-launch SDK/HCP read.
 
-The 2026-10-24 LAC-2093 recurrence adds a private controller registration lifecycle:
+The fix for the 2026-10-24 closer-validation recurrence adds a private controller registration lifecycle:
 `running` → `stopping` → `quiescent` after witnessed group drain, otherwise
 `cleanup-unconfirmed` (exit 125; preserve scratch and lease). Execution starts
 only after durable registration of the exact launch/shell generation. Dispatched
@@ -2462,8 +2531,12 @@ deterministic refusals and confirmed publication rejections keep the charge.
 Every reservation counts toward backoff and the total attempt cap. Disabled recovery, a deterministic replay
 refusal, or an exhausted budget surfaces the deduplicated
 `canonical-validation-operator-decision` on the original target head. The
-watcher persists an HQ decision tied to the launch and exact attempt. A
-keep answer preserves custody. A discard answer releases custody after owner
+watcher persists an HQ decision tied to the launch and exact attempt. When the
+cap creates the decision, the custody source and decision records carry the
+applied cap, surfacing timestamp and available reservation binding. Preserved
+source evidence must match the current reservation. Existing decisions remain
+write-once, and do not cause later source evidence backfills. A keep answer preserves custody. A
+discard answer releases custody after owner
 and PR lease checks. A clean published head with a finalized deferrable UNKNOWN
 and declared contexts can continue directly to CI after owner expiry or terminal
 launch and a clear PR merge lease. A five-minute quiet wait starts at the
@@ -2512,22 +2585,22 @@ existing lease ID/PR/head/acquisition-time fence plus local host/PID ownership.
 HQ terminality alone is not this lifecycle's quiescence. Existing closer-lease
 and review-row states, merge eligibility and smoke promises remain unchanged.
 See [controller registration data](data-model/hammer-controllers.md).
-LAC-2108 supplies the same census contract through a bounded kernel-filtered
+Worker process census supplies the same census contract through a bounded kernel-filtered
 `kern.proc.pgrp` sysctl PID/PGID/exact-birth snapshot on Darwin (never setuid
 `/bin/ps`) and native current-PGID assertion.
 Initial capability denial still refuses readiness; lost/partial evidence never
 proves drain. Other hosts retain ps. Lifecycle states and transitions above are
 unchanged. Actual-provider offline fixtures and separate loaded-worker acceptance
-are recorded in [LAC-2108](validation/lac-2108.md).
+are recorded in [worker process census](validation/lac-2108.md).
 
-LAC-2086: successful API publication followed by failed scratch adoption stops
+Successful API publication followed by failed scratch adoption stops
 at the existing `published-head-sync-failed` outcome after recording the exact
 base/pushed-head provenance. The lease is released, CI remains unvalidated,
 and the current run may neither push stale local state nor start another source
 review/remediation loop. Its no-merge diagnostic is bounded; source publication
 alone does not establish merge or production recovery. No durable state changes.
 
-LAC-2252: commit publication can stop the controller with `head-changed`
+Commit publication can stop the controller with `head-changed`
 when the source moves or the candidate is behind the authoritative PR head.
 Unavailable source or rewrite proof can stop with `source-publication-refused`.
 An unreadable public attribution check uses `publish-head-read-failed` and
@@ -2803,7 +2876,7 @@ guards still apply, and an already captured prompt path must remain unchanged.
 | Path | When | What happens |
 |---|---|---|
 | **Hammer (repair and fallback)** | Blocking final findings, conflicts, CI-only repair, or findings remaining after the bounded builder fix-all; configured eligibility still applies | The watcher dispatches exactly one hammer terminal-remediation worker (`templates/hammer-prompt.md`, via `src/ama/dispatch-closer.mjs`). In the default `watcher.ama_hammer_dispatch_mode: inline` mode, the posted-review phase awaits that `hq dispatch` attempt. In `background` mode, the phase submits the same closer call to a bounded in-process queue keyed by PR@head with durable pending intent under `data/ama-hammer-background/` (recovered through normal guards on the first adoption phase after restart), returns retained ownership (`ama-pending`) with reason `ama-closer-dispatch-backgrounded`, and lets the closer's lease/dispatch-record guards prevent duplicate launches on later ticks. The hammer remediates, rebases only when GitHub reports a conflict or strict/unknown BEHIND, holds the required-checks-plus-changed-surface-tests merge bar, waits out GitHub required checks on the exact post-remediation head inside a bounded remote-CI window, and merges under its own lease with `--match-head-commit`. LEASEFAIR-01 releases the lease during the first CI wait. HAMRESUMEOWED-01 retains CLEAN and known non-strict MERGEABLE BEHIND heads, including overlapping-file base advances; only GitHub conflict or strict/unknown BEHIND requires rebase. LEASEFAIR-02 handles a required rebase with one in-run rebase and at most `HAM_CI_RETRY_WAIT_SECONDS` (default/minimum 120) wall-clock seconds of exact-head CI while retaining that lease, then rebuilds audit and predicate authority. |
-| **Daemon inline merge (clean completion)** | Final review, including a full re-review after builder fix-all, is fully clean — zero blocking AND zero non-blocking findings, both classifications known — or a current-head `operator-approved` overrides the verdict (strict mode still requires zero findings; `strict_mode: false` permits the configured approval override of findings); green required checks (or explicit no-CI bootstrap evidence), a MERGEABLE PR, and a live validated head remain mandatory | The watcher daemon clicks merge inline through a bounded `gh pr merge --match-head-commit` subprocess under the shared merge lease (`src/ama/daemon-merge.mjs`). An approval override records operator evidence and distinct closure authority in the audit. No agent is spawned. Dispositions: `merged`, `failed-closed` (conflicts, real CI failures and stale heads fall through to capped HAM; a current MERGEABLE clean head waiting on empty/no-CI evidence or cancelled recovery returns to the merge-agent path), `deferred` (lease contention; retry next tick), `not-taken` (a current MERGEABLE zero-finding settled head waiting on empty/no-CI evidence or cancelled recovery returns to the merge path; remediable failures and reviews with findings fall through to HAM). Protective predecessor and revoked-approval holds remain authoritative. |
+| **Daemon inline merge (clean completion)** | Settled Comment-only or Approved exact-head review with known zero blocking findings and a known non-blocking count. `code-pr` and `research-finding` queue those advisories in the FINDINGS backlog before merge. `code-pr-security` requires zero non-blocking findings. Current-head `operator-approved` also follows its existing approval rules; green required checks, a MERGEABLE PR, and a live validated head remain mandatory. Advisory-only deferred merges require real green CI; explicit no-CI bootstrap evidence applies only to zero-finding reviews (or when `strict_mode` is off) | The watcher daemon clicks merge inline through a bounded `gh pr merge --match-head-commit` subprocess under the shared merge lease (`src/ama/daemon-merge.mjs`). An approval override records operator evidence and distinct closure authority in the audit. No agent is spawned. Dispositions: `merged`, `failed-closed` (conflicts, real CI failures and stale heads fall through to capped HAM; a current MERGEABLE clean head waiting on empty/no-CI evidence or cancelled recovery returns to the merge-agent path), `deferred` (lease contention; retry next tick), `not-taken` (a current MERGEABLE zero-finding settled head waiting on empty/no-CI evidence or cancelled recovery returns to the merge path; remediable failures and findings requiring remediation fall through to HAM). Protective predecessor and revoked-approval holds remain authoritative. |
 
 
 **Queue-v2 lanes (MRQ-21).** The two paths above are the legacy rule. On a
@@ -2886,7 +2959,7 @@ the holder filename. Ambiguous directory events wake only after a holder metadat
 change; unchanged queue/lock activity stays asleep. Watch failure falls back to
 polling. No holder is
 preempted and all existing in-lease merge predicates remain authoritative.
-LAC-2098 binds each ordinary CLI request to its acquiring process separately
+CLI waiter ownership binds each ordinary CLI request to its acquiring process separately
 from the holder parent. Confirmed same-host acquisition absence prunes the
 request under the existing mutation lock; live/reused/unknown or foreign-host
 requests retain the existing expiry. Fresh invocation IDs prevent adoption or
@@ -2895,7 +2968,7 @@ runtime failure and handled SIGINT/SIGTERM/SIGHUP. The clean smoke verifies
 dead-child/live-parent empty-lane progress. Holder fences and merge-authority edges remain unchanged. See the
 [waiter contract](data-model/merge-lease-waiters.md).
 
-LAC-2087 puts the posted-review candidate exits inside this cleanup lifecycle:
+Posted-review cleanup puts the posted-review candidate exits inside this cleanup lifecycle:
 operator skip and terminal/head-change exits remove abandoned daemon ownership
 even when no next acquire runs. Only eligible daemon contention retains it;
 a concrete in-flight coexistence promise also retains ownership across a soft
@@ -2987,14 +3060,12 @@ receipt owns one explanatory comment and page per head. Mixed reviews permit
 only ordinary fixes and preserve the gated changes. A fresh review observing
 the waiver clears the review finding; label presence alone cannot erase stale
 findings or waive red CI.
-LIVEPACKREMEDIATE-01 delivers the registered waiver notice immediately on the
-current open reviewed head, including while ordinary remediation is queued or
-active. Label-only classification considers blocking findings only; advisory
-non-blocking notes do not retain remediation ownership when all blockers require
-a waiver. After established ownership reconciliation, the shared closer selector
-parks that review as `operator-label-required:<label>` before remediation admission. The existing label receipt deduplicates watcher and closer delivery;
-the wrapper preserves operator ownership instead of selecting generic recovery.
-Real operator-decision stops remain `remediation-stopped`.
+For remaining registered gates, the watcher delivers the notice immediately on
+the current open reviewed head while ordinary remediation can proceed. When all
+blocking findings require waivers, closure parks as `operator-label-required:<label>`
+before remediation admission, including reviews with advisory notes. Live pack
+findings use ordinary review and remediation transitions. See [live build pack
+review](RUNBOOK-ama-closure.md#live-build-pack-review).
 A typed deferred hammer audit plus a matching live exact-head gate can refund
 series/target admission credit once per launch, retaining lifetime charges.
 `labelGateRefundedLaunchRequestId` prevents duplicate record/ordinary exit
@@ -3271,7 +3342,7 @@ Key control points:
   recent hammer rebase/validation exists, the PR is not `MERGEABLE`, or the
   newer base touches files changed by this PR. Only the hammer's documented
   no-strict up-to-date lane may merge a `BEHIND` head after those guards pass.
-- **Primary-change gate (HAMINTENT-02 / LAC-1833).** Both paths preserve changed
+- **Primary-change gate (HAMINTENT-02).** Both paths preserve changed
   regions in the protected author baseline's merge-base coordinates, resolved
   against the current PR base. Main integration may advance the final head's
   comparison base: collection proves protected-base and author-head ancestry
@@ -3295,11 +3366,11 @@ Key control points:
   Deleting the scratch output and reproducing the complete final file exempts its
   derived regions; source declarations and generator code remain protected.
   Missing proof retains the same refusal, with no new states or merge gates.
-  LAC-2101 lets the deployed Agent OS owner prove complete-byte preservation for
+  Legacy generated-content proof lets the deployed Agent OS owner prove complete-byte preservation for
   three exact legacy JSON paths after the ordinary generated-content proof
   leaves a region refusal. The proof binds the canonical repository, path,
   merge base, author, and candidate. Producer deployment precedes consumer
-  activation. See the [proof and deployment contract](RUNBOOK-ama-closure.md#legacy-generated-preservation-lac-2101).
+  activation. See the [proof and deployment contract](RUNBOOK-ama-closure.md#legacy-generated-preservation).
   A HAM reversal requires a `Reversal-Authorized-By` trailer citing an authoritative
   blocking finding, or a non-blocking finding required by the effective
   `strict_non_blocking_remediation` policy, on its reviewed head. Non-strict
@@ -3477,11 +3548,12 @@ Key control points:
   Each finding's latest reserved comment is included, up to the context byte cap,
   with REST node IDs preserved. Trusted HAM author plus durable comment
   reservation/digest is required for dispute prompt context. Failed reads defer as `gate-read-failed`.
-- **`strict_mode`** (default `true`): the ordinary daemon lane requires a
-  zero-finding review. Explicitly setting it `false` permits daemon merge
-  over *known non-blocking* findings. A current-head `operator-approved`
-  can override the verdict. Strict-mode routing requires zero findings even
-  with approval. The daemon verifies approval again inside the merge lease.
+- **`strictNonBlockingRemediation`** controls advisory remediation for an exact-head
+  review. Deferral queues known non-blocking findings before inline merge.
+- **`strict_mode`** (default `true`) limits approval and terminal-evidence
+  exceptions. A current-head `operator-approved` can override the verdict.
+  Strict mode requires zero findings for that exception. The daemon verifies
+  approval again inside the merge lease.
 - **`auto_hammer_on_eligibility_miss`** (default `false`): historical.
   It gated the auto-hammer dispatch when it was introduced, but since MSM-04
   the runtime no longer reads it — the hammer route keys on the configured
@@ -3529,7 +3601,7 @@ rule. Red required CI and a stale pre-remediation verdict admit a wake, while
 current-head blocking verdicts and other holds keep their existing refusals.
 Ownership and wake inputs exclude the pipeline's adversarial-gate status, and
 an empty same-head verdict alone does not establish an unreviewed repair head.
-LAC-2081 supersedes age/dead-owner wake settlement. A later refusal cannot
+Interrupted dispatch recovery supersedes age/dead-owner wake settlement. A later refusal cannot
 prove whether an interrupted submission reached HQ. The keyed native recovery
 contract below owns settlement.
 
@@ -3886,7 +3958,7 @@ checks changes or a conflict can also release the hold. Release resumes
 ordinary gates, leases and retry caps. A proven primary-change reversal remains
 refused. Launch records alone cannot establish a baseline.
 
-LAC-2355 allows the shared source predicate to account for a completed local
+The shared source predicate can account for a completed local
 final documentation follow-up between a forward-rebased review and the first
 HAM commit. The exact worker publication, linear commit replay and disjoint
 documentation delta are checked when collecting the head's history. The
@@ -3899,7 +3971,7 @@ The parent proof applies only to the first HAM commit at the current tip;
 later HAM commits require other existing authority.
 Reversal authority still requires the cited finding to cover the full reviewed
 span and the HAM patch to cover the corresponding parent content. A refusal
-retains the existing primary-change transition. [Published parent proof](RUNBOOK-ama-closure.md#completed-documentation-remediation-between-review-and-ham-lac-2355)
+retains the existing primary-change transition. [Published parent proof](RUNBOOK-ama-closure.md#completed-documentation-remediation-between-review-and-ham)
 
 PRIMARYOPAQUE-01: a changed opaque added/modified file can leave the evidence
 hold when an unchanged `package.json` artifact build script, already declared
@@ -3970,7 +4042,7 @@ pass refunds failure charges and resumes without contention backoff. The daemon
 shares FIFO arrival order. All holder transitions, including LEASEFAIR-02's CI retry hold,
 are retained in the bounded per-base JSONL history.
 
-LAC-2087 serializes posted-review handling per review root/repository/PR within
+Posted-review cleanup serializes posted-review handling per review root/repository/PR within
 the watcher process. A soft caller deadline leaves the guard held until the
 concrete coexistence operation and handler both settle, preventing a later poll
 at any head from pruning an active reservation. Competing polls return
@@ -3980,7 +4052,9 @@ by the existing step promise race. Candidate cleanup falls back to the stored
 review base when candidate base metadata is absent. No durable states or merge
 authority change.
 
-## Interrupted dispatch intents (LAC-2081)
+<a id="interrupted-dispatch-intents-lac-2081"></a>
+
+## Interrupted dispatch intents
 
 CLOSERINTENT-01: a new attempt clears predecessor receipt IDs. Dispatch output
 and live-retry adoption must name the exact `AMA-PR-<number>` closer ticket;
@@ -4310,7 +4384,7 @@ capped at thirty minutes. The third same-head launch pages through the existing
 closure-wait receipt without final-no-merge or automated-stop credit. Real refusals retain their terminal behavior, including an earlier
 deterministic stop. Queue-v2 and migrated closer transitions are unchanged.
 
-## Exact operator absence evidence (LAC-2120)
+## Exact operator absence evidence
 
 See [the recovery contract](dispatch-absence-recovery.md) for the exact expiring producer
 entitlement, selector-bound proof and native audited settlement composition.
@@ -4428,7 +4502,7 @@ admits exactly one verdict for that epoch/head, recording
 `system-repair-epoch:<id>:<head>`. Admission refreshes closure counters for the
 new episode, retaining prior counters and confirmed charge history. The final
 review either reaches ordinary clean daemon merge or hands all findings to
-the final-fix-all remediator or closer with the refreshed head budget. No finding or merge predicate is waived. Two repair
+the final-fix-all remediator or closer with the refreshed head budget. No finding or merge predicate is waived. Two counted repair
 epochs bound automatic repair; the existing wait store pages the operator once
 with the full history. Canonical next-action and health projections retain the
 reservation as remediation custody during provisioning and publication. A
@@ -4438,6 +4512,11 @@ A moved head consumes a pending reservation only with a verified exact-head
 production attestation from its launch or retry. A live or uncertain submission
 retains custody. Release at the base head requires complete terminal launch
 and retry evidence, or HQ-owner retirement of a fenced legacy unscoped epoch.
+Terminal retirement voids an unpublished epoch only with explicit canonical
+proof that no lease or worker run existed for its launch or retries. Voids stay
+in history and free a cap slot. A same-key request on the original head
+can reserve a fresh epoch after the ordinary dispatch-read preflight. A terminal
+owner with unknown start evidence remains counted and refuses same-key replay.
 The legacy command matches a committed canonical receipt, an unfiltered
 owner-family read and the original handoff at the unchanged open base head.
 For a CWP conflict reservation at a distinct current head, the same command
@@ -4452,7 +4531,7 @@ producer and companion, native `absent-unfenced` observations and the same
 committed two-key fence. The AR probe checks review-side custody before HQ
 can authorize apply. Retirement rechecks the unchanged head, exact
 reservation, receipts and competing custody under the existing PR locks.
-See the [unchanged-head runbook](RUNBOOK-ama-closure.md#unchanged-head-cwp-reservation-lac-2428).
+See the [unchanged-head runbook](RUNBOOK-ama-closure.md#unchanged-head-cwp-reservation).
 No replacement PR
 is opened. After both dispatch and review-service versions load, the runtime
 owner must retain an original-branch merge receipt and a 24-hour observation
@@ -4531,8 +4610,8 @@ unreviewed heads to the closer without granting merge permission. Completed
 final pushes re-enter shared next-action evaluation on every pass, including
 satisfied or expired CI/mergeability waits; retry scheduling cannot hide them.
 Live owners, ownership reconciliation and closer exhaustion keep precedence.
-An undelivered custody-evidence alert refunds its closure-wait page reservation
-and leaves reconciliation running. The result records the delivery failure
+A custody-evidence enqueue failure refunds the closure-wait page reservation
+and leaves reconciliation running. The result records the enqueue failure
 separately from the closer’s ownership decision. [Closure runbook](RUNBOOK-ama-closure.md)
 Head changes discard previous next-action deadline anchors. A
 builder head awaiting review uses its persisted per-head wait anchor, never an

@@ -34,13 +34,19 @@ daemon owns these databases. `CREATE TABLE IF NOT EXISTS` initializes
 | Column | SQLite definition | Meaning |
 | --- | --- | --- |
 | `head` | `TEXT` | Exact PR head SHA. |
-| `class` | `TEXT` | `overload-exhausted` for immediate per-PR/head helper exhaustion pages, `host-overload` for legacy shared host pages, `primary-change` for immediate primary-change pages, `final-round` for final-round stalls and cap exhaustion, `lane-busy` for the third repeated legacy lane-busy launch on a head, `ci-regression-ownerless` for immediate failed-CI remediation refusals, `closer-successor` for immediate successor refusals and overdue non-enrolled receipts on an open exact head without a live closer launch or retry, `closure-recovery-deadline` for deadline escalation and six-hour reminders of unresolved R04 custody (RECOVERYSTALL-01), `live-closer-handoff:<lrq>:<acquiredAt>` for one operator inspection notice per exact-head live closer acquisition, and `bounded-wait` for other waits. Lane-busy pages are immediate, retain contention refunds/backoff, retry failed delivery, and dedupe per PR/head across restarts. Primary-change receipts remain independent of final-round receipts. |
+| `class` | `TEXT` | `overload-exhausted` for immediate per-PR/head helper exhaustion pages, `host-overload` for legacy shared host pages, `primary-change` for immediate primary-change pages, `final-round` for final-round stalls and cap exhaustion, `lane-busy` for the third repeated legacy lane-busy launch on a head, `ci-regression-ownerless` for immediate failed-CI remediation refusals, `closer-successor` for immediate successor refusals and overdue non-enrolled receipts on an open exact head without a live closer launch or retry, `waiting-on-main` for reproduced target-branch failures, `repair-epoch-cap` for cap-successor terminal failure without publication on the same head, `closure-recovery-deadline` for deadline escalation and six-hour reminders of unresolved R04 custody (RECOVERYSTALL-01), `live-closer-handoff:<lrq>:<acquiredAt>` for one operator inspection notice per exact-head live closer acquisition, and `bounded-wait` for other waits. Lane-busy pages are immediate, retain contention refunds/backoff, retry failed delivery, and dedupe per PR/head across restarts. Primary-change receipts remain independent of final-round receipts. |
 | `started` | `INTEGER NOT NULL` | First observation or latest launch/head progress in epoch milliseconds. |
 | `reason` | `TEXT` | Latest wait reason, refreshed on every observation. |
 | `paged` | `INTEGER DEFAULT 0` | Exhaustion page reservation: 0 available, 1 reserved/sent. |
 | `last_paged` | `INTEGER` | Nullable epoch milliseconds of the latest page reservation. Added transactionally to existing stores; used for opt-in periodic reminders. |
 
 ## Lifecycle and recovery
+
+`waiting-on-main` uses an anchor-only observation to retain `started` from the
+first wait on the exact head. Later stop keys and branch-advance releases
+retain that clock. The hammer stop hold requests an immediate page for this
+class when a wait is observed at or beyond 25 hours. The page latch and
+delivery retries use the existing PR/head scope.
 
 `merge-writer-deferred` reserves one immediate closure recovery page per
 PR/head. The page identifies the [AMA writer audit](ama-audit.md), base,
@@ -54,6 +60,15 @@ load-scaled bound, including across restarts. Exhaustion reports operator
 recovery while retaining custody; it never authorizes reclaim or duplicate
 dispatch. Later evidence reads can resume normal resolution. Alert failures
 refund the page reservation using the existing transaction path.
+
+A durable enqueue without routing retains `paged=1`. `observeClosureWait`
+returns `alertDelivery: { status: "queued", reason: "alert-routing-unconfigured" }`
+and emits the structured warning `ama.closure_alert_pending_routing` with
+`repo`, `prNumber`, `headSha`, `waitClass`, `status` and `reason` at that handoff.
+The retained latch suppresses repeat warnings on later observations.
+This transient return shape differs from the closer audit's enqueue-failure
+shape `{ delivered: false, reason }`; queued handoffs are not persisted there.
+Use outbox health and receipts for subsequent delivery state.
 
 An immediate transaction inserts the head/class with `INSERT OR IGNORE`, updates its
 reason and compares elapsed time against the wait bound. Later ticks, changed
@@ -105,7 +120,11 @@ At exhaustion, an atomic `paged=0 → 1` update reserves one SEV1 alert before
 delivery. The alert names repo, PR, head and reason, with source
 `hamclose-closure-wait` and deduplication key
 `hamclose:<repo>:<prNumber>:<head>:<class>`.
-A thrown delivery error resets `paged` to 0 so a later observation can retry
+For `repair-epoch-cap`, the head is the failed successor’s reservation SHA or
+the requested head for a PR-wide cap refusal or above-cap operator replacement.
+A durable enqueue keeps
+`paged=1` while the watcher resolves routing and retries transport failures.
+A thrown handoff error resets `paged` to 0 so a later observation can retry
 without restarting the deadline. An interrupted process after reservation can
 leave `paged=1` without a delivered alert; this store has no automatic reservation
 expiry for ordinary once-only classes. Operators must verify delivery before

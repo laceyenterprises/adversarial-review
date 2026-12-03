@@ -6,16 +6,18 @@ import { observeClosureWait } from './ama/closure-wait.mjs';
 import { readDispatchLaunches, launchProbe } from './dispatch-read-client.mjs';
 import { closureOwnerOverdue, closureOwnerStopped } from './ama/closure-owner-expiry.mjs';
 import { AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS } from './ama/closer-lease.mjs';
-import { launchRequestOwned } from './ama/launch-request-status.mjs';
+import { launchRequestMeaning, launchRequestOwned } from './ama/launch-request-status.mjs';
 import { readHeadAttestationChainForPr, resolveDaemonWorkerIdentityFromHeadAttestation } from './daemon-worker-identity.mjs';
 import { hasUnsettledAmaCloserDispatch } from './ama/dispatch-record-read.mjs';
 import { tryAcquireCloserIntentLock, withCloserIntentWriteLock } from './ama/pre-receipt-intent.mjs';
 
 export const REPAIR_EPOCH_CAP = 2;
+const REPAIR_CAP_SUCCESSORS_PER_PR = 2;
 export const REPAIR_READ_PREFLIGHT_REQUIRED = 'repair-dispatch-read-preflight-required';
 export const REPAIR_OWNER_OBSERVE_MS = 30_000;
 export const REPAIR_ABSENCE_ESCALATE_MS = 10 * 60_000;
 const PUBLISHER_MISSING_CACHE_MS = 2 * 60_000;
+const NEVER_STARTED = 'owner-never-started';
 const SHA = /^[a-f0-9]{40}$/i;
 const REPO = /^[^/\s]+\/[^/\s]+$/;
 const isUnscopedCwp = epoch => /^cwp-[0-9a-f]{24}$/.test(epoch.ownerKey)
@@ -24,6 +26,33 @@ const validProject = value => typeof value === 'string' && value.length > 0
   && value.length <= 256 && !/\s/.test(value);
 const sameIdentity = (left, right) => typeof left === 'string' && typeof right === 'string'
   && left.toLowerCase() === right.toLowerCase();
+
+export function countRepairEpochsTowardCap(epochs) {
+  return epochs.filter(epoch => epoch.voidReason !== NEVER_STARTED).length;
+}
+
+export function repairEpochBudget(epochs, headSha) {
+  const capSuccessor = countRepairEpochsTowardCap(epochs) >= REPAIR_EPOCH_CAP;
+  const successors = epochs.filter(entry => entry.capSuccessor && entry.voidReason !== NEVER_STARTED);
+  const prBudgetSpent = capSuccessor && successors.length >= REPAIR_CAP_SUCCESSORS_PER_PR;
+  return { capSuccessor, prBudgetSpent,
+    capSpent: prBudgetSpent || capSuccessor && successors.some(entry => sameIdentity(entry.baseHead, headSha)) };
+}
+
+function neverStartedTerminalStatus(row) {
+  // Only the producer can prove historical lease and run absence.
+  const meaning = launchRequestMeaning(row.status);
+  return row.execution_started === false && row.identity_ambiguous === false
+    && (row.terminal === undefined || row.terminal === true)
+    && (row.succeeded === undefined || row.succeeded === false)
+    && meaning.terminal && !meaning.succeeded && !meaning.parked ? meaning.status : null;
+}
+
+function voidNeverStartedOwner(epoch, observed) {
+  if (!observed?.neverStartedEvidence || epoch.publicationHead != null || epoch.publicationLaunch != null) return;
+  epoch.voidReason = NEVER_STARTED;
+  epoch.voidEvidence = observed.neverStartedEvidence;
+}
 
 // Use a durable observation beyond the grace period. An old reservation alone
 // cannot establish that the dispatch lookup still lacks ownership proof.
@@ -142,7 +171,7 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
     // key-only positive ownership read, but skip it on transport faults and
     // never use fallback results to certify absence.
     result = await readImpl({ idempotency_key: epoch.ownerKey }, readArgs);
-    if (!result.ok || result.roots?.length !== 1) return unknown;
+    if (!result.ok || !result.roots?.length) return unknown;
   }
   // Pre-enqueue reservation and enqueue run in separate critical sections.
   // Even canonical point-in-time absence cannot fence a delayed submitter.
@@ -157,8 +186,11 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
     }
     return { ...epoch, ownerState: 'absent', absentObservations: (epoch.absentObservations || 0) + 1 };
   }
-  if (result.roots?.length !== 1) return unknown;
-  const [ownerLaunch] = result.roots;
+  // The canonical key lookup can return retired launches alongside a new
+  // owner. A reply containing only old launches supplies no absence proof.
+  const roots = result.roots?.filter(id => !epoch.voidedOwnerLaunches?.includes(id));
+  if (roots?.length !== 1) return unknown;
+  const [ownerLaunch] = roots;
   if (epoch.ownerLaunch && epoch.ownerLaunch !== ownerLaunch) return unknown;
   const matchesOwner = row => row?.launch_request_id === ownerLaunch
     && row.idempotency_key === epoch.ownerKey && row.identity_ambiguous !== true
@@ -167,19 +199,33 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
     // A bound scope that the launch's own record contradicts proves nothing.
     && (row.project_ref == null || epoch.dispatchProjectRef === undefined
       || row.project_ref === epoch.dispatchProjectRef);
-  if (!result.rows?.some(matchesOwner)) return unknown;
+  const keyedOwner = result.rows?.find(matchesOwner);
+  if (!keyedOwner) return unknown;
   const chain = await readImpl({ launch_request_ids: [ownerLaunch], include_retry_chain: true }, readArgs);
   const probe = launchProbe(chain, ownerLaunch, true);
   if (chain.roots?.length !== 1 || chain.roots[0] !== ownerLaunch || !matchesOwner(probe.row)) {
     return { ...unknown, ownerLaunch };
   }
-  const owned = launchRequestOwned(probe);
+  const owned = Array.isArray(probe.retryChain) ? launchRequestOwned(probe) : null;
   const ownerStopped = expiry && await closureOwnerStopped(probe, { rootDir, ...expiryOptions });
   // The owner launch's own record is durable evidence of its dispatch scope.
   // Offer it only from the matched row, and only in a valid form; never infer it.
   const ownerProjectRef = validProject(probe.row.project_ref) ? probe.row.project_ref : undefined;
+  const terminalStatus = owned === false ? neverStartedTerminalStatus(keyedOwner) : null;
+  const neverStarted = terminalStatus && terminalStatus === neverStartedTerminalStatus(probe.row)
+    && probe.retryChain.every(neverStartedTerminalStatus);
+  let ownerFailure;
+  if (epoch.capSuccessor && owned === false) {
+    const terminalRow = probe.retryChain.at(-1) || probe.row;
+    ownerFailure = /^[a-z][a-z0-9_-]{0,79}$/i.test(terminalRow.failure_class || '')
+      ? terminalRow.failure_class : launchRequestMeaning(terminalRow.status).status;
+  }
   return { ...epoch, ownerState: owned === false ? 'terminal' : owned ? 'live' : 'unknown',
+    ...(ownerFailure && { ownerFailure }),
     ownerLaunch, retryLaunches: probe.retryChain?.map(row => row.launch_request_id) ?? [],
+    ...(neverStarted && { neverStartedEvidence: {
+      launchId: ownerLaunch, terminalState: terminalStatus, observedAt: new Date(now).toISOString(),
+    } }),
     ...(expiry && { ownerStopped }),
     ...(ownerProjectRef === undefined ? {} : { ownerProjectRef }) };
 }
@@ -206,9 +252,32 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
   const ledger = readHammerRetryCapLedger(rootDir, { repo, prNumber });
   if (ledger?.__corrupt) throw new Error('repair ledger unreadable');
   const epoch = ledger?.repairEpochs?.findLast(entry => !entry.reviewHead && !entry.terminalAt);
+  const isFailedSuccessor = entry => entry?.capSuccessor && entry.terminalAt && !entry.publicationHead
+    && entry.ownerFailure && entry.voidReason !== NEVER_STARTED && sameIdentity(entry.baseHead, headSha);
+  async function observeFailedSuccessor(entry) {
+    if (!entry || entry.ownerFailurePagedAt) return;
+    try {
+      const wait = await observeWait({ rootDir, repo, prNumber, headSha: entry.baseHead.toLowerCase(), now,
+        waitClass: 'repair-epoch-cap', immediate: true,
+        reason: `Fresh repair ${entry.terminalLaunch} ended with ${entry.ownerFailure} without publishing a replacement for this head.` });
+      if (!Number.isFinite(wait?.lastPagedAt)) return;
+      mutateRepairEpochs(rootDir, { repo, prNumber }, currentLedger => {
+        const current = currentLedger.repairEpochs?.find(candidate => candidate.id === entry.id);
+        if (!isFailedSuccessor(current) || current.ownerFailurePagedAt
+          || current.terminalLaunch !== entry.terminalLaunch || current.ownerFailure !== entry.ownerFailure) return false;
+        current.ownerFailurePagedAt = new Date(wait.lastPagedAt).toISOString();
+        return true;
+      }, { shouldWrite: changed => changed });
+    } catch (error) {
+      logger.warn?.(`[repair] cap successor alert failed for ${repo}#${prNumber}: ${error?.message || error}`);
+    }
+  }
   // The watcher can resolve historical admission from this same snapshot.
-  if (!epoch) return includeReviewedHead
-    ? ledger?.repairEpochs?.find(entry => sameIdentity(entry.reviewHead, headSha)) || null : null;
+  if (!epoch) {
+    await observeFailedSuccessor(ledger?.repairEpochs?.findLast(isFailedSuccessor));
+    return includeReviewedHead
+      ? ledger?.repairEpochs?.find(entry => sameIdentity(entry.reviewHead, headSha)) || null : null;
+  }
   const atBase = sameIdentity(epoch.baseHead, headSha);
   const age = now - Date.parse(epoch.ownerObservedAt);
   if (sameIdentity(epoch.publicationHead, headSha)
@@ -281,7 +350,9 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
       current.terminalAt = current.ownerObservedAt;
       current.terminalLaunch = current.ownerLaunch;
       current.terminalReason = atBase ? 'owner-terminal-at-base' : 'foreign-head-after-terminal';
-      return null;
+      if (current.capSuccessor && atBase) current.ownerFailure = observed.ownerFailure;
+      voidNeverStartedOwner(current, observed);
+      return current;
     }
     if (publicationHead) {
       current.publicationHead = publicationHead;
@@ -291,6 +362,10 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
     else if (publicationHead || observed.ownerState === 'live') delete current.publisherObservation;
     return current;
   });
+  if (reconciled?.terminalAt) {
+    if (isFailedSuccessor(reconciled)) await observeFailedSuccessor(reconciled);
+    return includeReviewedHead ? repairEpochForHead(rootDir, { repo, prNumber }, headSha) : null;
+  }
   if (reconciled?.ownerState === 'absent-unfenced') {
     const action = isUnscopedCwp(reconciled)
       ? 'Operator must verify custody and use the CWP enqueue fence and retirement procedure; an operator PR update cannot supersede this unscoped reservation. Use --ledger-absence when the original boot evidence is unavailable.'
@@ -340,15 +415,25 @@ export function reserveRepairEpoch({ rootDir, repo, prNumber, headSha, ownerKey,
     || (dispatchProjectRef !== undefined && !validProject(dispatchProjectRef))) throw new Error('invalid repair identity');
   return mutateRepairEpochs(rootDir, { repo, prNumber }, ledger => {
     const epochs = ledger.repairEpochs ||= [];
-    const replay = epochs.find(epoch => epoch.ownerKey === ownerKey);
-    if (replay?.dispatchProjectRef !== undefined && dispatchProjectRef !== undefined
-      && replay.dispatchProjectRef !== dispatchProjectRef) return { ok: false, reason: 'repair-project-mismatch' };
+    const previous = epochs.findLast(epoch => epoch.ownerKey === ownerKey);
+    if (previous?.dispatchProjectRef !== undefined && dispatchProjectRef !== undefined
+      && previous.dispatchProjectRef !== dispatchProjectRef) return { ok: false, reason: 'repair-project-mismatch' };
     const ended = terminalOwner?.ownerState === 'terminal' && terminalOwner.ownerLaunch
       && sameIdentity(headSha, terminalOwner.baseHead)
       && epochs.find(epoch => epoch.id === terminalOwner.id && epoch.ownerKey === terminalOwner.ownerKey
         && !epoch.reviewHead && !epoch.terminalAt && sameReservationSnapshot(epoch, ownerSnapshot));
     const pending = epochs.find(epoch => epoch !== ended && !epoch.reviewHead && !epoch.terminalAt);
-    const superseded = !replay && pending && operatorAbsence?.ownerState === 'absent'
+    const retiring = ended && { ...ended, terminalAt: now, terminalLaunch: terminalOwner.ownerLaunch,
+      ...(ended.capSuccessor && { ownerFailure: terminalOwner.ownerFailure }) };
+    if (retiring) voidNeverStartedOwner(retiring, terminalOwner);
+    const current = previous && (previous === ended ? retiring : previous);
+    const replay = current?.voidReason === NEVER_STARTED ? null : current;
+    // Publishing a new head permits another head-scoped repair only while
+    // the PR still has automatic successor budget.
+    const { capSuccessor, capSpent, prBudgetSpent } = repairEpochBudget(
+      ended ? epochs.map(epoch => epoch === ended ? retiring : epoch) : epochs, headSha);
+    const headMatches = !previous || sameIdentity(previous.baseHead, headSha);
+    const superseded = !replay && headMatches && pending && operatorAbsence?.ownerState === 'absent'
       && pending.ownerState === 'absent-unfenced' && pending.absentObservations >= 2
       && Date.parse(pending.ownerObservedAt) - Date.parse(pending.reservedAt) >= REPAIR_ABSENCE_ESCALATE_MS
       && !pending.publicationHead && !pending.publicationLaunch
@@ -361,22 +446,24 @@ export function reserveRepairEpoch({ rootDir, repo, prNumber, headSha, ownerKey,
     // Ask the native caller to prove the pair only when this transaction
     // would mint a new epoch. Leave even a terminal predecessor untouched
     // until the caller returns and the same snapshot is checked again.
-    if (requireReadPreflight && (superseded || !replay && !pending && epochs.length < REPAIR_EPOCH_CAP)) {
+    if (requireReadPreflight && (superseded || !replay && headMatches && !pending && !capSpent)) {
       return { ok: false, reason: REPAIR_READ_PREFLIGHT_REQUIRED };
     }
-    if (ended) {
-      ended.terminalAt = now;
-      ended.terminalLaunch = terminalOwner.ownerLaunch;
-    }
-    if (replay && !sameIdentity(replay.baseHead, headSha)) return { ok: false, reason: 'repair-head-mismatch' };
+    if (ended) Object.assign(ended, retiring);
+    if (!headMatches) return { ok: false, reason: 'repair-head-mismatch' };
     if (replay) return replay.terminalAt
       ? { ok: false, reason: 'repair-worker-terminal', epoch: replay }
       : { ok: true, epoch: replay, replayed: true };
     if (pending && !superseded) return { ok: false, reason: 'repair-owned', epoch: pending };
-    if (!superseded && epochs.length >= REPAIR_EPOCH_CAP) return { ok: false, reason: 'repair-epoch-cap', epochs };
+    if (!superseded && capSpent) return { ok: false, reason: 'repair-epoch-cap', epochs, prBudgetSpent };
+    const project = dispatchProjectRef ?? current?.dispatchProjectRef;
     const epoch = { id: `repair-${randomUUID()}`, ownerKey, baseHead: headSha, cause,
       reservedAt: now, reviewHead: null,
-      ...(dispatchProjectRef === undefined ? {} : { dispatchProjectRef }),
+      ...(capSuccessor && { capSuccessor: true }),
+      ...(current?.voidEvidence && { voidedOwnerLaunches: [
+        ...(current.voidedOwnerLaunches || []), current.voidEvidence.launchId,
+      ] }),
+      ...(project === undefined ? {} : { dispatchProjectRef: project }),
       priorSpend: { series: ledger.attemptCount || 0, head: ledger.targetAttemptCount || 0,
         lifetime: ledger.lifetimeAttemptCount || 0 },
       refundedSpend: ledger.selfErrorRefunds || {} };
@@ -438,7 +525,9 @@ export async function reclaimExpiredRepairOwner({ rootDir, repo, prNumber, headS
     if (!current || !sameReservationSnapshot(current, epoch)) return null;
     const at = new Date(now).toISOString();
     Object.assign(current, { ownerObservedAt: at, ownerState: 'terminal', ownerLaunch: observed.ownerLaunch,
-      terminalAt: at, terminalLaunch: observed.ownerLaunch, terminalReason: 'owner-expired' });
+      terminalAt: at, terminalLaunch: observed.ownerLaunch, terminalReason: 'owner-expired',
+      ...(current.capSuccessor && { ownerFailure: observed.ownerFailure || 'owner-expired' }) });
+    voidNeverStartedOwner(current, observed);
     return current;
   }, { shouldWrite: Boolean });
 }
@@ -482,10 +571,4 @@ export function repairEpochForHead(rootDir, identity, headSha) {
   const ledger = readHammerRetryCapLedger(rootDir, identity);
   if (ledger?.__corrupt) throw new Error('repair ledger unreadable');
   return ledger?.repairEpochs?.find(epoch => sameIdentity(epoch.reviewHead, headSha)) || null;
-}
-
-export async function pageRepairCap({ rootDir, repo, prNumber, epochs, observeImpl = observeClosureWait }) {
-  return observeImpl({ rootDir, repo, prNumber, headSha: 'repair-epoch-cap',
-    waitClass: 'repair-epoch-cap', immediate: true,
-    reason: `Repair epoch cap; operator owns this PR. History: ${JSON.stringify(epochs)}` });
 }

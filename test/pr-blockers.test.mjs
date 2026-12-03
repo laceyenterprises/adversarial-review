@@ -540,7 +540,7 @@ test('review selection walks ancestry past a newer review from a discarded branc
 });
 
 for (const applicable of [true, false]) {
-  test(`LAC-2429: retained repair refusal ${applicable ? 'yields to an applicable review' : 'requires owner inspection without authority'}`, async () => {
+  test(`Retained repair refusal ${applicable ? 'yields to an applicable review' : 'requires owner inspection without authority'}`, async () => {
     const refusal = 'review-service owner inspection required for retained repair currency';
     const candidates = [head, previous].map(commit_id => ({
       user: { login: 'lacey-claude-reviewer' }, state: 'COMMENTED', commit_id,

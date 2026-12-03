@@ -43,8 +43,17 @@ For home-owner repositories the publisher uses the worker's credentials.
 For alternate owners, the base fetch uses the recorded `reviewerRole` through
 the owner-pinned reviewer App. Publication uses the remediation harness's
 separate declared owner capability. The publisher selects executable `git-safe`
-from `PATH` when available, otherwise `git`; `--push-command` explicitly selects
-the push executable. A selected executable's failure never triggers a fallback.
+from `PATH` when available, otherwise `git` for standalone publication.
+`--push-command` explicitly selects the push executable. A selected executable's
+failure never triggers a fallback. A managed HQ PR update uses the launch-bound
+`origin` and branch with the exact launch lease. Its installed scope companion
+verifies that the managed wrapper pinned the same SHA as the guarded checks.
+Managed authorization and pre-push hooks run through the existing wrapper.
+If the managed wrapper reports candidate or destination movement during a
+transport retry, the publisher reads the exact destination branch. A missing
+branch or a head different from both the lease and the candidate is a stale
+lease. Seeing the candidate, the lease, or inconclusive evidence leaves
+publication unproven for independent recovery.
 It refuses an empty base-to-candidate or merge-base diff, and restoration of
 every originally changed path even if unrelated new files keep the diff
 nonempty. The original reviewed head defines those paths across rebases and
@@ -238,8 +247,8 @@ after a pre-enqueue refusal. `retire-legacy-repair` accepts only legacy
 `in-place-repair-` and `cwp-` keys. It cannot retire an `ffa-` reservation
 during the interval between the local replay and enqueue.
 
-LAC-2428 extends CWP `--ledger-absence` retirement to an unchanged open
-head. The HQ readiness probe requires one exact, unscoped
+The dispatch fence supports CWP `--ledger-absence` retirement on an unchanged
+open head. The HQ readiness probe requires one exact, unscoped
 `conflict-without-owner` epoch with native `absent-unfenced` evidence and
 free AR custody under the PR locks. HQ still owns atomic owner-key and
 epoch-key arbitration. AR retires only after reading the matching committed
@@ -248,7 +257,7 @@ the live PR and reservation through the compatible producer, and rechecking
 competing custody. The original epoch remains in the ledger with its spend
 and terminal fence receipt. A separately authorized successor follows
 ordinary admission with a distinct launch key and newly allocated epoch.
-See the [unchanged-head runbook](RUNBOOK-ama-closure.md#unchanged-head-cwp-reservation-lac-2428).
+See the [unchanged-head runbook](RUNBOOK-ama-closure.md#unchanged-head-cwp-reservation).
 
 Two row states that used to hide this handoff no longer do (COMMENTCLOSE-02).
 First, a recorded final-round push is checked before the row's
@@ -1160,7 +1169,7 @@ spawn without the informational finding.
 
 ## Launcher Secret Resolution
 
-The airlock watcher and follow-up LaunchAgents set
+In deployment, the watcher and follow-up LaunchAgents set
 `CLAUDE_REVIEWER_AUTH_VIA_BROKER=true`, `CODEX_REVIEWER_AUTH_VIA_BROKER=true`,
 and `GEMINI_REVIEWER_AUTH_VIA_BROKER=true`, plus
 `OAUTH_BROKER_SHARED_SECRET_FILE`, so reviewer GitHub tokens are minted through
@@ -1225,13 +1234,12 @@ Grok broker failures preserve the held token and do not interrupt refreshes
 for the other reviewer roles.
 
 The watcher runs the refresh at the start of each `pollOnce`. The follow-up
-daemon runs the same refresh as its first tick step, before `consume` can spawn a
-remediation worker that snapshots `process.env` and before `retry-comments` can
-post a durable remediation comment. A refresh failure therefore degrades only the
-current token freshness: reconcile, heartbeat, stuck-claim sweep, comment retry,
-and maintenance still run, but `consume` is skipped for that tick when the
-refresh summary cannot prove every broker-backed reviewer token remains safe for
-remediation-worker subprocess handoff. The runtime refresh contract:
+daemon refreshes the service credential first, then refreshes reviewer roles
+before consume and comment retry. Remediation admission checks the credential
+selected for the repository and runtime. An unsafe reviewer refresh summary
+is diagnostic and the drain continues to evaluate eligible jobs. See the
+[follow-up runbook](follow-up-runbook.md) for the credential routes.
+The runtime refresh contract:
 
 - **Scheduling is expiry-driven, not a blind TTL.** The next refresh is keyed
   off the broker response's `expires_at` minus a 15-minute skew; a fixed
@@ -1266,9 +1274,10 @@ remediation-worker subprocess handoff. The runtime refresh contract:
   `DEFAULT_REMEDIATION_WORKER_TOKEN_MIN_LIFETIME_MS` in
   `scripts/adversarial-follow-up-daemon.mjs`) that is not load-scaled or capped.
   The 50m floor used in broker-refresh fixtures is an explicit override, not
-  the daemon default. When the summary cannot prove every
-  broker-backed reviewer token handoff-safe, the daemon skips only worker spawn
-  until a handoff-safe token is available.
+  the daemon default. A due refresh for a known short reviewer token requests
+  forced renewal. A short response or failed forced renewal backs off for the
+  configured retry interval. `force` bypasses the local refresh schedule and
+  is forwarded to the adapter, which still validates the response.
 - **Reviewers re-resolve before their GitHub side calls.** A spawned reviewer
   snapshots `process.env` at spawn, so a load-scaled run can outlive its
   inherited token. After the model run, before the label read, pre-write review
@@ -1348,7 +1357,7 @@ transport retry would duplicate the submitted review. Transport resilience
 requires a separate idempotency check that can prove a self-authored submitted
 review already exists at the reviewed head before any no-refresh retry is added.
 
-The airlock watcher may satisfy runtime-only alerting secrets from local files
+In deployment, the watcher may satisfy runtime-only alerting secrets from local files
 before using 1Password:
 
 - `LINEAR_API_KEY` is read from `$REPO_ROOT/.secrets/local/linear.env` or the
@@ -2033,7 +2042,7 @@ supports five accountability lanes:
   `pending-ci`, for PR-head CI that was still running after the worker's one
   bounded wait. The reconciler acts on `kind` and on its own CI probe, never on
   the free-text `title` (COMMENTCLOSE-01).
-- `nonBlocking[]` (LAC-893) for non-blocking review findings the worker
+- `nonBlocking[]` for non-blocking review findings the worker
   nonetheless fixed in this round. Same per-entry shape as `addressed[]`
   (`{ title?, finding, action, files? }`). **Invisible to the blocking-coverage
   check** — the validator does not count `nonBlocking[]` entries toward the
@@ -2088,7 +2097,7 @@ Validation keeps three invariants load-bearing:
   `operationalBlockers[]` as a worker-safety hatch, but title collisions with an
   actual blocking review finding must fail loudly instead of being silently
   relocated.
-- LIVEPACKHANDOFF-01: a live build pack deferral (`Resolved-By-Policy:
+- For historical replies, a live build pack deferral (`Resolved-By-Policy:
   live-pack-plan`, `Operator-Live-Edit-Required: live-pack-plan`, "requires an
   operator live edit") in `pushback[].reasoning`, `addressed[].action` or
   `nonBlocking[].action` is normalized into a `blockers[]` entry with
@@ -2108,9 +2117,9 @@ in this precedence order:
 2. `HQ_ROOT/adversarial-review/follow-up-workspaces`
 3. Legacy in-source fallback: `<tool-root>/data/follow-up-jobs/workspaces`
 
-When the daemon is running from the production deploy checkout
-`/Users/airlock/agent-os`, it must refuse to create mutable remediation clones
-under the live source tree unless either `ADVERSARIAL_REMEDIATION_WORKSPACE_ROOT`
+When the daemon runs from the production deploy checkout
+`<deploy-checkout>/tools/adversarial-review`, it must refuse to create mutable
+remediation clones under the live source tree unless either `ADVERSARIAL_REMEDIATION_WORKSPACE_ROOT`
 or `HQ_ROOT` points the worker at an external workspace root. An explicitly
 configured workspace root must also be rejected if it resolves inside the deploy
 checkout.
@@ -2251,10 +2260,11 @@ trusted as the complete failure record.
   `--branch <headRefName>`. The daemon resolves and persists that ref from
   GitHub PR metadata before dispatch so the worker attaches to the live PR head
   instead of a synthetic provisioning branch.
-- The daemon, not the worker prompt, owns commit-hook installation. The
-  checked-out remediation workspace already has the worker-provenance
-  `commit-msg` hook installed before the worker runs, and any pre-existing hook
-  must remain chained through `commit-msg.worker-provenance-chain`.
+- The workspace provisioner owns commit-hook installation. When it installs
+  the worker-provenance `commit-msg` hook, the wrapper preserves an existing
+  hook through `commit-msg.worker-provenance-chain`. HQ public-hygiene
+  provisioning omits the managed trailer hook, preserves foreign hooks, and
+  records worker provenance in launch and attestation evidence.
 - Before spawning a worker, `consume` must fail closed around workflow-file
   push capability. If the job has embedded changed-file paths, those decide
   whether `.github/workflows/*.yml` or `.yaml` is in scope; otherwise the daemon
@@ -2893,7 +2903,7 @@ CI to finish and clicks merge. HAM terminal-remediation closes stay
 because those coding sessions can occupy the worker for minutes and must not
 monopolize the single reserved lane.
 
-The worker-pool priority lane is governed by `HQ_PRIORITY_LANE_CAPACITY` (default `1`). When that env var is `0`, the reserved lane is disabled and a `critical` dispatch no longer bypasses memory-pressure refusal; it degrades to ordinary high-priority admission. Operators investigating contention should check `hq priority-lane status --root /Users/airlock/agent-os-hq` alongside the recorded dispatch JSON and the individual LRQ state from `hq dispatch status <dispatchId>`.
+The worker-pool priority lane is governed by `HQ_PRIORITY_LANE_CAPACITY` (default `1`). When that env var is `0`, the reserved lane is disabled and a `critical` dispatch no longer bypasses memory-pressure refusal; it degrades to ordinary high-priority admission. Operators investigating contention should check `hq priority-lane status --root "$HQ_ROOT"` alongside the recorded dispatch JSON and the individual LRQ state from `hq dispatch status <dispatchId>`.
 
 Because watcher and worker-pool can roll out independently, `src/follow-up-merge-agent.mjs::dispatchMergeAgentForPR` must treat an explicit CLI rejection of `--priority` as a compatibility downgrade, not a hard dispatch failure. The watcher first tries the flagged invocation, then retries once without `--priority` only for the specific unknown-argument / unrecognized-argument class of error. Any other `hq dispatch` failure still aborts the launch normally.
 
@@ -2906,7 +2916,7 @@ Before `src/follow-up-merge-agent.mjs::dispatchMergeAgentForPR` launches `hq dis
 - If `HQ_ROOT/workers/<workerId>/workspace.json` is missing while the worker directory still exists, prep logs `merge_agent.workspace_missing` and returns `decision: 'deferred'` with reason `workspace-json-missing-but-worker-dir-present`. A missing marker file is not treated as proof that the branch is free.
 - If the workspace file cannot be read for a reason other than `ENOENT` (for example permissions drift or malformed JSON), prep logs `merge_agent.workspace_read_failed` with the errno/detail and returns `decision: 'deferred'`. Read failures are not treated as proof that the branch is free.
 - If `workspace.json` is present, prep validates both `workspace.workerId` and `workspace.branch` against the derived worker id and PR branch before any teardown. Mismatches emit `merge_agent.tear_down_skipped` and return `decision: 'ready'` without touching the worker.
-- If the worker directory and worktree still exist, prep consults `worker_runs.status` from the session ledger, resolving the DB from `AGENT_OS_SESSION_LEDGER_DB_PATH`, `HQ_ROOT/.hq/config.json#ledgerDbPath` (SQLite backends only; under `session_ledger.backend=postgres` that legacy pointer is ignored and the configured Postgres target wins, LAC-2091), the deploy-checkout ledger, the HQ-root owner's canonical `$HOME/.agent-os/session-ledger/ledger.db`, or the runtime user's canonical ledger path. Every sqlite candidate, including env overrides and legacy HQ config, must exist and contain the requested session-ledger tables before it wins; stale stubs fall through to the next candidate. The merge-agent lookup does not use `process.cwd()` as a ledger root because watcher cwd/worktree cwd is not authoritative for merge prep. `worker_runs` lookups keep last-inserted semantics with `ORDER BY rowid DESC LIMIT 1`. When the row is missing but the worktree is still present, prep logs `merge_agent.dispatch_deferred` and returns `decision: 'deferred'` with reason `original-worker-run-row-missing-but-worktree-present`; ledger drift is not treated as branch freedom, and override-triggered dispatches do not bypass that fail-closed liveness check.
+- If the worker directory and worktree still exist, prep consults `worker_runs.status` from the session ledger, resolving the DB from `AGENT_OS_SESSION_LEDGER_DB_PATH`, `HQ_ROOT/.hq/config.json#ledgerDbPath` (SQLite backends only; under `session_ledger.backend=postgres` that legacy pointer is ignored and the configured Postgres target wins), the deploy-checkout ledger, the HQ-root owner's canonical `$HOME/.agent-os/session-ledger/ledger.db`, or the runtime user's canonical ledger path. Every sqlite candidate, including env overrides and legacy HQ config, must exist and contain the requested session-ledger tables before it wins; stale stubs fall through to the next candidate. The merge-agent lookup does not use `process.cwd()` as a ledger root because watcher cwd/worktree cwd is not authoritative for merge prep. `worker_runs` lookups keep last-inserted semantics with `ORDER BY rowid DESC LIMIT 1`. When the row is missing but the worktree is still present, prep logs `merge_agent.dispatch_deferred` and returns `decision: 'deferred'` with reason `original-worker-run-row-missing-but-worktree-present`; ledger drift is not treated as branch freedom, and override-triggered dispatches do not bypass that fail-closed liveness check.
 - `src/session-ledger-read-adapter.mjs::readLatestWorkerRunStatusFromLedger` is the backend-neutral "latest worker run" reader for remediation and merge-prep callers. For both SQLite and Postgres it defines "latest" as the row with the greatest `COALESCE(updated_at, ended_at, started_at, '')`, then `COALESCE(ended_at, started_at, '')`, then `COALESCE(started_at, '')`, with `run_id DESC, launch_request_id DESC` as deterministic tiebreakers; the contract no longer depends on SQLite `rowid`. The Postgres path shells out synchronously to `psql` with `--no-psqlrc`, `ON_ERROR_STOP=1`, and a 30s hard timeout (`SIGKILL` on expiry); the synchronous call is intentionally bounded so the long-lived follow-up daemon cannot hang forever, but operators should treat a slow Postgres lookup as consuming up to one 30s event-loop stall per merge-prep attempt until this path graduates to an async client. `launch_request_id` is passed through `psql -v` substitution instead of SQL string concatenation. When a URL or libpq `key=value` Postgres DSN embeds credentials, the adapter strips the password from argv and injects it through `PGPASSWORD` so host-level process listings do not expose the secret; password-bearing libpq DSNs that cannot be parsed safely fail closed as malformed ledger targets.
 - Prep may tear down the original worker only when the current `worker_runs.status` is terminal according to the session-ledger contract (`succeeded`, `failed`, or `cancelled`). A non-terminal status logs `merge_agent.dispatch_deferred` with `reason: worker-run-status-<status>`.
 - Operational lookup failures such as `missing-ledger-db`, `better-sqlite3-unavailable`, `worker-run-lookup-failed`, `worker-run-lookup-threw`, `unsupported-ledger-backend`, `malformed-ledger-target`, and `missing-launch-request-id` become explicit skipped-dispatch records instead of unbounded silent deferrals. `worker-run-lookup-failed` remains the canonical merge-agent reason for adapter read faults even when backend-specific adapters surface aliases such as `ledger-read-failed` or `psql-not-installed`, and `better-sqlite3-unavailable` still logs a loud dependency error. `session_ledger.backend=postgres` now reads through `psql` with the bounded/no-password-on-argv behavior above; `unsupported-ledger-backend` remains the deliberate fail-closed path for backend values other than `sqlite` or `postgres`, rather than falling through the ambiguous deferred path. Convergence parks caused by standing blockers (`skip-blockers-present`) in any verdict path, by the second blocked final-pass observation after the one automatic blocker-remediation dispatch has already been consumed, or by legacy/unknown blocker state (`skip-blocking-findings-unknown`) in the final-pass path write the same durable skipped-dispatch record under `data/follow-up-jobs/merge-agent-skips/` with the blocker count/state.
@@ -2982,7 +2992,7 @@ The operator can also force-disable merge-agent on a host that DOES have agent-o
 - `operator-approved: advisory-only-review` — scoped reviewer-posting override for the current head SHA. When the reviewer-generated head still matches the live PR head and the latest GitHub `LabeledEvent` for this label is attributable to a non-author actor, carries an event id/node id, and is scoped to that head, the reviewer posts an advisory-only review header and does not enqueue a follow-up remediation job. Missing label-event evidence, an `unknown` actor, author self-application, stale head scope, or a reviewer/live-head mismatch all fail closed to normal enforcement mode. Advisory-only still writes the posted review row, so a `Request changes` advisory review remains visible to the adversarial gate; the intended convergence path is operator/manual action or label removal followed by a normal re-review.
 - `pr-class: additive-only` — PR classification label for diffs that should remain within the additive-only allowlist (`projects/*`, worker-pool post-merge action packs, and audit/postmortem docs). Raw label presence enables enforcement across all PR commits. For unlabeled PRs, the reviewer derives intent from the net diff between the original base and head SHAs in the matching repository `PullRequestEvent` with action `opened`, then enforces later commits. Label backfill additionally requires a complete, clean scan of all PR commits. Opening-event lookup is bounded to three pages of 100 activity events; missing or inconclusive opening evidence declines derivation and backfill, while ordinary review continues. Operators may manually apply the label after inspecting the full history; explicit labels enforce all PR commits without opening evidence. See [opening-evidence limits](RUNBOOK-pr-control-labels.md#additive-only-opening-evidence-limits). Out-of-allowlist files produce a structured `scope-violation` finding and suppress automated remediation/merge-agent dispatch. The OSS-readiness baseline carve-out is licensed only when the final PR state still includes a worker-pool post-merge action change; a post-merge action added and then removed or renamed away in later commits does not count as forcing.
 - `operator-approved: scope-expand` — scoped additive-only override for the current head SHA. It is accepted only from the latest attributable non-author `LabeledEvent` after the latest observed head-changing timeline event, and the latest observed head SHA must match the live PR head when the event carries a SHA. Author self-application, unknown actors, unknown PR author, stale label order, and head mismatch fail closed. This exact label does not count as the generic `operator-approved` merge override.
-- `live-pack-edit-approved` — LIVEPACK-01 operator waiver, read by raw presence from the current PR labels fetched at posting time. Removing it during model review revokes the waiver; dispatch-time labels and pre-review PR context are never waiver authority, and a failed current-label read grants no waiver. Without it, the reviewer (`src/live-pack-cross-edit.mjs`) turns every edit of `projects/<slug>/{SPEC.md,SPEC.meta.json,plan.json,prompts/**}` into a blocking `live_pack_cross_edit` finding when that pack's base-ref `plan.json` `planId` has a `pending`, `running`, `parked` or `awaiting-merge` `dag_runs` row and the PR's own ticket (branch tail or leading title ticket) is not one of the pack's plan tickets. LIVEPACKSTAMP-01 exempts the pack's own post-merge gate stamp: author a `[bot]` login of `entitlements.post-merge-actions-worker.gh_bot_login` (read from REST `user.login`/`user.type`), branch `post-merge-actions/<slug>-gate-stamp-<hash>`, `projects/<slug>/plan.json` the pack's only changed file, and parsed base and head plans equal except `postMergeActions.dispatchGate.completedSpecRef`, whose new value ends `@<hash>`. Any failed read or other difference keeps the finding; an exemption is recorded under `## Live Pack Gate-Stamp Exemption` in the review body and logged. The ledger read is one indexed, `LIMIT`-bounded SELECT per touched pack inside `BEGIN READ ONLY … COMMIT`; an unreadable plan or ledger is inconclusive and fails closed. Unlike a scope violation, the finding does not suppress remediation: the remediation prompt carries a trusted "Live Build Pack Facts" block (slug, planId, run ids and states, own-pack flag) for every pack the PR touches or its review findings cite. REMEDIATIONLIVEPLAN-01: no remediator (follow-up remediator, final fix-all builder or hammer) edits a live pack's `SPEC.md`, `SPEC.meta.json`, `plan.json` or `prompts/**`, including the PR's own pack and a PR that is itself an approved live edit; the own-pack flag grants no edit right. LIVEPACKHANDOFF-01: a finding that explicitly requests an edit to a protected file is operator-owned for that edit; an edit-only finding is not resolved by any worker, while a mixed finding also stays in ordinary remediation for its other action. The follow-up remediator records it once in `blockers[]` with `kind: "live-pack-operator-edit"` and `needsHumanInput: "Operator-Live-Edit-Required: live-pack-plan <path>"`, blocking or non-blocking, and validation moves any `Resolved-By-Policy: live-pack-plan` or "requires an operator live edit" disposition out of `pushback[]`, `addressed[]` or `nonBlocking[]` into that blocker, downgrading `completed` to `partial` and clearing `reReview.requested`. The `live-pack-edit-approved` label and broad operator approval are not a worker write grant. In the hammer, `bin/guard-forbidden-paths.mjs` reports such findings in `operatorOwned` with `Operator-Live-Edit-Required` handoff lines and no audit credit; a required entry (blocking always, non-blocking under strict mode) stops merge with `blocking-findings-present` or `non-blocking-findings-present`. It closes only with exact-head evidence (`resolved[].operatorEdit`, `src/live-pack-operator-edit.mjs`): the live PR head descends from the reviewed head (`HAM_REVIEWED_SHA`), every protected path changed in that range only through commits with GitHub-verified signatures (reason `valid`), GitHub attribution to configured operators as author and committer, and no worker provenance trailers, `live-pack-edit-approved` was last labeled by a `roles.adversarial.operator_logins` login, and the head and labels are unchanged after the read. The AMA audit parser gives a live-pack deferral bullet no closure credit. Only a pack the same base-plan and dispatch-read evaluation reads conclusively as not live is editable; an unlisted pack, an inconclusive read or a failed lookup protects every guarded pack path. The helper requires explicit protected filenames or backtick-quoted field identifiers in an explicit protected file; the File field alone is insufficient. Mixed remedies that explicitly request a protected edit stay in ordinary remediation and also create an operator handoff; exact-head proof of the protected edit alone gives no closure credit for the other action. Unrecognized wording stays unresolved, with protected files left unedited. Quoted reviewer claims about an operator live edit do not turn evidence-backed factual pushback into a deferral. The `live_pack_cross_edit` finding itself stays operator-gated. Both reviewer and remediation ownership checks use the branch tail and leading PR-title ticket. The remediation job resolver uses `job.prTitle` or `job.title` when supplied; existing jobs do not persist a title, so for PRs touching pack directories it fetches PR metadata through the same injected GitHub runner. A failed or missing title read renders the fail-closed caution block rather than classifying title-only own-pack edits as cross-pack edits. The PostgreSQL read-only guard uses stdin script execution even without query variables; variable-free reads that do not request the guard retain the `psql -c` path. Query values are passed only in separate `psql -v name=value` arguments and interpolated as quoted `:'name'` literals; generated stdin scripts never contain repository-controlled values or `\set` assignments.
+- Live build pack edits use the [exact-head review rule](RUNBOOK-ama-closure.md#live-build-pack-review). The reviewer receives trusted pack and ticket states and uses ordinary findings for changes to running or pending ticket requirements.
 - `adversarial-merge-blocked` — AMA-only hard stop for the current head. It overrides AMA closure even when review, risk, and `operator-approved` would otherwise pass; authors may apply it to block their own PR, and AMA never removes it automatically.
 - `adversarial-merge-requested` — AMA-only scoped request to evaluate closure on an otherwise risk-class-blocked PR. It is accepted only from an attributable non-author current-head label event, bypasses only the AMA risk-class gate, and is not a merge-agent fallback trigger.
 - `merge-agent-requested` — explicit scoped request to fire a merge-agent pass for the current head SHA even when the standard verdict gate would skip. It still respects open-PR, hard-skip, active-remediation, and duplicate-dispatch guards, but it can bypass mergeability, checks, verdict parsing, and remediation-round exhaustion. Consumed after a successful dispatch, or after an acknowledged `skip-no-agent-os` when agent-os is missing or merge-agent dispatch is force-disabled.

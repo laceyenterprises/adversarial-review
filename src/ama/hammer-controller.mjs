@@ -573,7 +573,9 @@ export async function runHammerController(script, args = [], {
       catch { /* Missing or unreadable close receipt. */ }
       const outcome = result?.outcome;
       if (typeof outcome === 'string' && /^[a-z][a-z0-9:-]*$/.test(outcome)) {
-        reportHammerEarlyFailure(outcome, { env, headSha: result.postRemediationSha });
+        const baseSha = outcome === 'waiting-on-main'
+          ? result.localValidation?.findLast(receipt => receipt.outcome === outcome)?.baseSha : null;
+        reportHammerEarlyFailure(outcome, { env, headSha: result.postRemediationSha, baseSha });
       } else {
         reportHammerEarlyFailure('controller-shell-ended', { env });
       }

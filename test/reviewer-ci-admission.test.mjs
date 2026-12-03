@@ -303,6 +303,127 @@ test('guardRereviewCiBeforeReviewer defers an empty external rollup as unknown',
   assert.equal(result.ciGate.totalExternalChecks, 0);
 });
 
+test('Adversarial Review diagnoses a missing PR workflow with a green manual run once per PR head', async () => {
+  const headSha = 'a'.repeat(40);
+  const messages = [];
+  let workflowReads = 0;
+  let rollup = [];
+  const options = {
+    repo: 'laceyenterprises/adversarial-review', prNumber: 2148, baseBranch: 'main',
+    reviewerHeadSha: headSha, passKind: 'rereview', reviewKind: 'first-pass', env: {}, cfg: {},
+    log: { log: message => messages.push(message) },
+    execFileImpl: async (_command, args) => {
+      if (args[0] === 'pr') return { stdout: JSON.stringify({
+        headRefOid: headSha,
+        statusCheckRollup: rollup,
+      }) };
+      assert.deepEqual(args, ['api', `repos/laceyenterprises/adversarial-review/actions/workflows/test.yml/runs?head_sha=${headSha}&per_page=20`]);
+      workflowReads++;
+      return { stdout: JSON.stringify({ total_count: 1, workflow_runs: [{
+        id: 46935530494, head_sha: headSha, event: 'workflow_dispatch', status: 'completed',
+        conclusion: 'success', pull_requests: [{ number: 2148 }],
+      }] }) };
+    },
+  };
+  const results = await Promise.all([guardRereviewCiBeforeReviewer(options), guardRereviewCiBeforeReviewer(options)]);
+  for (const result of results) {
+    assert.equal(result.proceed, false);
+    assert.equal(result.reason, 'ci-pr-workflow-not-observed');
+    assert.equal(result.delivery.successfulManualRunId, 46935530494);
+  }
+  assert.equal(workflowReads, 1);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /Deferring first review.*successful manual run=46935530494/);
+  rollup = [{ name: 'npm test (Node 22, shard 1/2)', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+  const rereview = await guardRereviewCiBeforeReviewer({ ...options, reviewKind: 'rereview' });
+  assert.equal(rereview.proceed, false);
+  assert.equal(rereview.reason, 'ci-pr-workflow-not-observed');
+  assert.match(messages[1], /Deferring re-review/);
+  assert.equal(workflowReads, 1);
+});
+
+test('PR CI delivery diagnostics keep workflow runs and required checks distinct', async t => {
+  const headSha = 'c'.repeat(40);
+  const check = (major, status = 'COMPLETED', conclusion = 'SUCCESS') =>
+    ({ name: `npm test (Node ${major})`, status, conclusion });
+  const empty = [{ context: 'agent-os/adversarial-gate', state: 'SUCCESS' }];
+  const examples = [
+    { name: 'queued PR run', status: 'queued', reason: 'ci-pr-workflow-pending' },
+    { name: 'failed PR run without checks', status: 'completed', conclusion: 'failure', reason: 'ci-pr-workflow-unsuccessful' },
+    { name: 'successful PR run without checks', status: 'completed', conclusion: 'success', reason: 'ci-pr-checks-not-reported' },
+    { name: 'no runs', noRuns: true, reason: 'ci-pr-workflow-not-observed' },
+    { name: 'incomplete run listing', noRuns: true, total: 25, reason: 'ci-settlement-unknown' },
+    { name: 'unassociated PR run', status: 'queued', unassociated: true, reason: 'ci-settlement-unknown' },
+    { name: 'active older rerun takes priority over newer cancellation',
+      status: 'completed', conclusion: 'cancelled', olderRun: { status: 'in_progress', conclusion: null },
+      reason: 'ci-pr-workflow-pending', runId: 47036425124 },
+    { name: 'active older rerun takes priority over newer failure',
+      status: 'completed', conclusion: 'failure', olderRun: { status: 'queued', conclusion: null },
+      reason: 'ci-pr-workflow-pending', runId: 47036425124 },
+    { name: 'latest completed associated run takes priority',
+      status: 'completed', conclusion: 'failure', olderRun: { status: 'completed', conclusion: 'success' },
+      reason: 'ci-pr-workflow-unsuccessful', runId: 47036425125 },
+    ...[[], null, {}, [{ number: 'invalid' }]].map(pull_requests => ({
+      name: `newer ambiguous association ${JSON.stringify(pull_requests)} hides older completed run`,
+      status: 'completed', conclusion: 'success', newerAssociation: pull_requests,
+      olderRun: { status: 'completed', conclusion: 'failure' }, reason: 'ci-settlement-unknown',
+    })),
+    { name: 'unverified head with empty rollup', missingHead: true, rollup: [],
+      noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'unverified head with manual checks', missingHead: true,
+      rollup: [{ name: 'npm test (Node 22, shard 1/2)', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+      noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'unverified head with pending PR check', missingHead: true,
+      rollup: [check(22, 'QUEUED', '')], noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'unverified head with green PR checks', missingHead: true,
+      rollup: [check(22), check(26)], noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'wrong head in workflow response', status: 'queued', wrongHead: true, reason: 'ci-settlement-unknown' },
+    { name: 'denied Actions read', denied: true, reason: 'ci-settlement-unknown' },
+    { name: 'unreadable rollup', rollup: null, noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'real pending and missing required checks', rollup: [check(22, 'QUEUED', '')],
+      noLookup: true, reason: 'ci-settlement-pending' },
+    { name: 'failed check retains remediation ownership', rollup: [check(22, 'COMPLETED', 'FAILURE')],
+      noLookup: true, reason: 'ci-regression-remediation-active' },
+    { name: 'both required checks green', rollup: [check(22), check(26)], noLookup: true, reason: 'ci-green' },
+    { name: 'rollup from a moved head', moved: true, noLookup: true, reason: 'ci-head-moved' },
+    { name: 'different base uses ordinary admission', baseBranch: 'release', noLookup: true, reason: 'ci-settlement-unknown' },
+  ];
+  for (const [index, example] of examples.entries()) {
+    await t.test(example.name, async () => {
+      const prNumber = index + 2200;
+      let workflowReads = 0;
+      const result = await guardRereviewCiBeforeReviewer({
+        repo: 'laceyenterprises/adversarial-review', prNumber, baseBranch: example.baseBranch ?? 'main',
+        reviewerHeadSha: headSha, passKind: 'rereview', log: silentLog(), env: {}, cfg: {},
+        latestJobFinder: () => ({ jobPath: 'fixture.job', job: { status: 'pending' } }),
+        execFileImpl: async (_command, args) => {
+          if (args[0] === 'pr') return { stdout: JSON.stringify({
+            headRefOid: example.missingHead ? null : example.moved ? 'd'.repeat(40) : headSha,
+            statusCheckRollup: example.rollup === undefined ? empty : example.rollup,
+          }) };
+          workflowReads++;
+          if (example.denied) throw new Error('HTTP 403 Resource not accessible by integration');
+          const runs = example.noRuns ? [] : [{
+            id: 47036425125, head_sha: example.wrongHead ? 'd'.repeat(40) : headSha,
+            event: 'pull_request', status: example.status, conclusion: example.conclusion,
+            pull_requests: example.unassociated ? [] : [{ number: prNumber }],
+          }];
+          if (Object.hasOwn(example, 'newerAssociation')) runs[0].pull_requests = example.newerAssociation;
+          if (example.olderRun) runs.push({
+            id: 47036425124, head_sha: headSha, event: 'pull_request',
+            pull_requests: [{ number: prNumber }], ...example.olderRun,
+          });
+          return { stdout: JSON.stringify({ total_count: example.total ?? runs.length, workflow_runs: runs }) };
+        },
+      });
+      assert.equal(result.reason, example.reason);
+      assert.equal(result.proceed, example.reason === 'ci-green');
+      assert.equal(workflowReads, example.noLookup ? 0 : 1);
+      if (example.runId) assert.equal(result.delivery?.runId, example.runId);
+    });
+  }
+});
+
 test('guardRereviewCiBeforeReviewer requeues latest follow-up job on failed external CI', async () => {
   let requeueArgs = null;
   const result = await guardRereviewCiBeforeReviewer({
@@ -529,12 +650,12 @@ test('CIBLOCKINFRA-01 infrastructure red never requeues remediation or routes a 
   assert.equal(result.hammerOwner, undefined);
 });
 
-function labelStopFixture(t, { stopCode = 'operator-label-required:live-pack-edit-approved', round = 1, cap = 3 } = {}) {
+function labelStopFixture(t, { stopCode = 'operator-label-required:allow-submodule-pointer-bump', round = 1, cap = 3 } = {}) {
   const rootDir = mkdtempSync(join(tmpdir(), 'label-stop-owner-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const repo = 'fixture/repo', prNumber = 42, headSha = 'b'.repeat(40);
   const job = buildFollowUpJob({ repo, prNumber, branch: 'fixture/topic', reviewerModel: 'codex', revisionRef: 'a'.repeat(40),
-    reviewBody: '## Blocking issues\n- **Guarded change**\n  - **File:** fixture.md\n  - **Problem:** operator-label-required:live-pack-edit-approved\n\n## Verdict\nRequest changes\n' });
+    reviewBody: '## Blocking issues\n- **Guarded change**\n  - **File:** fixture.md\n  - **Problem:** operator-label-required:allow-submodule-pointer-bump\n\n## Verdict\nRequest changes\n' });
   job.status = 'stopped';
   job.remediationPlan.currentRound = round;
   job.remediationPlan.maxRounds = cap;
@@ -543,7 +664,7 @@ function labelStopFixture(t, { stopCode = 'operator-label-required:live-pack-edi
   mkdirSync(dir, { recursive: true });
   const jobPath = join(dir, `${job.jobId}.json`);
   writeFollowUpJob(jobPath, job);
-  const evidence = { repo, prNumber, label: 'live-pack-edit-approved', headSha, eventId: 'event-label-7', actor: 'fixture-operator',
+  const evidence = { repo, prNumber, label: 'allow-submodule-pointer-bump', headSha, eventId: 'event-label-7', actor: 'fixture-operator',
     appliedAt: '2026-01-01T10:00:00Z', observedAt: '2026-01-01T11:00:00Z' };
   const pages = [], logs = [];
   const args = { rootDir, repo, prNumber, passKind: 'rereview', reviewerHeadSha: headSha,
@@ -579,7 +700,7 @@ test('LABELSTOPOWNER-01: a satisfied label queues CI remediation at the newer he
   let reads = 0;
   const result = await guardRereviewCiBeforeReviewer({ ...f.args, readOperatorLabelImpl: identity => {
     reads++;
-    assert.deepEqual(identity, { repo: 'fixture/repo', prNumber: 42, label: 'live-pack-edit-approved' });
+    assert.deepEqual(identity, { repo: 'fixture/repo', prNumber: 42, label: 'allow-submodule-pointer-bump' });
     return f.evidence;
   } });
   assert.equal(result.proceed, false);
@@ -619,7 +740,7 @@ for (const scenario of ['absent-label', 'unreadable-label', 'terminal-stop', 'sp
     if (scenario === 'spent-budget') assert.match(result.closureBlocker, /round-budget-exhausted \(3\/3\)/);
     assert.equal(f.pages.length, 1);
     assert.equal(f.pages[0].options.severity, 'SEV1');
-    assert.match(f.pages[0].body, scenario === 'terminal-stop' ? /stopped:abandoned/ : /live-pack-edit-approved/);
+    assert.match(f.pages[0].body, scenario === 'terminal-stop' ? /stopped:abandoned/ : /allow-submodule-pointer-bump/);
     assert.ok(f.logs.some(message => message.includes('ama.closure_blocker')));
     await guardRereviewCiBeforeReviewer(args);
     assert.equal(f.pages.length, 1, 'durable closure wait deduplicates repeat polls');
@@ -670,7 +791,7 @@ test('LABELSTOPOWNER-01: an archived label stop retains its approval requirement
   const args = { ...f.args, createJobImpl: () => assert.fail('archive cannot waive a label stop') };
   const absent = await guardRereviewCiBeforeReviewer({ ...args, readOperatorLabelImpl: () => null });
   assert.equal(absent.needsOperator, true);
-  assert.match(absent.closureBlocker, /operator-label-required:live-pack-edit-approved/);
+  assert.match(absent.closureBlocker, /operator-label-required:allow-submodule-pointer-bump/);
   assert.equal(readFollowUpJob(archivePath).status, 'stopped');
   const satisfied = await guardRereviewCiBeforeReviewer(args);
   assert.equal(satisfied.reason, 'ci-regression-requeued');
@@ -682,13 +803,13 @@ test('LABELSTOPOWNER-01: an archived label stop retains its approval requirement
 
 for (const present of [true, false]) test(`LABELSTOPOWNER-01: live label reader requires current presence (${present}) and records the latest event`, () => {
   const calls = [];
-  const result = readFollowUpOperatorLabel({ repo: 'fixture/repo', prNumber: 42, label: 'live-pack-edit-approved' }, {
+  const result = readFollowUpOperatorLabel({ repo: 'fixture/repo', prNumber: 42, label: 'allow-submodule-pointer-bump' }, {
     execFileSyncImpl: (_cmd, args) => {
       calls.push(args);
       return JSON.stringify(args[1].includes('/events?') ? [[
-        { event: 'labeled', id: 1, label: { name: 'live-pack-edit-approved' }, actor: { login: 'fixture-operator' }, created_at: '2026-01-01T10:00:00Z' },
-        { event: 'labeled', id: 7, label: { name: 'live-pack-edit-approved' }, actor: { login: 'fixture-operator' }, created_at: '2026-01-01T11:00:00Z' },
-      ]] : { head: { sha: 'current-head' }, labels: present ? [{ name: 'live-pack-edit-approved' }] : [] });
+        { event: 'labeled', id: 1, label: { name: 'allow-submodule-pointer-bump' }, actor: { login: 'fixture-operator' }, created_at: '2026-01-01T10:00:00Z' },
+        { event: 'labeled', id: 7, label: { name: 'allow-submodule-pointer-bump' }, actor: { login: 'fixture-operator' }, created_at: '2026-01-01T11:00:00Z' },
+      ]] : { head: { sha: 'current-head' }, labels: present ? [{ name: 'allow-submodule-pointer-bump' }] : [] });
     },
   });
   assert.equal(calls.length, 2);
@@ -698,7 +819,7 @@ for (const present of [true, false]) test(`LABELSTOPOWNER-01: live label reader 
 
 test('LABELREARM-01: stopped-job predicate shares the review wake provenance contract', async () => {
   const { operatorLabelEvidenceSatisfies, operatorLabelSatisfiesStop } = await import('../src/follow-up-operator-label.mjs');
-  const scope = { repo: 'fixture/repo', prNumber: 42, label: 'live-pack-edit-approved' };
+  const scope = { repo: 'fixture/repo', prNumber: 42, label: 'allow-submodule-pointer-bump' };
   const job = { ...scope, status: 'stopped', remediationPlan: { stop: { code: `operator-label-required:${scope.label}` } } };
   const evidence = { ...scope, eventId: 'synthetic-event', actor: 'fixture-operator',
     appliedAt: '2026-01-01T11:00:00Z', observedAt: '2026-01-01T12:00:00Z' };

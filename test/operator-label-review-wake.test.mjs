@@ -13,16 +13,18 @@ import { findLatestFollowUpJob } from '../src/operator-retrigger-helpers.mjs';
 import { recordNoProgressLaneRun, readNoProgressLane, operatorDecisionAlertStateDir } from '../src/watcher-no-progress-lane.mjs';
 import { createLabelControlObservationCache, observeOperatorLabelWakes } from '../src/operator-label-wake.mjs';
 import { createGitHubPRLabelControlsAdapter } from '../src/adapters/operator/github-pr-label-controls/index.mjs';
-import { applyLivePackCrossEditFindings } from '../src/live-pack-cross-edit.mjs';
+import { classifyOperatorGatedFindings } from '../src/ama/operator-label-gates.mjs';
+import { main as retriggerReview } from '../src/retrigger-review.mjs';
 
 const repo = 'example/review-fixture', prNumber = 17, headSha = 'a'.repeat(40);
 const before = '2026-01-01T10:00:00Z', appliedAt = '2026-01-01T11:00:00Z', now = '2026-01-01T12:00:00Z';
-const label = 'live-pack-edit-approved';
+const label = 'allow-submodule-pointer-bump';
 const logger = { log() {}, warn() {} };
-const body = applyLivePackCrossEditFindings('## Blocking issues\n- None.\n\n## Verdict\nApproved', [{
-  kind: 'live_pack_cross_edit', pack: 'sample-pack', runs: [{ run_id: 'sample-run', state: 'running' }],
-  run_ids: ['sample-run'], touched_files: ['projects/sample-pack/prompts/sample.md'], inconclusive: false,
-}]);
+const body = `## Blocking issues
+- **[submodule-pointer-gate]** operator-label-required:${label}
+
+## Verdict
+Request changes`;
 function fixture(t, reviewBody = body) {
   const rootDir = mkdtempSync(join(tmpdir(), 'label-review-wake-'));
   const db = openReviewStateDb(rootDir); ensureReviewStateSchema(db);
@@ -51,6 +53,42 @@ function fixture(t, reviewBody = body) {
     wake(overrides = {}) { return observeOperatorLabelReviewWake({ ...args, ...overrides }); },
     intent() { return pendingExplicitReviewIntent(db, { repo, prNumber, headSha, now }); } };
 }
+
+test('retired live-pack hold requires an explicit fresh review without rearming its stopped job', async t => {
+  const oldLabel = 'live-pack-edit-approved';
+  const oldBody = body.replace('[submodule-pointer-gate]', '[live_pack_cross_edit]')
+    .replaceAll(label, oldLabel);
+  const f = fixture(t, oldBody);
+  const job = buildFollowUpJob({
+    repo, prNumber, branch: 'fixture/topic', reviewerModel: 'codex', revisionRef: headSha, reviewBody: oldBody,
+  });
+  job.status = 'stopped';
+  job.remediationPlan.currentRound = 2;
+  job.remediationPlan.stop = { code: `operator-label-required:${oldLabel}` };
+  const dir = join(f.rootDir, 'data/follow-up-jobs/stopped');
+  mkdirSync(dir, { recursive: true });
+  writeFollowUpJob(join(dir, `${job.jobId}.json`), job);
+  const saved = findLatestFollowUpJob(f.rootDir, { repo, prNumber }).job;
+  const findings = classifyOperatorGatedFindings(oldBody);
+  assert.equal(findings.gated.length, 0);
+  assert.equal(findings.actionable.length, 1, 'historical evidence must survive until fresh review');
+  assert.equal(await f.wake({
+    labelNames: [oldLabel], observeLabelControlImpl: () => assert.fail('retired label cannot wake review'),
+  }), null);
+  assert.equal(claimNextFollowUpJob({ rootDir: f.rootDir }), null);
+  assert.equal(await retriggerReview([
+    '--root-dir', f.rootDir, '--audit-root-dir', f.rootDir, '--repo', repo, '--pr', String(prNumber),
+    '--reason', 'retired live-pack gate migration', '--no-bump-budget',
+  ], {
+    stdout: { write() {} }, stderr: { write() {} }, fetchCurrentHeadShaImpl: async () => headSha,
+  }), 0);
+  const intent = pendingExplicitReviewIntent(f.db, { repo, prNumber, headSha, now: new Date().toISOString() });
+  assert.equal(intent.head_sha, headSha);
+  assert.equal(f.db.prepare('SELECT review_status FROM reviewed_prs').get().review_status, 'pending');
+  assert.equal(f.db.prepare('SELECT body_md FROM reviewer_passes').get().body_md, oldBody);
+  assert.equal(claimNextFollowUpJob({ rootDir: f.rootDir }), null);
+  assert.deepEqual(findLatestFollowUpJob(f.rootDir, { repo, prNumber }).job, saved);
+});
 
 test('LABELREARM-01: gated posted review with no job arms one exact-head waiver observation and exits lane', async t => {
   const f = fixture(t);

@@ -94,23 +94,7 @@ const STOPPED_ARCHIVE_INTERVAL_MS = 60 * 60 * 1000;
 const TELEMETRY_LISTENER_START_TIMEOUT_DEFAULT_MS = 5000;
 export const REMEDIATION_WORKER_TOKEN_MIN_LIFETIME_MS_ENV =
   'ADVERSARIAL_REMEDIATION_WORKER_TOKEN_MIN_LIFETIME_MS';
-// The reviewer-token handoff floor for spawning a remediation worker. The old
-// 50-minute default was effectively UNSATISFIABLE: GitHub App installation
-// tokens live at most 60 minutes, and the OAuth broker only re-mints within its
-// refresh window (default ~25 min) — so it serves tokens with 25–60 min
-// remaining. A 50-minute floor is cleared only in the brief window just after a
-// re-mint (60 → 50), so the `consume` step skipped spawning almost every tick
-// ("token-below-handoff-floor"), remediation jobs piled up unclaimed, and the
-// whole review→remediate→re-review→AMA pipeline stalled (observed 2026-06-14:
-// 14 jobs backlogged, 0 spawned, watcher pollsSinceLastSpawn=33).
-//
-// 22 minutes matches the reviewer-side handoff floor
-// (REVIEWER_TOKEN_FALLBACK_TTL_MS 20m + REVIEWER_TOKEN_POST_SLACK_MS 2m) and is
-// reliably satisfiable with the broker's default refresh window: the broker
-// always serves ≥25 min, comfortably above 22. A remediation worker that runs
-// longer than its handed-off token re-resolves via the broker mid-run; the
-// floor only governs the freshness at hand-off, not the worker's whole lifetime.
-// Operators who want a higher floor can still set the env override below.
+// Minimum remaining lifetime for a job's broker-backed credential handoff.
 export const DEFAULT_REMEDIATION_WORKER_TOKEN_MIN_LIFETIME_MS = 22 * 60 * 1000;
 const STOPPED_ARCHIVE_FAILURE_RETRY_SECONDS = positiveNumberEnv(
   'STOPPED_ARCHIVE_FAILURE_RETRY_SECONDS',
@@ -320,15 +304,6 @@ function resolveRemediationWorkerTokenMinLifetimeMs(env = process.env) {
     : DEFAULT_REMEDIATION_WORKER_TOKEN_MIN_LIFETIME_MS;
 }
 
-function reviewerTokenHandoffUnsafeRoles(summary = {}) {
-  const handoffSafe = Array.isArray(summary?.handoffSafe) ? summary.handoffSafe : [];
-  return handoffSafe.filter((entry) => entry?.safe === false);
-}
-
-function shouldConsumeAfterReviewerTokenRefresh(summary = {}) {
-  return reviewerTokenHandoffUnsafeRoles(summary).length === 0;
-}
-
 function resolveHandoffEnabled({ loadConfigImpl = loadConfigCached, env = process.env } = {}) {
   try {
     return loadConfigImpl({ env }).getHandoffConfig().enabled === true;
@@ -348,12 +323,6 @@ function resolveHandoffConfigForDaemon({ loadConfigImpl = loadConfigCached, env 
       maxPerPrHead: 20,
     };
   }
-}
-
-function describeUnsafeReviewerTokenHandoff(summary = {}) {
-  return reviewerTokenHandoffUnsafeRoles(summary)
-    .map((entry) => `${entry.role || entry.envVar || 'unknown'}:${entry.reason || 'unsafe'}`)
-    .join(',');
 }
 
 // Run a tick step, swallowing errors so one step's failure can't
@@ -682,18 +651,21 @@ async function runFollowUpDaemonIterationWithinRepositoryCycle({
       );
     }
   });
+  const minTokenLifetimeMs = resolveRemediationWorkerTokenMinLifetimeMs(env);
   let serviceTokenRefresh;
   await runStep('github-token-refresh', async () => {
-    serviceTokenRefresh = await refreshFollowUpGithubTokenImpl({ env, log: console });
+    serviceTokenRefresh = await refreshFollowUpGithubTokenImpl({ env, log: console, minTokenLifetimeMs });
   });
   if (shouldStop()) return;
-  let reviewerTokenRefreshSummary = null;
   await runStep('reviewer-token-refresh', async () => {
-    reviewerTokenRefreshSummary = await refreshReviewerBrokerTokensImpl({
-      env,
-      log: console,
-      minTokenLifetimeMs: resolveRemediationWorkerTokenMinLifetimeMs(env),
-    });
+    const summary = await refreshReviewerBrokerTokensImpl({ env, log: console, minTokenLifetimeMs, renewShortTokens: true });
+    for (const entry of summary?.handoffSafe ?? []) {
+      const refreshed = summary.refreshed?.find(result => result.role === entry.role);
+      const forced = Boolean(refreshed?.forced || summary.failed?.some(result => result.role === entry.role && result.forced));
+      if (entry.safe === false || refreshed?.forced) logTick('reviewer-token-refresh',
+        `role=${entry.role} reason=${entry.reason} remainingMs=${entry.remainingMs ?? 'unknown'} ` +
+        `floorMs=${entry.requiredLifetimeMs ?? minTokenLifetimeMs} forced=${forced} cached=${refreshed?.cached ?? 'unknown'}`);
+    }
   });
   if (shouldStop()) return;
   const githubAvailable = !requireServiceToken || await observeReviewServiceToken(
@@ -808,7 +780,7 @@ async function runFollowUpDaemonIterationWithinRepositoryCycle({
   } else if (maxConcurrentJobs === null) {
     consumeSkippedReason = 'unresolved-capacity';
     logTick('consume', 'skipped unresolved remediation capacity; will retry next tick');
-  } else if (shouldConsumeAfterReviewerTokenRefresh(reviewerTokenRefreshSummary)) {
+  } else {
     await runStep('consume', async () => {
       const consumeStartedMs = clock();
       const lastConsumeMs = lastConsumeStartedByRoot.get(env.HQ_ROOT);
@@ -823,6 +795,7 @@ async function runFollowUpDaemonIterationWithinRepositoryCycle({
         // module-level constant froze whatever overlay existed at process
         // startup even though loadRoleConfig itself refreshed correctly.
         maxConcurrent: maxConcurrentJobs,
+        minTokenLifetimeMs,
         resolveRemediationWorkerClassImpl: resolveRemediationWorkerClassWithFallback,
         mintClaudeCodeRemediationTokenImpl: mintClaudeCodeRemediationBrokerToken,
         // REMCONFLICT-01: a CONFLICTING PR's hq dispatch carries --allow-conflicted-base.
@@ -839,12 +812,6 @@ async function runFollowUpDaemonIterationWithinRepositoryCycle({
         `capacityRemaining=${result.capacityRemaining}`
       );
     });
-  } else {
-    consumeSkippedReason = 'unsafe-reviewer-token-handoff';
-    logTick(
-      'consume',
-      `skipped unsafe reviewer token handoff roles=${describeUnsafeReviewerTokenHandoff(reviewerTokenRefreshSummary)}`
-    );
   }
   if (shouldStop()) return;
   const closerCadence = Number.isSafeInteger(Number(env.ADVERSARIAL_FOLLOW_UP_CLOSER_REAP_EVERY_TICKS))
@@ -1047,11 +1014,9 @@ export {
   readMaintenanceSweepState,
   resolveHandoffEnabled,
   resolveHandoffConfigForDaemon,
-  reviewerTokenHandoffUnsafeRoles,
   runFollowUpDaemonIteration,
   sleepForNextFollowUpDaemonIteration,
   runStoppedArchiveSweepIfDue,
-  shouldConsumeAfterReviewerTokenRefresh,
   startFollowUpTelemetryListener,
   writeMaintenanceSweepState,
   writeConfigSignatureStatus,

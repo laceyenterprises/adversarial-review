@@ -3,16 +3,17 @@ import { lstatSync, rmSync } from 'node:fs';
 import { hammerNetworkCall, hammerLocalGit, isTransientHammerNetworkError } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason } from '../src/ama/hammer-api-publish.mjs';
 import { withHammerPublication, settleHammerRebasePublication } from '../src/ama/hammer-publication-ownership.mjs';
-import { checkHammerRemediationScope, inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource } from '../src/ama/hammer-source-publication.mjs';
+import { checkHammerRemediationScope, inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
 import { progressingOperationTimeoutMs } from '../src/load-aware-timeout.mjs';
 import { spawnCapturedProcessGroup } from '../src/process-group-spawn.mjs';
-import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publicIdentityUnavailable, resetPublicRebaseAuthor } from '../src/public-git-identity.mjs';
+import { assertPublicPushIdentity, publicGitIdentity, publicIdentityUnavailable } from '../src/public-git-identity.mjs';
 import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
 import { proveRebaseResult } from '../src/ama/rebase-result.mjs';
 import { hammerTokenSession } from '../src/hammer-token.mjs';
 import { readCustodyRedriveIntent } from '../src/ama/custody-redrive.mjs';
 import { recordDeferredSourceRefusal } from '../src/ama/deferred-source-custody.mjs';
-import { REMEDIATION_SCOPE_EXCEEDED } from '../src/remediation-scope.mjs';
+import { REMEDIATION_SCOPE_EXCEEDED, REMEDIATION_SCOPE_UNPROVEN } from '../src/remediation-scope.mjs';
+import { recordHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
 
 const [repo, prNumber, mode, headSha, ...args] = process.argv.slice(2);
 const git = (args, options) => hammerLocalGit(['--no-replace-objects', ...args], options).toString().trim();
@@ -33,7 +34,9 @@ try {
       if (previousHead !== expectedHead && previousHead !== headSha) throw movedPublicationHead('PR head moved before Git publication');
       const kind = await inspectHammerSource({ ...source, localHead: headSha });
       if (kind === 'unchanged') return { route: 'unchanged', head: headSha, previousHead };
-      await checkHammerRemediationScope(source, headSha);
+      const scope = await checkHammerRemediationScope(source, headSha);
+      const observation = Array.isArray(scope) ? undefined : scope;
+      const scopeAdmissions = Array.isArray(scope) ? scope : scope?.scopeAdmissions;
       if (source.custody) {
         const live = await readHammerSource(repo, prNumber);
         if (live.previousHead !== expectedHead || live.branch !== branch
@@ -66,7 +69,10 @@ try {
         }
         throw error;
       }
-      return { route: 'published', head: headSha, previousHead };
+      const scopeObservation = recordHammerScopeObservation(source, headSha, observation);
+      recordHammerScopeDisclosure(process.env.HAM_RUN_DIR, headSha, scopeAdmissions);
+      return { route: 'published', head: headSha, previousHead,
+        ...(scopeObservation && { scopeObservation }), ...(scopeAdmissions?.length && { scopeAdmissions }) };
     }
     if (mode !== 'rebase' || args.length !== 1 || !/^[a-f0-9]{40}$/.test(headSha || '') || !args[0]) {
       throw new Error('invalid owned publication request');
@@ -94,7 +100,8 @@ try {
       if (fork !== base) {
         const pushUrl = git(['remote', 'get-url', '--push', '--all', 'origin']);
         if (!pushUrl || pushUrl.includes('\n')) throw new Error('public rebase push destination unavailable');
-        const env = { ...publicGitEnvironment(identity), GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' };
+        const env = { ...process.env, GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email,
+          GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' };
         const locks = ['index', 'HEAD', 'ORIG_HEAD'].map(name => ({
           name, path: `${git(['rev-parse', '--git-path', name])}.lock`,
         }));
@@ -104,7 +111,7 @@ try {
         if (deadline && !/^[1-9][0-9]*$/.test(deadline)) throw new Error('invalid public rebase CI deadline');
         let timeout;
         try {
-          // Each commit also runs an amend. Scale once, within the caller's deadline.
+          // Scale once, within the caller's deadline.
           timeout = progressingOperationTimeoutMs(Math.min(300_000, 30_000 + 1_000 * commitCount), {
             maxMs: 600_000, deadlineMs: deadline ? Number(deadline) * 1_000 : Infinity,
           });
@@ -119,7 +126,7 @@ try {
         try {
           const replay = await spawnCapturedProcessGroup('git', ['--no-replace-objects', '-c', 'commit.gpgsign=false', 'rebase',
             '--no-autostash', '--no-autosquash', '--no-rebase-merges', '--reapply-cherry-picks', '--keep-empty',
-            '--empty=keep', '--exec', resetPublicRebaseAuthor, '--onto', base, fork, headSha],
+            '--empty=keep', '--onto', base, fork, headSha],
           { env, timeout, maxBuffer: 64 * 1024 * 1024, progressTimeout: 0,
             killGraceMs: 1_000, reapGroupOnExit: true, settleAfterKillMs: 2_000 });
           if (replay.abandoned) throw Object.assign(new Error('local rebase output did not close'), { abandoned: true });
@@ -216,8 +223,9 @@ try {
   process.stdout.write(`${JSON.stringify(result.result ?? result)}\n`);
   if (result.phaseOutcome === 'head-changed') process.exitCode = 20;
 } catch (error) {
+  const scopeUnproven = error.code === REMEDIATION_SCOPE_UNPROVEN;
   const phaseOutcome = error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
-    : error.phaseOutcome ?? (custody && !error.followUps ? 'publish-head-read-failed' : 'source-publication-refused');
+    : error.phaseOutcome ?? (scopeUnproven || (custody && !error.followUps) ? 'publish-head-read-failed' : 'source-publication-refused');
   let custodyRefusalRecorded;
   if (custody && error.code === REMEDIATION_SCOPE_EXCEEDED) {
     try {
@@ -231,7 +239,7 @@ try {
   if (mode === 'head') {
     process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error),
       ...(custodyRefusalRecorded !== undefined && { custodyRefusalRecorded }),
-      ...(error.followUps && { code: error.code, followUps: error.followUps }) })}\n`);
+      ...((scopeUnproven || error.followUps) && { code: error.code, followUps: error.followUps }) })}\n`);
   } else {
     process.stderr.write(`${diagnostic(error)}\n`);
   }

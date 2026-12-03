@@ -10,6 +10,7 @@ import { readLivePullRequestIdentity } from '../github-pr-identity.mjs';
 import { reconcileHammerWriterHold, writerHoldDrainElapsed, writerHoldOpenUnchanged, HAMMER_WRITER_HOLD, hammerWriterHoldIdentity, hammerWriterInputsChanged, observeHammerWriterHold,
   pageHammerWriterHold, readHammerWriterHold } from './hammer-writer-hold.mjs';
 import { readMergeLeaseHolders } from './merge-lease.mjs';
+import { requiresNonBlockingRemediation } from './effective-policy.mjs';
 
 /**
  * MSM-03 — daemon clean-path merge ("Path B").
@@ -176,13 +177,7 @@ export const DAEMON_LEASE_CONTENTION_RETRY_DELAYS_MS = [250, 500];
  * @returns {boolean}
  */
 export function isFullyCleanSettledReview(reviewState = {}) {
-  const blockingState = String(reviewState.blockingFindingState || '').trim().toLowerCase();
-  const nonBlockingState = String(reviewState.nonBlockingFindingState || '').trim().toLowerCase();
-  if (blockingState !== 'known' || nonBlockingState !== 'known') return false;
-  const blockingCount = normalizeFindingCount(reviewState.blockingFindingCount);
-  const nonBlockingCount = normalizeFindingCount(reviewState.nonBlockingFindingCount);
-  if (blockingCount === null || nonBlockingCount === null) return false;
-  return blockingCount === 0 && nonBlockingCount === 0;
+  return isDaemonMergeReviewAllowed(reviewState);
 }
 
 export function sameFullReviewHead(left, right) {
@@ -190,23 +185,15 @@ export function sameFullReviewHead(left, right) {
     && /^[0-9a-f]{40}$/i.test(left) && left.toLowerCase() === right.toLowerCase();
 }
 
-export function isDaemonMergeReviewAllowed(reviewState = {}, { strictMode = true } = {}) {
-  const blockingState = String(reviewState.blockingFindingState || '').trim().toLowerCase();
-  const nonBlockingState = String(reviewState.nonBlockingFindingState || '').trim().toLowerCase();
-  if (blockingState !== 'known' || nonBlockingState !== 'known') return false;
-  const blockingCount = normalizeFindingCount(reviewState.blockingFindingCount);
-  const nonBlockingCount = normalizeFindingCount(reviewState.nonBlockingFindingCount);
-  if (blockingCount === null || nonBlockingCount === null) return false;
-  if (blockingCount !== 0) return false;
-  if (strictMode !== false && nonBlockingCount !== 0) return false;
-  return true;
+export function isDaemonMergeReviewAllowed(reviewState = {}, policy) {
+  return resolveDaemonMergeUncleanReason(reviewState, policy) === null;
 }
 
 /**
  * The precise reason a review is NOT daemon-clean, for surfacing to the caller.
  * `null` when the review IS fully clean.
  */
-export function resolveDaemonMergeUncleanReason(reviewState = {}, { strictMode = true } = {}) {
+export function resolveDaemonMergeUncleanReason(reviewState = {}, policy) {
   const blockingState = String(reviewState.blockingFindingState || '').trim().toLowerCase();
   const nonBlockingState = String(reviewState.nonBlockingFindingState || '').trim().toLowerCase();
   if (blockingState !== 'known' || nonBlockingState !== 'known') return 'findings-unknown';
@@ -214,12 +201,8 @@ export function resolveDaemonMergeUncleanReason(reviewState = {}, { strictMode =
   const nonBlockingCount = normalizeFindingCount(reviewState.nonBlockingFindingCount);
   if (blockingCount === null || nonBlockingCount === null) return 'findings-unknown';
   if (blockingCount !== 0) return 'blocking-findings-present';
-  if (strictMode !== false && nonBlockingCount !== 0) return 'non-blocking-findings-present';
+  if (requiresNonBlockingRemediation(policy) && nonBlockingCount !== 0) return 'non-blocking-findings-present';
   return null;
-}
-
-function uncleanReason(reviewState = {}, { strictMode = true } = {}) {
-  return resolveDaemonMergeUncleanReason(reviewState, { strictMode });
 }
 
 function normalizeFindingCount(value) {
@@ -612,10 +595,8 @@ async function attemptDaemonCleanMergeInner({
     }
   }
 
-  // ── Gate 1: STRICT clean-only. Any finding (or unknown classification) routes
-  // to the hammer. When strict mode is explicitly off, known non-blocking
-  // findings may stay on the daemon path. No hammer is spawned here — the caller
-  // falls through. ───────────────────────────────────────────────────────────
+  // ── Gate 1: known zero blocking findings. Exact-head advisories follow
+  // the domain's remediation policy. The caller owns any hammer fallback. ─────
   const hamTerminalVerdict = String(verdict || '').trim().toLowerCase() === 'ham_terminal_remediation_validated';
   // Head-closer self-cert bypass (stale-review-head spin fix, #5053): a settled
   // review whose live head is the terminal closer's own commit (proven upstream by
@@ -626,8 +607,11 @@ async function attemptDaemonCleanMergeInner({
   const headCloserCertifiedBypass =
     allowHeadCloserCertifiedNonBlocking === true &&
     isDaemonMergeReviewAllowed(reviewState, { strictMode: false });
-  const reviewAllowed = isDaemonMergeReviewAllowed(reviewState, { strictMode });
-  const operatorApprovedEvidence = strictMode !== false && !reviewAllowed ? null : observedOperatorApproval;
+  const findingsPolicy = strictMode !== false && reviewState.headSha !== validatedHead
+    ? { strictMode } : { strictMode, strictNonBlockingRemediation: liveGate.strictNonBlockingRemediation };
+  const reviewAllowed = isDaemonMergeReviewAllowed(reviewState, findingsPolicy);
+  const operatorApprovedEvidence = strictMode !== false && !isDaemonMergeReviewAllowed(reviewState)
+    ? null : observedOperatorApproval;
   const initialOperatorOverride = hasOperatorApprovedOverride({
     operatorApprovedEvidence,
     operatorLogins,
@@ -638,7 +622,7 @@ async function attemptDaemonCleanMergeInner({
   const findingsBypass = !strictExactHead && ((allowHamTerminalRemediation === true && hamTerminalVerdict)
     || headCloserCertifiedBypass || initialOperatorOverride);
   if (!docsFastPath && !reviewAllowed && !findingsBypass) {
-    return notTaken(uncleanReason(reviewState, { strictMode }) || 'findings-unknown');
+    return notTaken(resolveDaemonMergeUncleanReason(reviewState, findingsPolicy) || 'findings-unknown');
   }
 
   // ── Gate 2: check the real rollup and all cheap eligibility gates first. ──
@@ -945,7 +929,7 @@ async function attemptDaemonCleanMergeInner({
     // A clean, worker-attributed merge does not depend on a redundant approval.
     // The wrapper marks operator-accountable merges explicitly in audit metadata.
     const approvalRequired =
-      !isDaemonMergeReviewAllowed(reviewState, { strictMode }) ||
+      !reviewAllowed ||
       String(verdict || '').trim().toLowerCase() !== 'settled-success' ||
       auditMetadata.closureAuthority === 'daemon-operator-approved-override';
     if (initialOperatorOverride && approvalRequired && !hasOperatorApprovedOverride({
@@ -1203,7 +1187,7 @@ async function attemptDaemonCleanMergeInner({
   }
 
   // ── Finalize: append the terminal audit before the outer lease release. ────
-  // LAC-1559 Fix 2: a fail-closed daemon path is by construction a FULLY-CLEAN
+  // A fail-closed daemon path is by construction a FULLY-CLEAN
   // (zero-finding) settled review that could not be landed and has NO hammer
   // fallback (the retry path never hammers). Mark that terminal park as an
   // operator-visible "manual close required" signal so the superproject
@@ -1327,7 +1311,7 @@ async function attemptDaemonCleanMergeInner({
 
 // Internal helpers exposed for unit tests.
 export const __testables__ = Object.freeze({
-  uncleanReason,
+  uncleanReason: resolveDaemonMergeUncleanReason,
   normalizeFindingCount,
   normalizeGateState,
   priorDaemonPermanentFailure,

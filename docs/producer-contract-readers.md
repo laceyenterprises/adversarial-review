@@ -358,6 +358,11 @@ With retry traversal requested, launch probes preserve `retry_edges` as
 `retryEdges` alongside `retryChain`. AMA uses the parent/child identities to
 settle historical quota intents without dismissing an unresolved quota-killed
 leaf; producer item ordering is not treated as retry ancestry.
+Repair epoch retirement accepts `execution_started: false` only as explicit
+canonical proof that a launch has no historical lease and no worker run. The
+keyed owner and retry-family reads must agree. Compatible producers can omit
+the field when the evidence is unknown. Legacy replies without it still
+establish terminal custody retirement but leave the epoch counted.
 The controller also stops interpreting canonical/standby database settings.
 
 Operator-provisioned app grants must explicitly name each project and
@@ -411,8 +416,7 @@ The SDK release is pinned to merged producer revision
 SDK 0.9.0 forwards the producer envelope unchanged; its base validator does not
 interpret optional absence evidence. Ordinary grant-filtered `not_found` and
 missing rows within positive snapshots remain `dispatch-read-unavailable` with
-`dispatch absence scope unproven`. Only the separately validated LAC-2120
-exact-selector producer proof can certify complete absence for terminal lease
+`dispatch absence scope unproven`. Only the separately validated exact-selector producer proof can certify complete absence for terminal lease
 reclamation, missing-launch capacity settlement or pre-receipt settlement.
 Positive authorized launch/retry observations remain available. Even a genuinely
 missing launch retains its hold without that proof; ordinary project/repository
@@ -539,7 +543,7 @@ default connection settings. Direct synchronous observation readers can instead
 supply an explicit existing session token in `connectOptions`.
 Partial worker accounting remains marked partial through reviewer capture.
 
-## Exact operator absence evidence (LAC-2120)
+## Exact operator absence evidence
 
 See [the recovery contract](dispatch-absence-recovery.md) for the exact expiring producer
 entitlement, selector-bound proof and native audited settlement composition.

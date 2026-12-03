@@ -14,6 +14,8 @@ import { hammerRetryCapFilePath } from '../src/ama/hammer-retry-cap.mjs';
 
 const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname);
 const SUMMARY_MARKER = '@@WATCHER_CLAIM_LOOP_SUMMARY@@';
+const corporateClaudeProvider = Object.keys(claudeAccountFixture().brokerAuth.provider_states)
+  .find(provider => provider !== 'claude-code');
 // Claim-loop discovery needs a home org; auth routing is a separate fixture
 // seam below. The runner owns this config copy, never the checkout's file.
 assert.ok(REPO_ROOT.startsWith(process.env.ADVERSARIAL_REVIEW_TEST_SANDBOX_ROOT + path.sep));
@@ -277,6 +279,10 @@ if [[ "\${1:-}" == "api" && "\${2:-}" =~ ^repos/[^/]+/[^/]+/commits/(.+)$ ]]; th
   exit 0
 fi
 if [[ "\${1:-}" == "pr" && "\${2:-}" == "view" ]]; then
+  if [[ "\${3:-}" == 101 && -n "\${WATCHER_CLAIM_LOOP_FIXTURE_HEAD_101:-}" ]]; then
+    printf '{"headRefOid":"%s","statusCheckRollup":[{"__typename":"CheckRun","name":"npm test (Node 22)","conclusion":"SUCCESS"},{"__typename":"CheckRun","name":"npm test (Node 26)","conclusion":"SUCCESS"}]}\\n' "$WATCHER_CLAIM_LOOP_FIXTURE_HEAD_101"
+    exit 0
+  fi
   printf '{"headRefOid":null,"statusCheckRollup":[{"__typename":"CheckRun","name":"fixture-ci","conclusion":"SUCCESS"}]}\\n'
   exit 0
 fi
@@ -622,7 +628,7 @@ export async function load(url, context, nextLoad) {
               revisionRef: subjectRevisionRefOverrides['101'] || subjectHeadOverrides['101'] || 'sha-happy-101',
             },
             lifecycle: 'pending-review',
-            title: '[codex] LAC-636 happy path runtime claim',
+            title: '[codex] Happy path runtime claim',
             authorRef: 'codex-worker',
             builderClass: 'codex',
             labels: ['risk:medium'],
@@ -635,7 +641,7 @@ export async function load(url, context, nextLoad) {
           {
             ref: { domainId: 'code-pr', subjectExternalId: REPO + '#102', revisionRef: null },
             lifecycle: 'pending-review',
-            title: '[codex] LAC-636 null head sha runtime claim',
+            title: '[codex] Null head SHA runtime claim',
             authorRef: 'codex-worker',
             builderClass: 'codex',
             labels: ['risk:medium'],
@@ -764,7 +770,7 @@ export async function load(url, context, nextLoad) {
     'fixture:reviewer-cascade': "export const CASCADE_FAILURE_CAP = 3; export function classifyReviewerFailure() { return 'unknown'; } export function clearCascadeState() {} export function clearReviewerCredentialOutage() { return null; } export function formatTransientFailureBreakdown() { return ''; } export function hasOperatorDecisionRequiredAlerted() { return false; } export function isReviewerSubprocessTimeout() { return false; } export function markCascadeCapExhaustedAlerted() { return { marked: true, state: {} }; } export function markOperatorDecisionRequiredAlerted() { return { marked: true, state: {} }; } export function readCascadeState() { return null; } export function recordReviewerBudgetDeferral() {} export function recordCascadeFailure() { return { consecutiveTransientFailures: 1, transientFailureBreakdown: {}, backoffMinutes: 1 }; } export function recordReviewerCredentialFailure() { return { active: false }; } export function recordTokenRefreshHold() { return { tokenRefreshHold: {} }; } export function shouldBackoffReviewerSpawn() { return { shouldBackoff: false }; } export function releaseReviewerCredentialProbe() { return false; } export function shouldPauseReviewerModel() { return { paused: false }; }",
     'fixture:reviewer-reattach': "export function makeReviewPostedProbe() { return async () => null; } export function reviewerBotLogin(reviewer) { return reviewer ? 'codex-reviewer-lacey' : null; } export function probeReviewerSession() { return { alive: false, matched: false }; } export async function reconcileReviewerSessions() { return { reconciled: 0, skipped: 0 }; }",
     'fixture:reviewer-timeout': "export const REVIEWER_PROCESS_SLACK_MS = 300000; export function resolveNominalReviewerTimeoutMs() { return 300000; } export function resolveReviewerTimeoutMs() { return 300000; } export function resolveProgressTimeoutMs() { return 300000; } export function resolveAgyReviewerSubprocessTimeoutMs() { return 300000; } export function resolveGeminiReviewerProcessTimeoutMs() { return 300000; } export function resolveAgyPrintTimeoutMs() { return 1140000; }",
-    'fixture:reviewer-broker-refresh': "globalThis.__watcherClaimLoopBrokerRefreshes = 0; export const BROKER_REVIEWER_ROLES = []; export function brokerTokenTimeoutMs() { return 21000; } export const REVIEWER_TOKEN_REFRESH_SKEW_MS = 300000; export const REVIEWER_TOKEN_FALLBACK_TTL_MS = 1200000; export async function fetchReviewerTokenFromBroker() { throw new Error('unexpected broker mint in claim-loop fixture'); } export function fetchReviewerTokenFromBrokerSync() { throw new Error('unexpected sync broker mint in claim-loop fixture'); } export async function refreshReviewerBrokerTokens() { globalThis.__watcherClaimLoopBrokerRefreshes += 1; return { refreshed: 0, failed: 0, skipped: 3 }; } export async function refreshWatcherGithubToken() { return { refreshed: false, reason: 'fixture' }; } export function resolveWatcherGhBrokerRole() { return 'merge-agent'; }",
+    'fixture:reviewer-broker-refresh': "globalThis.__watcherClaimLoopBrokerRefreshes = 0; export function followUpServiceTokenCoversHandoff() { return false; } export const BROKER_REVIEWER_ROLES = []; export function brokerTokenTimeoutMs() { return 21000; } export const REVIEWER_TOKEN_REFRESH_SKEW_MS = 300000; export const REVIEWER_TOKEN_FALLBACK_TTL_MS = 1200000; export async function fetchReviewerTokenFromBroker() { throw new Error('unexpected broker mint in claim-loop fixture'); } export function fetchReviewerTokenFromBrokerSync() { throw new Error('unexpected sync broker mint in claim-loop fixture'); } export async function refreshReviewerBrokerTokens() { globalThis.__watcherClaimLoopBrokerRefreshes += 1; return { refreshed: 0, failed: 0, skipped: 3 }; } export async function refreshWatcherGithubToken() { return { refreshed: false, reason: 'fixture' }; } export function resolveWatcherGhBrokerRole() { return 'merge-agent'; }",
     'fixture:stale-drift': "export function shouldSkipReviewerForStaleDrift() { return null; }",
     'fixture:watcher-fail-loud': "export async function signalMalformedTitleFailure() { throw new Error('unexpected malformed-title path'); }",
     'fixture:watcher-memory-pressure': "export async function checkReviewerMemoryAdmission() { return { admit: true, reason: null, sample: { pressureLevel: 'nominal', availableMb: 999999, swapUsedPct: 0 }, projectedHeadroomMb: 999999, availableMb: 999999, swapUsedPct: 0, estimatedReviewerRssMb: 0, reservedMb: 0 }; } export function peakReviewerMemoryMbFor() { return 0; } export async function readMemoryPressureSample() { return { pressureLevel: 'nominal', availableMb: 999999, swapUsedPct: 0 }; }",
@@ -2816,7 +2822,7 @@ for (const reason of ['closer-commit-trailer', 'active-closer-published-head', '
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test('LAC-2231: same-head budget restoration settles the pending worker receipt', () => {
+test('Same-head budget restoration settles the pending worker receipt', () => {
   const tmp = mkdtempSync(path.join(tmpdir(), 'samehead-receipt-'));
   try {
     const loaderPath = path.join(tmp, 'loader.mjs'), registerPath = path.join(tmp, 'register.mjs');
@@ -3035,7 +3041,7 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
             const poll = beginPoll(...args);
             return { ...poll, async getGrounding(options) {
               return { ...await poll.getGrounding(options), staleIfError: ${pooledAccountStale},
-                claudeAccountSelection: { pooled: true, hold: false, provider: 'claude-code-corp',
+                claudeAccountSelection: { pooled: true, hold: false, provider: ${JSON.stringify(corporateClaudeProvider)},
                   identity: 'claude-reviewer', reason: 'declared-preference' } };
             } };
           };
@@ -3178,7 +3184,7 @@ for (const accountEvidence of ['ready', 'missing', 'held']) test(`primary Claude
   const { summary, output } = runDepthDiscoveryScenario({ primaryClaude: true, depthEngaged: false, accountEvidence });
   if (accountEvidence === 'ready') {
     assert.equal(summary.reviewerSpawns.length, 2, output);
-    assert.ok(summary.reviewerSpawns.every(spawn => spawn.subjectContext.claudeBrokerProvider === 'claude-code-corp'), output);
+    assert.ok(summary.reviewerSpawns.every(spawn => spawn.subjectContext.claudeBrokerProvider === corporateClaudeProvider), output);
   } else {
     assert.equal(summary.reviewerSpawns.length, 0, output);
     assert.equal(summary.claims.length, 2, output);
@@ -3423,7 +3429,7 @@ test('REVIEWSPILL-01 production admission spills overdue requests before Gemini 
   assert.equal(summary.depthDiagnostics.report?.engagementSpilloverReviews, 2);
 });
 
-test('LAC-2352: overdue Gemini preference recovers from unreadable Claude spill quota through AFH', () => {
+test('Overdue Gemini preference recovers from unreadable Claude spill quota through AFH', () => {
   const { summary, output } = runDepthDiscoveryScenario({ depthEngaged: false, ageSpill: true, quotaProbeFailure: true });
   assert.match(output, /reviewer-preference .*#101 .*gemini.*always-on-third-reviewer/);
   assert.match(output, /afh-reviewer-fallback claude -> gemini .*state=probe-error/);
@@ -3442,7 +3448,7 @@ test('LAC-2352: overdue Gemini preference recovers from unreadable Claude spill 
   assert.doesNotMatch(output, /Quota-exhausted reviewer failure/);
 });
 
-test('LAC-2352: late quota refusal releases admission and refunds one spill', () => {
+test('Late quota refusal releases admission and refunds one spill', () => {
   const { summary, output } = runDepthDiscoveryScenario({
     depthEngaged: false, ageSpill: true, lateLaunchMode: 'quota-refusal',
   });
@@ -3452,7 +3458,7 @@ test('LAC-2352: late quota refusal releases admission and refunds one spill', ()
   assert.equal(summary.depthDiagnostics.spillCommits || 0, 0, output);
 });
 
-test('LAC-2352: successful settlement commits spill without a runtime start callback', () => {
+test('Successful settlement commits spill without a runtime start callback', () => {
   const { summary, output } = runDepthDiscoveryScenario({
     depthEngaged: false, ageSpill: true, lateLaunchMode: 'no-start-callback',
   });
@@ -3460,7 +3466,7 @@ test('LAC-2352: successful settlement commits spill without a runtime start call
   assert.equal(summary.depthDiagnostics.spillRefunds || 0, 0, output);
 });
 
-for (const race of ['none', 'row-moved', 'operator-request']) test(`LAC-2231: cycle-cap handoff settles only its worker receipt (${race})`, () => {
+for (const race of ['none', 'row-moved', 'operator-request']) test(`Cycle-cap handoff settles only its worker receipt (${race})`, () => {
   const tmp = mkdtempSync(path.join(tmpdir(), 'caproute-receipt-'));
   try {
     const loaderPath = path.join(tmp, 'loader.mjs');
@@ -5031,17 +5037,22 @@ for (const stale of ['none', 'release-order', 'head-moved', 'closed', 'merged', 
           globalThis.__seatIdlePollGate = new Promise(resolve => { releasePoll = resolve; });
           let pollFinished = false;
           const starts = () => globalThis.__watcherClaimLoopReviewerSpawns.map(spawn => spawn.subjectContext.prNumber);
-          async function waitForStart(pr) {
-            if (starts().includes(pr)) return;
+          async function waitForStart(...prs) {
+            if (prs.some(pr => starts().includes(pr))) return;
             let timer;
             try {
               await Promise.race([
-                new Promise(resolve => globalThis.__seatIdleWaiters.set(pr, resolve)),
+                new Promise(resolve => {
+                  for (const pr of prs) globalThis.__seatIdleWaiters.set(pr, resolve);
+                }),
                 // The unresolved poll gate pins ordering; allow accounting workers
                 // time to settle under load without turning this into a latency test.
-                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('handoff waited for blocked poll: ' + pr)), 10000); }),
+                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('handoff waited for blocked poll: ' + prs)), 10000); }),
               ]);
-            } finally { clearTimeout(timer); }
+            } finally {
+              clearTimeout(timer);
+              for (const pr of prs) globalThis.__seatIdleWaiters.delete(pr);
+            }
           }
         `,
         afterFirstPoll: `
@@ -5055,11 +5066,14 @@ for (const stale of ['none', 'release-order', 'head-moved', 'closed', 'merged', 
           ` : ''}
           globalThis.__seatIdleStale = ${JSON.stringify(stale === 'durable-refill' ? 'head-moved' : ['none', 'release-order', 'slow-settlement'].includes(stale) ? null : stale)};
           globalThis.__seatIdleReturns.get(201)();
-          await waitForStart(${['none', 'release-order', 'slow-settlement'].includes(stale) ? 202 : 203});
+          await waitForStart(${stale === 'durable-refill' ? '203, 204' : ['none', 'release-order', 'slow-settlement'].includes(stale) ? 202 : 203});
           assert.equal(pollFinished, false, 'next spawn precedes the end of posted-review work');
           assert.equal(globalThis.__seatIdleDurableWakes, 1,
             'only the finished reviewer requests discovery; pre-spawn refusals do not repoll');
-          assert.deepEqual(starts(), ${JSON.stringify(['none', 'release-order', 'slow-settlement'].includes(stale) ? [201, 202] : [201, 203])});
+          ${stale === 'durable-refill' ? `
+            assert.equal(starts().length, 2);
+            assert.ok([203, 204].includes(starts()[1]), 'the first ready durable candidate gets the seat');
+          ` : `assert.deepEqual(starts(), ${JSON.stringify(['none', 'release-order', 'slow-settlement'].includes(stale) ? [201, 202] : [201, 203])});`}
           ${stale === 'release-order' ? `
             assert.ok(globalThis.__seatIdleCapacityCounts.length > 0);
             assert.ok(globalThis.__seatIdleCapacityCounts.every(count => count === 0),
@@ -5094,7 +5108,7 @@ for (const stale of ['none', 'release-order', 'head-moved', 'closed', 'merged', 
         });
       assert.equal(result.status, 0, `${result.stdout || ''}${result.stderr || ''}`);
       assert.match(result.stdout, /reviewer admission on capacity-freed: dispatched=1 idle_ms=\d+/);
-      if (stale === 'durable-refill') assert.match(result.stdout, /reviewer admission refill: candidates=2 admitted=1 idle_ms=\d+/);
+      if (stale === 'durable-refill') assert.match(result.stdout, /reviewer admission refill: candidates=2 admitted=0 idle_ms=\d+/);
       if (['none', 'durable-refill'].includes(stale)) assert.match(result.stdout, /reviewer seat handoff: model=\S+ post_to_spawn_ms=\d+/);
       const freshnessEvidence = {
         'head-moved': /head moved since reviewer claim/,
@@ -6094,7 +6108,7 @@ function runRescueDescendantFixture({ additionalPass = '', verify, clearRevision
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
-test('LAC-2334: a descendant without its own publication or verdict gets one verdict-only review', () => {
+test('A descendant without its own publication or verdict gets one verdict-only review', () => {
   runRescueDescendantFixture({
     additionalPass: `assert.equal(deliveredCount(), 0);`,
     verify: `
@@ -6116,7 +6130,7 @@ test('LAC-2334: a descendant without its own publication or verdict gets one ver
 for (const status of ['posted', 'pending', 'ci-blocked']) {
   const queued = status !== 'posted';
   const ciBlocked = status === 'ci-blocked';
-  test(`LAC-2442: verified final publication integration retains closure with ${status} review`, () => {
+  test(`Verified final publication integration retains closure with ${status} review`, () => {
     runRescueDescendantFixture({
       integration: true,
       additionalPass: `
@@ -6153,7 +6167,7 @@ for (const status of ['posted', 'pending', 'ci-blocked']) {
   });
 }
 
-test('LAC-2334: a delivered verdict on the descendant prevents another verdict-only review', () => {
+test('A delivered verdict on the descendant prevents another verdict-only review', () => {
   runRescueDescendantFixture({
     additionalPass: `
       deliver(51, rescue, 'synthetic-rescue-review');
@@ -6167,7 +6181,7 @@ test('LAC-2334: a delivered verdict on the descendant prevents another verdict-o
   });
 });
 
-test('LAC-2293: authenticated exact-head Hammer validation supersedes a queued exhausted verdict', () => {
+test('Authenticated exact-head Hammer validation supersedes a queued exhausted verdict', () => {
   runRescueDescendantFixture({
     additionalPass: `
       db.prepare(\`UPDATE reviewed_prs SET review_status='pending',
@@ -6189,7 +6203,7 @@ test('LAC-2293: authenticated exact-head Hammer validation supersedes a queued e
 
 test('LABELREARM-01: discovery arms a fresh exact-head review from an operator-gated posted pass', () => {
   const wakeUrl = fileUrl('src', 'operator-label-review-wake.mjs');
-  const body = '## Blocking issues\n- **[live-pack-cross-edit]** operator-label-required:live-pack-edit-approved\n\n## Verdict\nChanges requested';
+  const body = '## Blocking issues\n- **[submodule-pointer-gate]** operator-label-required:allow-submodule-pointer-bump\n\n## Verdict\nChanges requested';
   runHoldReleaseRegression({
     transformRunner: source => source.replaceAll('laceyenterprises/adversarial-review', 'example/project')
       .replace("name: 'adversarial-review', archived: false", "name: 'project', full_name: 'example/project', archived: false"),
@@ -6206,7 +6220,7 @@ test('LABELREARM-01: discovery arms a fresh exact-head review from an operator-g
       return nextLoad(url, context);
     `),
     setup: `
-      globalThis.__holdReleaseLabels = ['risk:medium', 'live-pack-edit-approved'];
+      globalThis.__holdReleaseLabels = ['risk:medium', 'allow-submodule-pointer-bump'];
       const reviewed = new Date(Date.now() - 3600000).toISOString();
       db.prepare(\`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,review_status,
         review_attempts,reviewer_head_sha,revision_ref,posted_at)
@@ -6233,7 +6247,7 @@ test('LABELREARM-01: discovery arms a fresh exact-head review from an operator-g
   });
 });
 
-test('LAC-2300: a wake visits a pending head and overdue unproven repair custody pages once', () => {
+test('A wake visits a pending head and overdue unproven repair custody pages once', () => {
   const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-repair-unknown-'));
   try {
     const repairUrl = fileUrl('src', 'repair-epochs.mjs');

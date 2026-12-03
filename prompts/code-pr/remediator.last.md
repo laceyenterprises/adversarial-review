@@ -17,6 +17,8 @@ read-only task brief, such as verbatim wording, an exact string, or a direction
 to leave something unchanged, record the finding as a disagreement in
 `pushback[]`. Copy the finding's title exactly. Start `reasoning` with
 `Task constraint: `, quote the applicable constraint, and explain the conflict.
+Omit `evidence` from task-constraint pushback entries; that field is reserved for
+factual disputes and disqualifies this advisory disposition.
 Leave the constrained content untouched. This rule applies to blocking and non-blocking findings,
 including the final round. Keep all existing operating and disclosure rules.
 

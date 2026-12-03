@@ -7,7 +7,6 @@ import { requeueClaimedFollowUpJobBeforeSpawn } from './remediation-claimed-requ
 import { writeFollowUpJob, markFollowUpJobStopped } from './follow-up-jobs.mjs';
 
 const debugTaskBrief = debuglog('remediation-task-brief');
-let reportedMissingTaskBrief = false;
 
 export async function readRemediationTaskBrief({ rootDir, job, env = process.env,
   readIdentityImpl = readDaemonBuildIdentity }) {
@@ -15,16 +14,14 @@ export async function readRemediationTaskBrief({ rootDir, job, env = process.env
   try {
     const opener = await readIdentityImpl({
       rootDir, repo: job.repo, prNumber: job.prNumber, env, includeTaskBrief: true,
-      timeoutMs: 2000,
+      timeoutMs: 2000, retryDelaysMs: [],
     });
     if (!opener?.ok) return null;
     const brief = opener.rows?.[0]?.task_brief;
     if (typeof brief === 'string') return { text: brief };
     if (typeof brief?.text === 'string') return brief;
-    if (!reportedMissingTaskBrief) {
-      reportedMissingTaskBrief = true;
-      debugTaskBrief('PR opener observation did not include a usable task brief');
-    }
+    debugTaskBrief('PR opener observation did not include a usable task brief for %s#%s',
+      job.repo, job.prNumber);
     return null;
   } catch {
     return null;

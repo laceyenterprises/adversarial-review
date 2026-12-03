@@ -578,7 +578,7 @@ function validateBlockingCoverage(reply, expectedJob) {
   if (!usesNewSchema) return;
 
   const findings = parseBlockingFindingsSection(expectedJob.reviewBody);
-  if (findings === null || findings.length === 0) return;
+  if (findings === null) return;
   const expected = findings.length;
   const nonBlockingTitleKeys = new Set(
     (parseNonBlockingFindingsSection(expectedJob.reviewBody) || [])
@@ -624,6 +624,19 @@ function validateBlockingCoverage(reply, expectedJob) {
     return nonBlockingTitleKeys.has(key) && !blockingTitleKeys.has(key)
       && canAccountForAdvisory(field, entry);
   });
+  const advisoryTitles = new Set();
+  for (const { entry } of [
+    ...nonBlockingExtras,
+    ...(reply.nonBlocking || []).map(entry => ({ entry })),
+  ]) {
+    const key = normalizeCoverageTitle(entry?.title);
+    if (!nonBlockingTitleKeys.has(key) || blockingTitleKeys.has(key)) continue;
+    if (advisoryTitles.has(key)) {
+      throw new Error(`Remediation reply records duplicate or conflicting advisory dispositions: ${entry.title}`);
+    }
+    advisoryTitles.add(key);
+  }
+  if (expected === 0) return;
   const blockingEntryTotal = total - nonBlockingExtras.length;
 
   if (blockingEntryTotal !== expected) {

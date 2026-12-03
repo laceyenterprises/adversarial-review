@@ -94,6 +94,60 @@ test('the opener brief contract preserves truncation and accepts a legacy string
   assert.equal(await readFixtureBrief({ ok: true, rows: [{ task_brief: { text: 42 } }] }), null);
 });
 
+test('a slow brief read can use the full dedicated budget without retrying', async () => {
+  let calls = 0;
+  let clock = 0;
+  const taskBrief = await readRemediationTaskBrief({
+    job: fixedTextJob,
+    readIdentityImpl: args => readDaemonBuildIdentity(args, {
+      nowMs: () => clock,
+      readWorkerObservationImpl: async (_selector, options) => {
+        calls++;
+        clock += Math.min(1200, options.timeoutMs);
+        return options.timeoutMs >= 1200
+          ? { ok: true, rows: [{ task_brief: constraint }] }
+          : { ok: false, reason: 'worker-observation-unavailable', transient: true };
+      },
+      sleepImpl: async delay => { clock += delay; },
+    }),
+  });
+  assert.deepEqual(taskBrief, { text: constraint });
+  assert.equal(calls, 1);
+  assert.equal(clock, 1200);
+
+  calls = 0;
+  assert.equal(await readRemediationTaskBrief({
+    job: fixedTextJob,
+    readIdentityImpl: args => readDaemonBuildIdentity(args, {
+      readWorkerObservationImpl: async () => {
+        calls++;
+        return { ok: false, reason: 'worker-observation-unavailable', transient: true };
+      },
+      sleepImpl: async () => assert.fail('best-effort brief reads must not retry'),
+    }),
+  }), null);
+  assert.equal(calls, 1);
+});
+
+test('opt-in missing-brief diagnostics identify every PR and every missing read', () => {
+  const script = `
+    import { readRemediationTaskBrief } from ${JSON.stringify(new URL('../src/remediation-builder-authorship.mjs', import.meta.url).href)};
+    for (const prNumber of [42, 43, 42]) {
+      await readRemediationTaskBrief({
+        job: { repo: 'fixture-org/public-repo', prNumber },
+        readIdentityImpl: async () => ({ ok: true, rows: [{}] }),
+      });
+    }
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, NODE_DEBUG: 'remediation-task-brief' },
+    encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal((result.stderr.match(/usable task brief for fixture-org\/public-repo#42/gu) || []).length, 2);
+  assert.equal((result.stderr.match(/usable task brief for fixture-org\/public-repo#43/gu) || []).length, 1);
+});
+
 test('public-text redaction masks credentials and host paths before a brief reaches the prompt', () => {
   const taskBrief = { text: `${constraint}\nBearer synthetic-credential\n/home/fixture-user/private/task.md` };
   const prompt = buildRemediationPrompt(fixedTextJob, { ...briefOptions, taskBrief });
@@ -122,6 +176,7 @@ test('every code PR remediator variant directs the worker to disagree without ed
       assert.match(section, /disagreement in\s+`pushback\[\]`/);
       assert.match(section, /Start `reasoning` with\s+`Task constraint: `, quote the applicable constraint/);
       assert.match(section, /Leave the constrained content untouched/);
+      assert.match(section, /Omit `evidence` from task-constraint pushback entries/);
     }
   }
 });
@@ -144,6 +199,42 @@ test('a non-blocking request to rewrite fixed text can be recorded as task-const
     ...reply,
     pushback: [{ ...reply.pushback[0], reasoning: 'I prefer the current wording.' }],
   }, { expectedJob: fixedTextJob }), /blocking finding/u);
+  assert.throws(() => validateRemediationReply({
+    ...reply,
+    pushback: [{ ...reply.pushback[0], evidence: { test: 'fixture' } }],
+  }, { expectedJob: fixedTextJob }), /blocking finding/u);
+});
+
+test('advisory coverage rejects duplicate and conflicting dispositions with or without blockers', () => {
+  const advisory = {
+    title: 'Polish the quote.', finding: 'Fix the grammar in the quoted sentence.',
+    action: 'Updated the quote.', reasoning: `Task constraint: ${constraint}`,
+  };
+  for (const hasBlocking of [true, false]) {
+    const job = hasBlocking ? fixedTextJob : {
+      ...fixedTextJob,
+      reviewBody: fixedTextJob.reviewBody.replace('- **Broken link.** Repair the broken link in the guide.', '- None.'),
+    };
+    const blockingEntries = hasBlocking
+      ? [{ title: 'Broken link.', finding: 'Broken link in the guide.', action: 'Repaired the link.' }] : [];
+    const baseReply = buildRemediationReply({
+      job, outcome: 'completed', summary: 'Accounted for review findings.',
+      validation: ['Checked the quote against the brief.'], addressed: blockingEntries,
+    });
+    assert.doesNotThrow(() => validateRemediationReply({
+      ...baseReply, pushback: [advisory],
+    }, { expectedJob: job }));
+    for (const lanes of [
+      { addressed: [...blockingEntries, advisory], pushback: [advisory] },
+      { pushback: [advisory, { ...advisory, title: '  POLISH  THE QUOTE. ' }] },
+      { nonBlocking: [advisory], pushback: [advisory] },
+      { nonBlocking: [advisory, advisory] },
+    ]) {
+      assert.throws(() => validateRemediationReply({
+        ...baseReply, ...lanes,
+      }, { expectedJob: job }), /duplicate or conflicting advisory dispositions/u);
+    }
+  }
 });
 
 test('final fix-all counts task-constraint pushback and still requires native publication', async () => {

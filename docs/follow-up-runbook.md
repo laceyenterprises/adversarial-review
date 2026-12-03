@@ -1730,7 +1730,10 @@ proposed fix, preserve the constrained content and use `pushback[]`.
 Start the reasoning with `Task constraint: ` and quote the applicable
 constraint within the repository's disclosure rules. A task-constraint
 pushback with a title that matches only a non-blocking finding is excluded
-from blocking coverage. The canonical count failure is:
+from blocking coverage. Omit `evidence` from task-constraint pushback entries;
+it is reserved for factual disputes and disqualifies this advisory disposition.
+Each advisory title may have only one disposition across the accountability
+lanes, including reviews with no blocking findings. The canonical count failure is:
 
 ```text
 Remediation reply does not account for every blocking finding:

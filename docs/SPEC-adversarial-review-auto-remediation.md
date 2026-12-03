@@ -2038,7 +2038,10 @@ supports five accountability lanes:
   Start `reasoning` with `Task constraint: ` and quote the applicable constraint
   within the repository's disclosure rules. A matching title from the review's
   non-blocking section is excluded from blocking coverage when the blocking
-  section has no matching title.
+  section has no matching title. Omit `evidence` from task-constraint
+  pushback entries: that field is reserved for factual disputes, and its presence
+  disqualifies task-constraint advisory coverage. Each advisory title may have
+  only one disposition across the accountability lanes.
 - `blockers[]` for blocking review findings that hard-stop on required human input.
 - `operationalBlockers[]` for git/process failures that are not themselves review
   findings, such as `branch-contamination`, `stale-pr-head`,

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
-import { reserveRepairEpoch, bindRepairHead, repairCause, pageRepairCap,
+import { reserveRepairEpoch, bindRepairHead, repairCause, pageRepairCap, REPAIR_READ_PREFLIGHT_REQUIRED,
   pendingRepairEpoch, observeRepairOwner, reconcileRepairOwner, repairEpochForHead,
   REPAIR_OWNER_OBSERVE_MS, REPAIR_ABSENCE_ESCALATE_MS } from '../src/repair-epochs.mjs';
 import { admitExhaustedHeadVerdict, isExhaustedHeadVerdictRequested,
@@ -430,6 +430,76 @@ test('only terminal launch and complete retry evidence permit a successor epoch'
     }
   }
 });
+
+test('cancelled owners that never started release the epoch and allow same-key redispatch', async t => {
+  const f = { ...fixture(t), dispatchProjectRef: 'example-project' };
+  const first = reserveRepairEpoch(f).epoch;
+  const firstRead = launchRead(first);
+  const [oldLaunch] = firstRead.rows;
+  oldLaunch.execution_started = false;
+  const now = Date.parse('2026-01-01T00:00:00Z');
+  assert.equal(await reconcileRepairOwner({ ...f, now, readImpl: async () => firstRead }), null);
+  const stored = () => readHammerRetryCapLedger(f.rootDir, f).repairEpochs;
+  assert.equal(stored()[0].voidReason, 'owner-never-started');
+  assert.deepEqual(stored()[0].voidEvidence, {
+    launchId: oldLaunch.launch_request_id, terminalState: 'canceled', observedAt: new Date(now).toISOString(),
+  });
+  assert.equal(reserveRepairEpoch({ ...f, headSha: later }).reason, 'repair-head-mismatch');
+  assert.equal(reserveRepairEpoch({ ...f, dispatchProjectRef: 'other-project' }).reason, 'repair-project-mismatch');
+  assert.equal(reserveRepairEpoch({ ...f, requireReadPreflight: true }).reason, REPAIR_READ_PREFLIGHT_REQUIRED);
+
+  const second = reserveRepairEpoch(f).epoch;
+  assert.notEqual(second.id, first.id);
+  assert.equal(reserveRepairEpoch(f).epoch.id, second.id);
+  assert.equal(reserveRepairEpoch({ ...f, ownerKey: 'other-key' }).reason, 'repair-owned');
+  assert.equal((await observeRepairOwner({ ...f, epoch: second, readImpl: async () => firstRead })).ownerState, 'unknown');
+
+  const nextLaunch = { ...oldLaunch, launch_request_id: 'fixture-next-launch' };
+  const readImpl = async selector => ({
+    ok: true, retryEdges: [],
+    ...(selector.idempotency_key
+      ? { roots: [oldLaunch.launch_request_id, nextLaunch.launch_request_id], rows: [oldLaunch, nextLaunch] }
+      : { roots: [nextLaunch.launch_request_id], rows: [nextLaunch] }),
+  });
+  assert.equal(await reconcileRepairOwner({ ...f, now: now + 1, readImpl }), null);
+  assert.equal(stored()[1].voidEvidence.launchId, nextLaunch.launch_request_id);
+  const third = reserveRepairEpoch(f);
+  assert.equal(third.ok, true);
+  assert.equal(stored().length, 3);
+});
+
+for (const scenario of ['started', 'missing start evidence', 'ambiguous start evidence',
+  'conflicting owner reads', 'ambiguous retry evidence', 'publication head', 'publication launch']) {
+  test(`terminal repair with ${scenario} keeps its cap slot and refuses replay`, async t => {
+    const f = fixture(t);
+    const { epoch } = reserveRepairEpoch(f);
+    if (scenario.startsWith('publication')) {
+      const field = scenario === 'publication head' ? 'publicationHead' : 'publicationLaunch';
+      const path = hammerRetryCapFilePath(f.rootDir, f);
+      const ledger = readHammerRetryCapLedger(f.rootDir, f);
+      ledger.repairEpochs[0][field] = field === 'publicationHead' ? later : 'fixture-publisher';
+      writeFileSync(path, JSON.stringify(ledger));
+    }
+    const readImpl = async selector => {
+      const read = launchRead(epoch, 'failed', scenario === 'ambiguous retry evidence' ? 'failed' : null);
+      const [owner] = read.rows;
+      if (scenario !== 'missing start evidence') owner.execution_started = false;
+      if (scenario === 'ambiguous start evidence') owner.execution_started = 'false';
+      if (scenario === 'started' || scenario === 'conflicting owner reads' && selector.include_retry_chain) {
+        owner.execution_started = true;
+      }
+      return read;
+    };
+    assert.equal(await reconcileRepairOwner({ ...f, readImpl }), null);
+    const replay = reserveRepairEpoch(f);
+    assert.equal(replay.reason, 'repair-worker-terminal');
+    assert.ok(replay.epoch.terminalAt);
+    assert.equal(replay.epoch.voidReason, undefined);
+    const second = reserveRepairEpoch({ ...f, ownerKey: 'second-owner' }).epoch;
+    await reconcileRepairOwner({ ...f, readImpl: async () => launchRead(second, 'failed') });
+    assert.equal(reserveRepairEpoch({ ...f, ownerKey: 'third-owner' }).reason, 'repair-epoch-cap');
+  });
+}
 
 test('legacy dispatch row identity permits terminal retirement and repair publication', async t => {
   for (const targetRepo of [null, 'widgets', repo]) {

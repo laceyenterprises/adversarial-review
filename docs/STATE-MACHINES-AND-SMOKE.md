@@ -1,5 +1,18 @@
 # State machines and smoke verification (SMV v1)
 
+A terminal repair epoch is voided when the canonical owner and retry reads
+prove that no lease or worker run existed and the epoch has no publication.
+The audit record retains the launch ID, terminal state and observation time.
+Offline in-place repair and dispatch-read fixtures verify the cap exclusion,
+same-key admission and scoped preflight, and counted retirement on uncertain
+start evidence. After rollout with the compatible dispatch producer, observe a
+naturally cancelled launch with explicit non-start evidence
+(`execution_started: false`). Verify the void receipt and the next reservation
+for that key.
+Offline fixtures also verify that a missing project blocks a fresh same-key
+reservation before closer observation. A retained replay seeing only voided
+launch IDs reports unproven absence and leaves the reservation in place.
+
 ### Public review publication custody
 
 A conclusive public-hygiene text hit can trigger one citation-only rendering
@@ -46,7 +59,7 @@ Existing live smoke promises and commands are unchanged; source fixtures
 do not establish deployed acceptance. See the
 [rebase and CI lease contract](RUNBOOK-ama-closure.md#leasefair-01-fair-merge-lease-service).
 
-PR #2102 shares the completed final-remediation integration preflight within
+The completed final-remediation integration preflight is shared within
 one poll. Pending CI stays with the existing observer. Before launching a
 hammer or retry-cap builder on that evidence, closure checks the current
 destination, base and latest source review again. Failed proof defers dispatch
@@ -54,7 +67,7 @@ with `final-remediation-integration-changed`. The offline integration and
 watcher fixtures exercise custody and proof refusal.
 [Integration proof and deployment observation](RUNBOOK-ama-closure.md#completed-final-remediation-followed-by-main-integration)
 
-PR #2096 keeps the native advisory job and round stopped while the shared
+Advisory round currency keeps the native advisory job and round stopped while the shared
 currency reader verifies the original finding lineage through closer
 publication and main integration. Offline fixtures exercise the App and
 artifact binding, exact replay, standing findings and owner guards.
@@ -63,7 +76,7 @@ from the existing publications. [Follow-up proof contract](follow-up-runbook.md#
 
 The watcher and follow-up daemons check their enabled broker GitHub App roles against every configured organization concurrently with startup. Unstructured invocation failures retry twice with 100/250ms backoff, each attempt bounded by the primary/standby token budget. The service broker flag controls its merge-agent check; follow-up worker broker mode also checks merge-agent and the worker roles. Environment-token mode alone does not trigger broker identity pages. Each structured failure or exhausted probe queues a page through the review alert outbox, durably deduplicated by service, role, lowercase owner, code and UTC half-hour window. A missing service token marks watcher polls unsuccessful and defers GitHub-dependent follow-up steps while local heartbeat and archive maintenance run; stale-claim sweeps and closer worktree reaping defer until GitHub is available. Three consecutive gated ticks queue one page per service outage. A successful refresh resets the outage counter. A tick joins an in-flight timer refresh before observing service authentication. Startup adapter refusal or service-repository lookup failure leaves the launcher available to reach the Node boot check. The pipeline health collector routes terminal reads by repository through the GitHub adapter. The offline GHX-05 fixtures exercise both the health path and the boot failure path. Verify boot identity results, no duplicate page after a restart in the same half-hour window, and an alternate-org terminal read after ordinary deployment. GHX-07 owns live cutover verification.
 
-PR #2094 cancellation before daemon waiter registration withdraws matching
+Cancellation before daemon waiter registration withdraws matching
 entry-time snapshots via `expectedWaiter`, preserving concurrent refreshes.
 In-lease cancellation without a release outcome records `operation-aborted`
 and yields; ordinary exceptions and explicit outcomes retain their reasons.
@@ -86,7 +99,7 @@ ledger write, preserving the exact fence snapshot; read failures still clear
 unscoped CWP absence evidence. Focused retirement fixtures verify both cases
 and distinguish missing/corrupt ledgers from reservation mismatches.
 Any live verification belongs to the HQ owner after compatible deployment
-and separate authorization. [Operator procedure](RUNBOOK-ama-closure.md#unchanged-head-cwp-reservation-lac-2428)
+and separate authorization. [Operator procedure](RUNBOOK-ama-closure.md#unchanged-head-cwp-reservation)
 
 Terminal HAM review proofs retain any-head operator vetoes. Permanent issuer
 gaps return `terminal-review-issuer-unverifiable` with operator custody; transient
@@ -94,7 +107,7 @@ reads retain the five-minute recovery delay. GraphQL bot identity matches REST.
 In-lane proof reads abort within a load-aware 15–30 seconds and the remaining
 command budget, without invoking transport. Existing lifecycle states and smoke
 commands remain unchanged; focused coverage and deployment acceptance are in the
-[standing review contract](RUNBOOK-ama-closure.md#standing-operator-reviews-and-the-merge-writer-lac-2305).
+[standing review contract](RUNBOOK-ama-closure.md#standing-operator-reviews-and-the-merge-writer).
 
 Automatic exhausted-head verdict requests remain pending while a matching native
 merge lease retains custody. The watcher checks custody before dedup preflight
@@ -394,7 +407,7 @@ fixtures establish source behavior. The runtime owner separately observes the
 next natural replay after normal deployment, retaining the primary, exact head,
 checks, authenticated audit and custody outcome. For public-hygiene replays,
 capture the configured bot author and committer on the published commits as declared in
-`post-merge-verify.json`. [PR #1729's SEV3 report](https://github.com/laceyenterprises/adversarial-review/pull/1729/files)
+`post-merge-verify.json`. [The publication SEV3 report](https://github.com/laceyenterprises/adversarial-review/commit/8625555e77f99df0d8f5cda58430d21468fc03ef)
 tracks pending organic acceptance; no production probe is added.
 
 BASEFETCH-01 preserves closer states and merge gates while isolating base
@@ -418,7 +431,7 @@ Reviewer execution and discovery preserve the selected binary's catalog
 metadata, with a CLI override for reviewer exec and server fallback if seeding
 fails. Native reviewer exec failures retain bounded,
 redacted terminal diagnostics for the existing failure classifier and recovery.
-PR #1626 requires the selected CLI to recognize ChatGPT auth in the isolated
+OAuth preflight requires the selected CLI to recognize ChatGPT auth in the isolated
 file store before catalog retrieval or execution; auth failure uses the existing
 OAuth preflight failure state. Broker refresh stays separate, staging ownership
 is preserved, and matching terminal-worker receipts remove service auth while
@@ -533,12 +546,12 @@ limit when a later recovered charge has no snapshot. This verification promise
 lives in `post-merge-verify.json`; RCV-08 introduces no new state machine.
 
 
-PR #1497 changes Gemini timeout allocation within the existing aggregate ceiling.
+Gemini chunk budgeting changes Gemini timeout allocation within the existing aggregate ceiling.
 Current-head review, cross-model selection, verdict validation and merge gates
 remain required. Lifecycle states and disposable smoke promises are unchanged;
 focused offline fixtures cover observed sizing, saturation, allocated agy print
 timeouts, parent/lease budgets and ownership fencing. Read-only organic acceptance after normal deployment is
-declared in `post-merge-verify.json`; see the [RCA](https://github.com/laceyenterprises/adversarial-review/pull/1497/files).
+declared in `post-merge-verify.json`; see the [RCA](https://github.com/laceyenterprises/adversarial-review/commit/9f6eb6e90eb1ab37ca939661b874b7f1fd581c00).
 
 FINDINGSBATCH-02 retains non-blocking findings in the existing SQLite review
 store and cuts capped batches until all eligible open findings are assigned.
@@ -703,7 +716,7 @@ samples the next 20 reviews, counts notes, and confirms none changed verdicts
 or added rounds; this read-only observation is declared in
 `post-merge-verify.json`, outside the smoke harness.
 
-PR #1950 bounds validation through `bin/hammer-validate.mjs`; PR #1562 runs it
+`bin/hammer-validate.mjs` enforces a deadline. Targeted revalidation runs it
 outside the shared lease. The absolute ceiling scales from 360 seconds.
 The idle ceiling scales from 120 seconds and stays below the absolute deadline.
 Either timeout returns 124 with validation unknown. A canonical deadline or an
@@ -747,14 +760,14 @@ for canonical teardown. Failure exits through
 the existing lease-release trap before any validated-head audit or merge. Head,
 base and file-overlap gates remain mandatory. Existing review-row and closer-lease
 states and smoke promises remain unchanged. Offline regressions: `test/run-bounded.test.mjs`; deployment
-acceptance and historical evidence: [PR #1950](validation/lac-2093.md).
+acceptance and historical evidence: [bounded validation](validation/lac-2093.md).
 HAMCLEANUPEPERM-01 adds offline coverage for exact-head CI handoff after
 confirmed standalone drain in `test/hammer-validation-deferral.test.mjs`.
 After ordinary deployment, observe a naturally timed-out hammer whose
 cleanup is confirmed, whose remediation is published, and whose PR closes
 on green required CI for that same commit.
 
-PR #1950 recurrence: newly rendered closers run their persistent script through
+Bounded closer validation recurrence: newly rendered closers run their persistent script through
 `bin/hammer-controller.mjs run`. A private registration binds the exact HQ launch
 to the shell group before execution; dispatched acquisition refuses an
 unregistered shell. Validators share that group. HAMVALTIMEOUTFLAKE-01 requires
@@ -794,7 +807,7 @@ command logs are retained beside the validation receipt as output arrives.
 Use the controller registration to verify drain and the validation receipt
 to inspect the retained failure, including when the close result is missing.
 
-PR #1515 restores the controller's required read-only census inside the macOS
+Worker process census restores the controller's required read-only census inside the macOS
 worker boundary: the packaged stdlib Python helper reads one kernel-filtered
 `kern.proc.pgrp` sysctl snapshot of exact PID/PGID/birth records (the records
 `ps` reads, with no same-user restriction on setuid members), while owner
@@ -865,7 +878,7 @@ status, wire precedence, retry descendants, and parked/resumed ownership without
 second dispatch. The clean sandbox smoke also verifies repeated resumed-owner
 fences and terminal release. No live action or configuration change is required after deploy.
 
-PR #1450 adds one selected-role broker remint and identity re-pin when required
+Reviewer credential recovery adds one selected-role broker remint and identity re-pin when required
 PR-context capture rejects a reviewer credential. Existing lifecycle states,
 outage settlement, budgets and smoke promises are unchanged. After normal
 deployment, verify a naturally scheduled context capture and exact-head review
@@ -919,7 +932,7 @@ preserves spent rounds and the original cap. HQ publication uses the
 repository selected by the launch owner's status and verifies the live PR
 and destination ref. Incomplete evidence retains the publication debt, and a
 conflicting terminal destination preserves the source job.
-PR #2101 verifies native publication offline with a fake Git command and a
+Offline fixtures verify native publication with a fake Git command and a
 SIGTERM-ignoring descendant that survives command exit without holding capture
 pipes. The fixtures verify that the live supervisor retains the group ID
 through escalation. They cover group teardown on timeout, exit and output
@@ -1069,12 +1082,12 @@ procedure before activation; MLR-08 owns organic read-only custody receipts
 and the separately authorized drain rehearsal before canary. Existing smoke
 promises remain unchanged; bounded synthetic coverage is recorded in
 [the MLR-13 fragment](changes/MLR-13.md).
-PR #1473 keeps Linear incident acceptance with its external owner: live
+Incident acceptance enforcement keeps Linear incident acceptance with its external owner: live
 incident/severity labels and legacy leading SEV issue titles suppress terminal
 pipeline sync and stale reopening. Already-matched state sync skips label reads
 without writing or retrying. Ordinary ticket synchronization and all six
 review/closure lifecycles retain their behavior. The deterministic
-`operator-incident-acceptance` fixture verifies the incident chronology offline;
+`operator-incident-acceptance` fixture verifies the original incident chronology offline;
 deployment and behavioral acceptance follow the
 [operator procedure](follow-up-runbook.md#comment-only-to-merge-example).
 A terminal flag means this attempt or decision is quiescent; explicit recovery
@@ -1365,7 +1378,7 @@ Per-head, series and lifetime caps and terminal-PR guards still apply; no
 executed attempts are refunded. See [the hold-store contract](data-model/hammer-stop-hold.md)
 for the vocabulary audit and migration shape.
 
-PR #2098 excludes display-only `primaryHeadInsertions` and its protected-insertion
+Primary-change diagnostic projection excludes display-only `primaryHeadInsertions` and its protected-insertion
 summary suffix from deterministic refusal hashing and live evidence comparisons.
 A legacy refusal without these diagnostics retains its hold when the current
 probe adds them, including when region history follows the summary suffix.
@@ -1429,7 +1442,7 @@ remediation or recorded final-round evidence to the final hammer only with live
 failed external checks on the candidate head, restricted to configured required
 contexts when present, carrying those names into its prompt. Ownership and wake admission
 exclude the pipeline's adversarial-gate status; an empty same-head verdict
-alone cannot establish an unreviewed CI-repair head. PR #1453 supersedes wake-refusal cleanup. Unknown `dispatching` intents retain
+alone cannot establish an unreviewed CI-repair head. Interrupted dispatch recovery supersedes wake-refusal cleanup. Unknown `dispatching` intents retain
 same-PR/head exclusion until receipt or successful absence proof. CLOSERGATE-01 excludes all pre-receipt
 intents from global launch admission and capacity; keyless legacy records retain
 stale/orphan active-record escapes, and terminal PR metadata bypasses holds.
@@ -1869,7 +1882,7 @@ completed under failed-CI admission and direct requeue refusal, including at the
 round cap; its start/result edge still proves the hammer's starting base. Suppression without the canonical
 `finalRound: "comment-only"` marker retains ordinary requeue handling.
 The native exhausted unreviewed head also clears wake admission, and a later refused handoff preserves the earlier intent, pending lease and prompt
-regardless of wake outcome or caller death. PR #1453's deterministic offline
+regardless of wake outcome or caller death. Interrupted dispatch recovery's deterministic offline
 SIGKILL and concurrency regressions additionally cover keyed receipt recovery,
 prepared no-submission settlement, fixed unknown inspection diagnostics and
 idempotent retry accounting (`test/ama-pre-receipt-intent.test.mjs`). LEGACYINTENT-01
@@ -1924,12 +1937,12 @@ repository's existing `package.json` manifest and must be unchanged from the
 merge base. A bounded, network-denied scratch generator must reproduce the block
 exactly; marker lines and changes outside the block remain protected. See
 DERIVEDBLOCK-01 in the [AMA closure runbook](RUNBOOK-ama-closure.md).
-PR #1945 additionally rejects a generator that changes surrounding bytes,
+Legacy generated-content proof additionally rejects a generator that changes surrounding bytes,
 including paragraph separators. Explicit secondary finding locations and literal
 brace path lists retain per-path line coverage; prose does not grant authority.
 Legacy npm archives can use an owner-registered exact-head fixed-pack receipt,
 followed by fresh sandbox reproduction. See the
-[receipt procedure](RUNBOOK-ama-closure.md#legacy-review-required-npm-rebuilds-lac-2101)
+[receipt procedure](RUNBOOK-ama-closure.md#legacy-review-required-npm-rebuilds)
 and [RCA with residual renderer scope](INCIDENT-2026-10-24-legacy-artifact-and-finding-preservation.md).
 Offline regressions are `primary-change-lines`, `primary-change-store`,
 `derived-artifacts` and `primary-change-generated-blocks` under `test/`.
@@ -1987,7 +2000,7 @@ closer stop without prior correction for plan faults; corrected closers reach an
 edit or a reasoned stop. Retain the receipt declared in `post-merge-verify.json` and the
 [closure runbook](RUNBOOK-ama-closure.md). Existing smoke commands are unchanged.
 
-PR #1500: closer recovery reads canonical Postgres request/lineage work-item and
+Closer recovery reads canonical Postgres request/lineage work-item and
 logical-job identity without assuming launch ticket/head columns. Conflicting
 or unidentified evidence preserves ownership; operator settlement requires its
 ticket-wide absence proof. SQLite compatibility, lifecycle states and smoke

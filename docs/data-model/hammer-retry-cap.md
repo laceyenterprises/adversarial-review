@@ -1,9 +1,9 @@
 # Data Model - Hammer Retry Cap Ledger
 
 `repairEpochs` is an optional ordered array. Ordinary admissions are capped at
-two entries per PR. A qualifying operator supersession may append a replacement
-for the pending epoch even at the cap. Every entry still counts toward the
-ordinary cap. A replacement beyond two entries observes the existing per-PR
+two non-void entries per PR. A qualifying operator supersession may append a replacement
+for the pending epoch even at the cap. Both the superseded epoch and its successor
+count unless voided. A replacement beyond two counted entries observes the existing per-PR
 `repair-epoch-cap` SEV1 page with full history; successful delivery is deduplicated
 across heads and replacement chains, and replay retries failed delivery.
 Each reservation records `id`, dispatch idempotency `ownerKey`, `baseHead`,
@@ -59,6 +59,15 @@ exact PR head to use for the publication lease. The transition preserves
 prior spend, refunds and cap history.
 Complete terminal launch/retry evidence at the reservation base head retires
 custody with `terminalAt`, `terminalLaunch` and `terminalReason: owner-terminal-at-base`.
+At terminal retirement, the ledger also records `voidReason: owner-never-started`
+and `voidEvidence: {launchId, terminalState, observedAt}` when the canonical
+keyed owner read and launch-family read explicitly prove no lease or worker run
+and the epoch has neither publication field. Missing, ambiguous or conflicting
+start evidence leaves the terminal epoch counted. A void epoch stays in history.
+A same-key replay at the original head can reserve a fresh epoch after normal
+scope preflight and custody checks. The new epoch carries `voidedOwnerLaunches`,
+the launch IDs already voided under its key, so a later keyed lookup can
+identify its own launch. A reply containing only old launches proves no absence.
 At a moved head, a successful missing-produced-attestation or foreign-publisher
 read plus a terminal owner chain retires with `terminalReason:
 foreign-head-after-terminal`, without binding or resetting counters. Unreadable
@@ -373,7 +382,7 @@ churn cannot reset quota protection. Fresh adversarial reviews may reset the
 per-series counter, but they do not reset the lifetime counter. Target-redrive
 state resets only when the live remediation target SHA changes.
 
-LAC-2081 adds optional `chargedDispatchKeys` (unique attempt keys). Receipt
+Interrupted dispatch recovery adds optional `chargedDispatchKeys` (unique attempt keys). Receipt
 recovery and ordinary receipt persistence charge a key once, before writing the
 local receipt. Keys survive review/head resets and are not truncated while the
 PR ledger is retained. Reconciliation retains existing suppression/page markers

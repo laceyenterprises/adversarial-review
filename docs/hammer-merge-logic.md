@@ -78,7 +78,7 @@ Status/list includes arrival time, role and position; history records re-entry
 and parking with the release reason. Synthetic merge-lease and daemon-merge
 regressions cover starvation, backoff, parking, drafts and bounded polling.
 See the [waiter contract](data-model/merge-lease-waiters.md).
-LAC-2098 separates the acquiring CLI's PID/lifetime from its parent holder PID.
+Waiter registration separates the acquiring CLI's PID/lifetime from its parent holder PID.
 Each invocation owns a fresh waiter ID and bounded cleanup on timeout, failure
 and SIGINT/SIGTERM/SIGHUP. Only confirmed same-host acquisition absence allows
 early pruning; live/reused/unknown and foreign-host requests retain their existing
@@ -86,10 +86,10 @@ deadlines. The clean smoke verifies dead-child/live-parent empty-lane progress;
 `cli-waiter-lifecycle` fixtures cover real fixture-child signals, immediate poll
 timer cancellation and fixed 250ms cleanup backoff under lock contention.
 Runtime acceptance requires separate read-only observation after deployment; see
-the [RCA](RCA-LAC-2098-cli-waiter-lifetime-2026-10-24.md) and
+the [RCA](https://github.com/laceyenterprises/adversarial-review/commit/0a8a0611bf88333b67993419be8d92c8820a86bc) and
 [waiter contract](data-model/merge-lease-waiters.md).
 
-LAC-2087 extends cleanup to posted-review candidate exits, including operator
+Cleanup also extends to posted-review candidate exits, including operator
 skip before any closure attempt. The clean smoke proves abandoned daemon waiter
 removal with a live watcher PID, preservation of other FIFO requests and next
 closer acquisition. The concrete coexistence operation owns cleanup after a soft
@@ -129,7 +129,7 @@ retry refund. A proven pre-transport writer timeout keeps its charge and can
 re-enter bounded closure admission. An unresolved writer keeps its head and
 base fenced for reconciliation. The daemon checks that fence before taking
 the lease and again while holding it.
-See the [standing-review contract](RUNBOOK-ama-closure.md#standing-operator-reviews-and-the-merge-writer-lac-2305).
+See the [standing-review contract](RUNBOOK-ama-closure.md#standing-operator-reviews-and-the-merge-writer).
 The wrapper prints each phase's bounded diagnostic tail, status, outcome, and
 lease state. A final-gate conflict with green or pending CI and no other blocker
 yields the lease for a bounded replay through local validation and exact-head
@@ -152,8 +152,8 @@ checks, audit/range proof and the full predicate. The clean offline smoke proves
 two queued validated PRs drain across unrelated advances, preserving source heads
 and leaving no holder/waiters. Focused `rebase-result` and `hammer-self-rebase`
 fixtures cover invalid candidates and bounded failure cleanup. See the
-[LAC-2097 RCA and deployment acceptance](postmortems/LAC-2097-validated-closer-convergence.md) and the
-[2026-10-27 recurrence RCA](postmortems/LAC-2097-closer-convergence-recurrence.md).
+[Outside-lease validation RCA and deployment acceptance](https://github.com/laceyenterprises/adversarial-review/commit/ad6019ff23028ea83fb8cac7d163760fc14e3361) and the
+[2026-10-27 recurrence RCA](https://github.com/laceyenterprises/adversarial-review/commit/8b5d5d6a830adcfe2cb1dab262c2f7ded5fd188c).
 Outside-lease targeted validation records the exact tested head/base pair before
 verify-head re-entry; overlapping base drift or another head still requires validation.
 Its yield reason is `local-validation`, and captured audit bases require ancestry

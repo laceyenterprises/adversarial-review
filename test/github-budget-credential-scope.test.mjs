@@ -1,4 +1,4 @@
-// LAC-2075: GitHub budget admission and header observations belong to the
+// GitHub budget admission and header observations belong to the
 // credential that actually makes the request. A low anonymous (`default`)
 // bucket must not defer an authenticated token, one token must not borrow or
 // poison another, and a low/zero budget for the effective token still defers.
@@ -38,7 +38,7 @@ writeFileSync(statePath, `${JSON.stringify({ version: 2, buckets: {
 const throttle = await import('../src/rate-limit-throttle.mjs');
 const { withGitHubBudgetScope, githubCredential, githubBudgetKey, recordResponseRateLimit } = throttle;
 const githubApi = await import('../src/github-api.mjs');
-const { execGhJson, runAdapterReadWithTelemetry } = githubApi.__test__;
+const { execGhJson } = githubApi.__test__;
 const { createGitHubPRSubjectAdapter } = await import('../src/adapters/subject/github-pr/index.mjs');
 const { postRemediationOutcomeComment } = await import('../src/adapters/comms/github-pr-comments/pr-comments.mjs');
 const { fetchLivePRLifecycle } = await import('../src/review-state.mjs');
@@ -106,13 +106,17 @@ test('gh error response: a zero-balance observation is charged to the requesting
 
 test('adapter read: preflight uses the adapter role independently of the ambient token', async () => {
   const brokerEnv = { WATCHER_GH_AUTH_VIA_BROKER: 'true', GITHUB_TOKEN: 'fake-lac2075-broker-e', GH_TOKEN: 'fake-lac2075-broker-e' };
-  const read = env => scoped(() => runAdapterReadWithTelemetry('pr_head_state', {
-    repo: 'laceyenterprises/repo', prNumber: 1, env, adapterAvailable: true, recordApiCallImpl: () => {},
-  }, async () => ({ ok: true })));
-  assert.deepEqual(await read(brokerEnv), { ok: true });
-  assert.deepEqual(await read({}), { ok: true });
+  const repo = 'laceyenterprises/repo';
+  const read = env => scoped(() => githubApi.fetchPullRequestHeadAndState(repo, 1, {
+    env: { ...process.env, ...env, GHA_ADAPTER_BIN: '/fixture/github-adapter' }, withLabels: false,
+    execFileImpl: async () => ({ stdout: JSON.stringify({ ok: true, complete: true,
+      pr: { fullRepo: repo, number: 1 }, headRefOid: 'synthetic-head', state: 'OPEN', labels: [{ name: 'fixture' }] }) }),
+  }));
+  const readback = await read(brokerEnv);
+  assert.equal(readback.headRefOid, 'synthetic-head');
+  assert.deepEqual(readback.labels, []);
   await seed('fake-lac2075-broker-e', 10);
-  assert.deepEqual(await read(brokerEnv), { ok: true });
+  assert.equal((await read(brokerEnv)).headRefOid, 'synthetic-head');
   await recordResponseRateLimit({ credential: 'adapter:merge-agent', resource: 'core', remaining: 10, resetAt });
   await assert.rejects(read(brokerEnv), err => err.budgetDeferred === true
     && err.observation.credential === 'adapter:merge-agent');

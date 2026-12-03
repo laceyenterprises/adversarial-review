@@ -4033,20 +4033,24 @@ This observation requires host traffic and is not established by offline tests.
 Offline tests clear the window with
 `resetFinalReviewHammerLatenciesForTesting()` during setup and teardown.
 
-The optional adapter's Node read seam uses the per-kind CLI subcommands in
-`ADAPTER_READ_COMMANDS` (`src/github-adapter-client.mjs`), with `--number` for
-PR references. Review head/author filtering stays local; review context combines
-`pr-state` with `issue-comments`. Current `pr-state` lacks mergeability, so full
-rollup/mergeability reads retain their existing fallback. Label events without
-head-scope evidence also retain the authoritative timeline fallback.
-Adapter CLI versions that lack a subcommand return structured `unsupported_command` evidence;
-subprocess failures are classified as `exec_error`, and API telemetry does not
-store the error message. After that specific capability refusal, the watcher
-logs that it is skipping the unsupported read transport for the rest of the
-tick and uses its existing fallback. Only that subcommand (including logical
-kinds sharing it) is skipped; other reads remain available. Every new tick probes again. Transient, authentication,
-timeout and unstructured failures do not disable the transport, and writes
-retain their existing path. Incomplete envelopes cannot become successful reads.
+The Node client uses the adapter's per-kind CLI subcommands in
+`ADAPTER_READ_COMMANDS` (`src/github-adapter-client.mjs`). Head-only reads use
+`pr-state` with the repository and PR number, the existing service role or
+explicit token, and a bounded deadline per attempt. Explicit-token reads for
+a routed owner resolve a repository-scoped token before execution. A rejected
+owner token triggers one fresh mint and retry on authentication rejection such
+as HTTP 401. A successful envelope must confirm the repository, PR number,
+live head and PR state. Permission denials, rate limits and incomplete reads
+leave the head unresolved. The adapter records its own HTTP
+responses. Full rollups and mergeability read directly through the native path
+because `pr-state` lacks mergeability. Label-complete reads, closed-unmerged
+timestamps and head-scoped label timelines also use the native evidence readers.
+Review head and author filtering stays local, and review context combines
+`pr-state` with `issue-comments` when available.
+
+A missing adapter or an explicit `unsupported_command` capability refusal lets
+head-only reads use the native path. The watcher caches the refusal for that
+subcommand within the tick and tries again on the next tick.
 Nested `withGitHubAdapterReadTick` calls share the enclosing tick's capability
 cache; only the outermost call clears it on exit.
 

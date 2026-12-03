@@ -9,11 +9,13 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
+  claimNextFollowUpJob,
   createFollowUpJob,
   getFollowUpJobDir,
   markFollowUpJobStopped,
@@ -28,6 +30,8 @@ import {
 import { isDaemonMergeReviewAllowed } from '../src/ama/daemon-merge.mjs';
 import { classifyFollowUpCriticality } from '../src/follow-up-jobs.mjs';
 import { recreateMissingRemediationJob } from '../src/remediation-job-missing-recovery.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
+import { loadDomainConfig } from '../src/domain-config.mjs';
 
 const REPO = 'example-org/example-repo';
 const HEAD = '1'.repeat(40);
@@ -59,6 +63,13 @@ function reviewBody({ verdict, nonBlocking = '- None.' }) {
 
 const COMMENT_ONLY_WITH_FINDING = reviewBody({ verdict: 'Comment only', nonBlocking: NON_BLOCKING_FINDING });
 const APPROVED_CLEAN = reviewBody({ verdict: 'Approved' });
+
+test('code-pr resolves its clone reference under the service home', () => {
+  const rootDir = new URL('../', import.meta.url);
+  const config = loadDomainConfig(fileURLToPath(rootDir), 'code-pr');
+  assert.equal(config.remediationCloneReferences['laceyenterprises/adversarial-review'],
+    join(homedir(), 'agent-os-hq/adversarial-review/clone-references/adversarial-review.git'));
+});
 
 function fixture(t, { body, prNumber = 41, maxRemediationRounds = 2 }) {
   const rootDir = mkdtempSync(join(tmpdir(), 'strict-settled-'));
@@ -123,6 +134,36 @@ test('strict off: the same comment-only review is released as settled-clean as b
   assert.equal(released?.job?.status, 'stopped');
   assert.equal(released.job.remediationPlan?.stop?.code, 'settled-clean');
 });
+
+for (const domainId of ['code-pr', 'research-finding', 'code-pr-security']) {
+  test(`${domainId}: watcher and follow-up claim agree on advisory remediation`, t => {
+    const { rootDir, created, prNumber } = fixture(t, { body: COMMENT_ONLY_WITH_FINDING });
+    mkdirSync(join(rootDir, 'domains'));
+    copyFileSync(new URL(`../domains/${domainId}.json`, import.meta.url), join(rootDir, 'domains', `${domainId}.json`));
+    const db = openReviewStateDb(rootDir);
+    try {
+      ensureReviewStateSchema(db);
+      db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,revision_ref,domain_id)
+        VALUES (?,?,?,'codex','open',?,?)`).run(REPO, prNumber, AT, HEAD, domainId);
+    } finally {
+      db.close();
+    }
+    const strict = domainId === 'code-pr-security';
+    const job = readFollowUpJob(created.jobPath);
+    assert.equal(resolveMergeAuthorityStrictMode({ rootDir, repo: REPO, prNumber }), strict);
+    const released = stopTerminalPendingFollowUpJob({ rootDir, currentRevisionRef: HEAD,
+      latest: { job, jobPath: created.jobPath }, markStoppedImpl: () => ({ job: { ...job, status: 'stopped' } }) });
+    assert.equal(Boolean(released), !strict);
+
+    const claimed = claimNextFollowUpJob({ rootDir, claimedAt: AT, returnStopped: true });
+    if (strict) {
+      assert.equal(claimed.job.status, 'in_progress');
+    } else {
+      assert.equal(claimed.reason, 'no-remediation-required');
+      assert.equal(claimed.job.remediationPlan.currentRound, 0);
+    }
+  });
+}
 
 test('approved with zero findings is released under strict mode', t => {
   const { rootDir, created } = fixture(t, { body: APPROVED_CLEAN });

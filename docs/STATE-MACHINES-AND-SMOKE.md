@@ -13,6 +13,15 @@ Offline fixtures also verify that a missing project blocks a fresh same-key
 reservation before closer observation. A retained replay seeing only voided
 launch IDs reports unproven absence and leaves the reservation in place.
 
+### Advisory findings before inline merge
+
+In `code-pr` and `research-finding`, pending advisory-only jobs settle using
+the existing no-remediation stop. The daemon queues findings from the exact
+reviewed head before the merge command. The batch consumer can claim those
+findings after the source PR is confirmed merged. `code-pr-security` keeps
+advisory remediation. The offline daemon and follow-up fixtures verify these
+routes and the backlog row at the merge command.
+
 ### Public review publication custody
 
 A conclusive public-hygiene text hit can trigger one citation-only rendering

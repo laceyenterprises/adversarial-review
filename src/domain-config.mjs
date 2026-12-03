@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 function validateReviewerRuntimeConfig(config) {
@@ -40,6 +41,11 @@ function loadDomainConfig(rootDir, domainId) {
     throw err;
   }
   const config = JSON.parse(raw);
+  for (const [repo, reference] of Object.entries(config?.remediationCloneReferences ?? {})) {
+    if (typeof reference === 'string' && reference.startsWith('~/')) {
+      config.remediationCloneReferences[repo] = join(homedir(), reference.slice(2));
+    }
+  }
   validateReviewerRuntimeConfig(config);
   validateMergeAuthorityConfig(config?.mergeAuthority);
   return config;

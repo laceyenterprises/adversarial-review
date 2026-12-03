@@ -9,7 +9,7 @@ import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { inspectCiBootstrap } from '../src/ci-recovery.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -513,7 +513,7 @@ test('AMA closure preserves local merge-authority overrides over domain defaults
       }),
     );
 
-    const localSource = 'local:/Users/airlock/agent-os/config.local.yaml';
+    const localSource = 'local:/fixture/config.local.yaml';
     let daemonCfg = null;
     let closerCfg = null;
     const result = await maybeDispatchAmaClosureFor({
@@ -612,7 +612,7 @@ test('daemon fail-closed → skips closer dispatch; no hammer from the retry pat
   }
 });
 
-test('daemon fail-closed retains its reasons for automated recovery (LAC-1559)', async () => {
+test('daemon fail-closed retains its reasons for automated recovery', async () => {
   const rootDir = tempRoot();
   try {
     const logs = [];
@@ -1414,14 +1414,14 @@ test('AMA branch provenance matches the full rollup repo but cannot certify the 
   const identity = await resolveIdentityFromProvenanceRecord({
     expectedRepo: 'laceyenterprises/agent-os', // full form from the live GitHub rollup
     prNumber: 4018,
-    currentBranch: 'claude-code/LAC-4018',
+    currentBranch: 'claude-code/FIXTURE-4018',
     record: {
       repo: 'agent-os', // short form preserved for existing consumers
       prRepo: 'agent-os',
       repoFullName: 'laceyenterprises/agent-os',
       prRepoFullName: 'laceyenterprises/agent-os',
       prNumber: 4018,
-      branch: 'claude-code/LAC-4018',
+      branch: 'claude-code/FIXTURE-4018',
       launchRequestId: 'lrq_full_identity',
       workerClass: 'claude-code',
       prHeadSha: 'head-at-open',
@@ -1436,12 +1436,12 @@ test('AMA identity fallback keeps a legacy short-form-only provenance record fai
   const identity = await resolveIdentityFromProvenanceRecord({
     expectedRepo: 'laceyenterprises/agent-os',
     prNumber: 4018,
-    currentBranch: 'claude-code/LAC-4018',
+    currentBranch: 'claude-code/FIXTURE-4018',
     record: {
       repo: 'agent-os',
       prRepo: 'agent-os', // NO owner-qualified field (pre-fix record)
       prNumber: 4018,
-      branch: 'claude-code/LAC-4018',
+      branch: 'claude-code/FIXTURE-4018',
       launchRequestId: 'lrq_legacy_short',
       workerClass: 'claude-code',
     },
@@ -1453,14 +1453,14 @@ test('AMA identity fallback never cross-matches a same-name different-owner fork
   const identity = await resolveIdentityFromProvenanceRecord({
     expectedRepo: 'laceyenterprises/agent-os', // canonical repo PR
     prNumber: 4018,
-    currentBranch: 'claude-code/LAC-4018',
+    currentBranch: 'claude-code/FIXTURE-4018',
     record: {
       repo: 'agent-os',
       prRepo: 'agent-os',
       repoFullName: 'attacker/agent-os',
       prRepoFullName: 'attacker/agent-os', // fork: same name, different owner
       prNumber: 4018,
-      branch: 'claude-code/LAC-4018',
+      branch: 'claude-code/FIXTURE-4018',
       launchRequestId: 'lrq_fork_spoof',
       workerClass: 'claude-code',
     },
@@ -1949,7 +1949,7 @@ test('daemon clean merge cannot use branch provenance or worker candidate files 
     const publicRecord = {
         prRepo: 'acme/repo',
         prNumber: 1572,
-        branch: 'codex-valid-provenance/LAC-1572',
+        branch: 'codex-valid-provenance/FIXTURE-1572',
         launchRequestId: 'lrq_valid_after_missing_candidates',
         workerClass: 'codex',
         prHeadSha: 'live-head',
@@ -1969,7 +1969,7 @@ test('daemon clean merge cannot use branch provenance or worker candidate files 
       candidate: {
         baseBranch: 'main',
         headSha: 'live-head',
-        headRefName: 'codex-valid-provenance/LAC-1572',
+        headRefName: 'codex-valid-provenance/FIXTURE-1572',
         statusCheckRollup: [],
         mergeable: 'MERGEABLE',
         mergeStateStatus: 'CLEAN',
@@ -1990,7 +1990,7 @@ test('daemon clean merge cannot use branch provenance or worker candidate files 
       fetchRollupImpl: async () => ({
         state: 'OPEN',
         headSha: 'live-head',
-        headRefName: 'codex-valid-provenance/LAC-1572',
+        headRefName: 'codex-valid-provenance/FIXTURE-1572',
         statusCheckRollup: [],
         mergeable: 'MERGEABLE',
         mergeStateStatus: 'CLEAN',
@@ -2606,7 +2606,7 @@ test('LEASEFAIR-01 production daemon wiring registers a stable priority reservat
 });
 
 for (const scenario of ['timeout', 'refresh', 'acquire-error']) {
-  test(`LAC-2432 fences native daemon waiter cleanup after ${scenario}`, async t => {
+  test(`Daemon fences native daemon waiter cleanup after ${scenario}`, async t => {
     const rootDir = tempRoot();
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
     const args = realRollupHelpers({ rootDir });
@@ -2673,7 +2673,7 @@ for (const scenario of ['timeout', 'refresh', 'acquire-error']) {
 }
 
 for (const abortAt of ['during live gate reads', 'after release']) {
-  test(`LAC-2432 a daemon that times out ${abortAt} leaves no abandoned requeue`, async t => {
+  test(`A daemon that times out ${abortAt} leaves no abandoned requeue`, async t => {
     const rootDir = tempRoot();
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
     const args = realRollupHelpers({ rootDir });
@@ -2915,7 +2915,7 @@ function unattributedDaemonArgs({ rootDir, prNumber = 900, head = 'operator-pr-h
       mergeStateStatus: 'CLEAN',
       prState: 'open',
       branchProtection: { requiredContexts: ['agent-os/adversarial-gate'] },
-      prAuthor: 'VirtualPaul',
+      prAuthor: 'merge-operator',
       headRefName: 'claude-code/infra-fix',
       labels: [],
     },
@@ -2950,7 +2950,7 @@ function operatorApprovedEventAt(head, overrides = {}) {
     id: 'evt-op-approved-1',
     nodeId: 'evt-op-approved-1',
     label: 'operator-approved',
-    actor: 'VirtualPaul',
+    actor: 'merge-operator',
     createdAt: '2026-07-20T00:00:00.000Z',
     headSha: head,
     ...overrides,
@@ -3082,7 +3082,7 @@ test('Deliverable 1: operator-approved at the current head substitutes for worke
     // The audit records who the merge authority rested on.
     assert.equal(seenAuditMetadata.mergeAccountability, 'operator-approval');
     assert.equal(seenAuditMetadata.operatorApproval.label, 'operator-approved');
-    assert.equal(seenAuditMetadata.operatorApproval.actor, 'VirtualPaul');
+    assert.equal(seenAuditMetadata.operatorApproval.actor, 'merge-operator');
     assert.equal(seenAuditMetadata.operatorApproval.headSha, 'op-head-900');
     // A structured substitution event is emitted for observability.
     const evt = logs.map((l) => { try { return JSON.parse(l); } catch { return null; } })
@@ -3105,7 +3105,7 @@ test('outside strict mode current-head operator approval can override findings o
     let mergeArgs = null;
     const result = await runDaemonCleanMergeAttempt({
       ...args,
-      cfg: { ...args.cfg, strictMode: false, operatorLogins: ['VirtualPaul'], operatorLabelActorEnforcement: 'enforce' },
+      cfg: { ...args.cfg, strictMode: false, operatorLogins: ['merge-operator'], operatorLabelActorEnforcement: 'enforce' },
       candidate: { ...args.candidate, labels: ['operator-approved'] },
       fetchRollupImpl: async () => ({
         state: 'OPEN', headRefOid: head, checks: args.candidate.statusCheckRollup,
@@ -3143,7 +3143,7 @@ test('operator override on an attributed worker records approval instead of work
     let mergeArgs;
     const result = await runDaemonCleanMergeAttempt({
       ...args,
-      cfg: { ...args.cfg, strictMode: false, operatorLogins: ['VirtualPaul'], operatorLabelActorEnforcement: 'enforce' },
+      cfg: { ...args.cfg, strictMode: false, operatorLogins: ['merge-operator'], operatorLabelActorEnforcement: 'enforce' },
       candidate: { ...args.candidate, labels: ['operator-approved'] },
       fetchRollupImpl: async () => ({
         state: 'OPEN', headRefOid: head, checks: args.candidate.statusCheckRollup,
@@ -3172,12 +3172,12 @@ test('operator override on an attributed worker records approval instead of work
     assert.equal(mergeArgs.auditMetadata.closureAuthority, 'daemon-operator-approved-override');
     assert.equal(mergeArgs.auditMetadata.mergeAccountability, 'operator-approval');
     assert.deepEqual(mergeArgs.auditMetadata.operatorApproval, {
-      label: 'operator-approved', actor: 'VirtualPaul', eventId: event.id,
+      label: 'operator-approved', actor: 'merge-operator', eventId: event.id,
       observedAt: event.createdAt, headSha: head,
     });
     const overrideEvent = logs.map((line) => { try { return JSON.parse(line); } catch { return null; } })
       .find((doc) => doc?.event === 'ama.daemon_clean_merge.operator_override_merge');
-    assert.equal(overrideEvent.actor, 'VirtualPaul');
+    assert.equal(overrideEvent.actor, 'merge-operator');
     assert.equal(overrideEvent.eventId, event.id);
     assert.equal(overrideEvent.headSha, head);
   } finally {
@@ -3194,7 +3194,7 @@ test('clean older-head review records approval as the head authority', async () 
     let mergeArgs;
     const result = await runDaemonCleanMergeAttempt({
       ...args,
-      cfg: { ...args.cfg, operatorLogins: ['VirtualPaul'] },
+      cfg: { ...args.cfg, operatorLogins: ['merge-operator'] },
       candidate: { ...args.candidate, labels: ['operator-approved'] },
       gateSnapshot: { reviewedHeadSha: 'older-reviewed-head', settledReview: { verdict: 'comment-only' } },
       reviewState: {
@@ -3233,7 +3233,7 @@ test('non-allowlisted actor cannot clear blocking findings in daemon observe mod
     let mergeAttempted = false;
     const result = await runDaemonCleanMergeAttempt({
       ...args,
-      cfg: { ...args.cfg, operatorLogins: ['VirtualPaul'], operatorLabelActorEnforcement: 'observe' },
+      cfg: { ...args.cfg, operatorLogins: ['merge-operator'], operatorLabelActorEnforcement: 'observe' },
       candidate: { ...args.candidate, labels: ['operator-approved'] },
       gateSnapshot: { reviewedHeadSha: head, settledReview: { verdict: 'request-changes' } },
       reviewState: {
@@ -3682,7 +3682,7 @@ test('Deliverable 1: merge-agent-requested at the current head also substitutes 
       ...unattributedDaemonArgs({ rootDir, prNumber: 902, head: 'mar-head-902' }),
       mergeAgentRequestEvent: {
         id: 'evt-mar-1', nodeId: 'evt-mar-1', label: 'merge-agent-requested',
-        actor: 'VirtualPaul', createdAt: '2026-07-20T00:00:00.000Z', headSha: 'mar-head-902',
+        actor: 'merge-operator', createdAt: '2026-07-20T00:00:00.000Z', headSha: 'mar-head-902',
       },
       attemptDaemonCleanMergeImpl: async (args) => {
         mergeAttempted = true;
@@ -4133,16 +4133,16 @@ test('Deliverable 2: the hammer fallback is bounded by the SAME per-PR cap — a
 
 test('resolveOperatorMergeAccountability requires a head-scoped, attributable, provenanced operator label', () => {
   const head = 'live-head-xyz';
-  const approved = { id: 'e1', label: 'operator-approved', actor: 'VirtualPaul', createdAt: 't', headSha: head };
+  const approved = { id: 'e1', label: 'operator-approved', actor: 'merge-operator', createdAt: 't', headSha: head };
   // Happy path
   assert.equal(resolveOperatorMergeAccountability({ operatorApprovalEvent: approved, mergeHeadSha: head }).label, 'operator-approved');
   assert.equal(resolveOperatorMergeAccountability({
     operatorApprovalEvent: { ...approved, id: null, nodeId: null, labelEventNodeId: 'legacy-e1' },
-    mergeHeadSha: head, operatorLogins: ['VirtualPaul'], operatorLabelActorEnforcement: 'enforce',
+    mergeHeadSha: head, operatorLogins: ['merge-operator'], operatorLabelActorEnforcement: 'enforce',
   })?.label, 'operator-approved');
   assert.equal(resolveOperatorMergeAccountability({
     operatorApprovalEvent: { ...approved, actor: 'bot' }, mergeHeadSha: head,
-    operatorLogins: ['VirtualPaul'], operatorLabelActorEnforcement: 'enforce',
+    operatorLogins: ['merge-operator'], operatorLabelActorEnforcement: 'enforce',
   }), null);
   // Stale head → null (no carryover)
   assert.equal(resolveOperatorMergeAccountability({ operatorApprovalEvent: { ...approved, headSha: 'other' }, mergeHeadSha: head }), null);
@@ -4153,7 +4153,7 @@ test('resolveOperatorMergeAccountability requires a head-scoped, attributable, p
   assert.equal(resolveOperatorMergeAccountability({ operatorApprovalEvent: { ...approved, id: null, nodeId: null }, mergeHeadSha: head }), null);
   assert.equal(resolveOperatorMergeAccountability({ operatorApprovalEvent: { ...approved, createdAt: null }, mergeHeadSha: head }), null);
   // merge-agent-requested accepted
-  const mar = { id: 'e2', label: 'merge-agent-requested', actor: 'VirtualPaul', createdAt: 't', headSha: head };
+  const mar = { id: 'e2', label: 'merge-agent-requested', actor: 'merge-operator', createdAt: 't', headSha: head };
   assert.equal(resolveOperatorMergeAccountability({ mergeAgentRequestEvent: mar, mergeHeadSha: head }).label, 'merge-agent-requested');
   // operator-approved preferred over merge-agent-requested when both present
   assert.equal(resolveOperatorMergeAccountability({ operatorApprovalEvent: approved, mergeAgentRequestEvent: mar, mergeHeadSha: head }).label, 'operator-approved');
@@ -4626,17 +4626,21 @@ test('FINDINGSBATCH-01 handed-off non-blocking review merges without a hammer on
   }
 });
 
-test('FINDINGSBATCH-01 strict-off closure uses the settled body digest and real daemon merge executor', async t => {
+test('code-pr merges an advisory-only Comment-only review with the backlog queued under the real daemon executor', async t => {
   const { createHash } = await import('node:crypto');
   const { openReviewStateDb, ensureReviewStateSchema } = await import('../src/review-state.mjs');
   const { beginReviewerPass } = await import('../src/reviewer-pass-tokens.mjs');
   const { updateReviewerPassBodyCapture } = await import('../src/review-body-capture.mjs');
   const rootDir = tempRoot();
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  mkdirSync(join(rootDir, 'domains'));
+  copyFileSync(new URL('../domains/code-pr.json', import.meta.url), join(rootDir, 'domains/code-pr.json'));
   const args = findingsArgs(rootDir);
+  const headSha = 'a'.repeat(40);
+  args.currentRevisionRef = args.candidate.headSha = args.reviewStateRow.reviewer_head_sha = headSha;
+  args.candidate.statusCheckRollup = [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }];
   const body = args.reviewStateRow.review_body;
   const digest = createHash('sha256').update(body).digest('hex');
-  const headSha = args.currentRevisionRef;
   const db = openReviewStateDb(rootDir);
   ensureReviewStateSchema(db);
   t.after(() => db.close());
@@ -4646,19 +4650,21 @@ test('FINDINGSBATCH-01 strict-off closure uses the settled body digest and real 
   const pass = beginReviewerPass(rootDir, { ...key, reviewerClass: 'codex', headSha });
   updateReviewerPassBodyCapture(rootDir, { ...key, bodyMd: body, verdict: 'comment-only' });
   db.prepare("UPDATE reviewer_passes SET gh_comment_id='123' WHERE pass_id=?").run(pass.pass_id);
-  let merges = 0, gateReads = 0;
-  const config = { enabled: true, strictMode: false, autonomousMergeExecutionEnabled: true,
-    lha: { consumeAttestations: false } };
+  let merges = 0, gateReads = 0, bootstrapReads = 0;
+  const config = { enabled: true, strictMode: true, strictNonBlockingRemediation: true, autonomousMergeExecutionEnabled: true,
+    requiredCheckContexts: ['ci'], lha: { consumeAttestations: false } };
   const runDaemon = async options => {
+    assert.equal(options.cfg.strictNonBlockingRemediation, false);
     assert.equal(options.reviewState.refusalReviewVersion, digest);
     assert.equal(options.gateSnapshot.settledReview.evidenceVersion, digest);
     const daemonResult = await runDaemonCleanMergeAttempt({ ...options,
       dismissStaleRequestChangesOnResolved: false,
       env: { HQ_ROOT: rootDir },
+      inspectCiBootstrapImpl: () => { bootstrapReads++; return { mode: null }; },
       fetchRollupImpl: async () => {
         gateReads++;
         return { state: 'OPEN', headRefOid: headSha, headRefName: 'codex/fixture',
-          checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+          checks: args.candidate.statusCheckRollup,
           mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', labels: [] };
       },
       readBuildCompletionSignalForPrImpl: () => ({ ok: true, row: {
@@ -4666,7 +4672,8 @@ test('FINDINGSBATCH-01 strict-off closure uses the settled body digest and real 
       execGhWithRetryImpl: async ({ args: command }) => {
         assert.deepEqual(command.slice(0, 5), ['pr', 'merge', String(args.prNumber), '--repo', args.repoPath]);
         assert.equal(command[command.indexOf('--match-head-commit') + 1], headSha);
-        assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog WHERE outcome IS NULL').get().n, 1);
+        assert.equal(db.prepare(`SELECT count(*) n FROM finding_backlog
+          WHERE repo=? AND pr_number=? AND head_sha=? AND outcome IS NULL`).get(args.repoPath, args.prNumber, headSha).n, 1);
         merges++;
         return { stdout: 'Merged', stderr: '' };
       },
@@ -4678,12 +4685,15 @@ test('FINDINGSBATCH-01 strict-off closure uses the settled body digest and real 
     return daemonResult;
   };
   const result = await maybeDispatchAmaClosureFor({ ...args,
-    loadConfigImpl: () => ({ getMergeAuthorityConfig: () => config, getOrchestrationMode: () => 'native' }),
+    loadConfigImpl: () => ({ getMergeAuthorityConfig: () => config, getOrchestrationMode: () => 'native',
+      sources: { 'roles.adversarial.merge_authority.lha.consume_attestations': 'cli' } }),
     runDaemonCleanMergeAttemptImpl: runDaemon,
-    maybeDispatchAmaCloserImpl: async () => assert.fail('strict-off clean merge must not dispatch a hammer'),
+    maybeDispatchAmaCloserImpl: async () => assert.fail('advisories must not dispatch a hammer'),
+    handoffFinalFixAllImpl: async () => assert.fail('advisories must not start final fix-all'),
   });
   assert.equal(result.daemonCleanMerge.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
   assert.equal(merges, 1);
+  assert.equal(bootstrapReads, 0, 'advisories still require real CI');
   assert.ok(gateReads >= 2, 'real executor rechecks live gates under the lease');
 });
 

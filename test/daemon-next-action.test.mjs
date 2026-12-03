@@ -65,8 +65,10 @@ for (const strictMode of [true, false]) {
   for (const strictNonBlockingRemediation of [true, false]) {
     test(`daemon policy retains findings: strict=${strictMode}, domain=${strictNonBlockingRemediation}`, () => {
       const policy = { autonomousMergeExecutionEnabled: true, strictMode, strictNonBlockingRemediation };
-      const nonblocking = pair({ policy, reviews: { ...clean, nonBlockingFindingCount: 1 } });
-      assert.equal(nonblocking.decision.action, strictMode ? 'hammer' : 'daemon-merge');
+      for (const verdict of ['approved', 'comment-only']) {
+        const reviews = { ...clean, verdict, nonBlockingFindingCount: 1 };
+        assert.equal(pair({ policy, reviews }).decision.action, strictNonBlockingRemediation ? 'hammer' : 'daemon-merge');
+      }
       for (const reviews of [{ ...clean, blockingFindingCount: 1, verdict: 'request-changes' },
         { ...clean, blockingFindingState: 'unknown' }, { ...clean, nonBlockingFindingState: 'unknown' }]) {
         assert.notEqual(pair({ policy, reviews }).decision.action, 'daemon-merge');

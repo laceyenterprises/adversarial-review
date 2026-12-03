@@ -215,8 +215,8 @@ deployment; see [the change note](../changes/OVERLOADDEFER-01b.md).
 
 ## Final findings remediation through the builder (LANEAUTO-01)
 
-At the final review-round cap, a latest exact-head Comment-only review with
-known zero blocking findings and remaining non-blocking or demoted findings
+In domains requiring advisory remediation, at the final review-round cap a latest
+exact-head Comment-only review with known zero blocking findings and remaining non-blocking or demoted findings
 gets one builder **final fix-all** work order before findings closure. The
 existing follow-up queue and builder-tag worker sync with main, address every
 finding and the PR's own red checks, validate and push. The work order uses
@@ -10758,13 +10758,14 @@ existing behavior.
 
 ## Daily non-blocking findings batches (FINDINGSBATCH-01)
 
-The final posted review's non-blocking findings enroll in the existing review
-store when the PR is marked merged. With `strict_mode: false`, the ordinary
-non-blocking-only daemon lane additionally requires durable exact-head/body
-capture before its merge attempt. Capture failure returns a retryable
-`findings-capture-pending` hold, without dispatching a hammer. A handed-to-review
-lease respects this policy too. Strict mode on retains its existing hammer path;
-all exact-head, required-check, lease and execution-switch gates still apply.
+The `code-pr` and `research-finding` domains defer non-blocking findings. A
+settled Comment-only or Approved review with known zero blocking findings and
+green required checks on the same head can merge inline under the shared merge
+lease. Pending advisory-only remediation stops before spending a round. The
+daemon captures the exact review body and queues its advisories in the existing
+FINDINGS backlog before merging. The existing batch consumer takes ownership
+after authoritative merge. Capture failure retries as `findings-capture-pending`.
+The `code-pr-security` domain still requires advisory remediation.
 
 The watcher performs one successful asynchronous sweep per UTC day. A failed
 startup (for example SQLite lock contention) or a fleet-stop interruption retries
@@ -10822,13 +10823,9 @@ See [the store contract](data-model/review-findings.md#non-blocking-backlog-find
 for outcome validation and restart fencing. Preserve batch artifacts until their
 outcomes are collected. An incomplete batch stays fenced and visible for repair.
 
-After deploy, the SRE session verifies capture on three merged PRs with
-non-blocking findings. Only then, following the operator's “Off once capture
-lands” decision, it backs up host config, sets
-`roles.adversarial.merge_authority.strict_mode: false`, and bounces the watcher.
-The next day's batch PRs must exist, and every captured finding must eventually
-be applied or dropped with a reason. These are deployment activities; source
-changes and offline tests do not alter host configuration or services.
+After deployment, verify capture on three merged PRs with non-blocking
+findings. Observe the next batch and verify that each settled finding is
+applied or dropped with a recorded reason.
 
 ## Docs-only daemon merge (DOCSFASTPATH-01)
 

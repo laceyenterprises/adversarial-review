@@ -793,7 +793,10 @@ releases its preparation slot before signaling the retained admission queue.
 Once promoted, the queued candidate owns its spill reservation even if the
 admission signal fails. A preflight error clears cached preparation and leaves
 the failed placeholder for a later drain. Failed or superseded preflights free
-preparation slots for other eligible placeholders immediately. A preflight
+preparation slots for other eligible placeholders immediately. When the
+admission signal is absent or fails, the freed slot can warm another eligible
+placeholder while the reviewer pool is enabled and the watcher is accepting
+work. Each preflight uses its own short-lived admission read cache. A preflight
 refusal logs its reason, settles the matching durable snapshot and removes
 the placeholder before seat admission. A placeholder promoted or removed
 during a drain no longer reports wait decisions or retains capacity wakes.
@@ -832,7 +835,8 @@ Oversized panels are ignored when checking that every other deferral is due
 to saturation. Retries require no observed live Gemini reviewer or pipeline
 reservation. Each retry re-probes capacity through the same guarded drain and logs
 `capacity-freed drain retried: attempt=<n>`. Persistent saturation falls back
-to polling. A live reviewer, unavailable credentials, or a panel larger than
+to polling. Effective Gemini limits below one are reported as zero capacity.
+A live reviewer, unavailable credentials, or a panel larger than
 the available credential pool does not trigger this retry. A standalone
 Gemini process inherited from an earlier watcher reserves a seat while it may
 still be live and its adopted identity lease cannot be established. Gemini

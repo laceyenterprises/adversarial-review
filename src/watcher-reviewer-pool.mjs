@@ -1247,7 +1247,7 @@ async function runBoundedReviewerDispatchQueue(candidates, {
     const limit = geminiLimitForCandidate(candidate);
     if (activeGemini + requiredSeats <= limit) return null;
     return {
-      reason: limit === 0 ? 'gemini-credential-concurrency-zero'
+      reason: limit < 1 ? 'gemini-credential-concurrency-zero'
         : requiredSeats > limit ? 'gemini-panel-demand-exceeds-capacity'
           : 'gemini-credential-concurrency-saturated',
       geminiCapacity: { requiredSeats, limit, occupiedSeats: activeGemini,

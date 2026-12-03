@@ -1662,6 +1662,9 @@ and that oversized panels leave bounded saturation retries available.
 The fixtures also exercise preparation handoff after rejection or
 supersession, wait decisions and wake retention after mid-drain retirement,
 and a non-Gemini durable retry after a transient subject read failure.
+They also cover isolated check reads for chained preflights, continued
+preparation after a missing or failing admission wake, and zero-capacity
+deferrals for subunit Gemini limits.
 
 The posted-review scheduler prioritizes settled current-head reviews with green
 CI, preserves budget-deferred order, and runs up to four handlers concurrently.

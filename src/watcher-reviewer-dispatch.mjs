@@ -27,7 +27,8 @@ export function createReviewerDispatchDrain({
       if (preparing.size >= reviewerPoolConfig.maxConcurrent) break;
       if (preparing.has(candidate)) continue;
       preparing.add(candidate);
-      void Promise.resolve().then(() => candidate.prepareForDispatch())
+      // Each preflight owns its read cache, including work started by a handoff.
+      void withAdmissionReadCache(() => Promise.resolve().then(() => candidate.prepareForDispatch()))
         .then(result => {
           const index = reviewerDispatchCandidates.indexOf(candidate);
           if (index < 0) {
@@ -54,8 +55,15 @@ export function createReviewerDispatchDrain({
         .finally(() => {
           preparing.delete(candidate);
         })
-        .then(shouldWake => {
-          if (shouldWake) return candidate.onAdmissionReady?.();
+        .then(async shouldWake => {
+          if (shouldWake && candidate.onAdmissionReady) {
+            try {
+              await candidate.onAdmissionReady();
+              return;
+            } catch (error) {
+              logger.error?.(`[watcher] reviewer refill preflight handoff failed: ${error?.message || error}`);
+            }
+          }
           if (readWatcherDrainState().active || !reviewerPoolConfig.enabled) return;
           // Fill the released slot without retrying failed snapshots until a drain.
           startPreparations(reviewerDispatchCandidates.filter(queued => awaitsPreparation(queued)

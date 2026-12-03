@@ -13,7 +13,9 @@ The preparation prompt allows supporting edits in the dispatched repository.
 
 ## Verification
 
-The publication fixture in `test/findings-batch.test.mjs` fails against the old
-prompt and checks that a source fix with a `tests/` edit reaches the publisher
-on the pushed branch without a decision handoff. `npm run lint`,
-`npm run typecheck:contracts` and `bash demo/research-finding-walkthrough.sh` passed.
+The prompt fixtures in `test/findings-batch.test.mjs` verify that supporting
+test edits are allowed and the area-only directive is absent. The mocked
+publication fixture verifies that the publisher receives the prepared branch
+and tested head for ordinary and advice-only batches without a decision
+handoff. `npm run lint`, `npm run typecheck:contracts` and
+`bash demo/research-finding-walkthrough.sh` passed.

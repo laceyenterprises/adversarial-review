@@ -167,6 +167,7 @@ test('mixed batches let advisories use cited paths outside the finding area', as
   assert.equal(batch.area, 'docs');
   const prompt = findingBatchPrompt(batch, [], 'outcomes.json', [{ simplicityNote: note }]);
   assert.match(prompt, /Keep changes in this repository and tied to the batch/);
+  assert.doesNotMatch(prompt, /Work only in area/);
   assert.match(prompt, /src\/result.mjs:formatResult/);
 });
 
@@ -1924,7 +1925,7 @@ test('FINDINGSREQUEUE-01 invalid historical outcomes return the finding for re-v
   });
 });
 
-test('findings with test edits and advice-only batches publish the pushed branch without a decision', async t => {
+test('ordinary and advice-only batches hand off the prepared head without a decision', async t => {
   for (const advice of [false, true]) await t.test(`advice-only=${advice}`, async t => {
     const f = await publicationFixture(t, { advice });
     const initial = f.dispatches[0];
@@ -1932,10 +1933,7 @@ test('findings with test edits and advice-only batches publish the pushed branch
     assert.equal(initial.includes('--branch'), false);
     const preparePrompt = readFileSync(initial[initial.indexOf('--prompt') + 1], 'utf8');
     assert.match(preparePrompt, /include any needed tests, test fakes, fixtures, and outputs from this repository's generators/);
-    if (!advice) {
-      f.result.findings[0].reason = 'Fixed src/result.mjs and added coverage in tests/test_result.py';
-      writeFileSync(f.outputPath, JSON.stringify(f.result));
-    }
+    assert.doesNotMatch(preparePrompt, /Work only in area/);
     assert.match(preparePrompt, /Do not run hq pr open in this launch/);
     assert.match(preparePrompt, /Write applied outcomes only after the push succeeds/);
     await f.run();

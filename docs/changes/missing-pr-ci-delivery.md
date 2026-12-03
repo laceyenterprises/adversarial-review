@@ -28,6 +28,10 @@ Offline fixtures exercise both review stages, a manual-only run, absent and
 queued PR runs, failed and successful runs without PR checks, unreadable
 evidence, and PR checks that are queued, failing or green. They also cover
 head mismatches, unrelated base branches and concurrent observation dedupe.
+Final comment-only remediation adds coverage for unverified rollup heads,
+active in-place re-runs, latest completed run selection, and ambiguous PR
+associations ahead of older matched runs. The CI preflight also preserves
+optional access to the subject's base branch.
 
 `npm run lint` reported zero errors. `npm run typecheck:contracts` and
 `bash demo/research-finding-walkthrough.sh` passed.

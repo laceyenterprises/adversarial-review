@@ -3644,7 +3644,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           const { ciPassKind, reviewKind } = preflightInputs();
           return guardRereviewCiBeforeReviewer({ rootDir: ROOT, repo: repoPath, prNumber,
             passKind: ciPassKind, reviewKind, reviewerHeadSha: subject?.headSha || null,
-            baseBranch: subject.baseRefName || subject.baseBranch,
+            baseBranch: subject?.baseRefName || subject?.baseBranch,
             execFileImpl: execFileAsync, env: process.env, log: console, cfg: domainAdapterSet?.domainConfig });
         },
         fatigue: () => preflightInputs().passKind === 'rereview'

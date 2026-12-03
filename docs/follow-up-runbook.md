@@ -72,6 +72,14 @@ already reported on the PR follow the existing admission and remediation
 rules. Workflow observations cannot satisfy the required-check gate or trigger
 an Actions retry.
 
+The gated preflight requires a confirmed rollup head before reporting pending
+settlement or green admission; an omitted head leaves settlement unknown.
+Workflow diagnostics validate every listed PR run's association before trusting
+a matching run. Missing, empty or malformed association metadata leaves the
+observation unknown. Among associated runs for this PR, an active run takes
+priority over completed runs, including an older run re-run in place; otherwise
+the latest listed matching run supplies the diagnostic.
+
 For a final remediation with independently proven publication, a worker's
 pending-check report or read-only CI watch failure can complete the source
 round. The watcher observes the exact published head through its existing

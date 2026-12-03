@@ -354,6 +354,29 @@ test('PR CI delivery diagnostics keep workflow runs and required checks distinct
     { name: 'no runs', noRuns: true, reason: 'ci-pr-workflow-not-observed' },
     { name: 'incomplete run listing', noRuns: true, total: 25, reason: 'ci-settlement-unknown' },
     { name: 'unassociated PR run', status: 'queued', unassociated: true, reason: 'ci-settlement-unknown' },
+    { name: 'active older rerun takes priority over newer cancellation',
+      status: 'completed', conclusion: 'cancelled', olderRun: { status: 'in_progress', conclusion: null },
+      reason: 'ci-pr-workflow-pending', runId: 47036425124 },
+    { name: 'active older rerun takes priority over newer failure',
+      status: 'completed', conclusion: 'failure', olderRun: { status: 'queued', conclusion: null },
+      reason: 'ci-pr-workflow-pending', runId: 47036425124 },
+    { name: 'latest completed associated run takes priority',
+      status: 'completed', conclusion: 'failure', olderRun: { status: 'completed', conclusion: 'success' },
+      reason: 'ci-pr-workflow-unsuccessful', runId: 47036425125 },
+    ...[[], null, {}, [{ number: 'invalid' }]].map(pull_requests => ({
+      name: `newer ambiguous association ${JSON.stringify(pull_requests)} hides older completed run`,
+      status: 'completed', conclusion: 'success', newerAssociation: pull_requests,
+      olderRun: { status: 'completed', conclusion: 'failure' }, reason: 'ci-settlement-unknown',
+    })),
+    { name: 'unverified head with empty rollup', missingHead: true, rollup: [],
+      noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'unverified head with manual checks', missingHead: true,
+      rollup: [{ name: 'npm test (Node 22, shard 1/2)', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+      noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'unverified head with pending PR check', missingHead: true,
+      rollup: [check(22, 'QUEUED', '')], noLookup: true, reason: 'ci-settlement-unknown' },
+    { name: 'unverified head with green PR checks', missingHead: true,
+      rollup: [check(22), check(26)], noLookup: true, reason: 'ci-settlement-unknown' },
     { name: 'wrong head in workflow response', status: 'queued', wrongHead: true, reason: 'ci-settlement-unknown' },
     { name: 'denied Actions read', denied: true, reason: 'ci-settlement-unknown' },
     { name: 'unreadable rollup', rollup: null, noLookup: true, reason: 'ci-settlement-unknown' },
@@ -375,7 +398,7 @@ test('PR CI delivery diagnostics keep workflow runs and required checks distinct
         latestJobFinder: () => ({ jobPath: 'fixture.job', job: { status: 'pending' } }),
         execFileImpl: async (_command, args) => {
           if (args[0] === 'pr') return { stdout: JSON.stringify({
-            headRefOid: example.moved ? 'd'.repeat(40) : headSha,
+            headRefOid: example.missingHead ? null : example.moved ? 'd'.repeat(40) : headSha,
             statusCheckRollup: example.rollup === undefined ? empty : example.rollup,
           }) };
           workflowReads++;
@@ -385,12 +408,18 @@ test('PR CI delivery diagnostics keep workflow runs and required checks distinct
             event: 'pull_request', status: example.status, conclusion: example.conclusion,
             pull_requests: example.unassociated ? [] : [{ number: prNumber }],
           }];
+          if (Object.hasOwn(example, 'newerAssociation')) runs[0].pull_requests = example.newerAssociation;
+          if (example.olderRun) runs.push({
+            id: 47036425124, head_sha: headSha, event: 'pull_request',
+            pull_requests: [{ number: prNumber }], ...example.olderRun,
+          });
           return { stdout: JSON.stringify({ total_count: example.total ?? runs.length, workflow_runs: runs }) };
         },
       });
       assert.equal(result.reason, example.reason);
       assert.equal(result.proceed, example.reason === 'ci-green');
       assert.equal(workflowReads, example.noLookup ? 0 : 1);
+      if (example.runId) assert.equal(result.delivery?.runId, example.runId);
     });
   }
 });

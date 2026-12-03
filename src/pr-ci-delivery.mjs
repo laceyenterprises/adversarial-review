@@ -30,8 +30,12 @@ async function readDelivery({ repo, prNumber, headSha, execFileImpl, env }) {
     // A run can refer to the PR even for workflow_dispatch. Event type and
     // exact head/PR association are independent evidence.
     const prRuns = runs.filter(run => run.event === 'pull_request');
-    const run = prRuns.find(run => Array.isArray(run.pull_requests)
-      && run.pull_requests.some(pr => pr?.number === prNumber));
+    // Ambiguous associations cannot justify trusting an older matched run.
+    if (prRuns.some(run => !Array.isArray(run.pull_requests) || !run.pull_requests.length
+      || run.pull_requests.some(pr => !Number.isSafeInteger(pr?.number)))) return null;
+    const matchingRuns = prRuns.filter(run => run.pull_requests.some(pr => pr.number === prNumber));
+    // Re-runs update older runs in place without moving their listing order.
+    const run = matchingRuns.find(run => ACTIVE_RUN_STATES.has(run.status)) || matchingRuns[0];
     if (run) {
       if (ACTIVE_RUN_STATES.has(run.status)) return { reason: 'ci-pr-workflow-pending', runId: run.id };
       if (run.status !== 'completed' || !run.conclusion) return null;
@@ -40,9 +44,8 @@ async function readDelivery({ repo, prNumber, headSha, execFileImpl, env }) {
         runId: run.id,
       };
     }
-    // Partial pages and PR runs with missing associations cannot prove absence.
-    if (total !== runs.length || prRuns.some(run => !run.pull_requests?.length
-      || !Array.isArray(run.pull_requests) || run.pull_requests.some(pr => !Number.isSafeInteger(pr?.number)))) return null;
+    // Partial pages cannot prove absence.
+    if (total !== runs.length) return null;
     const manual = runs.find(run => run.event === 'workflow_dispatch' && run.status === 'completed'
       && run.conclusion === 'success');
     return { reason: 'ci-pr-workflow-not-observed', ...(manual ? { successfulManualRunId: manual.id } : {}) };

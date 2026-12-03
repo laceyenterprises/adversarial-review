@@ -167,6 +167,7 @@ async function guardRereviewCiBeforeReviewer({
     additionalRequiredContexts: prCiContexts,
   });
   const state = normalizeCiAdmissionState(ciGate?.state);
+  const verifiedHead = !prCiContexts.length || Boolean(reviewerHeadSha && ciGate?.headSha === reviewerHeadSha);
   const reviewLabel = reviewKind === 'first-pass' ? 'first review' : 're-review';
 
   if (ciGateHeadMoved({ ciGate, reviewerHeadSha })) {
@@ -186,7 +187,7 @@ async function guardRereviewCiBeforeReviewer({
     return { proceed: false, reason: 'ci-infrastructure', ciGate };
   }
 
-  if (state === 'green' && (!prCiContexts.length || (reviewerHeadSha && ciGate.headSha === reviewerHeadSha))) {
+  if (state === 'green' && verifiedHead) {
     return { proceed: true, reason: 'ci-green', ciGate };
   }
 
@@ -396,13 +397,13 @@ async function guardRereviewCiBeforeReviewer({
     }
   }
 
-  const missingPrChecks = ciGate?.rollupKnown && ciGate.headSha === reviewerHeadSha
+  const missingPrChecks = ciGate?.rollupKnown && verifiedHead
     && prCiContexts.length > 0
     && prCiContexts.every(context => ciGate.missingRequiredContexts?.includes(context));
   const delivery = missingPrChecks
     ? await observePullRequestCiDelivery({ repo, prNumber, headSha: reviewerHeadSha, execFileImpl, env }) : null;
   const reason = delivery?.reason
-    || (state === 'pending' && !missingPrChecks ? 'ci-settlement-pending' : 'ci-settlement-unknown');
+    || (state === 'pending' && verifiedHead && !missingPrChecks ? 'ci-settlement-pending' : 'ci-settlement-unknown');
   logCiSettlement({ repo, prNumber, reviewLabel, headSha: reviewerHeadSha || ciGate?.headSha,
     reason, delivery, missingPrChecks, ciGate, log });
   return { proceed: false, reason, ciGate, ...(delivery ? { delivery } : {}) };

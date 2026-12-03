@@ -151,6 +151,31 @@ test('same-head inspection and apply refuse incompatible evidence and exact sele
   assert.equal(f.read(), before);
 });
 
+test('same-head retirement binds the reservation project to the committed fence', async t => {
+  const project = 'fixture-project';
+  const f = fixture(t, epoch => {
+    observeAbsence(epoch);
+    epoch.dispatchProjectRef = project;
+  }, sameHeadIdentity);
+  f.proof.evidence.ownerState = 'absent-unfenced';
+  const before = f.read();
+  for (const dispatchProjectRef of [undefined, 'other-project']) {
+    const evidence = { ...f.proof.evidence, dispatchProjectRef };
+    await assert.rejects(f.inspect(evidence), /same-head-retirement-reservation-mismatch/);
+    assert.throws(() => f.attempt({ ...f.proof, evidence }), /proof-mismatch/);
+    assert.equal(f.read(), before);
+  }
+  f.proof.evidence.dispatchProjectRef = project;
+  assert.equal(await f.inspect(), 'ready');
+  assert.equal(f.attempt().epoch.dispatchProjectRef, project);
+  assert.equal(pendingRepairEpoch(f.root, sameHeadIdentity), null);
+});
+
+test('scope is still excluded for a moved head', t => {
+  const f = fixture(t, epoch => { epoch.dispatchProjectRef = 'fixture-project'; }, absenceIdentity);
+  assert.throws(() => f.attempt(), /cwp-repair-reservation-mismatch/);
+});
+
 test('same-head retirement requires native observations and leaves new custody to ordinary admission', async t => {
   const f = fixture(t, (epoch, ledger) => {
     observeAbsence(epoch);

@@ -1,7 +1,7 @@
 import { requestCloserSuccessor } from './ama/closer-successor.mjs';
 import { enqueueRemediationCloser } from './remediation-closer-queue.mjs';
 import { legacyFollowUpReviewerRole } from './follow-up-reviewer-identity.mjs';
-import { addCiRegressionFinding } from './ci-regression-finding.mjs';
+import { addCiRegressionFinding, captureAdvisoryCiSource } from './ci-regression-finding.mjs';
 import { isEndedRemediationRound } from './remediation-round-recovery.mjs';
 import { infrastructureOnlyFailures, recordedCiFailures, CI_INFRASTRUCTURE_STOP_REASONS } from './ci-infrastructure.mjs';
 import { MAX_BRANCH_RESOLUTION_ATTEMPTS, resolveFollowUpBranch } from './follow-up-branch.mjs';
@@ -3801,6 +3801,8 @@ function requeueFollowUpJobForNextRoundLocked({
 
   const nextJob = {
     ...currentJob,
+    advisoryCiRecovery: ciRegressionFinding && requestedBy === 'watcher-ci-admission'
+      ? captureAdvisoryCiSource(currentJob, nextRevisionRef) : null,
     ...(ciRegressionFinding ? {
       reviewBody: addCiRegressionFinding(currentJob.reviewBody, ciRegressionFinding),
       critical: true,
@@ -3849,6 +3851,7 @@ function requeueFollowUpJobForNextRoundLocked({
   };
 
   delete nextJob.finalCapResult;
+  if (!nextJob.advisoryCiRecovery) delete nextJob.advisoryCiRecovery;
   return moveFollowUpJob(rootDir, jobPath, 'pending', nextJob);
 }
 

@@ -3305,6 +3305,16 @@ An unrelated head follows ordinary exact-head review. Existing terminal writers,
 delivery claims, rereview/wake effects, verdicts, budgets and execution gates
 remain authoritative. The final-push binding is intent, never merge evidence.
 
+For a native CI fixture repair after a settled advisory verdict, closeout binds
+the original review, failed CI head and attested publication. With pending or
+green checks on the publication, a single repair commit on the failed head
+or its exact ordered replay takes the existing closer handoff if it modifies
+only regular test files, fixtures or optional change notes, with at least one
+test or fixture change. The closer still verifies source preservation, findings,
+current required checks and live ownership. A runtime edit, unrelated push
+or unresolved blocker keeps its ordinary route. An explicit operator request
+for the published head retains review priority.
+
 A final remedy's independently proven push retains its completed source edge
 when the worker's bounded check watch ends with checks pending or a read-only
 HTTP 401 or 403. The watcher takes exact-head CI observation on a pending or

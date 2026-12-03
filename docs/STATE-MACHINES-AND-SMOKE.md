@@ -54,6 +54,14 @@ real green CI. Existing lifecycle values and smoke commands are unchanged.
 The handoff smoke and strict hammer-prompt examples use isolated strict domain
 fixtures so production advisory deferral cannot change their promised route.
 
+Offline advisory CI recovery fixtures exercise a native fixture repair directly
+on the failed head and after its ordered replay, with pending or green CI.
+They also exercise a runtime edit, a foreign push, actual blockers and an
+explicit operator receipt.
+The exact repair retains closer custody through the existing pending-CI
+observer and closer gates. An operator review request retains admission
+priority.
+
 ### Native remediation publication custody
 
 An HQ remediation launch with a confirmed dead process and a pending

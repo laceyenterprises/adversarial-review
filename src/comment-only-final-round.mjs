@@ -331,6 +331,15 @@ function hasFinalRemediationPush(job, headSha) {
     || job.completion.workerPushedHeadSha !== headSha
     || job.reReview?.nextAction?.head !== headSha
     || job.reReview.requested !== false) return false;
+  if (job.advisoryCiRecovery) {
+    const { failedHeadSha, reviewedHeadSha } = job.advisoryCiRecovery;
+    const proof = job.completion.advisoryCiRepair;
+    return job.status === 'completed' && proof?.headSha === headSha && proof.failedHeadSha === failedHeadSha
+      && proof.reviewedHeadSha === reviewedHeadSha && job.revisionRef === reviewedHeadSha
+      && job.remediationPlan?.rounds?.some(round => round.round === job.remediationPlan.currentRound
+        && round.state === 'completed' && round.startHeadSha === failedHeadSha && round.publishedHeadSha === headSha
+        && round.resultingHeadSha === headSha);
+  }
   if (job.closureHandoff?.reason !== 'final-fix-all') return true;
   const proof = job.completion.workerPushProof;
   return job.status === 'completed'

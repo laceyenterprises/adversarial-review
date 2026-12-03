@@ -72,6 +72,14 @@ existing declared reader role for non-review work. See the
 
 ## Closer priority queue
 
+When watcher CI admission requeues a settled Comment-only source, optional
+`advisoryCiRecovery` records `reviewedHeadSha`, `failedHeadSha` and the original
+`reviewBody` before the work order adds its synthetic CI finding. A qualifying
+native completion records `completion.advisoryCiRepair` with the reviewed,
+failed and published head SHAs. The completed job points back to the original
+review, and its round still records the failed-to-published edge. The reply
+and the daemon's `reReview` decision remain separate.
+
 **Source of truth:** `src/remediation-closer-queue.mjs`, `src/follow-up-jobs.mjs`, `src/watcher.mjs`.
 
 The completion writer atomically publishes a scheduling hint under

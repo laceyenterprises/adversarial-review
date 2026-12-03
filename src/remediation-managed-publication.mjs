@@ -12,9 +12,6 @@ function publicationPinKey(workspace, originalHead) {
 }
 
 export function assertManagedPublicationCandidate({ candidate, originalHead, workspaceDir, env }) {
-  // The wrapper sets HQ_PUSH_PINNED_HEAD only after scope validation.
-  // A companion invoked from a connected hook is outside that validation.
-  if (env.HQ_PUSH_PINNED_HEAD) return;
   const key = publicationPinKey(realpathSync(workspaceDir), originalHead);
   if (Object.hasOwn(env, key) && env[key] !== candidate) {
     throw Object.assign(new Error('Remediation head moved before the managed publisher pinned it.'),

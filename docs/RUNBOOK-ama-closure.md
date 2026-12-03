@@ -5028,23 +5028,6 @@ follow-up jobs retain their stop code and round count, including at the cap:
 the fresh review determines subsequent work rather than requeueing an old gated
 review body. The fresh reviewer reads live labels again; historical findings
 are never erased by label presence.
-If the posting-time GraphQL head/label read fails, the head/state helper retries
-through REST, reading the current PR head and paginating current issue labels.
-Neither dispatch labels nor pre-review context can authorize a live-pack waiver.
-If REST also fails, the review keeps enforce mode with no waiver. From a cold
-process, `node bin/live-pack-check.mjs OWNER/REPO PR HEAD` validates identity,
-reads the current PR and lists changed files before preparing the
-`adversarial-review` app read context with its existing bootstrap credential.
-Preparation runs only when those files touch a guarded build pack; other PRs
-need no app session. Malformed identity returns `live-pack-invalid-identity`
-before any GitHub or registration request. Registration retries transient
-failures at most three times within one load-aware eight-second budget;
-credential and entitlement refusals are not retried. If preparation fails,
-the CLI exits 1 before reading plan contents or liveness and
-prints `ok: false`, `reason: "dispatch-context-unavailable"`, and a redacted
-`detail` as JSON. Merge preflight independently re-reads REST inputs and
-refuses a change in head or labels during evaluation. A
-successful preflight does not rewrite an already-posted review.
 After ordinary deployment, SRE observes the next natural label application on
 an already-reviewed gate-held PR scheduling review within one watcher cycle,
 without a head change or rescue. This live receipt remains pending; no worker
@@ -5087,20 +5070,6 @@ satisfy a label gate. A fresh review must observe a waiver before the finding
 clears. Independent CI classification and current-head authority still apply. Before
 resuming remediation after deployment, drain workers launched with older prompts;
 only newly composed prompts use the guarded remediation publisher.
-
-LIVEPACKREMEDIATE-01: the watcher delivers the waiver notice as soon as it
-observes the finding on the current open reviewed head, using the shared
-operator-label receipt even while addressable remediation runs. It does not wait
-for a closer route outcome. The remediator receives live-pack facts and an
-explicit instruction to preserve the PR's intended pack edits while repairing
-addressable blocking findings. Advisory non-blocking notes do not prevent a
-label-only hold when every blocking finding requires a waiver. The shared
-closure policy then selects
-`operator-label-required:<label>` before remediation admission, with the notice
-delivered and no `remediation-job-missing` wait. The wrapper keeps that operator
-ownership. A fresh review must observe the waiver before normal closeout resumes;
-real operator-decision stops keep `remediation-stopped`. No runtime rescue,
-service restart, label application or new smoke command is part of worker validation.
 
 The next closer pass releases the hold when live CI no longer classifies as
 label-only, without deleting historical receipts. A deferred hammer audit with
@@ -8247,53 +8216,32 @@ in strict mode. Unknown policies and mixed remedies remain unresolved. Cards
 containing code fences are retained conservatively, while clean neighbouring
 cards can still be filtered or resolved. Policy resolutions do not waive any
 merge safety gate; follow the helper's audit instructions in the hammer prompt.
-`REMEDIATIONLIVEPLAN-01` extends the same helper to live build packs: it reads
-liveness for every `projects/<slug>/{plan.json,SPEC.md,SPEC.meta.json,prompts/**}`
-path the review cites through the live-pack review gate's base-plan and dispatch
-read (`livePack` in its output). A failed lookup protects every guarded pack path.
-The helper recognizes an edit-only remedy from explicit protected filenames or
-backtick-quoted field identifiers in an explicit protected file (including
-activation-assertion fields). A protected `File` field alone grants nothing.
-A mixed remedy that explicitly requests a protected edit and another action,
-such as token revocation, stays on the ordinary remediation list and also
-creates an operator-owned obligation for that edit.
+### Live build pack review
 
-`LIVEPACKHANDOFF-01`: unlike a generated path, nothing regenerates a
-live pack file, so a blocking or non-blocking finding whose fix lies entirely in
-a live pack's guarded files, the PR's own pack included, is **operator-owned**,
-not resolved by policy. The helper lists it in `operatorOwned` (not in
-`resolved` or `remainingBlocking`) with an
-`Operator-Live-Edit-Required: live-pack-plan <path>` line in `operatorHandoff`
-and no audit credit. A mixed finding remains in `remaining` or
-`remainingBlocking` for its other action; exact-head proof of the operator edit
-removes its operator obligation but does not grant finding credit by itself.
-The hammer remediates everything else and does not merge
-while a required entry remains (blocking always; non-blocking under strict
-mode): it stops with `blocking-findings-present` or
-`non-blocking-findings-present`, which hold and page once per head, and names
-each handoff line in its single no-merge status. Remediator or author text
-(pushback, `Resolved-By-Policy`, "no human input") never resolves the finding,
-and the AMA audit parser ignores a live-pack deferral bullet, so a hammer that
-copies one still fails the count and identity gates.
-The parser checks the complete audit entry, including lines following its
-finding bullet, for a live-pack deferral.
+The exact-head reviewer receives trusted pack liveness from the base plan and
+active DAG run reads, plus the ticket states from the corresponding run view.
+A live-pack change is blocking under this rule only when it alters the acceptance
+criteria, scope or dependencies of a running or pending ticket. Changelog entries,
+contract corrections that match merged code and edits to finished tickets proceed
+through normal review and required CI. Unknown observations stay unknown and do
+not generate a finding. Ordinary remediation handles any findings and the hammer
+continues to use the existing lease and exact-head checks.
 
-An operator's repair closes the finding only with exact-head evidence the helper
-reads itself (`src/live-pack-operator-edit.mjs`, reported as
-`resolved[].operatorEdit` and `operatorEditEvidence`): the PR is open and its
-live head descends from the reviewed head (`HAM_REVIEWED_SHA`, compare status
-`ahead`, complete commit and file lists); each protected path changed in that
-range, and every range commit touching it has a GitHub-verified signature
-with reason `valid`, is attributed by GitHub to a configured operator as
-both author and committer, and lacks `Worker-Class`,
-`Worker-Job-Id`, `Worker-Ticket` and `Closed-By` trailers; `live-pack-edit-approved` is present
-and its latest label event is a `labeled` by a
-`roles.adversarial.operator_logins` login; and the head and labels are
-unchanged after the read. The hammer still confirms the change satisfies the
-finding before counting it. Any failed, truncated or ambiguous read leaves the
-finding operator-owned. The label is approval of an operator's source change,
-never a worker write grant. Operator recovery when evidence is unavailable is
-unchanged: an exact-head `retrigger-review` once the edit is published.
+Historical compact findings still count as review evidence and historical
+live-pack deferrals still contribute no remediation credit. A fresh exact-head
+review evaluates the current diff under the new rule.
+
+One-time deployment migration: inspect open PRs parked on
+`operator-label-required:live-pack-edit-approved`, including stopped follow-up
+jobs and posted `[live_pack_cross_edit]` blocking cards. Request a fresh review
+on each current head with the existing `retrigger-review` operator control, or
+run `node src/retrigger-review.mjs --repo OWNER/REPO --pr NUMBER --reason "retired live-pack gate migration" --no-bump-budget`
+from the deployed checkout. The retired label does not wake these holds.
+Do this before sending the historical finding to ordinary remediation; do not
+apply the retired label, rewrite pack files, or reset the remediation budget.
+The request preserves the stopped job and historical review, and schedules a
+fresh exact-head review through normal CI admission. Verify the new review is
+published for the current head before closure consumes its findings.
 
 `roles.adversarial.merge_authority.strict_non_blocking_remediation` is **on by
 default**. Because adversarial reviewers almost always emit at least one

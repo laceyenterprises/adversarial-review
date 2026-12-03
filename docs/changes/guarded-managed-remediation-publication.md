@@ -38,10 +38,10 @@ for a CI repair that requires a fresh launch.
 The publisher accepts positive PR numbers in numeric or decimal string form
 when the request, manifest and launch agree. The v2 pin is scoped to the
 worktree and launch lease and applies before the wrapper runs connected hooks.
-The publisher clears any inherited `HQ_PUSH_PINNED_HEAD` before invoking
-`git-safe`. The publisher and scope companion resolve the Git worktree root
-when invoked from a subdirectory. An alternate-owner preflight authentication
-refusal can refresh the installation credential and retry once.
+The scope companion always checks an applicable candidate pin. The publisher
+and scope companion resolve the Git worktree root when invoked from a
+subdirectory. An alternate-owner preflight authentication refusal can refresh
+the installation credential and retry once.
 
 ## Verification
 

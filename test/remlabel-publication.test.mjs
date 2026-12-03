@@ -158,8 +158,9 @@ for (const scenario of ['published', 'string PR numbers', 'invalid PR number', '
     writeFileSync(join(hookDir, 'pre-push'), `#!/bin/sh
 set -eu
 if [ "$FIXTURE_SCENARIO" = published ]; then
-  lease_head=\${FIXTURE_LEASE##*:}
-  printf '[]' | node "$FIXTURE_COMPANION" "$(git rev-parse main)" "$lease_head" "$lease_head"
+  # A nested check for the newly published revision has a different lease scope.
+  standalone_head=$(git rev-parse HEAD)
+  printf '[]' | node "$FIXTURE_COMPANION" "$(git rev-parse main)" "$standalone_head" "$standalone_head"
 fi
 printf "%s\\n" "$1" >"$FIXTURE_HOOK_MARKER"
 `,

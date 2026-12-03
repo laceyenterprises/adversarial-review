@@ -480,6 +480,7 @@ for (const [mode, scenario] of Object.entries({
         if (scenario.readRefused) throw new Error('HTTP 403 after connection reset');
         return { stdout: `${CANDIDATE}\trefs/heads/topic\n` };
       }
+      if (args.at(-1) === '--show-toplevel') return { stdout: rootDir };
       if (args.includes('rev-parse')) return { stdout: args.some(arg => arg.startsWith('refs/remotes')) ? BASE : CANDIDATE };
       if (args.includes('merge-base')) return { stdout: BASE };
       if (args.includes('diff')) return { stdout: scenario.workflow ? '.github/workflows/fixture.yml\0' : 'src/fixture.js\0' };

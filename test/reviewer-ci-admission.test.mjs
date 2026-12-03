@@ -650,12 +650,12 @@ test('CIBLOCKINFRA-01 infrastructure red never requeues remediation or routes a 
   assert.equal(result.hammerOwner, undefined);
 });
 
-function labelStopFixture(t, { stopCode = 'operator-label-required:live-pack-edit-approved', round = 1, cap = 3 } = {}) {
+function labelStopFixture(t, { stopCode = 'operator-label-required:allow-submodule-pointer-bump', round = 1, cap = 3 } = {}) {
   const rootDir = mkdtempSync(join(tmpdir(), 'label-stop-owner-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const repo = 'fixture/repo', prNumber = 42, headSha = 'b'.repeat(40);
   const job = buildFollowUpJob({ repo, prNumber, branch: 'fixture/topic', reviewerModel: 'codex', revisionRef: 'a'.repeat(40),
-    reviewBody: '## Blocking issues\n- **Guarded change**\n  - **File:** fixture.md\n  - **Problem:** operator-label-required:live-pack-edit-approved\n\n## Verdict\nRequest changes\n' });
+    reviewBody: '## Blocking issues\n- **Guarded change**\n  - **File:** fixture.md\n  - **Problem:** operator-label-required:allow-submodule-pointer-bump\n\n## Verdict\nRequest changes\n' });
   job.status = 'stopped';
   job.remediationPlan.currentRound = round;
   job.remediationPlan.maxRounds = cap;
@@ -664,7 +664,7 @@ function labelStopFixture(t, { stopCode = 'operator-label-required:live-pack-edi
   mkdirSync(dir, { recursive: true });
   const jobPath = join(dir, `${job.jobId}.json`);
   writeFollowUpJob(jobPath, job);
-  const evidence = { repo, prNumber, label: 'live-pack-edit-approved', headSha, eventId: 'event-label-7', actor: 'fixture-operator',
+  const evidence = { repo, prNumber, label: 'allow-submodule-pointer-bump', headSha, eventId: 'event-label-7', actor: 'fixture-operator',
     appliedAt: '2026-01-01T10:00:00Z', observedAt: '2026-01-01T11:00:00Z' };
   const pages = [], logs = [];
   const args = { rootDir, repo, prNumber, passKind: 'rereview', reviewerHeadSha: headSha,
@@ -700,7 +700,7 @@ test('LABELSTOPOWNER-01: a satisfied label queues CI remediation at the newer he
   let reads = 0;
   const result = await guardRereviewCiBeforeReviewer({ ...f.args, readOperatorLabelImpl: identity => {
     reads++;
-    assert.deepEqual(identity, { repo: 'fixture/repo', prNumber: 42, label: 'live-pack-edit-approved' });
+    assert.deepEqual(identity, { repo: 'fixture/repo', prNumber: 42, label: 'allow-submodule-pointer-bump' });
     return f.evidence;
   } });
   assert.equal(result.proceed, false);
@@ -740,7 +740,7 @@ for (const scenario of ['absent-label', 'unreadable-label', 'terminal-stop', 'sp
     if (scenario === 'spent-budget') assert.match(result.closureBlocker, /round-budget-exhausted \(3\/3\)/);
     assert.equal(f.pages.length, 1);
     assert.equal(f.pages[0].options.severity, 'SEV1');
-    assert.match(f.pages[0].body, scenario === 'terminal-stop' ? /stopped:abandoned/ : /live-pack-edit-approved/);
+    assert.match(f.pages[0].body, scenario === 'terminal-stop' ? /stopped:abandoned/ : /allow-submodule-pointer-bump/);
     assert.ok(f.logs.some(message => message.includes('ama.closure_blocker')));
     await guardRereviewCiBeforeReviewer(args);
     assert.equal(f.pages.length, 1, 'durable closure wait deduplicates repeat polls');
@@ -791,7 +791,7 @@ test('LABELSTOPOWNER-01: an archived label stop retains its approval requirement
   const args = { ...f.args, createJobImpl: () => assert.fail('archive cannot waive a label stop') };
   const absent = await guardRereviewCiBeforeReviewer({ ...args, readOperatorLabelImpl: () => null });
   assert.equal(absent.needsOperator, true);
-  assert.match(absent.closureBlocker, /operator-label-required:live-pack-edit-approved/);
+  assert.match(absent.closureBlocker, /operator-label-required:allow-submodule-pointer-bump/);
   assert.equal(readFollowUpJob(archivePath).status, 'stopped');
   const satisfied = await guardRereviewCiBeforeReviewer(args);
   assert.equal(satisfied.reason, 'ci-regression-requeued');
@@ -803,13 +803,13 @@ test('LABELSTOPOWNER-01: an archived label stop retains its approval requirement
 
 for (const present of [true, false]) test(`LABELSTOPOWNER-01: live label reader requires current presence (${present}) and records the latest event`, () => {
   const calls = [];
-  const result = readFollowUpOperatorLabel({ repo: 'fixture/repo', prNumber: 42, label: 'live-pack-edit-approved' }, {
+  const result = readFollowUpOperatorLabel({ repo: 'fixture/repo', prNumber: 42, label: 'allow-submodule-pointer-bump' }, {
     execFileSyncImpl: (_cmd, args) => {
       calls.push(args);
       return JSON.stringify(args[1].includes('/events?') ? [[
-        { event: 'labeled', id: 1, label: { name: 'live-pack-edit-approved' }, actor: { login: 'fixture-operator' }, created_at: '2026-01-01T10:00:00Z' },
-        { event: 'labeled', id: 7, label: { name: 'live-pack-edit-approved' }, actor: { login: 'fixture-operator' }, created_at: '2026-01-01T11:00:00Z' },
-      ]] : { head: { sha: 'current-head' }, labels: present ? [{ name: 'live-pack-edit-approved' }] : [] });
+        { event: 'labeled', id: 1, label: { name: 'allow-submodule-pointer-bump' }, actor: { login: 'fixture-operator' }, created_at: '2026-01-01T10:00:00Z' },
+        { event: 'labeled', id: 7, label: { name: 'allow-submodule-pointer-bump' }, actor: { login: 'fixture-operator' }, created_at: '2026-01-01T11:00:00Z' },
+      ]] : { head: { sha: 'current-head' }, labels: present ? [{ name: 'allow-submodule-pointer-bump' }] : [] });
     },
   });
   assert.equal(calls.length, 2);
@@ -819,7 +819,7 @@ for (const present of [true, false]) test(`LABELSTOPOWNER-01: live label reader 
 
 test('LABELREARM-01: stopped-job predicate shares the review wake provenance contract', async () => {
   const { operatorLabelEvidenceSatisfies, operatorLabelSatisfiesStop } = await import('../src/follow-up-operator-label.mjs');
-  const scope = { repo: 'fixture/repo', prNumber: 42, label: 'live-pack-edit-approved' };
+  const scope = { repo: 'fixture/repo', prNumber: 42, label: 'allow-submodule-pointer-bump' };
   const job = { ...scope, status: 'stopped', remediationPlan: { stop: { code: `operator-label-required:${scope.label}` } } };
   const evidence = { ...scope, eventId: 'synthetic-event', actor: 'fixture-operator',
     appliedAt: '2026-01-01T11:00:00Z', observedAt: '2026-01-01T12:00:00Z' };

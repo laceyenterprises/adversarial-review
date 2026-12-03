@@ -1,11 +1,4 @@
-// LIVEPACKHANDOFF-01 (LAC-2307): a valid finding whose fix needs a live build
-// pack edit is never resolved by a worker's policy text. The native remediator
-// hands it to the operator as a blocker; the closer gives it no credit unless an
-// operator's published edit is proven at the exact live head. Fixtures restate
-// the shape of two retained witnesses: a final blocking round that filed a
-// valid SPEC finding as "Resolved-By-Policy" pushback, and a comment-only round
-// that called two valid prompt findings "a policy deferral, not a request for
-// human input". Synthetic repository, packs and identities only.
+// Historical live-pack replies and HAM audits still need accurate finding accounting.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -13,13 +6,10 @@ import { allBlockingDisputed, validateRemediationReply } from '../src/kernel/rem
 import { classifyRemediationBlockers, reportsCompletedPipelineWait } from '../src/remediation-blocker-ownership.mjs';
 import { normalizeCiPendingOnlyReply } from '../src/kernel/remediation-reply.mjs';
 import { buildRemediationOutcomeCommentBody } from '../src/adapters/comms/github-pr-comments/pr-comments.mjs';
-import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
 import { resolveGuardForbiddenNonBlocking } from '../src/guard-forbidden-paths.mjs';
-import { applyOperatorLivePackEdits, readOperatorLivePackEditEvidence } from '../src/live-pack-operator-edit.mjs';
 import { buildHamTerminalRemediationEvidenceFromGroundTruth } from '../src/ama/dispatch-closer.mjs';
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
 import { parseNonBlockingFindingsSection } from '../src/kernel/review-findings.mjs';
-import { readFileSync } from 'node:fs';
 
 const REPO = 'example/manual';
 const PR = 7;
@@ -54,7 +44,7 @@ function reply(fields) {
 
 const job = reviewBody => ({ jobId: 'job-1', reviewBody, revisionRef: REVIEWED });
 
-test('final blocking round: a protected-pack pushback becomes an operator-owned blocker, not a completed round', () => {
+test('a historical blocking deferral does not count as completed remediation', () => {
   const body = review({ blocking: [codeCard, specCard], verdict: 'Request changes' });
   const raw = reply({
     addressed: [{ title: 'Targeted wait can terminate a live holder', finding: 'Live holder could be signalled.',
@@ -83,7 +73,7 @@ test('final blocking round: a protected-pack pushback becomes an operator-owned 
   assert.match(comment, /## Blockers[\s\S]*Operator-Live-Edit-Required: live-pack-plan projects\/demo-live-pack\/SPEC\.md/);
 });
 
-test('comment-only round: non-blocking protected-pack deferrals keep operator ownership, other work survives', () => {
+test('historical non-blocking deferrals preserve independent remediation credit', () => {
   const body = review({ nonBlocking: [docCard, closeoutCard, readerCard] });
   const raw = reply({
     nonBlocking: [{ title: 'Replay command missing run ID', finding: 'Replay command omitted the run ID.',
@@ -181,24 +171,6 @@ test('legitimate pushback, evidence-backed disputes and generated-path policy ar
   assert.deepEqual(quoted.blockers, []);
 });
 
-test('first, middle and last native rounds all carry the operator handoff rule', () => {
-  for (const [currentRound, stage] of [[0, 'first'], [1, 'middle'], [2, 'last']]) {
-    const prompt = buildRemediationPrompt({ jobId: 'job-1', repo: REPO, prNumber: PR, baseBranch: 'main', branch: 'topic',
-      revisionRef: REVIEWED, reviewBody: review(), remediationPlan: { currentRound, maxRounds: 2 } },
-    { remediationReplyPath: '/fixture/reply.json' });
-    assert.match(prompt, /record it once in `blockers\[\]` with `kind: "live-pack-operator-edit"`/, stage);
-    assert.match(prompt, /not a worker write grant/, stage);
-    assert.match(prompt, /\*\*Live build pack exception \(LIVEPACKHANDOFF-01\)\.\*\*/, stage);
-    assert.doesNotMatch(prompt, /in the corresponding `pushback\[\]\.reasoning` field; do not raise a blocker/, stage);
-  }
-  for (const stage of ['first', 'middle', 'last']) {
-    const body = readFileSync(new URL(`../prompts/code-pr/remediator.${stage}.md`, import.meta.url), 'utf8');
-    assert.match(body, /Operator-Live-Edit-Required: live-pack-plan <path>/, stage);
-  }
-});
-
-// ---- Closer: coverage credit and exact-head operator evidence ----
-
 function auditClose(body, auditDetails, { blocking = 0 } = {}) {
   const findings = parseNonBlockingFindingsSection(body);
   const file = { filename: 'src/feature.mjs', status: 'modified', additions: 1, deletions: 0, patch: '@@ -1 +1 @@\n+feature' };
@@ -221,36 +193,12 @@ function auditClose(body, auditDetails, { blocking = 0 } = {}) {
   return { evidence, result };
 }
 
-const protects = path => path.startsWith('projects/demo-live-pack/') && !path.includes('/changes/');
-
-test('mixed remedies retain ordinary work and operator custody without early closure credit', () => {
-  const mixedSpec = card('Mixed SPEC and token repair', SPEC, `Update \`${SPEC}\` and revoke the token.`);
-  const mixedPrompt = card('Mixed prompt and token repair', PROMPT, `Edit \`${PROMPT}\` and revoke the token.`);
-  const body = review({ blocking: [mixedSpec], nonBlocking: [mixedPrompt], verdict: 'Request changes' });
-  const policy = resolveGuardForbiddenNonBlocking(body, [], { livePackProtects: protects });
-  assert.deepEqual(policy.remainingBlocking.map(finding => finding.title), ['Mixed SPEC and token repair']);
-  assert.deepEqual(policy.remaining.map(finding => finding.title), ['Mixed prompt and token repair']);
-  assert.deepEqual(policy.operatorOwned.map(finding => finding.livePackPaths), [[PROMPT], [SPEC]]);
-  assert.deepEqual(policy.operatorOwned.map(finding => finding.required), [true, true]);
-  assert.deepEqual(policy.resolved, []);
-  assert.match(policy.operatorHandoff, /Operator-Live-Edit-Required: live-pack-plan projects\/demo-live-pack\/SPEC\.md/);
-  const proven = applyOperatorLivePackEdits(policy, {
-    ok: true, headSha: HEAD, reviewedSha: REVIEWED, approval: { actor: 'operator-one' },
-    paths: { [PROMPT]: { commits: ['d'.repeat(40)] }, [SPEC]: { commits: ['e'.repeat(40)] } },
-  });
-  assert.deepEqual(proven.operatorOwned, []);
-  assert.deepEqual(proven.resolved, [], 'proof of the protected edit alone cannot credit the other action');
-  assert.deepEqual(proven.remainingBlocking.map(finding => finding.title), ['Mixed SPEC and token repair']);
-  assert.deepEqual(proven.remaining.map(finding => finding.title), ['Mixed prompt and token repair']);
-  assert.doesNotMatch(proven.auditDetails, /- \*\*Mixed/);
-});
-
 test('closer prose that calls a live-pack finding resolved by policy earns no closure credit', () => {
   const body = review({ nonBlocking: [closeoutCard] });
-  const policy = resolveGuardForbiddenNonBlocking(body, [], { livePackProtects: protects });
+  const policy = resolveGuardForbiddenNonBlocking(body);
   assert.deepEqual(policy.resolved, []);
-  assert.equal(policy.operatorOwned.length, 1);
-  // A hammer that copies the legacy policy bullet anyway cannot satisfy the predicate.
+  assert.equal(policy.remaining.length, 1, 'the current helper routes a pack edit through ordinary remediation');
+  // A hammer that copies the legacy policy bullet cannot satisfy the predicate.
   const legacy = [`- **Premature two-PR closeout** (non-blocking) — resolved by policy; ${PROMPT} belongs to a live build pack and requires an operator live edit.`,
     `Resolved-By-Policy: live-pack-plan ${PROMPT} requires an operator live edit`].join('\n');
   const { evidence, result } = auditClose(body, legacy);
@@ -265,122 +213,4 @@ test('closer prose that calls a live-pack finding resolved by policy earns no cl
   const kept = auditClose(review({ nonBlocking: [generated] }),
     '- **Catalog row is stale** (non-blocking) — resolved by policy; docs/CATALOG.md is regenerated by automation.');
   assert.deepEqual(kept.evidence.auditComment.findings.map(finding => finding.title), ['Catalog row is stale']);
-});
-
-const signedOperatorEdit = {
-  sha: 'e'.repeat(40),
-  author: { login: 'Operator-One', type: 'User' },
-  committer: { login: 'Operator-One', type: 'User' },
-  commit: { message: 'Finish the approved prompt amendment', verification: { verified: true, reason: 'valid' } },
-};
-
-function fakeGitHub({ labels = ['live-pack-edit-approved'], timeline, compare, history, headAfter = HEAD, labelsAfter = labels } = {}) {
-  const calls = [];
-  let prReads = 0;
-  const get = async path => {
-    calls.push(path);
-    if (path === `repos/${REPO}/pulls/${PR}`) {
-      prReads += 1;
-      const after = prReads > 1;
-      return { state: 'open', head: { sha: after ? headAfter : HEAD }, labels: (after ? labelsAfter : labels).map(name => ({ name })) };
-    }
-    if (path.startsWith(`repos/${REPO}/issues/${PR}/timeline?`)) return timeline ?? [
-      { event: 'labeled', created_at: '2026-11-20T10:00:00Z',
-        label: { name: 'live-pack-edit-approved' }, actor: { login: 'Operator-One', type: 'User' } }];
-    if (path === `repos/${REPO}/compare/${REVIEWED}...${HEAD}`) return compare ?? {
-      status: 'ahead', total_commits: 2, commits: [{ sha: 'd'.repeat(40) }, { sha: 'e'.repeat(40) }],
-      files: [{ filename: PROMPT }, { filename: 'src/feature.mjs' }] };
-    if (path === `repos/${REPO}/commits?sha=${HEAD}&path=${encodeURIComponent(PROMPT)}&per_page=100`) return history ?? [
-      signedOperatorEdit,
-      // The author's pre-review builder commit carries worker provenance but is outside the range.
-      { sha: 'f'.repeat(40), commit: { message: 'DEMO-07: amend prompt\n\nWorker-Class: claude-code' } }];
-    throw new Error(`unexpected fixture call ${path}`);
-  };
-  return { get, calls };
-}
-
-const read = (gh, overrides = {}) => readOperatorLivePackEditEvidence({ repo: REPO, prNumber: PR, reviewedSha: REVIEWED,
-  paths: [PROMPT], operatorLogins: ['operator-one'], get: gh.get, ...overrides });
-
-test('an authorized operator edit published at the exact live head closes the finding', async () => {
-  const body = review({ nonBlocking: [closeoutCard] });
-  const gh = fakeGitHub();
-  const evidence = await read(gh);
-  assert.equal(evidence.ok, true, JSON.stringify(evidence));
-  assert.deepEqual(evidence.paths, { [PROMPT]: { commits: ['e'.repeat(40)] } });
-  assert.equal(evidence.approval.actor, 'operator-one');
-  assert.ok(gh.calls.filter(call => call === `repos/${REPO}/pulls/${PR}`).length === 2, 'head and labels re-read after the evidence');
-  const policy = applyOperatorLivePackEdits(resolveGuardForbiddenNonBlocking(body, [], { livePackProtects: protects }), evidence);
-  assert.deepEqual(policy.operatorOwned, []);
-  assert.equal(policy.operatorHandoff, '');
-  assert.deepEqual(policy.resolved.map(finding => [finding.title, finding.operatorEdit.headSha, finding.operatorEdit.reviewedSha]),
-    [['Premature two-PR closeout', HEAD, REVIEWED]]);
-  assert.match(policy.auditDetails, new RegExp(`^- \\*\\*Premature two-PR closeout\\*\\* \\(non-blocking\\) — verified operator edit of ${PROMPT.replaceAll('.', '\\.')} at exact head ${HEAD}`, 'm'));
-  assert.match(policy.auditDetails, new RegExp(`^Operator-Edit-Verified: live-pack-plan ${PROMPT.replaceAll('.', '\\.')} at ${HEAD}$`, 'm'));
-  const { result } = auditClose(body, policy.auditDetails);
-  assert.equal(result.eligible, true, JSON.stringify(result.reasons));
-});
-
-test('label, authorship, ancestry, change and head evidence each fail closed', async () => {
-  const worker = [{ sha: 'e'.repeat(40), commit: { message: 'docs: update prompt\n\nWorker-Class: codex-remediation\nWorker-Job-Id: job-1' } }];
-  const cases = [
-    ['no operator approval label', { labels: [] }, 'operator-approval-label-absent'],
-    ['label applied by a non-operator', { timeline: [{ event: 'labeled', label: { name: 'live-pack-edit-approved' }, actor: { login: 'lacey-merge-agent[bot]', type: 'Bot' } }] }, 'operator-approval-label-unproven'],
-    ['label removed after approval', { timeline: [
-      { event: 'labeled', label: { name: 'live-pack-edit-approved' }, actor: { login: 'operator-one', type: 'User' } },
-      { event: 'unlabeled', label: { name: 'live-pack-edit-approved' }, actor: { login: 'operator-one', type: 'User' } }] }, 'operator-approval-label-unproven'],
-    ['reviewed head is not an ancestor', { compare: { status: 'diverged', total_commits: 1, commits: [{ sha: 'e'.repeat(40) }], files: [{ filename: PROMPT }] } }, 'head-not-descendant-of-reviewed-head'],
-    ['truncated compare', { compare: { status: 'ahead', total_commits: 400, commits: [{ sha: 'e'.repeat(40) }], files: [{ filename: PROMPT }] } }, 'compare-truncated'],
-    ['head moved during the read', { headAfter: 'd'.repeat(40) }, 'pr-changed-during-read'],
-    ['labels changed during the read', { labelsAfter: [] }, 'pr-changed-during-read'],
-  ];
-  for (const [name, options, reason] of cases) {
-    assert.deepEqual(await read(fakeGitHub(options)), { ok: false, reason }, name);
-  }
-  // Path-level refusals: a worker-authored edit under the label is the
-  // label-to-write shortcut, and an unchanged path proves nothing.
-  const laundered = await read(fakeGitHub({ history: worker }));
-  assert.equal(laundered.ok, true);
-  assert.deepEqual(laundered.paths, {});
-  assert.deepEqual(laundered.refused, { [PROMPT]: 'worker-authored-protected-edit' });
-  for (const history of [
-    [{ sha: 'e'.repeat(40), author: { login: 'pr-author', type: 'User' },
-      committer: { login: 'pr-author', type: 'User' },
-      commit: { ...signedOperatorEdit.commit, committer: { date: '2026-11-21T10:00:00Z' } } }],
-    [{ ...signedOperatorEdit, commit: { message: 'Unsigned protected edit',
-      verification: { verified: false, reason: 'unsigned' } } }],
-    [{ sha: 'e'.repeat(40), commit: { message: 'Unattributed protected edit' } }],
-  ]) {
-    const unproven = await read(fakeGitHub({ history }));
-    assert.deepEqual(unproven.paths, {});
-    assert.deepEqual(unproven.refused, { [PROMPT]: 'operator-authorship-unproven' });
-  }
-  const unchanged = await read(fakeGitHub({ compare: { status: 'ahead', total_commits: 1, commits: [{ sha: 'e'.repeat(40) }], files: [{ filename: 'src/feature.mjs' }] } }));
-  assert.deepEqual(unchanged.refused, { [PROMPT]: 'protected-path-unchanged' });
-  const body = review({ nonBlocking: [closeoutCard] });
-  for (const evidence of [laundered, unchanged]) {
-    const policy = applyOperatorLivePackEdits(resolveGuardForbiddenNonBlocking(body, [], { livePackProtects: protects }), evidence);
-    assert.deepEqual(policy.resolved, []);
-    assert.equal(policy.operatorOwned.length, 1);
-  }
-  // Input-level refusals need no GitHub read at all.
-  const untouched = fakeGitHub();
-  assert.deepEqual(await read(untouched, { reviewedSha: '' }), { ok: false, reason: 'reviewed-head-unknown' });
-  assert.deepEqual(await read(untouched, { operatorLogins: [] }), { ok: false, reason: 'operator-logins-unconfigured' });
-  assert.deepEqual(untouched.calls, []);
-  assert.deepEqual(await read(fakeGitHub(), { reviewedSha: HEAD }), { ok: false, reason: 'head-not-moved-since-review' });
-  const broken = await read({ get: async () => { throw new Error('HTTP 502'); } });
-  assert.equal(broken.ok, false);
-  assert.match(broken.reason, /^evidence-read-failed: HTTP 502/);
-});
-
-test('a blocking operator-owned finding stays required even in non-strict mode; a non-blocking one is advisory', () => {
-  const body = review({ blocking: [specCard], nonBlocking: [closeoutCard], verdict: 'Request changes' });
-  const policy = resolveGuardForbiddenNonBlocking(body, [], { livePackProtects: protects, strictNonBlockingRemediation: false });
-  assert.deepEqual(policy.operatorOwned.map(finding => [finding.title, finding.blocking, finding.required]), [
-    ['Premature two-PR closeout', false, false],
-    ['Timeout reports a partially changed slot as untouched', true, true],
-  ]);
-  assert.deepEqual(policy.operatorHandoff.split('\n'), [
-    `Operator-Live-Edit-Required: live-pack-plan ${PROMPT}`, `Operator-Live-Edit-Required: live-pack-plan ${SPEC}`]);
 });

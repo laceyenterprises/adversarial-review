@@ -582,10 +582,9 @@ for persisted proof and completion fields.
 
 ### Finding currency after a stopped publication
 
-The blocking-finding parser counts the compact live-pack cross-edit finding
-when the policy adds it after ordinary review cards. The reply must account
-for that finding under its exact title, including when it remains with the
-operator. A pending-CI report belongs under `operationalBlockers`.
+The blocking-finding parser still counts compact live-pack findings in historical
+review bodies. Their exact titles remain part of reply accounting. A pending-CI
+report belongs under `operationalBlockers`.
 
 For an older bare remediation that hit the CI retry cap after that specific
 reply-count refusal, closure can recover the source review as finding evidence.
@@ -610,7 +609,7 @@ that App and verified by GitHub ancestry. Each accepted commit must carry the
 same original job ID and worker class in its trailers. A missing artifact,
 publication refusal, conflicting job record, later force-push or unproven
 ancestry defeats this proof. The job and round stay stopped. Current findings,
-owner custody, live-pack approval, CI and merge eligibility are evaluated
+owner custody, CI and merge eligibility are evaluated
 separately.
 
 A bare final Comment-only follow-up can also stop with `no-progress` after
@@ -641,7 +640,7 @@ Unreadable live reviews or activity produce a scoped stopped-advisory-lineage
 diagnostic; cancellation still propagates to the caller.
 The result admits the original findings for
 current evaluation. Completion, finding dispositions, owner custody,
-live-pack approval, required CI, source preservation and merge leases still
+required CI, source preservation and merge leases still
 require their normal evidence.
 
 ## Operator decision notices (REVIEWNOTICE-01)
@@ -678,15 +677,11 @@ lookup. `remediation-job-missing` does not claim a live hammer actor in the
 no-progress lane, and the ownerless clock keeps accruing. Closer-owned live work,
 hammer wake eligibility and real operator-decision stops are unchanged.
 
-LIVEPACKREMEDIATE-01: registered operator-label findings use the existing
-`ama_closer.operator_label_required` notice and durable label receipt immediately
-on the current open reviewed head. That notice runs alongside ordinary
-remediation, without waiting for any route outcome. Intended live-pack edits
-remain in place; reviews with ordinary blocking findings keep their remediation
-owner. Advisory notes do not prevent a label-only hold when every blocking
-finding requires a waiver. Such a review parks as
-`operator-label-required:<label>` instead of waiting for a missing remediation job. A fresh review observing the waiver
-clears the finding; labels never waive independent CI or merge preflights.
+Registered operator-label findings use `ama_closer.operator_label_required` and
+its durable receipt on the current open reviewed head. The notice runs alongside
+ordinary remediation. A review whose blocking findings all require a waiver
+parks as `operator-label-required:<label>`, even when it contains advisory notes.
+Live pack findings follow the [ordinary remediation contract](RUNBOOK-ama-closure.md#live-build-pack-review).
 
 Before delivery, the watcher reads the live PR and requires it to remain open
 at the observed head, then checks again for a new launch or pending re-dispatch.

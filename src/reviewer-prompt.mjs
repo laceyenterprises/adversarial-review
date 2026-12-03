@@ -19,6 +19,7 @@ import { buildObviousDocsGuidance, fetchLinkedSpecContents, formatAdvisoryFindin
 import { buildHardeningReviewContext } from './hardening-ledger-context.mjs';
 import { buildSlimReviewerExtraContext } from './review-mode-selection.mjs';
 import { formatGuardForbiddenPaths } from './guard-forbidden-paths.mjs';
+import { changedPathsFromDiff, resolveLivePackRemediationContext } from './live-pack-cross-edit.mjs';
 import { parseDiffEntries } from './reviewer-util.mjs';
 import { formatTenureReviewRange, readTenureReviewRange } from './pr-tenure.mjs';
 import { FILE_GROUNDING_GUIDANCE } from './reviewer-file-inventory.mjs';
@@ -136,11 +137,16 @@ async function buildReviewerExtraContext({
   getConfigImpl,
   v1GrowthRatchet = REVIEWER_DOMAIN_CONFIG?.v1GrowthRatchet,
   fetchV1GrowthFileAtRefImpl,
+  resolveLivePackContextImpl = resolveLivePackRemediationContext,
 } = {}) {
   // PR metadata can advance while a queued exact-head review is running.
   // Linked document reads and head-scoped context must use the reviewed head.
   if (reviewedHeadSha) prContext = { ...prContext, headRefOid: reviewedHeadSha };
-  const trustedContext = formatPrimaryReversalReviewContext(primaryReversalReview, reviewedHeadSha);
+  const livePackContext = await resolveLivePackContextImpl({
+    repo, baseBranch: prContext?.baseRefOid || prContext?.baseRefName,
+    headRef: reviewedHeadSha || prContext?.headRefOid, changedPaths: changedPathsFromDiff(diff), forReview: true, execFileImpl,
+  });
+  const trustedContext = formatPrimaryReversalReviewContext(primaryReversalReview, reviewedHeadSha) + livePackContext;
   const scopeContext = formatRemediationScopeObservation({ rootDir, repo, prNumber, env,
     headSha: reviewedHeadSha || prContext?.headRefOid || prContext?.head?.sha, log });
   if (isPublicHygieneRepo(repo, getConfigImpl)) {

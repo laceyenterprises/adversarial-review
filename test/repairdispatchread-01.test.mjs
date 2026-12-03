@@ -816,6 +816,7 @@ for (const [kind, lookupCount, remaining, exitCode, legacy = false] of [
   if (kind === 'never started') {
     assert.equal(repairEpochs[0].voidReason, 'owner-never-started');
     assert.equal(repairEpochs[1].id, successor.receipt.epoch.id);
+    assert.equal(pendingRepairEpoch(rootDir, { repo, prNumber }).id, successor.receipt.epoch.id);
   }
   assert.equal(pendingRepairEpoch(rootDir, { repo, prNumber }).ownerKey, exitCode === 0 ? successorKey : ownerKey);
   if (!lookupCount) {

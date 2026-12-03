@@ -1798,6 +1798,17 @@ owner key family. The retained rescue replay is a
 read-only check of the selected epoch. Agent OS separately proves the native
 enqueue history and owns dispatch.
 
+A same-key successor that stops before enqueue can return
+`dispatch-absence-unproven` when the canonical lookup still lists only its
+predecessor's voided launches. The reservation stays pending. Repeating the
+same replay or requesting operator supersession cannot clear it while that
+lookup provides no canonical absence proof. Send the repository, PR, base head,
+reservation ID, owner key, and returned launch IDs to the review-service and
+Agent OS dispatch owners. They must reconcile the successor's native enqueue
+history and preserve the reservation until an authoritative recovery path is
+available. The [fenced CWP retirement procedure](#retire-one-fenced-cwp-conflict-reservation) is limited to unscoped legacy
+CWP conflict reservations.
+
 When the caller has no alert routing, the helper writes
 `repair-cap notification queued (alert-routing-unconfigured)` to stderr and
 returns `notificationQueued: "pending-routing"` in JSON, keeping the per-PR

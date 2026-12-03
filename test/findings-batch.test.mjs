@@ -166,8 +166,7 @@ test('mixed batches let advisories use cited paths outside the finding area', as
   const [batch] = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
   assert.equal(batch.area, 'docs');
   const prompt = findingBatchPrompt(batch, [], 'outcomes.json', [{ simplicityNote: note }]);
-  assert.match(prompt, /Work only in area "docs"/);
-  assert.match(prompt, /Advisories may touch their cited files outside the finding area/);
+  assert.match(prompt, /Keep changes in this repository and tied to the batch/);
   assert.match(prompt, /src\/result.mjs:formatResult/);
 });
 
@@ -1925,13 +1924,18 @@ test('FINDINGSREQUEUE-01 invalid historical outcomes return the finding for re-v
   });
 });
 
-test('FINDINGSSHAPE-01 dispatches decision-only preparation and one pr-shaped publisher on the pushed branch', async t => {
+test('findings with test edits and advice-only batches publish the pushed branch without a decision', async t => {
   for (const advice of [false, true]) await t.test(`advice-only=${advice}`, async t => {
     const f = await publicationFixture(t, { advice });
     const initial = f.dispatches[0];
     assert.equal(initial[initial.indexOf('--completion-shape') + 1], 'decision-only');
     assert.equal(initial.includes('--branch'), false);
     const preparePrompt = readFileSync(initial[initial.indexOf('--prompt') + 1], 'utf8');
+    assert.match(preparePrompt, /include any needed tests, test fakes, fixtures, and outputs from this repository's generators/);
+    if (!advice) {
+      f.result.findings[0].reason = 'Fixed src/result.mjs and added coverage in tests/test_result.py';
+      writeFileSync(f.outputPath, JSON.stringify(f.result));
+    }
     assert.match(preparePrompt, /Do not run hq pr open in this launch/);
     assert.match(preparePrompt, /Write applied outcomes only after the push succeeds/);
     await f.run();
@@ -1963,6 +1967,7 @@ test('FINDINGSSHAPE-01 dispatches decision-only preparation and one pr-shaped pu
     assert.equal(JSON.parse(stored.result_json).prNumber, 81);
     assert.equal(JSON.parse(stored.result_json).headSha, 'b'.repeat(40));
     assert.equal(f.dispatches.length, 2);
+    assert.deepEqual(f.handoffs, []);
   });
 });
 

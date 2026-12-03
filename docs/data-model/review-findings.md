@@ -292,8 +292,9 @@ corpus body scan during migration; normal capture/backfill projects stored bodie
 without making pre-cutoff merged advice dispatchable.
 
 The batch prompt carries these notes separately and requires applying or
-declining each one. Advisory fixes may touch their cited files outside the
-finding area, so a mixed batch does not impose contradictory area limits.
+declining each one. The area groups findings for dispatch. Preparation can
+include any same-repository tests, fakes, fixtures and generator outputs
+needed for the batch without a file scope decision.
 Application is allowed only when net lines or runtime cost decrease without changing behavior. The existing `outcomes.json` result gains
 `simplicityNotes: [{noteId, simplicityNoteApplied, reason}]`, covering every
 assigned note exactly once with a boolean and nonempty reason. The collector

@@ -467,6 +467,7 @@ async function runGitHubAdapter(kind, params = {}, {
       env: childEnv,
     });
     const payload = parseAdapterJson(stdout, kind);
+    if (headStateRead && payload === null) throw new Error('GitHub pr-state returned no result envelope');
     if (payload?.ok === false) throw Object.assign(new Error(`${payload.message || 'GitHub adapter read failed'}; ${readAdapterReceipt(payload).diagnostics.join('; ')}`), { stdout });
     if (payload?.complete === false && !headStateRead) throw new Error('GitHub adapter read is incomplete; agent_os_github_adapter.ResultEnvelope: $.complete=false');
     return payload;
@@ -652,12 +653,14 @@ async function readAdapterReviewContext(repo, prNumber, options) {
 async function readAdapterHeadAndState(repo, prNumber, options) {
   const payload = await runGitHubAdapter('pull-request-head-state', { repo, prNumber }, options);
   if (payload === null) return null;
-  const state = String(payload?.state || '').toUpperCase();
+  const state = typeof payload?.state === 'string' ? payload.state.toUpperCase() : null;
   if (payload?.ok !== true || payload.complete !== true
-    || String(payload.pr?.fullRepo || '').toLowerCase() !== repo.toLowerCase() || payload.pr?.number !== prNumber
+    || typeof payload.pr?.fullRepo !== 'string' || payload.pr.fullRepo.toLowerCase() !== repo.toLowerCase()
+    || payload.pr.number !== prNumber
     || typeof payload.headRefOid !== 'string' || !payload.headRefOid.trim()
     || !['OPEN', 'CLOSED', 'MERGED'].includes(state)
-    || (state === 'MERGED' ? !Number.isFinite(Date.parse(payload.merged_at)) : Boolean(payload.merged_at))) {
+    || (state === 'MERGED' ? typeof payload.merged_at !== 'string' || !Number.isFinite(Date.parse(payload.merged_at))
+      : payload.merged_at != null)) {
     throw Object.assign(new Error('GitHub pr-state read did not verify the requested PR head and state'), {
       failureClass: 'inconclusive',
     });

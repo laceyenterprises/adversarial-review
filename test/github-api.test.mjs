@@ -1274,6 +1274,9 @@ for (const [reason, response, expectedClass] of [
   ['timeout', { ok: false, failureClass: 'transport' }, 'transport'],
   ['not found', { ok: false, failureClass: 'not_found' }, 'not_found'],
   ['incomplete', { ok: true, complete: false }, 'inconclusive'],
+  ['null envelope', null, 'inconclusive'],
+  ['malformed state', { ok: true, complete: true, state: ['OPEN'], headRefOid: 'exact-head',
+    pr: { fullRepo: FIXTURE_REPO, number: FIXTURE_PR } }, 'inconclusive'],
   ['wrong scope', { ok: true, complete: true, state: 'OPEN', headRefOid: 'other-head', pr: { fullRepo: 'fixture/other', number: FIXTURE_PR } }, 'inconclusive'],
 ]) {
   test(`adapter ${reason} leaves current-head evidence unresolved`, async () => {
@@ -1286,7 +1289,7 @@ for (const [reason, response, expectedClass] of [
         calls++;
         assert.equal(command, '/fixture/github-adapter');
         const stdout = JSON.stringify(response);
-        if (response.ok) return { stdout };
+        if (response?.ok !== false) return { stdout };
         throw Object.assign(new Error('adapter refused'), { stdout });
       },
     }), error => error.failureClass === expectedClass

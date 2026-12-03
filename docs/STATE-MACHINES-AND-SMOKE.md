@@ -30,6 +30,14 @@ real green CI. Existing lifecycle values and smoke commands are unchanged.
 The handoff smoke and strict hammer-prompt examples use isolated strict domain
 fixtures so production advisory deferral cannot change their promised route.
 
+### Native remediation publication custody
+
+An HQ remediation launch with a confirmed dead process and a pending
+publication claim keeps its in-progress follow-up until HQ settles. The PR
+owner deferral can show both facts. When HQ reports terminal non-delivery and
+no usable completion artifact exists, the follow-up records the producer's
+failure code. Verified publication uses the existing head-attribution checks.
+
 ### Public review publication custody
 
 A conclusive public-hygiene text hit can trigger one citation-only rendering

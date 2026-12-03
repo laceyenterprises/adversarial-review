@@ -1311,7 +1311,7 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
     }
     // Ordinary authoritative lifecycle gates still own closed/moved heads.
   }
-  const worker = job?.remediationWorker;
+  let worker = job?.remediationWorker;
   const isHqWorker = worker?.dispatchMode === 'hq' && typeof worker?.dispatchId === 'string' && worker.dispatchId.trim();
   if ((!isHqWorker && !worker?.processId && !recordedInfrastructureReason(worker?.recordedOutcome)) || worker?.state !== 'spawned') {
     // Restart/reclaim can lose top-level runtime metadata while the round survives.
@@ -1345,7 +1345,14 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
     workerTerminalEvent,
     workerTerminalReplyPath: paths?.replyPath || null,
   });
-  if (isHqWorker) job = recordHqLaunchObservation({ job, jobPath, liveness, observedAt: now() }); // CLOSERREVIVE-01
+  if (isHqWorker) {
+    job = recordHqLaunchObservation({ job, jobPath, liveness, observedAt: now() });
+    worker = job.remediationWorker;
+  }
+  if (liveness.reason === 'hq-dispatch-publication-pending') {
+    // HQ still owns the publication decision, so reconciliation waits for its terminal status.
+    return { action: 'active', reason: liveness.reason, job, jobPath };
+  }
   if (!isHqWorker && liveness.state === 'exited') cleanupServiceCodexAuth(worker);
   const publication = await observePublicationRefusal({ rootDir, job, jobPath, worker, liveness, isHqWorker, now, log,
     resolvePaths: () => buildReconciliationPaths(rootDir, job), buildCommentDelivery: buildReconcileCommentDelivery,

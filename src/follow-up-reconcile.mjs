@@ -28,6 +28,7 @@ function mapReconcileResult(result) {
     return {
       reconciled: true,
       outcome: result.action,
+      reason: result.reason,
       job: result.job,
       jobPath: result.jobPath,
     };
@@ -143,7 +144,8 @@ async function main() {
         continue;
       }
 
-      console.log(`[follow-up-reconcile] ${result.job.jobId}: ${result.outcome} -> ${result.jobPath}`);
+      const reason = result.reason ? ` (${result.reason})` : '';
+      console.log(`[follow-up-reconcile] ${result.job.jobId}: ${result.outcome}${reason} -> ${result.jobPath}`);
     }
   } catch (err) {
     console.error('[follow-up-reconcile] Failed to reconcile follow-up jobs:', err.message);

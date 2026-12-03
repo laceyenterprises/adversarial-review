@@ -73,6 +73,10 @@ export function parseLivePrOwnerReply(stdout) {
       workerClass: bounded(owner.workerClass),
       launchStatus: bounded(owner.status),
       kind: bounded(owner.kind),
+      ...(['live', 'dead', 'unknown'].includes(owner.executionCustody)
+        ? { executionCustody: owner.executionCustody } : {}),
+      ...(owner.executionCustody === 'dead' && owner.publicationPending === true
+        ? { publicationPending: true } : {}),
     },
   };
 }

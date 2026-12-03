@@ -4,6 +4,7 @@ import {
   INFRA_RUNTIME_MISSING_LIBRARY_FAILURE_CLASS,
   hasMissingRuntimeLibrarySignal,
 } from './runtime-missing-library.mjs';
+import { readDispatchStatus } from './producer-contracts/launch-status.mjs';
 
 const CODEX_RESERVED_TOOL_SCHEMA = 'codex-reserved-tool-schema';
 const RESERVED_WEB_RUN = "Invalid Value: 'tools'. Function 'web.run' is reserved for use by this model and must match the configured schema.";
@@ -61,16 +62,21 @@ export async function settleMissingRemediationArtifact({
     return { action: 'requeued', reason: transientCode, job: requeued.job, jobPath: requeued.jobPath };
   }
 
-  const dispatchFailureDetail = liveness?.dispatchStatus?.failureDetail || null;
+  const dispatch = liveness?.dispatchStatus;
+  const dispatchFailureDetail = dispatch?.failureDetail || null;
+  const terminalWithoutDelivery = worker?.dispatchMode === 'hq' && worker.completionShape === 'branch-push'
+    && readDispatchStatus(dispatch).status === 'failed' && !hqDispatchSucceeded
+    && (['branch_push_unverified', 'exited_without_deliverable'].includes(dispatch?.failureClass)
+      || (dispatch?.failureClass === 'no_work_done' && dispatch?.prUpdateOutcome?.status === 'no-progress'));
   const failureCode = (schemaFailure ? CODEX_RESERVED_TOOL_SCHEMA : transientCode)
     || (worker?.dispatchMode === 'hq' && !hqDispatchSucceeded
-      ? 'hq-dispatch-failed'
+      ? terminalWithoutDelivery ? dispatch.failureClass : 'hq-dispatch-failed'
       : finalMessage.exists ? 'artifact-empty-completion' : 'artifact-missing-completion');
   const failureMessage = schemaFailure
     ? 'Codex rejected the direct remediation tool schema (HTTP 400 invalid_request_error, tools, reserved web.run).'
     : transientCode
     ? `${transientCause}; exhausted transient retry budget (${nextRetry - 1}/${maxRetries}).`
-    : failureCode === 'hq-dispatch-failed'
+    : failureCode === 'hq-dispatch-failed' || terminalWithoutDelivery
       ? dispatchFailureDetail || `HQ remediation dispatch ended with status ${liveness?.dispatchStatus?.status || 'unknown'} before writing a usable remediation reply.`
       : finalMessage.exists
         ? 'Remediation worker exited without a non-empty final message artifact.'
@@ -99,7 +105,7 @@ export async function settleMissingRemediationArtifact({
   });
   return {
     action: 'failed',
-    reason: schemaFailure || transientCode ? failureCode
+    reason: schemaFailure || transientCode || terminalWithoutDelivery ? failureCode
       : finalMessage.exists ? 'empty-final-message-artifact' : 'missing-final-message-artifact',
     job: failed.job, jobPath: failed.jobPath,
   };

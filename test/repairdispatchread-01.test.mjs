@@ -882,13 +882,17 @@ test('missing project checks a voided same-key epoch before closer observation',
   });
   closerLease(rootDir);
   const before = readHammerRetryCapLedger(rootDir, identity);
+  const leaseFile = amaCloserLeaseFilePath(rootDir, { ...identity, headSha: head });
+  const leaseBefore = readFileSync(leaseFile, 'utf8');
   const calls = mockSdk(t);
   const refused = await main(request, { env: freshEnv() });
   assert.equal(refused.reason, 'repair-dispatch-project-required');
   assert.deepEqual(calls, { connect: 0, lookup: 0 });
+  assert.equal(readFileSync(leaseFile, 'utf8'), leaseBefore);
   const movedRequest = [...request];
   movedRequest[3] = 'e'.repeat(40);
   assert.equal((await main(movedRequest, { env: freshEnv() })).reason, 'repair-head-mismatch');
+  assert.equal(readFileSync(leaseFile, 'utf8'), leaseBefore);
   assert.deepEqual(readHammerRetryCapLedger(rootDir, identity), before);
 });
 

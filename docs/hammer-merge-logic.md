@@ -152,7 +152,7 @@ checks, audit/range proof and the full predicate. The clean offline smoke proves
 two queued validated PRs drain across unrelated advances, preserving source heads
 and leaving no holder/waiters. Focused `rebase-result` and `hammer-self-rebase`
 fixtures cover invalid candidates and bounded failure cleanup. See the
-[Outside-lease validation RCA and deployment acceptance](https://github.com/laceyenterprises/adversarial-review/commit/8b5d5d6a830adcfe2cb1dab262c2f7ded5fd188c) and the
+[Outside-lease validation RCA and deployment acceptance](https://github.com/laceyenterprises/adversarial-review/commit/ad6019ff23028ea83fb8cac7d163760fc14e3361) and the
 [2026-10-27 recurrence RCA](https://github.com/laceyenterprises/adversarial-review/commit/8b5d5d6a830adcfe2cb1dab262c2f7ded5fd188c).
 Outside-lease targeted validation records the exact tested head/base pair before
 verify-head re-entry; overlapping base drift or another head still requires validation.

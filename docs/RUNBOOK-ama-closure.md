@@ -9686,7 +9686,7 @@ and CI. No proof carries old-head CI, findings disposition or merge authority:
 publication/range proof, primary-change evidence and the exact-head live checks
 remain mandatory. Known mutation-result edges are still recorded even if a
 later snapshot read fails. Source publication is not deployment proof; see
-[the outside-lease validation RCA](https://github.com/laceyenterprises/adversarial-review/commit/8b5d5d6a830adcfe2cb1dab262c2f7ded5fd188c).
+[the outside-lease validation RCA](https://github.com/laceyenterprises/adversarial-review/commit/ad6019ff23028ea83fb8cac7d163760fc14e3361).
 The final live head/required-check gate is refreshed under the lease, preserving
 stale-head, current-review, remediation, primary-change and merge authority checks.
 

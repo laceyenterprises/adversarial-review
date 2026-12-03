@@ -39,6 +39,10 @@ have held a lease or had a worker run.
 
 ## Verification
 
+The pause timeout fixtures advance a controlled clock after the mocked GitHub
+command starts, so CI scheduling does not exhaust the pre-spawn budget before
+the hang is exercised.
+
 - Final comment round after rebasing: `npm test -- test/smv.test.mjs test/inplacerepair-01.test.mjs test/repairdispatchread-01.test.mjs` passed all 186 tests. Lint, contract typecheck, the offline demo and `git diff --check` passed. Exact Git-history assertions confirmed wording-only reversal and preserved verification; no PR-number references remain in the state declarations.
 - `npm test -- test/inplacerepair-01.test.mjs test/repairdispatchread-01.test.mjs test/repairownerscope-01.test.mjs test/repairownerscope-02.test.mjs test/closer-next-action.test.mjs test/watcher-claim-loop.test.mjs` passed all 532 tests.
 - `npm run lint` reported zero errors.

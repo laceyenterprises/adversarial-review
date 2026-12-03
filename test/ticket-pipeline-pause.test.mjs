@@ -228,40 +228,57 @@ test('setRepoTicketPipelinePause returns path even when resuming an absent pause
   assert.equal(result.filePath, repoPausePath(rootDir, 'laceyenterprises/adversarial-review'));
 });
 
+function mockPauseClock(t) {
+  const startedAt = Date.now();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: startedAt });
+  t.mock.method(performance, 'now', () => Date.now() - startedAt);
+}
+
 for (const resume of [false, true]) {
-  test(`PR ${resume ? 'resume' : 'pause'} bounds a hanging gh command without replaying the mutation`, async () => {
+  test(`PR ${resume ? 'resume' : 'pause'} bounds a hanging gh command without replaying the mutation`, { timeout: 5_000 }, async t => {
+    mockPauseClock(t);
     let calls = 0;
     let signal;
     const progress = [];
-    const started = performance.now();
-    await assert.rejects(applyTicketPipelinePause({
+    const { promise: spawned, resolve: markSpawned } = Promise.withResolvers();
+    const pending = assert.rejects(applyTicketPipelinePause({
       repo: 'example/repo', prNumber: 7, resume, budgetMs: 50, env: {},
       stderr: { write: text => progress.push(text) },
       execFileImpl: async (_command, _args, options) => {
         calls += 1;
         signal = options.signal;
+        markSpawned();
         return new Promise(() => {});
       },
     }), err => err instanceof OperatorGhReadTimeoutError
       && err.reason === 'ticket-pipeline-pause-timeout' && err.phase === 'gh');
-    assert.ok(performance.now() - started < 2_000);
+    await Promise.race([spawned, pending]);
+    t.mock.timers.tick(50);
+    await pending;
     assert.equal(calls, 1);
     assert.equal(signal.aborted, true);
     assert.match(progress.join(''), /\[github-read\] start ticket pipeline pause/);
   });
 }
 
-test('a label edit timeout prevents the repo half of a combined pause', async () => {
+test('a label edit timeout prevents the repo half of a combined pause', { timeout: 5_000 }, async t => {
+  mockPauseClock(t);
   const rootDir = mkdtempSync(path.join(tmpdir(), 'pause-timeout-'));
   let calls = 0;
-  await assert.rejects(applyTicketPipelinePause({
+  const { promise: spawned, resolve: markSpawned } = Promise.withResolvers();
+  const pending = assert.rejects(applyTicketPipelinePause({
     rootDir, repo: 'example/repo', prNumber: 7, scope: 'both',
     budgetMs: 50, env: {}, stderr: null,
     execFileImpl: async () => {
       calls += 1;
-      return calls === 1 ? { stdout: '', stderr: '' } : new Promise(() => {});
+      if (calls === 1) return { stdout: '', stderr: '' };
+      markSpawned();
+      return new Promise(() => {});
     },
   }), err => err.reason === 'ticket-pipeline-pause-timeout');
+  await Promise.race([spawned, pending]);
+  t.mock.timers.tick(50);
+  await pending;
   assert.equal(calls, 2);
   assert.equal(existsSync(repoPausePath(rootDir, 'example/repo')), false);
 });

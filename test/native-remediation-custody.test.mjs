@@ -5,9 +5,16 @@ import path from 'node:path';
 import test from 'node:test';
 import { claimNextFollowUpJob, createFollowUpJob, markFollowUpJobSpawned } from '../src/follow-up-jobs.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-reconcile.mjs';
+import { isEndedRemediationRound, remediationBudgetHandoffAllowed } from '../src/remediation-round-recovery.mjs';
 
-for (const failureClass of [null, 'branch_push_unverified', 'exited_without_deliverable']) {
-  test(`reconcileFollowUpJob reports ${failureClass || 'generic failure'} after HQ settles`, async (t) => {
+for (const [failureClass, prUpdateOutcome, expectedReason] of [
+  [null, undefined, 'missing-final-message-artifact'],
+  ['branch_push_unverified', undefined, 'branch_push_unverified'],
+  ['exited_without_deliverable', undefined, 'exited_without_deliverable'],
+  ['no_work_done', { status: 'no-progress' }, 'no_work_done'],
+  ['no_work_done', undefined, 'missing-final-message-artifact'],
+]) {
+  test(`reconcileFollowUpJob reports ${expectedReason} after HQ settles (${failureClass ?? 'generic failure'})`, async (t) => {
     const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
     const hqRoot = path.join(rootDir, 'hq');
     mkdirSync(hqRoot);
@@ -27,6 +34,7 @@ for (const failureClass of [null, 'branch_push_unverified', 'exited_without_deli
       reviewBody: '## Summary\nCheck the retry path.',
       reviewPostedAt: '2026-04-21T08:00:00.000Z',
       critical: true,
+      maxRemediationRounds: 2,
     });
     const claimed = claimNextFollowUpJob({ rootDir, claimedAt: '2026-04-21T10:00:00.000Z' });
     const promptPath = path.join(rootDir, 'data', 'follow-up-jobs', 'workspaces', claimed.job.jobId, '.adversarial-follow-up', 'prompt.md');
@@ -91,16 +99,22 @@ for (const failureClass of [null, 'branch_push_unverified', 'exited_without_deli
     const unreadable = await reconcileFollowUpJob(args);
     assert.equal(unreadable.reconciled, false);
     assert.equal(unreadable.reason, 'hq-dispatch-status-unavailable');
-    statusPayload = { status: 'failed', failureClass, failureDetail: 'Fixture terminal outcome.' };
+    statusPayload = { status: 'failed', failureClass, prUpdateOutcome, failureDetail: 'Fixture terminal outcome.' };
     const result = await reconcileFollowUpJob(args);
     assert.equal(result.reconciled, true);
     assert.equal(result.outcome, 'failed');
-    if (failureClass) assert.equal(result.reason, failureClass);
+    assert.equal(result.reason, expectedReason);
     assert.equal(result.job.status, 'failed');
-    assert.equal(result.job.failure.code, failureClass || 'hq-dispatch-failed');
+    assert.equal(result.job.failure.code, 'hq-dispatch-failed');
     assert.match(result.job.failure.message, /fixture terminal outcome/i);
     assert.equal(result.job.remediationWorker.hqLaunch.terminal, true);
     assert.equal(result.job.remediationWorker.hqLaunch.failureClass, failureClass || undefined);
+    assert.equal(isEndedRemediationRound(result.job), true);
+    assert.equal(remediationBudgetHandoffAllowed(result.job), false);
+    const { remediationPlan } = result.job;
+    const exhausted = { ...result.job, remediationPlan: { ...remediationPlan, currentRound: remediationPlan.maxRounds } };
+    assert.equal(isEndedRemediationRound(exhausted), false);
+    assert.equal(remediationBudgetHandoffAllowed(exhausted), true);
     assert.equal(existsSync(spawned.jobPath), false);
     assert.equal(existsSync(result.jobPath), true);
   });

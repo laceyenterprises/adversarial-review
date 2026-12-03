@@ -70,13 +70,13 @@ export async function settleMissingRemediationArtifact({
       || (dispatch?.failureClass === 'no_work_done' && dispatch?.prUpdateOutcome?.status === 'no-progress'));
   const failureCode = (schemaFailure ? CODEX_RESERVED_TOOL_SCHEMA : transientCode)
     || (worker?.dispatchMode === 'hq' && !hqDispatchSucceeded
-      ? terminalWithoutDelivery ? dispatch.failureClass : 'hq-dispatch-failed'
+      ? 'hq-dispatch-failed'
       : finalMessage.exists ? 'artifact-empty-completion' : 'artifact-missing-completion');
   const failureMessage = schemaFailure
     ? 'Codex rejected the direct remediation tool schema (HTTP 400 invalid_request_error, tools, reserved web.run).'
     : transientCode
     ? `${transientCause}; exhausted transient retry budget (${nextRetry - 1}/${maxRetries}).`
-    : failureCode === 'hq-dispatch-failed' || terminalWithoutDelivery
+    : failureCode === 'hq-dispatch-failed'
       ? dispatchFailureDetail || `HQ remediation dispatch ended with status ${liveness?.dispatchStatus?.status || 'unknown'} before writing a usable remediation reply.`
       : finalMessage.exists
         ? 'Remediation worker exited without a non-empty final message artifact.'
@@ -105,8 +105,9 @@ export async function settleMissingRemediationArtifact({
   });
   return {
     action: 'failed',
-    reason: schemaFailure || transientCode || terminalWithoutDelivery ? failureCode
-      : finalMessage.exists ? 'empty-final-message-artifact' : 'missing-final-message-artifact',
+    reason: schemaFailure || transientCode ? failureCode
+      : terminalWithoutDelivery ? dispatch.failureClass
+        : finalMessage.exists ? 'empty-final-message-artifact' : 'missing-final-message-artifact',
     job: failed.job, jobPath: failed.jobPath,
   };
 }

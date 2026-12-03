@@ -33,8 +33,9 @@ test('fresh admission state bypasses discovery and falls back when the adapter o
   const current = await adapter.fetchState(ref, { fresh: true });
   assert.equal(current.headSha, moved.head.sha);
   assert.equal(current.changedFiles, 0);
-  assert.equal(detailReads, 1);
-  assert.deepEqual(adapterCalls, ['open-pull-requests', 'pr-state']);
+  assert.equal((await adapter.fetchState({ subjectExternalId: ref.subjectExternalId }, { fresh: true })).changedFiles, 0);
+  assert.equal(detailReads, 2);
+  assert.deepEqual(adapterCalls, ['open-pull-requests', 'pr-state', 'pr-state']);
 });
 
 for (const [name, unsafe] of [
@@ -57,6 +58,7 @@ for (const [name, unsafe] of [
         return { stdout: JSON.stringify(apply ? { ...open, ...unsafe } : open) };
       } });
     assert.equal(result.closed, false);
+    if (unsafe.draft === true) assert.equal(result.draft, true);
     assert.equal(reads, phase === 'initial' ? 1 : 2);
   });
 }
@@ -85,7 +87,7 @@ test('an empty compare cannot close a PR whose head or base moves', async () => 
         return { stdout: JSON.stringify(++reads === 1 ? open : { ...open, [ref]: { sha: 'c'.repeat(40) } }) };
       } });
     assert.equal(result.closed, false);
-    assert.equal(result.reason, ref === 'head' ? 'head-changed' : 'empty-diff-unverified');
+    assert.equal(result.reason, ref === 'head' ? 'head-changed' : 'unverified');
     assert.equal(reads, 2);
   }
 });

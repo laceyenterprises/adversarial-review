@@ -4157,7 +4157,8 @@ for (const [scenario, draft, hold, liveDraft = false, liveHold = null] of [
       const { existsSync } = await import('node:fs');
       assert.equal(existsSync(${JSON.stringify(closedPath)}), false);
       assert.ok(existsSync(${JSON.stringify(probePath)}), 'eligible snapshot reaches the live recheck');
-      assert.ok(claims.some(claim => claim.prNumber === 101), 'deferring empty closure does not break review dispatch');
+      assert.equal(claims.some(claim => claim.prNumber === 101), ${!liveDraft},
+        'a live draft defers review; a merge hold permits review without closure');
     ` : `
       const { existsSync, readFileSync } = await import('node:fs');
       assert.ok(existsSync(${JSON.stringify(closedPath)}));

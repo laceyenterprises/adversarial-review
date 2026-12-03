@@ -1402,6 +1402,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           headSha: subject.headSha, execFileImpl: execFileAsync,
           withApiTelemetry });
         if (emptyClose.closed || emptyClose.terminal) return 'terminal';
+        if (emptyClose.draft) return ['draft', 'pr-author'];
         let nonempty = emptyClose.nonempty;
         if (emptyClose.initialMetadataFailed && readCurrentSubject) {
           // The optional CLI probe can fail on an ordinary nonempty PR. Read

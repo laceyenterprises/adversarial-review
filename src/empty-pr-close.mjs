@@ -41,19 +41,21 @@ export async function closeEmptyPullRequest({ repo, prNumber, headSha,
     if (pr.head.sha !== headSha) return { closed: false, reason: 'head-changed' };
     if (!Number.isInteger(pr.changed_files) || pr.changed_files < 0) throw new Error('initial PR metadata missing valid changed-file count');
     initialMetadataFailed = false;
+    if (pr.draft === true) return { closed: false, draft: true };
     if (pr.changed_files > 0) return { closed: false, nonempty: true };
-    if (pr.draft === true || isOperatorHeld(pr.labels)) return { closed: false };
+    if (isOperatorHeld(pr.labels)) return { closed: false };
     if (pr.draft !== false || !Array.isArray(pr.labels)
-      || !/^[a-f0-9]{40}$/.test(pr.base?.sha || '')) return { closed: false, reason: 'empty-diff-unverified' };
+      || !/^[a-f0-9]{40}$/.test(pr.base?.sha || '')) return { closed: false, reason: 'unverified' };
     const diff = await api(`repos/${repo}/compare/${pr.base.sha}...${headSha}`, 'base/head compare');
-    if (!Array.isArray(diff?.files) || diff.files.length !== 0) return { closed: false, reason: 'empty-diff-unverified' };
+    if (!Array.isArray(diff?.files) || diff.files.length !== 0) return { closed: false, reason: 'unverified' };
     const fresh = await api(path, 'final PR metadata');
     if (fresh?.state === 'closed') return { closed: false, terminal: true };
     if (fresh?.head?.sha && fresh.head.sha !== headSha) return { closed: false, reason: 'head-changed' };
     if (fresh?.state !== 'open' || fresh.head?.sha !== headSha
-      || fresh.base?.sha !== pr.base.sha || fresh.changed_files !== 0) return { closed: false, reason: 'empty-diff-unverified' };
-    if (fresh.draft === true || isOperatorHeld(fresh.labels)) return { closed: false };
-    if (fresh.draft !== false || !Array.isArray(fresh.labels)) return { closed: false, reason: 'empty-diff-unverified' };
+      || fresh.base?.sha !== pr.base.sha || fresh.changed_files !== 0) return { closed: false, reason: 'unverified' };
+    if (fresh.draft === true) return { closed: false, draft: true };
+    if (isOperatorHeld(fresh.labels)) return { closed: false };
+    if (fresh.draft !== false || !Array.isArray(fresh.labels)) return { closed: false, reason: 'unverified' };
     // Closing first means a retry after transport failure cannot duplicate the comment.
     await call(['pr', 'close', String(prNumber), '--repo', repo]);
     closed = true;

@@ -330,8 +330,9 @@ function createGitHubPRSubjectAdapter({
         }
         const terminal = ['closed', 'merged'].includes(snapshot.state);
         const hasCount = Number.isInteger(snapshot.changedFiles) && snapshot.changedFiles >= 0;
+        const moved = ref.revisionRef && snapshot.headSha !== ref.revisionRef;
         const openWithEvidence = snapshot.state === 'open' && snapshot.headSha
-          && (snapshot.headSha !== ref.revisionRef || hasCount);
+          && (moved || hasCount);
         if (snapshot.subjectExternalId === ref.subjectExternalId && (terminal || openWithEvidence)) return snapshot;
       }
     } catch (error) {

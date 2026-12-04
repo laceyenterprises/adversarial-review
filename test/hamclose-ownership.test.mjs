@@ -5,7 +5,6 @@ import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { collect } from './helpers/hamclose-history.mjs';
 import { decideClosureOwner } from './helpers/closure-owner-fixture.mjs';
 import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { hammerAttestationChain, fetchHammerHeadRange } from '../src/ama/hammer-head-validation.mjs';
@@ -251,7 +250,7 @@ for (const immediateFirst of [false, true]) test(`immediate pages and bounded wa
   const pages = [];
   const common = { rootDir, repo: 'fixture/repo', prNumber: 1, headSha: reviewed,
     env: { AMA_CLOSURE_WAIT_BOUND_MS: '100' }, pageImpl: async text => pages.push(text) };
-  const immediate = () => observeClosureWait({ ...common, reason: 'primary-change-reverted', immediate: true, now: 0 });
+  const immediate = () => observeClosureWait({ ...common, reason: 'duplicate-family-unresolved', waitClass: 'closer-hard-stop', immediate: true, now: 0 });
   const bounded = async () => {
     assert.equal((await observeClosureWait({ ...common, reason: 'lease-contended', now: 0 })).exhausted, false);
     await observeClosureWait({ ...common, reason: 'lease-contended', now: 100 });

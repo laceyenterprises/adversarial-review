@@ -167,7 +167,6 @@ const invalid = [
   ['missing publication receipt', h => { h.publication.sourceRef = ''; }],
   ['wrong live head', (_h, e) => { e.subject.head = 'c'.repeat(40); }],
   ['wrong base', (_h, e) => { e.subject.lane.base = 'other'; }],
-  ['primary change unverified', (_h, e) => { e.primaryChange.ok = false; }],
   ['validation unverified', (_h, e) => { e.localValidation.ok = false; }],
 ];
 for (const [name, mutate] of invalid) test(`reject ${name} without entry, receipt or event`, async t => {

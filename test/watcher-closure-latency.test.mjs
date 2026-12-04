@@ -323,7 +323,8 @@ test('closure health and queue telemetry keep one launch sample per completed ro
   assert.equal(remediationCloserLaunches[0].remediation_complete_to_closer_launch_seconds, 90);
 });
 
-test('same-tick primary-change readers isolate in-flight deadlines and share completed immutable evidence', async () => {
+
+test('same-tick history readers isolate in-flight deadlines and share completed immutable evidence', async () => {
   const reads = new Map();
   const exec = async ({ args }) => {
     const path = args[1];
@@ -685,9 +686,8 @@ test('synthetic posted-review pass pins GitHub and database read counts per step
     assert.equal(migrationChecks[name], probesPerMigration, `${name} per-schema probe count`);
   }
   const startupReads = probesPerMigration * (migrationFiles.length + schemaProbes.length);
-  // The remaining 48 reads are 16 per PR, including the reversal receipt
-  // lookup and its legacy-table probe; migration startup reads are excluded.
-  assert.equal(closure.database.count - startupReads, 48, 'steady-state closure database reads');
+  // Exclude migration startup reads from the per-PR read budget.
+  assert.equal(closure.database.count - startupReads, 42, 'steady-state closure database reads');
   assert.equal(profile.steps['handler-overhead'].subprocesses.gh, undefined);
   assert.ok(profile.outcomes.every(result => result.handled && !result.terminal));
 });

@@ -14,7 +14,7 @@ import { reviewerTimeoutBudget, REVIEWER_TIMEOUT_REPEATED_REASON } from './revie
 import { createReviewerQuotaBlockLogger } from './reviewer-quota-block-log.mjs';
 import { meteredExecFile } from './metered-gh.mjs';
 import {
-  pendingExplicitReviewIntent, reconcileExplicitReviewIntents, explicitReviewRefusalBody, primaryReversalReviewContext,
+  pendingExplicitReviewIntent, pendingPrimaryReversalReviewIntent, reconcileExplicitReviewIntents, explicitReviewRefusalBody, primaryReversalReviewContext,
   settleExplicitReviewIntent, consumeExplicitReviewIntent, refuseFailedExplicitReviewDispatch,
   requeueUnstartedExplicitReviewDispatch, priorityReviewIntent, handoffAutomaticReview, isRemediationReviewIntent,
 } from './explicit-review-intent.mjs';
@@ -1397,6 +1397,8 @@ async function runReviewSubjectPhases(entry, ctx) {
       const nonemptyHead = db.prepare('SELECT head FROM nonempty_pr_heads WHERE repo=? AND pr_number=?').get(repoPath, prNumber)?.head;
       if (effectiveDomainId === CODE_PR_DOMAIN_ID && !isOperatorHeld(prLabelNames)
         && subject.isDraft !== true && subject.draft !== true
+        && !pendingPrimaryReversalReviewIntent(db, { repo: repoPath, prNumber, headSha: subject.headSha })
+        && (!existing?.reviewer_head_sha || existing.reviewer_head_sha === subject.headSha)
         && (subject.changedFiles === 0 || subject.changed_files === 0 || nonemptyHead !== subject.headSha)) {
         const emptyClose = await closeEmptyPullRequest({ repo: repoPath, prNumber,
           headSha: subject.headSha, execFileImpl: execFileAsync,
@@ -3373,7 +3375,9 @@ async function runReviewSubjectPhases(entry, ctx) {
 
       // HAMATTEST-02: the bounded exact-head recovery request must reach an
       // actor even when earlier heads exhausted the ordinary review budget.
-      const handoffReviewAdmission = Boolean(primaryReversalReviewContext(explicitIntentForHead(), subject.headSha))
+      const handoffReviewAdmission = Boolean(primaryReversalReviewContext(pendingPrimaryReversalReviewIntent(db, {
+        repo: repoPath, prNumber, headSha: subject.headSha,
+      }), subject.headSha))
         || isExhaustedHeadVerdictRequested(current, subject.headSha)
         || isOrphanHeadReviewRequested(current, subject.headSha)
         || hammerHandoffReviewBypass({ db, rootDir: ROOT,
@@ -4419,19 +4423,11 @@ async function runReviewSubjectPhases(entry, ctx) {
               return { dispatched: false, reason: 'hcp-precheck-not-ready' };
             }
 
-            // Standing policy: the hammer ALWAYS closes on exhaustion and must
-            // NEVER trigger a re-review. Two gates before spawning a reviewer on
-            // a re-review pass:
+            // A published hammer head needs its own review. Reviewer admission
+            // still follows publication custody and the review budgets:
             //
-            // (1) Terminal closer head — when the current PR head is a terminal
-            //     closer commit (Closed-By: hammer / closer identity), the
-            //     hammer's remediation IS terminal; do NOT re-review it.
-            //     Re-reviewing resets the remediation round counter, so
-            //     reviewState.reviewCycleExhausted never trips and the terminal
-            //     close (ham_terminal_remediation_validated, dispatch-closer.mjs)
-            //     never fires — the runaway remediate->review->remediate loop.
-            //     Skip the spawn (no attempt budget consumed); the tick falls
-            //     through to the merge/close path.
+            // (1) A live closer can suppress competing review while it owns
+            //     publication. The exact-head handoff releases that custody.
             //
             // (2) Hard review ceiling — independently, never land more than
             //     (round budget + 1) reviews for one PR, so the adversarial
@@ -4440,9 +4436,20 @@ async function runReviewSubjectPhases(entry, ctx) {
             // (3) Hard attempt ceiling — failed/running attempts are not
             //     reviews and must not spend (2), but they still need their own
             //     larger fuse so a broken reviewer path cannot retry forever.
-            const reversalReview = primaryReversalReviewContext(forcedReviewIntent, reviewerHeadSha);
+            const priorHead = readDeliveredHead();
+            const recordedReversal = primaryReversalReviewContext(pendingPrimaryReversalReviewIntent(db, {
+              repo: repoPath, prNumber, headSha: reviewerHeadSha,
+            }), reviewerHeadSha);
+            let reversalReview = recordedReversal || (priorHead && priorHead !== reviewerHeadSha
+              ? { headSha: reviewerHeadSha, reviewedHead: priorHead, unavailable: true } : null);
+            if (reversalReview?.reviewedHead) {
+              const prior = db.prepare(`SELECT body_md FROM reviewer_passes WHERE repo = ? AND pr_number = ?
+                AND head_sha = ? AND status = 'completed' AND gh_comment_id IS NOT NULL
+                ORDER BY attempt_number DESC LIMIT 1`).get(repoPath, prNumber, reversalReview.reviewedHead);
+              if (prior?.body_md) reversalReview = { ...reversalReview, previousReview: prior.body_md.slice(0, 12000) };
+            }
             let skipReviewerSpawnReason = null;
-            if (forcedReviewIntent && !reversalReview) {
+            if (forcedReviewIntent && !recordedReversal) {
               const budget = resolveFirstPassReviewBudgetSuppression({
                 rootDir: ROOT, domainId, repoPath, prNumber, linearTicketId,
                 reviewRow: existing, currentHeadSha: reviewerHeadSha, labelNames: prLabelNames, db,
@@ -4460,7 +4467,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                 prNumber, headSha: reviewerHeadSha, row: current }));
               const closerHead = await readPreflight('closer');
               if (closerHead?.suppressed && !explicitOperatorReviewRetrigger && !orphanHeadReview && !handoffReviewBypass
-                && !(reversalReview && !['closer-publication-in-progress', 'closer-publication-unconfirmed'].includes(closerHead.reason))) {
+                && !(recordedReversal && !['closer-publication-in-progress', 'closer-publication-unconfirmed'].includes(closerHead.reason))) {
                 console.log(
                   `[watcher] Skipping re-review for ${repoPath}#${prNumber}: head ` +
                   `${String(reviewerHeadSha || '').slice(0, 12)} is a terminal closer commit ` +
@@ -4482,7 +4489,7 @@ async function runReviewSubjectPhases(entry, ctx) {
               // from the reviewed head, checked against local git above) may
               // pass both fuses once, exactly like an operator retrigger.
               const fleetSelfRepairTrailerOnlyBypass = !forcedReviewIntent && fleetSelfRepairRereview.honored;
-              const reviewCeilingBypassDetail = reversalReview ? 'the bounded reversal review owns this head' : explicitOperatorReviewRetrigger
+              const reviewCeilingBypassDetail = recordedReversal ? 'the bounded reversal review owns this head' : explicitOperatorReviewRetrigger
                 ? 'rereview_reason is an operator retrigger marker'
                 : 'rereview_reason is a verified FSR-06B trailer-only re-review request';
               // REVIEW-DEDUP: both fuses apply to the current proposed head.
@@ -4501,7 +4508,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                 !skipReviewerSpawnReason &&
                 priorReviewCount >= hardReviewCeiling &&
                 (forcedReviewIntent || !explicitOperatorReviewRetrigger) &&
-                !fleetSelfRepairTrailerOnlyBypass && !handoffReviewBypass && !reversalReview
+                !fleetSelfRepairTrailerOnlyBypass && !handoffReviewBypass && !recordedReversal
               ) {
                 console.log(
                   `[watcher] Skipping re-review for ${repoPath}#${prNumber}: hard review ` +
@@ -4529,7 +4536,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                 !skipReviewerSpawnReason
                 && priorReviewAttemptCount >= hardReviewAttemptCeiling
                 && (forcedReviewIntent || !explicitOperatorReviewRetrigger)
-                && !fleetSelfRepairTrailerOnlyBypass && !reversalReview && (!handoffReviewBypass || isExhaustedHeadVerdictRequested(current, reviewerHeadSha))
+                && !fleetSelfRepairTrailerOnlyBypass && (!handoffReviewBypass || isExhaustedHeadVerdictRequested(current, reviewerHeadSha))
               ) {
                 console.log(
                   `[watcher] Skipping re-review for ${repoPath}#${prNumber}: hard review ` +
@@ -4610,7 +4617,7 @@ async function runReviewSubjectPhases(entry, ctx) {
               // Share the refreshed account with both fallback selection stages.
               afhGrounding = { ...afhGrounding, codexAccountSelection: refreshCodexAccount() };
               const spawnReviewerArgs = {
-                verdictOnly: !reversalReview && isExhaustedHeadVerdictRequested(current, reviewerHeadSha),
+                verdictOnly: !recordedReversal && isExhaustedHeadVerdictRequested(current, reviewerHeadSha),
                 ...(reversalReview ? { primaryReversalReview: reversalReview } : {}),
                 ...reviewerArmExecution(route),
                 ...(route.reviewerArmDefaultRoute ? { reviewerArmDefaultRoute: route.reviewerArmDefaultRoute } : {}),

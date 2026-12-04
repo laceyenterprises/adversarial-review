@@ -22,7 +22,6 @@ import Database from 'better-sqlite3';
 import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
 
 import { writeAmaAuditEntry } from '../src/ama/audit.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { _resetHammerRetryCapAlertDebounceForTests, HAM_TERMINAL_REMEDIATION_AUDIT_MARKER, maybeDispatchAmaCloser } from "../src/ama/dispatch-closer.mjs";
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
 import { readHammerRetryCapLedger } from '../src/ama/hammer-retry-cap.mjs';
@@ -350,7 +349,7 @@ function closerDeps({ nextLaunch = LRQ_FIRST, comments = [], alerts = [], prompt
     launches,
     alerts,
     prompts,
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
+
     execFileImpl: async (_cmd, args) => {
       if (args[0] === 'dispatch' && args[1] === 'status') {
         statusProbes.push(args[2]);
@@ -442,13 +441,13 @@ function hamCertification({ findings, remediated }) {
       ticket: 'HAM',
       // The hammer's commit sits on the last remediation push, not on the
       // reviewed head; the exact-head audit and verified range bind its authority.
-      commit: { sha: HAM_HEAD, primaryChange: primaryChangeFixture(HAM_HEAD), parentSha: REMEDIATED_HEAD, trailers },
+      commit: { sha: HAM_HEAD, parentSha: REMEDIATED_HEAD, trailers },
       auditComment: { body: auditBody, docCurrency: { status: 'not_applicable', changedFiles: ['src/lease.mjs'] }, findings },
     },
     hamTerminalRemediationGroundTruth: {
       commit: {
         sha: HAM_HEAD,
-        primaryChange: primaryChangeFixture(HAM_HEAD),
+
         parentSha: REMEDIATED_HEAD,
         author: 'hammer-worker',
         committer: 'hammer-worker',
@@ -467,7 +466,7 @@ function capReviewStateAndPr() {
   return { reviewState, prMetadata, cfg };
 }
 
-test('the hammer merges its adjudicated head when it fixes one finding and withdraws the other as false', () => {
+test('a repair and a withdrawal still require review of the hammer head', () => {
   const { reviewState, prMetadata, cfg } = capReviewStateAndPr();
   const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, {
     env: {},
@@ -480,15 +479,15 @@ test('the hammer merges its adjudicated head when it fixes one finding and withd
       remediated: '2 addressed (2 blocking, 0 non-blocking)',
     }),
   });
-  assert.equal(result.eligible, true, JSON.stringify(result.reasons));
+  assert.equal(result.eligible, false);
   assert.equal(result.trace.hamTerminalRemediation.checks.exactValidation, true);
-  assert.deepEqual(result.reasons, []);
-  assert.equal(result.trace.headMatch.current, HAM_HEAD, 'the merge predicate binds the hammer head, with no new review');
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
+  assert.equal(result.trace.headMatch.current, HAM_HEAD);
   assert.equal(result.trace.finalHammer.active, true);
   assert.deepEqual(result.trace.blockLabels, [], 'reviewer-cycle-cap-reached is not a merge hard stop');
 });
 
-test('the hammer merges its adjudicated head when it judges every remaining finding false', () => {
+test('withdrawing every prior finding still requires review of the hammer head', () => {
   const { reviewState, prMetadata, cfg } = capReviewStateAndPr();
   const result = isEligibleForAmaClosure({ ...reviewState, blockingFindingCount: 1 }, prMetadata, cfg, {
     env: {},
@@ -498,7 +497,8 @@ test('the hammer merges its adjudicated head when it judges every remaining find
       remediated: '1 addressed (1 blocking, 0 non-blocking)',
     }),
   });
-  assert.equal(result.eligible, true, JSON.stringify(result.reasons));
+  assert.equal(result.eligible, false);
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.hamTerminalRemediation.checks.exactValidation, true);
   assert.equal(result.trace.headMatch.current, HAM_HEAD);
 });
@@ -770,38 +770,6 @@ test('dispatched, in-flight and waiting outcomes are not operator pages', () => 
     assert.equal(reviewCycleCapHammerFinalOutcome(result), null, JSON.stringify(result));
   }
 });
-
-for (const predicate of ['primary-change-unknown', 'primary-change-read-failed']) {
-  test(`CAPROUTE-01: capped hammer's ${predicate} hold re-probes and resumes after collector repair`, async (t) => {
-    const rootDir = tempRoot(t, 'caproute-cap-evidence-');
-    await seedFinishedCapHammer(rootDir);
-    writeAmaAuditEntry({ hqRoot: join(rootDir, 'hq-root'), repo: REPO, prNumber: PR_NUMBER,
-      headSha: REMEDIATED_HEAD,
-      attempt: { outcome: 'failed-without-merge', reason: predicate } });
-    let probes = 0;
-    const firstObservedAt = '2026-10-10T05:05:00Z';
-    for (const repaired of [false, false, true]) {
-      const dispatchedAt = repaired ? '2026-10-10T05:10:00Z' : firstObservedAt;
-      const deps = closerDeps({ workerStatus: 'failed', nextLaunch: LRQ_SECOND });
-      deps.fetchPrimaryChangeImpl = async ({ headSha }) => {
-        probes++;
-        return repaired ? primaryChangeFixture(headSha) : { headSha, hasHammerCommits: null };
-      };
-      const result = await maybeDispatchAmaCloser({
-        ...closerArgs(rootDir, { dispatchedAt }), ...deps,
-      });
-      assert.equal(result.dispatched, repaired, JSON.stringify(result));
-      assert.equal(deps.launches.length, repaired ? 1 : 0);
-      if (!repaired) assert.equal(result.reason, predicate === 'primary-change-unknown'
-        ? 'hammer-stop-awaiting-input-change' : 'hammer-stop-transient-backoff');
-      const hold = JSON.parse(readFileSync(join(rootDir, 'data', 'follow-up-jobs',
-        'hammer-stop-hold', 'laceyenterprises-agent-os-pr-7956.json'), 'utf8')).heads[REMEDIATED_HEAD];
-      assert.equal(hold.firstObservedAt, firstObservedAt);
-      if (repaired) assert.equal(hold.releasedAt, dispatchedAt);
-    }
-    assert.equal(probes, 3, 'one read-only probe per pass');
-  });
-}
 
 test('CAPROUTE-01: a final no-merge on an older head does not end ownership of a new head', async (t) => {
   const rootDir = tempRoot(t, 'caproute-new-head-');

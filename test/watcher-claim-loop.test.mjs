@@ -5626,7 +5626,7 @@ test('OSG arm admission fallback preserves watcher claim identity through settle
 
 
 for (const [status, reason] of [['pending', 'hammer-validated-head'], ['posted', 'closer-commit-trailer']]) {
-  test(`HAMVALIDORPHAN-01 ${status} hammer head reaches closure in the same poll`, () => {
+  test(`HAMVALIDORPHAN-01 ${status} hammer head hands off to exact-head review`, () => {
     const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-hammer-owner-'));
     try {
       const loaderPath = path.join(tmp, 'loader.mjs'), registerPath = path.join(tmp, 'register.mjs');
@@ -5670,8 +5670,9 @@ for (const [status, reason] of [['pending', 'hammer-validated-head'], ['posted',
               return { dispatched: true, launchRequestId: 'fixture-successor' };
             }, logger: { log() {}, warn() {} },
           });
-          assert.equal(result.dispatched, true, JSON.stringify(result));
-          return { outcome: 'ama-dispatched', amaClosureResult: result };
+          assert.equal(result.dispatched, false, JSON.stringify(result));
+          assert.equal(result.nextAction.reason, 'exact-head-review', JSON.stringify(result));
+          return { outcome: 'ama-pending', amaClosureResult: result };
         }`;
       let loader = buildLoaderSource().replace("export function buildAdversarialGateSnapshot() { return { settledReview: { verdict: '', remediationPending: false }, reviewedHeadSha: null, mergeableState: '', labels: [] }; }",
         "export function buildAdversarialGateSnapshot(_root, { reviewRow } = {}) { return globalThis.hammerFixtureArmed ? { reviewedHeadSha: reviewRow?.reviewer_head_sha, settledReview: { verdict: 'comment-only', remediationPending: false, blockingFindingState: 'known', blockingFindingCount: 0, nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 }, labels: [] } : { settledReview: { verdict: '', remediationPending: false }, reviewedHeadSha: null, mergeableState: '', labels: [] }; }")
@@ -5698,8 +5699,8 @@ for (const [status, reason] of [['pending', 'hammer-validated-head'], ['posted',
         await pollOnce(octokit, pollOptions);
         assert.equal(db.prepare('SELECT review_status FROM reviewed_prs WHERE pr_number=101').get().review_status, 'posted');
         assert.ok(globalThis.hammerHandoffs.length > 0);
-        assert.ok(globalThis.hammerWakes > 0, 'suppression wakes the hammer');
-        assert.equal(globalThis.hammerWakes, globalThis.hammerDispatches, 'each handoff invokes the existing closer');
+        assert.equal(globalThis.hammerWakes || 0, 0);
+        assert.equal(globalThis.hammerDispatches || 0, 0);
         assert.equal(globalThis.__watcherClaimLoopReviewerSpawns.length, 0);
         assert.ok(globalThis.hammerHandoffs.every(row => row.reviewer_head_sha === 'reviewed-fixture'));
       ` }));

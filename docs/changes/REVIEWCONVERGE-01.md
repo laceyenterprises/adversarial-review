@@ -4,11 +4,12 @@ Code PRs use the domain's non-blocking remediation setting. Advisory findings
 enter the existing batch and create no remediation round by default. The
 security domain explicitly requires remediation.
 
-Verified remediation and hammer pushes that change the patch request review of
-the immutable published head. Reviewers use a delta when both heads resolve to
+Verified remediation and hammer publications request review of the immutable
+published head. Reviewers use a delta when both heads resolve to
 the same merge base and the diff is available. The security domain and requests
-for a full review use the full PR diff. Verified equivalent hammer replays keep
-their closure custody and revalidate the produced head.
+for a full review use the full PR diff. Hammer branch updates also hand off to
+independent review. When the merge base moves, the reviewer uses the full PR
+diff to exclude intervening base changes.
 Reviewers use prior blocking findings to verify the repair and inspect the delta
 for regressions. They recheck prior advisories at the new head and report those
 that still apply with current citations. The final delivered review supplies

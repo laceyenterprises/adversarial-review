@@ -1,4 +1,3 @@
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
@@ -167,7 +166,7 @@ test('7987 replay: the hammer remediates finding 1 and its self-cert accepts the
     committer: { login: 'the-hammer-lacey[bot]' },
     author: { login: null },
     files: changedFiles.map((filename) => ({ filename })),
-  }), primaryChange: primaryChangeFixture(HAM_HEAD) };
+  }) };
   const audit = {
     author: 'the-hammer-lacey', createdAt: '2026-10-10T13:20:00Z', id: '3400000000',
     body: [
@@ -207,9 +206,10 @@ test('7987 replay: the hammer remediates finding 1 and its self-cert accepts the
   const ham = verdict.trace.hamTerminalRemediation;
   assert.equal(ham.ok, true, `expected self-certification; checks=${JSON.stringify(ham.checks)}`);
   assert.ok(ham.waived.includes('blocking-findings-present'));
-  for (const reason of ['blocking-findings-present', 'stale-review-head', 'verdict-not-settled-success']) {
+  for (const reason of ['blocking-findings-present', 'verdict-not-settled-success']) {
     assert.ok(!verdict.reasons.includes(reason), `${reason} must not stand; reasons=${JSON.stringify(verdict.reasons)}`);
   }
+  assert.ok(verdict.reasons.includes('stale-review-head'));
   // The old-head withdrawals do not carry forward. The independently checked
   // terminal remediation audit covers all three findings on HAM_HEAD instead.
   assert.equal(verdict.trace.verdict.hammerAdjudication.withdrawnCount, 0);
@@ -279,8 +279,6 @@ test('regression: ama-check requires durable admission after a withdrawal post',
         author: { login: 'gemini-reviewer-lacey' }, submittedAt: '2026-10-10T11:48:00Z', commit: { oid: REVIEWED_HEAD } }] }),
       '--protection', write('protection.json', '{ "branchProtectionUnavailable": true, "reason": "github_plan" }\n'),
       '--timeline', write('timeline.json', timeline),
-      '--primary-change', write('primary-change.json', { headSha: REVIEWED_HEAD, hasHammerCommits: false,
-        ciCost: { headSha: REVIEWED_HEAD, ok: true } }),
       '--reviewed-sha', REVIEWED_HEAD, '--reviewer', 'gemini', '--risk-class', 'low',
       '--repo', REPO, '--root-dir', tmp,
     ], { encoding: 'utf8', env: { ...process.env, AGENT_OS_CONFIG_PATH: write('global.yaml', [

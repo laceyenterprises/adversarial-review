@@ -6,7 +6,6 @@ import { openSync, closeSync } from 'node:fs';
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
 import { fetchMergeAgentCandidate } from '../src/follow-up-merge-agent.mjs';
 import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { attemptDaemonCleanMerge } from '../src/ama/daemon-merge.mjs';
 import test from 'node:test';
 import fs from 'node:fs';
@@ -460,7 +459,7 @@ function hammerDispatchDeps(overrides = {}) {
   return {
     execCalls,
     deliverAlertImpl: async () => {},
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
+
     execFileImpl: async (cmd, args) => {
         if (args[0] === "build-completions" && args[1] === "record-merge") return {stdout: JSON.stringify({status:"recorded",event_id:"synthetic-event"}),stderr:""};
       execCalls.push({ cmd, args });
@@ -671,7 +670,7 @@ function validHamTerminalRemediationOptions({
       range: { verified: true, reviewedHead, currentHead, baseSha: reviewedHead, commits: [currentHead] },
       commit: {
         sha: currentHead,
-        primaryChange: primaryChangeFixture(currentHead),
+
         parentSha: reviewedHead,
         author: 'hammer-worker',
         changedFiles: ['src/auth.js'],
@@ -1760,9 +1759,9 @@ test('same-head terminal HAM remediation passes canonical live gate shape to dae
   assert.equal(result.reason, 'current-head-hammer-terminal-remediation-merged');
   assert.deepEqual(observedLiveGate, {
     terminalReviewProof: { ok: true },
-    primaryChange: primaryChangeFixture(REVIEWED_HEAD),
-    requirePrimaryChange: true,
-    strictNonBlockingRemediation: false,
+
+    ciCost: { ok: false, headSha: REVIEWED_HEAD, error: 'stale PR head/base' },
+    strictNonBlockingRemediation: true,
     candidateHead: REVIEWED_HEAD,
     requiredChecks: [
       { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' },
@@ -3607,7 +3606,7 @@ function spawnThenDieDeps(overrides = {}) {
   const execCalls = [];
   return {
     execCalls,
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
+
     execFileImpl: async (cmd, args) => {
         if (args[0] === "build-completions" && args[1] === "record-merge") return {stdout: JSON.stringify({status:"recorded",event_id:"synthetic-event"}),stderr:""};
       execCalls.push({ cmd, args });
@@ -3979,7 +3978,7 @@ for (const parkKind of ['merge-lease-timeout', 'required-checks-pending', 'pr-me
   const leaseWaitExhausted = ['green-lease-wait', 'lane-busy'].includes(parkKind);
   const parkReason = parkKind === 'green-lease-wait' ? 'merge-lease-timeout' : parkKind;
   for (const pendingCi of [false, true]) {
-    test(`certified lease park waits for UNKNOWN then resumes daemon merge: ${parkKind}, pending CI=${pendingCi}`, async (t) => {
+    test(`a historical park cannot merge without independent review: ${parkKind}, pending CI=${pendingCi}`, async (t) => {
       const rootDir = mkdtempSync(join(tmpdir(), 'leasepark-closer-'));
       t.after(() => rmSync(rootDir, { recursive: true, force: true }));
       const first = await maybeDispatchAmaCloser({ ...hammerDispatchArgs(rootDir), ...hammerDispatchDeps() });
@@ -4002,40 +4001,24 @@ for (const parkKind of ['merge-lease-timeout', 'required-checks-pending', 'pr-me
             if (args[0] === 'dispatch' && args[1] === 'status') return { stdout: JSON.stringify({ status: 'failed' }), stderr: '' };
             return { stdout: '{}', stderr: '' };
           },
-          attemptDaemonCleanMergeImpl: async ({ validatedHead, liveGate }) => {
-            assert.equal(validatedHead, ADVANCED_HEAD);
-            assert.equal(liveGate.requirePrimaryChange, true);
+          attemptDaemonCleanMergeImpl: async () => {
             merges++;
-            return { disposition: 'merged', reason: 'merged', mergeCommitSha: MERGE_COMMIT };
+            return { disposition: 'not-taken', reason: 'stale-review-head' };
           },
         }),
       });
       const backoff = await run('2026-07-06T12:02:00Z', ADVANCED_HEAD, 'UNKNOWN');
-      assert.equal(backoff.reason, (leaseWaitExhausted && parkKind !== 'lane-busy') || parkKind === 'pr-mergeability-unknown'
-        ? (pendingCi ? 'checks-pending' : 'mergeability-unknown')
-        : 'hammer-deferral-backoff');
+      assert.equal(backoff.dispatched, false);
       assert.equal(backoff.recoveryWait, true);
-      assert.notEqual(backoff.needsOperator, true);
       const waiting = await run('2026-07-06T12:05:00Z', ADVANCED_HEAD, 'UNKNOWN');
-      assert.equal(waiting.reason, pendingCi ? 'checks-pending' : 'mergeability-unknown');
+      assert.equal(waiting.dispatched, false);
       assert.notEqual(waiting.needsOperator, true);
-      assert.equal(waiting.recoveryWait, true);
       assert.equal(merges, 0);
-      const moved = await run('2026-07-06T12:06:00Z', 'f'.repeat(40));
-      assert.notEqual(moved.reason, 'current-head-hammer-terminal-remediation-merged');
-      assert.equal(merges, 0);
-      const resumed = await run('2026-07-06T12:07:00Z');
-      if (parkKind === 'pr-mergeability-unknown') {
-        // Registered infrastructure reads return to the shared daemon route;
-        // contention parks retain this dispatcher's inline resume path.
-        assert.equal(resumed.reason, 'carried-clean-head');
-        assert.equal(resumed.nextActionShared.decision.action, 'daemon-merge');
-        assert.equal(resumed.nextActionShared.decision.actor, 'daemon');
-        assert.equal(merges, 0);
-      } else {
-        assert.equal(resumed.reason, 'current-head-hammer-terminal-remediation-merged');
-        assert.equal(merges, 1);
+      for (const head of ['f'.repeat(40), ADVANCED_HEAD]) {
+        const result = await run('2026-07-06T12:07:00Z', head);
+        assert.notEqual(result.merged, true);
       }
+      assert.equal(merges, 0);
     });
   }
 }
@@ -4068,6 +4051,16 @@ for (const budget of ['available', 'series exhausted', 'lifetime exhausted']) {
   });
 }
 
+async function publishedHeadDecision(observedAt, checks = 'PENDING') {
+  const { resolveClosureNextAction } = await import('../src/ama/closure-next-action.mjs');
+  return resolveClosureNextAction({ input: { currentHead: ADVANCED_HEAD, checks, roundsLeft: false, lease: null,
+    hammerHead: { headSha: ADVANCED_HEAD, reason: 'hammer-validated-head' },
+    reviewState: { headSha: REVIEWED_HEAD, verdict: 'comment-only', blockingFindingCount: 0, blockingFindingState: 'known',
+      nonBlockingFindingCount: 0, nonBlockingFindingState: 'known' } },
+  subjectKey: `${REPO}#${PR_NUMBER}`, candidate: { headSha: ADVANCED_HEAD, prState: 'OPEN', mergeable: 'MERGEABLE' },
+  autonomousMergeExecutionEnabled: true, observedAt });
+}
+
 for (const scenario of ['risk class changes', 'pending CI turns red', 'pending CI turns red with UNKNOWN', 'pending CI turns label-only', 'pending CI becomes conflicting', 'stale park timestamp', 'stale park pending CI', 'stale park active repair', 'pending CI remains pending', 'corrupt audit', 'missing head']) {
   test(`certified park preserves eligibility gates: ${scenario}`, async t => {
     const rootDir = mkdtempSync(join(tmpdir(), 'leasepark-policy-'));
@@ -4084,7 +4077,8 @@ for (const scenario of ['risk class changes', 'pending CI turns red', 'pending C
     }
     let merges = 0;
     const calls = [];
-    const run = (dispatchedAt, mergeableOverride) => maybeDispatchAmaCloser({
+    const run = (dispatchedAt, mergeableOverride, sharedNextAction) => maybeDispatchAmaCloser({
+      sharedNextAction,
       ...hammerDispatchArgs(rootDir, {
         reviewState: { reviewCycleExhausted: scenario !== 'risk class changes', ...(scenario === 'risk class changes' ? { riskClass: 'critical' } : {}) },
         dispatchContext: { baseBranch: 'main', dispatchedAt, targetRemediationSha: ADVANCED_HEAD },
@@ -4134,8 +4128,10 @@ for (const scenario of ['risk class changes', 'pending CI turns red', 'pending C
       assert.notEqual(result.reason, 'current-head-ham-terminal-remediation-needs-operator');
     } else if (scenario === 'pending CI remains pending') {
       assert.equal(result.reason, 'hammer-deferral-backoff');
-      result = await run('2026-07-06T12:08:00Z');
+      const shared = await publishedHeadDecision('2026-07-06T12:08:00Z');
+      result = await run('2026-07-06T12:08:00Z', undefined, shared);
       assert.equal(result.reason, 'checks-pending');
+      assert.equal(result.dispatched, false);
       assert.equal(merges, 0);
     } else if (scenario === 'corrupt audit') {
       assert.equal(result.reason, 'park-audit-unreadable');
@@ -4205,7 +4201,11 @@ for (const scenario of ['missing ledger', 'corrupt ledger', 'wrong job key', 'mi
     writeAmaAuditEntry({ hqRoot: join(rootDir, 'hq-root'), ...identity, headSha: ADVANCED_HEAD,
       attempt: { outcome: 'deferred', reason: 'required-checks-pending' }, now: '2026-07-06T12:01:00Z' });
     for (const conclusion of ['PENDING', 'SUCCESS']) {
+      const requiresIndependentReview = ['missing ledger', 'wrong job key'].includes(scenario);
+      const sharedNextAction = requiresIndependentReview
+        ? await publishedHeadDecision('2026-07-06T12:05:00Z', conclusion) : null;
       const result = await maybeDispatchAmaCloser({
+        sharedNextAction,
         ...hammerDispatchArgs(rootDir, { reviewState: { reviewCycleExhausted: true },
           dispatchContext: { baseBranch: 'main', dispatchedAt: '2026-07-06T12:05:00Z', targetRemediationSha: ADVANCED_HEAD },
           prMetadata: { headSha: ADVANCED_HEAD,
@@ -4223,9 +4223,9 @@ for (const scenario of ['missing ledger', 'corrupt ledger', 'wrong job key', 'mi
       } else if (scenario === 'corrupt ledger') {
         assert.equal(result.reason, 'hammer-deferral-backoff');
         assert.notEqual(result.needsOperator, true);
-      } else if (conclusion === 'PENDING' && !['missing dispatch record', 'missing launch id'].includes(scenario)) {
+      } else if (requiresIndependentReview) {
         assert.notEqual(result.needsOperator, true, JSON.stringify(result));
-        assert.equal(result.reason, 'checks-pending');
+        assert.equal(result.reason, conclusion === 'PENDING' ? 'checks-pending' : 'exact-head-review');
         assert.equal(result.recoveryWait, true);
       } else {
         assert.equal(result.needsOperator, true, JSON.stringify(result));
@@ -4757,7 +4757,7 @@ test('RCV-08 canonical verdict after an exit refund returns only the remaining l
 });
 
 
-test('HAMVALIDORPHAN-01 worker_crashed after validation resumes under the existing attempt cap and pages', async t => {
+test('HAMVALIDORPHAN-01 a clean independent review selects daemon ownership after a closer crash', async t => {
   _resetHammerRetryCapAlertDebounceForTests();
   const { resolveClosureNextAction } = await import('../src/ama/closure-next-action.mjs');
   const rootDir = mkdtempSync(join(tmpdir(), 'hammer-validated-orphan-'));
@@ -4778,6 +4778,7 @@ test('HAMVALIDORPHAN-01 worker_crashed after validation resumes under the existi
   });
   const run = async minute => {
     const args = hammerDispatchArgs(rootDir, {
+      reviewState: { headSha: ADVANCED_HEAD },
       prMetadata: { headSha: ADVANCED_HEAD, statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] },
       dispatchContext: { targetRemediationSha: ADVANCED_HEAD, dispatchRecordHeadSha: REVIEWED_HEAD,
         allowStaleReviewHeadHammerResume: true, liveHeadCloserAuthored: true,
@@ -4791,24 +4792,12 @@ test('HAMVALIDORPHAN-01 worker_crashed after validation resumes under the existi
     return maybeDispatchAmaCloser({ ...args, ...deps, sharedNextAction,
       resolveHamTerminalRemediationEvidenceImpl: async () => null });
   };
-  const first = await run(0);
-  assert.equal(first.dispatched, true, JSON.stringify(first));
-  writeAmaAuditEntry({ hqRoot: join(rootDir, 'hq-root'), repo: REPO, prNumber: PR_NUMBER,
-    headSha: ADVANCED_HEAD,
-    attempt: { outcome: 'deferred', reason: 'validation-complete',
-      headMatchEvidence: 'ham_terminal_remediation_validated', validatedHead: ADVANCED_HEAD,
-      eligibilityTrace: { trace: { hamTerminalRemediation: { ok: true } } } } });
-  const resumed = await run(10);
-  assert.equal(resumed.dispatched, true, JSON.stringify(resumed));
-  assert.notEqual(resumed.launchRequestId, first.launchRequestId);
-  let result = resumed;
-  for (const minute of [20, 30, 40]) result = await run(minute);
+  const result = await run(0);
   assert.equal(result.dispatched, false);
-  assert.match(result.reason, /(?:hammer-retry-cap-exhausted|dispatch-retry-exhausted)/);
-  assert.ok(launches <= HAMMER_RETRY_CAP_TOTAL_DISPATCHES);
-  assert.ok(pages.length > 0, 'attempt exhaustion must use the existing escalation');
+  assert.equal(result.reason, 'clean-exact-head');
+  assert.equal(launches, 0);
+  assert.equal(pages.length, 0);
 });
-
 
 for (const reason of ['worker-observation-scope-denied','worker-observation-unavailable']) {
   test(`capture ${reason} permits hammer startup through missing-capture reconciliation`, async t => {

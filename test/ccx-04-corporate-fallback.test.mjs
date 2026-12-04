@@ -118,6 +118,7 @@ for (const corp of ['unknown', 'degraded', 'grounded']) {
   });
 }
 
+
 test('CCX-04 missing corporate row never borrows primary evidence; recovery auto-reverts', () => {
   const statuses = rows('ok', 'exhausted');
   const parsed = parseHqFleetQuotaStatus(stdout(statuses));

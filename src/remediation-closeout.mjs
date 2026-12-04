@@ -78,7 +78,7 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
   const domainId = postFixRange && (!job.domainId || job.domainId === 'code-pr')
     ? readMergeAuthorityDomain({ rootDir, repo: job.repo, prNumber: job.prNumber }) ?? job.domainId
     : job.domainId;
-  const requiresFullReview = (handoff?.review === 'full' && !finalFixAll)
+  const requiresFullReview = handoff?.review === 'full'
     || (domainId === 'code-pr-security' && Boolean(postFixRange));
   const reviewRange = requiresFullReview ? null : postFixRange;
   let leases = snapshot?.observations?.leases;

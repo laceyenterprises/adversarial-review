@@ -54,7 +54,6 @@ const AUTOMATION_ACTOR_KINDS = new Set(['automation', 'bot', 'app', 'watcher', '
 // Daemon fail-closed reasons that concern only the daemon's own merge
 // accountability. The hammer does not need it: it merges under its own lease.
 const HAMMER_CLOSABLE_DAEMON_FAILURES = new Set(['worker-identity-unresolved']);
-const SEMANTIC_PROOF_KINDS = new Set(['context-only-rebase']);
 // DAEMONSUPERSEDE-01: a launch still waiting for admission or a workspace has
 // no worker, workspace or pushes. Leased/starting/running/suspended launches
 // and parked (waiting_/blocked_) workers have booted and keep their ownership.
@@ -472,7 +471,7 @@ function selectRow(facts, options = {}) {
   }
 
   // R05: existing structural restriction recovery (empty-diff closure and the
-  // primary-change preservation gate) and deterministic safety refusals.
+  // deterministic safety refusals).
   if (progress?.diffEmpty === true) {
     return { row: 'R05-structural', action: 'hammer', actor: 'closure-recovery', reason: 'empty-diff-close',
       deadlineKind: 'recovery', queue: 'reconcile' };
@@ -500,20 +499,6 @@ function selectRow(facts, options = {}) {
   if ((refusal && refusal.deterministic === true) || safetyReason || identityRefusal) {
     return { row: 'R05-structural', action: 'hammer', actor: 'closure-recovery', reason: 'safety-refusal',
       deadlineKind: 'recovery', queue: 'reconcile', refs: [`refusal:${text(refusal?.reason) || safetyReason || execution?.reason || 'unnamed'}`] };
-  }
-  const primary = plain(progress?.primaryChange);
-  if (primary && primary.ok === false && (!text(primary.headSha) || sameHead(primary.headSha, head))) {
-    const primaryReason = text(primary.reason) || 'primary-change-unknown';
-    const refs = [`primary-change:${primaryReason}`];
-    if (['primary-change-read-failed', 'history-read-failed'].includes(primaryReason)) {
-      return { row: 'R05-structural', action: 'hammer', actor: 'closure-recovery', reason: 'primary-change-unreadable',
-        deadlineKind: 'recovery', queue: 'reconcile', refs };
-    }
-    if (['primary-change-reverted', 'primary-change-unknown'].includes(primaryReason)) {
-      return { row: 'R05-structural', action: 'hammer', actor: 'hammer', reason: 'primary-change-repair',
-        deadlineKind: 'admission', queue: 'dispatch', refs };
-    }
-    return refresh('structural-restriction-pending', refs);
   }
 
   // R06: a merge receipt is not a merge. Only the remote PR state confirms it.
@@ -614,8 +599,8 @@ function selectRow(facts, options = {}) {
   const handedToReview = leaseForHead && lease.status === 'handed-to-review';
   const terminalReview = progress?.terminalReview;
   const strictMode = policy?.strictMode !== false;
-  const exactHeadFindingsUncleared = strictMode && sameHead(review.reviewedHead, head) && !review.clean;
-  const terminalReceipt = terminalReview?.validated === true && sameHead(terminalReview.headSha, head)
+  const exactHeadFindingsUncleared = strictMode && sameHead(review.reviewedHead, head) && !review.zeroFindings;
+  const terminalReceipt = terminalReview?.validated === true && sameHead(review.reviewedHead, head) && sameHead(terminalReview.headSha, head)
     && sameHead(terminalReview.reviewedHeadSha, review.reviewedHead) && !handedToReview;
   // A terminal receipt can cover findings from a superseded review. A review
   // of the current head must establish its own zero-finding result.
@@ -623,11 +608,13 @@ function selectRow(facts, options = {}) {
   const closerCarry = plain(progress?.closerAuthoredStale);
   const closerPair = Boolean(closerCarry && sameHead(closerCarry.currentHead, head)
     && sameHead(closerCarry.reviewedHead, review.reviewedHead));
-  const exactHeadReviewRequested = closerPair && closerCarry.decision === 'rereview-exact-head'
-    && !terminalHead;
+  const exactHeadReviewRequested = review.currentHeadVerdictAbsent && (handedToReview
+    || (closerPair && closerCarry.decision === 'rereview-exact-head')
+    || isHammerOwnedHead(progress?.hammerHead, head));
   // Certified terminal evidence proceeds through the CI and review gates below.
   // R08: terminal no-merge with retry remaining (exit zero is not merged).
-  const approvedHead = review.known && review.operatorOverride && review.attestation !== 'invalid'
+  const approvedHead = review.known && sameHead(review.reviewedHead, head)
+    && review.operatorOverride && review.attestation !== 'invalid'
     && (!strictMode || review.zeroFindings)
     && checks.state === 'SUCCESS' && pr.mergeable === 'MERGEABLE';
   // Approval must not reselect a daemon that exhausted its transport budget.
@@ -715,21 +702,13 @@ function selectRow(facts, options = {}) {
     return { row: 'R13-approved-head', action: 'daemon-merge', actor: 'daemon', reason: 'clean-exact-head',
       deadlineKind: 'admission', queue: 'daemon' };
   }
-  const proof = plain(progress?.contentProof);
-  // HAMATTEST-02 closer carry is accepted only for this exact head pair.
-  const carryable = review.currentHeadVerdictAbsent && Boolean(review.verdict);
-  const semanticCarry = carryable && Boolean(proof && SEMANTIC_PROOF_KINDS.has(lower(proof.kind))
-    && proof.semantic === true && sameHead(proof.fromHead, review.reviewedHead) && sameHead(proof.toHead, head));
-  const attestedCarry = carryable && closerPair && closerCarry.carryForward === true
-    && closerCarry.decision !== 'rereview-exact-head' && !handedToReview;
-  const carried = semanticCarry || attestedCarry || terminalHead;
   // Admission and the producer use the same ceiling ownership contract. Every
   // request for review here, including an explicit head-bound closer decision
   // or invalid attestation, must have an actor that admission can actually run.
   const exactHeadReview = reason => ({ row: 'R13-review',
-    action: policy?.reviewCeilingReached === true && !policy?.exhaustedBuilderHead ? 'hammer' : 'review',
-    actor: policy?.reviewCeilingReached === true && !policy?.exhaustedBuilderHead ? 'hammer' : 'reviewer',
-    reason: policy?.reviewCeilingReached === true && !policy?.exhaustedBuilderHead ? 'review-ceiling' : reason,
+    action: policy?.reviewCeilingReached === true && !policy?.exhaustedBuilderHead && !exactHeadReviewRequested ? 'hammer' : 'review',
+    actor: policy?.reviewCeilingReached === true && !policy?.exhaustedBuilderHead && !exactHeadReviewRequested ? 'hammer' : 'reviewer',
+    reason: policy?.reviewCeilingReached === true && !policy?.exhaustedBuilderHead && !exactHeadReviewRequested ? 'review-ceiling' : reason,
     deadlineKind: 'admission', queue: 'dispatch' });
   if (review.attestation === 'invalid') {
     return exactHeadReview('attestation-invalid');
@@ -744,16 +723,7 @@ function selectRow(facts, options = {}) {
     return { ...exactHeadReview(DISPUTE_REVIEW_REASON),
       extraAnchorMs: [timeMs(dispute.completedAt)], refs: [`remediation:${dispute.jobId}`] };
   }
-  // A suppressed hammer head retains its closer even when an automatic
-  // refresh lost the posted row or the attestation chain cannot carry a verdict.
-  // Live/uncertain ownership, holds and retry caps have already won above.
-  if (review.currentHeadVerdictAbsent && !carried && !handedToReview
-    && isHammerOwnedHead(progress?.hammerHead, head)) {
-    return { row: 'R08-retry', action: 'hammer', actor: 'hammer', reason: 'hammer-owned-head',
-      deadlineKind: 'admission', queue: 'dispatch',
-      attempt: launchForHead && launch.attempt !== null ? launch.attempt + 1 : null };
-  }
-  if (review.currentHeadVerdictAbsent && !carried) {
+  if (review.currentHeadVerdictAbsent) {
     return exactHeadReview(handedToReview ? 'handed-to-review'
       : review.reviewedHead && review.verdict ? 'stale-verdict' : 'exact-head-review');
   }
@@ -761,7 +731,7 @@ function selectRow(facts, options = {}) {
 
   // R14: findings go to a remaining remediation round or the final hammer.
   if (!review.clean && !terminalHead) {
-    if (handedToReview || attestedCarry || (terminalReceipt && exactHeadFindingsUncleared)) {
+    if (handedToReview || (terminalReceipt && exactHeadFindingsUncleared)) {
       return { row: 'R14-findings', action: 'hammer', actor: 'hammer', reason: 'review-findings-final', deadlineKind: 'admission', queue: 'dispatch' };
     }
     if (remediation.roundsLeft === null) return refresh('rounds-unknown');
@@ -770,7 +740,7 @@ function selectRow(facts, options = {}) {
         queue: 'dispatch', round: remediation.nextRound }
       : { row: 'R14-findings', action: 'hammer', actor: 'hammer', reason: 'review-findings-final', deadlineKind: 'admission', queue: 'dispatch' };
   }
-  // R15: a valid clean (or carried terminal-head) review on a green, mergeable
+  // R15: a valid clean review on a green, mergeable
   // head is the daemon's. Execution still re-proves every merge predicate.
   if (execution) {
     if (execution.reason === 'merge-retry-budget-exhausted') {
@@ -782,7 +752,7 @@ function selectRow(facts, options = {}) {
     return refresh('snapshot-refresh', [`daemon:${text(execution.reason) || 'unknown'}`]);
   }
   if (checks.state === 'SUCCESS' && pr.mergeable === 'MERGEABLE' && review.attestation !== 'unknown') {
-    return { row: 'R15-daemon', action: 'daemon-merge', actor: 'daemon', reason: carried ? 'carried-clean-head' : 'clean-exact-head',
+    return { row: 'R15-daemon', action: 'daemon-merge', actor: 'daemon', reason: 'clean-exact-head',
       deadlineKind: 'admission', queue: 'daemon' };
   }
   // R16: every other combination is an owned snapshot refresh.
@@ -820,7 +790,7 @@ function recoverLapsedRow(facts, selected) {
   const blocked = policy?.autonomousMergeExecutionEnabled !== true
     || controls?.safetyRefusal?.deterministic === true || controls?.stop?.deterministic === true
     || (facts.labels || []).some(label => OPERATOR_HOLD_LABELS.includes(label?.name || label))
-    || facts.progress?.primaryChange?.ok === false || facts.progress?.diffEmpty === true
+    || facts.progress?.diffEmpty === true
     || (launch.forHead && launch.outcome === 'no-merge' && launch.retryable === false)
     || cap?.lifetimeExhausted === true
     || (cap?.retryExhausted === true && (!text(cap.headSha) || sameHead(cap.headSha, facts.head)));

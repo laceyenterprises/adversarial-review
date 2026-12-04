@@ -1,16 +1,19 @@
 #!/usr/bin/env node
+// Exact-head review owns the next decision whenever the hammer publishes a new head.
 import { findLiveAmaCloserLease, readAmaCloserLease, rekeyAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { pathToFileURL } from 'node:url';
+import { collectPrimaryReversalReview } from '../src/ama/primary-reversal-review.mjs';
+import { readMergeAuthorityDomain } from '../src/ama/effective-policy.mjs';
 import { postFixReviewReason } from '../src/pr-tenure.mjs';
 
-async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead }) {
-  const { fetchHammerPr } = await import('../src/hammer-pr-read.mjs');
-  const { requestBoundedOrphanReview } = await import('../src/ama/orphan-review-request.mjs');
-  const { getReviewRow, openReviewStateDb, requestReviewRereview } = await import('../src/review-state.mjs');
+async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead,
+  fetchPr, cwd = process.cwd(), env = process.env }) {
+  fetchPr ??= (await import('../src/hammer-pr-read.mjs')).fetchHammerPr;
+  const { getReviewRow, openReviewStateDb, queuePrimaryReversalReview } = await import('../src/review-state.mjs');
   const { appendAmaAuditAttempt } = await import('../src/ama/audit.mjs');
-  const { headSha: liveHead, state, isDraft } = await fetchHammerPr(repo, prNumber, { withChecks: false });
+  const { headSha: liveHead, state, isDraft, baseRefName } = await fetchPr(repo, prNumber, { withChecks: false });
   const identity = { repo, prNumber, headSha };
-  const lrq = process.env.HQ_LAUNCH_REQUEST_ID || process.env.AGENT_OS_WORKER_LRQ_ID || process.env.LAUNCH_REQUEST_ID;
+  const lrq = env.HQ_LAUNCH_REQUEST_ID || env.AGENT_OS_WORKER_LRQ_ID || env.LAUNCH_REQUEST_ID;
   if (liveHead !== headSha || state !== 'OPEN' || isDraft !== false || !lrq) {
     throw new Error('Exact-head review handoff lost its PR or launch binding');
   }
@@ -25,18 +28,19 @@ async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead
   if (lease.lrqId !== lrq || !['dispatched', 'handed-to-review'].includes(lease.status)) {
     throw new Error('Exact-head review handoff lost its closer lease');
   }
+  const context = await collectPrimaryReversalReview({ cwd, reviewedHead, headSha, baseRef: baseRefName })
+    .catch(error => {
+      const diagnostic = String(error.code || error.name || 'git-diff-failed').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+      process.stderr.write(`Exact-head review comparison unavailable for ${reviewedHead} -> ${headSha} (${diagnostic})\n`);
+      return { headSha, reviewedHead, unavailable: true };
+    });
   if (lease.status === 'dispatched') {
     updateAmaCloserLease({ rootDir, ...identity, status: 'handed-to-review', expectedLease: lease });
   }
-  const db = openReviewStateDb(rootDir);
-  let prior;
-  try { prior = getReviewRow(db, identity); } finally { db.close(); }
-  const previousHead = prior?.reviewer_head_sha || reviewedHead;
-  const alreadyPosted = prior?.pr_state === 'open' && prior.review_status === 'posted' && prior.reviewer_head_sha === headSha;
-  const request = alreadyPosted ? null : await requestBoundedOrphanReview({ rootDir, ...identity, reviewStateRow: prior,
-    requestRereviewImpl: requestReviewRereview,
-    postFixReason: prior && (prior.domain_id ?? 'code-pr') === 'code-pr' ? postFixReviewReason(previousHead, headSha) : null,
-    decisionReasons: ['hammer-head-published'] });
+  const postFixReason = readMergeAuthorityDomain({ rootDir, repo, prNumber }) === 'code-pr'
+    ? postFixReviewReason(reviewedHead, headSha) : null;
+  const request = queuePrimaryReversalReview({ rootDir, ...identity, postFixReason,
+    context: context ?? { headSha, reviewedHead, unavailable: true } });
   if (!request?.triggered) {
     const stateDb = openReviewStateDb(rootDir);
     let row;
@@ -48,7 +52,7 @@ async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead
       throw new Error(`Exact-head review request refused: ${request?.reason || 'unconfirmed'}`);
     }
   }
-  appendAmaAuditAttempt({ ...identity, hqRoot: process.env.HAM_HQ_ROOT || process.env.HQ_ROOT,
+  appendAmaAuditAttempt({ ...identity, hqRoot: env.HAM_HQ_ROOT || env.HQ_ROOT,
     attempt: { outcome: 'superseded', reason: 'exact-head-review-required', launchRequestId: lrq },
     metadata: { closureAuthority: 'ham-terminal-remediation' } });
   return { outcome: 'exact-head-review-required', headSha };
@@ -69,8 +73,9 @@ export async function handoffHammerReview({ rootDir, repo, prNumber, headSha }) 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [rootDir, repo, pr, headSha, mode, reviewedHead] = process.argv.slice(2);
-  if (!rootDir || !repo || !Number.isInteger(Number(pr)) || !/^[a-f0-9]{40}$/.test(headSha || '')) {
-    throw new Error('usage: hammer-review-handoff ROOT REPO PR HEAD');
+  if (!rootDir || !repo || !Number.isInteger(Number(pr)) || !/^[a-f0-9]{40}$/.test(headSha || '')
+    || (mode !== undefined && (mode !== '--exact-head' || !/^[a-f0-9]{40}$/.test(reviewedHead || '')))) {
+    throw new Error('usage: hammer-review-handoff ROOT REPO PR HEAD [--exact-head PREVIOUS_REVIEWED_HEAD]');
   }
   const handoff = mode === '--exact-head' ? handoffExactHead : handoffHammerReview;
   const result = await handoff({ rootDir, repo, prNumber: Number(pr), headSha, reviewedHead });

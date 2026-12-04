@@ -5,10 +5,8 @@ import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 // A head is closer-authored-stale when the PR head moved past the reviewed head
 // only through daemon-owned comment-only final handoffs and authenticated
 // hammer App pushed or validated edges, ending with a hammer edge. The
-// reviewed verdict may then be carried forward to the closer head -- but only
-// through `closerAuthoredStaleEligible`, which the AMA closer, the hammer wake,
-// the orphan watchdog and agent-os `merge-agent rescue` all call. Rescue can no
-// longer recommend `dispatch-closer` for a head the closer would refuse.
+// prior review supplies repair context. A merge still requires independent
+// review of the live head.
 //
 // Imports from head-closer-commit-suppression stay inside the export set the
 // watcher fixtures stub (`fixture:head-closer-commit-suppression`).
@@ -32,7 +30,6 @@ export const CLOSER_AUTHORED_STALE_DECISIONS = Object.freeze({
   CONFLICT_REPAIR: 'conflict-repair',
 });
 const CLOSER_AUTHORED_STALE_AUDIT_SCHEMA_VERSION = 1;
-const SETTLED_SUCCESS = 'settled-success';
 
 function sha(value) {
   return String(value || '').trim();
@@ -117,7 +114,7 @@ export function closerAuthoredStaleEligible({
   checksConclusion,
   mergeability,
 } = {}) {
-  const { ELIGIBLE, RETRY, NOT_ELIGIBLE, REREVIEW, NOT_APPLICABLE, CONFLICT_REPAIR } = CLOSER_AUTHORED_STALE_DECISIONS;
+  const { RETRY, NOT_ELIGIBLE, REREVIEW, NOT_APPLICABLE, CONFLICT_REPAIR } = CLOSER_AUTHORED_STALE_DECISIONS;
   const headSummary = {
     reviewedHead: headProof?.reviewedHead || null,
     currentHead: headProof?.currentHead || null,
@@ -138,14 +135,11 @@ export function closerAuthoredStaleEligible({
   }
   const hard = [];
   const transient = [];
-  if (String(verdict || '') !== SETTLED_SUCCESS) hard.push('verdict-not-settled-success');
+  if (String(verdict || '') !== 'settled-success') hard.push('verdict-not-settled-success');
   const blockingState = String(blockingFindingState || 'unknown').trim().toLowerCase();
   const blockingCount = Number(blockingFindingCount);
   if (blockingState === 'unknown' || !Number.isFinite(blockingCount)) hard.push('blocking-findings-unknown');
   else if (blockingCount > 0 || blockingState === 'present') hard.push('blocking-findings-present');
-  // The carried verdict is usable evidence once it is settled and clean; CI and
-  // mergeability then decide only WHEN the closer may act on it.
-  const carryForward = hard.length === 0;
   const checks = String(checksConclusion || '').trim().toUpperCase();
   if (checks === 'PENDING') transient.push('ci-pending');
   else if (checks !== 'SUCCESS') hard.push(checks ? 'ci-not-green' : 'ci-unknown');
@@ -153,18 +147,19 @@ export function closerAuthoredStaleEligible({
   if (!merge || merge === 'UNKNOWN') transient.push('pr-mergeability-unknown');
   else if (merge !== 'MERGEABLE' && merge !== 'CONFLICTING') hard.push('pr-not-mergeable');
   if (hard.length) {
-    return { eligible: false, carryForward, transient: false, ...headSummary,
+    return { eligible: false, carryForward: false, transient: false, ...headSummary,
       decision: NOT_ELIGIBLE, reasons: [...hard, ...transient] };
   }
   if (merge === 'CONFLICTING') {
-    return { eligible: false, carryForward, transient: false, ...headSummary,
+    return { eligible: false, carryForward: false, transient: false, ...headSummary,
       decision: CONFLICT_REPAIR, reasons: ['conflict-rebase'] };
   }
   if (transient.length) {
-    return { eligible: false, carryForward, transient: true, ...headSummary,
+    return { eligible: false, carryForward: false, transient: true, ...headSummary,
       decision: RETRY, reasons: transient };
   }
-  return { eligible: true, carryForward, transient: false, ...headSummary, decision: ELIGIBLE, reasons: [] };
+  return { eligible: false, carryForward: false, transient: false, ...headSummary,
+    decision: REREVIEW, reasons: ['stale-review-head'] };
 }
 
 export function closerAuthoredStaleAuditPath(rootDir, { repo, prNumber, headSha } = {}) {

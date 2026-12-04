@@ -36,7 +36,7 @@ test('REBASECURRENCY-01: conflict resolution needs hammer provenance to carry re
   assert.equal((await f.currency()(f.a, 'c'.repeat(40), { rebaseOnly: true })).current, false);
 });
 
-test('LAC-2331 preserves genuine rerooted patch equivalence when Hammer evidence is capped', async t => {
+test('preserves genuine rerooted patch equivalence when Hammer evidence is capped', async t => {
   const f = await fixture(t);
   const pages = [];
   const currency = createReviewCurrencyReader({ repo, prNumber, rootDir: f.dir, cwd: f.dir,
@@ -138,7 +138,7 @@ async function fixturePatchId(f, ref) {
     await f.git(['diff', '--binary', '--full-index', `${ref}^`, ref]))).split(' ')[0];
 }
 
-test('LAC-2354: upstream hunk context changes the old patch ID but preserves ordered replay', async t => {
+test('upstream hunk context changes the old patch ID but preserves ordered replay', async t => {
   const f = await fixture(t, { contextRebase: true, twoPatches: true });
   assert.notEqual(await fixturePatchId(f, `${f.a}^`), await fixturePatchId(f, `${f.b}^`));
   const result = await f.currency()(f.a, f.b, { rebaseOnly: true });
@@ -146,7 +146,7 @@ test('LAC-2354: upstream hunk context changes the old patch ID but preserves ord
   assert.equal(rebaseCurrencyCovers(result, f.a, f.b), true);
 });
 
-test('LAC-2354: unsupported contextual replay has a distinct Git capability diagnostic', async t => {
+test('unsupported contextual replay has a distinct Git capability diagnostic', async t => {
   const f = await fixture(t, { contextRebase: true });
   const currency = createReviewCurrencyReader({ repo, prNumber, get: f.get, git: (args, ...rest) => {
     if (args[0] === 'merge-file') throw Object.assign(new Error('unknown option object-id'), { code: 129 });
@@ -157,7 +157,7 @@ test('LAC-2354: unsupported contextual replay has a distinct Git capability diag
   assert.match(result.missingProof, /git merge-file --object-id unsupported \(requires Git 2\.43\+\)/);
 });
 
-test('LAC-2354: missing proof describes ordered replay and scoped native recovery', async t => {
+test('missing proof describes ordered replay and scoped native recovery', async t => {
   const f = await fixture(t, { changed: true });
   for (const rootDir of [undefined, f.dir]) {
     const currency = createReviewCurrencyReader({ repo, prNumber, rootDir, get: f.get, git: f.git });
@@ -172,7 +172,7 @@ test('LAC-2354: missing proof describes ordered replay and scoped native recover
 });
 
 for (const scenario of ['different function', 'different file', 'swapped commits', 'extra addition', 'backward base', 'merge commit']) {
-  test(`LAC-2354: contextual replay refuses ${scenario}`, async t => {
+  test(`contextual replay refuses ${scenario}`, async t => {
     const f = await fixture(t, { contextRebase: true, twoPatches: true });
     f.run('checkout', '-qb', 'alternative', f.base);
     if (scenario === 'swapped commits') f.run('cherry-pick', f.b, `${f.b}^`);
@@ -201,7 +201,7 @@ for (const scenario of ['different function', 'different file', 'swapped commits
   });
 }
 
-test('LAC-2354: a clean forward replay cannot hide a reviewed deletion absorbed by upstream', async t => {
+test('a clean forward replay cannot hide a reviewed deletion absorbed by upstream', async t => {
   const f = await fixture(t, { contextRebase: true, absorbedDeletion: true });
   const [before, reviewed, upstream] = [ `${f.a}^`, f.a, `${f.b}^` ]
     .map(ref => f.run('rev-parse', `${ref}:source.txt`));
@@ -267,7 +267,7 @@ async function nativeRepairFixture(t) {
     setAttestations: value => { attestations = value; } };
 }
 
-test('LAC-2354: rebased completed source and exact native repair publications carry findings only', async t => {
+test('rebased completed source and exact native repair publications carry findings only', async t => {
   const { f, originalSource, head, intermediate, writeEpoch, attest, currency, setAttestations } = await nativeRepairFixture(t);
   assert.equal((await currency()(f.a, head)).current, false, 'signed commits alone supply no source custody');
   writeEpoch({});
@@ -319,7 +319,7 @@ test('LAC-2354: rebased completed source and exact native repair publications ca
   }
 });
 
-test('LAC-2354: native passes share successful commit delta reads by SHA', async t => {
+test('native passes share successful commit delta reads by SHA', async t => {
   const { f, head, writeEpoch, currency } = await nativeRepairFixture(t);
   writeEpoch({});
   const reads = new Map();
@@ -364,7 +364,7 @@ async function mainIntegrationFixture(t, { conflicts = false } = {}) {
   return { f, read, main, merge, ham, update, receipts, setAttestations, writeEpoch };
 }
 
-test('LAC-2429: an owned replay, exact main integration and attributed successors carry findings only', async t => {
+test('an owned replay, exact main integration and attributed successors carry findings only', async t => {
   const { f, read, main, update } = await mainIntegrationFixture(t);
   const result = await read();
   assert.equal(result.proof, 'reviewed-native-publication-main-integration', JSON.stringify(result));
@@ -375,7 +375,7 @@ test('LAC-2429: an owned replay, exact main integration and attributed successor
   assert.equal(later.current, true, JSON.stringify(later));
 });
 
-test('LAC-2429: later production cannot substitute for missing native or intermediate authority', async t => {
+test('later production cannot substitute for missing native or intermediate authority', async t => {
   const { f, read, receipts, setAttestations, writeEpoch } = await mainIntegrationFixture(t);
   setAttestations([receipts.at(-1)]);
   const missing = await read();
@@ -393,7 +393,7 @@ test('LAC-2429: later production cannot substitute for missing native or interme
   assert.equal((await read()).current, false);
 });
 
-test('LAC-2429: main integration refuses changes hidden in a merge and a non-main second parent', async t => {
+test('main integration refuses changes hidden in a merge and a non-main second parent', async t => {
   const { f, read, main, merge, ham } = await mainIntegrationFixture(t);
   f.run('reset', '--hard', merge);
   f.write('source.txt', contextSource({ upstream: true, second: 'return fromMain;' }));
@@ -405,7 +405,7 @@ test('LAC-2429: main integration refuses changes hidden in a merge and a non-mai
   assert.equal((await read(merge, f.base)).current, false);
 });
 
-test('LAC-2429: multiple merge-file conflicts retain the exact integration replay diagnostic', async t => {
+test('multiple merge-file conflicts retain the exact integration replay diagnostic', async t => {
   const { f, read, main, merge, ham } = await mainIntegrationFixture(t, { conflicts: true });
   const fork = f.run('merge-base', ham, main);
   const blobs = [ham, fork, main].map(sha => f.run('rev-parse', `${sha}:source.txt`));
@@ -421,7 +421,7 @@ test('LAC-2429: multiple merge-file conflicts retain the exact integration repla
 
 for (const failure of ['ordinary replay', 'epoch source', 'epoch replay']) {
   for (const abort of [false, true]) {
-    test(`LAC-2354: ${failure} ${abort ? 'abort stops evaluation' : 'failure permits native recovery'}`, async t => {
+    test(`${failure} ${abort ? 'abort stops evaluation' : 'failure permits native recovery'}`, async t => {
       const { f, head, epoch, writeEpoch, currency } = await nativeRepairFixture(t);
       writeEpoch({});
       if (failure !== 'ordinary replay') {
@@ -637,8 +637,8 @@ for (const proof of ['provenance', 'patch-id']) {
     const state = { ...f.state, reviewCurrency: admitted };
     const verdict = isEligibleForAmaClosure(state, f.pr,
       { enabled: true, eligibility: { riskClasses: ['low'] }, branchProtection: { required: false } },
-      { env: {}, primaryChange: { headSha: f.b, hasHammerCommits: false }, hammerWithdrawnFindings: withdrawals });
-    assert.equal(verdict.eligible, true, JSON.stringify(verdict.reasons));
+      { env: {}, hammerWithdrawnFindings: withdrawals });
+    assert.ok(verdict.reasons.includes('stale-review-head'), JSON.stringify(verdict.reasons));
     assert.equal(verdict.trace.verdict.hammerAdjudication.withdrawnCount, 1);
     const gate = pickAdversarialGateStatus({ reviewRow: { review_status: 'posted', reviewer_head_sha: f.a, review_body: body },
       latestJob: { status: 'stopped', reviewBody: body }, headSha: f.b, hammerWithdrawals: withdrawals, reviewCurrency: admitted });
@@ -708,12 +708,11 @@ test('HAMWITHDRAW-01: ama-check uses the same durable withdrawal despite unrelat
     '--pr', file('pr.json', { number: prNumber, headRefOid: f.b, baseRefOid: f.base, state: 'OPEN', isDraft: false,
       mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', labels: [], statusCheckRollup: f.pr.statusCheckRollup }),
     '--reviews', file('reviews.json', { reviews: [{ ...f.review, submitted_at: '2026-01-01T00:00:00Z' }] }),
-    '--timeline', file('timeline.json', timeline), '--protection', file('protection.json', {}),
-    '--primary-change', file('primary.json', { headSha: f.b, hasHammerCommits: false })],
+    '--timeline', file('timeline.json', timeline), '--protection', file('protection.json', {})],
   { cwd: f.dir, encoding: 'utf8', timeout: 15000, env: { ...process.env, AGENT_OS_CONFIG_PATH: config } });
   assert.equal(result.status, 0, result.stderr);
   const verdict = JSON.parse(result.stdout);
-  assert.equal(verdict.eligible, true, JSON.stringify(verdict.reasons));
+  assert.ok(verdict.reasons.includes('stale-review-head'), JSON.stringify(verdict.reasons));
   assert.equal(verdict.trace.verdict.hammerAdjudication.withdrawnCount, 1);
 });
 

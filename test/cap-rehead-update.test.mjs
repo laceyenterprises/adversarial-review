@@ -8,13 +8,6 @@ import { join } from 'node:path';
 import { isTerminalCloserCommitIdentity } from '../src/head-closer-commit-suppression.mjs';
 import { admitExhaustedHeadVerdict } from '../src/exhausted-head-verdict.mjs';
 import { capReheadUpdateMode } from '../src/ama/cap-rehead-update.mjs';
-import { fetchPrimaryChange, checkPrimaryChange } from '../src/ama/primary-change.mjs';
-
-const options = {
-  fetchCiCostImpl: async ({ headSha }) => ({ headSha, ok: true }),
-  proveDerivedArtifactsImpl: async () => [],
-  proveMigrationRenumbersImpl: async () => [],
-};
 
 function repository(t) {
   const rootDir = mkdtempSync(join(tmpdir(), 'cap-rehead-history-'));
@@ -68,9 +61,6 @@ test('builder-only history selects the existing merge-main variant', async t => 
   f.git('merge', '--no-ff', '-m', 'Synthetic merge-main', 'main');
   const merged = f.git('rev-parse', 'HEAD');
   assert.equal(f.git('show', '-s', '--format=%P', merged).split(' ').length, 2);
-  const evidence = await fetchPrimaryChange(f.args(main, merged), options);
-  assert.equal(evidence.hasHammerCommits, false, 'hammer commits already in main are outside the PR range');
-  assert.deepEqual(checkPrimaryChange(evidence, merged), { ok: true, applicable: false });
 });
 
 test('hammer history, including a later builder tip, selects squash using existing detection', async t => {
@@ -94,11 +84,6 @@ test('merge-main retains hammer evidence; one builder squash preserves the tree 
   const merged = f.git('rev-parse', 'HEAD');
   assert.equal(f.git('merge-base', currentMain, f.builder), f.originalBase);
   assert.equal(f.git('merge-base', currentMain, merged), currentMain);
-  const integrated = await fetchPrimaryChange(f.args(currentMain, merged), options);
-  assert.equal(integrated.hasHammerCommits, true);
-  assert.equal(integrated.primaryHead, f.builder);
-  assert.equal(integrated.mergeBase, f.originalBase);
-  assert.equal(integrated.comparisonMergeBase, currentMain);
   assert.equal(await capReheadUpdateMode(f.args(currentMain, merged)), 'squash');
 
   f.git('reset', '--hard', currentMain);
@@ -122,9 +107,6 @@ test('merge-main retains hammer evidence; one builder squash preserves the tree 
       row = { ...row, revision_ref: squashed, rereview_reason: args.reason };
     }, readRow: () => row });
   assert.equal(row.revision_ref, squashed);
-  const fresh = await fetchPrimaryChange(f.args(currentMain, squashed), options);
-  assert.equal(fresh.hasHammerCommits, false);
-  assert.deepEqual(checkPrimaryChange(fresh, squashed), { ok: true, applicable: false });
   assert.equal(await capReheadUpdateMode(f.args(currentMain, squashed)), 'merge-main');
   // The original, not-yet-merged hammer head produces the same refresh tree.
   f.git('reset', '--hard', currentMain);
@@ -138,7 +120,7 @@ test('unreadable or incomplete history is never mistaken for a builder-only rang
   const read = args.get;
   args.get = async path => path.includes('/compare/')
     ? { ...(await read(path)), total_commits: 2 } : read(path);
-  await assert.rejects(capReheadUpdateMode(args), /missing, malformed or capped commit history/);
+  await assert.rejects(capReheadUpdateMode(args), /incomplete commit range/);
 });
 
 

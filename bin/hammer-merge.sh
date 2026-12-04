@@ -220,17 +220,7 @@ fi
 if ! jq -e --arg head "$POST_REMEDIATION_SHA" \
   '.eligible == true and .trace.headMatch.current == $head' "$HAM_VERDICT_FILE" >/dev/null 2>&1; then
   echo "HAM hard-blocker: predicate is not eligible for the validated head" >&2
-  if jq -e '.reasons | index("history-read-failed") != null' "$HAM_VERDICT_FILE" >/dev/null 2>&1; then
-    cat "$HAM_VERDICT_FILE" >&2
-    HAM_HISTORY_READ_ERROR=$(jq -r '.trace.primaryChange.detail // empty' "$HAM_VERDICT_FILE")
-    ham_audit_history_read_abort
-  elif jq -e '.reasons | index("primary-change-unknown") != null' "$HAM_VERDICT_FILE" >/dev/null 2>&1; then
-    cat "$HAM_VERDICT_FILE" >&2
-    ham_append_terminal_audit deferred primary-change-unknown || true
-    ham_mark_merge_lease_retryable_abort primary-change-unknown
-  else
-    ham_append_terminal_audit failed-without-merge predicate-not-eligible || true
-  fi
+  ham_append_terminal_audit failed-without-merge predicate-not-eligible || true
   ham_release_merge_lease
   return 20
 fi
@@ -372,7 +362,7 @@ ham_refresh_github_gate_once() {
   /usr/bin/perl -e 'alarm shift; exec @ARGV' "$gate_timeout" "$HAM_NODE_BIN" --input-type=module <<'NODE' > "$HAM_GATE_JSON"
 import { fetchHammerPr } from '<<ROOT_DIR>>/src/hammer-pr-read.mjs';
 import { createHistoryReader } from '<<ROOT_DIR>>/src/ama/history-reader.mjs';
-import { fetchPrimaryChange, checkPrimaryChange } from '<<ROOT_DIR>>/src/ama/primary-change.mjs';
+import { fetchCiCost } from '<<ROOT_DIR>>/src/ama/ci-cost.mjs';
 import { loadEffectiveMergeAuthorityConfig } from '<<ROOT_DIR>>/src/ama/effective-policy.mjs';
 import { execGhWithRetry } from '<<ROOT_DIR>>/src/gh-cli.mjs';
 import { evaluateMergeEligibility } from '<<ROOT_DIR>>/src/ama/merge-eligibility.mjs';
@@ -420,7 +410,7 @@ const open = state === 'OPEN';
 // BEHIND-but-MERGEABLE validated head is eligible instead of forcing a
 // churn-inducing rebase. Fail closed: any value other than '0' keeps the block.
 const requiresUpToDateBranch = process.env.HAM_REQUIRES_UP_TO_DATE !== '0';
-const primaryChange = checksConclusion === 'SUCCESS' ? await fetchPrimaryChange({ repo, prNumber, headSha: expectedHead, rootDir: '<<ROOT_DIR>>',
+const ciCost = checksConclusion === 'SUCCESS' ? await fetchCiCost({ repo, prNumber, headSha: expectedHead, rootDir: '<<ROOT_DIR>>',
   get: createHistoryReader(),
 }) : null;
 let terminalReviewProof = null;
@@ -433,13 +423,13 @@ if (reviewProofRequired && checksConclusion === 'SUCCESS' && open && headMatches
     operatorLogins: cfg?.operatorLogins, get: createHistoryReader({ hammerToken: true }),
   });
 }
-// Pending/red checks cannot merge. Defer preservation and cost evaluation until
+// Pending/red checks cannot merge. Defer cost evaluation until
 // green, when real exact-head evidence is fetched; never synthesize approval.
 const eligibility = evaluateMergeEligibility({
   terminalReviewProof,
-  primaryChange,
-  requirePrimaryChange: checksConclusion === 'SUCCESS',
-  strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation === true,
+  ciCost,
+  reviewedHead: '<<REVIEWED_SHA>>',
+  strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
   verdict: 'settled-success',
   leaseHeld: true,
   requiredChecks: checks,
@@ -470,20 +460,11 @@ if (unknownValidation && !unknownValidation.ok && (!unknownDefersToCi || checksC
   eligibility.eligible = false;
   eligibility.reasons.push(unknownValidation.reason);
 }
-const primaryIntent = primaryChange ? checkPrimaryChange(primaryChange, expectedHead, {
-  strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation === true,
-}) : null;
 console.log(JSON.stringify({
   ok: eligibility.eligible,
   reasons: eligibility.reasons,
   terminalReviewProof,
   reviewValidatedAt,
-  primaryChangeReason: primaryChange?.reason || primaryIntent?.detail || null,
-  // REVERSALREBASE-01: the closing status names the one missing piece.
-  primaryChangeMissingEvidence: primaryIntent?.missingEvidence || null,
-  guardReversals: primaryIntent?.guardReversals || [],
-  derivedChanges: primaryIntent?.derivedChanges || [],
-  ...(primaryIntent?.reversalAuthorization ? { reversalAuthorization: primaryIntent.reversalAuthorization } : {}),
   state,
   open,
   isDraft: rollup.isDraft ?? null,
@@ -661,16 +642,13 @@ ham_validate_ci_retry() {
     --slurpfile commit "<<RUN_DIR>>/commit.json" \
     '.commit.sha = $head | .commit.parentSha = $commit[0].parents[0].sha | .auditComment.body = $body' \
     "<<RUN_DIR>>/terminal-remediation.json" > "<<RUN_DIR>>/retry-terminal-remediation.json" || return 1
-  /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" read primary-change-context 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/primary-change-context.mjs" \
-    "<<REPO>>" "<<PR_NUMBER>>" "$POST_REMEDIATION_SHA" > "<<RUN_DIR>>/retry-primary-change.json" || return 1
   "$HAM_NODE_BIN" <<ROOT_DIR>>/bin/ama-check.mjs \
     --pr "<<RUN_DIR>>/pr-after.json" --reviews "<<RUN_DIR>>/reviews.json" \
     --protection "<<RUN_DIR>>/protection.json" --timeline "<<RUN_DIR>>/timeline.json" \
     --repo <<REPO>> --root-dir <<ROOT_DIR>> <<TENURE_REVIEW_ARG>>--reviewed-sha <<REVIEWED_SHA>> \
     --reviewer <<REVIEWER>> --risk-class <<RISK_CLASS>> \
     --ham-terminal-remediation "<<RUN_DIR>>/retry-terminal-remediation.json" \
-    --ham-commit "<<RUN_DIR>>/commit.json" --ham-range "<<RUN_DIR>>/range.json" \
-    --primary-change "<<RUN_DIR>>/retry-primary-change.json" > "$HAM_VERDICT_FILE" || return 1
+    --ham-commit "<<RUN_DIR>>/commit.json" --ham-range "<<RUN_DIR>>/range.json" > "$HAM_VERDICT_FILE" || return 1
   jq -e --arg head "$POST_REMEDIATION_SHA" \
     '.eligible == true and .trace.headMatch.current == $head' "$HAM_VERDICT_FILE" >/dev/null || return 20
   [ "$HAM_PUBLISHED_AUDIT_HEAD" = "$POST_REMEDIATION_SHA" ] || return 20
@@ -751,25 +729,6 @@ while :; do
   if jq -e '.terminalReviewProof.ok == false' "$HAM_GATE_JSON" >/dev/null; then
     HAM_PHASE_OUTCOME=$(jq -r '.terminalReviewProof.reason' "$HAM_GATE_JSON")
     ham_append_terminal_audit deferred "$HAM_PHASE_OUTCOME" || true
-    ham_release_merge_lease
-    return 20
-  fi
-  HAM_PRIMARY_REFUSAL=$(jq -r '[.reasons[]? | select(. == "primary-change-reverted" or . == "primary-change-unknown" or . == "history-read-failed")][0] // empty' "$HAM_GATE_JSON")
-  if [ -n "$HAM_PRIMARY_REFUSAL" ]; then
-    HAM_REMOTE_CI_STATUS="$HAM_PRIMARY_REFUSAL"
-    if [ "$HAM_PRIMARY_REFUSAL" = history-read-failed ]; then
-      HAM_HISTORY_READ_ERROR=$(jq -r '.primaryChangeReason // "unnamed read error"' "$HAM_GATE_JSON")
-      echo "HAM history-read-failed: $HAM_HISTORY_READ_ERROR" >&2
-      ham_audit_history_read_abort
-    elif [ "$HAM_PRIMARY_REFUSAL" = primary-change-unknown ]; then
-      echo "HAM primary-change evidence unknown; defer for evidence recovery" >&2
-      cat "$HAM_GATE_JSON" >&2
-      ham_append_terminal_audit deferred "$HAM_PRIMARY_REFUSAL" || true
-      ham_mark_merge_lease_retryable_abort "$HAM_PRIMARY_REFUSAL"
-    else
-      echo "HAM primary-change refusal; missing evidence: $(jq -r '.primaryChangeMissingEvidence.summary // "unnamed"' "$HAM_GATE_JSON")" >&2
-      ham_append_terminal_audit failed-without-merge "$HAM_PRIMARY_REFUSAL" || true
-    fi
     ham_release_merge_lease
     return 20
   fi
@@ -884,6 +843,10 @@ if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] && ham_base_touches_pr_files v
     continue
   else
     HAM_CI_REBASE_EXIT=$?
+    # Once publication moves the head, the controller owns any handoff retry.
+    if [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "<<REVIEWED_SHA>>" ]; then
+      return "$HAM_CI_REBASE_EXIT"
+    fi
     ham_append_terminal_audit failed-without-merge "$HAM_PHASE_OUTCOME" || true
     ham_release_merge_lease
     return "$HAM_CI_REBASE_EXIT"

@@ -81,12 +81,10 @@ test('CI citation fields and malformed locations refuse correctably without gran
 });
 
 test('policy and evidence refusals keep their terminal and deferral exits', () => {
-  const blocking = { ...examples[0], reviewedHead: review.commit_id };
   const advisory = { ...examples[3], reviewedHead: review.commit_id };
   for (const [candidate, plan, reason, diagnostic] of [
     [{ ...review, commit_id: 'b'.repeat(40) }, ci, 'review-evidence-invalid', 'review-head-mismatch'],
     [{ ...review, user: { login: 'synthetic-author' } }, ci, 'review-evidence-invalid', 'reviewer-untrusted'],
-    [{ ...review, body: review.body.replace('**Lines:** 2', '**Lines:** unknown') }, blocking, 'finding-lines-unreadable: \"unknown\"'],
   ]) {
     const result = checkHammerEditPlan(candidate, plan, { strictNonBlockingRemediation: true });
     assert.deepEqual(result, { action: 'stop', reason, ...(diagnostic ? { diagnostic } : {}) });
@@ -96,52 +94,11 @@ test('policy and evidence refusals keep their terminal and deferral exits', () =
   assert.equal(editPlanExitCode(checkHammerEditPlan(review, ci)), 0);
 });
 
-test('LAC-2452: the review source citation grants no author-line coverage', () => {
-  const file = 'platform/session-ledger/tests/test_worker_run_reconcile_queries.py';
-  const source = 'platform/session-ledger/src/session_ledger/worker_run_reconcile_queries.py';
-  // Agent OS #11682, review 6096597585.
-  const lines = `\`149-167\`; source \`${source}:286-291\``;
-  const candidate = value => ({ ...review, state: 'COMMENTED', body: `## Blocking issues
-- None.
-## Non-blocking issues
-- **Postgres latest-run ordering untested by default**
-  - **File:** \`${file}\`
-  - **Lines:** ${value}
-  - **Problem:** The default test covers SQLite only.
-## Verdict
-Comment only
-` });
-  const check = (value, path, startLine, endLine) => checkHammerEditPlan(candidate(value), {
-    kind: 'non-blocking', findingNumber: 1, reviewedHead: review.commit_id,
-    editKind: 'author-lines', path, startLine, endLine,
-  }, { strictNonBlockingRemediation: true });
-
-  for (const value of ['149-167', lines]) {
-    assert.deepEqual(check(value, file, 149, 167),
-      { action: 'allow', reason: 'finding-authorizes-planned-region' });
-  }
-  for (const [value, path, startLine, endLine] of [
-    [lines, source, 286, 291],
-    [lines, file, 286, 291],
-    [`${lines}; ${source}:286-291`, source, 286, 291],
-  ]) {
-    const result = check(value, path, startLine, endLine);
-    assert.equal(result.action, 'correct');
-    assert.equal(result.reason, 'not-covered-by-cited-finding');
-  }
-  for (const value of [`source \`${source}:286-291\``, `unknown; source \`${source}:286-291\``,
-    `149-167; source \`../${source}:286-291\``]) {
-    assert.match(check(value, file, 149, 167).reason, /^finding-lines-unreadable:/);
-  }
-  assert.deepEqual(check(`167-149; source \`${source}:286-291\``, file, 149, 167),
-    { action: 'stop', reason: 'finding-lines-invalid' });
-});
-
 test('non-blocking in-place plans correct to additive without granting in-place permission', async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'hameditplan-non-blocking-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const planFile = join(rootDir, 'plan.json');
-  const message = 'correctable: allowed editKinds for kind=non-blocking are additive|author-lines (author-lines only where checkReversalFinding authorizes)';
+  const message = 'correctable: allowed editKinds for kind=non-blocking are additive|author-lines';
   const nonBlocking = { ...examples[3], reviewedHead: review.commit_id, editKind: 'in-place' };
   for (const strictNonBlockingRemediation of [false, true]) {
     const dependencies = {
@@ -162,7 +119,7 @@ test('non-blocking in-place plans correct to additive without granting in-place 
         } else {
           assert.equal(result.action, 'correct');
           assert.equal(result.reason, 'edit-kind-invalid');
-          assert.ok(result.message.startsWith(message));
+          assert.ok(result.message.startsWith(requiredCiRepair ? 'Do not edit. Correct the plan once: use the cited repair shape' : message));
           assert.equal(editPlanExitCode(result), 21);
         }
       }
@@ -177,10 +134,6 @@ test('non-blocking in-place plans correct to additive without granting in-place 
       assert.deepEqual(result, { action: 'allow', reason: 'in-place-repair' });
       assert.equal(editPlanExitCode(result), 0);
     }
-    const unauthorized = checkHammerEditPlan({
-      ...review, body: review.body.replace('**Lines:** 2', '**Lines:** unknown'),
-    }, { ...nonBlocking, kind: 'blocking' }, { strictNonBlockingRemediation });
-    assert.equal(unauthorized.action, 'stop');
   }
   assert.match(template, /Non-blocking in-place: on 21 re-plan as `additive`/);
 });
@@ -189,17 +142,16 @@ test('cited CI plans retain policy refusals and backlog capture through main', a
   const rootDir = mkdtempSync(join(tmpdir(), 'hameditplan-policy-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const planFile = join(rootDir, 'plan.json');
-  for (const [candidate, fields, action] of [
-    [review, { kind: 'non-blocking', findingNumber: 1, editKind: 'author-lines' }, 'defer'],
-    [{ ...review, body: review.body.replace('**Lines:** 2', '**Lines:** unknown') },
-      { kind: 'blocking', findingNumber: 1 }, 'stop'],
-    [review, { kind: 'blocking' }, 'correct'],
-    [review, { findingNumber: 1 }, 'correct'],
+  for (const [fields, action] of [
+    [{ kind: 'non-blocking', findingNumber: 1, editKind: 'author-lines', requiredCiRepair: false }, 'defer'],
+    [{ kind: 'blocking', findingNumber: 1 }, 'correct'],
+    [{ kind: 'blocking' }, 'correct'],
+    [{ findingNumber: 1 }, 'correct'],
   ]) {
     writeFileSync(planFile, JSON.stringify({ ...ci, ...fields }));
     const captures = [];
     const result = await main(['sample/service', '7', '1', planFile], {
-      rootDir, env: { HAM_REVIEWED_SHA: review.commit_id }, readReviewImpl: async () => candidate,
+      rootDir, env: { HAM_REVIEWED_SHA: review.commit_id }, readReviewImpl: async () => review,
       loadPolicy: () => ({ strictNonBlockingRemediation: false }),
       assertOwner: () => {}, captureImpl: capture => captures.push(capture),
     });
@@ -207,7 +159,7 @@ test('cited CI plans retain policy refusals and backlog capture through main', a
     assert.equal(editPlanExitCode(result), action === 'defer' ? 20 : action === 'correct' ? 21 : 1);
     assert.equal(captures.length, action === 'defer' ? 1 : 0);
     if (action === 'defer') assert.equal(captures[0].deferredFinding.findingNumber, 1);
-    else if (fields.findingNumber && fields.kind) assert.match(result.reason, /finding-lines-unreadable/);
+    else if (fields.findingNumber && fields.kind) assert.equal(result.reason, 'edit-kind-invalid');
   }
   const corrected = checkHammerEditPlan(review, { ...ci, kind: 'blocking', findingNumber: 1 });
   assert.equal(corrected.action, 'correct');
@@ -325,7 +277,7 @@ test('CLI allows cross-head citations only when the plan matches the fetched rev
         readReviewImpl: async () => review, loadPolicy: () => ({}),
         captureImpl: () => assert.fail('an allowed cross-head citation must not capture findings'),
       });
-      assert.deepEqual(result, { action: 'allow', reason: 'finding-authorizes-planned-region' });
+      assert.deepEqual(result, { action: 'allow', reason: 'in-place-repair' });
       assert.equal(editPlanExitCode(result), 0);
       assert.equal(readFileSync(planFile, 'utf8'), input);
     }

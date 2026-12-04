@@ -94,6 +94,7 @@ import {
 } from './reviewer-workspace.mjs';
 import { fetchReviewerDiffInput, resolveRepoCheckoutDir } from './reviewer-repo-checkout.mjs';
 import { formatTenureReviewRange } from './pr-tenure.mjs';
+import { hydratePrimaryReversalReview } from './ama/primary-reversal-review.mjs';
 import { normalizeEffectiveReviewVerdict, sanitizeCodexReviewPayload } from './kernel/verdict.mjs';
 import { reconcileReviewVerdict } from './reviewer-verdict-recovery.mjs';
 import { assertReviewerReply } from './kernel/review-reply.mjs';
@@ -1833,7 +1834,7 @@ async function main() {
     labels = [],
     ticketPipelinePaused = false,
     advisoryFindings = [],
-    primaryReversalReview,
+    primaryReversalReview: requestedPrimaryReversalReview,
     crossModelReviewWaived = false,
     crossModelReviewWaiverReason = null,
   } = args;
@@ -1905,6 +1906,11 @@ async function main() {
       throw err;
     }
 
+    const primaryReversalReview = await hydratePrimaryReversalReview(requestedPrimaryReversalReview, {
+      repo, rootDir: ROOT, headSha: reviewerHeadSha, baseRef: prContext.baseRefName,
+    });
+
+    // 1. Fetch diff
     let diff, range;
     let reviewedPackLockhash = null;
     try {

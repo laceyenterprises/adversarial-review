@@ -204,24 +204,6 @@ test('HOLDCONTRACT-01 terminal subjects cannot page', async t => {
     deliverAlertImpl: async () => assert.fail('terminal subject paged') });
 });
 
-test('HOLDCONTRACT-01 hammer evidence recovery releases after an earlier same-poll hold evaluation', async t => {
-  const rootDir = root(t);
-  const identity = { rootDir, repo, prNumber: 1, headSha: head };
-  const args = { ...identity, hqRoot: rootDir, now, logger, prMetadata: { headSha: head },
-    readAuditImpl: () => ({ attempts: [{ head, path: 'hammer', outcome: 'failed-without-merge',
-      reason: 'primary-change-read-failed', startedAt: now }] }), deliverAlertImpl: async () => {} };
-  await evaluateHammerStopHold({ ...args, fetchPrimaryChangeImpl: async () => ({ headSha: head, readFailed: true }) });
-  const [stored] = readCloserHoldRecords(identity);
-  await withHoldRecordPoll(async () => {
-    assert.equal(evaluateHoldRecord(stored.record, { now, namespace: rootDir, inputs: stored.record.inputs }).action, 'hold');
-    const recovered = await evaluateHammerStopHold({ ...args,
-      fetchPrimaryChangeImpl: async () => ({ headSha: head, hasHammerCommits: false }) });
-    assert.equal(recovered.action, 'release');
-    assert.deepEqual(recovered.changed, ['primary-change-evidence']);
-  });
-  assert.equal(readCloserHoldRecords(identity).length, 0);
-});
-
 test('HOLDCONTRACT-01 operator CI clearance excludes own contexts and requires green external gates', async t => {
   const rootDir = root(t);
   const gates = [{ check: 'synthetic', reason: 'synthetic-label' }];

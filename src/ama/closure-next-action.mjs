@@ -4,7 +4,6 @@ import { deriveNextActionSnapshot, nextAction } from '../pr-next-action.mjs';
 import { closureOwnerShadowEvidence } from '../pr-next-action-consumer.mjs';
 import { registerSharedNextAction, resolveSharedNextAction } from '../pr-next-action-shadow.mjs';
 import { observeClosureWait } from './closure-wait.mjs';
-import { checkPrimaryChange } from './primary-change.mjs';
 import { classifyCheckRollup } from '../checks-summary.mjs';
 import { isTransientDaemonDecline } from './daemon-decline.mjs';
 import { closureGateFactsKey } from './closure-gate-facts.mjs';
@@ -137,22 +136,13 @@ export function reviseClosureNextAction(shared, observations, passSnapshot = nul
   }).map(([name]) => name);
   if (!changedFields.length) return registerSharedNextAction(passSnapshot, shared);
   // A refreshed gate supersedes a transient execution observation. Preserve a
-  // newly supplied result, unrelated/permanent refusals and other progress. A
-  // newly passing primary predicate supersedes its own old refusal only.
+  // newly supplied result, unrelated/permanent refusals and other progress.
   const execution = shared.snapshot.observations.progress?.value?.daemonExecution;
   const progressWrapped = observations.progress && Object.hasOwn(observations.progress, 'state')
     && Object.hasOwn(observations.progress, 'value');
   const progress = progressWrapped ? observations.progress.value : observations.progress;
-  const primaryRefreshed = progress?.primaryChange?.ok === true
-    && progress.primaryChange.headSha === shared.snapshot.head
-    && shared.snapshot.observations.progress?.value?.primaryChange?.ok === false;
-  const primaryDeclineSuperseded = primaryRefreshed && execution?.permanent !== true
-    && ['not-eligible', 'gate-not-eligible', 'primary-change-needs-operator'].includes(execution?.reason)
-    && Array.isArray(execution.reasons) && execution.reasons.length > 0
-    && execution.reasons.every(reason => ['primary-change-reverted', 'primary-change-unknown',
-      'primary-change-read-failed', 'history-read-failed'].includes(reason));
-  if ((primaryDeclineSuperseded || (isTransientDaemonDecline(execution)
-    && (primaryRefreshed || changedFields.some(name => ['pr', 'checks', 'reviews'].includes(name)))))
+  if (isTransientDaemonDecline(execution)
+    && changedFields.some(name => ['pr', 'checks', 'reviews'].includes(name))
     && (!progressWrapped || observations.progress.state === 'complete')
     && (!Object.hasOwn(progress || {}, 'daemonExecution') || progress.daemonExecution === execution)) {
     const value = { ...shared.snapshot.observations.progress?.value, ...progress, daemonExecution: null };
@@ -206,12 +196,7 @@ export function observeDaemonGate(shared, live, passSnapshot = null) {
       : Array.isArray(live.requiredChecks)
         ? classifyCheckRollup(live.requiredChecks, { requiredContexts }) || 'PENDING' : null,
     ...(Array.isArray(live.requiredChecks) ? { rollup: live.requiredChecks } : {}) };
-  const primary = live.primaryChange ? checkPrimaryChange(live.primaryChange, live.candidateHead,
-    { strictNonBlockingRemediation: (live.strictNonBlockingRemediation
-      ?? shared.snapshot.observations.policy?.value?.strictNonBlockingRemediation) === true }) : null;
   const progress = { ...shared.snapshot.observations.progress?.value,
-    ...(primary ? { primaryChange: { ok: primary.ok, reason: primary.reason, headSha: live.candidateHead,
-      ...(primary.derivedChanges?.length ? { derivedChanges: primary.derivedChanges } : {}) } } : {}),
     ...(Object.hasOwn(live, 'terminalReviewValidated') ? { terminalReview: { validated: live.terminalReviewValidated === true,
       headSha: live.candidateHead, reviewedHeadSha: shared.snapshot.observations.reviews?.value?.headSha } } : {}) };
   return reviseClosureNextAction(shared, {

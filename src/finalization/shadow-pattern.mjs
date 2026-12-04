@@ -13,7 +13,7 @@ const DETAILS = new Set([
   'operator-hold:hold-label', 'operator-hold:draft', 'operator-hold:merge-execution-disabled',
   'remediate:repair-in-place-owned', 'remediate:conflict-primary-unproven', 'remediate:final-fix-all',
   'hammer:ownership-unreadable', 'hammer:lease-expired', 'hammer:empty-diff-close',
-  'hammer:safety-refusal', 'hammer:primary-change-unreadable', 'hammer:primary-change-repair',
+  'hammer:safety-refusal',
   'hammer:merge-receipt-unconfirmed', 'daemon-merge:merge-receipt-unconfirmed',
   'hammer:automated-stop', 'hammer:conflict-rebase', 'hammer:operator-approval-applied',
   'hammer:lifetime-exhausted', 'hammer:retry-exhausted', 'hammer:hammer-final-no-merge',
@@ -29,7 +29,7 @@ const DETAILS = new Set([
   // src/pr-next-action-consumer.mjs: fixed legacy closure and posted-review outcomes.
   'daemon-merge:merged-this-pass', 'remediate:clean-review-drain',
   'operator-hold:retry-exhausted', 'operator-hold:lifetime-exhausted',
-  'operator-hold:primary-change-repair', 'operator-hold:lease-expired',
+  'operator-hold:lease-expired',
   'operator-hold:checks-pending', 'operator-hold:review-findings-final',
   'operator-hold:needs-operator', 'operator-hold:operator-decision-required', 'done:terminal-observed',
   // MRQ-11 D7: fixed v1 classes that previously fell into the null bucket.
@@ -61,10 +61,10 @@ const REASONS = new Set([
   'workspace release requires exact holder evidence', 'launch observation expired',
   'verified launch in progress', 'launch requires verified progress',
   'worker kill requires effect reconciliation', 'operation effect requires readback',
-  'primary-change evidence unknown', 'conflict requires owned repair', 'mergeability unknown',
+  'conflict requires owned repair', 'mergeability unknown',
   'remediation admission or completion pending', 'awaiting verdict for requested final remediator head',
   'final remediator head requires strict exact-head review',
-  'failed final remediation requires recovery', 'primary-change provenance unavailable',
+  'failed final remediation requires recovery',
   'automated stop requires relevant evidence',
   // MRQ-11 D3 and D8 (workflow-decision.mjs fixed reasons).
   OPERATOR_DECISION_REASON, ...Object.values(LIVE_EVIDENCE_UNKNOWN_REASONS),

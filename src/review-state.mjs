@@ -359,7 +359,7 @@ function installReviewStateSchema(db) {
   // record reasoning and tool-use tokens, not just input/output/cache.
   addColumnIfMissing(db, `ALTER TABLE reviewer_passes ADD COLUMN token_reasoning INTEGER`);
   addColumnIfMissing(db, `ALTER TABLE reviewer_passes ADD COLUMN token_tool_context INTEGER`);
-  // REVIEWED-PASS-HEAD: head SHA a reviewer pass reviewed, so the completed-rereview
+  // Use the head SHA a reviewer pass reviewed, so the completed-rereview
   // budget counter can key per (repo, pr, head). Keep this in the idempotent
   // schema-convergence path because SQLite has no ADD COLUMN IF NOT EXISTS.
   addColumnIfMissing(db, `ALTER TABLE reviewer_passes ADD COLUMN head_sha TEXT`);
@@ -873,7 +873,7 @@ function lookupReviewRowDualRead(db, {
   revisionRef,
   legacyRevisionProven = false,
 } = {}) {
-  // Reserved for the TYPED-IDENTITY typed-identity read migration. Current hot
+  // Reserved for the typed-identity read migration. Current hot
   // paths still read by legacy repo/pr_number while writes backfill the new
   // identity columns; keep this helper available so the gate/follow-up readers
   // can switch call sites incrementally without changing the exported surface.
@@ -988,7 +988,7 @@ async function fetchLivePRLifecycle({
   let stdout;
   try {
     if (signal?.aborted) return null;
-    // The lookup's gh subprocess inherits process.env; admit against that token (GH-TOKEN-ADMISSION).
+    // The lookup's gh subprocess inherits process.env; admit against that token.
     await awaitThrottleImpl('core', githubCredential({ env: process.env }));
     // A bounded caller may abandon this lookup during shared backoff.
     if (signal?.aborted) return null;
@@ -1177,9 +1177,9 @@ function buildBlockedRereviewResult(reason, reviewRow = null, extra = {}) {
   };
 }
 
-export function queuePrimaryReversalReview({ rootDir, repo, prNumber, headSha, db, context, logger }) {
+export function queuePrimaryReversalReview({ rootDir, repo, prNumber, headSha, db, context, postFixReason, logger }) {
   return requestReviewRereview({ rootDir, repo, prNumber, db, targetRevisionRef: headSha,
-    preserveBudgets: true, reason: 'system-primary-reversal-review', logger,
+    preserveBudgets: true, reason: `system-orphan-head-review:${headSha}${postFixReason ? ` ${postFixReason}` : ''}`, logger,
     explicitReviewRequest: { ...primaryReversalReviewRequest(headSha), context } });
 }
 
@@ -1262,7 +1262,7 @@ function requestReviewRereview({
     // process is not proof that ownerless recovery may erase the claim.
     if (preserveBudgets && /^(tenure-independent-review|post-fix-review): /.test(reason || '')
       && currentRow?.review_status === 'posted' && currentRow.reviewer_head_sha === normalizedTargetRevisionRef) {
-      return { triggered: false, status: 'already-pending', reason: 'review-already-posted', reviewRow: currentRow };
+      return { triggered: false, status: 'blocked', reason: 'review-already-posted', reviewRow: currentRow };
     }
     if (currentRow?.review_status === 'reviewing') {
       return buildBlockedRereviewResult('review-in-flight', currentRow);
@@ -1272,10 +1272,10 @@ function requestReviewRereview({
       if (currentRow?.pr_state !== 'open' || explicitReviewRequest.context?.headSha !== normalizedTargetRevisionRef) {
         return buildBlockedRereviewResult('primary-reversal-review-not-actionable', currentRow);
       }
-      if (pendingExplicitReviewIntent(db, { repo, prNumber, headSha: normalizedTargetRevisionRef })) {
-        return buildBlockedRereviewResult('another-review-request-pending', currentRow);
+      if (currentRow.review_status === 'posted' && currentRow.reviewer_head_sha === normalizedTargetRevisionRef) {
+        return buildBlockedRereviewResult('exact-head-review-already-posted', currentRow);
       }
-      if (currentRow.review_status === 'pending' && currentRow.revision_ref === normalizedTargetRevisionRef) {
+      if (['pending', 'pending-upstream', 'ci-blocked'].includes(currentRow.review_status) && currentRow.revision_ref === normalizedTargetRevisionRef) {
         return acceptExplicitRequest({ triggered: false, status: 'already-pending', reason: 'review-already-pending', reviewRow: currentRow });
       }
     }

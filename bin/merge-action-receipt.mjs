@@ -30,7 +30,6 @@ if (record.merged && gatePath) {
   if (gate.ok !== true || gate.expectedHead !== headSha || gate.liveHead !== headSha) {
     throw new Error('Merge-action requires exact-head passing gate evidence');
   }
-  if (gate.derivedChanges?.length) record.derivedChanges = gate.derivedChanges;
 }
 try {
   writeMergeActionReceipt({ hqRoot, ...record });

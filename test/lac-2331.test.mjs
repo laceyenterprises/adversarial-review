@@ -14,7 +14,6 @@ import { closerReviewProof } from '../src/ama/closer-review-proof.mjs';
 import { closerAuthoredStaleEligible, proveCloserAuthoredStaleHead } from '../src/closer-authored-stale.mjs';
 import { completedCommentOnlyHandoff, completedLocalCommentOnlyReplay } from '../src/comment-only-final-round.mjs';
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { DEFAULT_ADVERSARIAL_GATE_CONTEXT } from '../src/adversarial-gate-context.mjs';
 
 const repo = 'fixture/repo', prNumber = 42;
@@ -46,14 +45,14 @@ function fixture(t, { rounds = [round(reviewedHead, remediated)], comments = [ed
   return { options, compare, record, currency: createReviewCurrencyReader(options) };
 }
 
-test('LAC-2331 native completed round then repeated Hammer rebases preserves the authoritative review', async t => {
+test('native completed round then repeated Hammer rebases preserves the authoritative review', async t => {
   const { currency, compare } = fixture(t);
   const [review] = reviews;
   assert.equal(await latestAuthoritativeReviewInAncestry([review], currentHead, compare, currency), review);
   assert.equal((await currency(reviewedHead, currentHead)).proof, 'completed-remediation-hammer-finding-currency');
 });
 
-test('LAC-2331 Hammer range composes local completion and exact publication edges', async t => {
+test('Hammer range composes local completion and exact publication edges', async t => {
   const { options } = fixture(t);
   const range = await fetchHammerHeadRange(options);
   assert.deepEqual(range?.commits, [remediated, rebased, currentHead]);
@@ -210,7 +209,7 @@ test('a non-final round awaiting review cannot waive the head match after a Hamm
     statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', conclusion: 'SUCCESS' }],
     branchProtection: { requiredContexts: [DEFAULT_ADVERSARIAL_GATE_CONTEXT] },
   }, { enabled: true, eligibility: { riskClasses: ['low'] } }, {
-    closerAuthoredStale, primaryChange: primaryChangeFixture(currentHead), env: {},
+    closerAuthoredStale, env: {},
   });
   assert.equal(reviewCurrency.current, true, 'the original findings remain applicable');
   assert.equal(result.eligible, false);
@@ -219,7 +218,7 @@ test('a non-final round awaiting review cannot waive the head match after a Hamm
   assert.equal((await currency(reviewedHead, currentHead, { rebaseOnly: true })).current, false);
 });
 
-test('a settled comment-only publication followed by Hammer pushes waives only the head match', async t => {
+test('a settled comment-only publication followed by Hammer pushes requires exact-head review', async t => {
   const { options, currency } = fixture(t, { job: nativeFinalJob() });
   const proof = await currency(reviewedHead, currentHead, { rebaseOnly: true });
   assert.equal(rebaseCurrencyCovers(proof, reviewedHead, currentHead), true);
@@ -227,12 +226,12 @@ test('a settled comment-only publication followed by Hammer pushes waives only t
   assert.deepEqual(headProof.closerCommits, [currentHead, rebased, remediated]);
   const gates = { headProof, verdict: 'settled-success', blockingFindingState: 'known',
     blockingFindingCount: 0, checksConclusion: 'SUCCESS', mergeability: 'MERGEABLE' };
-  assert.equal(closerAuthoredStaleEligible(gates).eligible, true);
-  assert.equal(closerAuthoredStaleEligible({ ...gates, checksConclusion: 'PENDING' }).eligible, false);
-  assert.equal(closerAuthoredStaleEligible({ ...gates, blockingFindingCount: 1 }).eligible, false);
+  assert.equal(closerAuthoredStaleEligible(gates).decision, 'rereview-exact-head');
+  assert.equal(closerAuthoredStaleEligible({ ...gates, checksConclusion: 'PENDING' }).reasons[0], 'ci-pending');
+  assert.equal(closerAuthoredStaleEligible({ ...gates, blockingFindingCount: 1 }).reasons[0], 'blocking-findings-present');
 });
 
-test('LAC-2331 native final remediation preserves the applicable review before Hammer publication', async t => {
+test('native final remediation preserves the applicable review before Hammer publication', async t => {
   const { options, compare, currency } = fixture(t, { comments: [], job: nativeFinalJob() });
   const [review] = reviews;
   assert.equal(await latestAuthoritativeReviewInAncestry([review], remediated, compare, currency), review);
@@ -246,7 +245,7 @@ test('LAC-2331 native final remediation preserves the applicable review before H
   assert.equal(await fetchHammerHeadRange({ ...options, currentHead: futureHead, hammerBaseHead: remediated }), null);
 });
 
-test('LAC-2331 the final review gate still sees a changed source review after a native rebase', async t => {
+test('the final review gate still sees a changed source review after a native rebase', async t => {
   const { options } = fixture(t, { comments: [], job: nativeFinalJob() });
   const result = await closerReviewProof({ ...options, headSha: remediated, validatedAt: '2026-01-01T00:00:01Z',
     snapshot: { state: 'OPEN', headSha: remediated, comments: [], reviews } });
@@ -265,7 +264,7 @@ for (const [name, alter, compareStatus] of [
   ['no replayed reviewed commit', job => { job.completion.workerPushProof.reviewedCommitsReplayed = 0; }],
   ['branch reset', () => {}, 'behind'],
 ]) {
-  test(`LAC-2331 native final remediation refuses ${name}`, async t => {
+  test(`native final remediation refuses ${name}`, async t => {
     const job = nativeFinalJob();
     alter(job);
     const { options, currency } = fixture(t, { comments: [], job, compareStatus });
@@ -298,7 +297,7 @@ for (const [name, input] of [
     comments: [edge(currentHead, rebased), edge(rebased, currentHead)] }],
   ['branch reset', { compareStatus: 'behind' }],
 ]) {
-  test(`LAC-2331 rejects ${name}`, async t => {
+  test(`rejects ${name}`, async t => {
     const { options, currency } = fixture(t, input);
     assert.equal((await currency(reviewedHead, currentHead)).current, false);
     // In the cycle fixture, the legacy pure-round proof is independently
@@ -307,7 +306,7 @@ for (const [name, input] of [
   });
 }
 
-test('LAC-2331 a record supplied through caller or PR metadata confers no authority', async t => {
+test('a record supplied through caller or PR metadata confers no authority', async t => {
   const { options, record } = fixture(t);
   rmSync(record);
   const remediationRounds = [round(reviewedHead, remediated)];
@@ -317,7 +316,7 @@ test('LAC-2331 a record supplied through caller or PR metadata confers no author
   assert.equal(await fetchHammerHeadRange(forged), null);
 });
 
-test('LAC-2331 completed round reader refuses a symlink to a job outside completed storage', async t => {
+test('completed round reader refuses a symlink to a job outside completed storage', async t => {
   const { options, record, currency } = fixture(t);
   const outside = join(options.rootDir, 'worker-job.json');
   writeFileSync(outside, JSON.stringify({ repo, prNumber, status: 'completed',
@@ -328,7 +327,7 @@ test('LAC-2331 completed round reader refuses a symlink to a job outside complet
   assert.equal(await fetchHammerHeadRange(options), null);
 });
 
-test('LAC-2331 damaged and oversized jobs leave independent completed records usable', async t => {
+test('damaged and oversized jobs leave independent completed records usable', async t => {
   const { options, record, currency } = fixture(t);
   writeFileSync(record.replace('job.json', 'corrupt.json'), '{');
   writeFileSync(record.replace('job.json', 'oversized.json'), ' '.repeat(1024 * 1024 + 1));
@@ -338,7 +337,7 @@ test('LAC-2331 damaged and oversized jobs leave independent completed records us
   assert.deepEqual((await fetchHammerHeadRange(options))?.commits, [remediated, rebased, currentHead]);
 });
 
-test('LAC-2331 a capped round scan still admits independent exact App provenance', async t => {
+test('a capped round scan still admits independent exact App provenance', async t => {
   const { options, record, currency } = fixture(t);
   for (let i = 0; i < 256; i++) writeFileSync(record.replace('job.json', `job-${i}.json`), '{}');
   assert.equal((await currency(reviewedHead, currentHead)).current, false);
@@ -468,14 +467,14 @@ test('an older diverged review cannot make an exact-head citation uncertain at t
   assert.equal(await isCurrentAuthoritativeFamilyReview({ ...copy, id: 999 }, [cited], currentHead, compare, currency), false);
 });
 
-test('LAC-2331 unavailable comparisons leave an independent exact mixed proof usable', async t => {
+test('unavailable comparisons leave an independent exact mixed proof usable', async t => {
   const { options } = fixture(t, { job: nativeFinalJob() });
   const unreadableCompare = { ...options, get: async () => { throw new Error('comparison unavailable'); } };
   assert.equal((await createReviewCurrencyReader(unreadableCompare)(reviewedHead, currentHead)).proof, 'closer-rebase-provenance');
   assert.deepEqual((await fetchHammerHeadRange(unreadableCompare))?.commits, [remediated, rebased, currentHead]);
 });
 
-test('LAC-2331 mixed provenance retains reviewer-family supersession and the standing operator veto', async t => {
+test('mixed provenance retains reviewer-family supersession and the standing operator veto', async t => {
   const { options, compare, currency } = fixture(t, { job: nativeFinalJob() });
   assert.equal(await isCurrentAuthoritativeFamilyReview(reviews[0], reviews, currentHead, compare, currency), false);
   assert.equal(await isCurrentAuthoritativeFamilyReview(reviews[1], reviews, currentHead, compare, currency), true);
@@ -486,16 +485,13 @@ test('LAC-2331 mixed provenance retains reviewer-family supersession and the sta
   assert.equal((await proof([...reviews, veto])).reason, 'operator-review-changes-requested');
 });
 
-test('LAC-2331 certified review currency does not authorize reversal of primary source', async t => {
+test('certified review currency cannot substitute for review of the current head', async t => {
   const { currency } = fixture(t, { job: nativeFinalJob() });
   const reviewCurrency = await currency(reviewedHead, currentHead);
   const result = isEligibleForAmaClosure({ headSha: reviewedHead, verdict: 'approved', reviewCurrency,
     remediationPending: false, blockingFindingState: 'known', blockingFindingCount: 0,
     nonBlockingFindingState: 'known', nonBlockingFindingCount: 0, riskClass: 'low',
-  }, { headSha: currentHead, isOpen: true, mergeableState: 'MERGEABLE', labels: [] }, { enabled: true }, {
-    primaryChange: { ...primaryChangeFixture(currentHead), finalFiles: [] },
-  });
+  }, { headSha: currentHead, isOpen: true, mergeableState: 'MERGEABLE', labels: [] }, { enabled: true });
   assert.equal(reviewCurrency.current, true);
-  assert.ok(!result.reasons.includes('stale-review-head'));
-  assert.ok(result.reasons.includes('primary-change-reverted'), JSON.stringify(result.reasons));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
 });

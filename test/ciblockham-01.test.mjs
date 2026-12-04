@@ -17,7 +17,6 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import {
   _resetHammerRetryCapAlertDebounceForTests,
   HAM_TERMINAL_REMEDIATION_AUDIT_MARKER,
@@ -348,7 +347,7 @@ function closerDeps({ nextLaunch = LRQ_FIRST, comments = [], alerts = [], prompt
     launches,
     alerts,
     prompts,
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
+
     execFileImpl: async (_cmd, args) => {
       if (args[0] === 'dispatch' && args[1] === 'status') {
         statusProbes.push(args[2]);

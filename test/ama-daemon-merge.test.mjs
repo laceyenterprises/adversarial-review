@@ -7,10 +7,6 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acquireDaemonMergeLease, acquireMergeLease, releaseMergeLease, withDaemonMergeReservation, readMergeLeaseWaiters, readMergeLeaseAttempts, recordMergeLeaseGateAttempt } from '../src/ama/merge-lease.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
-import { migrationRenumberFixture } from './helpers/migration-renumber.mjs';
-import { proveMigrationRenumbers } from '../src/ama/migration-renumber.mjs';
-import { fetchPrimaryChange } from '../src/ama/primary-change.mjs';
 
 import {
   attemptDaemonCleanMerge,
@@ -48,6 +44,7 @@ function greenGate(overrides = {}) {
 
 function cleanReview(overrides = {}) {
   return {
+    headSha: HEAD,
     blockingFindingCount: 0,
     blockingFindingState: 'known',
     nonBlockingFindingCount: 0,
@@ -338,7 +335,7 @@ test('docs range metadata write failure releases the lease without attesting or 
   const write = h.deps.writeAuditImpl;
   let writes = 0, recorded = 0;
   const result = await attemptDaemonCleanMerge(baseArgs(h, {
-    docsFastPath, verdict: 'docs-fast-path', liveGate: gate,
+    docsFastPath, verdict: 'docs-fast-path', reviewState: null, liveGate: gate,
     auditMetadata: { closureAuthority: 'docs-fast-path', docsFastPath },
     writeAuditImpl: args => {
       if (++writes === 2) throw new Error('synthetic metadata write failure');
@@ -499,6 +496,16 @@ test('current-head operator approval merges an older request-changes verdict wit
   }));
   assert.equal(staleResult.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
   assert.equal(stale.calls.merge, 0);
+});
+
+test('a missing reviewed head cannot inherit the validated head', async () => {
+  const h = makeHarness();
+  const result = await attemptDaemonCleanMerge(baseArgs(h, {
+    reviewState: cleanReview({ headSha: null }),
+  }));
+  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
+  assert.equal(h.calls.acquire, 0);
+  assert.equal(h.calls.merge, 0);
 });
 
 test('operator approval removed inside the lease holds the override without a merge', async () => {
@@ -877,7 +884,7 @@ test('retryable failures exhaust the bounded budget → fail closed (non-permane
   const doc = h.auditStore.get('o/r#7@' + HEAD);
   const terminal = doc.attempts[doc.attempts.length - 1];
   assert.equal(terminal.permanent, false, 'exhaustion is not a permanent terminal');
-  // EMPTY-CHECKS Fix 2: a fail-closed clean review is parked with no hammer
+  // Fix 2: a fail-closed clean review is parked with no hammer
   // fallback — the terminal audit carries an operator-visible manual-close
   // marker so ARR-02 can page on it, and the disposition surfaces it too.
   assert.equal(terminal.manualCloseRequired, true);
@@ -917,17 +924,16 @@ test('≥1 blocking finding → daemon declines (not-taken), never touches lease
   assert.equal(h.calls.merge, 0);
 });
 
-test('HAM terminal remediation verdict may merge over remediated findings after structural gates pass', async () => {
+test('HAM terminal remediation verdict cannot merge over a stale independent review', async () => {
   const h = makeHarness({ mergeResults: [{ exitCode: 0 }] });
   const result = await attemptDaemonCleanMerge(baseArgs(h, {
     verdict: 'ham_terminal_remediation_validated',
-    reviewState: cleanReview({ headSha: OTHER_HEAD, blockingFindingCount: 1 }),
-    allowHamTerminalRemediation: true,
+    reviewState: cleanReview({ headSha: OTHER_HEAD }),
   }));
 
-  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
-  assert.equal(h.calls.merge, 1);
-  assert.equal(h.lastMergeCtx.head, HEAD);
+  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
+  assert.ok(result.reasons?.includes('stale-review-head') || result.reason === 'stale-review-head');
+  assert.equal(h.calls.merge, 0);
 });
 
 for (const path of ['approval', 'terminal HAM', 'closer certification']) {
@@ -1163,50 +1169,8 @@ test('protective predecessor: no declaration leaves common-case merge behavior u
 });
 
 
-test('primary-change read outage inside lease writes a retryable audit and next tick can merge', async () => {
-  const failed = greenGate({ requirePrimaryChange: true,
-    primaryChange: { headSha: HEAD, hasHammerCommits: null, readFailed: true } });
-  const h = makeHarness({ liveGateSequence: [failed] });
-  const result = await attemptDaemonCleanMerge(baseArgs(h, { retryCap: 1 }));
-  assert.equal(result.reason, 'gate-read-failed');
-  assert.equal(result.permanent, false);
-  assert.equal(result.manualCloseRequired, false);
-  assert.equal(h.calls.merge, 0);
-  assert.equal(h.calls.release, 1);
-  const doc = h.auditStore.get('o/r#7@' + HEAD);
-  assert.equal(doc.attempts.at(-1).permanent, false);
-  const next = makeHarness({ priorAudit: { repo: 'o/r', prNumber: 7, headSha: HEAD, doc } });
-  assert.equal((await attemptDaemonCleanMerge(baseArgs(next))).merged, true);
-});
 
 
-test('PRIMARYEMPTY-01: complete empty primary change escalates without permanently poisoning a validated head', async () => {
-  const h = makeHarness({ liveGateSequence: [greenGate({ requirePrimaryChange: true,
-    primaryChange: { ...primaryChangeFixture(HEAD), primaryFiles: [] } })] });
-  const result = await attemptDaemonCleanMerge(baseArgs(h, { retryCap: 1 }));
-  assert.equal(result.reason, 'primary-change-unknown');
-  assert.ok(result.reasons.includes('primary-change-unknown'));
-  assert.equal(result.permanent, false);
-  assert.equal(result.manualCloseRequired, true);
-  assert.equal(h.calls.merge, 0);
-  const doc = h.auditStore.get('o/r#7@' + HEAD);
-  assert.equal(doc.attempts.at(-1).permanent, false);
-  const next = makeHarness({ priorAudit: { repo: 'o/r', prNumber: 7, headSha: HEAD, doc } });
-  assert.equal((await attemptDaemonCleanMerge(baseArgs(next))).merged, true);
-});
-
-test('in-lease structural primary evidence beside red CI remains a scoped refusal', async () => {
-  const h = makeHarness({ liveGate: greenGate({ requirePrimaryChange: true,
-    primaryChange: { headSha: HEAD, hasHammerCommits: null },
-    requiredChecks: [{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }],
-  }) });
-  const result = await attemptDaemonCleanMerge(baseArgs(h, { retryCap: 1 }));
-  assert.equal(result.reason, 'primary-change-unknown');
-  assert.equal(result.permanent, false);
-  assert.equal(result.manualCloseRequired, true);
-  assert.equal(h.calls.merge, 0);
-  assert.equal(h.calls.release, 1);
-});
 
 
 test('AMASCALE: live eligibility is observed before lease contention, never on stale head', async () => {
@@ -1235,19 +1199,6 @@ test('AMASCALE: a failed metric observer cannot delay or prevent eligible merge'
   assert.equal(h.calls.merge, 1);
 });
 
-test('strict non-blocking policy reaches both pre-lease and fresh in-lease primary-change evaluation', async () => {
-  const h = makeHarness({ liveGate: greenGate({ strictNonBlockingRemediation: false }) });
-  const seen = [];
-  const result = await attemptDaemonCleanMerge(baseArgs(h, {
-    liveGate: greenGate({ strictNonBlockingRemediation: true }),
-    evaluateEligibilityImpl: (state) => {
-      seen.push(state.strictNonBlockingRemediation);
-      return { eligible: true, reasons: [] };
-    },
-  }));
-  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
-  assert.deepEqual(seen, [true, false]);
-});
 
 test('OPSEV1-03 daemon records only verified exact-head actions and executed refusals', async () => {
   const receipts = [];
@@ -1265,27 +1216,6 @@ test('OPSEV1-03 daemon records only verified exact-head actions and executed ref
   const unknown = makeHarness();
   await attemptDaemonCleanMerge(baseArgs(unknown, { writeMergeActionImpl: (receipt) => receipts.push(receipt) }));
   assert.equal(receipts.length, 2);
-});
-
-test('verified migration renumber reaches the daemon merge audit and action receipt', async () => {
-  const f = migrationRenumberFixture();
-  f.evidence.headSha = HEAD;
-  f.args.headSha = HEAD;
-  f.evidence.ciCost.headSha = HEAD;
-  f.evidence.migrationRenumberProofs = await proveMigrationRenumbers(f.args, f.evidence);
-  const gate = () => greenGate({ primaryChange: f.evidence });
-  const h = makeHarness({ liveGate: gate() });
-  const receipts = [];
-  h.deps.fetchLiveGateImpl = async () => ({ ...gate(), merged: h.calls.merge > 0 });
-  const result = await attemptDaemonCleanMerge(baseArgs(h, {
-    liveGate: gate(), writeMergeActionImpl: receipt => receipts.push(receipt),
-  }));
-  assert.equal(result.merged, true);
-  assert.equal(h.calls.merge, 1);
-  assert.deepEqual(result.derivedChanges, f.evidence.migrationRenumberProofs);
-  assert.deepEqual(h.calls.auditAppends.at(-1).attempt.derivedChanges, result.derivedChanges);
-  assert.equal(receipts.length, 1);
-  assert.deepEqual(receipts[0].derivedChanges, result.derivedChanges);
 });
 
 for (const failure of ['TLS handshake timeout', 'unrecognized merge error']) {
@@ -1588,45 +1518,6 @@ test('ordinary green CI keeps pre-lease no-CI evidence explicitly labeled as adm
   assert.equal(h.calls.auditAppends.at(-1).attempt.ciConfiguration, undefined);
 });
 
-// HAMENOBUFS-01: the durable park carries the read error and stays retryable.
-test('HAMHISTORYBUDGET-01: stalled in-lease history returns custody and a later exact-head attempt can merge', { timeout: 2000 }, async () => {
-  const h = makeHarness();
-  const pending = () => new Promise(() => {});
-  h.deps.fetchLiveGateImpl = async () => greenGate({ requirePrimaryChange: true,
-    primaryChange: await fetchPrimaryChange({ repo: 'o/r', prNumber: 7, headSha: HEAD, get: pending },
-      { contextTimeoutMs: 25 }) });
-  const result = await attemptDaemonCleanMerge(baseArgs(h, { retryCap: 1 }));
-  assert.equal(result.reason, 'history-read-failed');
-  assert.equal(result.permanent, false);
-  assert.equal(h.calls.acquire, 1);
-  assert.equal(h.calls.release, 1);
-  assert.equal(h.calls.merge, 0);
-  assert.equal(h.releasedLease.holderHead, HEAD);
-  assert.equal(h.releaseOutcome.merged, false);
-  assert.equal(h.releaseOutcome.yielded, true);
-  h.deps.fetchLiveGateImpl = async () => greenGate({ requirePrimaryChange: true,
-    primaryChange: primaryChangeFixture(HEAD) });
-  const resumed = await attemptDaemonCleanMerge(baseArgs(h));
-  assert.equal(resumed.merged, true);
-  assert.equal(h.calls.release, 2);
-  assert.equal(h.lastMergeCtx.head, HEAD);
-});
-
-test('history read failure parks with its error without a permanent marker or merge', async () => {
-  const detail = 'history read failed: spawnSync gh ENOBUFS';
-  const failed = greenGate({ requirePrimaryChange: true, primaryChange: {
-    headSha: HEAD, hasHammerCommits: null, historyReadFailed: true, reason: detail } });
-  const h = makeHarness({ liveGateSequence: [failed] });
-  const result = await attemptDaemonCleanMerge(baseArgs(h, { retryCap: 1 }));
-  assert.equal(result.reason, 'history-read-failed');
-  assert.equal(result.permanent, false);
-  assert.equal(result.manualCloseRequired, false);
-  assert.equal(h.calls.merge, 0);
-  const doc = h.auditStore.get('o/r#7@' + HEAD);
-  assert.equal(doc.attempts.at(-1).reason, 'history-read-failed');
-  assert.equal(doc.attempts.at(-1).historyReadError, detail);
-});
-
 test('UNREGREPO-01: a live stacked-base hold releases the lease and permits a later same-head merge', async () => {
   for (const reason of ['stacked-base-merged', 'stacked-base-read-failed']) {
     const h = makeHarness();
@@ -1775,7 +1666,7 @@ test('repeated daemon gate read failures back off without parking and recover on
 
 for (const abortAt of ['entry', 'preflight']) {
   for (const refreshed of [false, true]) {
-    test(`DAEMON-CANCELLATION pre-registration abort at ${abortAt} fences entry cleanup; refresh=${refreshed}`, async t => {
+    test(`pre-registration abort at ${abortAt} fences entry cleanup; refresh=${refreshed}`, async t => {
       const rootDir = mkdtempSync(join(tmpdir(), 'aborted-reservation-'));
       t.after(() => rmSync(rootDir, { recursive: true, force: true }));
       const lane = { rootDir, repo: 'fixture/repo', base: 'main', holderPid: process.pid };
@@ -1815,7 +1706,7 @@ for (const abortAt of ['entry', 'preflight']) {
 }
 
 for (const aborted of [false, true]) {
-  test(`DAEMON-CANCELLATION in-lease interruption release distinguishes cancellation; aborted=${aborted}`, async () => {
+  test(`in-lease interruption release distinguishes cancellation; aborted=${aborted}`, async () => {
     const h = makeHarness();
     const controller = new AbortController();
     const error = new Error(aborted ? 'deadline' : 'unexpected retry failure');
@@ -1833,7 +1724,7 @@ for (const aborted of [false, true]) {
   });
 }
 
-test('DAEMON-CANCELLATION cancellation preserves an explicit in-lease release outcome', async () => {
+test('cancellation preserves an explicit in-lease release outcome', async () => {
   const h = makeHarness();
   const controller = new AbortController();
   h.deps.fetchLiveGateImpl = async () => {

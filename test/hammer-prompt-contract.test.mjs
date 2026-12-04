@@ -66,7 +66,7 @@ function fixture(t) {
     HAM_REPO: 'fixture/repo', HAM_PR_NUMBER: '42', HAM_RUN_DIR: run,
     HQ_LAUNCH_REQUEST_ID: 'lrq_contract', AGENT_OS_WORKER_LRQ_ID: 'lrq_contract',
     HQ_WORKER_RUN_ID: 'wrun_contract', BASE_BRANCH: 'main', HEAD_BRANCH: 'author',
-    HAM_PROCEDURE_STEP: 'synthetic-contract', HAM_CONFLICT_PROOF_REASON: 'conflict-primary-unproven',
+    HAM_PROCEDURE_STEP: 'synthetic-contract',
     GHO_RATE_LIMIT_SHARED_STATE_PATH: join(run, 'budget.json'),
     // Guarded CLIs compare import.meta.url with argv[1]. Keep their fixture
     // entrypoint path intact so the real main executes through bin/ symlinks.
@@ -150,7 +150,6 @@ exec ${shellQuote(realGit)} "$@"
     HAM_BASE_HEAD: reviewed, HAM_REVIEWED_SHA: reviewed, HAM_TARGET_REMEDIATION_SHA: head,
     POST_REMEDIATION_SHA: head, HAM_CONFLICT_SOURCE: reviewed, HAM_CONFLICT_BASE: base,
     DISPUTED_HEAD: head, HAM_DISPUTE_EVIDENCE_FILE: join(run, 'evidence.md'),
-    HAM_PRIMARY_CHANGE_FILE: join(run, 'primary-change.json'),
     HAM_AUDIT_COMMENT_BODY: `HAM-Validated-Head: ${head}`,
   });
   const values = {
@@ -242,7 +241,6 @@ test('fixture sleeps advance synchronously and support Promise chaining', t => {
   const f = fixture(t);
   for (const [entrypoint, module, symbol] of [
     ['hammer-context', 'closure-gate-read', 'closureGateClock'],
-    ['hammer-conflict-primary', 'hammer-api-network', 'hammerNetworkClock'],
     ['hammer-controller', 'hammer-controller', 'launchEnvironmentClock'],
   ]) {
     const source = `
@@ -315,7 +313,7 @@ test('every concrete hammer prompt helper call executes against the real helper 
   const predicates = [];
   // Four independent examples at a time. The predicate waits for every input
   // producer. Terminal examples get separate audit roots; all plans have their
-  // own file. The real primary-change store serializes immutable cache writes.
+  // own file.
   for (const { command, line } of commands) {
     assertExternalCommands(command, functions);
     const names = [...command.matchAll(/bin\/([\w-]+\.(?:mjs|sh))/g)].map(m => m[1]);
@@ -323,8 +321,8 @@ test('every concrete hammer prompt helper call executes against the real helper 
       'hammer-lease-state.mjs', 'hammer-validate.mjs', 'hammer-context.mjs', 'hammer-helper-step.mjs',
       'hammer-base-head.mjs', 'hammer-controller.mjs', 'guard-forbidden-paths.mjs', 'hammer-edit-plan.mjs',
       'dispute-finding.mjs', 'stacked-base-check.mjs', 'hammer-pr-read.mjs', 'hammer-progress.mjs',
-      'hammer-conflict-primary.mjs', 'hammer-predicate-inputs.mjs', 'hammer-claim-head.mjs',
-      'primary-change-context.mjs', 'ama-check.mjs', 'hammer-close.sh', 'hammer-conflict-repair.sh',
+      'hammer-predicate-inputs.mjs', 'hammer-claim-head.mjs', 'ama-check.mjs', 'hammer-close.sh',
+      'hammer-conflict-repair.sh',
       'hammer-closing-comment.mjs']);
     for (const name of names) {
       assert.ok(known.has(name), `add a real-helper fixture for ${name} at prompt line ${line}`);
@@ -374,8 +372,7 @@ test('every concrete hammer prompt helper call executes against the real helper 
         Object.assign(overrides, { HAM_HQ_ROOT: terminalRoot, HAM_RUN_DIR: terminalRoot });
       }
       const check = async () => {
-        // The progress example is documented after a new descendant commit;
-        // conflict proof uses the separate reviewed-head replay fixture.
+        // The progress example is documented after a new descendant commit.
         const result = await f.execute(invocation, overrides);
         const detail = `prompt line ${line}: ${command}\n${result.stderr}\n${result.stdout}`;
         assert.equal(result.error, undefined, detail);
@@ -392,10 +389,6 @@ test('every concrete hammer prompt helper call executes against the real helper 
         if (editPlan) assert.equal(JSON.parse(result.stdout).action, 'allow', detail);
         if (names.includes('hammer-lease-state.mjs')) assert.equal(result.stdout.trim(), 'none', detail);
         if (names.includes('ama-check.mjs')) assert.equal(typeof JSON.parse(result.stdout).eligible, 'boolean', detail);
-        if (names.includes('hammer-conflict-primary.mjs')) {
-          assert.equal(JSON.parse(result.stdout).proof, 'conflict-primary-preserved', detail);
-        }
-        if (names.includes('primary-change-context.mjs')) writeFileSync(f.env.HAM_PRIMARY_CHANGE_FILE, result.stdout);
       };
       if (names.includes('ama-check.mjs')) predicates.push(check);
       else tasks.push(runTask(check));

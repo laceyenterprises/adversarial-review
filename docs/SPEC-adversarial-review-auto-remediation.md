@@ -1840,7 +1840,7 @@ required", about 10h at `CHANGES_REQUESTED`, then a hand merge.
   remediator that owns the reviewed head is never preempted. Every merge
   predicate is unchanged: the head is merged only under validated HAM terminal
   remediation evidence (HAM commit with `Reviewed-Head`), with green CI,
-  mergeability, the primary-change predicate, hard-stop labels and the lease.
+  mergeability, hard-stop labels and the lease.
 - **Hammer.** The prompt makes the hammer the final adjudicator. It reads the
   latest review and the cycle history, remediates the findings it judges real,
   and records the findings it judges false as `withdrawn-by-hammer` with
@@ -2767,12 +2767,10 @@ HAM worker-ticket provenance is defined once by
 `src/ama/ham-provenance.mjs::isHamWorkerTicket`: after trimming whitespace,
 accept exactly `HAM` or `AMA-PR-<n>` (decimal digits), case-insensitively.
 `HAM-<suffix>`, `HAM anything`, and other prefix lookalikes do not qualify.
-Closer identity suppression, fast-merge changed-head verification, primary-change
-reversal authorization, and AMA terminal-remediation eligibility use this ticket
+Closer identity suppression, fast-merge changed-head verification, and AMA terminal-remediation eligibility use this ticket
 predicate. `hamCommitIdentityMatches` rejects any linked non-HAM author or
 committer. Otherwise, it accepts a HAM author, or an unlinked author with a
-HAM committer only with `Worker-Class: hammer` (including
-`hammer-corp` / `hammer-claude` for reversal authorization), a valid
+HAM committer only with `Worker-Class: hammer`, a valid
 `Worker-Ticket`, and `Closed-By: hammer (adversarial-pipe-mode)`. This preserves
 legacy HAM commits whose GitHub author is unlinked while rejecting a HAM
 committer stamped onto a linked foreign author, even with those trailers.

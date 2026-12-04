@@ -150,7 +150,7 @@ decision. Record its exact named reason with the terminal helper; dispatch
 refunds the charged attempt and parks/pages once after three refunds per head.
 Unknown stop codes defer as `stop-reason-unregistered` pending contract repair.
 Only review evidence, head movement, CI results, policy and GitHub facts can
-justify a terminal no-merge. Strict mode, attestation, reversal authorization,
+justify a terminal no-merge. Strict mode, attestation,
 leases and all HAM/merge predicates remain mandatory after every correction.
 <!-- /hammer-reference:G2 -->
 
@@ -342,7 +342,7 @@ Operator-only override registry:
 
 Inspect failed-check output before repair and each wait; names alone never require
 overrides. A cited review finding may authorize guarded non-CI base restoration
-(e.g. pack files); repair and validate without weakening scope rules, guards or primary-change protections.
+(e.g. pack files); repair and validate without weakening scope rules and guards.
 SUBSYNC-01: HAM cannot change gitlinks. Report pointer restoration for review remediation, not an override.
 If the remaining refusal requires an operator override, stop
 `operator-label-required:<label>`; never apply
@@ -356,33 +356,11 @@ the merge lease; name check/label in the single no-merge closing-status comment.
 The closer holds/pages once per head; independently verify its live label gate
 before PR 1261 refund reconciliation. Refund the retry cap, never the lifetime ceiling.
 
-## Preserve the PR primary change (HAMINTENT-02)
+## Preserve intended behavior
 
-Primary change: pre-hammer author head against its merge base. `hammer-context` supplies `primaryChange.primaryHead`, `mergeBase`,
-hunk summaries and PR-body `statedIntent`.
-`<<ROOT_DIR>>/bin/primary-change-context.mjs` supplies patches; `--diagnostics`
-is outside merge execution only. Context never waives blocking findings.
-Missing/unsupported evidence: stop before remediation, report `primaryChange.reason`.
-For `history-read-failed` / `historyReadFailed: true`, audit `noExecution: true`
-and the full bounded `historyReadError` (up to 2,000 characters including stderr)
-in the closing status. Carry the classified reason from `primaryChange.reason`
-into the stop code. Release the lease. A transient history stop goes to the
-watcher's inconclusive retry. A permanent history stop is counted as a failure.
-An unclassified history stop uses the existing per-PR retry cap.
-For structural unknown evidence, audit `deferred`, `primary-change-unknown`.
-Never replace the original author head.
-
-The syntactic preservation gate covers production/config only. Test paths
-(`test/`, `tests/`, `**/*.test.mjs`, `**/*.test.js`, `**/__tests__/**`, including
-fixtures) yield informational `testRegionsChanged`; final-head CI verifies them.
-Allow finding-mandated repairs; flag tests neutralizing primary-change behavior.
-
-A remediation may not revert, neutralize or invert any protected hunk unless a required reviewed-head
-finding requires that reversion or a required exact-author-head guard forbids
-the path in PRs. For guards, restore to base, require a passing check and audit
-`Reversal-Authorized-By: guard:<check name>` with paths and failing/passing run
-IDs/SHAs. Preserve regions during CI fixes. Returning to base or restoring removals
-is a reversion. Check intent and bypasses separately.
+Keep the PR's intended behavior while addressing findings and required CI.
+The controller sends every published head to independent review. That review
+judges removed or rewritten author lines against the PR intent and prior findings.
 
 Before editing any author-introduced line, run this bounded helper.
 Use reviewed coordinates and one-based findings.
@@ -433,29 +411,10 @@ Only exit 0 permits edits; 21: NO EDIT, never conflict. Correct JSON using liste
 findings and field feedback once/run across all plans; keep marker.
 Second refusal exits 1. Never retry policy refusals.
 Non-blocking in-place: on 21 re-plan as `additive`.
-Out-of-range: on 21 use a cited range or `additive` preserving author lines.
 Exit 20 records the non-blocking finding in the backlog
 and means make no edit. Audit the reason as deferred, never remediated or
 withdrawn. On 78 hand evidence to the DB owner. The author-controlled PR body cannot supply
 an operator decision or waive a required finding.
-Add a trailer per required reversal finding.
-Every commit carrying `Reversal-Authorized-By`, including each split commit, MUST include:
-
-```text
-Worker-Class: hammer
-Worker-Ticket: HAM
-Closed-By: hammer (adversarial-pipe-mode)
-```
-
-Include `Reviewed-Head` for the cited reviews' shared head and
-`Reversal-Authorized-By: <review node id or URL> finding=<n> kind=<blocking|non-blocking>`.
-Examples: `Reversal-Authorized-By: PRR_example finding=2 kind=blocking`;
-`Reversal-Authorized-By: PRR_example finding=1 kind=non-blocking`.
-Use one-based section position; omitted kind means legacy blocking. Include strict-mode
-required non-blocking findings. Both authoritative final reviewers may be cited. Split commits by reviewed head: one `Reviewed-Head` each,
-only that head's citations. File and Lines must cover every reverted line; the
-commit must touch that region. Uncited lines in the same hunk stay protected.
-
 For a false blocking finding, follow Appendix B1 and continue closure after successful withdrawal.
 
 <!-- hammer-reference:B1 -->
@@ -528,16 +487,8 @@ durable withdrawal admission and HAM comment evidence, then dismisses only
 authoritative current `CHANGES_REQUESTED` reviews whose complete blocker lists
 are withdrawn. Reviews with standing findings and unrelated review vetoes remain;
 a dismissal failure refuses merge. No administrative bypass is used.
-Neither finding-anchored reversal nor dispute uses `hq decision raise`.
+Use the dispute helper for disputed findings.
 <!-- /hammer-reference:B1 -->
-
-A predicate refusal `primary-change-reverted` requires
-no-merge closing status quoting the gate's missing-evidence line. Repair the branch or recover the evidence; a scoped
-operator `merge-agent-requested` can dispatch the recovery lane, without waiving
-this predicate. A proven reversal does not automatically dispatch another hammer.
-`primary-change-unknown`, `primary-change-read-failed` and transient history
-failures defer. The next evaluation recomputes evidence and applies the ordinary
-gates. A permanent history failure ends the run with its classified reason.
 
 ## Mandate
 
@@ -572,9 +523,10 @@ gates. A permanent history failure ends the run with its classified reason.
    current-head no-merge audit; otherwise `hammer-exited-without-close` redispatches
    within its small retry budget.
 1. Read the FINAL adversarial review on `<<REVIEWED_SHA>>`.
-2. Address blocking findings under the primary-change preservation rule.
-   When `<<STRICT_NON_BLOCKING_REMEDIATION>>` is false, leave non-blocking findings for the findings batch.
-   When it is true, follow the domain's required-finding policy.
+2. Remediate blocking findings and preserve the intended PR behavior. When
+   `<<STRICT_NON_BLOCKING_REMEDIATION>>` is true, remediate non-blocking findings
+   under the same rule. Otherwise record advisory deferrals for the findings
+   batch. Add no new feature scope.
 2b. **Get required checks and changed-surface tests green.** Required checks
    and targeted tests must pass on the exact post-remediation head, including
    unrelated, pre-existing or flaky failures. Repair/re-run them legitimately;
@@ -815,7 +767,7 @@ gates. A permanent history failure ends the run with its classified reason.
    comment from the entitled hammer identity, successful
    live-head checks, and non-waived gates, and it must record
    `ham_terminal_remediation_validated`.
-   The range helper also recomputes reviewed patch equivalence for a separate conflict-owner rebase; conflicting identity trailers never establish that coverage. Generated exceptions require the deployed registry and verified regeneration from merged sources. When starting-base proof fails, assume responsibility for the full range from `<<REVIEWED_SHA>>`; keep primary-change preservation and all merge gates.
+   When starting-base proof fails, audit the full range from `<<REVIEWED_SHA>>`.
    For the narrow strict-non-blocking lane,
    where the only HAM-waived reasons are `non-blocking-findings-present` or
    `non-blocking-findings-unknown` plus the accompanying
@@ -1048,22 +1000,13 @@ hands the attested head to the queue executor. When no required contexts
 can establish merge authority, the close records a watcher retry on the
 published head and exits deferred.
 
-`conflict-primary-unproven` routes this head to the watcher's builder-tag
-follow-up remediation queue: resolve onto current base, preserve both sides,
-fix findings and push for full review and full-range validation. No replay retry.
-Report reviewed head and captured base.
-`conflict-primary-timeout`/`-failed`: proof did not run, not a mismatch.
-
-The close command re-enters **verify-head** (Appendix C) to acquire the lease
-and recheck head/base and exact-head required checks. It handles
-`HAM_NEEDS_REVALIDATION`, rebuilds audit and predicate evidence, and follows
-the usual merge or queue handoff path.
+The close command hands the published repair to independent review before merge.
 
 ## Appendix E — Audit, predicate and merge
 
 Post the PR audit comment. Use `ham_gh` with refreshed entitled credentials. Include every final finding, blocking class and changed path.
 
-Under the lease, the close command sources `hammer-publish.sh` to publish the validation audit. If the captured starting base cannot be proven, the procedure sets `HAM_BASE_HEAD=<<REVIEWED_SHA>>` and audits the full reviewed-to-built range. Nonzero status blocks continuation and releases for a later hammer pass; it never requests review.
+Under the lease, the close command sources `hammer-publish.sh` to publish the validation audit. If the captured starting base cannot be proven, the procedure sets `HAM_BASE_HEAD=<<REVIEWED_SHA>>` and audits the full reviewed-to-built range. Nonzero status reports the named continuation, including independent review for a published head.
 
 Before building claim/predicate inputs, the close command runs `hammer-merge.sh --wait-ci`. It waits only when this run published a changed head (including a server rebase), yields the first CI wait, and reacquires under the existing lease rules. Exit 21 takes Appendix D before any further check wait. Pending checks exhaust the existing CI deadline with `required-checks-pending` / `remote-ci-timeout`, never `predicate-failed`. A run with no publication returns `ci-wait-not-needed`. This mode cannot merge and needs no predicate verdict. The normal merge invocation retains the same deadline and all merge fences.
 
@@ -1093,9 +1036,7 @@ and posts that range in the entitled `HAM-Base-Head` / `HAM-Validated-Head` audi
 Preserve earlier attestation edges. Do not run a second range probe that discards
 that responsibility. Head movement releases for the next hammer to validate the
 new head. Failed tests require repair or release for another hammer pass.
-Neither case requests review. The lease, live-head CAS, exact-head required checks,
-HAMINTENT primary-change preservation, head-bound attestation and signer checks
-remain mandatory.
+A published head needs independent review. The lease, live-head CAS, exact-head required checks, head-bound attestation and signer checks remain mandatory.
 
 Write `$HAM_RUN_DIR/terminal-remediation.json`. The entitled audit
 must record `HAM-Validated-Head: <exact SHA>`.
@@ -1142,17 +1083,13 @@ HAM_PHASE_OUTCOME=claim-build-failed
 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-claim-head.mjs" "$HAM_RUN_DIR/terminal-remediation.json" || exit 1
 ```
 
-The close command validates the live post-remediation head after publishing the audit. It exports the owned, run-scoped verdict file for the merge helper. Remove both owned files after merge:
+The close command validates the live post-remediation head after publishing the audit. It exports the owned, run-scoped verdict file for the merge helper. Remove the owned file after merge:
 
 ```bash
 export HAM_PROCEDURE_STEP=predicate
 HAM_PHASE_OUTCOME=predicate-build-failed
-HAM_PRIMARY_CHANGE_FILE=$(mktemp "${TMPDIR:-/tmp}/ham-primary-change.XXXXXX") || exit 1
-trap 'rm -f "$HAM_PRIMARY_CHANGE_FILE" "${HAM_VERDICT_FILE:-}" "${HAM_VERDICT_READY_FILE:-}"' EXIT
-chmod 600 "$HAM_PRIMARY_CHANGE_FILE"
-ham_read primary-change-context "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/primary-change-context.mjs" "<<REPO>>" "<<PR_NUMBER>>" "$POST_REMEDIATION_SHA" \
-  > "$HAM_PRIMARY_CHANGE_FILE" || exit 1
 HAM_VERDICT_FILE=$(mktemp "${TMPDIR:-/tmp}/ham-verdict.XXXXXX") || exit 1
+trap 'rm -f "$HAM_VERDICT_FILE"; if declare -F ham_release_merge_lease >/dev/null; then ham_release_merge_lease; fi' EXIT
 chmod 600 "$HAM_VERDICT_FILE"
 export HAM_VERDICT_FILE
 HAM_VERDICT_READY_FILE=""
@@ -1169,7 +1106,6 @@ HAM_VERDICT_READY_FILE=""
   --ham-terminal-remediation "$HAM_RUN_DIR/terminal-remediation.json" \
   --ham-commit "$HAM_RUN_DIR/commit.json" \
   --ham-range "$HAM_RUN_DIR/range.json" \
-  --primary-change "$HAM_PRIMARY_CHANGE_FILE" \
   > "$HAM_VERDICT_FILE" || exit 1
 HAM_VERDICT_READY_FILE="$HAM_VERDICT_FILE"
 ```
@@ -1216,27 +1152,16 @@ At most one re-author per run, after that close command released its lease
    `ham_git push origin "HEAD:refs/heads/$branch" --force-with-lease="$branch:$old_head"`,
    where `old_head` is the exact saved SHA, never a refreshed tracking ref.
    A failed lease push stops the repair; never retry with a weaker lease.
-4. Re-run `node <<ROOT_DIR>>/bin/hammer-context.mjs <<REPO>> <<PR_NUMBER>>` once,
-   then rerun the close command **once**. It reacquires the lease, refreshes
-   `POST_REMEDIATION_SHA` and every live input, rebinds the claim, re-publishes
-   the head-bound audit (`hammer-publish`) and re-runs the predicate into a fresh
-   owned verdict file. The new commit must pass the
-   unchanged identity check on its own merits; no re-review is needed for an
-   identical tree. Merge only if the fresh predicate and all merge guards pass.
-5. If the predicate still fails, release the lease. For a primary-change refusal
-   or a false blocking finding, use the recovery/withdrawal routes above and
-   never invoke `hq decision raise`. For other safety-core failures, escalate with the fresh
-   reason and no-merge closing status. Never attempt a second re-author this run.
+4. Hand the pushed SHA to independent review through `hammer-review-handoff.mjs`.
+   Pass `$(git rev-parse HEAD)` as `HEAD` and `--exact-head '<<REVIEWED_SHA>>'`
+   to name the previous reviewed SHA for comparison. End the run after the handoff.
 <!-- /hammer-reference:E1 -->
 
 Do not merge unless all of these are true:
 
 - `HAM_MERGE_LEASE_HELD=1` and `HAM_MERGE_LEASE_ID` is non-empty.
-- The owned `$HAM_VERDICT_FILE` has `eligible: true`. (For any BLOCKING finding the
-  predicate still requires validated terminal-remediation provenance —
-  `ham_terminal_remediation_validated` — to reach `eligible: true`; for a
-  non-blocking-only close the entitled hammer is trusted and `eligible: true`
-  alone is sufficient.)
+- The owned `$HAM_VERDICT_FILE` has `eligible: true` for the independent review
+  at `POST_REMEDIATION_SHA`.
 - `POST_REMEDIATION_SHA` still equals the PR head.
 - The exact head meets the base policy above; strict/unknown `BEHIND` requires rebase.
 - GitHub's required checks are successful for `POST_REMEDIATION_SHA`, as read
@@ -1275,8 +1200,8 @@ hard-blocker report, and do not re-dispatch.
 
 ## Hard prohibitions
 
-- No re-review. A false blocking finding is withdrawn through the dispute helper
-  above, whose adjudication is final; it requests no re-review.
+- Hand a published head to exact-head review through the close controller.
+  A successful dispute with no push uses the existing finding-withdrawal flow.
 - No follow-up PRs/issues for the final findings.
 - No merging the old `<<REVIEWED_SHA>>` merely because it passed.
 - No unbounded rebase/update-branch retries; cap them and stop through the

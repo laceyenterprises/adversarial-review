@@ -20,9 +20,7 @@ maintenance after the closer retry cap, with no merge authority.
    builder message, for example `Refresh PR branch against main`, with no
    `Closed-By`, hammer `Worker-Class`, `HAM-*`, or final-round markers. This
    coding launch is a builder PR update, never a final-round remediation push.
-   Do not merge main into the old hammer history: `src/ama/primary-change.mjs`
-   derives the primary head from the first hammer's first parent; a later main
-   merge can make primary and final merge bases differ forever. The single
+   Squash the final PR tree onto the current base to start a fresh review series. The single
    builder commit removes that history and requires full fresh review of the diff.
 3. When the mode is `merge-main` (non-exhausted cycle and NO hammer/closer
    commits), keep the existing history: run `git merge --no-ff origin/main`. Never rebase or amend.

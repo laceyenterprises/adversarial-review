@@ -11,7 +11,7 @@ import {
   recoverRepositoryObservations, recoverRepositoryRename,
 } from '../src/repository-identity.mjs';
 import { planRepositoryStateFiles, repositoryStateDigest } from '../src/repository-state-files.mjs';
-import { withRepositoryStateCycle, withRepositoryStateRead } from '../src/repository-state-lock.mjs';
+import { repositoryRenamePendingPath, withRepositoryStateCycle, withRepositoryStateRead } from '../src/repository-state-lock.mjs';
 import { acquireAmaCloserLease, readAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { acquireMergeLease, inspectMergeLease, readMergeLeaseAttempts } from '../src/ama/merge-lease.mjs';
 import { listFollowUpJobsInDir } from '../src/follow-up-jobs.mjs';
@@ -19,7 +19,6 @@ import { handoffDigest } from '../src/finalization/queue-handoff.mjs';
 import { repositoryNames, resolveRepositoryName } from '../src/repository-names.mjs';
 import { repositoryObservationCache } from '../src/repository-state-cache.mjs';
 import { pageCiOnce } from '../src/ci-recovery.mjs';
-import { storedPrimaryChange } from '../src/ama/primary-change-store.mjs';
 import { readCompletedRemediationRounds } from '../src/ama/hammer-head-validation.mjs';
 import { ensureReviewCycleCapSchema, previewReviewCycleCount, recordReviewCycleVerdict } from '../src/review-cycle-cap.mjs';
 import { ensureTtmTrackerSchema } from '../src/ttm-tracker.mjs';
@@ -28,22 +27,6 @@ import { withFollowUpJobLock } from '../src/follow-up-job-write.mjs';
 const oldName = 'example-org/alpha', newName = 'example-org/beta';
 const repository = full_name => ({ id: 123, node_id: 'R_fixture123', full_name });
 const head = 'a'.repeat(40);
-
-test('rename planning skips disposable history progress before reading any payload', t => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'repository-progress-'));
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const history = join(rootDir, 'data', 'primary-change-history');
-  const progress = join(history, `progress-${'a'.repeat(64)}`);
-  mkdirSync(progress, { recursive: true });
-  writeFileSync(join(progress, 'blob.json'), '{malformed disposable payload');
-  symlinkSync(join(rootDir, 'missing'), join(progress, 'unreadable.json'));
-  writeFileSync(join(history, 'completed.json'), JSON.stringify({ repo: oldName }));
-  const plan = planRepositoryStateFiles(rootDir, { oldName, newName });
-  assert.equal(plan.length, 1);
-  assert.equal(plan[0].source, 'data/primary-change-history/completed.json');
-  assert.equal(JSON.parse(plan[0].after).repo, newName);
-  assert.equal(readFileSync(join(progress, 'blob.json'), 'utf8'), '{malformed disposable payload');
-});
 
 function fixture(t) {
   const rootDir = mkdtempSync(join(tmpdir(), 'repository-rename-'));
@@ -61,6 +44,7 @@ function fixture(t) {
   }
   return { ...options, options, logs, warnings, json };
 }
+
 function seedReview(db) {
   db.prepare(`INSERT INTO reviewed_prs
     (repo,pr_number,reviewed_at,reviewer,pr_state,review_status,reviewer_head_sha,revision_ref,domain_id,subject_external_id)
@@ -267,35 +251,67 @@ test('URL counters, event keys, completed rounds and dependent unsigned receipt 
   assert.equal(row.receipt_digest, digest);
 });
 
-for (const failure of ['file', 'database']) {
-  test(`interrupted ${failure} participant is fenced and replayed without another review or audit`, async t => {
-    const { db, rootDir, options, json, logs } = fixture(t);
-    seedReview(db);
-    observeRepositoryIdentity({ ...options, repository: repository(oldName) });
-    json('ci-recovery/state-a.json', { repo: oldName, prNumber: 7 });
-    json('ci-recovery/state-b.json', { repo: oldName, prNumber: 7 });
-    const otherPath = join(rootDir, 'data', 'ham-primary-change-refusals.db');
-    const other = new Database(otherPath);
-    other.exec('CREATE TABLE refusals(repo TEXT, pr INTEGER)');
-    other.prepare('INSERT INTO refusals VALUES (?,7)').run(oldName);
-    other.close();
-    const crash = () => { throw new Error('synthetic interruption'); };
-    assert.throws(() => observeRepositoryIdentity({ ...options, repository: repository(newName),
-      ...(failure === 'file' ? { afterFile: crash } : { afterDatabase: crash }) }), /synthetic interruption/);
-    assert.equal(db.prepare('SELECT repo FROM reviewed_prs').get().repo, oldName);
-    await assert.rejects(withRepositoryStateCycle(rootDir, async () => {}), { code: 'REPOSITORY_STATE_BUSY' });
-    recoverRepositoryRename(options);
-    recoverRepositoryRename(options);
-    assert.equal(db.prepare('SELECT repo FROM reviewed_prs').get().repo, newName);
-    const reopened = new Database(otherPath);
-    assert.equal(reopened.prepare('SELECT repo FROM refusals').get().repo, newName);
-    assert.equal(reopened.prepare('SELECT count(*) AS n FROM repository_rename_audit').get().n, 1);
-    reopened.close();
-    assert.equal(JSON.parse(readFileSync(join(rootDir, 'data', 'ci-recovery', 'state-b.json'))).repo, newName);
-    assert.equal(logs.length, 1);
-    await withRepositoryStateCycle(rootDir, async () => {});
-  });
-}
+test('an interrupted rename file is fenced and replayed without another review or audit', async t => {
+  const { db, rootDir, options, json, logs } = fixture(t);
+  seedReview(db);
+  observeRepositoryIdentity({ ...options, repository: repository(oldName) });
+  json('ci-recovery/state-a.json', { repo: oldName, prNumber: 7 });
+  json('ci-recovery/state-b.json', { repo: oldName, prNumber: 7 });
+  const otherPath = join(rootDir, 'data', 'ham-primary-change-refusals.db');
+  const other = new Database(otherPath);
+  other.exec('CREATE TABLE refusals(repo TEXT, pr INTEGER)');
+  other.prepare('INSERT INTO refusals VALUES (?,7)').run(oldName);
+  other.close();
+  const crash = () => { throw new Error('synthetic interruption'); };
+  assert.throws(() => observeRepositoryIdentity({ ...options, repository: repository(newName),
+    afterFile: crash }), /synthetic interruption/);
+  assert.equal(db.prepare('SELECT repo FROM reviewed_prs').get().repo, oldName);
+  await assert.rejects(withRepositoryStateCycle(rootDir, async () => {}), { code: 'REPOSITORY_STATE_BUSY' });
+  recoverRepositoryRename(options);
+  recoverRepositoryRename(options);
+  assert.equal(db.prepare('SELECT repo FROM reviewed_prs').get().repo, newName);
+  const reopened = new Database(otherPath);
+  assert.equal(reopened.prepare('SELECT repo FROM refusals').get().repo, oldName);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM repository_rename_audit').get().n, 1);
+  reopened.close();
+  assert.equal(JSON.parse(readFileSync(join(rootDir, 'data', 'ci-recovery', 'state-b.json'))).repo, newName);
+  assert.equal(logs.length, 1);
+  await withRepositoryStateCycle(rootDir, async () => {});
+});
+
+test('a legacy rename journal resumes after its secondary database commits', async t => {
+  const { db, rootDir, options, json, logs } = fixture(t);
+  seedReview(db);
+  observeRepositoryIdentity({ ...options, repository: repository(oldName) });
+  json('ci-recovery/state.json', { repo: oldName, prNumber: 7 });
+  const crash = () => { throw new Error('synthetic interruption'); };
+  assert.throws(() => observeRepositoryIdentity({ ...options, repository: repository(newName), afterFile: crash }),
+    /synthetic interruption/);
+
+  const path = 'data/ham-primary-change-refusals.db';
+  const secondary = new Database(join(rootDir, path));
+  t.after(() => secondary.close());
+  secondary.exec('CREATE TABLE refusals(repo TEXT, pr INTEGER)');
+  secondary.prepare('INSERT INTO refusals VALUES (?,7)').run(oldName);
+  const pending = repositoryRenamePendingPath(rootDir);
+  const journal = JSON.parse(readFileSync(pending, 'utf8'));
+  writeFileSync(pending, JSON.stringify({ ...journal, databases: [path] }));
+
+  assert.throws(() => recoverRepositoryRename({ ...options, afterDatabase(participant) {
+    assert.equal(participant, path);
+    crash();
+  } }), /synthetic interruption/);
+  assert.equal(secondary.prepare('SELECT repo FROM refusals').get().repo, newName);
+  assert.equal(db.prepare('SELECT repo FROM reviewed_prs').get().repo, oldName);
+  await assert.rejects(withRepositoryStateCycle(rootDir, async () => {}), { code: 'REPOSITORY_STATE_BUSY' });
+
+  recoverRepositoryRename(options);
+  recoverRepositoryRename(options);
+  assert.equal(db.prepare('SELECT repo FROM reviewed_prs').get().repo, newName);
+  assert.equal(secondary.prepare('SELECT count(*) AS n FROM repository_rename_audit').get().n, 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM repository_rename_audit').get().n, 1);
+  assert.equal(logs.length, 1);
+});
 
 test('reused old name has a distinct identity and never inherits the prior review', t => {
   const { db, rootDir, options, warnings } = fixture(t);
@@ -383,19 +399,13 @@ test('observation recovery survives a crash after the rename committed but befor
   await withRepositoryStateCycle(rootDir, async () => {});
 });
 
-test('renames invalidate disposable observations and rekey primary-change tuple digests', async t => {
+test('renames invalidate disposable repository observations', async t => {
   const { options, rootDir } = fixture(t);
   observeRepositoryIdentity({ ...options, repository: repository(oldName) });
   const cache = repositoryObservationCache(new Map());
   await withRepositoryStateCycle(rootDir, async () => cache.set(`${oldName}#7`, 'fixture'));
-  const args = { rootDir, repo: oldName, prNumber: 7, baseSha: 'b'.repeat(40), headSha: head, mergeBase: 'c'.repeat(40) };
-  const history = { headSha: head, hasHammerCommits: false };
-  await storedPrimaryChange(args, async () => history);
   observeRepositoryIdentity({ ...options, repository: repository(newName) });
   await withRepositoryStateCycle(rootDir, async () => assert.equal(cache.size, 0));
-  assert.deepEqual(await storedPrimaryChange({ ...args, repo: newName }, () => {
-    throw new Error('must reuse migrated primary-change result');
-  }), history);
 });
 
 test('legacy CI recovery digests retain their consumed once-per-head budget after rename', async t => {

@@ -220,7 +220,7 @@ test('HAMCONTROLLERSCRIPT-01: the hammer prompt closes with one shipped command 
   }
 });
 
-test('the hammer prompt binds outside-lease validation to the saved head and base', () => {
+test('the prompt binds outside-lease validation to the saved head and base', () => {
   const flow = HAMMER_TEMPLATE.slice(HAMMER_TEMPLATE.indexOf('If `HAM_NEEDS_REVALIDATION=true`'));
   // HAMCONFLICTSYNC-01: the close command performs this; the closer's shell
   // has no lease helpers, so the prose names no function for it to call.
@@ -231,18 +231,18 @@ test('the hammer prompt binds outside-lease validation to the saved head and bas
   assert.doesNotMatch(HAMMER_TEMPLATE, /Keep the lease held and continue/);
 });
 
-test('REVIEWCONVERGE-01 prompt documents the independent review handoff', () => {
+test('the prompt hands a published hammer head to independent review', () => {
   assert.match(HAMMER_TEMPLATE, /HAM_COMMIT_PUBLICATION_ONLY=1/);
   assert.match(HAMMER_TEMPLATE, /tree IDs/);
   assert.match(HAMMER_TEMPLATE, /HAM_BASE_HEAD=<<REVIEWED_SHA>>/);
   assert.match(HAMMER_TEMPLATE, /Failed tests require repair or release for another hammer pass/);
-  assert.doesNotMatch(HAMMER_TEMPLATE, /hammer-review-handoff|daemon merges after a clean review|failed proofs request/);
+  assert.match(HAMMER_TEMPLATE, /Hand the pushed SHA to independent review through `hammer-review-handoff.mjs`/);
   assert.match(HAMMER_TEMPLATE, /`exact-head-review-required` means an independent review owns the new head/);
   assert.doesNotMatch(HAMMER_TEMPLATE, /90 "\$HAM_NODE_BIN"[^\n]*hammer-head-context\.mjs/,
     'the prompt must reuse the range published under lease');
 });
 
-test('a strict BEHIND rebase published by verify-head continues through merge under the lease', t => {
+test('a strict BEHIND rebase published by verify-head yields the merge lease before exact-head review', t => {
   const runDir = mkdtempSync(join(tmpdir(), 'hammer-behind-'));
   t.after(() => rmSync(runDir, { recursive: true, force: true }));
   const reviewedHead = 'a'.repeat(40);
@@ -254,14 +254,15 @@ git() {
   [ "$1" = rev-parse ] || return 99
   printf '%s\\n' "$HAM_REVIEWED_SHA"
 }
-ham_release_merge_lease() { HAM_MERGE_LEASE_HELD=0; }
+ham_release_merge_lease() { export HAM_MERGE_LEASE_HELD=0; }
 `);
   writeFileSync(join(runDir, 'node-fixture'), `#!/bin/sh
 case "\${1##*/}:\${3:-}" in
   hammer-helper-step.mjs:close-live-head) printf '{"headRefOid":"%s"}\\n' "$HAM_REVIEWED_SHA" ;;
-  hammer-helper-step.mjs:primary-change-context) printf '{"proven":true}\\n' ;;
-  hammer-controller.mjs:*|hammer-close-plan.mjs:*|hammer-predicate-inputs.mjs:*|hammer-claim-head.mjs:*) ;;
-  ama-check.mjs:*) printf '{"eligible":true}\\n' ;;
+  hammer-controller.mjs:*|hammer-close-plan.mjs:*|hammer-claim-head.mjs:*) ;;
+  hammer-review-handoff.mjs:1)
+    [ "$HAM_MERGE_LEASE_HELD" = 0 ] && [ "$5" = ${rebasedHead} ] && [ "$6" = --exact-head ] && [ "$7" = ${reviewedHead} ] || exit 99
+    ;;
   *) exit 99 ;;
 esac
 `, { mode: 0o755 });
@@ -283,9 +284,9 @@ HAM_PHASE_OUTCOME=merged
 `);
   const result = spawnSync('/bin/bash', [join(REPO_ROOT, 'bin/hammer-close-controller.sh'), 'close-plan.json'],
     { env: { PATH: process.env.PATH, HAM_RUN_DIR: runDir }, encoding: 'utf8', timeout: 10_000 });
-  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
   const receipt = JSON.parse(readFileSync(join(runDir, 'close-result.json'), 'utf8'));
-  assert.equal(receipt.outcome, 'merged');
+  assert.equal(receipt.outcome, 'exact-head-review-required');
   assert.equal(receipt.postRemediationSha, rebasedHead);
   assert.equal(receipt.leaseHeld, false);
 });
@@ -319,11 +320,9 @@ test('HAMHELPERTIMEOUT-01 helpers declare bounded read retries separately from m
   const verify = readFileSync(new URL('../bin/hammer-verify-head.sh', import.meta.url), 'utf8');
   assert.match(BOOTSTRAP, /hammer-helper-step.mjs" read:report base-head 90 540/);
   assert.match(BOOTSTRAP, /ham_read\(\) \{ ham_step read:report "\$1" 90 540/);
-  for (const step of ['context', 'review-read', 'primary-change-context']) {
+  for (const step of ['context', 'review-read']) {
     assert.match(HAMMER_TEMPLATE, new RegExp(`ham_read ${step}`));
   }
-  assert.match(CONFLICT_REPAIR, /ham_read conflict-primary /);
-  assert.match(merge, /hammer-helper-step.mjs" read primary-change-context 90 540/);
   assert.match(publish, /hammer-helper-step.mjs" read head-context 90 540/);
   assert.match(verify, /hammer-helper-step.mjs" read rebase-result 90 540/);
   assert.match(verify, /hammer-helper-step.mjs" mutation submodule-sync 120 720/);
@@ -872,8 +871,8 @@ test('HAMIDENT-02: bounded unlinked identity repair requires own HAM trailers an
     "this run's close command for this exact head, holding its merge lease", 'close-result.json',
     'At most one re-author per run', 'git commit --amend --no-edit --reset-author',
     '--force-with-lease="$branch:$old_head"', 'byte-identical',
-    'hammer-context.mjs', 'hammer-publish', 'rerun the close command **once**', 'reacquires the lease',
-    'Never re-author a', 'Never attempt a second re-author',
+    'hammer-review-handoff.mjs', '--exact-head', 'End the run after the handoff.',
+    'Never re-author a', 'never retry with a weaker lease',
   ]) assert.ok(step.includes(required), `missing repair guard: ${required}`);
 });
 
@@ -936,11 +935,11 @@ for (const [pendingOnly, auditFails] of [[false, false], [false, true], [true, f
 // unchanged guarded delta would need an operator override.
 test('LABELGATE-01: hammer can restore review-flagged guarded changes before deferring', () => {
   const section = HAMMER_TEMPLATE.split('## Operator-label gates (LABELGATE-01)')[1]
-    .split('## Preserve the PR primary change')[0];
+    .split('## Preserve intended behavior')[0];
   assert.match(section, /cited review finding may authorize guarded non-CI base restoration/);
   assert.match(section, /pack files/);
   assert.doesNotMatch(section, /remove an unintended workflow cost delta/);
-  assert.match(section, /without weakening scope rules, guards or primary-change protections/);
+  assert.match(section, /without weakening scope rules and guards/);
   assert.match(section, /HAM cannot change gitlinks/);
   assert.match(section, /Report pointer restoration for review remediation, not an override/);
   assert.match(section, /repair and validate/);

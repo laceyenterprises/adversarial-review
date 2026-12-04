@@ -18,8 +18,6 @@ import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { launchSource } from '../src/pr-next-action-consumer.mjs';
 import { closureOwnerFromDecision, hasHammerDispatchIntent, observeClosureResult, observeClosureOwnership,
   reconcileRepairClosureDecision, resolveClosureNextAction, revalidateClosurePr, reviseClosureNextAction, readClosureNextAction, observeDaemonGate } from '../src/ama/closure-next-action.mjs';
-import { migrationRenumberFixture } from './helpers/migration-renumber.mjs';
-import { proveMigrationRenumbers } from '../src/ama/migration-renumber.mjs';
 import { DEFERRED_SOURCE_HOLD, readDeferredSourceHold, readDeferredSourceRedrive, retainDeferredValidation,
   startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
 import { maybeDispatchAmaClosureFor, resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
@@ -121,20 +119,6 @@ test('RECOVERYSTALL-01: closure-wait migrates a paged receipt, serializes remind
   assert.equal(pages, 2);
 });
 
-test('a proven renumber replaces primary-change repair with an auditable passing observation', async () => {
-  const f = migrationRenumberFixture();
-  f.evidence.headSha = HEAD;
-  f.evidence.ciCost.headSha = HEAD;
-  f.evidence.migrationRenumberProofs = await proveMigrationRenumbers(f.args, f.evidence);
-  const selected = pair(base({ progress: { primaryChange: { ok: false,
-    reason: 'primary-change-reverted', headSha: HEAD } } }));
-  const fresh = observeDaemonGate(selected, { candidateHead: HEAD, prState: 'OPEN', mergeable: 'MERGEABLE',
-    mergeStateStatus: 'CLEAN', requiredChecks: true, labels: [], primaryChange: f.evidence });
-  const primary = fresh.snapshot.observations.progress.value.primaryChange;
-  assert.equal(primary.ok, true);
-  assert.deepEqual(primary.derivedChanges, f.evidence.migrationRenumberProofs);
-  assert.equal(fresh.decision.action, 'daemon-merge');
-});
 function root(t) {
   const value = mkdtempSync(join(tmpdir(), 'nxa-closer-'));
   t.after(() => rmSync(value, { recursive: true, force: true }));
@@ -184,10 +168,10 @@ test('hammer intent fails closed when a matching decision has no queue', () => {
 for (const progress of [
   { contentProof: { kind: 'context-only-rebase', semantic: true, fromHead: OLD, toHead: HEAD } },
   { closerAuthoredStale: { carryForward: true, reviewedHead: OLD, currentHead: HEAD } },
-]) test(`clean ${Object.keys(progress)[0]} survives the review ceiling with exact-head proof`, () => {
+]) test(`clean ${Object.keys(progress)[0]} cannot carry a previous verdict past the review ceiling`, () => {
   const observations = { reviews: { ...clean, headSha: OLD }, progress,
     policy: { autonomousMergeExecutionEnabled: true, strictMode: true, reviewCeilingReached: true } };
-  assert.deepEqual(tuple(pair(base(observations)).decision), ['daemon-merge', 'daemon', 'carried-clean-head']);
+  assert.deepEqual(tuple(pair(base(observations)).decision), ['hammer', 'hammer', 'review-ceiling']);
   const invalid = Object.fromEntries(Object.entries(progress).map(([key, proof]) =>
     [key, { ...proof, toHead: OTHER, currentHead: OTHER }]));
   assert.deepEqual(tuple(pair(base({ ...observations, progress: invalid })).decision), ['hammer', 'hammer', 'review-ceiling']);
@@ -239,10 +223,7 @@ for (const attested of [false, true]) {
         candidate: { headSha: HEAD, prState: 'OPEN', mergeable: 'MERGEABLE' },
         autonomousMergeExecutionEnabled: true, observedAt: AT,
       });
-      const owner = reviewCeilingOwner({ row: reviewAdmissionRow, headSha: HEAD });
-      assert.equal(shared.decision.actor, owner);
-      assert.deepEqual(tuple(shared.decision), reviewCeilingReached
-        ? ['hammer', 'hammer', 'review-ceiling'] : ['review', 'reviewer', 'exact-head-review']);
+      assert.deepEqual(tuple(shared.decision), ['review', 'reviewer', 'exact-head-review']);
     });
   }
 }
@@ -440,7 +421,7 @@ test('invalid attestation and source-changing reversal require exact-head review
   assert.equal(pair(base({ reviews: { ...clean, attestation: 'invalid' } })).decision.action, 'review');
   const reviewed = base({ reviews: { ...clean, headSha: OLD }, progress: { contentProof: {
     kind: 'context-only-rebase', semantic: true, fromHead: OLD, toHead: HEAD } } });
-  assert.equal(pair(reviewed).decision.action, 'daemon-merge');
+  assert.equal(pair(reviewed).decision.action, 'review');
   const changed = reviseClosureNextAction(pair(reviewed), { progress: { contentProof: {
     kind: 'context-only-rebase', semantic: false, fromHead: OLD, toHead: HEAD } } });
   assert.equal(changed.decision.action, 'review');
@@ -537,32 +518,6 @@ for (const workerStarted of [false, true]) for (const maxRounds of [1, 2]) test(
     assert.equal(dispatched, undefined);
     assert.equal(result.remediationJobRecovery?.recreated, true, JSON.stringify(result));
   }
-});
-
-test('HAMCONFLICTOWNER-01: an unproven stop hands off before closer caps and retains one queue owner', async t => {
-  const f = closureFixture(t);
-  f.args.env = { HQ_ROOT: f.args.rootDir };
-  f.args.candidate.mergeable = 'CONFLICTING';
-  f.args.candidate.mergeStateStatus = 'DIRTY';
-  f.args.deliverAlertImpl = async () => {};
-  writeAmaAuditEntry({ hqRoot: f.args.rootDir, ...identity, now: AT,
-    attempt: { outcome: 'failed-without-merge', attemptPhase: 'hammer-early-exit',
-      validatedHead: HEAD, reason: 'conflict-primary-unproven' } });
-  for (let i = 1; i <= 2; i++) recordHammerRetryDispatch(f.args.rootDir, identity, {
-    jobKey: HEAD, headSha: HEAD, launchRequestId: `fixture-prior-${i}`, now: AT });
-  f.args.evaluateHammerStopHoldImpl = args => evaluateHammerStopHold({ ...args,
-    execFileImpl: async (_bin, argv) => ({ stdout: JSON.stringify(argv[0] === 'api' ? [[]] : { state: 'OPEN', headRefOid: HEAD,
-      headRefName: 'fixture-branch', baseRefName: 'main', title: '[codex] Fixture change' }) }) });
-  const first = await maybeDispatchAmaClosureFor(f.args);
-  assert.equal(first.dispatched, false);
-  assert.equal(first.reason, 'conflict-primary-builder-remediation');
-  assert.equal(first.nextAction.actor, 'remediator');
-  assert.equal(first.nextAction.reason, 'conflict-primary-unproven');
-  assert.equal(first.hammerStop.owner, 'remediator');
-  const second = await maybeDispatchAmaClosureFor(f.args);
-  assert.equal(second.remediation.jobId, first.remediation.jobId);
-  assert.equal(second.nextAction.actor, 'remediator');
-  assert.deepEqual(f.effects, [], 'neither daemon nor closer may take the queued remediation');
 });
 
 for (const advisory of ['None.', '**Repair diagnostic** — name the failed input.']) {
@@ -1041,13 +996,12 @@ test('changed closure evidence reuses the same bounded launch observation within
 });
 
 
-test('validated terminal-head proof retains daemon recovery and exact-head binding', () => {
+test('validated terminal-head proof leaves independent review due', () => {
   const reviews = { ...clean, verdict: 'comment-only', headSha: OLD,
     nonBlockingFindingCount: 1 };
   const progress = { terminalReview: { validated: true, headSha: HEAD, reviewedHeadSha: OLD } };
   const selected = pair(base({ reviews, progress }));
-  assert.equal(selected.decision.action, 'daemon-merge');
-  assert.equal(selected.decision.reason, 'carried-clean-head');
+  assert.equal(selected.decision.action, 'review');
   for (const proof of [{ ...progress.terminalReview, headSha: OTHER },
     { ...progress.terminalReview, reviewedHeadSha: OTHER }, { ...progress.terminalReview, validated: false }]) {
     assert.equal(pair(base({ reviews, progress: { terminalReview: proof } })).decision.action, 'review');
@@ -1057,7 +1011,7 @@ test('validated terminal-head proof retains daemon recovery and exact-head bindi
 });
 
 
-test('terminal-head daemon preflight publishes its validated decision before mutation', async t => {
+test('a stale closer head goes to review before the daemon executor', async t => {
   const f = closureFixture(t);
   f.args.passSnapshot = base();
   f.args.reviewStateRow.reviewer_head_sha = OLD;
@@ -1067,19 +1021,9 @@ test('terminal-head daemon preflight publishes its validated decision before mut
   f.args.resolveHeadCloserCommitSuppressionImpl = async () => ({ suppressed: true, reason: 'closer-commit-trailer' });
   f.args.fetchHeadCloserVerifiedCommitImpl = async () => ({ sha: HEAD, parentSha: OLD, message: 'synthetic repair' });
   f.args.resolveHamTerminalRemediationEvidenceImpl = async () => null;
-  let preflight = 0;
-  f.args.runDaemonCleanMergeAttemptImpl = async ({ onGateSnapshot }) => {
-    preflight++;
-    onGateSnapshot({ candidateHead: HEAD, prState: 'OPEN', mergeable: 'MERGEABLE',
-      requiredChecks: [{ name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS' }],
-      terminalReviewValidated: true });
-    const shared = await resolveSharedNextAction({ passSnapshot: f.args.passSnapshot });
-    assert.equal(shared.decision.action, 'daemon-merge');
-    return { disposition: 'merged', reason: 'merged', merged: true, remoteMergedConfirmed: true };
-  };
+  f.args.runDaemonCleanMergeAttemptImpl = async () => assert.fail('daemon admitted on a stale review');
   const result = await maybeDispatchAmaClosureFor(f.args);
-  assert.equal(preflight, 1);
-  assert.equal(result.nextAction.action, 'done');
+  assert.equal(result.nextAction.action, 'review');
   assert.ok(!f.effects.some(([kind]) => kind === 'closer'));
 });
 
@@ -1388,7 +1332,7 @@ test('CLOSERSTOPTRANSIENT-01 transient stops never project a permanent automated
 });
 
 for (const reason of ['hammer-validated-head', 'closer-commit-trailer']) {
-  test(`HAMVALIDORPHAN-01 ${reason} retains bounded hammer ownership and rescue agrees`, async () => {
+  test(`HAMVALIDORPHAN-01 ${reason} requires independent review and rescue agrees`, async () => {
     const { default: classify } = await import('../src/merge-agent-rescue-classifier.mjs');
     const input = { reviewState: { ...clean, headSha: OLD }, currentHead: HEAD,
       hammerHead: { headSha: HEAD, reason }, lease: null, roundsLeft: true, checks: 'SUCCESS' };
@@ -1397,10 +1341,9 @@ for (const reason of ['hammer-validated-head', 'closer-commit-trailer']) {
         status: 'failed', outcome: 'no-merge', retryable: true, attempt: 1 } },
     }), candidate: { headSha: HEAD, prState: 'OPEN', mergeable: 'MERGEABLE' },
     autonomousMergeExecutionEnabled: true, observedAt: AT });
-    assert.deepEqual(tuple(shared.decision), ['hammer', 'hammer', 'retry-no-merge']);
-    assert.equal(shared.decision.attempt, 2);
-    assert.equal(classify({ sharedNextAction: shared, headSha: HEAD }).decision, 'hammer-eligible');
-    assert.equal(hasHammerDispatchIntent(shared, identity), true);
+    assert.deepEqual(tuple(shared.decision), ['review', 'reviewer', 'exact-head-review']);
+    assert.equal(classify({ sharedNextAction: shared, headSha: HEAD }).decision, 'rereview-eligible');
+    assert.equal(hasHammerDispatchIntent(shared, identity), false);
     assert.equal(shared.snapshot.observations.progress.value.terminalReview, undefined,
       'ownership cannot certify terminal validation or carry a stale verdict');
     const exhausted = reviseClosureNextAction(shared, { policy: {
@@ -1644,8 +1587,8 @@ test('EXHAUSTEDHEADOWNER-01: closure refresh owns the new builder head without o
 
 for (const { strictMode, count, expected } of [
   { strictMode: true, count: 3, expected: ['hammer', 'hammer', 'review-findings-final'] },
-  { strictMode: true, count: 0, expected: ['daemon-merge', 'daemon', 'carried-clean-head'] },
-  { strictMode: false, count: 3, expected: ['daemon-merge', 'daemon', 'carried-clean-head'] },
+  { strictMode: true, count: 0, expected: ['daemon-merge', 'daemon', 'clean-exact-head'] },
+  { strictMode: false, count: 3, expected: ['daemon-merge', 'daemon', 'clean-exact-head'] },
 ]) test(`AMASTRICTROUTE-01: exact-head terminal receipt with strict=${strictMode} and ${count} non-blocking findings`, () => {
   const snapshot = base({ reviews: { ...withFinding, nonBlockingFindingCount: count },
     policy: { autonomousMergeExecutionEnabled: true, strictMode, strictNonBlockingRemediation: strictMode },
@@ -1682,16 +1625,12 @@ for (const rereviews of [0, 1, 2]) test(
   `ROUNDBUDGETDEFER-01: a persisted automatic handoff with ${rereviews} completed re-reviews`, async t => {
   const { appendCloserOutcome } = await import('../src/ama/closer-outcomes.mjs');
   const { recordPrRound, PR_ROUND_KINDS } = await import('../src/pr-round-ledger.mjs');
-  let dispatched;
   const { args } = closureFixture(t, {
     fetchLatestHeadReviewBodiesImpl: async () => [],
     resolveHeadCloserCommitSuppressionImpl: async () => ({ suppressed: false }),
     proveCloserAuthoredStaleHeadImpl: async () => ({ proven: false, reason: 'synthetic-stale',
       reviewedHead: OLD, currentHead: HEAD }),
-    maybeDispatchAmaCloserImpl: async input => {
-      dispatched = input;
-      return { dispatched: true, launchRequestId: 'lrq_fixture-successor' };
-    },
+    maybeDispatchAmaCloserImpl: async () => assert.fail('hammer admitted on a stale review'),
   });
   args.env = { HQ_ROOT: args.rootDir };
   args.reviewStateRow.reviewer_head_sha = OLD;
@@ -1712,11 +1651,8 @@ for (const rereviews of [0, 1, 2]) test(
       updatedAt: AT, status: 'terminal', terminalOutcome: 'retryable-canonical-validation-deferred' }, 'lease-terminal'), true);
   }
   const result = await maybeDispatchAmaClosureFor(args);
-  assert.equal(result.dispatched, true, JSON.stringify(result));
-  assert.equal(dispatched.reviewState.completedRemediationRounds, 0);
-  assert.equal(dispatched.reviewState.completedRereviewRounds, rereviews);
-  assert.equal(dispatched.reviewState.reviewCycleExhausted, rereviews === 2);
-  assert.equal(dispatched.dispatchContext.reviewCycleCapReached, true);
+  assert.equal(result.dispatched, false, JSON.stringify(result));
+  assert.equal(result.nextAction.action, 'review');
 });
 
 for (const [name, publications, count, hold] of [

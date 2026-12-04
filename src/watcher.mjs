@@ -19,7 +19,6 @@ import { withClosureLaunchStatusBatch } from './session-ledger-read-adapter.mjs'
 import { fetchHammerPr } from './hammer-pr-read.mjs';
 import { waitForReviewerHandoff } from './reviewer-admission-lifecycle.mjs';
 import { withGitHubBudgetScope } from './rate-limit-throttle.mjs';
-import { sweepPrimaryChangeStore } from './ama/primary-change-store.mjs';
 import { createHammerScratchSweepTicker } from './ama/hammer-scratch-sweep.mjs';
 // Polls GitHub for new agent-built PRs and spawns reviewer agents.
 import { execFile } from 'node:child_process';
@@ -753,7 +752,7 @@ function maybeSweepConditionalRequestCache({
   if ((nowMs - lastEtagCacheSweepAtMs) < ETAG_CACHE_SWEEP_INTERVAL_MS) return [];
   lastEtagCacheSweepAtMs = nowMs;
   try {
-    const deleted = [...sweepEtagCache(rootDir, { nowMs }), ...sweepPrimaryChangeStore(rootDir, { nowMs })];
+    const deleted = sweepEtagCache(rootDir, { nowMs });
     if (deleted.length > 0) {
       logger.log?.(`[watcher] pruned ${deleted.length} expired conditional-request cache entries`);
     }

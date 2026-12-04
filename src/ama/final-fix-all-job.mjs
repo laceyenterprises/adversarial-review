@@ -9,7 +9,6 @@ import { remediationJobOwnership } from '../remediation-job-ownership.mjs';
 import { findFollowUpForJob } from '../follow-up-review-claim.mjs';
 import { meteredExecFile } from '../metered-gh.mjs';
 
-export const CONFLICT_PRIMARY_HANDOFF_REASON = 'conflict-primary-unproven';
 const execFileAsync = promisify(execFile);
 const MAX_CONTEXT_ENTRIES = 50;
 const MAX_CONTEXT_BODY_CHARS = 2000;
@@ -62,11 +61,11 @@ export function existingJob(rootDir, duplicate) {
       }
     }
   }
-  throw new Error('conflict-primary-handoff-job-unavailable');
+  throw new Error('final-fix-all-job-unavailable');
 }
 
-function handoffReceipt(job, headSha, now, reason = CONFLICT_PRIMARY_HANDOFF_REASON) {
-  if (!job?.jobId) throw new Error('conflict-primary-handoff-enqueue-unconfirmed');
+function handoffReceipt(job, headSha, now, reason = 'final-fix-all') {
+  if (!job?.jobId) throw new Error('final-fix-all-enqueue-unconfirmed');
   return {
     action: 'hold',
     hammerStop: { headSha, predicate: reason,
@@ -80,29 +79,8 @@ function handoffReceipt(job, headSha, now, reason = CONFLICT_PRIMARY_HANDOFF_REA
   };
 }
 
-// The existing cross-process review claim keys this work order by PR/head/reason,
-// including terminal and archived jobs. A crash after enqueue needs no new job.
-export function conflictPrimaryWorkOrder(headSha) {
-  return `## Blocking issues
-- [P1] Resolve the base conflict on PR head ${headSha} through builder remediation.
-  Rebase or merge onto the current base and resolve conflicts preserving both
-  sides' intent. Read the PR's review comments and address all open findings.
-  Run full-range validation and push a new head for a normal full adversarial
-  review. This is not a patch-equivalent replay; do not carry forward the old
-  review or publish an unproven closer replay.
-
-## Non-blocking issues
-- None.
-
-## Verdict
-Request changes
-
-Work-order reason: ${CONFLICT_PRIMARY_HANDOFF_REASON}
-`;
-}
-
-export async function handoffConflictPrimary({
-  rootDir, repo, prNumber, headSha, now, reason = CONFLICT_PRIMARY_HANDOFF_REASON, reviewBody = null, riskClass = null,
+export async function enqueueFinalFixAll({
+  rootDir, repo, prNumber, headSha, now, reason, reviewBody, riskClass = null,
   execFileImpl = execFileAsync, createJobImpl = createFollowUpJob,
 }) {
   headSha = headSha.toLowerCase();
@@ -118,11 +96,11 @@ export async function handoffConflictPrimary({
   });
   const pr = JSON.parse(stdout);
   if (pr.state !== 'OPEN' || pr.headRefOid?.toLowerCase() !== headSha.toLowerCase()) {
-    return { action: 'none', reason: 'conflict-primary-handoff-head-changed' };
+    return { action: 'none', reason: 'final-fix-all-head-changed' };
   }
   const builderTag = parseKnownPrefix(pr.title)?.tag;
   if (!builderTag || !pr.headRefName || !pr.baseRefName) {
-    throw new Error('conflict-primary-handoff-provenance-unavailable');
+    throw new Error('final-fix-all-provenance-unavailable');
   }
   // gh pr view does not expose inline review comments as a JSON field.
   const { stdout: inlineComments } = await meteredExecFile(execFileImpl, 'gh',
@@ -134,8 +112,8 @@ export async function handoffConflictPrimary({
   const result = createJobImpl({
     rootDir, repo, prNumber, revisionRef: headSha,
     branch: pr.headRefName, baseBranch: pr.baseRefName, builderTag, riskClass,
-    reviewBody: reviewBody ?? conflictPrimaryWorkOrder(headSha), reviewPostedAt: now,
-    closureHandoff: { reason, headSha, review: reason === CONFLICT_PRIMARY_HANDOFF_REASON ? 'full' : 'closeout',
+    reviewBody: reviewBody, reviewPostedAt: now,
+    closureHandoff: { reason, headSha, review: 'closeout',
       reviewContext: boundedReviewContext([...(pr.reviews || []), ...(pr.comments || []), ...reviewComments]) },
   });
   const job = result.job || existingJob(rootDir, result.duplicateOf);

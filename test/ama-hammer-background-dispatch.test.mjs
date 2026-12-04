@@ -1,8 +1,6 @@
 import { seedCloserIntent, intentStarted, intentExpired, intentEarly } from './helpers/closer-intent-fixture.mjs';
 import { matrixPair } from './helpers/next-action-matrix.mjs';
 import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
-import { checkPrimaryChange } from '../src/ama/primary-change.mjs';
 import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, reviseClosureNextAction } from '../src/ama/closure-next-action.mjs';
 import './helpers/load-aware-timeout-fixture.mjs';
 import { proveCloserAuthoredStaleHead } from '../src/closer-authored-stale.mjs';
@@ -780,25 +778,6 @@ function sharedResult(args, result, observations = {}) {
   return bindClosureNextAction({ ...result, nextAction: shared.decision }, shared);
 }
 
-for (const headSha of [HEAD, 'head-06']) {
-  test(`scoped repair intent still checks physical closer ownership at ${headSha}`, async t => {
-    const args = closureArgs();
-    t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
-    acquireAmaCloserLease({ rootDir: args.rootDir, repo: args.repoPath,
-      prNumber: args.prNumber, headSha, watcherPid: process.pid });
-    const result = await resolveMergeAgentCoexistenceForWatcher({
-      ...args, labelNames: ['merge-agent-requested'], mergeAgentRequestEvent: scopedEvent(),
-      maybeDispatchAmaClosureForImpl: async () => sharedResult(args, {
-        amaEnabled: true, skipMergeAgent: true, primaryChangeRepair: true,
-      }, { progress: { primaryChange: { ok: false, reason: 'primary-change-reverted' } } }),
-      recoverAmaAutomationImpl: async () => assert.fail('a live lease retains ownership'),
-    });
-    assert.equal(result.outcome, 'ama-pending');
-    assert.equal(result.coexistence.action, 'ama-closer-pending');
-    assert.equal(result.dispatchEnv, undefined);
-  });
-}
-
 for (const headSha of [HEAD, 'head-06', null]) {
   test(`unreadable dispatch evidence retains recovery with expired or absent lease at ${headSha}`, async t => {
     const args = closureArgs();
@@ -823,33 +802,24 @@ for (const headSha of [HEAD, 'head-06', null]) {
   });
 }
 
-for (const intent of ['repair', 'unknown', 'safety', 'explicit-hold']) {
+for (const intent of ['unknown', 'safety', 'explicit-hold']) {
   test(`scoped operator request projects ${intent} intent without a reason registry`, async t => {
     const args = closureArgs();
     t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
-    const observations = intent === 'repair' ? { progress: { primaryChange: { ok: false, reason: 'primary-change-reverted' } } }
-      : intent === 'unknown' ? { launches: null }
+    const observations = intent === 'unknown' ? { launches: null }
       : intent === 'safety' ? { controls: { safetyRefusal: { deterministic: true, reason: 'evidence-07' } } }
       : { pr: { state: 'OPEN', headSha: HEAD, isDraft: true } };
     const run = (labelNames, event = scopedEvent()) => resolveMergeAgentCoexistenceForWatcher({
       ...args, labelNames, mergeAgentRequestEvent: event,
       maybeDispatchAmaClosureForImpl: async () => sharedResult(args, {
-        amaEnabled: true, skipMergeAgent: true, primaryChangeRepair: intent === 'repair', reason: 'opaque-evidence-07',
+        amaEnabled: true, skipMergeAgent: true, reason: 'opaque-evidence-07',
       }, observations),
       recoverOrphanImpl: async () => null,
       recoverAmaAutomationImpl: async ({ result }) => ({ outcome: 'ama-pending', amaClosureResult: result }),
     });
     const result = await run(['merge-agent-requested']);
-    assert.equal(result.outcome, intent === 'repair' ? 'dispatch-merge-agent'
-      : intent === 'explicit-hold' ? 'await-operator' : 'ama-pending');
-    assert.deepEqual(result.dispatchEnv, intent === 'repair' ? { AMA_OPERATOR_MERGE_AGENT_OVERRIDE: 'true' } : undefined);
-    if (intent === 'repair') {
-      for (const stop of ['no-merge-hold', 'do-not-merge', 'merge-agent-skip',
-        'adversarial-merge-blocked', 'merge-agent-stuck', 'duplicate-family-hold']) {
-        assert.notEqual((await run(['merge-agent-requested', stop])).outcome, 'dispatch-merge-agent');
-      }
-      assert.notEqual((await run(['merge-agent-requested'], scopedEvent('head-06'))).outcome, 'dispatch-merge-agent');
-    }
+    assert.equal(result.outcome, intent === 'explicit-hold' ? 'await-operator' : 'ama-pending');
+    assert.equal(result.dispatchEnv, undefined);
   });
 }
 
@@ -1030,7 +1000,7 @@ function closerResumeFixture(scenario, { reviewedHead = HEAD, liveHead = 'H1', r
   return { args, wakes, payloads, liveHeads };
 }
 
-test('LEASEDEFER-01 HAM rebase resolves exact-head certification without a chain to the old review', async () => {
+test('LEASEDEFER-01 HAM rebase still needs independent review of the validated head', async () => {
   const { args, payloads } = closerResumeFixture('green');
   args.fetchHeadCloserVerifiedCommitImpl = async () => ({ sha: 'H1', parentSha: 'rebased-worker', message: 'Closed-By: hammer' });
   args.resolveHeadCloserCommitSuppressionImpl = async ({ headSha }) => ({
@@ -1039,19 +1009,20 @@ test('LEASEDEFER-01 HAM rebase resolves exact-head certification without a chain
   args.resolveHamTerminalRemediationEvidenceImpl = async () => { evidenceReads++; return null; };
   const result = await maybeDispatchAmaClosureFor(args);
   assert.equal(evidenceReads, 1);
-  assert.equal(payloads.length, 1, JSON.stringify(result));
-  assert.equal(payloads[0].dispatchContext.allowStaleReviewHeadHammerResume, true);
+  assert.equal(payloads.length, 0);
+  assert.equal(result.nextAction.action, 'review');
 });
 
-test('HAMNOREREVIEW-01 stale closer refusal stays with hammer recovery on its first tick', async t => {
+test('HAMNOREREVIEW-01 stale closer refusal heads to independent review on its first tick', async t => {
   const { args } = closerResumeFixture('green');
   t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
   args.maybeDispatchAmaCloserImpl = async () => ({ dispatched: false, reason: 'not-eligible',
     reasons: ['stale-review-head', 'verdict-not-settled-success', 'blocking-findings-unknown'] });
   args.recoverStrandedCloserHeadImpl = options => recoverStrandedCloserHead({ ...options,
-    requestBoundedReviewImpl: () => assert.fail('hammer heads never request review') });
+    requestBoundedReviewImpl: () => assert.fail('the legacy recovery route should not run') });
   const result = await maybeDispatchAmaClosureFor(args);
-  assert.equal(result.reason, 'not-eligible');
+  assert.equal(result.reason, 'handed-to-review');
+  assert.equal(result.nextAction.actor, 'reviewer');
   assert.equal(result.ownerProofFacts.headSha, 'H1');
   assert.equal(result.ownerProofFacts.liveHeadCloserAuthored, true);
 });
@@ -1072,26 +1043,6 @@ test('LEASEDEFER-01 stale eligibility miss cannot transfer a live hammer lease t
     prNumber: args.prNumber, headSha: 'H1' }), true);
 });
 
-for (const hardReason of ['label-no-merge-hold', 'pr-not-open', 'risk-class-not-permitted',
-  'branch-protection-missing-gate', 'fast-merge-state-unsupported']) {
-  test(`stale closer head preserves physical safety evidence for ${hardReason}`, async t => {
-    const { args } = closerResumeFixture('green');
-    t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
-    args.maybeDispatchAmaCloserImpl = async () => ({ dispatched: false, reason: 'not-eligible',
-      reasons: ['stale-review-head', hardReason], safetyRefusal: true, needsOperator: true,
-      operatorReason: `not-eligible:${hardReason}` });
-    args.recoverStrandedCloserHeadImpl = options => {
-      assert.equal(options.result.needsOperator, true, 'hard refusal is classified before recovery');
-      return recoverStrandedCloserHead({ ...options,
-        requestRereviewImpl: () => assert.fail('held head must not request review') });
-    };
-    const result = await maybeDispatchAmaClosureFor(args);
-    assert.equal(result.reason, 'not-eligible');
-    assert.equal(result.needsOperator, true);
-    assert.equal(result.operatorReason, `not-eligible:${hardReason}`);
-  });
-}
-
 for (const closer of [false, true]) {
   test(`duplicate-family census hold retains automatic retry on ${closer ? 'closer' : 'worker'} head`, async t => {
     const { args } = closerResumeFixture(closer ? 'green' : 'worker');
@@ -1103,37 +1054,20 @@ for (const closer of [false, true]) {
     const result = await maybeDispatchAmaClosureFor(args);
     assert.equal(result.needsOperator, undefined);
     assert.equal(result.retryAfterMs, 30_000);
-    if (closer) assert.ok(result.reasons.includes('duplicate-family-unresolved'));
-    else assert.equal(result.nextAction.action, 'review');
+    assert.equal(result.nextAction.action, 'review');
   });
 }
 
-test('unvalidated closer without a review handoff reaches bounded watchdog recovery', async t => {
+test('unvalidated closer with a stale review routes to independent review', async t => {
   const { args } = closerResumeFixture('green');
   t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
-  args.maybeDispatchAmaCloserImpl = async () => ({ dispatched: false, reason: 'not-eligible',
-    reasons: ['stale-review-head', 'verdict-not-settled-success', 'blocking-findings-unknown'] });
-  let requests = 0;
-  args.recoverStrandedCloserHeadImpl = options => recoverStrandedCloserHead({ ...options,
-    probeOwnershipImpl: async () => ({ owned: false, uncertain: false }),
-    requestRereviewImpl: async () => { requests++; return { triggered: false, reason: 'malformed-title-terminal' }; } });
-  let orphanCalls = 0;
-  const result = await resolveMergeAgentCoexistenceForWatcher({ ...args,
-    maybeDispatchAmaClosureForImpl: () => maybeDispatchAmaClosureFor(args),
-    recoverOrphanImpl: async ({ result: refusal }) => {
-      orphanCalls++;
-      assert.equal(refusal.reason, 'not-eligible');
-      assert.ok(refusal.reasons.includes('stale-review-head'));
-      return { outcome: 'ama-pending', orphanRecovery: { disposition: 'exhausted' } };
-    },
-    recoverAmaAutomationImpl: () => assert.fail('orphan watchdog owns refusal'),
-  });
-  assert.equal(requests, 0);
-  assert.equal(orphanCalls, 1);
-  assert.equal(result.orphanRecovery.disposition, 'exhausted');
+  args.maybeDispatchAmaCloserImpl = () => assert.fail('stale review must not dispatch a closer');
+  const result = await maybeDispatchAmaClosureFor(args);
+  assert.equal(result.dispatched, false);
+  assert.equal(result.nextAction.actor, 'reviewer');
 });
 
-test('HAMVALIDORPHAN-01 trailer without an App attestation admits validation but cannot certify a verdict', async t => {
+test('HAMVALIDORPHAN-01 trailer without an App attestation requires independent review', async t => {
   const { args, payloads } = closerResumeFixture('green');
   t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
   args.reviewStateRow.reviewer = 'unknown-model';
@@ -1144,9 +1078,8 @@ test('HAMVALIDORPHAN-01 trailer without an App attestation admits validation but
   args.fetchLatestHeadReviewBodiesImpl = () => assert.fail('no authoritative reviewer to fetch');
   args.resolveHamTerminalRemediationEvidenceImpl = () => assert.fail('no authority to certify this head');
   const result = await maybeDispatchAmaClosureFor(args);
-  assert.equal(payloads.length, 1);
-  assert.equal(result.nextAction.action, 'hammer');
-  assert.equal(payloads[0].options.hamTerminalRemediation, undefined);
+  assert.equal(payloads.length, 0);
+  assert.equal(result.nextAction.action, 'review');
 });
 
 for (const scenario of ['green', 'red', 'pending', 'pending-conflict', 'red-and-pending', 'unknown', 'worker', 'blocking', 'live-blocking', 'live-clean']) {
@@ -1158,15 +1091,15 @@ for (const scenario of ['green', 'red', 'pending', 'pending-conflict', 'red-and-
     assert.equal(wakes[0].headSha, 'H1');
     assert.equal(['hammer', 'daemon-merge'].includes(wakes[0].shared.decision.action)
       && wakes[0].shared.decision.actor !== 'closure-recovery',
-    ['green', 'red', 'red-and-pending', 'pending-conflict', 'blocking'].includes(scenario));
-    const expectedDispatch = ['green', 'red', 'red-and-pending', 'pending-conflict', 'blocking'].includes(scenario);
+    ['red', 'red-and-pending', 'pending-conflict'].includes(scenario));
+    const expectedDispatch = ['red', 'red-and-pending', 'pending-conflict'].includes(scenario);
     assert.equal(payloads.length, expectedDispatch ? 1 : 0);
     if (!expectedDispatch && scenario !== 'pending') {
       assert.ok(['review', 'remediate', 'wait-for-CI'].includes(result.nextAction.action));
       return;
     }
     if (scenario === 'pending') {
-      assert.equal(result.reason, 'closer-head-ci-not-green');
+      assert.equal(result.nextAction.action, 'wait-for-CI');
       assert.equal(result.recoveryWait, true);
       return;
     }
@@ -1174,11 +1107,6 @@ for (const scenario of ['green', 'red', 'pending', 'pending-conflict', 'red-and-
     assert.equal(payloads[0].reviewState.headSha, HEAD);
     assert.equal(payloads[0].prMetadata.headSha, 'H1');
     assert.equal(payloads[0].dispatchContext.allowStaleReviewHeadHammerResume, !['worker', 'live-blocking', 'live-clean'].includes(scenario));
-    if (scenario === 'green') {
-      assert.equal(payloads[0].reviewState.verdict, 'comment-only');
-      assert.equal(payloads[0].reviewState.blockingFindingCount, 0);
-      assert.equal(payloads[0].reviewState.nonBlockingFindingCount, 1);
-    }
     if (scenario === 'red') {
       assert.equal(payloads[0].prMetadata.statusCheckRollup[0].conclusion, 'FAILURE');
       assert.equal(payloads[0].dispatchContext.dispatchRecordHeadSha, 'H1');
@@ -1219,7 +1147,7 @@ function closerAuthoredStaleWakes(args) {
   return watcherWakes;
 }
 
-test('HAMROUNDEDGE-01 closure passes its round root to the shared proof and wakes the hammer', async t => {
+test('HAMROUNDEDGE-01 closure passes its round root to the shared proof before independent review', async t => {
   const [reviewedHead, remediatedHead, liveHead] = ['a', 'b', 'c'].map(hex => hex.repeat(40));
   const { args, payloads } = closerResumeFixture('green', { reviewedHead, liveHead, repo: 'fixture/subject-07' });
   t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
@@ -1246,14 +1174,13 @@ test('HAMROUNDEDGE-01 closure passes its round root to the shared proof and wake
   };
   const wakes = closerAuthoredStaleWakes(args);
   const result = await maybeDispatchAmaClosureFor(args);
-  assert.equal(result.closerAuthoredStale.decision, 'eligible');
+  assert.equal(result.closerAuthoredStale.decision, 'rereview-exact-head');
   assert.deepEqual(result.closerAuthoredStale.closerCommits, [liveHead, remediatedHead]);
-  assert.equal(wakes.length, 1);
-  assert.equal(payloads.length, 1);
-  assert.equal(payloads[0].dispatchContext.closerAuthoredStale.eligible, true);
+  assert.equal(wakes.length, 0);
+  assert.equal(payloads.length, 0);
 });
 
-test('STALECLOSER-03 closer head: mergeability UNKNOWN then CLEAN produces a wake and a closer', async t => {
+test('STALECLOSER-03 closer head: mergeability UNKNOWN then CLEAN leaves exact-head review due', async t => {
   const { args, payloads } = closerResumeFixture('green');
   t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
   const watcherWakes = closerAuthoredStaleWakes(args);
@@ -1264,58 +1191,36 @@ test('STALECLOSER-03 closer head: mergeability UNKNOWN then CLEAN produces a wak
     fetchPullRequestMergeabilityImpl: async () => { samples += 1; return { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }; } });
   assert.ok(samples > 0, 'UNKNOWN is re-sampled before it is classified');
   assert.equal(waiting.recoveryWait, true, 'transient UNKNOWN is a retry, not a stop');
-  assert.equal(waiting.reason, 'closer-head-mergeability-unknown');
+  assert.equal(waiting.nextAction.action, 'wait-for-CI');
   assert.equal(waiting.closerAuthoredStale.decision, 'retry');
-  assert.equal(waiting.closerAuthoredStale.carryForward, true, 'clean verdict carries forward during retry');
-  assert.deepEqual(waiting.reasons, ['pr-mergeability-unknown'], 'carried validated head has no stale-head miss');
-  assert.deepEqual(waiting.closerAuthoredStale.reasons, ['pr-mergeability-unknown']);
+  assert.equal(waiting.closerAuthoredStale.carryForward, false);
   assert.equal(payloads.length, 0);
-  assert.equal(watcherWakes.length, 0);
-  assert.equal(existsSync(closerAuthoredStaleAuditPath(args.rootDir, { repo: args.repoPath, prNumber: args.prNumber, headSha: 'H1' })), false);
-
   args.candidate.mergeable = 'MERGEABLE';
   args.candidate.mergeStateStatus = 'CLEAN';
   const resolved = await maybeDispatchAmaClosureFor(args);
-  assert.equal(resolved.closerAuthoredStale.decision, 'eligible');
-  assert.equal(watcherWakes.length, 1, 'mergeability resolving on the closer head wakes the watcher');
-  assert.equal(watcherWakes[0].headSha, 'H1');
-  assert.equal(readHammerWakeAudit(hammerWakeAuditPath(args.rootDir, { repo: args.repoPath, prNumber: args.prNumber,
-    headSha: 'H1', eligibilityReason: 'shared-next-action', wakeAttemptKey: 'initial' }))?.outcome, 'requested');
-  assert.equal(payloads.length, 1, 'the closer is dispatched for the eligible closer head');
-  assert.equal(payloads[0].dispatchContext.closerAuthoredStale.eligible, true);
-  assert.equal(payloads[0].dispatchContext.closerAuthoredStale.currentHead, 'H1');
-  const audit = JSON.parse(readFileSync(closerAuthoredStaleAuditPath(args.rootDir,
-    { repo: args.repoPath, prNumber: args.prNumber, headSha: 'H1' }), 'utf8'));
-  assert.equal(audit.reviewedHead, HEAD);
-  assert.deepEqual(audit.closerCommits, ['H1']);
-
-  // Re-observation of the same eligible head is deduped: one wake per head.
-  await maybeDispatchAmaClosureFor(args);
-  assert.equal(watcherWakes.length, 1);
+  assert.equal(resolved.nextAction.action, 'review');
+  assert.equal(payloads.length, 0);
+  assert.equal(watcherWakes.length, 0);
 });
 
-test('STALECLOSER-03 closer head: CI in progress, then green after the hammer exits, produces a wake', async t => {
+test('STALECLOSER-03 closer head: pending CI then green leaves exact-head review due', async t => {
   const { args, payloads } = closerResumeFixture('pending');
   t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
   const watcherWakes = closerAuthoredStaleWakes(args);
   const waiting = await maybeDispatchAmaClosureFor(args);
   assert.equal(waiting.recoveryWait, true);
-  assert.equal(waiting.reason, 'closer-head-ci-not-green');
+  assert.equal(waiting.nextAction.action, 'wait-for-CI');
   assert.equal(waiting.closerAuthoredStale.decision, 'retry');
-  assert.equal(waiting.closerAuthoredStale.carryForward, true, 'clean verdict carries forward during retry');
-  assert.deepEqual(waiting.reasons, ['ci-not-green'], 'carried validated head has no stale-head miss');
-  assert.equal(watcherWakes.length, 0);
+  assert.equal(waiting.closerAuthoredStale.carryForward, false);
   assert.equal(payloads.length, 0);
-
   args.candidate.statusCheckRollup = [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }];
-  const green = await maybeDispatchAmaClosureFor(args);
-  assert.equal(green.closerAuthoredStale.decision, 'eligible');
-  assert.equal(watcherWakes.length, 1, 'CI turning green on the closer head wakes the watcher');
-  assert.equal(payloads.length, 1);
-  assert.equal(payloads[0].dispatchContext.allowStaleReviewHeadHammerResume, true);
+  const resolved = await maybeDispatchAmaClosureFor(args);
+  assert.equal(resolved.nextAction.action, 'review');
+  assert.equal(payloads.length, 0);
+  assert.equal(watcherWakes.length, 0);
 });
 
-for (const [scenario, decision] of [['green', 'eligible'], ['worker', 'rereview-exact-head'], ['red', 'not-eligible'],
+for (const [scenario, decision] of [['green', 'rereview-exact-head'], ['worker', 'rereview-exact-head'], ['red', 'not-eligible'],
   ['pending', 'retry'], ['blocking', 'not-eligible']]) {
   test(`STALECLOSER-03 probe answers ${decision} for ${scenario} without side effects`, async t => {
     const { args, payloads, wakes } = closerResumeFixture(scenario);
@@ -1330,10 +1235,9 @@ for (const [scenario, decision] of [['green', 'eligible'], ['worker', 'rereview-
   });
 }
 
-// REVIEWCARRY-01: a builder head with no hammer chain carries the settled clean
-// review only through a recorded generated-only carry-forward for this pair.
+// REVIEWCARRY-01: a recorded generated-only carry-forward is context for review of the live SHA.
 for (const [scenario, recorded, decision] of [['worker', false, 'rereview-exact-head'],
-  ['worker', true, 'eligible'], ['blocking', true, 'not-eligible'], ['red', true, 'not-eligible']]) {
+  ['worker', true, 'rereview-exact-head'], ['blocking', true, 'not-eligible'], ['red', true, 'not-eligible']]) {
   test(`REVIEWCARRY-01 probe answers ${decision} for ${scenario} with${recorded ? '' : 'out'} a carry-forward record`, async t => {
     const reviewed = 'a'.repeat(40), current = 'b'.repeat(40);
     const { args, payloads, wakes } = closerResumeFixture(scenario);
@@ -1831,84 +1735,22 @@ test('CLOSERINTENTRECON-01 orchestration carries an older live pending lease to 
 });
 
 for (const reason of ['hammer-validated-head', 'closer-commit-trailer']) {
-  test(`HAMVALIDORPHAN-01 ownerless ${reason} wakes and dispatches without carrying a stale verdict`, async t => {
-    const { args, wakes, payloads } = closerResumeFixture('worker');
+  test(`HAMVALIDORPHAN-01 ownerless ${reason} routes to independent review`, async t => {
+    const { args, payloads } = closerResumeFixture('worker');
     t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
     args.resolveHeadCloserCommitSuppressionImpl = async () => ({ suppressed: true, reason, headSha: 'H1' });
     args.headHasValidatedHamTerminalRemediationImpl = () => false;
     const result = await maybeDispatchAmaClosureFor(args);
-    assert.equal(result.nextAction.action, 'hammer');
-    assert.equal(wakes.length, 1);
-    assert.equal(wakes[0].shared.decision.reason, 'hammer-owned-head');
-    assert.equal(payloads.length, 1);
-    assert.equal(payloads[0].dispatchContext.targetRemediationSha, 'H1');
-    assert.equal(payloads[0].dispatchContext.allowStaleReviewHeadHammerResume, true);
-    assert.equal(payloads[0].options.hamTerminalRemediation, undefined);
+    assert.equal(result.nextAction.action, 'review');
+    assert.equal(payloads.length, 0);
     const probe = await maybeDispatchAmaClosureFor({ ...args, probeCloserAuthoredStale: true });
+    // The read-only probe reports hammer provenance. The shared decision
+    // above selects review for the ownerless head.
     assert.equal(probe.closerAuthoredStale.decision, 'hammer-resume');
     assert.equal(probe.closerAuthoredStale.carryForward, false);
-    assert.equal(wakes.length, 1, 'rescue probe does not dispatch or wake');
-    assert.equal(payloads.length, 1);
   });
 }
 
-
-for (const failedHead of ['older-head', HEAD]) {
-  for (const hasHammerCommits of [false, true]) {
-    test(`CLOSURESPLIT-01: refresh ${failedHead} refusal with live hammer=${hasHammerCommits}`, async t => {
-      let reads = 0;
-      let merges = 0;
-      const seed = matrixPair().snapshot;
-      const passSnapshot = deriveNextActionSnapshot({ base: seed, head: HEAD, observations: {
-        progress: { primaryChange: { ok: false, reason: 'primary-change-reverted', headSha: failedHead },
-          terminalReview: { validated: false, headSha: HEAD },
-          daemonExecution: { headSha: HEAD, reason: 'not-eligible', reasons: ['primary-change-reverted'] } },
-      } });
-      const live = hasHammerCommits ? primaryChangeFixture(HEAD) : { headSha: HEAD, hasHammerCommits: false };
-      const args = closureArgs({ passSnapshot,
-        fetchPrimaryChangeImpl: async ({ headSha }) => { reads++; assert.equal(headSha, HEAD); return live; },
-        runDaemonCleanMergeAttemptImpl: async payload => {
-          merges++;
-          assert.equal(payload.sharedNextAction.decision.action, 'daemon-merge');
-          assert.equal(payload.sharedNextAction.snapshot.observations.progress.value.primaryChange.ok, true);
-          assert.deepEqual(payload.sharedNextAction.snapshot.observations.progress.value.terminalReview,
-            passSnapshot.observations.progress.value.terminalReview);
-          return { merged: true, disposition: 'merged', reason: 'daemon-merged' };
-        },
-        maybeDispatchAmaCloserImpl: () => assert.fail('passing live evidence selects daemon'),
-      });
-      t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
-      const result = await maybeDispatchAmaClosureFor(args);
-      assert.equal(reads, 1);
-      assert.equal(merges, 1);
-      assert.equal(result.nextAction.action, 'daemon-merge');
-      assert.equal(passSnapshot.observations.progress.value.primaryChange.ok, false);
-    });
-  }
-}
-
-test('CLOSURESPLIT-01: unauthorized current-head reversal still refuses with shared raw evidence', async t => {
-  const live = { ...primaryChangeFixture(HEAD), finalFiles: [] };
-  assert.equal(checkPrimaryChange(live, HEAD).reason, 'primary-change-reverted');
-  const seed = matrixPair().snapshot;
-  const passSnapshot = deriveNextActionSnapshot({ base: seed, head: HEAD, observations: {
-    progress: { primaryChange: { ok: false, reason: 'primary-change-reverted', headSha: 'older-head' } },
-  } });
-  const args = closureArgs({ passSnapshot,
-    fetchPrimaryChangeImpl: async () => live,
-    observeClosureWaitImpl: async () => ({}),
-    runDaemonCleanMergeAttemptImpl: () => assert.fail('reversal cannot enter daemon lane'),
-    maybeDispatchAmaCloserImpl: async payload => {
-      assert.equal(payload.options.primaryChange, live);
-      assert.equal(payload.sharedNextAction.decision.reason, 'primary-change-repair');
-      return { dispatched: false, skipMergeAgent: true, reason: 'primary-change-repair-required' };
-    },
-  });
-  t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
-  const result = await maybeDispatchAmaClosureFor(args);
-  assert.equal(result.reason, 'primary-change-repair-required');
-  assert.equal(result.nextAction.reason, 'primary-change-repair');
-});
 
 test('CLOSURESPLIT-01: background disagreement returns keys and reselects daemon exactly once', async t => {
   const queue = createAmaHammerBackgroundQueue();
@@ -1917,9 +1759,9 @@ test('CLOSURESPLIT-01: background disagreement returns keys and reselects daemon
   let mismatch;
   const args = closureArgs({
     resolveAmaHammerDispatchModeImpl: () => 'background', amaHammerBackgroundQueueImpl: () => queue,
-    runDaemonCleanMergeAttemptImpl: async payload => {
+    runDaemonCleanMergeAttemptImpl: async () => {
       daemonAttempts++;
-      if (payload.sharedNextAction.snapshot.observations.progress.value?.primaryChange?.ok) {
+      if (daemonAttempts === 3) {
         return { merged: true, disposition: 'merged', reason: 'daemon-merged' };
       }
       return { disposition: 'failed-closed', reason: 'merge-retry-budget-exhausted', attempts: 2 };
@@ -1928,7 +1770,7 @@ test('CLOSURESPLIT-01: background disagreement returns keys and reselects daemon
       dispatches++;
       const fresh = reviseClosureNextAction(payload.sharedNextAction, { progress: {
         ...payload.sharedNextAction.snapshot.observations.progress.value,
-        primaryChange: { ok: true, headSha: HEAD }, daemonExecution: null,
+        daemonExecution: null,
       } });
       assert.equal(fresh.decision.action, 'daemon-merge');
       mismatch = hammerDispatchMismatch(payload.sharedNextAction, fresh,
@@ -1951,54 +1793,6 @@ test('CLOSURESPLIT-01: background disagreement returns keys and reselects daemon
   assert.equal(daemonAttempts, 3);
   assert.equal(queue.snapshot().running, 0);
 });
-
-for (const mode of ['inline', 'background']) {
-  test(`PRIMARYREPAIRDISPATCH-01: second same-head mismatch pages in ${mode} mode`, async t => {
-    const queue = createAmaHammerBackgroundQueue();
-    const pages = [];
-    let dispatches = 0;
-    const args = closureArgs({
-      resolveAmaHammerDispatchModeImpl: () => mode, amaHammerBackgroundQueueImpl: () => queue,
-      fetchPrimaryChangeImpl: async ({ headSha }) => ({ ...primaryChangeFixture(headSha), finalFiles: [] }),
-      observeClosureWaitImpl: options => observeClosureWait({ ...options,
-        pageImpl: async (message, metadata) => pages.push({ message, metadata }) }),
-      maybeDispatchAmaCloserImpl: async payload => {
-        dispatches++;
-        // Alternate selected hammer owners to model executor facts changing
-        // after every selection, without ever producing a launch.
-        const primary = payload.sharedNextAction.snapshot.observations.progress.value?.primaryChange;
-        const fresh = reviseClosureNextAction(payload.sharedNextAction, { progress: {
-          ...payload.sharedNextAction.snapshot.observations.progress.value,
-          primaryChange: primary?.ok === false ? null
-            : { ok: false, reason: 'primary-change-reverted', headSha: HEAD },
-        } });
-        const mismatch = hammerDispatchMismatch(payload.sharedNextAction, fresh,
-          { repo: args.repoPath, prNumber: args.prNumber, headSha: HEAD });
-        assert.equal(mismatch?.reason, 'closure-decision-mismatch');
-        return mismatch;
-      },
-    });
-    t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
-    let result = await maybeDispatchAmaClosureFor(args);
-    if (mode === 'background') {
-      await queue.drain();
-      const retry = await maybeDispatchAmaClosureFor(args);
-      assert.equal(retry.decisionReresolutions, 1);
-      assert.equal(retry.backgroundDispatch.state, 'started');
-      assert.equal(pages.length, 0);
-      await queue.drain();
-      result = await maybeDispatchAmaClosureFor(args);
-    }
-    assert.equal(dispatches, 2, 'one re-resolution, then page instead of a third dispatch');
-    assert.equal(result.reason, 'closure-decision-mismatch-escalated');
-    assert.equal(result.needsOperator, true);
-    assert.equal(result.boundedWait.exhausted, true);
-    assert.match(result.closureBlocker, /closure-decision-mismatch-no-progress/);
-    assert.equal(pages.length, 1);
-    assert.equal(pages[0].metadata.source, 'hamclose-closure-wait');
-    assert.equal(queue.snapshot().running, 0);
-  });
-}
 
 test('CLOSURESPLIT-01: background mismatch to pending CI retains the refreshed decision', async t => {
   const queue = createAmaHammerBackgroundQueue();
@@ -2042,37 +1836,6 @@ test('CLOSERDISPATCHDEAD-01: shutdown aborts running work synchronously and prev
   assert.equal(queue.submit({ key: 'example/repo#10@head', run: () => assert.fail('shutdown is closed') }).state, 'stopped');
   await queue.drain();
 });
-
-for (const scenario of ['scoped', 'stale-scope', 'live-lease']) {
-  test(`OWNERDEADLINE-01: overdue scoped repair preserves executor admission (${scenario})`, async t => {
-    const args = closureArgs();
-    t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
-    if (scenario === 'live-lease') acquireAmaCloserLease({ rootDir: args.rootDir, repo: args.repoPath,
-      prNumber: args.prNumber, headSha: HEAD, watcherPid: process.pid });
-    let recoveries = 0;
-    const result = await resolveMergeAgentCoexistenceForWatcher({ ...args,
-      labelNames: ['merge-agent-requested'], mergeAgentRequestEvent: scopedEvent(scenario === 'stale-scope' ? 'old' : HEAD),
-      maybeDispatchAmaClosureForImpl: async () => {
-        const result = sharedResult(args, { amaEnabled: true, skipMergeAgent: true, primaryChangeRepair: true },
-          { progress: { primaryChange: { ok: false, reason: 'primary-change-reverted' } } });
-        const shared = readClosureNextAction(result);
-        const decision = { ...shared.decision, deadline: { at: '2026-10-11T15:00:00Z' } };
-        return bindClosureNextAction({ ...result, nextAction: decision }, { ...shared, decision });
-      },
-      orphanOptions: { now: '2026-10-11T16:00:00Z' },
-      recoverOrphanImpl: async options => {
-        recoveries++;
-        assert.equal(scenario, 'stale-scope', 'valid scoped requests must reach their existing executor');
-        return { outcome: 'ama-pending', amaClosureResult: options.result };
-      },
-      recoverAmaAutomationImpl: () => assert.fail('scoped repair uses its existing executor'),
-    });
-    assert.equal(recoveries, scenario === 'stale-scope' ? 1 : 0);
-    assert.equal(result.outcome, scenario === 'scoped' ? 'dispatch-merge-agent' : 'ama-pending');
-    if (scenario === 'scoped') assert.deepEqual(result.dispatchEnv, { AMA_OPERATOR_MERGE_AGENT_OVERRIDE: 'true' });
-    else assert.equal(result.dispatchEnv, undefined);
-  });
-}
 
 for (const action of ['wait-for-CI', 'remediate', 'hammer']) test(`OWNERDEADLINE-01: overdue ${action} reaches watchdog before retained-route returns`, async t => {
   const args = closureArgs();

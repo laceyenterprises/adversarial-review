@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { publicationRoot } from '../src/ama/hammer-publication-ownership.mjs';
 import { loadAwareTimeoutMs } from '../src/load-aware-timeout.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -6,9 +7,8 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execGhWithRetry } from '../src/gh-cli.mjs';
 import { checkHammerEditPlan, refuseHammerReviewEvidence } from '../src/ama/hammer-edit-plan.mjs';
-import { assertFindingDisputeOwner } from '../src/ama/finding-dispute-owner.mjs';
 import { loadEffectiveMergeAuthorityConfig } from '../src/ama/effective-policy.mjs';
-import { primaryChangeRoot } from '../src/ama/primary-change.mjs';
+import { assertFindingDisputeOwner } from '../src/ama/finding-dispute-owner.mjs';
 import { captureReadyFindings } from '../src/findings-backlog.mjs';
 import { parseReviewFindings } from '../src/kernel/review-findings.mjs';
 import { reportHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
@@ -80,7 +80,7 @@ export async function main(argv = process.argv.slice(2), {
     plan.reviewedHead = typeof plan.reviewedHead === 'string' && plan.reviewedHead.trim()
       ? plan.reviewedHead.toLowerCase() : reviewedHead;
   }
-  rootDir ??= primaryChangeRoot();
+  rootDir ??= env.HAM_ROOT_DIR || publicationRoot;
   const review = await readReviewImpl(repo, pr, reviewId);
   const policy = loadPolicy({ rootDir, repo, prNumber: Number(pr) });
   if (!policy) throw Error('merge-policy-unavailable');

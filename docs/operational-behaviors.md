@@ -27,14 +27,12 @@ and exec share the returned immutable path. See the
 HUP-09 owns administrator deployment, service refresh/restart and the live
 managed review consumer receipt with a real tool event; merge is source evidence.
 
-SQL-origin migration proofs can certify an ancestral filename/metadata
-repair only after verifying every snapshot, monotonic declared revisions, exact
-adjacent ancestry and base-identical predecessor operations. The immutable
-PR9692 replay and negative boundaries remain offline. See the
-[renumber contract](RUNBOOK-ama-closure.md#mechanical-migration-renumbers-migrenumberderived-01)
-and [SEV3 RCA](https://github.com/laceyenterprises/adversarial-review/commit/c0a7867c5f8687c69b192445bd1f2e6621525ae0).
-Lifecycle states and existing smoke promises are unchanged. Reviewed source
-merge, normal deployment and organic queue recovery remain separate acceptance.
+Migration renumbers published by a hammer follow independent review on the
+published head. The reviewer checks whether the change preserves the intended
+migration behavior. [Hammer review contract](RUNBOOK-ama-closure.md#independent-review-of-hammer-changes)
+
+The retired migration proof compared snapshots, revisions, adjacent ancestry
+and predecessor operations. [Historical SEV3 RCA](https://github.com/laceyenterprises/adversarial-review/commit/c0a7867c5f8687c69b192445bd1f2e6621525ae0)
 
 CLOSURELAGFALSE-01: closure-lag diagnostics record inline merges at the shared
 merge boundary, preserve terminal entries against stale eligibility and backlog

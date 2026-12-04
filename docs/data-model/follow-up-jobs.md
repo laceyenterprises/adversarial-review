@@ -334,18 +334,18 @@ remaining findings keep their existing adjudication paths.
 
 The completed receipt hands the exact published head and original findings to
 the closer. Pending required CI retains its existing observer. The closer
-validates actual dispositions, primary-change preservation, current source and
+validates actual dispositions, current source and
 history, required CI, cost policy, live ownership and operator controls before
 merge. An unknown or blocking source verdict, an unproven or moved head, or
 missing finding coverage supplies no completed handoff. A newer delivered
 review, a live reviewer and explicit operator review requests keep precedence.
-Separate tenure and conflict-primary review requirements still apply.
+Independent review is required on the published head.
 
 The trigger is `final-round-review`. The deduplication key is `(repo, PR,
 revisionRef, final-fix-all)`, independent of review edits, prompt wording,
 closer attempts or base advances. `reviewBody` retains the authoritative
 review body selected by the gate; `closureHandoff.reviewContext` uses the same
-bounded untrusted host-read context as conflict-primary handoff. The existing
+bounded untrusted host-read context in the handoff. The existing
 `completion.workerPushedHeadSha` binds the subsequent fallback decision to the
 published head, including receipts in archived stopped jobs. A completed native
 fix-all additionally records `completion.workerPushProof.producedAttestationId`
@@ -361,61 +361,11 @@ round ledger remains intact; the one work order starts at round zero with a
 fixed cap of one, preserves the PR risk classification, and does not inherit the consecutive non-blocking stop.
 
 
-## Conflict-primary handoff (HAMCONFLICTOWNER-01)
+## Archived conflict-primary handoffs
 
-The watcher consumes the latest current-head closer terminal audit before
-closer cap/retry selection. Only `conflict-primary-unproven` queues a conflict
-work order through `createFollowUpJob`. `conflict-primary-timeout` retains
-the existing closer retry. Live PR state, head branch, base branch and title
-prefix are read by the watcher before enqueue; a changed/closed PR cannot
-enqueue stale work and unavailable provenance retains the stop for retry.
-
-The ordinary queue record is the durable ownership receipt: `repo`,
-`prNumber`, `revisionRef`, `jobId`, `status`, `builderTag` and optional
-`closureHandoff: { reason: "conflict-primary-unproven", headSha, review: "full",
-reviewContext: [{ body, url }] }`. The context contains host-read review
-summaries, PR issue comments and inline diff comments, passed as untrusted data
-to the remediation prompt. Inline comments are read through the paginated
-GitHub REST pull-request comments endpoint because `gh pr view --json` does
-not expose them. Their `html_url` preserves the discussion anchor in `url`.
-Before saving the job, context is sorted by update/submission/creation time
-(undated entries retain source order before dated entries) and limited to the
-50 most recent nonblank entries across all sources. Bodies are capped at 2,000
-characters including a trailing ellipsis when truncated; URLs at 2,048
-characters. Discussion links allow the worker to retrieve omitted context.
-An unavailable or malformed inline-comment read retains the stop for retry
-without enqueueing partial context. Existing
-builder-tag routing, account selection, leases and consumer admission apply.
-This is a new bounded conflict work order, without the prior comment-only
-final-round marker or inherited spent finding-round count. Its required
-resolution is a new pushed head followed by normal full review and full-range
-validation. A published conflict-remediation head retains this requirement
-even at the last allowed round, comparing the published SHA without regard to
-hex casing: closeout omits the suppressed final-push
-shortcut, and `fullReviewRequired` in its remediation observation retains
-review intent while CI is pending. The round budget itself is unchanged.
-
-These jobs use `trigger.type: "closer-terminal-audit"`. The existing cross-process
-review claim deduplicates `(repo, PR, head, reason)` across pending, in-progress,
-completed, failed, stopped and archived stopped jobs. A crash between enqueue
-and response therefore recovers the same `jobId`. A later closer attempt,
-work-order edit, review edit or base advance creates no second remediation at
-that head. Ordinary posted-review deduplication retains its existing body
-digest. A new head is new work. Read-only lookup recovers an existing receipt
-before any GitHub read, so a later transport outage cannot hide its owner.
-Archived receipts read the historical job from `stopped-archived/<YYYY-MM>/`,
-preserving `createdAt`, `claimedAt`, `lastHeartbeatAt` and `remediationWorker`
-when present. The returned observation retains `status: "stopped-archived"`
-and `live: false`; archival grants no worker custody.
-
-The shared next-action reader consumes `remediation.job.closureHandoff`,
-`headSha`, `jobId` and `status`. A matching pending job selects `remediate` /
-`remediator`, reason `conflict-primary-unproven`, with a normal admission
-deadline even after the short pending-liveness grace expires. Live closer or
-reviewer custody and unreadable closer ownership retain precedence. The
-pending route remains distinct from proof of a running worker. In-progress
-jobs retain the existing liveness/ownership rules. No new queue status,
-configuration key or merge authority is introduced.
+Existing `closureHandoff` records with `reason: "conflict-primary-unproven"`
+remain readable. New hammer conflict repairs hand the resulting SHA to
+independent review through the review-intent queue.
 
 ## Gemini route and dispatch identity (GEMREMEDIATORCLASS-01)
 

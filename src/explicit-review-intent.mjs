@@ -31,21 +31,30 @@ export function pendingExplicitReviewIntent(db, { repo, prNumber, headSha }) {
 }
 
 export function primaryReversalReviewRequest(headSha) {
-  return { requestId: `primary-reversal:${headSha}`, actor: 'primary-change-gate' };
+  return { requestId: `primary-reversal:${headSha}`, actor: 'hammer-review-handoff' };
 }
 
 export function isPrimaryReversalReviewIntent(intent, headSha) {
   const request = primaryReversalReviewRequest(headSha);
-  return intent?.actor === request.actor && (intent.request_id ?? intent.requestId) === request.requestId
+  return ['hammer-review-handoff', 'primary-change-gate'].includes(intent?.actor) && (intent.request_id ?? intent.requestId) === request.requestId
     && (intent.head_sha ?? headSha) === headSha;
+}
+
+export function pendingPrimaryReversalReviewIntent(db, { repo, prNumber, headSha }) {
+  const intent = findExplicitReviewRequest(db, { repo, prNumber, ...primaryReversalReviewRequest(headSha) });
+  if (!isPrimaryReversalReviewIntent(intent, headSha)) return null;
+  if (intent.state === 'pending') return intent;
+  if (intent.state !== 'coalesced') return null;
+  const pending = pendingExplicitReviewIntent(db, { repo, prNumber, headSha });
+  return pending && intent.reason === `coalesced:${pending.request_id}` ? intent : null;
 }
 
 export function primaryReversalReviewContext(intent, headSha) {
   if (!isPrimaryReversalReviewIntent(intent, headSha) || !intent.context_json) return null;
   try {
     const context = JSON.parse(intent.context_json);
-    return context?.headSha === headSha && /^[a-f0-9]{64}$/.test(context.scope)
-      && Array.isArray(context.regions) && context.regions.length ? context : null;
+    return context?.headSha === headSha
+      && (Array.isArray(context.removed) || context.unavailable === true || Array.isArray(context.regions)) ? context : null;
   } catch { return null; }
 }
 

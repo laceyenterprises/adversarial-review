@@ -1914,25 +1914,6 @@ test('MERGEORDER-01: dispatch boost emits a finding naming dependent and protect
 });
 
 
-test('unreadable primary evidence retains recovery before CI/conflict repair', async (t) => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'ama-primary-read-repair-'));
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  for (const conflict of [false, true]) {
-    const deps = testDeps();
-    const args = baseArgs(rootDir, {
-      reviewState: { verdict: 'approved', blockingFindingCount: 0 },
-      prMetadata: { prNumber: conflict ? 406 : 405,
-        mergeableState: conflict ? 'CONFLICTING' : 'MERGEABLE',
-        statusCheckRollup: [{ name: REQUIRED_GATE, conclusion: 'FAILURE' }] },
-    });
-    const result = await maybeDispatchAmaCloser({ ...args, ...deps,
-      options: { primaryChange: { headSha: HEAD, hasHammerCommits: null, readFailed: true } },
-    });
-    assert.equal(result.dispatched, false);
-    assert.equal(result.nextActionShared.decision.actor, 'closure-recovery');
-    assert.equal(deps.calls.length, 0);
-  }
-});
 
 
 
@@ -2195,12 +2176,11 @@ test('LABELGATE-01: evidence-stop releases persist before label paging', async t
     { name: 'submodule-pointer-gate', conclusion: 'FAILURE' },
   ] } });
   writeAmaAuditEntry({ hqRoot: args.dispatchContext.hqRoot, repo: 'acme/repo', prNumber: 404, headSha: HEAD,
-    attempt: { outcome: 'failed-without-merge', reason: 'primary-change-unknown' } });
+    attempt: { outcome: 'failed-without-merge', reason: 'history-read-failed' } });
   const path = join(rootDir, 'data', 'follow-up-jobs', 'hammer-stop-hold', 'acme-repo-pr-404.json');
   let pages = 0;
   let observedStop;
   const result = await maybeDispatchAmaCloser({ ...args, ...testDeps(),
-    fetchPrimaryChangeImpl: async () => ({ headSha: HEAD, hasHammerCommits: false }),
     deliverAlertImpl: async () => {
       pages++;
       observedStop = JSON.parse(readFileSync(path, 'utf8')).heads[HEAD];
@@ -2209,8 +2189,8 @@ test('LABELGATE-01: evidence-stop releases persist before label paging', async t
   assert.equal(result.reason, 'operator-label-required:allow-submodule-pointer-bump');
   assert.equal(pages, 1);
   assert.equal(observedStop?.releasedAt, args.dispatchContext.dispatchedAt);
-  assert.deepEqual(observedStop?.releasedBy, ['primary-change-evidence']);
-  assert.equal(observedStop?.retryAfter, undefined, 'deterministic evidence holds retain their input-change contract');
+  assert.deepEqual(observedStop?.releasedBy, ['history-read-retry']);
+  assert.equal(observedStop?.retryAfter, undefined, 'history transport retries release before checking label gates');
 });
 
 

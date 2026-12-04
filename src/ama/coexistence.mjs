@@ -118,7 +118,7 @@ export function isMergeAgentRequestedScoped(event, prMetadata) {
  *
  *   1. AMA fired → AMA-CLOSER (no merge-agent on this tick).
  *   2. A live closer lease at any head retains AMA ownership.
- *   3. Scoped operator request preempts only settled primary-change refusals.
+ *   3. A pending closer retains AMA ownership.
  *   4. cfg.enabled=false → MERGE-AGENT-DEFAULT (current behavior).
  *   5. cfg.enabled=true + current-head non-author `merge-agent-requested`
  *      → MERGE-AGENT-OPERATOR-FALLBACK (with override env).
@@ -131,7 +131,6 @@ export function isMergeAgentRequestedScoped(event, prMetadata) {
  * @param {boolean} args.amaEnabled
  * @param {boolean} args.amaClosureDispatched
  * @param {boolean=} args.amaCloserLeaseHeld Live closer lease at any head of the PR.
- * @param {boolean=} args.amaClosureOperatorPreemptable Scoped recovery may preempt this primary-change refusal.
  * @param {boolean=} args.amaClosurePending
  * @param {boolean=} args.amaClosureEligibilityMiss
  * @param {boolean=} args.amaClosureRecoverableFailure
@@ -143,7 +142,6 @@ export function decideMergeAgentCoexistence({
   amaClosureDispatched,
   amaClosurePending = false,
   amaCloserLeaseHeld = false,
-  amaClosureOperatorPreemptable = false,
   amaClosureEligibilityMiss = false,
   amaClosureRecoverableFailure = false,
   mergeAgentRequestedScoped,
@@ -153,9 +151,6 @@ export function decideMergeAgentCoexistence({
   }
   if (amaCloserLeaseHeld) {
     return { action: COEXISTENCE_ACTION.AMA_CLOSER_PENDING };
-  }
-  if (amaEnabled && mergeAgentRequestedScoped && amaClosureOperatorPreemptable) {
-    return { action: COEXISTENCE_ACTION.MERGE_AGENT_OPERATOR_FALLBACK };
   }
   if (amaClosurePending) {
     return { action: COEXISTENCE_ACTION.AMA_CLOSER_PENDING };

@@ -35,18 +35,16 @@ const cases = [
   ['review-state-invalid', 'evidence', () => checkHammerEditPlan({ ...review, state: 'PENDING' }, plan)],
   ['finding-evidence-invalid', 'evidence', () => checkHammerEditPlan({ ...review, body: '' }, plan)],
   ['finding-kind-not-authorizing', 'evidence', null],
-  ['finding-not-found', 'plan', null], // defensive shared reversal predicate outcome
-  ['finding-lines-unreadable', 'evidence', () => checkHammerEditPlan({ ...review,
-    body: review.body.replace('2-4', 'unknown') }, plan)],
-  ['finding-lines-invalid', 'evidence', () => checkHammerEditPlan({ ...review,
-    body: review.body.replace('2-4', '0-4') }, plan)],
+  ['finding-not-found', 'plan', null], // Historical diagnostic.
+  ['finding-lines-unreadable', 'evidence', null],
+  ['finding-lines-invalid', 'evidence', null],
   ['plan-json-invalid', 'plan', () => checkHammerEditPlan(review, undefined, { planParseError: true })],
   ['plan-invalid', 'plan', () => checkHammerEditPlan(review, [])],
   ['plan-head-invalid', 'plan', () => checkHammerEditPlan(review, { ...plan, reviewedHead: 'invalid' })],
   ['finding-citation-invalid', 'plan', () => checkHammerEditPlan(review, { ...plan, findingNumber: 99 })],
   ['edit-kind-invalid', 'plan', () => checkHammerEditPlan(review, { ...plan, editKind: 'unknown' })],
   ['edit-location-invalid', 'plan', () => checkHammerEditPlan(review, { ...plan, startLine: 0 })],
-  ['not-covered-by-cited-finding', 'plan', () => checkHammerEditPlan(review, { ...plan, endLine: 5 })],
+  ['not-covered-by-cited-finding', 'plan', null],
 ];
 
 test('every registered error has an explicit origin and expected stop/correct contract', () => {

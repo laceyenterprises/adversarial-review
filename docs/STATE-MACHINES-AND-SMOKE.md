@@ -1,4 +1,22 @@
 # State machines and smoke verification (SMV v1)
+### Independent review of hammer changes
+
+A hammer push or rebase hands the published SHA to the existing exact-head
+review queue. The previous verdict cannot authorize that head. The review
+receives the removed or rewritten PR lines from a Git comparison with the
+previous reviewed head, intersected with the lines introduced by that PR.
+The reviewer compares intended behavior, the previous findings and the current
+implementation. A reversal is blocking when it undoes intended PR or ticket
+behavior or removes behavior that no finding asked to remove. Equivalent edits
+and requested corrections are allowed. Incomplete comparison context is named
+in the prompt so the reviewer can inspect the two commits.
+
+Once the review settles, ordinary closure resumes with required CI at that SHA
+and the merge lease. A blocking exact-head review returns to normal findings
+remediation. Archived preservation refusals use the existing bounded closer
+retry. The old audit rows remain readable.
+
+
 
 A terminal repair epoch is voided when the canonical owner and retry reads
 prove that no lease or worker run existed and the epoch has no publication.
@@ -113,14 +131,8 @@ the existing smoke commands and operator recovery controls.
 
 Guarded public Hammer rebases retain the original commit authors. Offline
 fixtures cover paused conflict continuation, clean publication and refusal
-of an unconfigured author. The native primary-change reader uses authenticated
-Hammer publication and exact replay evidence to recover the launch boundary
-when needed. The same preservation, reversal and exact-head CI gates apply.
-For Hammer publications that change the patch, verify that the pushed-head
-attestation and lease release precede the independent exact-head review request.
-If the earlier and published heads have different merge bases, verify that
-review uses the full PR diff. For a verified equivalent replay, verify that
-Hammer retains closure and revalidates the produced head before merge.
+of an unconfigured author. Every published hammer head requires independent
+review and green required CI at the exact SHA.
 
 Public replay cleanup preserves existing lifecycle states and merge authority.
 The replay deadline is capped by remaining rebase/CI time; a local replay timeout
@@ -202,7 +214,6 @@ and decision errors retain retry custody. Offline coverage is in
 Classified transient closer history stops record `history-read-failed` with
 the class in audit `reasonDetail`; the audit is `deferred` and enters the
 watcher's existing inconclusive retry. Permanent history stops remain counted.
-Non-history primary-change helper failures retain a terminal failure audit.
 Focused offline coverage runs the audit CLI and controller fixtures in
 `test/finalclose-01.test.mjs` and `test/hamcontrollerscript-01.test.mjs`.
 Existing smoke commands are unchanged.
@@ -337,9 +348,9 @@ exact-head review row already owns it. Equivalent replay and ambiguous custody
 retain their ordinary closure checks. Existing states and transition edges
 remain in the same graph.
 
-The controller fixtures exercise a patch-changing publication yielding the
-lease to exact-head review and an equivalent replay continuing through the
-CI wait and merge. The delta-review fixture checks that earlier advisories
+The controller fixture exercises a required branch update yielding the merge
+lease to independent exact-head review. A move of the merge base requires the
+full PR diff. The delta-review fixture checks that earlier advisories
 are supplied for revalidation at the new head. The backlog fixture enrolls
 only the latest delivered review's advisories.
 
@@ -468,24 +479,11 @@ or `operator-required`; interrupted reservations stay consumed. Watcher lifecycl
 values and deployed smoke commands are unchanged. See
 [reviewer verdict recovery](data-model/reviewer-verdict-recovery.md).
 
-HAMEMPTYPRIMARY-01 verifies the reviewed messages and ordered text patches
-before conflict-only publication. Public-hygiene replay verifies the
-configured bot as author and committer, and ordinary replay preserves the
-reviewed author. Unavailable identity configuration or proof is inconclusive. The local proof
-grants no merge authority.
-When that proof stops with `conflict-primary-unproven`, the watcher queues
-one builder-tag-routed remediation per PR head before further closer admission.
-The job's `closureHandoff` records the reason and full-review requirement.
-Pending remediation owns that head through admission delays; its new pushed
-head returns to normal review. Timeout retains the existing closer retry.
-See [the handoff contract](data-model/follow-up-jobs.md#conflict-primary-handoff-hamconflictowner-01).
-Offline Git
-fixtures establish source behavior. The runtime owner separately observes the
-next natural replay after normal deployment, retaining the primary, exact head,
-checks, authenticated audit and custody outcome. For public-hygiene replays,
-capture the configured bot author and committer on the published commits as declared in
-`post-merge-verify.json`. [The publication SEV3 report](https://github.com/laceyenterprises/adversarial-review/commit/8625555e77f99df0d8f5cda58430d21468fc03ef)
-tracks pending organic acceptance; no production probe is added.
+After deployment, observe a natural hammer repair or conflict rebase hand its
+published SHA to independent review. Check the reviewer’s line comparison,
+settled verdict, required CI and merge lease at that SHA. A legacy preservation
+stop should retry through ordinary closer admission. Offline Git fixtures cover
+line changes across edits and rebases.
 
 BASEFETCH-01 preserves closer states and merge gates while isolating base
 capture and distinguishing invalid validation evidence from fetch failure.
@@ -1632,8 +1630,7 @@ evidence remains protective. SCRATCHLEAK-02 persists an oldest-first candidate
 cursor across passes and restarts; ledger timeouts retain and advance past
 inconclusive candidates without spending the scan budget. The offline scratch
 suites pin retention, eventual backlog reclamation and admission races.
-Final-round closure stall receipts remain independent of immediate primary-change
-alerts; successful launch/head progress restarts the stall deadline. A retained
+Successful launch or head progress restarts the final-round closure stall deadline. A retained
 running/starting closer advances the deadline from its recorded launch or confirmed
 dispatched lease progress, including on existing wait rows. Only running/starting retained dispatches supply launch progress; stalled,
 blocked, unknown and succeeded-awaiting-audit-or-merged-signal holds supply none. Future-dated
@@ -1844,7 +1841,7 @@ with `closure-recovery-ownership-unresolved` more than one recovery cycle past
 its deadline; a persistent ledger outage remains an explicit unresolved incident.
 No worker live action is authorized.
 
-<a id="smv-handoff"></a>**smv-handoff:** Trailerless closer publication defers automatic review under a publication barrier; confirmed merged release retires custody. Exhausted no-merge and ordinary pre-claim caps enroll a head-scoped successor once or persist `needs-closer` recovery custody and alert through closure-wait. Later passes recheck admission, including from legacy `ownerless-closer-no-merge` receipts. The sandbox smoke verifies publication deferral, retirement, refusal alerting and exactly one later enrollment (`closer-successor.04`). A spent final fix-all returns control to normal hammer admission only when a strict exact-head review with findings selects hammer, including CI repair; other routes retain the needs-closer refusal and page. The watcher independently checks successor receipts after 1800 seconds from the original request and pages once for a confirmed open exact head without a live closer. Poll updates do not extend the deadline. A valid unreleased target-branch hold shifts escalation to the shared 25-hour page. An audit alone leaves the original deadline in force. Hammer fallback records `fallbackAt` and owns deadline escalation across retry gaps and caps. Successful refusal or overdue delivery records `escalatedAt` and ends deadline paging. The sweep checks enrolled, escalated and hammer-owned receipts for retirement on a daily cadence and backs off deadline probes for live closers, unreadable closer evidence or unreadable PRs for five minutes. Confirmed terminal or moved heads retire, and their JSON is pruned after seven days while holding and then unlinking its lock. The smoke verifies retirement, deadline backoff across watcher restarts and hammer ownership. Ended unpublished remediation requeues within its unchanged round budget; spent rounds select hammer without an operator override. Final-round non-blocking findings enqueue one builder fix-all job before any hammer. FINALFIXMERGE-01: a completed final fix-all receipt names the exact head and publisher. Matching repair custody yields to hammer admission under the PR intent lock only when no repair operator hold exists. The repair CLI emits finalFixAll (headSha, launchRequestId and deadlineAt), including budget-available and no-open-review-row responses, so rescue can re-drive the overdue handoff on that head. Absent open-review-row, source-review or publication proof emits null; publication launch identity is attached only to the matching live head, ignoring SHA case. A terminal no-progress receipt permits the existing hammer fallback; publication/full-review/clean-daemon coverage is pinned by the focused lane fixtures. Expired wake admission verifies a deterministic replacement, replacement dedupe and a named missing-head refusal with one durable alert. OWNERUNREADABLE-02 verifies snapshot-only resolution of terminal lease/receipt placeholders, live retry ownership, failed/partial read fences and one deduplicated hammer wake. After ordinary deployment SRE checks that no terminal ledger launch remains in an R04 retry-chain-unreadable skip more than one wake past its deadline (SEVDOCS-335). HAMRESUMEOWED-01 verifies pending-to-green hammer resume and idempotent audit settlement. Outstanding exact-head receipts receive closure priority each poll without an unrelated wake; red/head movement settle the debt for normal handling. Existing merge gates, leases and caps remain mandatory. After deployment SRE observes the next natural pending-CI stop merging its green recorded head without manual action; offline smoke alone does not establish this live receipt. OWNERUNREADABLE-01 verifies terminal ownership recovery after its anchored deadline selects hammer without re-review while unreadable retry evidence remains fenced. Focused offline fixtures also cover one-read placeholder replacement, bounded backoff, transient recovery, live retries and outage recovery. After deployment SRE observes the next natural R04 case exit within its budget and merge; no worker live operation is authorized. NXA-07 also verifies exact-head validated terminal HAM proof crossing retry selection into pending, failed or green CI gates; mismatched proof retains hammer retry ownership. NXA-07 verifies the common adapter matrix and retains lease/retry settlement; NXA-06 verifies daemon CI changes, operator-approved retry exhaustion selecting R08 hammer repair, live hammer ownership and remote-unconfirmed receipt recovery through the shared decision. NXA-05 verifies that drain/capacity observations
+<a id="smv-handoff"></a>**smv-handoff:** Trailerless closer publication defers automatic review under a publication barrier; confirmed merged release retires custody. Ended unpublished remediation requeues within its ordinary round budget. Spent rounds select hammer through the shared closure policy. The smoke exercises a new hammer publication requesting review of the exact head. Expired wake admission verifies a deterministic replacement, replacement dedupe and a named missing-head refusal with one durable alert. OWNERUNREADABLE-02 verifies snapshot-only resolution of terminal lease/receipt placeholders, live retry ownership, failed/partial read fences and one deduplicated hammer wake. After ordinary deployment SRE checks that no terminal ledger launch remains in an R04 retry-chain-unreadable skip more than one wake past its deadline (SEVDOCS-335). HAMRESUMEOWED-01 verifies pending-to-green hammer resume and idempotent audit settlement. Outstanding exact-head receipts receive closure priority each poll without an unrelated wake; red/head movement settle the debt for normal handling. Existing merge gates, leases and caps remain mandatory. After deployment SRE observes the next natural pending-CI stop merging its green recorded head without manual action; offline smoke alone does not establish this live receipt. OWNERUNREADABLE-01 verifies terminal ownership recovery after its anchored deadline selects hammer without re-review while unreadable retry evidence remains fenced. Focused offline fixtures also cover one-read placeholder replacement, bounded backoff, transient recovery, live retries and outage recovery. After deployment SRE observes the next natural R04 case exit within its budget and merge; no worker live operation is authorized. NXA-07 also verifies exact-head validated terminal HAM proof crossing retry selection into pending, failed or green CI gates; mismatched proof retains hammer retry ownership. NXA-07 verifies the common adapter matrix and retains lease/retry settlement; NXA-06 verifies daemon CI changes, operator-approved retry exhaustion selecting R08 hammer repair, live hammer ownership and remote-unconfirmed receipt recovery through the shared decision. NXA-05 verifies that drain/capacity observations
 retain hammer intent and its deadline, and current deterministic automatic stops retain
 closure-recovery ownership. STOPSTALE-01 / STOPSTALE-02 verify that all four
 R07 variants (deterministic stop, retry cap, lifetime cap and final no-merge)
@@ -1856,7 +1853,7 @@ observes daemon selection within one watcher pass and the stranded PR merging.
 STOPSTALE-03 verifies that continuous cap alerts retain their first timestamp,
 and complete confirmed lifetime accounting recovers a budget boundary when an
 older writer overwrote the alert time. A newer comment-only exact-head review
-with non-blocking findings can select daemon merge under `strict_mode=false`;
+with non-blocking findings can select daemon merge when the domain defers advisories;
 every evaluated supersession that keeps its stop names why in
 `supersession-not-fired:<reason>`. Partial accounting retains the alert fallback.
 A head needing repair retains its stop and cannot
@@ -1879,12 +1876,12 @@ charging no-progress counters; the first clear pass resumes dispatch. A stale
 hint expires after five minutes without closer polling and normal backoff
 resumes. Findings dispatch one hammer through the
 real closer, with a durable dispatch record and lease. The fake worker repairs
-local Git. A legacy handoff invocation releases for another hammer without
-requesting review; a fresh hammer validates the full range from the reviewed head
-through the real range and eligibility predicates, then merges disposable Git.
+local Git and requests independent review for the published SHA through the
+production handoff. The stale verdict fails the merge predicate. A fresh
+exact-head verdict permits the disposable Git merge.
 Publication widens an unprovable remediation base to that reviewed head; live-head
 movement and failed validation release for the next hammer. Lease/CAS, required
-checks, primary-change preservation and authenticated head-bound evidence remain mandatory.
+checks and authenticated head-bound evidence remain mandatory.
 An in-flight re-review request preserves its claim; settlement records the
 reviewed head or releases without charging, and a legacy headless posted row
 requeues once at its matching live revision without changing retry budgets.
@@ -2002,38 +1999,7 @@ findings; the latter page and comment once without spawning a remediator, after
 lifecycle admission. Packaging stops preserve a deterministic refusal, and
 ownerless recovery stays fenced even when only packaging audit history remains;
 no repeat page or external command is allowed. The closure phase refuses a
-stale head. These checks do not waive any exact-head or primary-change predicate.
-
-The primary-change predicate can prove generated documentation preserved by
-regenerating a declared block at the final head. Declarations live in the target
-repository's existing `package.json` manifest and must be unchanged from the
-merge base. A bounded, network-denied scratch generator must reproduce the block
-exactly; marker lines and changes outside the block remain protected. See
-DERIVEDBLOCK-01 in the [AMA closure runbook](RUNBOOK-ama-closure.md).
-Legacy generated-content proof additionally rejects a generator that changes surrounding bytes,
-including paragraph separators. Explicit secondary finding locations and literal
-brace path lists retain per-path line coverage; prose does not grant authority.
-Legacy npm archives can use an owner-registered exact-head fixed-pack receipt,
-followed by fresh sandbox reproduction. See the
-[receipt procedure](RUNBOOK-ama-closure.md#legacy-review-required-npm-rebuilds)
-and [RCA with residual renderer scope](INCIDENT-2026-10-24-legacy-artifact-and-finding-preservation.md).
-Offline regressions are `primary-change-lines`, `primary-change-store`,
-`derived-artifacts` and `primary-change-generated-blocks` under `test/`.
-
-Primary-change collection has a nominal 90-second load-scaled deadline across
-history reads and optional proofs (HAMHISTORYBUDGET-01 / HISTREADLOAD-01). Explicit
-effective caller budgets are honored without rescaling. An inner timeout returns
-retryable `history-read-failed` evidence and an in-lease merge attempt releases
-custody before returning. Native immutable reads may finish after a shorter
-tick expires, within that verification limit. Standalone rescue readers defer
-exhausted quota; cancellation kills history command groups and prevents late
-read results from continuing verification. The hammer supervisor can expire
-before the inner deadline under load, producing timeout/overload deferral instead
-of classified helper JSON; see the [history contract](RUNBOOK-ama-closure.md).
-The existing exact-head, preservation and finding-authorized reversal gates
-still apply.
-Lifecycle states, transitions and existing smoke promises are unchanged; native
-receipt registration and live recovery are separate operator work.
+stale head. These checks do not waive the exact-head predicate.
 
 [post-merge-verify.json](../post-merge-verify.json) is the SMV-01 declaration for the
 registered `tools/adversarial-review` repository integration. Parent discovery
@@ -2157,6 +2123,12 @@ smoke steps and merge predicates are unchanged. After
 both revisions deploy, SRE retains the loaded watcher PID/start time and
 observes natural retry progress without manual rescue pumping. See
 [OVERLOADDEFER-01b](../changes/OVERLOADDEFER-01b.md).
+
+Hammer review handoff receipts influence watcher admission while pending or
+coalesced onto the current pending request for the same head. Consumed and
+refused receipts remain available for request deduplication. The ordinary
+same-head attempt ceiling still applies, and automated smoke commands are
+unchanged.
 
 <!-- smv:diagrams:start -->
 
@@ -2381,9 +2353,9 @@ stateDiagram-v2
     [*] --> s0: closure-owner.03 project shared next action: wait, including infrastructure-only CI without hammer or automated-stop charge
     [*] --> s1: closure-owner.04 project shared next action: hammer, including readable ownerless recovery at expiry under existing caps and lease
     [*] --> s2: closure-owner.05 project shared next action: review (including a head-bound shared rereview-exact-head decision before historical review ceiling or hammer ownership)
-    [*] --> s3: closure-owner.06 project shared next action: remediation, including a pending conflict-primary-unproven builder handoff
+    [*] --> s3: closure-owner.06 project shared next action: remediation
     [*] --> s3: closure-owner.07 proven live remediation owner retained
-    [*] --> s1: closure-owner.08 confirmed conflict selects capped repair unless a conflict-primary-unproven builder handoff owns the head; merge safety retained
+    [*] --> s1: closure-owner.08 confirmed conflict selects capped repair and publishes for review
     [*] --> s4: closure-owner.09 project shared next action: daemon-merge, including any R07 deterministic stop, retry cap, lifetime cap or final no-merge superseded by a strictly newer eligible exact-head review with trustworthy recorded time; hammer caps stay binding; continuous cap alerts preserve time, complete confirmed lifetime charges can recover the budget boundary, and non-firing supersessions name why
     s0 --> [*]: closure-owner.10 next bounded observation; every recovery deadline dispatches or escalates once with row reason and evidence
     [*] --> s5: closure-owner.11 explicit hold, draft or disabled execution intent

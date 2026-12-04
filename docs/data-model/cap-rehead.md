@@ -29,9 +29,8 @@ CAPREHEAD-02 retains schema version 1 and every existing reservation charge.
 Exhausted-cycle dispatch and page suppression change as described below.
 
 The daemon selects branch maintenance with its canonical runtime root.
-Its complete-history evidence comes from `src/ama/primary-change.mjs` and its
-existing `isHammerCommit` predicate. Classification stops before merge-gate proofs
-or local artifact inspection.
+It reads commit history through `src/ama/history-reader.mjs` and uses
+`isHammerCommit` to classify closer activity.
 The dispatch prompt binds mode and exact repository/PR/branch/head coordinates;
 workers need no helper checkout.
 Known exhausted cycles and hammer histories (including an already

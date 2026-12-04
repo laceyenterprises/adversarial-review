@@ -8,6 +8,4 @@ if (!/^[^/]+\/[^/]+$/.test(repo || '') || !Number.isInteger(prNumber) || prNumbe
   throw new Error('Usage: node bin/cap-rehead-update-mode.mjs OWNER/REPO PR HEAD_SHA --root-dir CANONICAL_RUNTIME_ROOT');
 }
 const get = createHistoryReader();
-// Worker strategy selection needs fresh reads, not daemon-owned evidence writes.
-get.persistPrimaryChange = false;
 console.log(await capReheadUpdateMode({ repo, prNumber, headSha, rootDir, get }));

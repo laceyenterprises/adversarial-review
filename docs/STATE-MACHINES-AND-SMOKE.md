@@ -422,14 +422,21 @@ publication separately after delivery. See the
 
 Publishers record ordinary paths outside the original PR diff for review of the
 published head. Unexplained paths stay visible across rounds and rebases.
-When history is unreadable, successor observations retain an incomplete-history
-warning for the reviewer.
+When history is unreadable, the affected published head carries an
+incomplete-history warning for its reviewer. Later publications recompute the
+warning from their own reads.
 Offline worker, Hammer API, and custody fixtures verify publication and path
 reporting, including missing required CI evidence and stale policy files.
 Protected CI and hook paths outside the original PR diff still stop publication.
 A durable custody refusal uses `validation-failed`. The failed transition for
 an exited worker uses a matching diff-preservation or protected-path sidecar.
 The protected-path outcome includes the refused paths for operator follow-up.
+A matching legacy `remediation-scope-unproven` sidecar can use the existing
+transient retry edge once worker exit is proven and a live read confirms the
+PR is open at the sidecar's expected head. The retry consumes the existing
+transient budget and reuses the same round. A retry-eligible round stays
+`in_progress` while a live lifecycle read is unavailable. The publication
+tests cover the custody hold, lifecycle deferral, head mismatch, and retry cap.
 
 Closer intents use distinct per-attempt worker IDs. A terminal launch and its
 complete terminal retry chain release closure ownership independently of retained
@@ -2298,6 +2305,7 @@ stateDiagram-v2
     s4 --> s2: follow-up-job.20 committed-unpublished live publication proven: ordinary completion/re-review without another worker; strict final-round reply validation restores hammer ownership; preserve spent rounds
     s4 --> s4: follow-up-job.21 committed-unpublished live publication proven but ordinary round budget exhausted; clear publication debt and escalate max-rounds without another round
     s1 --> s1: follow-up-job.22 lifecycle cancellation refused, failed or pending: retain spawned execution custody, latest receipt and cancellationHold; reconcile authoritative status/reply next tick
+    s1 --> s1: follow-up-job.23 exited worker has a matching legacy scope refusal and retry budget remaining, but live PR lifecycle is unavailable: reconcile next tick without charging a retry
     s2 --> [*]
     s3 --> [*]
     s4 --> [*]

@@ -680,6 +680,40 @@ test('ordinary repair publishes despite a legacy policy file and reaches exact-h
   assert.doesNotMatch(await context(f.previousHead), /Paths changed outside the original PR diff by remediation/u);
 });
 
+test('companion Git read failures preserve proved admissions and unexpected errors escape', async t => {
+  const f = fixture(t, { changeFragments: true, baseTestPath: 'test/fixture.test.mjs' });
+  const fragment = 'docs/changes/SAMPLE-01.md';
+  const testPath = 'test/fixture.test.mjs';
+  for (const path of [fragment, 'outside.txt', testPath]) writeFileSync(join(f.work, path), 'Fixture change.\n');
+  f.git('add', fragment, 'outside.txt', testPath);
+  f.git('commit', '-m', 'Add companion evidence fixture');
+  const check = (failure, failingPath = testPath) => observeRemediationScope({
+    git: args => {
+      if (args[0] === 'ls-tree' && args.at(-1) === `:(literal)${failingPath}`) throw failure;
+      return f.git(...args);
+    },
+    base: f.git('rev-parse', 'main'), originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD'),
+    readFindingPaths: () => ['outside.txt'],
+    readFailedChecks: () => [{ path: testPath, source: 'ci', check: 'test', via: 'output' }],
+  });
+  const observation = await check(Object.assign(new Error('Git output exceeded maxBuffer'),
+    { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }));
+  assert.deepEqual(observation.evidenceUnavailable, ['companion']);
+  assert.deepEqual(observation.admissions, [
+    { path: fragment, kind: 'paired-fragment', evidencePath: 'docs/changes' },
+    { path: 'outside.txt', source: 'review' },
+  ]);
+  for (const code of ['EAGAIN', 'ENOMEM']) {
+    const earlyFailure = await check(Object.assign(new Error('Companion read failed'), { code }), fragment);
+    assert.deepEqual(earlyFailure.evidenceUnavailable, ['companion']);
+    assert.deepEqual(earlyFailure.admissions, [
+      { path: 'outside.txt', source: 'review' },
+      { path: testPath, source: 'ci', check: 'test', via: 'output' },
+    ]);
+  }
+  await assert.rejects(check(new RangeError('Unexpected companion computation failure')), RangeError);
+});
+
 for (const slim of [true, false]) {
   test(`${slim ? 'slim' : 'full'} reviewer context includes the current-head scope observation`, async t => {
     t.mock.method(console, 'error', () => {});
@@ -883,7 +917,10 @@ test('unreadable history preserves available paths for publication and review', 
   rmSync(join(directory, `${current.headSha}.json`));
   rmSync(join(directory, `${'b'.repeat(40)}.json`));
   assert.match(formatRemediationScopeObservation(successor), /used incomplete history/u);
-  assert.equal(readRemediationScopeBaseline(successor).historyIncomplete, true);
+  assert.deepEqual(readRemediationScopeBaseline(successor),
+    { previouslyObservedPaths: ['earlier.txt'], historyIncomplete: false });
+  const otherHead = { ...current, headSha: 'e'.repeat(40) };
+  assert.doesNotMatch(formatRemediationScopeObservation(otherHead), /used incomplete history/u);
 });
 
 for (const useStateOverride of [false, true]) {
@@ -1361,12 +1398,17 @@ test('REMLABEL-01: publisher refreshes a stale base before refusing restoration'
   assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
 });
 
-for (const [refusalCode, manual] of [
+for (const [refusalCode, manual, scenario = 'default'] of [
   ['remediation-empties-pr-diff', false],
   ['remediation-protected-paths', false],
   ['remediation-owner-auth-hold', false],
+  ['remediation-scope-unproven', false],
+  ['remediation-scope-unproven', true, 'custody'],
+  ['remediation-scope-unproven', false, 'exhausted'],
+  ['remediation-scope-unproven', false, 'mismatched head'],
+  ['remediation-scope-unproven', false, 'non-live'],
   ['remediation-empties-pr-diff', true],
-]) test(`${refusalCode} (manual: ${manual}): publisher artifact settles the round without requesting review`, async t => {
+]) test(`${refusalCode} (manual: ${manual}, ${scenario}): publisher artifact reconciles without requesting review`, async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'remlabel-failed-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const priorEnv = { HQ_ROOT: process.env.HQ_ROOT, AGENT_OS_DEPLOY_CHECKOUT: process.env.AGENT_OS_DEPLOY_CHECKOUT,
@@ -1393,29 +1435,79 @@ for (const [refusalCode, manual] of [
   const ownerHold = refusalCode === 'remediation-owner-auth-hold';
   const protectedPath = 'scripts/fixture.sh';
   const protectedRefusal = refusalCode === 'remediation-protected-paths';
+  const legacyScopeRetry = refusalCode === 'remediation-scope-unproven';
   const localCommit = 'b'.repeat(40);
   writeFileSync(`${replyPath}.publication-failure.json`, JSON.stringify({ code: refusalCode, previousHead: head,
-    ...(protectedRefusal && { protectedPaths: [protectedPath], jobId: claimed.job.jobId,
-      repo: claimed.job.repo, prNumber: claimed.job.prNumber, localCommit, expectedRemoteSha: head,
+    ...(protectedRefusal && { protectedPaths: [protectedPath] }),
+    ...((protectedRefusal || legacyScopeRetry) && { jobId: claimed.job.jobId,
+      repo: claimed.job.repo, prNumber: claimed.job.prNumber, localCommit,
+      expectedRemoteSha: scenario === 'mismatched head' ? localCommit : head,
       refusedAt: '2026-10-16T12:02:00Z' }),
     ...(ownerHold && { localCommit, owner: 'sample', capability: 'contents:write (codex)', reason: 'missing owner route' }) }));
+  if (legacyScopeRetry) {
+    writeFileSync(replyPath, JSON.stringify({ kind: 'adversarial-review-remediation-reply', schemaVersion: 1,
+      jobId: claimed.job.jobId, repo: claimed.job.repo, prNumber: claimed.job.prNumber,
+      outcome: 'blocked', summary: 'Publication was refused.', validation: [], addressed: [], pushback: [], blockers: [],
+      operationalBlockers: [{ code: refusalCode, finding: 'Scope evidence unavailable.',
+        reasoning: 'The previous publisher required scope evidence.' }],
+      reReview: { requested: false, reason: null } }));
+  }
   const outputPath = join(artifactDir, 'last-message.md');
   writeFileSync(outputPath, 'Publication refused.');
   const spawned = markFollowUpJobSpawned({ rootDir, jobPath: claimed.jobPath, spawnedAt: '2026-10-16T12:01:01Z',
     worker: { processId: 12345, ...(manual && { dispatchMode: 'hq', dispatchId: 'running-dispatch', hqRoot: rootDir }), workspaceDir: relative(rootDir, workspaceDir),
       outputPath: relative(rootDir, outputPath), logPath: relative(rootDir, join(artifactDir, 'worker.log')), replyPath } });
+  if (scenario === 'custody') {
+    const { result } = await observePublicationRefusal({ rootDir, job: spawned.job, jobPath: spawned.jobPath,
+      worker: spawned.job.remediationWorker, isHqWorker: true,
+      liveness: { state: 'exited', dispatchStatus: { status: 'running' } },
+      now: () => '2026-10-16T12:03:00Z', resolvePaths: () => ({ workspaceDir, replyPath }) });
+    assert.equal(result.action, 'active');
+    assert.equal(result.reason, 'publication-handoff-worker-exit-unproven');
+    assert.equal(JSON.parse(readFileSync(spawned.jobPath)).status, 'in_progress');
+    return;
+  }
+  if (scenario === 'exhausted') {
+    spawned.job.remediationPlan.transientRetries = Number.MAX_SAFE_INTEGER;
+    writeFileSync(spawned.jobPath, JSON.stringify(spawned.job));
+  }
   let reviews = 0;
   let comment;
   const result = await reconcileFollowUpJob({ rootDir, job: spawned.job, jobPath: spawned.jobPath,
     now: () => manual ? '2026-11-16T12:03:00Z' : '2026-10-16T12:03:00Z', isWorkerRunning: () => false,
     ...(manual && { execFileImpl: async () => ({ stdout: JSON.stringify({ status: 'running' }) }) }),
     resolvePRLifecycleImpl: async () => {
-      if (ownerHold) return { source: 'live', prState: 'open', headSha: head };
+      if (scenario === 'non-live') throw new Error('PR read unavailable');
+      if (ownerHold || legacyScopeRetry) return { source: 'live', prState: 'open', headSha: head };
       throw new Error('empty-diff refusal must settle before lifecycle recovery');
     },
     postCommentImpl: async ({ body }) => { comment = body; return { posted: true }; },
     requestReviewRereviewImpl: () => { reviews++; },
     log: { log() {}, warn() {}, error() {} } });
+  if (legacyScopeRetry) {
+    if (scenario !== 'default') {
+      assert.equal(reviews, 0);
+      const persisted = JSON.parse(readFileSync(result.jobPath));
+      if (scenario === 'non-live') {
+        assert.equal(result.action, 'active');
+        assert.equal(result.reason, 'publication-scope-lifecycle-pending');
+        assert.equal(persisted.status, 'in_progress');
+        assert.equal(comment, undefined);
+      } else {
+        assert.notEqual(result.action, 'requeued');
+        assert.notEqual(persisted.status, 'pending');
+      }
+      return;
+    }
+    assert.equal(result.action, 'requeued');
+    assert.equal(result.reason, refusalCode);
+    assert.equal(result.job.remediationPlan.transientRetries, 1);
+    assert.equal(result.job.remediationPlan.retryHistory.at(-1).retryMetadata.code, refusalCode);
+    assert.equal(JSON.parse(readFileSync(result.jobPath)).status, 'pending');
+    assert.equal(reviews, 0);
+    assert.equal(comment, undefined);
+    return;
+  }
   assert.equal(result.action, ownerHold ? 'stopped' : 'failed');
   if (ownerHold) {
     assert.equal(result.job.remediationPlan.stop.code, refusalCode);

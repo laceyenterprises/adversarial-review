@@ -30,9 +30,14 @@ contains the lowercase `repo`, `prNumber`, full `headSha`, `originalPaths`,
 `outsideDiff` and `admissions`. Publishers exclude previously observed,
 unexplained paths from the original-path set.
 `historyIncomplete: true` marks a comparison made with unreadable observation
-history. Publishers retain the marker on successor heads even when there are
-no newly observed paths. `evidenceUnavailable` lists advisory evidence sources
-that could not be read (`companion`, `reviewer finding`, or `required CI`).
+history, even when there are no newly observed paths. The reviewer sees the
+recorded marker at that published head. Each subsequent publication computes
+its own marker from the history read and clears it once those reads succeed.
+`evidenceUnavailable` lists advisory evidence sources that could not be read
+(`companion`, `reviewer finding`, or `required CI`). A companion Git read
+failure retains proven admissions and allows independent finding and CI reads
+to supply evidence. An unavailable tree read is insufficient to prove a
+path was absent.
 
 The reviewer presents observations for the reviewed head alongside separately
 labeled history from other heads on the same PR. If an observation cannot be

@@ -1178,15 +1178,13 @@ test('not eligible: malformed statusCheckRollup object fails closed as unknown C
   assert.equal(result.trace.ciGreen.conclusion, null);
 });
 
-test('not eligible: only the adversarial-review self-gate is present → CI fails closed (LAC-1559)', () => {
+test('not eligible: only the adversarial-review self-gate is present → CI fails closed', () => {
   // SPEC §4.2 #5 — the classifier still excludes the adversarial-review
-  // pipeline's own status context to avoid circular gating. But LAC-1559
-  // retired the fail-open empty-rollup branch: once the self-gate is excluded
+  // pipeline's own status context to avoid circular gating. Once the self-gate is excluded
   // the relevant rollup is empty, which now classifies `null` (unknown), so a
   // PR with zero external checks is NOT eligible (accrues `ci-not-green`).
   // This converges with the MSM merge predicate, which already failed closed
-  // on empty. The daemon clean-park path surfaces such a PR to operators
-  // (LAC-1559 Fix 2) rather than silently holding it.
+  // on empty. The daemon clean-park path surfaces such a PR to operators.
   const { reviewState, prMetadata, cfg } = eligibleFixture({
     prMetadata: {
       statusCheckRollup: [
@@ -3477,13 +3475,13 @@ test('HAMCLOSE-01 App binding carries authority independently of commit ticket a
 });
 
 
-test('LABELGATE-01: label-only CI misses carry typed ineligibility', () => {
+test('a failed pointer check still blocks merge without an operator-label hold', () => {
   const { reviewState, prMetadata, cfg } = eligibleFixture({ prMetadata: {
     statusCheckRollup: [{ name: 'submodule-pointer-gate', conclusion: 'FAILURE' }],
   } });
   const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, { env: ENV });
   assert.equal(result.eligible, false);
-  assert.ok(result.reasons.includes('operator-label-required:allow-submodule-pointer-bump'));
+  assert.ok(!result.reasons.includes('operator-label-required:allow-submodule-pointer-bump'));
   assert.ok(result.reasons.includes('ci-not-green'));
 });
 
@@ -3581,7 +3579,7 @@ test('HAMFINAL-02: validated hammer never transfers lease recovery to review', a
   assert.equal(reviews, 0);
 });
 
-for (const auditAuthor of ['clio-airlock', 'the-hammer-lacey[bot]']) {
+for (const auditAuthor of ['legacy-audit-user', 'the-hammer-lacey[bot]']) {
   test(`ham terminal remediation: server-rebased HAM commit proves reviewed head with trailer for ${auditAuthor}`, () => {
     const reviewedHead = 'abc12345';
     const rebasedParent = 'fc53d29b';

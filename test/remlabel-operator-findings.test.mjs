@@ -11,10 +11,10 @@ import { resolveSettledReviewVerdict } from '../src/adversarial-gate-status.mjs'
 import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
 
 const head = 'a'.repeat(40);
-const label = 'allow-submodule-pointer-bump';
+const label = 'gym-freeze-port';
 const clean = '## Blocking issues\n- None.\n\n## Non-blocking issues\n- None.\n\n## Verdict\nComment only\n';
 const gatedBody = `## Blocking issues
-- **[submodule-pointer-gate]** operator-label-required:${label}
+- **[gym-freeze-guard]** operator-label-required:${label}
 
 ## Non-blocking issues
 - None.
@@ -58,7 +58,7 @@ test('REMLABEL-01: operator-only submodule finding never dispatches; comment and
   assert.equal(comments.length, 1);
   assert.equal(pages.length, 1);
   assert.equal(readdirSync(join(rootDir, 'data', 'operator-label-holds')).some(name => name.endsWith('.lock')), false);
-  assert.match(comments[0], /allow-submodule-pointer-bump/);
+  assert.match(comments[0], /gym-freeze-port/);
   assert.match(comments[0], /leave the guarded changes in place/);
 });
 

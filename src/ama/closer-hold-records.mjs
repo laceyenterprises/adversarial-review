@@ -6,6 +6,7 @@ import { loadAwareTimeoutMs } from '../load-aware-timeout.mjs';
 import { classifyCheckRollup } from '../checks-summary.mjs';
 import { anchorHammerStopGateRevision, hammerStopInputs, normalizeHammerStopHold, readHammerStopForHead, isInfrastructureStop } from './hammer-stop-hold.mjs';
 import { normalizeOperatorLabelHold } from './operator-label-gates.mjs';
+import { RETIRED_POINTER_LABEL } from './operator-label-inputs.mjs';
 import { normalizeStackedBaseHold } from './stacked-base.mjs';
 import { assertHoldRecord, evaluateHoldRecord, holdEvaluatedThisPoll, markHoldEscalated } from './hold-record.mjs';
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
@@ -87,6 +88,10 @@ export async function evaluateCloserHoldsForPoll({ rootDir, hqRoot = rootDir, su
           requiredContexts: record.gates.map(gate => gate?.check).filter(Boolean),
           excludeContexts: new Set(record.excludeContexts),
         }) === 'SUCCESS') events['operator-label-gates-cleared'] = true;
+      if (type === 'operator-label' && record.gates?.length
+        && record.gates.every(gate => gate.label === RETIRED_POINTER_LABEL)) {
+        events['operator-label-gates-cleared'] = true;
+      }
       if ((metadata.baseBranch || metadata.baseRefName) && (metadata.baseBranch || metadata.baseRefName) === metadata.defaultBranch) events['stacked-base-cleared'] = true;
       const evaluation = evaluateHoldRecord(record, { now, namespace: rootDir, inputs, events,
         gateRevision: { serviceRevision: reviewServiceRevision, predicateVersion: gatePredicateVersion } });

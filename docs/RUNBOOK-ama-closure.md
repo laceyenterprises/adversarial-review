@@ -5055,6 +5055,8 @@ lease reconciliation, and same-PR remediation ownership checks, the closer
 classifies the latest exact-head external CI failures against
 `src/ama/operator-label-gates.mjs`. All failures must map to
 registered label gates and no external sibling may still be pending or unknown.
+The Agent OS submodule pointer check is handled by the closer. Its former
+operator hold releases, and a repaired head requires fresh review and CI.
 Production rollups omit failure output, so registered check names and composite
 step names are name-based paging heuristics: they cannot distinguish a label
 refusal from a guard script crash. Supplemental output, when supplied, must

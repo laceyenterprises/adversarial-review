@@ -1,12 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { meteredExecFileSync } from './metered-gh.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
+import { RETIRED_POINTER_LABEL } from './ama/operator-label-inputs.mjs';
 
 export function requiredFollowUpOperatorLabel(job) {
   if (job?.status !== 'stopped') return null;
   const code = job.remediationPlan?.stop?.code || '';
   const prefix = 'operator-label-required:';
-  return code.startsWith(prefix) ? code.slice(prefix.length).trim() || null : null;
+  const label = code.startsWith(prefix) ? code.slice(prefix.length).trim() : '';
+  return label && label !== RETIRED_POINTER_LABEL ? label : null;
 }
 
 // Queue writers are synchronous. Like branch resolution, this live read is

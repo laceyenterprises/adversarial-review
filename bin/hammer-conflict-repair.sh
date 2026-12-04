@@ -65,6 +65,7 @@ for ham_conflict_helper in ham_pr ham_step ham_read ham_bounded_git_sync; do
     || ham_conflict_stop 1 "conflict-repair-helper-missing: $ham_conflict_helper"
 done
 HAM_CONFLICT_STATE="$HAM_RUN_DIR/conflict-repair.env"
+HAM_GITLINK_REPAIR_RECEIPT="$HAM_RUN_DIR/conflict-gitlinks.jsonl"
 # Read by bin/hammer-api-publish.mjs; binds the repaired head to its source.
 HAM_CONFLICT_PUBLISH="$HAM_RUN_DIR/conflict-repair-publish.env"
 ham_conflict_automatic=0
@@ -96,6 +97,15 @@ ham_conflict_rebasing() {
   [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]
 }
 
+ham_restore_gitlinks() {
+  local deploy="${AGENT_OS_DEPLOY_CHECKOUT:-$(dirname "$(dirname "$HAM_CONFLICT_ROOT")")}"
+  local helper="$deploy/modules/worker-pool/lib/python/cwp_dispatch/gitlink_repair.py"
+  local python="${HQ_PYTHON3:-${AGENT_OS_PY:-$deploy/runtime/python/bin/python3}}"
+  [[ "$HAM_REPO" == */agent-os && -f "$helper" ]] || return 0
+  "$python" -IB "$helper" "$HAM_CONFLICT_BASE" --source "$HAM_CONFLICT_SOURCE" "$@" \
+    >> "$HAM_GITLINK_REPAIR_RECEIPT"
+}
+
 if [ "$ham_conflict_continue" -eq 0 ]; then
   export HAM_PROCEDURE_STEP=conflict-sync
   if [ -n "${HAM_FINAL_CONFLICT_HEAD:-}" ]; then
@@ -119,6 +129,7 @@ if [ "$ham_conflict_continue" -eq 0 ]; then
     ham_conflict_stop 1 conflict-sync-failed
   }
   rm -f "$HAM_CONFLICT_PUBLISH" || ham_conflict_stop 1 conflict-state-unwritable
+  rm -f "$HAM_GITLINK_REPAIR_RECEIPT" || ham_conflict_stop 1 conflict-state-unwritable
   git check-ref-format "refs/heads/$HEAD_BRANCH" || ham_conflict_stop 1 conflict-pr-read-failed
   HAM_CONFLICT_FETCHED=$(git rev-parse --verify "refs/remotes/origin/$HEAD_BRANCH^{commit}") \
     || ham_conflict_stop 1 conflict-source-unavailable
@@ -146,8 +157,12 @@ if [ "$ham_conflict_continue" -eq 0 ]; then
   printf 'HAM_CONFLICT_SOURCE=%s\nHAM_CONFLICT_BASE=%s\nHAM_CONFLICT_BRANCH=%s\nHAM_CONFLICT_AUTOMATIC=%s\n' \
     "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" "$HAM_CONFLICT_BRANCH" "$ham_conflict_automatic" \
     > "$HAM_CONFLICT_STATE" || ham_conflict_stop 1 conflict-state-unwritable
-  if ! ( ham_conflict_comment_char; git rebase "${ham_public_rebase[@]}" "origin/$BASE_BRANCH" ); then
+  if ! ( ham_conflict_comment_char; git rebase "${ham_public_rebase[@]}" "$HAM_CONFLICT_BASE" ); then
     ham_conflict_rebasing || ham_conflict_stop 1 conflict-rebase-failed
+    ham_restore_gitlinks --conflicts || ham_conflict_stop 1 conflict-gitlink-repair-failed
+    if [ -s "$HAM_GITLINK_REPAIR_RECEIPT" ] && [ -z "$(git ls-files -u)" ]; then
+      exec /bin/bash "$0" "$HAM_CONFLICT_RUN_DIR/inputs.sh" --continue
+    fi
     git diff --name-only --diff-filter=U >&2 || true
     echo 'HAM next: merge and stage the hand-written sources listed above, preserving both sides (Appendix D); leave registered generated outputs to the resolver; then rerun with --continue.' >&2
     ham_conflict_stop 22 conflict-markers-pending
@@ -164,6 +179,7 @@ else
     ham_conflict_stop 1 'conflict-state-missing: the captured source/base/branch are unreadable'
   fi
   if ham_conflict_rebasing; then
+    ham_restore_gitlinks --conflicts || ham_conflict_stop 1 conflict-gitlink-repair-failed
     # Merge and stage hand-written sources first, preserving both sides' intent.
     # The installed resolver owns generated outputs for its own repository.
     HAM_CONFLICT_PYTHON="${HQ_PYTHON3:-${AGENT_OS_PY:-${AGENT_OS_DEPLOY_CHECKOUT:+$AGENT_OS_DEPLOY_CHECKOUT/runtime/python/bin/python3}}}"
@@ -173,7 +189,10 @@ else
     ( ham_conflict_comment_char
       "$HAM_CONFLICT_PYTHON" -IB "$HAM_CONFLICT_ROOT/bin/hammer-conflict-resume.py" "$HAM_REPO" "$PWD"
     ) || {
-      [ "$?" -eq 22 ] && ham_conflict_stop 22 conflict-markers-pending
+      if [ "$?" -eq 22 ]; then
+        ham_restore_gitlinks --conflicts || ham_conflict_stop 1 conflict-gitlink-repair-failed
+        ham_conflict_stop 22 conflict-markers-pending
+      fi
       ham_conflict_stop 1 conflict-resolver-failed
     }
   fi
@@ -181,9 +200,10 @@ else
   git merge-base --is-ancestor "$HAM_CONFLICT_BASE" HEAD || ham_conflict_stop 1 conflict-rebase-unfinished
 fi
 
+ham_restore_gitlinks || ham_conflict_stop 1 conflict-gitlink-repair-failed
 # Only the conflict-only reviewed-head replay uses this proof. Remediation
 # heads retain their existing full-range findings/preservation validation.
-if [ "$HAM_CONFLICT_SOURCE" = "$HAM_REVIEWED_SHA" ]; then
+if [ "$HAM_CONFLICT_SOURCE" = "$HAM_REVIEWED_SHA" ] && [ ! -s "$HAM_GITLINK_REPAIR_RECEIPT" ]; then
   ham_read conflict-primary "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-conflict-primary.mjs" \
     "$HAM_REVIEWED_SHA" "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" "$ham_public_identity" \
     > "$HAM_RUN_DIR/conflict-primary.json" || {
@@ -212,7 +232,10 @@ done
 # The close command publishes HEAD:refs/heads/<branch> only while the branch
 # still names this captured source (the exact-head lease).
 HAM_CONFLICT_HEAD=$(git rev-parse --verify 'HEAD^{commit}') || ham_conflict_stop 1 conflict-rebase-unfinished
-if [ "$ham_conflict_automatic" -eq 1 ] && [ "$HAM_CONFLICT_HEAD" != "$HAM_CONFLICT_SOURCE" ]; then
+if [ -s "$HAM_GITLINK_REPAIR_RECEIPT" ]; then
+  printf '%s\n' "$HAM_CONFLICT_HEAD" > "$HAM_RUN_DIR/final-gate-review-head" \
+    || ham_conflict_stop 1 conflict-state-unwritable
+elif [ "$ham_conflict_automatic" -eq 1 ] && [ "$HAM_CONFLICT_HEAD" != "$HAM_CONFLICT_SOURCE" ]; then
   ham_replay_proof=$(ham_read conflict-primary "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-conflict-primary.mjs" \
     --replay-equivalence "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE") || ham_conflict_stop 1 conflict-primary-failed
   case "$ham_replay_proof" in

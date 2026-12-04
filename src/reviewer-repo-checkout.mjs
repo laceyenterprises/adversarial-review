@@ -4,6 +4,8 @@ import { realpathSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { githubTokenForTarget } from './github-owner-token.mjs';
+import { readTenureReviewRange } from './pr-tenure.mjs';
+import { fetchPRDiff } from './reviewer-diff-fetch.mjs';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -121,4 +123,26 @@ export async function fetchPostFixReviewDiff({ repo, checkoutDir, previousHead, 
     if (diff !== null) return diff;
     throw new Error('Post-fix review requires both recorded commits');
   } finally { await rm(cwd, { recursive: true, force: true }); }
+}
+
+export async function fetchReviewerDiffInput({
+  rootDir, repo, prNumber, headSha, baseSha, checkoutDir, fetchPRDiffImpl = fetchPRDiff,
+}) {
+  let range;
+  try {
+    range = readTenureReviewRange({ rootDir, repo, prNumber, headSha });
+  } catch (err) {
+    if (err?.budgetDeferred) throw err;
+    console.warn(`[reviewer] tenure remediation range unavailable: ${err.code || 'read-failed'}`);
+  }
+  if (range?.delta) {
+    try {
+      return { range, diff: await fetchPostFixReviewDiff({ repo, checkoutDir, ...range, baseSha }) };
+    } catch (err) {
+      if (err?.budgetDeferred) throw err;
+      console.warn(`[reviewer] post-fix delta unavailable for ${repo}#${prNumber}: ${err.code || 'read-failed'}`);
+      range = null;
+    }
+  }
+  return { range, diff: (await fetchPRDiffImpl(repo, prNumber, headSha)).toString('utf8') };
 }

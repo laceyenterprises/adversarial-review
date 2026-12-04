@@ -62,12 +62,29 @@ test('tenured final-round publication recovery queues exact-head review with its
     return { triggered: true, status: 'pending' };
   } });
   assert.equal(request.targetRevisionRef, HEAD);
-  assert.equal(request.reason, `tenure-independent-review: ${OLD}..${HEAD}`);
+  assert.equal(request.reason, `post-fix-review: ${OLD}..${HEAD}`);
   assert.equal(request.preserveBudgets, true);
   assert.equal(result.job.reReview.requested, true);
   assert.equal(result.job.reReview.nextAction.action, 'review');
   assert.equal(result.job.reReview.suppressed, undefined);
   assert.doesNotMatch(result.job.commentDelivery.body, /No re-review is queued/);
+});
+
+test('a conflict-primary publication retains its full-review handoff', t => {
+  const f = fixture(t);
+  f.job.closureHandoff = { reason: 'conflict-primary-unproven', review: 'full', headSha: OLD };
+  const shared = f.decide();
+  assert.equal(shared.decision.action, 'review');
+  assert.equal(closeoutRereview(shared, 'conflict-primary-unproven').reason, 'conflict-primary-unproven');
+});
+
+test('a security-domain publication queues full review after the last worker round', t => {
+  const f = fixture(t);
+  const shared = f.decide({ job: { ...f.job, domainId: 'code-pr-security' } });
+  const review = closeoutRereview(shared);
+  assert.equal(review.nextAction.action, 'review');
+  assert.equal(review.requested, true);
+  assert.equal(review.reason, null);
 });
 
 for (const finalRound of [null, 'comment-only']) {

@@ -176,14 +176,16 @@ emits a once-per-process ignored warning. A domain enables non-blocking
 remediation only with `strictNonBlockingRemediation: true`. The security domain
 sets it explicitly.
 
-A verified remediation or hammer publication requests an independent review
-of the delta from the last reviewed commit to the published commit. The two
-immutable commit trees define the diff, including when a rebase diverges.
-Prior blocking findings remain context for verification. The resulting
-verdict and required checks must bind the live head before merge. Unrecognized
-pushes take ordinary full review. The existing claim, CI admission, leases
-and terminal-state checks govern the handoff. Live jobs created before rollout
-retain their recorded custody until settlement.
+A verified remediation or patch-changing hammer publication requests an
+independent review of the published head. The reviewer uses the delta when it
+can read both recorded commits and prove they share a merge base. A moved
+merge base or unreadable delta falls back to the full PR diff. The security
+domain and handoffs requiring full review use the full PR diff. Prior blocking
+findings remain context for delta verification. The resulting verdict and
+required checks must bind the live head before merge. Unrecognized pushes take
+ordinary full review. The existing claim, CI admission, leases and terminal-state
+checks govern the handoff. Live jobs created before rollout retain their
+recorded custody until settlement.
 
 ## Terminal audit review currency (HAMLATEAUDIT-01)
 

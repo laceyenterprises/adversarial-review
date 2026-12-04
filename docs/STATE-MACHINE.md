@@ -1851,15 +1851,17 @@ remediation only with `strictNonBlockingRemediation: true`. The security domain
 sets it explicitly.
 
 A verified remediation or patch-changing Hammer publication requests an
-independent review of the delta from the last reviewed commit to the published
-commit. Verified equivalent replays keep their Hammer closure path and require
-revalidation against the produced head. The two
-immutable commit trees define the diff, including when a rebase diverges.
-Prior blocking findings remain context for verification. The resulting
-verdict and required checks must bind the live head before merge. Unrecognized
-pushes take ordinary full review. The existing claim, CI admission, leases
-and terminal-state checks govern the handoff. Live jobs created before rollout
-retain their recorded custody until settlement.
+independent review of the published head. Verified equivalent replays keep
+their Hammer closure path and require revalidation against the produced head.
+Delta review compares the two recorded commit trees when they share a merge
+base and the diff is available. The reviewer uses the full PR diff when that
+proof or delta is unavailable, when the domain requires full review, or when
+the closure handoff requests it. Prior blocking findings remain context for
+delta verification. The resulting verdict and required checks must bind the
+live head before merge. Unrecognized pushes take ordinary full review. The
+existing claim, CI admission, leases and terminal-state checks govern the
+handoff. Live jobs created before rollout retain their recorded custody until
+settlement.
 
 DAEMONSUPERSEDE-01: an owner that has done nothing yet does not outrank a
 completed clean verdict. When the shared decision sees a closer launch for the

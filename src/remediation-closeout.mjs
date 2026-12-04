@@ -69,12 +69,13 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
   const sourceHead = normalizeHead(job.revisionRef);
   const workerPublishedHead = Boolean(workerPushedHeadSha && head)
     && normalizeHead(workerPushedHeadSha) === head;
-  const requiresFullReview = job.closureHandoff?.review === 'full'
-    && job.closureHandoff.reason !== 'final-fix-all';
-  const reviewRange = !workerPublishedHead || requiresFullReview || job.domainId === 'code-pr-security' ? null : job.remediationWorker?.originTenureId
-    ? postFixReviewReason(sourceHead, head)
-    : (job.finalRound !== 'comment-only'
-      && job.closureHandoff?.reason !== 'final-fix-all' ? postFixReviewReason(sourceHead, head) : null);
+  const handoff = job.closureHandoff;
+  const finalFixAll = handoff?.reason === 'final-fix-all';
+  const postFixRange = workerPublishedHead && (job.remediationWorker?.originTenureId
+    || (job.finalRound !== 'comment-only' && !finalFixAll)) ? postFixReviewReason(sourceHead, head) : null;
+  const requiresFullReview = (handoff?.review === 'full' && !finalFixAll)
+    || (job.domainId === 'code-pr-security' && Boolean(postFixRange));
+  const reviewRange = requiresFullReview ? null : postFixRange;
   let leases = snapshot?.observations?.leases;
   if (!leases) {
     try { leases = { closer: readAmaCloserLease(rootDir, { repo: job.repo, prNumber: job.prNumber, headSha: head }) }; }
@@ -107,8 +108,6 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
       ...(job.closureHandoff?.reason === 'final-fix-all' && lifecycle?.reviewerLive === true ? { reviewerLive: true } : {}) };
   const review = reviews.value ?? reviews;
   const reviewAvailable = reviews.state === undefined || reviews.state === 'complete';
-  const handoff = job.closureHandoff;
-  const finalFixAll = handoff?.reason === 'final-fix-all';
   const boundFinalFixAll = finalFixAll && reviewAvailable && ['full', 'closeout'].includes(handoff.review)
     && isRemediationRoundBudgetSpent(plan) && Boolean(sourceHead)
     && normalizeHead(handoff.headSha) === sourceHead && normalizeHead(review.headSha) === sourceHead

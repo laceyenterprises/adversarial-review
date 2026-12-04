@@ -2,7 +2,7 @@ import './helpers/rate-limit-state-isolation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { fetchPostFixReviewDiff } from '../src/reviewer-repo-checkout.mjs';
+import { fetchPostFixReviewDiff, fetchReviewerDiffInput } from '../src/reviewer-repo-checkout.mjs';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadConfig } from '../src/config-loader.mjs';
 import { loadRoleConfig } from '../src/role-config.mjs';
@@ -396,6 +396,23 @@ test('post-fix review rejects a moved merge base and accepts an unchanged base',
   const published = git('rev-parse', 'HEAD');
   const range = { checkoutDir, previousHead: reviewed, headSha: published };
   await assert.rejects(fetchPostFixReviewDiff({ ...range, baseSha: newBase }), /base changed between heads/);
+  const db = openReviewStateDb(checkoutDir);
+  try {
+    ensureReviewStateSchema(db);
+    db.prepare(`INSERT INTO reviewed_prs
+      (repo, pr_number, reviewed_at, reviewer, review_status, revision_ref, rereview_reason)
+      VALUES (?, 7, ?, 'claude', 'pending', ?, ?)`).run(repo, at, published, postFixReviewReason(reviewed, published));
+  } finally {
+    db.close();
+  }
+  const fallback = await fetchReviewerDiffInput({
+    rootDir: checkoutDir, repo, prNumber: 7, headSha: published, checkoutDir, baseSha: newBase,
+    fetchPRDiffImpl: async (...args) => {
+      assert.deepEqual(args, [repo, 7, published]);
+      return Buffer.from('full PR diff');
+    },
+  });
+  assert.deepEqual(fallback, { range: null, diff: 'full PR diff' });
   const delta = await fetchPostFixReviewDiff({ ...range, baseSha: base });
   assert.match(delta, /^-needs-fix$/m);
   assert.match(delta, /^\+repaired$/m);

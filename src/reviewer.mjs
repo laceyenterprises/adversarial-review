@@ -92,8 +92,8 @@ import {
   ReviewerSnapshotBaseError,
   prepareReviewerWorkspace,
 } from './reviewer-workspace.mjs';
-import { fetchPostFixReviewDiff, resolveRepoCheckoutDir } from './reviewer-repo-checkout.mjs';
-import { formatTenureReviewRange, readTenureReviewRange } from './pr-tenure.mjs';
+import { fetchReviewerDiffInput, resolveRepoCheckoutDir } from './reviewer-repo-checkout.mjs';
+import { formatTenureReviewRange } from './pr-tenure.mjs';
 import { normalizeEffectiveReviewVerdict, sanitizeCodexReviewPayload } from './kernel/verdict.mjs';
 import { reconcileReviewVerdict } from './reviewer-verdict-recovery.mjs';
 import { assertReviewerReply } from './kernel/review-reply.mjs';
@@ -1905,27 +1905,13 @@ async function main() {
       throw err;
     }
 
-    let range;
-    try {
-      range = readTenureReviewRange({ rootDir: ROOT, repo, prNumber, headSha: reviewerHeadSha });
-    } catch (err) {
-      if (err?.budgetDeferred) throw err;
-      console.warn(`[reviewer] tenure remediation range unavailable: ${err.code || 'read-failed'}`);
-    }
-    let diff;
+    let diff, range;
     let reviewedPackLockhash = null;
     try {
       console.error(`[reviewer] DEBUG: fetching diff for ${repo}#${prNumber}...`);
-      if (range?.delta) {
-        try {
-          diff = await fetchPostFixReviewDiff({ repo, checkoutDir, ...range, baseSha: prContext?.baseRefOid });
-        } catch (err) {
-          if (err?.budgetDeferred) throw err;
-          console.warn(`[reviewer] post-fix delta unavailable for ${repo}#${prNumber}: ${err.code || 'read-failed'}`);
-          range = null;
-        }
-      }
-      if (!range?.delta) diff = (await fetchPRDiff(repo, prNumber, reviewerHeadSha)).toString('utf8');
+      ({ diff, range } = await fetchReviewerDiffInput({
+        rootDir: ROOT, repo, prNumber, headSha: reviewerHeadSha, baseSha: prContext?.baseRefOid, checkoutDir,
+      }));
       console.error(`[reviewer] DEBUG: fetched diff (${Buffer.byteLength(diff)} bytes)`);
     } catch (err) {
       if (err?.budgetDeferred) throw err;

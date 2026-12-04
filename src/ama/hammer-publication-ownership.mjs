@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getSystemErrorMap } from 'node:util';
 import { writeFileAtomic } from '../atomic-write.mjs';
 import { readMergeLeaseHolders, inspectMergeLease } from './merge-lease.mjs';
 import { controllerLaunchId } from './hammer-controller.mjs';
@@ -18,6 +19,8 @@ const read = path => { try { return JSON.parse(readFileSync(path, 'utf8')); } ca
 
 const MAX_PUBLICATIONS = 64;
 const MAX_EVIDENCE_BYTES = 8192;
+
+class PublicationEvidenceError extends Error {}
 
 function publicationBinding(env, controller, { repo, prNumber }) {
   let launchRequestId;
@@ -34,16 +37,21 @@ function readPublicationEvidence(path, binding) {
   let fd;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    if (!fstatSync(fd).isFile()) throw new Error('invalid publication evidence file');
+    if (!fstatSync(fd).isFile()) throw new PublicationEvidenceError('invalid-file-type');
     const bytes = Buffer.alloc(MAX_EVIDENCE_BYTES + 1);
-    const size = readSync(fd, bytes, 0, bytes.length, 0);
-    if (size > MAX_EVIDENCE_BYTES) throw new Error('publication evidence exceeds byte limit');
+    let size = 0;
+    while (size < bytes.length) {
+      const count = readSync(fd, bytes, size, bytes.length - size, null);
+      if (count === 0) break;
+      size += count;
+    }
+    if (size > MAX_EVIDENCE_BYTES) throw new PublicationEvidenceError('byte-limit');
     const saved = JSON.parse(bytes.subarray(0, size).toString('utf8'));
     if (!Object.entries(binding).every(([field, value]) => saved?.[field] === value)
       || !Array.isArray(saved.publications) || saved.publications.length > MAX_PUBLICATIONS
       || !saved.publications.every(entry => sha(entry?.headSha)
         && typeof entry.publishedAt === 'string' && Number.isFinite(Date.parse(entry.publishedAt)))) {
-      throw new Error('invalid publication evidence');
+      throw new PublicationEvidenceError('invalid-evidence');
     }
     return saved.publications;
   } catch (error) {
@@ -59,11 +67,17 @@ function keepPublicationEvidence(env, binding, headSha) {
   const path = join(root, 'dispatch', binding.launchRequestId, 'hammer-publications', binding.runId, `${key(binding)}.json`);
   const publications = readPublicationEvidence(path, binding);
   if (publications.some(entry => entry.headSha === headSha)) return;
-  if (publications.length >= MAX_PUBLICATIONS) throw new Error('publication evidence reached head limit');
+  if (publications.length >= MAX_PUBLICATIONS) throw new PublicationEvidenceError('head-limit');
   publications.push({ headSha, publishedAt: new Date().toISOString() });
   const content = `${JSON.stringify({ ...binding, publications })}\n`;
-  if (Buffer.byteLength(content) > MAX_EVIDENCE_BYTES) throw new Error('publication evidence exceeds byte limit');
+  if (Buffer.byteLength(content) > MAX_EVIDENCE_BYTES) throw new PublicationEvidenceError('byte-limit');
   writeFileAtomic(path, content, { mode: 0o600 });
+}
+
+function publicationEvidenceFailureReason(error) {
+  if (error instanceof PublicationEvidenceError) return error.message;
+  if (error instanceof SyntaxError) return 'invalid-json';
+  return getSystemErrorMap().get(error?.errno)?.[0] ?? 'unexpected-error';
 }
 
 function lock(rootDir, identity, mode) {
@@ -108,7 +122,9 @@ export async function withHammerPublication({ env = process.env, rootDir = env.A
         // preselected or observed heads, which are not publication proof.
         if (!binding || !mutationStarted || !sha(previousHead) || !sha(head) || head === previousHead) return;
         try { keepPublicationEvidence(env, binding, head); }
-        catch { process.stderr.write('HAM publication evidence unavailable\n'); }
+        catch (error) {
+          process.stderr.write(`HAM publication evidence unavailable (${publicationEvidenceFailureReason(error)})\n`);
+        }
       });
       completed = true;
       record.uncertain = result?.mutationUncertain === true && !sha(result?.observedHead);

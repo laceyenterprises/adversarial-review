@@ -430,21 +430,22 @@ for (const [expected, changes] of [
 
 test('verified terminal HAM completion crosses the retry row only with matching heads and safety gates', () => {
   const options = {
-    reviews: { headSha: OLD, verdict: 'request changes', blockingFindingCount: 1 },
+    reviews: { headSha: HEAD, verdict: 'approved', blockingFindingCount: 0 },
     remediation: { roundsLeft: false },
     launches: { closer: { headSha: HEAD, status: 'succeeded', outcome: 'no-merge', retryable: true } },
-    progress: { terminalReview: { validated: true, headSha: HEAD, reviewedHeadSha: OLD } },
+    progress: { terminalReview: { validated: true, headSha: HEAD, reviewedHeadSha: HEAD } },
   };
   assert.equal(nextAction(snap(options)).action, 'daemon-merge');
-  for (const terminalReview of [null, { validated: false, headSha: HEAD, reviewedHeadSha: OLD },
-    { validated: true, headSha: OTHER, reviewedHeadSha: OLD },
+  assert.equal(nextAction(snap({ ...options, reviews: { ...options.reviews, headSha: OLD } })).reason, 'retry-no-merge');
+  for (const terminalReview of [null, { validated: false, headSha: HEAD, reviewedHeadSha: HEAD },
+    { validated: true, headSha: OTHER, reviewedHeadSha: HEAD },
     { validated: true, headSha: HEAD, reviewedHeadSha: OTHER }]) {
     assert.equal(nextAction(snap({ ...options, progress: { terminalReview } })).reason, 'retry-no-merge');
   }
   assert.equal(nextAction(snap({ ...options, launches: { closer: { headSha: HEAD, status: 'running' } } })).reason, 'live-owner');
   assert.equal(nextAction(snap({ ...options, checks: { conclusion: 'PENDING' } })).action, 'wait-for-CI');
   assert.equal(nextAction(snap({ ...options, checks: { conclusion: 'FAILURE' } })).reason, 'ci-red-final');
-  assert.equal(nextAction(snap({ ...options, policy: { hammerCap: { lifetimeExhausted: true } } })).reason, 'lifetime-exhausted');
+  assert.equal(nextAction(snap({ ...options, policy: { hammerCap: { lifetimeExhausted: true } } })).reason, 'clean-exact-head');
   assert.equal(nextAction(snap({ ...options, leases: { closer: { headSha: HEAD, status: 'handed-to-review' } } })).reason, 'retry-no-merge');
 });
 
@@ -514,12 +515,6 @@ const TABLE = [
     { leases: { closer: { status: 'dispatched', headSha: OTHER, updatedAt: ANCHOR } } }, ['daemon-merge', 'daemon', 'clean-exact-head']],
   ['existing empty-diff closure is owned by closure recovery, never done', { progress: { diffEmpty: true } },
     ['hammer', 'closure-recovery', 'empty-diff-close']],
-  ['a reverted primary change goes to repair', { progress: { primaryChange: { ok: false, reason: 'primary-change-reverted' } } },
-    ['hammer', 'hammer', 'primary-change-repair']],
-  ['an unreadable primary change is evidence recovery', { progress: { primaryChange: { ok: false, reason: 'history-read-failed' } } },
-    ['hammer', 'closure-recovery', 'primary-change-unreadable']],
-  ['another structural restriction is refreshed', { progress: { primaryChange: { ok: false, reason: 'ci-cost-pending' } } },
-    ['wait-for-CI', 'watcher', 'structural-restriction-pending']],
   ['hard safety stop plus conflict: the deterministic refusal precedes the conflict repair',
     { pr: { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }, controls: { safetyRefusal: { reason: 'synthetic-refusal', deterministic: true } } },
     ['hammer', 'closure-recovery', 'safety-refusal']],
@@ -624,22 +619,22 @@ const TABLE = [
   ['foreign head: a closer carry for another head pair is not proof',
     { reviews: { headSha: OLD }, progress: { closerAuthoredStale: { carryForward: true, reviewedHead: OLD, currentHead: OTHER } } },
     ['review', 'reviewer', 'stale-verdict']],
-  ['a closer carry for this exact head pair carries the clean verdict',
+  ['a closer carry for this exact head pair still needs independent review',
     { reviews: { headSha: OLD }, progress: { closerAuthoredStale: { carryForward: true, reviewedHead: OLD, currentHead: HEAD } } },
-    ['daemon-merge', 'daemon', 'carried-clean-head']],
+    ['review', 'reviewer', 'stale-verdict']],
   ['a closer rereview decision requests an exact-head review',
     { reviews: { headSha: OLD }, progress: { closerAuthoredStale: { decision: 'rereview-exact-head', reviewedHead: OLD, currentHead: HEAD } } },
     ['review', 'reviewer', 'exact-head-review']],
-  ['CEILINGOWNER-01: a head-bound closer rereview decision respects reviewer admission at the ceiling',
+  ['CEILINGOWNER-01: a head-bound closer handoff keeps reviewer ownership at the ceiling',
     { reviews: { headSha: OLD }, policy: { reviewCeilingReached: true },
       progress: { closerAuthoredStale: { decision: 'rereview-exact-head', reviewedHead: OLD, currentHead: HEAD } } },
-    ['hammer', 'hammer', 'review-ceiling']],
+    ['review', 'reviewer', 'exact-head-review']],
   ['CEILINGOWNER-01: invalid attestation cannot request a refused review at the ceiling',
     { reviews: { headSha: OLD, attestation: 'invalid' }, policy: { reviewCeilingReached: true } },
     ['hammer', 'hammer', 'review-ceiling']],
-  ['CEILINGOWNER-01: a legacy handoff cannot request a refused review at the ceiling',
+  ['CEILINGOWNER-01: a persisted handoff keeps independent reviewer ownership',
     { reviews: { headSha: OLD }, leases: { closer: { status: 'handed-to-review', headSha: HEAD } },
-      policy: { reviewCeilingReached: true } }, ['hammer', 'hammer', 'review-ceiling']],
+      policy: { reviewCeilingReached: true } }, ['review', 'reviewer', 'exact-head-review']],
   ['a closer rereview decision for a foreign current head does not bypass the ceiling',
     { reviews: { headSha: OLD }, policy: { reviewCeilingReached: true },
       progress: { closerAuthoredStale: { decision: 'rereview-exact-head', reviewedHead: OLD, currentHead: OTHER } } },
@@ -648,9 +643,9 @@ const TABLE = [
     { reviews: { headSha: OLD }, policy: { reviewCeilingReached: true },
       progress: { closerAuthoredStale: { decision: 'rereview-exact-head', reviewedHead: OTHER, currentHead: HEAD } } },
     ['hammer', 'hammer', 'review-ceiling']],
-  ['authorized context-only rebased reversal keeps its semantic proof',
+  ['context-only rebase still needs independent review',
     { reviews: { headSha: OLD }, progress: { contentProof: { kind: 'context-only-rebase', semantic: true, fromHead: OLD, toHead: HEAD } } },
-    ['daemon-merge', 'daemon', 'carried-clean-head']],
+    ['review', 'reviewer', 'stale-verdict']],
   ['ancestry alone is not a reversal proof',
     { reviews: { headSha: OLD }, progress: { contentProof: { kind: 'ancestry', semantic: true, fromHead: OLD, toHead: HEAD } } },
     ['review', 'reviewer', 'stale-verdict']],
@@ -664,13 +659,13 @@ const TABLE = [
   ['an unreadable attestation never reaches the daemon', { reviews: { attestation: 'unknown' } },
     ['wait-for-CI', 'watcher', 'attestation-unknown']],
   ['a handed-to-review lease names the review handoff',
-    { reviews: { headSha: OLD }, leases: { closer: { status: 'handed-to-review', headSha: HEAD } } }, ['review', 'reviewer', 'handed-to-review']],
+    { reviews: { headSha: OLD }, leases: { closer: { status: 'handed-to-review', headSha: HEAD } } }, ['review', 'reviewer', 'exact-head-review']],
   ['a review ceiling sends a stale head to the hammer', { reviews: { headSha: OLD }, policy: { reviewCeilingReached: true } },
     ['hammer', 'hammer', 'review-ceiling']],
-  ['CEILINGOWNER-01: a hammer-owned head retains its existing owner past the ceiling',
+  ['CEILINGOWNER-01: a published hammer head needs independent review at the ceiling',
     { reviews: { headSha: OLD }, policy: { reviewCeilingReached: true },
       progress: { hammerHead: { headSha: HEAD, reason: 'closer-commit-trailer' } } },
-    ['hammer', 'hammer', 'hammer-owned-head']],
+    ['review', 'reviewer', 'exact-head-review']],
   ['findings with a round left go to remediation', { reviews: { verdict: 'request-changes', blockingFindingCount: 2 } },
     ['remediate', 'remediator', 'review-findings'], decision => assert.equal(decision.round, 2)],
   ['findings with no round left go to the final hammer',
@@ -949,9 +944,10 @@ test('legacy closure owners adapt to owned workflows faithfully', () => {
     [{ owner: 'wait', reason: 'in-flight:lrq-1' }, ['hammer', 'hammer', 'live-owner']],
     [{ owner: 'wait', reason: 'dispatch-status-waiting-approval' }, ['hammer', 'hammer', 'live-owner']],
     [{ owner: 'wait', reason: `handed-to-review:${HEAD}` }, ['review', 'reviewer', 'handed-to-review']],
-    [{ owner: 'wait', reason: 'primary-change-pending' }, ['wait-for-CI', 'watcher', 'unmapped-legacy-wait']],
+    [{ owner: 'wait', reason: 'primary-change-pending' }, ['hammer', 'hammer', 'retry-no-merge']],
+    [{ owner: 'wait', reason: 'synthetic-new-wait' }, ['wait-for-CI', 'watcher', 'unmapped-legacy-wait']],
     [{ owner: 'page', reason: 'hammer-retry-cap' }, ['operator-hold', 'operator', 'retry-exhausted']],
-    [{ owner: 'page', reason: 'primary-change-needs-operator' }, ['operator-hold', 'operator', 'primary-change-repair']],
+    [{ owner: 'page', reason: 'primary-change-needs-operator' }, ['hammer', 'hammer', 'retry-no-merge']],
     [{ owner: 'page', reason: 'synthetic-new-reason' }, ['operator-hold', 'operator', 'synthetic-new-reason']],
     [{ owner: 'unheard-of' }, ['wait-for-CI', 'watcher', 'unmapped-legacy-owner']],
     [null, ['wait-for-CI', 'watcher', 'unmapped-legacy-owner']],
@@ -1012,35 +1008,8 @@ test('CLOSERSTOPTRANSIENT-01 a transient stop permits retry ownership while exis
 });
 
 
-test('CLOSURESPLIT-01: an older-head primary refusal cannot select current-head repair', () => {
-  for (const reason of ['primary-change-reverted', 'primary-change-unknown']) {
-    assert.equal(nextAction(snap({ progress: { primaryChange: { ok: false, reason, headSha: OLD } } })).action,
-      'daemon-merge');
-    assert.equal(nextAction(snap({ progress: { primaryChange: { ok: false, reason, headSha: HEAD } } })).reason,
-      'primary-change-repair');
-  }
-});
 
 
-test('CLOSURESPLIT-01: a passing predicate supersedes only its primary-change decline', async () => {
-  const { reviseClosureNextAction } = await import('../src/ama/closure-next-action.mjs');
-  for (const execution of [
-    { headSha: HEAD, reason: 'not-eligible', reasons: ['primary-change-reverted'] },
-    { headSha: HEAD, reason: 'not-eligible', reasons: ['primary-change-reverted'], permanent: true },
-    { headSha: HEAD, reason: 'not-eligible', reasons: ['primary-change-reverted', 'unrelated-refusal'] },
-    { headSha: HEAD, reason: 'unrelated-refusal', reasons: [] },
-  ]) {
-    const snapshot = snap({ progress: { primaryChange: { ok: false, reason: 'primary-change-reverted', headSha: HEAD },
-      daemonExecution: execution } });
-    const shared = { snapshot, decision: nextAction(snapshot) };
-    const revised = reviseClosureNextAction(shared, { progress: {
-      ...snapshot.observations.progress.value, primaryChange: { ok: true, headSha: HEAD },
-    } });
-    const superseded = !execution.permanent && execution.reasons.length === 1;
-    assert.equal(revised.snapshot.observations.progress.value.daemonExecution === null, superseded);
-    assert.equal(revised.decision.action === 'daemon-merge', superseded);
-  }
-});
 
 
 test('APPROVALREARM-01: a same-head grant restores admission after spent caps and recovery deadline', () => {

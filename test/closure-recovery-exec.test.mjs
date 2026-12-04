@@ -17,7 +17,6 @@ import { proveCloserAuthoredStaleHead } from '../src/closer-authored-stale.mjs';
 import { acquireAmaCloserLease, readAmaCloserLease, updateAmaCloserLease, deleteAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
 import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { maybeDispatchAmaClosureFor, resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
 import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
 import { observeClosureWait } from '../src/ama/closure-wait.mjs';
@@ -90,6 +89,14 @@ function closerHeadArgs(t, overrides = {}) {
   updateAmaCloserLease({ ...identity, status: 'terminal', terminalOutcome: 'failed-without-merge',
     now: new Date(POSTED_MS).toISOString() });
   return args;
+}
+
+function bindExactHeadReview(args, { exhausted = false } = {}) {
+  const body = BODY.replace('## Non-blocking Issues\n\n- None.',
+    '## Non-blocking Issues\n\n- **Example**\n  - **Problem:** Missing units.');
+  args.reviewStateRow = { ...args.reviewStateRow, reviewer_head_sha: HEAD, review_body: body };
+  args.fetchLatestHeadReviewBodiesImpl = async () => [body];
+  if (exhausted) args.resolveReviewCycleExhaustionImpl = () => ({ riskClass: 'low', reviewCycleExhausted: true });
 }
 
 const MINUTE = 60_000;
@@ -174,6 +181,7 @@ for (const mode of ['inline', 'background']) {
     const args = closerHeadArgs(t, { resolveAmaHammerDispatchModeImpl: () => mode,
       amaHammerBackgroundQueueImpl: () => queue, now: () => POSTED_MS + 2 * MINUTE, observeClosureWaitImpl,
       maybeDispatchAmaCloserImpl: closer.impl });
+    bindExactHeadReview(args);
     let result = await maybeDispatchAmaClosureFor(args);
     if (mode === 'background') {
       assert.equal(result.closureRecovery.outcome, 'executing');
@@ -291,6 +299,7 @@ test('CLOSURERECOVERYEXEC-01: rescue dispatch-closer apply records the dispatch 
   const args = closerHeadArgs(t, { ...RESCUE, now: () => DEADLINE_MS + 30 * MINUTE,
     resolveAmaHammerDispatchModeImpl: () => 'background',
     maybeDispatchAmaCloserImpl: custodyCloser({ readable: () => true }).impl });
+  bindExactHeadReview(args);
   const result = await maybeDispatchAmaClosureFor(args);
   assert.equal(result.dispatched, true);
   assert.equal(result.launchRequestId, `${LRQ}-r2`);
@@ -455,7 +464,7 @@ function recoveryDispatchFixture(t, { status = 'failed', pending = false,
       livePrProbeImpl: async () => ({ state: 'OPEN', headBranchExists: true, headRefName: 'synthetic/branch' }) },
     guardStackedBaseImpl: async () => null,
     deliverAlertImpl: async () => {},
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
+
     readLaunchRequestStatusImpl: async ({ launchRequestId }) => ({ ok: true,
       row: { status: launchRequestId === LRQ ? status : 'running', launch_request_id: launchRequestId }, retryChain: [] }),
     readTemplateImpl: () => 'Synthetic closer <<PR_URL>> <<REVIEWED_SHA>> <<TARGET_REMEDIATION_SHA>> <<AMA_TRAILERS>>',
@@ -759,7 +768,7 @@ function parkedDiscovery(args, overrides = {}) {
     dispatchImpl: input => maybeDispatchAmaClosureFor({ ...args, ...input }), ...overrides };
 }
 
-for (const stale of [false, true]) test(`CLOSERPARKOWNER-02: lapsed ${stale ? 'trailer' : 'exact reviewed'} head gets one closer`, async t => {
+test('CLOSERPARKOWNER-02: lapsed exact reviewed head gets one closer', async t => {
   let launched = 0;
   const closer = custodyCloser({ readable: () => true });
   const { pages, observeClosureWaitImpl } = pageRecorder();
@@ -782,12 +791,7 @@ for (const stale of [false, true]) test(`CLOSERPARKOWNER-02: lapsed ${stale ? 't
       }
       return result;
     } });
-  if (!stale) {
-    const body = BODY.replace('## Non-blocking Issues\n\n- None.',
-      '## Non-blocking Issues\n\n- **Example**\n  - **Problem:** Missing units.');
-    args.reviewStateRow = { ...args.reviewStateRow, reviewer_head_sha: HEAD, review_body: body };
-    args.fetchLatestHeadReviewBodiesImpl = async () => [body];
-  }
+  bindExactHeadReview(args);
   const result = await recoverOverdueOwnership(parkedDiscovery(args));
   assert.equal(result?.outcome, 'ama-dispatched', result?.amaClosureResult?.reason);
   assert.equal(await recoverOverdueOwnership(parkedDiscovery(args)), null);
@@ -840,6 +844,7 @@ test('CLOSERPARKOWNER-02: a hard-stop refusal is paged once with a typed reason'
       dispatched: false, skipMergeAgent: true, reason: 'not-eligible',
       reasons: ['duplicate-family-unresolved'],
     }) });
+  bindExactHeadReview(args, { exhausted: true });
   deleteAmaCloserLease(args.rootDir, IDENTITY);
   for (let pass = 0; pass < 2; pass++) {
     const result = await recoverOverdueOwnership(parkedDiscovery(args));
@@ -889,6 +894,7 @@ test('CLOSERPARKOWNER-02: discovery queues background admission without awaiting
     fetchCurrentPrStateImpl: () => assert.fail('live sampling awaits a background slot'),
     maybeDispatchAmaCloserImpl: () => assert.fail('closer admission awaits a background slot'),
   });
+  bindExactHeadReview(args, { exhausted: true });
   deleteAmaCloserLease(args.rootDir, IDENTITY);
   const result = await recoverOverdueOwnership(parkedDiscovery(args));
   assert.equal(result?.amaClosureResult?.backgroundDispatch?.state, 'queued', JSON.stringify(result));
@@ -952,6 +958,7 @@ test('CLOSERPARKOWNER-02: a suppressed trailer enters the posted queue through s
       reason: 'hammer-app-attestation-missing' }),
     resolveAmaHammerDispatchModeImpl: () => 'background', amaHammerBackgroundQueueImpl: () => queue,
     maybeDispatchAmaCloserImpl: () => assert.fail('a queued entry awaits a slot') });
+  bindExactHeadReview(args, { exhausted: true });
   deleteAmaCloserLease(args.rootDir, IDENTITY);
   const pathToLane = noProgressLaneFilePath(args.rootDir, IDENTITY);
   mkdirSync(path.dirname(pathToLane), { recursive: true });

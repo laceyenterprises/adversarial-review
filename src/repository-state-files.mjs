@@ -59,7 +59,6 @@ function filesUnder(directory) {
     if (entry.isDirectory()) {
       // Exact-head observations are disposable and keyed by the old repo.
       // Reading/rekeying cached blobs adds cost without making them reusable.
-      if (basename(directory) === 'primary-change-history' && /^progress-[a-f0-9]{64}$/.test(entry.name)) return [];
       if (['repository-renames', 'api-cache', 'finalization-git', 'workspaces', 'node_modules', '.git'].includes(entry.name)) return [];
       return filesUnder(path);
     }
@@ -74,11 +73,11 @@ const STATE_DIRECTORIES = [
   'ama-closure-lag', 'ama-closure-waits', 'ama-dispatch-configuration',
   'ama-hammer-background', 'merge-leases', 'builder-routing', 'cascade-state',
   'ci-recovery', 'closer-authored-stale', 'comment-delivery-claims',
-  'daemon-merge-parks', 'derived-artifact-receipts', 'duplicate-family-packets',
+  'daemon-merge-parks', 'duplicate-family-packets',
   'finalization-queue-locks', 'finding-batches', 'follow-up-jobs', 'hammer-wakes',
   'handoff-wake', 'operator-decision-notices', 'operator-label-holds',
   'operator-label-wakes', 'operator-mutations', 'pr-lifecycle-reconcile',
-  'primary-change-history', 'replies', 'rereview-wakes', 'review-cancellations',
+  'replies', 'rereview-wakes', 'review-cancellations',
   'review-elisions', 'review-failure-decisions', 'review-freshness',
   'review-size-actions', 'reviewed-attestations', 'reviewer-runs',
   'stacked-base-holds', 'ticket-pipeline-pauses', 'watcher-no-progress-lane',

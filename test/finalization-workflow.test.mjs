@@ -57,12 +57,15 @@ test('dirty transfer requires recorded patch, completed teardown and a successor
   await effects.recover(subject, decide(events), at(200));
   assert.equal(decide(events).nextAction, 'merge');
 });
-test('merge-main after hammer permanently loses primary proof across heads and later claims', () => {
+test('merge-main provenance cannot carry CI or review evidence to a changed revision', () => {
   const events = [...clean(), provenance({ hammerCommits: true, mergeMain: true }),
     event('revision_advanced', { revisionRef: 'B' }, 1),
     event('provenance_observed', { revisionRef: 'B', builderBoundary: 'builder-A', primaryChange: 'preserved', hammerCommits: true, mergeMain: false }, 2)];
-  assert.equal(fold(events).workflow.primaryUnknown, true);
-  assert.equal(decide(events).nextAction, 'recover-primary');
+  assert.notEqual(decide(events).nextAction, 'merge');
+  events.push(event('checks_settled', { revisionRef: 'B', conclusion: 'success', requiredChecksPresent: true }, 3));
+  assert.notEqual(decide(events).nextAction, 'merge');
+  events.push(event('verdict_recorded', { revisionRef: 'B', verdictKind: 'approved', stageId: 'review', role: 'independent' }, 4));
+  assert.equal(decide(events).nextAction, 'merge');
 });
 test('conflict precedes generic CI wait; head provenance chooses conflict repair and merge method', () => {
   const events = [clean()[0], provenance({}), event('mergeability_observed', { revisionRef: 'A', mergeability: 'DIRTY' })];
@@ -108,9 +111,9 @@ test('operator hold survives head/code changes until authenticated release', () 
     event('revision_advanced', { revisionRef: 'B' }, 1)];
   assert.equal(decide(events, 100, { codeVersion: 'new-code' }).nextAction, 'monitor-hold');
 });
-test('missing provenance cannot merge; automated stops need relevant re-arm', () => {
-  const events = clean();
-  assert.equal(decide(events.filter(e => e.type !== 'provenance_observed')).nextAction, 'recover-primary');
+test('automated stops need relevant re-arm even without a provenance requirement', () => {
+  const events = clean().filter(e => e.type !== 'provenance_observed');
+  assert.equal(decide(events).nextAction, 'merge');
   events.push(event('halted', { reason: 'repair failed', codeVersion: 'mlr06-v1', policyVersion: 1 }, 1));
   assert.equal(decide(events).nextAction, 'recover-coverage');
   assert.equal(decide(events, 100, { codeVersion: 'replacement' }).nextAction, 'merge');

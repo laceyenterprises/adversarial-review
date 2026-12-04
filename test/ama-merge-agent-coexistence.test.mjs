@@ -261,12 +261,6 @@ test('mergeAgentDispatchEnvForAction returns null for every non-fallback action'
   }
 });
 
-test('scoped operator request preempts a settled primary-change refusal', () => {
-  assert.equal(decideMergeAgentCoexistence({
-    amaEnabled: true, amaClosureDispatched: false, amaClosurePending: true,
-    mergeAgentRequestedScoped: true, amaClosureOperatorPreemptable: true,
-  }).action, COEXISTENCE_ACTION.MERGE_AGENT_OPERATOR_FALLBACK);
-});
 
 
 test('scoped operator request does not preempt arbitrary pending work or safety holds', () => {

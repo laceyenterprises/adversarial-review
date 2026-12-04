@@ -8,7 +8,7 @@
         "reviewSha": "reviewed SHA or historical null; an audit anchor alone is not review evidence"
       },
       "reviewCarryForwardAuthority": "closureAuthority=daemon-review-carry-forward identifies daemon clean merges authorized by a generated-only carried review; existing docs, operator and closer authorities take precedence",
-      "terminalReviewCurrency": "HAMLATEAUDIT-01: optional terminalReviewProof under attempts[].githubGate and attempts[].eligibilityTrace.trace.hamTerminalRemediation; ok plus optional reason/reviewId/family/operatorLogin/needsOperator. githubGate.reviewValidatedAt is an optional ISO timestamp or null. Reasons include live-head-moved-before-merge and terminal-review-issuer-unverifiable (permanent missing author or permission 404; needsOperator true). LAC-2305 refreshes the proof under the legacy lane writer and refuses a standing any-head operator request (survives rebases) or unavailable issuer evidence. A post-admission refusal appears in attempts[].reason even when the earlier gate snapshot was green.",
+      "terminalReviewCurrency": "HAMLATEAUDIT-01: optional terminalReviewProof under attempts[].githubGate and attempts[].eligibilityTrace.trace.hamTerminalRemediation; ok plus optional reason/reviewId/family/operatorLogin/needsOperator. githubGate.reviewValidatedAt is an optional ISO timestamp or null. Reasons include live-head-moved-before-merge and terminal-review-issuer-unverifiable (permanent missing author or permission 404; needsOperator true). Terminal review validation refreshes the proof under the legacy lane writer and refuses a standing any-head operator request (survives rebases) or unavailable issuer evidence. A post-admission refusal appears in attempts[].reason even when the earlier gate snapshot was green.",
       "gateRevisionProvenance": "HOLDGATEVERSION-01: new attempts record reviewServiceRevision from loaded service code; optional producer gatePredicateVersion survives immutable append and hold projection.",
       "operatorApprovalAwaitedInputs": "attempts[].awaitedInputs: optional normalized operator-label inputs; explicit marker and legacy activation requirement compatibility; consumed by exact-head hold release and retry re-arm",
       "hammerCapturedBase": "rebasedOntoBase is empty after verification unless the captured base is proved an ancestor of the produced head; FIFO capture alone is not rebase provenance. Existing successful retry rebases retain their proved target.",
@@ -160,7 +160,7 @@
       "phaseInputsReplacement": "HAMSCRATCHRESUME-01: optional PR-scoped {launchRequestId, refundedAt, budgets:{pr,head}} receipt; survives series/target resets. A terminal named missing-phase refusal or launch-bound audit permits one fresh dispatch; matching dispatchCharges/refundedBudgets credit PR/head once while lifetime stays charged.",
       "nonCloserHeadResets": "CLOSERPROOF-01: optional permanent head-SHA map {resetAt, jobKey, reason, priorAttemptCount, priorSuppressed, priorSuppressedHeadSha}; survives every later write so each non-closer head resets its series at most once; a reset persists the effective lifetimeAttemptCount before clearing attemptCount/dispatchHeads/closerDispatchedHeads and never touches lifetime suppression, target fields or charge receipts",
       "closerDispatchedHeads": "CLOSERPROOF-01: per-series list appended only by the dispatch recorder (reset with dispatchHeads on a fresh series); with dispatchCharges[].headSha it is the only dispatch evidence for the reset guard, because the cap-suppression writer also stamps refused heads into dispatchHeads/lastDispatchedHeadSha/suppressedHeadSha",
-      "receiptChargeSemantics": "LAC-2081/RCV-08: exact native attempt key and LRQ charge once across receipt interruptions and head resets; schema 3 retains per-budget partial credits and permanent canonical no-work refund receipts under one PR-scoped flock; new charge timestamps default to current ISO-8601 time when omitted; recovery preserves suppression",
+      "receiptChargeSemantics": "RCV-08: exact native attempt key and LRQ charge once across receipt interruptions and head resets; schema 3 retains per-budget partial credits and permanent canonical no-work refund receipts under one PR-scoped flock; new charge timestamps default to current ISO-8601 time when omitted; recovery preserves suppression",
       "relatedSchemaSurfaces": [
         "src/ama/companion-stop-wait.mjs",
         "src/ama/dead-hammer-rearm.mjs",
@@ -233,7 +233,6 @@
       "waitClasses": [
         "overload-exhausted",
         "host-overload",
-        "primary-change",
         "bounded-wait",
         "final-round",
         "lane-busy",
@@ -248,7 +247,7 @@
       "decisionMismatchCycleContract": "First consumed mismatch permits one re-resolution; the second at the same head pages through closure-decision-mismatch and returns closure-decision-mismatch-escalated. Count saturates at two, survives restart, queue submissions and decision changes; a different head starts count one. No completion reset. Existing per-PR/head page receipt dedupes and refunds failed delivery.",
       "refreshCycleTable": "refresh_cycle(id INTEGER PRIMARY KEY CHECK(id=1), head TEXT NOT NULL, fingerprint TEXT NOT NULL, cycles INTEGER NOT NULL)",
       "refreshCycleContract": "Three unchanged settled snapshot-refresh outcomes page with the stored decline through the existing per-PR/head receipt. Fingerprints canonicalize object keys and label/check-rollup/required-context/detail-reason ordering, retain all entry fields and other array order, and exclude older-head decline reasons and details. The encoding change can restart existing counters once at deployment without clearing receipts. Head/fact change starts count one; settled non-refresh deletes the counter; background submission preserves it. Count saturates at three and survives restart/delivery failure. Receipt does not reset with the count.",
-      "finalRoundReceiptScope": "per PR across heads; independent of primary-change",
+      "finalRoundReceiptScope": "per PR across heads",
       "waitProgress": "launch/head progress restarts the deadline before stall evaluation; retained running/starting launch or confirmed dispatched lease timestamps advance existing final-round rows only when no later than observation time; retained succeeded-awaiting-audit-or-merged-signal holds supply no launch progress; running background dispatch uses ephemeral launchWait from actual start for its dispatch timeout (15-minute fallback), preserving original debt on refusal and paging explicitly on overrun",
       "legacyWaitMigration": "none; one-time deadline and page-reservation reset",
       "description": " OVERLOADDEFER-01: helper load timeouts retain deferred closer custody with phase/deadline/load evidence, a bounded persistent per-owner retry receipt, and one overload-exhausted page latch per PR/head (OVERLOADDEFER-01b); host-overload shared latches are legacy-only."

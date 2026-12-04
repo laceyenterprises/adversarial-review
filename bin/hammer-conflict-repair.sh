@@ -27,7 +27,7 @@
 #
 # Exit codes: 0 rebased head ready to publish; 22 hand-written conflicts to
 # resolve, then --continue; 65 public attribution refusal; 75 deferred source
-# custody; 76 credential refresh failure; 78 unavailable identity configuration.
+# custody or unavailable identity configuration; 76 credential refresh failure.
 # Other nonzero exits stop with the printed reason.
 exec 0</dev/null
 
@@ -70,14 +70,15 @@ HAM_CONFLICT_PUBLISH="$HAM_RUN_DIR/conflict-repair-publish.env"
 ham_conflict_automatic=0
 ham_public_identity=$("$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-public-identity.mjs" "$HAM_REPO") \
   || {
-    [ "$?" -eq 65 ] && ham_conflict_stop 65 public-identity-refused
-    ham_conflict_stop 78 conflict-primary-failed
+    ham_public_identity_status=$?
+    [ "$ham_public_identity_status" -eq 65 ] && ham_conflict_stop 65 public-identity-refused
+    ham_conflict_stop 75 public-identity-unavailable
   }
 ham_public_rebase=()
 if [ "$ham_public_identity" != null ]; then
-  if ! GIT_COMMITTER_NAME=$(jq -er '.name' <<< "$ham_public_identity") \
-    || ! GIT_COMMITTER_EMAIL=$(jq -er '.email' <<< "$ham_public_identity"); then
-    ham_conflict_stop 78 conflict-primary-failed
+  if ! GIT_COMMITTER_NAME=$(jq -er '.name | strings | select(length > 0)' <<< "$ham_public_identity") \
+    || ! GIT_COMMITTER_EMAIL=$(jq -er '.email | strings | select(length > 0)' <<< "$ham_public_identity"); then
+    ham_conflict_stop 75 public-identity-unavailable
   fi
   export GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
   ham_public_rebase=(--reapply-cherry-picks --keep-empty --empty=keep)
@@ -181,19 +182,6 @@ else
   git merge-base --is-ancestor "$HAM_CONFLICT_BASE" HEAD || ham_conflict_stop 1 conflict-rebase-unfinished
 fi
 
-# Only the conflict-only reviewed-head replay uses this proof. Remediation
-# heads retain their existing full-range findings/preservation validation.
-if [ "$HAM_CONFLICT_SOURCE" = "$HAM_REVIEWED_SHA" ]; then
-  ham_read conflict-primary "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-conflict-primary.mjs" \
-    "$HAM_REVIEWED_SHA" "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" "$ham_public_identity" \
-    > "$HAM_RUN_DIR/conflict-primary.json" || {
-      HAM_CONFLICT_PROOF_STATUS=$?
-      case $HAM_CONFLICT_PROOF_STATUS in 1) HAM_CONFLICT_PROOF_REASON=conflict-primary-unproven;;
-        124|142) HAM_CONFLICT_PROOF_REASON=conflict-primary-timeout;; *) HAM_CONFLICT_PROOF_REASON=conflict-primary-failed;; esac
-      "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-terminal-audit.mjs" "$HAM_CONFLICT_PROOF_REASON"
-      ham_conflict_stop 1 "$HAM_CONFLICT_PROOF_REASON"
-    }
-fi
 # SUBSYNC-01: the rebase moved gitlinks but not submodule checkouts.
 HAM_CONFLICT_SUBMODULE_SYNC_CAP="${HAM_UPDATE_BRANCH_RETRY_CAP:-3}"
 HAM_CONFLICT_SUBMODULE_SYNC_ATTEMPT=1
@@ -212,16 +200,6 @@ done
 # The close command publishes HEAD:refs/heads/<branch> only while the branch
 # still names this captured source (the exact-head lease).
 HAM_CONFLICT_HEAD=$(git rev-parse --verify 'HEAD^{commit}') || ham_conflict_stop 1 conflict-rebase-unfinished
-if [ "$ham_conflict_automatic" -eq 1 ] && [ "$HAM_CONFLICT_HEAD" != "$HAM_CONFLICT_SOURCE" ]; then
-  ham_replay_proof=$(ham_read conflict-primary "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-conflict-primary.mjs" \
-    --replay-equivalence "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE") || ham_conflict_stop 1 conflict-primary-failed
-  case "$ham_replay_proof" in
-    equivalent) ;;
-    review-required) printf '%s\n' "$HAM_CONFLICT_HEAD" > "$HAM_RUN_DIR/final-gate-review-head" \
-      || ham_conflict_stop 1 conflict-state-unwritable ;;
-    *) ham_conflict_stop 1 conflict-primary-failed ;;
-  esac
-fi
 printf 'source=%s\nhead=%s\nbranch=%s\nbase=%s\n' "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_HEAD" "$HAM_CONFLICT_BRANCH" "$HAM_CONFLICT_BASE" \
   > "$HAM_CONFLICT_PUBLISH" || ham_conflict_stop 1 conflict-state-unwritable
 rm -f "$HAM_CONFLICT_STATE"

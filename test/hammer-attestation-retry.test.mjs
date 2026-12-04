@@ -334,7 +334,7 @@ function mergeVerdict(f, overrides = {}) {
 }
 
 for (const startingBase of ['', 'invalid', other]) {
-  test(`HAMNOREREVIEW-01 unprovable starting base ${startingBase || 'missing'} audits the reviewed range and admits merge`, t => {
+  test(`HAMNOREREVIEW-01 unprovable starting base ${startingBase || 'missing'} audits the reviewed range for independent review`, t => {
     const f = fixture(t);
     const result = f.run({ HAM_BASE_HEAD: startingBase });
     assert.equal(result.status, 0, result.stderr);
@@ -346,7 +346,7 @@ for (const startingBase of ['', 'invalid', other]) {
     assert.equal(range.reviewedHead, reviewed);
     assert.equal(range.baseSha, reviewed);
     assert.equal(range.currentHead, validated);
-    assert.equal(mergeVerdict(f).eligible, true);
+    assert.ok(mergeVerdict(f).reasons.includes('stale-review-head'));
     assert.equal(mergeVerdict(f, { pr: { statusCheckRollup: [{ name: 'test', conclusion: 'FAILURE' }] } }).eligible, false,
       'failed tests on the exact hammer head still block merge');
     assert.equal(mergeVerdict(f, { auditComment: { author: 'fixture-builder' } }).eligible, false,
@@ -402,15 +402,15 @@ test('HAMNOREREVIEW-01 moved live head cannot be adopted as the built head', t =
   assert.doesNotMatch(result.stdout + result.stderr, /exact-head-review-required/);
 });
 
-test('HAMNOREREVIEW-01 starting-base read failure also widens responsibility without review', t => {
+test('HAMNOREREVIEW-01 starting-base read failure widens the audit range', t => {
   const f = fixture(t);
   const result = f.run({ HAM_BASE_HEAD: other, PROVABLE_ROUND: '1', RANGE_READ_FAILURE: '1' });
   assert.equal(result.status, 0, result.stderr);
   assert.match(f.comments()[0].body, new RegExp(`HAM-Base-Head: ${reviewed}`));
-  assert.equal(mergeVerdict(f).eligible, true);
+  assert.ok(mergeVerdict(f).reasons.includes('stale-review-head'));
 });
 
-test('HAMNOREREVIEW-01 comment-only final findings merge after hammer covers the whole reviewed range', t => {
+test('HAMNOREREVIEW-01 comment-only final findings still need review after hammer audits the whole range', t => {
   const f = fixture(t);
   writeFileSync(join(f.dir, 'details.md'), '- **Cleanup** (non-blocking): src/example.mjs: repaired\n');
   const result = f.run({ HAM_BASE_HEAD: other, HAM_AUDIT_REMEDIATED_BLOCKING: '0',
@@ -420,7 +420,7 @@ test('HAMNOREREVIEW-01 comment-only final findings merge after hammer covers the
   const verdict = mergeVerdict(f, { reviewState: { verdict: 'comment-only', blockingFindingCount: 0,
     nonBlockingFindingCount: 1, nonBlockingFindingIdentities: ['cleanup'] },
     findings: [{ title: 'Cleanup', blocking: false, addressed: true }] });
-  assert.equal(verdict.eligible, true, JSON.stringify(verdict));
+  assert.ok(verdict.reasons.includes('stale-review-head'), JSON.stringify(verdict.reasons));
 });
 
 

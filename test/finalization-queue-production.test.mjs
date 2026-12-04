@@ -582,7 +582,7 @@ for (const result of ['clean', 'ordinary', 'unknown']) {
     const subject = { state: 'open', lane, prNumber, head, labels: [], sourceRef: 'github:fixture' };
     const files = [{ filename: 'src/example.mjs', patch: '@@ -1 +1 @@\n-old\n+fixed' }];
     const snapshot = { subject, pr: { draft: false }, get: async () => ({ status: 'ahead', files }) };
-    const live = { snapshot: () => snapshot, primary: () => ({ headSha: head, hasHammerCommits: false }),
+    const live = { snapshot: () => snapshot, ciCost: () => ({ headSha: head, ok: true }),
       reviews: () => ({ applicable: [{ row: review, family: 'claude', findings, verdict: 'approved', sourceRef: 'review:1', currency }],
       comments: [comment], snapshot: { state: 'OPEN', headSha: head, reviews: [review], comments: [comment] } }) };
     let signatures = 0;

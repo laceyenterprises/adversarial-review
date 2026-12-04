@@ -196,7 +196,6 @@ test('a builder worktree holding the PR branch does not block conflict repair, w
   // HAMEMPTYPRIMARY-01 capture and author preservation are unchanged.
   assert.equal(f.git(f.hammer, 'log', '-1', '--format=%an <%ae>%n%s'),
     'Fixture Author <author@example.invalid>\nSynthetic feature change');
-  assert.equal(JSON.parse(readFileSync(join(f.run, 'conflict-primary.json'), 'utf8')).proof, 'conflict-primary-preserved');
   assert.equal(readFileSync(join(f.run, CONFLICT_PUBLISH_FILE), 'utf8'),
     `source=${f.reviewed}\nhead=${repaired}\nbranch=feature\nbase=${f.base}\n`);
   assert.match(f.events(), /^resume .*hammer-conflict-resume\.py /m);
@@ -210,7 +209,8 @@ test('a builder worktree holding the PR branch does not block conflict repair, w
   assert.equal(f.remoteHead(), repaired, 'the PR branch now names the rebased head');
   assert.match(f.events(), new RegExp(`^owned-publication fixture/repo 42 head ${repaired} feature ${f.reviewed}$`, 'm'),
     'publication uses an explicit refspec leased on the captured source');
-  assert.match(f.events(), new RegExp(`^pushed-attestation fixture/repo 42 ${f.reviewed} ${repaired} \\[\\]$`, 'm'));
+  assert.match(f.events(), new RegExp(`^pushed-attestation fixture/repo 42 ${f.reviewed} ${repaired} \\[\\] --scope-only$`, 'm'),
+    'the rebased head receives scope evidence without carrying forward review authority');
   builderUntouched(f);
 });
 

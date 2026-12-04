@@ -11,17 +11,12 @@ import { isGitHubRateLimitError, rateLimitErrorObservation } from './rate-limit-
 import { guardStackedBase } from './ama/stacked-base.mjs';
 import { resolveHqRoot } from './hq-root.mjs';
 import { filterGitHubBody } from './github-outbound-body.mjs';
-import {
-  HAMMER_COMMENTS_CAPPED, hammerAttestationChain, hammerProvenanceCommentsCapped,
-} from './ama/hammer-head-validation.mjs';
-import { createReviewCurrencyReader } from './ama/review-currency.mjs';
-import { closerReviewProof, readCloserReviewProof } from './ama/closer-review-proof.mjs';
 import { createHistoryReader } from './ama/history-reader.mjs';
 import { verifyNoCiConfigured } from './ama/no-ci-configured.mjs';
 import { observeClosureLag } from './ama/closure-lag.mjs';
 import { inspectCiBootstrap, recoverCancelledChecks, emptyExternalRollup } from './ci-recovery.mjs';
 import { summarizeExternalChecks } from './remediation-ci-regression.mjs';
-import { fetchPrimaryChange } from './ama/primary-change.mjs';
+import { fetchCiCost } from './ama/ci-cost.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { hostname } from 'node:os';
@@ -35,9 +30,8 @@ import {
   resolveDaemonMergeUncleanReason,
 } from './ama/daemon-merge.mjs';
 import { SETTLED_SUCCESS_VERDICTS, hasOperatorApprovedOverride } from './ama/eligibility.mjs';
-import { appendAmaAuditAttempt, readAmaAuditEntry } from './ama/audit.mjs';
-import { clobberGuardBlocks, evaluateMovedHeadClobberGuard } from './ama/clobber-guard.mjs';
-import { getHeadCloserCommitSuppression } from './head-closer-commit-suppression.mjs';
+import { readAmaAuditEntry } from './ama/audit.mjs';
+import { standingOperatorReviewProof } from './ama/closer-review-proof.mjs';
 import { acquireDaemonMergeLease, acquireMergeLease, releaseMergeLease, withDaemonMergeReservation } from './ama/merge-lease.mjs';
 import {
   dismissStandingChangesRequestedReviewsForHead,
@@ -55,7 +49,6 @@ import {
 import { resolveGateStatusContext } from './adversarial-gate-context.mjs';
 import { resolveRequiredCheckContextsFromCfg } from './ama/required-check-contexts.mjs';
 import { fleetStopReason } from './fleet-stop.mjs';
-import { readReviewCarryForwardRecord } from './review-carry-forward.mjs';
 
 const execFileAsync = promisify(execFile);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -148,31 +141,6 @@ export function resolveOperatorMergeAccountability({
     };
   }
   return null;
-}
-
-export function resolveAutonomousCloserCommitAccountability({
-  enabled = true,
-  reviewedHeadSha,
-  mergeHeadSha,
-  suppression = null,
-  workerIdentityReason = 'worker-identity-unresolved',
-} = {}) {
-  if (enabled === false) return null;
-  const reviewedHead = String(reviewedHeadSha || '').trim();
-  const mergeHead = String(mergeHeadSha || '').trim();
-  if (!reviewedHead || !mergeHead || reviewedHead === mergeHead) return null;
-  if (suppression?.suppressed !== true) return null;
-  return {
-    label: 'autonomous-closer-commit-clean',
-    actor: 'merge-agent',
-    eventId: `closer-commit-clean:${mergeHead}`,
-    observedAt: new Date().toISOString(),
-    headSha: mergeHead,
-    reviewedHeadSha: reviewedHead,
-    reason: suppression.reason || 'closer-commit-identity',
-    matched: suppression.matched || null,
-    workerIdentityReason,
-  };
 }
 
 /**
@@ -425,10 +393,9 @@ async function runDaemonCleanMergeAttemptInner({
   logger,
   execFileImpl = execFileAsync,
   execGhWithRetryImpl = execGhWithRetry,
-  fetchPrimaryChangeImpl = fetchPrimaryChange,
+  fetchCiCostImpl = fetchCiCost,
   attemptDaemonCleanMergeImpl = attemptDaemonCleanMerge,
   fetchRollupImpl = fetchPullRequestRollup,
-  readCloserReviewProofImpl = readCloserReviewProof,
   inspectCiBootstrapImpl = inspectCiBootstrap,
   recoverCancelledChecksImpl = recoverCancelledChecks,
   acquireMergeLeaseImpl = acquireMergeLease,
@@ -438,20 +405,11 @@ async function runDaemonCleanMergeAttemptInner({
   readHeadAttestationChainForPrImpl = readHeadAttestationChainForPr,
   resolveOperatorMergeAccountabilityImpl = resolveOperatorMergeAccountability,
   autonomousMergeAccountability = null,
-  readAmaAuditEntryImpl = readAmaAuditEntry,
-  headHasValidatedHamTerminalRemediationImpl = headHasValidatedHamTerminalRemediation,
-  resolveHeadCloserCommitSuppressionImpl = getHeadCloserCommitSuppression,
-  resolveAutonomousCloserCommitAccountabilityImpl = resolveAutonomousCloserCommitAccountability,
   env = process.env,
   signal = null,
   onWaiterRegistered,
   authoritativeReviewerLogins = [],
   dismissStaleRequestChangesOnResolved = true,
-  hamTerminalRemediationValidated = false,
-  hamTerminalRemediationAudit = null,
-  evaluateMovedHeadClobberGuardImpl = evaluateMovedHeadClobberGuard,
-  appendAmaAuditAttemptImpl = appendAmaAuditAttempt,
-  clobberGuardNowImpl = () => new Date().toISOString(),
   emitProtectivePredecessorFindingImpl = null,
   guardStackedBaseImpl = guardStackedBase,
   onGateSnapshot = null,
@@ -504,43 +462,6 @@ async function runDaemonCleanMergeAttemptInner({
   // transient/opaque identity miss park HAM entirely even when the daemon would
   // have returned not-taken for findings.
   //
-  // EXCEPTION — the daemon HAM terminal-remediation re-merge. A findings-present
-  // review whose CURRENT head an entitled hammer already remediated AND validated
-  // under the merge lease (durable AMA audit marker), but could not land because
-  // GitHub required checks had not gone green inside the hammer's bounded
-  // remote-CI wait window. With no live worker left to retry, the remediated +
-  // eligible PR would otherwise strand until an operator merges it (or the
-  // per-head hammer retry cap re-dispatches a worker just to wait on CI again).
-  // The daemon lands it here once CI settles — the "settled review + green +
-  // mergeable, no live worker → daemon merges" path. `attemptDaemonCleanMerge`
-  // still requires a clean strict-mode exact-head review and re-verifies green
-  // CI + mergeable + head-match LIVE.
-  //
-  // `hamAuditHead` is the EXACT head the AMA audit marker is checked against, and
-  // it is the only head this lane may ever merge. Keep it in a variable and pass
-  // that same value on to `attemptDaemonCleanMerge` as `validatedHead`: reading
-  // the freshly-fetched `liveHead` there instead would make the callee's
-  // head-match assertion compare `liveHead` to itself, so a head that advanced
-  // after this audit check would be merged unvalidated.
-  const hamAuditHead = currentPrHeadSha || candidate?.headSha || null;
-  const strictExactHead = strictMode && Boolean(hamAuditHead)
-    && String(reviewState?.headSha || '').toLowerCase() === String(hamAuditHead).toLowerCase();
-  let hamTerminalRemediationHead = false;
-  // FIX (stale-review-head spin, #5053): a SECOND head-match certification for the
-  // daemon re-merge lane. A settled-success (comment-only / approved) review whose
-  // ONLY standing findings are non-blocking, and whose live head is the terminal
-  // closer's OWN commit (proven via `getHeadCloserCommitSuppression` -- an external
-  // push cannot forge the closer committer identity), self-certifies as a
-  // merge-eligible head. This lets the daemon LAND the certified head inline (no
-  // fresh hammer, no per-head retry-cap burn) instead of the closer re-dispatching
-  // or spinning `not-eligible`. Blocking findings stay a HARD STOP: the guard
-  // requires `resolveDaemonMergeUncleanReason` === 'non-blocking-findings-present'
-  // (blocking count 0, known), and the daemon-merge Gate-1 bypass keyed on this
-  // flag ALSO re-checks blocking==0 via strictMode:false, so a blocking finding or
-  // an unknown classification is never merged over.
-  let headCloserCertifiedNonBlocking = false;
-  let cleanCloserCommitAccountability = null;
-  let cleanCloserCommitSuppression = null;
   const operatorApprovedEvidence = !strictMode || isDaemonMergeReviewAllowed(reviewState)
     ? reviewState?.operatorApprovedEvidence || null
     : null;
@@ -556,55 +477,9 @@ async function runDaemonCleanMergeAttemptInner({
     operatorApprovedEvidence,
     operatorLogins: cfg?.operatorLogins,
     operatorLabelActorEnforcement: daemonOperatorActorEnforcement,
-  }, { headSha: hamAuditHead, labels: candidate?.labels });
+  }, { headSha: currentPrHeadSha || candidate?.headSha, labels: candidate?.labels });
   if (!docsFastPath && !snapshotOperatorOverride && !reviewAllowed) {
-    const uncleanReason =
-      resolveDaemonMergeUncleanReason(reviewState, findingsPolicy) || 'findings-unknown';
-    // These proofs cannot clear strict exact-head findings in the executor.
-    if (strictExactHead) return NOT_TAKEN(uncleanReason);
-    hamTerminalRemediationHead =
-      hamTerminalRemediationValidated === true ||
-      headHasValidatedHamTerminalRemediationImpl({
-        hqRoot,
-        repo: repoPath,
-        prNumber,
-        headSha: hamAuditHead,
-        readAmaAuditEntryImpl,
-      });
-    if (
-      !hamTerminalRemediationHead &&
-      uncleanReason === 'non-blocking-findings-present' &&
-      SETTLED_SUCCESS_VERDICTS.has(gateSnapshot?.settledReview?.verdict) &&
-      String(hamAuditHead || '').trim()
-    ) {
-      try {
-        const suppression = await resolveHeadCloserCommitSuppressionImpl({
-          repoPath,
-          prNumber,
-          headSha: hamAuditHead,
-          logger,
-        });
-        headCloserCertifiedNonBlocking = suppression?.suppressed === true;
-      } catch (err) {
-        // Fail closed: an unresolved / errored proof never certifies. The lane
-        // falls through to the capped hammer (never a park, never a merge).
-        logger?.warn?.(
-          `[watcher] AMA daemon head-closer self-cert proof failed for ` +
-            `${repoPath}#${prNumber}@${String(hamAuditHead || '').slice(0, 12)}; ` +
-            `not certifying: ${err?.message || err}`,
-        );
-      }
-    }
-    // Fail closed if NEITHER certification holds, or the marker resolved without a
-    // concrete head to pin it to: this lane merges `hamAuditHead` verbatim, so an
-    // empty one would have no validated head at all. Falls through to the capped
-    // hammer, never a merge.
-    if (
-      (!hamTerminalRemediationHead && !headCloserCertifiedNonBlocking) ||
-      !String(hamAuditHead || '').trim()
-    ) {
-      return NOT_TAKEN(uncleanReason);
-    }
+    return NOT_TAKEN(resolveDaemonMergeUncleanReason(reviewState, findingsPolicy) || 'findings-unknown');
   }
   let liveRollup = null;
   try {
@@ -625,7 +500,7 @@ async function runDaemonCleanMergeAttemptInner({
       error: String(err?.message || err),
     };
   }
-  const snapshotHead = String(hamAuditHead || '').trim();
+  const snapshotHead = String(currentPrHeadSha || candidate?.headSha || '').trim();
   const liveHead = String(liveRollup?.headSha || liveRollup?.headRefOid || '').trim();
   reportGateSnapshot({ candidateHead: liveHead, prState: liveRollup?.state,
     mergeable: liveRollup?.mergeable, mergeStateStatus: liveRollup?.mergeStateStatus,
@@ -665,50 +540,9 @@ async function runDaemonCleanMergeAttemptInner({
   if (snapshotOperatorOverride && !liveOperatorOverride && !ordinaryReviewAllowed) {
     return NOT_TAKEN('operator-approval-no-longer-current');
   }
-  // Commit authors/trailers are hints, never authority for a moved head.
-  // An App-bound HAM validation or a complete App chain must carry the review.
-  // REVIEWCARRY-01: a recorded generated-only carry-forward binds exactly this
-  // reviewed/live pair; strict clean review, CI and mergeability still apply.
-  const reviewCarryForward = !docsFastPath && validatedHead !== liveHead
-    ? readReviewCarryForwardRecord(rootDir, { repo: repoPath, prNumber, reviewedHead: validatedHead, currentHead: liveHead })
-    : null;
-  let terminalCommentsCapped = false;
-  const hasTerminalProvenance = async () => {
-    terminalCommentsCapped = hammerProvenanceCommentsCapped(liveRollup?.comments, repoPath, prNumber);
-    if (hammerAttestationChain(liveRollup?.comments, validatedHead, liveHead)) return true;
-    if (!hamTerminalRemediationHead || snapshotHead !== liveHead) return false;
-    const currency = createReviewCurrencyReader({ repo: repoPath, prNumber, rootDir, comments: liveRollup?.comments ?? [],
-      get: createHistoryReader({ execGhWithRetryImpl, execFileImpl, env, signal }) });
-    return (await currency(validatedHead, liveHead, { rebaseOnly: true })).proof === 'closer-rebase-provenance';
-  };
-  if (validatedHead !== liveHead && !liveOperatorOverride
-    && hamTerminalRemediationValidated !== true && !reviewCarryForward
-    && !await hasTerminalProvenance()) {
-    return NOT_TAKEN('stale-head', {
-      reasons: ['stale-head', ...(terminalCommentsCapped ? [HAMMER_COMMENTS_CAPPED] : [])], exactHeadReview: true,
-    });
-  }
-  if (
-    cfg?.autonomousCloserCommitCleanMergeEnabled !== false &&
-    String(validatedHead || '').trim() &&
-    String(validatedHead || '').trim() !== liveHead &&
-    SETTLED_SUCCESS_VERDICTS.has(gateSnapshot?.settledReview?.verdict)
-  ) {
-    try {
-      cleanCloserCommitSuppression = await resolveHeadCloserCommitSuppressionImpl({
-        repoPath,
-        prNumber,
-        headSha: liveHead,
-        logger,
-      });
-    } catch (err) {
-      logger?.warn?.(
-        `[watcher] AMA daemon clean closer-commit proof failed for ` +
-          `${repoPath}#${prNumber}@${liveHead.slice(0, 12)}; ` +
-          `not certifying stale clean review: ${err?.message || err}`,
-      );
-      cleanCloserCommitSuppression = null;
-    }
+  const reviewedHead = reviewState?.headSha ?? gateSnapshot?.reviewedHeadSha;
+  if (!docsFastPath && (validatedHead !== liveHead || reviewedHead !== liveHead)) {
+    return NOT_TAKEN('stale-review-head', { reasons: ['stale-review-head'], exactHeadReview: true });
   }
   // The MSM-02 predicate clears the verdict gate only for the normalized
   // `settled-success` token; a settled-success review verdict maps to it, and
@@ -736,82 +570,6 @@ async function runDaemonCleanMergeAttemptInner({
   if (snapshotOperatorOverride && !liveOperatorOverride && !workerIdentity.ok) {
     return NOT_TAKEN('operator-approval-no-longer-current');
   }
-  cleanCloserCommitAccountability = resolveAutonomousCloserCommitAccountabilityImpl({
-    enabled: cfg?.autonomousCloserCommitCleanMergeEnabled,
-    reviewedHeadSha: validatedHead,
-    mergeHeadSha: liveHead,
-    suppression: cleanCloserCommitSuppression,
-    workerIdentityReason: workerIdentity.reason || 'worker-identity-unresolved',
-  });
-  // Clobber guard — content preservation for a MOVED head. The closer-commit
-  // certifications above authorize a live head that differs from the reviewed head
-  // purely on committer IDENTITY (the live head is the closer's own commit). A
-  // rebase/force-push that silently dropped a reviewed commit still carries the
-  // closer's identity, so identity alone would land a head missing reviewed work
-  // (the #5455-class clobber). Before taking that content-blind shortcut, verify no
-  // reviewed patch-id was dropped between the reviewed head and the live head. The
-  // HAM terminal-remediation lane is intentionally EXEMPT: an entitled hammer
-  // already ran the exact-head battery, so its content change is test-validated and
-  // a patch-id-drop check there would only false-positive legitimate remediation.
-  const closerCommitMovedHeadCertification =
-    !hamTerminalRemediationHead &&
-    (headCloserCertifiedNonBlocking || Boolean(cleanCloserCommitAccountability)) &&
-    Boolean(String(validatedHead || '').trim()) &&
-    String(validatedHead || '').trim() !== liveHead;
-  if (closerCommitMovedHeadCertification) {
-    const clobberGuard = await evaluateMovedHeadClobberGuardImpl({
-      repo: repoPath,
-      reviewedHead: validatedHead,
-      liveHead,
-      env,
-      configOptions: { topPath: hqRoot },
-      logger,
-      execGh: ({ args, timeoutMs }) =>
-        execGhWithRetryImpl({ execFileImpl, args, env, timeoutMs }),
-    });
-    if (clobberGuardBlocks(clobberGuard)) {
-      // Fail closed: decline the content-blind lane and fall through to the capped
-      // hammer, which re-runs the exact-head battery (the authoritative validator).
-      // This is never a hard merge-block; it just refuses the shortcut. A durable
-      // audit records WHY, so an operator — and `priorDaemonPermanentFailure` — can
-      // see the dropped-content signal.
-      try {
-        await appendAmaAuditAttemptImpl({
-          hqRoot,
-          repo: repoPath,
-          prNumber,
-          headSha: liveHead,
-          attempt: {
-            outcome: 'failed-without-merge',
-            reason: clobberGuard.reason,
-            permanent: false,
-            clobberGuard: {
-              status: clobberGuard.status,
-              reviewedHead: validatedHead,
-              liveHead,
-              dropped: clobberGuard.dropped || [],
-              droppedCount: clobberGuard.droppedCount || 0,
-            },
-            validatedHead,
-          },
-          now: clobberGuardNowImpl(),
-        });
-      } catch (auditErr) {
-        logger?.warn?.(
-          `[watcher] AMA daemon clobber-guard audit write failed for ${repoPath}#${prNumber}: ` +
-            `${auditErr?.message || auditErr}`,
-        );
-      }
-      logger?.warn?.(
-        `[watcher] AMA daemon clobber-guard DECLINED content-blind closer-commit certification for ` +
-          `${repoPath}#${prNumber}@${String(liveHead).slice(0, 12)} ` +
-          `(reviewed ${String(validatedHead || '').slice(0, 12)}): ${clobberGuard.reason}` +
-          `${clobberGuard.droppedCount ? ` dropped=${clobberGuard.droppedCount}` : ''}; ` +
-          `falling through to capped hammer`,
-      );
-      return NOT_TAKEN(clobberGuard.reason);
-    }
-  }
   // Deliverable 1 — operator-approval auto-close lane. When no hq-dispatched
   // worker identity resolves (un-attributed operator/agent infra-fix PRs), an
   // explicit, head-scoped operator label IS the accountability that stands in
@@ -831,9 +589,6 @@ async function runDaemonCleanMergeAttemptInner({
       operatorLogins: cfg?.operatorLogins,
       operatorLabelActorEnforcement: cfg?.operatorLabelActorEnforcement,
     });
-    if (cleanCloserCommitAccountability) {
-      operatorMergeAccountability = cleanCloserCommitAccountability;
-    }
     if (!operatorMergeAccountability) {
       const autonomousHead = String(autonomousMergeAccountability?.headSha || '').trim();
       const autonomousActor = String(autonomousMergeAccountability?.actor || '').trim();
@@ -858,17 +613,6 @@ async function runDaemonCleanMergeAttemptInner({
       }
     }
     if (!operatorMergeAccountability) {
-      if (hamTerminalRemediationHead || headCloserCertifiedNonBlocking) {
-        // The HAM terminal-remediation audit / head-closer self-cert IS the merge
-        // accountability, but the daemon re-merge is a best-effort shortcut — never
-        // a NEW park path. If head provenance cannot resolve a worker identity this
-        // tick, fall through to the existing capped hammer instead of failing closed.
-        return NOT_TAKEN(
-          hamTerminalRemediationHead
-            ? 'ham-terminal-remediation-worker-identity-unresolved'
-            : 'head-closer-certified-worker-identity-unresolved',
-        );
-      }
       if (!operatorMergeAccountability) return {
         disposition: DAEMON_MERGE_DISPOSITION.FAILED_CLOSED,
         reason: 'worker-identity-unresolved',
@@ -884,9 +628,7 @@ async function runDaemonCleanMergeAttemptInner({
       autonomousMergeAccountability
       && operatorMergeAccountability?.label === (autonomousMergeAccountability.label || null)
     );
-    const accountabilityEvent = cleanCloserCommitAccountability
-      ? 'ama.daemon_clean_merge.autonomous_closer_commit_accountability_substituted'
-      : autonomousAccountabilitySubstituted
+    const accountabilityEvent = autonomousAccountabilitySubstituted
         ? 'ama.daemon_clean_merge.autonomous_accountability_substituted'
         : 'ama.daemon_clean_merge.operator_accountability_substituted';
     logger?.log?.(JSON.stringify({
@@ -895,22 +637,13 @@ async function runDaemonCleanMergeAttemptInner({
       repo: repoPath,
       pr: prNumber,
       headSha: liveHead,
-      reviewedHeadSha: cleanCloserCommitAccountability?.reviewedHeadSha || null,
       label: operatorMergeAccountability.label,
       actor: operatorMergeAccountability.actor,
       eventId: operatorMergeAccountability.eventId,
       accountabilityReason: operatorMergeAccountability.reason || null,
       workerIdentityReason: workerIdentity.reason || 'worker-identity-unresolved',
-      autonomousCloserCommitClean: Boolean(cleanCloserCommitAccountability),
     }));
-    if (cleanCloserCommitAccountability) {
-      logger?.warn?.(
-        `[watcher] AMA daemon clean-merge: worker identity unresolved for ${repoPath}#${prNumber}` +
-          `@${String(liveHead).slice(0, 12)} (${workerIdentity.reason || 'worker-identity-unresolved'}) ` +
-          `but the stale clean review head ${String(validatedHead || '').slice(0, 12)} advanced only via ` +
-          `trusted closer commit identity — substituting merge-agent accountability for the clean daemon merge under lease`,
-      );
-    } else if (autonomousAccountabilitySubstituted) {
+    if (autonomousAccountabilitySubstituted) {
       logger?.warn?.(
         `[watcher] AMA daemon clean-merge: worker identity unresolved for ${repoPath}#${prNumber}` +
           `@${String(liveHead).slice(0, 12)} (${workerIdentity.reason || 'worker-identity-unresolved'}) ` +
@@ -931,20 +664,18 @@ async function runDaemonCleanMergeAttemptInner({
   // refreshed live head above, after the same head-moved guard has ruled out a
   // snapshot mismatch, so it must pass that proven closer head to the merge
   // executor rather than a HAM audit head that may be absent or stale.
-  const readPrimaryChange = async (headSha) => {
+  const readCiCost = async (headSha) => {
     // The immutable read owns its lifetime; the merge keeps the tick deadline.
-    const evidence = await fetchPrimaryChangeImpl({ repo: repoPath, prNumber, headSha, rootDir,
-      builderHead: workerIdentity.resolvedBy === 'head-attestation' ? null : workerIdentity.rowHeadSha,
+    const evidence = await fetchCiCostImpl({ repo: repoPath, prNumber, headSha, rootDir,
       get: createHistoryReader({ execGhWithRetryImpl, execFileImpl, env }),
     });
     signal?.throwIfAborted();
     return evidence;
   };
-  const primaryChange = await readPrimaryChange(liveHead);
+  const ciCost = await readCiCost(liveHead);
   let ciMergePathPending = false;
   const bootstrapFor = async (rollup) => {
-    if ((!(settledVerdict === 'settled-success' && isDaemonMergeReviewAllowed(reviewState, { strictMode }))
-      && !hamTerminalRemediationHead)
+    if (!(settledVerdict === 'settled-success' && isDaemonMergeReviewAllowed(reviewState, { strictMode }))
       || cfg?.autonomousMergeExecutionEnabled === false
       || String(rollup?.state || '').toUpperCase() !== 'OPEN') return { mode: null };
     try {
@@ -962,8 +693,7 @@ async function runDaemonCleanMergeAttemptInner({
   const checkSummary = summarizeExternalChecks(resolveRollupRequiredChecks(liveRollup), { cfg, env });
   let recoveringCancelled = false;
   if (cfg?.autonomousMergeExecutionEnabled !== false
-    && ((settledVerdict === 'settled-success' && reviewAllowed)
-      || hamTerminalRemediationHead)
+    && settledVerdict === 'settled-success' && reviewAllowed
     && String(liveRollup?.state || '').toUpperCase() === 'OPEN') {
     try {
       recoveringCancelled = await recoverCancelledChecksImpl({ rootDir, repo: repoPath, prNumber, headSha: liveHead,
@@ -984,15 +714,9 @@ async function runDaemonCleanMergeAttemptInner({
         || (recoveringCancelled && summary.failedChecks.every(check => check.state === 'CANCELLED')));
   };
   ciMergePathPending = mergePathPendingFor(liveRollup);
-  const certifiedNonCleanHead = hamTerminalRemediationHead || headCloserCertifiedNonBlocking;
-  const autonomousCloserCommitCleanHead = Boolean(cleanCloserCommitAccountability);
-  const daemonVerdict = hamTerminalRemediationHead
-    ? 'ham_terminal_remediation_validated'
-    : settledVerdict;
-  // A clean verdict still needs approval when it is scoped to an older head.
-  // Record that authority so the in-lease read must see the approval again.
+  // The in-lease read must confirm any approval used by this attempt.
   const operatorOverrideUsed = liveOperatorOverride &&
-    (!ordinaryReviewAllowed || !workerIdentity.ok || validatedHead !== liveHead);
+    (!ordinaryReviewAllowed || !workerIdentity.ok);
   const overrideApproval = operatorOverrideUsed ? {
     label: OPERATOR_APPROVED_LABEL,
     actor: operatorApprovedEvidence.actor,
@@ -1000,15 +724,6 @@ async function runDaemonCleanMergeAttemptInner({
     observedAt: operatorApprovedEvidence.observedAt,
     headSha: liveHead,
   } : null;
-  const daemonValidatedHead = liveOperatorOverride
-    ? liveHead
-    : autonomousCloserCommitCleanHead
-    ? liveHead
-    : certifiedNonCleanHead
-      ? hamAuditHead
-      : reviewCarryForward
-        ? liveHead
-        : validatedHead;
   if ((!strictMode || !strictFindings) && reviewState?.nonBlockingFindingCount > 0
     && (!docsFastPath || reviewState?.headSha === liveHead)) {
     try {
@@ -1021,27 +736,22 @@ async function runDaemonCleanMergeAttemptInner({
         merged: false, skipMergeAgent: true, recoveryWait: true, retryAfterMs: 30_000 };
     }
   }
-  const terminalReviewHead = (hamTerminalRemediationHead || hamTerminalRemediationValidated) ? hamAuditHead : null;
-  const readValidationCutoff = () => {
-    if (hamTerminalRemediationAudit) return hamTerminalRemediationAudit.createdAt;
+  const readOperatorReview = async rollup => {
+    if (String(rollup?.state).toUpperCase() !== 'OPEN' || !rollup.reviews?.length) return null;
     try {
-      const entry = readAmaAuditEntryImpl(hqRoot, repoPath, prNumber, terminalReviewHead);
-      return entry?.attempts?.findLast(attempt => isHamTerminalRemediationValidatedAttempt(attempt, terminalReviewHead))
-        ?.eligibilityTrace?.trace?.hamTerminalRemediation?.auditComment?.createdAt;
-    } catch { /* No matching audit is unavailable proof. */ }
+      return await standingOperatorReviewProof({ reviews: rollup.reviews, headSha: rollup.headSha || rollup.headRefOid,
+        operatorLogins: cfg?.operatorLogins, repo: repoPath,
+        get: createHistoryReader({ execGhWithRetryImpl, execFileImpl, env, signal }) });
+    } catch {
+      return { ok: false, reason: 'terminal-review-evidence-unavailable' };
+    }
   };
-  const readTerminalReviewProof = rollup => terminalReviewHead && String(rollup?.state).toUpperCase() === 'OPEN'
-    ? closerReviewProof({ snapshot: rollup, repo: repoPath, prNumber, rootDir, headSha: terminalReviewHead,
-      validatedAt: readValidationCutoff(), operatorLogins: cfg?.operatorLogins,
-      get: createHistoryReader({ execFileImpl, env, signal }) }) : null;
   const initialGate = {
-    terminalReviewProof: await readTerminalReviewProof(liveRollup),
+    terminalReviewProof: await readOperatorReview(liveRollup),
     requiredCheckContexts: resolveRequiredCheckContextsFromCfg(cfg),
     docsFastPath,
-    terminalReviewValidated: Boolean(terminalReviewHead && terminalReviewHead === liveHead),
     ciRecoveryPending: ciMergePathPending,
-    primaryChange,
-    requirePrimaryChange: true,
+    ciCost,
     strictNonBlockingRemediation: strictFindings,
     candidateHead: liveHead,
     requiredChecks: ciBootstrap.mode === 'no-ci-bootstrap' ? true : resolveRollupRequiredChecks(liveRollup)
@@ -1066,16 +776,14 @@ async function runDaemonCleanMergeAttemptInner({
     repo: repoPath,
     prNumber,
     base,
-    validatedHead: daemonValidatedHead,
-    verdict: daemonVerdict,
+    validatedHead,
+    verdict: settledVerdict,
     operatorApprovedEvidence,
     operatorLogins: cfg?.operatorLogins,
     operatorLabelActorEnforcement: daemonOperatorActorEnforcement,
-    allowHamTerminalRemediation: hamTerminalRemediationHead,
-    allowHeadCloserCertifiedNonBlocking: headCloserCertifiedNonBlocking,
     docsFastPath,
     reviewState: {
-      headSha: reviewState?.headSha,
+      headSha: reviewedHead,
       blockingFindingCount: reviewState?.blockingFindingCount,
       blockingFindingState: reviewState?.blockingFindingState,
       nonBlockingFindingCount: reviewState?.nonBlockingFindingCount,
@@ -1100,24 +808,14 @@ async function runDaemonCleanMergeAttemptInner({
       // Name the authority that cleared the review gate in the audit doc.
       ...(docsFastPath ? { closureAuthority: 'docs-fast-path' } : operatorOverrideUsed
         ? { closureAuthority: 'daemon-operator-approved-override' }
-        : hamTerminalRemediationHead
-          ? { closureAuthority: 'daemon-ham-terminal-remediation' }
-        : autonomousCloserCommitCleanHead
-          ? { closureAuthority: 'daemon-autonomous-closer-commit-clean' }
-          : headCloserCertifiedNonBlocking
-            ? { closureAuthority: 'daemon-head-closer-certified-non-blocking' }
-            : reviewCarryForward
-              ? { closureAuthority: 'daemon-review-carry-forward' }
-              : {}),
+        : {}),
       // Record which accountability authorized the merge: hq-dispatched worker
       // identity (the normal path) or an explicit head-scoped operator label
       // (Deliverable 1 substitution). The audit doc thus always names WHO the
       // merge authority rests on.
       mergeAccountability: docsFastPath ? 'docs-fast-path' : operatorOverrideUsed
         ? 'operator-approval'
-        : cleanCloserCommitAccountability
-          ? 'autonomous-closer-commit'
-          : workerIdentity.ok
+        : workerIdentity.ok
             ? 'worker-identity'
             : autonomousAccountabilitySubstituted
               ? 'autonomous-accountability'
@@ -1125,21 +823,11 @@ async function runDaemonCleanMergeAttemptInner({
       ...(overrideApproval
         ? { operatorApproval: overrideApproval }
         : operatorMergeAccountability
-          && !cleanCloserCommitAccountability
           && !autonomousAccountabilitySubstituted
           ? { operatorApproval: operatorMergeAccountability }
           : {}),
       ...(autonomousAccountabilitySubstituted
         ? { autonomousMergeAccountability: operatorMergeAccountability }
-        : {}),
-      ...(cleanCloserCommitAccountability
-        ? {
-            autonomousCloserCommitClean: {
-              ...cleanCloserCommitAccountability,
-              reviewedHeadSha: validatedHead,
-              currentHeadSha: liveHead,
-            },
-          }
         : {}),
     },
     workerIdentity,
@@ -1194,11 +882,10 @@ async function runDaemonCleanMergeAttemptInner({
     },
     emitFindingImpl: emitProtectivePredecessorFindingImpl,
     dismissStaleRequestChangesImpl: !docsFastPath && dismissStaleRequestChangesOnResolved !== false
-      ? async () => dismissStandingChangesRequestedReviewsForHead(execFileImpl, repoPath, prNumber, daemonValidatedHead, {
+      ? async () => dismissStandingChangesRequestedReviewsForHead(execFileImpl, repoPath, prNumber, validatedHead, {
           authoritativeReviewerLogins,
-          ...(terminalReviewHead ? { requireSupersededCommitId: daemonValidatedHead } : {}),
           message:
-            `AMA merge authority is dismissing stale Request changes on ${daemonValidatedHead}: ` +
+            `AMA merge authority is dismissing stale Request changes on ${validatedHead}: ` +
             `review findings were remediated/resolved before merge.`,
           env,
         })
@@ -1223,22 +910,18 @@ async function runDaemonCleanMergeAttemptInner({
         throw error;
       });
       const state = String(rollup?.state || '');
-      const terminalReviewProof = await readTerminalReviewProof(rollup);
       const freshDocs = docsFastPath ? await readDocsFastPathImpl({ repoPath, prNumber,
         subject: { headSha: validatedHead }, live: true, execFileImpl, env, execGhWithRetryImpl }) : null;
       const freshBootstrap = await bootstrapFor(rollup);
       ciMergePathPending = mergePathPendingFor(rollup);
       return reportGateSnapshot({
-        terminalReviewProof,
+        terminalReviewProof: await readOperatorReview(rollup),
         requiredCheckContexts: resolveRequiredCheckContextsFromCfg(cfg),
         ciRecoveryPending: ciMergePathPending,
-        terminalReviewValidated: Boolean(terminalReviewHead
-          && terminalReviewHead === (rollup?.headSha || rollup?.headRefOid || '')),
         // A moving base tip is normal: the reader reclassifies its immutable
         // base/head range. A retarget still invalidates the base-scoped lease.
         docsFastPath: freshDocs?.baseBranch === docsFastPath?.baseBranch ? freshDocs : null,
-        primaryChange: await readPrimaryChange(rollup?.headSha || rollup?.headRefOid || ''),
-        requirePrimaryChange: true,
+        ciCost: await readCiCost(rollup?.headSha || rollup?.headRefOid || ''),
         strictNonBlockingRemediation: strictFindings,
         candidateHead: rollup?.headSha || rollup?.headRefOid || '',
         requiredChecks: freshBootstrap.mode === 'no-ci-bootstrap' ? true : resolveRollupRequiredChecks(rollup) ?? [],
@@ -1263,7 +946,7 @@ async function runDaemonCleanMergeAttemptInner({
         repo: repoPath,
         base,
         holderPr: prNumber,
-        holderHead: daemonValidatedHead,
+        holderHead: validatedHead,
         prBody: String(liveRollup?.body ?? candidate?.body ?? candidate?.prBody ?? candidate?.subject?.body ?? ''),
         holderPid: process.pid,
         holderHost: hostname(),
@@ -1302,16 +985,6 @@ async function runDaemonCleanMergeAttemptInner({
             signal?.throwIfAborted();
             transportHold = stopHold();
             if (transportHold) throw new Error(transportHold.reason);
-            if (terminalReviewHead) {
-              const proof = await readCloserReviewProofImpl({ repo, prNumber: pr, rootDir, headSha: head, env, signal,
-                operatorLogins: cfg?.operatorLogins, validatedAt: readValidationCutoff() });
-              if (!proof.ok) {
-                transportHold = proof;
-                throw new Error(proof.reason);
-              }
-              transportHold = stopHold();
-              if (transportHold) throw new Error(transportHold.reason);
-            }
             signal?.throwIfAborted();
             transportInvoked = true;
             return execFileImpl(...args);

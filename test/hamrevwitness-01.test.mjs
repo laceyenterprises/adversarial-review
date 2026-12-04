@@ -92,7 +92,7 @@ test('candidate pin reproduces exact-head refusal; explicit review witness passe
   }
 });
 
-test('ordinary and demoted advisory citations retain strict policy and reviewed coordinates', () => {
+test('ordinary and demoted advisory citations retain strict policy and valid plan coordinates', () => {
   for (const [index, finding] of normalized.nonBlocking.findings.entries()) {
     const location = findingLocations(finding.file, finding.lines)[0];
     assert.ok(location, finding.title);
@@ -101,7 +101,7 @@ test('ordinary and demoted advisory citations retain strict policy and reviewed 
     assert.equal(checkHammerEditPlan(review, cited, { strictNonBlockingRemediation: true }).action, 'allow');
     assert.deepEqual(checkHammerEditPlan(review, cited, { strictNonBlockingRemediation: false }),
       { action: 'defer', reason: 'finding-kind-not-authorizing' });
-    assert.equal(checkHammerEditPlan(review, { ...cited, startLine: 1, endLine: 1 },
+    assert.equal(checkHammerEditPlan(review, { ...cited, startLine: 0 },
       { strictNonBlockingRemediation: true }).action, 'correct');
     // Demotion never creates a blocking citation under the same ordinal.
     assert.equal(checkHammerEditPlan(review, { ...cited, kind: 'blocking' }).action, 'correct');

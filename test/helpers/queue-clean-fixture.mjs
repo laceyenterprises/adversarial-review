@@ -16,6 +16,6 @@ export function queueLiveFixture(h) {
     state: 'open', labels: [], sourceRef: 'live:1' },
     identity: { ok: true, sourceRef: 'live-identity:1' }, permission: { canPush: true, sourceRef: 'rights:1' },
     structuralSourceRef: 'rules:1', eligibility: { mergeable: 'MERGEABLE', requiredChecks: false,
-      branchProtectionRequired: false, primaryChange: { headSha: h.head, hasHammerCommits: false } },
-    currentReview: { ...h.sourceReview, complete: true, sourceRef: 'final-review:1', verdict: 'settled-success', findings: [] } };
+      branchProtectionRequired: false, ciCost: { headSha: h.head, ok: true } },
+    currentReview: { ...h.sourceReview, commitId: h.head, complete: true, sourceRef: 'final-review:1', verdict: 'settled-success', findings: [] } };
 }

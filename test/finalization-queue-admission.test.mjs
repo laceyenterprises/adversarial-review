@@ -113,12 +113,12 @@ test('external author head returns for fresh adjudication; repairs join tail wit
   assert.deepEqual(f.store.entries(lane).map(e => e.entryId), [a.entry.entryId, b.entry.entryId, repaired.entryId]);
 });
 
-test('clean admissions require final current-head read; terminal full coverage never asks for a review', async t => {
+test('both clean and remediated admissions require a current-head review', async t => {
   const f = fixture(t), a = await submit(f), b = await submit(f, 'remediated', 103), fence = await owner(f);
   delete a.live.currentReview; delete b.live.currentReview;
   const service = admission(f, async ({ kind }) => kind === 'clean' ? a.live : b.live);
   assert.equal((await service.reconcile({ fence, entryId: a.entry.entryId })).reason, 'current-head-review-unavailable');
-  assert.equal((await service.reconcile({ fence, entryId: b.entry.entryId })).phase, 'ready');
+  assert.equal((await service.reconcile({ fence, entryId: b.entry.entryId })).reason, 'current-head-review-unavailable');
 });
 
 for (const [field, value, phase] of [
@@ -129,13 +129,13 @@ for (const [field, value, phase] of [
   assert.equal((await admission(f, async () => a.live).reconcile({ fence, entryId: a.entry.entryId })).phase, phase);
 });
 
-test('shared structural policy retains branch rules, primary change and duplicate-family holds', async t => {
+test('shared structural policy retains branch protection requirements', async t => {
   const f = fixture(t), a = await submit(f), fence = await owner(f);
   a.live.eligibility.branchProtectionRequired = true;
   const service = admission(f, async () => a.live);
   assert.equal((await service.reconcile({ fence, entryId: a.entry.entryId })).reason, 'branch-protection-missing-gate');
-  a.live.eligibility.branchProtectionRequired = false; delete a.live.eligibility.primaryChange;
-  assert.equal((await service.reconcile({ fence, entryId: a.entry.entryId })).reason, 'primary-change-unknown');
+  a.live.eligibility.branchProtectionRequired = false;
+  assert.equal((await service.reconcile({ fence, entryId: a.entry.entryId })).phase, 'ready');
 });
 
 for (const [cost, reason] of [
@@ -146,7 +146,7 @@ for (const [cost, reason] of [
   process.env.AMA_CI_COST_MODE = 'blocking';
   t.after(() => { if (previous === undefined) delete process.env.AMA_CI_COST_MODE; else process.env.AMA_CI_COST_MODE = previous; });
   const f = fixture(t), a = await submit(f), fence = await owner(f);
-  a.live.eligibility.primaryChange.ciCost = cost && { headSha: a.h.head, ...cost };
+  a.live.eligibility.ciCost = cost && { headSha: a.h.head, ...cost };
   a.live.eligibility.branchProtectionRequired = true;
   const service = admission(f, async () => a.live);
   const parked = await service.reconcile({ fence, entryId: a.entry.entryId });
@@ -159,17 +159,6 @@ for (const [cost, reason] of [
   assert.deepEqual(foldQueue(f.store.readEvents(lane)).entries[result.entryId], result);
 });
 
-test('primary reversion retains its diagnostic alongside conflict and missing branch rules', async t => {
-  const f = fixture(t), a = await submit(f), fence = await owner(f);
-  Object.assign(a.live.eligibility, { branchProtectionRequired: true, mergeable: 'CONFLICTING', primaryChange: {
-    headSha: a.h.head, hasHammerCommits: true, primaryHead: 'a'.repeat(40), mergeBase: 'c'.repeat(40),
-    ciCost: { headSha: a.h.head, ok: true },
-    primaryFiles: [{ filename: 'src/feature.mjs', status: 'added', additions: 1, deletions: 0,
-      patch: '@@ -0,0 +1 @@\n+feature();' }], finalFiles: [],
-  } });
-  const result = await admission(f, async () => a.live).reconcile({ fence, entryId: a.entry.entryId });
-  assert.equal(result.phase, 'returned-to-closer'); assert.equal(result.reason, 'primary-change-reverted');
-});
 
 for (const labels of [['duplicate-family-hold'], [{ name: 'duplicate-family-hold' }]]) {
   test(`duplicate-family hold remains enforced for ${JSON.stringify(labels)}`, async t => {
@@ -180,13 +169,12 @@ for (const labels of [['duplicate-family-hold'], [{ name: 'duplicate-family-hold
   });
 }
 
-for (const uppercase of ['subject', 'review', 'primaryChange']) {
+for (const uppercase of ['subject', 'review']) {
   test(`equivalent ${uppercase} SHA casing and numeric review ID admit the same clean head`, async t => {
     const f = fixture(t), a = await submit(f, 'clean', 102, '12345'), fence = await owner(f);
     a.live.currentReview.id = 12345;
     if (uppercase === 'subject') a.live.subject.head = a.h.head.toUpperCase();
     if (uppercase === 'review') a.live.currentReview.commitId = a.h.head.toUpperCase();
-    if (uppercase === 'primaryChange') a.live.eligibility.primaryChange.headSha = a.h.head.toUpperCase();
     const before = structuredClone(a.live);
     const result = await admission(f, async () => a.live).reconcile({ fence, entryId: a.entry.entryId });
     assert.equal(result.phase, 'ready'); assert.deepEqual(a.live, before, 'trusted evidence remains unchanged');
@@ -197,11 +185,9 @@ for (const [field, value, reason] of [
   ['id', 'foreign-review', 'current-head-review-not-clean'],
   ['commitId', 'f'.repeat(40), 'current-head-review-not-clean'],
   ['commitId', null, 'current-head-review-not-clean'],
-  ['primaryHead', 'f'.repeat(40), 'primary-change-read-failed'],
 ]) test(`identity normalization still refuses ${field}=${value}`, async t => {
   const f = fixture(t), a = await submit(f), fence = await owner(f);
-  if (field === 'primaryHead') a.live.eligibility.primaryChange.headSha = value;
-  else a.live.currentReview[field] = value;
+  a.live.currentReview[field] = value;
   const result = await admission(f, async () => a.live).reconcile({ fence, entryId: a.entry.entryId });
   assert.equal(result.reason, reason); assert.notEqual(result.phase, 'ready');
 });

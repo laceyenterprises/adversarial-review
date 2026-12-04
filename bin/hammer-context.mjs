@@ -7,10 +7,7 @@ import { reportHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 // One bounded GitHub snapshot; no Agent OS installation or local daemon required.
 import { meteredExecFileSync } from '../src/metered-gh.mjs';
 import { fetchHammerPr } from '../src/hammer-pr-read.mjs';
-import { fetchPrimaryChange } from '../src/ama/primary-change.mjs';
 import { spawnSync } from 'node:child_process';
-import { createHistoryReader } from '../src/ama/history-reader.mjs';
-import { HISTORY_READ_ERROR_LIMIT, historyReadErrorDetail } from '../src/ama/history-read-policy.mjs';
 import { GH_LOOKUP_MAX_BUFFER } from '../src/gh-cli.mjs';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -120,34 +117,7 @@ try {
       } catch { /* Unreadable local lease is reported as unavailable below. */ }
     }
   }
-  const historyReader = createHistoryReader({ hammerToken: true });
-  let primaryChange;
-  try {
-    const evidence = await fetchPrimaryChange({ repo, prNumber: number, headSha: head, rootDir: localRoot,
-      get: historyReader });
-    if (evidence.hasHammerCommits === false) {
-      const authorDiff = await historyReader(`repos/${repo}/compare/${pr.base.sha}...${head}`);
-      evidence.primaryHead = head;
-      evidence.mergeBase = authorDiff.merge_base_commit?.sha;
-      evidence.primaryFiles = authorDiff.files;
-    }
-    primaryChange = {
-      status: evidence.historyReadFailed ? 'history-read-failed' : evidence.readFailed ? 'read-failed' : evidence.hasHammerCommits === null ? 'unknown' : 'available',
-      reason: evidence.reason ? compact(evidence.reason, HISTORY_READ_ERROR_LIMIT) : undefined, primaryHead: evidence.primaryHead, mergeBase: evidence.mergeBase,
-      fullEvidenceCommand: `node bin/primary-change-context.mjs ${repo} ${number} ${head}`,
-      files: [], truncated: false,
-    };
-    for (const file of evidence.primaryFiles || []) {
-      const headers = (file.patch || '').split('\n').filter((line) => line.startsWith('@@'));
-      const item = { path: compact(file.filename, 200), regionCount: headers.length, hunks: headers.slice(0, 3).map((line) => compact(line, 100)) };
-      if (Buffer.byteLength(JSON.stringify(primaryChange)) + Buffer.byteLength(JSON.stringify(item)) > 2000) {
-        primaryChange.truncated = true; break;
-      }
-      primaryChange.files.push(item);
-    }
-  } catch (error) { primaryChange = { status: 'history-read-failed', reason: compact(historyReadErrorDetail(error), HISTORY_READ_ERROR_LIMIT) }; }
   const output = {
-    primaryChange,
     statedIntent: compact(pr.body, 800),
     pr: { repo, number: Number(number), state: pr.state, merged: Boolean(pr.merged_at), draft: Boolean(pr.draft), mergeable: pr.mergeable, mergeableState: pr.mergeable_state, base: pr.base?.ref },
     head,
@@ -166,7 +136,6 @@ try {
   if (Buffer.byteLength(serialized) >= 8192) {
     output.snapshotTruncated = true;
     output.statedIntent = '';
-    output.primaryChange = { status: primaryChange.status, reason: primaryChange.reason, fullEvidenceCommand: primaryChange.fullEvidenceCommand, truncated: true };
     output.checks = output.checks.slice(0, 10).map((c) => ({ name: compact(c.name, 100), conclusion: compact(c.conclusion, 30) }));
     output.requiredChecks = output.requiredChecks?.slice(0, 10).map((c) => compact(c, 100)) ?? null;
     serialized = JSON.stringify(output);

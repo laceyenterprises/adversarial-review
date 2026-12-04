@@ -9,7 +9,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHistoryReader } from '../src/ama/history-reader.mjs';
 import { execHistoryFile } from '../src/ama/history-child.mjs';
-import { fetchPrimaryChange, checkPrimaryChange } from '../src/ama/primary-change.mjs';
 import { readHammerStopForHead } from '../src/ama/hammer-stop-hold.mjs';
 import { HISTORY_READ_ERROR_LIMIT, historyReadRetryDelayMs, historyReadStopReason } from '../src/ama/history-read-policy.mjs';
 import { githubCredential, recordResponseRateLimit } from '../src/rate-limit-throttle.mjs';
@@ -118,41 +117,6 @@ gh: proxy timeout ${secrets[0]} ${secrets[1]} Bearer ${secrets[2]}\n`, 1);
   assert.equal(calls, 1);
 });
 
-test('a retried blob read produces exactly the same complete evidence as first-try success', async t => {
-  const collect = async retry => {
-    const rootDir = mkdtempSync(join(os.tmpdir(), 'history-retry-'));
-    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-    let failed = false;
-    const delays = [];
-    const get = createHistoryReader({ env: fakeEnv(), sleep: async ms => { delays.push(ms); },
-      execFileImpl: async (_cmd, args) => {
-        const path = args[1];
-        assert.ok(args.includes('--include'));
-        let value;
-        if (path.includes('/reviews?')) value = [];
-        else if (path.includes('/pulls/')) value = { head: { sha: head }, base: { sha: base } };
-        else if (path.includes('/compare/')) value = { status: 'ahead', total_commits: path.includes(head) ? 1 : 0,
-          merge_base_commit: { sha: base }, commits: path.includes(head)
-            ? [{ sha: head, parents: [{ sha: primary }], commit: { message: 'repair\n\nWorker-Class: hammer' } }] : [] };
-        else if (path.includes('/git/trees/')) value = { tree: path.endsWith(base) ? [] : [{ path: 'source.mjs', type: 'blob', mode: '100644', sha: head }], truncated: false };
-        else if (path.includes('/git/blobs/')) {
-          if (retry && !failed) { failed = true; throw transportError('Get "https://api.github.com/fixture": egress-proxy: upstream connect failed'); }
-          value = { encoding: 'base64', content: Buffer.from('protected\n').toString('base64'), size: 10 };
-        } else assert.fail(`unexpected fixture path ${path}`);
-        return { stdout: `HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(value)}` };
-      } });
-    const evidence = await fetchPrimaryChange({ repo: 'fixture/repo', prNumber: 42, headSha: head, rootDir, get },
-      { fetchCiCostImpl: async () => ({ headSha: head, ok: true }) });
-    return { evidence, delays };
-  };
-  const baseline = await collect(false);
-  const retried = await collect(true);
-  assert.equal(retried.evidence.completeFileLists, true);
-  assert.equal(retried.evidence.primaryFiles.length, 1);
-  assert.equal(checkPrimaryChange(retried.evidence, head).ok, true);
-  assert.deepEqual(retried.evidence, baseline.evidence);
-  assert.deepEqual(retried.delays, [500]);
-});
 
 for (const stderr of [
   'Get "https://api.github.com/fixture": dial tcp: lookup api.github.com: no such host',
@@ -167,11 +131,13 @@ for (const stderr of [
     const delays = [];
     const get = createHistoryReader({ env: fakeEnv(), sleep: async ms => { delays.push(ms); },
       execFileImpl: async () => { calls++; throw transportError(stderr); } });
-    const evidence = await fetchPrimaryChange({ repo: 'fixture/repo', prNumber: 42, headSha: head, get });
-    assert.equal(checkPrimaryChange(evidence, head).reason, 'history-read-failed');
-    assert.ok(evidence.reason.includes(stderr), evidence.reason);
-    assert.equal(calls, 3);
-    assert.deepEqual(delays, [500, 1000]);
+    await assert.rejects(get(blobPath), error => {
+      assert.match(error.message, /history read failed/);
+      assert.ok(error.message.includes(stderr), error.message);
+      return true;
+    });
+    assert.equal(calls, 5);
+    assert.deepEqual(delays, [500, 1000, 2000, 4000]);
   });
 }
 
@@ -337,17 +303,12 @@ test('Retry-After beyond the context budget fails immediately with the original 
   assert.equal(calls, 1);
 });
 
-test('long stderr and closing status retain the cause beyond 300 characters, up to 2000', async () => {
-  const cause = `${'synthetic request detail '.repeat(130)}egress-proxy: upstream connect failed`;
-  const get = createHistoryReader({ env: fakeEnv(), sleep: async () => {},
-    execFileImpl: async () => { throw transportError(cause); } });
-  const evidence = await fetchPrimaryChange({ repo: 'fixture/repo', prNumber: 42, headSha: head, get });
-  assert.equal(evidence.reason.length, HISTORY_READ_ERROR_LIMIT);
-  assert.match(evidence.reason, /egress-proxy: upstream connect failed/);
+test('hammer stop records preserve long closing diagnostics within the history limit', () => {
+  const diagnostic = 'x'.repeat(HISTORY_READ_ERROR_LIMIT - 11) + ' proxy down';
   const attempt = { outcome: 'failed-without-merge', reason: 'history-read-failed', path: 'hammer', head,
-    historyReadError: evidence.reason, closingStatus: evidence.reason };
+    historyReadError: diagnostic, closingStatus: diagnostic };
   const stop = readHammerStopForHead({ hqRoot: '/unused', repo: 'fixture/repo', prNumber: 42, headSha: head,
     readAuditImpl: () => ({ attempts: [attempt] }) });
-  assert.equal(stop.historyReadError, evidence.reason.replace(/\s+/g, ' '));
-  assert.equal(stop.closingStatus, stop.historyReadError);
+  assert.equal(stop.historyReadError, diagnostic);
+  assert.equal(stop.closingStatus, diagnostic);
 });

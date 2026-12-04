@@ -17,7 +17,7 @@ function service(f, a, { git = f.adapter, read, owner = a.owner, load = idle, po
     liveAdapter: { read: read ?? (async () => {
       a.live.subject.head = f.g(['--git-dir', f.remote, 'rev-parse', 'topic']);
       // The real live reader resolves structural evidence anew for this head.
-      a.live.eligibility.primaryChange.headSha = a.live.subject.head;
+      a.live.eligibility.ciCost.headSha = a.live.subject.head;
       return structuredClone(a.live);
     }) } });
 }
@@ -163,7 +163,7 @@ test('successful push followed by old-head observation never republishes', async
   const f = gitFixture(t), a = await admitted(f);
   const first = await run(service(f, a), a);
   a.live.subject.head = f.oldHead;
-  a.live.eligibility.primaryChange.headSha = f.oldHead;
+  a.live.eligibility.ciCost.headSha = f.oldHead;
   const result = await run(service(f, a, { read: async () => structuredClone(a.live),
     git: { ...f.adapter, push: async () => { throw new Error('must not repush'); } } }), a);
   assert.equal(result.phase, 'parked-infrastructure'); assert.equal(result.reason, 'publication-success-not-visible');
@@ -331,7 +331,7 @@ for (const unavailable of [false, true]) test(`successful Git push settles despi
   assert.match(JSON.parse(operation.result_json).sourceRef, /^git:push:/);
   if (!unavailable) assert.equal(result.rebase.publication.head, result.candidate);
   else {
-    a.live.subject.head = result.candidate; a.live.eligibility.primaryChange.headSha = result.candidate;
+    a.live.subject.head = result.candidate; a.live.eligibility.ciCost.headSha = result.candidate;
     const ready = await createQueueAdmissionService({ store: f.store, now: f.now, load: idle,
       liveAdapter: { read: async () => structuredClone(a.live) } }).reconcile({ fence: a.fence, entryId: a.ack.entryId });
     assert.equal(ready.phase, 'ready');
@@ -360,7 +360,7 @@ for (const failure of ['hold', 'permission-in-lock', 'unavailable']) test(`secon
   const first = await run(service(f, a), a);
   f.g(['checkout', 'main']); f.file('upstream', 'second base\n'); f.base = f.commit('next base');
   f.g(['push', f.remote, 'main']); a.live.subject.baseSha = f.base;
-  a.live.subject.head = first.candidate; a.live.eligibility.primaryChange.headSha = first.candidate;
+  a.live.subject.head = first.candidate; a.live.eligibility.ciCost.headSha = first.candidate;
   let reads = 0, pushes = 0;
   const parked = await run(service(f, a, { read: async () => {
     reads++;
@@ -390,7 +390,7 @@ for (const failure of ['hold', 'permission']) for (const late of [false, true]) 
     reads++;
     if (late && reads === 2) {
       const entry = f.store.readEntry(a.ack.entryId);
-      a.live.subject.head = entry.candidate; a.live.eligibility.primaryChange.headSha = entry.candidate;
+      a.live.subject.head = entry.candidate; a.live.eligibility.ciCost.headSha = entry.candidate;
     }
     if (!late || reads === 2) {
       if (failure === 'hold') a.live.subject.labels = ['no-merge-hold'];

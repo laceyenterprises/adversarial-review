@@ -22,7 +22,6 @@ import { startDeferredSourceCustody } from '../src/ama/deferred-source-custody.m
 import { classifyQueueChecks, resolveQueueRequiredSet } from '../src/finalization/queue-check-reader.mjs';
 import { queueLocalValidationUnknown, validateQueueHandoff } from '../src/finalization/queue-handoff.mjs';
 import { queueHandoffFixture } from './helpers/queue-handoff-fixture.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 
 const REPO = 'example/alpha';
 const OTHER = 'example/beta';
@@ -367,8 +366,7 @@ const fetchHammerPr = async () => ({ headSha: ${JSON.stringify(HEAD)}, state: 'O
 const loadEffectiveMergeAuthorityConfig = () => ({ requiredCheckContexts: [],
   requiredCheckContextsByRepository: ${JSON.stringify(contexts.length ? [{ repository: REPO, contexts }] : [])} });
 const createHistoryReader = () => async () => { throw new Error('offline'); };
-const fetchPrimaryChange = async () => (${JSON.stringify(primaryChangeFixture(HEAD))});
-const checkPrimaryChange = () => ({ ok: true });
+const fetchCiCost = async ({ headSha }) => ({ headSha, ok: true });
 const closerReviewProof = async () => ({ ok: true });
 ${gateCode.replace(/^import .*;\n/gm, '').replaceAll('<<REPO>>', REPO).replaceAll('<<PR_NUMBER>>', '42')
     .replaceAll('<<TENURE_REVIEW_ARG>>', '').replaceAll('<<REVIEWED_SHA>>', HEAD).replaceAll('<<RUN_DIR>>', runDir)}`;

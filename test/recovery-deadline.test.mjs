@@ -68,8 +68,6 @@ test('RECOVERYDEADLINE-01: a lapsed non-R04 receipt wakes and dispatches hammer 
 
 for (const [name, observations, row, reason] of [
   ['unreadable owner', { leases: { state: 'error', value: null } }, 'R04-ownership', 'ownership-unreadable'],
-  ['unreadable gate after rebase', { progress: { primaryChange: { ok: false, headSha: HEAD,
-    reason: 'history-read-failed' } } }, 'R05-structural', 'primary-change-unreadable'],
   ['empty diff', { progress: { diffEmpty: true } }, 'R05-structural', 'empty-diff-close'],
   ['safety input', { controls: { safetyRefusal: { deterministic: true, reason: 'synthetic-input' } } }, 'R05-structural', 'safety-refusal'],
   ['automatic stop', { progress: {}, controls: { stop: { deterministic: true } } }, 'R07-stop', 'automated-stop'],
@@ -146,7 +144,7 @@ for (const labelNames of [[], ['merge-agent-requested']]) test('RECOVERYDEADLINE
   const f = fixture(t), pages = f.pages;
   const shared = await resolveClosureNextAction({ input: { currentHead: HEAD, reviewState: review,
     checks: 'SUCCESS', roundsLeft: false, lease: null }, candidate, rootDir: f.rootDir,
-    passSnapshot: pair({ progress: { primaryChange: { ok: false, reason: 'history-read-failed', headSha: HEAD } } }).snapshot,
+    passSnapshot: pair({ controls: { safetyRefusal: { deterministic: true, reason: 'synthetic-input' } } }).snapshot,
     subjectKey: 'example/component#7', autonomousMergeExecutionEnabled: true, observedAt: DUE });
   assert.equal(shared.decision.row, 'R05-structural');
   for (let i = 0; i < 2; i++) {

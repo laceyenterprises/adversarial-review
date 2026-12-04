@@ -249,7 +249,7 @@ test('watcher terminal rereview skip releases claim and falls through to close p
   assert.ok(closerProbeIndex > guardIndex, 'closer-head evidence should be consumed inside the rereview guard');
   assert.ok(closerSuppressedIndex > closerProbeIndex, 'terminal closer-head check should follow the probe');
   assert.match(source.slice(closerSuppressedIndex, hardCeilingIndex),
-    /reversalReview && !\['closer-publication-in-progress', 'closer-publication-unconfirmed'\]/);
+    /recordedReversal && !\['closer-publication-in-progress', 'closer-publication-unconfirmed'\]/);
   assert.equal(
     closerSuppressedIndex,
     closerSuppressedUnlessOperatorIndex,

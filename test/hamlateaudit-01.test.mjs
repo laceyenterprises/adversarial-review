@@ -6,7 +6,6 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { resolveHamTerminalRemediationEvidence } from '../src/ama/dispatch-closer.mjs';
 import { __test__ as githubApi } from '../src/github-api.mjs';
 import { closerReviewProof, readCloserReviewProof } from '../src/ama/closer-review-proof.mjs';
@@ -325,7 +324,7 @@ test('shared terminal evidence resolver consumes production-normalized review he
       reviewState: { headSha: OLD }, prMetadata: { headSha: HEAD },
       repoPath: 'example/repo', prNumber: 54,
       fetchHeadCloserVerifiedCommitImpl: async () => ({ sha: HEAD, parentSha: OLD,
-        trailers: {}, changedFiles: [], primaryChange: primaryChangeFixture(HEAD) }),
+        trailers: {}, changedFiles: [] }),
       fetchPullRequestRollupImpl: async () => ({
         reviews: reviews.map(review => githubApi.normalizeReview({
           id: review.node_id, author: review.user, commit: { oid: review.commit_id },
@@ -396,8 +395,7 @@ const createHistoryReader = () => async path => {
   throw new Error('unexpected offline read: ' + path);
 };
 const loadEffectiveMergeAuthorityConfig = () => ({});
-const fetchPrimaryChange = async () => (${JSON.stringify(primaryChangeFixture(HEAD))});
-const checkPrimaryChange = () => ({ ok: true });
+const fetchCiCost = async ({ headSha }) => ({ headSha, ok: true });
 ${gateCode.replace(/^import .*;\n/gm, '').replaceAll('<<REPO>>', 'example/repo').replaceAll('<<PR_NUMBER>>', '54').replaceAll('<<TENURE_REVIEW_ARG>>', '').replaceAll('<<REVIEWED_SHA>>', OLD).replaceAll('<<RUN_DIR>>', fixtureDir).replaceAll('<<ROOT_DIR>>', fixtureDir)}`;
       const result = spawnSync(process.execPath, ['--input-type=module'], {
         input: code, encoding: 'utf8', timeout: 15000,
@@ -406,8 +404,8 @@ ${gateCode.replace(/^import .*;\n/gm, '').replaceAll('<<REPO>>', 'example/repo')
       });
       assert.equal(result.status, 0, result.stderr);
       const gateResult = JSON.parse(result.stdout);
-      assert.equal(gateResult.ok, reason === null, result.stdout);
-      if (reason) assert.ok(gateResult.reasons.includes(reason));
+      assert.equal(gateResult.ok, false, result.stdout);
+      assert.ok(gateResult.reasons.includes(reason ?? 'stale-review-head'), result.stdout);
     }
   } finally {
     rmSync(fixtureDir, { recursive: true, force: true });

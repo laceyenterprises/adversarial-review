@@ -145,7 +145,7 @@ process is dead or whose arrival timestamp is older than its deadline. A dead or
 expired waiter must not permanently block later contenders for that `(repo, base)`
 lane.
 
-LAC-2098 ordinary CLI waiters additionally record `acquisitionPid` on the owning
+Ordinary CLI waiters additionally record `acquisitionPid` on the owning
 host, separate from the parent/caller PID retained by the holder lease. Each
 invocation owns a unique waiter ID and must not adopt another invocation's
 request by matching parent/PR/head. Confirmed same-host acquisition absence
@@ -169,7 +169,7 @@ or reorder each other's entries through last-writer-wins file replacement.
 
 ## AMG-03 merge-lease base revalidation
 
-LAC-2097 recurrence: optional local validation runs outside the shared lease,
+Optional local validation runs outside the shared lease,
 then verify-head reacquires and rechecks the exact head/base before audit
 publication. First verification applies the same strictness/overlap policy as
 post-CI checks; it does not require an initial update CAS when retention is safe.
@@ -182,9 +182,9 @@ absolute deadline. Pending expiry preserves published provenance and releases vi
 existing exact-head recovery. Copied procedure hashes are diagnostic only.
 Custody receipts, controller cancellation, verdicts, required checks and head CAS
 remain their existing owners' authority. See the
-[recurrence RCA](../../docs/postmortems/LAC-2097-closer-convergence-recurrence.md).
+[recurrence RCA](https://github.com/laceyenterprises/adversarial-review/commit/8b5d5d6a830adcfe2cb1dab262c2f7ded5fd188c).
 
-LAC-2093 validation liveness: changed-surface validation while holding the shared
+Changed-surface validation while holding the shared
 lease uses `bin/hammer-validate.mjs`. A 120-second child-output idle deadline is
 independent of the load-scaled absolute ceiling (nominal 360 seconds). Pytest
 emits actual collection/test phase progress and isolates live ledger runtime
@@ -197,7 +197,7 @@ retry reacquires and rechecks the head/base/file-overlap contract below.
 No required tests or GitHub checks are waived. Evidence and separate deployment
 acceptance are in `docs/validation/lac-2093.md`.
 
-LAC-2097 closer convergence: after the lease-free initial CI wait, and again
+After the lease-free initial CI wait, and again
 before each merge click, strict or unknown protection requires complete base
 containment. Explicitly non-strict protection allows disjoint base advancement
 without changing the validated head or restarting CI; overlapping paths (including
@@ -210,8 +210,8 @@ refuse; daemon priority and FIFO are unchanged. A successful CAS returning the
 old head is a visibility acknowledgement, never an instruction to reissue the
 mutation. A later candidate requires a bounded complete ordered tree replay onto
 the captured pre-CAS base before pushed provenance; unknown evidence refuses.
-This does not transfer CI, waive findings/primary-change checks, change protection
-or bypass normal exact-head merge CAS. See the LAC-2097 RCA for regression and
+This does not transfer CI, waive findings or exact-head review checks, change protection
+or bypass normal exact-head merge CAS. See the recurrence RCA for regression and
 separate deployment acceptance.
 
 The merge-lease library exposes
@@ -398,7 +398,7 @@ reviews. Remediators and the hammer update only owners the change actually
 affects as part of landing it. Owners with no declarations yet need not add
 them in an unrelated PR; at most leave a non-blocking note.
 
-Terminal-remediation eligibility and primary-change reversal authorization share
+Terminal-remediation eligibility uses
 `src/ama/ham-provenance.mjs::hamCommitIdentityMatches`. Any linked non-HAM
 author or committer is rejected. Otherwise, a linked HAM author is accepted; an unlinked author may
 fall back to a linked HAM committer only with the full terminal provenance:
@@ -406,13 +406,9 @@ HAM worker class, exact `HAM` / `AMA-PR-<n>` worker ticket, and
 `Closed-By: hammer (adversarial-pipe-mode)`. This supports the captured real
 HAM commit shape with an unlinked author and HAM committer. A linked foreign
 author or committer fails the identity safety check even with those trailers.
-Eligibility separately requires exact `Worker-Class: hammer`; reversal also
-accepts the existing `hammer-corp` / `hammer-claude` classes. Both identity
+Eligibility separately requires exact `Worker-Class: hammer`. Both identity
 fields are linked from email headers and remain forgeable without signature
 or push-actor verification; they are provenance signals, not cryptographic proof.
-
-HAMINTENT-01 primary-change preservation is also a non-waivable safety-core
-check; see §4.2. HAM and operator approval cannot waive it.
 
 The evidence JSON is a claim, not authority. At closer runtime the predicate
 must verify that claim against durable GitHub state:
@@ -522,20 +518,7 @@ only with current-head operator override, matching the existing verdict and
 blocking-finding gate semantics.
 
 
-HAMINTENT-01 is a non-waivable safety-core gate: primary author changes must
-remain in the final diff, evaluated from trusted GitHub compare history at the
-live head. `ama-check` requires `--primary-change` for every invocation, including non-HAM checks;
-the in-lease hammer merge independently fetches evidence and requires the same
-gate. `operator-approved` does not bypass it. Reverted changes and structural
-unknowns fail closed for operator inspection; transient read failures and head
-races defer without permanent failure markers. Authentication outages and
-cancellation are read failures; in-lease unknown evidence also remains
-non-permanent. Mixed read-outage/CI failures still dispatch CI remediation.
-The earliest daemon-owned HAM launch protects untagged repairs; a diverged
-rebase uses the first HAM commit parent. HAM identification reads terminal
-trailers, not quoted prose. Missing patches can establish preservation through
-identical blob SHA and change status; changed opaque blobs fail closed. Preservation is syntactic region
-coverage, not proof of semantic intent or immunity to adjacent neutralisation.
+A hammer push or rebase requires an independent review of the published SHA. The reviewer receives Git facts about removed or rewritten author lines. Once the verdict is clean, ordinary closure proves required CI and holds the merge lease for that SHA.
 
 ### In-place repair admission
 
@@ -655,7 +638,7 @@ identity. The fallback default remains `[hammer-claude]`; account fallback
 selection and activation are governed by credential-capacity-expansion CCX-13.
 
 
-## LAC-2093 recurrence: controller cancellation ownership
+## Controller cancellation ownership
 
 A dispatched closer's persistent shell must run through the versioned
 `hammer-controller.mjs` entrypoint before acquiring a merge lease. The controller

@@ -29,7 +29,6 @@ const LEGACY_HAMMER_REASONS = Object.freeze({
 const LEGACY_PAGE_REASONS = Object.freeze({
   'hammer-retry-cap': 'retry-exhausted',
   'hammer-lifetime-cap': 'lifetime-exhausted',
-  'primary-change-needs-operator': 'primary-change-repair',
   'in-flight-lease-expired': 'lease-expired',
   'pending-gate-budget-exhausted': 'checks-pending',
   'review-rounds-exhausted': 'review-findings-final',
@@ -39,6 +38,9 @@ export function fromLegacyClosureOwner(legacy) {
   const owner = text(legacy?.owner);
   const reason = text(legacy?.reason);
   const of = (action, actor, mapped) => Object.freeze({ action, actor, reason: mapped, legacyOwner: owner || null, legacyReason: reason || null });
+  if (['page', 'wait'].includes(owner) && /^primary-change-/.test(reason)) {
+    return of('hammer', 'hammer', 'retry-no-merge');
+  }
   if (owner === 'daemon-merge') return of('daemon-merge', 'daemon', reason === 'daemon-merged' ? 'merged-this-pass' : 'clean-exact-head');
   if (owner === 'hammer') return of('hammer', 'hammer', reason === 'dispatched' || reason === 'ama-dispatched' ? 'live-owner'
     : LEGACY_HAMMER_REASONS[reason] || reason || 'hammer');
@@ -139,7 +141,7 @@ export function snapshotLaunchReferenceRead(snapshot, rootDir) {
 
 /**
  * Evidence a closure-owner consumer already holds, in snapshot observation
- * form. Values absent from `input` stay unknown. Raw primary-change evidence is
+ * form. Values absent from `input` stay unknown.
  * evaluated by the shadow with the shared pure helper, never here.
  */
 export function closureOwnerShadowEvidence(input = {}, { subjectKey = null, candidate = null, labels, checksRollup,
@@ -239,9 +241,7 @@ export function closureOwnerShadowEvidence(input = {}, { subjectKey = null, cand
   // with review; historical hammer receipts cannot take it back.
   const readLaunches = launchOwner && rootDir
     ? launchReferenceRead(rootDir, launchOwner, cap) : null;
-  const primaryChangeInput = input.primaryChange ? { evidence: input.primaryChange, head,
-    strictNonBlockingRemediation: input.strictNonBlockingRemediation !== false } : null;
-  return { subjectKey, head, observedAt, anchors, observations, readLaunches, primaryChangeInput };
+  return { subjectKey, head, observedAt, anchors, observations, readLaunches };
 }
 
 // The handoff wake: a non-terminal subject, its handoff lease and the raw

@@ -302,18 +302,9 @@ result supersedes older debt; a new pending stop creates a new bounded attempt.
 A refused/uncertain dispatch keeps the debt for ordinary recovery. Sticky success
 cannot be demoted.
 
-For primary-change evidence, a post-lease `primary-change-read-failed` or
-`primary-change-unknown` gate
-writes `reason: gate-read-failed`, `permanent: false`, and the concrete reason
-in `eligibilityReasons` / `preMergeReasons`. It omits `manualCloseRequired`,
-so a later tick may retry the same head after GitHub reads recover.
-
-Primary-change refusal evidence records merge-base units in `regions`.
-For readable reverted insertions it can also include
-`primaryHeadInsertions: { headSha, spans: [{ filename, start, end }] }`.
-Each span is inclusive on the exact protected head, from the first through
-the last nonblank inserted line. These optional display coordinates carry
-no reversal authority. Older audit entries can omit them.
+Archived audits can contain preservation refusals, `regions` and
+`primaryHeadInsertions`. These are historical diagnostics. A matching legacy
+stop re-enters normal closer admission after backoff.
 
 `closingKeywordRewrites` records the explicit merge subject and body sanitization,
 with title rewrites before body rewrites. `original` and `replacement` are raw

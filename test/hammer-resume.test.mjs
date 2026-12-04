@@ -75,12 +75,12 @@ test('HAMRESUMEOWED-01: outstanding debt bypasses scheduler backoff and stale au
 test('HAMRESUMEOWED-01: resume bookkeeping cannot clear a real deterministic refusal', async t => {
   const args = fixture(t);
   appendAmaAuditAttempt({ ...args, attempt: { outcome: 'failed-without-merge',
-    attemptPhase: 'hammer-gh-pr-merge', reason: 'primary-change-reverted' } });
+    attemptPhase: 'hammer-gh-pr-merge', reason: 'blocking-findings-present' } });
   appendAmaAuditAttempt({ ...args, attempt: { outcome: 'deferred', attemptPhase: 'hammer-gh-pr-merge',
     reason: 'required-checks-pending', resumeOwed: true, resumeHead: HEAD } });
   reconcileHammerResumes({ ...args, prState: 'OPEN', checks: 'FAILURE' });
   const { readHammerStopForHead } = await import('../src/ama/hammer-stop-hold.mjs');
-  assert.equal(readHammerStopForHead(args).predicate, 'primary-change-reverted');
+  assert.equal(readHammerStopForHead(args).predicate, 'blocking-findings-present');
 });
 
 test('HAMRESUMEOWED-01: read-only closure probes leave stale receipts unchanged', t => {

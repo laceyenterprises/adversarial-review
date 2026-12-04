@@ -125,9 +125,6 @@ export function workflowDecision(state, policy, observation, core) {
   const unresolved = Object.values(w?.operations ?? {}).find(op => !op.observation
     && op.intent.action !== 'request-reexact-review');
   if (unresolved) return blocked('reconcile-effects', 'operation effect requires readback', { operationId: unresolved.intent.operationId });
-  if (w?.provenance && (w.provenance.revisionRef !== head || w.primaryUnknown || w.provenance.primaryChange !== 'preserved')) {
-    return blocked('recover-primary', 'primary-change evidence unknown');
-  }
   if (w?.mergeability?.revisionRef === head) {
     if (['DIRTY', 'CONFLICTING'].includes(w.mergeability.mergeability)) {
       return blocked(w.provenance?.hammerCommits ? 'merge-main' : 'conflict-rebase', 'conflict requires owned repair');
@@ -150,9 +147,6 @@ export function workflowDecision(state, policy, observation, core) {
       { operationId, evidence: [...base.evidence, proof.sourceRef] });
   }
   if (core.kind === 'halt') return blocked('recover-coverage', 'failed final remediation requires recovery');
-  if (core.kind === 'finalize-now' && !w?.provenance) {
-    return blocked('recover-primary', 'primary-change provenance unavailable');
-  }
   return { ...base, ...core, deadline,
     nextAction: core.kind === 'remediate' ? 'dispatch-remediation'
       : core.kind === 'finalize-now' ? 'merge' : core.kind === 'halt' ? 'recover-coverage' : 'refresh-evidence',

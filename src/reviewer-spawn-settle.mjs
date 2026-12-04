@@ -1052,7 +1052,6 @@ async function spawnReviewerOnceWithAccount({
         branch,
         builderTag,
         reviewerBuildId: REVIEWER_BUILD_ID,
-        ...(primaryReversalReview ? { primaryReversalReview: primaryReversalReview.scope } : {}),
         reviewerSessionUuid,
         reviewerModel,
         reviewAttemptNumber,

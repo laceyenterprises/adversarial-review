@@ -9,7 +9,6 @@ import { observeDaemonGate, observeDaemonResult, reviseClosureNextAction } from 
 import { attemptDaemonCleanMerge } from '../src/ama/daemon-merge.mjs';
 import { resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { isTransientDaemonDecline } from '../src/ama/daemon-decline.mjs';
 import { readDaemonBuildIdentity } from '../src/daemon-worker-identity.mjs';
 
@@ -76,7 +75,7 @@ for (const strictMode of [true, false]) {
         { ...clean, blockingFindingState: 'unknown' }, { ...clean, nonBlockingFindingState: 'unknown' }]) {
         assert.notEqual(pair({ policy, reviews }).decision.action, 'daemon-merge');
       }
-      const live = observeDaemonGate(pair({ policy }), gate({ primaryChange: primaryChangeFixture(HEAD) }));
+      const live = observeDaemonGate(pair({ policy }), gate());
       assert.equal(live.decision.action, 'daemon-merge');
       owned(live);
     });
@@ -89,7 +88,7 @@ test('CLEAN mergeability never substitutes for the review verdict or current-hea
   }
   const terminal = pair({ reviews: { ...clean, headSha: OLD, verdict: 'request-changes', blockingFindingCount: 1 },
     progress: { terminalReview: { validated: true, headSha: HEAD, reviewedHeadSha: OLD } } });
-  assert.equal(terminal.decision.action, 'daemon-merge');
+  assert.equal(terminal.decision.action, 'review');
   assert.equal(observeDaemonGate(terminal, gate({ candidateHead: OTHER })).decision.action, 'review');
   for (const attestation of ['invalid', 'unknown']) {
     const shared = pair({ reviews: { ...clean, attestation } });
@@ -411,7 +410,7 @@ test('raw PR head aliases and withdrawn terminal evidence cannot carry the previ
   assert.equal(observeDaemonGate(raw, gate({ candidateHead: OTHER })).decision.head, OTHER);
   const terminal = pair({ reviews: { ...clean, headSha: OLD },
     progress: { terminalReview: { validated: true, headSha: HEAD, reviewedHeadSha: OLD } } });
-  assert.equal(terminal.decision.actor, 'daemon');
+  assert.equal(terminal.decision.actor, 'reviewer');
   assert.equal(observeDaemonGate(terminal, gate({ terminalReviewValidated: false })).decision.actor, 'reviewer');
 });
 
@@ -435,17 +434,17 @@ test('required protection is still authoritative before acquiring the merge leas
   assert.ok(!effects.includes('merge'));
 });
 
-test('an unproven terminal-head decline replaces certification with exact-head review ownership', () => {
+test('a legacy terminal-head decline retains exact-head review ownership', () => {
   const first = pair({ reviews: { ...clean, headSha: OLD }, progress: {
     terminalReview: { validated: true, headSha: HEAD, reviewedHeadSha: OLD },
     closerAuthoredStale: { carryForward: true, currentHead: HEAD, reviewedHead: OLD },
   } });
-  assert.equal(first.decision.actor, 'daemon');
+  assert.equal(first.decision.actor, 'reviewer');
   const observed = observeDaemonResult(first, { disposition: 'not-taken', reason: 'stale-head', exactHeadReview: true });
   assert.equal(observed.decision.actor, 'reviewer');
   assert.equal(observed.decision.reason, 'exact-head-review');
   assert.equal(observed.decision.head, HEAD);
-  assert.equal(first.decision.actor, 'daemon');
+  assert.equal(first.decision.actor, 'reviewer');
 });
 
 

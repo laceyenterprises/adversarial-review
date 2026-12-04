@@ -31,8 +31,10 @@ export async function maybeRunDocsFastPath({ subject, reviewRow, cfg, loadCfg = 
   if (docsReviewRequested({ ...subject, ...reviewRow })) {
     return waiverWithdrawn(subject.headSha) ? null : withdrawWaiver(subject.headSha);
   }
+  // A PR that entered review continues through exact-head review after a push.
+  // Reclassification after a closer removes code must not grant a docs waiver.
   if (reviewRow?.reviewer && (reviewRow.revision_ref === subject.headSha
-    || reviewRow.reviewer_head_sha === subject.headSha)) return null;
+    || reviewRow.reviewer_head_sha)) return null;
   // A same-head unrouted wait still belongs to ordinary review after withdrawal.
   if ((reviewRow?.reviewer ?? '') === '' && reviewRow?.revision_ref === subject.headSha
     && waiverWithdrawn(subject.headSha)) return null;

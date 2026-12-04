@@ -8,7 +8,7 @@ test('ten successive overlapping polls preserve the newer inconclusive observati
   const f = gitFixture(t), a = await admitted(f);
   const liveAdapter = { read: async () => {
     a.live.subject.head = f.g(['--git-dir', f.remote, 'rev-parse', 'topic']);
-    a.live.eligibility.primaryChange.headSha = a.live.subject.head;
+    a.live.eligibility.ciCost.headSha = a.live.subject.head;
     return structuredClone(a.live);
   } };
   await createQueueRebaseService({ store: f.store, owner: a.owner, liveAdapter, gitAdapter: f.adapter, now: f.now, load: idle })

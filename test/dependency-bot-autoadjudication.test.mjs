@@ -1,4 +1,3 @@
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +13,7 @@ import {
   enqueueArgusSecurityReview,
   findArgusJob,
 } from '../src/argus-security-queue.mjs';
-import { runDaemonCleanMergeAttempt as runDaemonCleanMergeAttemptReal } from '../src/daemon-clean-merge.mjs';
+import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 import { attemptDaemonCleanMerge } from '../src/ama/daemon-merge.mjs';
 import { ARGUS_CI_WAIT_DEFERRAL_BUDGET, CI_WAIT_RETRY_MS } from '../src/argus-dependency-evidence.mjs';
 import { isArgusJobClaimable } from '../src/argus-security-drain.mjs';
@@ -336,7 +335,7 @@ test('daemon clean merge returns the live gate when pre-lease CI is pending', as
     validatedHead: HEAD,
     verdict: 'settled-success',
     reviewState: {
-      blockingFindingCount: 0,
+      headSha: HEAD, blockingFindingCount: 0,
       blockingFindingState: 'known',
       nonBlockingFindingCount: 0,
       nonBlockingFindingState: 'known',
@@ -370,20 +369,12 @@ test('daemon clean merge returns the live gate when pre-lease CI is pending', as
   assert.deepEqual(result.liveGate.requiredChecks, [pendingCheck]);
 }));
 
-// Inject history evidence so these wiring fixtures remain offline.
-function runDaemonCleanMergeAttempt(args) {
-  return runDaemonCleanMergeAttemptReal({
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
-    ...args,
-  });
-}
-
 const GREEN_CHECKS = [{ __typename: 'CheckRun', name: 'fixture-suite', status: 'COMPLETED', conclusion: 'SUCCESS' }];
 const PENDING_CHECKS = [{ __typename: 'CheckRun', name: 'fixture-suite', status: 'IN_PROGRESS', conclusion: null }];
 const RED_CHECKS = [{ __typename: 'CheckRun', name: 'fixture-suite', status: 'COMPLETED', conclusion: 'FAILURE' }];
 
 const CURABLE_DECLINES = [
-  ...['pr-mergeability-unknown', 'labels-unavailable', 'primary-change-read-failed',
+  ...['pr-mergeability-unknown', 'labels-unavailable',
     'history-read-failed', 'ci-cost-read-failed', 'lease-not-held'].map((gate) => ({
     disposition: 'not-taken', reason: 'not-eligible', reasons: [gate],
   })),

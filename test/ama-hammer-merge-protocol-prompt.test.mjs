@@ -272,7 +272,10 @@ export HAM_PUSHED_FROM_HEAD="$HAM_REVIEWED_SHA" HAM_PUSHED_HEAD=${rebasedHead}
 export POST_REMEDIATION_SHA="$HAM_PUSHED_HEAD"
 HAM_PHASE_OUTCOME=verified
 `);
-  writeFileSync(join(runDir, 'hammer-publish.sh'), 'exit 99\n');
+  writeFileSync(join(runDir, 'hammer-publish.sh'), `
+[ "$HAM_MERGE_LEASE_HELD" = 1 ] && [ "$POST_REMEDIATION_SHA" = ${rebasedHead} ] || return 99
+HAM_PHASE_OUTCOME=published
+`);
   writeFileSync(join(runDir, 'hammer-merge.sh'), 'exit 99\n');
   const result = spawnSync('/bin/bash', [join(REPO_ROOT, 'bin/hammer-close-controller.sh'), 'close-plan.json'],
     { env: { PATH: process.env.PATH, HAM_RUN_DIR: runDir }, encoding: 'utf8', timeout: 10_000 });

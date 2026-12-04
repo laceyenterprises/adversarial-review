@@ -220,7 +220,7 @@ test('HAMCONTROLLERSCRIPT-01: the hammer prompt closes with one shipped command 
   }
 });
 
-test('LAC-2097 prompt binds outside-lease validation to the saved head and base', () => {
+test('the hammer prompt binds outside-lease validation to the saved head and base', () => {
   const flow = HAMMER_TEMPLATE.slice(HAMMER_TEMPLATE.indexOf('If `HAM_NEEDS_REVALIDATION=true`'));
   // HAMCONFLICTSYNC-01: the close command performs this; the closer's shell
   // has no lease helpers, so the prose names no function for it to call.
@@ -231,7 +231,7 @@ test('LAC-2097 prompt binds outside-lease validation to the saved head and base'
   assert.doesNotMatch(HAMMER_TEMPLATE, /Keep the lease held and continue/);
 });
 
-test('HAMNOREREVIEW-01 prompt keeps hammer responsibility through publication and merge', () => {
+test('REVIEWCONVERGE-01 prompt documents the independent review handoff', () => {
   assert.match(HAMMER_TEMPLATE, /HAM_COMMIT_PUBLICATION_ONLY=1/);
   assert.match(HAMMER_TEMPLATE, /tree IDs/);
   assert.match(HAMMER_TEMPLATE, /HAM_BASE_HEAD=<<REVIEWED_SHA>>/);
@@ -240,6 +240,54 @@ test('HAMNOREREVIEW-01 prompt keeps hammer responsibility through publication an
   assert.match(HAMMER_TEMPLATE, /`exact-head-review-required` means an independent review owns the new head/);
   assert.doesNotMatch(HAMMER_TEMPLATE, /90 "\$HAM_NODE_BIN"[^\n]*hammer-head-context\.mjs/,
     'the prompt must reuse the range published under lease');
+});
+
+test('a strict BEHIND rebase published by verify-head continues through merge under the lease', t => {
+  const runDir = mkdtempSync(join(tmpdir(), 'hammer-behind-'));
+  t.after(() => rmSync(runDir, { recursive: true, force: true }));
+  const reviewedHead = 'a'.repeat(40);
+  const rebasedHead = 'b'.repeat(40);
+  writeFileSync(join(runDir, 'inputs.sh'), `
+export HAM_NODE_BIN="$HAM_RUN_DIR/node-fixture" HAM_REVIEWED_SHA=${reviewedHead}
+export HAM_REPO=fixture/repo HAM_PR_NUMBER=1 HAM_REVIEWER=claude HAM_RISK_CLASS=low
+git() {
+  [ "$1" = rev-parse ] || return 99
+  printf '%s\\n' "$HAM_REVIEWED_SHA"
+}
+ham_release_merge_lease() { HAM_MERGE_LEASE_HELD=0; }
+`);
+  writeFileSync(join(runDir, 'node-fixture'), `#!/bin/sh
+case "\${1##*/}:\${3:-}" in
+  hammer-helper-step.mjs:close-live-head) printf '{"headRefOid":"%s"}\\n' "$HAM_REVIEWED_SHA" ;;
+  hammer-helper-step.mjs:primary-change-context) printf '{"proven":true}\\n' ;;
+  hammer-controller.mjs:*|hammer-close-plan.mjs:*|hammer-predicate-inputs.mjs:*|hammer-claim-head.mjs:*) ;;
+  ama-check.mjs:*) printf '{"eligible":true}\\n' ;;
+  *) exit 99 ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(runDir, 'hammer-verify-head.sh'), `
+export HAM_MERGE_LEASE_HELD=1 HAM_NEEDS_REVALIDATION=false
+export HAM_PUSHED_FROM_HEAD="$HAM_REVIEWED_SHA" HAM_PUSHED_HEAD=${rebasedHead}
+export POST_REMEDIATION_SHA="$HAM_PUSHED_HEAD"
+HAM_PHASE_OUTCOME=verified
+`);
+  writeFileSync(join(runDir, 'hammer-publish.sh'), `
+[ "$HAM_MERGE_LEASE_HELD" = 1 ] && [ "$POST_REMEDIATION_SHA" = ${rebasedHead} ] || return 99
+HAM_PHASE_OUTCOME=published
+`);
+  writeFileSync(join(runDir, 'hammer-merge.sh'), `
+[ "$HAM_MERGE_LEASE_HELD" = 1 ] && [ "$POST_REMEDIATION_SHA" = ${rebasedHead} ] || return 99
+if [ "\${1:-}" = --wait-ci ]; then HAM_PHASE_OUTCOME=ci-green; return 0; fi
+[ "$HAM_VERDICT_READY_FILE" = "$HAM_VERDICT_FILE" ] || return 99
+HAM_PHASE_OUTCOME=merged
+`);
+  const result = spawnSync('/bin/bash', [join(REPO_ROOT, 'bin/hammer-close-controller.sh'), 'close-plan.json'],
+    { env: { PATH: process.env.PATH, HAM_RUN_DIR: runDir }, encoding: 'utf8', timeout: 10_000 });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const receipt = JSON.parse(readFileSync(join(runDir, 'close-result.json'), 'utf8'));
+  assert.equal(receipt.outcome, 'merged');
+  assert.equal(receipt.postRemediationSha, rebasedHead);
+  assert.equal(receipt.leaseHeld, false);
 });
 
 test('hammer terminal evidence producers and predicate inputs use the private run directory', () => {

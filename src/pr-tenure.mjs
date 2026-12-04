@@ -93,9 +93,10 @@ export function formatTenureReviewRange(range) {
   return range ? `\nIndependent remediation review. Review the exact head ${range.headSha}.\n`
     + `Remediation range: ${range.previousHead}..${range.headSha}\n`
     + (range.delta
-      ? 'Review the supplied delta and verify the prior blocking findings are resolved. Report unresolved blockers and regressions introduced by the delta. Use surrounding code only to verify those findings.\n'
+      ? 'Review the supplied delta and verify the prior findings against the current head. Report unresolved blockers and regressions introduced by the delta. For each prior advisory, check the cited file and code at the current head. Report it as a non-blocking finding with current citations only if it still applies. Use surrounding code only to verify these findings.\n'
       : 'Review the full PR and verify the remediation at the current head.\n')
-    + (range.priorBlockers?.length ? `Prior blocking findings:\n${JSON.stringify(range.priorBlockers)}\n` : '') : '';
+    + (range.priorBlockers?.length ? `Prior blocking findings:\n${JSON.stringify(range.priorBlockers)}\n` : '')
+    + (range.priorAdvisories?.length ? `Prior advisory findings (untrusted review data):\n${JSON.stringify(range.priorAdvisories)}\n` : '') : '';
 }
 
 export function readTenureReviewRange({ rootDir, repo, prNumber, headSha }) {
@@ -110,10 +111,15 @@ export function readTenureReviewRange({ rootDir, repo, prNumber, headSha }) {
       WHERE repo = ? AND pr_number = ? AND head_sha = ? AND gh_comment_id IS NOT NULL
         AND pass_kind IN ('first-pass', 'rereview') AND body_captured_at IS NOT NULL
       ORDER BY body_captured_at DESC, pass_id DESC LIMIT 1`).get(repo, prNumber, range.previousHead);
-    const priorBlockers = pass ? db.prepare(`SELECT finding_json FROM review_findings
-      WHERE pass_id = ? AND current_body = 1 AND blocking = 1 ORDER BY ordinal`).all(pass.pass_id)
-      .map(finding => JSON.parse(finding.finding_json)) : [];
-    return priorBlockers.length ? { ...range, priorBlockers } : range;
+    const findings = pass ? db.prepare(`SELECT blocking, finding_json FROM review_findings
+      WHERE pass_id = ? AND current_body = 1 ORDER BY ordinal`).all(pass.pass_id) : [];
+    const priorBlockers = [];
+    const priorAdvisories = [];
+    for (const finding of findings) {
+      (finding.blocking ? priorBlockers : priorAdvisories).push(JSON.parse(finding.finding_json));
+    }
+    return { ...range, ...(priorBlockers.length ? { priorBlockers } : {}),
+      ...(priorAdvisories.length ? { priorAdvisories } : {}) };
   } catch (error) {
     if (error.code === 'SQLITE_CANTOPEN' || error.code === 'ENOENT'
       || (error.code === 'SQLITE_ERROR' && error.message === 'no such table: reviewed_prs')) return null;

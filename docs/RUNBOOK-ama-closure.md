@@ -7913,11 +7913,11 @@ predicates. Its primary-line edits require HAMINTENT-03 per-finding
 `Reversal-Authorized-By` trailers or restoration of reverted lines. See the
 [watchdog data model](data-model/orphan-watchdog.md) for migration and evidence.
 
-HAMNOREREVIEW-01 retires LEASEDEFER-01's independent exact-head recovery rule.
-A live hammer can widen a missing starting-base proof to the last reviewed SHA
-and validate that whole range. After exit, HAMATTEST-02's authenticated pushed
-or validated App edges carry that verdict forward; commit identity alone does
-not. An explicit shared `rereview-exact-head` decision instead requests review
+REVIEWCONVERGE-01 sends patch-changing publications to independent exact-head
+review. A live hammer can widen a missing starting-base proof to the last
+reviewed SHA and validate that whole range. HAMATTEST-02's authenticated pushed
+or validated App edges establish custody for recovery. An explicit shared
+`rereview-exact-head` decision requests review
 once per head when ownership is certainly absent, including when a closer-looking
 tip or earlier ceiling would otherwise suppress it. This immediate request also
 starts the PR and head idle clocks. If no owner takes over before the idle bound,
@@ -9824,18 +9824,15 @@ retryable `audit-comment-unavailable` abort before releasing ownership. Recovery
 retains the existing pending edge; head changes still request exact-head review
 without that retryable delivery classification.
 
-The prompt runs `bin/hammer-review-handoff.mjs` as `HAM_HQ_OWNER`, using
-`sudo -A -H -u` when the worker differs, so lease and review state retain
-canonical daemon ownership. The helper requests the existing bounded exact-head
-review CAS before recording the closer lease as `handed-to-review`. A thrown
-request leaves the lease dispatched and eligible for ordinary failure settlement
-and capped hammer retry; it never claims a completed transfer. The request is a
-local SQLite CAS, not a GitHub network mutation. This is a completed
-handoff, not `failed-without-merge`. The handed lease does not block reviewers
-or daemon closure. A clean review merges through the daemon; any findings,
-including Comment only findings, admit another hammer through the existing
-retry and lifetime caps. Reclaiming the handed lease for that hammer is locked
-and still uses atomic single-claim acquisition.
+The close controller releases the merge lease before invoking
+`bin/hammer-review-handoff.mjs`. The helper checks the open PR head and its
+launch-bound closer lease, then records `handed-to-review` as the exact-head
+admission marker for the bounded local review request. It reports a completed
+transfer only when the request queues review or the row already shows pending,
+live or delivered review on that head. `review-handoff-unconfirmed` retains the
+published head for reconciliation. The settled review follows the existing
+daemon or hammer gates and the domain's advisory-remediation policy. Reclaiming
+the handed lease for another hammer uses atomic single-claim acquisition.
 
 
 CLOSERLEASEDEAD-01: startup/periodic sweeps and closure routing terminalize a
@@ -10217,23 +10214,23 @@ repeating reads. There is no second final-round timeout admission policy.
 Background dispatch retains the per-PR queue, original decision and deadline,
 then revalidates the live head and shared generation before launch.
 
-HAMNOREREVIEW-01 keeps closure with the hammer. Publication first tries the
+REVIEWCONVERGE-01 keeps closure with the hammer through verified equivalent
+rebases and transfers patch-changing publications to an independent exact-head
+review after releasing the merge lease. Publication first tries the
 captured starting-base proof; if it cannot prove that base, the hammer assumes
 responsibility from the last reviewed SHA, sets `HAM_BASE_HEAD` to that SHA and
 publishes that full range before the merge predicate. It reuses the published
 range rather than running a second probe that could discard responsibility.
 If the fallback reviewed SHA is invalid or unavailable, publication returns 20
 with a no-merge note and a `reviewed-head-unavailable` retryable lease-abort reason.
-Head changes, failed validation and unreadable pending attestations release for
-another hammer pass. They never request a review. Lease/CAS, required checks,
+Foreign head changes, failed validation and unreadable pending attestations
+retain the ordinary closure recovery path. Lease/CAS, required checks,
 HAMINTENT and head-bound authenticated evidence remain mandatory.
 
-The former LEASEDEFER-01 recovery leaf no longer requests reviews. Legacy
-review-required stops release for hammer retry without waiting for a review;
-real safety refusals remain held. Automated and ownerless recovery also select
-hammer for current-head closer evidence. Already-rendered prompts invoking the
-old handoff helper receive a terminal no-merge lease outcome for capped retry.
-Historical handed-to-review records remain supported during rolling deployment.
+Legacy review-required stops without a confirmed exact-head review request
+release for capped hammer retry. Real safety refusals remain held. For a new
+handoff the watcher recognizes a confirmed pending or delivered exact-head
+review. A refused request stays eligible for ordinary closure recovery.
 
 Terminal launch evidence takes precedence over stale active worker status.
 An open same-head PR without a terminal closing decision retries through the

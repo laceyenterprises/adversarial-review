@@ -531,12 +531,13 @@ export async function tryRetriggerReviewFromLabel({
   rereviewImpl = requestReviewRereview,
   labelEvent = null,
   labelControlReason = null,
-  reviewInFlight = false,
+  inFlightRevisionRef = null,
   revisionRef = null,
   env = process.env,
   logger = console,
 }) {
-  if (reviewInFlight && /\[bot\]$/i.test(labelEvent?.actor || labelActor)) {
+  const isBot = /\[bot\]$/i.test(labelEvent?.actor || labelActor);
+  if (isBot && revisionRef && inFlightRevisionRef === revisionRef) {
     await removeLabelFromPR({ repo, prNumber, execFileImpl });
     return { outcome: 'review-in-flight', labelRemoved: true };
   }
@@ -650,6 +651,10 @@ export async function tryRetriggerReviewFromLabel({
       outcome: 'rereview-call-failed',
       detail: `requestReviewRereview threw: ${err?.message || err}`,
     };
+  }
+
+  if (isBot && rereviewResult?.reason === 'review-in-flight') {
+    return { outcome: 'review-in-flight', labelRemoved: false, rereviewResult };
   }
 
   const consumedAt = now();

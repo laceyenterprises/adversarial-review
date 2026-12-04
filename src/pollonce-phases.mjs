@@ -1552,8 +1552,7 @@ async function runReviewSubjectPhases(entry, ctx) {
             prNumber,
             labelActor: labelEvent?.actor || 'unknown',
             labelEvent,
-            reviewInFlight: existing?.review_status === 'reviewing'
-              && existing.revision_ref === subject.ref.revisionRef,
+            inFlightRevisionRef: existing?.review_status === 'reviewing' ? existing.revision_ref : null,
             labelControlReason: labelControl?.reason,
             revisionRef: subject.ref.revisionRef,
             execFileImpl: execFileAsync,

@@ -3028,7 +3028,9 @@ merge lease. A verified equivalent replay retains hammer closure and repeats
 validation and the merge predicate for the produced head. For the default code
 PR domain, the reviewer uses the post-fix delta
 when it can materialize both recorded heads and verify a common merge base.
-It uses the full PR diff when that proof or delta is unavailable. An
+It uses the full PR diff when that proof or delta is unavailable. A delta
+review rechecks the preceding review's advisories at the new head so only the
+final delivered review supplies batch candidates. An
 unprovable starting remediation base widens the attested publication range to
 the original reviewed SHA. A publication attestation records custody of the
 new head. The subsequent closure attempt still needs an exact-head settled

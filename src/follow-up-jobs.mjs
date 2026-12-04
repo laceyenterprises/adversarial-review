@@ -2899,7 +2899,7 @@ function prRoundStamp(prRound, job, jobRound) {
   };
 }
 
-// A posted review that queued a follow-up is one review pass on the PR round
+// A posted review considered for follow-up is one review pass on the PR round
 // ledger (visibility only; review passes do not spend the remediation budget).
 // Closure hand-off jobs re-use an earlier review, so they are not a new pass.
 function recordReviewPassRound(rootDir, job) {

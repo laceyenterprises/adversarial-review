@@ -36,10 +36,10 @@ failure, and daemon retry of an alert queued without routing.
 
 The offline fixtures verify that a settled advisory-only code PR skips
 remediation and that the daemon captures findings before exact-head merge.
-The findings batch selects earlier reviewed heads after the source merges.
-The delta fixture compares two commit trees after rebase and binds the
-review request to the published head. The security domain explicitly requires
-advisory remediation. Existing handoff smoke continues to exercise closure,
+The findings batch selects advisories from the final delivered review after
+the source merges. The delta fixture binds the request to the published head
+and uses the full PR diff when the merge base moved. The security domain
+explicitly requires advisory remediation. Existing handoff smoke exercises closure,
 publication barriers, review claims and terminal recovery.
 
 Offline advisory CI recovery fixtures exercise a native fixture repair directly
@@ -336,6 +336,12 @@ review. It reports review custody only when the request succeeds or an open
 exact-head review row already owns it. Equivalent replay and ambiguous custody
 retain their ordinary closure checks. Existing states and transition edges
 remain in the same graph.
+
+The controller fixtures exercise a patch-changing publication yielding the
+lease to exact-head review and an equivalent replay continuing through the
+CI wait and merge. The delta-review fixture checks that earlier advisories
+are supplied for revalidation at the new head. The backlog fixture enrolls
+only the latest delivered review's advisories.
 
 Merge-ready exact heads with durable identity absence retain page ownership
 under `daemon-identity-absent-parked` and record one stable park observation per

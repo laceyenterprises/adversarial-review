@@ -3,13 +3,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fetchPostFixReviewDiff, fetchReviewerDiffInput } from '../src/reviewer-repo-checkout.mjs';
+import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
+import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadConfig } from '../src/config-loader.mjs';
 import { loadRoleConfig } from '../src/role-config.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readPrTenure, tenureReviewReason, tenureReviewRange, tenureReviewerAllowed,
-  tenureHeadNeedsReview, postFixReviewReason, queueTenureReview, readTenureReviewRange } from '../src/pr-tenure.mjs';
+  tenureHeadNeedsReview, postFixReviewReason, queueTenureReview, readTenureReviewRange,
+  formatTenureReviewRange } from '../src/pr-tenure.mjs';
 import { openReviewStateDb, ensureReviewStateSchema, requestReviewRereview } from '../src/review-state.mjs';
 import { dispatchRemediationViaHq } from '../src/follow-up-remediation.mjs';
 import { getHeadCloserCommitSuppression } from '../src/head-closer-commit-suppression.mjs';
@@ -372,6 +375,28 @@ test('ordinary remediation publishes one delta review on the new head', t => {
   assert.equal(review.reason, postFixReviewReason(previousHead, headSha));
   assert.deepEqual(tenureReviewRange(review.reason, headSha), { previousHead, headSha, delta: true });
   assert.equal(tenureReviewRange(review.reason, otherHead), null);
+});
+
+test('a delta reviewer rechecks prior advisories at the published head', t => {
+  const rootDir = root(t);
+  const previousHead = 'a'.repeat(40), headSha = 'b'.repeat(40);
+  const db = openReviewStateDb(rootDir);
+  const key = { repo, prNumber: 7, attemptNumber: 1, passKind: 'first-pass' };
+  try {
+    ensureReviewStateSchema(db);
+    db.prepare(`INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, review_status, revision_ref, rereview_reason)
+      VALUES (?, 7, ?, 'claude', 'pending', ?, ?)`).run(repo, at, headSha, postFixReviewReason(previousHead, headSha));
+    const pass = beginReviewerPass(rootDir, { ...key, headSha: previousHead, reviewerClass: 'claude' });
+    updateReviewerPassBodyCapture(rootDir, { ...key, verdict: 'comment-only', bodyMd:
+      '## Blocking issues\n- None.\n## Non-blocking issues\n- **Missing explanation**\n  - **File:** `src/result.mjs`\n  - **Lines:** 2\n  - **Problem:** The return value needs a description.\n## Verdict\nComment only' });
+    db.prepare('UPDATE reviewer_passes SET gh_comment_id=? WHERE pass_id=?').run('7', pass.pass_id);
+  } finally {
+    db.close();
+  }
+  const range = readTenureReviewRange({ rootDir, repo, prNumber: 7, headSha });
+  assert.equal(range.priorAdvisories[0].file, '`src/result.mjs`');
+  assert.match(formatTenureReviewRange(range), /check the cited file and code at the current head/);
+  assert.match(formatTenureReviewRange(range), /only if it still applies/);
 });
 
 test('post-fix review rejects a moved merge base and accepts an unchanged base', async t => {

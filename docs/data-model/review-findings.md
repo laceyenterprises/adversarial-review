@@ -745,9 +745,11 @@ of age or provenance.
 Unassigned notes waiting for a source merge use `_simplicity` until assignment;
 assigned notes retain the owning batch's area. Missing schema/store reports
 `available: false`, never a healthy empty backlog. No new alert transport or per-item provider read is added.
-The latest delivered review on each reviewed head supplies batch candidates.
-A delta review on a newer head preserves advisories from earlier heads.
-Ready captures superseded by another review on the same head are retained as
+The latest delivered review for the PR supplies batch candidates. A delta
+review receives the preceding review's advisories and verifies each cited file
+and region at the new head before carrying forward an advisory with current
+citations. Earlier review findings remain available as evidence.
+Ready captures superseded by a later review are retained as
 dropped with reason `stale-code-changed: Final posted review superseded this finding`.
 Live late posting receipts also enroll findings for already-observed merges.
 First automatic batch claims require a valid source `merged_at` within

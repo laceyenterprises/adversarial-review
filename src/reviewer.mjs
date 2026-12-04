@@ -1280,7 +1280,6 @@ function queueFollowUpForPostedReview({
     singleReview,
     skipSettledAdvisories: true,
   });
-  if (settledClean) return { queued: false, reason: 'settled-advisory-review' };
   let handoffWake = { attempted: false };
   try {
     const handoffConfig = resolveHandoffConfigImpl();
@@ -1301,6 +1300,7 @@ function queueFollowUpForPostedReview({
       error: err?.message || String(err),
     };
   }
+  if (settledClean) return { queued: false, reason: 'settled-advisory-review', handoffWake };
   return { queued: !duplicateOf, jobPath, verdictMode: normalizedVerdictMode, handoffWake, ...(duplicateOf ? { reason: 'duplicate-review-follow-up', duplicateOf } : {}) };
 }
 

@@ -1,6 +1,7 @@
 // Closeout adapts observations to the shared policy. It never launches an agent
 // or grants merge permission; the successor revalidates its own execution gates.
 import { readAmaCloserLease } from './ama/closer-lease.mjs';
+import { readMergeAuthorityDomain } from './ama/effective-policy.mjs';
 import { amaCloserDispatchFilePath } from './ama/dispatch-record-read.mjs';
 import { readFileSync } from 'node:fs';
 import { deriveNextActionSnapshot, nextAction } from './pr-next-action.mjs';
@@ -73,8 +74,12 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
   const finalFixAll = handoff?.reason === 'final-fix-all';
   const postFixRange = workerPublishedHead && (job.remediationWorker?.originTenureId
     || (job.finalRound !== 'comment-only' && !finalFixAll)) ? postFixReviewReason(sourceHead, head) : null;
+  // Older jobs could carry the default domain even for a recorded security PR.
+  const domainId = postFixRange && (!job.domainId || job.domainId === 'code-pr')
+    ? readMergeAuthorityDomain({ rootDir, repo: job.repo, prNumber: job.prNumber }) ?? job.domainId
+    : job.domainId;
   const requiresFullReview = (handoff?.review === 'full' && !finalFixAll)
-    || (job.domainId === 'code-pr-security' && Boolean(postFixRange));
+    || (domainId === 'code-pr-security' && Boolean(postFixRange));
   const reviewRange = requiresFullReview ? null : postFixRange;
   let leases = snapshot?.observations?.leases;
   if (!leases) {

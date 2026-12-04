@@ -8,6 +8,7 @@ import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
 import Database from 'better-sqlite3';
 import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import { activeRemediationStopDecision } from '../src/follow-up-lifecycle.mjs';
+import { summarizePrRoundLedger } from '../src/pr-round-ledger.mjs';
 
 test('LABELSTOPOWNER-01: repeating a terminal stop preserves its own queue record and spent budget', t => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'terminal-same-path-'));
@@ -458,6 +459,8 @@ test('advisory-only review skips the remediation queue', (t) => {
   });
   assert.deepEqual(commentOnly, { settledClean: true });
   assert.equal(existsSync(getFollowUpJobDir(rootDir, 'pending')), false);
+  const { repo, prNumber } = makeJobInput(rootDir);
+  assert.equal(summarizePrRoundLedger(rootDir, { repo, prNumber }).reviewPasses, 1);
   const contradictory = buildFollowUpJob({
     ...makeJobInput(rootDir),
     reviewBody: '## Blocking issues\n- None.\n## Non-blocking issues\n- Fix documentation.\n## Verdict\nRequest changes',

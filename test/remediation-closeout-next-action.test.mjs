@@ -16,6 +16,7 @@ import { deliveryLockPath } from '../src/adapters/comms/github-pr-comments/comme
 import { amaCloserDispatchFilePath } from '../src/ama/dispatch-record-read.mjs';
 import { guardRereviewCiBeforeReviewer } from '../src/reviewer-ci-admission.mjs';
 import { requeueFollowUpJobForNextRound } from '../src/follow-up-jobs.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 
 const OLD = 'a'.repeat(40), HEAD = 'b'.repeat(40), OTHER = 'c'.repeat(40);
 const AT = '2026-01-01T00:00:00.000Z';
@@ -83,6 +84,21 @@ test('a security-domain publication queues full review after the last worker rou
   const shared = f.decide({ job: { ...f.job, domainId: 'code-pr-security' } });
   const review = closeoutRereview(shared);
   assert.equal(review.nextAction.action, 'review');
+  assert.equal(review.requested, true);
+  assert.equal(review.reason, null);
+});
+
+test('a legacy default-domain job reads the security domain from the review row', t => {
+  const f = fixture(t);
+  const db = openReviewStateDb(f.rootDir);
+  try {
+    ensureReviewStateSchema(db);
+    db.prepare(`INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, domain_id)
+      VALUES (?, ?, ?, 'codex', 'code-pr-security')`).run(f.job.repo, f.job.prNumber, AT);
+  } finally {
+    db.close();
+  }
+  const review = closeoutRereview(f.decide({ job: { ...f.job, domainId: 'code-pr' } }));
   assert.equal(review.requested, true);
   assert.equal(review.reason, null);
 });

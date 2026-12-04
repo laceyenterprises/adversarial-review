@@ -17,6 +17,7 @@ import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
 
 import {
   __testables__,
+  amaClosureNeedsTerminalRemediation,
   maybeDispatchAmaCloser,
   amaCloserDispatchFilePath,
   readAmaCloserDispatchRecord,
@@ -68,6 +69,21 @@ import {
 
 const CURRENT_USER = userInfo().username || process.env.USER || process.env.LOGNAME || 'unknown';
 const HEAD = 'a'.repeat(40);
+
+test('security advisory counts and final-hammer waivers require the remediation prompt without an intent', () => {
+  const securityPolicy = { strictMode: true, strictNonBlockingRemediation: true };
+  const forAdvisory = { trace: { verdict: {
+    blockingFindings: { known: true, count: 0 },
+    nonBlockingFindings: { known: true, count: 1 },
+  } } };
+  assert.equal(amaClosureNeedsTerminalRemediation(forAdvisory, securityPolicy), true);
+  assert.equal(amaClosureNeedsTerminalRemediation(forAdvisory, { strictMode: true }), false);
+  for (const reason of ['non-blocking-findings-present', 'non-blocking-findings-unknown']) {
+    const exhausted = { trace: { finalHammer: { active: true, waived: [reason] } } };
+    assert.equal(amaClosureNeedsTerminalRemediation(exhausted, securityPolicy), true);
+    assert.equal(amaClosureNeedsTerminalRemediation(exhausted, { strictMode: true }), false);
+  }
+});
 
 function seedLiveRemediator(rootDir) {
   const dir = join(rootDir, 'data', 'follow-up-jobs', 'in-progress');

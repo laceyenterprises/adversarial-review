@@ -32,10 +32,10 @@ async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead
   let prior;
   try { prior = getReviewRow(db, identity); } finally { db.close(); }
   const previousHead = prior?.reviewer_head_sha || reviewedHead;
-  const alreadyPosted = prior?.review_status === 'posted' && previousHead === headSha;
+  const alreadyPosted = prior?.pr_state === 'open' && prior.review_status === 'posted' && prior.reviewer_head_sha === headSha;
   const request = alreadyPosted ? null : await requestBoundedOrphanReview({ rootDir, ...identity, reviewStateRow: prior,
     requestRereviewImpl: requestReviewRereview,
-    postFixReason: prior?.domain_id === 'code-pr-security' ? null : postFixReviewReason(previousHead, headSha),
+    postFixReason: prior && (prior.domain_id ?? 'code-pr') === 'code-pr' ? postFixReviewReason(previousHead, headSha) : null,
     decisionReasons: ['hammer-head-published'] });
   if (!request?.triggered) {
     const stateDb = openReviewStateDb(rootDir);
@@ -44,7 +44,9 @@ async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead
     const pending = row?.revision_ref === headSha
       && ['pending', 'pending-upstream', 'ci-blocked', 'reviewing'].includes(row.review_status);
     const posted = row?.reviewer_head_sha === headSha && row.review_status === 'posted';
-    if (!pending && !posted) throw new Error(`Exact-head review request refused: ${request?.reason || 'unconfirmed'}`);
+    if (row?.pr_state !== 'open' || (!pending && !posted)) {
+      throw new Error(`Exact-head review request refused: ${request?.reason || 'unconfirmed'}`);
+    }
   }
   appendAmaAuditAttempt({ ...identity, hqRoot: process.env.HAM_HQ_ROOT || process.env.HQ_ROOT,
     attempt: { outcome: 'superseded', reason: 'exact-head-review-required', launchRequestId: lrq },

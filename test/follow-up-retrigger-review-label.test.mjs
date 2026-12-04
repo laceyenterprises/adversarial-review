@@ -48,8 +48,10 @@ function makeStubExec({ recordedCalls = [], errors = {} } = {}) {
 
 test('a merge-agent retrigger during a live review only removes its label', async () => {
   const calls = [];
+  const revisionRef = 'a'.repeat(40);
   const result = await tryRetriggerReviewFromLabel({
-    repo: 'fixture/project', prNumber: 1, labelActor: 'lacey-merge-agent[bot]', reviewInFlight: true,
+    repo: 'fixture/project', prNumber: 1, labelActor: 'lacey-merge-agent[bot]',
+    revisionRef, inFlightRevisionRef: revisionRef,
     execFileImpl: makeStubExec({ recordedCalls: calls }),
     rereviewImpl: () => assert.fail('a live review owns the current head'),
     appendAuditRow: () => assert.fail('a redundant label request has no review mutation'),
@@ -87,6 +89,35 @@ function defaultArgs(rootDir, overrides = {}) {
     ...overrides,
   };
 }
+
+test('a bot retrigger for a new head retains its label while an older review owns the row', async () => {
+  const root = makeTempRoot();
+  const calls = [];
+  const audit = stubAuditAppender();
+  const input = defaultArgs(root, {
+    labelEvent: { id: 'EVT_test_bot', actor: 'merge-agent[bot]' },
+    inFlightRevisionRef: 'b'.repeat(40),
+    execFileImpl: makeStubExec({ recordedCalls: calls }),
+    ...audit,
+  });
+  const deferred = await tryRetriggerReviewFromLabel({
+    ...input,
+    rereviewImpl: ({ targetRevisionRef }) => {
+      assert.equal(targetRevisionRef, input.revisionRef);
+      return { triggered: false, reason: 'review-in-flight' };
+    },
+  });
+  assert.equal(deferred.labelRemoved, false);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(audit.rows, []);
+  const retried = await tryRetriggerReviewFromLabel({
+    ...input,
+    inFlightRevisionRef: null,
+    rereviewImpl: () => ({ triggered: true }),
+  });
+  assert.equal(retried.outcome, 'review-retriggered');
+  assert.equal(retried.labelRemoved, true);
+});
 
 test('label-event-missing when no labelEvent passed', async () => {
   const root = makeTempRoot();

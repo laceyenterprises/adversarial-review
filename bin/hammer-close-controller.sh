@@ -243,7 +243,7 @@ if [ "$ham_close_local_head" != "$ham_close_live_head" ] \
   if [ "$ham_close_rebase_state" = validate ]; then
     ham_close_validation_exit=0
     # HAM_BASE_HEAD names the source range. Compare against the base pinned by the repair.
-    HAM_VALIDATION_TARGET_BASE= ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" \
+    HAM_VALIDATION_TARGET_BASE='' ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" \
       || ham_close_validation_exit=$?
     [ "$(git rev-parse HEAD)" = "$ham_close_local_head" ] || ham_close_finish 20 head-changed
     ham_close_rebase_state=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-validate.mjs" --check-rebase-publication) \
@@ -311,7 +311,9 @@ ham_close_review_publication() {
   [ -n "$head" ] && [ "$head" != "$HAM_REVIEWED_SHA" ] || return 0
   HAM_CLOSE_STAGE=review-handoff
   export POST_REMEDIATION_SHA="$head"
-  if declare -F ham_release_merge_lease >/dev/null; then ham_release_merge_lease; fi
+  if [ "${HAM_MERGE_LEASE_HELD:-0}" -eq 1 ]; then
+    ham_release_merge_lease || ham_close_finish 75 review-handoff-unconfirmed
+  fi
   "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-review-handoff.mjs" \
     "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$head" --exact-head "$HAM_REVIEWED_SHA" \
     || ham_close_finish 75 review-handoff-unconfirmed

@@ -266,6 +266,7 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   'published-head-sync-failed': 'closer',
   'source-publication-refused': 'closer',
   'public-identity-refused': 'world',
+  'public-identity-unavailable': 'infrastructure',
   'pushed-attestation-unavailable': 'closer',
   'rebase-snapshot-write-failed': 'closer',
   'rebased-head-sync-failed': 'closer',

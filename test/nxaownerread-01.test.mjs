@@ -66,10 +66,15 @@ test('NXAOWNERREAD-01: live owner and unrelated gate changes still invalidate se
   assert.equal(hammerDispatchMismatch(prior, live, identity).reason, 'closure-decision-mismatch');
   const unknown = { state: 'unknown', value: null };
   const changed = pair(deriveNextActionSnapshot({ base: prior.snapshot, observations: {
-    launches: unknown, leases: unknown, progress: { primaryChange: { ok: false, headSha, reason: 'primary-change-unknown' } },
+    launches: unknown, leases: unknown,
   } }));
   assert.equal(changed.decision.reason, 'ownership-unreadable');
-  assert.equal(hammerDispatchMismatch(prior, changed, identity).reason, 'closure-decision-mismatch');
+  assert.equal(hammerDispatchMismatch(prior, changed, identity).reason, 'ownership-read-deferred');
+  const draft = pair(deriveNextActionSnapshot({ base: prior.snapshot, observations: {
+    launches: unknown, leases: unknown, pr: { headSha, state: 'OPEN', isDraft: true },
+  } }));
+  assert.equal(draft.decision.reason, 'draft');
+  assert.equal(hammerDispatchMismatch(prior, draft, identity).reason, 'closure-decision-mismatch');
   const newLease = pair(deriveNextActionSnapshot({ base: prior.snapshot, observations: {
     launches: unknown, leases: { closer: { status: 'dispatched', headSha, lrqId: 'new-launch' } },
   } }));

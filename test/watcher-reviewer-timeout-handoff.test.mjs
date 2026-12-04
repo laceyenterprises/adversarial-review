@@ -910,15 +910,16 @@ for (const scenario of ['escalate', 'paused', 'ham']) {
       if (scenario === 'ham') {
         assert.equal(summary.closerCalls.length, 0, output);
         assert.match(output, /waiting: handed-to-review route=review-cycle-cap/);
-        return;
+      } else {
+        assert.equal(summary.closerCalls.length, scenario === 'escalate' ? 1 : 2, output);
+        for (const call of summary.closerCalls) assert.deepEqual(call, {
+          reviewCycleCapReached: true,
+          reviewCycleExhausted: true,
+          reviewCycleCap: 5,
+          historyHeads: ['cap-head-1', 'cap-head-2', 'cap-head-3', 'cap-head-4', 'cap-head-5'],
+        });
+        assert.match(output, /^launched lrq=\S+ route=review-cycle-cap .*passes_without_launch=0$/m);
       }
-      assert.equal(summary.closerCalls.length, scenario === 'escalate' ? 1 : 2, output);
-      for (const call of summary.closerCalls) assert.deepEqual(call, {
-        reviewCycleCapReached: true,
-        reviewCycleExhausted: true,
-        reviewCycleCap: 5,
-        historyHeads: ['cap-head-1', 'cap-head-2', 'cap-head-3', 'cap-head-4', 'cap-head-5'],
-      });
       if (scenario === 'escalate') {
         assert.equal(summary.capComments.length, 1);
         assert.match(summary.capComments[0], /routed to the hammer for final adjudication/);
@@ -927,7 +928,6 @@ for (const scenario of ['escalate', 'paused', 'ham']) {
       } else {
         assert.equal(summary.capComments.length, 0, 'the cap comment is posted once per PR');
       }
-      assert.match(output, /^launched lrq=\S+ route=review-cycle-cap .*passes_without_launch=0$/m);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

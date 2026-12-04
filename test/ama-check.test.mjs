@@ -644,6 +644,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     assert.equal(abbreviatedClaim.status, 0, abbreviatedClaim.stderr);
     const abbreviatedVerdict = JSON.parse(abbreviatedClaim.stdout);
     assert.ok(abbreviatedVerdict.reasons.includes('stale-review-head'), JSON.stringify(abbreviatedVerdict.reasons));
+    assert.equal(abbreviatedVerdict.trace.hamTerminalRemediation.ok, true);
 
     const dedicatedHammerUserToken = runAmaCheck(tmp, {
       branchProtectionRequired: true,
@@ -665,6 +666,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     const dedicatedHammerUserTokenVerdict = JSON.parse(dedicatedHammerUserToken.stdout);
     assert.ok(dedicatedHammerUserTokenVerdict.reasons.includes('stale-review-head'),
       JSON.stringify(dedicatedHammerUserTokenVerdict.reasons));
+    assert.equal(dedicatedHammerUserTokenVerdict.trace.hamTerminalRemediation.ok, true);
 
     const laterNonHam = runAmaCheck(tmp, {
       branchProtectionRequired: true,

@@ -418,7 +418,6 @@ test('validated HAM terminal remediation still requires a current review', () =>
   assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.headMatch.ok, false);
   assert.equal(result.trace.headMatch.hamTerminalRemediation, true);
-  assert.ok(result.reasons.includes('stale-review-head'));
 });
 
 test('validated HAM terminal remediation requires independent review with rounds remaining', () => {
@@ -2168,7 +2167,6 @@ test('ham terminal remediation: exhausted HAM-authored head records validation a
   assert.equal(result.trace.hamTerminalRemediation.auditComment.author, 'hammer-worker');
   assert.deepEqual(result.trace.hamTerminalRemediation.verifiedCommit.changedFiles, ['src/auth.js']);
   assert.equal(result.trace.headMatch.hamTerminalRemediation, true);
-  assert.ok(result.reasons.includes('stale-review-head'));
   assert.deepEqual(
     result.trace.hamTerminalRemediation.waived.sort(),
     ['blocking-findings-present', 'verdict-not-settled-success'].sort(),
@@ -2176,11 +2174,7 @@ test('ham terminal remediation: exhausted HAM-authored head records validation a
 });
 
 test('ham terminal remediation: pre-exhaustion validation records resolved blockers and requests review of the new head', () => {
-  // Behavior change from the prior "stays on remediation loop" rule: a VALIDATED
-  // `.ok` HAM terminal remediation is terminal merge authority for the blocking and
-  // verdict gates on its own — it does not have to wait for the review cycle to be
-  // exhausted, and no fresh settled-success verdict is required. (Non-blocking
-  // identity coverage and structural gates are unaffected and covered elsewhere.)
+  // Historical HAM evidence records the repair, and the pushed head still needs review.
   const { reviewState, prMetadata, cfg } = eligibleFixture({
     reviewState: {
       verdict: 'request-changes',
@@ -2276,7 +2270,6 @@ test('ham terminal remediation: safety-core pass warns about bookkeeping drift a
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /self-certified on safety-core/);
   assert.match(warnings[0], /ticket,auditComment,docCurrency,closedBy,remediatedFindings/);
-  assert.ok(result.reasons.includes('stale-review-head'));
   assert.ok(!result.reasons.includes('blocking-findings-present'));
 });
 
@@ -2318,7 +2311,6 @@ test('ham terminal remediation: COMMENTED review with bookkeeping drift leaves e
   assert.equal(result.trace.hamTerminalRemediation.marker, 'ham_terminal_remediation_validated');
   assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
   assert.ok(result.trace.hamTerminalRemediation.advisoryShortfall.length > 0);
-  assert.ok(result.reasons.includes('stale-review-head'));
 });
 
 for (const auditAuthor of ['hammer-worker', 'the-hammer-lacey[bot]']) {
@@ -2374,7 +2366,6 @@ for (const auditAuthor of ['hammer-worker', 'the-hammer-lacey[bot]']) {
     assert.equal(result.trace.hamTerminalRemediation.actualParent, rebasedParent);
     assert.equal(result.trace.hamTerminalRemediation.reviewedHeadTrailer, reviewedHead);
     assert.equal(result.trace.headMatch.hamTerminalRemediation, true);
-    assert.ok(result.reasons.includes('stale-review-head'));
     assert.ok(result.trace.hamTerminalRemediation.waived.includes('verdict-not-settled-success'));
   });
 }
@@ -2571,10 +2562,6 @@ test('ham terminal remediation: non-blocking waiver REFUSED when known count exc
   assert.ok(!result.trace.hamTerminalRemediation.waived.includes('non-blocking-findings-present'));
 });
 
-// Coverage MET: when the HAM's addressed non-blocking findings cover EVERY
-// current standing non-blocking finding by identity, the non-blocking waiver
-// holds even though strict `.ok` finding-count provenance fails (the HAM's
-// declared count never matches an ever-churning fresh review).
 test('ham terminal remediation: an exact-head non-blocking finding survives earlier HAM coverage', () => {
   const findings = [
     { title: 'README note is stale', blocking: false, file: 'README.md', addressed: true },
@@ -2671,8 +2658,6 @@ test('ham terminal remediation: non-blocking waiver REFUSED when current non-blo
   assert.ok(result.reasons.includes('non-blocking-findings-present'));
 });
 
-// Trivial coverage: zero current non-blocking findings + activeAuthorized HAM
-// → still eligible (coverage trivially satisfied, no waiver even needed).
 test('ham terminal remediation: a current blocking finding cannot be waived by HAM evidence', () => {
   const auditBody = 'HAM audit: addressed Auth path not threaded in src/auth.js. Doc-currency: updated src/auth.js for changed files src/auth.js.';
   const { reviewState, prMetadata, cfg } = eligibleFixture({
@@ -3485,7 +3470,6 @@ for (const auditAuthor of ['the-hammer-lacey[bot]']) {
     assert.equal(result.trace.hamTerminalRemediation.actualParent, rebasedParent);
     assert.equal(result.trace.hamTerminalRemediation.reviewedHeadTrailer, reviewedHead);
     assert.equal(result.trace.headMatch.hamTerminalRemediation, true);
-    assert.ok(result.reasons.includes('stale-review-head'));
     assert.ok(result.trace.hamTerminalRemediation.waived.includes('verdict-not-settled-success'));
   });
 }

@@ -180,6 +180,7 @@
   "publish-head-read-failed": "infrastructure",
   "publish-identity-read-failed": "infrastructure",
   "public-identity-refused": "world",
+  "public-identity-unavailable": "infrastructure",
   "published-head-probe-directory-failed": "closer",
   "published-head-probe-failed": "infrastructure",
   "published-head-probe-invalid": "infrastructure",

@@ -4026,7 +4026,7 @@ test('audited zero-finding no-CI close skips hammer and operator escalation', as
         repo: 'acme/repo', prNumber: 7, base: 'main', validatedHead: head,
         prTitle: '[codex] fixture no-CI remediation',
         verdict: 'settled-success', reviewState: {
-          blockingFindingCount: 0, blockingFindingState: 'known',
+          headSha: head, blockingFindingCount: 0, blockingFindingState: 'known',
           nonBlockingFindingCount: 0, nonBlockingFindingState: 'known',
         },
         noCiRepositories: ['acme/repo'], branchProtectionRequired: true,
@@ -4286,7 +4286,7 @@ for (const strictMode of [true, false]) {
     const result = await runDaemonCleanMergeAttempt({ ...args,
       cfg: { ...args.cfg, strictMode, strictNonBlockingRemediation: false },
       docsFastPath: { headSha: head, baseBranch: 'main', baseSha: 'base' },
-      reviewState: { ...args.reviewState, headSha: 'old-reviewed-head', nonBlockingFindingCount: 1 },
+      reviewState: strictMode ? null : { ...args.reviewState, headSha: 'old-reviewed-head', nonBlockingFindingCount: 1 },
       fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: head, labels: [],
         checks: [{ name: 'unit', conclusion: 'SUCCESS' }], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }),
       attemptDaemonCleanMergeImpl: async input => {

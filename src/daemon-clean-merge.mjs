@@ -783,7 +783,7 @@ async function runDaemonCleanMergeAttemptInner({
     operatorLabelActorEnforcement: daemonOperatorActorEnforcement,
     docsFastPath,
     reviewState: {
-      headSha: reviewState?.headSha,
+      headSha: reviewedHead,
       blockingFindingCount: reviewState?.blockingFindingCount,
       blockingFindingState: reviewState?.blockingFindingState,
       nonBlockingFindingCount: reviewState?.nonBlockingFindingCount,

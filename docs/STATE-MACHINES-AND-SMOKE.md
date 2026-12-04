@@ -2152,6 +2152,12 @@ both revisions deploy, SRE retains the loaded watcher PID/start time and
 observes natural retry progress without manual rescue pumping. See
 [OVERLOADDEFER-01b](../changes/OVERLOADDEFER-01b.md).
 
+Hammer review handoff receipts influence watcher admission while pending or
+coalesced onto the current pending request for the same head. Consumed and
+refused receipts remain available for request deduplication. The ordinary
+same-head attempt ceiling still applies, and automated smoke commands are
+unchanged.
+
 <!-- smv:diagrams:start -->
 
 ### explicit-review-intent

@@ -227,8 +227,8 @@ test('a settled comment-only publication followed by Hammer pushes requires exac
   const gates = { headProof, verdict: 'settled-success', blockingFindingState: 'known',
     blockingFindingCount: 0, checksConclusion: 'SUCCESS', mergeability: 'MERGEABLE' };
   assert.equal(closerAuthoredStaleEligible(gates).decision, 'rereview-exact-head');
-  assert.equal(closerAuthoredStaleEligible({ ...gates, checksConclusion: 'PENDING' }).eligible, false);
-  assert.equal(closerAuthoredStaleEligible({ ...gates, blockingFindingCount: 1 }).eligible, false);
+  assert.equal(closerAuthoredStaleEligible({ ...gates, checksConclusion: 'PENDING' }).reasons[0], 'ci-pending');
+  assert.equal(closerAuthoredStaleEligible({ ...gates, blockingFindingCount: 1 }).reasons[0], 'blocking-findings-present');
 });
 
 test('native final remediation preserves the applicable review before Hammer publication', async t => {

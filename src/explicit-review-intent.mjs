@@ -40,6 +40,15 @@ export function isPrimaryReversalReviewIntent(intent, headSha) {
     && (intent.head_sha ?? headSha) === headSha;
 }
 
+export function pendingPrimaryReversalReviewIntent(db, { repo, prNumber, headSha }) {
+  const intent = findExplicitReviewRequest(db, { repo, prNumber, ...primaryReversalReviewRequest(headSha) });
+  if (!isPrimaryReversalReviewIntent(intent, headSha)) return null;
+  if (intent.state === 'pending') return intent;
+  if (intent.state !== 'coalesced') return null;
+  const pending = pendingExplicitReviewIntent(db, { repo, prNumber, headSha });
+  return pending && intent.reason === `coalesced:${pending.request_id}` ? intent : null;
+}
+
 export function primaryReversalReviewContext(intent, headSha) {
   if (!isPrimaryReversalReviewIntent(intent, headSha) || !intent.context_json) return null;
   try {

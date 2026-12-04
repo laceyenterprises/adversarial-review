@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { reviewerGitEnv } from '../reviewer-repo-checkout.mjs';
+import { materializeReviewerHead, resolveRepoCheckoutDir, reviewerGitEnv } from '../reviewer-repo-checkout.mjs';
 
 const run = promisify(execFile);
 const sha = value => /^[0-9a-f]{40}$/.test(value || '');
@@ -57,4 +57,19 @@ export function formatPrimaryReversalReviewContext(context, headSha) {
       + quoteBlock(context.previousReview) + '\n' : '')
     + (context.truncated ? 'The list is truncated. Inspect the full comparison before drawing conclusions.\n' : '')
     + (context.unavailable ? 'The line comparison was unavailable. Inspect the two heads and previous findings directly.\n' : '');
+}
+
+export async function hydratePrimaryReversalReview(context, { repo, rootDir, headSha, baseRef }) {
+  if (!context?.unavailable || context.headSha !== headSha || !context.reviewedHead) return context;
+  const { reviewedHead } = context;
+  try {
+    const cwd = await resolveRepoCheckoutDir({ repo, rootDir });
+    if (cwd && await materializeReviewerHead(cwd, reviewedHead) && await materializeReviewerHead(cwd, headSha)) {
+      const facts = await collectPrimaryReversalReview({ cwd, reviewedHead, headSha, baseRef });
+      if (facts) return { ...facts, previousReview: context.previousReview };
+    }
+  } catch (error) {
+    console.warn(`[reviewer] Author-line comparison unavailable for ${repo} at ${headSha}: ${error.code || 'git-diff-failed'}`);
+  }
+  return context;
 }

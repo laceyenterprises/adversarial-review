@@ -14,7 +14,7 @@ import { reviewerTimeoutBudget, REVIEWER_TIMEOUT_REPEATED_REASON } from './revie
 import { createReviewerQuotaBlockLogger } from './reviewer-quota-block-log.mjs';
 import { meteredExecFile } from './metered-gh.mjs';
 import {
-  pendingExplicitReviewIntent, findExplicitReviewRequest, primaryReversalReviewRequest, reconcileExplicitReviewIntents, explicitReviewRefusalBody, primaryReversalReviewContext,
+  pendingExplicitReviewIntent, pendingPrimaryReversalReviewIntent, reconcileExplicitReviewIntents, explicitReviewRefusalBody, primaryReversalReviewContext,
   settleExplicitReviewIntent, consumeExplicitReviewIntent, refuseFailedExplicitReviewDispatch,
   requeueUnstartedExplicitReviewDispatch, priorityReviewIntent, handoffAutomaticReview, isRemediationReviewIntent,
 } from './explicit-review-intent.mjs';
@@ -1397,7 +1397,7 @@ async function runReviewSubjectPhases(entry, ctx) {
       const nonemptyHead = db.prepare('SELECT head FROM nonempty_pr_heads WHERE repo=? AND pr_number=?').get(repoPath, prNumber)?.head;
       if (effectiveDomainId === CODE_PR_DOMAIN_ID && !isOperatorHeld(prLabelNames)
         && subject.isDraft !== true && subject.draft !== true
-        && !findExplicitReviewRequest(db, { repo: repoPath, prNumber, ...primaryReversalReviewRequest(subject.headSha) })
+        && !pendingPrimaryReversalReviewIntent(db, { repo: repoPath, prNumber, headSha: subject.headSha })
         && (!existing?.reviewer_head_sha || existing.reviewer_head_sha === subject.headSha)
         && (subject.changedFiles === 0 || subject.changed_files === 0 || nonemptyHead !== subject.headSha)) {
         const emptyClose = await closeEmptyPullRequest({ repo: repoPath, prNumber,
@@ -3388,8 +3388,8 @@ async function runReviewSubjectPhases(entry, ctx) {
 
       // HAMATTEST-02: the bounded exact-head recovery request must reach an
       // actor even when earlier heads exhausted the ordinary review budget.
-      const handoffReviewAdmission = Boolean(primaryReversalReviewContext(findExplicitReviewRequest(db, {
-        repo: repoPath, prNumber, ...primaryReversalReviewRequest(subject.headSha),
+      const handoffReviewAdmission = Boolean(primaryReversalReviewContext(pendingPrimaryReversalReviewIntent(db, {
+        repo: repoPath, prNumber, headSha: subject.headSha,
       }), subject.headSha))
         || isExhaustedHeadVerdictRequested(current, subject.headSha)
         || isOrphanHeadReviewRequested(current, subject.headSha)
@@ -4450,8 +4450,8 @@ async function runReviewSubjectPhases(entry, ctx) {
             //     reviews and must not spend (2), but they still need their own
             //     larger fuse so a broken reviewer path cannot retry forever.
             const priorHead = readDeliveredHead();
-            const recordedReversal = primaryReversalReviewContext(findExplicitReviewRequest(db, {
-              repo: repoPath, prNumber, ...primaryReversalReviewRequest(reviewerHeadSha),
+            const recordedReversal = primaryReversalReviewContext(pendingPrimaryReversalReviewIntent(db, {
+              repo: repoPath, prNumber, headSha: reviewerHeadSha,
             }), reviewerHeadSha);
             let reversalReview = recordedReversal || (priorHead && priorHead !== reviewerHeadSha
               ? { headSha: reviewerHeadSha, reviewedHead: priorHead, unavailable: true } : null);
@@ -4549,7 +4549,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                 !skipReviewerSpawnReason
                 && priorReviewAttemptCount >= hardReviewAttemptCeiling
                 && (forcedReviewIntent || !explicitOperatorReviewRetrigger)
-                && !fleetSelfRepairTrailerOnlyBypass && !recordedReversal && (!handoffReviewBypass || isExhaustedHeadVerdictRequested(current, reviewerHeadSha))
+                && !fleetSelfRepairTrailerOnlyBypass && (!handoffReviewBypass || isExhaustedHeadVerdictRequested(current, reviewerHeadSha))
               ) {
                 console.log(
                   `[watcher] Skipping re-review for ${repoPath}#${prNumber}: hard review ` +

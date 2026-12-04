@@ -193,8 +193,8 @@ export function isDaemonMergeReviewAllowed(reviewState = {}, policy) {
  * `null` when the review IS fully clean.
  */
 export function resolveDaemonMergeUncleanReason(reviewState = {}, policy) {
-  const blockingState = String(reviewState.blockingFindingState || '').trim().toLowerCase();
-  const nonBlockingState = String(reviewState.nonBlockingFindingState || '').trim().toLowerCase();
+  const blockingState = String(reviewState?.blockingFindingState || '').trim().toLowerCase();
+  const nonBlockingState = String(reviewState?.nonBlockingFindingState || '').trim().toLowerCase();
   if (blockingState !== 'known' || nonBlockingState !== 'known') return 'findings-unknown';
   const blockingCount = normalizeFindingCount(reviewState.blockingFindingCount);
   const nonBlockingCount = normalizeFindingCount(reviewState.nonBlockingFindingCount);
@@ -389,7 +389,7 @@ async function attemptDaemonCleanMergeInner({
   operatorApprovedEvidence: observedOperatorApproval = null,
   operatorLogins = [],
   operatorLabelActorEnforcement = 'observe',
-  reviewState = {},
+  reviewState: reviewInput,
   liveGate = {},
   branchProtectionRequired = true,
   requiredGateContext = '',
@@ -432,6 +432,7 @@ async function attemptDaemonCleanMergeInner({
   retryCap = DAEMON_MERGE_DEFAULTS.retryCap,
   backoffBaseMs = DAEMON_MERGE_DEFAULTS.backoffBaseMs,
 } = {}) {
+  const reviewState = reviewInput ?? {};
   const notTaken = (reason, extra = {}) => ({
     disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN,
     reason,

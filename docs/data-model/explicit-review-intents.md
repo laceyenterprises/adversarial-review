@@ -30,6 +30,10 @@ at the same head, and the worker receipt and its aliases coalesce to it. The
 original notice threshold is retained. A later worker completion coalesces to
 an existing priority request and preserves the review row. Receipts remain for
 request idempotency; there is no automatic retention sweeper.
+A hammer handoff influences admission only while pending or coalesced onto
+its current pending exact-head request. The legacy `primary-change-gate`
+actor remains readable. A handoff receipt does not bypass the ordinary
+same-head attempt ceiling.
 
 The watcher observes waiting before credential and admission holds. An exact-head
 pending priority receipt can bypass reviewed-head dedup. Worker completion

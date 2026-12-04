@@ -1088,7 +1088,7 @@ The close command validates the live post-remediation head after publishing the 
 export HAM_PROCEDURE_STEP=predicate
 HAM_PHASE_OUTCOME=predicate-build-failed
 HAM_VERDICT_FILE=$(mktemp "${TMPDIR:-/tmp}/ham-verdict.XXXXXX") || exit 1
-trap 'rm -f "$HAM_VERDICT_FILE"; ham_release_merge_lease' EXIT
+trap 'rm -f "$HAM_VERDICT_FILE"; if declare -F ham_release_merge_lease >/dev/null; then ham_release_merge_lease; fi' EXIT
 chmod 600 "$HAM_VERDICT_FILE"
 export HAM_VERDICT_FILE
 HAM_VERDICT_READY_FILE=""

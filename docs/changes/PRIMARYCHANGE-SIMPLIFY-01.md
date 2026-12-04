@@ -22,6 +22,11 @@ attribution refusals still stop it. Once a rebase publishes a new head, the
 review handoff owns the continuation. A transient handoff failure can retry
 without creating a terminal no-merge audit for the published SHA.
 
+Only active hammer review handoffs affect watcher admission. Historical
+receipts retain idempotency. A failed same-head review must still respect the
+attempt ceiling. The daemon passes the verified review SHA through its live
+merge eligibility gate, including when the gate snapshot supplied the SHA.
+
 ## Verification
 
 The focused offline fixtures cover the reviewed-head comparison across edits

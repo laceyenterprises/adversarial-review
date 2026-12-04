@@ -335,7 +335,7 @@ test('daemon clean merge returns the live gate when pre-lease CI is pending', as
     validatedHead: HEAD,
     verdict: 'settled-success',
     reviewState: {
-      blockingFindingCount: 0,
+      headSha: HEAD, blockingFindingCount: 0,
       blockingFindingState: 'known',
       nonBlockingFindingCount: 0,
       nonBlockingFindingState: 'known',

@@ -365,6 +365,15 @@ test('observation recovery survives a crash after the rename committed but befor
   await withRepositoryStateCycle(rootDir, async () => {});
 });
 
+test('renames invalidate disposable repository observations', async t => {
+  const { options, rootDir } = fixture(t);
+  observeRepositoryIdentity({ ...options, repository: repository(oldName) });
+  const cache = repositoryObservationCache(new Map());
+  await withRepositoryStateCycle(rootDir, async () => cache.set(`${oldName}#7`, 'fixture'));
+  observeRepositoryIdentity({ ...options, repository: repository(newName) });
+  await withRepositoryStateCycle(rootDir, async () => assert.equal(cache.size, 0));
+});
+
 test('legacy CI recovery digests retain their consumed once-per-head budget after rename', async t => {
   const { options, rootDir, json } = fixture(t);
   observeRepositoryIdentity({ ...options, repository: repository(oldName) });

@@ -335,7 +335,7 @@ test('docs range metadata write failure releases the lease without attesting or 
   const write = h.deps.writeAuditImpl;
   let writes = 0, recorded = 0;
   const result = await attemptDaemonCleanMerge(baseArgs(h, {
-    docsFastPath, verdict: 'docs-fast-path', liveGate: gate,
+    docsFastPath, verdict: 'docs-fast-path', reviewState: null, liveGate: gate,
     auditMetadata: { closureAuthority: 'docs-fast-path', docsFastPath },
     writeAuditImpl: args => {
       if (++writes === 2) throw new Error('synthetic metadata write failure');
@@ -1515,8 +1515,6 @@ test('ordinary green CI keeps pre-lease no-CI evidence explicitly labeled as adm
   assert.equal(h.calls.auditWrites[0].metadata.ciConfiguration, undefined);
   assert.equal(h.calls.auditAppends.at(-1).attempt.ciConfiguration, undefined);
 });
-
-// HAMENOBUFS-01: the durable park carries the read error and stays retryable.
 
 test('UNREGREPO-01: a live stacked-base hold releases the lease and permits a later same-head merge', async () => {
   for (const reason of ['stacked-base-merged', 'stacked-base-read-failed']) {

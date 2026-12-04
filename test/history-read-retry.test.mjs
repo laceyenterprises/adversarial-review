@@ -302,3 +302,13 @@ test('Retry-After beyond the context budget fails immediately with the original 
   await assert.rejects(get(prPath), /Retry-After: 120/);
   assert.equal(calls, 1);
 });
+
+test('hammer stop records preserve long closing diagnostics within the history limit', () => {
+  const diagnostic = 'x'.repeat(HISTORY_READ_ERROR_LIMIT - 11) + ' proxy down';
+  const attempt = { outcome: 'failed-without-merge', reason: 'history-read-failed', path: 'hammer', head,
+    historyReadError: diagnostic, closingStatus: diagnostic };
+  const stop = readHammerStopForHead({ hqRoot: '/unused', repo: 'fixture/repo', prNumber: 42, headSha: head,
+    readAuditImpl: () => ({ attempts: [attempt] }) });
+  assert.equal(stop.historyReadError, diagnostic);
+  assert.equal(stop.closingStatus, diagnostic);
+});

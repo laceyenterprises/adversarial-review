@@ -1,4 +1,5 @@
 import test from 'node:test';
+import Database from 'better-sqlite3';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,6 +10,8 @@ import { buildReviewerExtraContext } from '../src/reviewer-prompt.mjs';
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
 import { evaluateMergeEligibility } from '../src/ama/merge-eligibility.mjs';
 import { evaluateHammerStopHold, isRepairableNoMerge } from '../src/ama/hammer-stop-hold.mjs';
+import { ensureExplicitReviewIntentSchema, pendingPrimaryReversalReviewIntent,
+  primaryReversalReviewRequest, recordExplicitReviewIntent, settleExplicitReviewIntent } from '../src/explicit-review-intent.mjs';
 
 function repository(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'ar-author-line-review-'));
@@ -101,3 +104,21 @@ test('archived preservation refusals redrive the closer after the existing backo
     assert.equal(retry.action, 'release');
   }
 });
+
+for (const coalesced of [false, true]) {
+  test(`only active ${coalesced ? 'coalesced' : 'legacy'} handoff intents influence review admission`, t => {
+    const db = new Database(':memory:');
+    t.after(() => db.close());
+    ensureExplicitReviewIntentSchema(db);
+    const identity = { repo: 'fixture/repo', prNumber: 7, headSha: 'a'.repeat(40) };
+    const requestedAt = '2026-01-01T00:00:00Z';
+    if (coalesced) recordExplicitReviewIntent(db, { ...identity, requestedAt, requestId: 'operator:7', actor: 'operator' });
+    const pending = recordExplicitReviewIntent(db, { ...identity, requestedAt,
+      ...primaryReversalReviewRequest(identity.headSha), actor: 'primary-change-gate' });
+    const intent = pendingPrimaryReversalReviewIntent(db, identity);
+    assert.equal(intent.state, coalesced ? 'coalesced' : 'pending');
+    assert.equal(intent.actor, 'primary-change-gate');
+    settleExplicitReviewIntent(db, pending, 'hard-review-attempt-ceiling', requestedAt);
+    assert.equal(pendingPrimaryReversalReviewIntent(db, identity), null);
+  });
+}

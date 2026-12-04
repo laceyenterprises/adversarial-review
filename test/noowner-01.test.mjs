@@ -612,8 +612,7 @@ test('STOPHOLDINFRA-01 mixed packaging reasons retain only the deterministic ref
     const stop = readHammerStopForHead({ ...f.identity, hqRoot: f.args.dispatchContext.hqRoot });
     assert.deepEqual(stop.refusal.reasons, ['blocking-findings-present']);
     const alerts = [];
-    const deps = { fetchPrimaryChangeImpl: async () => { throw new Error('unavailable authority'); },
-      deliverAlertImpl: async (...args) => alerts.push(args) };
+    const deps = { deliverAlertImpl: async (...args) => alerts.push(args) };
     assert.equal((await f.evaluate(deps)).action, 'hold');
     // A legacy mixed-reason hold must not be retired as infrastructure either.
     const state = JSON.parse(readFileSync(f.statePath, 'utf8'));

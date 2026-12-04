@@ -8,7 +8,7 @@ import { hammerBootstrapInputs } from './helpers/hammer-bootstrap-inputs.mjs';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runHelperStep } from '../bin/hammer-helper-step.mjs';
@@ -127,7 +127,7 @@ function gitRepo(dir) {
 
 // ---------------------------------------------------------------- hammer close
 
-function hammerFixture(t, { liveHead, queue = false } = {}) {
+function hammerFixture(t, { liveHead, queue = false, repo = 'fixture/repo' } = {}) {
   const dir = scratch(t, 'hamcontrollerscript-');
   const run = join(dir, 'run');
   const checkout = join(dir, 'checkout');
@@ -143,6 +143,7 @@ path="$1"; shift
 case "\${path##*/}" in
   hammer-helper-step.mjs)
     mode="$1"; step="$2"; shift 4
+    if [ "$step" = submodule-sync ]; then log "submodule-sync $(git rev-parse HEAD)"; fi
     "$@"; status=$?
     exit "$status" ;;
   hammer-pr-read.mjs)
@@ -154,7 +155,7 @@ case "\${path##*/}" in
       printf '{"state":"OPEN","isDraft":false,"headRefOid":"%s","baseRefName":"main","headRefName":"feature"}\\n' "$FIXTURE_CONFLICT_LIVE_HEAD"
       exit 0
     fi
-    printf '{"headRefOid":"%s"}\\n' "$live" ;;
+    printf '{"headRefOid":"%s","baseRefName":"%s"}\\n' "$live" "\${FIXTURE_BASE_BRANCH:-main}" ;;
   hammer-controller.mjs)
     case "$1" in
       assert-owner) log assert-owner ;;
@@ -361,8 +362,8 @@ trap - EXIT; ham_release_merge_lease merged
 HAM_PHASE_OUTCOME=merged
 return 0
 `);
-  const values = { ROOT_DIR: root, RUN_DIR: run, HQ_ROOT: dir, REPO: 'fixture/repo', PR_NUMBER: '42',
-    PR_URL: 'https://github.com/fixture/repo/pull/42', REVIEWED_SHA: shas.reviewed,
+  const values = { ROOT_DIR: root, RUN_DIR: run, HQ_ROOT: dir, REPO: repo, PR_NUMBER: '42',
+    PR_URL: `https://github.com/${repo}/pull/42`, REVIEWED_SHA: shas.reviewed,
     TARGET_REMEDIATION_SHA: shas.reviewed, RISK_CLASS: 'low', MERGE_METHOD: 'squash', HQ_OWNER: 'fixture',
     AUDIT_PATH: join(run, 'audit.json'), REVIEWER: 'codex', AMA_TRAILERS_SHELL: "''",
     ...(queue ? { QUEUE_INPUTS: hammerQueueInputs({ routeGeneration: 3, handoffCommand: ['/fixture/queue-handoff'],
@@ -473,6 +474,50 @@ test('a local commit the PR lacks is published before verify-head; revalidation 
   const validated = events.indexOf('validate --canonical -- src/example.mjs');
   const secondVerify = events.indexOf(`verify-head validated=${f.shas.head}`);
   assert.ok(firstVerify < yielded && yielded < validated && validated < secondVerify, events.join('\n'));
+});
+
+test('the closer repairs local gitlinks against the live base before publication and hands off the repaired head', async t => {
+  const f = hammerFixture(t, { liveHead: 'reviewed', repo: 'fixture/Agent-OS' });
+  const remote = join(f.dir, 'remote.git');
+  const git = (...args) => execFileSync('git', args, { cwd: f.checkout, env: f.env, encoding: 'utf8' }).trim();
+  const base = git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit-tree', `${f.shas.reviewed}^{tree}`, '-p', f.shas.reviewed, '-m', 'Synthetic current base');
+  git('init', '-q', '--bare', remote);
+  git('remote', 'add', 'origin', remote);
+  git('push', '-q', 'origin', `${base}:refs/heads/trunk`, `${f.shas.reviewed}:refs/heads/feature`);
+  appendFileSync(join(f.run, 'inputs.sh'), '\nham_bounded_git_sync() { git fetch --no-tags origin "$@"; }\n');
+
+  const deploy = join(f.dir, 'deployment');
+  const helperDir = join(deploy, 'modules/worker-pool/lib/python/cwp_dispatch');
+  mkdirSync(helperDir, { recursive: true });
+  const helper = join(helperDir, 'gitlink_repair.py');
+  writeFileSync(helper, '');
+  const python = join(f.bin, 'fixture-python');
+  const receipt = { path: 'synthetic-module' };
+  writeFileSync(python, `#!/bin/sh
+[ "$#" -eq 5 ] && [ "$1" = -IB ] && [ "$2" = ${shellQuote(helper)} ] &&
+  [ "$3" = ${base} ] && [ "$4" = --expect-head ] && [ "$5" = ${f.shas.head} ] || exit 91
+git -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m 'Synthetic gitlink repair' || exit 92
+printf '%s\\n' ${shellQuote(JSON.stringify(receipt))}
+`, { mode: 0o755 });
+  writeFileSync(join(f.run, 'hammer-publish.sh'), `
+[ "$HAM_COMMIT_PUBLICATION_ONLY" = 1 ] || return 1
+HAM_PUSHED_HEAD=$(git rev-parse HEAD) || return 1
+git push -q --force-with-lease="refs/heads/feature:$FIXTURE_LIVE_HEAD" origin "$HAM_PUSHED_HEAD:refs/heads/feature" || return 1
+printf 'publish %s\\n' "$HAM_PUSHED_HEAD" >> "$FIXTURE_LOG"
+HAM_PHASE_OUTCOME=published
+`);
+
+  const result = await f.close({ AGENT_OS_DEPLOY_CHECKOUT: deploy, HQ_PYTHON3: python, FIXTURE_BASE_BRANCH: 'trunk' });
+  const repaired = git('rev-parse', 'HEAD');
+  assert.notEqual(repaired, f.shas.head);
+  assert.equal(result.status, 20, `${result.stderr}\n${result.stdout}`);
+  assert.equal(result.closeResult.outcome, 'exact-head-review-required');
+  assert.equal(result.closeResult.postRemediationSha, repaired);
+  assert.equal(git(`--git-dir=${remote}`, 'rev-parse', 'refs/heads/feature'), repaired);
+  assert.deepEqual(JSON.parse(readFileSync(join(f.run, 'publication-gitlinks.jsonl'), 'utf8')), receipt);
+  assert.deepEqual(f.events().filter(event => /^(submodule-sync|publish |review-handoff|verify-head|merge-phase)/.test(event)),
+    [`submodule-sync ${repaired}`, `publish ${repaired}`, `review-handoff ${repaired} --exact-head`]);
 });
 
 test('outside-lease revalidation binds custody to the live or pushed head without a post-remediation SHA', async t => {

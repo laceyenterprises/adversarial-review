@@ -475,9 +475,11 @@ test('native default reader uses the scoped identity read in the PR writer CLI',
   } } }));
   const ghPath = join(rootDir, 'gh');
   const identityPath = join(rootDir, 'identity.json');
-  // Only the fixture gh is on PATH. It accepts the scoped identity read.
+  const projection = '{number, state, merged_at, headSha: .head.sha, baseBranch: .base.ref, repository: .base.repo.full_name}';
+  // Only the fixture gh is on PATH. Its response represents this projection.
   writeFileSync(ghPath, `#!/bin/sh
-if [ "$#" != 4 ] || [ "$1" != api ] || [ "$2" != 'repos/${repository}/pulls/${prNumber}' ] || [ "$3" != --jq ]; then exit 91; fi
+if [ "$#" != 4 ] || [ "$1" != api ] || [ "$2" != 'repos/${repository}/pulls/${prNumber}' ] || [ "$3" != --jq ] ||
+  [ "$4" != '${projection}' ]; then exit 91; fi
 IFS= read -r identity < "$FIXTURE_PR_IDENTITY" || exit 92
 printf '%s\\n' "$identity"
 `, { mode: 0o700 });
@@ -510,7 +512,13 @@ printf '%s\\n' "$identity"
   }
 
   rmSync(ghPath);
-  await assert.rejects(runCli(), { code: 75, stdout: '', stderr: /spawn gh ENOENT/ });
+  // A spawn failure shares the CLI's fallback exit 75. The diagnostic calls
+  // for reconciliation before retrying.
+  await assert.rejects(runCli(), {
+    code: 75,
+    stdout: '',
+    stderr: /^legacy PR write unavailable; reconcile before retry:/m,
+  });
 });
 
 test('two live identity reads still use the native lane issuance lock', async t => {

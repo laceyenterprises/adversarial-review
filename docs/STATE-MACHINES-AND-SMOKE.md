@@ -1501,8 +1501,10 @@ list, absolute deadline, escalation identifier and reason. Legacy records retain
 their paging horizons and delivery receipts. One evaluator serves existing owners
 and the poll sweep, including subjects skipped by the no-progress scheduler;
 remote evidence probes keep their existing cadence. Fresh evidence or receipts
-are re-evaluated within a poll; operator-label CI clearance excludes the stored
-pipeline contexts and requires readable gate names and exclusion policy. Subject
+are re-evaluated within a poll. Retired pointer-label-only holds release directly.
+For mixed CI holds, operator-label clearance excludes the stored pipeline
+contexts and checks unique to the retired pointer label. It requires readable
+active gate names and exclusion policy. Subject
 snapshots retain the observed default branch for stacked-base clearance. Poll
 claims recover after the load-aware paging lease and process receipt memory is
 bounded to 10,000 entries. Release

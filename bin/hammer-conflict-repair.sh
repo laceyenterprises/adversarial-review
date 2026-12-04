@@ -101,7 +101,7 @@ ham_restore_gitlinks() {
   local deploy="${AGENT_OS_DEPLOY_CHECKOUT:-$(dirname "$(dirname "$HAM_CONFLICT_ROOT")")}"
   local helper="$deploy/modules/worker-pool/lib/python/cwp_dispatch/gitlink_repair.py"
   local python="${HQ_PYTHON3:-${AGENT_OS_PY:-$deploy/runtime/python/bin/python3}}"
-  [[ "$HAM_REPO" == */agent-os && -f "$helper" ]] || return 0
+  [[ "$HAM_REPO" == */[aA][gG][eE][nN][tT]-[oO][sS] && -f "$helper" ]] || return 0
   "$python" -IB "$helper" "$HAM_CONFLICT_BASE" --source "$HAM_CONFLICT_SOURCE" "$@" \
     >> "$HAM_GITLINK_REPAIR_RECEIPT"
 }
@@ -186,15 +186,31 @@ else
     [ -n "$HAM_CONFLICT_PYTHON" ] \
       || ham_conflict_stop 1 'conflict-resolver-failed: configure HQ_PYTHON3, AGENT_OS_PY or the deploy runtime Python (>= 3.11)'
     # The resolver reads AGENT_OS_DEPLOY_CHECKOUT. HAM_HQ_ROOT is dispatch state.
-    ( ham_conflict_comment_char
-      "$HAM_CONFLICT_PYTHON" -IB "$HAM_CONFLICT_ROOT/bin/hammer-conflict-resume.py" "$HAM_REPO" "$PWD"
-    ) || {
-      if [ "$?" -eq 22 ]; then
-        ham_restore_gitlinks --conflicts || ham_conflict_stop 1 conflict-gitlink-repair-failed
-        ham_conflict_stop 22 conflict-markers-pending
+    ham_conflict_remaining=$(git rev-list --count "$HAM_CONFLICT_BASE..$HAM_CONFLICT_SOURCE") \
+      || ham_conflict_stop 1 conflict-resolver-failed
+    while :; do
+      ham_conflict_resume_status=0
+      ( ham_conflict_comment_char
+        "$HAM_CONFLICT_PYTHON" -IB "$HAM_CONFLICT_ROOT/bin/hammer-conflict-resume.py" "$HAM_REPO" "$PWD"
+      ) || ham_conflict_resume_status=$?
+      case "$ham_conflict_resume_status" in
+        0) break ;;
+        22) ;;
+        *) ham_conflict_stop 1 conflict-resolver-failed ;;
+      esac
+      # The resolver can also return 22 for staged conflict markers. Retry
+      # only when this repair clears actual unmerged entries on a stopped rebase.
+      ham_conflict_unmerged=$(git ls-files -u) || ham_conflict_stop 1 conflict-resolver-failed
+      [ -n "$ham_conflict_unmerged" ] && ham_conflict_rebasing \
+        || ham_conflict_stop 22 conflict-markers-pending
+      ham_restore_gitlinks --conflicts || ham_conflict_stop 1 conflict-gitlink-repair-failed
+      ham_conflict_unmerged=$(git ls-files -u) || ham_conflict_stop 1 conflict-resolver-failed
+      [ -z "$ham_conflict_unmerged" ] || ham_conflict_stop 22 conflict-markers-pending
+      if [ "$ham_conflict_remaining" -le 1 ]; then
+        ham_conflict_stop 1 conflict-resolver-failed
       fi
-      ham_conflict_stop 1 conflict-resolver-failed
-    }
+      ham_conflict_remaining=$((ham_conflict_remaining - 1))
+    done
   fi
   ham_conflict_rebasing && ham_conflict_stop 1 conflict-rebase-unfinished
   git merge-base --is-ancestor "$HAM_CONFLICT_BASE" HEAD || ham_conflict_stop 1 conflict-rebase-unfinished

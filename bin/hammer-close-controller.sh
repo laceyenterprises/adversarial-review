@@ -249,6 +249,19 @@ ham_close_repair_conflict() {
   esac
 }
 
+ham_close_sync_repaired_submodules() {
+  local attempt status diagnostic="$HAM_RUN_DIR/publication-submodule-sync.stderr"
+  for attempt in 1 2 3; do
+    status=0
+    ham_step mutation submodule-sync 120 720 git submodule update --recursive 2>"$diagnostic" || status=$?
+    cat "$diagnostic" >&2
+    [ "$status" -ne 0 ] || return 0
+    [ "$attempt" -lt 3 ] && { [ "$status" -eq 124 ] || ham_update_branch_transient "$diagnostic"; } \
+      || return "$status"
+    sleep $((attempt * 2))
+  done
+}
+
 # Retry from source publication so the new head gets local validation before
 # its fenced push, then fresh CI, review, primary-change and merge evidence.
 while :; do
@@ -261,16 +274,25 @@ ham_close_read close-live-head "$HAM_CLOSE_ROOT/bin/hammer-pr-read.mjs" "$HAM_RE
 ham_close_live_head=$(jq -er '.headRefOid | select(type == "string") | select(test("^[0-9a-fA-F]{40}$"))' \
   "$HAM_RUN_DIR/close-live-head.json") || ham_close_finish 1 starting-pr-state-unavailable
 ham_close_local_head=$(git rev-parse --verify 'HEAD^{commit}') || ham_close_finish 1 reviewed-head-unavailable
-if [[ "$HAM_REPO" == */agent-os && ! -f "$HAM_RUN_DIR/conflict-repair-publish.env" ]]; then
+if [[ "$HAM_REPO" == */[aA][gG][eE][nN][tT]-[oO][sS] && ! -f "$HAM_RUN_DIR/conflict-repair-publish.env" ]]; then
   ham_gitlink_deploy="${AGENT_OS_DEPLOY_CHECKOUT:-$(dirname "$(dirname "$HAM_CLOSE_ROOT")")}"
   ham_gitlink_helper="$ham_gitlink_deploy/modules/worker-pool/lib/python/cwp_dispatch/gitlink_repair.py"
   if [ -f "$ham_gitlink_helper" ]; then
     ham_gitlink_python="${HQ_PYTHON3:-${AGENT_OS_PY:-$ham_gitlink_deploy/runtime/python/bin/python3}}"
     ham_gitlink_base=$(jq -er '.baseRefName' "$HAM_RUN_DIR/close-live-head.json") \
       || ham_close_finish 75 starting-pr-state-unavailable
+    git check-ref-format "refs/heads/$ham_gitlink_base" || ham_close_finish 75 starting-pr-state-unavailable
+    ham_bounded_git_sync --no-write-fetch-head --refmap= \
+      "+refs/heads/$ham_gitlink_base:refs/remotes/origin/$ham_gitlink_base" || {
+      ham_gitlink_fetch_status=$?
+      [ "$ham_gitlink_fetch_status" -ne 76 ] || ham_close_finish 76 git-credential-refresh-failed
+      ham_close_finish 75 conflict-base-unavailable
+    }
+    ham_gitlink_base_sha=$(git rev-parse --verify "refs/remotes/origin/$ham_gitlink_base^{commit}") \
+      || ham_close_finish 75 conflict-base-unavailable
     if [ "$ham_close_local_head" = "$ham_close_live_head" ]; then
       ham_gitlink_repairs=$("$ham_gitlink_python" -IB "$ham_gitlink_helper" \
-        "refs/remotes/origin/$ham_gitlink_base" --inspect) || ham_close_finish 1 conflict-gitlink-repair-failed
+        "$ham_gitlink_base_sha" --inspect) || ham_close_finish 1 conflict-gitlink-repair-failed
       if [ -n "$ham_gitlink_repairs" ]; then
         POST_REMEDIATION_SHA="$ham_close_live_head"
         ham_close_repair_conflict
@@ -278,13 +300,12 @@ if [[ "$HAM_REPO" == */agent-os && ! -f "$HAM_RUN_DIR/conflict-repair-publish.en
       fi
     else
       ham_gitlink_repairs=$("$ham_gitlink_python" -IB "$ham_gitlink_helper" \
-        "refs/remotes/origin/$ham_gitlink_base" --expect-head "$ham_close_local_head") \
+        "$ham_gitlink_base_sha" --expect-head "$ham_close_local_head") \
         || ham_close_finish 1 conflict-gitlink-repair-failed
       if [ -n "$ham_gitlink_repairs" ]; then
         printf '%s\n' "$ham_gitlink_repairs" > "$HAM_RUN_DIR/publication-gitlinks.jsonl" \
           || ham_close_finish 1 conflict-state-unwritable
-        ham_step mutation submodule-sync 120 720 git submodule update --recursive \
-          || ham_close_finish 1 conflict-submodule-sync-failed
+        ham_close_sync_repaired_submodules || ham_close_finish 1 conflict-submodule-sync-failed
         ham_close_local_head=$(git rev-parse --verify 'HEAD^{commit}') || ham_close_finish 1 reviewed-head-unavailable
         printf '%s\n' "$ham_close_local_head" > "$HAM_RUN_DIR/final-gate-review-head" \
           || ham_close_finish 1 conflict-state-unwritable

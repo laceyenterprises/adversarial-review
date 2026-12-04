@@ -282,8 +282,8 @@ after(() => {
   if (historyRoot) rmSync(historyRoot, { recursive: true, force: true });
 });
 
-function seedConflictHistory(git, { conflict, generated, emptyReplay }) {
-  const shape = `${emptyReplay ? 'empty' : conflict ? 'conflict' : 'clean'}-${generated ? 'generated' : 'source'}`;
+function seedConflictHistory(git, { conflict, generated, emptyReplay, gitlinks }) {
+  const shape = gitlinks ? 'gitlinks' : `${emptyReplay ? 'empty' : conflict ? 'conflict' : 'clean'}-${generated ? 'generated' : 'source'}`;
   const cached = histories.get(shape);
   if (cached) return cached;
   historyRoot ??= mkdtempSync(join(tmpdir(), 'hamconflictsync-history-'));
@@ -292,6 +292,13 @@ function seedConflictHistory(git, { conflict, generated, emptyReplay }) {
   git(seed, 'init', '-q', '-b', 'main', 'author');
   const author = join(seed, 'author');
   writeFileSync(join(author, 'example.txt'), 'one\ntwo\nthree\n');
+  const setGitlink = (path, oid) => git(author, 'update-index', '--add', '--cacheinfo', `160000,${oid.repeat(40)},${path}`);
+  if (gitlinks) {
+    writeFileSync(join(author, '.gitmodules'), ['first', 'second'].map(path =>
+      `[submodule "${path}"]\n\tpath = ${path}\n\turl = ../${path}.git\n`).join(''));
+    setGitlink('first', '1');
+    setGitlink('second', '1');
+  }
   if (generated) {
     writeFileSync(join(author, 'generate.py'), generator);
     writeFileSync(join(author, 'author-part.txt'), 'two\n');
@@ -304,7 +311,14 @@ function seedConflictHistory(git, { conflict, generated, emptyReplay }) {
   else writeFileSync(join(author, 'author.txt'), 'author\n');
   if (generated) writeFileSync(join(author, 'author-part.txt'), 'two author\n');
   git(author, 'add', '.');
+  if (gitlinks) setGitlink('first', '2');
   git(author, 'commit', '-qm', 'Synthetic author change\n\n# Heading kept by the rebase');
+  if (gitlinks) {
+    writeFileSync(join(author, 'second-author.txt'), 'second author change\n');
+    git(author, 'add', 'second-author.txt');
+    setGitlink('second', '2');
+    git(author, 'commit', '-qm', 'Second author change');
+  }
   const reviewed = git(author, 'rev-parse', 'HEAD');
   git(author, 'checkout', '-q', 'main');
   writeFileSync(join(author, 'example.txt'), 'one\ntwo\nthree upstream\n');
@@ -313,7 +327,12 @@ function seedConflictHistory(git, { conflict, generated, emptyReplay }) {
     writeFileSync(join(author, 'author.txt'), 'author\n');
     git(author, 'add', 'author.txt');
   }
-  git(author, 'commit', '-qam', 'Synthetic upstream change');
+  git(author, 'add', '-u');
+  if (gitlinks) {
+    setGitlink('first', '3');
+    setGitlink('second', '3');
+  }
+  git(author, 'commit', '-qm', 'Synthetic upstream change');
   const base = git(author, 'rev-parse', 'HEAD');
   const origin = join(seed, 'origin.git');
   git(seed, 'init', '-q', '--bare', '-b', 'main', origin);
@@ -323,7 +342,8 @@ function seedConflictHistory(git, { conflict, generated, emptyReplay }) {
   return history;
 }
 
-function conflictFixture(t, { conflict = true, owner = 'fixture/foreign', generatedPath = 'unrelated.txt', emptyReplay = false } = {}) {
+function conflictFixture(t, { conflict = true, owner = 'fixture/foreign', generatedPath = 'unrelated.txt', emptyReplay = false,
+  gitlinks = false, repo = 'fixture/repo' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'hamconflictsync-pr-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fakeBin = join(dir, 'fake-bin');
@@ -363,18 +383,18 @@ printf 'resume %s\\n' "$*" >> "$FIXTURE_LOG"
 exec ${shellQuote(python)} "$@"
 `, { mode: 0o755 });
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const seed = seedConflictHistory(git, { conflict, generated: generatedPath === 'example.txt', emptyReplay });
+  const seed = seedConflictHistory(git, { conflict, generated: generatedPath === 'example.txt', emptyReplay, gitlinks });
   const origin = join(dir, 'origin.git');
   // Give each case its own origin refs and objects for force pushes and ref edits.
   git(dir, 'clone', '-q', '--bare', '--no-local', seed.origin, origin);
   const { reviewed, base } = seed;
   // Use a linked worktree and a canonical raw origin. Transport stays local.
   git(dir, 'clone', '-q', origin, 'clone');
-  git(clone, 'remote', 'set-url', 'origin', 'git@github.com:fixture/repo.git');
-  git(clone, 'config', `url.${origin}.insteadOf`, 'git@github.com:fixture/repo.git');
+  git(clone, 'remote', 'set-url', 'origin', `git@github.com:${repo}.git`);
+  git(clone, 'config', `url.${origin}.insteadOf`, `git@github.com:${repo}.git`);
   git(clone, 'worktree', 'add', '-qb', 'author', work, reviewed);
   git(work, 'update-ref', 'refs/remotes/origin/main', `${base}^`);
-  const bound = { ...values(root), HQ_ROOT: hq, RUN_DIR: run, REVIEWED_SHA: reviewed, TARGET_REMEDIATION_SHA: reviewed };
+  const bound = { ...values(root), REPO: repo, HQ_ROOT: hq, RUN_DIR: run, REVIEWED_SHA: reviewed, TARGET_REMEDIATION_SHA: reviewed };
   writeFileSync(join(run, 'inputs.sh'), hammerBootstrapInputs(bound));
   writeFileSync(join(run, 'base-head'), reviewed);
   // The documented command, rendered with this run's values.
@@ -391,6 +411,36 @@ function stageSource(f) {
   writeFileSync(join(f.work, 'example.txt'), 'one\ntwo author\nthree upstream\n');
   f.git(f.work, 'add', 'example.txt');
 }
+
+test('gitlink-only conflicts on two commits continue to an exact-head review handoff', t => {
+  const f = conflictFixture(t, { conflict: false, gitlinks: true, repo: 'fixture/Agent-OS' });
+  writeFileSync(join(f.policy, 'gitlink_repair.py'), `
+import json
+import subprocess
+import sys
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+if "--conflicts" in sys.argv:
+    for path in git("diff", "--name-only", "--diff-filter=U").splitlines():
+        mode, _, oid = git("ls-tree", sys.argv[1], path).split()[:3]
+        if mode == "160000":
+            git("update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
+            print(json.dumps({"path": path}))
+`);
+  const result = f.repair();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(f.git(f.work, 'ls-files', '-u'), '');
+  assert.equal(f.git(f.work, 'rev-parse', 'HEAD^^'), f.base);
+  assert.equal(f.git(f.work, 'rev-parse', 'HEAD:first'), '3'.repeat(40));
+  assert.equal(f.git(f.work, 'rev-parse', 'HEAD:second'), '3'.repeat(40));
+  assert.equal(f.git(f.work, 'show', 'HEAD:second-author.txt'), 'second author change');
+  const head = f.git(f.work, 'rev-parse', 'HEAD');
+  assert.equal(readFileSync(join(f.run, 'final-gate-review-head'), 'utf8').trim(), head);
+  assert.deepEqual(readFileSync(join(f.run, 'conflict-gitlinks.jsonl'), 'utf8').trim().split('\n').map(JSON.parse),
+    [{ path: 'first' }, { path: 'second' }]);
+});
 
 test('a path outside a readable foreign registry resumes after explicit source repair', t => {
   const f = conflictFixture(t);

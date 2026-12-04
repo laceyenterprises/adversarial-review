@@ -9,6 +9,8 @@ import { consumeNextFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { createFollowUpJob } from '../src/follow-up-jobs.mjs';
 import { resolveSettledReviewVerdict } from '../src/adversarial-gate-status.mjs';
 import { buildRemediationPrompt } from '../src/remediation-prompt-builder.mjs';
+import { operatorLabelInputs } from '../src/ama/operator-label-inputs.mjs';
+import { requiredFollowUpOperatorLabel } from '../src/follow-up-operator-label.mjs';
 
 const head = 'a'.repeat(40);
 const label = 'gym-freeze-port';
@@ -23,7 +25,20 @@ const gatedBody = `## Blocking issues
 Request changes`;
 const log = { log() {}, warn() {}, error() {}, info() {} };
 
-test('REMLABEL-01: operator-only submodule finding never dispatches; comment and page occur once', async t => {
+test('retired pointer labels are ignored in legacy refusal and stopped follow-up records', () => {
+  const retired = 'allow-submodule-pointer-bump';
+  assert.deepEqual(operatorLabelInputs({
+    awaitedInputs: [{ kind: 'operator-label', label: retired }],
+    reasons: [`operator-label-required:${retired}`, 'operator-label-required:ci-cost-approved'],
+  }), [{ kind: 'operator-label', label: 'ci-cost-approved' }]);
+  const stopped = label => ({
+    status: 'stopped', remediationPlan: { stop: { code: `operator-label-required:${label}` } },
+  });
+  assert.equal(requiredFollowUpOperatorLabel(stopped(retired)), null);
+  assert.equal(requiredFollowUpOperatorLabel(stopped('ci-cost-approved')), 'ci-cost-approved');
+});
+
+test('REMLABEL-01: operator-only finding never dispatches; comment and page occur once', async t => {
   const oldRemediator = process.env.ADVERSARIAL_REVIEW_DEFAULT_REMEDIATOR;
   process.env.ADVERSARIAL_REVIEW_DEFAULT_REMEDIATOR = 'remediator-codex-corp';
   t.after(() => {

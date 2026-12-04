@@ -5055,8 +5055,16 @@ lease reconciliation, and same-PR remediation ownership checks, the closer
 classifies the latest exact-head external CI failures against
 `src/ama/operator-label-gates.mjs`. All failures must map to
 registered label gates and no external sibling may still be pending or unknown.
-The Agent OS submodule pointer check is handled by the closer. Its former
-operator hold releases, and a repaired head requires fresh review and CI.
+The closer fetches the live target branch before inspecting or restoring Agent
+OS submodule pointers. Conflict replay resumes after each gitlink-only stop
+once the index is clear and hands source conflicts back for manual resolution.
+The closer retries transient submodule sync failures after a local pointer
+rewrite. A repaired head requires fresh review and CI.
+
+A persisted hold for only `allow-submodule-pointer-bump` releases immediately.
+For mixed CI holds, clearance ignores the retired label and its check unless
+that check also belongs to an active gate. The remaining checks still govern
+hold release, and the full rollup still governs merge eligibility.
 Production rollups omit failure output, so registered check names and composite
 step names are name-based paging heuristics: they cannot distinguish a label
 refusal from a guard script crash. Supplemental output, when supplied, must

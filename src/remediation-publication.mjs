@@ -165,8 +165,17 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
       const runtime = resolveAgentOsPython({ env });
       const { stdout } = await execFileImpl(runtime.python, ['-IB', helper, base, '--expect-head', candidate],
         { env: runtime.env, cwd: workspaceDir, timeout: loadAwareTimeoutMs(60_000), signal });
-      gitlinkReceipt = stdout.trim() ? JSON.parse(stdout) : undefined;
-      if (gitlinkReceipt) candidate = await git(['rev-parse', '--verify', 'HEAD^{commit}']);
+      const lines = stdout.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+      if (lines.length) {
+        gitlinkReceipt = lines.map(line => {
+          const record = JSON.parse(line);
+          if (!record || typeof record !== 'object' || Array.isArray(record)) {
+            throw new Error('Gitlink repair receipt must contain JSON objects');
+          }
+          return record;
+        });
+        candidate = await git(['rev-parse', '--verify', 'HEAD^{commit}']);
+      }
     }
   }
   try {
@@ -392,6 +401,6 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const receipt = await recordWorkspaceRewrite({ git, branch,
     oldHead: expectedRemoteSha, newHead: candidate, actor: 'review-service:remediation', env,
     repository: routed ? `github.com/${repo.toLowerCase()}` : null });
-  return { published: true, headSha: candidate, previousHead, ...receipt, ...gitlinkReceipt,
+  return { published: true, headSha: candidate, previousHead, ...receipt, ...(gitlinkReceipt && { gitlinkReceipt }),
     ...(scopeObservation && { scopeObservation }), ...(scopeAdmissions?.length && { scopeAdmissions }) };
 }

@@ -2002,6 +2002,34 @@ test('LABELGATE-01: only label failures hold closure and page once per head', as
 
 import { operatorLabelGateFailures } from '../src/ama/operator-label-gates.mjs';
 
+test('persisted pointer-label holds release only after the remaining label checks clear', async t => {
+  const { evaluateCloserHoldsForPoll, readCloserHoldRecords } = await import('../src/ama/closer-hold-records.mjs');
+  const { holdForOperatorLabels } = await import('../src/ama/operator-label-gates.mjs');
+  const pointer = { label: 'allow-submodule-pointer-bump', check: 'submodule-pointer-gate',
+    reason: 'operator-label-required:allow-submodule-pointer-bump' };
+  const active = { label: 'ci-cost-approved', check: 'ci-cost-guard', reason: 'operator-label-required:ci-cost-approved' };
+  const pointerFailure = { name: pointer.check, conclusion: 'FAILURE' };
+  for (const { gates, rollup, released } of [
+    { gates: [pointer], rollup: [pointerFailure], released: true },
+    { gates: [pointer, active], rollup: [pointerFailure, { name: active.check, conclusion: 'SUCCESS' }], released: true },
+    { gates: [pointer, active], rollup: [pointerFailure, { name: active.check, conclusion: 'FAILURE' }], released: false },
+    { gates: [pointer, active], rollup: [pointerFailure], released: false },
+    { gates: [pointer, { ...active, check: pointer.check }], rollup: [pointerFailure], released: false },
+  ]) {
+    const rootDir = mkdtempSync(join(tmpdir(), 'labelgate-pointer-hold-'));
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const identity = { rootDir, repo: 'fixture/agent-os', prNumber: 404, headSha: HEAD };
+    await holdForOperatorLabels({ ...identity, gates, deliverAlertImpl: async () => {} });
+    const [{ path }] = readCloserHoldRecords(identity);
+    await evaluateCloserHoldsForPoll({ rootDir, subjects: [
+      { ...identity, holdMetadata: { headSha: HEAD, statusCheckRollup: rollup } },
+    ] });
+    const stored = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(Boolean(stored.releasedAt), released, JSON.stringify({ gates, rollup }));
+    if (released) assert.deepEqual(stored.releasedBy, ['operator-label-gates-cleared']);
+  }
+});
+
 test('LABELGATE-01: latest runs, mixed failures, pending and advisory checks', () => {
   const failure = { name: 'gym-freeze-guard', conclusion: 'FAILURE', completedAt: '2026-10-11T01:00:00Z' };
   assert.equal(operatorLabelGateFailures([failure]).length, 1);

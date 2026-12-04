@@ -67,20 +67,14 @@ if (args[0] === 'advance-base') {
     git('--git-dir', join(dir, 'remote.git'), 'update-ref', 'refs/heads/main', state.nextBase, state.base);
     state.behind = true;
   }
-  const retryReads = state.retried ? (state.retryReads = (state.retryReads || 0) + 1) : 0;
   const now = Number(readFileSync(join(dir, 'clock'), 'utf8'));
-  if (state.retried && !state.retryStartedAt) state.retryStartedAt = now;
   const pending = (process.env.SCENARIO === 'prepredicate-timeout') ||
     (process.env.SCENARIO === 'prepredicate-green' && now < 1700000060) ||
-    (state.retried && process.env.SCENARIO === 'ci-slow-green' && now - state.retryStartedAt < 300) ||
-    (['pending', 'ci-clean-pending'].includes(process.env.SCENARIO) && state.checkReads === 1) ||
-    (process.env.SCENARIO === 'ci-shared-deadline' && state.checkReads === 1) ||
-    (retryScenario && state.retried && (retryReads === 1 || ['ci-pending', 'ci-shared-deadline'].includes(process.env.SCENARIO)));
-  const red = state.retried && process.env.SCENARIO === 'ci-red';
-  if ((state.retried && process.env.SCENARIO === 'ci-head-moved') || process.env.SCENARIO === 'ci-absent-conflict-moved') state.head = state.foreign;
+    (['pending', 'ci-clean-pending'].includes(process.env.SCENARIO) && state.checkReads === 1);
+  if (process.env.SCENARIO === 'ci-absent-conflict-moved') state.head = state.foreign;
   const absentConflict = process.env.SCENARIO.startsWith('ci-absent-conflict');
   const checks = absentConflict || process.env.SCENARIO === 'initial-unknown' ? [] : [{ name: 'fixture-test', status: pending ? 'IN_PROGRESS' : 'COMPLETED',
-    conclusion: pending ? null : red ? 'FAILURE' : 'SUCCESS' }];
+    conclusion: pending ? null : 'SUCCESS' }];
   const mergeStateStatus = process.env.SCENARIO === 'initial-unknown' ? 'UNKNOWN' : process.env.SCENARIO.startsWith('ci-clean-') ? 'CLEAN' : state.behind ? 'BEHIND' : 'CLEAN';
   const mergeable = process.env.SCENARIO === 'initial-unknown' ? 'UNKNOWN' : !state.retried && (process.env.SCENARIO === 'ci-disjoint-conflict' || absentConflict) ? 'CONFLICTING' : 'MERGEABLE';
   const verdict = evaluateMergeEligibility({ verdict: 'settled-success', leaseHeld: true,
@@ -121,15 +115,11 @@ if (args[0] === 'advance-base') {
     'retry predicate must receive fresh exact-head range evidence');
   assert.ok(range.commits.includes(state.nextRebased));
   log('predicate', state.nextRebased);
-  console.log(JSON.stringify({ eligible: process.env.SCENARIO !== 'ci-predicate-refused',
+  console.log(JSON.stringify({ eligible: true,
     trace: { headMatch: { current: state.nextRebased }, branchProtection: { required: false } } }));
 } else if (args[0] === 'range') {
   assert.deepEqual(args.slice(2), ['fixture/repo', state.reviewed, state.head, '--pr', 'https://github.com/fixture/repo/pull/42']);
   log('range', state.head);
-  if (state.retried && process.env.SCENARIO === 'ci-range-unavailable') {
-    console.error('synthetic retry range proof unavailable');
-    process.exit(65);
-  }
   console.log(JSON.stringify({ verified: true, reviewedHead: state.reviewed, currentHead: state.head,
     baseSha: state.reviewed, commits: state.reviewed === state.head ? [] : [state.head] }));
 } else if (args[0] === 'gh') {
@@ -152,10 +142,6 @@ if (args[0] === 'advance-base') {
     state.updateAcknowledged = true;
     state.visibilityReads = 0;
     if (state.checkReads) state.retried = true;
-    if (state.retried && process.env.SCENARIO === 'ci-shared-deadline') {
-      const clock = join(dir, 'clock');
-      writeFileSync(clock, String(Number(readFileSync(clock, 'utf8')) + 60));
-    }
     state.behind = false;
     save();
     console.log(JSON.stringify({ data: { updatePullRequestBranch: { pullRequest: { headRefOid: process.env.SCENARIO.includes('old-reply') ? previous : target } } } }));
@@ -247,8 +233,8 @@ if (args[0] === 'advance-base') {
     state.publishedBody = body;
     save();
   } else if (args[0] === 'pr' && args[1] === 'merge') {
-    assert.equal(args[args.indexOf('--match-head-commit') + 1], state.retried ? state.nextRebased : state.rebased);
-    if (retryScenario && !process.env.SCENARIO.startsWith('ci-clean-') && !['ci-disjoint', 'ci-disjoint-lease-delay'].includes(process.env.SCENARIO)) assert.ok(state.retryReads >= 2, 'new exact head must pass checks');
+    assert.ok(!state.retried, 'a new head published during CI requires independent review');
+    assert.equal(args[args.indexOf('--match-head-commit') + 1], state.rebased);
     assert.ok(state.checkReads >= (process.env.SCENARIO === 'pending' ? 2 : 1), 'must read exact-head checks');
     assert.ok(existsSync(join(dir, 'lease-held')));
     if (['server-base-conflict', 'server-stable-conflict', 'server-base-auth'].includes(process.env.SCENARIO)) {

@@ -1,13 +1,18 @@
 import './helpers/rate-limit-state-isolation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fetchPostFixReviewDiff, fetchReviewerDiffInput } from '../src/reviewer-repo-checkout.mjs';
+import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
+import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadConfig } from '../src/config-loader.mjs';
 import { loadRoleConfig } from '../src/role-config.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readPrTenure, tenureReviewReason, tenureReviewRange, tenureReviewerAllowed,
-  tenureHeadNeedsReview, queueTenureReview, readTenureReviewRange } from '../src/pr-tenure.mjs';
+  tenureHeadNeedsReview, postFixReviewReason, queueTenureReview, readTenureReviewRange,
+  formatTenureReviewRange } from '../src/pr-tenure.mjs';
 import { openReviewStateDb, ensureReviewStateSchema, requestReviewRereview } from '../src/review-state.mjs';
 import { dispatchRemediationViaHq } from '../src/follow-up-remediation.mjs';
 import { getHeadCloserCommitSuppression } from '../src/head-closer-commit-suppression.mjs';
@@ -273,6 +278,11 @@ test('exact-head request persists remediation range, preserves budgets and never
   const settled = queueTenureReview({ db, request, repo, prNumber: 7, previousHead, headSha });
   assert.equal(settled.reason, 'exact-head-already-reviewed');
   assert.equal(db.prepare('SELECT review_status FROM reviewed_prs').get().review_status, 'posted');
+  const explicit = request({ repo, prNumber: 7, targetRevisionRef: headSha, preserveBudgets: true,
+    requestedAt: at, reason: postFixReviewReason(previousHead, headSha),
+    explicitReviewRequest: { requestId: 'posted-delta', actor: 'fixture-reviewer' } });
+  assert.equal(explicit.reason, 'review-already-posted');
+  assert.equal(db.prepare('SELECT count(*) AS count FROM explicit_review_intents').get().count, 0);
   db.prepare("UPDATE reviewed_prs SET review_status = 'pending', pr_state = 'merged', rereview_reason = NULL").run();
   queueTenureReview({ db, request, repo, prNumber: 7, previousHead, headSha });
   row = db.prepare('SELECT * FROM reviewed_prs').get();
@@ -304,7 +314,7 @@ test('final remediation queues independent review through the existing full-revi
   assert.equal(bound.decision.action, 'review');
   assert.equal(bound.decision.head, headSha);
   assert.equal(reReview.requested, true);
-  assert.equal(reReview.reason, tenureReviewReason(previousHead, headSha));
+  assert.equal(reReview.reason, postFixReviewReason(previousHead, headSha));
   assert.equal(reReview.suppressed, undefined);
   const unbound = decide({ ...job, remediationWorker: {} });
   assert.equal(unbound.decision.action, 'hammer');
@@ -344,11 +354,122 @@ test('closer class remains separate; rendered controller inputs and in-lease ref
   assert.equal(tenureReviewRange(tenureReviewReason(previousHead, headSha), otherHead), null);
 });
 
-test('strict_mode still rejects non-blocking findings and unknown classifications', () => {
+test('the domain policy controls non-blocking findings', () => {
   const review = { blockingFindingState: 'known', blockingFindingCount: 0,
     nonBlockingFindingState: 'known', nonBlockingFindingCount: 1 };
-  assert.equal(isDaemonMergeReviewAllowed(review), false);
+  assert.equal(isDaemonMergeReviewAllowed(review, { strictNonBlockingRemediation: true }), false);
+  assert.equal(isDaemonMergeReviewAllowed(review, { strictMode: true }), true);
   assert.equal(isDaemonMergeReviewAllowed(review, { strictMode: false }), true);
   assert.equal(isDaemonMergeReviewAllowed({ ...review, blockingFindingCount: 1 }, { strictMode: false }), false);
   assert.equal(isDaemonMergeReviewAllowed({ ...review, nonBlockingFindingState: 'unknown' }, { strictMode: false }), false);
+});
+
+
+test('ordinary remediation publishes one delta review on the new head', t => {
+  const rootDir = root(t);
+  const job = { repo, prNumber: 7, revisionRef: previousHead, status: 'in_progress',
+    reviewBody: '## Blocking issues\n- None.\n## Non-blocking issues\n- None.\n## Verdict\nComment only',
+    remediationPlan: { currentRound: 2, maxRounds: 2 } };
+  const snapshot = deriveNextActionSnapshot({ subjectKey: repo, head: headSha, observedAt: at,
+    observations: { policy: { autonomousMergeExecutionEnabled: true }, leases: { closer: null }, launches: { closer: null } } });
+  const closeout = remediationCloseout({ rootDir, job, snapshot, completedAt: at,
+    headSha, workerPushedHeadSha: headSha, ciGate: { state: 'green', headSha } });
+  assert.equal(closeout.decision.action, 'review');
+  const review = closeoutRereview(closeout);
+  assert.equal(review.requested, true);
+  assert.equal(review.reason, postFixReviewReason(previousHead, headSha));
+  assert.deepEqual(tenureReviewRange(review.reason, headSha), { previousHead, headSha, delta: true });
+  assert.equal(tenureReviewRange(review.reason, otherHead), null);
+});
+
+test('a delta reviewer rechecks prior advisories at the published head', t => {
+  const rootDir = root(t);
+  const previousHead = 'a'.repeat(40), headSha = 'b'.repeat(40);
+  const db = openReviewStateDb(rootDir);
+  const key = { repo, prNumber: 7, attemptNumber: 1, passKind: 'first-pass' };
+  try {
+    ensureReviewStateSchema(db);
+    db.prepare(`INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, review_status, revision_ref, rereview_reason)
+      VALUES (?, 7, ?, 'claude', 'pending', ?, ?)`).run(repo, at, headSha, postFixReviewReason(previousHead, headSha));
+    const pass = beginReviewerPass(rootDir, { ...key, headSha: previousHead, reviewerClass: 'claude' });
+    updateReviewerPassBodyCapture(rootDir, { ...key, verdict: 'comment-only', bodyMd:
+      '## Blocking issues\n- None.\n## Non-blocking issues\n- **Missing explanation**\n  - **File:** `src/result.mjs`\n  - **Lines:** 2\n  - **Problem:** The return value needs a description.\n## Verdict\nComment only' });
+    db.prepare('UPDATE reviewer_passes SET gh_comment_id=? WHERE pass_id=?').run('7', pass.pass_id);
+  } finally {
+    db.close();
+  }
+  const range = readTenureReviewRange({ rootDir, repo, prNumber: 7, headSha });
+  assert.equal(range.priorAdvisories[0].file, '`src/result.mjs`');
+  assert.match(formatTenureReviewRange(range), /check the cited file and code at the current head/);
+  assert.match(formatTenureReviewRange(range), /only if it still applies/);
+  const updated = openReviewStateDb(rootDir);
+  try {
+    updated.prepare('UPDATE reviewed_prs SET domain_id = ? WHERE repo = ? AND pr_number = 7').run('code-pr-security', repo);
+  } finally { updated.close(); }
+  assert.equal(readTenureReviewRange({ rootDir, repo, prNumber: 7, headSha }), null,
+    'an old delta request must still use full review for a security PR');
+});
+
+test('post-fix review rejects a moved merge base and accepts an unchanged base', async t => {
+  const checkoutDir = root(t);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'core.hooksPath=/dev/null', ...args], { cwd: checkoutDir, env, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('commit', '--allow-empty', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  writeFileSync(join(checkoutDir, 'feature.txt'), 'already-reviewed\nneeds-fix\n');
+  git('add', 'feature.txt');
+  git('commit', '-qm', 'reviewed implementation');
+  const reviewed = git('rev-parse', 'HEAD');
+  git('checkout', '-q', '--detach', base);
+  writeFileSync(join(checkoutDir, 'upstream.txt'), 'unrelated base change\n');
+  git('add', 'upstream.txt');
+  git('commit', '-qm', 'upstream moved');
+  const newBase = git('rev-parse', 'HEAD');
+  writeFileSync(join(checkoutDir, 'feature.txt'), 'already-reviewed\nrepaired\n');
+  git('add', 'feature.txt');
+  git('commit', '-qm', 'replayed implementation and fix');
+  const published = git('rev-parse', 'HEAD');
+  const range = { checkoutDir, previousHead: reviewed, headSha: published };
+  await assert.rejects(fetchPostFixReviewDiff({ ...range, baseSha: newBase }), /base changed between heads/);
+  const db = openReviewStateDb(checkoutDir);
+  try {
+    ensureReviewStateSchema(db);
+    db.prepare(`INSERT INTO reviewed_prs
+      (repo, pr_number, reviewed_at, reviewer, review_status, revision_ref, rereview_reason)
+      VALUES (?, 7, ?, 'claude', 'pending', ?, ?)`).run(repo, at, published, postFixReviewReason(reviewed, published));
+  } finally {
+    db.close();
+  }
+  const fallback = await fetchReviewerDiffInput({
+    rootDir: checkoutDir, repo, prNumber: 7, headSha: published, checkoutDir, baseSha: newBase,
+    fetchPRDiffImpl: async (...args) => {
+      assert.deepEqual(args, [repo, 7, published]);
+      return Buffer.from(git('diff', newBase, published, '--'));
+    },
+  });
+  assert.equal(fallback.range, null);
+  assert.match(fallback.diff, /^\+repaired$/m);
+  assert.doesNotMatch(fallback.diff, /upstream\.txt|unrelated base change/);
+  const delta = await fetchPostFixReviewDiff({ ...range, baseSha: base });
+  assert.match(delta, /^-needs-fix$/m);
+  assert.match(delta, /^\+repaired$/m);
+  assert.doesNotMatch(delta, /^\+already-reviewed$/m);
+});
+
+
+test('an unreadable tenure store uses the full PR diff', async t => {
+  const rootDir = root(t);
+  mkdirSync(join(rootDir, 'data'));
+  writeFileSync(join(rootDir, 'data', 'reviews.db'), 'invalid fixture database');
+  const review = await fetchReviewerDiffInput({ rootDir, repo, prNumber: 7, headSha,
+    fetchPRDiffImpl: async (...args) => {
+      assert.deepEqual(args, [repo, 7, headSha]);
+      return Buffer.from('full PR diff');
+    },
+  });
+  assert.equal(review.range, null);
+  assert.equal(review.diff, 'full PR diff');
 });

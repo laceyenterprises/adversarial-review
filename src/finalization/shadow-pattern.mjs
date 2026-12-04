@@ -47,7 +47,7 @@ const REASONS = new Set([
   'checks not yet settled at current revision', 'required checks not yet present at current revision',
   'required checks still running at current revision', 'attestation patience expired',
   'blocking review finding at current revision',
-  'non-blocking comments must be addressed before merge (strict_mode)',
+  'non-blocking comments must be addressed before merge (domain remediation policy)',
   'clean verdict, green checks at current revision', 'final remediation in progress',
   'final remediation did not conclude within patience',
   'final coverage-gated remediation (budget exhausted; addresses all comments before merge)',

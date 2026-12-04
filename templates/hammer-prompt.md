@@ -523,8 +523,10 @@ Use the dispute helper for disputed findings.
    current-head no-merge audit; otherwise `hammer-exited-without-close` redispatches
    within its small retry budget.
 1. Read the FINAL adversarial review on `<<REVIEWED_SHA>>`.
-2. Remediate ALL final comments, blocking and non-blocking, under the
-   preservation rule. Audit the reason for any backlog deferral. Add no new feature scope.
+2. Remediate blocking findings and preserve the intended PR behavior. When
+   `<<STRICT_NON_BLOCKING_REMEDIATION>>` is true, remediate non-blocking findings
+   under the same rule. Otherwise record advisory deferrals for the findings
+   batch. Add no new feature scope.
 2b. **Get required checks and changed-surface tests green.** Required checks
    and targeted tests must pass on the exact post-remediation head, including
    unrelated, pre-existing or flaky failures. Repair/re-run them legitimately;
@@ -811,8 +813,7 @@ ham_read review-read "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pr-read.mjs" "<<RE
 ```
 
 Identify the newest authoritative adversarial review whose commit is
-`<<REVIEWED_SHA>>`. Address every blocking and non-blocking issue from that
-review under the pre-edit and backlog-deferral policy above.
+`<<REVIEWED_SHA>>`. Apply the finding and primary-change policy above.
 If the PR is closed or draft, emit one hard-blocker report and stop.
 If there are merge conflicts, run verify-head and follow its exit-code table
 into "Resolving merge conflicts" below. This initializes the lease/sync helpers;

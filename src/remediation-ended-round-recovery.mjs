@@ -47,7 +47,7 @@ export async function recoverEndedRemediationRound({ execFileImpl = execAsync,
     return { recreated: false, reason: 'review-body-missing', jobId: job.jobId };
   }
   if (jobs.isSettledCleanClassification(jobs.classifyFollowUpCriticality(job.reviewBody),
-    { strictMode: options.strictMode !== false })) {
+    { strictNonBlockingRemediation: options.strictNonBlockingRemediation === true })) {
     return { recreated: false, reason: 'review-settled-clean', jobId: job.jobId };
   }
   const due = Date.parse(job.remediationPlan?.retryAfter || '');

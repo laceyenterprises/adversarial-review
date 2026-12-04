@@ -27,6 +27,7 @@ import {
   DAEMON_MERGE_SUBPROCESS_TIMEOUT_MS,
   DAEMON_MERGE_DISPOSITION,
   isDaemonMergeReviewAllowed,
+  isFullyCleanSettledReview,
   resolveDaemonMergeUncleanReason,
 } from './ama/daemon-merge.mjs';
 import { SETTLED_SUCCESS_VERDICTS, hasOperatorApprovedOverride } from './ama/eligibility.mjs';
@@ -423,11 +424,15 @@ async function runDaemonCleanMergeAttemptInner({
   const base = candidate?.baseBranch;
   const validatedHead = docsFastPath?.headSha || gateSnapshot?.reviewedHeadSha || reviewState?.headSha || null;
   const strictMode = cfg?.strictMode !== false;
-  const strictFindings = requiresNonBlockingRemediation(cfg)
-    || (strictMode && reviewState?.headSha !== (currentPrHeadSha || candidate?.headSha));
+  const strictFindings = requiresNonBlockingRemediation(cfg);
   const findingsPolicy = { strictNonBlockingRemediation: strictFindings };
   const reviewAllowed = isDaemonMergeReviewAllowed(reviewState, findingsPolicy);
   const NOT_TAKEN = (reason, extra = {}) => ({ disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, reason, ...extra });
+  const observedHead = currentPrHeadSha || candidate?.headSha;
+  if (!docsFastPath && !strictFindings && reviewState?.nonBlockingFindingCount > 0
+    && reviewState.headSha && observedHead && reviewState.headSha.toLowerCase() !== observedHead.toLowerCase()) {
+    return NOT_TAKEN('stale-review-head', { reasons: ['stale-review-head'], exactHeadReview: true });
+  }
   try {
     if (await readPrTenure({ repo: repoPath, prNumber, rootDir, env })
       && (candidate?.headSha !== reviewState?.headSha
@@ -462,7 +467,7 @@ async function runDaemonCleanMergeAttemptInner({
   // transient/opaque identity miss park HAM entirely even when the daemon would
   // have returned not-taken for findings.
   //
-  const operatorApprovedEvidence = !strictMode || isDaemonMergeReviewAllowed(reviewState)
+  const operatorApprovedEvidence = !strictMode || isFullyCleanSettledReview(reviewState)
     ? reviewState?.operatorApprovedEvidence || null
     : null;
   const ordinaryReviewAllowed =
@@ -675,7 +680,7 @@ async function runDaemonCleanMergeAttemptInner({
   const ciCost = await readCiCost(liveHead);
   let ciMergePathPending = false;
   const bootstrapFor = async (rollup) => {
-    if (!(settledVerdict === 'settled-success' && isDaemonMergeReviewAllowed(reviewState, { strictMode }))
+    if (!(settledVerdict === 'settled-success' && isFullyCleanSettledReview(reviewState))
       || cfg?.autonomousMergeExecutionEnabled === false
       || String(rollup?.state || '').toUpperCase() !== 'OPEN') return { mode: null };
     try {

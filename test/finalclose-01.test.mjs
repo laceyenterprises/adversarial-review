@@ -338,7 +338,7 @@ for (const [reason, age, expectedPages] of [
         reviewer_head_sha: reviewed, last_verdict: 'Comment only', posted_at: started },
       candidate: { headSha, prState: 'open', riskClass: 'low', prAuthor: 'synthetic-builder',
         mergeable: 'MERGEABLE', statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] },
-      loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true }) }),
+      loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true, strictNonBlockingRemediation: true }) }),
       resolveAmaHammerDispatchModeImpl: () => 'inline',
       fetchLatestHeadReviewBodiesImpl: async () => [body],
       proveCloserAuthoredStaleHeadImpl: async () => ({ proven: false }),
@@ -787,7 +787,7 @@ for (const [label, rowHead, settledHead] of [
         ...(mismatched ? { rereview_reason: `auto-refresh: posted review on stale head ${rowHead}; current head is ${headSha}` } : {}) },
       candidate: { headSha, prState: 'open', riskClass: 'low', prAuthor: 'synthetic-builder',
         mergeable: 'MERGEABLE', statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] },
-      loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true }) }),
+      loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true, strictNonBlockingRemediation: true }) }),
       resolveAmaHammerDispatchModeImpl: () => 'inline',
       fetchLatestHeadReviewBodiesImpl: async () => [body],
       proveCloserAuthoredStaleHeadImpl: async () => ({ proven: false }),
@@ -801,7 +801,7 @@ for (const [label, rowHead, settledHead] of [
     });
     assert.equal(result.dispatched, false, JSON.stringify(result));
     assert.equal(dispatches, 0);
-    assert.ok(['review', 'remediate'].includes(result.nextAction.action));
+    assert.ok(['review', 'remediate'].includes(result.nextAction.action), JSON.stringify(result.nextAction));
     assert.equal(observedReviewState.headSha, settledHead, 'settled head comes from the review evidence');
     assert.equal(observedReviewState.postedAt, mismatched ? null : observed,
       'a receipt cannot be borrowed from another reviewed head');
@@ -829,7 +829,7 @@ test('HAMNOREREVIEW-01 a legacy handoff stop releases before SQLite review recon
     reviewStateRow,
     candidate: { headSha, prState: 'open', riskClass: 'low', prAuthor: 'synthetic-builder',
       mergeable: 'MERGEABLE', statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] },
-    loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true }) }),
+    loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true, strictNonBlockingRemediation: true }) }),
     resolveAmaHammerDispatchModeImpl: () => 'inline',
     fetchLatestHeadReviewBodiesImpl: async () => { liveReads++; return [body]; },
     proveCloserAuthoredStaleHeadImpl: async () => ({ proven: false }),

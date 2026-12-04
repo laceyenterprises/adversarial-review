@@ -497,11 +497,12 @@ async function main(argv = process.argv.slice(2)) {
       return 1;
     }
   }
-  const cfg = loadEffectiveMergeAuthorityConfig({ rootDir: args['root-dir'] });
   const rootDir = args['root-dir'] ? resolve(args['root-dir']) : DEFAULT_ROOT_DIR;
-  let prJson, reviewsJson, protectionJson, timelineJson;
+  let cfg, prJson, reviewsJson, protectionJson, timelineJson;
   try {
     prJson = loadJson(args.pr);
+    cfg = loadEffectiveMergeAuthorityConfig({ rootDir, repo: args.repo,
+      prNumber: args.repo ? prJson.number : undefined });
     reviewsJson = loadJson(args.reviews);
     protectionJson = loadProtectionJson(args.protection, cfg);
     timelineJson = loadJson(args.timeline);

@@ -415,6 +415,7 @@ query PullRequestReviewContext(
       updatedAt
       headRefName
       baseRefName
+      baseRefOid
       headRefOid
       mergeable
       mergeStateStatus
@@ -578,6 +579,7 @@ function normalizeRollup(pr, {
     updatedAt: pr?.updatedAt || null,
     headRefName: pr?.headRefName || null,
     baseRefName: pr?.baseRefName || null,
+    ...(pr?.baseRefOid ? { baseRefOid: pr.baseRefOid } : {}),
     headRefOid: pr?.headRefOid || null,
     mergeable: pr?.mergeable || null,
     mergeStateStatus: pr?.mergeStateStatus || null,
@@ -825,7 +827,7 @@ async function fetchLegacyPr(execFileImpl, repo, prNumber) {
     '--repo',
     repo,
     '--json',
-    'id,number,title,body,state,mergedAt,closedAt,createdAt,updatedAt,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,author,labels',
+    'id,number,title,body,state,mergedAt,closedAt,createdAt,updatedAt,headRefName,baseRefName,baseRefOid,headRefOid,mergeable,mergeStateStatus,author,labels',
   ]);
 }
 

@@ -1177,9 +1177,9 @@ function buildBlockedRereviewResult(reason, reviewRow = null, extra = {}) {
   };
 }
 
-export function queuePrimaryReversalReview({ rootDir, repo, prNumber, headSha, db, context, logger }) {
+export function queuePrimaryReversalReview({ rootDir, repo, prNumber, headSha, db, context, postFixReason, logger }) {
   return requestReviewRereview({ rootDir, repo, prNumber, db, targetRevisionRef: headSha,
-    preserveBudgets: true, reason: `system-orphan-head-review:${headSha}`, logger,
+    preserveBudgets: true, reason: `system-orphan-head-review:${headSha}${postFixReason ? ` ${postFixReason}` : ''}`, logger,
     explicitReviewRequest: { ...primaryReversalReviewRequest(headSha), context } });
 }
 
@@ -1260,6 +1260,10 @@ function requestReviewRereview({
     // A claim exists before its child has a PGID/start timestamp. Only the
     // claim's settlement or lease reconciliation can release it; absence of a
     // process is not proof that ownerless recovery may erase the claim.
+    if (preserveBudgets && /^(tenure-independent-review|post-fix-review): /.test(reason || '')
+      && currentRow?.review_status === 'posted' && currentRow.reviewer_head_sha === normalizedTargetRevisionRef) {
+      return { triggered: false, status: 'blocked', reason: 'review-already-posted', reviewRow: currentRow };
+    }
     if (currentRow?.review_status === 'reviewing') {
       return buildBlockedRereviewResult('review-in-flight', currentRow);
     }
@@ -1285,7 +1289,7 @@ function requestReviewRereview({
     }
     // The reply reason is worker-authored text. Only the validated operator
     // path can install an operator marker on the review row.
-    if (workerCompletionRequest && reason && !(preserveBudgets && reason.startsWith('tenure-independent-review: '))) {
+    if (workerCompletionRequest && reason && !(preserveBudgets && /^(tenure-independent-review|post-fix-review): /.test(reason))) {
       reason = `Remediation reply: ${reason}`;
     }
     const operatorRequestedRereview = isExplicitOperatorRetriggerReason(reason);

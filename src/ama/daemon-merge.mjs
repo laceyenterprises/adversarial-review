@@ -176,7 +176,7 @@ export const DAEMON_LEASE_CONTENTION_RETRY_DELAYS_MS = [250, 500];
  * @returns {boolean}
  */
 export function isFullyCleanSettledReview(reviewState = {}) {
-  return isDaemonMergeReviewAllowed(reviewState);
+  return isDaemonMergeReviewAllowed(reviewState, { strictNonBlockingRemediation: true });
 }
 
 export function sameFullReviewHead(left, right) {
@@ -595,9 +595,9 @@ async function attemptDaemonCleanMergeInner({
   // ── Gate 1: known zero blocking findings. Exact-head advisories follow
   // the domain's remediation policy. The caller owns any hammer fallback. ─────
   const findingsPolicy = strictMode !== false && reviewState.headSha !== validatedHead
-    ? { strictMode } : { strictMode, strictNonBlockingRemediation: liveGate.strictNonBlockingRemediation };
+    ? { strictNonBlockingRemediation: true } : { strictNonBlockingRemediation: liveGate.strictNonBlockingRemediation };
   const reviewAllowed = isDaemonMergeReviewAllowed(reviewState, findingsPolicy);
-  const operatorApprovedEvidence = strictMode !== false && !isDaemonMergeReviewAllowed(reviewState)
+  const operatorApprovedEvidence = strictMode !== false && !isFullyCleanSettledReview(reviewState)
     ? null : observedOperatorApproval;
   const initialOperatorOverride = hasOperatorApprovedOverride({
     operatorApprovedEvidence,

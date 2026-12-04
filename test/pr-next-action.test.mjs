@@ -172,7 +172,8 @@ test('FAILCLOSEDHAMMER-01: daemon identity fail-closed on a clean green exact he
 
 for (const [name, changed, expected] of [
   ['blocking finding', { reviews: { verdict: 'request-changes', blockingFindingCount: 1 } }, 'safety-refusal'],
-  ['strict non-blocking finding', { reviews: { verdict: 'comment-only', nonBlockingFindingCount: 1 } }, 'safety-refusal'],
+  ['strict non-blocking finding', { reviews: { verdict: 'comment-only', nonBlockingFindingCount: 1 },
+    policy: { strictNonBlockingRemediation: true } }, 'safety-refusal'],
   ['red required checks', { checks: { conclusion: 'FAILURE' } }, 'safety-refusal'],
   ['pending required checks', { checks: { conclusion: 'PENDING' } }, 'safety-refusal'],
   ['conflict', { pr: { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' } }, 'safety-refusal'],
@@ -240,7 +241,7 @@ test('CLOSERREARM-01 terminal retry ownership yields only to a newer exact-head 
     { reviews: { postedAt: ANCHOR } },
     { reviews: { postedAt: null } },
     { reviews: { headSha: OLD } },
-    { reviews: { nonBlockingFindingCount: 1 } },
+    { reviews: { nonBlockingFindingCount: 1 }, policy: { strictNonBlockingRemediation: true } },
     { reviews: { blockingFindingCount: 1 } },
     { reviews: { nonBlockingFindingState: 'unknown' } },
     { reviews: { attestation: 'invalid' } },
@@ -263,7 +264,7 @@ test('CLOSERREARM-01 terminal retry ownership yields only to a newer exact-head 
 const stopped = {
   controls: { stop: STOP },
   reviews: { verdict: 'comment-only', nonBlockingFindingCount: 2, postedAt: AFTER_STOP },
-  policy: { strictMode: false },
+  policy: { strictMode: false, strictNonBlockingRemediation: false },
   remediation: { roundsLeft: false, job: { status: 'completed', headSha: HEAD } },
 };
 
@@ -294,7 +295,7 @@ for (const [name, changes] of [
   ['unsettled verdict', { reviews: { verdict: 'request-changes' } }],
   ['different review head', { reviews: { headSha: OLD } }],
   ['different stop head', { controls: { stop: { ...STOP, headSha: OTHER } } }],
-  ['strict findings policy', { policy: { strictMode: true } }],
+  ['strict findings policy', { policy: { strictMode: true, strictNonBlockingRemediation: true } }],
   ['unreadable review', { states: { reviews: 'error' } }],
   ['invalid attestation', { reviews: { attestation: 'invalid' } }],
   ['unknown attestation', { reviews: { attestation: 'unknown' } }],
@@ -374,7 +375,7 @@ for (const [reason, variant] of r07Variants) {
     ['blocking finding', { reviews: { blockingFindingCount: 1 } }],
     ['unknown findings', { reviews: { blockingFindingState: 'unknown' } }],
     ['different head', { reviews: { headSha: OTHER } }],
-    ['strict mode', { policy: { strictMode: true } }],
+    ['strict mode', { policy: { strictMode: true, strictNonBlockingRemediation: true } }],
     ['red checks', { checks: { conclusion: 'FAILURE' } }],
     ['pending checks', { checks: { conclusion: 'PENDING' } }],
     ['unknown checks', { checks: { conclusion: null } }],
@@ -415,7 +416,7 @@ test('STOPSTALE-02: terminal retries must all predate the exact-head review', ()
 
 for (const [expected, changes] of [
   ['review-unknown', { states: { reviews: 'error' } }],
-  ['review-not-daemon-eligible', { policy: { strictMode: true } }],
+  ['review-not-daemon-eligible', { policy: { strictMode: true, strictNonBlockingRemediation: true } }],
   ['review-head-mismatch', { reviews: { headSha: OTHER } }],
   ['stop-time-unknown', { policy: { hammerCap: { lifetimeExhausted: true } } }],
   ['review-time-unknown', { reviews: { postedAt: null } }],
@@ -546,6 +547,7 @@ const TABLE = [
   ['clean red CI with a round left goes to the hammer', { checks: { conclusion: 'FAILURE' } },
     ['hammer', 'hammer', 'ci-red-clean-verdict']],
   ['posted non-blocking findings can await job creation on red CI', { checks: { conclusion: 'FAILURE' },
+    policy: { strictNonBlockingRemediation: true },
     reviews: { verdict: 'comment-only', nonBlockingFindingCount: 1, postedAt: ANCHOR } },
     ['remediate', 'remediator', 'ci-red']],
   ['findings without a posting receipt cannot promise job creation', { checks: { conclusion: 'FAILURE' },
@@ -671,10 +673,11 @@ const TABLE = [
   ['findings with no round left go to the final hammer',
     { reviews: { verdict: 'request-changes', blockingFindingCount: 2 }, remediation: { roundsLeft: false } },
     ['hammer', 'hammer', 'review-findings-final']],
-  ['strict non-blocking findings are findings', { reviews: { verdict: 'comment-only', nonBlockingFindingCount: 1 } },
+  ['strict non-blocking findings are findings', { reviews: { verdict: 'comment-only', nonBlockingFindingCount: 1 },
+    policy: { strictNonBlockingRemediation: true } },
     ['remediate', 'remediator', 'review-findings']],
   ['non-strict mode lets non-blocking findings through',
-    { reviews: { verdict: 'comment-only', nonBlockingFindingCount: 1 }, policy: { strictMode: false } }, ['daemon-merge', 'daemon', 'clean-exact-head']],
+    { reviews: { verdict: 'comment-only', nonBlockingFindingCount: 1 }, policy: { strictMode: false, strictNonBlockingRemediation: false } }, ['daemon-merge', 'daemon', 'clean-exact-head']],
   ['findings after a review handoff go to the final hammer',
     { reviews: { verdict: 'request-changes', blockingFindingCount: 1 }, leases: { closer: { status: 'handed-to-review', headSha: HEAD } } },
     ['hammer', 'hammer', 'review-findings-final']],

@@ -61,7 +61,7 @@ test('the decision vocabulary is the full §3 set including close', () => {
 
 test('normalizePolicy applies defaults and freezes the result', () => {
   const p = normalizePolicy();
-  assert.equal(p.strictMode, true);
+  assert.equal(p.strictNonBlockingRemediation, false);
   assert.equal(p.exhaustionAlwaysCloses, true);
   assert.equal(p.consumeAttestations, false);
   assert.equal(Object.isFrozen(p), true);
@@ -88,19 +88,19 @@ test('a blocking verdict routes to remediate with the next round', () => {
   assert.equal(d.round, 1);
 });
 
-test('strict_mode routes a non-blocking (comment-only) verdict to remediate', () => {
-  const strict = decide(cleanLedger({ verdictKind: 'comment-only' }));
+test('strict findings policy routes a non-blocking verdict to remediation', () => {
+  const strict = decide(cleanLedger({ verdictKind: 'comment-only' }), { strictNonBlockingRemediation: true });
   assert.equal(strict.kind, 'remediate');
-  const relaxed = decide(cleanLedger({ verdictKind: 'comment-only' }), { strictMode: false });
+  const relaxed = decide(cleanLedger({ verdictKind: 'comment-only' }));
   assert.equal(relaxed.kind, 'finalize-now');
 });
 
-test('an operator approve override lets a non-blocking verdict finalize under strict_mode', () => {
+test('an operator approve override lets a non-blocking verdict finalize under strict findings policy', () => {
   const events = [
     ...cleanLedger({ verdictKind: 'comment-only' }),
     operatorOverride(REF, { at: t(3), overrideKind: 'approve', principal: 'operator', reason: 'comments are optional' }),
   ];
-  assert.equal(decide(events).kind, 'finalize-now');
+  assert.equal(decide(events, { strictNonBlockingRemediation: true }).kind, 'finalize-now');
 });
 
 test('checks that are absent, not present, or still running yield a bounded wait', () => {

@@ -531,10 +531,16 @@ export async function tryRetriggerReviewFromLabel({
   rereviewImpl = requestReviewRereview,
   labelEvent = null,
   labelControlReason = null,
+  inFlightRevisionRef = null,
   revisionRef = null,
   env = process.env,
   logger = console,
 }) {
+  const isBot = /\[bot\]$/i.test(labelEvent?.actor || labelActor);
+  if (isBot && revisionRef && inFlightRevisionRef === revisionRef) {
+    await removeLabelFromPR({ repo, prNumber, execFileImpl });
+    return { outcome: 'review-in-flight', labelRemoved: true };
+  }
   let labelEventKey = normalizeLabelEventKey({ repo, prNumber, labelEvent });
   if (!labelEventKey) {
     const labelRemoved = ['non-attributable', 'untrusted-actor'].includes(labelControlReason);
@@ -645,6 +651,10 @@ export async function tryRetriggerReviewFromLabel({
       outcome: 'rereview-call-failed',
       detail: `requestReviewRereview threw: ${err?.message || err}`,
     };
+  }
+
+  if (isBot && rereviewResult?.reason === 'review-in-flight') {
+    return { outcome: 'review-in-flight', labelRemoved: false, rereviewResult };
   }
 
   const consumedAt = now();

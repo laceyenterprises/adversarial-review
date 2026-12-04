@@ -342,7 +342,7 @@ if [ "$ham_close_local_head" != "$ham_close_live_head" ] \
   if [ "$ham_close_rebase_state" = validate ]; then
     ham_close_validation_exit=0
     # HAM_BASE_HEAD names the source range. Compare against the base pinned by the repair.
-    HAM_VALIDATION_TARGET_BASE= ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" \
+    HAM_VALIDATION_TARGET_BASE='' ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" \
       || ham_close_validation_exit=$?
     [ "$(git rev-parse HEAD)" = "$ham_close_local_head" ] || ham_close_finish 20 head-changed
     ham_close_rebase_state=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-validate.mjs" --check-rebase-publication) \

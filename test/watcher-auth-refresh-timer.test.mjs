@@ -15,15 +15,10 @@ for (const [first, second] of [["SIGTERM", "SIGTERM"], ["SIGINT", "SIGINT"], ["S
   test(`recovery sweeps run outside discovery and stop once on ${first} then ${second}`, async () => {
     const signals = new EventEmitter();
     const timers = [];
-    let retries = 0, deadlines = 0, stops = 0;
-    const readLive = async () => {};
+    let retries = 0;
     startWatcherRecoveryTimers({
-      rootDir: "/synthetic", signals, readLive,
+      signals,
       overloadRescueRetry: { tick: () => { retries++; } },
-      createSweep: options => {
-        assert.deepEqual(options, { rootDir: "/synthetic", readLive });
-        return { tick: () => { deadlines++; }, stop: async () => { stops++; throw new Error("synthetic stop failure"); } };
-      },
       setIntervalImpl: (fn, ms) => {
         const timer = { fn, ms, referenced: true, unref() { this.referenced = false; return this; } };
         timers.push(timer);
@@ -34,15 +29,14 @@ for (const [first, second] of [["SIGTERM", "SIGTERM"], ["SIGINT", "SIGINT"], ["S
         if (index >= 0) timers.splice(index, 1);
       },
     });
-    assert.deepEqual([retries, deadlines], [1, 1], "both sweeps start before discovery");
+    assert.equal(retries, 1, "the retry starts before discovery");
     assert.ok(timers.every(timer => timer.ms === 30_000 && !timer.referenced));
     for (const timer of timers) timer.fn();
-    assert.deepEqual([retries, deadlines], [2, 2]);
+    assert.equal(retries, 2);
     const [overloadTimer] = timers;
     signals.emit(first);
     signals.emit(second);
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(stops, 1, "successor sweep stops once across both shutdown signals");
     assert.deepEqual(timers, []);
     overloadTimer.fn();
     assert.equal(retries, 2, "a queued overload callback cannot start recovery after shutdown");

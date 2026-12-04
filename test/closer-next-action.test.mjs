@@ -18,7 +18,6 @@ import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { launchSource } from '../src/pr-next-action-consumer.mjs';
 import { closureOwnerFromDecision, hasHammerDispatchIntent, observeClosureResult, observeClosureOwnership,
   reconcileRepairClosureDecision, resolveClosureNextAction, revalidateClosurePr, reviseClosureNextAction, readClosureNextAction, observeDaemonGate } from '../src/ama/closure-next-action.mjs';
-import { readCloserSuccessor, requestCloserSuccessor, settleCloserSuccessor } from '../src/ama/closer-successor.mjs';
 import { DEFERRED_SOURCE_HOLD, readDeferredSourceHold, readDeferredSourceRedrive, retainDeferredValidation,
   startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
 import { maybeDispatchAmaClosureFor, resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
@@ -46,7 +45,7 @@ function base(observations = {}) {
       pr: { headSha: HEAD, state: 'OPEN', mergeable: 'MERGEABLE', labels: [] },
       reviews: clean, checks: { conclusion: 'SUCCESS' }, remediation: { roundsLeft: false },
       leases: { closer: null }, launches: { closer: null },
-      policy: { autonomousMergeExecutionEnabled: true, strictMode: true }, ...observations } });
+      policy: { autonomousMergeExecutionEnabled: true, strictMode: true, strictNonBlockingRemediation: true }, ...observations } });
 }
 const withFinding = { ...clean, verdict: 'comment-only', nonBlockingFindingCount: 1 };
 const pair = snapshot => Object.freeze({ snapshot, decision: nextAction(snapshot) });
@@ -309,7 +308,9 @@ test('existing operator approval keeps exact-head and actor policy before daemon
     policy: { autonomousMergeExecutionEnabled: true, operatorLogins: ['operator-05'] } };
   assert.equal(pair(base(observations)).decision.action, 'daemon-merge');
   const findings = { ...withFinding, operatorApprovedEvidence: approval };
-  assert.equal(pair(base({ ...observations, reviews: findings })).decision.action, 'hammer');
+  assert.equal(pair(base({ ...observations, reviews: findings })).decision.action, 'daemon-merge');
+  assert.equal(pair(base({ ...observations, reviews: findings,
+    policy: { ...observations.policy, strictNonBlockingRemediation: true } })).decision.action, 'hammer');
   for (const evidence of [{ ...approval, observedRevisionRef: OLD }, { ...approval, actor: 'unlisted-05' }]) {
     assert.equal(pair(base({ ...observations, reviews: { ...observations.reviews,
       operatorApprovedEvidence: evidence } })).decision.action, 'review');
@@ -450,7 +451,7 @@ function closureFixture(t, overrides = {}) {
     candidate: { headSha: HEAD, prState: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
       statusCheckRollup: [{ __typename: 'CheckRun', name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS' }] },
     now: () => Date.parse('2026-01-01T02:00:00.000Z'), logger: quiet,
-    loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true }) }),
+    loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true, strictNonBlockingRemediation: true }) }),
     fetchLatestHeadReviewBodiesImpl: async () => [body],
     fetchMergedProtectiveDependentsImpl: async () => [],
     requestEligibleHammerWakeImpl: args => { effects.push(['wake', args.shared]); return { requested: false }; },
@@ -609,10 +610,8 @@ test('closure escalates an exhausted repairable stop without dispatching another
   const { recordHammerRetryDispatch } = await import('../src/ama/hammer-retry-cap.mjs');
   const f = closureFixture(t, {
     readHammerStopForHeadImpl: () => ({ headSha: HEAD, predicate: 'targeted-validation-failed' }),
-    handoffFinalFixAllImpl: async () => assert.fail('exhausted admission cannot enroll a successor'),
   });
   f.args.env = { HQ_ROOT: f.args.rootDir };
-  requestCloserSuccessor({ rootDir: f.args.rootDir, ...identity, source: 'closer-ended-without-merge', now: AT });
   writeAmaAuditEntry({ hqRoot: f.args.rootDir, ...identity, now: AT,
     attempt: { path: 'hammer', outcome: 'failed-without-merge', reason: 'targeted-validation-failed' } });
   for (let i = 0; i < 2; i++) recordHammerRetryDispatch(f.args.rootDir, identity, {
@@ -621,20 +620,15 @@ test('closure escalates an exhausted repairable stop without dispatching another
   assert.equal(result.reason, 'closure-retry-exhausted', JSON.stringify(result));
   assert.equal(result.needsOperator, true);
   assert.equal(f.waits.filter(wait => wait.waitClass === 'closure-retry-exhausted').length, 1);
-  assert.equal(readCloserSuccessor(f.args.rootDir, identity).fallbackAt, undefined);
   assert.equal(f.effects.some(([kind]) => kind === 'closer'), false);
 });
 
-test('a repairable stop yields to ordinary admission without waiving the successor deadline', async t => {
+test('a repairable stop yields to ordinary admission', async t => {
   const f = closureFixture(t, {
     readHammerStopForHeadImpl: () => ({ headSha: HEAD, predicate: 'targeted-validation-failed' }),
-    handoffFinalFixAllImpl: async () => assert.fail('the repairable stop should bypass successor enrollment'),
   });
-  const receipt = { rootDir: f.args.rootDir, ...identity, source: 'closer-ended-without-merge', now: AT };
-  requestCloserSuccessor(receipt);
   const result = await maybeDispatchAmaClosureFor(f.args);
   assert.equal(result.dispatched, true, JSON.stringify(result));
-  assert.equal(readCloserSuccessor(f.args.rootDir, identity).fallbackAt, undefined);
 });
 
 test('orchestration routes one shared hammer decision despite overdue reports', async t => {
@@ -1036,9 +1030,6 @@ test('a stale closer head goes to review before the daemon executor', async t =>
 
 test('a recorded terminal judgment and zero findings on an unchanged head retain daemon ownership', async t => {
   const f = closureFixture(t);
-  const refused = { rootDir: f.args.rootDir, ...identity, source: 'closer-ended-without-merge' };
-  requestCloserSuccessor({ ...refused, reviewBody: f.args.reviewStateRow.review_body });
-  await settleCloserSuccessor({ ...refused, admitted: false, observeWaitImpl: async () => {} });
   const body = '## Blocking issues\n- None.\n\n## Non-blocking issues\n- None.\n\n## Verdict\nComment only';
   f.args.reviewStateRow.review_body = body;
   f.args.fetchLatestHeadReviewBodiesImpl = async () => [body];
@@ -1589,7 +1580,7 @@ test('EXHAUSTEDHEADOWNER-01: closure refresh owns the new builder head without o
   const later = await resolveClosureNextAction({ ...options, observedAt: '2026-01-02T01:00:00.000Z' });
   assert.equal(later.decision.deadline.anchoredAt, observedAt, 'ticks cannot extend this head budget');
   const findings = await resolveClosureNextAction({ ...options, input: { ...options.input, retryExhausted: false,
-    reviewState: { ...clean, reviewCycleExhausted: true, verdict: 'comment-only', nonBlockingFindingCount: 1 } } });
+    reviewState: { ...clean, reviewCycleExhausted: true, verdict: 'request-changes', blockingFindingCount: 1 } } });
   assert.equal(findings.decision.actor, 'hammer');
   assert.equal(hasHammerDispatchIntent(findings, identity), true);
 });
@@ -1600,7 +1591,7 @@ for (const { strictMode, count, expected } of [
   { strictMode: false, count: 3, expected: ['daemon-merge', 'daemon', 'clean-exact-head'] },
 ]) test(`AMASTRICTROUTE-01: exact-head terminal receipt with strict=${strictMode} and ${count} non-blocking findings`, () => {
   const snapshot = base({ reviews: { ...withFinding, nonBlockingFindingCount: count },
-    policy: { autonomousMergeExecutionEnabled: true, strictMode },
+    policy: { autonomousMergeExecutionEnabled: true, strictMode, strictNonBlockingRemediation: strictMode },
     progress: { terminalReview: { validated: true, headSha: HEAD, reviewedHeadSha: HEAD } } });
   const shared = pair(snapshot);
   assert.deepEqual(tuple(shared.decision), expected, shared.decision.row);
@@ -1613,7 +1604,7 @@ for (const { strictMode, count, expected } of [
   if (strictMode && count) {
     const capped = pair(base({ reviews: { ...withFinding, nonBlockingFindingCount: count },
       progress: { terminalReview: { validated: true, headSha: HEAD, reviewedHeadSha: HEAD } },
-      policy: { autonomousMergeExecutionEnabled: true, strictMode,
+      policy: { autonomousMergeExecutionEnabled: true, strictMode, strictNonBlockingRemediation: strictMode,
         hammerCap: { retryExhausted: true, headSha: HEAD, recordedAt: AT } } }));
     assert.equal(capped.decision.row, 'R07-stop', 'an unchanged terminal audit cannot clear the cap or findings');
     assert.equal(capped.decision.reason, 'retry-exhausted');
@@ -1623,33 +1614,11 @@ for (const { strictMode, count, expected } of [
 test('AMASTRICTROUTE-01: closure hands strict exact-head findings to the hammer despite a terminal receipt', async t => {
   const f = closureFixture(t, {
     headHasValidatedHamTerminalRemediationImpl: () => true,
-    handoffFinalFixAllImpl: async () => ({ action: 'fallback' }),
   });
   const result = await maybeDispatchAmaClosureFor(f.args);
   assert.equal(result.dispatched, true);
   assert.deepEqual(f.effects.map(([effect]) => effect), ['wake', 'closer']);
   assert.deepEqual(tuple(f.effects[1][1].decision), ['hammer', 'hammer', 'review-findings-final']);
-});
-
-test('AMASTRICTROUTE-01: a spent final fix-all does not intercept hammer admission on later passes', async t => {
-  let handoffs = 0;
-  const f = closureFixture(t, {
-    headHasValidatedHamTerminalRemediationImpl: () => true,
-    handoffFinalFixAllImpl: async () => { handoffs++; return { action: 'fallback' }; },
-  });
-  f.args.candidate.title = '[codex] Fixture change';
-  const receipt = { rootDir: f.args.rootDir, ...identity, source: 'closer-ended-without-merge',
-    reviewBody: f.args.reviewStateRow.review_body, now: AT };
-  requestCloserSuccessor(receipt);
-  await settleCloserSuccessor({ ...receipt, admitted: false, observeWaitImpl: async () => {} });
-  for (let pass = 0; pass < 2; pass++) {
-    const result = await maybeDispatchAmaClosureFor(f.args);
-    assert.equal(result.dispatched, true);
-    assert.deepEqual(tuple(result.nextAction), ['hammer', 'hammer', 'review-findings-final']);
-  }
-  assert.equal(handoffs, 1, 'reuse the same-head spent handoff on subsequent passes');
-  assert.equal(f.effects.filter(([effect]) => effect === 'closer').length, 2);
-  assert.equal(f.waits.filter(wait => wait.waitClass === 'closer-successor').length, 0);
 });
 
 for (const rereviews of [0, 1, 2]) test(

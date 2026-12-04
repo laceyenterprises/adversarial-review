@@ -1222,17 +1222,6 @@ process.send('ready');
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });
 
-test('reserved repair excludes a new final-fix-all queue owner', async t => {
-  const f = fixture(t);
-  reserveRepairEpoch(f);
-  const { handoffFinalFixAll } = await import('../src/ama/final-fix-all.mjs');
-  let created = 0;
-  const result = await handoffFinalFixAll({ ...f, reviewBody: 'Synthetic non-blocking finding',
-    createJobImpl: () => { created++; throw Error('unexpected second writer'); } });
-  assert.deepEqual(result, { action: 'hold', reason: 'repair-in-place-owned' });
-  assert.equal(created, 0);
-});
-
 test('PR-update helper reserves an exhausted review epoch before launch and rejects queued custody', async t => {
   const f = fixture(t);
   const { openReviewStateDb } = await import('../src/review-state.mjs');

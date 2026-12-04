@@ -30,7 +30,7 @@ const clean = { verdict: 'approved', headSha: reviewed, riskClass: 'low', remedi
 
 const leaseNow = '2026-01-01T01:00:00.000Z';
 const finalCommentOwner = { reviewState: { ...clean, verdict: 'comment-only', nonBlockingFindingCount: 2 },
-  currentHead: reviewed, roundsLeft: false, strictMode: true, now: leaseNow };
+  currentHead: reviewed, roundsLeft: false, strictMode: true, strictNonBlockingRemediation: true, now: leaseNow };
 const leaseAtAge = age => new Date(Date.parse(leaseNow) - age).toISOString();
 const deadWatcher = (pid, signal) => {
   assert.equal(pid, 4242);
@@ -185,8 +185,10 @@ test('HAMCLOSE-01 handed review clean merges; comment-only findings acquire exac
   assert.equal(isHeldAmaCloserLease(rootDir, identity), false);
   const lease = readAmaCloserLease(rootDir, identity);
   assert.equal(decideClosureOwner({ reviewState: clean, currentHead: reviewed, lease }).owner, 'daemon-merge');
-  assert.equal(decideClosureOwner({ reviewState: { ...clean, verdict: 'comment-only', nonBlockingFindingCount: 2 },
-    currentHead: reviewed, lease }).owner, 'hammer');
+  const advisory = { ...clean, verdict: 'comment-only', nonBlockingFindingCount: 2 };
+  assert.equal(decideClosureOwner({ reviewState: advisory, currentHead: reviewed, lease }).owner, 'daemon-merge');
+  assert.equal(decideClosureOwner({ reviewState: advisory, currentHead: reviewed, lease,
+    strictNonBlockingRemediation: true }).owner, 'hammer');
   assert.equal(acquireAmaCloserLease({ ...identity, fromReviewHandoff: true }).acquired, true);
   assert.equal(acquireAmaCloserLease({ ...identity, fromReviewHandoff: true }).acquired, false);
 });

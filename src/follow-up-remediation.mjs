@@ -2306,7 +2306,7 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
           const outcome = requestReviewRereviewImpl({ rootDir, repo: job.repo, prNumber: job.prNumber,
             explicitReviewRequest: remediationReviewRequest(job.jobId, job.remediationPlan.currentRound),
             requestedAt: completedAt, reason: rereview.reason, targetRevisionRef: closeout.decision.head,
-            ...(closeout.tenureReviewRange ? { preserveBudgets: true } : {}) });
+            ...(closeout.reviewRange ? { preserveBudgets: true } : {}) });
           rereview = { ...buildRereviewResult({ requested: true, reason: rereview.reason,
             outcome: { ...outcome, requestedAt: completedAt } }), nextAction: closeout.decision };
         }
@@ -2397,7 +2397,7 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
         const outcome = requestReviewRereviewImpl({ rootDir, repo: job.repo, prNumber: job.prNumber,
           explicitReviewRequest: remediationReviewRequest(job.jobId, job.remediationPlan.currentRound),
           requestedAt: completedAt, reason: rereview.reason, targetRevisionRef: closeout.decision.head,
-          ...(closeout.tenureReviewRange ? { preserveBudgets: true } : {}) });
+          ...(closeout.reviewRange ? { preserveBudgets: true } : {}) });
         rereview = { ...buildRereviewResult({ requested: true, reason: rereview.reason,
           outcome: { ...outcome, requestedAt: completedAt } }), nextAction: closeout.decision };
       }

@@ -633,6 +633,19 @@ test('mixed settlement normalizes note whitespace and persists only validated fi
     simplicityNotes: [{ noteId, simplicityNoteApplied: false, reason: 'Already fixed on main' }] });
 });
 
+test('the backlog enrolls only advisories confirmed by the final review after a delta', t => {
+  const { db, pass } = fixture(t);
+  const fixedHead = 'b'.repeat(40);
+  pass(1, body.replace('Explain the result', 'Superseded advisory'));
+  pass(2, body, fixedHead);
+  db.prepare("UPDATE reviewed_prs SET pr_state='merged',revision_ref=? WHERE repo=?").run(fixedHead, repo);
+  assert.deepEqual(db.prepare(`SELECT b.head_sha,b.outcome,f.title FROM finding_backlog b
+    JOIN review_findings f USING(finding_id)`).all(), [
+    { head_sha: fixedHead, outcome: null, title: 'Explain the result' },
+  ]);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM review_findings').get().count, 2);
+});
+
 test('FINDINGSBATCH-01 capture enrolls only the final review, deduplicates and survives reopen', async t => {
   const { db, rootDir, pass } = fixture(t);
   const { captureReadyFindings } = await import('../src/findings-backlog.mjs');

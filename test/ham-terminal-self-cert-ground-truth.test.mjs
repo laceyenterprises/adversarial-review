@@ -122,7 +122,7 @@ function evaluate({ verifiedCommit, verifiedAuditComment, reviewState, exactHead
       mergeableState: 'MERGEABLE',
       labels: [],
     },
-    { enabled: true, workerClass: 'hammer' },
+    { enabled: true, workerClass: 'hammer', strictNonBlockingRemediation: true },
     {
       env: {},
       hamTerminalRemediation: evidence,
@@ -308,7 +308,7 @@ test('HSC-01 safety: a claim that lies about its parent never self-certifies', (
       mergeableState: 'MERGEABLE',
       labels: [],
     },
-    { enabled: true, workerClass: 'hammer' },
+    { enabled: true, workerClass: 'hammer', strictNonBlockingRemediation: true },
     {
       env: {},
       hamTerminalRemediation: evidence,

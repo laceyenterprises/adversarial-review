@@ -242,6 +242,50 @@ test('the prompt hands a published hammer head to independent review', () => {
     'the prompt must reuse the range published under lease');
 });
 
+test('a strict BEHIND rebase published by verify-head yields the merge lease before exact-head review', t => {
+  const runDir = mkdtempSync(join(tmpdir(), 'hammer-behind-'));
+  t.after(() => rmSync(runDir, { recursive: true, force: true }));
+  const reviewedHead = 'a'.repeat(40);
+  const rebasedHead = 'b'.repeat(40);
+  writeFileSync(join(runDir, 'inputs.sh'), `
+export HAM_NODE_BIN="$HAM_RUN_DIR/node-fixture" HAM_REVIEWED_SHA=${reviewedHead}
+export HAM_REPO=fixture/repo HAM_PR_NUMBER=1 HAM_REVIEWER=claude HAM_RISK_CLASS=low
+git() {
+  [ "$1" = rev-parse ] || return 99
+  printf '%s\\n' "$HAM_REVIEWED_SHA"
+}
+ham_release_merge_lease() { export HAM_MERGE_LEASE_HELD=0; }
+`);
+  writeFileSync(join(runDir, 'node-fixture'), `#!/bin/sh
+case "\${1##*/}:\${3:-}" in
+  hammer-helper-step.mjs:close-live-head) printf '{"headRefOid":"%s"}\\n' "$HAM_REVIEWED_SHA" ;;
+  hammer-controller.mjs:*|hammer-close-plan.mjs:*|hammer-claim-head.mjs:*) ;;
+  hammer-review-handoff.mjs:fixture/repo)
+    [ "$HAM_MERGE_LEASE_HELD" = 0 ] && [ "$5" = ${rebasedHead} ] && [ "$6" = --exact-head ] && [ "$7" = ${reviewedHead} ] || exit 99
+    ;;
+  *) exit 99 ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(runDir, 'hammer-verify-head.sh'), `
+export HAM_MERGE_LEASE_HELD=1 HAM_NEEDS_REVALIDATION=false
+export HAM_PUSHED_FROM_HEAD="$HAM_REVIEWED_SHA" HAM_PUSHED_HEAD=${rebasedHead}
+export POST_REMEDIATION_SHA="$HAM_PUSHED_HEAD"
+HAM_PHASE_OUTCOME=verified
+`);
+  writeFileSync(join(runDir, 'hammer-publish.sh'), `
+[ "$HAM_MERGE_LEASE_HELD" = 1 ] && [ "$POST_REMEDIATION_SHA" = ${rebasedHead} ] || return 99
+HAM_PHASE_OUTCOME=published
+`);
+  writeFileSync(join(runDir, 'hammer-merge.sh'), 'exit 99\n');
+  const result = spawnSync('/bin/bash', [join(REPO_ROOT, 'bin/hammer-close-controller.sh'), 'close-plan.json'],
+    { env: { PATH: process.env.PATH, HAM_RUN_DIR: runDir }, encoding: 'utf8', timeout: 10_000 });
+  assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
+  const receipt = JSON.parse(readFileSync(join(runDir, 'close-result.json'), 'utf8'));
+  assert.equal(receipt.outcome, 'exact-head-review-required');
+  assert.equal(receipt.postRemediationSha, rebasedHead);
+  assert.equal(receipt.leaseHeld, false);
+});
+
 test('hammer terminal evidence producers and predicate inputs use the private run directory', () => {
   for (const suffix of ['terminal-remediation', 'commit', 'range']) {
     assert.ok(HAMMER_TEMPLATE.includes(`--ham-${suffix} "$HAM_RUN_DIR/${suffix}.json"`));

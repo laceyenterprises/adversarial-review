@@ -40,6 +40,7 @@ function loadAmaEnabledConfig() {
         mergeMethod: 'squash',
         autonomousMergeExecutionEnabled: true,
         strictMode: true,
+        strictNonBlockingRemediation: true,
         lha: { consumeAttestations: false },
       };
     },
@@ -1693,6 +1694,7 @@ test('daemon clean merge strict mode declines non-blocking findings before ident
         mergeMethod: 'squash',
         autonomousMergeExecutionEnabled: true,
         strictMode: true,
+        strictNonBlockingRemediation: true,
       },
       repoPath: 'acme/repo',
       prNumber: 563,
@@ -2957,12 +2959,12 @@ function operatorApprovedEventAt(head, overrides = {}) {
 }
 
 for (const configMode of ['omitted', 'undefined', true, 'superseded']) {
-  test(`strict-mode default refuses findings despite current-head approval (${configMode})`, async t => {
+  test(`strict domain policy refuses advisories despite current-head approval (${configMode})`, async t => {
     const rootDir = tempRoot();
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
     const head = 'a'.repeat(40), event = operatorApprovedEventAt(head);
     const args = unattributedDaemonArgs({ rootDir, head });
-    const cfg = { operatorLogins: [event.actor], operatorLabelActorEnforcement: 'enforce' };
+    const cfg = { operatorLogins: [event.actor], operatorLabelActorEnforcement: 'enforce', strictNonBlockingRemediation: true };
     if (configMode !== 'omitted') cfg.strictMode = configMode === 'undefined' ? undefined : true;
     const reviewedHead = configMode === 'superseded' ? 'b'.repeat(40) : head;
     const operatorApprovedEvidence = { applied: true, observedRevisionRef: head,
@@ -4208,7 +4210,7 @@ test('LEASEFAIR-04 disabled watcher authority drops its reservation without invo
   assert.deepEqual(readMergeLeaseWaiters(rootDir, identity), []);
 });
 
-test('FINDINGSBATCH-01 handed-off non-blocking review merges without a hammer only when strict mode is off', async t => {
+test('handed-off advisory findings merge with either legacy host strict mode value', async t => {
   const { acquireAmaCloserLease, updateAmaCloserLease } = await import('../src/ama/closer-lease.mjs');
   for (const strictMode of [false, true]) {
     const rootDir = tempRoot();
@@ -4226,9 +4228,9 @@ test('FINDINGSBATCH-01 handed-off non-blocking review merges without a hammer on
       runDaemonCleanMergeAttemptImpl: async () => { merges++; return { disposition: 'merged', merged: true }; },
       maybeDispatchAmaCloserImpl: async () => { hammers++; return { dispatched: true }; },
     });
-    assert.equal(merges, strictMode ? 0 : 1);
-    assert.equal(hammers, strictMode ? 1 : 0);
-    if (!strictMode) {
+    assert.equal(merges, 1);
+    assert.equal(hammers, 0);
+    {
       const waiting = await maybeDispatchAmaClosureFor({ ...args,
         loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true, strictMode,
           autonomousMergeExecutionEnabled: true, lha: { consumeAttestations: false } }),
@@ -4268,31 +4270,30 @@ test('a current gate snapshot cannot defer findings from a stale review', async 
   const result = await runDaemonCleanMergeAttempt({ ...args,
     cfg: { ...args.cfg, strictNonBlockingRemediation: false },
     reviewState: { ...args.reviewState, headSha: 'old-reviewed-head', nonBlockingFindingCount: 1 },
-    headHasValidatedHamTerminalRemediationImpl: () => false,
-    resolveHeadCloserCommitSuppressionImpl: async () => ({ suppressed: false }),
     fetchRollupImpl: () => assert.fail('stale findings must decline before live reads'),
     attemptDaemonCleanMergeImpl: () => assert.fail('stale findings must not reach executor'),
   });
-  assert.equal(result.reason, 'non-blocking-findings-present');
+  assert.equal(result.reason, 'stale-review-head');
+  assert.equal(result.exactHeadReview, true);
 });
 
-for (const strictMode of [true, false]) {
-  test(`docs fast path skips advisory capture without an exact-head review (strict=${strictMode})`, async t => {
+for (const strictNonBlockingRemediation of [true, false]) {
+  test(`docs fast path skips advisory capture without an exact-head review (strict findings=${strictNonBlockingRemediation})`, async t => {
     const rootDir = tempRoot();
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
     const head = 'docs-head';
     const args = realRollupHelpers({ rootDir, head });
     let attempts = 0;
     const result = await runDaemonCleanMergeAttempt({ ...args,
-      cfg: { ...args.cfg, strictMode, strictNonBlockingRemediation: false },
+      cfg: { ...args.cfg, strictNonBlockingRemediation },
       docsFastPath: { headSha: head, baseBranch: 'main', baseSha: 'base' },
-      reviewState: strictMode ? null : { ...args.reviewState, headSha: 'old-reviewed-head', nonBlockingFindingCount: 1 },
+      reviewState: { ...args.reviewState, headSha: 'old-reviewed-head', nonBlockingFindingCount: 1 },
       fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: head, labels: [],
         checks: [{ name: 'unit', conclusion: 'SUCCESS' }], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }),
       attemptDaemonCleanMergeImpl: async input => {
         attempts++;
         assert.equal(input.validatedHead, head);
-        assert.equal(input.liveGate.strictNonBlockingRemediation, strictMode);
+        assert.equal(input.liveGate.strictNonBlockingRemediation, strictNonBlockingRemediation);
         return { disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, reason: 'fixture-executor-reached' };
       },
     });
@@ -4364,7 +4365,6 @@ test('code-pr merges an advisory-only Comment-only review with the backlog queue
       sources: { 'roles.adversarial.merge_authority.lha.consume_attestations': 'cli' } }),
     runDaemonCleanMergeAttemptImpl: runDaemon,
     maybeDispatchAmaCloserImpl: async () => assert.fail('advisories must not dispatch a hammer'),
-    handoffFinalFixAllImpl: async () => assert.fail('advisories must not start final fix-all'),
   });
   assert.equal(result.daemonCleanMerge.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
   assert.equal(merges, 1);

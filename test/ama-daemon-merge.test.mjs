@@ -364,21 +364,21 @@ test('isFullyCleanSettledReview: any finding or unknown state → not clean', ()
 });
 
 test('isDaemonMergeReviewAllowed: strict mode controls non-blocking daemon shortcut only', () => {
-  assert.equal(isDaemonMergeReviewAllowed(cleanReview(), { strictMode: true }), true);
+  assert.equal(isDaemonMergeReviewAllowed(cleanReview(), { strictNonBlockingRemediation: true }), true);
   assert.equal(
-    isDaemonMergeReviewAllowed(cleanReview({ nonBlockingFindingCount: 1 }), { strictMode: true }),
+    isDaemonMergeReviewAllowed(cleanReview({ nonBlockingFindingCount: 1 }), { strictNonBlockingRemediation: true }),
     false,
   );
   assert.equal(
-    isDaemonMergeReviewAllowed(cleanReview({ nonBlockingFindingCount: 1 }), { strictMode: false }),
+    isDaemonMergeReviewAllowed(cleanReview({ nonBlockingFindingCount: 1 }), { strictNonBlockingRemediation: false }),
     true,
   );
   assert.equal(
-    isDaemonMergeReviewAllowed(cleanReview({ blockingFindingCount: 1 }), { strictMode: false }),
+    isDaemonMergeReviewAllowed(cleanReview({ blockingFindingCount: 1 }), { strictNonBlockingRemediation: false }),
     false,
   );
   assert.equal(
-    isDaemonMergeReviewAllowed(cleanReview({ nonBlockingFindingState: 'unknown' }), { strictMode: false }),
+    isDaemonMergeReviewAllowed(cleanReview({ nonBlockingFindingState: 'unknown' }), { strictNonBlockingRemediation: false }),
     false,
   );
 });
@@ -478,9 +478,10 @@ test('current-head operator approval merges an older request-changes verdict wit
   }));
   assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
   assert.equal(h.lastMergeCtx.head, HEAD);
-  const strict = makeHarness({ liveGate: gate });
+  const strictGate = { ...gate, strictNonBlockingRemediation: true };
+  const strict = makeHarness({ liveGate: strictGate });
   const strictResult = await attemptDaemonCleanMerge(baseArgs(strict, {
-    verdict: 'request-changes', liveGate: gate, strictMode: true,
+    verdict: 'request-changes', liveGate: strictGate, strictMode: true,
     operatorApprovedEvidence: approval, operatorLogins: ['operator'],
     operatorLabelActorEnforcement: 'enforce',
     reviewState: cleanReview({ headSha: OTHER_HEAD, nonBlockingFindingCount: 1 }),
@@ -936,8 +937,8 @@ test('HAM terminal remediation verdict cannot merge over a stale independent rev
 });
 
 for (const path of ['approval', 'terminal HAM', 'closer certification']) {
-  test(`default strict mode forbids the ${path} daemon bypass for exact-head findings`, async () => {
-    const gate = greenGate({ labels: ['operator-approved'] });
+  test(`strict domain policy forbids the ${path} daemon bypass for exact-head findings`, async () => {
+    const gate = greenGate({ labels: ['operator-approved'], strictNonBlockingRemediation: true });
     const h = makeHarness({ liveGate: gate });
     const bypass = path === 'approval' ? {
       operatorApprovedEvidence: { applied: true, observedRevisionRef: HEAD, actor: 'operator',
@@ -960,9 +961,10 @@ for (const path of ['approval', 'terminal HAM', 'closer certification']) {
 }
 
 test('≥1 non-blocking finding → daemon declines (not-taken) under strict mode', async () => {
-  const h = makeHarness();
+  const liveGate = greenGate({ strictNonBlockingRemediation: true });
+  const h = makeHarness({ liveGate });
   const result = await attemptDaemonCleanMerge(
-    baseArgs(h, { reviewState: cleanReview({ nonBlockingFindingCount: 3 }) }),
+    baseArgs(h, { liveGate, reviewState: cleanReview({ nonBlockingFindingCount: 3 }) }),
   );
   assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
   assert.equal(result.reason, 'non-blocking-findings-present');

@@ -209,7 +209,7 @@ export function closureOwnerShadowEvidence(input = {}, { subjectKey = null, cand
         ...(Array.isArray(checksRollup) ? { rollup: checksRollup } : {}) },
     policy: { ...(cfg?.mergeDisabledForRepository === true ? { mergeDisabledForRepository: true } : {}),
       strictMode: input.strictMode !== false,
-      strictNonBlockingRemediation: input.strictNonBlockingRemediation ?? (input.strictMode !== false),
+      strictNonBlockingRemediation: input.strictNonBlockingRemediation === true,
       ...(input.operatorLogins ? { operatorLogins: input.operatorLogins } : {}),
       ...(input.operatorLabelActorEnforcement ? { operatorLabelActorEnforcement: input.operatorLabelActorEnforcement } : {}),
       exhaustedBuilderHead,

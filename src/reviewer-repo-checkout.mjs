@@ -1,6 +1,10 @@
 import { withTransientGitRetries } from './reviewer-git-retries.mjs';
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { githubTokenForTarget } from './github-owner-token.mjs';
+import { readTenureReviewRange } from './pr-tenure.mjs';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -66,7 +70,7 @@ export async function resolveRepoCheckoutDir({
   return null;
 }
 
-export async function materializeReviewerHead(checkoutDir, headSha, execFileImpl = execFileAsync, env = process.env, log = console) {
+export async function materializeReviewerHead(checkoutDir, headSha, execFileImpl = execFileAsync, env = process.env, log = console, shallow = false) {
   if (!checkoutDir || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(headSha || '')) return false;
   const git = (...args) => execFileImpl('git', ['--no-replace-objects', ...args], {
     cwd: checkoutDir, env: reviewerGitEnv(env), timeout: 30_000,
@@ -80,7 +84,7 @@ export async function materializeReviewerHead(checkoutDir, headSha, execFileImpl
   if (await hasCommit()) return true;
   try {
     await withTransientGitRetries(
-      () => git('fetch', '--no-auto-maintenance', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', 'origin', headSha),
+      () => git('fetch', '--no-auto-maintenance', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', ...(shallow ? ['--depth=1'] : []), 'origin', headSha),
       'git fetch reviewer head',
     );
   } catch {
@@ -88,4 +92,56 @@ export async function materializeReviewerHead(checkoutDir, headSha, execFileImpl
     return false;
   }
   return hasCommit();
+}
+
+export async function fetchPostFixReviewDiff({ repo, checkoutDir, previousHead, headSha, baseSha, execFileImpl = execFileAsync, env = process.env }) {
+  const git = async (cwd, options, ...args) => (await execFileImpl('git', ['--no-replace-objects', ...args], {
+    cwd, env: reviewerGitEnv(options), timeout: 30_000, maxBuffer: 32 * 1024 * 1024,
+  })).stdout;
+  const read = async (cwd, options, shallow = false) => {
+    if (!await materializeReviewerHead(cwd, headSha, execFileImpl, options, console, shallow)
+      || !await materializeReviewerHead(cwd, previousHead, execFileImpl, options, console, shallow)) return null;
+    if (!await materializeReviewerHead(cwd, baseSha, execFileImpl, options, console, shallow)) return null;
+    const previousBase = (await git(cwd, options, 'merge-base', previousHead, baseSha)).trim();
+    const currentBase = (await git(cwd, options, 'merge-base', headSha, baseSha)).trim();
+    if (previousBase !== currentBase) throw new Error('Post-fix review base changed between heads');
+    return git(cwd, options, 'diff', '--no-ext-diff', '--no-textconv', '--no-color',
+      '--src-prefix=a/', '--dst-prefix=b/', previousHead, headSha, '--');
+  };
+  const local = await read(checkoutDir, env);
+  if (local !== null) return local;
+  if (!repoPattern.test(repo || '')) throw new Error('Post-fix review repository is invalid');
+  const token = await githubTokenForTarget({ token: env.GH_TOKEN || env.GITHUB_TOKEN, env, target: repo });
+  const cwd = await mkdtemp(join(tmpdir(), 'review-delta-'));
+  try {
+    const options = { ...env, GH_TOKEN: token, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+    await git(cwd, options, 'init', '--bare', '--template=');
+    await git(cwd, options, 'config', 'credential.helper', '!gh auth git-credential');
+    await git(cwd, options, 'remote', 'add', 'origin', `https://github.com/${repo}.git`);
+    const diff = await read(cwd, options, true);
+    if (diff !== null) return diff;
+    throw new Error('Post-fix review requires both recorded commits');
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+}
+
+export async function fetchReviewerDiffInput({
+  rootDir, repo, prNumber, headSha, baseSha, checkoutDir, fetchPRDiffImpl,
+}) {
+  let range = null;
+  try {
+    range = readTenureReviewRange({ rootDir, repo, prNumber, headSha });
+  } catch (err) {
+    if (err?.budgetDeferred) throw err;
+    console.warn(`[reviewer] tenure remediation range unavailable: ${err.code || 'read-failed'}`);
+  }
+  if (range?.delta) {
+    try {
+      return { range, diff: await fetchPostFixReviewDiff({ repo, checkoutDir, ...range, baseSha }) };
+    } catch (err) {
+      if (err?.budgetDeferred) throw err;
+      console.warn(`[reviewer] post-fix delta unavailable for ${repo}#${prNumber}: ${err.code || 'read-failed'}`);
+      range = null;
+    }
+  }
+  return { range, diff: (await fetchPRDiffImpl(repo, prNumber, headSha)).toString('utf8') };
 }

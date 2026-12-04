@@ -217,7 +217,7 @@ function completeSlots(reviewText, headingRe, heading, parsed) {
 }
 
 export function resolveGuardForbiddenNonBlocking(reviewText, guards = [],
-  { strictNonBlockingRemediation = true } = {}) {
+  { strictNonBlockingRemediation = false } = {}) {
   const resolved = [];
   const nonBlocking = parseNonBlockingFindingsSection(reviewText);
   const blocking = parseBlockingFindingsSection(reviewText);

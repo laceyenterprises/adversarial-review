@@ -15,8 +15,7 @@
 // Native final fix-all requires verified HQ publication and an explicit
 // disposition for every source advisory before handoff to closure.
 import { writeFileAtomic } from './atomic-write.mjs';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classifyRemediationBlockers, operationalBlockerOwner, reportedCiReadFailure,
   reportsCompletedPipelineWait, reportsOnlyCiObservation } from './remediation-blocker-ownership.mjs';
@@ -25,10 +24,7 @@ import { classifyGithubAuthOperationalBlocker, extractCommitShaFromOperationalBl
 import { FINAL_ROUND_REPLAY_PROOF, isTransientGitFailure, proveFinalRoundWorkerPush } from './comment-only-final-round.mjs';
 import {
   OPERATIONAL_BLOCKER_KIND_PENDING_CI,
-  extractNonBlockingFindingIdentities,
   isDeclaredOperationalBlockerCode,
-  isTaskConstraintPushback,
-  normalizeCoverageTitle,
   normalizeCiPendingOnlyReply,
 } from './kernel/remediation-reply.mjs';
 import { resolveJobPRLifecycleSafe } from './follow-up-lifecycle.mjs';
@@ -36,9 +32,6 @@ import { isWorkflowPath } from './remediation-workflow-push-capability.mjs';
 import { ensureJobBaseBranch } from './remediation-git-pr-io.mjs';
 import { hqPublicationWorker, resolvePublicationWorkspace } from './remediation-publication-workspace.mjs';
 import { readHeadAttestationChainForPr, resolveDaemonWorkerIdentityFromHeadAttestation } from './daemon-worker-identity.mjs';
-import { normalizeEffectiveReviewVerdict } from './kernel/verdict.mjs';
-import { parseReviewFindings } from './kernel/review-findings.mjs';
-import { isSettledCommentOnlyReview } from './remediation-closeout.mjs';
 
 const CI_STATES_WITHOUT_FAILURE = new Set(['pending', 'green']);
 // A transient Git or attestation read failure during the audit or push proof
@@ -250,32 +243,6 @@ async function verifyNativeFixAllHead({ job, hqWorker, headSha, remainingMs, exe
   return proof;
 }
 
-function coversFinalFixAllFindings(job, reply, rootDir) {
-  const findings = parseReviewFindings(job.reviewBody);
-  if (!isSettledCommentOnlyReview({ verdict: normalizeEffectiveReviewVerdict(job.reviewBody),
-    blockingFindingState: findings.blocking.state, blockingFindingCount: findings.blocking.count,
-    nonBlockingFindingState: findings.nonBlocking.state })) return false;
-  const expected = extractNonBlockingFindingIdentities(job.reviewBody);
-  // Ambiguous identities supply no per-finding evidence.
-  if (!expected?.length || expected.length !== findings.nonBlocking.count
-    || new Set(expected).size !== expected.length) return false;
-  const covered = new Set([...(reply.nonBlocking || []), ...(reply.addressed || [])]
-    .map(entry => normalizeCoverageTitle(entry.title || entry.finding)));
-  let deliveredPrompt = null;
-  const worker = hqPublicationWorker(job) || job.remediationWorker;
-  if (reply.pushback?.length && worker?.promptPath) {
-    try {
-      deliveredPrompt = readFileSync(resolve(rootDir, worker.promptPath), 'utf8');
-    } catch { /* Missing delivery evidence cannot cover an advisory. */ }
-  }
-  for (const entry of reply.pushback || []) {
-    const title = normalizeCoverageTitle(entry?.title);
-    if (!isTaskConstraintPushback(entry, deliveredPrompt) || !expected.includes(title) || covered.has(title)) return false;
-    covered.add(title);
-  }
-  return expected.every(title => covered.has(title));
-}
-
 // Historical generated-index recovery owns its workspace through the native
 // file-owner, terminal-job and exact withheld-head checks at its entry point.
 export function resolveNativeCommentOnlyFinalRoundCompletion(options) {
@@ -369,8 +336,6 @@ async function evaluateCommentOnlyFinalRoundCompletion({
   });
   if (blockers.length > 0) {
     classification = { pendingCiOnly: false, reason: 'review-blockers' };
-  } else if (finalFixAll && !coversFinalFixAllFindings(job, reply, rootDir)) {
-    classification = { pendingCiOnly: false, reason: 'advisory-coverage-incomplete' };
   } else if (finalFixAll && reply.outcome !== 'completed'
     && !(reply.outcome === 'partial' && historicalOperationalBlockers.length)) {
     classification = { pendingCiOnly: false, reason: 'incomplete-reply' };

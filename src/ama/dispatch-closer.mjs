@@ -1,7 +1,7 @@
 import { readPrTenure } from '../pr-tenure.mjs';
 import { isLivePackDeferralText } from '../kernel/remediation-reply.mjs';
 import { isGitHubRateLimitError } from '../rate-limit-throttle.mjs';
-import { observeDeferredSourceDecision, requestCloserSuccessor, settleCloserSuccessor } from './closer-successor.mjs';
+import { observeDeferredSourceDecision } from './closer-successor.mjs';
 import { DEFERRED_SOURCE_HOLD, deferredSourceRetained, deferredSourceNeedsOperator, deferredSourceParkContinuation,
   readDeferredSourceHold, retainDeferredCommit, readDeferredSourceHoldsForLaunch, readDeferredSourceRedrive,
   deferredSourceRedriveEnabled, deferredSourceRedriveObservation, reserveDeferredSourceRedrive, refundDeferredSourceRedrive,
@@ -259,7 +259,7 @@ import {
   recordCloserRepeatSkipped,
 } from './closer-no-delivery.mjs';
 import {
-  evaluateHammerStopHold, isRepairableNoMerge, WAITING_ON_MAIN,
+  evaluateHammerStopHold, WAITING_ON_MAIN,
   isInfrastructureStop,
   canEnrichCiInfrastructureStop,
   HAMMER_TRANSIENT_STOP_HOLD_REASON,
@@ -362,8 +362,6 @@ function throwIfAborted(signal) {
 const FINAL_HAMMER_TERMINAL_REMEDIATION_WAIVER_REASONS = new Set([
   'blocking-findings-present',
   'blocking-findings-unknown',
-  'non-blocking-findings-present',
-  'non-blocking-findings-unknown',
   'verdict-not-settled-success',
 ]);
 
@@ -1454,7 +1452,7 @@ async function emitWorkerGitMergeSignalBestEffort({
  * satisfy the non-empty-diff contract.
  *
  * Terminal remediation is warranted when the eligibility trace shows standing
- * findings (blocking or non-blocking) OR when a closure path explicitly waived
+ * blocking findings OR when a closure path explicitly waived
  * a findings gate (validated HAM terminal-remediation evidence, or
  * final-hammer review-cycle exhaustion with a relevant waived findings reason).
  * Otherwise the daemon clean route should have handled the PR before this
@@ -1463,7 +1461,7 @@ async function emitWorkerGitMergeSignalBestEffort({
  * @param {{ trace?: object }} verdict — result of `isEligibleForAmaClosure`.
  * @returns {boolean}
  */
-export function amaClosureNeedsTerminalRemediation(verdict) {
+export function amaClosureNeedsTerminalRemediation(verdict, policy = {}) {
   const trace = verdict?.trace;
   if (!trace) {
     // Conservative fallback: with no trace we cannot prove the closure is
@@ -1473,10 +1471,10 @@ export function amaClosureNeedsTerminalRemediation(verdict) {
   }
 
   const blocking = trace.verdict?.blockingFindings;
-  const nonBlocking = trace.verdict?.nonBlockingFindings;
   const blockingPresent = blocking?.known === true && Number(blocking.count) > 0;
-  const nonBlockingPresent = nonBlocking?.known === true && Number(nonBlocking.count) > 0;
-  if (blockingPresent || nonBlockingPresent) {
+  const nonBlocking = trace.verdict?.nonBlockingFindings;
+  const strictAdvisory = policy.strictNonBlockingRemediation === true;
+  if (blockingPresent || (strictAdvisory && nonBlocking?.known === true && Number(nonBlocking.count) > 0)) {
     return true;
   }
 
@@ -1495,6 +1493,7 @@ export function amaClosureNeedsTerminalRemediation(verdict) {
     && Array.isArray(trace.finalHammer?.waived)
     && trace.finalHammer.waived.some((reason) => (
       FINAL_HAMMER_TERMINAL_REMEDIATION_WAIVER_REASONS.has(reason)
+      || (strictAdvisory && ['non-blocking-findings-present', 'non-blocking-findings-unknown'].includes(reason))
     ));
   if (finalHammerWaivedTerminalGate) {
     return true;
@@ -4512,7 +4511,7 @@ export function closerTemplateValues({
   dispatchedAt,
   amaTrailers,
   reviewCycleExhausted = false,
-  strictNonBlockingRemediation = true,
+  strictNonBlockingRemediation = false,
   tenureId = null,
 }) {
   return {
@@ -4524,7 +4523,7 @@ export function closerTemplateValues({
     PR_NUMBER: prNumber,
     REVIEWED_SHA: reviewedSha,
     TARGET_REMEDIATION_SHA: targetRemediationSha || reviewedSha,
-    STRICT_NON_BLOCKING_REMEDIATION: strictNonBlockingRemediation !== false ? 'true' : 'false',
+    STRICT_NON_BLOCKING_REMEDIATION: strictNonBlockingRemediation === true ? 'true' : 'false',
     RISK_CLASS: riskClass,
     MERGE_METHOD: mergeMethod,
     REQUIRED_GATE_CONTEXT: requiredGateContext,
@@ -5029,7 +5028,6 @@ async function maybeDispatchAmaCloserAttempt({
   readCloserReviewProofImpl = readCloserReviewProof,
   resolveHamTerminalRemediationEvidenceImpl = null,
   deliverAlertImpl = deliverAlert,
-  settleCloserSuccessorImpl = settleCloserSuccessor,
   evaluateHammerStopHoldImpl = evaluateHammerStopHold,
   guardStackedBaseImpl = guardStackedBase,
   emitProtectivePredecessorFindingImpl = null,
@@ -5532,7 +5530,7 @@ async function maybeDispatchAmaCloserAttempt({
       reviewCeilingReached: dispatchContext?.reviewCycleCapReached === true,
       closerAuthoredStale: dispatchContext?.closerAuthoredStale,
       strictMode: cfg?.strictMode !== false,
-      strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
+      strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation === true,
       operatorLogins: cfg?.operatorLogins, operatorLabelActorEnforcement: cfg?.operatorLabelActorEnforcement,
     }, subjectKey: `${dispatchContext.repo}#${prNumber}`, cfg,
     observedAt: dispatchContext.dispatchedAt || new Date().toISOString(),
@@ -5640,7 +5638,7 @@ async function maybeDispatchAmaCloserAttempt({
   // final-hammer findings-gate waiver). Forced eligibility misses also select
   // the HAM terminal-remediation prompt, so dispatch priority below keys off the
   // final prompt decision rather than this narrower finding-only predicate.
-  const closureRemediatesFindings = amaClosureNeedsTerminalRemediation(verdict);
+  const closureRemediatesFindings = amaClosureNeedsTerminalRemediation(verdict, cfg);
   const useHammerTerminalRemediationPrompt =
     isHammerWorkerClass(workerClass) && (
       forceHammerTerminalRemediationPrompt ||
@@ -5745,7 +5743,7 @@ async function maybeDispatchAmaCloserAttempt({
     templateBody,
     // Allocated only once the dispatch lease is acquired, below.
     scratchDir: '<<RUN_DIR>>',
-    strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
+    strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation === true,
     // Forward the dispatch-time final-hammer observation only as context; the
     // closer's ama-check invocation recomputes exhaustion from the current
     // follow-up ledger before it honors any waiver.
@@ -6479,8 +6477,6 @@ async function maybeDispatchAmaCloserAttempt({
     let releaseUnprovenTerminalHoldMerged = false;
     let advancedTerminalDispatchSuperseded = false;
     let hammerEndedWithoutMerge = false;
-    let hammerEndedHead = null;
-    let hammerShouldHandoff = false;
     // CLOSERRETRY-01: failure class of a hammer that ended with the PR still open.
     let hammerNoDeliveryClass = null;
     // INCONCLUSIVERETRY-01b: an ended launch that could not conclude.
@@ -6537,20 +6533,6 @@ async function maybeDispatchAmaCloserAttempt({
     // A durable closing decision outranks the process exit (including failure
     // after posting it) and certified parks. Unknown evidence holds the launch;
     // only a readable absence of a decision permits normal retry admission.
-    const handoffEndedCloser = async (headSha, { allowHammerFallback = false } = {}) => {
-      const held = await gateDeferredSourceCustody({ rootDir, hqRoot, repo, prNumber, headSha,
-        now: dispatchContext.dispatchedAt, cfg, deliverAlertImpl, logger });
-      if (held) return { ...held, status: held.reason };
-      requestCloserSuccessor({ rootDir, repo, prNumber, headSha,
-        reviewBody: dispatchContext.settledReview?.reviewBody, refusingReasons: verdict.reasons,
-        source: 'closer-ended-without-merge', now: dispatchContext.dispatchedAt });
-      return settleCloserSuccessorImpl({ rootDir, hqRoot, repo, prNumber, headSha,
-        enabled: cfg.autonomousMergeExecutionEnabled !== false, admitted: verdict.repairAdmission?.ok === true,
-        custodyRedriveEnabled: deferredSourceRedriveEnabled(cfg),
-        allowHammerFallback,
-        riskClass: reviewState.riskClass, now: dispatchContext.dispatchedAt, retryPolicy: custodyRetryPolicy,
-        observeWaitImpl: args => observeClosureWait({ ...args, pageImpl: deliverAlertImpl }) });
-    };
     const reconcileCapFinalDecision = async (observedStatus) => {
       if (hammerOwnerRoute === null
         || !(AMA_CLOSER_TERMINAL_HOLD_STATUSES.has(observedStatus)
@@ -6608,12 +6590,6 @@ async function maybeDispatchAmaCloserAttempt({
         repo, prNumber, headSha: existingRecordLeaseIdentity.headSha,
         launchRequestId: existingRecord.launchRequestId, hammerOwnerRoute,
       }, { level: 'warn' });
-      if (reviewState?.reviewCycleExhausted === true) {
-        const successor = await handoffEndedCloser(livePr.headRefOid || targetRemediationSha);
-        return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
-          reason: HAMMER_OWNER_ROUTES[hammerOwnerRoute].noMergeReason, needsOperator: successor?.status !== 'successor-enrolled',
-          launchRequestId: existingRecord.launchRequestId, successor });
-      }
       return noAmaDispatch({
         dispatched: false, skipMergeAgent: true,
         reason: HAMMER_OWNER_ROUTES[hammerOwnerRoute].noMergeReason,
@@ -6781,15 +6757,6 @@ async function maybeDispatchAmaCloserAttempt({
           // head advance as supersession hid the failed closure attempt and
           // bypassed the bounded hammer retry/alert path (HAMSYNC-01).
           hammerEndedWithoutMerge = true;
-          hammerEndedHead = terminalLivePr.headRefOid || targetRemediationSha;
-          // Legacy infrastructure/exit audits without review input retain the
-          // bounded retry/cap-alert executor. Production predicate refusals
-          // carry the current refusing review into the final-fix-all work order.
-          const releasedCompanion = hammerStopRelease?.hammerStop;
-          const dependencyRearmed = releasedCompanion?.predicate === COMPANION_PR_MISSING
-            && releasedCompanion.launchRequestId === existingRecord.launchRequestId;
-          hammerShouldHandoff = !dependencyRearmed && (reportedNoWork || (noMergeAuditForCurrentHead === true
-            && Boolean(String(dispatchContext.settledReview?.reviewBody || '').trim())));
           const noMergeOutcome = hammerOutcome.outcome;
           const exitedWithoutClose = noMergeOutcome === HAMMER_EXITED_WITHOUT_CLOSE;
           finalHammerRetryReason = noMergeOutcome;
@@ -6817,12 +6784,6 @@ async function maybeDispatchAmaCloserAttempt({
           }));
           const noMergeDetails = hammerNoMergeDetails({ hqRoot, launchRequestId: existingRecord.launchRequestId,
             runId: existingRecord.workerRunId, raw: hammerOutcome.reason || noMergeOutcome });
-          // An external head advance does not turn an infrastructure retry
-          // into a closer refusal on the new head.
-          if (existingDispatchHeadAdvanced && classifyCloserOutcome({
-            reason: noMergeDetails.lastPhase,
-            failureClass: prefetchedLaunchRequestProbe?.row?.failure_class,
-          }).kind === 'inconclusive') hammerShouldHandoff = false;
           // INCONCLUSIVERETRY-01b: the closer's own terminal-stop/last-phase
           // receipt or the launch failure decides. An unmoved head that could
           // not conclude is refunded in full; a real or unknown stop keeps the
@@ -6840,6 +6801,9 @@ async function maybeDispatchAmaCloserAttempt({
           }
           // An exit without a close never ran its close, so its re-arm is
           // refunded (bounded) instead of spending the series' real retry.
+          const releasedCompanion = hammerStopRelease?.hammerStop;
+          const dependencyRearmed = releasedCompanion?.predicate === COMPANION_PR_MISSING
+            && releasedCompanion.launchRequestId === existingRecord.launchRequestId;
           const retryRefund = exitedWithoutClose && !dependencyRearmed
             && !(inconclusiveRefund?.refunded || inconclusiveRefund?.reason === 'already-refunded')
             && existingRecord.dispatchReason !== 'exhausted-final-hammer'
@@ -7693,17 +7657,6 @@ async function maybeDispatchAmaCloserAttempt({
           logger?.warn?.(`[ama-closer] no-delivery attempt record failed for ${repo}#${prNumber}: ${error?.message || error}`);
         }
       }
-      if (hammerEndedWithoutMerge && hammerShouldHandoff && !inconclusiveOutcome
-        && !isRepairableNoMerge(hammerStopRelease?.hammerStop) && !hammerStopRelease?.hammerStop?.baselineFailureBase
-        && reviewState?.reviewCycleExhausted === true) {
-        const successor = await handoffEndedCloser(hammerEndedHead, {
-          allowHammerFallback: strictExactHeadHammerFindings && sameFullReviewHead(hammerEndedHead, prMetadata.headSha),
-        });
-        if (successor?.action !== 'fallback') {
-          return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
-            reason: successor?.status || 'needs-closer', successor });
-        }
-      }
       if (inconclusiveOutcome && !custodyPending && !endedCustodyRetry) {
         const backoff = await ownInconclusiveCloserRetry({ rootDir, hqRoot, repo, prNumber,
           headSha: existingRecord.headSha, launchRequestId: existingRecord.launchRequestId,
@@ -8316,7 +8269,7 @@ async function maybeDispatchAmaCloserAttempt({
   if (repairOwner && (repairOperatorHoldReason(repairOwner) || !repairEpochMatchesFinalPublication(repairOwner,
     sharedNextAction.snapshot.observations.remediation?.value?.finalPush, targetRemediationSha))) return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
       inFlight: true, reason: 'repair-in-place-owned', owner: 'repair-worker', repairEpoch: repairOwner.id });
-  // Share the PR intent lock with final fix-all enqueue, including rescue.
+  // Legacy in-flight jobs retain publication custody until settlement.
   if (finalFixAllQueueOwner(rootDir, { repo, prNumber })) return noAmaDispatch({
     dispatched: false, skipMergeAgent: true, reason: 'final-fix-all-builder-owner',
   });

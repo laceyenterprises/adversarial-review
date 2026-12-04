@@ -1702,6 +1702,7 @@ test('MSM-04: an exhausted stale review routes the published hammer head to revi
           enabled: true,
           workerClass: 'hammer',
           autoHammerOnEligibilityMiss: true,
+          strictNonBlockingRemediation: true,
           mergeMethod: 'squash',
           eligibility: { riskClasses: ['medium'] },
           branchProtection: {},

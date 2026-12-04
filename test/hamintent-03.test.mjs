@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadEffectiveMergeAuthorityConfig } from '../src/ama/effective-policy.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import { composeCloserPrompt } from '../src/ama/dispatch-closer.mjs';
 import { amaAllAuthoritativeReviewerLogins, amaAuthoritativeReviewerLoginsForModel, amaReviewerFamilyForLogin } from '../src/ama/reviewer-authority.mjs';
 import { parseCommitTrailerValues, parseCommitTrailers } from '../src/ama/ham-provenance.mjs';
@@ -31,7 +32,7 @@ test('reviewer family lookup follows the authority map, including aliases and bo
 
 
 
-test('effective merge policy uses module path, domain override and operator precedence', (t) => {
+test('effective findings policy uses the configured domain even with a global override', (t) => {
   const rootDir = mkdtempSync(join(tmpdir(), 'ham-policy-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   mkdirSync(join(rootDir, 'domains'));
@@ -44,7 +45,7 @@ test('effective merge policy uses module path, domain override and operator prec
       assert.deepEqual(modulePaths, [join(rootDir, 'config.yaml')]);
       return { sources: { [key]: source }, getMergeAuthorityConfig: () => ({ strictNonBlockingRemediation: true }) };
     } });
-    assert.equal(cfg.strictNonBlockingRemediation, source.startsWith('env:'));
+    assert.equal(cfg.strictNonBlockingRemediation, false);
   }
 });
 test('hammer prompt renders both effective strict policy values', () => {

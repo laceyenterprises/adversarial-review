@@ -147,9 +147,6 @@ roles:
       # still preserves today's behavior; flip to enforce only after the
       # required three days of clean observe evidence.
       merge_capability_enforcement: observe
-      # Strict mode limits approval and terminal-evidence exceptions. The
-      # domain's strictNonBlockingRemediation governs exact-head advisories.
-      strict_mode: true
       # Rollback switch for autonomous clean stale-head closes where the current
       # head is a trusted terminal closer commit and worker identity is absent.
       autonomous_closer_commit_clean_merge_enabled: true

@@ -160,7 +160,7 @@ export function createQueueProductionEvidence({ rootDir, hqRoot, env = process.e
       retryDelaysMs: [], ...budget() })).filter(row => row.valid === true && row.repo === repo && row.pr_number === prNumber);
     const reviews = await live.reviews(observed);
     const inventory = reviews.applicable.flatMap(review => review.findings);
-    const strictNonBlockingRemediation = cfg.strictNonBlockingRemediation !== false;
+    const strictNonBlockingRemediation = cfg.strictNonBlockingRemediation === true;
     const source = request ? reviews.applicable.find(record => record.row.commit_id === request.reviewProof.reviewedSha) : reviews.applicable[0];
     if (!source || (!request && (source.row.commit_id !== head || !cleanReview(source) || inventory.length))) {
       throw new Error('queue-admission-review-unavailable');

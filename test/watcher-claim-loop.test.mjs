@@ -5898,7 +5898,7 @@ if (url === 'fixture:final-round-jobs') return { format: 'module', shortCircuit:
     'certain budget handoff logs once per head instead of retrying every pass');
 }
 
-for (const initialStatus of ['posted', 'pending', 'pending-upstream', 'ci-blocked', 'sequence', 'parked-green', 'expired-hammer-handoff', 'expired-ci-handoff', 'satisfied-ci-handoff', 'spent-review-only', 'spent-review-wait', 'repair-epoch-published', 'repair-epoch-queued', 'repair-epoch-settling', 'exhausted-head-queued']) {
+for (const initialStatus of ['posted', 'pending', 'pending-upstream', 'ci-blocked', 'sequence', 'parked-green', 'expired-hammer-handoff', 'expired-ci-handoff', 'satisfied-ci-handoff', 'repair-epoch-published', 'repair-epoch-queued', 'repair-epoch-settling', 'exhausted-head-queued']) {
   test(`CLOSERDEADLOCK-01 ${initialStatus} final-round push remains in the closer lane`, () => {
     const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-final-round-owner-'));
     const repairEpoch = initialStatus.startsWith('repair-epoch');

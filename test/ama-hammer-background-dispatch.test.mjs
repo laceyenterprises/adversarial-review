@@ -994,7 +994,9 @@ function closerResumeFixture(scenario, { reviewedHead = HEAD, liveHead = 'H1', r
     args.candidate.mergeable = 'CONFLICTING';
     args.candidate.mergeStateStatus = 'DIRTY';
   }
-  args.loadConfigImpl = () => ({ getMergeAuthorityConfig: () => ({ enabled: true, branchProtection: { required: false } }) });
+  args.loadConfigImpl = () => ({ getMergeAuthorityConfig: () => ({
+    enabled: true, strictNonBlockingRemediation: true, branchProtection: { required: false },
+  }) });
   return { args, wakes, payloads, liveHeads };
 }
 

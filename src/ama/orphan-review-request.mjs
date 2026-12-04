@@ -12,7 +12,7 @@ import { disputedFindingsReviewRequest } from '../explicit-review-intent.mjs';
 // local queue request so concurrent observers or interrupted processes cannot
 // spend it twice. A proven local queue failure refunds the reservation.
 async function requestBoundedOrphanReviewWithinRepositoryState({ rootDir, repo, prNumber, headSha,
-  reviewStateRow, requestRereviewImpl, logger, db = null, decisionReasons = null }) {
+  reviewStateRow, requestRereviewImpl, logger, db = null, decisionReasons = null, postFixReason = null }) {
   if (reviewStateRow?.review_status === 'failed' && reviewStateRow.reviewer_head_sha === headSha) return null;
   const dispute = decisionReasons?.includes(DISPUTE_REVIEW_REASON);
   if (dispute && !reviewStateRow?.posted_at) return null;
@@ -35,7 +35,7 @@ async function requestBoundedOrphanReviewWithinRepositoryState({ rootDir, repo, 
     let request;
     try {
       request = await requestRereviewImpl({ rootDir, repo, prNumber, targetRevisionRef: headSha,
-        reason: dispute ? DISPUTE_REVIEW_REASON : `system-orphan-head-review:${headSha}`,
+        reason: dispute ? DISPUTE_REVIEW_REASON : `system-orphan-head-review:${headSha}${postFixReason ? ` ${postFixReason}` : ''}`,
         ...(dispute ? { preserveBudgets: true, expectedPostedAt: reviewStateRow.posted_at,
           explicitReviewRequest: disputedFindingsReviewRequest(headSha) }
           : decisionReasons ? { ownerlessRecovery: true } : {}), logger });

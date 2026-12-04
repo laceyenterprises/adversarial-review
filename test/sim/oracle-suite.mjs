@@ -32,15 +32,17 @@ test('oracle rejects expired/multiple/wrong-head owners, missing pages and trans
   view.transientRefusals = 1;
   assert.deepEqual(violations(view), ['transient-retry']);
 });
-test('one page per cause, finalized requires authoritative effect and activation, comments need coverage', () => {
+test('one page per cause and finalization requires an authoritative effect and activation', () => {
   const view = healthyObservation();
   view.causes = ['cause-A', 'cause-B']; view.pages = ['cause-A', 'cause-B'];
   assert.deepEqual(violations(view), []);
   view.terminal = 'finalized';
   assert.deepEqual(violations(view), ['bounded-terminal']);
   view.merges = [{ revision: view.head, liveHead: view.head, blocking: 0, comments: 1 }];
+  assert.deepEqual(violations(view), [], 'ordinary PR advisory findings can enter the backlog');
+  view.merges[0].blocking = 1;
   assert.deepEqual(violations(view), ['addressed-findings']);
-  view.merges[0].comments = 0; view.activation = false;
+  view.merges[0].blocking = 0; view.activation = false;
   assert.deepEqual(violations(view), ['bounded-terminal']);
 });
 test('load primitive scales deadlines once with a finite ceiling and deterministic inputs', () => {

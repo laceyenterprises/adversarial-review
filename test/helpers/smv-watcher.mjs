@@ -4,11 +4,11 @@ import { attemptDaemonCleanMerge } from '../../src/ama/daemon-merge.mjs';
 import { observeClosureWait } from '../../src/ama/closure-wait.mjs';
 const repo = 'fixture/repo';
 export const cleanBody = '## Blocking issues\n- None.\n## Non-blocking issues\n- None.\n## Verdict\nApproved';
-const findingsBody = '## Blocking issues\n- None.\n## Non-blocking issues\n- **Cleanup**\n  - **File:** `src/fixture.mjs`\n  - **Lines:** `1`\n  - **Problem:** redundant branch\n  - **Recommended fix:** remove it\n## Verdict\nComment only';
+const findingsBody = '## Blocking issues\n- **Cleanup**\n  - **File:** `src/fixture.mjs`\n  - **Lines:** `1`\n  - **Problem:** redundant branch\n  - **Recommended fix:** remove it\n## Non-blocking issues\n- None.\n## Verdict\nRequest changes';
 const quiet = { log() {}, warn() {}, error() {} };
 // Both production watcher phases run. Only external GitHub/dispatch/merge
 // boundaries are injected; the actual primary-change and merge predicates run.
-export async function watcherTick({ rootDir, prNumber, headSha, evidence, store, row, closerImpl, closureOnly = false, runMerge = async () => {}, gateOverrides = {}, candidateOverrides = {}, pageImpl = async () => {}, findings = false, handoffFinalFixAllImpl }) {
+export async function watcherTick({ rootDir, prNumber, headSha, evidence, store, row, closerImpl, closureOnly = false, runMerge = async () => {}, gateOverrides = {}, candidateOverrides = {}, pageImpl = async () => {}, findings = false }) {
   const candidate = { repo, prNumber, headSha, prState: store.merged ? 'merged' : 'open',
     title: '[codex] HAMCLOSE replay', body: '', baseBranch: 'main', isDraft: false, riskClass: 'low',
     mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'ci', conclusion: 'SUCCESS' }],
@@ -16,7 +16,8 @@ export async function watcherTick({ rootDir, prNumber, headSha, evidence, store,
   const reviewState = { blockingFindingCount: 0, blockingFindingState: 'known', nonBlockingFindingCount: 0,
     nonBlockingFindingState: 'known', headSha, verdict: 'approved' };
   if (findings) {
-    reviewState.nonBlockingFindingCount = 1;
+    reviewState.blockingFindingCount = 1;
+    reviewState.verdict = 'request-changes';
     reviewState.remediationStopCode = 'max-rounds-reached';
   }
   const body = findings ? findingsBody : cleanBody;
@@ -39,7 +40,6 @@ export async function watcherTick({ rootDir, prNumber, headSha, evidence, store,
         fetchMergedProtectiveDependentsImpl: async () => [],
         fetchProtectivePredecessorStateImpl: async () => null,
         fetchLatestHeadReviewBodiesImpl: async () => closureOnly ? [] : [body], liveReviewRetryDelaysMs: [0],
-        handoffFinalFixAllImpl,
         maybeDispatchAmaCloserImpl: closerImpl || (async () => { throw new Error('clean review must not launch a hammer'); }),
         runDaemonCleanMergeAttemptImpl: async () => {
           if (closureOnly) return { disposition: 'not-taken', reason: 'stale-head' };

@@ -355,14 +355,20 @@ test('native stopped advisory publication retains the authoritative review throu
   assert.equal((await currency(f.reviewed, f.current, { rebaseOnly: true, review: f.review })).current, false);
   assert.equal(rebaseCurrencyCovers(proof, f.reviewed, f.current), false);
   assert.deepEqual(await readCompletedRemediationRounds(f.rootDir, repo, prNumber), []);
-  for (const [remediationPending, reason] of [[true, 'remediation-pending'], [undefined, 'remediation-state-unknown'],
-    [false, 'non-blocking-findings-present']]) {
-    const verdict = isEligibleForAmaClosure({ headSha: f.reviewed, reviewCurrency: proof, verdict: 'comment-only',
-      blockingFindingState: 'known', blockingFindingCount: 0, nonBlockingFindingState: 'known',
-      nonBlockingFindingCount: 2, remediationPending,
-    }, { headSha: f.current, isOpen: true, mergeableState: 'MERGEABLE' }, { enabled: true, eligibility: {} });
-    assert.equal(verdict.eligible, false);
-    for (const refusal of [reason, 'stale-review-head']) assert.ok(verdict.reasons.includes(refusal), verdict.reasons.join(', '));
+  for (const strictNonBlockingRemediation of [false, true]) {
+    for (const [remediationPending, reason] of [[true, 'remediation-pending'], [undefined, 'remediation-state-unknown'],
+      [false, null]]) {
+      const verdict = isEligibleForAmaClosure({ headSha: f.reviewed, reviewCurrency: proof, verdict: 'comment-only',
+        blockingFindingState: 'known', blockingFindingCount: 0, nonBlockingFindingState: 'known',
+        nonBlockingFindingCount: 2, remediationPending,
+      }, { headSha: f.current, isOpen: true, mergeableState: 'MERGEABLE' },
+      { enabled: true, eligibility: {}, strictNonBlockingRemediation });
+      assert.equal(verdict.eligible, false);
+      assert.ok(verdict.reasons.includes('stale-review-head'), verdict.reasons.join(', '));
+      if (reason) assert.ok(verdict.reasons.includes(reason), verdict.reasons.join(', '));
+      assert.equal(verdict.reasons.includes('non-blocking-findings-present'),
+        strictNonBlockingRemediation && remediationPending !== true, verdict.reasons.join(', '));
+    }
   }
 });
 

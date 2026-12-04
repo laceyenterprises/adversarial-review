@@ -28,7 +28,7 @@ const { deriveNextActionSnapshot, nextAction } = await import('../../src/pr-next
 const { evaluateHammerRetryCap } = await import('../../src/ama/hammer-retry-cap.mjs');
 const { shadowNextAction } = await import('../../src/pr-next-action-shadow.mjs');
 const { routeCappedReviewToClosure } = await import('../../src/hamclose-review-admission.mjs');
-const { handoffHammerReview } = await import('../../bin/hammer-review-handoff.mjs');
+const { handoffExactHead } = await import('../../bin/hammer-review-handoff.mjs');
 const { guardRereviewCiBeforeReviewer } = await import('../../src/reviewer-ci-admission.mjs');
 const { openReviewStateDb, ensureReviewStateSchema, requestReviewRereview } = await import('../../src/review-state.mjs');
 const { prepareMarkRereviewCiBlocked, prepareMarkAttemptStarted, prepareMarkPosted,
@@ -662,45 +662,19 @@ if (scenario === 'clean') {
   assert.equal(claim().changes, 1);
   assert.equal(prepareMarkPosted(db).run('2026-01-01', headSha, repo, prNumber, 'synthetic-claim', headSha).changes, 1);
   db.close();
-  // LANEAUTO-01: routine final findings first get exactly one builder work
-  // order. A terminal no-progress receipt then permits the existing fallback
-  // exercised below. All GitHub reads remain synthetic boundaries.
-  const { handoffFinalFixAll } = await import('../../src/ama/final-fix-all.mjs');
-  let fixAll;
-  await tick({ findings: true, closerImpl: refuse,
-    handoffFinalFixAllImpl: args => handoffFinalFixAll({ ...args,
-      execFileImpl: async (_command, argv) => ({ stdout: JSON.stringify(argv[0] === 'api' ? [[]] : {
-        state: 'OPEN', headRefOid: headSha, headRefName: 'synthetic', baseRefName: 'main',
-        title: '[codex] Synthetic builder change', reviews: [], comments: [],
-      }) }),
-      createJobImpl: input => (fixAll = createFollowUpJob(input)),
-    }) });
-  assert.equal(store.lastClosure.reason, 'final-fix-all-builder-remediation', JSON.stringify(store.warnings));
-  assert.equal(store.lastClosure.nextAction.actor, 'remediator');
-  assert.equal(fixAll.job.remediationPlan.maxRounds, 1);
-  assert.equal(fixAll.job.finalRound, undefined);
-  const { resolveRemediationRuntimeMode } = await import('../../src/remediation-dispatch-mode.mjs');
-  const { createRemediationRuntime } = await import('../../src/follow-up-remediation.mjs');
-  assert.equal(resolveRemediationRuntimeMode(fixAll.job,
-    { healthRouter: { getMode: () => 'local' }, env: {} }), 'os');
-  await assert.rejects(createRemediationRuntime().run({ mode: 'local', mesJob: fixAll.job }),
-    /requires HQ launch custody/);
-  const completedFixAll = join(rootDir, 'data', 'follow-up-jobs', 'completed', `${fixAll.job.jobId}.json`);
-  mkdirSync(dirname(completedFixAll), { recursive: true });
-  writeFollowUpJob(fixAll.jobPath, { ...fixAll.job, status: 'completed' });
-  renameSync(fixAll.jobPath, completedFixAll);
   // A finding routes through the watcher/closure hub to the fake hammer boundary.
   let hammers = 0;
-  await tick({ findings: true, closerImpl: async () => {
-    assert.equal(acquireAmaCloserLease(identity()).acquired, true); hammers++;
+  let closerFailure;
+  const runCloserFixture = async () => {
     let isDraining = true;
     const closerArgs = {
       cfg: { enabled: true, workerClass: 'hammer', branchProtection: { required: false }, eligibility: { riskClasses: ['low'] } },
-      reviewState: { verdict: 'comment-only', headSha, riskClass: 'low', reviewCycleExhausted: true, remediationPending: false,
-        blockingFindingState: 'known', blockingFindingCount: 0, nonBlockingFindingState: 'known', nonBlockingFindingCount: 1 },
+      reviewState: { verdict: 'request-changes', headSha, riskClass: 'low', reviewCycleExhausted: true, remediationPending: false,
+        blockingFindingState: 'known', blockingFindingCount: 1, nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 },
       prMetadata: { prNumber, headSha, isOpen: true, isDraft: false, mergeableState: 'MERGEABLE', labels: [],
         statusCheckRollup: [{ name: 'synthetic-ci', conclusion: 'SUCCESS' }], branchProtection: { requiredContexts: [] } },
-      dispatchContext: { rootDir, repo, reviewedSha: headSha, riskClass: 'low', reviewedBy: 'synthetic-reviewer', reviewer: 'gemini',
+      dispatchContext: { rootDir, repo, prUrl: `https://github.com/${repo}/pull/${prNumber}`,
+        reviewedSha: headSha, riskClass: 'low', reviewedBy: 'synthetic-reviewer', reviewer: 'gemini',
         parentSession: 'synthetic-parent', hqPath: 'hq', hqRoot: join(rootDir, 'hq'), currentUser: userInfo().username, hqOwnerUser: userInfo().username,
         livePrProbeImpl: async () => ({ state: 'OPEN', headRefOid: headSha, headBranchExists: true, headRefName: 'synthetic' }) },
       readDispatchDrainStatusImpl: async () => ({ isDraining, epoch: 7 }),
@@ -773,7 +747,7 @@ if (scenario === 'clean') {
     assert.equal(unknown.retryAfterMs, 30_000);
     assert.equal(readAmaCloserDispatchRecord(rootDir, identity()).state, 'dispatch-deferred-transient');
     assert.equal(readAmaCloserDispatchRecord(rootDir, identity()).retryCount, 0);
-    assert.equal(readAmaCloserLease(identity()), null);
+    assert.equal(readAmaCloserLease(rootDir, identity()), null);
     const forkIdentity = { ...identity(), prNumber: prNumber + 90 };
     let forkProbes = 0;
     const forkArgs = { ...closerArgs,
@@ -795,7 +769,7 @@ if (scenario === 'clean') {
     assert.equal(forkExpired.needsOperator, true);
     assert.equal(readAmaCloserDispatchRecord(rootDir, forkIdentity).state, 'no-dispatch');
     assert.equal(readAmaCloserDispatchRecord(rootDir, forkIdentity).retryCount, 0);
-    assert.equal(readAmaCloserLease(forkIdentity), null);
+    assert.equal(readAmaCloserLease(rootDir, forkIdentity), null);
     assert.equal((await maybeDispatchAmaCloser(forkArgs)).needsOperator, true);
     assert.equal(forkProbes, 2, 'operator inspection stops further same-head probes');
     branchReadable = true;
@@ -827,17 +801,32 @@ if (scenario === 'clean') {
     const result = await maybeDispatchAmaCloser(closerArgs);
     assert.equal(result.dispatched, true, JSON.stringify(result));
     assert.equal(readAmaCloserDispatchRecord(rootDir, identity()).state, 'dispatched');
-    updateAmaCloserLease({ ...identity(), status: 'dispatched', lrqId: 'synthetic-hammer' });
+    assert.equal(readAmaCloserLease(rootDir, identity())?.lrqId, 'synthetic-hammer');
+    hammers++;
     return result;
+  };
+  await tick({ findings: true, closerImpl: async () => {
+    try { return await runCloserFixture(); }
+    catch (error) { closerFailure = error; throw error; }
   } });
+  if (closerFailure) throw closerFailure;
   assert.equal(hammers, 1); assert.equal(store.merged, false);
   const oldHead = headSha;
   writeFileSync(join(gitDir, 'fixture.txt'), 'synthetic remediated change\n'); git('add', 'fixture.txt'); git('commit', '-q', '-m', 'Synthetic hammer repair'); headSha = git('rev-parse', 'HEAD');
 
-  const retry = await handoffHammerReview({ ...identity(),
-    requestBoundedReviewImpl: () => assert.fail('hammer heads never request review'), logger: quiet });
-  assert.equal(retry.outcome, 'hammer-retry-required');
-  assert.equal(readAmaCloserLease(rootDir, identity()).terminalOutcome, 'failed-without-merge');
+  const sourceLease = readAmaCloserLease(rootDir, { ...identity(), headSha: oldHead });
+  assert.equal(sourceLease?.lrqId, 'synthetic-hammer', JSON.stringify(sourceLease));
+  const handoff = await handoffExactHead({ ...identity(), reviewedHead: oldHead, cwd: gitDir,
+    env: { HQ_LAUNCH_REQUEST_ID: sourceLease.lrqId, HAM_HQ_ROOT: join(rootDir, 'hq') },
+    fetchPr: async () => ({ headSha, state: 'OPEN', isDraft: false, baseRefName: 'main' }) });
+  assert.equal(handoff.outcome, 'exact-head-review-required');
+  assert.equal(readAmaCloserLease(rootDir, identity()).status, 'handed-to-review');
+  const reviewDb = openReviewStateDb(rootDir);
+  try {
+    const row = reviewDb.prepare('SELECT review_status, revision_ref FROM reviewed_prs WHERE repo=? AND pr_number=?').get(repo, prNumber);
+    assert.equal(row.review_status, 'pending');
+    assert.equal(row.revision_ref, headSha);
+  } finally { reviewDb.close(); }
   // The old verdict cannot certify the repair. Exercise the exact-head gate
   // with a fresh clean verdict before merging disposable Git.
   const range = await fetchHammerHeadRange({ reviewedHead: oldHead, currentHead: headSha,
@@ -1063,15 +1052,15 @@ if (scenario === 'clean') {
 
   const { remediationCloseout } = await import('../../src/remediation-closeout.mjs');
   const closeoutAt = '2026-01-01T00:00:00.000Z';
-  const closeoutJob = { repo: 'subject-closeout', prNumber: 1, revisionRef: 'a'.repeat(40),
+  const closeoutJob = { repo: 'subject-closeout', prNumber: 1, revisionRef: 'a'.repeat(40), reviewBody: cleanBody,
     completedAt: closeoutAt, remediationPlan: { currentRound: 2, maxRounds: 2 } };
   const closeoutSnapshot = deriveNextActionSnapshot({ head: headSha, observedAt: closeoutAt, observations: {
     policy: { autonomousMergeExecutionEnabled: true }, leases: { closer: null }, launches: { closer: null } } });
   for (const state of ['pending', 'green', 'failed']) {
     const shared = remediationCloseout({ rootDir, job: closeoutJob, snapshot: closeoutSnapshot,
       headSha, workerPushedHeadSha: headSha, completedAt: closeoutAt, ciGate: { headSha, state } });
-    assert.equal(shared.decision.action, state === 'pending' ? 'wait-for-CI' : 'hammer');
-    assert.equal(closeoutRereview(shared).requested, false);
+    assert.equal(shared.decision.action, { pending: 'wait-for-CI', green: 'review', failed: 'hammer' }[state]);
+    assert.equal(closeoutRereview(shared).requested, state !== 'failed');
     assert.equal(shared.decision.deadline.anchoredAt, closeoutAt);
     assert.equal(closeoutJob.remediationPlan.currentRound, 2);
   }
@@ -1167,7 +1156,6 @@ if (scenario === 'clean') {
   assert.equal(existsSync(cursorTrees[2]), false);
   assert.deepEqual(visits.slice(0, 3), ['synthetic-cursor-0', 'synthetic-cursor-1', 'synthetic-cursor-2']);
   const { withHammerPublication, activeHammerPublication, retireHammerPublication } = await import('../../src/ama/hammer-publication-ownership.mjs');
-  const { closerSuccessorPath, createCloserSuccessorDeadlineSweep, readCloserSuccessor, requestCloserSuccessor, settleCloserSuccessor } = await import('../../src/ama/closer-successor.mjs');
   const custodyHead = 'd'.repeat(40), custodyNow = '2030-01-01T00:00:00.000Z';
   const custody = { rootDir, repo: 'fixture/custody', prNumber: 71, headSha: custodyHead, now: custodyNow };
   const controllerPath = join(rootDir, 'synthetic-publication-controller.json');
@@ -1182,103 +1170,7 @@ if (scenario === 'clean') {
   assert.equal(custodyProbe().reason, 'active-closer-published-head');
   retireHammerPublication(rootDir, custody);
   assert.equal(custodyProbe(), null);
-  let successors = 0, ownerlessAlerts = 0;
-  const successorInput = { ...custody, reviewBody: 'Synthetic refusing finding', source: 'closer-ended-without-merge' };
-  const successorHandoff = async () => { successors++; return { remediation: { jobId: 'synthetic-successor' } }; };
-  for (let pass = 0; pass < 2; pass++) {
-    requestCloserSuccessor(successorInput);
-    assert.equal((await settleCloserSuccessor({ ...successorInput, handoffImpl: successorHandoff })).status, 'successor-enrolled');
-  }
-  assert.equal(successors, 1);
-  const refusedInput = { ...successorInput, headSha: 'e'.repeat(40) };
-  requestCloserSuccessor(refusedInput);
-  assert.equal((await settleCloserSuccessor({ ...refusedInput, enabled: false,
-    observeWaitImpl: async () => { ownerlessAlerts++; } })).status, 'needs-closer');
-  assert.equal(ownerlessAlerts, 1);
-  assert.equal((await settleCloserSuccessor({ ...refusedInput, handoffImpl: successorHandoff })).status, 'successor-enrolled');
-  assert.equal((await settleCloserSuccessor({ ...refusedInput, handoffImpl: successorHandoff })).status, 'successor-enrolled');
-  assert.equal(successors, 2);
-  const legacyInput = { ...successorInput, headSha: 'f'.repeat(40) };
-  const legacyRecord = requestCloserSuccessor(legacyInput);
-  writeFileSync(closerSuccessorPath(rootDir, legacyInput),
-    JSON.stringify({ ...legacyRecord, status: 'ownerless-closer-no-merge' }));
-  for (let pass = 0; pass < 2; pass++) {
-    assert.equal((await settleCloserSuccessor({ ...legacyInput, handoffImpl: successorHandoff })).status, 'successor-enrolled');
-  }
-  assert.equal(successors, 3);
-  const successorDeadlineRoot = join(rootDir, 'successor-deadline');
-  const deadlineInput = { ...successorInput, rootDir: successorDeadlineRoot };
-  const pending = { ...deadlineInput, prNumber: 72 };
-  const needsCloser = { ...deadlineInput, prNumber: 73 };
-  const terminal = { ...deadlineInput, prNumber: 74 };
-  const moved = { ...deadlineInput, prNumber: 75 };
-  const enrolled = { ...deadlineInput, prNumber: 76 };
-  const fallback = { ...deadlineInput, prNumber: 77 };
-  for (const subject of [pending, needsCloser, terminal, moved, enrolled, fallback]) requestCloserSuccessor(subject);
-  assert.equal((await settleCloserSuccessor({ ...fallback, allowHammerFallback: true,
-    handoffImpl: async () => ({ action: 'fallback' }) })).action, 'fallback');
-  for (let elapsed = 30_000; elapsed < 1_800_000; elapsed += 30_000) {
-    await assert.rejects(settleCloserSuccessor({ ...needsCloser, enabled: false,
-      now: new Date(Date.parse(custodyNow) + elapsed).toISOString(),
-      observeWaitImpl: async () => { throw new Error('synthetic page failure'); } }), /synthetic page failure/);
-  }
-  await settleCloserSuccessor({ ...enrolled, handoffImpl: successorHandoff });
-  const pages = [];
-  const probes = [];
-  let closerLive = null;
-  let settledHeadsClosed = false;
-  let sweepTime = Date.parse(custodyNow) + 1_799_999;
-  const sweepOptions = { rootDir: successorDeadlineRoot, now: () => sweepTime,
-    hasLiveCloserImpl: async (_root, identity) => identity.prNumber === pending.prNumber && closerLive,
-    readLive: async (_repo, number) => {
-      probes.push(number);
-      const closed = settledHeadsClosed && [fallback.prNumber, enrolled.prNumber].includes(number);
-      return { state: number === terminal.prNumber ? 'merged' : closed ? 'closed' : 'open',
-        headRefOid: number === moved.prNumber ? 'a'.repeat(40) : custodyHead };
-    },
-    observeWaitImpl: args => observeClosureWait({ ...args, pageImpl: async message => { pages.push(message); } }),
-  };
-  async function sweepAt(time) {
-    sweepTime = time;
-    const sweep = createCloserSuccessorDeadlineSweep(sweepOptions);
-    try { await sweep.tick(); await sweep.tick(); }
-    finally { await sweep.stop(); }
-  }
-  await sweepAt(sweepTime);
-  assert.deepEqual(pages, []);
-  assert.deepEqual(probes, []);
-  await sweepAt(Date.parse(custodyNow) + 1_800_000);
-  assert.equal(pages.length, 1);
-  assert.ok(pages[0].includes(`PR ${needsCloser.prNumber}@`));
-  closerLive = false;
-  await sweepAt(Date.parse(custodyNow) + 1_850_000);
-  assert.equal(pages.length, 1, 'unknown closer observation backs off across restarts');
-  await sweepAt(Date.parse(custodyNow) + 2_100_000);
-  assert.equal(pages.length, 2);
-  for (const subject of [pending, needsCloser]) {
-    assert.ok(pages.some(page => page.includes(`PR ${subject.prNumber}@`) && page.includes('closer-successor-overdue')));
-  }
-  await sweepAt(Date.parse(custodyNow) + 2_130_000);
-  assert.equal(pages.length, 2, 'pages deduplicate across sweep restarts');
-  assert.equal(probes.filter(number => number === needsCloser.prNumber).length, 1, 'paged receipts back off retirement probes');
-  for (const subject of [fallback, enrolled]) {
-    assert.equal(probes.filter(number => number === subject.prNumber).length, 1);
-    assert.equal(readCloserSuccessor(successorDeadlineRoot, subject).retiredAt, undefined);
-  }
-  for (const subject of [terminal, moved]) {
-    assert.equal(probes.filter(prNumber => prNumber === subject.prNumber).length, 1);
-  }
-  settledHeadsClosed = true;
-  await sweepAt(Date.parse(custodyNow) + 1_800_000 + 86_400_000);
-  for (const subject of [fallback, enrolled]) {
-    assert.ok(readCloserSuccessor(successorDeadlineRoot, subject).retiredAt);
-  }
-  await sweepAt(Date.parse(custodyNow) + 1_800_000 + 7 * 86_400_000);
-  for (const subject of [terminal, moved]) {
-    assert.equal(existsSync(closerSuccessorPath(successorDeadlineRoot, subject)), false);
-    assert.equal(existsSync(`${closerSuccessorPath(successorDeadlineRoot, subject)}.lock`), false);
-  }
-  evidence = { trailerlessPublicationDeferred: true, mergedPublicationRetired: true, successorEnrolledOnce: true, refusedSuccessorAlerted: true, legacySuccessorRecovered: true, overdueSuccessorsPagedOnce: true, hammers, finalFixAllQueuedBeforeHammer: true, finalFixAllTerminalFallback: true, cleanBranchHoldSettled: true, unchangedHeadHasNoPublicationDebt: true, nullHeadConfirmed: true, unknownBranchRetryRecovered: true, terminalScratchRemoved: true, drainingScratchRetained: true, privatePytestTemp: true, agedCwdTimeoutReclaimed: true, scratchCursorResumed: true, scratchLedgerClockIndependent: true, drainResumedNextPass: true, drainCountersUnchanged: true, drainHintExpiredWithoutCloser: true, legacyDrainHintRetired: true, hammerRangeValidated: true, noHammerReviewRequest: true, claimPreserved: true, reviewedHeadRecorded: true,
+  evidence = { trailerlessPublicationDeferred: true, mergedPublicationRetired: true, hammers, cleanBranchHoldSettled: true, unchangedHeadHasNoPublicationDebt: true, nullHeadConfirmed: true, unknownBranchRetryRecovered: true, terminalScratchRemoved: true, drainingScratchRetained: true, privatePytestTemp: true, agedCwdTimeoutReclaimed: true, scratchCursorResumed: true, scratchLedgerClockIndependent: true, drainResumedNextPass: true, drainCountersUnchanged: true, drainHintExpiredWithoutCloser: true, legacyDrainHintRetired: true, hammerRangeValidated: true, hammerExactHeadReviewRequested: true, claimPreserved: true, reviewedHeadRecorded: true,
     headlessPostRequeuedOnce: true, terminalRetryable: true, terminalCapacityFreed: true, terminalNoMergeReclaimedSamePass: true,
     autoMergeHeld: true, autoMergeBoundReleased: true, unreadableCapacityReserved: true,
     wakeRearmed: true, expiredWakeRearmed: true, missingHeadAlertDeduplicated: true,

@@ -24,7 +24,7 @@ function decision({ reviewedHead = old, verdict = 'comment-only', findings = 1, 
     reviewCycleExhausted: true, blockingFindingState: 'known', blockingFindingCount: 0,
     nonBlockingFindingState: 'known', nonBlockingFindingCount: findings, postedAt: now },
   reviewCeilingReached: true, roundsLeft: false, retryExhausted: spent, lifetimeExhausted: lifetime,
-  lease: null, followUpJob: null, checks: 'SUCCESS', strictMode: true };
+  lease: null, followUpJob: null, checks: 'SUCCESS', strictMode: true, strictNonBlockingRemediation: true };
   const evidence = closureOwnerShadowEvidence(input, { subjectKey: 'example/review#1', observedAt: now,
     autonomousMergeExecutionEnabled: true, candidate: { headSha: head, prState: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' } });
   evidence.observations.launches = { closer: null };

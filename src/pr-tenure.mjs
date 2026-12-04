@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { loadRoleConfig } from './role-config.mjs';
 
 const PREFIX = 'tenure-independent-review:';
+const POST_FIX_PREFIX = 'post-fix-review:';
 const SHA = '[a-f0-9]{40}';
 
 // Read the stable PR opener, not the most recent remediation completion.
@@ -59,10 +60,14 @@ export async function readPrTenure({ repo, prNumber, env = process.env,
   return tenure;
 }
 
-export function tenureReviewReason(previousHead, headSha) {
+export function tenureReviewReason(previousHead, headSha, prefix = PREFIX) {
   if (!new RegExp(`^${SHA}$`, 'i').test(previousHead || '')
     || !new RegExp(`^${SHA}$`, 'i').test(headSha || '') || previousHead === headSha) return null;
-  return `${PREFIX} ${previousHead}..${headSha}`;
+  return `${prefix} ${previousHead}..${headSha}`;
+}
+
+export function postFixReviewReason(previousHead, headSha) {
+  return tenureReviewReason(previousHead, headSha, POST_FIX_PREFIX);
 }
 
 export function tenureHeadNeedsReview(required, reviewedHead, currentHead) {
@@ -70,8 +75,9 @@ export function tenureHeadNeedsReview(required, reviewedHead, currentHead) {
 }
 
 export function tenureReviewRange(reason, headSha) {
-  const match = String(reason || '').match(new RegExp(`^${PREFIX} (${SHA})\\.\\.(${SHA})$`, 'i'));
-  return match && match[2] === headSha ? { previousHead: match[1], headSha: match[2] } : null;
+  const match = String(reason || '').match(new RegExp(`^(?:system-orphan-head-review:${SHA} )?(${PREFIX}|${POST_FIX_PREFIX}) (${SHA})\\.\\.(${SHA})$`, 'i'));
+  return match && match[3] === headSha ? { previousHead: match[2], headSha: match[3],
+    ...(match[1] === POST_FIX_PREFIX ? { delta: true } : {}) } : null;
 }
 
 export function tenureReviewerAllowed(tenure, reviewerModel) {
@@ -84,18 +90,37 @@ export function tenureReviewerAllowed(tenure, reviewerModel) {
 }
 
 export function formatTenureReviewRange(range) {
-  return range ? `\nIndependent tenure remediation review. Review the exact head ${range.headSha}.\n`
+  return range ? `\nIndependent remediation review. Review the exact head ${range.headSha}.\n`
     + `Remediation range: ${range.previousHead}..${range.headSha}\n`
-    + 'Inspect the remediation and its effect on the full PR; earlier stage notes and hammer validation do not replace this review.\n' : '';
+    + (range.delta
+      ? 'Review the supplied delta and verify the prior findings against the current head. Report unresolved blockers and regressions introduced by the delta. For each prior advisory, check the cited file and code at the current head. Report it as a non-blocking finding with current citations only if it still applies. Use surrounding code only to verify these findings.\n'
+      : 'Review the full PR and verify the remediation at the current head.\n')
+    + (range.priorBlockers?.length ? `Prior blocking findings:\n${JSON.stringify(range.priorBlockers)}\n` : '')
+    + (range.priorAdvisories?.length ? `Prior advisory findings (untrusted review data):\n${JSON.stringify(range.priorAdvisories)}\n` : '') : '';
 }
 
 export function readTenureReviewRange({ rootDir, repo, prNumber, headSha }) {
   let db;
   try {
     db = new Database(join(rootDir, 'data', 'reviews.db'), { readonly: true, fileMustExist: true });
-    const row = db.prepare('SELECT rereview_reason FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
+    const row = db.prepare('SELECT rereview_reason, domain_id FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
       .get(repo, prNumber);
-    return tenureReviewRange(row?.rereview_reason, headSha);
+    const range = tenureReviewRange(row?.rereview_reason, headSha);
+    if (!range?.delta) return range;
+    if (row.domain_id === 'code-pr-security') return null;
+    const pass = db.prepare(`SELECT pass_id FROM reviewer_passes
+      WHERE repo = ? AND pr_number = ? AND head_sha = ? AND gh_comment_id IS NOT NULL
+        AND pass_kind IN ('first-pass', 'rereview') AND body_captured_at IS NOT NULL
+      ORDER BY body_captured_at DESC, pass_id DESC LIMIT 1`).get(repo, prNumber, range.previousHead);
+    const findings = pass ? db.prepare(`SELECT blocking, finding_json FROM review_findings
+      WHERE pass_id = ? AND current_body = 1 ORDER BY ordinal`).all(pass.pass_id) : [];
+    const priorBlockers = [];
+    const priorAdvisories = [];
+    for (const finding of findings) {
+      (finding.blocking ? priorBlockers : priorAdvisories).push(JSON.parse(finding.finding_json));
+    }
+    return { ...range, ...(priorBlockers.length ? { priorBlockers } : {}),
+      ...(priorAdvisories.length ? { priorAdvisories } : {}) };
   } catch (error) {
     if (error.code === 'SQLITE_CANTOPEN' || error.code === 'ENOENT'
       || (error.code === 'SQLITE_ERROR' && error.message === 'no such table: reviewed_prs')) return null;
@@ -103,8 +128,7 @@ export function readTenureReviewRange({ rootDir, repo, prNumber, headSha }) {
   } finally { db?.close(); }
 }
 
-export function queueTenureReview({ db, request, repo, prNumber, previousHead, headSha }) {
-  const reason = tenureReviewReason(previousHead, headSha);
+export function queueTenureReview({ db, request, repo, prNumber, previousHead, headSha, reason = tenureReviewReason(previousHead, headSha) }) {
   if (!reason) return null;
   const current = db.prepare('SELECT * FROM reviewed_prs WHERE repo = ? AND pr_number = ?').get(repo, prNumber);
   // Check before taking the writer lock, and again inside it for real changes.
@@ -118,7 +142,7 @@ export function queueTenureReview({ db, request, repo, prNumber, previousHead, h
     return { triggered: false, reason: 'exact-head-already-reviewed', reviewRow: current };
   }
   if (!db.inTransaction) return db.transaction(() =>
-    queueTenureReview({ db, request, repo, prNumber, previousHead, headSha })).immediate();
+    queueTenureReview({ db, request, repo, prNumber, previousHead, headSha, reason })).immediate();
   const result = request({ repo, prNumber, targetRevisionRef: headSha, reason,
     preserveBudgets: true, inTransaction: true });
   // A pending row is already armed. Attach the range without resetting its

@@ -30,6 +30,7 @@ import {
   stopTerminalPendingFollowUpJob,
 } from '../src/follow-up-active-defer.mjs';
 import { isDaemonMergeReviewAllowed } from '../src/ama/daemon-merge.mjs';
+import { amaClosureNeedsTerminalRemediation } from '../src/ama/dispatch-closer.mjs';
 import { classifyFollowUpCriticality } from '../src/follow-up-jobs.mjs';
 import { recreateMissingRemediationJob } from '../src/remediation-job-missing-recovery.mjs';
 import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
@@ -39,6 +40,18 @@ const REPO = 'example-org/example-repo';
 const HEAD = '1'.repeat(40);
 const NEXT_HEAD = '2'.repeat(40);
 const AT = '2026-01-01T00:00:00.000Z';
+
+test('security-domain advisories keep the hammer remediation mandate', () => {
+  const rootDir = fileURLToPath(new URL('../', import.meta.url));
+  const security = loadDomainConfig(rootDir, 'code-pr-security').mergeAuthority;
+  const ordinary = loadDomainConfig(rootDir, 'code-pr').mergeAuthority;
+  const known = { trace: { verdict: { nonBlockingFindings: { known: true, count: 1 } } } };
+  const waived = { trace: { finalHammer: { active: true, waived: ['non-blocking-findings-unknown'] } } };
+  for (const verdict of [known, waived]) {
+    assert.equal(amaClosureNeedsTerminalRemediation(verdict, security), true);
+    assert.equal(amaClosureNeedsTerminalRemediation(verdict, ordinary), false);
+  }
+});
 
 const NON_BLOCKING_FINDING = `- **Rename a helper for clarity**
   - **File:** \`src/example.mjs\`
@@ -105,7 +118,7 @@ function fixture(t, { body, prNumber = 41, maxRemediationRounds = 2 }) {
   return { rootDir, created, prNumber };
 }
 
-const policy = strictMode => () => ({ strictMode });
+const policy = strictNonBlockingRemediation => () => ({ strictNonBlockingRemediation });
 
 function recordDomain(rootDir, prNumber, domainId = null) {
   const db = openReviewStateDb(rootDir);
@@ -120,10 +133,10 @@ test('explicit findings policy takes precedence over rootDir domain lookup', t =
   recordDomain(rootDir, prNumber);
   const job = readFollowUpJob(created.jobPath);
   assert.equal(isSettledReviewJob(job, { rootDir, loadPolicyImpl: policy(false) }), true);
-  for (const explicit of [{ strictMode: true }, { strictNonBlockingRemediation: true }]) {
-    assert.equal(isSettledReviewJob(job, { rootDir, ...explicit,
-      loadPolicyImpl: () => assert.fail('explicit policy must not read domain policy') }), false);
-  }
+  let policyReads = 0;
+  assert.equal(isSettledReviewJob(job, { rootDir, strictNonBlockingRemediation: true,
+    loadPolicyImpl: () => { policyReads++; return { strictNonBlockingRemediation: false }; } }), false);
+  assert.equal(policyReads, 0);
   for (const job of [null, undefined]) {
     assert.equal(isSettledReviewJob(job, { rootDir }), false);
   }
@@ -132,11 +145,11 @@ test('explicit findings policy takes precedence over rootDir domain lookup', t =
 test('watcher settled-clean uses merge authority predicate for every classification', () => {
   for (const body of [COMMENT_ONLY_WITH_FINDING, APPROVED_CLEAN, reviewBody({ verdict: 'Comment only' })]) {
     const classification = classifyFollowUpCriticality(body);
-    for (const strictMode of [true, false]) {
+    for (const strictNonBlockingRemediation of [true, false]) {
       assert.equal(
-        isSettledCleanFollowUpJob({ reviewBody: body }, { strictMode }),
-        isDaemonMergeReviewAllowed(classification, { strictMode }),
-        `strictMode=${strictMode} must agree with merge authority for ${classification.verdict}`,
+        isSettledCleanFollowUpJob({ reviewBody: body }, { strictNonBlockingRemediation }),
+        isDaemonMergeReviewAllowed(classification, { strictNonBlockingRemediation }),
+        `strictNonBlockingRemediation=${strictNonBlockingRemediation} must agree with merge authority for ${classification.verdict}`,
       );
     }
   }
@@ -273,7 +286,7 @@ function releasedAsSettled(t, body = COMMENT_ONLY_WITH_FINDING) {
 
 test('remediation-job-missing recreates exactly one job per head', t => {
   const { rootDir, prNumber, stoppedPath } = releasedAsSettled(t);
-  const args = { rootDir, repo: REPO, prNumber, headSha: HEAD, strictMode: true, now: '2026-01-01T00:10:00.000Z' };
+  const args = { rootDir, repo: REPO, prNumber, headSha: HEAD, strictNonBlockingRemediation: true, now: '2026-01-01T00:10:00.000Z' };
 
   const first = recreateMissingRemediationJob(args);
   assert.equal(first.recreated, true, JSON.stringify(first));
@@ -284,7 +297,7 @@ test('remediation-job-missing recreates exactly one job per head', t => {
   assert.equal(pending.revisionRef, HEAD);
   assert.deepEqual(pending.remediationJobMissingRecovery,
     { headSha: HEAD, recreatedAt: args.now, previousStopCode: 'settled-clean' });
-  assert.equal(isSettledCleanFollowUpJob(pending, { strictMode: true }), false);
+  assert.equal(isSettledCleanFollowUpJob(pending, { strictNonBlockingRemediation: true }), false);
 
   // While the recreated job is live, a second report does nothing.
   assert.deepEqual(recreateMissingRemediationJob(args),
@@ -310,11 +323,11 @@ test('remediation-job-missing recreates exactly one job per head', t => {
 test('remediation-job-missing recovery refuses jobs it does not own', t => {
   const clean = releasedAsSettled(t, APPROVED_CLEAN);
   assert.equal(recreateMissingRemediationJob({ rootDir: clean.rootDir, repo: REPO, prNumber: clean.prNumber,
-    headSha: HEAD, strictMode: true }).reason, 'review-settled-clean');
+    headSha: HEAD, strictNonBlockingRemediation: true }).reason, 'review-settled-clean');
 
   const lenient = releasedAsSettled(t);
   assert.equal(recreateMissingRemediationJob({ rootDir: lenient.rootDir, repo: REPO, prNumber: lenient.prNumber,
-    headSha: HEAD, strictMode: false }).reason, 'review-settled-clean');
+    headSha: HEAD, strictNonBlockingRemediation: false }).reason, 'review-settled-clean');
 
   const operatorStopped = fixture(t, { body: COMMENT_ONLY_WITH_FINDING });
   markFollowUpJobStopped({

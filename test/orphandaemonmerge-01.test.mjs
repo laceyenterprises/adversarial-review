@@ -53,7 +53,7 @@ function closureArgs(calls, { daemon, body = CLEAN_BODY } = {}) {
       branchProtection: { requiredContexts: [resolveGateStatusContext(process.env)] } },
     labelNames: [], operatorApprovalEvent: null, adversarialMergeRequestedEvent: null,
     repoPath: REPO, prNumber: PR, currentRevisionRef: HEAD, logger: QUIET,
-    loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true }) }),
+    loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true, strictNonBlockingRemediation: true }) }),
     resolveAmaHammerDispatchModeImpl: () => 'inline',
     fetchLatestHeadReviewBodiesImpl: async () => [body],
     resolveHeadCloserCommitSuppressionImpl: async () => ({ suppressed: false, reason: 'not-closer-commit' }),

@@ -927,7 +927,7 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
   const blockingFindings = currencyRefused ? { known: false, count: 0 } : classifyBlockingFindings(reviewState);
   if (currencyRefused) reasons.push('review-currency-unproven');
   const nonBlockingFindings = classifyNonBlockingFindings(reviewState);
-  const strictNonBlockingRemediation = cfg?.strictNonBlockingRemediation !== false;
+  const strictNonBlockingRemediation = cfg?.strictNonBlockingRemediation === true;
   const terminalReviewProof = options?.terminalReviewProof
     || options?.hamTerminalRemediationGroundTruth?.terminalReviewProof || null;
   if (terminalReviewProof?.ok === false) reasons.push(terminalReviewProof.reason);

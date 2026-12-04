@@ -31,7 +31,6 @@ import {
   deriveTtmBudget,
   readMergedTtmSamples,
 } from './ttm-budget-model.mjs';
-import { getConfig } from './config-loader.mjs';
 import { classifyFollowUpCriticality } from './follow-up-jobs.mjs';
 import {
   isDaemonMergeReviewAllowed,
@@ -90,10 +89,7 @@ function resolveMergeAuthorityStrictMode(overrides = {}) {
   if (Object.prototype.hasOwnProperty.call(overrides, 'strictMode')) {
     return parseBooleanValue(overrides.strictMode, true);
   }
-  return parseBooleanValue(
-    getConfig('roles.adversarial.merge_authority.strict_mode', true),
-    true,
-  );
+  return false;
 }
 
 function toMs(value) {
@@ -272,7 +268,7 @@ function latestCompletedPassKey(pass) {
   ].map((part) => String(part ?? '')).join('\u0000');
 }
 
-function classifyLatestReviewForMergeEligibility(latestCompleted, { strictMode }) {
+function classifyLatestReviewForMergeEligibility(latestCompleted, { strictNonBlockingRemediation }) {
   if (!latestCompleted) {
     return {
       mergeEligible: false,
@@ -295,7 +291,7 @@ function classifyLatestReviewForMergeEligibility(latestCompleted, { strictMode }
     };
     return {
       mergeEligible: false,
-      holdReason: resolveDaemonMergeUncleanReason(reviewState, { strictMode }) || 'findings-unknown',
+      holdReason: resolveDaemonMergeUncleanReason(reviewState, { strictNonBlockingRemediation }) || 'findings-unknown',
       classification: null,
       reviewState,
     };
@@ -308,14 +304,14 @@ function classifyLatestReviewForMergeEligibility(latestCompleted, { strictMode }
     nonBlockingFindingState: classification.nonBlockingFindingState,
   };
   return {
-    mergeEligible: isDaemonMergeReviewAllowed(reviewState, { strictMode }),
-    holdReason: resolveDaemonMergeUncleanReason(reviewState, { strictMode }),
+    mergeEligible: isDaemonMergeReviewAllowed(reviewState, { strictNonBlockingRemediation }),
+    holdReason: resolveDaemonMergeUncleanReason(reviewState, { strictNonBlockingRemediation }),
     classification,
     reviewState,
   };
 }
 
-function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = true }) {
+function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = false }) {
   const openedAt = row.reviewed_at || null;
   const mergedAt = row.merged_at || null;
   const closedAt = row.closed_at || null;
@@ -333,10 +329,10 @@ function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = t
   const latestCompleted = completedPasses
     .filter((pass) => pass.endedAt)
     .sort((a, b) => toMs(b.endedAt) - toMs(a.endedAt))[0] || null;
-  const strictMode = parseBooleanValue(mergeAuthorityStrictMode, true);
+  const strictMode = parseBooleanValue(mergeAuthorityStrictMode, false);
   const mergeEligibility = classifyLatestReviewForMergeEligibility(
     latestCompleted,
-    { strictMode },
+    { strictNonBlockingRemediation: strictMode },
   );
   const maxAttempt = completedPasses.reduce((max, pass) => {
     if (!Number.isInteger(pass.attemptNumber)) return max;

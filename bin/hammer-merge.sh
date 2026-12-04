@@ -378,7 +378,7 @@ const prNumber = Number('<<PR_NUMBER>>');
 const expectedHead = process.env.POST_REMEDIATION_SHA;
 const reviewProofRequired = process.env.HAM_REVIEW_PROOF_REQUIRED === '1';
 // Resolve the same effective policy as bin/ama-check.mjs, including its strict default.
-const cfg = loadEffectiveMergeAuthorityConfig({ rootDir: '<<ROOT_DIR>>' });
+const cfg = loadEffectiveMergeAuthorityConfig({ rootDir: '<<ROOT_DIR>>', repo, prNumber });
 // MRQ-20: a declared required context that has not reported reads PENDING.
 const requiredContexts = resolveRequiredCheckContextsFromCfg(cfg, { repository: repo });
 const rollup = await fetchHammerPr(repo, prNumber, { withReviews: snapshot =>

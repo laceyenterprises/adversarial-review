@@ -3,14 +3,17 @@
 import { findLiveAmaCloserLease, readAmaCloserLease, rekeyAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { pathToFileURL } from 'node:url';
 import { collectPrimaryReversalReview } from '../src/ama/primary-reversal-review.mjs';
+import { readMergeAuthorityDomain } from '../src/ama/effective-policy.mjs';
+import { postFixReviewReason } from '../src/pr-tenure.mjs';
 
-async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead }) {
-  const { fetchHammerPr } = await import('../src/hammer-pr-read.mjs');
+async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead,
+  fetchPr, cwd = process.cwd(), env = process.env }) {
+  fetchPr ??= (await import('../src/hammer-pr-read.mjs')).fetchHammerPr;
   const { getReviewRow, openReviewStateDb, queuePrimaryReversalReview } = await import('../src/review-state.mjs');
   const { appendAmaAuditAttempt } = await import('../src/ama/audit.mjs');
-  const { headSha: liveHead, state, isDraft, baseRefName } = await fetchHammerPr(repo, prNumber, { withChecks: false });
+  const { headSha: liveHead, state, isDraft, baseRefName } = await fetchPr(repo, prNumber, { withChecks: false });
   const identity = { repo, prNumber, headSha };
-  const lrq = process.env.HQ_LAUNCH_REQUEST_ID || process.env.AGENT_OS_WORKER_LRQ_ID || process.env.LAUNCH_REQUEST_ID;
+  const lrq = env.HQ_LAUNCH_REQUEST_ID || env.AGENT_OS_WORKER_LRQ_ID || env.LAUNCH_REQUEST_ID;
   if (liveHead !== headSha || state !== 'OPEN' || isDraft !== false || !lrq) {
     throw new Error('Exact-head review handoff lost its PR or launch binding');
   }
@@ -25,7 +28,7 @@ async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead
   if (lease.lrqId !== lrq || !['dispatched', 'handed-to-review'].includes(lease.status)) {
     throw new Error('Exact-head review handoff lost its closer lease');
   }
-  const context = await collectPrimaryReversalReview({ cwd: process.cwd(), reviewedHead, headSha, baseRef: baseRefName })
+  const context = await collectPrimaryReversalReview({ cwd, reviewedHead, headSha, baseRef: baseRefName })
     .catch(error => {
       const diagnostic = String(error.code || error.name || 'git-diff-failed').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
       process.stderr.write(`Exact-head review comparison unavailable for ${reviewedHead} -> ${headSha} (${diagnostic})\n`);
@@ -34,18 +37,22 @@ async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead
   if (lease.status === 'dispatched') {
     updateAmaCloserLease({ rootDir, ...identity, status: 'handed-to-review', expectedLease: lease });
   }
-  const request = queuePrimaryReversalReview({ rootDir, ...identity,
+  const postFixReason = readMergeAuthorityDomain({ rootDir, repo, prNumber }) === 'code-pr'
+    ? postFixReviewReason(reviewedHead, headSha) : null;
+  const request = queuePrimaryReversalReview({ rootDir, ...identity, postFixReason,
     context: context ?? { headSha, reviewedHead, unavailable: true } });
   if (!request?.triggered) {
-    const db = openReviewStateDb(rootDir);
+    const stateDb = openReviewStateDb(rootDir);
     let row;
-    try { row = getReviewRow(db, identity); } finally { db.close(); }
+    try { row = getReviewRow(stateDb, identity); } finally { stateDb.close(); }
     const pending = row?.revision_ref === headSha
       && ['pending', 'pending-upstream', 'ci-blocked', 'reviewing'].includes(row.review_status);
     const posted = row?.reviewer_head_sha === headSha && row.review_status === 'posted';
-    if (!pending && !posted) throw new Error(`Exact-head review request refused: ${request?.reason || 'unconfirmed'}`);
+    if (row?.pr_state !== 'open' || (!pending && !posted)) {
+      throw new Error(`Exact-head review request refused: ${request?.reason || 'unconfirmed'}`);
+    }
   }
-  appendAmaAuditAttempt({ ...identity, hqRoot: process.env.HAM_HQ_ROOT || process.env.HQ_ROOT,
+  appendAmaAuditAttempt({ ...identity, hqRoot: env.HAM_HQ_ROOT || env.HQ_ROOT,
     attempt: { outcome: 'superseded', reason: 'exact-head-review-required', launchRequestId: lrq },
     metadata: { closureAuthority: 'ham-terminal-remediation' } });
   return { outcome: 'exact-head-review-required', headSha };

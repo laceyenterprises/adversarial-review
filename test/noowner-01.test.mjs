@@ -1680,6 +1680,7 @@ for (const source of ['githubGate', 'eligibilityTrace']) {
 
 test('STOPHOLDREVIEW-01 release dispatches one remediating hammer for sixteen non-blocking findings', async t => {
   const f = reviewStopFixture(t);
+  f.args.cfg.strictNonBlockingRemediation = true;
   const deps = closerDeps({ alerts: f.alerts });
   const result = await maybeDispatchAmaCloser({ ...f.args, ...deps });
   assert.equal(result.dispatched, true, JSON.stringify(result));
@@ -1732,6 +1733,7 @@ test('STOPHOLDREVIEW-01 a satisfied review predicate cannot bypass the per-PR re
 for (const cap of ['available', 'series', 'lifetime']) {
   test(`HOLDGATEVERSION-01 deploy re-arms one hammer with ${cap} retry budget`, async t => {
     const f = reviewStopFixture(t, 'verdict-not-eligible', { reviewServiceRevision: 'synthetic-deployment-A' });
+    f.args.cfg.strictNonBlockingRemediation = true;
     const identity = { repo: f.args.dispatchContext.repo, prNumber: 42 };
     const count = cap === 'series' ? 2 : cap === 'lifetime' ? HAMMER_RETRY_CAP_LIFETIME_TOTAL_DISPATCHES : 0;
     for (let i = 0; i < count; i++) recordHammerRetryDispatch(f.rootDir, identity, {

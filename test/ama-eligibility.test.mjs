@@ -68,6 +68,7 @@ function eligibleFixture(overrides = {}) {
   };
   const cfg = {
     enabled: true,
+    strictNonBlockingRemediation: true,
     workerClass: 'codex',
     mergeMethod: 'squash',
     eligibility: {
@@ -149,14 +150,14 @@ test('not eligible: settled-success with unknown non-blocking state fails closed
   assert.equal(result.trace.verdict.settledSuccess, false);
 });
 
-test('eligible: strict_non_blocking_remediation=false ignores non-blocking findings like prior behavior', () => {
+test('eligible: omitted domain remediation policy defers non-blocking findings', () => {
   const { reviewState, prMetadata, cfg } = eligibleFixture({
     reviewState: {
       verdict: 'comment-only',
       nonBlockingFindingCount: 2,
       nonBlockingFindingState: 'known',
     },
-    cfg: { strictNonBlockingRemediation: false },
+    cfg: { strictNonBlockingRemediation: undefined },
   });
   const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, { env: ENV });
   assert.equal(result.eligible, true, JSON.stringify(result, null, 2));

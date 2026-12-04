@@ -95,13 +95,18 @@ export async function assertPublicSafeReview({
     refused = { ...scanLocation(null), class: 'configuration' };
   }
   const { class: scanClass, line, rule } = refused;
+  const recoveryReason = refused.textHit ? 'safe-rendering-unproven' : 'clean-scan-unconfirmed';
   const hold = {
     event: 'reviewer.public_hygiene_hold', repo, prNumber, headSha,
-    class: scanClass, line, rule, record: onHold({ scanClass, line, rule, reviewBody }),
+    class: scanClass, line, rule, recoveryReason,
+    record: onHold({ scanClass, line, rule, reviewBody, recoveryReason }),
   };
   log.error(JSON.stringify(hold));
   try {
-    await deliverAlertImpl('Review posting held by public-hygiene scan. Inspect the private exact-head review record and scanner location before requesting recovery.', {
+    const nextAction = refused.textHit
+      ? 'Inspect the private exact-head review and scanner location for a rendering that preserves every finding and the verdict.'
+      : 'Inspect the private exact-head review and restore a conclusive scan.';
+    await deliverAlertImpl(`Completed review publication is held. ${nextAction}`, {
       event: hold.event, payload: hold,
     });
   } catch {

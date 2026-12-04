@@ -39,6 +39,7 @@
   "conflict-repair-exhausted": "world",
   "conflict-repair-helper-missing": "closer",
   "conflict-resolver-failed": "world",
+  "conflict-gitlink-repair-failed": "world",
   "conflict-semantic-unsafe": "world",
   "conflict-source-not-fetched-head": "world",
   "conflict-source-unavailable": "infrastructure",

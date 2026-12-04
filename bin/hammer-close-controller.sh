@@ -237,6 +237,49 @@ ham_close_exports=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-close-plan.mjs" 
   || ham_close_finish 65 close-plan-invalid
 eval "$ham_close_exports"
 
+ham_close_repair_conflict() {
+  ham_close_conflict_count=0
+  ham_close_conflict_budget="$HAM_RUN_DIR/final-gate-rebases"
+  if [ -f "$ham_close_conflict_budget" ]; then
+    read -r ham_close_conflict_count < "$ham_close_conflict_budget" || ham_close_finish 1 conflict-state-unwritable
+  fi
+  case "$ham_close_conflict_count" in
+    0|1) ;;
+    2) ham_append_terminal_audit deferred needs-rebase-repair || ham_close_finish 1 procedure-step-failed
+       ham_close_finish 20 needs-rebase-repair ;;
+    *) ham_close_finish 1 conflict-state-unwritable ;;
+  esac
+  printf '%s\n' "$((ham_close_conflict_count + 1))" > "$ham_close_conflict_budget" \
+    || ham_close_finish 1 conflict-state-unwritable
+  ham_close_conflict_status=0
+  HAM_FINAL_CONFLICT_HEAD="$POST_REMEDIATION_SHA" /bin/bash "$HAM_CLOSE_ROOT/bin/hammer-conflict-repair.sh" \
+    "$HAM_RUN_DIR/inputs.sh" || ham_close_conflict_status=$?
+  case "$ham_close_conflict_status" in
+    0) ;;
+    22) ham_append_terminal_audit deferred needs-rebase-repair || ham_close_finish 1 procedure-step-failed
+        ham_close_finish 21 needs-rebase-repair ;;
+    20) ham_close_finish 20 head-changed ;;
+    65) ham_close_finish 1 public-identity-refused ;;
+    75) ham_append_terminal_audit deferred canonical-validation-deferred || ham_close_finish 1 procedure-step-failed
+        ham_close_finish 75 canonical-validation-deferred ;;
+    76) ham_close_finish 76 git-credential-refresh-failed ;;
+    *) ham_close_finish "$ham_close_conflict_status" conflict-rebase-failed ;;
+  esac
+}
+
+ham_close_sync_repaired_submodules() {
+  local attempt status diagnostic="$HAM_RUN_DIR/publication-submodule-sync.stderr"
+  for attempt in 1 2 3; do
+    status=0
+    ham_step mutation submodule-sync 120 720 git submodule update --recursive 2>"$diagnostic" || status=$?
+    cat "$diagnostic" >&2
+    [ "$status" -ne 0 ] || return 0
+    [ "$attempt" -lt 3 ] && { [ "$status" -eq 124 ] || ham_update_branch_transient "$diagnostic"; } \
+      || return "$status"
+    sleep $((attempt * 2))
+  done
+}
+
 # Retry from source publication so the new head gets local validation before
 # its fenced push, then fresh CI, review and merge evidence.
 while :; do
@@ -245,10 +288,47 @@ HAM_CLOSE_STAGE=live-head-read
 export HAM_PROCEDURE_STEP=live-head-read
 HAM_PHASE_OUTCOME=starting-pr-state-unavailable
 ham_close_read close-live-head "$HAM_CLOSE_ROOT/bin/hammer-pr-read.mjs" "$HAM_REPO" "$HAM_PR_NUMBER" \
-  --json headRefOid > "$HAM_RUN_DIR/close-live-head.json" || ham_close_finish $? starting-pr-state-unavailable
+  --json headRefOid,baseRefName > "$HAM_RUN_DIR/close-live-head.json" || ham_close_finish $? starting-pr-state-unavailable
 ham_close_live_head=$(jq -er '.headRefOid | select(type == "string") | select(test("^[0-9a-fA-F]{40}$"))' \
   "$HAM_RUN_DIR/close-live-head.json") || ham_close_finish 1 starting-pr-state-unavailable
 ham_close_local_head=$(git rev-parse --verify 'HEAD^{commit}') || ham_close_finish 1 reviewed-head-unavailable
+if [[ "$HAM_REPO" == */[aA][gG][eE][nN][tT]-[oO][sS] && ! -f "$HAM_RUN_DIR/conflict-repair-publish.env" ]]; then
+  ham_gitlink_deploy="${AGENT_OS_DEPLOY_CHECKOUT:-$(dirname "$(dirname "$HAM_CLOSE_ROOT")")}"
+  ham_gitlink_helper="$ham_gitlink_deploy/modules/worker-pool/lib/python/cwp_dispatch/gitlink_repair.py"
+  if [ -f "$ham_gitlink_helper" ]; then
+    ham_gitlink_python="${HQ_PYTHON3:-${AGENT_OS_PY:-$ham_gitlink_deploy/runtime/python/bin/python3}}"
+    ham_gitlink_base=$(jq -er '.baseRefName' "$HAM_RUN_DIR/close-live-head.json") \
+      || ham_close_finish 75 starting-pr-state-unavailable
+    git check-ref-format "refs/heads/$ham_gitlink_base" || ham_close_finish 75 starting-pr-state-unavailable
+    ham_bounded_git_sync --no-write-fetch-head --refmap= \
+      "+refs/heads/$ham_gitlink_base:refs/remotes/origin/$ham_gitlink_base" || {
+      ham_gitlink_fetch_status=$?
+      [ "$ham_gitlink_fetch_status" -ne 76 ] || ham_close_finish 76 git-credential-refresh-failed
+      ham_close_finish 75 conflict-base-unavailable
+    }
+    ham_gitlink_base_sha=$(git rev-parse --verify "refs/remotes/origin/$ham_gitlink_base^{commit}") \
+      || ham_close_finish 75 conflict-base-unavailable
+    if [ "$ham_close_local_head" = "$ham_close_live_head" ]; then
+      ham_gitlink_repairs=$("$ham_gitlink_python" -IB "$ham_gitlink_helper" \
+        "$ham_gitlink_base_sha" --inspect) || ham_close_finish 1 conflict-gitlink-repair-failed
+      if [ -n "$ham_gitlink_repairs" ]; then
+        POST_REMEDIATION_SHA="$ham_close_live_head"
+        ham_close_repair_conflict
+        continue
+      fi
+    else
+      ham_gitlink_repairs=$("$ham_gitlink_python" -IB "$ham_gitlink_helper" \
+        "$ham_gitlink_base_sha" --expect-head "$ham_close_local_head") \
+        || ham_close_finish 1 conflict-gitlink-repair-failed
+      if [ -n "$ham_gitlink_repairs" ]; then
+        printf '%s\n' "$ham_gitlink_repairs" > "$HAM_RUN_DIR/publication-gitlinks.jsonl" \
+          || ham_close_finish 1 conflict-state-unwritable
+        ham_close_sync_repaired_submodules || ham_close_finish 1 conflict-submodule-sync-failed
+        ham_close_local_head=$(git rev-parse --verify 'HEAD^{commit}') || ham_close_finish 1 reviewed-head-unavailable
+      fi
+    fi
+  fi
+fi
 ham_close_rebase_state=none
 ham_close_prevalidated_head=
 if [ -f "$HAM_RUN_DIR/conflict-repair-publish.env" ]; then
@@ -340,7 +420,11 @@ fi
 # 2. Verify the head under the lease; revalidate outside it when required.
 ham_close_revalidations=0
 while :; do
-  ham_close_phase_or_stop hammer-verify-head
+  if ! ham_close_phase hammer-verify-head; then
+    [ "$HAM_PHASE_OUTCOME" = rebase-conflict ] || ham_close_finish "$HAM_PHASE_STATUS" "$HAM_PHASE_OUTCOME"
+    ham_close_repair_conflict
+    break
+  fi
   [ "${HAM_NEEDS_REVALIDATION:-false}" = true ] || break
   ham_close_revalidations=$((ham_close_revalidations + 1))
   if [ "$ham_close_revalidations" -gt "${HAM_REBASE_ATTEMPT_CAP:-3}" ]; then
@@ -360,6 +444,8 @@ while :; do
   export HAM_LOCALLY_VALIDATED_HEAD="$ham_close_saved_head"
   export HAM_LOCALLY_VALIDATED_BASE_SHA="$ham_close_saved_base"
 done
+
+[ "$HAM_PHASE_OUTCOME" != rebase-conflict ] || continue
 
 # 3. Publish the validation audit under the lease.
 ham_close_phase_or_stop hammer-publish
@@ -445,31 +531,5 @@ rm -f "$HAM_VERDICT_FILE"
 HAM_VERDICT_READY_FILE=""
 [ "$HAM_PHASE_OUTCOME" = retry-final-gate-conflict ] || ham_close_finish "$ham_close_merge_status" "$HAM_PHASE_OUTCOME"
 
-ham_close_conflict_count=0
-ham_close_conflict_budget="$HAM_RUN_DIR/final-gate-rebases"
-if [ -f "$ham_close_conflict_budget" ]; then
-  read -r ham_close_conflict_count < "$ham_close_conflict_budget" || ham_close_finish 1 conflict-state-unwritable
-fi
-case "$ham_close_conflict_count" in
-  0|1) ;;
-  2) ham_append_terminal_audit deferred needs-rebase-repair || ham_close_finish 1 procedure-step-failed
-     ham_close_finish 20 needs-rebase-repair ;;
-  *) ham_close_finish 1 conflict-state-unwritable ;;
-esac
-printf '%s\n' "$((ham_close_conflict_count + 1))" > "$ham_close_conflict_budget" \
-  || ham_close_finish 1 conflict-state-unwritable
-ham_close_conflict_status=0
-HAM_FINAL_CONFLICT_HEAD="$POST_REMEDIATION_SHA" /bin/bash "$HAM_CLOSE_ROOT/bin/hammer-conflict-repair.sh" \
-  "$HAM_RUN_DIR/inputs.sh" || ham_close_conflict_status=$?
-case "$ham_close_conflict_status" in
-  0) ;;
-  22) ham_append_terminal_audit deferred needs-rebase-repair || ham_close_finish 1 procedure-step-failed
-      ham_close_finish 21 needs-rebase-repair ;;
-  20) ham_close_finish 20 head-changed ;;
-  65) ham_close_finish 1 public-identity-refused ;;
-  75) ham_append_terminal_audit deferred canonical-validation-deferred || ham_close_finish 1 procedure-step-failed
-      ham_close_finish 75 canonical-validation-deferred ;;
-  76) ham_close_finish 76 git-credential-refresh-failed ;;
-  *) ham_close_finish "$ham_close_conflict_status" conflict-rebase-failed ;;
-esac
+ham_close_repair_conflict
 done

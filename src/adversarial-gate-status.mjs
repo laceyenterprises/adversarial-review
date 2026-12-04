@@ -31,6 +31,7 @@ import {
 } from './review-state.mjs';
 import { withSqliteBusyRetrySync } from './sqlite-busy-retry.mjs';
 import { reviewerFailureClassFromStoredRow } from './reviewer-failure-classification.mjs';
+import { PUBLIC_HYGIENE_HOLD_FAILURE_CLASS } from './reviewer-outcomes.mjs';
 import { REREVIEW_CI_BLOCKED_STATUS } from './review-statuses.mjs';
 import {
   ARGUS_GATE_REASONS,
@@ -961,6 +962,8 @@ function pickAdversarialGateStatus({
   // legacy row predating that column. Operator override (`operator-approved`,
   // handled above) already pins to the current head, so it is unaffected.
   const reviewedHead = reviewRow.reviewer_head_sha || null;
+  const publicHygieneHeld = reviewStatus === 'failed'
+    && reviewerFailureClass(reviewRow) === PUBLIC_HYGIENE_HOLD_FAILURE_CLASS;
   const primaryReviewerQuotaCapped = primaryReviewerQuotaCappedForRow(reviewRow);
   const primaryRowIsStale = Boolean(headSha && reviewedHead && String(reviewedHead) !== String(headSha));
   const settledReviewedHead = resolveProvenReviewedHead(settledReview);
@@ -998,7 +1001,8 @@ function pickAdversarialGateStatus({
 
   const carriedForward = Boolean(reviewCarryForward && reviewCarryForward.reviewedHead === reviewedHead
     && reviewCarryForward.currentHead === headSha);
-  if (primaryRowIsStale && !rebaseCurrencyCovers(reviewCurrency, reviewedHead, headSha) && !carriedForward) {
+  if (primaryRowIsStale && (publicHygieneHeld
+    || (!rebaseCurrencyCovers(reviewCurrency, reviewedHead, headSha) && !carriedForward))) {
     // REBASETRAILER-01: the classifier that suppressed the review refresh for
     // this head also tells the gate. Under MSM a closer-produced head is the
     // closer's to validate and needs no re-review, so the gate does not claim
@@ -1015,6 +1019,12 @@ function pickAdversarialGateStatus({
       'Live head has advanced past the reviewed head; re-review of the current head is pending.',
       'stale-review-head'
     );
+  }
+
+  if (publicHygieneHeld) {
+    return decide('pending',
+      'Completed review held by public hygiene. Inspect the private recovery evidence.',
+      PUBLIC_HYGIENE_HOLD_FAILURE_CLASS);
   }
 
   if (reviewStatus === 'failed') {

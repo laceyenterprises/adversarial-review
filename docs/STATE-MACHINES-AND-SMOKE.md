@@ -96,9 +96,14 @@ A final refusal records the held body in the private generated-review record,
 with the review head and session. Conclusive text hits include the scanner
 match location; scanner failures instead retain sanitized `scanClass`
 diagnostics, with unavailable `line` and `rule` values defaulting to zero.
-Raw scanner output and exceptions are not retained. Watcher settlement
+The `recoveryReason` is `safe-rendering-unproven` when a conclusive text hit
+remains and `clean-scan-unconfirmed` when the scanner cannot give a clean
+result. Raw scanner output and exceptions are kept out of the receipt.
+Watcher settlement
 uses the existing `failed` state and a head/session compare-and-set with reason
-`public-hygiene-hold`. That reason has no automatic same-head retry lane.
+`public-hygiene-hold`. The adversarial gate projects the held head as pending
+with that reason and directs the operator to the private evidence. The hold
+has no automatic same-head retry lane.
 If the watcher misses the reviewer's exit, startup recovery and the pass
 reaper leave a matching hold with watcher reconciliation. Once the reviewer
 has exited and the GitHub probes show no posted review or moved head, the
@@ -113,16 +118,20 @@ A verified new head supersedes an expired, unadopted claim with an exact hold
 even when the claim has no recorded process group or review-list evidence.
 The superseded claim returns to pending, and its session is cancelled with
 `stale-head-superseded` after the claim update succeeds.
-Inspect the private record and scanner health before requesting exact-head
-recovery. A matching retained direct review remains eligible for redelivery by
-the ordinary explicit recovery path.
+Inspect the record for the original reviewer session and exact head. Where a
+text hit remains, keep the hold until every finding and the verdict can be
+preserved in a rendering that passes the full scanner. For an inconclusive
+scan, restore scanner health and verify the complete rendering on the same
+head. The existing direct redelivery path can reuse a matching retained
+review. Use that path only with a confirmed matching record and binding.
 
 After normal deployment, record the loaded watcher and reviewer revision and
 observe a held exact-head review through the ordinary lane. Collect the original
 generation and grounding evidence, the final complete scan outcome, and either
 one GitHub review whose commit, identity, verdict and capture match, or the
-private custody receipt and same-head `failed` row. In the hold case, observe a
-later eligible poll with zero fresh reviewer generations and GitHub review writes.
+private custody receipt, same-head `failed` row and pending gate decision with
+reason `public-hygiene-hold`. In the hold case, observe a later eligible poll
+with zero fresh reviewer generations and GitHub review writes.
 If an ordinary watcher replacement overlaps a held review, also retain the
 head and session of the recovered hold and verify that recovery spent no
 infrastructure retry.
@@ -1476,8 +1485,10 @@ list, absolute deadline, escalation identifier and reason. Legacy records retain
 their paging horizons and delivery receipts. One evaluator serves existing owners
 and the poll sweep, including subjects skipped by the no-progress scheduler;
 remote evidence probes keep their existing cadence. Fresh evidence or receipts
-are re-evaluated within a poll; operator-label CI clearance excludes the stored
-pipeline contexts and requires readable gate names and exclusion policy. Subject
+are re-evaluated within a poll. Retired pointer-label-only holds release directly.
+For mixed CI holds, operator-label clearance excludes the stored pipeline
+contexts and checks unique to the retired pointer label. It requires readable
+active gate names and exclusion policy. Subject
 snapshots retain the observed default branch for stacked-base clearance. Poll
 claims recover after the load-aware paging lease and process receipt memory is
 bounded to 10,000 entries. Release

@@ -4084,7 +4084,7 @@ for (const scenario of ['risk class changes', 'pending CI turns red', 'pending C
         dispatchContext: { baseBranch: 'main', dispatchedAt, targetRemediationSha: ADVANCED_HEAD },
         prMetadata: { headSha: scenario === 'missing head' ? null : ADVANCED_HEAD,
           mergeableState: mergeableOverride ?? (scenario === 'pending CI becomes conflicting' ? 'CONFLICTING' : scenario === 'pending CI turns red with UNKNOWN' ? 'UNKNOWN' : 'MERGEABLE'),
-          statusCheckRollup: [{ __typename: 'CheckRun', name: scenario === 'pending CI turns label-only' ? 'submodule-pointer-gate' : 'test', status: ['stale park pending CI', 'pending CI remains pending'].includes(scenario) ? 'IN_PROGRESS' : 'COMPLETED',
+          statusCheckRollup: [{ __typename: 'CheckRun', name: scenario === 'pending CI turns label-only' ? 'gym-freeze-guard' : 'test', status: ['stale park pending CI', 'pending CI remains pending'].includes(scenario) ? 'IN_PROGRESS' : 'COMPLETED',
             conclusion: ['stale park pending CI', 'pending CI remains pending'].includes(scenario) ? null : ['pending CI turns red', 'pending CI turns red with UNKNOWN', 'pending CI turns label-only'].includes(scenario) ? 'FAILURE' : 'SUCCESS' }] },
       }),
       options: validHamTerminalRemediationOptions({ reviewedHead: REVIEWED_HEAD, currentHead: ADVANCED_HEAD }),
@@ -4109,7 +4109,7 @@ for (const scenario of ['risk class changes', 'pending CI turns red', 'pending C
       assert.equal(result.dispatched, false);
       assert.ok(result.reasons.includes('risk-class-not-permitted'));
     } else if (scenario === 'pending CI turns label-only') {
-      assert.equal(result.reason, 'operator-label-required:allow-submodule-pointer-bump');
+      assert.equal(result.reason, 'operator-label-required:gym-freeze-port');
       assert.equal(result.dispatched, false);
       assert.equal(calls.some(args => args[0] === 'dispatch' && args[1] !== 'status'), false);
     } else if (scenario === 'pending CI turns red with UNKNOWN') {
@@ -4285,7 +4285,7 @@ test('LABELGATE-01: typed hammer stop refunds a recorded launch once through PR 
   const rootDir = mkdtempSync(join(tmpdir(), 'labelgate-refund-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const args = hammerDispatchArgs(rootDir, { prMetadata: { statusCheckRollup: [
-    { name: 'submodule-pointer-gate', conclusion: 'FAILURE' },
+    { name: 'gym-freeze-guard', conclusion: 'FAILURE' },
   ] } });
   const identity = { repo: REPO, prNumber: PR_NUMBER };
   recordHammerRetryDispatch(rootDir, identity, { jobKey: REVIEWED_HEAD, headSha: REVIEWED_HEAD, now: '2026-07-06T11:00:00Z' });
@@ -4294,7 +4294,7 @@ test('LABELGATE-01: typed hammer stop refunds a recorded launch once through PR 
     launchRequestId: 'labelgate-launch', dispatchedAt: '2026-07-06T11:00:00Z',
   }));
   writeAmaAuditEntry({ hqRoot: args.dispatchContext.hqRoot, ...identity, headSha: REVIEWED_HEAD,
-    attempt: { outcome: 'deferred', reason: 'operator-label-required:allow-submodule-pointer-bump' },
+    attempt: { outcome: 'deferred', reason: 'operator-label-required:gym-freeze-port' },
     now: '2026-07-06T11:30:00Z' });
   let cleanups = 0;
   for (let i = 0; i < 2; i++) {
@@ -4307,7 +4307,7 @@ test('LABELGATE-01: typed hammer stop refunds a recorded launch once through PR 
         if (argv[0] === 'dispatch' && argv[1] === 'status') return { stdout: '{"status":"failed"}' };
         throw new Error('must not dispatch');
       } });
-    assert.equal(result.reason, 'operator-label-required:allow-submodule-pointer-bump');
+    assert.equal(result.reason, 'operator-label-required:gym-freeze-port');
     assert.equal(cleanups, i + 1, 'terminal worker cleanup precedes the label hold');
     const ledger = readHammerRetryCapLedger(rootDir, identity);
     assert.equal(ledger.attemptCount, 0);
@@ -4332,7 +4332,7 @@ test('LABELGATE-01: a refusal without a matching live gate keeps its charge when
     launchRequestId: 'unproven-label-launch', dispatchedAt: '2026-07-06T11:00:00Z',
   }));
   writeAmaAuditEntry({ hqRoot: args.dispatchContext.hqRoot, ...identity, headSha: REVIEWED_HEAD,
-    attempt: { outcome: 'deferred', reason: 'operator-label-required:allow-submodule-pointer-bump' },
+    attempt: { outcome: 'deferred', reason: 'operator-label-required:gym-freeze-port' },
     now: '2026-07-06T11:30:00Z' });
   const deps = hammerDispatchDeps();
   const statusReads = [];

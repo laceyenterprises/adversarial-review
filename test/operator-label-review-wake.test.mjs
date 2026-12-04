@@ -18,10 +18,10 @@ import { main as retriggerReview } from '../src/retrigger-review.mjs';
 
 const repo = 'example/review-fixture', prNumber = 17, headSha = 'a'.repeat(40);
 const before = '2026-01-01T10:00:00Z', appliedAt = '2026-01-01T11:00:00Z', now = '2026-01-01T12:00:00Z';
-const label = 'allow-submodule-pointer-bump';
+const label = 'gym-freeze-port';
 const logger = { log() {}, warn() {} };
 const body = `## Blocking issues
-- **[submodule-pointer-gate]** operator-label-required:${label}
+- **[gym-freeze-guard]** operator-label-required:${label}
 
 ## Verdict
 Request changes`;
@@ -56,7 +56,7 @@ function fixture(t, reviewBody = body) {
 
 test('retired live-pack hold requires an explicit fresh review without rearming its stopped job', async t => {
   const oldLabel = 'live-pack-edit-approved';
-  const oldBody = body.replace('[submodule-pointer-gate]', '[live_pack_cross_edit]')
+  const oldBody = body.replace('[gym-freeze-guard]', '[live_pack_cross_edit]')
     .replaceAll(label, oldLabel);
   const f = fixture(t, oldBody);
   const job = buildFollowUpJob({

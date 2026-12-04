@@ -149,6 +149,11 @@ case "\${path##*/}" in
     log "pr-read $*"
     live="$FIXTURE_LIVE_HEAD"
     if [ -n "\${FIXTURE_REBASE_REMOTE:-}" ]; then live=$(git --git-dir="$FIXTURE_REBASE_REMOTE" rev-parse refs/heads/feature); fi
+    if [ "$*" = 'fixture/repo 42 --json state,isDraft,headRefOid,baseRefName,headRefName' ] \
+      && [ -n "\${FIXTURE_CONFLICT_LIVE_HEAD:-}" ]; then
+      printf '{"state":"OPEN","isDraft":false,"headRefOid":"%s","baseRefName":"main","headRefName":"feature"}\\n' "$FIXTURE_CONFLICT_LIVE_HEAD"
+      exit 0
+    fi
     printf '{"headRefOid":"%s"}\\n' "$live" ;;
   hammer-controller.mjs)
     case "$1" in
@@ -1371,7 +1376,7 @@ test('fallback revalidation preserves unusual git paths as individual validator 
 
 test('a refusal at every stage stops without merge and releases a held lease', async t => {
   for (const [extra, status, outcome, stage, held] of [
-    [{ FIXTURE_VERIFY_EXIT: '21' }, 21, 'rebase-conflict', 'hammer-verify-head', true],
+    [{ FIXTURE_VERIFY_EXIT: '21', FIXTURE_CONFLICT_LIVE_HEAD: 'a'.repeat(40) }, 20, 'head-changed', 'hammer-verify-head', true],
     [{ FIXTURE_MERGE_REFUSE: '1' }, 20, 'predicate-not-eligible', 'hammer-merge', true],
     [{ FIXTURE_NEEDS_REVALIDATION: '1', FIXTURE_VALIDATE_EXIT: '1' }, 1, 'targeted-validation-failed', 'local-validation', true],
     [{ FIXTURE_NEEDS_REVALIDATION: '1', FIXTURE_VALIDATE_EXIT: '78' }, 78, 'validation-environment-failed', 'local-validation', true],
@@ -1394,6 +1399,11 @@ test('a refusal at every stage stops without merge and releases a held lease', a
     assert.equal(result.closeResult.leaseHeld, false);
     const events = f.events();
     assert.ok(!events.some(event => event.startsWith('gh pr merge')), events.join('\n'));
+    if (extra.FIXTURE_CONFLICT_LIVE_HEAD) {
+      const releaseAt = events.findIndex(event => event.startsWith('release '));
+      const conflictReadAt = events.findIndex(event => event.includes('--json state,isDraft,headRefOid,baseRefName,headRefName'));
+      assert.ok(releaseAt >= 0 && conflictReadAt > releaseAt, events.join('\n'));
+    }
     if (held) assert.ok(events.some(event => event.startsWith('release ')), events.join('\n'));
     assert.equal(events.filter(event => event === 'acquire').length,
       events.filter(event => event.startsWith('release ')).length, 'every acquisition is released once');

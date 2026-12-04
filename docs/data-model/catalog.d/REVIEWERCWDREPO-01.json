@@ -9,7 +9,8 @@
       "schemaSurface": "src/reviewer-generated-review-delivery.mjs",
       "relatedSchemaSurfaces": ["src/reviewer.mjs", "src/reviewer-process-deadline.mjs"],
       "owner": "hosted reviewer delivery (REVPOSTSTALL-01)",
-      "bodyDigestFields": ["rawReviewSha256", "reviewTextSha256"],
+      "bodyDigestFields": ["rawReviewSha256", "reviewTextSha256", "publicHygieneHold.reviewBodySha256"],
+      "publicHygieneRecoveryReasonValues": ["safe-rendering-unproven", "clean-scan-unconfirmed"],
       "deliveryStateValues": ["pending-delivery", "deferred", "write-started", "delivered"],
       "compatibility": "The diffOnly boolean is part of the exact-match reuse key. Older records without the field remain evidence and are ineligible for redelivery."
     },

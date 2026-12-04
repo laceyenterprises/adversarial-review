@@ -3338,13 +3338,13 @@ test('HAMCLOSE-01 App binding carries authority independently of commit ticket a
 });
 
 
-test('LABELGATE-01: label-only CI misses carry typed ineligibility', () => {
+test('a failed pointer check still blocks merge without an operator-label hold', () => {
   const { reviewState, prMetadata, cfg } = eligibleFixture({ prMetadata: {
     statusCheckRollup: [{ name: 'submodule-pointer-gate', conclusion: 'FAILURE' }],
   } });
   const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, { env: ENV });
   assert.equal(result.eligible, false);
-  assert.ok(result.reasons.includes('operator-label-required:allow-submodule-pointer-bump'));
+  assert.ok(!result.reasons.includes('operator-label-required:allow-submodule-pointer-bump'));
   assert.ok(result.reasons.includes('ci-not-green'));
 });
 

@@ -42,9 +42,8 @@ test('live ingestion atomically replays once and compares the existing fold on e
     const first = record(s);
     assert.equal(record(s).id, first.id);
     assert.equal(first.live.lane.base, base);
-    assert.equal(first.v2Decision.kind, 'wait');
-    assert.equal(first.v2Decision.reason, 'primary-change provenance unavailable');
-    assert.equal(first.classification.relation, 'diverge');
+    assert.equal(first.v2Decision.kind, 'finalize-now');
+    assert.equal(first.classification.relation, 'agree');
   }
   assert.equal(shadowStore.read().length, 2);
   const events = ledger.read({ domainId: 'code-pr', subjectExternalId: 'example/repo#1' });

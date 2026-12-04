@@ -117,21 +117,21 @@ if (args[0] === 'advance-base') {
     'retry predicate must use the audit body produced by retry publication');
   assert.ok(state.publishedBody.includes(state.nextRebased));
   const range = JSON.parse(readFileSync(args[args.indexOf('--ham-range') + 1]));
-  assert.equal(hammerRangeMatches(range, state.original, state.nextRebased), true,
+  assert.equal(hammerRangeMatches(range, state.reviewed, state.nextRebased), true,
     'retry predicate must receive fresh exact-head range evidence');
   assert.ok(range.commits.includes(state.nextRebased));
   log('predicate', state.nextRebased);
   console.log(JSON.stringify({ eligible: process.env.SCENARIO !== 'ci-predicate-refused',
     trace: { headMatch: { current: state.nextRebased }, branchProtection: { required: false } } }));
 } else if (args[0] === 'range') {
-  assert.deepEqual(args.slice(2), ['fixture/repo', state.original, state.head, '--pr', 'https://github.com/fixture/repo/pull/42']);
+  assert.deepEqual(args.slice(2), ['fixture/repo', state.reviewed, state.head, '--pr', 'https://github.com/fixture/repo/pull/42']);
   log('range', state.head);
   if (state.retried && process.env.SCENARIO === 'ci-range-unavailable') {
     console.error('synthetic retry range proof unavailable');
     process.exit(65);
   }
-  console.log(JSON.stringify({ verified: true, reviewedHead: state.original, currentHead: state.head,
-    baseSha: state.original, commits: [state.head] }));
+  console.log(JSON.stringify({ verified: true, reviewedHead: state.reviewed, currentHead: state.head,
+    baseSha: state.reviewed, commits: state.reviewed === state.head ? [] : [state.head] }));
 } else if (args[0] === 'gh') {
   args.shift();
   log('gh', args);

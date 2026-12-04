@@ -33,12 +33,13 @@ const count = (f, table) => f.store.db.prepare(`SELECT COUNT(*) AS n FROM ${tabl
 // Drive one synthetic admission to an exact green `finalizing` candidate.
 async function finalizing(t, { noop = false, remediated = false, ciOnly = false } = {}) {
   const f = gitFixture(t, { noop }), a = await admitted(f, { remediated, ciOnly });
-  const world = { merged: false, mergedBy: BOT, mergeSha, mergedHead: null };
+  const world = { merged: false, mergedBy: BOT, mergeSha, mergedHead: null, staleReview: false };
   const live = { read: async () => {
     const s = a.live.subject;
     s.head = world.mergedHead ?? f.g(['--git-dir', f.remote, 'rev-parse', 'topic']);
-    a.live.eligibility.primaryChange.headSha = s.head;
     const copy = structuredClone(a.live);
+    // Model a separately delivered review of the published queue candidate.
+    if (copy.currentReview && !world.staleReview) copy.currentReview.commitId = s.head;
     if (world.merged) Object.assign(copy.subject, { state: 'merged', mergeCommitSha: world.mergeSha, mergedAt: f.now(), mergedBy: world.mergedBy });
     return copy;
   } };
@@ -203,7 +204,8 @@ for (const [name, mutate, phase, reason] of [
   ['pending rerun', p => { p.options.checkReader = { read: async ({ entry }) => ({ ...green(entry), results: [{ name: 'unit', head: entry.candidate, status: 'in_progress' }] }) }; }, 'waiting-checks', 'checks-pending'],
   ['completed red', p => { p.options.checkReader = { read: async ({ entry }) => ({ ...green(entry), results: [{ name: 'unit', head: entry.candidate, conclusion: 'FAILURE' }] }) }; }, 'returned-to-closer', 'checks-completed-red'],
   ['subject ledger halt', p => { openFinalizationLedgerStore({ db: p.f.store.db }).append(halted(queueMergeSubject(p.entry), { at: p.f.now(), reason: 'operator halt' })); }, 'parked-hold', 'subject-ledger-owned-recovery'],
-  ['primary change reverted', p => { p.a.live.eligibility.primaryChange = { headSha: null, reverted: true }; }, null, null],
+  ['review refers to the previous head', p => { p.world.staleReview = true; },
+    'returned-to-closer', 'current-head-review-not-clean'],
 ]) test(`${name} blocks the merge before any mutation`, async t => {
   const p = await finalizing(t); const { f, a } = p;
   const before = f.store.readEntry(a.ack.entryId);

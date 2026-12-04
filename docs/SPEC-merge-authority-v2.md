@@ -22,7 +22,7 @@ with this documentation.
 
 The inherited failure families are phantom completion after a crash (HCM-01),
 identity tied to an obsolete opening head (PR 603), review exhaustion deadlocking
-a moved head (LAC-1559), an attestation consumer enabled before its producer,
+a moved head, an attestation consumer enabled before its producer,
 absent required checks interpreted as green (AR-550), and stale-verdict merges.
 MLR-02 adds ownerless waits, competing recovery actors, unresolved conflicts,
 infrastructure kills charged as useful rounds, fixed read deadlines poisoning a
@@ -225,7 +225,7 @@ patience and null-deadline holds are compatibility observations, not v2 policy.
 | R02 | Operator-directed hold or disabled execution, monitored with bounded refresh and authorized release. |
 | R03 | Verified agent continues; monitor verifies durable progress and custody. |
 | R04 | Reconciliation owner resolves unknown/expired custody before any successor mutation. |
-| R05 | Recovery owner preserves/repairs primary changes or resolves structural/identity evidence. Empty-diff fixtures never count as implementation completion. |
+| R05 | Recovery owner resolves structural or identity evidence. Empty-diff fixtures never count as implementation completion. |
 | R06 | Reconcile claimed merge receipt against live PR state. |
 | R07, R08 | Retain spent subject budget; re-arm recoverable stops or continue final remediation. |
 | R09, R10, R12, R14 | Owned CI/finding/final-push/conflict repair with validated completion. |
@@ -281,7 +281,7 @@ completed outcomes and exact holder evidence; caller argv is not a holder probe.
 MLR-13 supplies custody event producers through the review service's boundary.
 
 Adapters retain durable review/remediation artifacts, clean-base diff evidence,
-primary-change preservation and finding-scoped reversal proof. This includes
+independent exact-head review after hammer publication. This includes
 opaque/renamed/generated outputs, finding-authorized dead-code cleanup and repair
 dispatch; merge-main cannot erase the original builder boundary. Validation
 receipts distinguish finding failures, infrastructure/fixture setup failures,

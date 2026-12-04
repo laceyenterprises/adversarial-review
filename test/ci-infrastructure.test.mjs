@@ -172,7 +172,7 @@ test('CIBLOCKINFRA-01 closure does not arm a stop; green releases and refunds on
   const stop = readHammerStopForHead({ hqRoot: rootDir, ...identity, headSha: head });
   assert.equal(isInfrastructureStop(stop), true);
   assert.equal(stop.refusal, null);
-  assert.equal(isInfrastructureStop({ ...stop, reasons: ['primary-change-reverted'] }), false);
+  assert.equal(isInfrastructureStop({ ...stop, reasons: ['blocking-findings-present'] }), false);
   const args = { rootDir, hqRoot: rootDir, ...identity, headSha: head, logger,
     prMetadata: { isOpen: true, headSha: head, statusCheckRollup: [failed] },
     deliverAlertImpl: async () => assert.fail('infrastructure must not page'), now: later };
@@ -302,7 +302,7 @@ test('CIBLOCKINFRA-01 an executed historical sibling preserves the remediation c
 test('CIBLOCKINFRA-01 missing historical evidence cannot erase an earlier real refusal', async t => {
   const rootDir = root(t);
   const old = { head, path: 'hammer', outcome: 'failed-without-merge',
-    reason: 'primary-change-reverted', startedAt: now };
+    reason: 'blocking-findings-present', startedAt: now };
   const blocked = { head, path: 'hammer', outcome: 'failed-without-merge',
     reason: 'github-gate-not-green', startedAt: later, githubGate: { reasons: ['ci-not-green'],
       badChecks: [{ name: 'unit', conclusion: 'FAILURE',
@@ -313,10 +313,9 @@ test('CIBLOCKINFRA-01 missing historical evidence cannot erase an earlier real r
     execFileImpl: async () => ({ stdout: JSON.stringify({ jobs: [
       { id: 10, head_sha: head, conclusion: 'failure', steps: [] },
     ] }) }),
-    fetchPrimaryChangeImpl: async () => { throw new Error('unavailable fixture proof'); },
   });
   assert.equal(result.action, 'hold');
-  assert.equal(result.hammerStop.predicate, 'primary-change-reverted');
+  assert.equal(result.hammerStop.predicate, 'blocking-findings-present');
 });
 
 test('CIBLOCKINFRA-01 historical exact-job evidence releases a CI-only legacy stop without mutation', async t => {

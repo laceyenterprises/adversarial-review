@@ -1,27 +1,16 @@
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
   headHasValidatedHamTerminalRemediation,
-  runDaemonCleanMergeAttempt as runDaemonCleanMergeAttemptReal,
+  runDaemonCleanMergeAttempt,
 } from '../src/daemon-clean-merge.mjs';
 import { DAEMON_MERGE_DISPOSITION } from '../src/ama/daemon-merge.mjs';
-import { __test__ as githubApi } from '../src/github-api.mjs';
-import { readCloserReviewProof } from '../src/ama/closer-review-proof.mjs';
-import { resolveQueueOwnerAdapter } from '../src/finalization/queue-owner.mjs';
-import { openFinalizationQueueStore } from '../src/finalization/queue-store.mjs';
-
-// The daemon HAM terminal-remediation re-merge (this fix): a findings-present PR
-// whose CURRENT head an entitled hammer already remediated AND validated under
-// the merge lease, but could not land because GitHub required checks had not gone
-// green inside the hammer's bounded remote-CI wait window. With no live worker
-// left, the daemon lands it on a later tick once CI settles — no fresh hammer, no
-// per-head hammer retry cap consumption — while STILL re-verifying green CI +
-// mergeable + head-match live.
+// An existing validation audit cannot authorize a stale review. Current-head
+// review, required CI and the ordinary merge lease govern daemon closeout.
 
 const REVIEWED_HEAD = 'a'.repeat(40);
 const HAM_HEAD = 'b'.repeat(40);
@@ -131,155 +120,18 @@ function findingsReviewArgs(rootDir, overrides = {}) {
   };
 }
 
-test('HAMLATEAUDIT-01: daemon terminal-audit reuse checks fresh exact-head review bodies', async () => {
-  const rootDir = tempRoot();
-  try {
-    const args = findingsReviewArgs(rootDir);
-    const rollup = await args.fetchRollupImpl();
-    const body = '## Blocking Issues\n- None.\n\n## Non-blocking Issues\n- None.\n\n## Verdict\nComment only';
-    const review = { commit: { oid: HAM_HEAD }, author: { login: 'lacey-codex-reviewer' },
-      state: 'COMMENTED', submittedAt: '2026-08-05T23:59:00Z', body };
-    rollup.reviews = [review, { ...review, submittedAt: '2026-08-06T00:05:00Z',
-      body: body.replace('## Non-blocking Issues\n- None.', '## Non-blocking Issues\n- **Artwork color changed.** Restore it.') }]
-      .map(githubApi.normalizeReview);
-    // A newer marker cannot silently refresh an older eligible audit's proof.
-    rollup.comments.push({ ...rollup.comments[0], createdAt: '2026-08-06T00:10:00Z' });
-    let observed = null;
-    await runDaemonCleanMergeAttempt({ ...args,
-      fetchRollupImpl: async () => rollup,
-      readAmaAuditEntryImpl: () => hamValidatedAuditEntry(HAM_HEAD),
-      attemptDaemonCleanMergeImpl: async options => {
-        observed = await options.fetchLiveGateImpl();
-        return { disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, merged: false };
-      },
-    });
-    assert.equal(observed.terminalReviewProof.ok, false);
-    assert.equal(observed.terminalReviewProof.reason, 'review-changed-since-validation');
-    rollup.reviews = [githubApi.normalizeReview(review)];
-    observed = await argsForLiveGate();
-    assert.deepEqual(observed.terminalReviewProof, { ok: true });
-    rollup.reviews = [githubApi.normalizeReview({ ...review, commit: undefined })];
-    observed = await argsForLiveGate();
-    assert.deepEqual(observed.terminalReviewProof,
-      { ok: false, reason: 'terminal-review-evidence-unavailable' });
-
-    async function argsForLiveGate() {
-      let gate;
-      await runDaemonCleanMergeAttempt({ ...args, fetchRollupImpl: async () => rollup,
-        readAmaAuditEntryImpl: () => hamValidatedAuditEntry(HAM_HEAD),
-        attemptDaemonCleanMergeImpl: async options => {
-          gate = await options.fetchLiveGateImpl();
-          return { disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, merged: false };
-        },
-      });
-      return gate;
-    }
-  } finally {
-    rmSync(rootDir, { recursive: true, force: true });
-  }
-});
-
-test('daemon terminal-audit reuse across a native round requires a settled comment-only handoff', async t => {
-  const rootDir = tempRoot();
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+function currentReviewArgs(rootDir, overrides) {
   const args = findingsReviewArgs(rootDir);
-  args.cfg.autonomousCloserCommitCleanMergeEnabled = false;
-  args.gateSnapshot.settledReview.verdict = 'comment-only';
-  args.reviewState.blockingFindingCount = 0;
-  args.reviewState.nonBlockingFindingCount = 1;
-  const rollup = await args.fetchRollupImpl();
-  const nativeHead = 'c'.repeat(40);
-  rollup.comments[0].body = `HAM-Base-Head: ${nativeHead}\nHAM-Validated-Head: ${HAM_HEAD}`;
-  const dir = join(rootDir, 'data', 'follow-up-jobs', 'completed');
-  mkdirSync(dir, { recursive: true });
-  const jobId = 'acme__repo-pr-4987-job';
-  const record = join(dir, `${jobId}.json`);
-  const getAudit = () => hamValidatedAuditEntry(HAM_HEAD);
-  let admittedHead;
-  const run = () => runDaemonCleanMergeAttempt({ ...args, fetchRollupImpl: async () => rollup,
-    readAmaAuditEntryImpl: getAudit, execGhWithRetryImpl: async ({ args: argv }) => {
-      assert.ok(argv.includes(`repos/acme/repo/compare/${REVIEWED_HEAD}...${HAM_HEAD}`));
-      return { stdout: '{"status":"diverged"}' };
-    },
-    attemptDaemonCleanMergeImpl: async options => {
-      admittedHead = options.validatedHead;
-      return { disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN };
-    },
-  });
-  assert.equal((await run()).reason, 'stale-head');
-  const job = { repo: args.repoPath, prNumber: args.prNumber, status: 'completed', jobId,
-    kind: 'adversarial-review-follow-up', revisionRef: REVIEWED_HEAD, nonBlockingOnly: true,
-    reviewBody: '## Verdict\nComment only',
-    remediationPlan: { currentRound: 1, rounds: [
-      { round: 1, state: 'completed', startHeadSha: REVIEWED_HEAD, resultingHeadSha: nativeHead },
-    ] },
-  };
-  writeFileSync(record, JSON.stringify({ ...job, reReview: { requested: true, status: 'pending' } }));
-  assert.equal((await run()).reason, 'stale-head');
-  writeFileSync(record, JSON.stringify({ ...job, finalRound: 'comment-only',
-    reReview: { requested: false, suppressed: 'comment-only-final-round', nextAction: { head: nativeHead } },
-    remediationWorker: { state: 'completed', launchRequestId: jobId },
-    completion: { finalRemediationPush: true, workerPushedHeadSha: nativeHead,
-      finalRoundOutcome: { completed: true, push: 'descendant' },
-      workerPushProof: { method: 'git-cherry-replay', workerCommits: 1 } },
-  }));
-  await run();
-  assert.equal(admittedHead, HAM_HEAD);
-});
-
-test('daemon HAM reuse runs the review gate inside the same lane ownership as the transport', async () => {
-  const rootDir = tempRoot();
-  const store = openFinalizationQueueStore({ rootDir });
-  const lane = { repository: 'acme/repo', base: 'main' };
-  const owner = resolveQueueOwnerAdapter(store);
-  const args = findingsReviewArgs(rootDir);
-  const rollup = await args.fetchRollupImpl();
-  const operator = { user: { login: 'fixture-operator' }, id: 14, state: 'CHANGES_REQUESTED',
-    commit_id: HAM_HEAD, submitted_at: '2026-08-06T00:05:00Z' };
-  let invoked = 0;
-  try {
-    await runDaemonCleanMergeAttempt({ ...args,
-      readAmaAuditEntryImpl: () => hamValidatedAuditEntry(HAM_HEAD),
-      readCloserReviewProofImpl: request => {
-        assert.equal(owner.tryLock(lane), null);
-        assert.equal(request.validatedAt, '2026-08-06T00:00:00Z');
-        return readCloserReviewProof(request, {
-          fetchPr: async () => rollup,
-          get: async () => ({ permission: 'admin' }),
-        });
-      },
-      guardStackedBaseImpl: async () => null,
-      execGhWithRetryImpl: async ({ execFileImpl, args }) => execFileImpl('gh', args, {}),
-      execFileImpl: async (_program, argv) => {
-        assert.deepEqual(argv.slice(0, 3), ['pr', 'merge', '4987']);
-        assert.equal(argv[argv.indexOf('--match-head-commit') + 1], HAM_HEAD);
-        invoked++;
-        return { stdout: '' };
-      },
-      attemptDaemonCleanMergeImpl: async options => {
-        const target = { repo: lane.repository, prNumber: 4987, head: HAM_HEAD, mergeMethod: 'squash', body: '', subject: '' };
-        assert.equal((await options.fetchLiveGateImpl()).terminalReviewProof.ok, true);
-        rollup.reviews = [operator];
-        const held = await options.runMergeImpl(target);
-        assert.equal(held.closureHold.reason, 'operator-review-changes-requested');
-        assert.equal(held.mergeNotInvoked, true);
-        assert.equal(invoked, 0);
-        rollup.reviews = [{ ...operator, state: 'DISMISSED' }];
-        assert.equal((await options.runMergeImpl(target)).exitCode, 0);
-        return { disposition: DAEMON_MERGE_DISPOSITION.MERGED, merged: true };
-      },
-    });
-    assert.equal(invoked, 1);
-  } finally {
-    store.close();
-    rmSync(rootDir, { recursive: true, force: true });
-  }
-});
+  return { ...args,
+    gateSnapshot: { reviewedHeadSha: HAM_HEAD, settledReview: { verdict: 'approved' } },
+    reviewState: { ...args.reviewState, headSha: HAM_HEAD, verdict: 'approved', blockingFindingCount: 0 },
+    ...overrides };
+}
 
 test('daemon live proofs retain a configured operator veto across rebase before acquiring a merge lease', async t => {
   const rootDir = tempRoot();
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const args = findingsReviewArgs(rootDir);
+  const args = currentReviewArgs(rootDir);
   const rollup = await args.fetchRollupImpl();
   rollup.reviews = [{ user: { login: 'fixture-operator' }, id: 14, state: 'CHANGES_REQUESTED',
     commit_id: REVIEWED_HEAD, submitted_at: '2026-08-06T00:05:00Z' }];
@@ -387,7 +239,7 @@ test('headHasValidatedHamTerminalRemediation: fails closed on read error and mis
   );
 });
 
-test('daemon re-merges a HAM-validated remediated head under the ham terminal-remediation verdict', async () => {
+test('daemon cannot merge a HAM-validated head on the previous review', async () => {
   const rootDir = tempRoot();
   try {
     let captured = null;
@@ -401,14 +253,8 @@ test('daemon re-merges a HAM-validated remediated head under the ham terminal-re
       }),
     );
 
-    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
-    assert.ok(captured, 'attemptDaemonCleanMerge must be invoked for the HAM-validated head');
-    assert.equal(captured.allowHamTerminalRemediation, true);
-    assert.equal(captured.verdict, 'ham_terminal_remediation_validated');
-    assert.deepEqual(captured.requiredCheckContexts, ['ci/lint', 'ci/test']);
-    // Validated head is the CURRENT (remediation) head, not the stale reviewed head.
-    assert.equal(captured.validatedHead, HAM_HEAD);
-    assert.equal(captured.auditMetadata.closureAuthority, 'daemon-ham-terminal-remediation');
+    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
+    assert.equal(captured, null, 'the merge executor must wait for independent review');
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
   }
@@ -419,7 +265,7 @@ test('daemon resolves required check contexts from AgentOSConfig merge-authority
   try {
     let captured = null;
     const result = await runDaemonCleanMergeAttempt(
-      findingsReviewArgs(rootDir, {
+      currentReviewArgs(rootDir, {
         cfg: {
           mergeMethod: 'squash',
           autonomousMergeExecutionEnabled: true,
@@ -472,7 +318,7 @@ test('a HAM-validated head with still-pending required CI declines and falls thr
     // Real attemptDaemonCleanMerge (no injected impl). Pending/undispatched CI =
     // empty rollup, which evaluateMergeEligibility fails closed as ci-not-green.
     const result = await runDaemonCleanMergeAttempt(
-      findingsReviewArgs(rootDir, {
+      currentReviewArgs(rootDir, {
         readAmaAuditEntryImpl: () => hamValidatedAuditEntry(HAM_HEAD),
         candidate: {
           baseBranch: 'main',
@@ -509,7 +355,7 @@ test('a HAM daemon re-merge preserves a permanent fail-closed refusal', async ()
   const rootDir = tempRoot();
   try {
     const result = await runDaemonCleanMergeAttempt(
-      findingsReviewArgs(rootDir, {
+      currentReviewArgs(rootDir, {
         readAmaAuditEntryImpl: () => hamValidatedAuditEntry(HAM_HEAD),
         attemptDaemonCleanMergeImpl: async () => ({
           disposition: DAEMON_MERGE_DISPOSITION.FAILED_CLOSED,
@@ -532,7 +378,7 @@ test('the HAM re-merge validates the AUDIT-CHECKED head, never a live head that 
   try {
     let attemptCalled = false;
     const result = await runDaemonCleanMergeAttempt(
-      findingsReviewArgs(rootDir, {
+      currentReviewArgs(rootDir, {
         readAmaAuditEntryImpl: () => hamValidatedAuditEntry(HAM_HEAD),
         // A commit landed between the audit check (HAM_HEAD) and this fetch.
         fetchRollupImpl: async () => ({
@@ -602,11 +448,3 @@ test('the HAM re-merge declines when the audit marker resolves without a concret
     rmSync(rootDir, { recursive: true, force: true });
   }
 });
-
-// Inject history evidence so these wiring fixtures remain offline.
-function runDaemonCleanMergeAttempt(args) {
-  return runDaemonCleanMergeAttemptReal({
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
-    ...args,
-  });
-}

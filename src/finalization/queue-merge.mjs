@@ -152,8 +152,9 @@ export function createQueueMergeService({ store, owner, liveAdapter, checkReader
     if (!same(s.baseSha, entry.exactBase) || live.eligibility?.mergeStateStatus === 'BEHIND') {
       return { phase: 'rebasing', reason: 'external-base-change' };
     }
-    // Shared holds/identity/permission/primary-change/structural predicate.
-    const admission = classifyQueueAdmission(entry, receipt, live, same(entry.candidate, entry.head) ? null : { head: entry.candidate });
+    // Shared holds/identity/permission/structural predicate.
+    const admission = classifyQueueAdmission(entry, receipt, live,
+      same(entry.candidate, entry.head) ? null : { head: entry.candidate, requireCurrentReview: true });
     return admission.phase === 'ready' ? null : admission;
   }
   function settledMerge(entry) {
@@ -169,12 +170,9 @@ export function createQueueMergeService({ store, owner, liveAdapter, checkReader
 
   function subjectBlocker(state) {
     const decision = eligible(state, typeof policy === 'function' ? policy() : policy, { observedAt: now(), load });
-    // The existing queue admission below supplies exact-candidate primary
-    // preservation proof. An observed lost/unknown boundary still blocks here.
-    if (decision.nextAction === 'recover-primary' && !state.workflow.provenance) return null;
-    // Queue admission/derivation supplies review evidence for its transformed
-    // candidate. Custody, holds, provenance and unknown effects have one policy.
-    return ['recover-custody', 'reconcile-custody', 'reconcile-effects', 'recover-primary',
+    // Final admission reads the review for the transformed candidate.
+    // Custody, holds, provenance and unknown effects have one policy.
+    return ['recover-custody', 'reconcile-custody', 'reconcile-effects',
       'recover-coverage', 'reconcile-dispatch', 'merge-main', 'conflict-rebase',
       'monitor-agent', 'monitor-hold', 'deliver'].includes(decision.nextAction)
       || state.workflow.unknown ? decision : null;
@@ -229,7 +227,7 @@ export function createQueueMergeService({ store, owner, liveAdapter, checkReader
     const decision = { kind: 'eligible', at: now(), head: entry.candidate, base: entry.exactBase,
       liveSourceRef: s.sourceRef, labels: s.labels.map(l => typeof l === 'string' ? l : l.name), holds: 'none',
       checksReason: classified.reason, requiredSetVersion: checks.requiredSet.version,
-      structuralSourceRef: live.structuralSourceRef, primaryChange: live.eligibility.primaryChange ?? null,
+      structuralSourceRef: live.structuralSourceRef,
       proofDigest: entry.proof?.digest ?? null, receiptDigest, admissionKind: receipt.kind,
       subjectLedgerEventCount: ledgerState.eventCount, executionOwnership: 'lane-fence-replaces-merge-lease',
       attribution: { bot: { login: identity.login, producerClass: identity.producerClass, sourceRef: identity.sourceRef },

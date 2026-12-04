@@ -158,9 +158,9 @@ if (scenario === 'clean') {
     subjectKey: `${repo}#${prNumber}`, observedAt: '2026-01-01T00:00:00.000Z',
     candidate: { headSha, prState: 'open', mergeable: 'MERGEABLE' }, autonomousMergeExecutionEnabled: true,
   });
-  assert.equal(cappedHead.decision.action, 'hammer');
-  assert.equal(cappedHead.decision.actor, 'hammer');
-  assert.equal(cappedHead.decision.reason, 'review-ceiling');
+  assert.equal(cappedHead.decision.action, 'review');
+  assert.equal(cappedHead.decision.actor, 'reviewer');
+  assert.equal(cappedHead.decision.reason, 'exact-head-review');
   const exactHead = await resolveClosureNextAction({
     input: { ...closureInput, reviewCeilingReached: false, attested: true,
       closerAuthoredStale, checks: 'SUCCESS', lease: null },
@@ -396,7 +396,7 @@ if (scenario === 'clean') {
   } finally { probeGate.resolve(); await holders.settleProbes(); probeGate = null; }
   assert.equal(holders.readyCount(), 2);
   evidence = { merged: true, unsignedSyntheticHead: true, remoteHeadMatches: true, validatedQueue,
-    sharedRereviewOwnership: true, carriedCleanOwnership: true, staleDecisionRefused: true,
+    sharedRereviewOwnership: true, exactHeadReviewAfterRebase: true, staleDecisionRefused: true,
     leaseRecoveryRetried: true, canonicalGeminiIdentity: first.identity, distinctHolders: 2, thirdHolderLeaseRefused: true,
     durableCleanupAndDrainFence: true, releaseReceiptRetained: true, terminalWithoutPgidReadmitted: true,
     immediateFailedReviewRecovery: true };
@@ -451,10 +451,10 @@ if (scenario === 'clean') {
 
   const terminalHead = 'a'.repeat(40), reviewedHead = 'b'.repeat(40);
   const terminalOptions = {
-    reviews: { headSha: reviewedHead, verdict: 'request changes', blockingFindingState: 'known',
-      blockingFindingCount: 1, nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 },
+    reviews: { headSha: terminalHead, verdict: 'approved', blockingFindingState: 'known',
+      blockingFindingCount: 0, nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 },
     launches: { closer: { headSha: terminalHead, row: { status: 'succeeded' }, outcome: 'no-merge', retryable: true } },
-    progress: { terminalReview: { validated: true, headSha: terminalHead, reviewedHeadSha: reviewedHead } },
+    progress: { terminalReview: { validated: true, headSha: terminalHead, reviewedHeadSha: terminalHead } },
   };
   for (const [conclusion, action] of [['PENDING', 'wait-for-CI'], ['FAILURE', 'hammer'], ['SUCCESS', 'daemon-merge']]) {
     assert.equal(matrixPair({ ...terminalOptions, checks: { conclusion } }).decision.action, action);
@@ -516,7 +516,7 @@ if (scenario === 'clean') {
     result: { amaEnabled: true, nextAction: deadlineReceipt } });
   assert.deepEqual([deadlineLaunches, deadlinePages], [1, 0]);
   const gateFailure = nextAction(deriveNextActionSnapshot({ base: deadlineSnapshot, observations: {
-    progress: { primaryChange: { ok: false, headSha: terminalHead, reason: 'history-read-failed' } },
+    progress: { daemonExecution: { headSha: terminalHead, reason: 'branch-protection-missing-gate' } },
   } }));
   for (let wake = 0; wake < 2; wake++) await recoverOrphan({ ...deadlineArgs,
     hasOwnerImpl: async () => ({ owned: false }),
@@ -635,8 +635,8 @@ if (scenario === 'clean') {
         progress: { hammerHead: { headSha: 'hammer-head', reason: 'hammer-validated-head' } },
       } });
     const decision = nextAction(snapshot);
-    assert.equal(decision.action, 'hammer');
-    assert.equal(decision.reason, 'hammer-owned-head');
+    assert.equal(decision.action, 'review');
+    assert.equal(decision.reason, 'exact-head-review');
   }
 
   db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,review_status,revision_ref)
@@ -838,23 +838,30 @@ if (scenario === 'clean') {
     requestBoundedReviewImpl: () => assert.fail('hammer heads never request review'), logger: quiet });
   assert.equal(retry.outcome, 'hammer-retry-required');
   assert.equal(readAmaCloserLease(rootDir, identity()).terminalOutcome, 'failed-without-merge');
-  // A fresh hammer assumes responsibility from the reviewed head. Exercise the
-  // same range and predicate used by publication, then merge disposable Git.
+  // The old verdict cannot certify the repair. Exercise the exact-head gate
+  // with a fresh clean verdict before merging disposable Git.
   const range = await fetchHammerHeadRange({ reviewedHead: oldHead, currentHead: headSha,
     hammerBaseHead: oldHead, get: refuse });
   const body = `HAM-Base-Head: ${oldHead}\nHAM-Validated-Head: ${headSha}`;
-  const primaryChange = { headSha, hasHammerCommits: false };
   const verdict = isEligibleForAmaClosure({ headSha: oldHead, verdict: 'comment-only', riskClass: 'low',
     remediationPending: false, blockingFindingState: 'known', blockingFindingCount: 0,
     nonBlockingFindingState: 'known', nonBlockingFindingCount: 1, nonBlockingFindingIdentities: ['cleanup'] },
   { headSha, isOpen: true, isDraft: false, mergeableState: 'MERGEABLE', labels: [],
     statusCheckRollup: [{ name: 'synthetic-ci', conclusion: 'SUCCESS' }] },
   { enabled: true, eligibility: { riskClasses: ['low'] }, branchProtection: { required: false } },
-  { primaryChange, hamTerminalRemediation: { active: true, commit: { sha: headSha },
+  { hamTerminalRemediation: { active: true, commit: { sha: headSha },
     auditComment: { body, findings: [{ title: 'Cleanup', blocking: false, addressed: true }] } },
-    hamTerminalRemediationGroundTruth: { range, commit: { sha: headSha, changedFiles: ['fixture.txt'], primaryChange },
+    hamTerminalRemediationGroundTruth: { range, commit: { sha: headSha, changedFiles: ['fixture.txt'] },
       auditComment: { body, author: 'hammer-worker' } } });
-  assert.equal(verdict.eligible, true, JSON.stringify(verdict));
+  assert.equal(verdict.eligible, false, JSON.stringify(verdict));
+  assert.ok(verdict.reasons.includes('stale-review-head'));
+  const reviewed = isEligibleForAmaClosure({ headSha, verdict: 'approved', riskClass: 'low',
+    remediationPending: false, blockingFindingState: 'known', blockingFindingCount: 0,
+    nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 },
+  { headSha, isOpen: true, isDraft: false, mergeableState: 'MERGEABLE', labels: [],
+    statusCheckRollup: [{ name: 'synthetic-ci', conclusion: 'SUCCESS' }] },
+  { enabled: true, eligibility: { riskClasses: ['low'] }, branchProtection: { required: false } });
+  assert.equal(reviewed.eligible, true, JSON.stringify(reviewed.reasons));
   git('checkout', '-q', 'main'); git('merge', '--ff-only', headSha); git('push', '-q', 'origin', 'main');
   store.merged = true;
   assert.notEqual(headSha, oldHead);

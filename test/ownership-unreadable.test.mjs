@@ -188,12 +188,15 @@ test('OWNERUNREADABLE-01: an outage stays fenced past the deadline and a later r
   assert.equal(f.wake(recovered).outcome, 'requested');
 });
 
-test('OWNERUNREADABLE-01: the anchored deadline survives same-pass refresh and transfers at expiry', async t => {
+test('OWNERUNREADABLE-01: same-pass refresh preserves the deadline until terminal ownership is readable', async t => {
   const f = fixture(t, { observedAt: '2026-01-01T00:04:59.999Z', terminalProof: true });
+  const before = await f.resolve({ readLaunches: async () => ({ state: 'unknown', value: null }) });
+  assert.equal(before.decision.reason, 'ownership-unreadable');
+  assert.equal(before.decision.queue.intent, 'reconcile');
+  assert.equal(before.decision.deadline.anchoredAt, AT);
+  assert.equal(before.decision.deadline.at, '2026-01-01T00:05:00.000Z');
   t.mock.method(dispatchReadTransport, 'lookup', async () => wire());
-  const before = await f.resolve();
-  assert.equal(before.decision.actor, 'daemon');
-  const after = await f.resolve({ observedAt: '2026-01-01T00:05:00.000Z' });
+  const after = await f.resolve({ observedAt: before.decision.deadline.at });
   assert.equal(after.decision.actor, 'hammer');
   assert.equal(after.decision.queue.intent, 'dispatch');
   assert.equal(after.decision.deadline.anchoredAt, AT);

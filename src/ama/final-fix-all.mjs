@@ -16,7 +16,7 @@ export function finalFixAllQueueOwner(rootDir, { repo, prNumber }) {
 }
 
 export async function handoffFinalFixAll({ rootDir, repo, prNumber, headSha, reviewBody, now, createJobImpl = createFollowUpJob, ...options }) {
-  const { handoffConflictPrimary, existingJob } = await import('./conflict-primary-handoff.mjs');
+  const { enqueueFinalFixAll, existingJob } = await import('./final-fix-all-job.mjs');
   const { findFollowUpForJob } = await import('../follow-up-review-claim.mjs');
   const { scanPrFollowUpJobs, scanArchivedStoppedFollowUpJobs } = await import('../comment-only-final-round.mjs');
   if (!String(reviewBody || '').trim()) throw new Error('final-fix-all-review-unavailable');
@@ -32,7 +32,7 @@ export async function handoffFinalFixAll({ rootDir, repo, prNumber, headSha, rev
     if (duplicate) {
       const job = existingJob(rootDir, duplicate);
       if (!['pending', 'in_progress'].includes(job.status)) return { action: 'fallback' };
-      return handoffConflictPrimary({ rootDir, repo, prNumber, headSha, reviewBody, now,
+      return enqueueFinalFixAll({ rootDir, repo, prNumber, headSha, reviewBody, now,
         reason: FINAL_FIX_ALL, ...options });
     }
     const history = ['completed', 'failed', 'stopped'].flatMap(status =>
@@ -51,7 +51,7 @@ export async function handoffFinalFixAll({ rootDir, repo, prNumber, headSha, rev
       return { action: 'hold', reason: 'final-fix-all-existing-owner' };
     }
     try {
-      return await handoffConflictPrimary({ rootDir, repo, prNumber, headSha, reviewBody, now,
+      return await enqueueFinalFixAll({ rootDir, repo, prNumber, headSha, reviewBody, now,
         reason: FINAL_FIX_ALL, ...options,
         createJobImpl: input => {
           // Metadata/context reads above yield. Recheck queue custody before

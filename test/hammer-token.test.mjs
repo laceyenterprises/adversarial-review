@@ -194,7 +194,7 @@ test('shell credential guards admit refresh-only entitlements and reject ambient
   }
 });
 
-test('context history refreshes and retries entitled credentials before HAM_ROOT_DIR is exported', t => {
+test('context metadata refreshes and retries entitled credentials before HAM_ROOT_DIR is exported', t => {
   const f = fixture(t);
   delete f.env.HAM_ROOT_DIR;
   f.env.GH_TOKEN = 'synthetic-ambient-token';
@@ -208,15 +208,11 @@ fs.appendFileSync(${JSON.stringify(requests)}, JSON.stringify(path) + '\\n');
 if (process.env.GH_TOKEN !== ${JSON.stringify(fresh)}) {
   process.stderr.write('Bad credentials (HTTP 401)'); process.exit(1);
 }
-if (path.includes('/compare/')) {
-  if (!fs.existsSync(${JSON.stringify(rejectedOnce)})) {
-    fs.writeFileSync(${JSON.stringify(rejectedOnce)}, '');
-    process.stderr.write('Bad credentials (HTTP 401)'); process.exit(1);
-  }
-  console.log(JSON.stringify({status:'ahead',total_commits:1,merge_base_commit:{sha:'${base}'},
-    commits:[{sha:'${head}',parents:[{sha:'${base}'}],commit:{message:'author change'}}]}));
-} else if (path.includes('/git/trees/')) console.log('{"tree":[],"truncated":false}');
-else if (path.includes('/reviews?') || path.includes('/statuses?')) console.log('[]');
+if (path === 'repos/fixture/repo/pulls/42' && !fs.existsSync(${JSON.stringify(rejectedOnce)})) {
+  fs.writeFileSync(${JSON.stringify(rejectedOnce)}, '');
+  process.stderr.write('Bad credentials (HTTP 401)'); process.exit(1);
+}
+if (path.includes('/reviews?') || path.includes('/statuses?')) console.log('[]');
 else if (path.includes('/check-runs?')) console.log('{"check_runs":[]}');
 else if (path.includes('/protection')) console.log('{}');
 else console.log(JSON.stringify({state:'open',head:{sha:'${head}'},base:{sha:'${base}',ref:'main'}}));
@@ -229,11 +225,9 @@ else console.log(JSON.stringify({state:'open',head:{sha:'${head}'},base:{sha:'${
   });
   assert.equal(result.status, 0, result.stderr);
   const snapshot = JSON.parse(result.stdout);
-  assert.equal(snapshot.primaryChange.status, 'available', snapshot.primaryChange.reason);
-  assert.equal(snapshot.primaryChange.primaryHead, head);
+  assert.equal(snapshot.head, head);
   const calls = readFileSync(requests, 'utf8').trim().split('\n').map(JSON.parse);
-  assert.ok(calls.some(path => path.includes('/git/trees/')));
-  assert.ok(calls.filter(path => path.includes('/compare/')).length >= 3, 'rejected compare, its retry and author diff');
+  assert.equal(calls.filter(path => path === 'repos/fixture/repo/pulls/42').length, 2);
   assert.equal(f.count(), calls.length, 'every call, including the forced retry, refreshes the entitlement');
 });
 

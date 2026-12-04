@@ -44,7 +44,7 @@ test('mixed-case retained publication keeps source, reply and rescue evidence', 
     replyPath: null, stoppedAt: at,
     failure: { code, localCommit: localCommit.toUpperCase(), previousHead: f.previousHead.toUpperCase(),
       expectedRemoteSha: f.previousHead.toUpperCase(), refusedAt: at },
-    reply: { outcome: 'blocked', reReview: { requested: false }, operationalBlockers: [
+    reply: { outcome: 'blocked', followUps: ['deferred.txt'], reReview: { requested: false }, operationalBlockers: [
       { code, commitSha: localCommit.toUpperCase(), expectedRemoteSha: f.previousHead.toUpperCase() },
     ] },
     lifecycle: { source: 'live', headSha: f.previousHead.toUpperCase() },
@@ -54,6 +54,9 @@ test('mixed-case retained publication keeps source, reply and rescue evidence', 
   assert.equal(result.job.unpublishedWork.commitSha, localCommit);
   assert.equal(result.job.remediationReply.state, 'worker-wrote-reply');
   assert.equal(result.job.unpublishedWork.rescue.preserved, true);
+  const persisted = JSON.parse(readFileSync(result.jobPath));
+  assert.deepEqual(persisted.parsedReply.followUps, ['deferred.txt']);
+  assert.equal(Object.hasOwn(persisted.unpublishedWork, 'followUps'), false);
   const rescue = await preserveUnpushedCommit({ hqRoot: f.root, workspaceDir: f.work,
     repo: 'fixture/repo', prNumber: 1, jobId: 'mixed-case', checkoutTipOnly: true,
     commitSha: localCommit.toUpperCase(), expectedRemoteSha: f.previousHead.toUpperCase(),
@@ -1540,6 +1543,8 @@ for (const [refusalCode, manual, scenario = 'default'] of [
     assert.equal(result.job.ownerAuthHold.capability, 'contents:write (codex)');
     assert.equal(result.job.unpublishedWork.commitSha, localCommit);
     assert.equal(result.job.unpublishedWork.workspaceDir, workspaceDir);
+    const persisted = JSON.parse(readFileSync(result.jobPath));
+    assert.equal(Object.hasOwn(persisted.unpublishedWork, 'followUps'), false);
   } else {
     assert.equal(result.job.failure.code, refusalCode);
   }

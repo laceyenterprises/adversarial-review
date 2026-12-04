@@ -102,8 +102,8 @@ export const HAMMER_EDIT_PLAN_ERROR_ORIGINS = Object.freeze({
 
 export const HAMMER_STOP_ORIGINS = Object.freeze({
   ...Object.fromEntries([
-    'base-head', 'context', 'edit-plan-usage', 'review-read', 'conflict-primary',
-    'dispute-finding', 'primary-change-context', 'submodule-sync', 'rebase-result',
+    'base-head', 'context', 'edit-plan-usage', 'review-read',
+    'dispute-finding', 'submodule-sync', 'rebase-result',
     'pushed-attestation', 'merge-action-receipt', 'head-context', 'api-publish',
     // Reserved for a future scope-mode policy read step.
     'scope-mode',
@@ -162,7 +162,6 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   'parked': 'world',
   'ci-infrastructure': 'world',
   'ci-not-green': 'world',
-  'conflict-primary-unproven': 'world',
   'conflict-repair-exhausted': 'world',
   'conflict-semantic-unsafe': 'world',
   'controller-cancelled': 'world',
@@ -206,8 +205,6 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   'protection-read-failed': 'world',
   'timeline-read-failed': 'world',
   'commit-read-failed': 'world',
-  'primary-change-reverted': 'world',
-  'primary-change-unknown': 'world',
   'rebase-attempt-cap-exceeded': 'world',
   'rebase-conflict': 'world',
   'needs-rebase-repair': 'world',
@@ -270,6 +267,7 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   'published-head-sync-failed': 'closer',
   'source-publication-refused': 'closer',
   'public-identity-refused': 'world',
+  'public-identity-unavailable': 'infrastructure',
   'pushed-attestation-unavailable': 'closer',
   'rebase-snapshot-write-failed': 'closer',
   'rebased-head-sync-failed': 'closer',

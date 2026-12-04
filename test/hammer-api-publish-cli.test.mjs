@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchHammerPr } from '../src/hammer-pr-read.mjs';
-import { fetchPrimaryChange } from '../src/ama/primary-change.mjs';
 import { normalizeVerifiedCloserCommit } from '../src/head-closer-commit-suppression.mjs';
 import { buildHamTerminalRemediationEvidenceFromGroundTruth } from '../src/ama/dispatch-closer.mjs';
 import { amaAuthoritativeReviewerLoginsForModel } from '../src/ama/reviewer-authority.mjs';
@@ -783,16 +782,13 @@ exit "$rc"
       assert.doesNotMatch(result.reason, /Maximum call stack|repeated finding/);
       assert.match(result.reason, ['api-credential', 'api-attestation'].includes(route) ? /git-credential-refresh-failed/ : route === 'api-timeout' ? /ETIMEDOUT/ : route === 'api-reset' ? /scratch reset refused/ : /fetched tree mismatch/);
       assert.match(publication.stdout, new RegExp(`STATE=1\\|${route === 'api-attestation' ? 'pushed-attestation-unavailable' : route === 'api-credential' ? 'git-credential-refresh-failed' : 'published-head-sync-failed'}\\|0\\|${reviewed}\\|${remoteHead}\\|0`));
-      assert.match(publication.stdout, new RegExp(`HAM-Base-Head: ${reviewed}\nHAM-Pushed-Head: ${remoteHead}\nHAM-CI-Validated: false`));
+      assert.ok(publication.stdout.includes(remoteHead));
+      assert.doesNotMatch(publication.stdout, /HAM-Pushed-Head:/);
       assert.ok(publication.stdout.length < 2500, publication.stdout);
       assert.doesNotMatch(publication.stderr, /repeated finding|Maximum call stack/);
       assert.ok(withoutConfigSchemaDiagnostics(publication.stderr).length < 1024, publication.stderr);
       const comments = existsSync(commentsPath) ? JSON.parse(readFileSync(commentsPath, 'utf8')) : [];
-      assert.equal(comments.length, route === 'api-attestation' ? 0 : 1, 'only publication provenance is posted');
-      if (comments.length) {
-      assert.match(comments[0].body, new RegExp(`HAM-Base-Head: ${reviewed}\nHAM-Pushed-Head: ${remoteHead}`));
-      assert.doesNotMatch(comments[0].body, /HAM-Validated-Head:/);
-      }
+      assert.equal(comments.length, 0, 'a publication without scope admissions posts no comment');
       assert.equal(existsSync(pushAttempts), false, 'no fallback force push may run');
       const calls = JSON.parse(readFileSync(callsPath, 'utf8'));
       assert.equal(calls.filter(args => args[1] === 'graphql' && args.includes('--input')).length, 1);
@@ -819,14 +815,10 @@ source "$1"
     const rawCommit = await get(`repos/fixture/repo/commits/${published}`);
     assert.equal(rawCommit.commit.verification.verified, apiRoute);
     assert.equal(rawCommit.committer.login, apiRoute ? 'web-flow' : 'hammer-worker');
-    const primary = await fetchPrimaryChange({ repo: 'fixture/repo', prNumber: Number(pr), headSha: published,
-      get, rootDir: root }, { fetchCiCostImpl: async ({ headSha }) => ({ headSha, ok: true }) });
     const snapshot = await fetchHammerPr('fixture/repo', pr, { read: get });
     const comments = JSON.parse(readFileSync(commentsPath, 'utf8'));
-    assert.equal(comments.length, 2);
-    assert.ok(comments[0].body.includes(`HAM-Pushed-Head: ${published}`));
-    assert.doesNotMatch(comments[0].body, /HAM-Validated-Head:/);
-    const auditComment = comments[1];
+    assert.equal(comments.length, 1, 'only the separately invoked validation phase posts a comment');
+    const [auditComment] = comments;
     assert.match(auditComment.body, /^Doc-currency: not applicable; changed files covered: src\/feature.mjs$/m);
     assert.doesNotMatch(auditComment.body, /stale wording/);
     const evidence = buildHamTerminalRemediationEvidenceFromGroundTruth({ reviewedHead: reviewed,
@@ -836,7 +828,7 @@ source "$1"
       submittedAt: '2026-01-01T00:00:00Z', body: '## Blocking issues\n- **Fix feature** Repair the feature.\n## Non-blocking issues\n- None.\n## Verdict\nRequest changes' }] },
       protection: { required_status_checks: { contexts: ['agent-os/adversarial-gate'] } },
       timeline: comments.map(comment => ({ event: 'commented', ...comment })),
-      'ham-terminal-remediation': evidence, 'ham-commit': rawCommit, 'primary-change': primary,
+      'ham-terminal-remediation': evidence, 'ham-commit': rawCommit,
       'ham-range': JSON.parse(readFileSync(join(env.HAM_RUN_DIR, 'range.json'), 'utf8')) };
     const args = [];
     for (const [key, value] of Object.entries(paths)) {
@@ -844,8 +836,9 @@ source "$1"
     }
     const verdict = JSON.parse((await run(process.execPath, [join(repoRoot, 'bin/ama-check.mjs'), ...args,
       '--repo', 'fixture/repo', '--root-dir', root, '--reviewed-sha', reviewed, '--reviewer', 'codex', '--risk-class', 'low'])).stdout);
-    assert.equal(verdict.eligible, true, JSON.stringify(verdict));
-    for (const name of ['commitIdentity', 'docCurrency', 'primaryChange', 'exactValidation']) {
+    assert.equal(verdict.eligible, false, JSON.stringify(verdict));
+    assert.ok(verdict.reasons.includes('stale-review-head'));
+    for (const name of ['commitIdentity', 'docCurrency', 'exactValidation']) {
       assert.equal(verdict.trace.hamTerminalRemediation.checks[name], true, name);
     }
     assert.equal(verdict.trace.ciGreen.green, true);

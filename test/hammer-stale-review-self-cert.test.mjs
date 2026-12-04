@@ -244,39 +244,10 @@ test('orchestration: an external push at a stale head NEVER arms hammer resume (
 test('watcher orchestration: merge-agent rebase of worker-authored head stays reviewable and cannot resume', async () => {
   const commit = { author: { login: 'codex-worker-bot' },
     committer: { login: 'merge-agent-lacey' },
-    message: 'worker change\n\nWorker-Class: codex\nWorker-Ticket: LAC-1223' };
+    message: 'worker change\n\nWorker-Class: codex\nWorker-Ticket: fixture' };
   const suppression = isTerminalCloserCommitIdentity(commit);
   assert.equal(suppression.suppressed, false);
   const payload = await runOrchestrationForSuppression(suppression.suppressed);
   assert.equal(payload.orchestrationResult.nextAction.action, 'review');
   assert.equal(payload.orchestrationResult.dispatched, false);
 });
-
-for (const recoverable of [true, false]) {
-  test(`orchestration: primary-change refusal retains safety hold (exactHeadReview=${recoverable})`, async t => {
-    const rootDir = mkdtempSync(join(tmpdir(), 'primary-recovery-orchestration-'));
-    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-    let requests = 0, pages = 0, recoveryCalls = 0;
-    const { orchestrationResult } = await runOrchestrationForSuppression(true, {
-      rootDir,
-      maybeDispatchAmaCloserImpl: async () => ({ dispatched: false, skipMergeAgent: true,
-        needsOperator: true, reason: 'primary-change-repair-required',
-        reasons: ['stale-review-head', 'primary-change-reverted'],
-        exactHeadReview: recoverable,
-        missingEvidence: { evidence: 'reversal-authorization', path: 'src/a.mjs', summary: 'missing citation' } }),
-      recoverStrandedCloserHeadImpl: args => {
-        recoveryCalls++;
-        assert.equal(args.closerAuthored, true);
-        return recoverStrandedCloserHead({ ...args,
-          probeOwnershipImpl: async () => ({ owned: false, uncertain: false }),
-          requestBoundedReviewImpl: async () => { requests++; return { triggered: true }; } });
-      },
-      observeClosureWaitImpl: async () => { pages++; return {}; },
-    });
-    assert.equal(recoveryCalls, 0);
-    assert.equal(requests, 0);
-    assert.equal(pages, 1);
-    assert.equal(orchestrationResult.reason, 'primary-change-repair-required');
-    assert.equal(orchestrationResult.needsOperator, true);
-  });
-}

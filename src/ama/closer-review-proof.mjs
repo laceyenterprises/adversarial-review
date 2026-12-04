@@ -14,7 +14,7 @@ const issuerUnverifiable = () => ({ ok: false, reason: 'terminal-review-issuer-u
 // A formal operator veto stands until GitHub dismisses that review or the
 // same issuer later approves. Rebasing, publishing an audit or leaving a comment
 // cannot clear it. This proof has no bearing on coding instructions.
-async function standingOperatorReviewProof({ reviews, headSha, operatorLogins, repo, get }) {
+export async function standingOperatorReviewProof({ reviews, headSha, operatorLogins = [], repo, get }) {
   if (!Array.isArray(reviews) || !sha.test(headSha)) return unavailable();
   const decisive = [];
   for (const review of reviews) {

@@ -4,7 +4,6 @@ import { createNoProgressLaneGate } from '../src/posted-review-row.mjs';
 import { evaluateNoProgressLane, readNoProgressLane, recordNoProgressLaneRun } from '../src/watcher-no-progress-lane.mjs';
 import { readAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { codexAccountFixture } from './helpers/codex-account-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -428,7 +427,7 @@ test('an interrupted dispatch with rate-limit text preserves unknown ownership a
 test('BUG-2: an hq drain-in-effect hammer-dispatch refusal is transient (no merge-agent fallback, budget preserved)', () => {
   const drainStderr =
     "[hq] dispatch refused: drain in effect (epoch=515, started_at=2026-07-19T11:41:22Z, " +
-    "started_by=operator:airlock, reason='main-catchup pass for SHA ddcb9eaec732').";
+    "started_by=operator:fixture, reason='main-catchup pass for SHA ddcb9eaec732').";
   assert.equal(isTransientHqDispatchError({ code: 6, stderr: drainStderr }), true, 'drain refusal must be transient');
   assert.equal(
     isTransientHqDispatchError('hq dispatch failed\ncode: 6\n' + drainStderr),
@@ -627,66 +626,7 @@ test('maybeDispatchAmaCloser refuses invalid PR numbers before dispatch setup', 
 });
 
 
-test('HAMINTENT: the closer holds an intent reversal with scoped operator recovery', async (t) => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'ama-intent-escalation-'));
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const inputs = eligibleInputs(rootDir);
-  const primaryChange = { ...primaryChangeFixture(inputs.prMetadata.headSha), finalFiles: [] };
-  const result = await maybeDispatchAmaCloser({ ...inputs, options: { primaryChange },
-    execFileImpl: async () => { assert.fail('intent reversal must not dispatch or merge'); },
-  });
-  assert.equal(result.reason, 'primary-change-repair-required');
-  assert.equal(result.exactHeadReview, undefined, 'builder refusal cannot authorize HAM exact-head recovery');
-  assert.equal(result.missingEvidence.evidence, 'reversal-authorization');
-  assert.equal(result.needsOperator, true);
-  assert.equal(result.dispatched, false);
-  assert.ok(result.reasons.includes('primary-change-reverted'));
-});
 
-test('primary-change closer refusals do not page before orphan attempts exhaust', async (t) => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'ama-background-refusals-'));
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const inputs = eligibleInputs(rootDir);
-  const queue = createAmaHammerBackgroundQueue();
-  let pages = 0;
-  const key = `${inputs.dispatchContext.repo}#${inputs.prMetadata.prNumber}@${inputs.headSha}`;
-  for (let observation = 1; observation <= 4; observation += 1) {
-    queue.submit({ key, run: () => maybeDispatchAmaCloser({ ...inputs,
-      options: { primaryChange: { ...primaryChangeFixture(inputs.headSha), finalFiles: [] } },
-      deliverAlertImpl: async (_text, options) => {
-        pages += 1;
-        assert.equal(options.event, 'ama_primary_change_refusal_exhausted');
-        assert.equal(options.payload.severity, 'SEV1');
-      },
-      logger: { error() {}, warn() {} },
-      execFileImpl: async () => assert.fail('a preservation refusal must not dispatch'),
-    }) });
-    await queue.drain();
-    assert.equal(queue.takeSettled(key).result.reason, 'primary-change-repair-required');
-    assert.equal(queue.takeSettled(key), null, 'the next cycle must re-run the closer');
-    assert.equal(pages, 0);
-  }
-});
-
-test('ownerproof recovery cannot waive unproven primary reversal', async t => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'ama-orphan-repair-'));
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const inputs = eligibleInputs(rootDir);
-  let prompt;
-  const calls = [];
-  const result = await maybeDispatchAmaCloser({ ...inputs,
-    options: { primaryChange: { ...primaryChangeFixture(inputs.headSha), finalFiles: [] } },
-    dispatchContext: { ...inputs.dispatchContext, orphanRecovery: { ownerProof: true, headSha: inputs.headSha } },
-    readTemplateImpl: () => readFileSync(HAMMER_TEMPLATE_PATH, 'utf8'),
-    writeFileImpl: (_dir, _path, body) => { prompt = body; },
-    execFileImpl: async (_cmd, args) => { calls.push(args); throw new Error('test provisioning refusal'); },
-  });
-  assert.equal(result.reason, 'primary-change-repair-required');
-  assert.equal(result.needsOperator, true);
-  assert.equal(result.dispatched, false);
-  assert.deepEqual(calls, []);
-  assert.equal(prompt, undefined);
-});
 
 test('ownerproof evidence retains the shared observer for pending CI', async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'ama-orphan-mechanical-'));
@@ -696,7 +636,6 @@ test('ownerproof evidence retains the shared observer for pending CI', async t =
   let prompt;
   const calls = [];
   await maybeDispatchAmaCloser({ ...inputs,
-    options: { primaryChange: primaryChangeFixture(inputs.headSha) },
     dispatchContext: { ...inputs.dispatchContext, orphanRecovery: { ownerProof: true, headSha: inputs.headSha } },
     readTemplateImpl: () => readFileSync(HAMMER_TEMPLATE_PATH, 'utf8'),
     writeFileImpl: (_dir, _path, body) => { prompt = body; },
@@ -760,77 +699,6 @@ test('DRAINDEFER-01: disabled closer retires a fresh drain hint and restores bac
   assert.equal(gate.evaluate(handler).run, false);
 });
 
-
-for (const outcome of ['preserved', 'clean-preserved', 'admission-refused', 'reverted', 'unknown', 'read-failed']) {
-  test(`CLOSURESPLIT-01: real dispatcher refreshes inherited refusal: ${outcome}`, async t => {
-    const rootDir = mkdtempSync(join(tmpdir(), 'closure-split-dispatch-'));
-    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-    const inputs = eligibleInputs(rootDir);
-    const preserved = ['preserved', 'clean-preserved', 'admission-refused'].includes(outcome);
-    const repair = ['reverted', 'unknown'].includes(outcome);
-    if (outcome !== 'preserved') inputs.reviewState.reviewCycleExhausted = false;
-    if (repair) inputs.reviewState.nonBlockingFindingCount = 1;
-    if (outcome === 'admission-refused') inputs.cfg.eligibility.riskClasses = [];
-    inputs.prMetadata.statusCheckRollup = [{ name: 'test', conclusion: 'SUCCESS' },
-      { name: 'agent-os/adversarial-gate', conclusion: 'SUCCESS' }];
-    const { headSha } = inputs;
-    const snapshot = deriveNextActionSnapshot({ subjectKey: `${inputs.dispatchContext.repo}#1234`, head: headSha,
-      observedAt: inputs.dispatchContext.dispatchedAt, observations: {
-        pr: { headSha, state: 'OPEN', mergeable: 'MERGEABLE', labels: [] },
-        reviews: inputs.reviewState, checks: { conclusion: 'SUCCESS' },
-        policy: { autonomousMergeExecutionEnabled: true },
-        leases: { closer: null }, launches: { closer: null },
-        progress: { primaryChange: { ok: false, reason: 'primary-change-reverted', headSha } },
-      } });
-    const shared = { snapshot, decision: nextAction(snapshot) };
-    assert.equal(shared.decision.reason, 'primary-change-repair');
-    let reads = 0;
-    const evidence = preserved ? primaryChangeFixture(headSha)
-      : outcome === 'reverted' ? { ...primaryChangeFixture(headSha), finalFiles: [] }
-        : { headSha, ...(outcome === 'read-failed' ? { readFailed: true } : {}) };
-    const result = await maybeDispatchAmaCloser({ ...inputs, sharedNextAction: shared,
-      fetchPrimaryChangeImpl: async args => { reads++; assert.equal(args.headSha, headSha); return evidence; },
-      resolveCloserDispatchHarnessImpl: async ({ workerClass }) => ({ workerClass, fellBack: false }),
-      writeFileImpl: () => {},
-      execFileImpl: async (_cmd, args) => {
-        assert.equal(repair, true, 'only selected R05 repair reaches dispatch');
-        if (args[0] === 'fleet') return { stdout: JSON.stringify(codexAccountFixture()) };
-        assert.equal(args[0], 'dispatch');
-        assert.equal(args[args.indexOf('--worker-class') + 1], 'hammer');
-        // Synthetic downstream refusal proves dispatch admission, without a
-        // live launch or bypassing the closer's real lease/cap path.
-        throw Object.assign(new Error('synthetic drain'), { code: 6,
-          stderr: '[hq] dispatch refused: drain in effect (epoch=fixture)' });
-      },
-      readTemplateImpl: () => {
-        assert.equal(repair, true, 'mismatch/refusal precedes prompt construction');
-        return readFileSync(HAMMER_TEMPLATE_PATH, 'utf8');
-      },
-    });
-    assert.equal(reads, 1);
-    assert.equal(result.dispatched, false);
-    assert.equal(result.reason, preserved ? 'closure-decision-mismatch'
-      : outcome === 'read-failed' ? 'gate-read-failed' : 'deferred-by-drain');
-    if (repair) {
-      assert.equal(result.drainEpoch, 'fixture');
-      assert.equal(inputs.reviewState.verdict, 'comment-only');
-      assert.equal(inputs.reviewState.reviewCycleExhausted, false);
-      const record = readAmaCloserDispatchRecord(rootDir,
-        { repo: inputs.dispatchContext.repo, prNumber: 1234, headSha });
-      assert.equal(record.state, 'deferred-by-drain');
-    }
-    if (preserved) {
-      if (outcome === 'admission-refused') {
-        assert.equal(result.nextActionShared.snapshot.observations.controls.value.safetyRefusal.reason,
-          'risk-class-not-permitted');
-        assert.notEqual(result.nextActionShared.decision.action, 'daemon-merge');
-      } else assert.equal(result.nextActionShared.decision.action, 'daemon-merge');
-      assert.equal(result.decisionMismatch.selectedKey, shared.decision.decisionKey);
-      assert.equal(result.nextActionShared.snapshot.observations.progress.value.primaryChange.ok, true);
-    }
-    assert.equal(readAmaCloserLease(rootDir, { repo: inputs.dispatchContext.repo, prNumber: 1234, headSha }), null);
-  });
-}
 
 test('closer dispatch accepts the metered transport protocol without interpreting prose', () => {
   for (const kind of ['primary', 'secondary', 'deferred']) {

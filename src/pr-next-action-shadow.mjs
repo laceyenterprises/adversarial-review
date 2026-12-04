@@ -23,7 +23,6 @@ import { captureMergeLaneObservation } from './merge-lane-observation.mjs';
 import { caseKeyOf } from './next-action-shadow-record.mjs';
 import { deriveNextActionSnapshot, nextAction } from './pr-next-action.mjs';
 import { fromLegacyClosureOwner, markNextActionShadowTestSink, snapshotLaunchReferenceRead } from './pr-next-action-consumer.mjs';
-import { checkPrimaryChange } from './ama/primary-change.mjs';
 import { recordLiveShadow } from './finalization/live-shadow.mjs';
 
 export { caseKeyOf, nextActionShadowLogPath } from './next-action-shadow-record.mjs';
@@ -74,15 +73,6 @@ async function appendBounded(rootDir, record) {
 const inertUnderTest = (sink, env) => !sink && !testSink && Boolean(env?.NODE_TEST_CONTEXT);
 
 
-// Raw primary-change evidence goes through the shared pure helper.
-function primaryChangeObservation(input, progress) {
-  if (!input) return null;
-  let result;
-  try {
-    result = checkPrimaryChange(input.evidence, input.head, { strictNonBlockingRemediation: input.strictNonBlockingRemediation });
-  } catch { result = { ok: false, reason: 'primary-change-unknown' }; }
-  return { ...(progress || {}), primaryChange: { ok: result?.ok === true, reason: result?.reason ?? null, headSha: input.head } };
-}
 
 // Resolve execution intent independently of shadow sinks/alerts. Adopted wake
 // routing and observational callers share the exact pair for this generation;
@@ -124,7 +114,7 @@ export function resolveSharedNextAction({ snapshot = null, passSnapshot = null, 
   if (snapshot) return Promise.resolve(Object.freeze({ snapshot, decision: nextAction(snapshot) }));
   if (evidence) {
     // Copy synchronously: legacy objects may change after the caller resumes.
-    const { readLaunches, primaryChangeInput, ...fields } = evidence;
+    const { readLaunches, ...fields } = evidence;
     // Closure consumers enrich round information without necessarily observing
     // a job. Keep complete pass evidence (including its owner) unless the
     // consumer explicitly replaces that field or the whole observation.
@@ -136,7 +126,7 @@ export function resolveSharedNextAction({ snapshot = null, passSnapshot = null, 
           [name]: { ...inherited.value, ...current } };
       }
     }
-    const progress = primaryChangeObservation(primaryChangeInput, fields.observations?.progress);
+    const progress = fields.observations?.progress;
     const derived = deriveNextActionSnapshot({ base: passSnapshot, ...fields,
       ...(progress ? { observations: { ...fields.observations, progress } } : {}) });
     const shared = (async () => {

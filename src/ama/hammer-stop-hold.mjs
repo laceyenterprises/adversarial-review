@@ -5,7 +5,6 @@ import { assertHoldRecord, createHoldRecord, normalizeHoldRecord, inputChangePre
 import { refundCiInfrastructureHammerStops } from './ci-infrastructure-refund.mjs';
 import { CI_INFRASTRUCTURE_STOP_REASONS, infrastructureOnlyFailures, recordedCiFailures, checksExecutedAgain, enrichCiInfrastructureEvidence, hasMissingActionsEvidence } from '../ci-infrastructure.mjs';
 import { observeClosureResult } from './closure-next-action.mjs';
-import { createHistoryReader } from './history-reader.mjs';
 import { HISTORY_READ_ERROR_LIMIT } from './history-read-policy.mjs';
 import { refundOperatorHeldHammerStop } from './operator-hold-refund.mjs';
 import { readLatestHoldRelease } from '../operator-hold-release.mjs';
@@ -13,7 +12,6 @@ import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
 import { companionOnlyStop, evaluateCompanionWait, COMPANION_FLOAT_WAIT_MS,
   WAITING_ON_COMPANION, refundDependencyWaits } from './companion-stop-wait.mjs';
 import { COMPANION_PR_MISSING } from './hammer-stop-origin.mjs';
-import { reviseClosureNextAction } from './closure-next-action.mjs';
 import { observeClosureWait } from './closure-wait.mjs';
 // CLOSERSTOPTRANSIENT-01: the historical input-change rule below applies only
 // to explicitly listed deterministic refusals. Other no-merge stops use a
@@ -46,7 +44,6 @@ import { observeClosureWait } from './closure-wait.mjs';
 //   - the PR head SHA,
 //   - the base branch SHA (a dependency merged, main moved),
 //   - mergeability (MERGEABLE / CONFLICTING; UNKNOWN is not a reading), or
-//   - computable primary-change evidence after an evidence-collection failure, or
 //   - the external check rollup (each check's latest state; the pipeline's own
 //     gate context is excluded because the watcher writes it).
 //   - the reviewed head, verdict and finding evidence.
@@ -73,7 +70,6 @@ import { observeClosureWait } from './closure-wait.mjs';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
-import { checkPrimaryChange, fetchPrimaryChange } from './primary-change.mjs';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../atomic-write.mjs';
@@ -88,11 +84,27 @@ const CI_REDRIVE_REASONS = new Set(['ci-not-green', 'github-gate-not-green', 'gi
 const AUTO_REDRIVE_REASONS = new Set(['targeted-validation-failed', 'ci-red', 'needs-rebase-repair', 'conflict',
   'rebase-conflict', 'conflict-markers-pending', 'conflict-repair-exhausted', ...CI_REDRIVE_REASONS]);
 
+// Old stop records can still be encountered after rollout. Re-dispatch them
+// through the existing bounded backoff, with no repair or operator owner.
+const RETIRED_PRESERVATION_STOPS = new Set(['primary-change-reverted', 'primary-change-unknown',
+  'primary-change-read-failed', 'primary-change-context-failed', 'conflict-primary-unproven',
+  'conflict-primary-failed', 'conflict-primary-timeout', 'reversal-not-authorized']);
+
+function retiredPreservationReasons(stop) {
+  const reasons = [...new Set([...classifiedStopReasons(stop), ...(stop.refusal?.reasons || [])])];
+  if (!reasons.some(reason => RETIRED_PRESERVATION_STOPS.has(reason))
+    || operatorLabelInputs(stop).length || stop.refusal?.awaitedInputs?.length) return null;
+  return reasons.every(reason => RETIRED_PRESERVATION_STOPS.has(reason) || AUTO_REDRIVE_REASONS.has(reason))
+    ? reasons : null;
+}
+
 export function isRepairableNoMerge(stop) {
-  return !stop?.refusal && AUTO_REDRIVE_REASONS.has(stop?.predicate)
+  if (!stop || isInfrastructureStop(stop)) return false;
+  const retired = retiredPreservationReasons(stop);
+  if (retired) return retired.every(reason => !CI_REDRIVE_REASONS.has(reason) || stop.failedChecks?.length > 0);
+  return !stop.refusal && AUTO_REDRIVE_REASONS.has(stop.predicate)
     && (stop.reasons || []).every(reason => AUTO_REDRIVE_REASONS.has(reason))
-    && (!CI_REDRIVE_REASONS.has(stop.predicate) || stop.failedChecks?.length > 0)
-    && !isInfrastructureStop(stop);
+    && (!CI_REDRIVE_REASONS.has(stop.predicate) || stop.failedChecks?.length > 0);
 }
 
 const MAIN_WAIT_PROBE_INTERVAL_MS = 5 * 60_000;
@@ -104,7 +116,7 @@ export const HAMMER_TRANSIENT_STOP_HOLD_REASON = 'hammer-stop-transient-backoff'
 export const HAMMER_TRANSIENT_STOP_BACKOFF_MS = 5 * 60_000;
 export const HAMMER_STOP_HOLD_PAGE_EVENT = 'ama_closer.hammer_stop_hold';
 
-export const HAMMER_EVIDENCE_FAILURES = new Set(['primary-change-unknown', 'primary-change-read-failed', 'history-read-failed']);
+export const HAMMER_EVIDENCE_FAILURES = new Set(['history-read-failed']);
 export const HAMMER_GITHUB_READ_FAILURES = new Set(['github-gate-not-green', 'pr-mergeability-unknown']);
 const LEGACY_REVIEW_HANDOFF_STOPS = new Set(['exact-head-review-required', 'stale-review-head']);
 export const HAMMER_EVIDENCE_RECHECK_INTERVAL_MS = 5 * 60_000;
@@ -145,7 +157,6 @@ export function canEnrichCiInfrastructureStop(stop, repo) {
 }
 
 const DETERMINISTIC_STOP_REASONS = new Set([
-  'primary-change-reverted', 'primary-change-unknown', 'stale-review-head',
   'verdict-not-eligible', 'verdict-not-settled-success',
   'protective-predecessor-malformed-trailer', 'base-changed-file-overlap',
   // These require changed review/content evidence, rather than elapsed time.
@@ -177,36 +188,18 @@ function stable(value) {
   return value;
 }
 
-// Optional proof read failures and protected-head display spans remain
-// diagnostic only, including when comparing a legacy refusal to a probe.
-function deterministicMissingEvidence(value) {
-  if (!value || typeof value !== 'object') return stable(value);
-  const { migrationRenumberDiagnostics, ...evidence } = value;
-  delete evidence.primaryHeadInsertions;
-  if (typeof evidence.summary === 'string') {
-    evidence.summary = evidence.summary.replace(/\. Protected insertion on .*?(?=; region history:|$)/s, '');
-  }
-  if (migrationRenumberDiagnostics && typeof evidence.summary === 'string') {
-    evidence.summary = evidence.summary.replace(/; migration renumber proof:.*?(?=; region history:|$)/s, '');
-  }
-  return stable(evidence);
-}
-
 function deterministicRefusal(attempt, { repo, prNumber, headSha }) {
   if (isInfrastructureStop(attempt)) return null;
   const reasons = classifiedStopReasons(attempt);
   const awaitedInputs = operatorLabelInputs(attempt);
   if (!awaitedInputs.length && (!reasons.length || !reasons.every(reason => DETERMINISTIC_STOP_REASONS.has(reason)))) return null;
-  const missingEvidence = deterministicMissingEvidence(attempt.missingEvidence || attempt.eligibilityTrace?.trace?.primaryChange?.missingEvidence
-    || attempt.githubGate?.primaryChangeMissingEvidence || null);
+  const missingEvidence = stable(attempt.missingEvidence || null);
   const key = createHash('sha256').update(JSON.stringify({ repo, prNumber: Number(prNumber), headSha, reasons, missingEvidence, ...(awaitedInputs.length ? { awaitedInputs } : {}) })).digest('hex');
-  const next = attempt.next || (reasons.includes('primary-change-reverted')
-    ? 'Restore the uncited reverted regions, then push the repaired head.'
-    : reasons.includes('stale-review-head') ? 'Revalidate the full range from the last reviewed head under a hammer lease.'
-      : awaitedInputs.length ? `Apply the awaited approval label(s): ${awaitedInputs.map(input => input.label).join(', ')}.`
-        : `Supply the missing evidence for ${reasons[0]}.`);
+  const next = attempt.next || (awaitedInputs.length
+    ? `Apply the awaited approval label(s): ${awaitedInputs.map(input => input.label).join(', ')}.`
+    : `Supply the missing evidence for ${reasons[0]}.`);
   return { key, reasons, missingEvidence, next, ...(awaitedInputs.length ? { awaitedInputs } : {}),
-    repairable: Boolean(String(attempt.next || '').trim()) || reasons.includes('primary-change-reverted') };
+    repairable: Boolean(String(attempt.next || '').trim()) };
 }
 
 function classifiedStopReasons(attempt) {
@@ -215,7 +208,8 @@ function classifiedStopReasons(attempt) {
   // be a wrapper such as predicate-not-eligible. Bare legacy stops still count.
   const reason = attempt?.reason || attempt?.predicate;
   if (reason && !INFRASTRUCTURE_STOP_REASONS.has(reason)
-    && (!reasons.length || !STOP_REASON_WRAPPERS.has(reason)) && !reasons.includes(reason)) reasons.push(reason);
+    && (!reasons.length || (!STOP_REASON_WRAPPERS.has(reason) && !LEGACY_REVIEW_HANDOFF_STOPS.has(reason)))
+    && !reasons.includes(reason)) reasons.push(reason);
   return reasons.sort();
 }
 
@@ -269,6 +263,8 @@ export function anchorHammerStopGateRevision(entry, stop, observed) {
 }
 
 export function normalizeHammerStopHold(entry, { repo, prNumber, headSha, now = new Date().toISOString() } = {}) {
+  const retired = entry.refusal && retiredPreservationReasons(entry);
+  if (retired) entry = { ...entry, refusal: null, reasons: retired, mode: 'transient' };
   const firstObservedAt = entry.firstObservedAt || now;
   const companion = entry.mode === 'companion';
   const deadline = entry.waitUntil || new Date(Date.parse(companion ? entry.companionWait?.mergedAt || firstObservedAt : firstObservedAt)
@@ -279,7 +275,7 @@ export function normalizeHammerStopHold(entry, { repo, prNumber, headSha, now = 
       ? entry.releasedBy.map(name => ({ kind: 'event', name, ...(name === 'conflicting' ? { fallback: true } : {}) }))
       : [...inputChangePredicates(entry.inputs),
       ...(entry.refusal && entry.gateRevision ? [{ kind: 'gate-revision-change', from: entry.gateRevision }] : []),
-      ...['hold-released', 'operator-approval-applied', 'github-gate-cleared', 'primary-change-evidence', 'conflicting'].map(name => ({ kind: 'event', name, ...(name === 'conflicting' ? { fallback: true } : {}) })),
+      ...['hold-released', 'operator-approval-applied', 'github-gate-cleared', 'conflicting'].map(name => ({ kind: 'event', name, ...(name === 'conflicting' ? { fallback: true } : {}) })),
       ...(entry.retryAfter ? [{ kind: 'retry-at', at: entry.retryAfter, fallback: true, changed: 'transient-stop-backoff' }] : [])];
   return normalizeHoldRecord(entry, { holdType: 'hammer-stop', repo, prNumber, headSha,
     firstObservedAt, owner: 'closure-recovery', deadline, awaits,
@@ -542,7 +538,6 @@ export async function evaluateHammerStopHold({
   reviewedSha,
   prMetadata,
   reviewState = null,
-  strictNonBlockingRemediation = true,
   sharedNextAction = null,
   excludeContexts = [],
   requiredCheckContexts = [],
@@ -552,7 +547,6 @@ export async function evaluateHammerStopHold({
   readAuditImpl = readAmaAuditEntry,
   reviewServiceRevision = REVIEW_SERVICE_REVISION,
   gatePredicateVersion = null,
-  fetchPrimaryChangeImpl = fetchPrimaryChange,
   execFileImpl = execFileAsync,
   readLivePrImpl = readLivePullRequestIdentity,
 } = {}) {
@@ -577,25 +571,6 @@ export async function evaluateHammerStopHold({
   const readStop = () => readHammerStopForHead({ hqRoot, repo, prNumber, headSha, reviewedSha,
     readAuditImpl: readSnapshot, logger });
   let stop = readStop();
-  // A real resolution needs a new reviewed builder head. Base movement, a
-  // conflicting PR, or elapsed retry backoff cannot authorize another replay.
-  if (stop?.predicate === 'conflict-primary-unproven') {
-    try {
-      const { handoffConflictPrimary } = await import('./conflict-primary-handoff.mjs');
-      const result = await handoffConflictPrimary({ rootDir, repo, prNumber, headSha, now, execFileImpl });
-      if (result.remediation && sharedNextAction) {
-        result.nextActionShared = reviseClosureNextAction(sharedNextAction, {
-          remediation: { ...sharedNextAction.snapshot.observations.remediation?.value,
-            job: result.remediation },
-        });
-      }
-      return result;
-    } catch {
-      logger?.warn?.('[ama-closer] conflict-primary handoff unavailable; retaining stop for retry');
-      return { action: 'hold', hammerStop: { ...stop, deterministic: true,
-        owner: 'remediation-handoff', handoffPending: true } };
-    }
-  }
   if (canEnrichCiInfrastructureStop(stop, repo)) {
     const failedChecks = await enrichCiInfrastructureEvidence({ rollup: stop.failedChecks, repo, headSha, execFileImpl });
     stop.failedChecks.forEach((check, index) => {
@@ -814,7 +789,7 @@ export async function evaluateHammerStopHold({
   // Rebuild predicates from the current stop baseline, including legacy audit inputs.
   entry = createHoldRecord({ ...entry, excludeContexts, awaits: [...inputChangePredicates(stopBaseline(stop, entry.inputs)),
     ...(stop.refusal && entry.gateRevision ? [{ kind: 'gate-revision-change', from: entry.gateRevision }] : []),
-    ...['hold-released', 'operator-approval-applied', 'github-gate-cleared', 'primary-change-evidence', 'conflicting'].map(name => ({ kind: 'event', name, ...(name === 'conflicting' ? { fallback: true } : {}) })),
+    ...['hold-released', 'operator-approval-applied', 'github-gate-cleared', 'conflicting'].map(name => ({ kind: 'event', name, ...(name === 'conflicting' ? { fallback: true } : {}) })),
     ...(entry.retryAfter ? [{ kind: 'retry-at', at: entry.retryAfter, fallback: true, changed: 'transient-stop-backoff' }] : [])] });
   let evaluation;
   if (!entry.releasedAt) {
@@ -822,7 +797,6 @@ export async function evaluateHammerStopHold({
     const holdReleased = release && Date.parse(release.released_at) > Date.parse(stop.recordedAt || entry.firstObservedAt);
     let changed = holdReleased ? ['hold-released'] : [];
     if (awaitedOperatorLabelsApplied(stop, prMetadata, headSha)) changed.push('operator-approval-applied');
-    let inputsReadable = true;
     // HAMUNKNOWN-02: the first hold snapshot may already have recovered from
     // the hammer's transient read. Re-evaluate the named gate on this pass's
     // live metadata instead of waiting forever for another input change.
@@ -846,31 +820,8 @@ export async function evaluateHammerStopHold({
         logger?.warn?.(`[ama-closer] operator-hold refund failed for ${repo}#${prNumber}: ${err?.message || err}`);
       }
     }
-    // Probe only evidence failures, once per evaluation/pass. A computable
-    // refusal (e.g. reverted primary change) releases ownership, not merge gates.
-    if (HAMMER_EVIDENCE_FAILURES.has(stop.predicate)
-      || stop.refusal?.reasons.includes('primary-change-reverted')) {
-      try {
-        const evidence = await fetchPrimaryChangeImpl({
-          repo, prNumber, headSha, rootDir,
-          get: createHistoryReader({ execFileImpl }),
-        });
-        const answer = checkPrimaryChange(evidence, headSha, { strictNonBlockingRemediation });
-        if (stop.refusal?.reasons.includes('primary-change-reverted')) {
-          // Deploying a new verifier or publishing guard evidence can resolve
-          // the missing authority without a new SHA or verdict. Read it, but
-          // retain the hold when the same deterministic refusal remains.
-          if (answer.ok || answer.reversalReview || (answer.reason === 'primary-change-reverted' && answer.missingEvidence
-            && JSON.stringify(deterministicMissingEvidence(answer.missingEvidence)) !== JSON.stringify(deterministicMissingEvidence(stop.refusal.missingEvidence)))) changed.push('primary-change-evidence');
-        } else if (!HAMMER_EVIDENCE_FAILURES.has(answer.reason)) changed.push('primary-change-evidence');
-        else if (stop.predicate === 'history-read-failed' && !holdReleased) { changed.splice(0); inputsReadable = false; }
-      } catch (err) {
-        if (stop.predicate === 'history-read-failed' && !holdReleased) { changed.splice(0); inputsReadable = false; }
-        logger?.warn?.(`[ama-closer] hammer evidence probe failed for ${repo}#${prNumber}: ${err?.message || err}`);
-      }
-    }
     if (changed.length === 0 && !stop.refusal && stop.predicate !== 'history-read-failed' && hammerStopPrIsConflicting(prMetadata)) changed.push('conflicting');
-    evaluation = evaluateHoldRecord(entry, { now, namespace: rootDir, gateRevision, inputs: holdReleased || !inputsReadable ? stopBaseline(stop, entry.inputs) : inputs,
+    evaluation = evaluateHoldRecord(entry, { now, namespace: rootDir, gateRevision, inputs: holdReleased ? stopBaseline(stop, entry.inputs) : inputs,
       events: Object.fromEntries(changed.map(name => [name, true])) });
     changed = evaluation.changed;
     if (changed.length > 0) {

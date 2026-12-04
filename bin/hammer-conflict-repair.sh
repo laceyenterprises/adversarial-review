@@ -27,7 +27,7 @@
 #
 # Exit codes: 0 rebased head ready to publish; 22 hand-written conflicts to
 # resolve, then --continue; 65 public attribution refusal; 75 deferred source
-# custody; 76 credential refresh failure; 78 unavailable identity configuration.
+# custody or unavailable identity configuration; 76 credential refresh failure.
 # Other nonzero exits stop with the printed reason.
 exec 0</dev/null
 
@@ -68,17 +68,17 @@ HAM_CONFLICT_STATE="$HAM_RUN_DIR/conflict-repair.env"
 HAM_GITLINK_REPAIR_RECEIPT="$HAM_RUN_DIR/conflict-gitlinks.jsonl"
 # Read by bin/hammer-api-publish.mjs; binds the repaired head to its source.
 HAM_CONFLICT_PUBLISH="$HAM_RUN_DIR/conflict-repair-publish.env"
-ham_conflict_automatic=0
 ham_public_identity=$("$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-public-identity.mjs" "$HAM_REPO") \
   || {
-    [ "$?" -eq 65 ] && ham_conflict_stop 65 public-identity-refused
-    ham_conflict_stop 78 conflict-primary-failed
+    ham_public_identity_status=$?
+    [ "$ham_public_identity_status" -eq 65 ] && ham_conflict_stop 65 public-identity-refused
+    ham_conflict_stop 75 public-identity-unavailable
   }
 ham_public_rebase=()
 if [ "$ham_public_identity" != null ]; then
-  if ! GIT_COMMITTER_NAME=$(jq -er '.name' <<< "$ham_public_identity") \
-    || ! GIT_COMMITTER_EMAIL=$(jq -er '.email' <<< "$ham_public_identity"); then
-    ham_conflict_stop 78 conflict-primary-failed
+  if ! GIT_COMMITTER_NAME=$(jq -er '.name | strings | select(length > 0)' <<< "$ham_public_identity") \
+    || ! GIT_COMMITTER_EMAIL=$(jq -er '.email | strings | select(length > 0)' <<< "$ham_public_identity"); then
+    ham_conflict_stop 75 public-identity-unavailable
   fi
   export GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
   ham_public_rebase=(--reapply-cherry-picks --keep-empty --empty=keep)
@@ -109,7 +109,6 @@ ham_restore_gitlinks() {
 if [ "$ham_conflict_continue" -eq 0 ]; then
   export HAM_PROCEDURE_STEP=conflict-sync
   if [ -n "${HAM_FINAL_CONFLICT_HEAD:-}" ]; then
-    ham_conflict_automatic=1
     ham_conflict_pr=$(ham_pr --json state,isDraft,headRefOid,baseRefName,headRefName) \
       || ham_conflict_stop 1 conflict-pr-read-failed
     jq -e --arg head "$HAM_FINAL_CONFLICT_HEAD" '.state == "OPEN" and .isDraft == false and .headRefOid == $head' \
@@ -154,8 +153,8 @@ if [ "$ham_conflict_continue" -eq 0 ]; then
   [ "$HAM_CONFLICT_SOURCE" = "$HAM_CONFLICT_FETCHED" ] \
     && [ "$HAM_CONFLICT_SOURCE" = "$(git rev-parse "origin/$HEAD_BRANCH")" ] \
     || ham_conflict_stop 1 conflict-source-not-fetched-head
-  printf 'HAM_CONFLICT_SOURCE=%s\nHAM_CONFLICT_BASE=%s\nHAM_CONFLICT_BRANCH=%s\nHAM_CONFLICT_AUTOMATIC=%s\n' \
-    "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" "$HAM_CONFLICT_BRANCH" "$ham_conflict_automatic" \
+  printf 'HAM_CONFLICT_SOURCE=%s\nHAM_CONFLICT_BASE=%s\nHAM_CONFLICT_BRANCH=%s\n' \
+    "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" "$HAM_CONFLICT_BRANCH" \
     > "$HAM_CONFLICT_STATE" || ham_conflict_stop 1 conflict-state-unwritable
   if ! ( ham_conflict_comment_char; git rebase "${ham_public_rebase[@]}" "$HAM_CONFLICT_BASE" ); then
     ham_conflict_rebasing || ham_conflict_stop 1 conflict-rebase-failed
@@ -173,7 +172,6 @@ else
   HAM_CONFLICT_SOURCE=$(sed -n 's/^HAM_CONFLICT_SOURCE=\([0-9a-fA-F]\{40\}\)$/\1/p' "$HAM_CONFLICT_STATE")
   HAM_CONFLICT_BASE=$(sed -n 's/^HAM_CONFLICT_BASE=\([0-9a-fA-F]\{40\}\)$/\1/p' "$HAM_CONFLICT_STATE")
   HAM_CONFLICT_BRANCH=$(sed -n 's/^HAM_CONFLICT_BRANCH=//p' "$HAM_CONFLICT_STATE")
-  if grep -qx 'HAM_CONFLICT_AUTOMATIC=1' "$HAM_CONFLICT_STATE"; then ham_conflict_automatic=1; fi
   if [ -z "$HAM_CONFLICT_SOURCE" ] || [ -z "$HAM_CONFLICT_BASE" ] || [ -z "$HAM_CONFLICT_BRANCH" ] \
     || ! git check-ref-format "refs/heads/$HAM_CONFLICT_BRANCH"; then
     ham_conflict_stop 1 'conflict-state-missing: the captured source/base/branch are unreadable'
@@ -217,19 +215,6 @@ else
 fi
 
 ham_restore_gitlinks || ham_conflict_stop 1 conflict-gitlink-repair-failed
-# Only the conflict-only reviewed-head replay uses this proof. Remediation
-# heads retain their existing full-range findings/preservation validation.
-if [ "$HAM_CONFLICT_SOURCE" = "$HAM_REVIEWED_SHA" ] && [ ! -s "$HAM_GITLINK_REPAIR_RECEIPT" ]; then
-  ham_read conflict-primary "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-conflict-primary.mjs" \
-    "$HAM_REVIEWED_SHA" "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" "$ham_public_identity" \
-    > "$HAM_RUN_DIR/conflict-primary.json" || {
-      HAM_CONFLICT_PROOF_STATUS=$?
-      case $HAM_CONFLICT_PROOF_STATUS in 1) HAM_CONFLICT_PROOF_REASON=conflict-primary-unproven;;
-        124|142) HAM_CONFLICT_PROOF_REASON=conflict-primary-timeout;; *) HAM_CONFLICT_PROOF_REASON=conflict-primary-failed;; esac
-      "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-terminal-audit.mjs" "$HAM_CONFLICT_PROOF_REASON"
-      ham_conflict_stop 1 "$HAM_CONFLICT_PROOF_REASON"
-    }
-fi
 # SUBSYNC-01: the rebase moved gitlinks but not submodule checkouts.
 HAM_CONFLICT_SUBMODULE_SYNC_CAP="${HAM_UPDATE_BRANCH_RETRY_CAP:-3}"
 HAM_CONFLICT_SUBMODULE_SYNC_ATTEMPT=1
@@ -248,19 +233,6 @@ done
 # The close command publishes HEAD:refs/heads/<branch> only while the branch
 # still names this captured source (the exact-head lease).
 HAM_CONFLICT_HEAD=$(git rev-parse --verify 'HEAD^{commit}') || ham_conflict_stop 1 conflict-rebase-unfinished
-if [ -s "$HAM_GITLINK_REPAIR_RECEIPT" ]; then
-  printf '%s\n' "$HAM_CONFLICT_HEAD" > "$HAM_RUN_DIR/final-gate-review-head" \
-    || ham_conflict_stop 1 conflict-state-unwritable
-elif [ "$ham_conflict_automatic" -eq 1 ] && [ "$HAM_CONFLICT_HEAD" != "$HAM_CONFLICT_SOURCE" ]; then
-  ham_replay_proof=$(ham_read conflict-primary "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-conflict-primary.mjs" \
-    --replay-equivalence "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE") || ham_conflict_stop 1 conflict-primary-failed
-  case "$ham_replay_proof" in
-    equivalent) ;;
-    review-required) printf '%s\n' "$HAM_CONFLICT_HEAD" > "$HAM_RUN_DIR/final-gate-review-head" \
-      || ham_conflict_stop 1 conflict-state-unwritable ;;
-    *) ham_conflict_stop 1 conflict-primary-failed ;;
-  esac
-fi
 printf 'source=%s\nhead=%s\nbranch=%s\nbase=%s\n' "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_HEAD" "$HAM_CONFLICT_BRANCH" "$HAM_CONFLICT_BASE" \
   > "$HAM_CONFLICT_PUBLISH" || ham_conflict_stop 1 conflict-state-unwritable
 rm -f "$HAM_CONFLICT_STATE"

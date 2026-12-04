@@ -1,7 +1,6 @@
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from '../kernel/review-findings.mjs';
 import { normalizeEffectiveReviewVerdict } from '../kernel/verdict.mjs';
 import { amaAllAuthoritativeReviewerLogins } from './reviewer-authority.mjs';
-import { checkReversalFinding } from './reversal-finding.mjs';
 
 export const HAMMER_REVIEW_EVIDENCE_DIAGNOSTICS = Object.freeze([
   'run-pin-invalid',
@@ -94,38 +93,16 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
   if (!['author-lines', 'additive', 'in-place'].includes(plan.editKind)) {
     return reject('edit-kind-invalid', 'editKind must be author-lines, additive or in-place.');
   }
-  if (plan.kind === 'non-blocking' && plan.editKind === 'in-place') {
-    return reject('edit-kind-invalid',
-      'allowed editKinds for kind=non-blocking are additive|author-lines (author-lines only where checkReversalFinding authorizes)',
-      'correctable: ');
-  }
-  const admissible = checkReversalFinding(parsed, plan.kind, plan.findingNumber, strictNonBlockingRemediation);
-  if (plan.editKind !== 'additive' && !admissible.ok) {
-    if (plan.kind === 'non-blocking' && admissible.reason === 'finding-kind-not-authorizing') {
-      return { action: 'defer', reason: admissible.reason };
-    }
-    return reject(admissible.reason, 'kind and findingNumber must resolve to a parsed finding listed below.');
-  }
   if (plan.requiredCiRepair === true) return reject('edit-kind-invalid',
     'use the cited repair shape without requiredCiRepair; retain kind and findingNumber.');
-  // Additive means no existing author line is removed, replaced or neutralized.
-  if (plan.editKind === 'additive') return { action: 'allow', reason: 'additive-fix' };
-  if (plan.editKind === 'in-place') {
-    // Redundant today: retain this safety check against future dispatch changes.
-    if (plan.kind !== 'blocking') return reject('edit-kind-invalid', 'in-place requires kind=blocking.');
-    if (!locationValid()) return reject('edit-location-invalid',
-      'supply a nonempty path and integer reviewed coordinates 1 <= startLine <= endLine.');
-    return { action: 'allow', reason: 'in-place-repair' };
+  if (plan.kind === 'non-blocking' && plan.editKind === 'in-place') {
+    return reject('edit-kind-invalid', 'allowed editKinds for kind=non-blocking are additive|author-lines', 'correctable: ');
   }
+  if (plan.kind === 'non-blocking' && plan.editKind === 'author-lines' && !strictNonBlockingRemediation) {
+    return { action: 'defer', reason: 'finding-kind-not-authorizing' };
+  }
+  if (plan.editKind === 'additive') return { action: 'allow', reason: 'additive-fix' };
   if (!locationValid()) return reject('edit-location-invalid',
     'supply a nonempty path and integer reviewed coordinates 1 <= startLine <= endLine.');
-  if (!admissible.locations.some(location => location.path === plan.path
-      && location.ranges.some(range => range.start <= plan.startLine && range.end >= plan.endLine))) {
-    const ranges = admissible.locations.flatMap(location => location.ranges.map(range =>
-      `${location.path}:${range.start}-${range.end}`)).join(', ');
-    return reject('not-covered-by-cited-finding',
-      `plan region ${plan.path}:${plan.startLine}-${plan.endLine} is outside the cited finding's ranges ${ranges}; re-plan within a cited range, or as editKind=additive if no existing author line is removed or replaced`,
-      'correctable: ');
-  }
-  return { action: 'allow', reason: 'finding-authorizes-planned-region' };
+  return { action: 'allow', reason: 'in-place-repair' };
 }

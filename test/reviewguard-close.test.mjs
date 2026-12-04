@@ -70,12 +70,13 @@ test('REVIEWGUARD-01: documentation-only PR closes in strict mode with policy au
   assert.match(policy.instructions, /do not raise an operator decision/);
   assert.deepEqual(policy.remaining, []);
   assert.deepEqual(policy.blocking, []);
-  const { result, auditComment, commit } = close(review, policy);
+  assert.ok(close(review, policy).result.reasons.includes('non-blocking-findings-present'));
+  const filtered = filterGuardForbiddenFindings(review, guards, { log: {} });
+  const { result, auditComment, commit } = close(filtered, policy);
   assert.equal(result.eligible, true, JSON.stringify(result.reasons));
   assert.deepEqual(result.reasons, []);
   assert.ok(auditComment.body.split('\n').includes('Resolved-By-Policy: guard:Reject generated catalog edits forbids docs/CATALOG.md'));
   assert.deepEqual(commit.changedFiles, ['docs/reports/new-report.md']);
-  const filtered = filterGuardForbiddenFindings(review, guards, { log: {} });
   assert.deepEqual(parseNonBlockingFindingsSection(filtered), []);
 });
 

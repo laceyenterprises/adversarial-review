@@ -698,44 +698,8 @@ test('explicit hqRoot override resolves the slug (production defaults to process
 });
 
 
-test('closer primary-change reads inherit caller env and preserve the retry budget', async () => {
-  const env = { GH_TOKEN: 'fixture-token' };
-  let reads = 0;
-  const commit = await fetchHeadCloserVerifiedCommit({ repoPath: 'laceyenterprises/agent-os',
-    prNumber: 5348, headSha: HEAD_SHA, includePrimaryChange: true, env, execFileImpl: makeFakeGit(),
-    execGhWithRetryImpl: async (options) => {
-      assert.equal(options.env, env);
-      assert.notEqual(options.retries, 0);
-      reads += 1;
-      throw new Error('TLS handshake timeout');
-    }, logger: { warn() {}, debug() {} } });
-  assert.equal(reads, 1);
-  assert.equal(isTerminalCloserCommitIdentity(commit).suppressed, true);
-  assert.equal(commit.primaryChange.readFailed, true);
-});
 
 
-test('a transient primary-change API failure recovers within the default gh retry budget', async () => {
-  let prReads = 0;
-  const git = makeFakeGit();
-  const execFileImpl = async (file, args, options) => {
-    if (file === 'git') return git(file, args, options);
-    if (args[1].endsWith('/pulls/5348')) {
-      prReads += 1;
-      if (prReads === 1) throw Object.assign(new Error('TLS handshake timeout'), { code: 'ETIMEDOUT' });
-      return { stdout: JSON.stringify({ head: { sha: HEAD_SHA }, base: { sha: PARENT_SHA } }) };
-    }
-    if (args[1].includes('/git/trees/')) return { stdout: JSON.stringify({ tree: [], truncated: false }) };
-    return { stdout: JSON.stringify({ merge_base_commit: { sha: PARENT_SHA }, total_commits: 1,
-      commits: [{ sha: HEAD_SHA, commit: { message: 'author change' } }] }) };
-  };
-  const commit = await fetchHeadCloserVerifiedCommit({ repoPath: 'laceyenterprises/agent-os',
-    prNumber: 5348, headSha: HEAD_SHA, includePrimaryChange: true, execFileImpl,
-    execGhWithRetryImpl: (options) => execGhWithRetry({ ...options, sleep: async () => {} }),
-    logger: { warn() {}, debug() {} } });
-  assert.equal(prReads, 3);
-  assert.equal(commit.primaryChange.hasHammerCommits, false);
-});
 
 test('HAMFINAL-02: no-diff hammer validation suppresses review of the exact fleet head', async () => {
   const calls = [];

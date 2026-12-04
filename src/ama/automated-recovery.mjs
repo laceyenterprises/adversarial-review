@@ -21,7 +21,7 @@ import { WAITING_ON_COMPANION } from './companion-stop-wait.mjs';
 export function isSafetyRecoveryHold(result) {
   return result?.safetyRefusal === true || result?.nextAction?.action === 'operator-hold'
     || (result?.nextAction?.row === 'R05-structural' && result.nextAction.actor === 'closure-recovery')
-    || (result?.needsOperator === true && !result?.primaryChangeRepair);
+    || (result?.needsOperator === true);
 }
 
 // A recovery decision alone cannot authorize code edits. Require the gate's

@@ -23,7 +23,6 @@ import {
 } from '../src/ama/dispatch-closer.mjs';
 import { AMA_CLOSER_LEASE_STATUS, acquireAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { main as resetPr } from '../src/reset-pr.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 
 // Synthetic identities only.
 const REPO = 'acme/widgets';
@@ -279,7 +278,7 @@ async function pollCloser(rootDir) {
     ...dispatchArgs(rootDir),
     attemptDaemonCleanMergeImpl: async () => { throw new Error('unexpected daemon merge'); },
     deliverAlertImpl: async () => {},
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
+
     execFileImpl: async (cmd, args) => {
       if (args[0] === 'build-completions' && args[1] === 'record-merge') {
         return { stdout: JSON.stringify({ status: 'recorded', event_id: 'synthetic-event' }), stderr: '' };

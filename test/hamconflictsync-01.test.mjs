@@ -412,7 +412,7 @@ function stageSource(f) {
   f.git(f.work, 'add', 'example.txt');
 }
 
-test('gitlink-only conflicts on two commits continue to an exact-head review handoff', t => {
+test('gitlink-only conflicts on two commits preserve the author change and bind publication', t => {
   const f = conflictFixture(t, { conflict: false, gitlinks: true, repo: 'fixture/Agent-OS' });
   writeFileSync(join(f.policy, 'gitlink_repair.py'), `
 import json
@@ -437,7 +437,8 @@ if "--conflicts" in sys.argv:
   assert.equal(f.git(f.work, 'rev-parse', 'HEAD:second'), '3'.repeat(40));
   assert.equal(f.git(f.work, 'show', 'HEAD:second-author.txt'), 'second author change');
   const head = f.git(f.work, 'rev-parse', 'HEAD');
-  assert.equal(readFileSync(join(f.run, 'final-gate-review-head'), 'utf8').trim(), head);
+  const publication = readFileSync(join(f.run, 'conflict-repair-publish.env'), 'utf8');
+  assert.ok(publication.split('\n').includes(`head=${head}`));
   assert.deepEqual(readFileSync(join(f.run, 'conflict-gitlinks.jsonl'), 'utf8').trim().split('\n').map(JSON.parse),
     [{ path: 'first' }, { path: 'second' }]);
 });
@@ -462,7 +463,6 @@ test('a path outside a readable foreign registry resumes after explicit source r
   // No squash or amend: the author's message (with its heading) and identity remain.
   assert.equal(f.git(f.work, 'log', '-1', '--format=%an <%ae>%n%B'),
     'Fixture Author <author@example.invalid>\nSynthetic author change\n\n# Heading kept by the rebase');
-  assert.equal(JSON.parse(readFileSync(join(f.run, 'conflict-primary.json'), 'utf8')).proof, 'conflict-primary-preserved');
   assert.equal(existsSync(join(f.run, 'conflict-repair.env')), false);
   assert.doesNotMatch(f.events(), /terminal-audit/);
   assert.match(second.stderr, /rerun the close command/);
@@ -674,16 +674,14 @@ test('an installed same-repository policy regenerates the conflicted output from
   assert.equal(resumed.status, 0, resumed.stderr);
   assert.match(f.events(), /^generator ran$/m);
   assert.equal(f.git(f.work, 'show', 'HEAD:example.txt'), 'one\ntwo author\nthree upstream');
-  assert.equal(JSON.parse(readFileSync(join(f.run, 'conflict-primary.json'), 'utf8')).proof, 'conflict-primary-preserved');
 });
 
-test('a clean replay finishes in one invocation with the reviewed-head proof', t => {
+test('a clean replay finishes in one invocation on the live base', t => {
   const f = conflictFixture(t, { conflict: false });
   const result = f.repair();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(f.git(f.work, 'rev-parse', 'HEAD^'), f.base);
   assert.doesNotMatch(f.events(), /^resume /m, 'no resolver for a clean replay');
-  assert.equal(JSON.parse(readFileSync(join(f.run, 'conflict-primary.json'), 'utf8')).proof, 'conflict-primary-preserved');
 });
 
 function configurePublicConflictReplay(f, publicHygiene) {
@@ -700,13 +698,12 @@ test('public conflict replay retains an empty pick without rewriting the base ti
   const email = 'fixture[bot]@users.noreply.github.com';
   configurePublicConflictReplay(f, { repos: ['fixture/repo'], identities: { hammer: { name, email } } });
   const result = f.repair();
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /conflict-primary-unproven/);
+  assert.equal(result.status, 0, result.stderr);
   assert.equal(f.git(f.work, 'rev-parse', 'HEAD^'), f.base);
   assert.equal(f.git(f.work, 'rev-parse', 'HEAD^{tree}'), f.git(f.work, 'rev-parse', `${f.base}^{tree}`));
   assert.equal(f.git(f.work, 'show', '-s', '--format=%an <%ae>%n%cn <%ce>'),
     `${f.git(f.work, 'show', '-s', '--format=%an <%ae>', f.reviewed)}\n${name} <${email}>`);
-  assert.equal(existsSync(join(f.run, 'conflict-repair-publish.env')), false);
+  assert.equal(existsSync(join(f.run, 'conflict-repair-publish.env')), true);
 });
 
 test('public conflict continuation retains the builder author and uses the publisher committer', t => {
@@ -721,15 +718,15 @@ test('public conflict continuation retains the builder author and uses the publi
   assert.equal(f.git(f.work, 'show', '-s', `--format=${author}`),
     f.git(f.work, 'show', '-s', `--format=${author}`, f.reviewed));
   assert.equal(f.git(f.work, 'show', '-s', '--format=%cn <%ce>'), `${name} <${email}>`);
-  assert.equal(JSON.parse(readFileSync(join(f.run, 'conflict-primary.json'), 'utf8')).proof, 'conflict-primary-preserved');
 });
 
 test('conflict repair distinguishes unavailable hygiene config from missing public bot attribution', t => {
   const f = conflictFixture(t);
   configurePublicConflictReplay(f, { repos: 'unreadable' });
   const unavailable = f.repair();
-  assert.equal(unavailable.status, 78, unavailable.stderr);
-  assert.match(unavailable.stderr, /conflict-primary-failed/);
+  assert.equal(unavailable.status, 75, unavailable.stderr);
+  assert.match(unavailable.stderr, /public-identity-unavailable/);
+  assert.doesNotMatch(unavailable.stderr, /public-identity-refused/);
   configurePublicConflictReplay(f, { repos: ['fixture/repo'] });
   const refused = f.repair();
   assert.equal(refused.status, 65, refused.stderr);

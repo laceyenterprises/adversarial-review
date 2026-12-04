@@ -11,15 +11,12 @@ import { getEventListeners } from 'node:events';
 import { createHistoryReader } from '../src/ama/history-reader.mjs';
 import { execHistoryFile, historyChildExecutor } from '../src/ama/history-child.mjs';
 import { withHistoryReadBudget } from '../src/ama/history-read-policy.mjs';
-import { loadAwareTimeoutMs } from '../src/load-aware-timeout.mjs';
-import { fetchPrimaryChange, checkPrimaryChange } from '../src/ama/primary-change.mjs';
-import { currentGitHubBudgetScope, withGitHubBudgetScope } from '../src/rate-limit-throttle.mjs';
+import { currentGitHubBudgetScope } from '../src/rate-limit-throttle.mjs';
 
 const base = 'a'.repeat(40), head = 'c'.repeat(40);
 const prPath = 'repos/fixture/repo/pulls/42';
 const rootDir = mkdtempSync(join(tmpdir(), 'history-budget-suite-'));
 after(() => rmSync(rootDir, { recursive: true, force: true }));
-const args = { repo: 'fixture/repo', prNumber: 42, headSha: head, rootDir };
 const never = () => new Promise(() => {});
 const compare = { status: 'ahead', total_commits: 0, commits: [], merge_base_commit: { sha: base } };
 
@@ -33,77 +30,6 @@ function value(path) {
   if (path.includes('/git/blobs/')) return { encoding: 'base64', content: 'eAo=', size: 2 };
   assert.fail(`unexpected read ${path}`);
 }
-
-// Deadlines below run on mocked timers: a test arms the deadline, waits for
-// the condition it is about (a read in flight, a proof stage reached), then
-// advances the clock. Host speed cannot move an expiry before that condition.
-function signalled() {
-  let fire;
-  const reached = new Promise(resolve => { fire = resolve; });
-  return { reached, fire };
-}
-
-test('HAMHISTORYBUDGET-01: an injected reader ignoring cancellation returns a classified whole-verification timeout', { timeout: 2000 }, async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let reads = 0;
-  const started = signalled();
-  const pending = fetchPrimaryChange({ ...args, get: () => { reads++; started.fire(); return never(); } },
-    { contextTimeoutMs: 25 });
-  await started.reached;
-  t.mock.timers.tick(25);
-  const evidence = await pending;
-  assert.equal(evidence.historyReadTimedOut, true);
-  assert.equal(evidence.historyReadFailed, true);
-  assert.equal(evidence.readFailed, true);
-  assert.equal(evidence.headSha, head);
-  assert.equal(checkPrimaryChange(evidence, head).reason, 'history-read-failed');
-  assert.equal(reads, 1);
-});
-
-test('the idle production whole-verification deadline is 90 seconds', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let finished = false;
-  const pending = fetchPrimaryChange({ ...args, get: never }).then(result => { finished = true; return result; });
-  t.mock.timers.tick(89_999);
-  await Promise.resolve();
-  assert.equal(finished, false);
-  t.mock.timers.tick(1);
-  assert.equal((await pending).historyReadTimedOut, true);
-});
-
-test('HISTREADLOAD-01: collector and nested reader honor a load-scaled budget above 90 seconds', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const timeoutMs = loadAwareTimeoutMs(90_000, {
-    loadAvg1m: 108, cpuCount: 18, cpuBusyPercent: 100, enabled: true, maxMultiplier: 6,
-  });
-  assert.equal(timeoutMs, 540_000);
-  let started;
-  const ready = new Promise(resolve => { started = resolve; });
-  let finished = false;
-  const get = createHistoryReader({ contextTimeoutMs: timeoutMs, nowMs: () => 0,
-    execGhWithRetryImpl: () => { started(); return never(); } });
-  const pending = fetchPrimaryChange({ ...args, get }, { contextTimeoutMs: timeoutMs })
-    .then(value => { finished = true; return value; });
-  await ready;
-  t.mock.timers.tick(90_001);
-  await Promise.resolve();
-  assert.equal(finished, false);
-  t.mock.timers.tick(timeoutMs - 90_001);
-  assert.equal((await pending).historyReadTimedOut, true);
-});
-
-test('a shorter reader deadline retains timeout classification in collected evidence', { timeout: 2000 }, async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const started = signalled();
-  const get = createHistoryReader({ contextTimeoutMs: 25, nowMs: () => 0,
-    execGhWithRetryImpl: () => { started.fire(); return never(); } });
-  const pending = fetchPrimaryChange({ ...args, get });
-  await started.reached;
-  t.mock.timers.tick(25);
-  const evidence = await pending;
-  assert.equal(evidence.historyReadTimedOut, true);
-  assert.equal(checkPrimaryChange(evidence, head).reason, 'history-read-failed');
-});
 
 test('synchronous deadline exhaustion retains its code through the history error wrapper', async () => {
   let samples = 0, reads = 0;
@@ -119,65 +45,8 @@ test('synchronous deadline exhaustion retains its code through the history error
   assert.equal(reads, 0, 'an expired budget must not start a transport');
 });
 
-test('binding collection cancellation cannot reset an already consumed reader budget', async () => {
-  let now = 0, calls = 0;
-  const get = createHistoryReader({ contextTimeoutMs: 1000, nowMs: () => now,
-    execGhWithRetryImpl: async () => { calls++; return { stdout: '{}' }; } });
-  await get(prPath);
-  now = 1000;
-  const evidence = await fetchPrimaryChange({ ...args, get });
-  assert.equal(evidence.historyReadTimedOut, true);
-  assert.equal(calls, 1);
-});
 
-test('timed-out stored history does not strand the next exact-head collection', { timeout: 2000 }, async t => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'history-budget-'));
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let stalled = true;
-  const stalledRead = signalled();
-  const get = Object.assign(async path => {
-    if (!path.includes('/compare/') || !stalled) return value(path);
-    stalledRead.fire();
-    return never();
-  }, { persistPrimaryChange: true, metadata: async () => compare });
-  const options = { contextTimeoutMs: 25, fetchCiCostImpl: async () => ({ headSha: head, ok: true }) };
-  const pending = fetchPrimaryChange({ ...args, get, rootDir }, options);
-  await stalledRead.reached;
-  t.mock.timers.tick(25);
-  const failed = await pending;
-  assert.equal(failed.historyReadTimedOut, true);
-  await new Promise(setImmediate);
-  stalled = false;
-  // Its 1000 ms deadline is never advanced, so the recovery cannot be outrun.
-  const recovered = await fetchPrimaryChange({ ...args, get, rootDir }, { ...options, contextTimeoutMs: 1000 });
-  assert.equal(checkPrimaryChange(recovered, head).ok, true);
-});
 
-test('the budget includes optional proof stages after history has succeeded', { timeout: 2000 }, async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let proofSignal, laterProofs = 0, finish;
-  const atProof = signalled();
-  const pending = fetchPrimaryChange({ ...args, get: async path => value(path) }, {
-    contextTimeoutMs: 25,
-    fetchCiCostImpl: ({ signal }) => {
-      proofSignal = signal;
-      atProof.fire();
-      return new Promise(resolve => { finish = resolve; });
-    },
-    proveDerivedArtifactsImpl: async () => { laterProofs++; return []; },
-  });
-  // History must finish inside the budget; only then does the deadline pass.
-  await Promise.race([atProof.reached, pending]);
-  assert.ok(proofSignal, 'history completed and reached the proof stage before the deadline');
-  t.mock.timers.tick(25);
-  const evidence = await pending;
-  assert.equal(evidence.historyReadTimedOut, true);
-  assert.equal(proofSignal.aborted, true);
-  finish({ headSha: head, ok: true });
-  await new Promise(setImmediate);
-  assert.equal(laterProofs, 0, 'a late success must not continue verification');
-});
 
 for (const stage of ['metadata', 'tree', 'blob']) {
   test(`standalone rescue-shaped reader bounds a stalled ${stage} transport`, { timeout: 2000 }, async t => {
@@ -204,29 +73,7 @@ for (const stage of ['metadata', 'tree', 'blob']) {
   });
 }
 
-test('native closer budget scope is retained and a successful reader stays usable', async () => {
-  await withGitHubBudgetScope({ urgent: true }, async scope => {
-    const get = createHistoryReader({ execGhWithRetryImpl: async ({ args }) => {
-      assert.equal(currentGitHubBudgetScope(), scope);
-      return { stdout: JSON.stringify(value(args[1])) };
-    } });
-    const evidence = await fetchPrimaryChange({ ...args, get }, {
-      fetchCiCostImpl: async () => ({ headSha: head, ok: true }),
-    });
-    assert.equal(checkPrimaryChange(evidence, head).ok, true);
-    assert.deepEqual(await get(prPath), value(prPath));
-  });
-});
 
-test('caller cancellation interrupts an injected reader without waiting for the context deadline', { timeout: 2000 }, async () => {
-  const controller = new AbortController();
-  const pending = fetchPrimaryChange({ ...args, signal: controller.signal,
-    get: () => { controller.abort(new Error('caller cancelled')); return never(); } });
-  const evidence = await pending;
-  assert.equal(checkPrimaryChange(evidence, head).reason, 'history-read-failed');
-  assert.match(evidence.reason, /caller cancelled/);
-  assert.equal(evidence.historyReadTimedOut, undefined);
-});
 
 test('native budget composites do not accumulate parent listeners across repeated reads', async () => {
   const controller = new AbortController();

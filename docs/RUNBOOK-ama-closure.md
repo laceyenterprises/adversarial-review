@@ -5850,6 +5850,15 @@ or one leading empty line for a shift to the previous base line. A neighboring
 protected insertion precludes this match. Reversal citations and commit
 attribution still use raw patch coordinates and their existing proofs.
 
+With complete file evidence, a pure insertion can also retain its original
+anchor when Git places its prefix in an adjacent replacement and aligns its
+tail with preceding base context. The final patch must show the exact
+contiguous insertion immediately before the same nonblank base line. Its
+tail must match the original base context, and the added prefix must be
+available to that insertion alone. A second visible copy or another protected
+unit in the same span makes the match ambiguous. The neighboring replacement
+and all other protected regions still undergo their usual checks.
+
 In a `primary-change-reverted` result, a `missingEvidence.regions` entry with
 equal `start` and `end` is a merge-base insertion anchor. It represents the
 whole insertion, even when that line number lands on a blank in the protected

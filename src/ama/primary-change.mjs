@@ -1040,12 +1040,13 @@ function insertionAlignedWithContext(region, primary, primaryPatch, finalPatch, 
   const prefix = lines.slice(0, prefixLength).map((_, index) => finalPatch.headLines.get(start + index));
   if (!prefix.some(line => line.slot !== undefined) || prefix.some(line => line.run !== run)) return undefined;
 
-  // Ambiguous evidence cannot become a move just because a second copy has
-  // more added lines. Use each added slot once, as with ordinary move proof.
+  // A competing copy must contain added content. Use each added slot once,
+  // as with ordinary move proof.
   if (prefix.some(line => used.has(line))
     || primary.regions.some(other => other !== region && regionUnits(other).some(unit =>
       unitCovered(unit, { start: replacement.start, end: anchor })))
-    || [...finalPatch.headLines.keys()].some(position => position !== start && matchesAt(position))) return null;
+    || [...finalPatch.headLines.keys()].some(position => position !== start && matchesAt(position)
+      && lines.some((_, index) => finalPatch.headLines.get(position + index)?.slot !== undefined))) return null;
   return prefix;
 }
 

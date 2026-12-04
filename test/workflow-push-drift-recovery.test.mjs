@@ -5,12 +5,15 @@ import { promisify } from 'node:util';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { classifyGithubAuthOperationalBlocker, extractCommitShaFromOperationalBlocker, preserveUnpushedCommit, recoverGithubAuthOperationalBlocker, retryGithubAuthPushOnce } from '../src/github-auth-recovery.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { claimNextFollowUpJob, createFollowUpJob, markFollowUpJobSpawned } from '../src/follow-up-jobs.mjs';
 import { observeRemediationScope } from '../src/remediation-scope.mjs';
+import { withoutConfigSchemaDiagnostics } from './helpers/config-schema-diagnostic.mjs';
 
 const execFileAsync = promisify(execFile);
+const scopeCompanion = fileURLToPath(new URL('../bin/remediation-scope-check.mjs', import.meta.url));
 const oldHead = 'a'.repeat(40);
 const fixedHead = 'b'.repeat(40);
 const quiet = { log() {}, warn() {}, error() {} };
@@ -361,7 +364,7 @@ for (const { name, declaration = moduleDeclaration, producer = 'modules/sample/s
       commit_id: f.previousHead, state: 'COMMENTED',
       body: `## Non-blocking issues\n- **Producer state**\n  - **File:** \`${producer}\`\n  - **Problem:** Update the producer state.\n` }] : [];
     const result = spawnSync(process.execPath, [
-      new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname,
+      scopeCompanion,
       f.git('rev-parse', 'main'), f.previousHead, f.git('rev-parse', 'HEAD'),
     ], { cwd: f.work, env: f.env, input: JSON.stringify(reviews), encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
@@ -387,11 +390,12 @@ test('native scope companion exits successfully with empty stdout for an in-diff
   f.writeFiles({ 'feature.txt': 'corrected feature\n' });
   f.git('commit', '-m', 'Repair the original PR path');
   const result = spawnSync(process.execPath, [
-    new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname,
+    scopeCompanion,
     f.git('rev-parse', 'main'), f.previousHead, f.git('rev-parse', 'HEAD'),
   ], { cwd: f.work, env: f.env, input: '[]', encoding: 'utf8' });
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   assert.equal(result.stdout, '');
+  assert.equal(withoutConfigSchemaDiagnostics(result.stderr), '');
 });
 
 for (const changeRoot of [false, true]) {
@@ -527,15 +531,18 @@ test('WFDRIFT-01: exhausted verification resumes from retained proof without ano
   }
 });
 
-test('native publication resume records scope on the verified head', async t => {
+for (const [reviewCase, scopeReviewBody] of [
+  ['captured review text', '## Non-blocking issues\n- None.'],
+  ['a null review body', null],
+]) test(`native publication resume records scope on the verified head with ${reviewCase}`, async t => {
   const { args, calls, env } = fixture(t, { scopePaths: '.github/workflows/repair.yml\0outside.txt\0',
     headReads: [oldHead, oldHead, oldHead, oldHead] });
   args.retryDelaysMs = [1, 2];
-  Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead,
-    scopeReviewBody: '## Non-blocking issues\n- None.' });
+  Object.assign(args, { baseBranch: 'main', fallbackRemoteSha: oldHead, scopeReviewBody });
   const first = await retryGithubAuthPushOnce(args);
   assert.equal(first.pushed, false);
   assert.deepEqual(first.pendingNativePublication.scopeObservation.outsideDiff, ['outside.txt']);
+  assert.equal(first.pendingNativePublication.scopeObservation.evidenceUnavailable, undefined);
   assert.equal(calls.filter(call => call.type === 'bash').length, 1);
   const resumed = await retryGithubAuthPushOnce({ ...args, pendingNativePublication: first.pendingNativePublication });
   assert.equal(resumed.pushed, true);

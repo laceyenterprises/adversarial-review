@@ -58,6 +58,21 @@ test('an exact fence whose tail aligns with base context preserves its original 
     { ok: true, applicable: true, testRegionsChanged: [] });
 });
 
+test('an unchanged copy exposed by another hunk does not compete with the context-aligned fence', () => {
+  const unrelatedHunk = `
+@@ -30,7 +34,7 @@
+         fence = active if expected is None else expected
+         if expected is not None and (
+             "epoch" not in expected
+             or expected["epoch"] != active["epoch"]
+         ):
+             return
+-        finish()
++        finish(active)`;
+  assert.deepEqual(checkPrimaryChange(contextAlignedFence(contextAlignedHead + unrelatedHunk), head),
+    { ok: true, applicable: true, testRegionsChanged: [] });
+});
+
 test('a context-aligned fence still needs exact, unique, stationary source and complete history', () => {
   const otherLocation = `\n@@ -30,4 +30,8 @@
 -        if another_check(
@@ -78,12 +93,21 @@ test('a context-aligned fence still needs exact, unique, stationary source and c
 +        ):
 +            return
          finish()`;
+  const mixedDuplicate = `\n@@ -30,6 +34,6 @@
+         fence = active if expected is None else expected
+         if expected is not None and (
+             "epoch" not in expected
+             or expected["epoch"] != active["epoch"]
+         ):
+-            pass
++            return`;
   const withoutFence = contextAlignedHead.replace('+10,12 @@', '+10,8 @@')
     .replace(/^\+.*(?:fence =|expected is not None and|"epoch" not in|or expected\[).*\n/gm, '');
   for (const [scenario, patch] of [
     ['removed', withoutFence],
     ['moved', withoutFence + otherLocation],
     ['duplicated', contextAlignedHead + duplicate],
+    ['duplicate with unchanged prefix', contextAlignedHead + mixedDuplicate],
     ['different bytes', contextAlignedHead.replace('or expected["epoch"]', 'or  expected["epoch"]')],
   ]) {
     const evidence = contextAlignedFence(patch);
@@ -109,4 +133,47 @@ test('a retained context-aligned fence cannot cover a separate restored deletion
   const result = checkPrimaryChange(evidence, head);
   assert.equal(result.reason, 'primary-change-reverted');
   assert.deepEqual(result.missingEvidence.regions, [{ start: 16, end: 17 }]);
+});
+
+test('a context-aligned fence cannot share the replacement span with a separate primary edit', () => {
+  // The second copy could satisfy normalized move matching, but differs in bytes.
+  const alternate = `
+@@ -50,0 +55,6 @@
++        fence  = active if expected is None else expected
++        if expected is not None and (
++            "epoch" not in expected
++            or expected["epoch"] != active["epoch"]
++        ):
++            return`;
+  const evidence = contextAlignedFence(contextAlignedHead + alternate);
+  const [primary] = evidence.primaryFiles;
+  primary.patch = primary.patch.replace('         if owns_drain(\n',
+    '-        if owns_drain(\n+        if owns_active_drain(\n');
+  primary.additions++;
+  primary.deletions++;
+
+  const result = checkPrimaryChange(evidence, head);
+  assert.equal(result.reason, 'primary-change-reverted');
+  assert.deepEqual(result.missingEvidence.regions, [{ start: 14, end: 14 }]);
+});
+
+test('a context-aligned fence cannot reuse a prefix line reserved by a longer move', () => {
+  const moved = `+        record_attempt()
++        verify_owner()
++        record_owner()
++        verify_epoch()
++        record_epoch()
++        record_fence()
++        fence = active if expected is None else expected`;
+  const headWithMove = contextAlignedHead.replace('+10,12 @@', '+10,18 @@')
+    .replace('+        fence = active if expected is None else expected', moved);
+  const evidence = contextAlignedFence(headWithMove);
+  const [primary] = evidence.primaryFiles;
+  primary.patch += `\n@@ -30,0 +37,7 @@\n${moved}`;
+  primary.additions += 7;
+
+  const result = checkPrimaryChange(evidence, head);
+  assert.equal(result.reason, 'primary-change-reverted');
+  assert.equal(result.missingEvidence.path, 'src/drain.py');
+  assert.deepEqual(result.missingEvidence.regions, [{ start: 14, end: 14 }]);
 });

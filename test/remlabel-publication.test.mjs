@@ -24,6 +24,7 @@ import { formatRemediationScopeObservation, readRemediationScopeBaseline, record
 import { withoutConfigSchemaDiagnostics } from './helpers/config-schema-diagnostic.mjs';
 
 const execAsync = promisify(execFile);
+const scopeCompanion = fileURLToPath(new URL('../bin/remediation-scope-check.mjs', import.meta.url));
 
 test('mixed-case retained publication keeps source, reply and rescue evidence', async t => {
   const f = fixture(t);
@@ -560,7 +561,7 @@ test('native scope companion accepts REST and GraphQL findings from the applicab
     state: 'CHANGES_REQUESTED', body };
   const emptyApproval = { ...review, author: { login: 'gemini-reviewer-lacey' }, state: 'APPROVED', body: null };
   const check = (input, baseSha = base) => spawnSync(process.execPath, [
-    new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname, baseSha, f.previousHead, candidate,
+    scopeCompanion, baseSha, f.previousHead, candidate,
   ], { cwd: f.work, env: f.env, input, encoding: 'utf8' });
   const observed = check('[]');
   assert.equal(observed.status, 0, observed.stderr);
@@ -631,7 +632,7 @@ test('native scope companion distinguishes protected paths from unreadable inven
   writeFileSync(join(f.work, protectedPath), '# fixture\n');
   f.git('add', protectedPath);
   f.git('commit', '-m', 'Add protected fixture');
-  const result = spawnSync(process.execPath, [new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname,
+  const result = spawnSync(process.execPath, [scopeCompanion,
     f.git('rev-parse', 'main'), f.previousHead, f.git('rev-parse', 'HEAD')],
   { cwd: f.work, env: f.env, input: '{', encoding: 'utf8' });
   assert.equal(result.status, 3, result.stderr);
@@ -646,7 +647,7 @@ test('native scope companion admits a paired fragment when launched below the re
   writeFileSync(join(f.work, path), 'Explain the change.\n');
   f.git('add', path);
   f.git('commit', '-m', 'Document the repair');
-  const result = spawnSync(process.execPath, [new URL('../bin/remediation-scope-check.mjs', import.meta.url).pathname,
+  const result = spawnSync(process.execPath, [scopeCompanion,
     f.git('rev-parse', 'main'), f.previousHead, f.git('rev-parse', 'HEAD')],
   { cwd: join(f.work, 'docs'), env: f.env, input: '[]', encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
@@ -768,7 +769,7 @@ test('observe-mode worker publication refuses protected CI files before a push r
     selectReadRoute: async () => ({ url: 'origin', run: job => job() }),
     selectPushRoute: () => assert.fail('Protected edits cannot select a push route'),
     readFindingPaths: () => assert.fail('Findings cannot admit protected paths'),
-    execFileImpl: (command, args, options) => {
+    execFileImpl: async (command, args, options) => {
       calls.push([command, ...args]);
       if (command === 'gh') return {
         stdout: JSON.stringify({ head: { ref: 'topic', repo: { full_name: f.publish.repo } }, base: { ref: 'main' } }),
@@ -799,7 +800,7 @@ for (const protectedEdit of [false, true]) {
       ...args, pushCommand: 'git',
       selectReadRoute: async () => route,
       selectPushRoute,
-      execFileImpl: (command, argv, options) => {
+      execFileImpl: async (command, argv, options) => {
         if (command === 'gh') {
           assert.deepEqual(argv, ['api', `repos/${f.publish.repo}/pulls/1`]);
           return { stdout: JSON.stringify({ head: { ref: 'topic', repo: { full_name: f.publish.repo } },

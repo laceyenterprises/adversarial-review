@@ -15,7 +15,7 @@ import { findingNamedPaths, formatScopeAdmissions, readRemediationJobFindingPath
 import { buildRemediationOutcomeCommentBody } from '../src/adapters/comms/github-pr-comments/pr-comments.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { matchesPublicationFailureAttempt, settlePublicationHandoff } from '../src/remediation-publication-refusal.mjs';
-import { preserveUnpushedCommit } from '../src/github-auth-recovery.mjs';
+import { preserveUnpushedCommit, retryGithubAuthPushOnce } from '../src/github-auth-recovery.mjs';
 import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 import { observePublicationRefusal } from '../src/remediation-publication-refusal.mjs';
 import { createFollowUpJob, claimNextFollowUpJob, markFollowUpJobSpawned, readRemediationReplyArtifact } from '../src/follow-up-jobs.mjs';
@@ -745,6 +745,59 @@ test('observe-mode worker publication refuses protected CI files before a push r
   assert.equal(calls.some(call => call.includes('push')), false);
   assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
 });
+
+for (const protectedEdit of [false, true]) {
+  test(`owner-routed auth recovery ${protectedEdit ? 'refuses a protected path' : 'publishes and reports out-of-diff paths'}`, async t => {
+    const f = fixture(t);
+    const namedPath = 'named.txt';
+    const outsidePath = protectedEdit ? 'scripts/fixture.sh' : 'outside.txt';
+    if (protectedEdit) mkdirSync(join(f.work, 'scripts'));
+    writeFileSync(join(f.work, namedPath), 'Reviewer-requested adjustment\n');
+    writeFileSync(join(f.work, outsidePath), 'Related adjustment\n');
+    f.git('add', namedPath, outsidePath);
+    f.git('commit', '-m', 'Repair fixture');
+    const candidate = f.git('rev-parse', 'HEAD');
+    t.mock.method(githubOwnerTokens, 'routedOwner', () => 'fixture');
+    t.mock.method(githubOwnerTokens, 'select', async () => 'ghs_fixture');
+    const route = { url: 'origin', run: job => job() };
+    const selectPushRoute = t.mock.fn(async () => route);
+    const publishRemediationImpl = t.mock.fn(args => publishRemediation({
+      ...args, pushCommand: 'git',
+      selectReadRoute: async () => route,
+      selectPushRoute,
+      execFileImpl: (command, argv, options) => {
+        if (command === 'gh') {
+          assert.deepEqual(argv, ['api', `repos/${f.publish.repo}/pulls/1`]);
+          return { stdout: JSON.stringify({ head: { ref: 'topic', repo: { full_name: f.publish.repo } },
+            base: { ref: 'main' } }) };
+        }
+        assert.equal(command, 'git');
+        return execAsync(command, argv, options);
+      },
+    }));
+    const result = await retryGithubAuthPushOnce({
+      workspaceDir: f.work, repo: f.publish.repo, prNumber: 1, branch: 'topic', baseBranch: 'main',
+      commitSha: candidate, expectedRemoteSha: f.previousHead, fallbackRemoteSha: f.previousHead,
+      scopeReviewBody: `## Non-blocking issues\n- Repair \`${namedPath}\`.\n`,
+      env: f.env, publishRemediationImpl,
+    });
+    assert.equal(publishRemediationImpl.mock.callCount(), 1);
+    const remoteHead = f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0];
+    if (protectedEdit) {
+      assert.equal(result.pushed, false);
+      assert.equal(result.reason, 'remediation-protected-paths');
+      assert.equal(selectPushRoute.mock.callCount(), 0);
+      assert.equal(remoteHead, f.previousHead);
+    } else {
+      assert.equal(result.pushed, true, result.reason);
+      assert.equal(remoteHead, candidate);
+      assert.equal(result.scopeObservation.headSha, candidate);
+      assert.deepEqual(result.scopeObservation.originalPaths, ['feature.txt']);
+      assert.deepEqual(result.scopeObservation.outsideDiff, [namedPath, outsidePath]);
+      assert.deepEqual(result.scopeObservation.admissions, [{ path: namedPath, source: 'review' }]);
+    }
+  });
+}
 
 test('observed paths stay outside scope across a subsequent round and rebase', async t => {
   const f = fixture(t);

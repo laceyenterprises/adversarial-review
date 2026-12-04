@@ -203,6 +203,7 @@ function changes(files, paths = null, aliases = new Map(), { collectHeadLines = 
     const removed = new Map();
     const emptyContext = new Set();
     const headLines = collectHeadLines ? new Map() : null;
+    const contextPositions = collectHeadLines ? new Map() : null;
     let additions = 0;
     let deletions = 0;
     let oldLine = null;
@@ -233,9 +234,10 @@ function changes(files, paths = null, aliases = new Map(), { collectHeadLines = 
           additions += 1;
           region.addedLines.push(line.slice(1));
           if (headLines) {
-            const text = normalizeMoveLine(line.slice(1));
+            const raw = line.slice(1);
+            const text = normalizeMoveLine(raw);
             const run = regions.length - 1;
-            headLines.set(newLine, text ? { text, run, slot: `${run}:${addedSlot++}` } : { text });
+            headLines.set(newLine, { raw, text, run, ...(text && { slot: `${run}:${addedSlot++}` }) });
             newLine += 1;
           }
         } else {
@@ -250,8 +252,9 @@ function changes(files, paths = null, aliases = new Map(), { collectHeadLines = 
       } else if (line.startsWith(' ')) {
         if (line === ' ') emptyContext.add(oldLine);
         if (headLines && newLine !== null) {
-          const text = normalizeMoveLine(line.slice(1));
-          if (!headLines.has(newLine)) headLines.set(newLine, { text });
+          const raw = line.slice(1);
+          if (!headLines.has(newLine)) headLines.set(newLine, { raw, text: normalizeMoveLine(raw) });
+          contextPositions.set(oldLine, newLine);
           newLine += 1;
         }
         oldLine += 1;
@@ -260,7 +263,7 @@ function changes(files, paths = null, aliases = new Map(), { collectHeadLines = 
     }
     if (additions !== file.additions || deletions !== file.deletions) throw new Error('truncated patch');
     result.set(path, { filename: file.filename, sha: file.sha, status: file.status,
-      renamed: file.status === 'renamed', regions, removed, emptyContext, headLines });
+      renamed: file.status === 'renamed', regions, removed, emptyContext, headLines, contextPositions });
   }
   return result;
 }
@@ -1006,6 +1009,46 @@ function uniqueMoveDestination(runs, lines, used, reanchored) {
   return match;
 }
 
+// A replacement just before an insertion can make Myers align the insertion's
+// tail with the preceding base context. Recover that exact insertion only
+// when it still ends immediately before its original following base line.
+function insertionAlignedWithContext(region, primary, primaryPatch, finalPatch, used) {
+  const anchor = region.start;
+  const after = finalPatch.contextPositions.get(anchor);
+  const following = finalPatch.headLines.get(after)?.raw;
+  if (!following?.trim() || following !== primaryPatch.headLines.get(primaryPatch.contextPositions.get(anchor))?.raw) {
+    return undefined;
+  }
+  const lines = region.addedLines;
+  const start = after - lines.length;
+  const matchesAt = position => lines.every((raw, index) => finalPatch.headLines.get(position + index)?.raw === raw);
+  if (!matchesAt(start)) return undefined;
+  const run = finalPatch.headLines.get(start).run;
+  const replacement = finalPatch.regions[run];
+  if (!replacement || replacement.start === replacement.end || replacement.end >= anchor) return undefined;
+  const suffixLength = anchor - replacement.end;
+  const prefixLength = lines.length - suffixLength;
+  if (prefixLength <= 0 || !lines.slice(prefixLength).some(line => line.trim())) return undefined;
+  for (let index = 0; index < suffixLength; index++) {
+    const baseLine = replacement.end + index;
+    const position = start + prefixLength + index;
+    if (finalPatch.contextPositions.get(baseLine) !== position
+      || primaryPatch.headLines.get(primaryPatch.contextPositions.get(baseLine))?.raw !== lines[prefixLength + index]) {
+      return undefined;
+    }
+  }
+  const prefix = lines.slice(0, prefixLength).map((_, index) => finalPatch.headLines.get(start + index));
+  if (!prefix.some(line => line.slot !== undefined) || prefix.some(line => line.run !== run)) return undefined;
+
+  // Ambiguous evidence cannot become a move just because a second copy has
+  // more added lines. Use each added slot once, as with ordinary move proof.
+  if (prefix.some(line => used.has(line))
+    || primary.regions.some(other => other !== region && regionUnits(other).some(unit =>
+      unitCovered(unit, { start: replacement.start, end: anchor })))
+    || [...finalPatch.headLines.keys()].some(position => position !== start && matchesAt(position))) return null;
+  return prefix;
+}
+
 // A move must add a new copy to a production path in the final diff. An
 // existing copy, context line, or copy already introduced by the author is
 // insufficient. Consume each destination span at most once per evaluation.
@@ -1100,6 +1143,7 @@ function sameFileMoveCoverage(evidence, primary, final, crossFileMoves, usedDest
     const destinationRuns = patchMoveRuns(patch.headLines);
     const destination = destinationRuns.flat();
     const used = new Set(destination.filter(line => usedDestinations.get(path)?.has(line.slot)));
+    let primaryPatch;
 
     // Reserve surviving copies at their original regions before looking for
     // moved ones. An in-place edit can keep only some of its original lines.
@@ -1129,7 +1173,15 @@ function sameFileMoveCoverage(evidence, primary, final, crossFileMoves, usedDest
             && isDeepStrictEqual(normalizedMoveLines(other.addedLines), lines)) reanchored.add(index);
         }
       }
-      const match = uniqueMoveDestination(destinationRuns, lines, used, reanchored);
+      let aligned;
+      if (evidence.completeFileLists === true && change.status === 'modified' && actual.status === 'modified'
+        && region.start === region.end && !region.removedLines.length) {
+        primaryPatch ??= changes(evidence.primaryFiles.filter(entry => entry.filename === path),
+          null, new Map(), { collectHeadLines: true }).get(path);
+        if (primaryPatch) aligned = insertionAlignedWithContext(region, change, primaryPatch, patch, used);
+      }
+      if (aligned === null) continue;
+      const match = aligned || uniqueMoveDestination(destinationRuns, lines, used, reanchored);
       if (!match) continue;
       match.forEach(line => used.add(line));
       if (!coverage.has(path)) coverage.set(path, new Set());

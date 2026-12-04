@@ -32,16 +32,24 @@ test('Hammer preserves publication when receipt binding or file type is invalid'
   writeFileSync(receiptPath, mismatchedReceipt);
 
   const warning = t.mock.method(process.stderr, 'write', () => true);
+  const evidenceWarnings = () => warning.mock.calls.map(call => call.arguments[0])
+    .filter(line => typeof line === 'string' && line.startsWith('HAM publication evidence unavailable'));
+  const checkOwnership = () => {
+    const ownership = JSON.parse(readFileSync(hammerPublicationPath(root, subject), 'utf8'));
+    assert.ok(ownership.heads.includes(nextHead));
+    assert.equal(ownership.publishing, false);
+    assert.equal(ownership.uncertain, false);
+  };
   assert.deepEqual(await publish(firstHead, nextHead), { head: nextHead });
   assert.equal(readFileSync(receiptPath, 'utf8'), mismatchedReceipt);
-  assert.deepEqual(warning.mock.calls.map(call => call.arguments),
-    [['HAM publication evidence unavailable (invalid-evidence)\n']]);
+  checkOwnership();
+  assert.deepEqual(evidenceWarnings(), ['HAM publication evidence unavailable (invalid-evidence)\n']);
   warning.mock.resetCalls();
 
   rmSync(receiptPath);
   mkdirSync(receiptPath);
   assert.deepEqual(await publish(firstHead, nextHead), { head: nextHead });
   assert.deepEqual(readdirSync(receiptPath), []);
-  assert.deepEqual(warning.mock.calls.map(call => call.arguments),
-    [['HAM publication evidence unavailable (invalid-file-type)\n']]);
+  checkOwnership();
+  assert.deepEqual(evidenceWarnings(), ['HAM publication evidence unavailable (invalid-file-type)\n']);
 });

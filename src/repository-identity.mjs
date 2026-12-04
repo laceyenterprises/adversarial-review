@@ -235,15 +235,6 @@ function observeIdentity({ db, rootDir, repository, additionalStateDir, logger =
     db.exec('SAVEPOINT repository_rename_preflight');
     try { rekeyRepositoryDatabase(db, { oldName, newName }); }
     finally { db.exec('ROLLBACK TO repository_rename_preflight; RELEASE repository_rename_preflight'); }
-    const databases = ['data/ham-primary-change-refusals.db'].filter(path => existsSync(join(rootDir, path)));
-    for (const path of databases) {
-      const store = new Database(join(rootDir, path), { fileMustExist: true });
-      try {
-        store.exec('SAVEPOINT repository_rename_preflight');
-        try { rekeyRepositoryDatabase(store, { oldName, newName }); }
-        finally { store.exec('ROLLBACK TO repository_rename_preflight; RELEASE repository_rename_preflight'); }
-      } finally { store.close(); }
-    }
     const subjects = db.prepare('SELECT *, reviewer_head_sha AS headSha FROM reviewed_prs WHERE repo=?').all(oldName);
     const deliveryRows = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='comment_deliveries'").get()
       ? db.prepare("SELECT * FROM comment_deliveries WHERE domain_id='code-pr' AND subject_external_id LIKE ?").all(`${oldName}#%`) : [];
@@ -259,7 +250,7 @@ function observeIdentity({ db, rootDir, repository, additionalStateDir, logger =
       operationId: repositoryStateDigest(JSON.stringify([identity.id, oldName, newName, at])),
       repositoryId: identity.id, oldName, newName, nodeId: identity.nodeId, at,
       files: planRepositoryStateFiles(rootDir, { oldName, newName, subjects, additionalStateDir }),
-      databases,
+      databases: [],
     };
     writeFileAtomic(repositoryRenamePendingPath(rootDir), JSON.stringify(journal), { mode: 0o600, overwrite: false });
     const audit = finishRename({ db, rootDir, journal, logger, afterFile, afterDatabase });

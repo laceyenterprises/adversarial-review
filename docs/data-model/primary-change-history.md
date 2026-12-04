@@ -1,10 +1,11 @@
 # Data Model - Primary Change History (PCCSLOW-01)
 
+This store is retired. Existing records are historical audit data. The current workflow uses the exact-head review intent and ordinary closer retry. See the [change note](../changes/PRIMARYCHANGE-SIMPLIFY-01.md).
+
+
 **Owner:** AMA canonical daemon data owner
 **Store:** `<runtime rootDir>/data/primary-change-history/`
-**Source of truth:** `src/ama/primary-change-store.mjs`
-**Runtime surfaces:** `src/ama/primary-change.mjs`, `src/ama/history-reader.mjs`,
-`bin/primary-change-context.mjs`, `src/watcher.mjs`
+**Runtime surface:** retired. The record shapes below describe historical data.
 
 ## Identity and record shape
 
@@ -112,7 +113,7 @@ Each completed history read is an atomic JSON record named
 | 6 | Trusted dispatcher launch head (`launchHead`), or `null` |
 | 7 | History proof cache identity version: `reversalproof-v10` |
 
-LAC-2202 advances the identity from v8 to v9 to recompute histories collected
+Support for consecutive Git conflict footers advanced the identity from v8 to v9 to recompute histories collected
 before support for consecutive Git conflict footers. Older completed records
 could select a later hammer parent when the first hammer's trailers were hidden.
 Unknown and unreadable histories remain uncached. Existing immutable Git reads
@@ -151,7 +152,7 @@ that the protected base is an ancestor of `comparisonMergeBase`, the author
 head is an ancestor of the final head, and the projected final comparison
 resolves exactly to `mergeBase`. Cache reuse and publication compare
 `comparisonMergeBase` (or `mergeBase` when absent) to key position 4.
-Unknown and unreadable projections remain uncached. LAC-2286 advances the
+Unknown and unreadable projections remain uncached. The scoped patch projection advanced the
 completed-record version to v10 for the optional `finalPatchesScoped` field.
 When this field is true, `finalFiles` still contains every changed path,
 including its status, blob SHA and exact-blob rename links. Patches and line

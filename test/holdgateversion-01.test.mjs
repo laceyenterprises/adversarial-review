@@ -15,7 +15,7 @@ const now = '2026-01-01T00:00:00.000Z';
 const later = '2026-01-01T00:01:00.000Z';
 const revisionA = 'git:' + 'b'.repeat(40), revisionB = 'git:' + 'c'.repeat(40);
 
-function fixture(t, reason = 'primary-change-reverted', revision = revisionA) {
+function fixture(t, reason = 'blocking-findings-present', revision = revisionA) {
   const rootDir = mkdtempSync(join(tmpdir(), 'gate-revision-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const events = [];
@@ -27,7 +27,6 @@ function fixture(t, reason = 'primary-change-reverted', revision = revisionA) {
   const args = { ...identity, rootDir, hqRoot: rootDir, now, reviewServiceRevision: revisionA,
     prMetadata: { headSha: head, baseSha: 'd'.repeat(40), isOpen: true, mergeableState: 'MERGEABLE',
       statusCheckRollup: [{ name: 'synthetic-unit', conclusion: 'SUCCESS' }] },
-    fetchPrimaryChangeImpl: async () => { throw new Error('synthetic evidence unavailable'); },
     logger: { log: text => events.push(JSON.parse(text)), warn() {}, error() {} } };
   const path = join(rootDir, 'data/follow-up-jobs/hammer-stop-hold/example-widget-pr-1.json');
   const entry = () => JSON.parse(readFileSync(path)).heads[head];
@@ -178,7 +177,7 @@ test('HOLDGATEVERSION-01: legacy sweep upgrade respects a fresh claim lock', asy
 test('HOLDGATEVERSION-01: transient and mixed stops retain their original backoff across deploys', async t => {
   for (const reason of ['ci-not-green', 'unclassified-merge-failure']) {
     const f = fixture(t, reason);
-    f.record(now, { reasons: ['primary-change-reverted', reason] });
+    f.record(now, { reasons: ['blocking-findings-present', reason] });
     await evaluateHammerStopHold(f.args);
     assert.equal((await evaluateHammerStopHold({ ...f.args, now: later, reviewServiceRevision: revisionB })).action, 'hold');
     assert.equal(f.entry().gateRevision, undefined);

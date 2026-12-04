@@ -86,14 +86,14 @@ async function decideRound(options) {
     checksConclusion: 'SUCCESS', mergeability: 'MERGEABLE' }) };
 }
 
-test('a settled comment-only handoff followed by three hammer pushes is eligible', async t => {
+test('a settled comment-only handoff followed by three hammer pushes still needs review', async t => {
   const { path, options } = remediationFixture(t);
   const { headProof, eligibility } = await decideRound(options);
   assert.equal(headProof.proven, true);
   assert.equal(headProof.anchorHead, R);
   assert.deepEqual(headProof.closerCommits, [W, C2, C1, M]);
-  assert.equal(eligibility.decision, 'eligible');
-  assert.equal(eligibility.carryForward, true);
+  assert.equal(eligibility.decision, 'rereview-exact-head');
+  assert.equal(eligibility.carryForward, false);
   rmSync(path);
   const missing = await decideRound(options);
   assert.equal(missing.headProof.reason, 'hammer-app-attestation-missing');
@@ -194,7 +194,7 @@ test('HAMROUNDEDGE-01 completed rounds cannot authorize a round-only or builder-
   }
 });
 
-test('CEILINGOWNER-01: an unproven builder head recommends rereview while capped admission assigns the final hammer', async t => {
+test('CEILINGOWNER-01: an unproven builder head recommends rereview and capped admission assigns exact-head review', async t => {
   const { options } = remediationFixture(t);
   const { eligibility } = await decideRound({ ...options, currentHead: M, comments: [] });
   assert.equal(eligibility.decision, 'rereview-exact-head');
@@ -207,13 +207,13 @@ test('CEILINGOWNER-01: an unproven builder head recommends rereview while capped
     checks: 'SUCCESS', roundsLeft: false, lease: null,
   }, candidate: { headSha: M, prState: 'OPEN', mergeable: 'MERGEABLE' },
   autonomousMergeExecutionEnabled: true, observedAt: '2026-01-01T00:00:00Z' });
-  assert.equal(shared.decision.action, 'hammer');
-  assert.equal(shared.decision.reason, 'review-ceiling');
+  assert.equal(shared.decision.action, 'review');
+  assert.equal(shared.decision.reason, 'exact-head-review');
 });
 
 test('HAMROUNDEDGE-01 mixed edges retain the chain-length limit and eligibility gates', async t => {
   const { options } = remediationFixture(t);
-  assert.equal((await decideRound({ ...options, maxCommits: 4 })).eligibility.decision, 'eligible');
+  assert.equal((await decideRound({ ...options, maxCommits: 4 })).eligibility.decision, 'rereview-exact-head');
   assert.equal((await decideRound({ ...options, maxCommits: 3 })).headProof.reason, 'closer-chain-too-long');
   const { headProof } = await decideRound(options);
   for (const [overrides, decision] of [
@@ -234,15 +234,15 @@ async function decide(graph, { currentHead, anchorHeads = [], checksConclusion =
   return { headProof, eligibility: closerAuthoredStaleEligible({ headProof, ...review, checksConclusion, mergeability }) };
 }
 
-test('postmortem 1: closer-only commits after a clean reviewed head with green exact-head CI are eligible', async () => {
+test('postmortem 1: closer-only commits after a clean reviewed head with green exact-head CI still need review', async () => {
   const graph = { [C1]: { parent: R, closer: true }, [C2]: { parent: C1, closer: true } };
   const { headProof, eligibility } = await decide(graph, { currentHead: C2 });
   assert.equal(headProof.proven, true);
   assert.equal(headProof.anchorHead, R);
   assert.deepEqual(headProof.closerCommits, [C2, C1]);
-  assert.equal(eligibility.decision, CLOSER_AUTHORED_STALE_DECISIONS.ELIGIBLE);
-  assert.equal(eligibility.eligible, true);
-  assert.equal(eligibility.carryForward, true);
+  assert.equal(eligibility.decision, CLOSER_AUTHORED_STALE_DECISIONS.REREVIEW);
+  assert.equal(eligibility.eligible, false);
+  assert.equal(eligibility.carryForward, false);
   assert.equal(eligibility.currentHead, C2);
   assert.equal(eligibility.reviewedHead, R);
 });
@@ -269,8 +269,7 @@ test('postmortem 3: red exact-head CI is not eligible', async () => {
     assert.equal(eligibility.transient, false);
     assert.equal(eligibility.decision, CLOSER_AUTHORED_STALE_DECISIONS.NOT_ELIGIBLE);
     assert.deepEqual(eligibility.reasons, [checksConclusion ? 'ci-not-green' : 'ci-unknown']);
-    // The clean reviewed verdict is still carried; CI only decides when to act.
-    assert.equal(eligibility.carryForward, true);
+    assert.equal(eligibility.carryForward, false);
   }
 });
 
@@ -309,7 +308,7 @@ test('confirmed conflicts are dispatch repair work and confer no merge eligibili
     assert.equal(eligibility.transient, false);
     assert.equal(eligibility.decision, CLOSER_AUTHORED_STALE_DECISIONS.CONFLICT_REPAIR);
     assert.deepEqual(eligibility.reasons, ['conflict-rebase']);
-    assert.equal(eligibility.carryForward, true);
+    assert.equal(eligibility.carryForward, false);
   }
   const unexpected = await decide(graph, { currentHead: C1, mergeability: 'UNEXPECTED' });
   assert.deepEqual(unexpected.eligibility.reasons, ['pr-not-mergeable']);
@@ -332,7 +331,7 @@ test('blocking, unknown-blocking and unsettled verdicts are not carried forward'
 test('HAMCLOSE-01 App bindings support rebases/merges; broken and over-long bindings request review', async () => {
   const merge = await decide({ [M]: { parent: R, closer: true, parentCount: 2 } }, { currentHead: M });
   assert.equal(merge.headProof.proven, true);
-  assert.equal(merge.eligibility.decision, CLOSER_AUTHORED_STALE_DECISIONS.ELIGIBLE);
+  assert.equal(merge.eligibility.decision, CLOSER_AUTHORED_STALE_DECISIONS.REREVIEW);
   const broken = await decide({ [C1]: { parent: null, closer: true } }, { currentHead: C1 });
   assert.equal(broken.headProof.reason, 'hammer-app-attestation-missing');
   const chain = {};
@@ -359,27 +358,16 @@ test('a head that is not stale is not-applicable, and probe errors propagate', a
   assert.equal(closerAuthoredStaleEligible({}).decision, CLOSER_AUTHORED_STALE_DECISIONS.REREVIEW);
 });
 
-test('carried-forward verdict is audited once per closer head', async (t) => {
+test('a stale verdict does not write a carry-forward audit', async (t) => {
   const rootDir = mkdtempSync(join(tmpdir(), 'closer-authored-stale-audit-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const { eligibility } = await decide({ [C1]: { parent: R, closer: true } }, { currentHead: C1 });
   const logger = { log() {}, warn() {} };
   const args = { repo: 'acme/repo', prNumber: 12, eligibility, verdict: 'comment-only',
     blockingFindingCount: 0, nonBlockingFindingCount: 2, observedAt: '2026-10-05T00:00:00Z', logger };
-  const first = writeCloserAuthoredStaleAudit(rootDir, args);
-  assert.equal(first.written, true);
   const path = closerAuthoredStaleAuditPath(rootDir, { repo: 'acme/repo', prNumber: 12, headSha: C1 });
-  const audit = JSON.parse(readFileSync(path, 'utf8'));
-  assert.equal(audit.event, 'closer_authored_stale_verdict_carried_forward');
-  assert.equal(audit.headSha, C1);
-  assert.equal(audit.reviewedHead, R);
-  assert.deepEqual(audit.closerCommits, [C1]);
-  assert.equal(audit.carriedVerdict, 'comment-only');
-  assert.equal(audit.nonBlockingFindingCount, 2);
-  assert.deepEqual(writeCloserAuthoredStaleAudit(rootDir, args), { written: false, reason: 'already-audited', path });
-  const notEligible = writeCloserAuthoredStaleAudit(rootDir, { ...args, eligibility: { ...eligibility, eligible: false } });
-  assert.equal(notEligible.written, false);
-  assert.equal(existsSync(path), true);
+  assert.equal(writeCloserAuthoredStaleAudit(rootDir, args).written, false);
+  assert.equal(existsSync(path), false);
 });
 
 const IDENTITY = { repo: 'acme/repo', prNumber: 12 };

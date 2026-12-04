@@ -25,7 +25,7 @@ async function observeClosureWaitWithinRepositoryCycle({ rootDir, repo, prNumber
   now = Date.now(), env = process.env, pageImpl = page, immediate = false, waitClass = null, startedAt = null, progress = false,
   launchWait = null, launchAlive = false, anchorOnly = false, repeatAfterMs = null, refreshOnReasonChange = false,
   onAlertFailure = null }) {
-  const reasonClass = waitClass || (immediate ? 'primary-change' : 'bounded-wait');
+  const reasonClass = waitClass || 'bounded-wait';
   const requested = Number(env.AMA_CLOSURE_WAIT_BOUND_MS);
   const baseMs = Number.isFinite(requested) && requested > 0 ? requested : CLOSURE_WAIT_BOUND_MS;
   const boundMs = loadAwareTimeoutMs(baseMs, { maxMs: Infinity });

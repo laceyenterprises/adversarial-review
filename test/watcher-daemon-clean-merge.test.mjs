@@ -5,7 +5,6 @@ import './helpers/load-aware-timeout-fixture.mjs';
 import { createNoProgressLaneGate, handlePostedReviewRow } from '../src/posted-review-row.mjs';
 import { proveCloserAuthoredStaleHead } from '../src/closer-authored-stale.mjs';
 import { updateAmaCloserDispatchRecord, readAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { inspectCiBootstrap } from '../src/ci-recovery.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -389,7 +388,7 @@ test('eligible daemon merge during recovery bypasses full closer capacity', asyn
   }
 });
 
-test('AMA closure passes watcher-recorded trailer-only head evidence to eligibility', async () => {
+test('a trailer-only hammer head still goes to independent review', async () => {
   const rootDir = tempRoot();
   try {
     const reviewedHead = 'reviewed-trailer-head';
@@ -447,10 +446,10 @@ test('AMA closure passes watcher-recorded trailer-only head evidence to eligibil
       },
     });
 
-    assert.equal(result.reason, 'not-eligible');
-    assert.equal(result.nextAction.action, 'hammer');
+    assert.equal(result.reason, 'handed-to-review');
+    assert.equal(result.nextAction.action, 'review');
     assert.equal(result.nextAction.head, currentHead);
-    assert.ok(seenOptions, 'ownership permits resuming Hammer, subject to eligibility');
+    assert.equal(seenOptions, null);
     assert.equal(result.closerAuthoredStale.carryForward, false, 'ownership does not certify the stale verdict');
   } finally { rmSync(rootDir, { recursive: true, force: true }); }
 });
@@ -924,7 +923,7 @@ test('watcher passes strict_mode false into daemon merge attempt', async () => {
   }
 });
 
-test('watcher passes live HAM target separately from stable reviewed-head dispatch key', async () => {
+test('watcher routes an exhausted hammer publication to review at the live head', async () => {
   const rootDir = tempRoot();
   try {
     const reviewedHead = 'reviewed-head-before-ham';
@@ -989,13 +988,11 @@ test('watcher passes live HAM target separately from stable reviewed-head dispat
       },
     });
 
-    assert.equal(result.dispatched, true);
-    assert.equal(seenDispatchContext.reviewedSha, reviewedHead);
-    assert.equal(seenDispatchContext.targetRemediationSha, liveHead);
-    assert.equal(seenDispatchContext.dispatchRecordHeadSha, liveHead);
-    assert.equal(seenDispatchContext.dispatchReason, 'exhausted-final-hammer');
-    assert.equal(seenDispatchContext.allowStaleReviewHeadHammerResume, true);
-    assert.ok(seenOptions, 'closer options are still passed');
+    assert.equal(result.dispatched, false);
+    assert.equal(result.nextAction.action, 'review');
+    assert.equal(result.nextAction.head, liveHead);
+    assert.equal(seenDispatchContext, null);
+    assert.equal(seenOptions, null);
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
   }
@@ -2488,6 +2485,7 @@ test("resolveDaemonWorkerIdentityForPr still fails closed when no pr_opened row 
 
 function realRollupHelpers({ rootDir, prNumber = 700, head = 'clean-head' }) {
   return {
+    fetchCiCostImpl: async ({ headSha }) => ({ headSha, ok: true }),
     rootDir,
     cfg: {
       mergeMethod: 'squash',
@@ -2903,6 +2901,7 @@ test('Deliverable 2: daemon fail-closed on a REMEDIABLE gate (gate-not-eligible/
 
 function unattributedDaemonArgs({ rootDir, prNumber = 900, head = 'operator-pr-head', attestedFrom = null, checks = [{ name: 'ci', conclusion: 'SUCCESS' }] }) {
   return {
+    fetchCiCostImpl: async ({ headSha }) => ({ headSha, ok: true }),
     rootDir,
     cfg: { mergeMethod: 'squash', autonomousMergeExecutionEnabled: true, strictMode: true },
     repoPath: 'acme/repo',
@@ -3095,7 +3094,7 @@ test('Deliverable 1: operator-approved at the current head substitutes for worke
   }
 });
 
-test('outside strict mode current-head operator approval can override findings on an older review', async () => {
+test('outside strict mode operator approval still needs a current-head review', async () => {
   const rootDir = tempRoot();
   try {
     const head = 'remediated-head';
@@ -3125,9 +3124,10 @@ test('outside strict mode current-head operator approval can override findings o
         return { disposition: DAEMON_MERGE_DISPOSITION.MERGED, merged: true };
       },
     });
-    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
-    assert.equal(mergeArgs.validatedHead, head);
-    assert.equal(mergeArgs.verdict, 'request-changes');
+    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
+    assert.equal(result.reason, 'stale-review-head');
+    assert.equal(result.exactHeadReview, true);
+    assert.equal(mergeArgs, null);
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
   }
@@ -3185,13 +3185,13 @@ test('operator override on an attributed worker records approval instead of work
   }
 });
 
-test('clean older-head review records approval as the head authority', async () => {
+test('an operator-approved head with an older clean review still needs review', async () => {
   const rootDir = tempRoot();
   try {
     const head = 'approved-new-head';
     const event = operatorApprovedEventAt(head);
     const args = realRollupHelpers({ rootDir, prNumber: 919, head });
-    let mergeArgs;
+    let mergeArgs = null;
     const result = await runDaemonCleanMergeAttempt({
       ...args,
       cfg: { ...args.cfg, operatorLogins: ['merge-operator'] },
@@ -3214,11 +3214,10 @@ test('clean older-head review records approval as the head authority', async () 
         return { disposition: DAEMON_MERGE_DISPOSITION.MERGED, merged: true };
       },
     });
-    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
-    assert.equal(mergeArgs.validatedHead, head);
-    assert.equal(mergeArgs.auditMetadata.closureAuthority, 'daemon-operator-approved-override');
-    assert.equal(mergeArgs.auditMetadata.mergeAccountability, 'operator-approval');
-    assert.equal(mergeArgs.auditMetadata.operatorApproval.eventId, event.id);
+    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
+    assert.equal(result.reason, 'stale-review-head');
+    assert.equal(result.exactHeadReview, true);
+    assert.equal(mergeArgs, null);
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
   }
@@ -3384,271 +3383,26 @@ test('approval removed in the lease returns the same protective hold to orchestr
   }
 });
 
-test('SEV1: clean stale-head closer commit with unknown worker identity merges under merge-agent accountability without operator-approved', async () => {
+test('a clean review at the previous head cannot authorize daemon merge of a hammer publication', async t => {
   const rootDir = tempRoot();
-  try {
-    let mergeAttempted = false;
-    let seen = null;
-    let suppressionHead = null;
-    const logs = [];
-    const result = await runDaemonCleanMergeAttempt({
-      ...unattributedDaemonArgs({ rootDir, prNumber: 910, head: 'closer-clean-head-910', attestedFrom: 'reviewed-clean-head-910' }),
-      gateSnapshot: {
-        reviewedHeadSha: 'reviewed-clean-head-910',
-        settledReview: { verdict: 'comment-only' },
-      },
-      reviewState: {
-        headSha: 'reviewed-clean-head-910',
-        blockingFindingCount: 0, blockingFindingState: 'known',
-        nonBlockingFindingCount: 0, nonBlockingFindingState: 'known',
-        riskClass: 'low',
-      },
-      currentPrHeadSha: 'closer-clean-head-910',
-      logger: { warn() {}, log: (m) => logs.push(String(m)) },
-      resolveHeadCloserCommitSuppressionImpl: async ({ headSha }) => {
-        suppressionHead = headSha;
-        return {
-          suppressed: true,
-          reason: 'closer-commit-identity',
-          matched: 'the-hammer-lacey[bot]',
-        };
-      },
-      attemptDaemonCleanMergeImpl: async (args) => {
-        mergeAttempted = true;
-        seen = args;
-        return { disposition: DAEMON_MERGE_DISPOSITION.MERGED, merged: true, attempts: 1 };
-      },
-    });
-
-    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
-    assert.equal(mergeAttempted, true, 'this is the prior stash-and-fail point: old code parked before merge');
-    assert.equal(suppressionHead, 'closer-clean-head-910');
-    assert.equal(seen.validatedHead, 'closer-clean-head-910');
-    assert.equal(seen.verdict, 'settled-success');
-    assert.equal(seen.auditMetadata.closureAuthority, 'daemon-autonomous-closer-commit-clean');
-    assert.equal(seen.auditMetadata.mergeAccountability, 'autonomous-closer-commit');
-    assert.equal(seen.auditMetadata.operatorApproval, undefined);
-    assert.equal(seen.auditMetadata.autonomousCloserCommitClean.reviewedHeadSha, 'reviewed-clean-head-910');
-    assert.equal(seen.auditMetadata.autonomousCloserCommitClean.currentHeadSha, 'closer-clean-head-910');
-    const evt = logs.map((l) => { try { return JSON.parse(l); } catch { return null; } })
-      .find((d) => d?.event === 'ama.daemon_clean_merge.autonomous_closer_commit_accountability_substituted');
-    assert.ok(evt, 'a queryable autonomous closer-commit audit event is emitted');
-    assert.equal(evt.actor, 'merge-agent');
-    assert.equal(evt.reviewedHeadSha, 'reviewed-clean-head-910');
-  } finally {
-    rmSync(rootDir, { recursive: true, force: true });
-  }
-});
-
-test('SEV1 regression: operator-approved does not prevent trusted closer commit head from merging', async () => {
-  const rootDir = tempRoot();
-  try {
-    let seen = null;
-    let suppressionHead = null;
-    const logs = [];
-    const result = await runDaemonCleanMergeAttempt({
-      ...unattributedDaemonArgs({ rootDir, prNumber: 912, head: 'closer-clean-head-912', attestedFrom: 'reviewed-clean-head-912' }),
-      gateSnapshot: {
-        reviewedHeadSha: 'reviewed-clean-head-912',
-        settledReview: { verdict: 'comment-only' },
-      },
-      reviewState: {
-        headSha: 'reviewed-clean-head-912',
-        blockingFindingCount: 0, blockingFindingState: 'known',
-        nonBlockingFindingCount: 0, nonBlockingFindingState: 'known',
-        riskClass: 'low',
-      },
-      currentPrHeadSha: 'closer-clean-head-912',
-      operatorApprovalEvent: operatorApprovedEventAt('closer-clean-head-912'),
-      logger: { warn() {}, log: (m) => logs.push(String(m)) },
-      resolveHeadCloserCommitSuppressionImpl: async ({ headSha }) => {
-        suppressionHead = headSha;
-        return {
-          suppressed: true,
-          reason: 'closer-commit-identity',
-          matched: 'the-hammer-lacey[bot]',
-        };
-      },
-      attemptDaemonCleanMergeImpl: async (args) => {
-        seen = args;
-        return { disposition: DAEMON_MERGE_DISPOSITION.MERGED, merged: true, attempts: 1 };
-      },
-    });
-
-    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
-    assert.equal(suppressionHead, 'closer-clean-head-912');
-    assert.equal(seen.validatedHead, 'closer-clean-head-912');
-    assert.equal(seen.auditMetadata.closureAuthority, 'daemon-autonomous-closer-commit-clean');
-    assert.equal(seen.auditMetadata.mergeAccountability, 'autonomous-closer-commit');
-    assert.equal(seen.auditMetadata.operatorApproval, undefined);
-    assert.equal(seen.auditMetadata.autonomousCloserCommitClean.reviewedHeadSha, 'reviewed-clean-head-912');
-    assert.equal(seen.auditMetadata.autonomousCloserCommitClean.currentHeadSha, 'closer-clean-head-912');
-    const evt = logs.map((l) => { try { return JSON.parse(l); } catch { return null; } })
-      .find((d) => d?.event === 'ama.daemon_clean_merge.autonomous_closer_commit_accountability_substituted');
-    assert.ok(evt, 'operator approval must not hide autonomous closer-commit accountability');
-    assert.equal(evt.actor, 'merge-agent');
-    assert.equal(evt.headSha, 'closer-clean-head-912');
-  } finally {
-    rmSync(rootDir, { recursive: true, force: true });
-  }
-});
-
-test('SEV1 regression: autonomous closer clean head wins when non-blocking head certification also holds', async () => {
-  const rootDir = tempRoot();
-  try {
-    let seen = null;
-    let proofCalls = 0;
-    const result = await runDaemonCleanMergeAttempt({
-      ...unattributedDaemonArgs({ rootDir, prNumber: 914, head: 'closer-clean-head-914', attestedFrom: 'reviewed-nonblocking-head-914' }),
-      gateSnapshot: {
-        reviewedHeadSha: 'reviewed-nonblocking-head-914',
-        settledReview: { verdict: 'comment-only' },
-      },
-      reviewState: {
-        headSha: 'reviewed-nonblocking-head-914',
-        blockingFindingCount: 0, blockingFindingState: 'known',
-        nonBlockingFindingCount: 1, nonBlockingFindingState: 'known',
-        riskClass: 'low',
-      },
-      currentPrHeadSha: 'closer-clean-head-914',
-      fetchRollupImpl: async () => ({
-        state: 'OPEN',
-        headRefOid: 'closer-clean-head-914',
-        comments: [{ author: 'the-hammer-lacey[bot]',
-          body: 'HAM-Base-Head: reviewed-nonblocking-head-914\nHAM-Validated-Head: closer-clean-head-914' }],
-        checks: [],
-        mergeable: 'MERGEABLE',
-        mergeStateStatus: 'CLEAN',
-        headRefName: 'claude-code/infra-fix',
-      }),
-      resolveHeadCloserCommitSuppressionImpl: async ({ headSha }) => {
-        proofCalls += 1;
-        return {
-          suppressed: true,
-          reason: 'closer-commit-identity',
-          matched: 'the-hammer-lacey[bot]',
-          headSha,
-        };
-      },
-      attemptDaemonCleanMergeImpl: async (args) => {
-        seen = args;
-        return { disposition: DAEMON_MERGE_DISPOSITION.MERGED, merged: true, attempts: 1 };
-      },
-    });
-
-    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
-    assert.equal(proofCalls, 2, 'proves both the non-blocking head certification and the live closer commit head');
-    assert.equal(seen.validatedHead, 'closer-clean-head-914');
-    assert.equal(seen.auditMetadata.closureAuthority, 'daemon-autonomous-closer-commit-clean');
-    assert.equal(seen.auditMetadata.mergeAccountability, 'autonomous-closer-commit');
-    assert.equal(seen.auditMetadata.operatorApproval, undefined);
-    assert.equal(seen.auditMetadata.autonomousCloserCommitClean.reviewedHeadSha, 'reviewed-nonblocking-head-914');
-    assert.equal(seen.auditMetadata.autonomousCloserCommitClean.currentHeadSha, 'closer-clean-head-914');
-  } finally {
-    rmSync(rootDir, { recursive: true, force: true });
-  }
-});
-
-test('SEV1 SAFETY: clean stale head that is NOT a terminal closer commit still parks on unresolved identity', async () => {
-  const rootDir = tempRoot();
-  try {
-    let mergeAttempted = false;
-    const result = await runDaemonCleanMergeAttempt({
-      ...unattributedDaemonArgs({ rootDir, prNumber: 911, head: 'external-clean-head-911' }),
-      gateSnapshot: {
-        reviewedHeadSha: 'reviewed-clean-head-911',
-        settledReview: { verdict: 'comment-only' },
-      },
-      reviewState: {
-        headSha: 'reviewed-clean-head-911',
-        blockingFindingCount: 0, blockingFindingState: 'known',
-        nonBlockingFindingCount: 0, nonBlockingFindingState: 'known',
-        riskClass: 'low',
-      },
-      currentPrHeadSha: 'external-clean-head-911',
-      resolveHeadCloserCommitSuppressionImpl: async () => ({ suppressed: false }),
-      attemptDaemonCleanMergeImpl: async () => {
-        mergeAttempted = true;
-        return { disposition: DAEMON_MERGE_DISPOSITION.MERGED };
-      },
-    });
-
-    assert.equal(mergeAttempted, false);
-    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
-    assert.equal(result.reason, 'stale-head');
-  } finally {
-    rmSync(rootDir, { recursive: true, force: true });
-  }
-});
-
-test('SEV1 SAFETY: unresolved blocking finding never auto-closes via autonomous closer-commit accountability', async () => {
-  const rootDir = tempRoot();
-  try {
-    let mergeAttempted = false;
-    const result = await runDaemonCleanMergeAttempt({
-      ...unattributedDaemonArgs({ rootDir, prNumber: 912, head: 'closer-blocking-head-912' }),
-      gateSnapshot: {
-        reviewedHeadSha: 'reviewed-blocking-head-912',
-        settledReview: { verdict: 'changes-requested' },
-      },
-      reviewState: {
-        headSha: 'reviewed-blocking-head-912',
-        blockingFindingCount: 1, blockingFindingState: 'known',
-        nonBlockingFindingCount: 0, nonBlockingFindingState: 'known',
-        riskClass: 'low',
-      },
-      currentPrHeadSha: 'closer-blocking-head-912',
-      resolveHeadCloserCommitSuppressionImpl: async () => ({ suppressed: true }),
-      attemptDaemonCleanMergeImpl: async () => {
-        mergeAttempted = true;
-        return { disposition: DAEMON_MERGE_DISPOSITION.MERGED };
-      },
-    });
-
-    assert.equal(mergeAttempted, false);
-    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
-    assert.equal(result.reason, 'blocking-findings-present');
-  } finally {
-    rmSync(rootDir, { recursive: true, force: true });
-  }
-});
-
-test('SEV1 rollback: feature flag off disables autonomous closer-commit clean substitution', async () => {
-  const rootDir = tempRoot();
-  try {
-    let mergeAttempted = false;
-    const result = await runDaemonCleanMergeAttempt({
-      ...unattributedDaemonArgs({ rootDir, prNumber: 913, head: 'closer-clean-head-913', attestedFrom: 'reviewed-clean-head-913' }),
-      cfg: {
-        mergeMethod: 'squash',
-        autonomousMergeExecutionEnabled: true,
-        autonomousCloserCommitCleanMergeEnabled: false,
-        strictMode: true,
-      },
-      gateSnapshot: {
-        reviewedHeadSha: 'reviewed-clean-head-913',
-        settledReview: { verdict: 'comment-only' },
-      },
-      reviewState: {
-        headSha: 'reviewed-clean-head-913',
-        blockingFindingCount: 0, blockingFindingState: 'known',
-        nonBlockingFindingCount: 0, nonBlockingFindingState: 'known',
-        riskClass: 'low',
-      },
-      currentPrHeadSha: 'closer-clean-head-913',
-      resolveHeadCloserCommitSuppressionImpl: async () => ({ suppressed: true }),
-      attemptDaemonCleanMergeImpl: async () => {
-        mergeAttempted = true;
-        return { disposition: DAEMON_MERGE_DISPOSITION.MERGED };
-      },
-    });
-
-    assert.equal(mergeAttempted, false);
-    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.FAILED_CLOSED);
-    assert.equal(result.reason, 'worker-identity-unresolved');
-  } finally {
-    rmSync(rootDir, { recursive: true, force: true });
-  }
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const reviewedHead = 'reviewed-clean-head-910';
+  const head = 'closer-clean-head-910';
+  const result = await runDaemonCleanMergeAttempt({
+    ...unattributedDaemonArgs({ rootDir, prNumber: 910, head, attestedFrom: reviewedHead }),
+    gateSnapshot: { reviewedHeadSha: reviewedHead, settledReview: { verdict: 'comment-only' } },
+    reviewState: {
+      headSha: reviewedHead,
+      blockingFindingCount: 0, blockingFindingState: 'known',
+      nonBlockingFindingCount: 0, nonBlockingFindingState: 'known',
+      riskClass: 'low',
+    },
+    currentPrHeadSha: head,
+    attemptDaemonCleanMergeImpl: async () => assert.fail('the stale verdict cannot authorize merge'),
+  });
+  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
+  assert.equal(result.reason, 'stale-review-head');
+  assert.equal(result.exactHeadReview, true);
 });
 
 test('Deliverable 1: a STALE operator-approved (applied at an older head) does NOT substitute → still fails closed', async () => {
@@ -4167,108 +3921,10 @@ function runDaemonCleanMergeAttempt(args) {
   return runDaemonCleanMergeAttemptReal({
     guardStackedBaseImpl: async () => null,
     inspectCiBootstrapImpl: async () => ({ mode: null }),
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
+
     ...args,
   });
 }
-
-
-test('primary-change operator park records the concrete reason and remains attributable to AMA', async () => {
-  const rootDir = tempRoot();
-  try {
-    const result = await maybeDispatchAmaClosureFor({ ...baseArgs(rootDir),
-      runDaemonCleanMergeAttemptImpl: async () => ({
-        disposition: DAEMON_MERGE_DISPOSITION.FAILED_CLOSED,
-        reason: 'primary-change-needs-operator', reasons: ['primary-change-unknown'], needsOperator: true }),
-      maybeDispatchAmaCloserImpl: async () => { throw new Error('must not dispatch'); } });
-    assert.equal(result.amaEnabled, true);
-    assert.equal(result.skipMergeAgent, true);
-    assert.equal(result.needsOperator, true);
-    const [park] = readDaemonMergeParks({ rootDir });
-    assert.equal(park.reason, 'primary-change-unknown');
-    assert.match(park.remedy, /primary-change-context/);
-    assert.equal(park.headSha, 'head-live');
-  } finally { rmSync(rootDir, { recursive: true, force: true }); }
-});
-
-
-
-test('clean daemon candidate defers primary-change API outages and forwards caller env', async () => {
-  const rootDir = tempRoot();
-  const head = 'f'.repeat(40);
-  const env = { HQ_ROOT: rootDir, GH_TOKEN: 'fixture-token' };
-  try {
-    let reads = 0;
-    const result = await runDaemonCleanMergeAttemptReal({
-      ...unattributedDaemonArgs({ rootDir, head }), env,
-      operatorApprovalEvent: operatorApprovedEventAt(head),
-      fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: head,
-        checks: [{ name: 'ci', conclusion: 'SUCCESS' }], labels: ['operator-approved'],
-        mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefName: 'author/branch' }),
-      execGhWithRetryImpl: async (options) => {
-        assert.equal(options.env, env);
-        assert.notEqual(options.retries, 0);
-        reads += 1;
-        throw new Error('TLS handshake timeout');
-      },
-      attemptDaemonCleanMergeImpl: async (options) => {
-        assert.equal(options.liveGate.primaryChange.readFailed, true);
-        return { disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, reason: 'not-eligible',
-          reasons: ['primary-change-read-failed'] };
-      },
-    });
-    assert.equal(reads, 1);
-    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
-    assert.equal(result.reason, 'not-eligible');
-    assert.notEqual(result.needsOperator, true);
-  } finally { rmSync(rootDir, { recursive: true, force: true }); }
-});
-
-
-test('transient primary-change reads do not hide CI or conflict remediation', async () => {
-  const rootDir = tempRoot();
-  const head = 'f'.repeat(40);
-  try {
-    for (const gate of ['ci-not-green', 'pr-not-mergeable']) {
-      const result = await runDaemonCleanMergeAttemptReal({
-        ...unattributedDaemonArgs({ rootDir, head }),
-        operatorApprovalEvent: operatorApprovedEventAt(head),
-        fetchPrimaryChangeImpl: async () => ({ headSha: head, hasHammerCommits: null, readFailed: true }),
-        fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: head,
-          checks: [{ name: 'ci', conclusion: 'SUCCESS' }], labels: ['operator-approved'],
-          mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefName: 'author/branch' }),
-        attemptDaemonCleanMergeImpl: async () => ({ disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN,
-          reason: 'not-eligible', reasons: ['primary-change-read-failed', gate] }),
-      });
-      assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
-      assert.equal(result.reason, 'not-eligible');
-      assert.notEqual(result.needsOperator, true);
-      assert.ok(result.reasons.includes(gate));
-    }
-  } finally { rmSync(rootDir, { recursive: true, force: true }); }
-});
-
-
-test('in-lease deterministic unknown evidence enters scoped escalation', async () => {
-  const rootDir = tempRoot();
-  const head = 'f'.repeat(40);
-  try {
-    const result = await runDaemonCleanMergeAttemptReal({
-      ...unattributedDaemonArgs({ rootDir, head }),
-      operatorApprovalEvent: operatorApprovedEventAt(head),
-      fetchPrimaryChangeImpl: async () => primaryChangeFixture(head),
-      fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: head,
-        checks: [{ name: 'ci', conclusion: 'SUCCESS' }], labels: ['operator-approved'],
-        mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefName: 'author/branch' }),
-      attemptDaemonCleanMergeImpl: async () => ({ disposition: DAEMON_MERGE_DISPOSITION.FAILED_CLOSED,
-        reason: 'not-eligible', reasons: ['primary-change-unknown'], permanent: false }),
-    });
-    assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.FAILED_CLOSED);
-    assert.equal(result.permanent, false);
-    assert.equal(result.reason, 'not-eligible');
-    assert.ok(result.reasons.includes('primary-change-unknown'));
-  } finally { rmSync(rootDir, { recursive: true, force: true }); }
-});
 
 for (const disposition of [DAEMON_MERGE_DISPOSITION.NOT_TAKEN, DAEMON_MERGE_DISPOSITION.DEFERRED]) {
   test(`recovery reuses daemon result except when deferred: ${disposition}`, async () => {
@@ -4340,7 +3996,7 @@ test('daemon recovery/bootstrap errors degrade to original checks and execution 
       await runDaemonCleanMergeAttemptReal({ ...args,
         cfg: { ...args.cfg, autonomousMergeExecutionEnabled: enabled },
         operatorApprovalEvent: operatorApprovedEventAt(head),
-        fetchPrimaryChangeImpl: async () => primaryChangeFixture(head),
+
         fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: head,
           checks: [{ name: 'ci', conclusion: 'FAILURE' }], labels: ['operator-approved'],
           mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefName: 'author/branch' }),
@@ -4370,7 +4026,7 @@ test('audited zero-finding no-CI close skips hammer and operator escalation', as
         repo: 'acme/repo', prNumber: 7, base: 'main', validatedHead: head,
         prTitle: '[codex] fixture no-CI remediation',
         verdict: 'settled-success', reviewState: {
-          blockingFindingCount: 0, blockingFindingState: 'known',
+          headSha: head, blockingFindingCount: 0, blockingFindingState: 'known',
           nonBlockingFindingCount: 0, nonBlockingFindingState: 'known',
         },
         noCiRepositories: ['acme/repo'], branchProtectionRequired: true,
@@ -4475,44 +4131,6 @@ test('production protection-read 403 refuses no-CI and preserves eligibility han
   } finally { rmSync(rootDir, { recursive: true, force: true }); }
 });
 
-test('PCCSLOW-01: expired daemon attempt stores history and next attempt consumes it before merging', async t => {
-  const { storedPrimaryChange } = await import('../src/ama/primary-change-store.mjs');
-  const rootDir = tempRoot();
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const head = 'f'.repeat(40);
-  const controller = new AbortController();
-  let finish, started;
-  const reading = new Promise(resolve => { started = resolve; });
-  let histories = 0, merges = 0;
-  const identity = { rootDir, repo: 'fixture/repo', prNumber: 1, baseSha: 'b'.repeat(40), headSha: head, mergeBase: 'c'.repeat(40) };
-  const args = {
-    ...unattributedDaemonArgs({ rootDir, head }),
-    operatorApprovalEvent: operatorApprovedEventAt(head),
-    fetchPrimaryChangeImpl: () => storedPrimaryChange(identity, () => {
-      histories++;
-      started();
-      return new Promise(resolve => { finish = () => resolve({ ...primaryChangeFixture(head), hasHammerCommits: false }); });
-    }),
-    fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: head,
-      checks: [{ name: 'ci', conclusion: 'SUCCESS' }], labels: ['operator-approved'],
-      mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefName: 'author/branch' }),
-    attemptDaemonCleanMergeImpl: async () => {
-      merges++;
-      return { disposition: DAEMON_MERGE_DISPOSITION.MERGED, merged: true };
-    },
-  };
-  const expired = runDaemonCleanMergeAttemptReal({ ...args, signal: controller.signal });
-  const rejected = assert.rejects(expired, /time limit/);
-  await reading;
-  controller.abort(new Error('time limit'));
-  finish();
-  await rejected;
-  assert.equal(merges, 0);
-  const next = await runDaemonCleanMergeAttemptReal(args);
-  assert.equal(next.merged, true);
-  assert.equal(histories, 1);
-  assert.equal(merges, 1);
-});
 
 test('DRAINDEFER-01: execution kill switch retires the reviewed-head drain hint when the live head is unavailable', async () => {
   const rootDir = tempRoot();
@@ -4668,7 +4286,7 @@ for (const strictMode of [true, false]) {
     const result = await runDaemonCleanMergeAttempt({ ...args,
       cfg: { ...args.cfg, strictMode, strictNonBlockingRemediation: false },
       docsFastPath: { headSha: head, baseBranch: 'main', baseSha: 'base' },
-      reviewState: { ...args.reviewState, headSha: 'old-reviewed-head', nonBlockingFindingCount: 1 },
+      reviewState: strictMode ? null : { ...args.reviewState, headSha: 'old-reviewed-head', nonBlockingFindingCount: 1 },
       fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: head, labels: [],
         checks: [{ name: 'unit', conclusion: 'SUCCESS' }], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }),
       attemptDaemonCleanMergeImpl: async input => {

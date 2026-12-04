@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { disputeFinding } from '../src/ama/finding-dispute.mjs';
 import { assertFindingDisputeOwner } from '../src/ama/finding-dispute-owner.mjs';
-import { primaryChangeRoot } from '../src/ama/primary-change.mjs';
+import { publicationRoot } from '../src/ama/hammer-publication-ownership.mjs';
 import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.mjs';
 import { execGhWithRetry } from '../src/gh-cli.mjs';
 import { requestWatcherWake } from '../src/watcher-wake.mjs';
@@ -26,7 +26,7 @@ if (!values.repo || !values.pr || !values['head-sha'] || !values.review
   process.stderr.write(`${usage}\n`);
   process.exit(21);
 }
-const rootDir = primaryChangeRoot({ rootDir: values['root-dir'] });
+const rootDir = values['root-dir'] || process.env.HAM_ROOT_DIR || publicationRoot;
 try {
   assertFindingDisputeOwner(rootDir);
 } catch (error) {

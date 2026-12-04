@@ -152,7 +152,6 @@ function resolveGateChecks(daemonResult) {
 const RETRYABLE_ELIGIBILITY_REASONS = new Set([
   'pr-mergeability-unknown',
   'labels-unavailable',
-  'primary-change-read-failed',
   'history-read-failed',
   'ci-cost-read-failed',
   'lease-not-held',

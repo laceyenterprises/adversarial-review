@@ -20,9 +20,8 @@ const terminal = phase => ['merged', 'closed-observed', 'returned-to-closer'].in
 const parked = phase => phase.startsWith('parked-');
 const disposition = (phase, reason) => ({ phase, reason });
 
-// Execution may supply a mechanically verified derivation from the immutable
-// admission head. It reuses structural policy without inventing a new review
-// or rebinding the signed current-head review to the derived SHA.
+// Rebase staging may inspect a mechanically verified derivation before
+// review. At merge time the verdict must bind to the resulting head.
 export function classifyQueueAdmission(entry, receipt, live, derivation = null) {
   const s = live?.subject;
   if (!text(s?.sourceRef) || !isDeepStrictEqual(s.lane, entry.lane) || s.prNumber !== entry.prNumber) {
@@ -38,10 +37,11 @@ export function classifyQueueAdmission(entry, receipt, live, derivation = null) 
   const labels = s.labels.map(l => typeof l === 'string' ? l : l.name);
   if (isOperatorHeld(labels)) return disposition('parked-hold', 'operator-hold');
   if (!receipt) return disposition('parked-infrastructure', 'admission-receipt-unavailable');
-  if (!derivation && (receipt.kind === 'clean' || receipt.handoff.dispositions.length === 0)) {
+  if (!derivation || derivation.requireCurrentReview) {
     const review = live.currentReview;
     if (review?.complete !== true || !text(review.sourceRef)) return disposition('parked-infrastructure', 'current-head-review-unavailable');
-    if (String(review.id) !== String((receipt.input ?? receipt.handoff).sourceReview.id) || !sameSha(review.commitId, s.head)
+    if ((!derivation && receipt.kind === 'clean' && String(review.id) !== String(receipt.input.sourceReview.id))
+      || !sameSha(review.commitId, s.head)
       || review.verdict !== 'settled-success' || !Array.isArray(review.findings) || review.findings.length) {
       return disposition('returned-to-closer', 'current-head-review-not-clean');
     }
@@ -50,22 +50,18 @@ export function classifyQueueAdmission(entry, receipt, live, derivation = null) 
   if (!text(live.permission?.sourceRef) || typeof live.permission.canPush !== 'boolean') return disposition('parked-permission', 'write-permission-unavailable');
   if (!live.permission.canPush) return disposition('parked-permission', 'write-permission-denied');
   if (!text(live.structuralSourceRef) || !live.eligibility) return disposition('parked-infrastructure', 'structural-eligibility-unavailable');
-  // Retain the primary-change evidence's exact spelling for the shared predicate
-  // only when it names this same head. Never rewrite signed/nested evidence.
-  const primaryHead = live.eligibility.primaryChange?.headSha;
-  const candidateHead = sameSha(primaryHead, s.head) ? primaryHead : s.head;
+  const candidateHead = s.head;
   const eligibility = evaluateMergeEligibility({ ...live.eligibility,
     // Ordering uses the real owner fence in the caller. Checks and BEHIND are
     // execution-stage inputs; they are retained below, never turned green.
     leaseHeld: true, labels, prState: 'OPEN', candidateHead,
-    validatedHead: candidateHead, requirePrimaryChange: true,
-    verdict: receipt.kind === 'clean' ? 'settled-success' : 'ham_terminal_remediation_validated',
+    validatedHead: candidateHead,
+    verdict: 'settled-success',
   });
   const reasons = eligibility.reasons.filter(reason => reason !== 'ci-not-green'
     && !(reason === 'pr-not-mergeable' && live.eligibility.mergeable === 'MERGEABLE'
       && live.eligibility.mergeStateStatus === 'BEHIND'));
-  const closerReason = reasons.find(reason => reason === 'primary-change-reverted'
-    || (reason === 'pr-not-mergeable' && live.eligibility.mergeable === 'CONFLICTING'));
+  const closerReason = reasons.find(reason => reason === 'pr-not-mergeable' && live.eligibility.mergeable === 'CONFLICTING');
   if (closerReason) return disposition('returned-to-closer', closerReason);
   if (reasons.length) return disposition('parked-infrastructure', reasons[0]);
   return { phase: 'ready', reason: 'admission-validated', eligibility };

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "primary-change-history",
+      "schemaSurface": "docs/data-model/primary-change-history.md",
+      "relatedSchemaSurfaces": [],
+      "runtimeStatus": "retired; retained records are historical"
+    },
+    {
+      "id": "ama-audit",
+      "primaryHeadInsertions": "Historical primary-change refusal diagnostics recorded a protected head and insertion spans. Current hammer audits use exact-head review and the ordinary closer retry."
+    }
+  ]
+}

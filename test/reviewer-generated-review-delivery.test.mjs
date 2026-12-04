@@ -396,7 +396,15 @@ for (const [scenario, { secondScanClean = false, redeliver = false, missingPgid 
       assert.equal(heldGate.state, 'pending');
       assert.equal(heldGate.reason, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS);
       assert.doesNotMatch(heldGate.description, /acceptEmpty|EXAMPLE-123/);
-      assert.equal(pickAdversarialGateStatus({ reviewRow: claim, headSha: OTHER_HEAD }).reason, 'stale-review-head');
+      const movedGate = { reviewRow: claim, headSha: OTHER_HEAD };
+      const headPair = { reviewedHead: HEAD, currentHead: OTHER_HEAD };
+      assert.equal(pickAdversarialGateStatus(movedGate).reason, 'stale-review-head');
+      assert.equal(pickAdversarialGateStatus({
+        ...movedGate, reviewCarryForward: headPair,
+      }).reason, 'stale-review-head');
+      assert.equal(pickAdversarialGateStatus({
+        ...movedGate, reviewCurrency: { ...headPair, current: true, proof: 'reviewed-rebase-replay' },
+      }).reason, 'stale-review-head');
       const expectedProbes = missingPgid ? [true, true] : [false, false];
       if (overdue) expectedProbes.push(true);
       if (postKillProbeFailure) expectedProbes.push(false);
@@ -428,7 +436,8 @@ for (const [scenario, { secondScanClean = false, redeliver = false, missingPgid 
         assert.deepEqual(await postReview(retryPost), { reviewBody: record.publicHygieneHold.reviewBody });
         retryGuard.delivered();
         assert.equal(chunks, originalChunks);
-        assert.deepEqual(scans.slice(2), [reviewBody, record.publicHygieneHold.reviewBody]);
+        const sanitizedBody = reviewBody.replace(citation, '');
+        assert.deepEqual(scans, [reviewBody, sanitizedBody, reviewBody, sanitizedBody]);
         assert.deepEqual(writes, [{ body: scans[3], event: 'REQUEST_CHANGES', commit_id: HEAD }]);
         assert.equal(captures[0].reviewBody, scans[3]);
         assert.deepEqual(captures[0].reviewerAttribution, attribution);

@@ -40,7 +40,6 @@ export function normalizeQueueHandoff(input) {
   }
   requireFact(text(h.sourceReview?.id) && sha.test(h.sourceReview?.commitId), 'invalid source review');
   requireFact(text(h.attestations?.produced) && text(h.attestations?.reviewed), 'missing attestation references');
-  requireFact(text(h.primaryChange?.intent) && text(h.primaryChange?.sourceRef), 'missing primary-change provenance');
   requireFact(h.localValidation?.head === h.head && text(h.localValidation?.sourceRef), 'missing local validation');
   requireFact(h.publication?.head === h.head && text(h.publication?.sourceRef), 'missing publication');
   requireFact(Array.isArray(h.dispositions), 'missing finding dispositions');
@@ -68,7 +67,7 @@ const findingKey = finding => handoffJson([finding.reviewId, finding.reviewCommi
  *   original review ids/commit_ids and currency at the exact pushed head;
  * - verify signatures via the identity/attestation surface, retaining original
  *   signed records; verify worker AND closer launch identities independently;
- * - read successful exact-head publication, primary-change and local validation.
+ * - read successful exact-head publication and local validation.
  * A missing/unreadable/partial fact fails closed. No submitter-provided `valid`
  * field, markdown acknowledgement or exhausted budget substitutes for these reads.
  */
@@ -97,8 +96,6 @@ export function validateQueueHandoff(h, e, { clean = false } = {}) {
   }
   if (h.reviewProof !== undefined) requireFact(e.reviewProof?.ok === true && e.reviewProof.head === h.head
     && e.reviewProof.digest === h.reviewProof.digest && text(e.reviewProof.sourceRef), 'review proof mismatch');
-  requireFact(e.primaryChange?.ok === true && e.primaryChange.head === h.head
-    && e.primaryChange.sourceRef === h.primaryChange.sourceRef && e.primaryChange.intent === h.primaryChange.intent, 'primary-change provenance');
   for (const kind of ['localValidation', 'publication']) {
     // MRQ-20: UNKNOWN local validation (no verdict) is admissible; the
     // executor's final gate then requires declared exact-candidate contexts.

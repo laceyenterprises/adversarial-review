@@ -11,7 +11,6 @@ import {
   _resetHammerStopHoldPageDebounceForTests,
 } from '../src/ama/hammer-stop-hold.mjs';
 import { maybeDispatchAmaCloser, readAmaCloserDispatchRecord, updateAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { runPostedReviewHandlersFairly } from '../src/watcher-poll-fairness.mjs';
 import { writeAmaAuditEntry } from '../src/ama/audit.mjs';
 import { createNoProgressLaneGate } from '../src/posted-review-row.mjs';
@@ -34,7 +33,6 @@ function fixture(t, predicate = 'history-read-failed') {
     // An old audit must not turn the first failed probe into an immediate page.
     readAuditImpl: () => ({ attempts: [{ head, outcome: 'failed-without-merge',
       reason: predicate, startedAt: at(-45 * 60_000), path: 'hammer' }] }),
-    fetchPrimaryChangeImpl: async () => ({ headSha: head, historyReadFailed: true }),
     deliverAlertImpl: async (text, options) => pages.push({ text, options }), logger,
   };
   return { args, pages };
@@ -43,8 +41,7 @@ function fixture(t, predicate = 'history-read-failed') {
 test('FINALCLOSE-01: history read failures release immediately without their old stop-hold page', async t => {
   const { args, pages } = fixture(t);
   for (const ms of [0, 5 * 60_000, HISTORY_READ_FAILURE_PAGE_GRACE_MS, 15 * 60_000]) {
-    const result = await evaluateHammerStopHold({ ...args, now: at(ms),
-      fetchPrimaryChangeImpl: async () => assert.fail('the capped hammer owns fresh evidence') });
+    const result = await evaluateHammerStopHold({ ...args, now: at(ms) });
     assert.equal(result.action, 'release');
     assert.deepEqual(result.changed, ['history-read-retry']);
     assert.equal(pages.length, 0);
@@ -53,7 +50,7 @@ test('FINALCLOSE-01: history read failures release immediately without their old
 });
 
 test('FINALCLOSE-01: deterministic and other evidence stop predicates keep their holds', async t => {
-  for (const predicate of ['ci-not-green', 'primary-change-unknown', 'primary-change-read-failed']) {
+  for (const predicate of ['ci-not-green']) {
     const other = fixture(t, predicate);
     assert.equal((await evaluateHammerStopHold({ ...other.args, now: at(0) })).action, 'hold');
     assert.equal(other.pages.length, 1, predicate);
@@ -70,7 +67,7 @@ function stopAudit(rootDir, predicate) {
 }
 
 test('TRANSIENTSTOP-01: evidence stops become due at five minutes despite a slow lane and no review event', async t => {
-  for (const predicate of ['history-read-failed', 'primary-change-unknown', 'primary-change-read-failed',
+  for (const predicate of ['history-read-failed',
     'companion-submodule-pr-unmerged', 'companion-float-pending', 'ci-not-green']) {
     const { args } = fixture(t, predicate);
     stopAudit(args.rootDir, predicate);
@@ -205,80 +202,4 @@ test('TRANSIENTSTOP-01: explicit null run anchor admits an evidence walk despite
   const decision = gate.evaluate({ repoPath: repo, prNumber: 1, headSha: head });
   assert.equal(decision.run, true);
   assert.equal(decision.reason, 'hammer-evidence-due');
-});
-
-for (const omitTimestamp of [false, true]) test(`TRANSIENTSTOP-01: next pass releases and dispatches without a review event (omit timestamp=${omitTimestamp})`, async t => {
-  const { args, pages } = fixture(t, 'primary-change-read-failed');
-  stopAudit(args.rootDir, 'primary-change-read-failed');
-  const identity = { repo, prNumber: 1, headSha: head };
-  const user = userInfo().username;
-  let now = at(0), failing = true, launches = 0, probes = 0;
-  // Keep observation time and the simulated recovery passes on the same clock.
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) });
-  let observedRecord;
-  const closer = () => maybeDispatchAmaCloser({
-    reviewState: { verdict: 'approved', headSha: head, riskClass: 'low', remediationPending: false, reviewCycleExhausted: true,
-      blockingFindingState: 'known', blockingFindingCount: 0,
-      nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 },
-    prMetadata: { prNumber: 1, headSha: head, isOpen: true, isDraft: false, labels: [],
-      mergeableState: 'MERGEABLE', branchProtection: { requiredContexts: [] },
-      statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' }] },
-    cfg: { enabled: true, workerClass: 'hammer', mergeMethod: 'squash',
-      eligibility: { riskClasses: ['low'], highRiskRequiresTwoKey: false }, branchProtection: { required: false } },
-    dispatchContext: { rootDir: args.rootDir, hqRoot: args.rootDir, repo, reviewedSha: head,
-      targetRemediationSha: head, dispatchRecordHeadSha: head,
-      prUrl: 'https://github.com/fixture/repo/pull/1', riskClass: 'low',
-      reviewer: 'codex', reviewedBy: 'synthetic-reviewer', parentSession: 'synthetic-session',
-      requiredGateContext: 'synthetic-gate',
-      dispatchedAt: omitTimestamp && !failing ? undefined : now, forceHammerAfterDaemonFailure: true,
-      hqOwnerUser: user, currentUser: user, hqPath: 'fixture-hq',
-      closerTokenRollupPollDelaysMs: [], livePrProbeImpl: async () => ({ state: 'OPEN', headRefOid: head, headBranchExists: true }) },
-    fetchPrimaryChangeImpl: async () => { probes++; return failing
-      ? { headSha: head, readFailed: true } : primaryChangeFixture(head); },
-    execFileImpl: async (_cmd, argv) => {
-      if (argv[0] === 'dispatch' && argv[1] === 'status') return { stdout: JSON.stringify({ status: 'failed' }) };
-      if (argv[0] === 'dispatch') {
-        launches++;
-        return { stdout: JSON.stringify({ ticketRef: argv[argv.indexOf('--ticket') + 1], dispatchId: 'fixture-dispatch', launchRequestId: 'fixture-next' }) };
-      }
-      return { stdout: '{}' };
-    },
-    readLaunchRequestStatusImpl: () => ({ ok: false, reason: 'query-failed' }),
-    readPullRequestStateImpl: () => null,
-    readBuildCompletionSignalForPrImpl: () => ({ ok: false, reason: 'missing-build-completion-signal' }),
-    readBuildCompletionProducerEvidenceImpl: () => ({ ok: false, reason: 'missing-build-completion-producer-evidence' }),
-    fetchPullRequestRollupImpl: async () => ({ state: 'OPEN', comments: [] }),
-    resolveCloserDispatchHarnessImpl: async () => ({ workerClass: 'hammer', fellBack: false }),
-    observeCloserBacklogImpl: async ({ pending = true }) => {
-      if (pending) observedRecord = readAmaCloserDispatchRecord(args.rootDir, identity);
-      return 0;
-    },
-    readTemplateImpl: () => 'synthetic hammer prompt', writeFileImpl: () => {},
-    deliverAlertImpl: args.deliverAlertImpl, logger,
-  });
-  // A prior failed launch has a fresh record; its lease is already gone and the ledger read fails.
-  updateAmaCloserDispatchRecord(args.rootDir, identity, () => ({ ...identity,
-    workerClass: 'hammer', state: 'dispatched', launchRequestId: 'fixture-prior',
-    reviewedSha: head, lastObservedStatus: 'running', dispatchedAt: at(0), lastAttemptedAt: at(0) }));
-  assert.equal((await closer()).reason, 'hammer-stop-transient-backoff');
-  assert.equal(pages.length, 1);
-  for (let i = 0; i < 20; i++) recordNoProgressLaneRun(args.rootDir, identity, {
-    headSha: head, fingerprint: 'unchanged-review', now: at(0), logger,
-  });
-  const gate = createNoProgressLaneGate({ rootDir: args.rootDir, hqRoot: args.rootDir,
-    readReviewRow: () => ({ reviewer_head_sha: head }), now: () => now, logger });
-  now = at(5 * 60_000);
-  t.mock.timers.setTime(Date.parse(now));
-  failing = false;
-  let result;
-  await runPostedReviewHandlersFairly({ handlers: [{ repoPath: repo, prNumber: 1, headSha: head,
-    run: async () => { result = await closer(); return result; } }], laneGate: gate,
-    budgetMs: 30_000, handlerTimeoutMs: 20_000, logger });
-  assert.equal(result?.dispatched, true, JSON.stringify(result));
-  assert.equal(launches, 1);
-  assert.equal(observedRecord.lastObservedStatus, 'failed');
-  assert.ok(Number.isFinite(Date.parse(observedRecord.lastObservedAt)), 'terminal observation has a usable timestamp');
-  if (!omitTimestamp) assert.equal(observedRecord.lastObservedAt, now);
-  assert.ok(probes >= 2);
-  assert.equal(pages.length, 1);
 });

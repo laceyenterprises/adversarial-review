@@ -121,7 +121,6 @@ const PERMANENT_TERMINAL_REASONS = Object.freeze([
  */
 export const TRANSIENT_GATE_READ_REASONS = new Set([
   'labels-unavailable',
-  'primary-change-read-failed',
   'history-read-failed',
   'ci-cost-read-failed',
   'ci-cost-check-failed',
@@ -194,8 +193,8 @@ export function isDaemonMergeReviewAllowed(reviewState = {}, policy) {
  * `null` when the review IS fully clean.
  */
 export function resolveDaemonMergeUncleanReason(reviewState = {}, policy) {
-  const blockingState = String(reviewState.blockingFindingState || '').trim().toLowerCase();
-  const nonBlockingState = String(reviewState.nonBlockingFindingState || '').trim().toLowerCase();
+  const blockingState = String(reviewState?.blockingFindingState || '').trim().toLowerCase();
+  const nonBlockingState = String(reviewState?.nonBlockingFindingState || '').trim().toLowerCase();
   if (blockingState !== 'known' || nonBlockingState !== 'known') return 'findings-unknown';
   const blockingCount = normalizeFindingCount(reviewState.blockingFindingCount);
   const nonBlockingCount = normalizeFindingCount(reviewState.nonBlockingFindingCount);
@@ -271,8 +270,7 @@ function normalizeGateState(live = {}) {
   return {
     terminalReviewProof: live.terminalReviewProof,
     docsFastPath: live.docsFastPath,
-    primaryChange: live.primaryChange,
-    requirePrimaryChange: live.requirePrimaryChange,
+    ciCost: live.ciCost,
     strictNonBlockingRemediation: live.strictNonBlockingRemediation,
     candidateHead: String(live.candidateHead ?? live.headSha ?? live.headRefOid ?? '').trim(),
     requiredChecks: Array.isArray(live.requiredChecks)
@@ -391,7 +389,7 @@ async function attemptDaemonCleanMergeInner({
   operatorApprovedEvidence: observedOperatorApproval = null,
   operatorLogins = [],
   operatorLabelActorEnforcement = 'observe',
-  reviewState = {},
+  reviewState: reviewInput,
   liveGate = {},
   branchProtectionRequired = true,
   requiredGateContext = '',
@@ -412,8 +410,6 @@ async function attemptDaemonCleanMergeInner({
   fetchProtectivePredecessorStateImpl = null,
   emitFindingImpl = null,
   strictMode = flags.strictMode ?? true,
-  allowHamTerminalRemediation = false,
-  allowHeadCloserCertifiedNonBlocking = false,
   fetchLiveGateImpl,
   getNextAction = () => null,
   onGateEvidenceImpl = null,
@@ -436,6 +432,7 @@ async function attemptDaemonCleanMergeInner({
   retryCap = DAEMON_MERGE_DEFAULTS.retryCap,
   backoffBaseMs = DAEMON_MERGE_DEFAULTS.backoffBaseMs,
 } = {}) {
+  const reviewState = reviewInput ?? {};
   const notTaken = (reason, extra = {}) => ({
     disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN,
     reason,
@@ -597,16 +594,6 @@ async function attemptDaemonCleanMergeInner({
 
   // ── Gate 1: known zero blocking findings. Exact-head advisories follow
   // the domain's remediation policy. The caller owns any hammer fallback. ─────
-  const hamTerminalVerdict = String(verdict || '').trim().toLowerCase() === 'ham_terminal_remediation_validated';
-  // Head-closer self-cert bypass (stale-review-head spin fix, #5053): a settled
-  // review whose live head is the terminal closer's own commit (proven upstream by
-  // `getHeadCloserCommitSuppression`) may land over KNOWN NON-BLOCKING findings
-  // only. `isDaemonMergeReviewAllowed(_, { strictMode: false })` STILL hard-stops a
-  // blocking finding or an unknown classification, so this relaxes ONLY the strict
-  // non-blocking gate — a blocking finding is never merged over.
-  const headCloserCertifiedBypass =
-    allowHeadCloserCertifiedNonBlocking === true &&
-    isDaemonMergeReviewAllowed(reviewState, { strictMode: false });
   const findingsPolicy = strictMode !== false && reviewState.headSha !== validatedHead
     ? { strictMode } : { strictMode, strictNonBlockingRemediation: liveGate.strictNonBlockingRemediation };
   const reviewAllowed = isDaemonMergeReviewAllowed(reviewState, findingsPolicy);
@@ -619,8 +606,7 @@ async function attemptDaemonCleanMergeInner({
   }, { headSha: liveGate?.candidateHead, labels: liveGate?.labels });
   const strictExactHead = strictMode !== false && Boolean(validatedHead)
     && String(reviewState.headSha || '').toLowerCase() === String(validatedHead).toLowerCase();
-  const findingsBypass = !strictExactHead && ((allowHamTerminalRemediation === true && hamTerminalVerdict)
-    || headCloserCertifiedBypass || initialOperatorOverride);
+  const findingsBypass = !strictExactHead && initialOperatorOverride;
   if (!docsFastPath && !reviewAllowed && !findingsBypass) {
     return notTaken(resolveDaemonMergeUncleanReason(reviewState, findingsPolicy) || 'findings-unknown');
   }
@@ -638,8 +624,8 @@ async function attemptDaemonCleanMergeInner({
   const evaluateGate = (gate, evidence = null) => evaluateEligibilityImpl({
     terminalReviewProof: gate.terminalReviewProof,
     docsFastPath: gate.docsFastPath,
-    primaryChange: gate.primaryChange,
-    requirePrimaryChange: gate.requirePrimaryChange,
+    ciCost: gate.ciCost,
+    ...(docsFastPath ? {} : { reviewedHead: reviewState.headSha }),
     strictNonBlockingRemediation: gate.strictNonBlockingRemediation,
     verdict,
     operatorApprovedEvidence,
@@ -870,9 +856,6 @@ async function attemptDaemonCleanMergeInner({
   const admittedWithNoCi = Boolean(noCiEvidence);
   let attempts = 0;
   let merged = false;
-  let guardReversals = [];
-  let derivedChanges = [];
-  let reversalAuthorization;
   let terminal = null; // { reason, permanent, reasons }
 
   while (attempts < retryCap && !merged && !terminal) {
@@ -965,9 +948,6 @@ async function attemptDaemonCleanMergeInner({
     }
     if (noCiEvidence) onGateEvidenceImpl?.({ ...live, requiredChecks: true });
     if (live.isDraft) { terminal = { reason: 'pr-is-draft', permanent: true }; break; }
-    guardReversals = elig.guardReversals || [];
-    derivedChanges = elig.derivedChanges || [];
-    reversalAuthorization = elig.reversalAuthorization;
     // A revoked proof or newly appearing CI is a changing gate, not a permanent
     // rejection of this head. The next tick must evaluate the real rollup.
     const noCiRevoked = admittedWithNoCi && !noCiEvidence && !elig.eligible &&
@@ -991,15 +971,10 @@ async function attemptDaemonCleanMergeInner({
         continue;
       }
       terminal = {
-        reason: elig.reasons.includes('primary-change-unknown') ? 'primary-change-unknown'
-          : elig.reasons.includes('history-read-failed') ? 'history-read-failed'
-          : transientReadOnly ? 'gate-read-failed' : 'gate-not-eligible',
-        // Evidence recovery can repair the same head; retain scoped escalation
-        // without writing the permanent failed-head marker.
-        permanent: !hasTransientRead && !noCiRevoked && !elig.reasons.includes('primary-change-unknown'),
+        reason: transientReadOnly ? 'gate-read-failed' : 'gate-not-eligible',
+        permanent: !hasTransientRead && !noCiRevoked,
         docsReviewRequired: docsRefusal?.reviewRequired,
         reasons: elig.reasons,
-        ...(elig.reasons.includes('history-read-failed') ? { historyReadError: live.primaryChange?.reason } : {}),
         liveGate: live,
       };
       break;
@@ -1209,9 +1184,6 @@ async function attemptDaemonCleanMergeInner({
           outcome: 'succeeded',
           path: closureAuthority,
           attemptPhase: 'daemon-merged',
-          ...(guardReversals.length ? { guardReversals } : {}),
-          ...(derivedChanges.length ? { derivedChanges } : {}),
-          ...(reversalAuthorization ? { reversalAuthorization } : {}),
           reason: 'merged',
           ...(noCiEvidence ? { ciConfiguration: noCiEvidence } : {}),
           validatedHead,
@@ -1229,9 +1201,6 @@ async function attemptDaemonCleanMergeInner({
           outcome: terminal.closureHold ? 'deferred' : 'failed-without-merge',
           path: closureAuthority,
           attemptPhase: terminal.closureHold ? 'daemon-deferred' : 'daemon-failed',
-          ...(guardReversals.length ? { guardReversals } : {}),
-          ...(derivedChanges.length ? { derivedChanges } : {}),
-          ...(reversalAuthorization ? { reversalAuthorization } : {}),
           reason: terminal.reason,
           ...(terminal.historyReadError ? { historyReadError: terminal.historyReadError } : {}),
           permanent: Boolean(terminal.permanent),
@@ -1266,8 +1235,6 @@ async function attemptDaemonCleanMergeInner({
       disposition: DAEMON_MERGE_DISPOSITION.MERGED,
       reason: 'merged',
       merged: true,
-      ...(derivedChanges.length ? { derivedChanges } : {}),
-      ...(reversalAuthorization ? { reversalAuthorization } : {}),
       attempts,
       leaseAcquired: true,
       auditWritten,
@@ -1366,8 +1333,6 @@ export async function attemptDaemonCleanMerge(args = {}) {
         remoteMergedConfirmed = true;
         if (ownMergeExecuted) writer({ hqRoot: args.hqRoot, repo: args.repo, prNumber: args.prNumber,
           headSha: args.validatedHead, merged: true, executedAt,
-          ...(result.derivedChanges?.length ? { derivedChanges: result.derivedChanges } : {}),
-          ...(result.reversalAuthorization ? { reversalAuthorization: result.reversalAuthorization } : {}),
           producerClass: args.receiptProducerClass || 'ama-daemon' }, args.logger);
       }
     } catch (error) { args.logger?.warn?.(`[merge-action] post-merge verification unavailable: ${error.message}`); }

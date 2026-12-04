@@ -12,10 +12,7 @@ import { fleetStopReason } from '../fleet-stop.mjs';
 import { execGhWithRetry, isTransientGhError } from '../gh-cli.mjs';
 import { probeOrphanOwnership } from './orphan-watchdog.mjs';
 import { readHammerRetryCapLedger, reserveHammerRepairDispatch } from './hammer-retry-cap.mjs';
-import { checkPrimaryChange, fetchPrimaryChange } from './primary-change.mjs';
-import { readPrimaryReversalReview } from './primary-reversal-review.mjs';
 import { createHistoryReader } from './history-reader.mjs';
-import { primaryChangeRepairEvidence } from './primary-change-repair.mjs';
 import { loadAwareTimeoutMs } from '../load-aware-timeout.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -27,7 +24,6 @@ export async function dispatchSafetyStopRepair({ rootDir, repo, prNumber, headSh
   cfg = loadConfigCached().getMergeAuthorityConfig(), execFileImpl = execFileAsync,
   probeOwnershipImpl = probeOrphanOwnership, fleetStopImpl = fleetStopReason,
   workerClassImpl = pickRemediationWorkerClass,
-  fetchPrimaryChangeImpl = fetchPrimaryChange,
 }) {
   if (process.env.NODE_TEST_CONTEXT && execFileImpl === execFileAsync) {
     throw new Error('offline tests must inject safety-stop repair transport');
@@ -71,17 +67,6 @@ export async function dispatchSafetyStopRepair({ rootDir, repo, prNumber, headSh
     }
     if (!['behind', 'diverged'].includes(status)) return refuse('repair-ancestry-unreadable');
   }
-  let repairEvidence = null;
-  if (refusal.reasons?.includes('primary-change-reverted') || refusal.reason === 'primary-change-reverted') {
-    if (readPrimaryReversalReview(rootDir, { repo, prNumber, headSha })?.state === 'pending') {
-      return defer('primary-reversal-review-pending');
-    }
-    const evidence = await fetchPrimaryChangeImpl({ repo, prNumber, headSha, rootDir, get, signal });
-    const policy = { strictNonBlockingRemediation: cfg.strictNonBlockingRemediation !== false };
-    const primary = checkPrimaryChange(evidence, headSha, policy);
-    if (primary.ok || primary.reversalReview) return defer('primary-reversal-review-resolved');
-    repairEvidence = primaryChangeRepairEvidence(evidence, headSha, policy);
-  }
   const workerClass = workerClassImpl({}, { env });
   const promptPath = join(rootDir, 'data', 'follow-up-jobs', 'ama-automated-recovery', `${dispatchKey}.md`);
   const missing = refusal.missingEvidence;
@@ -90,22 +75,10 @@ export async function dispatchSafetyStopRepair({ rootDir, repo, prNumber, headSh
     `Hold reasons: ${(refusal.reasons || []).join(', ')}`,
     'Exact missing evidence:', typeof missing === 'string' ? missing : missing?.summary || JSON.stringify(missing),
     'Protected regions and complete recorded evidence:', JSON.stringify(missing, null, 2),
-    ...(repairEvidence ? [
-      `Reviewed head: ${repairEvidence.reviewedHead}; hammer head: ${headSha}; merge base: ${repairEvidence.mergeBase}`,
-      `Coordinates: ${repairEvidence.coordinateConvention}.`,
-      'Exact uncited reverted regions, attributed by the primary-change gate:',
-      ...repairEvidence.paths.flatMap(path => [
-        `${path.reviewedPath}: reviewed lines ${path.reviewedRanges.map(range => `[${range.start}, ${range.end})`).join(', ')}; `
-          + `gate merge-base ranges ${path.regions.map(range => `[${range.start}, ${range.end})`).join(', ')}`,
-      ]),
-      'Complete fresh gate attribution:', JSON.stringify(repairEvidence, null, 2),
-    ] : []),
     'Before editing and before pushing, prove the PR is open at the expected head; stop if it moved.',
     'Repair only the recorded refusal and its cited regions while preserving the surrounding contract.',
-    'Restore the uncited reverted regions from the reviewed head as a builder-authored commit.',
     'Do not add closer trailers (Closed-By, HAM-*, or Worker-Class: hammer).',
     'Fast-forward only: commit on the expected hammer head and push without force; do not rebase or rewrite history.',
-    'Preserve all primary-change regions. A reversal requires an authoritative finding citing that exact region.',
     'Run bounded relevant offline validation and push this PR update. Do not merge, change labels, relax gates,',
     'edit leases or review state, dispatch another worker, or open another PR. This is the single repair attempt.',
   ].join('\n');

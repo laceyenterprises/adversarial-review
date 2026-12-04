@@ -1,4 +1,3 @@
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 // COMMENTCLOSE-01 replay (SEV2 2026-09-28, "the comment-only fix rarely engages,
 // and when it does the PR strands").
 //
@@ -26,7 +25,7 @@ import {
 } from '../src/ama-closure-orchestration.mjs';
 import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
-import { runDaemonCleanMergeAttempt as runDaemonCleanMergeAttemptReal } from '../src/daemon-clean-merge.mjs';
+import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 import { isTerminalCloserCommitIdentity } from '../src/head-closer-commit-suppression.mjs';
 import { proveCommentOnlyFinalRoundHead } from '../src/comment-only-final-round.mjs';
 import {
@@ -462,11 +461,3 @@ test('replay #7311: the shared draft hold returns before background admission', 
   assert.equal(settled.nextAction.queue.intent, 'none');
   assert.equal(settled.dispatched, false);
 });
-
-// Inject history evidence so these wiring fixtures remain offline.
-function runDaemonCleanMergeAttempt(args) {
-  return runDaemonCleanMergeAttemptReal({
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
-    ...args,
-  });
-}

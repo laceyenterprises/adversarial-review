@@ -192,7 +192,7 @@ echo "STATUS=$status HELD=$HAM_MERGE_LEASE_HELD PUBLISHED=\${HAM_PUBLISHED_AUDIT
       range: { verified: true, reviewedHead: reviewed, currentHead: head, baseSha: reviewed, commits: [head] } } });
     assert.equal(verdict.trace.hamTerminalRemediation.checks.docCurrency, expectedStatus !== null, JSON.stringify(verdict));
     // Missing doc evidence is advisory under the existing HAM contract.
-    assert.equal(verdict.eligible, true, JSON.stringify(verdict));
+    assert.deepEqual(verdict.reasons, ['stale-review-head'], JSON.stringify(verdict));
   }
   const body = readFileSync(bodyPath, 'utf8');
   assertDocPredicate(body, ['bin/gate.sh']);
@@ -298,7 +298,7 @@ echo SHOULD_NOT_CONTINUE
     assert.doesNotMatch(failure.stdout, /SHOULD_NOT_CONTINUE/);
     if (result.pushedHead) {
       assert.equal(readFileSync(env.ATTESTATION_ARGS_FILE, 'utf8').trim(),
-        `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${result.previousHead} ${result.pushedHead} []`);
+        `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${result.previousHead} ${result.pushedHead} [] --scope-only`);
       assert.equal(existsSync(env.PUSH_ARGS_FILE), false, 'unsynchronized local HEAD must never be pushed');
       assert.equal(readFileSync(env.PROGRESS_ARGS_FILE, 'utf8'),
         `remediation-pushed ${result.pushedHead}\n`, 'known pushed head returns before the ordinary progress call');
@@ -347,45 +347,6 @@ echo "STATUS=$? HELD=$HAM_MERGE_LEASE_HELD OUTCOME=$HAM_PHASE_OUTCOME"
   assert.doesNotMatch(result.stderr, /GH_CALLED/);
   const stale = run('/bin/bash', ['-c', shell.replace(`HAM_VERDICT_READY_FILE=${verdictPath}`, 'HAM_VERDICT_READY_FILE=') , '_', script], env);
   assert.match(stale.stdout, /STATUS=20 HELD=0/);
-});
-test('merge defers unknown primary-change evidence and releases the lease', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'hammer-merge-verdict-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const prNumber = '424243';
-  const verdictPath = join(dir, 'verdict.json');
-  writeFileSync(verdictPath, JSON.stringify({ eligible: true, trace: { headMatch: { current: 'a'.repeat(40) }, branchProtection: { required: false } } }));
-  const bin = join(dir, 'bin');
-  mkdirSync(bin);
-  const gh = join(bin, 'gh');
-  writeFileSync(gh, '#!/bin/sh\necho GH_CALLED >&2\nexit 1\n');
-  chmodSync(gh, 0o755);
-  const nodeStub = join(bin, 'audit-node');
-  writeFileSync(nodeStub, '#!/bin/sh\nif [ \"$1\" = --input-type=module ]; then cat >/dev/null; echo \'{\"ok\":false,\"headMatches\":true,\"state\":\"OPEN\",\"checksConclusion\":\"SUCCESS\",\"reasons\":[\"primary-change-unknown\"]}\'; fi\nif [ \"$2\" = append ]; then echo \"AUDIT_ARGS=$*\"; fi\nexit 0\n');
-  chmodSync(nodeStub, 0o755);
-  const env = {
-    HAM_RUN_DIR: dir, HAM_ROOT_DIR: root, HAM_PR_URL: 'https://github.com/acme/repo/pull/424243', HAM_REPO: 'acme/repo',
-    HAM_PR_NUMBER: prNumber, HAM_REVIEWED_SHA: 'a'.repeat(40), HAM_TARGET_REMEDIATION_SHA: 'a'.repeat(40),
-    HAM_RISK_CLASS: 'medium', HAM_MERGE_METHOD: 'squash', HAM_HQ_ROOT: dir, HAM_HQ_OWNER: 'tester',
-    HAM_AUDIT_PATH: join(dir, 'audit.json'), HAM_REVIEWER: 'reviewer',
-    PATH: `${bin}:${process.env.PATH}`, TMPDIR: dir,
-  };
-  const render = renderPhase('hammer-merge', env);
-  assert.equal(render.status, 0, render.stderr);
-  const script = join(dir, 'merge.sh');
-  writeFileSync(script, render.stdout);
-  const shell = `HAM_MERGE_LEASE_HELD=1 HAM_MERGE_LEASE_ID=lease POST_REMEDIATION_SHA=${'a'.repeat(40)} HAM_PUBLISHED_AUDIT_HEAD=${'a'.repeat(40)} HAM_NODE_BIN=${nodeStub} HAM_VERDICT_FILE=${verdictPath} HAM_VERDICT_READY_FILE=${verdictPath} HAM_REMOTE_CI_WAIT_SECONDS=1 HAM_MERGE_RETRY_CAP=1
-ham_release_merge_lease() { HAM_MERGE_LEASE_HELD=0; echo LEASE_RELEASED; }
-source "$1"
-echo "STATUS=$? HELD=$HAM_MERGE_LEASE_HELD OUTCOME=$HAM_PHASE_OUTCOME REMOTE=$HAM_REMOTE_CI_STATUS"
-`;
-  const result = run('/bin/bash', ['-c', shell, '_', script], env);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /LEASE_RELEASED/);
-  assert.match(result.stdout, /STATUS=20 HELD=0 OUTCOME=/);
-  assert.match(result.stdout, /REMOTE=primary-change-unknown/);
-  assert.match(result.stderr, /primary-change evidence unknown/);
-  assert.match(result.stdout, /AUDIT_ARGS=.*--outcome deferred/);
-  assert.doesNotMatch(result.stderr, /GH_CALLED|github-gate-timeout/);
 });
 test('rendered hammer prompt stays under a 60 KiB byte budget', () => {
   const rendered = composeCloserPrompt({
@@ -534,44 +495,6 @@ test('one-shot context snapshot is bounded and describes fixture PR head', (t) =
   }
 });
 
-test('context bounds real primary patches and survives a failed compare', (t) => {
-  const dir = commonJsFixtureDir('hammer-context-patches-');
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const bin = join(dir, 'bin'); mkdirSync(bin);
-  const head = 'c'.repeat(40), primary = 'b'.repeat(40), base = 'a'.repeat(40);
-  const gh = join(bin, 'gh');
-  writeFileSync(gh, `#!${process.execPath}
-const a = process.argv.join(' ');
-if (a.includes('/compare/')) {
-  if (require('node:fs').existsSync('${dir}/fail-compare')) { process.stderr.write('HTTP 502: '+'synthetic request detail '.repeat(25)+'egress-proxy: upstream connect failed'); process.exit(1); }
-  if (a.includes('${base}...${head}')) console.log(JSON.stringify({total_commits:1,commits:[{sha:'${head}',parents:[{sha:'${primary}'}],commit:{message:'Worker-Class: hammer'}}], merge_base_commit:{sha:'${base}'},files:[]}));
-  else console.log(JSON.stringify({total_commits:0,commits:[],merge_base_commit:{sha:'${base}'}}));
-} else if (a.includes('/git/trees/')) console.log(JSON.stringify({tree:a.includes('${base}')?[]:Array.from({length:20},(_,i)=>({path:'file'+i,type:'blob',mode:'100644',sha:String(i).padStart(40,'0')})),truncated:false}));
-else if (a.includes('/git/blobs/')) { const text='x'.repeat(10000)+'\\n'; console.log(JSON.stringify({encoding:'base64',content:Buffer.from(text).toString('base64'),size:Buffer.byteLength(text)})); }
-else if (a.includes('/reviews?')) console.log('[]');
-else if (a.includes('/protection')) console.log('{}');
-else if (a.includes('/check-runs?')) console.log('{"check_runs":[]}');
-else if (a.includes('/statuses?')) console.log('[]');
-else if (a.includes('pr view')) console.log('{"statusCheckRollup":[]}');
-else console.log(JSON.stringify({state:'open',head:{sha:'${head}'},base:{sha:'${base}',ref:'main'},body:'intent'}));
-`); chmodSync(gh, 0o755);
-  for (const failed of [false, true]) {
-    if (failed) writeFileSync(join(dir, 'fail-compare'), '');
-    const result = run('node', [join(root, 'bin/hammer-context.mjs'), 'acme/repo', '42'], {PATH: `${bin}:${process.env.PATH}`, HAM_ROOT_DIR: dir, ...(failed ? {FAIL_COMPARE:'1'} : {})});
-    assert.equal(result.status, 0, result.stderr);
-    assert.ok(Buffer.byteLength(result.stdout) < 8192);
-    const snapshot = JSON.parse(result.stdout);
-    assert.equal(snapshot.head, head);
-    assert.equal(snapshot.primaryChange.status, failed ? 'history-read-failed' : 'available');
-    if (failed) {
-      assert.ok(snapshot.primaryChange.reason.length > 300);
-      assert.ok(snapshot.primaryChange.reason.length <= 2000);
-      assert.match(snapshot.primaryChange.reason, /egress-proxy: upstream connect failed/);
-    }
-    assert.doesNotMatch(result.stdout, /x{100}/);
-  }
-});
-
 for (const scenario of ['no-diff validated merge', 'git-attested merge', 'prior-attested-base merge', 'widened-reviewed-range merge', 'accepted confirmation timeout', 'accepted confirmation permanent read error',
   'accepted lagging readback merge', 'accepted queued acknowledgement', 'accepted queued then merged',
   'superseded head', 'gate read failed', 'gate timeout', 'red CI after pending', 'permanent merge rejection',
@@ -622,9 +545,8 @@ for (const scenario of ['no-diff validated merge', 'git-attested merge', 'prior-
             commit: { verification: { verified: false, reason: 'unsigned' } }, primaryChange },
           auditComment: { body, author: 'hammer-worker' },
           range } });
-      assert.equal(result.eligible, true, JSON.stringify(result));
+      assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result));
       assert.equal(result.trace.hamTerminalRemediation.checks.nonEmptyCommit, scenario !== 'no-diff validated merge');
-      writeFileSync(verdict, JSON.stringify(result));
     }
     mkdirSync(join(dir, '.hq'));
     writeFileSync(join(dir, '.hq/config.json'), JSON.stringify({ ownerUser: userInfo().username }));
@@ -1276,15 +1198,14 @@ echo "PUSHED=$HAM_PUSHED_HEAD FROM=$HAM_PUSHED_FROM_HEAD CHECK_START=\${HAM_REMO
     assert.match(result.stdout, new RegExp(`PUSHED=${pushed} FROM=${before} CHECK_START=unset NOTE=$`, 'm'));
     assert.match(result.stdout, /CHILD_HEAD_WAIT=0 CHILD_CHECK_WAIT=0/);
     assert.equal(readFileSync(env.ATTESTATION_ARGS_FILE, 'utf8').trim(),
-      `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${before} ${pushed} ${JSON.stringify(scopeAdmissions)}`);
+      `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${before} ${pushed} ${JSON.stringify(scopeAdmissions)} --scope-only`);
     const failedAudit = run('/bin/bash', ['-c', 'source "$1"; status=$?; echo "STATUS=$status NOTE=$HAM_NO_MERGE_NOTE"', '_', script],
       { ...env, PUSH_ATTESTATION_FAIL: '1' });
     assert.match(failedAudit.stdout, /STATUS=1 NOTE=HAM closing status — no merge/);
-    assert.ok(failedAudit.stdout.includes(`HAM-Base-Head: ${before}`));
-    assert.ok(failedAudit.stdout.includes(`HAM-Pushed-Head: ${pushed}`));
+    assert.ok(failedAudit.stdout.includes(`Scope admission disclosure failed for published head ${pushed}`));
     assert.doesNotMatch(failedAudit.stdout, /HAM-Validated-Head:/);
     assert.deepEqual(hammerAttestationChain([{ author: 'hammer-worker', body: failedAudit.stdout }], before, pushed),
-      [pushed], 'the copied no-merge status retains a machine-readable pushed edge');
+      null, 'the copied no-merge status cannot supply a review-currency edge');
   });
 }
 
@@ -1475,9 +1396,7 @@ echo COMMON_CLOSE_SUCCEEDED
   assert.equal(readFileSync(join(scratchDir, 'pr-after.json'), 'utf8').includes(head), true);
   t.diagnostic(`GHBUDGET common close: GraphQL=${graphql.length} REST=${rest.length} total=${calls.length}`);
   assert.equal(graphql.length, 3, 'audit identity, comment and merge use GraphQL');
-  // LAC-2174: author-only classification omits the two empty-tree reads.
-  assert.equal(calls.filter(args => args.some(value => value.includes('/git/trees/'))).length, 0);
-  assert.equal(rest.length, 48, 'includes the PR and review pages read inside the lane writer, with no extra check rollup');
+  assert.ok(rest.length <= 48, 'the PR and review reads stay within the common close budget');
 });
 
 test('GHBUDGET-01: REST prompt snapshots preserve review authors and exact commit heads', async () => {

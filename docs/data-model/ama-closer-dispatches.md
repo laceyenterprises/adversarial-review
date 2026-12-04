@@ -31,7 +31,7 @@ owner; live or unreadable launches remain protected. A new head ignores it.
 **Owner:** AMA closer dispatch and recovery
 **Store:** `data/follow-up-jobs/ama-closer-dispatches/`
 **Source of truth:** `src/ama/dispatch-closer.mjs`
-**Runtime surface:** `src/ama/primary-change.mjs`, `src/ama/dispatch-closer.mjs`, `src/ama/closer-supersede.mjs`, `src/ama/prelaunch-refusal-retry.mjs`, `src/ama/dispatch-dir-names.mjs`, `src/ama/closer-terminal-cancel.mjs`, `src/follow-up-stuck-claim-sweep.mjs`, `src/recovery-reaper.mjs`, `bin/reconcile-ama-closer-dispatches.mjs`, `bin/settle-legacy-closer-intent.mjs`
+**Runtime surface:** `src/ama/dispatch-closer.mjs`, `src/ama/closer-supersede.mjs`, `src/ama/prelaunch-refusal-retry.mjs`, `src/ama/dispatch-dir-names.mjs`, `src/ama/closer-terminal-cancel.mjs`, `src/follow-up-stuck-claim-sweep.mjs`, `src/recovery-reaper.mjs`, `bin/reconcile-ama-closer-dispatches.mjs`, `bin/settle-legacy-closer-intent.mjs`
 
 ## Terminal launch observations
 
@@ -71,7 +71,7 @@ authenticated exact-LRQ and retry-chain lookup. The operator cancellation
 receipt records both the dispatch head and the retired lease head. Alias
 release preserves the dispatch record, outcome journal and retry accounting.
 
-## Interrupted dispatch intents (LAC-2081)
+## Interrupted dispatch intents
 
 CLOSERINTENT-01: a new attempt clears predecessor receipt IDs. Dispatch output
 and live-retry adoption must name the exact `AMA-PR-<number>` closer ticket;
@@ -279,7 +279,7 @@ Empty ticket or idempotency lookups therefore return unavailable with
 intent and charged retry. A missing launch in a positive snapshot also retains
 ownership. Positive receipts remain eligible for ordinary recovery. Ordinary project/repository
 grants remain a deployment prerequisite, but do not enable absence settlement.
-The LAC-2120 exact operator entitlement and selector-bound producer proof can
+The exact operator entitlement and selector-bound producer proof can
 qualify empty key/ticket reads; ordinary grants alone cannot. See the exact
 absence recovery contract below. There is no canonical-ledger fallback.
 
@@ -326,7 +326,7 @@ recorded `app-contract` / `app-sdk` evidence and complete grants instead.
 Dry-run preserves intent, lease and budget bytes; a companion lock file may be
 created. `preReceipt` counts report recovered, no-launch, retired, unknown and held cases.
 A source-code change does not authorize production apply. Do not run apply
-against PR 8918 under the LAC-2081 source-fix authorization.
+against PR 8918 under the source-fix authorization.
 Missing credentials or inaccessible rows mean unknown, not absence. Preserve
 prompt/scratch evidence while ownership remains unknown. No new configuration
 keys, launch route, retry allowance or merge/finalization gate is introduced.
@@ -481,7 +481,7 @@ the dispatch record re-arms confirmation. This is an inspection hold, not an
 assertion that the PR or branch was deleted.
 
 A later CI-blocked wake refusal does not retire an earlier `dispatching` intent.
-The LAC-2081 reconciliation contract above supersedes dead-owner/age rollback.
+The interrupted dispatch reconciliation contract above supersedes dead-owner/age rollback.
 
 - New output without ticket evidence retains an unreceipted `dispatching` intent
   and pending lease for exact-key recovery. An explicit foreign identity settles
@@ -583,14 +583,6 @@ The LAC-2081 reconciliation contract above supersedes dead-owner/age rollback.
   the bounded hold described above. Merge evidence and
   successful audits stay sticky. Series, target, lifetime and refund caps remain
   authoritative; unreadable PR evidence retains existing ownership bounds.
-
-- Primary-change collection uses the earliest hammer launch with a valid 40-hex
-  `targetRemediationSha` as trusted author-baseline evidence, even when repairs
-  lack HAM trailers. If a rebase diverges from that launch, the first verified
-  HAM commit parent supplies the rebased baseline. Malformed matching JSON records are skipped. Matching-record I/O failures
-  defer intent collection as `primary-change-read-failed` rather than parking
-  permanently or silently dropping protection. Legacy records without valid
-  baseline SHAs do not hide later trusted launches.
 
 ## Operator-label deferral credit (LABELGATE-01)
 
@@ -721,7 +713,7 @@ active closer status. Merge-agent phantom-handoff reconciliation and pending
 comment retries project `status: succeeded` with explicit `succeeded: false`
 as `failed` before crossing the status-string boundary.
 
-LAC-2096 canonical payload/job identity and unidentified-row absence guarantees are PostgreSQL-scoped. Producer-shaped SQLite ticket recovery without projected ticket/head columns remains fenced/unsupported. Ambiguous identity must be handled before any foreign-receipt disposition, preserving the pending lease and charged attempt. Repository names compare case-insensitively. Deployment restores existing automatic daemon reconciliation; the operator dry-run does not freeze it.
+Canonical payload/job identity and unidentified-row absence guarantees are PostgreSQL-scoped. Producer-shaped SQLite ticket recovery without projected ticket/head columns remains fenced/unsupported. Ambiguous identity must be handled before any foreign-receipt disposition, preserving the pending lease and charged attempt. Repository names compare case-insensitively. Deployment restores existing automatic daemon reconciliation; the operator dry-run does not freeze it.
 
 
 NXA-07: successor selection belongs to `nextAction(snapshot)`. This store
@@ -746,7 +738,7 @@ the same live-evidence/refund path; it does not obtain extra retries.
 Hammer and closer dispatch argv require `terminal-audit`; remediation argv
 requires `push`. An exit code alone cannot satisfy these launch contracts.
 
-## Exact operator absence evidence (LAC-2120)
+## Exact operator absence evidence
 
 See [the recovery contract](../dispatch-absence-recovery.md) for the exact expiring producer
 entitlement, selector-bound proof and native audited settlement composition.

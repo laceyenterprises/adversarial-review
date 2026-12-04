@@ -316,7 +316,7 @@ test('watcher smoke: remediation-eligible fixture still waits while budget remai
 });
 
 
-test('HAMVALIDORPHAN-01 rescue projects hammer ownership without granting stale-head merge permission', async () => {
+test('rescue hands a hammer-published head to review before granting merge permission', async () => {
   const { deriveNextActionSnapshot } = await import('../src/pr-next-action.mjs');
   const snapshot = deriveNextActionSnapshot({ subjectKey: 'example/fixture#42', head: 'validated',
     observedAt: '2026-01-01T00:00:00Z', observations: {
@@ -328,7 +328,7 @@ test('HAMVALIDORPHAN-01 rescue projects hammer ownership without granting stale-
       progress: { hammerHead: { headSha: 'validated', reason: 'hammer-validated-head' } },
     } });
   const result = classify({ snapshot, headSha: 'validated' });
-  assert.equal(result.decision, 'hammer-eligible');
-  assert.equal(result.closureOwner.actor, 'hammer');
-  assert.equal(result.closureOwner.reason, 'hammer-owned-head');
+  assert.equal(result.decision, 'rereview-eligible');
+  assert.equal(result.closureOwner.actor, 'reviewer');
+  assert.equal(result.closureOwner.reason, 'exact-head-review');
 });

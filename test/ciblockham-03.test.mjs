@@ -12,7 +12,6 @@ import { amaCloserDispatchFilePath, maybeDispatchAmaCloser, readAmaCloserDispatc
 import { acquireAmaCloserLease, readAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { evaluateMergeEligibility } from '../src/ama/merge-eligibility.mjs';
 import classifyRescue from '../src/merge-agent-rescue-classifier.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.mjs';
 import { routeCappedReviewToClosure } from '../src/hamclose-review-admission.mjs';
@@ -69,7 +68,7 @@ function fixture(t, mode = 'native', liveHammer = false) {
         currentUser: userInfo().username, hqOwnerUser: userInfo().username,
         closerTokenRollupPollDelaysMs: [], livePrProbeImpl: async () => ({ state: 'OPEN',
           headRefOid: head, headBranchExists: true, headRefName: 'synthetic-branch' }) },
-      fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
+
       guardStackedBaseImpl: async () => null,
       execFileImpl: async (_cmd, argv) => {
         if (liveHammer && argv[0] === 'dispatch' && argv[1] === 'status') {

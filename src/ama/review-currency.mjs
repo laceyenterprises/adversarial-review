@@ -13,7 +13,7 @@ import {
 } from './hammer-head-validation.mjs';
 import { hamCommitIdentityMatches, isHamWorkerTicket, parseCommitTrailers, parseCommitTrailerValues } from './ham-provenance.mjs';
 import { readHammerRetryCapLedger } from './hammer-retry-cap.mjs';
-import { readLaneReversalIdentity } from './lane-reversal.mjs';
+import { readReviewCurrencyAttestation } from './review-currency-attestation.mjs';
 import { proveNativeStoppedFindingLineage, proveStoppedRemediationPublication } from './stopped-remediation-publication.mjs';
 
 const SHA = /^[a-f0-9]{40}$/i;
@@ -331,7 +331,7 @@ export function createReviewCurrencyReader({ repo, prNumber, rootDir, get, comme
     const commit = await memoizedRead(sharedReads, `commit:${sha}`, () => get(`repos/${repo}/commits/${sha}`));
     return commit?.sha === sha ? commit : null;
   };
-  const readIdentity = (sha, filter = () => true) => readLaneReversalIdentity({
+  const readIdentity = (sha, filter = () => true) => readReviewCurrencyAttestation({
     rootDir, repo, prNumber, currentHeadSha: sha,
     readHeadAttestationChainForPrImpl: async args => {
       const rows = await memoizedRead(sharedReads, 'attestations', () => readHeadAttestations(args));

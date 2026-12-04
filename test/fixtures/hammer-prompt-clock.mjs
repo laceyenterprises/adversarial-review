@@ -12,10 +12,6 @@ if (/\/hammer-(?:context|predicate-inputs)\.mjs$/.test(process.argv[1] || '')) {
   const { closureGateClock } = await import('../../src/ama/closure-gate-read.mjs');
   clocks.push(closureGateClock);
 }
-if (process.argv[1]?.endsWith('/hammer-conflict-primary.mjs')) {
-  const { hammerNetworkClock } = await import('../../src/ama/hammer-api-network.mjs');
-  clocks.push(hammerNetworkClock);
-}
 if (process.argv[1]?.endsWith('/hammer-controller.mjs')) {
   await import('../helpers/dispatch-read-fixture.mjs');
   await import('../helpers/dispatch-files-preload.mjs');

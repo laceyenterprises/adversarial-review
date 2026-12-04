@@ -210,6 +210,7 @@ test('reasons are emitted in the stable documented order', () => {
     prState: 'CLOSED',
     candidateHead: 'aaaa',
     validatedHead: 'bbbb',
+    reviewedHead: 'bbbb',
     leaseHeld: false,
     labels: ['duplicate-family-hold'],
   });
@@ -224,7 +225,7 @@ test('empty/no state → fail closed with labels-unavailable rather than a false
   const result = evaluateMergeEligibility();
   assert.equal(result.eligible, false);
   assert.deepEqual(result.reasons, MERGE_ELIGIBILITY_REASONS.filter(
-    (reason) => !['operator-review-changes-requested', 'review-changed-since-validation', 'terminal-review-evidence-unavailable', 'terminal-review-issuer-unverifiable'].includes(reason) && !reason.startsWith('primary-change-') && reason !== 'history-read-failed' && !reason.startsWith('ci-cost-') && reason !== 'duplicate-family-unresolved' && reason !== 'pr-mergeability-unknown',
+    (reason) => !['operator-review-changes-requested', 'review-changed-since-validation', 'terminal-review-evidence-unavailable', 'terminal-review-issuer-unverifiable'].includes(reason) && !reason.startsWith('primary-change-') && reason !== 'history-read-failed' && !reason.startsWith('ci-cost-') && reason !== 'stale-review-head' && reason !== 'duplicate-family-unresolved' && reason !== 'pr-mergeability-unknown',
   ));
 });
 
@@ -365,12 +366,10 @@ test('exported vocabulary is stable and frozen', () => {
     'terminal-review-evidence-unavailable',
     'terminal-review-issuer-unverifiable',
     'ci-cost-read-failed',
-  'ci-cost-check-failed',
-  'ci-cost-unauthorized',
-  'primary-change-reverted',
-    'primary-change-unknown',
-    'primary-change-read-failed',
+    'ci-cost-check-failed',
+    'ci-cost-unauthorized',
     'history-read-failed',
+    'stale-review-head',
     'verdict-not-eligible',
     'ci-not-green',
     'pr-mergeability-unknown',
@@ -562,10 +561,10 @@ test('classifier enforces required check contexts when specified', () => {
   );
 });
 
-test('hammer in-lease merge requires real primary evidence once checks are green', () => {
+test('hammer in-lease merge reads CI-cost evidence once checks are green', () => {
   const source = readFileSync(new URL('../bin/hammer-merge.sh', import.meta.url), 'utf8');
-  assert.match(source, /await fetchPrimaryChange\(\{/);
+  assert.match(source, /await fetchCiCost\(\{/);
   assert.match(source, /headSha: expectedHead/);
-  assert.match(source, /checksConclusion === 'SUCCESS' \? await fetchPrimaryChange\(/);
-  assert.match(source, /primaryChange,\s*requirePrimaryChange: checksConclusion === 'SUCCESS'/);
+  assert.match(source, /checksConclusion === 'SUCCESS' \? await fetchCiCost\(/);
+  assert.match(source, /ciCost,\s*reviewedHead: '<<REVIEWED_SHA>>'/);
 });

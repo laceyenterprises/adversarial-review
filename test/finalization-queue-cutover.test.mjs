@@ -23,7 +23,8 @@ async function fixture(t, { shadowFinalizations = 50 } = {}) {
   const liveAdapter = { read: async () => {
     const value = structuredClone(a.live);
     value.subject.head = f.g(['--git-dir', f.remote, 'rev-parse', 'topic']);
-    value.eligibility.primaryChange.headSha = value.subject.head;
+    value.eligibility.ciCost.headSha = value.subject.head;
+    value.currentReview.commitId = value.subject.head;
     if (merged) Object.assign(value.subject, { state: 'merged', mergedAt: handoffTime(4), mergeCommitSha: 'd'.repeat(40), mergedBy: 'queue-app[bot]' });
     return value;
   } };

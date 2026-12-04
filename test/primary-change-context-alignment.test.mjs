@@ -58,6 +58,21 @@ test('an exact fence whose tail aligns with base context preserves its original 
     { ok: true, applicable: true, testRegionsChanged: [] });
 });
 
+test('an unchanged copy exposed by another hunk does not compete with the context-aligned fence', () => {
+  const unrelatedHunk = `
+@@ -30,7 +34,7 @@
+         fence = active if expected is None else expected
+         if expected is not None and (
+             "epoch" not in expected
+             or expected["epoch"] != active["epoch"]
+         ):
+             return
+-        finish()
++        finish(active)`;
+  assert.deepEqual(checkPrimaryChange(contextAlignedFence(contextAlignedHead + unrelatedHunk), head),
+    { ok: true, applicable: true, testRegionsChanged: [] });
+});
+
 test('a context-aligned fence still needs exact, unique, stationary source and complete history', () => {
   const otherLocation = `\n@@ -30,4 +30,8 @@
 -        if another_check(
@@ -78,12 +93,21 @@ test('a context-aligned fence still needs exact, unique, stationary source and c
 +        ):
 +            return
          finish()`;
+  const mixedDuplicate = `\n@@ -30,6 +34,6 @@
+         fence = active if expected is None else expected
+         if expected is not None and (
+             "epoch" not in expected
+             or expected["epoch"] != active["epoch"]
+         ):
+-            pass
++            return`;
   const withoutFence = contextAlignedHead.replace('+10,12 @@', '+10,8 @@')
     .replace(/^\+.*(?:fence =|expected is not None and|"epoch" not in|or expected\[).*\n/gm, '');
   for (const [scenario, patch] of [
     ['removed', withoutFence],
     ['moved', withoutFence + otherLocation],
     ['duplicated', contextAlignedHead + duplicate],
+    ['duplicate with unchanged prefix', contextAlignedHead + mixedDuplicate],
     ['different bytes', contextAlignedHead.replace('or expected["epoch"]', 'or  expected["epoch"]')],
   ]) {
     const evidence = contextAlignedFence(patch);

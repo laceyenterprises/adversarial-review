@@ -58,7 +58,10 @@ function fixture(t, scenario) {
     FIXTURE_HELPER: helper, PATH: `${bin}:${process.env.PATH}` };
   const git = (args, input) => execFileSync(realGit, args, { cwd: scratch, env, input, encoding: 'utf8', timeout: 10000 }).trim();
   const initialDisjoint = scenario === 'initial-disjoint';
-  const startsRebased = ['initial-unknown', 'no-op', 'initial-lease-drift', 'ci-disjoint', 'ci-disjoint-conflict', 'ci-disjoint-lease-delay'].includes(scenario);
+  // Scenarios that exercise a later phase start with an independently reviewed
+  // head. A successful mutation from that head ends the current close attempt.
+  const startsRebased = /^(ci-|prepredicate-|server-|local-validation-)/.test(scenario)
+    || ['initial-unknown', 'no-op', 'initial-lease-drift', 'foreign', 'foreign-recovery'].includes(scenario);
   const disjoint = scenario.startsWith('ci-disjoint') || ['ci-old-reply', 'local-validation-disjoint-base'].includes(scenario);
   const seedKey = JSON.stringify([initialDisjoint, startsRebased, disjoint]);
   const seed = gitSeeds.get(seedKey);
@@ -103,7 +106,10 @@ function fixture(t, scenario) {
     cpSync(scratch, join(seedDir, 'scratch'), { recursive: true });
     gitSeeds.set(seedKey, { dir: seedDir, ancestor, original, base, rebased, foreign, nextBase, nextRebased });
   }
-  writeFileSync(join(dir, 'state.json'), JSON.stringify({ original, rebased, base, foreign, nextBase, nextRebased, head: startsRebased ? rebased : original, behind: true }));
+  const reviewed = startsRebased && scenario !== 'foreign-recovery' ? rebased : original;
+  const liveHead = scenario === 'foreign-recovery' ? rebased : reviewed;
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({ original, reviewed, rebased, base, foreign,
+    nextBase, nextRebased, head: liveHead, behind: liveHead === original }));
   writeFileSync(join(dir, 'details'), 'Synthetic surface repaired.\n');
   writeFileSync(join(dir, 'terminal-remediation.json'), JSON.stringify({ active: true,
     commit: { sha: rebased }, auditComment: { body: 'synthetic', findings: [
@@ -190,9 +196,9 @@ case "$1" in
       exec "$REAL_NODE" "$FIXTURE_HELPER" gate;
     else exec "$REAL_NODE" "$@"; fi ;;
   */hammer-progress.mjs|*/hammer-terminal-audit.mjs) echo '{}' ;;
+  */hammer-review-handoff.mjs) printf '%s\\n' "$5" > "$FIXTURE_DIR/review-handoff-head"; echo '{}' ;;
   */hammer-ci-stop.mjs) exit 0 ;;
   */ama-check.mjs) exec "$REAL_NODE" "$FIXTURE_HELPER" predicate "$@" ;;
-  */primary-change-context.mjs) echo '{}' ;;
   */load-aware-timeout.mjs) if [ "$2" = 900 ]; then echo scale >> "$FIXTURE_DIR/wait-scales"; fi; echo "$2" ;;
   */hammer-pushed-attestation.mjs) exec "$REAL_NODE" "$FIXTURE_HELPER" pushed "$@" ;;
   */hammer-head-context.mjs) exec "$REAL_NODE" "$FIXTURE_HELPER" range "$@" ;;
@@ -208,7 +214,7 @@ esac
     HAM_FAILING_TESTS_FIXED: 'synthetic tests pass', HAMMER_LACEY_GH_TOKEN: 'synthetic-token',
     HAM_AMA_TRAILERS: 'Worker-Class: hammer\nWorker-Ticket: HAMSELFREBASE-01' });
   const values = { ROOT_DIR: root, RUN_DIR: dir, HQ_ROOT: dir, REPO: 'fixture/repo', PR_NUMBER: '42',
-    PR_URL: 'https://github.com/fixture/repo/pull/42', REVIEWED_SHA: original,
+    PR_URL: 'https://github.com/fixture/repo/pull/42', REVIEWED_SHA: reviewed,
     TARGET_REMEDIATION_SHA: original, REVIEWER: 'fixture', RISK_CLASS: 'low', HQ_OWNER: 'fixture', MERGE_METHOD: 'squash' };
   for (const phase of ['hammer-verify-head', 'hammer-publish', 'hammer-merge']) {
     let source = renderHammerProcedure(phase, values);
@@ -277,7 +283,11 @@ if [[ "$SCENARIO" = prepredicate-* || "\${FIXTURE_WAIT_ONLY:-0}" = 1 ]]; then
     echo "postpublish-verify=$status outcome=$HAM_PHASE_OUTCOME held=$HAM_MERGE_LEASE_HELD"
     exit "$status"
   fi
-  if [ "$SCENARIO" = prepredicate-unchanged ]; then unset HAM_PUSHED_HEAD HAM_PUSHED_FROM_HEAD; fi
+  if [ "$SCENARIO" = prepredicate-unchanged ]; then
+    unset HAM_PUSHED_HEAD HAM_PUSHED_FROM_HEAD
+  else
+    export HAM_PUSHED_HEAD="$HAM_PRODUCED_HEAD"
+  fi
   source "$FIXTURE_DIR/hammer-merge.sh" --wait-ci
   status=$?
   echo "wait=$status outcome=$HAM_PHASE_OUTCOME remote=\${HAM_REMOTE_CI_STATUS:-} held=$HAM_MERGE_LEASE_HELD"
@@ -323,7 +333,7 @@ export function registerHammerSelfRebaseTests(shard) {
       nodeTest(`[hammer shard ${shard + 1}/3] ${name}`, body);
     }
   };
-  test('LAC-2093: an unregistered dispatched controller cannot acquire or validate a head', t => {
+  test('an unregistered dispatched controller cannot acquire or validate a head', t => {
     const f = fixture(t, 'no-op');
     const result = f.run({ HQ_LAUNCH_REQUEST_ID: 'lrq_unregistered', AGENT_OS_WORKER_LRQ_ID: 'lrq_unregistered' });
     assert.equal(result.status, 125, result.stdout + result.stderr);
@@ -353,21 +363,20 @@ export function registerHammerSelfRebaseTests(shard) {
   }
 
   for (const scenario of ['snapshot-transient', 'ci-snapshot-transient']) {
-    test(`post-rebase snapshot retries a transient error and merges: ${scenario}`, t => {
+    test(`post-rebase snapshot retries a transient error and hands off review: ${scenario}`, t => {
       const f = fixture(t, scenario);
       const result = f.run();
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.match(result.stdout, /outcome=merged/);
+      assert.equal(result.status, 20, result.stdout + result.stderr);
+      assert.match(result.stdout, /outcome=exact-head-review-required/);
       const state = JSON.parse(readFileSync(join(f.dir, 'state.json'), 'utf8'));
       assert.equal(state.snapshotFailures, 1);
-      // CI retry performs one additional final PR refresh after snapshot recovery.
-      assert.equal(state.snapshotReads, scenario.startsWith('ci-') ? 3 : 2);
+      assert.equal(state.snapshotReads, 2);
       assert.equal(existsSync(join(f.dir, 'lease-held')), false);
     });
   }
 
   for (const [scenario, idReads, updates, status] of [
-    ['id-transient', 2, 1, 0], ['id-exhausted', 3, 0, 1], ['id-permanent', 1, 0, 1],
+    ['id-transient', 2, 1, 20], ['id-exhausted', 3, 0, 1], ['id-permanent', 1, 0, 1],
   ]) {
     test(`branch update bounds PR ID resolution retries: ${scenario}`, t => {
       const f = fixture(t, scenario);
@@ -379,11 +388,11 @@ export function registerHammerSelfRebaseTests(shard) {
       const events = readFileSync(join(f.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
       assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, updates);
       assert.equal(existsSync(join(f.dir, 'lease-held')), false);
-      assert.match(diagnostics, status === 0 ? /outcome=merged/ : /verify=1 outcome=update-branch-failed .*held=0/);
+      assert.match(diagnostics, status === 20 ? /outcome=exact-head-review-required/ : /verify=1 outcome=update-branch-failed .*held=0/);
       const sleeps = existsSync(join(f.dir, 'sleeps')) ? readFileSync(join(f.dir, 'sleeps'), 'utf8').trim().split('\n').map(Number) : [];
       assert.deepEqual(sleeps.slice(0, idReads - 1), Array.from({ length: idReads - 1 }, (_, i) => (i + 1) * 5),
         'existing bounded backoff applies before retrying ID resolution');
-      if (status !== 0) assert.equal(sleeps.length, idReads - 1, 'no sleep after permanent failure or exhaustion');
+      if (status === 1) assert.equal(sleeps.length, idReads - 1, 'no sleep after permanent failure or exhaustion');
     });
   }
 
@@ -400,26 +409,19 @@ export function registerHammerSelfRebaseTests(shard) {
         assert.doesNotMatch(pushed, new RegExp(JSON.parse(readFileSync(join(f.dir, 'state.json'), 'utf8')).foreign));
         assert.match(diagnostics, /outcome=head-changed/);
       }
-      assert.equal(result.status, scenario === 'conflict' ? 21 : scenario === 'dirty' ? 1 : stops ? 20 : 0, diagnostics);
-      assert.equal(readFileSync(join(f.dir, 'leases'), 'utf8'), !stops ? 'acquire\nrelease\nacquire\nrelease\n' : 'acquire\nrelease\n', diagnostics);
+      assert.equal(result.status, scenario === 'conflict' ? 21 : scenario === 'dirty' ? 1 : 20, diagnostics);
+      assert.equal(readFileSync(join(f.dir, 'leases'), 'utf8'), 'acquire\nrelease\n', diagnostics);
       assert.equal(existsSync(join(f.dir, 'lease-held')), false);
-      if (!stops) assert.equal(readFileSync(join(f.dir, 'wait-scales'), 'utf8'), 'scale\n');
       const events = readFileSync(join(f.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
-      assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, 1);
+      assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length,
+        ['foreign', 'foreign-recovery'].includes(scenario) ? 0 : 1);
+      assert.equal(events.some(e => e.kind === 'gh' && e.value[1] === 'merge'), false);
+      assert.equal(existsSync(join(f.dir, 'comments')), false);
       if (!stops) {
-        assert.match(diagnostics, /merge=0 outcome=merged held=0/);
-        assert.doesNotMatch(diagnostics, /head-changed|next hammer/);
+        assert.match(diagnostics, /verify=20 outcome=exact-head-review-required .*held=0/);
+        assert.equal(readFileSync(join(f.dir, 'review-handoff-head'), 'utf8').trim(), f.rebased);
         assert.equal(f.git(['rev-parse', 'HEAD']), f.rebased);
-        assert.equal(existsSync(join(f.dir, 'tested-head')), scenario !== 'disjoint');
-        if (scenario !== 'disjoint') assert.equal(readFileSync(join(f.dir, 'tested-head'), 'utf8').trim(), f.rebased);
-        const checks = events.filter(e => e.kind === 'checks').map(e => e.value);
-        assert.equal(checks[0].conclusion, scenario === 'pending' ? 'PENDING' : 'SUCCESS');
-        assert.ok(checks.slice(1).every(check => check.head === f.rebased && check.conclusion === 'SUCCESS'));
-        assert.match(readFileSync(join(f.dir, 'comments'), 'utf8'), new RegExp(`HAM-Validated-Head: ${f.rebased}`));
-        if (scenario === 'recovery') assert.match(readFileSync(join(f.dir, 'comments'), 'utf8'), /ham-recovered-attestation/);
       } else {
-        assert.equal(events.some(e => e.kind === 'gh' && e.value[1] === 'merge'), false);
-        assert.equal(existsSync(join(f.dir, 'comments')), false);
         assert.match(diagnostics, scenario === 'conflict' ? /outcome=rebase-conflict/ : scenario === 'dirty' ? /outcome=rebased-head-sync-failed/ : /outcome=head-changed/);
         if (['conflict', 'dirty'].includes(scenario)) assert.equal(f.git(['rev-parse', 'HEAD']), f.original);
       }
@@ -435,92 +437,52 @@ export function registerHammerSelfRebaseTests(shard) {
       }
       const result = f.run();
       const diagnostics = result.stdout + result.stderr;
-      const succeeds = ['ci-touching', 'ci-disjoint', 'ci-disjoint-strict', 'ci-disjoint-lease-delay', 'ci-strict-behind'].includes(scenario);
+      const conflict = ['ci-conflict', 'ci-disjoint-conflict'].includes(scenario);
+      const unchanged = ['ci-disjoint', 'ci-disjoint-lease-delay'].includes(scenario);
       assert.equal(result.signal, null, diagnostics);
-      assert.equal(result.status, succeeds ? 0 : ['ci-conflict', 'ci-disjoint-conflict'].includes(scenario) ? 21 : 20, diagnostics);
-      assert.equal(readFileSync(join(f.dir, 'leases'), 'utf8'), 'acquire\nrelease\nacquire\nrelease\n', diagnostics);
+      assert.equal(result.status, unchanged ? 0 : conflict ? 21 : 20, diagnostics);
       assert.equal(existsSync(join(f.dir, 'lease-held')), false);
-      assert.equal(readFileSync(join(f.dir, 'wait-scales'), 'utf8'), 'scale\n');
-      if (scenario === 'ci-shared-deadline') {
-        assert.equal(Number(readFileSync(join(f.dir, 'clock'), 'utf8')) - 1700000000, 780,
-          '600 seconds before retry plus 60 rebase seconds plus the unscaled 120-second retry ceiling');
-      }
       const events = readFileSync(join(f.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
       const checks = events.filter(e => e.kind === 'checks').map(e => e.value);
       assert.ok(checks.some(c => c.head === f.rebased && c.held === false), 'first wait is lease-free');
-      if (!['ci-conflict', 'ci-disjoint-conflict', 'ci-disjoint', 'ci-disjoint-lease-delay'].includes(scenario)) {
-        const retryChecks = checks.filter(c => c.head === f.nextRebased);
-        assert.ok(retryChecks.length >= 1, diagnostics);
-        if (['ci-pending', 'ci-slow-green'].includes(scenario)) {
-          const expiredAt = Number(readFileSync(join(f.dir, 'clock'), 'utf8'));
-          assert.ok(expiredAt - retryChecks[0].at <= 120, 'pending retry CI cannot consume the scaled 900-second window');
-          assert.match(diagnostics, /hammer-ci-pending-resume-owed/);
-          assert.ok(existsSync(join(f.dir, 'pushed-comments')), 'preserve real publication provenance for recovery');
-        }
-        assert.ok(retryChecks.every(c => c.held === true), 'retry never releases while polling');
-      }
       const merges = events.filter(e => e.kind === 'gh' && e.value[1] === 'merge');
-      assert.equal(merges.length, succeeds ? 1 : 0, diagnostics);
-      if (succeeds) {
-        assert.ok(merges[0].value.includes(['ci-disjoint', 'ci-disjoint-lease-delay'].includes(scenario) ? f.rebased : f.nextRebased));
-        if (['ci-disjoint', 'ci-disjoint-lease-delay'].includes(scenario)) {
-          assert.equal(f.git(['rev-parse', 'HEAD']), f.rebased, 'unrelated non-strict advance retains the validated head');
-          assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, 0,
-            'the already validated non-strict head needs no initial or CI rebase');
-          assert.ok(checks.every(c => c.head === f.rebased));
-          assert.equal(events.some(e => e.kind === 'predicate'), false, 'original head-bound authority stays intact');
-          return;
-        }
-        assert.equal(f.git(['merge-base', f.nextBase, 'HEAD']), f.nextBase);
-        assert.ok(checks.some(c => c.head === f.nextRebased && c.conclusion === 'PENDING'));
-        assert.ok(checks.some(c => c.head === f.nextRebased && c.conclusion === 'SUCCESS'));
-        assert.ok(events.some(e => e.kind === 'predicate' && e.value === f.nextRebased));
-        assert.ok(events.some(e => e.kind === 'range' && e.value === f.nextRebased), 'retry publication proves the new range');
-        assert.match(diagnostics, /outcome=merged/);
+      assert.equal(merges.length, unchanged ? 1 : 0, diagnostics);
+      if (unchanged) {
+        assert.ok(merges[0].value.includes(f.rebased));
+        assert.ok(checks.every(c => c.head === f.rebased));
+        assert.equal(events.some(e => e.kind === 'pushed-edge'), false);
+      } else if (conflict) {
+        assert.match(diagnostics, /outcome=rebase-conflict/);
+        assert.equal(events.some(e => e.kind === 'pushed-edge'), false);
       } else {
-        if (scenario === 'ci-range-unavailable') {
-          assert.ok(events.some(e => e.kind === 'range' && e.value === f.nextRebased), diagnostics);
-          assert.equal(events.some(e => e.kind === 'predicate'), false, 'no predicate may consume stale range evidence');
-          assert.doesNotMatch(readFileSync(join(f.dir, 'comments'), 'utf8'), new RegExp(f.nextRebased),
-            'failed range proof must stop retry audit publication');
-          assert.match(diagnostics, /synthetic retry range proof unavailable/);
-        } else assert.match(diagnostics, new RegExp(['ci-conflict', 'ci-disjoint-conflict'].includes(scenario) ? 'outcome=rebase-conflict' :
-          scenario === 'ci-red' ? 'outcome=github-gate-red' : scenario === 'ci-head-moved' ? 'outcome=live-head-moved-before-merge' :
-            scenario === 'ci-predicate-refused' ? 'outcome=retry-predicate-not-eligible' : 'outcome=required-checks-pending'));
+        assert.match(diagnostics, /outcome=exact-head-review-required/);
+        assert.equal(readFileSync(join(f.dir, 'review-handoff-head'), 'utf8').trim(), f.nextRebased);
+        assert.ok(events.some(e => e.kind === 'pushed-edge' && e.value.pushedHead === f.nextRebased));
+        assert.ok(checks.every(c => c.head !== f.nextRebased), 'the review owns the published head');
       }
-      if (['ci-red', 'ci-pending', 'ci-slow-green'].includes(scenario)) {
-        const pushed = readFileSync(join(f.dir, 'pushed-comments'), 'utf8');
-        assert.ok(pushed.includes(`HAM-Base-Head: ${f.rebased}`));
-        assert.ok(pushed.includes(`HAM-Pushed-Head: ${f.nextRebased}`));
-        assert.doesNotMatch(pushed, /HAM-Validated-Head:/);
-        assert.ok(events.findIndex(e => e.kind === 'pushed-edge' && e.value.pushedHead === f.nextRebased)
-          < events.findIndex(e => e.kind === 'checks' && e.value.head === f.nextRebased),
-        'publication provenance must precede the first CI check on the rebased head');
-      }
-      assert.doesNotMatch(diagnostics, /outcome=base-advanced-during-ci-wait/);
     });
   }
 
   for (const scenario of ['old-reply', 'ci-old-reply', 'snapshot-lag', 'old-reply-foreign', 'old-reply-never']) {
-    test(`LAC-2097: update-branch visibility converges without repeating the CAS: ${scenario}`, t => {
+    test(`update-branch visibility converges without repeating the CAS: ${scenario}`, t => {
       const f = fixture(t, scenario);
       const realHelper = ['old-reply', 'old-reply-foreign'].includes(scenario);
     const result = f.run(realHelper ? { FIXTURE_REAL_HELPER: '1' } : {});
     const diagnostics = result.stdout + result.stderr;
       const refusal = ['old-reply-foreign', 'old-reply-never'].includes(scenario);
       assert.equal(result.signal, null, diagnostics);
-      assert.equal(result.status, scenario === 'old-reply-foreign' ? 20 : scenario === 'old-reply-never' ? 1 : 0, diagnostics);
+      assert.equal(result.status, scenario === 'old-reply-foreign' ? 20 : scenario === 'old-reply-never' ? 1 : 20, diagnostics);
       assert.equal(existsSync(join(f.dir, 'lease-held')), false, 'terminal completion/refusal releases ownership');
       const events = readFileSync(join(f.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
       assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length,
-        scenario === 'ci-old-reply' ? 2 : 1, 'one mutation per required rebase, regardless of stale replies');
-      assert.equal(events.filter(e => e.kind === 'gh' && e.value[1] === 'merge').length, refusal ? 0 : 1);
+        1, 'one mutation per required rebase, regardless of stale replies');
+      assert.equal(events.filter(e => e.kind === 'gh' && e.value[1] === 'merge').length, 0);
       if (refusal) {
         assert.equal(events.some(e => e.kind === 'pushed-edge'), false, 'cannot mint provenance for an unproven candidate');
         assert.equal(existsSync(join(f.dir, 'comments')), false);
         assert.match(diagnostics, scenario === 'old-reply-never' ? /outcome=rebase-head-timeout/ : /outcome=rebase-result-unproven/);
       } else {
-        assert.match(diagnostics, /outcome=merged/);
+        assert.match(diagnostics, /outcome=exact-head-review-required/);
         assert.equal(f.git(['rev-parse', 'HEAD']), scenario === 'ci-old-reply' ? f.nextRebased : f.rebased);
         if (scenario !== 'snapshot-lag') assert.equal(JSON.parse(readFileSync(join(f.dir, 'rebase-result-proof.json'))).proof, 'exact-rebase-tree-replay');
       }
@@ -528,7 +490,7 @@ export function registerHammerSelfRebaseTests(shard) {
   }
 
   for (const scenario of ['ci-canceled', 'ci-closed']) {
-    test(`LAC-2097: live closure refusal before reacquisition leaves no owner: ${scenario}`, t => {
+    test(`live closure refusal before reacquisition leaves no owner: ${scenario}`, t => {
       const f = fixture(t, scenario);
       const result = f.run(), diagnostics = result.stdout + result.stderr;
       assert.equal(result.status, 20, diagnostics);
@@ -537,12 +499,12 @@ export function registerHammerSelfRebaseTests(shard) {
       assert.equal(existsSync(join(f.dir, 'lease-held')), false);
       const events = readFileSync(join(f.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
       assert.equal(events.some(e => e.kind === 'gh' && e.value[1] === 'merge'), false);
-      assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, 1);
+      assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, 0);
     });
   }
 
   for (const scenario of ['no-op', 'initial-disjoint']) {
-    test(`LAC-2097: first-pass base policy retains the exact head without a mutation: ${scenario}`, t => {
+    test(`first-pass base policy retains the exact head without a mutation: ${scenario}`, t => {
       const f = fixture(t, scenario);
       const result = f.run(), diagnostics = result.stdout + result.stderr;
       assert.equal(result.status, 0, diagnostics);
@@ -555,21 +517,21 @@ export function registerHammerSelfRebaseTests(shard) {
   }
 
   for (const scenario of ['ci-lease-deadline', 'ci-id-deadline']) {
-    test(`LAC-2097: exhausted CI deadline cannot start a rebase or restart CI: ${scenario}`, t => {
+    test(`exhausted CI deadline cannot start a rebase or restart CI: ${scenario}`, t => {
       const f = fixture(t, scenario);
       const result = f.run(), diagnostics = result.stdout + result.stderr;
       assert.equal(result.status, 20, diagnostics);
       assert.match(diagnostics, /outcome=github-gate-timeout/);
       assert.equal(f.git(['rev-parse', 'HEAD']), f.rebased);
       const events = readFileSync(join(f.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
-      assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, 1,
-        'expired reacquisition preserves the previously validated source head');
+      assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, 0,
+        'expired reacquisition keeps the previously reviewed head without another publication');
       assert.equal(events.some(e => e.kind === 'gh' && e.value[1] === 'merge'), false);
       assert.equal(existsSync(join(f.dir, 'lease-held')), false);
     });
   }
 
-  test('LAC-2097: optional local validation yields and reacquires without rewriting its tested head', t => {
+  test('optional local validation yields and reacquires without rewriting its tested head', t => {
     const f = fixture(t, 'local-validation-yield');
     const result = f.run(), diagnostics = result.stdout + result.stderr;
     assert.equal(result.status, 0, diagnostics);
@@ -579,12 +541,12 @@ export function registerHammerSelfRebaseTests(shard) {
     assert.equal(JSON.parse(readFileSync(join(f.dir, 'merge-lease-revalidation.json'), 'utf8')).needsRevalidation, false);
     const events = readFileSync(join(f.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     assert.match(readFileSync(join(f.dir, 'release-args'), 'utf8'), /--yield\n--reason\nlocal-validation\n/);
-    assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, 1);
+    assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, 0);
     assert.equal(existsSync(join(f.dir, 'lease-held')), false);
   });
 
   for (const scenario of ['local-validation-wrong-head', 'local-validation-malformed-base', 'local-validation-base-drift']) {
-    test(`LAC-2097: local validation cannot mask changed or invalid evidence: ${scenario}`, t => {
+    test(`local validation cannot mask changed or invalid evidence: ${scenario}`, t => {
       const f = fixture(t, scenario);
       const result = f.run();
       assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -593,7 +555,7 @@ export function registerHammerSelfRebaseTests(shard) {
     });
   }
 
-  test('LAC-2097: a base advanced during first-pass acquisition is not reported as contained', t => {
+  test('a base advanced during first-pass acquisition is not reported as contained', t => {
     const f = fixture(t, 'initial-lease-drift');
     const result = f.run();
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -603,44 +565,11 @@ export function registerHammerSelfRebaseTests(shard) {
     assert.equal(existsSync(join(f.dir, 'lease-held')), false);
   });
 
-  test('LAC-2097: disjoint base drift preserves successful exact-head local validation', t => {
+  test('disjoint base drift preserves successful exact-head local validation', t => {
     const f = fixture(t, 'local-validation-disjoint-base');
     const result = f.run();
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.equal(readFileSync(join(f.dir, 'reentry-needs-revalidation'), 'utf8'), 'false');
-    assert.equal(existsSync(join(f.dir, 'lease-held')), false);
-  });
-
-  for (const allowance of ['360', '119', 'invalid', '9999999999999999999']) {
-    test(`LEASEFAIR-02: slow retry CI respects configured allowance ${allowance}`, t => {
-      const f = fixture(t, 'ci-slow-green');
-      const result = f.run({ HAM_CI_RETRY_WAIT_SECONDS: allowance });
-      const diagnostics = result.stdout + result.stderr;
-      const extended = allowance === '360';
-      assert.equal(result.status, extended ? 0 : 20, diagnostics);
-      const events = readFileSync(join(f.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
-      const checks = events.filter(e => e.kind === 'checks' && e.value.head === f.nextRebased).map(e => e.value);
-      assert.ok(checks.length > 0);
-      assert.ok(checks.every(c => c.held), 'new-head checks retain the lease');
-      if (extended) {
-        const green = checks.find(c => c.conclusion === 'SUCCESS');
-        assert.ok(green && green.at - checks[0].at >= 300, diagnostics);
-        assert.ok(events.some(e => e.kind === 'predicate' && e.value === f.nextRebased));
-        assert.ok(events.some(e => e.kind === 'gh' && e.value[1] === 'merge' && e.value.includes(f.nextRebased)));
-      } else {
-        assert.ok(Number(readFileSync(join(f.dir, 'clock'), 'utf8')) - checks[0].at <= 120);
-        assert.match(diagnostics, /hammer-ci-pending-resume-owed/);
-        assert.equal(events.some(e => e.kind === 'gh' && e.value[1] === 'merge'), false);
-      }
-      assert.equal(existsSync(join(f.dir, 'lease-held')), false);
-    });
-  }
-
-  test('LEASEFAIR-02: configured retry allowance cannot extend the original absolute deadline', t => {
-    const f = fixture(t, 'ci-shared-deadline');
-    const result = f.run({ HAM_CI_RETRY_WAIT_SECONDS: '360' });
-    assert.equal(result.status, 20, result.stdout + result.stderr);
-    assert.equal(Number(readFileSync(join(f.dir, 'clock'), 'utf8')) - 1700000000, 900);
     assert.equal(existsSync(join(f.dir, 'lease-held')), false);
   });
 
@@ -685,8 +614,8 @@ export function registerHammerSelfRebaseTests(shard) {
       const result = f.run();
       assert.equal(result.status, 0, result.stdout + result.stderr);
       const events = readFileSync(join(f.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
-      assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, 1,
-        'initial required rebase only; a later CLEAN snapshot never restarts CI');
+      assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, 0,
+        'a later CLEAN snapshot never restarts CI');
       const checks = events.filter(e => e.kind === 'checks').map(e => e.value);
       assert.ok(checks.every(check => check.head === f.rebased));
       assert.ok(checks.some(check => check.conclusion === 'SUCCESS'));
@@ -733,9 +662,16 @@ export function registerHammerSelfRebaseTests(shard) {
         assert.equal(existsSync(join(f.dir, 'lease-held')), false);
         return;
       }
+      if (scenario === 'prepredicate-base-retry') {
+        assert.equal(result.status, 20, output);
+        assert.match(output, /outcome=exact-head-review-required/);
+        assert.equal(predicates.length, 0);
+        assert.equal(readFileSync(join(f.dir, 'review-handoff-head'), 'utf8').trim(), f.nextRebased);
+        return;
+      }
       assert.equal(result.status, 0, output);
       assert.equal(predicates.length, 1);
-      const head = scenario === 'prepredicate-base-retry' ? f.nextRebased : f.rebased;
+      const head = f.rebased;
       assert.equal(readFileSync(join(f.dir, 'exported-head'), 'utf8'), head);
       const claim = JSON.parse(readFileSync(join(f.dir, 'terminal-remediation.json')));
       assert.equal(claim.commit.sha, head);
@@ -805,8 +741,8 @@ export function registerHammerSelfRebaseTests(shard) {
       assert.equal(existsSync(join(f.dir, 'lease-held')), false);
       const events = readFileSync(join(f.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
       assert.equal(events.some(e => e.kind === 'gh' && e.value[1] === 'merge'), false);
-      assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, 1,
-        'only the initial verified update is allowed; no conflict repair after refusal');
+      assert.equal(events.filter(e => e.kind === 'gh' && e.value.some(arg => arg.includes('updatePullRequestBranch'))).length, 0,
+        'no conflict repair after refusal');
       if (scenario.endsWith('moved')) assert.match(output, /live-head-moved-before-merge/);
       if (scenario.endsWith('canceled')) assert.match(output, /merge-lease-admission-refused/);
       if (scenario.endsWith('publish-failed')) assert.equal(events.some(e => e.kind === 'checks'), false);

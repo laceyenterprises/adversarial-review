@@ -3,7 +3,7 @@ import { deferredSourceNeedsOperator, deferredSourceRedriveEnabled, deferredSour
 import { closerInconclusiveRetryPolicy } from './ama/closer-inconclusive-retry.mjs';
 import { applyRepositoryMergeOff, MERGE_DISABLED_FOR_REPOSITORY } from './merge-disabled-repositories.mjs';
 import { readPrTenure, queueTenureReview } from './pr-tenure.mjs';
-import { openReviewStateDb, queuePrimaryReversalReview, requestReviewRereview } from './review-state.mjs';
+import { openReviewStateDb, requestReviewRereview } from './review-state.mjs';
 import { observeDeferredSourceDecision, readCloserSuccessor, requestCloserSuccessor,
   settleCloserSuccessor } from './ama/closer-successor.mjs';
 import { repairEpochObservation } from './repair-epochs.mjs';
@@ -32,15 +32,12 @@ import { readClosureImmutable, withClosureEvaluationReadCache } from './closure-
 import { resolveHqRoot } from './hq-root.mjs';
 import { fleetStopReason } from './fleet-stop.mjs';
 import { recordOperatorNoticeCloserOutcome } from './operator-decision-notice.mjs';
-import { buildPrimaryReversalReviewContext, checkPrimaryChange, fetchPrimaryChange } from './ama/primary-change.mjs';
-import { readPrimaryReversalReview } from './ama/primary-reversal-review.mjs';
 import { readHammerStopForHead, readHammerStopHoldForHead, readPendingMissingCompanion,
   isInfrastructureStop, canEnrichCiInfrastructureStop, isLegacyReviewHandoffStop } from './ama/hammer-stop-hold.mjs';
 import {
   evaluateHammerRetryCap, readHammerRetryCapLedger, rearmOperatorApprovedCloser, resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
-import { createHistoryReader } from './ama/history-reader.mjs';
 import { isDurableIdentityAbsence } from './ama/daemon-decline.mjs';
 import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
@@ -120,7 +117,6 @@ import {
 } from './daemon-route-disagreement.mjs';
 import {
   findLiveAmaCloserLease,
-  isHeldAmaCloserLease,
   readAmaCloserLease,
   rekeyAmaCloserLease,
 } from './ama/closer-lease.mjs';
@@ -870,7 +866,6 @@ async function maybeDispatchAmaClosureForInner({
   if (result?.reason === 'closure-decision-mismatch' && result.nextActionShared) {
     const mismatch = result.decisionMismatch;
     // Exactly one successor selection uses the executor's complete snapshot,
-    // including primaryChange. Do not rebuild it from the older candidate.
     const resolved = await resolveSharedNextAction({ snapshot: result.nextActionShared.snapshot, rootDir: options.rootDir || ROOT });
     if (resolved.decision.action === 'daemon-merge' || hasHammerDispatchIntent(resolved,
       { repo: options.repoPath, prNumber: options.prNumber, headSha: resolved.decision.head })) {
@@ -893,9 +888,6 @@ async function maybeDispatchAmaClosureForInner({
   if (result?.reason === WAITING_ON_MAIN) return { ...result,
     closureOwner: { owner: 'closure-recovery', reason: result.reason } };
   if (result?.queued === true) return { ...result, closureOwner: { owner: 'queue-v2', reason: result.reason } };
-  if (result?.primaryReversalReviewPending || result?.primaryReversalReviewExhausted) {
-    return { ...result, closureOwner: closureOwnerSink.value };
-  }
   const hardStop = orphanRecovery?.fromDiscovery && !result?.dispatched && !result?.boundedWait
     && !result?.needsOperator
     && [result?.reason, ...(Array.isArray(result?.reasons) ? result.reasons : [])].find(reason =>
@@ -916,7 +908,7 @@ async function maybeDispatchAmaClosureForInner({
     result = publicResult;
     closureOwnerSink.shared = observeClosureResult(nextActionShared || executorShared || closureOwnerSink.shared,
       (isSafetyRecoveryHold({ ...result, needsOperator: false })
-        || (result.needsOperator && !result.primaryChangeRepair && !result.boundedWait?.exhausted
+        || (result.needsOperator && !result.boundedWait?.exhausted
           && !(result.operatorLabelGates?.length && closureOwnerSink.shared.decision.action === 'operator-hold'
             && result.reason === closureOwnerSink.shared.decision.reason)))
         ? { ...result, safetyRefusal: true } : result, options.passSnapshot);
@@ -1081,8 +1073,6 @@ async function dispatchAmaClosureFor({
   liveReviewRetryDelaysMs = AMA_LIVE_REVIEW_LOOKUP_RETRY_DELAYS_MS,
   resolveReviewCycleExhaustionImpl = null,
   runDaemonCleanMergeAttemptImpl = runDaemonCleanMergeAttempt,
-  fetchPrimaryChangeImpl = fetchPrimaryChange,
-  buildPrimaryReversalReviewContextImpl = buildPrimaryReversalReviewContext,
   headHasValidatedHamTerminalRemediationImpl = headHasValidatedHamTerminalRemediation,
   resolveHeadCloserCommitSuppressionImpl = null,
   fetchHeadCloserVerifiedCommitImpl = fetchHeadCloserVerifiedCommit,
@@ -1465,7 +1455,7 @@ async function dispatchAmaClosureFor({
   // resume and later passes for this reviewed/current head pair.
   const cachedSuppression = options => getProofScope().read(`suppression:${options.headSha}`,
     proofSignal => (resolveHeadCloserCommitSuppressionImpl || getHeadCloserCommitSuppression)({ ...options, signal: proofSignal }));
-  const cachedCommit = options => getProofScope().read(`commit:${options.headSha}:${Boolean(options.includePrimaryChange)}`,
+  const cachedCommit = options => getProofScope().read(`commit:${options.headSha}`,
     proofSignal => fetchHeadCloserVerifiedCommitImpl({ ...options, signal: proofSignal }));
   // Warm independent reads together. A serial timeout must not prevent the
   // other immutable proofs from making progress before the next watcher pass.
@@ -1934,69 +1924,6 @@ async function dispatchAmaClosureFor({
   let mainWaitRelease = null;
   let recordedStop = readHammerStopForHeadImpl({ hqRoot: resolveHqRoot(env), repo: repoPath,
     prNumber, headSha: currentPrHeadSha, reviewedSha: reviewState.headSha, logger });
-  const primaryReviewIdentity = { repo: repoPath, prNumber, headSha: currentPrHeadSha };
-  const primaryReviewPolicy = { strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false };
-  const primaryReviewAdmitted = autonomousMergeExecutionEnabled && !probeCloserAuthoredStale
-    && (reviewStateDb || reviewStateRow?.pr_state === 'open')
-    && prMetadata.isOpen && !prMetadata.isDraft && Array.isArray(labelNames)
-    && !labelNames.some(label => [...OPERATOR_HOLD_LABELS, 'adversarial-merge-blocked', 'duplicate-family-hold'].includes(label));
-  const reversalToOperator = async missingEvidence => {
-    const reason = 'primary-reversal-review-exhausted';
-    try {
-      await observeWait({ rootDir, ...primaryReviewIdentity, env, immediate: true, waitClass: reason,
-        reason: `${reason}: ${missingEvidence?.summary || 'the review did not authorize the current reverted regions'}` });
-    } catch (error) { logger?.warn?.(`[watcher] primary-change page delivery failed: ${error.message}`); }
-    if (closureOwnerSink) closureOwnerSink.value = { owner: 'page', reason };
-    return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-      needsOperator: true, primaryReversalReviewExhausted: true, reason, missingEvidence }, { amaEnabled: true });
-  };
-  const reviewHandoff = reason => {
-    if (closureOwnerSink) closureOwnerSink.value = { owner: 'review', reason };
-    return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-      primaryReversalReviewPending: true, reason }, { amaEnabled: true });
-  };
-  const resolvePrimaryReversal = async evidence => {
-    if (!primaryReviewAdmitted) return {};
-    const receipt = readPrimaryReversalReview(rootDir, { ...primaryReviewIdentity, db: reviewStateDb });
-    if (receipt?.state === 'pending') return { result: reviewHandoff('primary-reversal-review-pending') };
-    if (gateSnapshot.activeFollowUpJob || findLiveAmaCloserLease(rootDir, primaryReviewIdentity)) return {};
-    return runCoexistenceOperation('primary-reversal-review', async ({ signal: operationSignal }) => {
-      const args = { ...primaryReviewIdentity, rootDir, signal: operationSignal,
-        get: createHistoryReader({ env, signal: operationSignal }) };
-      evidence ??= await fetchPrimaryChangeImpl(args);
-      const answer = checkPrimaryChange(evidence, currentPrHeadSha, primaryReviewPolicy);
-      if (answer.ok || answer.reversalReview) return { answer };
-      if (answer.reason !== 'primary-change-reverted') return {};
-      if (receipt) return { result: await reversalToOperator(answer.missingEvidence) };
-      const context = await buildPrimaryReversalReviewContextImpl(args, evidence, primaryReviewPolicy);
-      if (!context) return {};
-      throwIfAborted(operationSignal);
-      const request = queuePrimaryReversalReview({ ...primaryReviewIdentity, rootDir, db: reviewStateDb, context, logger });
-      if (request.triggered || request.status === 'already-pending'
-        || ['another-review-request-pending', 'review-in-flight'].includes(request.reason)) {
-        return { result: reviewHandoff('primary-reversal-review-queued') };
-      }
-      return {};
-    }, { timeoutMs: operationTimeoutMs || loadAwareTimeoutMs(45_000), parentSignal: signal, operationTracker, logger, repoPath, prNumber });
-  };
-  if (primaryReviewAdmitted) {
-    const receipt = readPrimaryReversalReview(rootDir, { ...primaryReviewIdentity, db: reviewStateDb });
-    if (receipt?.state === 'pending') return reviewHandoff('primary-reversal-review-pending');
-    if (recordedStop?.refusal?.reasons?.includes('primary-change-reverted')) {
-      const handoff = await resolvePrimaryReversal(null);
-      if (handoff.result) return handoff.result;
-      if ((handoff.answer?.reversalReview || handoff.answer?.ok) && recordedStop.refusal.reasons.length === 1) {
-        recordedStop = null;
-      }
-    }
-  }
-  // Hand off before caps/final no-merge policy can select another closer or
-  // park this head. Queue admission retains the existing closer-custody fence.
-  const conflictPrimaryHandoff = autonomousMergeExecutionEnabled && prMetadata.isOpen
-    && recordedStop?.predicate === 'conflict-primary-unproven'
-    ? await evaluateHammerStopHoldImpl({ rootDir, hqRoot: resolveHqRoot(env), repo: repoPath, prNumber,
-      headSha: currentPrHeadSha, reviewedSha: reviewState.headSha, prMetadata, reviewState,
-      logger, deliverAlertImpl, now: new Date(now()).toISOString() }) : null;
   if (autonomousMergeExecutionEnabled && prMetadata.isOpen
     && operatorLabelInputs(recordedStop?.refusal || recordedStop).length) {
     try {
@@ -2115,7 +2042,7 @@ async function dispatchAmaClosureFor({
     // terminal job, while the next posted finding may still await job creation.
     // Reuse the gate's PR-scoped, case-insensitive live owner. Do not scan
     // growing terminal directories again while a live job already owns the PR.
-    followUpJob: gateSnapshot.activeFollowUpJob || conflictPrimaryHandoff?.remediation || ['completed', 'failed', 'stopped']
+    followUpJob: gateSnapshot.activeFollowUpJob || ['completed', 'failed', 'stopped']
       .flatMap(key => listFollowUpJobsInDir(rootDir, key, { repo: repoPath, prNumber, caseInsensitiveRepo: true }))
       .map(entry => entry.job)
       .filter(job => String(job.repo || '').toLowerCase() === repoPath.toLowerCase()
@@ -2156,7 +2083,7 @@ async function dispatchAmaClosureFor({
     checksRollup: candidate?.statusCheckRollup,
     candidate: { ...candidate, ...mergeabilityForGate }, labels: prMetadata.labels });
   let shared = (ownerCap.operatorApprovalApplied || exhaustedRepairableStop
-    || infrastructureOwnerReleased || conflictPrimaryHandoff || staleBudgetHandoff
+    || infrastructureOwnerReleased || staleBudgetHandoff
     ? null : resolvedNextAction) || await resolveOwner();
   if (resolvedNextAction) shared = reviseClosureNextAction(shared, {
     progress: { ...shared.snapshot.observations.progress?.value, hammerResume,
@@ -2218,27 +2145,6 @@ async function dispatchAmaClosureFor({
       ...(custody.hold.ownerExpiry?.reason === 'owner-expired' && controls?.safetyRefusal?.reason === DEFERRED_SOURCE_HOLD
         ? { controls: { ...controls, safetyRefusal: null } } : {}),
     }, passSnapshot);
-  }
-  // Scheduling failures are observations, not durable head-independent truth.
-  // Re-read even on the same head: finding authorization/evidence may improve.
-  let refreshedPrimaryChange;
-  if (autonomousMergeExecutionEnabled && prMetadata.isOpen
-    && shared.snapshot.observations.progress?.value?.primaryChange?.ok === false) {
-    refreshedPrimaryChange = await runCoexistenceOperation('closure-primary-change-refresh',
-      ({ signal: operationSignal }) => fetchPrimaryChangeImpl({ repo: repoPath, prNumber,
-        headSha: currentPrHeadSha, rootDir,
-        get: createHistoryReader({ env, signal: operationSignal }) }),
-      { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
-    const primary = checkPrimaryChange(refreshedPrimaryChange, currentPrHeadSha,
-      { strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false });
-    if (primary.reason === 'primary-change-reverted' && !primary.reversalReview) {
-      const handoff = await resolvePrimaryReversal(refreshedPrimaryChange);
-      if (handoff.result) return handoff.result;
-    }
-    shared = reviseClosureNextAction(shared, { progress: {
-      ...(shared.snapshot.observations.progress?.value ?? shared.snapshot.observations.progress),
-      primaryChange: primary.reversalReview ? null : { ...primary, headSha: currentPrHeadSha },
-    } }, passSnapshot);
   }
   const pendingSuccessor = readCloserSuccessor(rootDir, { repo: repoPath, prNumber, headSha: currentPrHeadSha });
   let successorHammerFallback = false;
@@ -2307,13 +2213,6 @@ async function dispatchAmaClosureFor({
   if (closureOwnerSink) closureOwnerSink.shared = shared;
   if (closureOwnerSink) closureOwnerSink.value = closureOwner;
   if (closureOwnerSink) closureOwnerSink.shadowInput = { input: closureOwnerInput, autonomousMergeExecutionEnabled, cfg };
-  if (conflictPrimaryHandoff) {
-    return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
-      reason: conflictPrimaryHandoff.remediation ? 'conflict-primary-builder-remediation'
-        : conflictPrimaryHandoff.hammerStop?.handoffPending
-          ? 'conflict-primary-handoff-pending' : 'conflict-primary-handoff-head-changed',
-      ...conflictPrimaryHandoff, nextAction: shared.decision }, { amaEnabled: true });
-  }
   if (shared.decision.action === 'done') {
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, prTerminal: true,
       reason: shared.decision.reason }, { amaEnabled: true });
@@ -2831,12 +2730,7 @@ async function dispatchAmaClosureFor({
   if (closureOwnerSink) closureOwnerSink.shadowInput = { input: { ...closureOwnerInput, attested: hamTerminalRemediationValidated },
     autonomousMergeExecutionEnabled, cfg };
 
-  const terminalEvidenceProbe = liveHeadCloserAuthored && allowStaleReviewHeadHammerResume
-    && reviewState.blockingFindingState === 'known' && reviewState.blockingFindingCount === 0
-    && shared.decision.queue.intent === 'dispatch'
-    && ['review', 'hammer'].includes(shared.decision.action)
-    && reviewState.attestation !== 'invalid';
-  if (['review', 'remediate'].includes(shared.decision.action) && !terminalEvidenceProbe) {
+  if (['review', 'remediate'].includes(shared.decision.action)) {
     const decision = shared.decision;
     if (decision.reason === DISPUTE_REVIEW_REASON) {
       // The exact-head review executor owns both admission and escalation.
@@ -2900,7 +2794,7 @@ async function dispatchAmaClosureFor({
     if (closureOwnerSink) closureOwnerSink.shared = shared;
   };
   const daemonSelected = (shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon')
-    || shared.decision.action === 'wait-for-CI' || terminalEvidenceProbe;
+    || shared.decision.action === 'wait-for-CI';
   // DAEMONSUPERSEDE-01: the shared decision set aside a closer that has not
   // booted. Cancel it (audited, typed reason) and confirm it ended before the
   // daemon merges; an unconfirmed cancel leaves the closer as the owner.
@@ -2999,32 +2893,6 @@ async function dispatchAmaClosureFor({
       eligible: false, observedAt: closureLagObservedAt, reason: daemonCleanMerge.reason, logger }); }
     catch (error) { logger?.warn?.(`AMA closure-lag observation failed: ${error.message}`); }
   }
-  if (daemonCleanMerge?.reasons?.includes('primary-change-reverted')) {
-    const handoff = await resolvePrimaryReversal(daemonCleanMerge.liveGate?.primaryChange);
-    if (handoff.result) return handoff.result;
-  }
-  if (daemonCleanMerge?.needsOperator === true && daemonCleanMerge.reason === 'primary-change-needs-operator') {
-    recordDaemonMergePark({ rootDir, repo: repoPath, prNumber,
-      headSha: currentPrHeadSha || null,
-      reason: daemonCleanMerge.reasons?.find((reason) => reason.startsWith('primary-change-'))
-        || daemonCleanMerge.reason });
-    const missingEvidence = daemonCleanMerge.eligibilityTrace?.trace?.primaryChange?.missingEvidence
-      || checkPrimaryChange(daemonCleanMerge.liveGate?.primaryChange, currentPrHeadSha, { strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false }).missingEvidence;
-    try {
-      await observeWait({ rootDir, repo: repoPath, prNumber,
-        headSha: currentPrHeadSha, immediate: true, env,
-        reason: `primary-change-needs-operator: ${missingEvidence?.path || 'unknown file'}: ${missingEvidence?.summary || daemonCleanMerge.reasons?.join(', ')}` });
-    } catch (error) {
-      logger?.warn?.(`[watcher] primary-change page delivery failed for ${repoPath} PR ${prNumber}: ${error.message}`);
-    }
-    if (closureOwnerSink) closureOwnerSink.value = { owner: 'page', reason: 'primary-change-needs-operator' };
-    return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-      reason: daemonCleanMerge.reason, reasons: daemonCleanMerge.reasons,
-      needsOperator: true, missingEvidence, daemonCleanMerge,
-      primaryChangeRepair: hasHammerDispatchIntent(shared, { repo: repoPath, prNumber, headSha: currentPrHeadSha }),
-    }, { amaEnabled: true });
-  }
-
   let daemonFailedClosedHandoff = false;
   if (!hammerOnlyRecovery && daemonCleanMerge?.disposition && daemonCleanMerge.disposition !== DAEMON_MERGE_DISPOSITION.NOT_TAKEN) {
     const daemonHeadShort = String(gateSnapshot?.reviewedHeadSha || '').slice(0, 12);
@@ -3261,7 +3129,6 @@ async function dispatchAmaClosureFor({
     cfg,
     options: {
       env: process.env,
-      ...(refreshedPrimaryChange ? { primaryChange: refreshedPrimaryChange } : {}),
       ...(nonReviewableHeadDeltaEvidence
         ? { nonReviewableHeadDelta: nonReviewableHeadDeltaEvidence }
         : {}),
@@ -3546,20 +3413,6 @@ async function dispatchAmaClosureFor({
       { amaEnabled: Boolean(cfg?.enabled) },
     );
   }
-  if (result?.reasons?.includes('primary-change-reverted')
-    || result?.hammerStop?.refusal?.reasons?.includes('primary-change-reverted')) {
-    const handoff = await resolvePrimaryReversal(null);
-    if (handoff.result) return handoff.result;
-  }
-  if (result?.needsOperator && result?.reason === 'primary-change-repair-required') {
-    try {
-      await observeWait({ rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha,
-        immediate: true, env, reason: `${result.reason}: ${result.missingEvidence?.path || 'unknown file'}: ${result.missingEvidence?.summary || result.reasons?.join(', ')}` });
-    } catch (error) { logger?.warn?.(`[watcher] primary-change page delivery failed: ${error.message}`); }
-    if (closureOwnerSink) closureOwnerSink.value = { owner: 'page', reason: result.reason };
-    return withAmaDispatchMetadata(result, { amaEnabled: true });
-  }
-
   if (result?.reason === HAMMER_WRITER_HOLD) return withAmaDispatchMetadata(result, { amaEnabled: true });
   if (daemonFailedClosedHandoff && isDaemonHandoffRefusal(result)) {
     const closerReason = result.reason || 'unknown';
@@ -3721,10 +3574,6 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
       timeoutMs: err.timeoutMs || operationTimeoutMs || null,
     }, { amaEnabled: true });
   }
-  if (amaClosureResult?.primaryReversalReviewExhausted) return { outcome: 'await-operator', amaClosureResult };
-  if (amaClosureResult?.primaryReversalReviewPending) {
-    return { outcome: 'ama-pending', amaClosureResult };
-  }
   // Partial executor results still project the shared policy. Missing decision
   // evidence is an owned refresh/reconciliation, never proof of launch absence.
   if (amaClosureResult?.amaEnabled && !amaClosureResult.nextAction) {
@@ -3876,48 +3725,17 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
   const amaEnabled = Boolean(amaClosureResult?.amaEnabled);
   const amaClosureEligibilityMiss = amaClosureResult?.eligibilityRejected === true;
   const safetyHold = isSafetyRecoveryHold(amaClosureResult);
-  // The scoped operator lane is an executor of the selected repair workflow.
-  // Identity, ownership and physical safety checks still apply; reason text
-  // cannot turn a recovery observation into dispatch authority.
-  const amaClosureOperatorPreemptable = amaClosureResult?.primaryChangeRepair === true
-    && hasHammerDispatchIntent(readClosureNextAction(amaClosureResult), {
-      repo: repoPath, prNumber,
-      headSha: currentRevisionRef || candidate?.headSha || dispatchJob?.headSha,
-    });
-  // Scan leases only before taking over a settled primary-change refusal.
-  // Terminal results and other safety holds keep their normal recovery routing.
-  const liveLease = amaEnabled && mergeAgentRequestedScoped && amaClosureOperatorPreemptable
-    && findLiveAmaCloserLease(rootDir, { repo: repoPath, prNumber });
-  const amaCloserLeaseHeld = Boolean(liveLease && isHeldAmaCloserLease(rootDir, {
-    repo: repoPath, prNumber, headSha: liveLease.headSha,
-  }));
   const coexistence = decideMergeAgentCoexistence({
     amaEnabled,
     amaClosureDispatched: false,
     amaClosurePending: Boolean(amaClosureResult?.skipMergeAgent) || safetyHold
       || ['owned', 'reconcile', 'observe'].includes(amaClosureResult?.nextAction?.queue?.intent),
-    amaCloserLeaseHeld,
-    amaClosureOperatorPreemptable,
     amaClosureEligibilityMiss,
     amaClosureRecoverableFailure: amaEnabled && !amaClosureResult?.skipMergeAgent
       && !safetyHold && !amaClosureEligibilityMiss,
     mergeAgentRequestedScoped,
   });
 
-  if (amaCloserLeaseHeld && mergeAgentRequestedScoped) return { outcome: 'ama-pending', amaClosureResult, coexistence };
-  if (coexistence.action === COEXISTENCE_ACTION.MERGE_AGENT_OPERATOR_FALLBACK
-    && amaClosureOperatorPreemptable) {
-    amaHammerBackgroundQueueImpl().abort?.(amaHammerBackgroundKey({
-      repo: repoPath, prNumber,
-      headSha: currentRevisionRef || candidate?.headSha || dispatchJob?.headSha,
-    }));
-    logger?.log?.(JSON.stringify({ event: 'ama.primary_change.operator_fallback',
-      repo: repoPath, pr: prNumber, headSha: currentRevisionRef || candidate?.headSha,
-      actor: mergeAgentRequestEvent.actor, eventId: mergeAgentRequestEvent.id,
-      nextAction: amaClosureResult.nextAction }));
-    return { outcome: 'dispatch-merge-agent', amaClosureResult, coexistence,
-      dispatchEnv: mergeAgentDispatchEnvForAction(coexistence.action) };
-  }
   if (!mergeAgentRequestedScoped && !recoveryExecuted) {
     const orphan = await recoverOwnerless();
     if (orphan) return orphan;

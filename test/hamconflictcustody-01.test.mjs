@@ -196,7 +196,6 @@ test('a builder worktree holding the PR branch does not block conflict repair, w
   // HAMEMPTYPRIMARY-01 capture and author preservation are unchanged.
   assert.equal(f.git(f.hammer, 'log', '-1', '--format=%an <%ae>%n%s'),
     'Fixture Author <author@example.invalid>\nSynthetic feature change');
-  assert.equal(JSON.parse(readFileSync(join(f.run, 'conflict-primary.json'), 'utf8')).proof, 'conflict-primary-preserved');
   assert.equal(readFileSync(join(f.run, CONFLICT_PUBLISH_FILE), 'utf8'),
     `source=${f.reviewed}\nhead=${repaired}\nbranch=feature\nbase=${f.base}\n`);
   assert.match(f.events(), /^resume .*hammer-conflict-resume\.py /m);

@@ -1,12 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { fetchHammerHeadRange } from '../src/ama/hammer-head-validation.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { isEligibleForAmaClosure, __testables__ } from '../src/ama/eligibility.mjs';
-import { checkPrimaryChange } from '../src/ama/primary-change.mjs';
-import { primaryChangeExactReviewEvidence } from '../src/ama/primary-change.mjs';
 import { recoverStrandedCloserHead } from '../src/ama/closer-head-recovery.mjs';
 import { buildHamTerminalRemediationEvidenceFromGroundTruth } from '../src/ama/dispatch-closer.mjs';
 import { parseCommitTrailers } from '../src/ama/ham-provenance.mjs';
@@ -189,7 +186,7 @@ test('eligible: current-head operator-approved waives strict non-blocking findin
   assert.ok(!result.reasons.includes('non-blocking-findings-present'));
 });
 
-test('eligible: canonical rebase coverage clears stale-review-head', () => {
+test('canonical rebase coverage retains the exact-head review requirement', () => {
   const reviewedHead = '11111111';
   const currentHead = '22222222';
   const { reviewState, prMetadata, cfg } = eligibleFixture({
@@ -212,31 +209,27 @@ test('eligible: canonical rebase coverage clears stale-review-head', () => {
       },
     },
   });
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
-  assert.ok(!result.reasons.includes('stale-review-head'));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(
     result.trace.headMatch.rebaseReviewCoverage.marker,
     'content_equivalent_rebased_head',
   );
 });
 
-// STALECLOSER-03: the shared closer-authored-stale predicate clears the stale
-// head only for the exact reviewed/current pair it judged eligible.
-for (const [label, closerAuthoredStale, cleared] of [
-  ['eligible exact pair', { eligible: true, reviewedHead: '11111111', currentHead: '22222222' }, true],
-  ['retry', { eligible: false, decision: 'retry', reviewedHead: '11111111', currentHead: '22222222' }, false],
-  ['other current head', { eligible: true, reviewedHead: '11111111', currentHead: '33333333' }, false],
-  ['other reviewed head', { eligible: true, reviewedHead: '44444444', currentHead: '22222222' }, false],
+// Closer-authorship evidence cannot replace a review of the live head.
+for (const [label, closerAuthoredStale] of [
+  ['eligible exact pair', { eligible: true, reviewedHead: '11111111', currentHead: '22222222' }],
+  ['retry', { eligible: false, decision: 'retry', reviewedHead: '11111111', currentHead: '22222222' }],
+  ['other current head', { eligible: true, reviewedHead: '11111111', currentHead: '33333333' }],
+  ['other reviewed head', { eligible: true, reviewedHead: '44444444', currentHead: '22222222' }],
 ]) {
-  test(`STALECLOSER-03 closer-authored stale evidence (${label}) ${cleared ? 'clears' : 'keeps'} stale-review-head`, () => {
+  test(`STALECLOSER-03 closer-authored stale evidence (${label}) keeps stale-review-head`, () => {
     const { reviewState, prMetadata, cfg } = eligibleFixture({
       reviewState: { headSha: '11111111' },
       prMetadata: { headSha: '22222222' },
     });
     const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, { env: ENV, closerAuthoredStale });
-    assert.equal(result.reasons.includes('stale-review-head'), !cleared, JSON.stringify(result.reasons));
-    assert.equal(result.trace.headMatch.closerAuthoredStale, cleared);
-    if (cleared) assert.equal(result.eligible, true, JSON.stringify(result.reasons));
+    assert.ok(result.reasons.includes('stale-review-head'));
   });
 }
 
@@ -300,7 +293,7 @@ test('not eligible: rebase coverage ignores legacy enabled and marker aliases', 
   assert.equal(result.trace.headMatch.rebaseReviewCoverage.checks.marker, false);
 });
 
-test('eligible: watcher-recorded trailer-only head delta clears stale-review-head', () => {
+test('watcher-recorded trailer-only head delta retains the exact-head review requirement', () => {
   const reviewedHead = '11111111';
   const currentHead = '22222222';
   const { reviewState, prMetadata, cfg } = eligibleFixture({
@@ -327,8 +320,7 @@ test('eligible: watcher-recorded trailer-only head delta clears stale-review-hea
       },
     },
   });
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
-  assert.ok(!result.reasons.includes('stale-review-head'));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.headMatch.nonReviewableHeadDelta.marker, 'non_reviewable_head_delta');
   assert.equal(result.trace.headMatch.nonReviewableHeadDelta.checks.emptyDiff, true);
 });
@@ -398,13 +390,13 @@ test('not eligible: blocking findings still refuse despite trailer-only head del
     },
   });
   assert.equal(result.eligible, false);
-  assert.ok(!result.reasons.includes('stale-review-head'));
+  assert.ok(result.reasons.includes('stale-review-head'));
   assert.ok(result.reasons.includes('blocking-findings-present'));
   assert.ok(result.reasons.includes('verdict-not-settled-success'));
-  assert.equal(result.trace.headMatch.ok, true);
+  assert.equal(result.trace.headMatch.ok, false);
 });
 
-test('eligible: current-head HAM terminal remediation clears stale reviewed head', () => {
+test('validated HAM terminal remediation still requires a current review', () => {
   const reviewedHead = 'abc12345';
   const currentHead = 'def67890';
   const { reviewState, prMetadata, cfg } = eligibleFixture({
@@ -423,19 +415,13 @@ test('eligible: current-head HAM terminal remediation clears stale reviewed head
     hamTerminalRemediationGroundTruth: hamGroundTruth({ headSha: currentHead, parentSha: reviewedHead }),
   });
 
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
-  assert.equal(result.trace.headMatch.ok, true);
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
+  assert.equal(result.trace.headMatch.ok, false);
   assert.equal(result.trace.headMatch.hamTerminalRemediation, true);
-  assert.ok(!result.reasons.includes('stale-review-head'));
+  assert.ok(result.reasons.includes('stale-review-head'));
 });
 
-test('eligible: validated HAM terminal remediation merges WITHOUT an exhausted review cycle (operator 2026-08-05)', () => {
-  // The hammer's contract is remediate -> rebase -> MERGE. A validated (.ok) HAM
-  // terminal remediation is the terminal merge authority on its own; it does NOT
-  // require the review cycle to be exhausted / finalHammer.active, and NO fresh
-  // settled-success verdict or re-review of the remediated head is required.
-  // This is the exact setup that already merged when reviewCycleExhausted: true;
-  // it must now ALSO merge when the cycle is not exhausted.
+test('validated HAM terminal remediation requires independent review with rounds remaining', () => {
   const reviewedHead = 'abc12345';
   const currentHead = 'def67890';
   const { reviewState, prMetadata, cfg } = eligibleFixture({
@@ -454,7 +440,7 @@ test('eligible: validated HAM terminal remediation merges WITHOUT an exhausted r
     hamTerminalRemediationGroundTruth: hamGroundTruth({ headSha: currentHead, parentSha: reviewedHead }),
   });
 
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.ok(!result.reasons.includes('verdict-not-settled-success'));
   assert.ok(!result.reasons.includes('blocking-findings-present'));
 });
@@ -516,7 +502,7 @@ test('not eligible: current-head HAM terminal remediation does not waive structu
   const redCiResult = isEligibleForAmaClosure(redCi.reviewState, redCi.prMetadata, redCi.cfg, options);
   assert.equal(redCiResult.eligible, false);
   assert.ok(redCiResult.reasons.includes('ci-not-green'));
-  assert.ok(!redCiResult.reasons.includes('stale-review-head'));
+  assert.ok(redCiResult.reasons.includes('stale-review-head'));
 
   const nonMergeable = eligibleFixture({
     ...base,
@@ -533,7 +519,7 @@ test('not eligible: current-head HAM terminal remediation does not waive structu
   );
   assert.equal(nonMergeableResult.eligible, false);
   assert.ok(nonMergeableResult.reasons.includes('pr-not-mergeable'));
-  assert.ok(!nonMergeableResult.reasons.includes('stale-review-head'));
+  assert.ok(nonMergeableResult.reasons.includes('stale-review-head'));
 
   const mismatchedHead = eligibleFixture({
     ...base,
@@ -752,7 +738,7 @@ test('not eligible: stale bot-applied operator-approved is still audited', () =>
   assert.ok(result.reasons.includes('stale-review-head'));
 });
 
-test('eligible: allowlisted human-applied operator-approved is honored and remains head-bound', () => {
+test('allowlisted human approval leaves independent review due on a moved head', () => {
   const { reviewState, prMetadata, cfg } = eligibleFixture({
     prMetadata: { labels: ['operator-approved'] },
     reviewState: {
@@ -772,10 +758,9 @@ test('eligible: allowlisted human-applied operator-approved is honored and remai
     },
   });
   const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, { env: ENV });
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.verdict.operatorOverride, true);
   assert.equal(result.trace.verdict.operatorMutationAudit.allowed, true);
-  assert.ok(!result.reasons.includes('stale-review-head'));
 
   const stale = isEligibleForAmaClosure(
     {
@@ -1178,15 +1163,15 @@ test('not eligible: malformed statusCheckRollup object fails closed as unknown C
   assert.equal(result.trace.ciGreen.conclusion, null);
 });
 
-test('not eligible: only the adversarial-review self-gate is present → CI fails closed (LAC-1559)', () => {
+test('not eligible: only the adversarial-review self-gate is present → CI fails closed', () => {
   // SPEC §4.2 #5 — the classifier still excludes the adversarial-review
-  // pipeline's own status context to avoid circular gating. But LAC-1559
+  // pipeline's own status context to avoid circular gating. The regression
   // retired the fail-open empty-rollup branch: once the self-gate is excluded
   // the relevant rollup is empty, which now classifies `null` (unknown), so a
   // PR with zero external checks is NOT eligible (accrues `ci-not-green`).
   // This converges with the MSM merge predicate, which already failed closed
   // on empty. The daemon clean-park path surfaces such a PR to operators
-  // (LAC-1559 Fix 2) rather than silently holding it.
+  // (Fix 2) rather than silently holding it.
   const { reviewState, prMetadata, cfg } = eligibleFixture({
     prMetadata: {
       statusCheckRollup: [
@@ -1960,7 +1945,7 @@ test('final hammer: exhausted validated HAM remediation waives risk class withou
     hamTerminalRemediation: hamEvidence(),
     hamTerminalRemediationGroundTruth: hamGroundTruth(),
   });
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.verdict.operatorOverride, false);
   assert.ok(result.trace.finalHammer.waived.includes('risk-class-not-permitted'));
   assert.equal(result.trace.riskClass.requiresTwoKey, true);
@@ -2081,7 +2066,7 @@ function hamEvidence({
     ticket: workerTicket,
     commit: {
       sha: headSha,
-      primaryChange: primaryChangeFixture(headSha),
+
       parentSha,
       trailers: {
         'Worker-Class': workerClass,
@@ -2120,7 +2105,7 @@ function hamGroundTruth({
   return {
     commit: {
       sha: headSha,
-      primaryChange: primaryChangeFixture(headSha),
+
       parentSha,
       author,
       ...(committer !== undefined ? { committer } : {}),
@@ -2145,7 +2130,7 @@ function hamGroundTruth({
   };
 }
 
-test('ham terminal remediation: exhausted HAM-authored live head over reviewed parent is eligible and records marker', () => {
+test('ham terminal remediation: exhausted HAM-authored head records validation and still needs independent review', () => {
   const warnings = [];
   const { reviewState, prMetadata, cfg } = eligibleFixture({
     reviewState: {
@@ -2175,7 +2160,7 @@ test('ham terminal remediation: exhausted HAM-authored live head over reviewed p
     hamTerminalRemediationGroundTruth: hamGroundTruth(),
     logger: { warn: (message) => warnings.push(message) },
   });
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.hamTerminalRemediation.marker, 'ham_terminal_remediation_validated');
   assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
   assert.deepEqual(result.trace.hamTerminalRemediation.advisoryShortfall, []);
@@ -2183,14 +2168,14 @@ test('ham terminal remediation: exhausted HAM-authored live head over reviewed p
   assert.equal(result.trace.hamTerminalRemediation.auditComment.author, 'hammer-worker');
   assert.deepEqual(result.trace.hamTerminalRemediation.verifiedCommit.changedFiles, ['src/auth.js']);
   assert.equal(result.trace.headMatch.hamTerminalRemediation, true);
-  assert.ok(!result.reasons.includes('stale-review-head'));
+  assert.ok(result.reasons.includes('stale-review-head'));
   assert.deepEqual(
     result.trace.hamTerminalRemediation.waived.sort(),
     ['blocking-findings-present', 'verdict-not-settled-success'].sort(),
   );
 });
 
-test('ham terminal remediation: pre-exhaustion validated .ok blocking remediation MERGES (operator 2026-08-05: hammer remediates+rebases then merges; no exhausted cycle / re-review required)', () => {
+test('ham terminal remediation: pre-exhaustion validation records resolved blockers and requests review of the new head', () => {
   // Behavior change from the prior "stays on remediation loop" rule: a VALIDATED
   // `.ok` HAM terminal remediation is terminal merge authority for the blocking and
   // verdict gates on its own — it does not have to wait for the review cycle to be
@@ -2211,7 +2196,7 @@ test('ham terminal remediation: pre-exhaustion validated .ok blocking remediatio
     hamTerminalRemediationGroundTruth: hamGroundTruth(),
   });
   assert.equal(result.trace.hamTerminalRemediation.ok, true);
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.ok(!result.reasons.includes('blocking-findings-present'));
   assert.ok(!result.reasons.includes('verdict-not-settled-success'));
   assert.ok(result.trace.hamTerminalRemediation.waived.includes('blocking-findings-present'));
@@ -2232,14 +2217,14 @@ test('ham terminal remediation: leaked build-time HAM-02 ticket is advisory book
     hamTerminalRemediationGroundTruth: hamGroundTruth({ workerTicket: 'HAM-02' }),
   });
 
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.hamTerminalRemediation.checks.ticket, false);
   assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
   assert.equal(result.trace.hamTerminalRemediation.ok, true);
   assert.deepEqual(result.trace.hamTerminalRemediation.advisoryShortfall, ['ticket']);
 });
 
-test('ham terminal remediation: safety-core pass self-certifies with all bookkeeping checks failing and warns', () => {
+test('ham terminal remediation: safety-core pass warns about bookkeeping drift and retains review requirement', () => {
   const warnings = [];
   const reviewedHead = 'abc12345';
   const currentHead = 'def67890';
@@ -2280,7 +2265,7 @@ test('ham terminal remediation: safety-core pass self-certifies with all bookkee
     logger: { warn: (message) => warnings.push(message) },
   });
 
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.hamTerminalRemediation.marker, 'ham_terminal_remediation_validated');
   assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
   assert.equal(result.trace.hamTerminalRemediation.activeAuthorized, true);
@@ -2291,11 +2276,11 @@ test('ham terminal remediation: safety-core pass self-certifies with all bookkee
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /self-certified on safety-core/);
   assert.match(warnings[0], /ticket,auditComment,docCurrency,closedBy,remediatedFindings/);
-  assert.ok(!result.reasons.includes('stale-review-head'));
+  assert.ok(result.reasons.includes('stale-review-head'));
   assert.ok(!result.reasons.includes('blocking-findings-present'));
 });
 
-test('ham terminal remediation: COMMENTED review with bookkeeping drift self-certifies instead of stale-review-head deadlock', () => {
+test('ham terminal remediation: COMMENTED review with bookkeeping drift leaves exact-head review due', () => {
   const reviewedHead = 'abc12345';
   const currentHead = 'def67890';
   const { reviewState, prMetadata, cfg } = eligibleFixture({
@@ -2329,11 +2314,11 @@ test('ham terminal remediation: COMMENTED review with bookkeeping drift self-cer
     }),
   });
 
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.hamTerminalRemediation.marker, 'ham_terminal_remediation_validated');
   assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
   assert.ok(result.trace.hamTerminalRemediation.advisoryShortfall.length > 0);
-  assert.ok(!result.reasons.includes('stale-review-head'));
+  assert.ok(result.reasons.includes('stale-review-head'));
 });
 
 for (const auditAuthor of ['hammer-worker', 'the-hammer-lacey[bot]']) {
@@ -2382,14 +2367,14 @@ for (const auditAuthor of ['hammer-worker', 'the-hammer-lacey[bot]']) {
         auditBody,
       }), range: { verified: true, reviewedHead, currentHead, baseSha: rebasedParent, commits: [currentHead] } },
     });
-    assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+    assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
     assert.equal(result.trace.hamTerminalRemediation.checks.parent, true);
     assert.equal(result.trace.hamTerminalRemediation.checks.auditCommentAuthor, true);
     assert.equal(result.trace.hamTerminalRemediation.reviewedParent, reviewedHead);
     assert.equal(result.trace.hamTerminalRemediation.actualParent, rebasedParent);
     assert.equal(result.trace.hamTerminalRemediation.reviewedHeadTrailer, reviewedHead);
     assert.equal(result.trace.headMatch.hamTerminalRemediation, true);
-    assert.ok(!result.reasons.includes('stale-review-head'));
+    assert.ok(result.reasons.includes('stale-review-head'));
     assert.ok(result.trace.hamTerminalRemediation.waived.includes('verdict-not-settled-success'));
   });
 }
@@ -2428,7 +2413,7 @@ test('ham terminal remediation: valid evidence waives strict non-blocking findin
       changedFiles: ['README.md'],
     }),
   });
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.hamTerminalRemediation.marker, 'ham_terminal_remediation_validated');
   assert.ok(result.trace.hamTerminalRemediation.waived.includes('non-blocking-findings-present'));
   assert.equal(result.trace.hamTerminalRemediation.addressedFindings.nonBlocking, 1);
@@ -2590,7 +2575,7 @@ test('ham terminal remediation: non-blocking waiver REFUSED when known count exc
 // current standing non-blocking finding by identity, the non-blocking waiver
 // holds even though strict `.ok` finding-count provenance fails (the HAM's
 // declared count never matches an ever-churning fresh review).
-test('ham terminal remediation: non-blocking waiver GRANTED when HAM covers every current non-blocking finding by identity', () => {
+test('ham terminal remediation: an exact-head non-blocking finding survives earlier HAM coverage', () => {
   const findings = [
     { title: 'README note is stale', blocking: false, file: 'README.md', addressed: true },
     { title: 'Typo in CONTRIBUTING', blocking: false, file: 'CONTRIBUTING.md', addressed: true },
@@ -2638,10 +2623,8 @@ test('ham terminal remediation: non-blocking waiver GRANTED when HAM covers ever
   assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
   assert.deepEqual(result.trace.hamTerminalRemediation.advisoryShortfall, ['remediatedFindings']);
   assert.equal(result.trace.hamTerminalRemediation.activeAuthorized, true);
-  assert.equal(result.trace.hamTerminalRemediation.nonBlockingCoverage.ok, true);
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
-  assert.ok(result.trace.hamTerminalRemediation.waived.includes('non-blocking-findings-present'));
-  assert.ok(!result.reasons.includes('non-blocking-findings-present'));
+  assert.equal(result.eligible, false, JSON.stringify(result.reasons));
+  assert.ok(result.reasons.includes('non-blocking-findings-present'));
 });
 
 // Fail closed: identities unknown (not supplied) while the review reports
@@ -2690,7 +2673,7 @@ test('ham terminal remediation: non-blocking waiver REFUSED when current non-blo
 
 // Trivial coverage: zero current non-blocking findings + activeAuthorized HAM
 // → still eligible (coverage trivially satisfied, no waiver even needed).
-test('ham terminal remediation: zero current non-blocking findings remains eligible (trivial coverage)', () => {
+test('ham terminal remediation: a current blocking finding cannot be waived by HAM evidence', () => {
   const auditBody = 'HAM audit: addressed Auth path not threaded in src/auth.js. Doc-currency: updated src/auth.js for changed files src/auth.js.';
   const { reviewState, prMetadata, cfg } = eligibleFixture({
     reviewState: {
@@ -2730,8 +2713,9 @@ test('ham terminal remediation: zero current non-blocking findings remains eligi
     }),
   });
   assert.equal(result.trace.hamTerminalRemediation.activeAuthorized, true);
-  assert.equal(result.trace.hamTerminalRemediation.nonBlockingCoverage.ok, true);
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+
+  assert.equal(result.eligible, false, JSON.stringify(result.reasons));
+  assert.ok(result.reasons.includes('blocking-findings-present'));
 });
 
 test('ham terminal remediation: clean zero-finding review accepts empty finding map', () => {
@@ -2771,7 +2755,7 @@ test('ham terminal remediation: clean zero-finding review accepts empty finding 
     }),
   });
   assert.equal(result.trace.hamTerminalRemediation.activeAuthorized, true);
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
 });
 
 test('ham terminal remediation: self-attested active does not waive strict non-blocking gate', () => {
@@ -2877,7 +2861,7 @@ test('ham terminal remediation: claimed doc updates must be in the verified diff
       changedFiles: ['migrations/001-add-profile.sql'],
     }),
   });
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.hamTerminalRemediation.checks.docCurrency, false);
   assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
   assert.deepEqual(result.trace.hamTerminalRemediation.advisoryShortfall, ['docCurrency']);
@@ -3059,11 +3043,11 @@ for (const author of ['hammer-worker', 'codex-worker-bot']) {
       }),
     });
 
-    assert.equal(result.eligible, true);
+    assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
     assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
     assert.equal(result.trace.hamTerminalRemediation.ok, true);
     assert.equal(result.trace.hamTerminalRemediation.checks.commitIdentity, false);
-    assert.deepEqual(result.reasons, []);
+    assert.deepEqual(result.reasons, ['stale-review-head']);
   });
 }
 
@@ -3092,7 +3076,7 @@ test('ham terminal remediation: null GitHub committer falls back to verified aut
 
   assert.equal(result.trace.hamTerminalRemediation.checks.commitIdentity, true);
   assert.equal(result.trace.hamTerminalRemediation.ok, true);
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
 });
 
 test('ham terminal remediation: App head binding permits unlinked commit identities', () => {
@@ -3118,7 +3102,7 @@ test('ham terminal remediation: App head binding permits unlinked commit identit
     }),
   });
 
-  assert.equal(result.eligible, true);
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
   assert.equal(result.trace.hamTerminalRemediation.ok, true);
   assert.equal(result.trace.hamTerminalRemediation.checks.commitIdentity, false);
@@ -3166,7 +3150,7 @@ test('ham terminal remediation: unmapped audit finding titles still satisfy cove
 
   assert.equal(result.trace.hamTerminalRemediation.checks.auditComment, true);
   assert.equal(result.trace.hamTerminalRemediation.checks.remediatedFindings, true);
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
 });
 
 test('ham terminal remediation: doc-currency validation ignores global status phrases', () => {
@@ -3204,7 +3188,7 @@ test('ham terminal remediation: doc-currency validation ignores global status ph
   });
 
   assert.equal(result.trace.hamTerminalRemediation.checks.docCurrency, true);
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
 });
 
 for (const findingLine of [
@@ -3245,35 +3229,6 @@ test('ham terminal remediation: standalone doc-currency wins over a legacy valid
   assert.equal(result.trace.hamTerminalRemediation.checks.docCurrency, true);
 });
 
-test('PRIMARYLANEPROV-01: exact doc paths affect audit evidence independently of primary-change preservation', () => {
-  const { reviewState, prMetadata, cfg } = eligibleFixture({ prMetadata: { headSha: 'def67890' } });
-  const changedFiles = ['src/example.mjs', 'docs/runtime.md', 'docs/operations.md'];
-  for (const exactPaths of [false, true]) {
-    const auditBody = [
-      '- **Add startup diagnostic** (non-blocking) - Updated src/example.mjs.',
-      `Doc-currency: updated ${exactPaths ? 'docs/runtime.md and docs/operations.md' : 'the runtime and operations guides'}.`,
-    ].join('\n');
-    const groundTruth = hamGroundTruth({ auditBody, changedFiles });
-    const evidence = buildHamTerminalRemediationEvidenceFromGroundTruth({
-      verifiedCommit: groundTruth.commit, verifiedAuditComment: groundTruth.auditComment,
-    });
-    assert.deepEqual(evidence.auditComment.docCurrency.docsUpdated, exactPaths ? changedFiles.slice(1) : []);
-    for (const reverted of [false, true]) {
-      const commit = { ...groundTruth.commit, primaryChange: {
-        ...groundTruth.commit.primaryChange, ...(reverted ? { finalFiles: [] } : {}),
-      } };
-      const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, {
-        env: ENV, hamTerminalRemediation: evidence,
-        hamTerminalRemediationGroundTruth: { ...groundTruth, commit },
-      });
-      const trace = result.trace.hamTerminalRemediation;
-      assert.equal(trace.checks.docCurrency, exactPaths);
-      assert.equal(trace.checks.primaryChange, !reverted);
-      assert.equal(trace.activeAuthorized, !reverted);
-      assert.equal(result.reasons.includes('primary-change-reverted'), reverted);
-    }
-  }
-});
 
 test('ham terminal remediation: App audit author is mandatory; bookkeeping and empty diff do not veto a validated head', () => {
   const { reviewState, prMetadata, cfg } = eligibleFixture({
@@ -3313,7 +3268,7 @@ test('ham terminal remediation: App audit author is mandatory; bookkeeping and e
     hamTerminalRemediation: validEvidence,
     hamTerminalRemediationGroundTruth: hamGroundTruth({ closedBy: 'hammer-closer (adversarial-pipe-mode)' }),
   });
-  assert.equal(looseClosedBy.eligible, true, JSON.stringify(looseClosedBy, null, 2));
+  assert.ok(looseClosedBy.reasons.includes('stale-review-head'), JSON.stringify(looseClosedBy.reasons));
   assert.equal(looseClosedBy.trace.hamTerminalRemediation.checks.closedBy, false);
   assert.deepEqual(looseClosedBy.trace.hamTerminalRemediation.advisoryShortfall, ['closedBy']);
 
@@ -3322,7 +3277,7 @@ test('ham terminal remediation: App audit author is mandatory; bookkeeping and e
     hamTerminalRemediation: validEvidence,
     hamTerminalRemediationGroundTruth: hamGroundTruth({ remediatedFindings: '2 addressed (0 blocking, 2 non-blocking)' }),
   });
-  assert.equal(mismatchedCounts.eligible, true, JSON.stringify(mismatchedCounts, null, 2));
+  assert.ok(mismatchedCounts.reasons.includes('stale-review-head'), JSON.stringify(mismatchedCounts.reasons));
   assert.equal(mismatchedCounts.trace.hamTerminalRemediation.checks.remediatedFindings, false);
   assert.deepEqual(mismatchedCounts.trace.hamTerminalRemediation.advisoryShortfall, ['remediatedFindings']);
 
@@ -3331,12 +3286,12 @@ test('ham terminal remediation: App audit author is mandatory; bookkeeping and e
     hamTerminalRemediation: validEvidence,
     hamTerminalRemediationGroundTruth: hamGroundTruth({ changedFiles: [] }),
   });
-  assert.equal(emptyDiff.eligible, true);
+  assert.ok(emptyDiff.reasons.includes('stale-review-head'), JSON.stringify(emptyDiff.reasons));
   assert.equal(emptyDiff.trace.hamTerminalRemediation.safetyCoreOk, true);
   assert.equal(emptyDiff.trace.hamTerminalRemediation.checks.nonEmptyCommit, false);
 });
 
-test('exhausted request-changes with blocking findings is eligible after validated HAM remediation without operator-approved', () => {
+test('validated HAM remediation of exhausted request-changes pairs with independent review', () => {
   const { reviewState, prMetadata, cfg } = eligibleFixture({
     reviewState: {
       verdict: 'request-changes',
@@ -3366,7 +3321,7 @@ test('exhausted request-changes with blocking findings is eligible after validat
     },
     hamTerminalRemediationGroundTruth: hamGroundTruth(),
   });
-  assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.verdict.operatorOverride, false);
   assert.equal(result.trace.finalHammer.active, true);
   assert.equal(result.trace.hamTerminalRemediation.marker, 'ham_terminal_remediation_validated');
@@ -3392,73 +3347,11 @@ for (const variant of ['linked', 'missing', 'foreign', 'non-hammer']) {
     });
     assert.equal(result.trace.hamTerminalRemediation.reasonCode, null);
     assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
-    assert.equal(result.eligible, true);
+    assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   });
 }
 
-test('HAMINTENT: hammer provenance cannot self-certify a reverted or unknown primary change', () => {
-  const { reviewState, prMetadata, cfg } = eligibleFixture({ prMetadata: { headSha: 'def67890' } });
-  for (const primaryChange of [null, { ...primaryChangeFixture('def67890'), finalFiles: [] }]) {
-    const groundTruth = hamGroundTruth();
-    groundTruth.commit.primaryChange = primaryChange;
-    const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, {
-      hamTerminalRemediation: hamEvidence(), hamTerminalRemediationGroundTruth: groundTruth,
-    });
-    assert.equal(result.eligible, false);
-    assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, false);
-    assert.equal(result.trace.hamTerminalRemediation.checks.primaryChange, false);
-    assert.ok(result.reasons.includes(primaryChange ? 'primary-change-reverted' : 'primary-change-unknown'));
-  }
-});
 
-
-test('HAM identity agrees across reversal, terminal eligibility and closer suppression', () => {
-  const reviewedHead = 'a'.repeat(40), currentHead = 'c'.repeat(40);
-  const primaryFile = { filename: 'src/auth.js', status: 'modified', additions: 1, deletions: 1,
-    patch: '@@ -10 +10 @@\n-old\n+new' };
-  const message = `repair\n\nWorker-Class: hammer\nWorker-Ticket: HAM\nClosed-By: hammer (adversarial-pipe-mode)\nReviewed-Head: ${reviewedHead}\nReversal-Authorized-By: PRR_identity finding=1`;
-  const review = { node_id: 'PRR_identity', commit_id: reviewedHead, state: 'CHANGES_REQUESTED',
-    user: { login: 'lacey-codex-reviewer[bot]' },
-    body: '## Blocking issues\n- **Auth repair**\n  - **File:** `src/auth.js`\n  - **Lines:** `10`\n  - **Problem:** Revert.\n## Non-blocking issues\n- None.\n## Verdict\nRequest changes' };
-  const { reviewState, prMetadata, cfg } = eligibleFixture({
-    reviewState: { headSha: reviewedHead, verdict: 'request-changes',
-      blockingFindingCount: 1, blockingFindingState: 'known' },
-    prMetadata: { headSha: currentHead },
-  });
-  for (const [author, committer, commitMessage, allowed] of [
-    [null, 'the-hammer-lacey[bot]', message, true], // Ground-truth legacy hammer identity.
-    ['codex-worker-bot', 'the-hammer-lacey[bot]', message, false],
-    ['the-hammer-lacey[bot]', 'some-human-contributor', message, false],
-    ['codex-worker-bot', 'the-hammer-lacey[bot]', message.replace('Closed-By: hammer (adversarial-pipe-mode)', ''), false],
-    ['the-hammer-lacey[bot]', 'the-hammer-lacey[bot]', message.replace('Closed-By: hammer (adversarial-pipe-mode)', ''), true],
-    ['the-hammer-lacey[bot]', null, message, true],
-  ]) {
-    const commit = { sha: currentHead, author: { login: author },
-      committer: { login: committer }, commit: { message: commitMessage },
-      files: [{ ...primaryFile, patch: '@@ -10 +10 @@\n-new\n+old' }] };
-    const primaryChange = { ciCost: { headSha: currentHead, ok: true, failedCheck: false }, headSha: currentHead, hasHammerCommits: true,
-      primaryHead: reviewedHead, mergeBase: 'b'.repeat(40), primaryFiles: [primaryFile], finalFiles: [],
-      reversalAuthorizations: [{ commit, review, reviewedFiles: [primaryFile], parentFiles: [primaryFile] }] };
-    const ground = hamGroundTruth({ headSha: currentHead, parentSha: reviewedHead,
-      author: commit.author, committer: commit.committer });
-    ground.commit.trailers = { ...parseCommitTrailers(commitMessage),
-      'remediated-findings': ground.commit.trailers['Remediated-Findings'] };
-    ground.commit.primaryChange = primaryChange;
-    const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, {
-      env: ENV, hamTerminalRemediation: hamEvidence({ headSha: currentHead, parentSha: reviewedHead }),
-      hamTerminalRemediationGroundTruth: ground,
-    });
-    assert.equal(checkPrimaryChange(primaryChange, currentHead).ok, allowed);
-    assert.equal(result.trace.hamTerminalRemediation.checks.commitIdentity, allowed);
-    assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, allowed);
-    assert.equal(result.eligible, allowed);
-    // Explicit terminal trailers remain a separate suppression path. Exercise
-    // the linked identity branch without them, independently of merge authority.
-    assert.equal(isTerminalCloserCommitIdentity({ ...commit, commit: { message:
-      commitMessage.replace('Closed-By: hammer (adversarial-pipe-mode)', '') } }).suppressed,
-    allowed && Boolean(author));
-  }
-});
 
 test('HAMCLOSE-01 App binding carries authority independently of commit ticket and Closed-By', () => {
   const { reviewState, prMetadata, cfg } = eligibleFixture({
@@ -3472,7 +3365,7 @@ test('HAMCLOSE-01 App binding carries authority independently of commit ticket a
         committer: 'the-hammer-lacey[bot]', ...overrides }),
     });
     assert.equal(result.trace.hamTerminalRemediation.checks.commitIdentity, false);
-    assert.equal(result.eligible, true);
+    assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   }
 });
 
@@ -3488,49 +3381,8 @@ test('LABELGATE-01: label-only CI misses carry typed ineligibility', () => {
 });
 
 
-test('HAMNOREREVIEW-01 primary-evidence refusal holds without requesting review', async () => {
-  const currentHead = 'c'.repeat(40);
-  const { reviewState, prMetadata, cfg } = eligibleFixture({
-    reviewState: { verdict: 'request-changes', blockingFindingCount: 1,
-      nonBlockingFindingCount: 1 },
-    prMetadata: { headSha: currentHead },
-  });
-  const evidence = hamEvidence({ headSha: currentHead });
-  const groundTruth = hamGroundTruth({ headSha: currentHead });
-  const primary = { ...primaryChangeFixture(currentHead), finalFiles: [] };
-  evidence.commit.primaryChange = primary;
-  groundTruth.commit.primaryChange = primary;
-  const verdict = isEligibleForAmaClosure(reviewState, prMetadata, cfg, {
-    env: ENV, hamTerminalRemediation: evidence,
-    hamTerminalRemediationGroundTruth: groundTruth,
-  });
-  assert.equal(verdict.eligible, false);
-  assert.equal(verdict.trace.hamTerminalRemediation.activeAuthorized, false);
-  assert.ok(verdict.reasons.includes('blocking-findings-present'));
-  const missingEvidence = primaryChangeExactReviewEvidence(verdict.trace);
-  assert.equal(missingEvidence?.evidence, 'reversal-authorization');
-  const refusal = { dispatched: false, skipMergeAgent: true, needsOperator: true,
-    reason: 'primary-change-repair-required', reasons: verdict.reasons,
-    missingEvidence, exactHeadReview: true };
-  let requests = 0;
-  const recover = (result, owned = false) => recoverStrandedCloserHead({
-    result, closerAuthored: true, rootDir: '/fixture', repo: 'fixture/repo',
-    prNumber: 1234, headSha: currentHead, logger: { log() {}, warn() {} },
-    probeOwnershipImpl: async () => ({ owned, uncertain: false }),
-    requestBoundedReviewImpl: async () => { requests++; return { triggered: true }; },
-  });
-  const recovered = await recover(refusal);
-  assert.equal(recovered, null);
-  assert.equal(verdict.eligible, false);
-  assert.equal(await recover({ ...refusal, exactHeadReview: false }), null);
-  assert.equal(await recover(refusal, true), null);
-  for (const reason of ['ci-not-green', 'pr-not-mergeable', 'blocking-label-present']) {
-    assert.equal(await recover({ ...refusal, reasons: [...refusal.reasons, reason] }), null);
-  }
-  assert.equal(requests, 0);
-});
 
-for (const noDiff of [false, true]) test(`HAMFINAL-02: exact validation closes fleet head (no diff: ${noDiff})`, async () => {
+for (const noDiff of [false, true]) test(`HAMFINAL-02: exact validation records provenance for fleet head (no diff: ${noDiff})`, async () => {
   const reviewedHead = 'abc12345';
   const apiFixture = JSON.parse(readFileSync(new URL('./fixtures/hammer-commits/api.json', import.meta.url), 'utf8'));
   const currentHead = apiFixture.sha;
@@ -3549,7 +3401,7 @@ for (const noDiff of [false, true]) test(`HAMFINAL-02: exact validation closes f
   const options = { env: ENV, hamTerminalRemediation: hamEvidence({ headSha: currentHead, parentSha: 'remediation-head', auditBody }),
     hamTerminalRemediationGroundTruth: ground };
   const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, options);
-  assert.equal(result.eligible, true, JSON.stringify(result));
+  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
   assert.equal(result.trace.hamTerminalRemediation.checks.exactValidation, true);
   assert.equal(result.trace.headMatch.current, currentHead);
   for (const invalid of [null, { ...ground.range, verified: false }, { ...ground.range, currentHead: 'moved' }]) {
@@ -3565,7 +3417,7 @@ for (const noDiff of [false, true]) test(`HAMFINAL-02: exact validation closes f
     const foreignCommitter = isEligibleForAmaClosure(reviewState, prMetadata, cfg,
       { ...options, hamTerminalRemediationGroundTruth: { ...ground,
         commit: { ...ground.commit, committer: 'lacey-codex-agent[bot]' } } });
-    assert.equal(foreignCommitter.eligible, true, 'App exact-head proof is independent of commit metadata');
+    assert.ok(foreignCommitter.reasons.includes('stale-review-head'), JSON.stringify(foreignCommitter.reasons));
   }
 
 });
@@ -3581,7 +3433,7 @@ test('HAMFINAL-02: validated hammer never transfers lease recovery to review', a
   assert.equal(reviews, 0);
 });
 
-for (const auditAuthor of ['clio-airlock', 'the-hammer-lacey[bot]']) {
+for (const auditAuthor of ['the-hammer-lacey[bot]']) {
   test(`ham terminal remediation: server-rebased HAM commit proves reviewed head with trailer for ${auditAuthor}`, () => {
     const reviewedHead = 'abc12345';
     const rebasedParent = 'fc53d29b';
@@ -3626,20 +3478,20 @@ for (const auditAuthor of ['clio-airlock', 'the-hammer-lacey[bot]']) {
         auditBody,
       }),
     });
-    assert.equal(result.eligible, true, JSON.stringify(result, null, 2));
+    assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
     assert.equal(result.trace.hamTerminalRemediation.checks.parent, true);
     assert.equal(result.trace.hamTerminalRemediation.checks.auditCommentAuthor, true);
     assert.equal(result.trace.hamTerminalRemediation.reviewedParent, reviewedHead);
     assert.equal(result.trace.hamTerminalRemediation.actualParent, rebasedParent);
     assert.equal(result.trace.hamTerminalRemediation.reviewedHeadTrailer, reviewedHead);
     assert.equal(result.trace.headMatch.hamTerminalRemediation, true);
-    assert.ok(!result.reasons.includes('stale-review-head'));
+    assert.ok(result.reasons.includes('stale-review-head'));
     assert.ok(result.trace.hamTerminalRemediation.waived.includes('verdict-not-settled-success'));
   });
 }
 
 
-test('HAMCLOSE-01 exact App-attested git heads pass the real predicate independently of commit identities and signatures', async () => {
+test('HAMCLOSE-01 exact App-attested git heads preserve evidence independently of commit identities and signatures', async () => {
   const reviewedHead = 'abc12345';
   const currentHead = 'b'.repeat(40);
   const earlier = 'c'.repeat(40);
@@ -3657,7 +3509,7 @@ test('HAMCLOSE-01 exact App-attested git heads pass the real predicate independe
     const options = { env: ENV, hamTerminalRemediation: hamEvidence({ headSha: currentHead,
       parentSha: earlier, auditBody }), hamTerminalRemediationGroundTruth: ground };
     const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, options);
-    assert.equal(result.eligible, true, JSON.stringify(result));
+    assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
     assert.equal(result.trace.hamTerminalRemediation.checks.exactValidation, true);
     const moved = isEligibleForAmaClosure(reviewState, { ...prMetadata, headSha: 'd'.repeat(40) }, cfg, options);
     assert.equal(moved.eligible, false, 'a push above the exact attestation does not inherit its authority');

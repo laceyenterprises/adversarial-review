@@ -1,12 +1,10 @@
 import './helpers/registry-session-fixture.mjs';
 import { watcherTick } from './helpers/smv-watcher.mjs';
-import { collect } from './helpers/hamclose-history.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { checkPrimaryChange } from '../src/ama/primary-change.mjs';
 import { createFollowUpJob, getFollowUpJobDir, listFollowUpJobsInDir } from '../src/follow-up-jobs.mjs';
 import { handoffFinalFixAll } from '../src/ama/final-fix-all.mjs';
 import { consumeFollowUpJobsUntilCapacity } from '../src/follow-up-remediation.mjs';
@@ -23,28 +21,7 @@ const cleanBody = '## Blocking issues\n- None.\n## Non-blocking issues\n- None.\
 const findingsBody = '## Blocking issues\n- None.\n## Non-blocking issues\n- **Cleanup**\n  - **File:** `src/fixture.mjs`\n  - **Lines:** `1`\n  - **Problem:** redundant branch\n  - **Recommended fix:** remove it\n## Verdict\nComment only';
 const quiet = { log() {}, warn() {}, error() {} };
 function root(t) { const dir = mkdtempSync(join(tmpdir(), 'hamclose-replay-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; }
-async function history(options = {}) {
-  const later = { node_id: 'PRR_later', commit_id: 'f'.repeat(40), state: 'APPROVED',
-    user: { login: 'lacey-claude-reviewer[bot]' }, submitted_at: '2026-01-01T20:00:00Z', body: cleanBody };
-  const initial = { node_id: 'PRR_cited', commit_id: '1'.repeat(40), state: 'CHANGES_REQUESTED',
-    user: { login: 'lacey-claude-reviewer[bot]' }, submitted_at: '2026-01-01T17:00:00Z',
-    body: '## Blocking issues\n- **Undo**\n  - **File:** `src/a.mjs`\n  - **Lines:** `10-11`\n  - **Problem:** unsafe\n  - **Recommended fix:** undo\n## Non-blocking issues\n- None.\n## Verdict\nRequest changes' };
-  return (await collect({ reviews: [initial, later], originalRecorded: true,
-    originalParent: '2'.repeat(40), originalLine: 15, snapshotStatus: 'diverged', ...options })).evidence;
-}
-
-
-test('HAMCLOSE-03 replay A: synthetic reversal merges in one posted-review/closure tick', async t => {
-  const rootDir = root(t), evidence = await history(), store = { merged: false };
-  assert.equal(evidence.reversalAuthorizations[0].originalAuthorization.rebased, true);
-  assert.equal(checkPrimaryChange({ ...evidence, reversalAuthorizations: [] }, evidence.headSha, { strictNonBlockingRemediation: true }).ok, false);
-  assert.equal(checkPrimaryChange(evidence, evidence.headSha, { strictNonBlockingRemediation: true }).ok, true);
-  await watcherTick({ rootDir, prNumber: 8132, headSha: evidence.headSha, evidence, store,
-    row: { review_status: 'posted', reviewer_head_sha: evidence.headSha, reviewer: 'gemini', review_body: cleanBody } });
-  assert.equal(store.merged, true);
-});
-
-test('CEILINGOWNER-01 replay B: admission and next action assign a capped non-closer head to the final hammer', async t => {
+test('CEILINGOWNER-01 replay B: a capped PR still needs a verdict on the current head', async t => {
   const rootDir = root(t), headSha = 'c'.repeat(40), old = 'a'.repeat(40);
   const db = openReviewStateDb(rootDir); ensureReviewStateSchema(db); t.after(() => db.close());
   db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,review_status,reviewer_head_sha,review_attempts)
@@ -72,27 +49,23 @@ test('CEILINGOWNER-01 replay B: admission and next action assign a capped non-cl
   let hammers = 0;
   await watcherTick({ ...identity, row: cappedRow, evidence: { headSha, hasHammerCommits: false },
     store: closureStore, closureOnly: true,
-    closerImpl: async args => {
+    closerImpl: async () => {
       hammers++;
-      assert.equal(args.prMetadata.headSha, headSha);
-      assert.equal(args.reviewState.headSha, old);
-      assert.equal(args.reviewState.reviewCycleExhausted, true);
       return { dispatched: true, reason: 'dispatched' };
     } });
   assert.equal(closureStore.merged, false);
   const closure = closureStore.lastClosure;
   assert.equal(closure.ownerProofFacts.reviewCycleExhausted, true);
-  assert.equal(hammers, 1);
-  assert.equal(closure.dispatched, true);
-  assert.equal(closure.nextAction.action, 'hammer');
-  assert.equal(closure.nextAction.reason, 'review-ceiling');
-  assert.equal(closure.closureOwner.owner, 'hammer');
+  assert.equal(hammers, 0);
+  assert.equal(closure.dispatched, false);
+  assert.equal(closure.nextAction.action, 'review');
+  assert.equal(closure.nextAction.reason, 'exact-head-review');
   assert.equal(closure.closerAuthoredStale.decision, 'rereview-exact-head');
   assert.equal(closure.closerAuthoredStale.reviewedHead, old);
   assert.equal(closure.closerAuthoredStale.currentHead, headSha);
 });
 
-test('LAC-2231: a proven final fix-all push transfers original findings to the exact-head closer', async t => {
+test('a proven final fix-all push transfers original findings to the exact-head closer', async t => {
   const rootDir = root(t), prNumber = 81, headSha = 'c'.repeat(40), reviewedHead = 'a'.repeat(40);
   const at = '2026-11-20T22:50:00.000Z';
   const { job, jobPath } = createFollowUpJob({ rootDir, repo, prNumber, revisionRef: reviewedHead,
@@ -170,36 +143,6 @@ test('HAMCLOSE-03 replay C: a clean handoff drains in one follow-up tick and mer
   assert.equal(store.merged, true);
 });
 
-test('HAMCLOSE-03 unproven reversal retains shared repair ownership without permitting merge', async t => {
-  const rootDir = root(t), evidence = await history(), pages = [], store = { merged: false };
-  const bad = { ...evidence, reversalAuthorizations: [] };
-  for (let tick = 0; tick < 2; tick++) await watcherTick({ rootDir, prNumber: 8132, headSha: bad.headSha,
-    evidence: bad, store, closerImpl: async () => ({ dispatched: false, skipMergeAgent: true }), pageImpl: async text => pages.push(text),
-    row: { review_status: 'posted', reviewer_head_sha: bad.headSha, reviewer: 'gemini', review_body: cleanBody } });
-  assert.equal(store.merged, false); assert.equal(pages.length, 0);
-  assert.equal(checkPrimaryChange(bad, bad.headSha).ok, false);
-  assert.equal(store.lastClosure.nextAction.actor, 'hammer');
-  assert.equal(classifyClosureOwnership(store.lastClosure.nextAction, bad.headSha).decision, 'hammer-eligible');
-});
-
-for (const status of ['succeeded', 'failed', 'cancelled', 'completed', 'terminal']) {
-  test(`HAMCLOSE-03 terminal hammer ${status} releases the real clean drain without lease expiry`, async t => {
-    const rootDir = root(t), headSha = 'd'.repeat(40), identity = { rootDir, repo, prNumber: 8149, headSha };
-    const path = amaCloserDispatchFilePath(rootDir, identity);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify({ ...identity, state: 'dispatched', launchRequestId: 'terminal-hammer',
-      lastObservedStatus: status, lastObservedAt: '2026-10-12T09:54:36Z' }));
-    acquireAmaCloserLease(identity); updateAmaCloserLease({ ...identity, status: 'dispatched', lrqId: 'terminal-hammer' });
-    createFollowUpJob({ branch: 'fixture/remediation', rootDir, repo, prNumber: 8149, revisionRef: headSha, reviewerModel: 'gemini',
-      reviewBody: cleanBody, reviewPostedAt: '2026-10-12T09:54:36Z', changedFiles: ['src/a.mjs'] });
-    const drained = await consumeFollowUpJobsUntilCapacity({ rootDir, maxConcurrent: 8,
-      now: () => '2026-10-12T09:55:00Z', promptTemplate: 'fixture', log: quiet,
-      quotaHoldRevalidator: () => ({ available: true }), requestWatcherWakeImpl: () => ({ requested: true }),
-      execFileImpl: async () => { throw new Error('offline terminal drain'); }, spawnImpl: () => { throw new Error('clean drain spawn'); } });
-    assert.equal(drained.stopped, 1);
-  });
-}
-
 test('capped routing refuses posted passes without any usable reviewed head', t => {
   const db = openReviewStateDb(root(t)); ensureReviewStateSchema(db); t.after(() => db.close());
   db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,review_status)
@@ -210,27 +153,6 @@ test('capped routing refuses posted passes without any usable reviewed head', t 
   const row = db.prepare('SELECT * FROM reviewed_prs').get();
   assert.equal(routeCappedReviewToClosure({ db, repo, prNumber: 8143, headSha: 'a'.repeat(40), row, ceiling: 1 }), false);
   assert.deepEqual(db.prepare('SELECT * FROM reviewed_prs').get(), row);
-});
-
-for (const options of [{ rebasedAdded: '+different()' }, { parentExtraHunk: true }]) {
-  test(`altered parent proof retains repair ownership without merge: ${JSON.stringify(options)}`, async t => {
-    const rootDir = root(t), evidence = await history(options), pages = [], store = { merged: false };
-    for (let tick = 0; tick < 2; tick++) await watcherTick({ rootDir, prNumber: 1, headSha: evidence.headSha,
-      evidence, store, closerImpl: async () => ({ dispatched: false, skipMergeAgent: true }), pageImpl: async text => pages.push(text),
-      row: { review_status: 'posted', reviewer_head_sha: evidence.headSha, reviewer: 'gemini', review_body: cleanBody } });
-    assert.equal(store.merged, false); assert.equal(pages.length, 0);
-    assert.equal(store.lastClosure.nextAction.actor, 'hammer');
-  });
-}
-
-test('unknown primary evidence retains shared ownership and refuses merge', async t => {
-  const rootDir = root(t), headSha = 'a'.repeat(40), store = { merged: false }, pages = [];
-  await watcherTick({ rootDir, prNumber: 2, headSha, evidence: { headSha, hasHammerCommits: null }, store, closerImpl: async () => ({ dispatched: false, skipMergeAgent: true }),
-    pageImpl: async text => pages.push(text),
-    row: { review_status: 'posted', reviewer_head_sha: headSha, reviewer: 'gemini', review_body: cleanBody } });
-  assert.equal(store.merged, false); assert.equal(pages.length, 0);
-  assert.equal(checkPrimaryChange({ headSha, hasHammerCommits: null }, headSha).ok, false);
-  assert.equal(store.lastClosure.nextAction.actor, 'hammer');
 });
 
 test('empty sibling closes once and a closed candidate cannot dispatch a hammer', async t => {

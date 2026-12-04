@@ -28,8 +28,8 @@ const cases = [
   ['conflict', { pr: { state: 'OPEN', headSha: HEAD, mergeable: 'CONFLICTING' } }, 'hammer', 'hammer'],
   ['drain before capacity', { checks: { conclusion: 'FAILURE' }, policy: { ...policy,
     drain: { active: true, epoch: 7 }, capacity: { hammer: { inFlight: 2, cap: 2 } } } }, 'hammer', 'hammer'],
-  ['semantic rebase', { reviews: { ...clean, headSha: OLD }, progress: {
-    contentProof: { kind: 'context-only-rebase', semantic: true, fromHead: OLD, toHead: HEAD } } }, 'daemon-merge', 'daemon'],
+  ['semantic rebase still requires exact-head review', { reviews: { ...clean, headSha: OLD }, progress: {
+    contentProof: { kind: 'context-only-rebase', semantic: true, fromHead: OLD, toHead: HEAD } } }, 'review', 'reviewer'],
   ['new exact-head review supersedes an automated stop', {
     controls: { stop: { deterministic: true, headSha: HEAD, recordedAt: '2025-12-31T23:59:00.000Z',
       fingerprint: `${HEAD}:2:2025-12-31T23:59:00.000Z` } },

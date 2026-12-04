@@ -1,5 +1,5 @@
+import { checkCiCost } from './ci-cost.mjs';
 import { docsReviewRequested } from '../docs-only.mjs';
-import { checkPrimaryChange } from './primary-change.mjs';
 /**
  * MSM-02 — shared merge-eligibility predicate over already-fetched GitHub state.
  *
@@ -56,10 +56,8 @@ export const MERGE_ELIGIBILITY_REASONS = Object.freeze([
   'ci-cost-read-failed',
   'ci-cost-check-failed',
   'ci-cost-unauthorized',
-  'primary-change-reverted',
-  'primary-change-unknown',
-  'primary-change-read-failed',
   'history-read-failed',
+  'stale-review-head',
   'verdict-not-eligible',
   'ci-not-green',
   'pr-mergeability-unknown',
@@ -77,7 +75,6 @@ export const MERGE_ELIGIBILITY_REASONS = Object.freeze([
  * Plain snapshot of already-fetched values. No field triggers I/O.
  *
  * @property {{ok: boolean, reason?: string}=} terminalReviewProof Live applicability of the terminal audit's review evidence.
- * @property {boolean=} strictNonBlockingRemediation Effective policy for non-blocking reversal waivers.
  * @property {string=}  verdict         Normalized verdict token. Eligible when it is
  *                                      one of {@link ELIGIBLE_MERGE_VERDICTS}; else
  *                                      `verdict-not-eligible`.
@@ -133,6 +130,8 @@ export const MERGE_ELIGIBILITY_REASONS = Object.freeze([
  *                                      branch. Missing/empty fails closed when the
  *                                      policy requires branch protection.
  * @property {string=}  candidateHead   The live PR head SHA being considered.
+ * @property {string=}  reviewedHead    SHA of the posted verdict for a code PR.
+ * @property {Object=}  ciCost          Exact-head CI-cost evidence.
  * @property {string=}  validatedHead   The head SHA that was validated (reviewed /
  *                                      post-remediation). Mismatch → `stale-head`.
  * @property {boolean=} leaseHeld       True iff the caller holds the `(repo, base)`
@@ -166,7 +165,7 @@ function verdictEligible(verdict) {
  * reported, and a pending latest run are all NOT green. At the point of an actual
  * merge decision, "no checks have reported on this head" must read NOT green: a
  * rollup fetched before GitHub registers the head's checks would otherwise
- * authorize a premature merge (LAC-1559).
+ * authorize a premature merge.
  *
  * Scope difference from the closer, kept on purpose: this predicate does NOT
  * exclude the pipeline's own adversarial-gate status context. Anything that
@@ -256,32 +255,24 @@ function headMatches(state) {
 export function evaluateMergeEligibility(state = {}) {
   const reasons = [];
   if (state.terminalReviewProof?.ok === false) reasons.push(state.terminalReviewProof.reason);
-  let guardReversals = [];
-  let derivedChanges = [];
-  let reversalAuthorization;
-  if (state.primaryChange || state.requirePrimaryChange === true) {
-    const intent = checkPrimaryChange(state.primaryChange, state.candidateHead, {
-      strictNonBlockingRemediation: state.strictNonBlockingRemediation,
-    });
-    if (!intent.ok) reasons.push(intent.reason);
-    else {
-      guardReversals = intent.guardReversals || [];
-      derivedChanges = intent.derivedChanges || [];
-      reversalAuthorization = intent.reversalAuthorization;
-    }
-  }
   const operatorOverride = hasOperatorApprovedOverride({
     operatorApprovedEvidence: state.operatorApprovedEvidence,
     operatorLogins: state.operatorLogins,
     operatorLabelActorEnforcement: state.operatorLabelActorEnforcement,
   }, { headSha: state.candidateHead, labels: state.labels });
 
+  const ciGreen = requiredChecksGreen(state.requiredChecks, state.requiredCheckContexts);
+  if (ciGreen || Object.hasOwn(state, 'ciCost')) {
+    const cost = checkCiCost(state.ciCost, state.candidateHead);
+    if (!cost.ok) reasons.push(cost.reason);
+  }
   const docsAuthority = state.verdict === 'docs-fast-path'
     && state.docsFastPath?.headSha === state.candidateHead
     && Boolean(state.docsFastPath?.baseSha) && state.docsFastPath.reviewRequested !== true
     && !docsReviewRequested(state);
+  if (!docsAuthority && Object.hasOwn(state, 'reviewedHead') && state.reviewedHead !== state.candidateHead) reasons.push('stale-review-head');
   if (!verdictEligible(state?.verdict) && !operatorOverride && !docsAuthority) reasons.push('verdict-not-eligible');
-  if (!requiredChecksGreen(state?.requiredChecks, state?.requiredCheckContexts)) reasons.push('ci-not-green');
+  if (!ciGreen) reasons.push('ci-not-green');
   // A closed/merged PR is a definite `pr-not-mergeable` even while GitHub still
   // reports `UNKNOWN`; only an open PR's UNKNOWN is the transient read.
   const prOpen = state?.prState == null || String(state.prState).toUpperCase() === 'OPEN';
@@ -299,10 +290,7 @@ export function evaluateMergeEligibility(state = {}) {
     reasons.push(DUPLICATE_FAMILY_UNRESOLVED_REASON);
   }
 
-  return { eligible: reasons.length === 0, reasons,
-    ...(guardReversals.length ? { guardReversals } : {}),
-    ...(derivedChanges.length ? { derivedChanges } : {}),
-    ...(reversalAuthorization ? { reversalAuthorization } : {}) };
+  return { eligible: reasons.length === 0, reasons };
 }
 
 // Internal helpers exposed for unit tests so each gate can be probed in

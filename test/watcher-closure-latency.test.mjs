@@ -323,34 +323,6 @@ test('closure health and queue telemetry keep one launch sample per completed ro
   assert.equal(remediationCloserLaunches[0].remediation_complete_to_closer_launch_seconds, 90);
 });
 
-test('same-tick primary-change readers isolate in-flight deadlines and share completed immutable evidence', async () => {
-  const reads = new Map();
-  const exec = async ({ args }) => {
-    const path = args[1];
-    reads.set(path, (reads.get(path) || 0) + 1);
-    return { stdout: JSON.stringify(path.includes('/commits/') ? { sha: path.split('/').at(-1).split('?')[0], files: [], parents: [] } : { head: { sha: head } }) };
-  };
-  const options = { execGhWithRetryImpl: exec };
-  const commit = `repos/${repo}/commits/${head}`;
-  const moved = `repos/${repo}/commits/${otherHead}`;
-  const pr = `repos/${repo}/pulls/1`;
-  const reviews = `${pr}/reviews?per_page=100`;
-  await withClosureEvaluationReadCache(async () => {
-    const first = createHistoryReader(options), second = createHistoryReader(options);
-    await Promise.all([first(commit), second(commit)]);
-    await first(commit);
-    await second(commit);
-    await second(moved);
-    await first(pr); await second(pr);
-    await first(reviews); await second(reviews);
-    assert.equal(reads.get(`${commit}?per_page=100&page=1`), 2);
-    assert.equal(reads.get(pr), 2);
-    assert.equal(reads.get(reviews), 2);
-  });
-  await withClosureEvaluationReadCache(() => createHistoryReader(options)(commit));
-  assert.equal(reads.get(`${commit}?per_page=100&page=1`), 3);
-  assert.equal(reads.get(`${moved}?per_page=100&page=1`), 1);
-});
 
 test('a shorter history deadline cannot cancel a different reader of the same immutable commit', { timeout: 2000 }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -685,9 +657,8 @@ test('synthetic posted-review pass pins GitHub and database read counts per step
     assert.equal(migrationChecks[name], probesPerMigration, `${name} per-schema probe count`);
   }
   const startupReads = probesPerMigration * (migrationFiles.length + schemaProbes.length);
-  // The remaining 48 reads are 16 per PR, including the reversal receipt
-  // lookup and its legacy-table probe; migration startup reads are excluded.
-  assert.equal(closure.database.count - startupReads, 48, 'steady-state closure database reads');
+  // Exclude migration startup reads from the per-PR read budget.
+  assert.equal(closure.database.count - startupReads, 42, 'steady-state closure database reads');
   assert.equal(profile.steps['handler-overhead'].subprocesses.gh, undefined);
   assert.ok(profile.outcomes.every(result => result.handled && !result.terminal));
 });

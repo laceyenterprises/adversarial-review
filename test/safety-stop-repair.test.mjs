@@ -11,30 +11,16 @@ import { recordHammerRetryDispatch, readHammerRetryCapLedger } from '../src/ama/
 import { bindClosureNextAction, observeClosureResult } from '../src/ama/closure-next-action.mjs';
 import { closureOwnerShadowEvidence } from '../src/pr-next-action-consumer.mjs';
 import { matrixPair, HEAD, quiet } from './helpers/next-action-matrix.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
-import { checkPrimaryChange } from '../src/ama/primary-change.mjs';
-import { primaryChangeRepairEvidence } from '../src/ama/primary-change-repair.mjs';
 import { resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
-
-function revertedEvidence(headSha = HEAD) {
-  const evidence = primaryChangeFixture(headSha);
-  evidence.primaryHead = 'c'.repeat(40);
-  evidence.primaryFiles = ['src/feature.mjs', 'docs/guide.md'].map(filename => ({
-    filename, status: 'modified', additions: 2, deletions: 1,
-    patch: '@@ -10,1 +12,2 @@\n-old\n+builder change\n+builder detail',
-  }));
-  evidence.finalFiles = [];
-  return evidence;
-}
 
 function setup(t) {
   const rootDir = mkdtempSync(join(tmpdir(), 'safety-stop-repair-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const refusal = { key: 'f'.repeat(64), reasons: ['primary-change-reverted'], repairable: true,
-    next: 'Repair the region while preserving the catalog contract.',
-    missingEvidence: { summary: 'rejected: PRR_fixture finding=1 (original-reversal-not-proven-before-supersession: no candidate with the same commit message)',
+  const refusal = { key: 'f'.repeat(64), reasons: ['protective-predecessor-malformed-trailer'], repairable: true,
+    next: 'Correct the protective predecessor declaration.',
+    missingEvidence: { summary: 'Protective predecessor declaration has an invalid PR reference',
       path: 'docs/CATALOG.md', regions: [{ start: 10, end: 12 }] } };
-  const stop = { headSha: HEAD, predicate: 'primary-change-reverted', deterministic: true, refusal };
+  const stop = { headSha: HEAD, predicate: 'protective-predecessor-malformed-trailer', deterministic: true, refusal };
   const shared = observeClosureResult(matrixPair(), { hammerStop: stop });
   const result = bindClosureNextAction({ nextAction: shared.decision, hammerStop: stop }, shared);
   let now = Date.parse('2026-01-01T00:00:00Z');
@@ -43,7 +29,6 @@ function setup(t) {
     now: () => now, pageImpl: async (...args) => pages.push(args),
     readRepairStatusImpl: async () => ({ ok: true, row: { status: 'running' } }),
     repairOptions: { cfg: { enabled: true, autonomousMergeExecutionEnabled: true, hammerLifetimeDispatchCeiling: 6 },
-      fetchPrimaryChangeImpl: async ({ headSha }) => revertedEvidence(headSha),
       env: { HQ_ROOT: rootDir }, fleetStopImpl: () => null, workerClassImpl: () => 'codex',
       probeOwnershipImpl: async () => ({ owned: false, uncertain: false }),
       execFileImpl: async (command, args, options) => {
@@ -88,10 +73,7 @@ test('R05 recorded repair dispatches one scoped PR update, then pages exhaustion
   assert.ok(brief.includes(JSON.stringify(f.refusal.missingEvidence, null, 2)));
   assert.ok(brief.includes(f.refusal.next));
   assert.match(brief, /Do not merge/);
-  assert.match(brief, /Hold reasons: primary-change-reverted/);
-  assert.match(brief, /src\/feature.mjs: reviewed lines \[12, 14\)/);
-  assert.match(brief, /docs\/guide.md: reviewed lines \[12, 14\)/);
-  assert.match(brief, /builder-authored commit/);
+  assert.match(brief, /Hold reasons: protective-predecessor-malformed-trailer/);
   assert.match(brief, /Do not add closer trailers/);
   assert.match(brief, /Fast-forward only/);
   const ledger = readHammerRetryCapLedger(f.options.rootDir, f.options);
@@ -141,65 +123,6 @@ for (const repairable of [false, undefined]) {
   });
 }
 
-test('gate diagnostics collect multiple files without changing the merge refusal', () => {
-  const evidence = revertedEvidence();
-  const before = checkPrimaryChange(evidence, HEAD);
-  const repair = primaryChangeRepairEvidence(evidence, HEAD);
-  assert.deepEqual(repair.paths.map(path => path.path), ['src/feature.mjs', 'docs/guide.md']);
-  assert.deepEqual(repair.paths[0].regions, [{ start: 10, end: 11 }]);
-  assert.deepEqual(repair.paths[0].reviewedRanges, [{ start: 12, end: 14 }]);
-  assert.deepEqual(checkPrimaryChange(evidence, HEAD), before);
-});
-
-test('scalar primary-change refusal fetches fresh reviewed coordinates before dispatch', async t => {
-  const f = setup(t);
-  delete f.refusal.reasons;
-  f.refusal.reason = 'primary-change-reverted';
-  let reads = 0;
-  f.options.repairOptions.fetchPrimaryChangeImpl = async ({ headSha }) => {
-    reads++;
-    assert.equal(headSha, HEAD);
-    return revertedEvidence(headSha);
-  };
-  const result = await recoverAmaAutomation(f.options);
-  assert.equal(result.recovery.action, 'scoped-repair');
-  assert.equal(reads, 1);
-  const brief = readFileSync(result.recovery.repairs[f.refusal.key].promptPath, 'utf8');
-  assert.match(brief, /src\/feature.mjs: reviewed lines \[12, 14\); gate merge-base ranges \[10, 11\)/);
-  assert.match(brief, /docs\/guide.md: reviewed lines \[12, 14\); gate merge-base ranges \[10, 11\)/);
-  assert.equal(f.commands.filter(call => call.command === 'hq').length, 1);
-});
-
-for (const comparison of [null, {}, { status: 'unknown' }]) {
-  test(`unreadable repair ancestry refuses without another submission: ${JSON.stringify(comparison)}`, async t => {
-    const f = setup(t);
-    await recoverAmaAutomation(f.options);
-    const ledger = readHammerRetryCapLedger(f.options.rootDir, f.options);
-    const repairedHead = 'd'.repeat(40);
-    const transport = f.options.repairOptions.execFileImpl;
-    let comparisons = 0;
-    const result = await dispatchSafetyStopRepair({
-      ...f.options, ...f.options.repairOptions, headSha: repairedHead,
-      refusal: { ...f.refusal, key: 'e'.repeat(64) }, dispatchKey: 'fixture-unreadable-ancestry',
-      execFileImpl: async (command, args) => {
-        if (command === 'gh' && args[0] === 'api') {
-          comparisons++;
-          assert.equal(args[1], `repos/${f.options.repo}/compare/${HEAD}...${repairedHead}`);
-          return { stdout: JSON.stringify(comparison) };
-        }
-        if (command === 'gh') return { stdout: JSON.stringify({ state: 'OPEN', headRefOid: repairedHead,
-          headRefName: 'fixture/repair', isDraft: false, labels: [] }) };
-        return transport(command, args);
-      },
-      fetchPrimaryChangeImpl: () => assert.fail('unreadable ancestry must refuse before evidence collection'),
-    });
-    assert.equal(comparisons, 1);
-    assert.deepEqual(result, { dispatched: false, reason: 'repair-ancestry-unreadable' });
-    assert.deepEqual(readHammerRetryCapLedger(f.options.rootDir, f.options), ledger);
-    assert.equal(f.commands.filter(call => call.command === 'hq').length, 1);
-  });
-}
-
 test('a repaired descendant which still fails the gate is surfaced without another launch', async t => {
   const f = setup(t);
   await recoverAmaAutomation(f.options);
@@ -228,53 +151,6 @@ test('a repaired descendant which still fails the gate is surfaced without anoth
   assert.deepEqual(failed.recovery.event.refusal, stop.refusal);
   assert.deepEqual(failed.recovery.event.repair.previousRepair.refusal, f.refusal);
   assert.equal(f.commands.filter(call => call.command === 'hq').length, 1);
-});
-
-test('a repaired passing head returns through normal closure and authoritative terminal handling', async t => {
-  const f = setup(t);
-  await recoverAmaAutomation(f.options);
-  const repairedHead = 'd'.repeat(40);
-  const evidence = revertedEvidence(repairedHead);
-  evidence.finalFiles = evidence.primaryFiles;
-  assert.equal(checkPrimaryChange(evidence, repairedHead).ok, true);
-  let closures = 0;
-  const result = await resolveMergeAgentCoexistenceForWatcher({
-    rootDir: f.options.rootDir, repoPath: f.options.repo, prNumber: 7, currentRevisionRef: repairedHead,
-    candidate: { headSha: repairedHead, prState: 'open' }, labelNames: [], reviewStateRow: {}, dispatchJob: {},
-    logger: quiet,
-    maybeDispatchAmaClosureForImpl: async () => {
-      closures++;
-      return { amaEnabled: true, reason: 'daemon-merged', daemonCleanMerge: { remoteMergedConfirmed: true } };
-    },
-    recoverAmaAutomationImpl: () => assert.fail('passing head must not launch repair'),
-    recoverOrphanImpl: () => assert.fail('confirmed merge is terminal'),
-  });
-  assert.equal(closures, 1);
-  assert.equal(result.outcome, 'pr-terminal');
-  assert.equal(result.terminalReason, 'merged');
-  assert.equal(f.commands.filter(call => call.command === 'hq').length, 1);
-});
-
-test('reviewed coordinates preserve shifted hunks and deletion anchors, and omit surviving regions', () => {
-  const evidence = revertedEvidence();
-  evidence.primaryFiles = [{
-    filename: 'src/feature.mjs', status: 'modified', additions: 2, deletions: 2,
-    patch: '@@ -1,1 +1,2 @@\n-first\n+new first\n+extra\n@@ -10,1 +11,0 @@\n-remove me',
-  }];
-  evidence.finalFiles = [{
-    filename: 'src/feature.mjs', status: 'modified', additions: 2, deletions: 1,
-    patch: '@@ -1,1 +1,2 @@\n-first\n+new first\n+extra',
-  }];
-  const repair = primaryChangeRepairEvidence(evidence, HEAD);
-  assert.deepEqual(repair.paths[0].regions, [{ start: 10, end: 11 }]);
-  assert.deepEqual(repair.paths[0].reviewedRanges, [{ start: 12, end: 12 }]);
-});
-
-test('incomplete fresh gate evidence never submits a repair', async t => {
-  const f = setup(t);
-  f.options.repairOptions.fetchPrimaryChangeImpl = async () => ({ headSha: HEAD, readFailed: true });
-  assert.equal((await recoverAmaAutomation(f.options)).outcome, 'recovery-exhausted');
-  assert.equal(f.commands.filter(call => call.command === 'hq').length, 0);
 });
 
 test('both snapshot projections carry exact refusal evidence to the R05 executor', async t => {

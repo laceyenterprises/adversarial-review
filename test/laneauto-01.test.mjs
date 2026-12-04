@@ -86,7 +86,7 @@ test('final-round non-blocking review enqueues one runnable fix-all and fences e
   assert.match(prompt, /fix every finding/);
   assert.match(prompt, /fix this PR's own red checks/);
   assert.match(prompt, /Record each advisory fix under `nonBlocking\[\]` with the exact title from the review/);
-  assert.match(prompt, /exact-head closer validation against the original findings, source preservation and required CI, with no further automatic review/);
+  assert.match(prompt, /The watcher owns independent review of the published head before merge/);
   assert.match(prompt, /reReview.requested = false/);
   assert.match(prompt, /reReview.reason = null/);
   assert.match(prompt, /## Comment-only final round \(authoritative\)/);

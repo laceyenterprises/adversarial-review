@@ -1,4 +1,3 @@
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 // COMMENTCLOSE-01 replay (SEV2 2026-09-28, "the comment-only fix rarely engages,
 // and when it does the PR strands").
 //
@@ -466,7 +465,7 @@ test('replay #7311: the shared draft hold returns before background admission', 
 // Inject history evidence so these wiring fixtures remain offline.
 function runDaemonCleanMergeAttempt(args) {
   return runDaemonCleanMergeAttemptReal({
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
+
     ...args,
   });
 }

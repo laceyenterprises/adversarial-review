@@ -97,6 +97,8 @@ export async function admitted(f, { remediated = false, ciOnly = false } = {}) {
   const ack = await service({ store: f.store, now: f.now, load: idle,
     evidenceAdapter: { read: async () => e } }).submit(h);
   const live = queueLiveFixture(h);
+  live.currentReview = { id: h.sourceReview.id, complete: true, commitId: h.head, verdict: 'settled-success',
+    findings: [], sourceRef: 'review:independent' };
   live.subject.baseSha = f.base;
   Object.assign(live.subject, { headRepository: 'example/review', headRef: 'topic' });
   Object.assign(live.permission, { canForcePush: true, canWriteHeadRepository: true, maintainerCanModify: true,

@@ -7,7 +7,7 @@ const TRANSIENT_REASONS = new Set([
 ]);
 const TRANSIENT_DETAILS = new Set([
   'ci-not-green', 'pr-mergeability-unknown', 'labels-unavailable',
-  'primary-change-read-failed', 'history-read-failed', 'ci-cost-read-failed',
+  'history-read-failed', 'ci-cost-read-failed',
   'ci-cost-check-failed', 'ci-cost-unauthorized',
   'head-attestation-chain-read-failed', 'build-completion-read-failed',
   'identity-read-transient',

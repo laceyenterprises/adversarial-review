@@ -8,7 +8,6 @@ import { createHash } from 'node:crypto';
 import { execGhWithRetry, GH_LOOKUP_MAX_BUFFER } from '../gh-cli.mjs';
 import { HISTORY_CONTEXT_TIMEOUT_MS, HISTORY_READ_ERROR_LIMIT, historyReadErrorDetail, historyReadRetryDelayMs, historyReadStopReason, historyReadTimeoutError, withHistoryReadBudget } from './history-read-policy.mjs';
 import { currentGitHubBudgetScope, isGitHubRateLimitError, withGitHubBudgetScope } from '../rate-limit-throttle.mjs';
-import { discardHistoryProgress, storedHistoryRead } from './primary-change-store.mjs';
 
 const commitFields = '{sha, commit: {message: .commit.message, author: .commit.author, committer: .commit.committer}, author, committer, parents: [.parents[] | {sha}]}';
 const treeFields = 'tree: [.tree[] | {path, mode, type, sha}], truncated';
@@ -21,7 +20,7 @@ const MAX_SOURCE_CHANGES = 64;
 export function createHistoryReader(options = {}) {
   const { execGhWithRetryImpl = execGhWithRetry, diffImpl = execHistoryFile,
     contextTimeoutMs = loadAwareTimeoutMs(HISTORY_CONTEXT_TIMEOUT_MS), nowMs = () => performance.now(),
-    progress, ...ghOptions } = options;
+    ...ghOptions } = options;
   const executorIdentity = ghOptions.execFileImpl || execHistoryFile;
   const execFile = historyChildExecutor(executorIdentity);
   const controller = new AbortController();
@@ -41,18 +40,13 @@ export function createHistoryReader(options = {}) {
     // stalled sibling must not turn semantic rejection into a sticky timeout.
     controller.abort(error);
     cache.clear();
-    if (progress) discardHistoryProgress(progress);
     return error;
   };
-  // Durable object facts belong to the canonical owner/repository/host, not an
-  // expiring installation token. A fresh token on the next closer must retain
-  // progress. Live PR/review reads still establish access and current state;
-  // the evaluation-local cache below independently partitions credentials.
+  // Live PR and review reads establish access and currency independently of cached Git objects.
   const env = ghOptions.env || process.env;
-  const host = env.GH_HOST || 'github.com';
-  const checkpoint = async (key, run) => {
+  const checkpoint = async (_key, run) => {
     remainingMs();
-    const value = await (progress ? storedHistoryRead(progress, [host, ...key], run, ghOptions.signal) : run?.());
+    const value = await run?.();
     remainingMs();
     return immutableSnapshotValue(value);
   };
@@ -442,14 +436,13 @@ export function createHistoryReader(options = {}) {
     }
     return response.errors ? null : response.data?.repository?.pullRequest?.timelineItems;
   };
-  // Completed history publication removes durable progress; retain immutable
-  // metadata for the rest of this evaluation without rereading it for CI cost.
+  // Retain immutable metadata for the rest of this evaluation.
   reader.metadata = path => bounded(() => (/\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}$/i.test(path) ? cached : json)(
     path, '{status, total_commits, merge_base_commit: {sha: .merge_base_commit.sha}}'));
   // A full tree inventory does not require paging commit messages. Callers
   // select the paths that need hunks; inventory-only rows never write patch
   // checkpoints. Both sides are pinned to immutable tree inputs.
-  reader.compareFiles = (path, includePatch = true, { reuseProjection = true } = {}) => bounded(async () => {
+  reader.compareFiles = (path, includePatch = true) => bounded(async () => {
     const match = /^repos\/([^/]+\/[^/]+)\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/i.exec(path);
     if (!match) throw new Error('file inventory requires an exact compare pair');
     const [, repo] = match;
@@ -459,42 +452,7 @@ export function createHistoryReader(options = {}) {
     const base = result.merge_base_commit?.sha;
     if (!/^[0-9a-f]{40}$/i.test(base || '')) throw invalidHistory('missing compare merge base');
     const filter = typeof includePatch === 'function' ? includePatch : () => Boolean(includePatch);
-    const inventoryRow = file => file.status === 'renamed'
-      ? { filename: file.filename, status: file.status, sha: file.sha,
-        previous_filename: file.previous_filename, additions: 0, deletions: 0 }
-      : { filename: file.filename, status: file.status, sha: file.sha };
-    const readFiles = predicate => filesBetween(repo, base.toLowerCase(), head, predicate);
-    // Guard review carry-forward can need the same complete projection after
-    // each hit on scoped history. Reuse the immutable result, including rename
-    // links, without walking the trees or reopening every per-file checkpoint.
-    let files;
-    if (reuseProjection && progress && base.toLowerCase() === requestedBase) {
-      const completeKey = ['complete-file-comparison-v1', path];
-      const complete = await checkpoint(completeKey);
-      if (complete !== undefined) {
-        files = complete.map(file => filter(file.filename) ? file : inventoryRow(file));
-      } else if (includePatch === true) {
-        files = await checkpoint(completeKey, () => readFiles(filter));
-      } else {
-        const inventoryKey = ['complete-file-inventory-v1', path];
-        const inventory = await checkpoint(inventoryKey);
-        // Evaluate real paths, including both rename sides. A predicate's
-        // answer for a synthetic empty path cannot establish its scope.
-        if (inventory !== undefined && inventory.every(file => !filter(file.filename)
-          && (!file.previous_filename || !filter(file.previous_filename)))) {
-          files = inventory;
-        } else {
-          let selected = false;
-          files = await readFiles(filename => {
-            const include = filter(filename);
-            selected ||= Boolean(include);
-            return include;
-          });
-          // Inventory must never populate the complete-patch checkpoint.
-          if (!selected) await checkpoint(inventoryKey, async () => files);
-        }
-      }
-    } else files = await readFiles(filter);
+    const files = await filesBetween(repo, base.toLowerCase(), head, filter);
     return { ...result, filesComplete: true, files };
   });
   // Provenance proofs request compact web-flow verification separately; avoid
@@ -529,9 +487,6 @@ export function createHistoryReader(options = {}) {
   reader.withSignal = signal => createHistoryReader({ ...options,
     contextTimeoutMs: remainingMs(),
     signal: AbortSignal.any([ghOptions.signal, signal]) });
-  reader.withProgress = progress => createHistoryReader({ ...options, progress,
-    contextTimeoutMs: remainingMs(), signal: ghOptions.signal });
-  reader.persistPrimaryChange = true;
   reader.env = env;
   return reader;
 }

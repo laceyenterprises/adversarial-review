@@ -90,18 +90,16 @@ async function fixture(t, { bridge = false, background = false } = {}) {
     counts: () => ({ requests, dispatches }) };
 }
 
-test('HAMATTEST-03 settles: a recorded pushed edge without a reviewed-head bridge retains Hammer ownership', async t => {
+test('HAMATTEST-03 settles: a recorded pushed edge without a reviewed-head bridge requests exact-head review', async t => {
   const f = await fixture(t);
   assert.match(f.comments[0].body, /HAM-CI-Validated: false/);
   const result = await f.tick();
   assert.equal(result.amaClosureResult.closerAuthoredStale.decision, 'hammer-resume');
   assert.deepEqual(result.amaClosureResult.closerAuthoredStale.reasons, ['hammer-owned-head']);
-  assert.equal(f.row().review_status, 'posted');
-  assert.equal(isOrphanHeadReviewRequested(f.row(), published), false);
-  assert.equal(result.amaClosureResult.closureOwner.owner, 'hammer');
-  assert.equal(result.amaClosureResult.reason, 'not-eligible');
-  assert.equal(result.amaClosureResult.nextAction.action, 'hammer');
-  assert.equal(f.counts().dispatches, 1);
+  assert.equal(f.row().review_status, 'pending');
+  assert.equal(isOrphanHeadReviewRequested(f.row(), published), true);
+  assert.equal(result.amaClosureResult.nextAction.action, 'review');
+  assert.deepEqual(f.counts(), { requests: 1, dispatches: 0 });
 });
 
 test('failed Hammer ownership lookup grants no ownership or verdict certification', async t => {
@@ -115,7 +113,7 @@ test('failed Hammer ownership lookup grants no ownership or verdict certificatio
   assert.equal(f.counts().requests, 1);
 });
 
-test('HAMATTEST-03 no early re-review: running and terminal launches both preserve Hammer recovery ownership', async t => {
+test('HAMATTEST-03 review waits for the publishing launch to terminate', async t => {
   const f = await fixture(t);
   f.setStatus('running');
   const waiting = await f.tick();
@@ -125,25 +123,25 @@ test('HAMATTEST-03 no early re-review: running and terminal launches both preser
   assert.equal(f.row().review_status, 'posted');
   f.setStatus('succeeded');
   await f.tick();
-  assert.equal(f.counts().requests, 0);
+  assert.equal(f.counts().requests, 1);
 });
 
-test('HAMATTEST-03 repeated terminal observations never enqueue review for the owned head', async t => {
+test('HAMATTEST-03 repeated terminal observations enqueue one review at the published head', async t => {
   const f = await fixture(t);
   await f.tick();
   await f.tick();
   await f.tick();
-  assert.equal(f.counts().requests, 0);
-  assert.equal(isOrphanHeadReviewRequested(f.row(), published), false);
-  assert.equal(f.row().review_status, 'posted');
+  assert.equal(f.counts().requests, 1);
+  assert.equal(isOrphanHeadReviewRequested(f.row(), published), true);
+  assert.equal(f.row().review_status, 'pending');
 });
 
-test('HAMATTEST-03 consumes a real background refusal without transferring ownership to review', async t => {
+test('HAMATTEST-03 transfers a settled background refusal to independent review', async t => {
   const f = await fixture(t, { background: true });
   const result = await f.tick();
-  assert.equal(f.counts().requests, 0);
+  assert.equal(f.counts().requests, 1);
   assert.equal(f.counts().dispatches, 0, 'apply the settled outcome without another dispatch');
-  assert.equal(result.amaClosureResult.reason, 'not-eligible');
+  assert.equal(result.amaClosureResult.nextAction.action, 'review');
 });
 
 for (const stop of ['uncertain', 'held', 'foreign-head', 'operator']) {
@@ -164,30 +162,23 @@ for (const stop of ['uncertain', 'held', 'foreign-head', 'operator']) {
   });
 }
 
-test('HAMATTEST-03 a complete authenticated bridge preserves the reviewed verdict and live-head checks', async t => {
+test('HAMATTEST-03 a complete authenticated bridge still requires a review of the published head', async t => {
   const f = await fixture(t, { bridge: true });
-  let merges = 0;
-  const result = await f.tick({}, { runDaemonCleanMergeAttemptImpl: async options => {
-    merges++;
-    assert.equal(options.reviewState.verdict, 'comment-only');
-    assert.equal(options.currentPrHeadSha, published);
-    assert.equal(options.candidate.statusCheckRollup[0].conclusion, 'SUCCESS');
-    return { disposition: 'merged', reason: 'fixture-merged', merged: true, remoteMergedConfirmed: true };
-  } });
-  assert.equal(result.terminalReason, 'merged');
-  assert.equal(result.amaClosureResult.closerAuthoredStale.carryForward, true);
-  assert.equal(f.counts().requests, 0);
-  assert.equal(merges, 1);
+  const result = await f.tick({}, { runDaemonCleanMergeAttemptImpl: async () =>
+    assert.fail('a publication bridge cannot authorize merge') });
+  assert.equal(result.amaClosureResult.closerAuthoredStale.carryForward, false);
+  assert.equal(result.amaClosureResult.nextAction.action, 'review');
+  assert.equal(f.counts().requests, 1);
 });
 
-for (const exhausted of [false, true]) test(`HAMATTEST-03 a recorded bridge with unsettled evidence retains the shared Hammer owner, exhausted=${exhausted}`, async t => {
+for (const exhausted of [false, true]) test(`HAMATTEST-03 a recorded bridge with unsettled evidence routes to independent review, exhausted=${exhausted}`, async t => {
   const f = await fixture(t, { bridge: true });
   const result = await f.tick({}, { fetchLatestHeadReviewBodiesImpl: async () => [],
     resolveReviewCycleExhaustionImpl: () => ({ reviewCycleExhausted: exhausted,
       commentOnlyFinalRoundRevisionRefs: exhausted ? [reviewed] : [] }) });
   assert.equal(result.amaClosureResult.closerAuthoredStale.carryForward, false);
   assert.ok(result.amaClosureResult.closerAuthoredStale.reasons.includes('verdict-not-settled-success'));
-  assert.equal(f.counts().requests, 0);
+  assert.equal(f.counts().requests, 1);
 });
 
 test('exact-head review admission requires the shared dispatch decision', () => {
@@ -214,7 +205,7 @@ for (const bridge of [false, true]) {
         const f = await fixture(t, { bridge });
         const result = await f.tick({ orphanOptions: {
           hasOwnerImpl: async () => ({ owned: ownership === 'live', uncertain: ownership === 'uncertain' }),
-          requestRereviewImpl: async () => assert.fail('Hammer ownership cannot enqueue review'),
+          ...(ownership !== 'absent' ? { requestRereviewImpl: async () => assert.fail('live or uncertain ownership fences review') } : {}),
           pageImpl: () => assert.fail('fixture must not page'),
         } }, {
           fetchLatestHeadReviewBodiesImpl: async () => [],
@@ -222,11 +213,10 @@ for (const bridge of [false, true]) {
             boundedMs: 60000, retryAfterMs: 30000 }),
         });
         const selected = result.amaClosureResult.nextAction;
-        assert.equal(selected.action, 'hammer');
-        assert.equal(selected.actor, ownership === 'absent' ? 'hammer' : 'closure-recovery');
-        assert.equal(result.amaClosureResult.closureOwner.actor, selected.actor);
+        assert.equal(selected.action, ownership === 'absent' ? 'review' : 'hammer');
+        assert.equal(selected.actor, ownership === 'absent' ? 'reviewer' : 'closure-recovery');
         assert.notEqual(selected.action, 'operator-hold', 'overdue reporting cannot erase recovery ownership');
-        assert.equal(f.row().review_status, 'posted');
+        if (ownership !== 'absent') assert.equal(f.row().review_status, 'posted');
       });
     }
   }

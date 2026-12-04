@@ -2,7 +2,6 @@ import './helpers/registry-session-fixture.mjs';
 import { assertHoldRecord } from '../src/ama/hold-record.mjs';
 import './helpers/load-aware-timeout-fixture.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -304,7 +303,8 @@ for (const { name, candidateBase, liveBase, held } of [
       reviewState: { blockingFindingCount: 0, blockingFindingState: 'known',
         nonBlockingFindingCount: 0, nonBlockingFindingState: 'known' },
       reviewStateRow: { reviewer: 'codex' }, currentPrHeadSha: head,
-      fetchPrimaryChangeImpl: async () => primaryChangeFixture(head),
+      fetchCiCostImpl: async ({ headSha }) => ({ headSha, ok: true }),
+
       fetchRollupImpl: async () => ({ title: 'Synthetic change', state: 'OPEN', headRefOid: head,
         checks, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', labels: [] }),
       acquireMergeLeaseImpl: () => ({ acquired: true, lease: { repo, base: candidateBase, leaseId: 'synthetic-lease',

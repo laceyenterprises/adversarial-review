@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { carryHammerWithdrawals, createReviewCurrencyReader, currencyGit } from '../src/ama/review-currency.mjs';
-import { checkCiCost } from '../src/ama/ci-cost.mjs';
 import { fleetStopReason } from '../src/fleet-stop.mjs';
 import { tenureHeadNeedsReview } from '../src/pr-tenure.mjs';
 /**
@@ -145,7 +144,6 @@ Usage:
   ama-check --pr <pr.json> --reviews <reviews.json>
             --protection <protection.json> --timeline <timeline.json>
             --reviewed-sha <sha> --reviewer <model> --risk-class <class>
-            --primary-change <evidence.json>
 
 Inputs:
   --pr            JSON from \`gh pr view --json number,headRefOid,state,isDraft,
@@ -163,8 +161,6 @@ Inputs:
                   or the configured builder route. Unknown values fail closed.
   --risk-class    resolved risk class from the spec/plan/dispatch sidecar
                   (low | medium | high | critical | unknown)
-  --primary-change Required for every invocation: JSON from
-                  primary-change-context.mjs for the live head; missing or unreadable primary history fails closed.
   --ham-terminal-remediation
                   optional JSON evidence for SPEC §1.1.1 HAM terminal
                   remediation validation. When present and valid, the
@@ -208,7 +204,6 @@ function parseInputs(argv) {
       'ham-terminal-remediation': { type: 'string' },
       'ham-commit': { type: 'string' },
       'ham-range': { type: 'string' },
-      'primary-change': { type: 'string' },
       'rebase-assessment': { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
     },
@@ -586,15 +581,6 @@ async function main(argv = process.argv.slice(2)) {
       return 1;
     }
   }
-  const primaryChange = args['primary-change'] ? loadJson(args['primary-change'])
-    : { headSha: prMetadata.headSha, hasHammerCommits: null };
-  const ciCostGate = checkCiCost(primaryChange?.ciCost, prMetadata.headSha);
-  if (hamTerminalRemediationGroundTruth?.commit) {
-    hamTerminalRemediationGroundTruth = {
-      ...hamTerminalRemediationGroundTruth,
-      commit: { ...hamTerminalRemediationGroundTruth.commit, primaryChange },
-    };
-  }
   let terminalReviewProof = null;
   if (hamTerminalRemediationGroundTruth?.auditComment) {
     const compare = async (from, to) => {
@@ -692,7 +678,6 @@ async function main(argv = process.argv.slice(2)) {
     hammerWithdrawnFindings = await carryHammerWithdrawals(recordedWithdrawals, prMetadata.headSha, currency);
   }
   const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, {
-    primaryChange,
     hamTerminalRemediation,
     hamTerminalRemediationGroundTruth,
     terminalReviewProof,
@@ -706,10 +691,6 @@ async function main(argv = process.argv.slice(2)) {
     // dispatch. It grants no authority and keeps this fixture CLI offline.
     result.eligible = false;
     result.reasons.push('tenure-independent-review-required');
-  }
-  if (!ciCostGate.ok) {
-    result.eligible = false;
-    if (!result.reasons.includes(ciCostGate.reason)) result.reasons.push(ciCostGate.reason);
   }
   const stopReason = fleetStopReason();
   if (stopReason) {

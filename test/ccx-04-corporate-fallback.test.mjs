@@ -118,15 +118,6 @@ for (const corp of ['unknown', 'degraded', 'grounded']) {
   });
 }
 
-test('CCX-04 missing corporate row never borrows primary evidence; recovery auto-reverts', () => {
-  const statuses = rows('ok', 'exhausted');
-  const parsed = parseHqFleetQuotaStatus(stdout(statuses));
-  assert.equal(harnessCapFromStatuses(parsed, { harness: 'codex' }).available, true);
-  assert.equal(harnessCapFromStatuses(parsed, { harness: 'codex-corp' }).capped, true);
-  assert.equal(harnessCapFromStatuses(parsed.slice(1), { harness: 'codex-corp' }).available, false);
-  assert.equal(reviewer(statuses).codexBrokerProvider, 'codex');
-  assert.equal(reviewerModelGrounding(afhGroundingSnapshotFromStdout(JSON.stringify(fleetStatusWithCodexAccountEvidence({ providerStatuses: statuses }))), 'codex').brokerProvider, 'codex');
-});
 
 test('CCX-04 reviewer screens the routed model on each account', () => {
   const statuses = rows('ok', 'ok', { models: [{ model: 'test-model', state: 'exhausted' }] });

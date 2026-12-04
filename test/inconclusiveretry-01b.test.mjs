@@ -24,7 +24,6 @@ import { deferredDecisionFiles } from '../src/ama/deferred-source-decision.mjs';
 import { requestCloserSuccessor, settleCloserSuccessor } from '../src/ama/closer-successor.mjs';
 import { CloserCorrectionRequired, recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 import { updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
-import { proveConflictPrimary } from '../src/ama/conflict-primary.mjs';
 import { readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
 import { readCloserNoDeliveryLedger } from '../src/ama/closer-no-delivery.mjs';
 import { CLOSER_INCONCLUSIVE_RETRY_DEFAULTS, classifyCloserOutcome, closerInconclusiveRetryDelayMs, closerInconclusiveRetryFilePath,
@@ -1169,41 +1168,3 @@ test('a succeeded launch that pushed nothing with a real recorded refusal stays 
 
 // (c): an unproven conflict replay is real only when the proof shows a
 // primary-line conflict; a proof that could not run is inconclusive.
-test('conflict-primary: a real primary-line conflict refuses; missing proof evidence is inconclusive', async t => {
-  const kinds = [];
-  const onRefusal = kind => kinds.push(kind);
-  const sha = c => c.repeat(40);
-  assert.equal(await proveConflictPrimary({ reviewedHead: 'bad', sourceHead: 'bad', head: sha('1'), base: sha('2'),
-    git: async () => '', onRefusal }), null);
-  assert.equal(await proveConflictPrimary({ reviewedHead: sha('a'), sourceHead: sha('a'), head: sha('b'), base: sha('c'),
-    git: async () => '\n', onRefusal }), null);
-  // One reviewed commit and one replayed commit whose patches differ.
-  const git = async args => {
-    if (args[0] === 'merge-base') return `${sha('f')}\n`;
-    if (args[0] === 'rev-list') return args.at(-1).endsWith(sha('a')) ? `${sha('a')} ${sha('f')}\n` : `${sha('b')} ${sha('c')}\n`;
-    if (args[0] === 'log') {
-      const commit = args.at(-1).endsWith(sha('a')) ? sha('a') : sha('b');
-      return [commit, 'author', 'a@example.invalid', '2026-01-01T00:00:00+00:00',
-        'committer', 'c@example.invalid', 'subject\n', ''].join('\0');
-    }
-    if (args[0] === 'diff') return args.at(-2).startsWith(sha('a')) ? '@@ -1 +1 @@\n-old\n+author line\n' : '@@ -1 +1 @@\n-old\n+other line\n';
-    return '';
-  };
-  assert.equal(await proveConflictPrimary({ reviewedHead: sha('a'), sourceHead: sha('a'), head: sha('b'), base: sha('c'),
-    git, onRefusal }), null);
-  assert.deepEqual(kinds, ['unavailable', 'unavailable', 'conflict']);
-  assert.equal(classifyCloserOutcome({ reason: 'conflict-primary-failed' }).kind, 'inconclusive');
-  assert.equal(classifyCloserOutcome({ reason: 'conflict-primary-timeout' }).kind, 'inconclusive');
-  assert.equal(classifyCloserOutcome({ reason: 'conflict-primary-unproven' }).kind, 'real');
-  const dir = mkdtempSync(join(tmpdir(), 'inconclusiveretry-01b-nogit-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const helper = spawnSync(process.execPath, [new URL('../bin/hammer-conflict-primary.mjs', import.meta.url).pathname,
-    sha('a'), sha('a'), sha('c')], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir,
-      GIT_CEILING_DIRECTORIES: dir } });
-  assert.equal(helper.status, 75, helper.stderr);
-  assert.match(helper.stderr, /conflict-primary-failed/);
-  // HAMCONFLICTSYNC-01: the proof gate lives in the shipped conflict repair.
-  const repair = readFileSync(new URL('../bin/hammer-conflict-repair.sh', import.meta.url), 'utf8');
-  assert.match(repair, /\*\) HAM_CONFLICT_PROOF_REASON=conflict-primary-failed;;/);
-  assert.match(repair, / 1\) HAM_CONFLICT_PROOF_REASON=conflict-primary-unproven;;/);
-});

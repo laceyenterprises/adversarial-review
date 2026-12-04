@@ -92,7 +92,8 @@ import {
   ReviewerSnapshotBaseError,
   prepareReviewerWorkspace,
 } from './reviewer-workspace.mjs';
-import { resolveRepoCheckoutDir } from './reviewer-repo-checkout.mjs';
+import { materializeReviewerHead, resolveRepoCheckoutDir } from './reviewer-repo-checkout.mjs';
+import { collectPrimaryReversalReview } from './ama/primary-reversal-review.mjs';
 import { normalizeEffectiveReviewVerdict, sanitizeCodexReviewPayload } from './kernel/verdict.mjs';
 import { reconcileReviewVerdict } from './reviewer-verdict-recovery.mjs';
 import { assertReviewerReply } from './kernel/review-reply.mjs';
@@ -1896,6 +1897,21 @@ async function main() {
       if (err?.budgetDeferred) throw err;
       console.error(`[reviewer] Failed to fetch required PR context for ${repo}#${prNumber}: ${err.message}`);
       throw err;
+    }
+
+    if (primaryReversalReview?.unavailable && primaryReversalReview.headSha === reviewerHeadSha) {
+      const reviewedHead = primaryReversalReview.reviewedHead;
+      const cwd = await resolveRepoCheckoutDir({ repo, rootDir: ROOT });
+      if (cwd && await materializeReviewerHead(cwd, reviewedHead)
+        && await materializeReviewerHead(cwd, reviewerHeadSha)) {
+        try {
+          const facts = await collectPrimaryReversalReview({ cwd, reviewedHead, headSha: reviewerHeadSha,
+            baseRef: prContext.baseRefName });
+          if (facts) primaryReversalReview = { ...facts, previousReview: primaryReversalReview.previousReview };
+        } catch (error) {
+          console.warn(`[reviewer] Author-line comparison unavailable for ${repo}#${prNumber}: ${error.code || 'git-diff-failed'}`);
+        }
+      }
     }
 
     // 1. Fetch diff

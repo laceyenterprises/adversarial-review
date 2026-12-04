@@ -131,7 +131,7 @@ async function published(t, { load = idle, noop = false } = {}) {
   const f = gitFixture(t, { noop }), a = await admitted(f);
   const live = { read: async () => {
     a.live.subject.head = f.g(['--git-dir', f.remote, 'rev-parse', 'topic']);
-    a.live.eligibility.primaryChange.headSha = a.live.subject.head;
+    a.live.eligibility.ciCost.headSha = a.live.subject.head;
     return structuredClone(a.live);
   } };
   await createQueueRebaseService({ store: f.store, owner: a.owner, now: f.now, load, liveAdapter: live, gitAdapter: f.adapter }).run({ fence: a.fence, entryId: a.ack.entryId });

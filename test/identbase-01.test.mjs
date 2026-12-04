@@ -265,14 +265,6 @@ test('generic hammer trailer is not a linked GitHub closer login', () => {
   assert.equal(isTerminalCloserCommitIdentity({ message: 'repair\n\nClosed-By: hammer' }).suppressed, true);
 });
 
-test('every reversal-authorizing split commit is instructed to carry verifier provenance', () => {
-  const prompt = readFileSync(new URL('../templates/hammer-prompt.md', import.meta.url), 'utf8');
-  const block = prompt.match(/Every commit carrying `Reversal-Authorized-By`,[\s\S]*?```text\n([\s\S]*?)```/);
-  assert.ok(block);
-  assert.match(block[0], /including each split commit/);
-  assert.equal(hamCommitIdentityMatches({ committer: { login: 'the-hammer-lacey[bot]' }, message: `repair\n\n${block[1].trim()}` }), true);
-});
-
 test('workspace symlink is preserved without Git touching its target, even when broken', async (t) => {
   const { rootDir: root } = createIdentityBaselineFixture(t);
   for (const broken of [false, true]) {

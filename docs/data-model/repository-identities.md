@@ -178,7 +178,6 @@ Non-code domains retain their independent identities.
 | `comment_deliveries` | Typed and legacy keys move together; delivery IDs and posted evidence remain. |
 | Duplicate families/candidates, review-cycle verdicts/counters, TTM flag events/state, owner state/stuck pages, operator hold releases, nonempty PR heads | Repo/subject keys and structured identities move without resetting counters or clocks. |
 | Finalization ledger, shadow, executor leases and queue lane/entry/event/operation/handoff/clean-review/check-page/merge-receipt/delivery/route/legacy-writer/route-return tables | Lookups, nested identities, handoff digests and acknowledgement references move together; signed evidence stays byte-equivalent as values. |
-| `data/ham-primary-change-refusals.db` | One separate audited transaction rekeys `refusals`; budgets remain consumed. |
 | Per-subject closure-wait/refresh and orphan databases | Their repo/PR digest filenames move; head-based tables (`waits_by_class`, `refresh_cycle`, `decision_mismatch_cycle`, `heads`, `ownership`, `transition_pages`) retain their rows. |
 | Schema migrations, DB canary and reviewer rate-limit snapshots | No repository key; unchanged. |
 | Repository identity/history/audit tables | Updated explicitly; historical names and completed audits are retained. |
@@ -187,7 +186,7 @@ File discovery handles JSON/JSONL identities, exact embedded state-file
 references, encoded repo prefixes and known identity digests. This includes
 closer/merge leases, waiters/history/attempts, remediation/dispatch intents,
 hammer counters/holds/wakes, duplicate-family evidence, reviewer run/spawn
-records, comment claims, primary-change caches, gate observations, attestation
+records, comment claims, gate observations, attestation
 outboxes and diagnostics. Job filenames that are also job IDs remain stable;
 job readers search historical prefixes and validate the parsed repository.
 New CI reservation records include their unhashed identity. Older digest-only

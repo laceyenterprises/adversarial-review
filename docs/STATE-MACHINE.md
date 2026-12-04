@@ -1766,9 +1766,7 @@ lease fences still govern the transition to launch. See the
 An exhausted transient history read retains its class in audit `reasonDetail`
 and uses registered `history-read-failed` for an uncounted deferral and the
 watcher's inconclusive retry. A permanent history read failure produces a
-counted stop with its classified reason and ordinary stop hold. Both retain
-the fail-closed history gate. Non-history primary-change helper failures
-still record a terminal failure audit.
+counted stop with its classified reason and ordinary stop hold. The exact-head review and CI gates govern subsequent attempts.
 
 During the hammer's outside-lease local validation, a selected CI-mirror
 check can reuse successful GitHub Actions job evidence from the same head
@@ -1915,12 +1913,12 @@ publication proof and allows the ordinary stopped path.
 
 The completed receipt hands the exact published head and original findings to
 the closer. Pending required CI retains its existing observer. The closer
-validates actual dispositions, primary-change preservation, current source and
+validates actual dispositions, current source and
 history, required CI, cost policy, live ownership and operator controls before
 merge. An unknown or blocking source verdict, an unproven or moved head, or
 missing finding coverage supplies no completed handoff. A newer delivered
 review, a live reviewer and explicit operator review requests keep precedence.
-Separate tenure and conflict-primary review requirements still apply.
+The published head requires independent review before merge.
 
 DAEMONSUPERSEDE-01: an owner that has done nothing yet does not outrank a
 completed clean verdict. When the shared decision sees a closer launch for the
@@ -2138,55 +2136,6 @@ win. A receipt grants no review or merge authority. CLEAN and known non-strict
 MERGEABLE BEHIND heads retain their SHA and CI when main advances; only GitHub
 conflicts or strict BEHIND require rebase. See the pending-CI resume runbook.
 
-MIGRENUMBERDERIVED-01 / MIGRENUMBERDERIVED-02: the shared primary-change predicate accepts a mechanical
-Python migration renumber when immutable migration and registry blobs prove the
-same operations under a higher revision in the same migrations directory. It
-returns `derivedChanges` with classification `mechanical-migration-renumber`,
-bound to the protected author/head/base and source/destination/registry blobs.
-Alembic wrapper/module/explicit-module-registry layouts also bind the paired
-revision module and retain the observed renumber chain from the protected author
-head. MIGRENUMBERDERIVED-03 also binds author-SQL proofs to unchanged SQL and a
-literal module/registry insertion against each snapshot's base. Declared Alembic
-revisions remain monotonic through every snapshot, including diverged histories.
-Filename resets require head-bound divergence evidence, `rebased: true`, and no
-slot below the author slot, or the SQL-origin ancestral metadata repair proof: exact adjacent ancestry, an advancing declared revision on a filename
-reset, and independently base-identical predecessor wrapper/SQL/module operations
-in the primary and every snapshot. The latter carries `metadataRepair: true`,
-`ahead` ancestry and ordered `parentOperations`; same-path metadata corrections
-also require those certificates. Other filename chains remain strictly
-increasing. The Agent OS ledger continuation can certify a move to
-slot 341 over the applied `successful_rss_index_339` revision in slot 340 using
-the immutable main integration, full first-parent history, registered parent
-operations and unchanged child operations. The current evaluation binds that
-certificate to the exact repository, heads, paths and blobs. First-parent integration proof permits
-later first-parent integrations when each second parent advances the prior
-trusted main parent, belongs to the observed main ancestry and has the same
-migration tree as the original RSS main. The last integrated parent must be
-the comparison merge base. Successor slot collision proof covers a protected slot 341 child of the
-historical RSS revision moving to slot 342 after main registers its successor
-in slot 341. Both predecessors, both registry insertions, the unchanged child
-SQL and all first-parent snapshots must agree with the immutable ledger trees
-and complete head-bound file evidence. Observed main may advance beyond the
-integrated comparison base only with proved forward ancestry and a diverged
-PR-head comparison retaining that exact merge base; equal bases require an
-ahead comparison. The native evaluator consumes the
-certificate on its original evidence object in the collecting process.
-Optional proof
-diagnostics stay outside deterministic refusal identity and bounded region
-summaries. Every observed snapshot must preserve the original
-operations; a registry swap without its paired module supplies no proof.
-The closure's passing primary-change observation, daemon audit and merge-action
-receipt retain this evidence. Missing registry updates, changed operations and
-unmatched renames retain the existing reversal refusal. Proofs are transient
-and recomputed outside the history cache; lifecycle states and merge gates are
-unchanged. See the [renumber contract](RUNBOOK-ama-closure.md#mechanical-migration-renumbers-migrenumberderived-01).
-
-Catalog field placement allows one refused insertion to be proved by the immutable Agent OS
-catalog and field-fragment snapshots. A standalone new top-level string field
-must retain its exact identity and value at the final head and move into the
-documented identity order. The shared predicate still evaluates every other
-primary-change unit. See the [catalog field proof](RUNBOOK-ama-closure.md#agent-os-catalog-field-placement).
-
 HOSTIDCACHE-01: uncached host-owner reads share one bounded retry budget and
 cache only success for the process lifetime. Transient timeout, spawn failure
 or unavailability returns a retryable closer defer, preserving the selected
@@ -2197,7 +2146,7 @@ Both dispatch paths and all host-owner consumers use the same reader; merge
 gates and launch-token preference remain unchanged. See the
 [host identity contract](RUNBOOK-ama-closure.md#host-identity-reads-hostidcache-01).
 
-CLOSURESPLIT-01: closure and background hammer dispatch carry the selected immutable next-action pair, including the decision key, generation and head-scoped primary-change result. A changed decision key returns closure-decision-mismatch with both keys/generations and the complete replacement snapshot. Closure re-resolves that snapshot once; a daemon successor enters the existing live merge gates, while waits retain the refreshed owner. PRIMARYREPAIRDISPATCH-01 durably counts consumed mismatches per PR/head; the second mismatch, including during that successor attempt or on a later background tick, pages through closure-wait and returns closure-decision-mismatch-escalated without another successor attempt. Inherited primary-change failures are recomputed at the current head and their raw evidence is passed into dispatcher eligibility; absent raw evidence cannot default an observed refusal to not-applicable. A passing predicate supersedes only the associated primary-change decline. When both selected and refreshed exact-subject/head decisions name R05 primary-change-repair, dispatch uses existing repair admission: comment-only verdicts, non-blocking findings and reverted/unknown primary change admit the hammer to restore author lines or perform a finding-cited authorized reversal. Unauthorized reversals still refuse merge; unrelated/permanent declines, R15 conditions, structural safety, retry caps and leases retain their protections. The additive decision_mismatch_cycle table in the closure-wait database records head and a count capped at two; lifecycle states are unchanged. Changed hammer decisions are reported before repair-admission refusal after primary validation passes; structural safety refusals remain in the replacement snapshot. Non-dispatch successors return the refreshed nextAction, reason and snapshot together, and primary refresh preserves unrelated progress metadata.
+CLOSURESPLIT-01: closure and background hammer dispatch carry the same immutable next-action pair, including its decision key and generation. Changed evidence returns the complete replacement snapshot and closure resolves it once.
 
 CLOSURERECOVERYEXEC-01 / RECOVERYSTALL-01: an R04 closure-recovery reconciliation is admitted to the closer by both closure and background hammer dispatch (shared predicate `hasClosureRecoveryIntent`), never reported as closure-decision-mismatch. At its deadline the closer explicitly refreshes the exact-head lease and launch/retry custody, including terminal leases without dispatch receipts. Readable absence returns to ordinary admission; terminal lease retirement and exclusive reacquisition share the existing per-PR intent lock. Live, parked, suspended, replaced or unreadable custody cannot authorize a replacement. Successful refresh advances observedAt to the current pass while preserving the original recovery deadline anchor. Diagnostic persistence failures warn and retain that refreshed decision for ordinary admission without a durable attempt record. Durable attempts, deadline and last evidence appear in closureRecovery and the unresolved blocker detail when persistence succeeds. Closure-wait class closure-recovery-deadline pages at expiry and every six hours while unresolved, with durable reservation timestamps and delivery refunds. The orphan watchdog does not duplicate these pages. Lifecycle states, sticky success, caps, strict mode, required checks and merge gates retain their existing contracts.
 
@@ -2331,12 +2280,6 @@ and lease ownership before merge. After normal deployment, observe the next
 naturally clean-reviewed red-CI head selecting hammer; offline fixtures alone
 do not establish production recovery. Existing smoke promises are unchanged.
 
-Legacy generated-content proof adds evidence within the shared primary-change gate: literal secondary
-finding locations, boundary-preserving generated-block proof, and an optional
-owner-registered exact-head fixed npm-pack receipt for legacy author heads.
-[Registration and refusal semantics](RUNBOOK-ama-closure.md#legacy-review-required-npm-rebuilds)
-leave both merge routes, terminal guards, caps, leases and lifecycle states unchanged.
-
 NXA-05 adopts `nextAction(snapshot)` for closer routing, queued preflight and
 recovery ownership. Capacity, drain, automatic stops and exhausted retry reports
 retain the selected action and actor; only explicit policy/hold intent selects
@@ -2357,8 +2300,7 @@ the terminal launch/retry times; missing or invalid time retains the stop or ret
 decision records `stop-superseded-by-exact-head-review` and
 `stop-reason:<superseded reason>`. Red, pending, conflicting or unproven heads
 retain the original stop or retry owner and action. Hammer caps and cap-ledger
-contents are unchanged; only the daemon may be selected. The daemon re-fetches
-primary-change evidence and requires its predicate before every merge attempt.
+contents are unchanged; only the daemon may be selected. The daemon refreshes exact-head merge evidence before every attempt.
 Durable lifecycle states are unchanged.
 
 STOPSTALE-03 keeps the original alert time during a continuous cap suppression,
@@ -2407,7 +2349,7 @@ success as a review waiver, independently of external CI. A late review request
 withdraws that waiver with a pending status and selects full review. Requests
 already visible at poll admission or classification do the same; failed status
 withdrawal keeps the PR waiting for a later retry. Kill switch,
-primary-change policy, protection, capability, protective
+exact-head review, protection, capability, protective
 predecessors, stop holds and audit remain authoritative. No reviewer result or
 finding count is invented. On a settled check failure or definite mergeability
 refusal for the docs head, the watcher logs the gate reasons, withdraws the
@@ -2776,7 +2718,7 @@ GUARDREVERT-01 permits a required check's independently verified, path-specific
 prohibition to authorize restoring that path to the live base once the same
 check passes on the repaired head. Approval covers that repair (and a proven
 rebase) only when all remaining reviewed content is identical. Every execution
-path still applies the shared primary-change and exact-current-head merge gates.
+path still applies the shared exact-current-head merge gates.
 Before routing another hammer, the closer holds an unchanged deterministic
 refusal keyed by head, sorted reasons and full missing evidence, and pages once
 with the unblock action. A changed head, review, check status or verified missing
@@ -2921,20 +2863,11 @@ expiry. The same running watcher can retry authoritative readback for its
 own drained callback. It accepts proven publication or a terminal PR outcome.
 An unresolved operation retains its fence and a durable escalation page.
 
-HAMCONFLICTOWNER-01: a closer terminal audit with
-`reason: conflict-primary-unproven` at the live head transfers conflict work
-to the existing follow-up remediation queue before closer retry/cap selection.
-The stable work order deduplicates across closer attempts and terminal/archive
-queue moves. Its durable `closureHandoff` receipt names the reason and required
-full review; `repo`, `prNumber`, `revisionRef` and `jobId` name the owner.
-A pending matching job selects `remediate` / `remediator` through admission
-delays, while existing live custody and unknown-ownership fences retain
-precedence. `src/pr-next-action.mjs` selects this row, as recorded by
-`closure-owner.06` in `state-machines.json`. A new builder head returns to normal
-full review. Missing provenance or enqueue failure retains the handoff for a
-later watcher pass.
-`conflict-primary-timeout` remains retryable; the proof and publish fence are
-unchanged. See [the queue contract](data-model/follow-up-jobs.md#conflict-primary-handoff-hamconflictowner-01).
+Every hammer publication that moves the reviewed head requests independent
+review of the new SHA. The review uses author-line changes as context and
+blocks unintended loss of behavior. A settled exact-head review and green
+required CI return the head to leased closure. Archived conflict-proof and
+primary-change stop records re-enter ordinary closer admission after backoff.
 
 Merge lease scheduling uses FIFO arrival across daemon and closer roles.
 A closer's non-terminal no-merge release retains the PR's original arrival
@@ -3346,140 +3279,23 @@ Key control points:
   recent hammer rebase/validation exists, the PR is not `MERGEABLE`, or the
   newer base touches files changed by this PR. Only the hammer's documented
   no-strict up-to-date lane may merge a `BEHIND` head after those guards pass.
-- **Primary-change gate (HAMINTENT-02).** Both paths preserve changed
-  regions in the protected author baseline's merge-base coordinates, resolved
-  against the current PR base. Main integration may advance the final head's
-  comparison base: collection proves protected-base and author-head ancestry
-  before projecting the final tree onto the protected common base. Missing
-  ancestry or an incomplete/mismatched projection retains the existing refusal.
-  The projection keeps the complete file inventory. It materializes hunks for
-  author and test paths, with full hunks for cited reversals and guard review
-  carry-forward. This keeps unrelated main changes out of ordinary patch
-  reconstruction without dropping rename or migration evidence.
-  Guard hydration runs only for an authoritative review at a different head.
-  Failed optional hydration retains scoped preservation evidence and requires
-  exact-head review; cancellation and history deadlines retain their refusal.
-  DERIVEDBLOCK-01 treats a declared generated block interior as preserved when
-  its unchanged merge-base application-manifest declaration regenerates the exact
-  final-head block in a bounded, network-denied scratch worktree. Marker lines,
-  outside regions and other files remain protected. Unavailable or mismatching
-  regeneration retains the existing refusal and recovery transitions; see the
-  [declaration and sandbox contract](RUNBOOK-ama-closure.md#derivedblock-01).
-  GENERATEDPRIMARY-01 applies the same proof to whole generated text files whose
-  header declares an unchanged generator at the protected primary and final heads.
-  Deleting the scratch output and reproducing the complete final file exempts its
-  derived regions; source declarations and generator code remain protected.
-  Missing proof retains the same refusal, with no new states or merge gates.
-  Legacy generated-content proof lets the deployed Agent OS owner prove complete-byte preservation for
-  three exact legacy JSON paths after the ordinary generated-content proof
-  leaves a region refusal. The proof binds the canonical repository, path,
-  merge base, author, and candidate. Producer deployment precedes consumer
-  activation. See the [proof and deployment contract](RUNBOOK-ama-closure.md#legacy-generated-preservation).
-  A HAM reversal requires a `Reversal-Authorized-By` trailer citing an authoritative
-  blocking finding, or a non-blocking finding required by the effective
-  `strict_non_blocking_remediation` policy, on its reviewed head. Non-strict
-  advisory findings cannot authorize reversals. File/Lines must cover each reverted
-  base line. Before author-line edits, `bin/hammer-edit-plan.mjs` uses the gate's
-  shared finding-admissibility predicate and live effective policy. Inadmissible
-  advisory `author-lines` edits are deferred without editing and enrolled through
-  the existing findings backlog with a one-line reason; additive fixes changing no author line
-  remain allowed. A failed backlog capture stops the edit. Blocking and strict-mode
-  reversals retain final gate verification and the existing lifecycle.
-  A valid cited non-blocking `in-place` plan instead receives correctable
-  shape feedback (exit 21) to re-plan as `additive`, in either strict mode.
-  This never permits a non-blocking in-place edit.
-  An otherwise authorized `author-lines` plan outside its finding's cited ranges
-  receives exit 21 with those ranges. Within the existing one-correction budget,
-  re-plan within a cited range or as `additive` without removing or replacing
-  author lines. The uncovered author-line plan never allows an edit; terminal
-  evidence and policy outcomes remain unchanged.
-  The world-fact stop rule classifies all helper and phase stops centrally.
-  Helper input mistakes receive one correction, and readiness setup retries
-  once before side effects. Exhausted closer faults defer without terminal-stop
-  receipts; ended charged launches receive three bounded refunds per head before
-  harness recovery parks and pages once. Review/head/CI/policy/GitHub facts keep
-  stop authority. Canonical runner environment failures claim no local pass and
-  leave the exact-head GitHub required gate authoritative. Unsupported pnpm
-  workflows use this fallback; gated jobs/steps are excluded. Missing/floating
-  pins and started script failures retain world authority. Exhausted pnpm startup
-  retries return `validation-environment-failed` through existing non-counted
-  closer recovery, without a skipped pass. Lifecycle values and smoke promises
-  are unchanged. Every correction
-  rechecks ordinary authority and ownership; no mutation is blindly replayed.
-  HAMEDITPLAN-05 classifies every edit-plan error by origin. Plan JSON syntax,
-  non-object/array shape, malformed head, citation, edit-kind and location mistakes
-  receive exit 21 with both parsed finding sections and field-specific feedback.
-  Use one object per invocation, once per finding for multiple edits. The existing
-  run-wide correction marker allows one re-plan; a second refusal defers without
-  editing under the world-fact stop rule. Review/run faults remain terminal, including head mismatches, untrusted
-  reviewers, invalid states/verdicts and invalid run pins. Correction grants no edit
-  permission and does not change reversal authorization or backlog deferral.
-  HAMLINES-01 reads all cited ranges, including legacy approximate,
-  multi-range and symbol-qualified forms; approximate endpoints stay exact.
-  Leading range lists stop before explanatory notes; numbers in prose or symbol
-  suffixes supply no coverage. Legacy symbol-qualified entries require a complete
-  parenthesized numeric list, optionally prefixed by `post-diff`. Harness diff-line
-  indices supply no file-line coverage, with or without a side annotation.
-  Unreadable, missing or `unknown` coordinates refuse reversal authority; there
-  is no file-level fallback. `L`/`line`/`lines` prefixes, matching file-path
-  prefixes and `10..11` retain precise line coverage. Inputs over 512 characters
-  are refused before regex parsing; unreadable text is in the bounded reason.
-  All three evaluators receive the effective policy: closure eligibility
-  (`bin/ama-check.mjs`), daemon pre-lease and in-lease merge checks, and the hammer's
-  in-lease GitHub gate (`bin/hammer-merge.sh`). The hammer gate reloads the same
-  merge-authority config as `ama-check`; strict remediation defaults to enabled.
-  The uncited remainder stays protected. Authorization also requires
-  verified closure ancestry and a `Worker-Ticket` of `HAM` or `AMA-PR-<n>`.
-  The shared `hamCommitIdentityMatches` rule rejects any linked non-HAM author
-  or committer, then accepts a linked HAM author, or an unlinked author with a
-  linked HAM committer and the full terminal trailer set (`Worker-Class: hammer`,
-  including `hammer-corp` / `hammer-claude`, the valid ticket, and
-  `Closed-By: hammer (adversarial-pipe-mode)`). A rebase stamp on a linked foreign
-  author cannot authorize a reversal, even with those trailers. Repeat the trailer
-  for every finding whose
-  fix edits primary-change lines, with `kind=blocking` or `kind=non-blocking` (blocking
-  by default). Each reviewer family supplies its own latest final review; multiple
-  final reviewers on the same head can be cited together. Split HAM commits by
-  reviewed head when reviews differ; each commit binds one `Reviewed-Head` to its
-  citations. Missing and unrelated citations remain refused. After a rebase
-  (cited review head `diverged` from the HAM parent), REVERSALPROV-02 matches
-  the protected region's removed/added-line multisets against the reviewed change,
-  preserving occurrence counts and rejecting ambiguous matches. Distinct added
-  content disambiguates identical deletions. Surrounding context, line offsets
-  and changed-line order do not determine authorization.
-  The authorizing HAM commit must overlap the projected region in its own
-  parent's coordinates and remove the remaining parent-state content with
-  sufficient multiplicity. Only removals inside that span count; identical text
-  elsewhere supplies no authority. Earlier in-place repairs or split deletions
-  may change the parent-state span before the cited final removal.
-  A cited restoration of a primary deletion similarly binds the deleted
-  content to the authorizing commit's additions, including in mixed replacements
-  whose introduced lines remain present. File/Lines coverage still uses the cited
-  review's coordinates. Insertion-only regions remain protected. For a closer
-  using a review in its parent ancestry, citation coverage runs from the first
-  through the last nonblank line of the reviewed insertion. The HAM removal
-  proof still matches the full insertion with multiplicity. Rebase and lane
-  citations retain full-span coverage. An earlier lane push needs lane proof
-  for its own cited reversal. The closer's citation takes its authority from
-  the verified finding on the reviewed head. In-place repairs may preserve
-  the region while changing introduced text. Whole-file absence, opaque-file
-  and rename preservation remain independent protections.
-  A superseded citation additionally requires the original HAM reversal, with
-  the same message, file paths, previous paths, statuses and ordered removed/added
-  change lines and valid original authorization, in the first superseding
-  GitHub review's immutable head. This original-commit proof retains hunk/context-run
-  boundaries and newline-marker attachment; only context text/counts and hunk
-  offsets may drift. Reordered edits or moved markers refuse the proof.
-  REVERSALPROV-01 routes a linked HAM author with a foreign linked rebase
-  committer through exact-SHA App validation or that immutable original proof,
-  binding the same trailer set and reversal patch identity. Without either it
-  reports `rebased-commit-unproven`. Foreign authors, conflicting identity
-  trailers and unsigned web-flow commits remain `commit-provenance` failures.
-  App validation does not waive supersession or finding coverage checks.
-  Commit dates cannot prove freshness. A refusal names collector and evaluator
-  rejection reasons in its
-  `missingEvidence` and a HAM head missing only that authorization gets one
-  exact-head re-review rather than an operator hold.
+### Independent review of hammer changes
+
+A hammer push or rebase hands the published SHA to the existing exact-head
+review queue. The previous verdict cannot authorize that head. The review
+receives the removed or rewritten PR lines from a Git comparison with the
+previous reviewed head, intersected with the lines introduced by that PR.
+The reviewer compares intended behavior, the previous findings and the current
+implementation. A reversal is blocking when it undoes intended PR or ticket
+behavior or removes behavior that no finding asked to remove. Equivalent edits
+and requested corrections are allowed. Incomplete comparison context is named
+in the prompt so the reviewer can inspect the two commits.
+
+Once the review settles, ordinary closure resumes with required CI at that SHA
+and the merge lease. A blocking exact-head review returns to normal findings
+remediation. Archived preservation refusals use the existing bounded closer
+retry. The old audit rows remain readable.
+
   A blocking finding the hammer disputes with concrete exact-head evidence is
   withdrawn through `bin/dispute-finding.mjs` as `withdrawn-by-hammer` (HAMFINAL-01:
   "Hammers judgement is final"). No re-review is requested; the gate, closer and
@@ -3497,8 +3313,8 @@ Key control points:
   review-currency rule: authenticated HAM base/head provenance ending at the
   live head can compose with completed native remediation rounds from the
   daemon's repository- and PR-scoped store for finding applicability.
-  A head-match waiver or cross-head withdrawal requires each native edge to
-  be a proven comment-only final handoff with re-review suppressed.
+  A cross-head withdrawal requires each native edge to
+  be a proven comment-only final handoff with review history used for finding applicability.
   Ordered exact delta comparison and clean bidirectional Git replay of
   context-only changes independently prove rebased commits, with the existing
   exception for authenticated HAM remediation commits. A verified prefix followed entirely
@@ -3524,17 +3340,7 @@ Key control points:
   opening the existing database, the helper checks effective UID ownership of
   daemon state and the configured pager sink. Only the latest authoritative
   review shown applicable to the live head may be disputed.
-  Neither reversal authorization nor dispute raises `hq decision raise`. Proven reversal
-  refusals hold merge. Selected R05 `primary-change-repair` admits hammer repair
-  under the unchanged authorization and merge predicates. Callers without that
-  selected intent retain `needsOperator: true`; an attributable current-head
-  `merge-agent-requested` event can dispatch the existing operator recovery lane.
-  An attributable text reversal without verified authority first requests one
-  durable exact-head review. Zero blocking findings authorize its recorded
-  regions at that head. Blocking findings enter normal remediation. A second
-  unverified reversal on that head uses the operator route.
-  Without selected repair intent, the closer returns `primary-change-repair-required`; the daemon returns
-  `primary-change-needs-operator` before the closer. OWNERPROOF-01 admits repair
+  OWNERPROOF-01 admits repair
   after 15 minutes without proven ownership (`OWNERPROOF_IDLE_MINUTES` overrides
   the bound), with a PR-wide clock that survives head changes. Refused or thrown
   launches consume the same two per-head attempts as successful dispatches,
@@ -3918,7 +3724,7 @@ shell loader parity ships, enable via the watcher environment override only;
 the new key is unsafe in shared `config.yaml`.
 
 The strictly zero-finding settled-success head still passes all identity,
-attestation, primary-change, mergeability, head, hold and lease gates. The real
+attestation, mergeability, head, hold and lease gates. The real
 rollup and cheap eligibility run first; only `ci-not-green` plus optional
 `branch-protection-missing-gate` may proceed to a probe. Terminal-head refusal
 keeps its original position for ordinary paths and short-circuits probe work.
@@ -3933,58 +3739,6 @@ inner transient retries. Revoked proof or new CI fails closed without permanentl
 locking the head or requiring manual close; later ticks evaluate real CI again.
 A merged daemon result remains terminal for dispatch and never sends this clean
 head to the hammer's non-empty-remediation contract.
-
-HAMHISTORYBUDGET-01 / HISTREADLOAD-01: primary-change verification has a nominal
-90-second load-scaled deadline covering history, rate admission and optional
-proofs; explicit effective budgets are honored without rescaling.
-An inner timeout returns retryable head-scoped `history-read-failed` evidence, cancels
-history children and yields an acquired merge lease through the existing release
-path. A later attempt revalidates the exact head. Native immutable reads may
-survive a shorter tick deadline only within this bound; standalone rescue
-readers use the same bound and defer exhausted quota. Preservation and
-reviewer-authorized reversal predicates are unchanged. The hammer supervisor
-can expire first under load and select its existing timeout/overload deferral.
-Semantic blob/tree/pagination rejection aborts sibling publications and purges
-head checkpoints; transport timeouts retain completed partial work. Progress
-retention and operator purge do not change lifecycle states or merge authority.
-
-PRIMARYCHG-01: unknown primary-change evidence defers merge and is recomputed
-on each pipeline tick. CAPROUTE-01 treats a live-head hammer stop for
-`primary-change-unknown` (including legacy audits) or
-`primary-change-read-failed` as an evidence hold, rather than a final no-merge
-judgment. Before ordinary eligibility, each closer pass on an open PR probes
-that evidence once, including CYCLECAPHAM-01 / CIBLOCKHAM-01 owner routes and
-non-closer-authored stale-review heads. The closer returns
-`hammer-stop-awaiting-input-change` with `recoveryWait` and pages once per
-head while evidence remains unknown or unreadable. A computable answer
-persists `releasedBy: ['primary-change-evidence']`; head, base, mergeability,
-checks changes or a conflict can also release the hold. Release resumes
-ordinary gates, leases and retry caps. A proven primary-change reversal remains
-refused. Launch records alone cannot establish a baseline.
-
-The shared source predicate can account for a completed local
-final documentation follow-up between a forward-rebased review and the first
-HAM commit. The exact worker publication, linear commit replay and disjoint
-documentation delta are checked when collecting the head's history. The
-publication's worker-job trailer keeps that history out of the completed
-cache. Transient reads use the existing uncached primary-change evidence
-hold and allow another attempt on the same head.
-Malformed stored replies, damaged sibling job records and complete non-transient
-GraphQL errors retain the ordinary refusal instead of an evidence-read hold.
-The parent proof applies only to the first HAM commit at the current tip;
-later HAM commits require other existing authority.
-Reversal authority still requires the cited finding to cover the full reviewed
-span and the HAM patch to cover the corresponding parent content. A refusal
-retains the existing primary-change transition. [Published parent proof](RUNBOOK-ama-closure.md#completed-documentation-remediation-between-review-and-ham)
-
-PRIMARYOPAQUE-01: a changed opaque added/modified file can leave the evidence
-hold when an unchanged `package.json` artifact build script, already declared
-at the author head, rebuilds the final head's exact blob in a bounded,
-network-denied scratch worktree. The shared primary-change collector gathers
-this proof after history-cache lookup on each evaluation. Other source regions
-remain protected. Undeclared, failed, mismatched or unsupported builds retain
-`primary-change-unknown` and the existing evidence hold/escalation transitions.
-See the closure runbook's declared opaque build outputs contract.
 
 ## Deploy drain deferrals (DRAINDEFER-01)
 
@@ -4601,7 +4355,7 @@ The reviewer uses the final-round prompt and captures `metadata_json.verdictOnly
 in its pass journal. Both normal completion and recovered posting suppress new
 remediation jobs. Findings route to final hammer adjudication; a clean exact-head
 verdict uses the existing daemon path, including strict mode, green required
-checks, mergeability, primary-change preservation, attestation and merge authority.
+checks, mergeability, attestation and merge authority.
 
 The shared closure projection binds retry exhaustion to the reviewed-head series
 that spent it. A new builder head receives a verdict owner before any closer

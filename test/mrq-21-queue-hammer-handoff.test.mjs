@@ -102,7 +102,8 @@ async function executor(x, { liveHead = () => x.head, mergeResponses = [] } = {}
   const liveAdapter = { read: async () => {
     const copy = structuredClone(live);
     copy.subject.head = world.mergedHead ?? liveHead();
-    copy.eligibility.primaryChange.headSha = copy.subject.head;
+    copy.eligibility.ciCost.headSha = copy.subject.head;
+    copy.currentReview.commitId = copy.subject.head;
     if (world.merged) Object.assign(copy.subject, { state: 'merged', mergeCommitSha: mergeSha, mergedAt: f.now(), mergedBy: BOT });
     return copy;
   } };

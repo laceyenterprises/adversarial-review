@@ -12,7 +12,6 @@ import { summarizeChecksConclusion } from './checks-summary.mjs';
 import { resolveSettledReviewVerdict } from './adversarial-gate-status.mjs';
 import { resolveHqRoot } from './hq-root.mjs';
 import { isGitHubRateLimitError } from './rate-limit-throttle.mjs';
-import { primaryChangeReadStatus } from './ama/primary-change-store.mjs';
 // ── Posted-review row: per-row post-review dispatch hub ───────────────────────
 //
 // ARC-18: extracted from watcher.mjs. `handlePostedReviewRow` is the per-row
@@ -907,7 +906,7 @@ async function handlePostedReviewRowWithinReadCache({
       return { handled: true, outcome: 'ama-pending', urgent: coexistenceDecision.urgent === true,
         // CIWAITLANE-01: the CI wait must reach the lane ledger as the selected action.
         ...(expectedHead || operatorHoldReason || remediationMissing || amaClosureResult?.reason === 'deferred-by-drain'
-          || leaseWaitMessage || amaClosureResult?.primaryReversalReviewPending || isCiWaitNextAction(amaClosureResult?.nextAction)
+          || leaseWaitMessage || isCiWaitNextAction(amaClosureResult?.nextAction)
           ? { amaClosureResult } : {}),
         ...(operatorHoldReason ? { operatorHoldReason } : {}),
         ...(gateProjection?.decision?.operatorDecisionRequired === true
@@ -936,9 +935,6 @@ async function handlePostedReviewRowWithinReadCache({
         amaClosureResult?.reason || 'unknown',
         amaClosureResult?.reasons,
       );
-      const recoveryHint = ['primary-change-needs-operator', 'primary-change-repair-required'].includes(amaClosureResult?.reason)
-        ? "(inspect the primary-change evidence; use current-head 'merge-agent-requested' for the operator-fallback lane; see RUNBOOK-ama-closure)"
-        : '(inspect and resolve the named safety hold under its existing approval policy; see RUNBOOK-ama-closure)';
       logger.log(
         `[watcher] AMA enabled but not eligible for ${repoPath}#${prNumber} ` +
         `(${namedReason}; reasons: ${reasonsHint}` +
@@ -947,7 +943,7 @@ async function handlePostedReviewRowWithinReadCache({
           ? `); ${leaseWaitMessage}`
           : isAmaCloserLaunching(amaClosureResult)
           ? '); closer is launching; awaiting dispatch outcome'
-          : '); safety hold requires operator action ' + recoveryHint)
+          : '); safety hold requires operator action')
       );
       return {
         handled: true,
@@ -1397,7 +1393,7 @@ export function createNoProgressLaneGate({
         );
       }
       if (outcome?.progressed === false && !isTerminalReviewRow(row)) {
-        const missingInput = primaryChangeReadStatus({ rootDir, repo: handler.repoPath, prNumber: handler.prNumber, headSha: handler.headSha }) || chooseNoProgressMissingInput({
+        const missingInput = chooseNoProgressMissingInput({
           value,
         });
         const producer = resolveNoProgressProducerState({

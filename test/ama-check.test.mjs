@@ -1,4 +1,3 @@
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -265,7 +264,6 @@ function runAmaCheck(tmp, {
   timeline = null,
   hamTerminalRemediation = null,
   publishedCommit = null,
-  primaryChangeEvidence = undefined,
   rebaseAssessment = null,
   reviewCycleExhausted = null,
   tenureReview = false,
@@ -277,14 +275,6 @@ function runAmaCheck(tmp, {
   const configPath = writeConfig(tmp, { branchProtectionRequired, strictNonBlockingRemediation });
   const extraArgs = [];
   if (tenureReview) extraArgs.push('--tenure-review');
-  if (primaryChangeEvidence !== null) {
-    paths.primaryChange = join(tmp, 'primary-change.json');
-    const primary = primaryChangeEvidence || (hamTerminalRemediation
-      ? primaryChangeFixture(HAM_SHA)
-      : { headSha: loadJson(paths.pr).headRefOid, hasHammerCommits: false });
-    writeJson(paths.primaryChange, { ...primary, ciCost: { headSha: loadJson(paths.pr).headRefOid, ok: true } });
-    extraArgs.push('--primary-change', paths.primaryChange);
-  }
   if (hamTerminalRemediation) {
     paths.hamTerminalRemediation = join(tmp, 'ham-terminal-remediation.json');
     paths.hamCommit = join(tmp, 'ham-commit.json');
@@ -410,7 +400,7 @@ test('ama-check refuses an offline fleet stop and becomes eligible after resume'
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test('ama-check accepts content-equivalent rebase coverage without rewriting reviewed SHA', () => {
+test('ama-check retains the stale review refusal after a content-equivalent rebase', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'ama-check-rebased-coverage-'));
   try {
     const result = runAmaCheck(tmp, {
@@ -441,14 +431,14 @@ test('ama-check accepts content-equivalent rebase coverage without rewriting rev
     });
     assert.equal(result.status, 0, result.stderr);
     const verdict = JSON.parse(result.stdout);
-    assert.equal(verdict.eligible, true, JSON.stringify(verdict, null, 2));
+    assert.equal(verdict.eligible, false, JSON.stringify(verdict, null, 2));
     assert.equal(verdict.trace.headMatch.reviewed, HEAD_SHA);
     assert.equal(verdict.trace.headMatch.current, REBASED_SHA);
     assert.equal(
       verdict.trace.headMatch.rebaseReviewCoverage.marker,
       'content_equivalent_rebased_head',
     );
-    assert.ok(!verdict.reasons.includes('stale-review-head'));
+    assert.ok(verdict.reasons.includes('stale-review-head'));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -568,7 +558,7 @@ test('HAMLATEAUDIT-01: ama-check refuses an old-head terminal audit after a new 
       hamTerminalRemediation: hamTerminalEvidence(), reviews };
     const before = runAmaCheck(tmp, input);
     assert.equal(before.status, 0, before.stderr);
-    assert.equal(JSON.parse(before.stdout).eligible, true, before.stdout);
+    assert.ok(JSON.parse(before.stdout).reasons.includes('stale-review-head'), before.stdout);
     reviews.push({ ...reviews[0], commit: { oid: HAM_SHA }, submittedAt: '2026-06-13T12:32:13Z',
       body: SETTLED_COMMENT_BODY.replace('## Non-blocking Issues\n- None.',
         '## Non-blocking Issues\n- **Eyebrow color changed.** Restore original color.') });
@@ -619,7 +609,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     const passing = runAmaCheck(tmp, passingArgs);
     assert.equal(passing.status, 0, passing.stderr);
     const passingVerdict = JSON.parse(passing.stdout);
-    assert.equal(passingVerdict.eligible, true, JSON.stringify(passingVerdict, null, 2));
+    assert.ok(passingVerdict.reasons.includes('stale-review-head'), JSON.stringify(passingVerdict.reasons));
     const tenured = runAmaCheck(tmp, { ...passingArgs, tenureReview: true });
     assert.equal(tenured.status, 0, tenured.stderr);
     const tenureVerdict = JSON.parse(tenured.stdout);
@@ -653,7 +643,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(abbreviatedClaim.status, 0, abbreviatedClaim.stderr);
     const abbreviatedVerdict = JSON.parse(abbreviatedClaim.stdout);
-    assert.equal(abbreviatedVerdict.eligible, true, JSON.stringify(abbreviatedVerdict, null, 2));
+    assert.ok(abbreviatedVerdict.reasons.includes('stale-review-head'), JSON.stringify(abbreviatedVerdict.reasons));
 
     const dedicatedHammerUserToken = runAmaCheck(tmp, {
       branchProtectionRequired: true,
@@ -673,11 +663,8 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(dedicatedHammerUserToken.status, 0, dedicatedHammerUserToken.stderr);
     const dedicatedHammerUserTokenVerdict = JSON.parse(dedicatedHammerUserToken.stdout);
-    assert.equal(
-      dedicatedHammerUserTokenVerdict.eligible,
-      true,
-      JSON.stringify(dedicatedHammerUserTokenVerdict, null, 2),
-    );
+    assert.ok(dedicatedHammerUserTokenVerdict.reasons.includes('stale-review-head'),
+      JSON.stringify(dedicatedHammerUserTokenVerdict.reasons));
 
     const laterNonHam = runAmaCheck(tmp, {
       branchProtectionRequired: true,
@@ -755,7 +742,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(unresolvedCommitIdentity.status, 0, unresolvedCommitIdentity.stderr);
     const unresolvedCommitIdentityVerdict = JSON.parse(unresolvedCommitIdentity.stdout);
-    assert.equal(unresolvedCommitIdentityVerdict.eligible, true);
+    assert.ok(unresolvedCommitIdentityVerdict.reasons.includes('stale-review-head'), JSON.stringify(unresolvedCommitIdentityVerdict.reasons));
     assert.equal(
       unresolvedCommitIdentityVerdict.trace.hamTerminalRemediation.checks.commitIdentity,
       false,
@@ -785,7 +772,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(looseClosedBy.status, 0, looseClosedBy.stderr);
     const looseClosedByVerdict = JSON.parse(looseClosedBy.stdout);
-    assert.equal(looseClosedByVerdict.eligible, true, JSON.stringify(looseClosedByVerdict, null, 2));
+    assert.ok(looseClosedByVerdict.reasons.includes('stale-review-head'), JSON.stringify(looseClosedByVerdict.reasons));
     assert.equal(looseClosedByVerdict.trace.hamTerminalRemediation.checks.closedBy, false);
     assert.deepEqual(looseClosedByVerdict.trace.hamTerminalRemediation.advisoryShortfall, ['closedBy']);
 
@@ -807,7 +794,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(mismatchedCounts.status, 0, mismatchedCounts.stderr);
     const mismatchedCountsVerdict = JSON.parse(mismatchedCounts.stdout);
-    assert.equal(mismatchedCountsVerdict.eligible, true, JSON.stringify(mismatchedCountsVerdict, null, 2));
+    assert.ok(mismatchedCountsVerdict.reasons.includes('stale-review-head'), JSON.stringify(mismatchedCountsVerdict.reasons));
     assert.equal(mismatchedCountsVerdict.trace.hamTerminalRemediation.checks.remediatedFindings, false);
     assert.deepEqual(
       mismatchedCountsVerdict.trace.hamTerminalRemediation.advisoryShortfall,
@@ -834,7 +821,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(missingDocCurrency.status, 0, missingDocCurrency.stderr);
     const missingDocCurrencyVerdict = JSON.parse(missingDocCurrency.stdout);
-    assert.equal(missingDocCurrencyVerdict.eligible, true, JSON.stringify(missingDocCurrencyVerdict, null, 2));
+    assert.ok(missingDocCurrencyVerdict.reasons.includes('stale-review-head'), JSON.stringify(missingDocCurrencyVerdict.reasons));
     assert.equal(missingDocCurrencyVerdict.trace.hamTerminalRemediation.checks.docCurrency, false);
     assert.deepEqual(
       missingDocCurrencyVerdict.trace.hamTerminalRemediation.advisoryShortfall,
@@ -868,7 +855,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(selfAttestedDocUpdate.status, 0, selfAttestedDocUpdate.stderr);
     const selfAttestedDocUpdateVerdict = JSON.parse(selfAttestedDocUpdate.stdout);
-    assert.equal(selfAttestedDocUpdateVerdict.eligible, true, JSON.stringify(selfAttestedDocUpdateVerdict, null, 2));
+    assert.ok(selfAttestedDocUpdateVerdict.reasons.includes('stale-review-head'), JSON.stringify(selfAttestedDocUpdateVerdict.reasons));
     assert.equal(selfAttestedDocUpdateVerdict.trace.hamTerminalRemediation.checks.docCurrency, false);
     assert.deepEqual(
       selfAttestedDocUpdateVerdict.trace.hamTerminalRemediation.advisoryShortfall,
@@ -895,7 +882,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(emptyDiff.status, 0, emptyDiff.stderr);
     const emptyDiffVerdict = JSON.parse(emptyDiff.stdout);
-    assert.equal(emptyDiffVerdict.eligible, true);
+    assert.ok(emptyDiffVerdict.reasons.includes('stale-review-head'), JSON.stringify(emptyDiffVerdict.reasons));
     assert.equal(emptyDiffVerdict.trace.hamTerminalRemediation.checks.nonEmptyCommit, false);
 
     const forgedActiveOnlyReview = [
@@ -1254,7 +1241,7 @@ test('ama-check: exhausted cycle still requires validated HAM evidence for reque
   }
 });
 
-test('ama-check: exhausted request-changes with blocking findings closes after validated HAM evidence without operator-approved', () => {
+test('ama-check: exhausted request-changes with blocking findings still requires review of the validated HAM head', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'ama-check-final-hammer-ham-authority-'));
   try {
     const rootDir = join(tmp, 'root');
@@ -1287,7 +1274,7 @@ test('ama-check: exhausted request-changes with blocking findings closes after v
     });
     assert.equal(run.status, 0, run.stderr);
     const verdict = JSON.parse(run.stdout);
-    assert.equal(verdict.eligible, true, JSON.stringify(verdict, null, 2));
+    assert.ok(verdict.reasons.includes('stale-review-head'), JSON.stringify(verdict.reasons));
     assert.equal(verdict.trace.verdict.operatorOverride, false);
     assert.equal(verdict.trace.finalHammer.active, true);
     assert.equal(
@@ -1855,20 +1842,6 @@ test('ama-check scopes Claude authority and ignores a newer Codex-family clean r
 });
 
 
-test('ama-check requires history evidence even when a caller omits the HAM claim', (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), 'ama-check-unknown-primary-'));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const result = runAmaCheck(tmp, { branchProtectionRequired: false, primaryChangeEvidence: null });
-  assert.equal(result.status, 0, result.stderr);
-  const verdict = JSON.parse(result.stdout);
-  assert.equal(verdict.eligible, false);
-  // CIGUARDADV-01: the CI-cost read is advisory by default, so missing history
-  // evidence is refused by the primary-change gate rather than the cost gate.
-  assert.ok(verdict.reasons.includes('primary-change-unknown'), JSON.stringify(verdict.reasons));
-  assert.ok(!verdict.reasons.includes('ci-cost-read-failed'), JSON.stringify(verdict.reasons));
-});
-
-
 test('HAMPREDICATE-01: whole CLI predicate retains API signature evidence and git identity', t => {
   const tmp = mkdtempSync(join(tmpdir(), 'ham-publication-identity-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -1895,8 +1868,6 @@ test('HAMPREDICATE-01: whole CLI predicate retains API signature evidence and gi
     });
     const verdict = JSON.parse(run.stdout);
     assert.equal(verdict.trace.hamTerminalRemediation.checks.commitIdentity, accepted);
-    // Existing authenticated exact-head audit authority is unchanged; identity
-    // refusals remain visible even when that independent authority is present.
-    assert.equal(verdict.eligible, true, JSON.stringify(verdict));
+    assert.ok(verdict.reasons.includes('stale-review-head'), JSON.stringify(verdict.reasons));
   }
 });

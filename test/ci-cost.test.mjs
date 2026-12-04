@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchCiCost, checkCiCost, evaluateCiCost, ciCostMode } from '../src/ama/ci-cost.mjs';
-import { checkPrimaryChange, fetchPrimaryChange } from '../src/ama/primary-change.mjs';
 import { evaluateMergeEligibility } from '../src/ama/merge-eligibility.mjs';
 
 // The tests below pin the CIGUARD-01 refusal, which stays available behind
@@ -47,17 +46,12 @@ test('stale metadata, truncated files and read failures fail closed', async () =
   assert.equal(checkCiCost(evidence, head).reason, 'ci-cost-read-failed');
   assert.equal(checkCiCost(null, head).ok, false);
 });
-test('ordinary history without hammer commits still carries mandatory cost evidence', async () => {
-  const evidence = await fetchPrimaryChange({ repo: 'future/repo', prNumber: 1, headSha: head, operators: ['operator'], get: fixture() });
-  assert.equal(evidence.hasHammerCommits, false);
-  assert.equal(checkPrimaryChange(evidence, head).reason, 'ci-cost-unauthorized');
-});
 test('merge eligibility refuses flagged diff, preserves other gates with approval', async () => {
   const state = { verdict: 'settled-success', requiredChecks: true, mergeable: true,
     branchProtectionRequired: false, candidateHead: head, validatedHead: head, leaseHeld: true, labels: [],
-    primaryChange: { headSha: head, hasHammerCommits: false, ciCost: await read() } };
+    ciCost: await read() };
   assert.ok(evaluateMergeEligibility(state).reasons.includes('ci-cost-unauthorized'));
-  state.primaryChange.ciCost = await read({ login: 'operator' });
+  state.ciCost = await read({ login: 'operator' });
   assert.equal(evaluateMergeEligibility(state).eligible, true);
   state.requiredChecks = false;
   assert.ok(evaluateMergeEligibility(state).reasons.includes('ci-not-green'));
@@ -95,7 +89,7 @@ test('Linux path-filtered concurrency-preserving change remains clear', () => {
 });
 
 test('missing cost evidence cannot certify an otherwise eligible history snapshot', () => {
-  assert.equal(checkPrimaryChange({ headSha: head, hasHammerCommits: false }, head).reason, 'ci-cost-read-failed');
+  assert.equal(checkCiCost(undefined, head).reason, 'ci-cost-read-failed');
 });
 
 

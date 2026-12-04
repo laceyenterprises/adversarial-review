@@ -1,7 +1,6 @@
-import { reviewCurrencyCovers, rebaseCurrencyCovers } from './review-currency.mjs';
+import { reviewCurrencyCovers } from './review-currency.mjs';
 import { exactHammerValidation, hammerRangeMatches } from './hammer-head-validation.mjs';
 import { operatorLabelGateFailures } from './operator-label-gates.mjs';
-import { checkPrimaryChange, guardRepairReviewCoverage } from './primary-change.mjs';
 import { HAMMER_WITHDRAWN_RESOLUTION, resolveHammerAdjudication } from './hammer-adjudication.mjs';
 /**
  * AMA-02 — Adversarial Merge Authority eligibility predicate.
@@ -399,7 +398,7 @@ function presentHardStopLabels(reviewState, prMetadata, recoveryEvidence, advers
  * `NEUTRAL`, `SKIPPED` accept set and its self-gate exclusion of the
  * adversarial-review pipeline's own status context.
  *
- * FAIL-CLOSED (LAC-1559): that classifier maps an explicit EMPTY rollup to
+ * FAIL-CLOSED: that classifier maps an explicit EMPTY rollup to
  * `null` (unknown), or `PENDING` when explicit required contexts are configured,
  * so this eligibility gate reads NOT green on a repo with no external CI — and
  * on a rollup fetched before GitHub registered the head's checks. This now
@@ -408,7 +407,7 @@ function presentHardStopLabels(reviewState, prMetadata, recoveryEvidence, advers
  * actual merge decision. A zero-external-check PR accrues `ci-not-green` here
  * rather than auto-closing; the daemon clean-park path emits an operator-visible
  * "manual close required" signal so a genuinely no-CI clean PR is observable
- * rather than silently held (LAC-1559 Fix 2). The merge-time
+ * rather than silently held. The merge-time
  * `--match-head-commit <reviewedSha>` pin remains the head-move backstop.
  *
  * @param {PrMetadata} prMetadata
@@ -422,7 +421,7 @@ function classifyCiGreen(prMetadata, env) {
   );
   return {
     // `null` is unknown/fail-closed here: the classifier returns it for
-    // missing, malformed, AND (since LAC-1559) explicit-empty rollups, so a
+    // missing, malformed, AND explicit-empty rollups, so a
     // PR with zero external checks reads NOT green.
     green: conclusion === 'SUCCESS',
     conclusion,
@@ -786,7 +785,6 @@ function validateHamTerminalRemediationEvidence(
     verifiedAuditComment = null,
     verifiedRange = null,
     blockingFindings = { known: false, count: 0 },
-    strictNonBlockingRemediation = false,
     terminalReviewProof = null,
     logger = null,
   } = {},
@@ -867,7 +865,6 @@ function validateHamTerminalRemediationEvidence(
     parent: exactValidation || directReviewedParent || reviewedHeadTrailerCoversRebase,
     commitIdentity: hamCommitIdentityMatches(verifiedCommit, { trailers: verifiedTrailers }),
     nonEmptyCommit: verifiedCommitHasNonEmptyDiff(verifiedCommit),
-    primaryChange: checkPrimaryChange(verifiedCommit?.primaryChange, currentHead, { strictNonBlockingRemediation }).ok,
     auditComment:
       claimedAuditBody !== ''
       && verifiedAuditBody !== ''
@@ -886,7 +883,6 @@ function validateHamTerminalRemediationEvidence(
   const safetyCoreOk = activeClaimed === true
     && checks.head
     && exactValidation
-    && checks.primaryChange
     && checks.reviewCurrent;
   // HAMIDENT-02: identity is diagnostic; the App SHA binding supplies authority.
   // Missing identity fields are not proof that GitHub explicitly returned null.
@@ -897,7 +893,7 @@ function validateHamTerminalRemediationEvidence(
     committerLoginNull: Boolean(verifiedCommit && loginIsNull(verifiedCommit.committer)),
   };
   const identityOnlyFailure = activeClaimed === true && !exactValidation
-    && checks.workerClass && checks.head && checks.parent && checks.nonEmptyCommit && checks.primaryChange
+    && checks.workerClass && checks.head && checks.parent && checks.nonEmptyCommit
     && !checks.commitIdentity;
   const reasonCode = identityOnlyFailure
     && commitIdentity.authorLoginNull && commitIdentity.committerLoginNull
@@ -1051,7 +1047,6 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
       verifiedAuditComment: options?.hamTerminalRemediationGroundTruth?.auditComment || null,
       verifiedRange: options?.hamTerminalRemediationGroundTruth?.range || null,
       blockingFindings,
-      strictNonBlockingRemediation,
       terminalReviewProof,
       logger: options?.logger || null,
     },
@@ -1064,24 +1059,7 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
     options?.nonReviewableHeadDelta || null,
     { reviewedHead, currentHead },
   );
-  // STALECLOSER-03: the shared `closerAuthoredStaleEligible` predicate, bound to
-  // this exact reviewed/current head pair, carries the reviewed verdict across
-  // closer-only commits. Blockers, CI and mergeability are still gated below.
-  const closerAuthoredStale = options?.closerAuthoredStale || null;
-  const closerAuthoredStaleOk = closerAuthoredStale?.eligible === true
-    && Boolean(reviewedHead) && closerAuthoredStale.reviewedHead === reviewedHead
-    && Boolean(currentHead) && closerAuthoredStale.currentHead === currentHead;
-  const guardRepairCoverage = guardRepairReviewCoverage(options?.primaryChange
-    || options?.hamTerminalRemediationGroundTruth?.commit?.primaryChange, reviewedHead, currentHead);
-  const headMatchOk =
-    operatorOverride
-    || (reviewedHead && reviewedHead === currentHead)
-    || hamTerminalRemediation.ok === true
-    || rebaseReviewCoverage.ok
-    || nonReviewableHeadDelta.ok
-    || guardRepairCoverage
-    || closerAuthoredStaleOk
-    || rebaseCurrencyCovers(reviewCurrency, reviewedHead, currentHead);
+  const headMatchOk = Boolean(reviewedHead) && reviewedHead === currentHead;
   if (!headMatchOk) reasons.push('stale-review-head');
 
   const remediationStateKnown = typeof reviewState?.remediationPending === 'boolean';
@@ -1265,7 +1243,7 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
     'non-blocking-findings-present',
   ]);
   const finalHammerVerdictWaiverAllowed =
-    hamTerminalRemediation.ok === true;
+    !headMatchOk && hamTerminalRemediation.ok === true;
   const waivedByFinalHammer = [];
   let effectiveReasons = reasons;
   const waivedByHamTerminalRemediation = [];
@@ -1285,7 +1263,6 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
   // `.ok` provenance proving the hammer actually remediated it (commit +
   // HAM-NN/closed-by trailers + audit comment covering the findings).
   const HAM_TERMINAL_STRICT_WAIVABLE_REASONS = new Set([
-    'stale-review-head',
     'remediation-pending',
     'remediation-state-unknown',
     'blocking-findings-present',
@@ -1355,7 +1332,7 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
   // Hoisted for the audit trace; only meaningful when the HAM evidence is
   // `activeAuthorized` (set inside the block below).
   let nonBlockingCoverageOk = false;
-  if (hamTerminalRemediation.activeAuthorized) {
+  if (hamTerminalRemediation.activeAuthorized && !headMatchOk) {
     const strictOk = hamTerminalRemediation.ok === true;
     // Operator directive 2026-08-05 (supersedes the 2026-07-02 "exhausted round
     // only" constraint): the hammer's contract is remediate -> rebase -> MERGE. A
@@ -1374,7 +1351,7 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
     // findings BY IDENTITY. A HAM could match the count while addressing two
     // different findings than the two currently standing. So identity coverage
     // governs the non-blocking lane outright. `strictOk` still suffices for the
-    // blocking / stale-review-head / remediation-state reasons below.
+    // blocking / remediation-state reasons below.
     // (identityCoverageOk already fails closed when identities are unavailable
     // and is trivially true when the current non-blocking count is zero.)
     nonBlockingCoverageOk = identityCoverageOk;
@@ -1431,15 +1408,7 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
     }
   }
 
-  const primaryEvidence = options?.primaryChange
-    || options?.hamTerminalRemediationGroundTruth?.commit?.primaryChange;
-  const primaryChange = primaryEvidence || hamTerminalRemediation.active
-    ? checkPrimaryChange(primaryEvidence, currentHead, { strictNonBlockingRemediation })
-    : { ok: true, applicable: false };
-  if (!primaryChange.ok) effectiveReasons.push(primaryChange.reason);
-
   const trace = {
-    primaryChange,
     verdict: {
       normalized: verdictNormalized,
       settledSuccess,
@@ -1504,8 +1473,6 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
       hamTerminalRemediation: hamTerminalRemediation.ok === true,
       rebaseReviewCoverage,
       nonReviewableHeadDelta,
-      closerAuthoredStale: closerAuthoredStaleOk,
-      guardRepairCoverage,
     },
     remediation: { pending: remediationPending, known: remediationStateKnown },
     config: { enabled: amaEnabled },

@@ -18,7 +18,7 @@ export const WORKFLOW_EVENT_FIELDS = Object.freeze({
 export function initialWorkflow() {
   return { anchors: {}, work: {}, kills: {}, custody: {}, recoveries: {}, patches: {}, pages: {},
     provenance: null, mergeability: null, merge: null, delivery: null,
-    operations: {}, unknown: false, primaryUnknown: false, escalation: null };
+    operations: {}, unknown: false, escalation: null };
 }
 
 export function foldWorkflow(state, event) {
@@ -52,13 +52,9 @@ export function foldWorkflow(state, event) {
     case 'custody_recovered': w.recoveries[event.custodySourceRef] = { ...event }; break;
     case 'mergeability_observed': w.mergeability = { ...event }; break;
     case 'provenance_observed':
-      if (w.provenance && w.provenance.builderBoundary !== event.builderBoundary) {
-        w.primaryUnknown = true;
-      }
       w.provenance = { ...event };
       // Once merge-main hides hammer changes, later observations cannot prove
       // primary preservation against the original immutable builder boundary.
-      w.primaryUnknown ||= event.mergeMain === true && event.hammerCommits === true;
       break;
     case 'merge_observed': w.merge ??= { ...event }; break;
     case 'delivery_observed':

@@ -70,7 +70,7 @@ import {
   composeReviewCycleCapHammerPrompt,
   hammerOwnerRouteOf,
 } from './review-cycle-cap-route.mjs';
-import { fetchPrimaryChange } from './primary-change.mjs';
+import { fetchCiCost } from './ci-cost.mjs';
 /**
  * AMA-03 — Adversarial Merge Authority closer dispatch path.
  *
@@ -4762,7 +4762,6 @@ export async function resolveHamTerminalRemediationEvidence({
     repoPath,
     prNumber,
     headSha: currentHead,
-    includePrimaryChange: true,
     rootDir,
     env,
     signal,
@@ -5026,7 +5025,7 @@ async function maybeDispatchAmaCloserAttempt({
   releaseMergeLeaseImpl = releaseMergeLease,
   readPullRequestStateImpl = readAmaCloserPullRequestStateAsync,
   fetchPullRequestRollupImpl = fetchPullRequestRollup,
-  fetchPrimaryChangeImpl = fetchPrimaryChange,
+  fetchCiCostImpl = fetchCiCost,
   readCloserReviewProofImpl = readCloserReviewProof,
   resolveHamTerminalRemediationEvidenceImpl = null,
   deliverAlertImpl = deliverAlert,
@@ -5358,7 +5357,7 @@ async function maybeDispatchAmaCloserAttempt({
         repo: dispatchContext?.repo, prNumber, headSha: prMetadata.headSha,
         reviewedSha: dispatchContext?.reviewedSha, prMetadata, reviewState,
         strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
-        fetchPrimaryChangeImpl, execFileImpl, deliverAlertImpl, logger,
+        execFileImpl, deliverAlertImpl, logger,
         excludeContexts: [dispatchContext?.requiredGateContext].filter(Boolean),
         requiredCheckContexts: resolveRequiredCheckContextsFromCfg(cfg),
         now: dispatchContext?.dispatchedAt || new Date().toISOString(),
@@ -5512,16 +5511,6 @@ async function maybeDispatchAmaCloserAttempt({
     custodyRedrive: custodyObservation,
   } });
   const selectedNextAction = sharedNextAction;
-  // Missing raw evidence is not proof that a previously observed refusal is
-  // inapplicable. Standalone/adopted dispatchers refresh that same predicate.
-  if (!eligibilityOptions.primaryChange
-    && sharedNextAction?.snapshot.observations.progress?.value?.primaryChange?.ok === false) {
-    eligibilityOptions.primaryChange = await fetchPrimaryChangeImpl({
-      repo: dispatchContext.repo, prNumber, headSha: prMetadata.headSha,
-      rootDir: dispatchContext.rootDir || SUBMODULE_ROOT,
-      get: createHistoryReader({ execFileImpl, env, signal }),
-    });
-  }
   const verdict = isEligibleForAmaClosure(reviewState, prMetadata, cfg, eligibilityOptions);
   const mergeabilityUnknown = prMetadata.mergeableState === 'UNKNOWN';
   const decisionIdentity = { repo: dispatchContext?.repo, prNumber, headSha: prMetadata.headSha };
@@ -5585,8 +5574,6 @@ async function maybeDispatchAmaCloserAttempt({
       headSha: prMetadata.headSha },
     } } : {}),
     progress: { ...sharedNextAction.snapshot.observations.progress?.value,
-      primaryChange: verdict.trace.primaryChange.reversalReview ? null
-        : { ...verdict.trace.primaryChange, headSha: prMetadata.headSha },
       ...(verdict.trace.hamTerminalRemediation?.ok === true ? { terminalReview: {
         validated: true, headSha: prMetadata.headSha, reviewedHeadSha: reviewState.headSha,
       } } : {}),
@@ -5596,24 +5583,6 @@ async function maybeDispatchAmaCloserAttempt({
     ...sharedNextAction.snapshot.observations.progress?.value,
     custodyRedrive: custodyObservation,
   } });
-  // R05 selects the hammer to repair this failed predicate. Preserve the
-  // predicate as merge evidence, but admit the selected repair through the
-  // existing structural safety, cap and lease checks below.
-  const selectedPrimaryRepair = hasHammerDispatchIntent(selectedNextAction, decisionIdentity)
-    && selectedNextAction.decision.reason === 'primary-change-repair'
-    && hasHammerDispatchIntent(sharedNextAction, decisionIdentity)
-    && sharedNextAction.decision.reason === 'primary-change-repair';
-  const reviewedReversalRemediation = verdict.trace.primaryChange.reversalReview?.state === 'remediation'
-    && hasHammerDispatchIntent(sharedNextAction, decisionIdentity);
-  if (!verdict.trace.primaryChange.ok && !selectedPrimaryRepair && !reviewedReversalRemediation) {
-    observeSharedDecision(sharedNextAction);
-    const primaryChangeRepair = sharedNextAction.decision.actor === 'hammer';
-    return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
-      reason: primaryChangeRepair ? 'primary-change-repair-required' : 'gate-read-failed',
-      primaryChangeRepair, needsOperator: primaryChangeRepair, reasons: verdict.reasons,
-      missingEvidence: verdict.trace.primaryChange.missingEvidence,
-      nextActionShared: sharedNextAction });
-  }
   observeSharedDecision(sharedNextAction);
   // Report changed routing before enforcing hammer-only admission. The fresh
   // snapshot retains structural safety refusals for successor resolution.
@@ -5799,7 +5768,7 @@ async function maybeDispatchAmaCloserAttempt({
     prompt += composeCiBlockedHammerPrompt({ reviewedSha, targetRemediationSha,
       failedChecks: dispatchContext.ciFailedChecks });
   }
-  if (orphanAdmit && useHammerTerminalRemediationPrompt) prompt += '\nREMORPHAN-01 owner-of-last-resort pass: rebase, remediate all current findings, validate CI, and merge only under your own lease with every ordinary merge predicate satisfied. Primary-line edits require per-finding Reversal-Authorized-By trailers in the HAMINTENT-03 format described above, verified required-guard reversal authority as described above, or restoration of the reverted lines. If the closer-authored head cannot be re-certified, use the exact-head re-review path; never waive primary-change or CI gates.\n';
+  if (orphanAdmit && useHammerTerminalRemediationPrompt) prompt += '\nREMORPHAN-01 owner-of-last-resort pass: rebase, remediate all current findings, validate CI, and merge only under your own lease with every ordinary merge predicate satisfied. Any published head must receive an independent review and pass required CI.\n';
 
   // CLOSERGATES-01: a previous hammer pushed and validated this exact head,
   // then exhausted a transient closure gate. This launch runs only the closure
@@ -6951,6 +6920,8 @@ async function maybeDispatchAmaCloserAttempt({
           return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
             reason: 'hammer-merge-ready-mergeability-unknown', recoveryWait: true, nextActionShared: sharedNextAction });
         }
+        const readCiCost = headSha => fetchCiCostImpl({ repo, prNumber, rootDir, headSha,
+          get: createHistoryReader({ execGhWithRetryImpl: execGhWithRetry, execFileImpl, env, signal }) });
         const mergeHead = certifiedPark ? queuedHead : reviewedSha;
         const reason = certifiedPark ? 'hammer-merge-ready-deferred' : 'current-head-hammer-already-ran-needs-operator';
         let sameHeadHamMerge = null;
@@ -6967,6 +6938,7 @@ async function maybeDispatchAmaCloserAttempt({
             initialRollup = await fetchPullRequestRollupImpl(repo, prNumber, { execFileImpl });
           } catch { /* The unavailable proof below defers before taking a lease. */ }
           const initialTerminalReviewProof = await readTerminalReviewProof(initialRollup);
+          const initialCiCost = await readCiCost(mergeHead);
           // Reuse only within this attempt. Later gates and the transport must
           // still read fresh evidence after admission or a merge retry.
           let firstLiveRollup = initialRollup;
@@ -6994,8 +6966,7 @@ async function maybeDispatchAmaCloserAttempt({
             requiredCheckContexts: resolveRequiredCheckContextsFromCfg(cfg),
             liveGate: {
               terminalReviewProof: initialTerminalReviewProof,
-              primaryChange: eligibilityOptions.hamTerminalRemediationGroundTruth?.commit?.primaryChange,
-              requirePrimaryChange: true,
+              ciCost: initialCiCost,
               strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
               candidateHead: initialRollup?.headSha || initialRollup?.headRefOid || '',
               requiredChecks: resolveRollupRequiredChecks(initialRollup) ?? [],
@@ -7038,7 +7009,6 @@ async function maybeDispatchAmaCloserAttempt({
               };
             },
             emitFindingImpl: emitProtectivePredecessorFindingImpl,
-            allowHamTerminalRemediation: true,
             dismissStaleRequestChangesImpl: dispatchContext.dismissStaleRequestChangesOnResolved !== false
               ? async () => dismissStandingChangesRequestedReviewsForHead(execFileImpl, repo, prNumber, mergeHead, {
                   authoritativeReviewerLogins,
@@ -7057,10 +7027,7 @@ async function maybeDispatchAmaCloserAttempt({
               const terminalReviewProof = cached ? initialTerminalReviewProof : await readTerminalReviewProof(rollup);
               return {
                 terminalReviewProof,
-                primaryChange: await fetchPrimaryChangeImpl({ repo, prNumber, rootDir, headSha: rollup?.headSha || rollup?.headRefOid || '',
-                  get: createHistoryReader({ execGhWithRetryImpl: execGhWithRetry, execFileImpl, env, signal }),
-                }),
-                requirePrimaryChange: true,
+                ciCost: await readCiCost(rollup?.headSha || rollup?.headRefOid || ''),
                 strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
                 candidateHead: rollup?.headSha || rollup?.headRefOid || '',
                 requiredChecks: resolveRollupRequiredChecks(rollup) ?? [],
@@ -7843,10 +7810,14 @@ async function maybeDispatchAmaCloserAttempt({
   // Reconciliation above can supersede an earlier live-worker projection.
   // Keep retry descendants from the ledger probe; status alone proves no absence.
   if (existingRecord?.launchRequestId && prefetchedLaunchRequestProbe?.ok) {
+    // A settled worker can leave a confirmed CI deferral. Keep that evidence
+    // until checks settle so the launch status alone cannot redrive the hammer.
+    const pendingCiDeferral = deferredPark && parkReason === 'required-checks-pending'
+      && verdict.trace.ciGreen.conclusion === 'PENDING';
     sharedNextAction = reviseClosureNextAction(sharedNextAction, { launches: { closer: {
       headSha: prMetadata.headSha, launchRequestId: existingRecord.launchRequestId,
       probe: prefetchedLaunchRequestProbe,
-      outcome: launchRequestOwned(prefetchedLaunchRequestProbe) === false ? 'no-merge' : null,
+      outcome: launchRequestOwned(prefetchedLaunchRequestProbe) === false && !pendingCiDeferral ? 'no-merge' : null,
       retryable: true, attempt: existingRecord.retryCount ?? null,
     } } });
   }

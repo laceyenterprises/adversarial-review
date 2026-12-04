@@ -188,11 +188,11 @@ test('OWNERUNREADABLE-01: an outage stays fenced past the deadline and a later r
   assert.equal(f.wake(recovered).outcome, 'requested');
 });
 
-test('OWNERUNREADABLE-01: the anchored deadline survives same-pass refresh and transfers at expiry', async t => {
+test('OWNERUNREADABLE-01: the anchored deadline survives same-pass refresh with a stale review', async t => {
   const f = fixture(t, { observedAt: '2026-01-01T00:04:59.999Z', terminalProof: true });
   t.mock.method(dispatchReadTransport, 'lookup', async () => wire());
   const before = await f.resolve();
-  assert.equal(before.decision.actor, 'daemon');
+  assert.equal(before.decision.actor, 'hammer');
   const after = await f.resolve({ observedAt: '2026-01-01T00:05:00.000Z' });
   assert.equal(after.decision.actor, 'hammer');
   assert.equal(after.decision.queue.intent, 'dispatch');

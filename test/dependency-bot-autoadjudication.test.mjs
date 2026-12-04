@@ -1,4 +1,3 @@
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -373,7 +372,7 @@ test('daemon clean merge returns the live gate when pre-lease CI is pending', as
 // Inject history evidence so these wiring fixtures remain offline.
 function runDaemonCleanMergeAttempt(args) {
   return runDaemonCleanMergeAttemptReal({
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
+
     ...args,
   });
 }
@@ -383,7 +382,7 @@ const PENDING_CHECKS = [{ __typename: 'CheckRun', name: 'fixture-suite', status:
 const RED_CHECKS = [{ __typename: 'CheckRun', name: 'fixture-suite', status: 'COMPLETED', conclusion: 'FAILURE' }];
 
 const CURABLE_DECLINES = [
-  ...['pr-mergeability-unknown', 'labels-unavailable', 'primary-change-read-failed',
+  ...['pr-mergeability-unknown', 'labels-unavailable',
     'history-read-failed', 'ci-cost-read-failed', 'lease-not-held'].map((gate) => ({
     disposition: 'not-taken', reason: 'not-eligible', reasons: [gate],
   })),

@@ -76,7 +76,6 @@ case "$(basename "$path")" in
       *) log "controller $1" ;;
     esac ;;
   hammer-predicate-inputs.mjs) log predicate-inputs ;;
-  primary-change-context.mjs) echo '{}' ;;
   ama-check.mjs)
     log "ama-check marker=\${HAM_VERDICT_READY_FILE:-empty}"
     case " $* " in *' --tenure-review '*) log tenure-review-required ;; esac

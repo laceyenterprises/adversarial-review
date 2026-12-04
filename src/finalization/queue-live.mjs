@@ -1,8 +1,6 @@
 import { resolveGateStatusContext } from '../adversarial-gate-context.mjs';
 import { closerReviewProof } from '../ama/closer-review-proof.mjs';
-import { checkCiCost } from '../ama/ci-cost.mjs';
-import { createHistoryReader } from '../ama/history-reader.mjs';
-import { fetchPrimaryChange } from '../ama/primary-change.mjs';
+import { fetchCiCost } from '../ama/ci-cost.mjs';
 import { createReviewCurrencyReader } from '../ama/review-currency.mjs';
 import { amaReviewerFamilyForLogin, latestAuthoritativeReviewInAncestry } from '../ama/reviewer-authority.mjs';
 import { readHammerProvenanceComments } from '../ama/hammer-head-validation.mjs';
@@ -62,7 +60,7 @@ export async function readQueueBranchPolicy(read, lane) {
   };
 }
 
-export function createQueueLiveReads({ rootDir, github, env = process.env, primaryChange = fetchPrimaryChange } = {}) {
+export function createQueueLiveReads({ rootDir, github, env = process.env, readCiCost = fetchCiCost } = {}) {
   async function snapshot(lane, prNumber, budget) {
     if (!Number.isSafeInteger(prNumber) || prNumber <= 0) throw new Error('queue-pr-identity-unavailable');
     const repo = lane.repository;
@@ -116,16 +114,9 @@ export function createQueueLiveReads({ rootDir, github, env = process.env, prima
     const snapshot = { state: subject.state, headSha: subject.head, reviews, comments };
     return { comments, applicable: applicable.sort((a, b) => b.row.id - a.row.id), snapshot };
   }
-  async function primary(context, budget, builderHead) {
-    const { subject } = context;
-    const { repository: repo } = subject.lane;
-    const get = createHistoryReader({ env, signal: budget.signal, contextTimeoutMs: budget.timeoutMs,
-      execGhWithRetryImpl: async ({ args, timeoutMs, totalTimeoutMs, signal }) => github.get(repo,
-        args.slice(1), { timeoutMs: Math.min(budget.timeoutMs, timeoutMs, totalTimeoutMs), signal }) });
-    return primaryChange({ repo, prNumber: subject.prNumber, headSha: subject.head, rootDir,
-      get, builderHead, signal: budget.signal }, { contextTimeoutMs: budget.timeoutMs });
-  }
-  return { snapshot, reviews, primary, policyAdapter: { read: ({ entry, ...budget }) =>
+  const ciCost = ({ subject, get }) => readCiCost({ repo: subject.lane.repository,
+    prNumber: subject.prNumber, headSha: subject.head, rootDir, get });
+  return { snapshot, reviews, ciCost, policyAdapter: { read: ({ entry, ...budget }) =>
     readQueueBranchPolicy(github.reader(entry.lane.repository, budget), entry.lane) },
   liveAdapter: (cfg, readReceipt) => ({ async read({ entry, kind, ...budget }) {
     const observed = await snapshot(entry.lane, entry.prNumber, budget);
@@ -166,8 +157,7 @@ export function createQueueLiveReads({ rootDir, github, env = process.env, prima
     if (proof.ok && ['final-merge', 'merge-preflight'].includes(kind) && pr.mergeable_state === 'blocked') {
       Object.assign(proof, { ok: false, reason: 'branch-rule-blocked' });
     }
-    const primaryChange = await primary(observed, budget, receipt?.evidence?.builderAttestation?.record?.head_sha);
-    const cost = checkCiCost(primaryChange.ciCost, subject.head);
+
     const source = current.applicable[0];
     const findings = current.applicable.flatMap(review => review.findings);
     return { subject, identity, structuralSourceRef: policy.sourceRef,
@@ -180,8 +170,8 @@ export function createQueueLiveReads({ rootDir, github, env = process.env, prima
         mergeStateStatus: String(pr.mergeable_state ?? '').toUpperCase(), requiredChecks: false,
         branchProtectionRequired: cfg.branchProtection?.required, requiredGateContext: resolveGateStatusContext(env),
         branchProtectionRequiredContexts: policy.contexts, requiresUpToDateBranch: policy.requiresUpToDateBranch,
-        strictNonBlockingRemediation: cfg.strictNonBlockingRemediation, primaryChange,
-        terminalReviewProof: proof.ok && !cost.ok ? cost : proof },
+        ciCost: await ciCost(observed),
+        terminalReviewProof: proof },
     };
   } }) };
 }

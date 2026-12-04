@@ -3,7 +3,6 @@
 import { deriveNextActionSnapshot, nextAction } from '../../src/pr-next-action.mjs';
 import { closureOwnerShadowEvidence } from '../../src/pr-next-action-consumer.mjs';
 import { closureOwnerFromDecision } from '../../src/ama/closure-owner.mjs';
-import { checkPrimaryChange } from '../../src/ama/primary-change.mjs';
 
 export function decideClosureOwner(input = {}) {
   const evidence = closureOwnerShadowEvidence({ ...input, lease: input.lease || null,
@@ -16,9 +15,6 @@ export function decideClosureOwner(input = {}) {
     launchRequestId: input.lease?.lrqId, includeRetryChain: true, rootDir: input.rootDir });
   const observations = { ...evidence.observations,
     checks: { conclusion: input.checks === undefined ? 'SUCCESS' : input.checks },
-    ...(input.primaryChange ? { progress: { ...evidence.observations.progress,
-      primaryChange: checkPrimaryChange(input.primaryChange, input.currentHead,
-        { strictNonBlockingRemediation: input.strictNonBlockingRemediation !== false }) } } : {}),
     ...(probe ? { launches: { closer: { headSha: input.currentHead,
       launchRequestId: input.lease?.lrqId, probe } } } : {}),
   };

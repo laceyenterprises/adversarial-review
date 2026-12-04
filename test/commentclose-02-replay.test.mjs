@@ -1,4 +1,3 @@
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 // COMMENTCLOSE-02 replay (SEV3 2026-09-29, "a stale auto-refresh rereview reason
 // bypasses the comment-only final-round close", agent-os#7340).
 //
@@ -415,7 +414,7 @@ test('a genuine pending head-change re-review of the pushed head keeps failing c
 // Inject history evidence so these wiring fixtures remain offline.
 function runDaemonCleanMergeAttempt(args) {
   return runDaemonCleanMergeAttemptReal({
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
+
     ...args,
   });
 }

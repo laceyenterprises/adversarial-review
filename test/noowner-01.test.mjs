@@ -11,7 +11,6 @@ import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 
-import { primaryChangeFixture } from './helpers/primary-change.mjs';
 import {
   __testables__,
   _resetHammerRetryCapAlertDebounceForTests,
@@ -123,7 +122,7 @@ function closerDeps({ dispatch, alerts = [], status = null } = {}) {
   return {
     execCalls,
     alerts,
-    fetchPrimaryChangeImpl: async ({ headSha }) => primaryChangeFixture(headSha),
+
     execFileImpl: async (cmd, args) => {
       execCalls.push({ cmd, args });
       if (args[0] === 'dispatch' && args[1] === 'status') {
@@ -468,7 +467,7 @@ for (const reason of INFRA_REASONS) {
     });
   }
 
-  for (const predicate of ['verdict-not-eligible', 'primary-change-reverted', 'review-currency-unproven']) {
+  for (const predicate of ['verdict-not-eligible', 'blocking-findings-present', 'review-currency-unproven']) {
     test(`STOPHOLDINFRA-01 ${reason}: preserves an existing ${predicate} refusal`, async t => {
       const f = infrastructureFixture(t, predicate);
       const deps = { deliverAlertImpl: async () => {},
@@ -575,22 +574,6 @@ for (const reason of INFRA_REASONS) {
   });
 }
 
-test('STOPHOLDINFRA-01 deterministic primary-change-reverted still holds and pages once', async t => {
-  _resetHammerStopHoldPageDebounceForTests();
-  const f = infrastructureFixture(t, 'primary-change-reverted');
-  const alerts = [];
-  for (let tick = 0; tick < 2; tick++) {
-    const result = await f.evaluate({
-      fetchPrimaryChangeImpl: async () => { throw new Error('synthetic unavailable evidence'); },
-      deliverAlertImpl: async (...args) => alerts.push(args),
-    });
-    assert.equal(result.action, 'hold');
-    assert.equal(result.hammerStop.predicate, 'primary-change-reverted');
-    assertHoldRecord(JSON.parse(readFileSync(f.statePath, 'utf8')).heads[f.identity.headSha]);
-    assert.equal(result.hammerStop.paged, true);
-  }
-  assert.equal(alerts.length, 1);
-});
 
 test('STOPHOLDINFRA-01 refusal survives packaging and deferral; success clears the decision', async t => {
   const f = infrastructureFixture(t, 'verdict-not-eligible');
@@ -625,9 +608,9 @@ test('STOPHOLDINFRA-01 mixed packaging reasons retain only the deterministic ref
     const f = infrastructureFixture(t, reason);
     writeAmaAuditEntry({ hqRoot: f.args.dispatchContext.hqRoot, ...f.identity,
       now: minutesAfter(f.at, 1), attempt: { outcome: 'failed-without-merge', reason,
-        reasons: ['primary-change-reverted', reason], head: f.identity.headSha, attemptPhase: 'hammer-close' } });
+        reasons: ['blocking-findings-present', reason], head: f.identity.headSha, attemptPhase: 'hammer-close' } });
     const stop = readHammerStopForHead({ ...f.identity, hqRoot: f.args.dispatchContext.hqRoot });
-    assert.deepEqual(stop.refusal.reasons, ['primary-change-reverted']);
+    assert.deepEqual(stop.refusal.reasons, ['blocking-findings-present']);
     const alerts = [];
     const deps = { fetchPrimaryChangeImpl: async () => { throw new Error('unavailable authority'); },
       deliverAlertImpl: async (...args) => alerts.push(args) };
@@ -1403,30 +1386,6 @@ test('JSON error: a hammer line appended after the pretty audit document no long
   assert.throws(() => readAmaAuditEntry(hqRoot, AOS, 7991, HEAD_7991), SyntaxError);
 });
 
-for (const predicate of ['primary-change-unknown', 'primary-change-read-failed']) {
-  test(`CAPROUTE-01: ${predicate} probes once per pass and releases when evidence is computable`, async (t) => {
-    const rootDir = tmpRoot(t, 'caproute-evidence-');
-    const hqRoot = join(rootDir, 'hq-root');
-    writeAmaAuditEntry({ hqRoot, repo: PODIUM, prNumber: 15, headSha: PODIUM_HEAD,
-      attempt: { outcome: 'failed-without-merge', reason: predicate } });
-    let probes = 0;
-    let evidence = { headSha: PODIUM_HEAD, hasHammerCommits: null };
-    const tick = () => evaluateHammerStopHold({ rootDir, hqRoot, repo: PODIUM, prNumber: 15,
-      headSha: PODIUM_HEAD, prMetadata: { headSha: PODIUM_HEAD }, logger: SILENT,
-      fetchPrimaryChangeImpl: async () => { probes++; return evidence; } });
-    assert.equal((await tick()).action, 'hold');
-    assert.equal((await tick()).action, 'hold');
-    assert.equal(probes, 2);
-    evidence = { headSha: PODIUM_HEAD, hasHammerCommits: false };
-    const released = await tick();
-    assert.equal(released.action, 'release');
-    assert.deepEqual(released.changed, ['primary-change-evidence']);
-    assert.equal(probes, 3);
-    assert.equal((await tick()).action, 'release');
-    assert.equal(probes, 3, 'released stop does not keep probing');
-  });
-}
-
 test('HOLDRELEASE-01: removal on an unchanged stopped head dispatches one hammer through the closer', async t => {
   const { observeHoldRelease } = await import('../src/operator-hold-release.mjs');
   const rootDir = tmpRoot(t, 'hold-release-closer-');
@@ -1630,12 +1589,6 @@ for (const predicate of ['exact-head-review-required', 'stale-review-head']) {
       assert.deepEqual((await f.evaluate()).changed, ['hammer-responsibility']);
     });
   }
-  test(`HAMNOREREVIEW-01 ${predicate} preserves a real primary-change refusal`, async t => {
-    const f = reviewStopFixture(t, predicate, { reasons: ['primary-change-reverted'] });
-    const result = await f.evaluate();
-    assert.equal(result.action, 'hold');
-    assert.equal(f.alerts.length, 1);
-  });
 }
 
 test('STOPHOLDREVIEW-01 a post-stop review at first observation does not satisfy ci-not-green', async t => {
@@ -1770,19 +1723,6 @@ for (const cap of ['available', 'series', 'lifetime']) {
       assert.equal(hqLaunches(deps).length, 0);
       assert.equal(readHammerRetryCapLedger(f.rootDir, identity).lifetimeAttemptCount, count, 'deploy releases never refund attempts');
     }
-  });
-}
-
-for (const legacy of ['exact-head-review-required', 'stale-review-head']) {
-  test(`HAMNOREREVIEW-01 later ${legacy} cannot erase an earlier primary-change refusal`, async t => {
-    const f = reviewStopFixture(t, 'primary-change-reverted');
-    writeAmaAuditEntry({ hqRoot: f.args.dispatchContext.hqRoot,
-      repo: f.args.dispatchContext.repo, prNumber: 42, headSha: REVIEW_STOP_HEAD,
-      now: REVIEW_STOP_T1, attempt: { head: REVIEW_STOP_HEAD, path: 'hammer',
-        outcome: 'failed-without-merge', reason: legacy } });
-    const result = await f.evaluate();
-    assert.equal(result.action, 'hold');
-    assert.equal(result.hammerStop.predicate, 'primary-change-reverted');
   });
 }
 

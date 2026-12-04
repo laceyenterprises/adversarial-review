@@ -8,7 +8,7 @@ import { closerReviewProof } from '../ama/closer-review-proof.mjs';
 import { readAmaCloserDispatchRecordsForPR } from '../ama/dispatch-record-read.mjs';
 import { blockingFindingIdentity, hammerWithdrawalsFromComments, parseWithdrawalComment, readHammerWithdrawals } from '../ama/hammer-adjudication.mjs';
 import { exactHammerValidation, hammerProvenanceEdge } from '../ama/hammer-head-validation.mjs';
-import { checkPrimaryChange } from '../ama/primary-change.mjs';
+import { checkCiCost } from '../ama/ci-cost.mjs';
 import { amaReviewerFamilyForLogin } from '../ama/reviewer-authority.mjs';
 import { deployAttestationVerifierEnv, readHeadAttestationChainForPr } from '../daemon-worker-identity.mjs';
 import { findingEvidenceLocation } from '../kernel/review-findings.mjs';
@@ -172,10 +172,8 @@ export function createQueueProductionEvidence({ rootDir, hqRoot, env = process.e
       && (request ? row.payload.source === 'hq_pr_open' : row.head_sha === head));
     if (!builder) throw new Error('queue-builder-identity-unavailable');
     const worker = identityOf(builder);
-    const primary = await live.primary(observed, budget(), builder.head_sha);
-    if (!checkPrimaryChange(primary, head, { strictNonBlockingRemediation: cfg.strictNonBlockingRemediation }).ok) {
-      throw new Error('queue-primary-change-unverified');
-    }
+    const cost = checkCiCost(await live.ciCost(observed), head);
+    if (!cost.ok) throw new Error(cost.reason);
     const builderAttestation = signedBody(builder);
     let produced = builderAttestation, validation = { head, result: 'unknown', ciAuthoritative: true, sourceRef: produced.sourceRef };
     let publication = { ok: true, head, sourceRef: observed.subject.sourceRef };
@@ -214,12 +212,11 @@ export function createQueueProductionEvidence({ rootDir, hqRoot, env = process.e
     // receipt to a head that moved while review, signature or policy was read.
     const latest = await live.snapshot(lane, prNumber, budget());
     requireOpen(latest, head);
-    const primaryChange = { ok: true, head, intent: 'primary-change-preserved', sourceRef: `primary-change:${repo}#${prNumber}@${head}` };
     const input = { schemaVersion: 1, lane, prNumber, head, admissionGeneration: request?.admissionGeneration ?? admissionGeneration,
       handoffId: request?.handoffId ?? `clean:${handoffDigest(admissionGeneration === 1
         ? [lane, prNumber, head] : [lane, prNumber, head, admissionGeneration])}`, worker,
       sourceReview: { id: String(source.row.id), commitId: source.row.commit_id },
-      attestations: { produced: produced.ref, reviewed: reviewed.ref }, primaryChange: { intent: primaryChange.intent, sourceRef: primaryChange.sourceRef },
+      attestations: { produced: produced.ref, reviewed: reviewed.ref },
       publication: { head, sourceRef: publication.sourceRef }, localValidation: { head, sourceRef: validation.sourceRef },
       ...(request ? { closer, dispositions, reviewProof: request.reviewProof } : {}) };
     const evidence = { subject: latest.subject,
@@ -233,7 +230,7 @@ export function createQueueProductionEvidence({ rootDir, hqRoot, env = process.e
           } })) }, currency: { current: source.currency.current, reviewedHead: source.currency.reviewedHead,
         currentHead: source.currency.currentHead, proof: source.currency.proof, sourceRef: source.sourceRef },
       identities: { ok: true, worker, closer, sourceRef: produced.sourceRef },
-      attestations: { produced, reviewed }, primaryChange, publication, localValidation: validation,
+      attestations: { produced, reviewed }, publication, localValidation: validation,
       ...(proof ? { reviewProof: proof, builderAttestation, strictNonBlockingRemediation } : {}),
     };
     return { input, evidence };

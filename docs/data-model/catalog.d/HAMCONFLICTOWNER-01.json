@@ -35,43 +35,12 @@
         "src/review-mode-selection.mjs",
         "src/github-auth-recovery.mjs",
         "src/remediation-ci-infrastructure.mjs",
-        "src/ama/conflict-primary-handoff.mjs",
+        "src/ama/final-fix-all-job.mjs",
         "src/ama/hammer-stop-hold.mjs",
         "src/pr-next-action.mjs",
         "src/remediation-prompt-builder.mjs"
       ],
-      "owner": "follow-up remediation queue",
-      "conflictPrimaryHandoff": {
-        "optionalField": "closureHandoff",
-        "fields": [
-          "reason",
-          "headSha",
-          "review",
-          "reviewContext"
-        ],
-        "reason": "conflict-primary-unproven",
-        "triggerType": "closer-terminal-audit",
-        "review": "full",
-        "reviewContextFields": [
-          "body",
-          "url"
-        ],
-        "reviewContextLimits": {
-          "maxEntries": 50,
-          "maxBodyChars": 2000,
-          "maxUrlChars": 2048,
-          "selection": "most recent update/submission/creation time; undated entries first in source order"
-        },
-        "identity": [
-          "repo",
-          "prNumber",
-          "revisionRef",
-          "jobId"
-        ],
-        "deduplication": "existing cross-process review claim keyed by PR/head/reason across every queue status and archived stops",
-        "pendingOwner": "remediate/remediator, normal admission deadline; no closer replay",
-        "closeout": "fullReviewRequired retains normal review intent at the final allowed push; no suppressed finalPush shortcut"
-      }
+      "owner": "follow-up remediation queue"
     }
   ]
 }

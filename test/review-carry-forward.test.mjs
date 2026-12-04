@@ -360,22 +360,16 @@ function recordCarry(rootDir) {
       excludedPathsChanged: ['docs/catalog/index.json'] } });
 }
 
-test('daemon clean merge: without a carry-forward record a moved head stays stale-head', withRoot(async (root) => {
+test('daemon clean merge: a moved head needs an exact-head review even with a carry-forward record', withRoot(async (root) => {
+  recordCarry(root);
   let attempted = null;
   const result = await runDaemonCleanMergeAttempt(daemonArgs(root, { onAttempt: args => { attempted = args; } }));
   assert.equal(attempted, null);
   assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
-  assert.equal(result.reason, 'stale-head');
+  assert.equal(result.reason, 'stale-review-head');
+  assert.equal(result.exactHeadReview, true);
 }));
 
-test('daemon clean merge: a recorded carry-forward lets the clean-merge path proceed on the live head', withRoot(async (root) => {
-  assert.equal(recordCarry(root).written, true);
-  let attempted = null;
-  const result = await runDaemonCleanMergeAttempt(daemonArgs(root, { onAttempt: args => { attempted = args; } }));
-  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED, JSON.stringify(result));
-  assert.equal(attempted.validatedHead, CURRENT, 'the carried review validates exactly the live head');
-  assert.equal(attempted.auditMetadata.closureAuthority, 'daemon-review-carry-forward');
-}));
 
 test('daemon clean merge: an exact-head review keeps ordinary audit authority', withRoot(async (root) => {
   // A historical carry record must not relabel an exact-head clean merge.

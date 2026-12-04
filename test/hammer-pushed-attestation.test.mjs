@@ -103,18 +103,20 @@ test('HAMATTEST-02: pushed provenance survives an unvalidated no-merge exit and 
     get: () => assert.fail('App provenance needs no commit-author fallback') });
   assert.equal(range.proof, 'hammer-app-attestation-chain');
   for (const [checksConclusion, decision] of [['PENDING', 'retry'], ['FAILURE', 'not-eligible'],
-    [null, 'not-eligible'], ['SUCCESS', 'eligible']]) {
+    [null, 'not-eligible'], ['SUCCESS', 'rereview-exact-head']]) {
     const result = closerAuthoredStaleEligible({ headProof, verdict: 'settled-success',
       blockingFindingState: 'known', blockingFindingCount: 0, checksConclusion, mergeability: 'MERGEABLE' });
-    assert.equal(result.carryForward, true);
+    assert.equal(result.carryForward, false);
     assert.equal(result.decision, decision);
-    assert.equal(result.eligible, checksConclusion === 'SUCCESS');
+    assert.equal(result.eligible, false);
     const closureOwner = decideClosureOwner({ closerAuthoredStale: result,
       reviewState: { headSha: baseHead, verdict: 'approved', blockingFindingState: 'known', blockingFindingCount: 0,
         nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 },
       currentHead: pushedHead, checks: checksConclusion, mergeable: 'MERGEABLE' });
-    assert.notEqual(closureOwner.owner, 'review', 'ownership and rescue honor the same carried verdict');
-    assert.notEqual(classifyRescue({ closureOwner }).decision, 'rereview-eligible');
+    if (checksConclusion === 'SUCCESS') {
+      assert.equal(closureOwner.owner, 'review');
+      assert.equal(classifyRescue({ closureOwner }).decision, 'rereview-eligible');
+    }
   }
   assert.equal((await publishPushedHammerAttestation(f.args)).duplicate, true);
   assert.equal(f.writes.length, 1);
@@ -152,14 +154,14 @@ test('HAMATTEST-02: unchanged publication writes nothing; read and credential fa
 });
 
 
-test('CEILINGOWNER-01: ownership and rescue retain the final hammer for an unproven head at the ceiling', async () => {
+test('CEILINGOWNER-01: ownership and rescue route a new head at the ceiling to review', async () => {
   const headProof = await proveCloserAuthoredStaleHead({ reviewedHead: baseHead, currentHead: pushedHead, comments: [] });
   const closerAuthoredStale = closerAuthoredStaleEligible({ headProof });
   const closureOwner = decideClosureOwner({ closerAuthoredStale, attested: true,
     reviewState: { headSha: baseHead, verdict: 'approved' }, currentHead: pushedHead,
     roundsLeft: false, reviewCeilingReached: true });
-  assert.equal(closureOwner.action, 'hammer');
-  assert.equal(closureOwner.actor, 'hammer');
-  assert.equal(closureOwner.reason, 'review-ceiling');
-  assert.equal(classifyRescue({ closureOwner }).decision, 'hammer-eligible');
+  assert.equal(closureOwner.action, 'review');
+  assert.equal(closureOwner.actor, 'reviewer');
+  assert.equal(closureOwner.reason, 'exact-head-review');
+  assert.equal(classifyRescue({ closureOwner }).decision, 'rereview-eligible');
 });

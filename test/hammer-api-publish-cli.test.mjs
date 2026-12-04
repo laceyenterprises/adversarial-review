@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchHammerPr } from '../src/hammer-pr-read.mjs';
-import { fetchPrimaryChange } from '../src/ama/primary-change.mjs';
 import { normalizeVerifiedCloserCommit } from '../src/head-closer-commit-suppression.mjs';
 import { buildHamTerminalRemediationEvidenceFromGroundTruth } from '../src/ama/dispatch-closer.mjs';
 import { amaAuthoritativeReviewerLoginsForModel } from '../src/ama/reviewer-authority.mjs';
@@ -819,8 +818,6 @@ source "$1"
     const rawCommit = await get(`repos/fixture/repo/commits/${published}`);
     assert.equal(rawCommit.commit.verification.verified, apiRoute);
     assert.equal(rawCommit.committer.login, apiRoute ? 'web-flow' : 'hammer-worker');
-    const primary = await fetchPrimaryChange({ repo: 'fixture/repo', prNumber: Number(pr), headSha: published,
-      get, rootDir: root }, { fetchCiCostImpl: async ({ headSha }) => ({ headSha, ok: true }) });
     const snapshot = await fetchHammerPr('fixture/repo', pr, { read: get });
     const comments = JSON.parse(readFileSync(commentsPath, 'utf8'));
     assert.equal(comments.length, 2);
@@ -836,7 +833,7 @@ source "$1"
       submittedAt: '2026-01-01T00:00:00Z', body: '## Blocking issues\n- **Fix feature** Repair the feature.\n## Non-blocking issues\n- None.\n## Verdict\nRequest changes' }] },
       protection: { required_status_checks: { contexts: ['agent-os/adversarial-gate'] } },
       timeline: comments.map(comment => ({ event: 'commented', ...comment })),
-      'ham-terminal-remediation': evidence, 'ham-commit': rawCommit, 'primary-change': primary,
+      'ham-terminal-remediation': evidence, 'ham-commit': rawCommit,
       'ham-range': JSON.parse(readFileSync(join(env.HAM_RUN_DIR, 'range.json'), 'utf8')) };
     const args = [];
     for (const [key, value] of Object.entries(paths)) {
@@ -844,8 +841,9 @@ source "$1"
     }
     const verdict = JSON.parse((await run(process.execPath, [join(repoRoot, 'bin/ama-check.mjs'), ...args,
       '--repo', 'fixture/repo', '--root-dir', root, '--reviewed-sha', reviewed, '--reviewer', 'codex', '--risk-class', 'low'])).stdout);
-    assert.equal(verdict.eligible, true, JSON.stringify(verdict));
-    for (const name of ['commitIdentity', 'docCurrency', 'primaryChange', 'exactValidation']) {
+    assert.equal(verdict.eligible, false, JSON.stringify(verdict));
+    assert.ok(verdict.reasons.includes('stale-review-head'));
+    for (const name of ['commitIdentity', 'docCurrency', 'exactValidation']) {
       assert.equal(verdict.trace.hamTerminalRemediation.checks[name], true, name);
     }
     assert.equal(verdict.trace.ciGreen.green, true);

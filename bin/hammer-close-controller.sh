@@ -19,7 +19,7 @@ ham_close_validation_receipts=()
 
 ham_close_finish() {
   local status="$1" outcome="${2:-${HAM_PHASE_OUTCOME:-procedure-step-failed}}"
-  rm -f "${HAM_VERDICT_FILE:-}" "${HAM_PRIMARY_CHANGE_FILE:-}"
+  rm -f "${HAM_VERDICT_FILE:-}"
   HAM_VERDICT_READY_FILE=""
   # The owning shell's cleanup releases a still-held lease on every stop.
   if [ "${HAM_MERGE_LEASE_HELD:-0}" -eq 1 ] && declare -F ham_release_merge_lease >/dev/null; then
@@ -77,7 +77,15 @@ ham_close_phase() {
 ham_close_read() {
   "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-helper-step.mjs" read:report "$1" 90 540 "$HAM_NODE_BIN" "${@:2}"
 }
-ham_close_phase_or_stop() { ham_close_phase "$@" || ham_close_finish "$HAM_PHASE_STATUS" "$HAM_PHASE_OUTCOME"; }
+ham_close_phase_or_stop() {
+  local status=0
+  ham_close_phase "$@" || status=$?
+  if [ "$HAM_PHASE_OUTCOME" != exact-head-review-required ] \
+    && [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "$HAM_REVIEWED_SHA" ]; then
+    ham_close_review_head "$HAM_PUSHED_HEAD"
+  fi
+  [ "$status" -eq 0 ] || ham_close_finish "$status" "$HAM_PHASE_OUTCOME"
+}
 
 ham_close_validate() {
   local head="$1" base="$2" remote_head="$3" diff_base="${4:-$HAM_REVIEWED_SHA}" file changed_paths receipt status=0
@@ -208,7 +216,7 @@ if [ "${HAM_CLOSE_PLAN##*/}" = custody-redrive.json ]; then
   # the watcher can reconcile custody once it observes that exact head.
   "$HAM_NODE_BIN" "$ham_custody_helper" complete "$ham_custody_head" || ham_close_finish 75 review-handoff-unconfirmed
   "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-review-handoff.mjs" \
-    "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$ham_custody_head" --exact-head \
+    "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$ham_custody_head" --exact-head "$ham_custody_previous" \
     || ham_close_finish 75 review-handoff-unconfirmed
   ham_close_finish 0 exact-head-review-required
 fi
@@ -218,7 +226,7 @@ ham_close_exports=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-close-plan.mjs" 
 eval "$ham_close_exports"
 
 # Retry from source publication so the new head gets local validation before
-# its fenced push, then fresh CI, review, primary-change and merge evidence.
+# its fenced push, then fresh CI, review and merge evidence.
 while :; do
 # 1. Publish a local remediation or conflict-repair commit the PR does not have.
 HAM_CLOSE_STAGE=live-head-read
@@ -282,6 +290,11 @@ if [ "$ham_close_local_head" != "$ham_close_live_head" ] \
       "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" "$HAM_PHASE_OUTCOME" "$POST_REMEDIATION_SHA" \
         || ham_close_finish $? procedure-step-failed
     fi
+    if [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "$HAM_REVIEWED_SHA" ]; then
+      "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-review-handoff.mjs" \
+        "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$HAM_PUSHED_HEAD" --exact-head "$HAM_REVIEWED_SHA" \
+        || true
+    fi
     ham_close_finish "$HAM_PHASE_STATUS" "$HAM_PHASE_OUTCOME"
   fi
   unset HAM_COMMIT_PUBLICATION_ONLY HAM_CLOSE_REBASE_HEAD
@@ -298,18 +311,25 @@ if [[ "$ham_close_rebase_state" = ci || "$ham_close_rebase_state" = redrive ]]; 
     [ "$ham_close_completion_status" -ne 0 ] || break
     [ "$ham_close_completion_attempt" -eq 3 ] || sleep 0.1
   done
-  [ "$ham_close_completion_status" -eq 0 ] || ham_close_finish 75 canonical-validation-deferred
+  if [ "$ham_close_completion_status" -ne 0 ]; then
+    "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-review-handoff.mjs" \
+      "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$ham_close_local_head" --exact-head "$HAM_REVIEWED_SHA" \
+      || true
+    ham_close_finish 75 canonical-validation-deferred
+  fi
 fi
 
-# A replay whose patch changed gets an independent review after publication.
-if [ -f "$HAM_RUN_DIR/final-gate-review-head" ] \
-  && [ "$(cat "$HAM_RUN_DIR/final-gate-review-head")" = "$ham_close_local_head" ]; then
+# Every new head published by this closer goes through independent review.
+ham_close_review_head() {
   HAM_CLOSE_STAGE=review-handoff
-  export POST_REMEDIATION_SHA="$ham_close_local_head"
+  export POST_REMEDIATION_SHA="$1"
   "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-review-handoff.mjs" \
-    "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$ham_close_local_head" --exact-head \
+    "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$1" --exact-head "$HAM_REVIEWED_SHA" \
     || ham_close_finish 75 review-handoff-unconfirmed
   ham_close_finish 20 exact-head-review-required
+}
+if [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "$HAM_REVIEWED_SHA" ]; then
+  ham_close_review_head "$HAM_PUSHED_HEAD"
 fi
 
 # Without usable required checks, leave published-head continuation to the watcher.
@@ -391,20 +411,6 @@ HAM_PHASE_OUTCOME=claim-build-failed
 HAM_CLOSE_STAGE=predicate
 export HAM_PROCEDURE_STEP=predicate
 HAM_PHASE_OUTCOME=predicate-build-failed
-HAM_PRIMARY_CHANGE_FILE=$(mktemp "$HAM_RUN_DIR/ham-primary-change.XXXXXX") || ham_close_finish 1
-chmod 600 "$HAM_PRIMARY_CHANGE_FILE"
-"$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-helper-step.mjs" read:report primary-change-context 90 540 \
-  "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/primary-change-context.mjs" "$HAM_REPO" "$HAM_PR_NUMBER" "$POST_REMEDIATION_SHA" \
-  > "$HAM_PRIMARY_CHANGE_FILE" || {
-    ham_history_status=$?
-    # Read by the sourced `hammer-merge --history-read-abort` phase.
-    # shellcheck disable=SC2034
-    if HAM_HISTORY_READ_ERROR=$(jq -er 'select(.historyReadFailed == true) | .reason | strings' "$HAM_PRIMARY_CHANGE_FILE"); then
-      ham_close_phase hammer-merge --history-read-abort
-      ham_close_finish "$ham_history_status" "$HAM_PHASE_OUTCOME"
-    fi
-    ham_close_finish "$ham_history_status" primary-change-context-failed
-  }
 HAM_VERDICT_FILE=$(mktemp "$HAM_RUN_DIR/ham-verdict.XXXXXX") || ham_close_finish 1
 chmod 600 "$HAM_VERDICT_FILE"
 export HAM_VERDICT_FILE
@@ -428,7 +434,6 @@ if [ "${HAM_TENURE_REVIEW_REQUIRED:-0}" = 1 ]; then ham_tenure_review_args=(--te
   --ham-terminal-remediation "$HAM_RUN_DIR/terminal-remediation.json" \
   --ham-commit "$HAM_RUN_DIR/commit.json" \
   --ham-range "$HAM_RUN_DIR/range.json" \
-  --primary-change "$HAM_PRIMARY_CHANGE_FILE" \
   > "$HAM_VERDICT_FILE" || ham_close_finish 1 predicate-build-failed
 HAM_VERDICT_READY_FILE="$HAM_VERDICT_FILE"
 # Kept for diagnosis (Appendix E1); the owned verdict file is removed after merge.
@@ -436,8 +441,12 @@ cp "$HAM_VERDICT_FILE" "$HAM_RUN_DIR/predicate-verdict.json" 2>/dev/null || true
 
 # 8. In-lease merge with every existing fence (exact head, never --admin).
 ham_close_phase hammer-merge
+if [ "$HAM_PHASE_OUTCOME" != exact-head-review-required ] \
+  && [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "$HAM_REVIEWED_SHA" ]; then
+  ham_close_review_head "$HAM_PUSHED_HEAD"
+fi
 ham_close_merge_status=$HAM_PHASE_STATUS
-rm -f "$HAM_VERDICT_FILE" "$HAM_PRIMARY_CHANGE_FILE"
+rm -f "$HAM_VERDICT_FILE"
 HAM_VERDICT_READY_FILE=""
 [ "$HAM_PHASE_OUTCOME" = retry-final-gate-conflict ] || ham_close_finish "$ham_close_merge_status" "$HAM_PHASE_OUTCOME"
 
@@ -463,8 +472,6 @@ case "$ham_close_conflict_status" in
       ham_close_finish 21 needs-rebase-repair ;;
   20) ham_close_finish 20 head-changed ;;
   65) ham_close_finish 1 public-identity-refused ;;
-  78) ham_append_terminal_audit deferred conflict-primary-failed || ham_close_finish 1 procedure-step-failed
-      ham_close_finish 75 conflict-primary-failed ;;
   75) ham_append_terminal_audit deferred canonical-validation-deferred || ham_close_finish 1 procedure-step-failed
       ham_close_finish 75 canonical-validation-deferred ;;
   76) ham_close_finish 76 git-credential-refresh-failed ;;

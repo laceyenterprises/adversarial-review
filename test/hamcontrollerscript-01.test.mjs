@@ -533,9 +533,12 @@ HAM_PHASE_OUTCOME=published
     publicationEvents: () => f.events().filter(event => /^(gitlink-helper|conflict-pr-read|submodule-sync|publish |review-handoff|verify-head|merge-phase)/.test(event)) };
 }
 
-test('the gitlink fixture rejects an unknown helper mode during setup', t => {
+test('the gitlink fixture rejects an unknown helper mode before allocating scratch space', t => {
+  // Scratch allocation registers its cleanup on this context.
+  const registerCleanup = t.mock.method(t, 'after');
   assert.throws(() => gitlinkPublicationFixture(t, { mode: 'toString' }),
     /Unknown gitlink helper fixture mode: toString/);
+  assert.equal(registerCleanup.mock.callCount(), 0);
 });
 
 test('the closer repairs local gitlinks against the live base before publication and hands off the repaired head', async t => {
@@ -577,6 +580,9 @@ test('the closer verifies and merges the live head when gitlink inspection repor
   assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
   assert.equal(result.closeResult.outcome, 'merged');
   assert.equal(result.closeResult.postRemediationSha, f.shas.head);
+  assert.equal(f.localHead(), f.shas.head);
+  assert.equal(f.remoteHead(), f.shas.head);
+  assert.ok(f.events().includes(`gh pr merge --squash --match-head-commit ${f.shas.head}`));
   assert.equal(existsSync(f.publicationReceipt), false);
   assert.equal(existsSync(join(f.run, 'final-gate-rebases')), false);
   assert.deepEqual(f.publicationEvents(), [

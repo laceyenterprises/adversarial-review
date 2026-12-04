@@ -470,6 +470,6 @@ test('an unreadable tenure store uses the full PR diff', async t => {
       return Buffer.from('full PR diff');
     },
   });
-  assert.equal(review.range, undefined);
+  assert.equal(review.range, null);
   assert.equal(review.diff, 'full PR diff');
 });

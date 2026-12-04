@@ -127,7 +127,7 @@ export async function fetchPostFixReviewDiff({ repo, checkoutDir, previousHead, 
 export async function fetchReviewerDiffInput({
   rootDir, repo, prNumber, headSha, baseSha, checkoutDir, fetchPRDiffImpl,
 }) {
-  let range;
+  let range = null;
   try {
     range = readTenureReviewRange({ rootDir, repo, prNumber, headSha });
   } catch (err) {

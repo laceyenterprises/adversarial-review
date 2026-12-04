@@ -12,7 +12,7 @@
       "optionalFields": [
         "failure.protectedPaths: repository-relative protected paths refused by publication validation",
         "failure.followUps: repository-relative paths surfaced in the failure comment",
-        "unpublishedWork.followUps: repository-relative paths refused when explicitly attempting retained publication"
+        "unpublishedWork.followUps: legacy records only. New records omit this field."
       ],
       "compatibility": "Legacy failure records can carry followUps without protectedPaths. Ordinary scope observations are recorded on the published head."
     }

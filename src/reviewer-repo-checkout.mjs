@@ -5,7 +5,6 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { githubTokenForTarget } from './github-owner-token.mjs';
 import { readTenureReviewRange } from './pr-tenure.mjs';
-import { fetchPRDiff } from './reviewer-diff-fetch.mjs';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -126,7 +125,7 @@ export async function fetchPostFixReviewDiff({ repo, checkoutDir, previousHead, 
 }
 
 export async function fetchReviewerDiffInput({
-  rootDir, repo, prNumber, headSha, baseSha, checkoutDir, fetchPRDiffImpl = fetchPRDiff,
+  rootDir, repo, prNumber, headSha, baseSha, checkoutDir, fetchPRDiffImpl,
 }) {
   let range;
   try {

@@ -1910,7 +1910,8 @@ async function main() {
     try {
       console.error(`[reviewer] DEBUG: fetching diff for ${repo}#${prNumber}...`);
       ({ diff, range } = await fetchReviewerDiffInput({
-        rootDir: ROOT, repo, prNumber, headSha: reviewerHeadSha, baseSha: prContext?.baseRefOid, checkoutDir,
+        rootDir: ROOT, repo, prNumber, headSha: reviewerHeadSha, baseSha: prContext?.baseRefOid,
+        checkoutDir, fetchPRDiffImpl: fetchPRDiff,
       }));
       console.error(`[reviewer] DEBUG: fetched diff (${Buffer.byteLength(diff)} bytes)`);
     } catch (err) {

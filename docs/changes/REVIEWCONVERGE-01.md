@@ -17,3 +17,10 @@ This retires builder final fix-all admission, its cap successor and deadline
 sweep, mandatory advisory coverage in completed legacy replies, and the hammer
 prompt's advisory fix-all. The watcher quietly consumes a redundant merge-agent
 retrigger label during a live review. The label producer belongs to Agent OS.
+
+The reviewer supplies the GitHub diff client for the full-review fallback.
+Hammer can load the shared checkout helpers without loading that client. The
+review and merge interfaces are unchanged.
+
+Verified on Node 26 with `npm test -- test/hamintent-03.test.mjs
+test/ten-06.test.mjs test/reviewer-workspace.test.mjs` (98 passed).

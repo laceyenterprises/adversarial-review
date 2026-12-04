@@ -1,4 +1,6 @@
 // Refusal evidence, never authorization. Merge gates still verify the operator.
+export const RETIRED_POINTER_LABEL = 'allow-submodule-pointer-bump';
+
 export function operatorLabelInputs(attempt) {
   const labels = new Set((Array.isArray(attempt?.awaitedInputs) ? attempt.awaitedInputs : [])
     .filter(input => input?.kind === 'operator-label' && typeof input.label === 'string')
@@ -13,6 +15,7 @@ export function operatorLabelInputs(attempt) {
     && /\b(?:requires?|needs?|awaiting|missing)\s+(?:(?:the|an?)\s+)?(?:operator[- ]approval\s+)?(?:label\s+)?`?operator-approved`?\b/i.test(line))) {
     labels.add('operator-approved');
   }
+  labels.delete(RETIRED_POINTER_LABEL);
   return [...labels].sort().map(label => ({ kind: 'operator-label', label }));
 }
 

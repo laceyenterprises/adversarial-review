@@ -6,6 +6,7 @@ import { loadAwareTimeoutMs } from '../load-aware-timeout.mjs';
 import { classifyCheckRollup } from '../checks-summary.mjs';
 import { anchorHammerStopGateRevision, hammerStopInputs, normalizeHammerStopHold, readHammerStopForHead, isInfrastructureStop } from './hammer-stop-hold.mjs';
 import { normalizeOperatorLabelHold } from './operator-label-gates.mjs';
+import { RETIRED_POINTER_LABEL } from './operator-label-inputs.mjs';
 import { normalizeStackedBaseHold } from './stacked-base.mjs';
 import { assertHoldRecord, evaluateHoldRecord, holdEvaluatedThisPoll, markHoldEscalated } from './hold-record.mjs';
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
@@ -81,12 +82,25 @@ export async function evaluateCloserHoldsForPoll({ rootDir, hqRoot = rootDir, su
       delete inputs.review;
       if (!Array.isArray(metadata.statusCheckRollup) || !Array.isArray(record.excludeContexts)) delete inputs.checks;
       const events = {};
-      if (type === 'operator-label' && record.holdSource === 'checks'
-        && Array.isArray(record.gates) && Array.isArray(record.excludeContexts)
-        && classifyCheckRollup(metadata.statusCheckRollup, {
-          requiredContexts: record.gates.map(gate => gate?.check).filter(Boolean),
-          excludeContexts: new Set(record.excludeContexts),
-        }) === 'SUCCESS') events['operator-label-gates-cleared'] = true;
+      if (type === 'operator-label' && Array.isArray(record.gates)) {
+        const activeGates = record.gates.filter(gate => gate?.label !== RETIRED_POINTER_LABEL);
+        if (record.gates.length && !activeGates.length) {
+          events['operator-label-gates-cleared'] = true;
+        } else if (record.holdSource === 'checks' && Array.isArray(record.excludeContexts)) {
+          const requiredContexts = activeGates.map(gate => gate?.check).filter(Boolean);
+          const activeChecks = new Set(requiredContexts.map(check => String(check).trim().toLowerCase()));
+          const retiredChecks = new Set(record.gates
+            .filter(gate => gate?.label === RETIRED_POINTER_LABEL && gate.check)
+            .map(gate => String(gate.check).trim().toLowerCase())
+            .filter(check => !activeChecks.has(check)));
+          // Scope the hold release only. The merge predicate still sees the full rollup.
+          const holdRollup = Array.isArray(metadata.statusCheckRollup) ? metadata.statusCheckRollup.filter(item =>
+            !retiredChecks.has(String(item?.context || item?.name || item?.workflowName || '').trim().toLowerCase())) : null;
+          if (classifyCheckRollup(holdRollup, {
+            requiredContexts, excludeContexts: new Set(record.excludeContexts),
+          }) === 'SUCCESS') events['operator-label-gates-cleared'] = true;
+        }
+      }
       if ((metadata.baseBranch || metadata.baseRefName) && (metadata.baseBranch || metadata.baseRefName) === metadata.defaultBranch) events['stacked-base-cleared'] = true;
       const evaluation = evaluateHoldRecord(record, { now, namespace: rootDir, inputs, events,
         gateRevision: { serviceRevision: reviewServiceRevision, predicateVersion: gatePredicateVersion } });

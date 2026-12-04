@@ -2,8 +2,9 @@ import { assertPublicPushIdentity } from './public-git-identity.mjs';
 import { recordWorkspaceRewrite } from './branch-rewrite-receipt.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 // REMLABEL-01: the remediation publisher owns the final diff check and push.
-import { accessSync, constants } from 'node:fs';
-import { delimiter, resolve } from 'node:path';
+import { accessSync, constants, existsSync } from 'node:fs';
+import { delimiter, join, resolve } from 'node:path';
+import { resolveAgentOsPython } from './agent-os-python.mjs';
 import { spawnCapturedProcessGroup } from './process-group-spawn.mjs';
 import { fetchPRBranchMetadata, isWorkspaceAccessFailure, isWorkspaceAuthFailure,
   runWorkspaceNetworkCommandWithTransientRetry } from './remediation-git-pr-io.mjs';
@@ -95,7 +96,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
     || (expectedCandidate && !SHA.test(expectedCandidate))) throw unproven();
   const git = async args => (await execFileImpl('git', ['--no-replace-objects', '-C', workspaceDir, ...args],
     { env, timeout: loadAwareTimeoutMs(30_000), maxBuffer: 16 * 1024 * 1024 })).stdout.replace(/\n$/, '');
-  const candidate = await git(['rev-parse', '--verify', 'HEAD^{commit}']);
+  let candidate = await git(['rev-parse', '--verify', 'HEAD^{commit}']);
   if (expectedCandidate && candidate !== expectedCandidate) throw unproven();
   // Scope and restoration checks use paths relative to the worktree root.
   workspaceDir = await git(['rev-parse', '--show-toplevel']);
@@ -157,6 +158,26 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
     }
   }
   const base = await git(['rev-parse', '--verify', `refs/remotes/origin/${baseBranch}^{commit}`]);
+  let gitlinkReceipt;
+  if (repo?.toLowerCase().endsWith('/agent-os') && env.AGENT_OS_DEPLOY_CHECKOUT) {
+    const helper = join(env.AGENT_OS_DEPLOY_CHECKOUT, 'modules/worker-pool/lib/python/cwp_dispatch/gitlink_repair.py');
+    if (existsSync(helper)) {
+      const runtime = resolveAgentOsPython({ env });
+      const { stdout } = await execFileImpl(runtime.python, ['-IB', helper, base, '--expect-head', candidate],
+        { env: runtime.env, cwd: workspaceDir, timeout: loadAwareTimeoutMs(60_000), signal });
+      const lines = stdout.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+      if (lines.length) {
+        gitlinkReceipt = lines.map(line => {
+          const record = JSON.parse(line);
+          if (!record || typeof record !== 'object' || Array.isArray(record)) {
+            throw new Error('Gitlink repair receipt must contain JSON objects');
+          }
+          return record;
+        });
+        candidate = await git(['rev-parse', '--verify', 'HEAD^{commit}']);
+      }
+    }
+  }
   try {
     await assertPublicPushIdentity({ repo, head: candidate, previousHead: expectedRemoteSha, base, git });
   } catch (error) {
@@ -380,6 +401,6 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const receipt = await recordWorkspaceRewrite({ git, branch,
     oldHead: expectedRemoteSha, newHead: candidate, actor: 'review-service:remediation', env,
     repository: routed ? `github.com/${repo.toLowerCase()}` : null });
-  return { published: true, headSha: candidate, previousHead, ...receipt,
+  return { published: true, headSha: candidate, previousHead, ...receipt, ...(gitlinkReceipt && { gitlinkReceipt }),
     ...(scopeObservation && { scopeObservation }), ...(scopeAdmissions?.length && { scopeAdmissions }) };
 }

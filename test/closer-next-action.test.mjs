@@ -521,14 +521,14 @@ for (const workerStarted of [false, true]) for (const maxRounds of [1, 2]) test(
 
 for (const advisory of ['None.', '**Repair diagnostic** — name the failed input.']) {
   test(`Operator label: label-only closure parks before remediation with advisory: ${advisory}`, async t => {
-    const body = `## Blocking issues\n- **[submodule-pointer-gate]** — operator waiver needed.\n## Non-blocking issues\n- ${advisory}\n## Verdict\nRequest changes`;
+    const body = `## Blocking issues\n- **[gym-freeze-guard]** — operator waiver needed.\n## Non-blocking issues\n- ${advisory}\n## Verdict\nRequest changes`;
     const pages = [];
     const f = closureFixture(t, { dispatchJob: {}, fetchLatestHeadReviewBodiesImpl: async () => [body],
       deliverAlertImpl: async (...args) => pages.push(args) });
     f.args.reviewStateRow.review_body = body;
     for (let poll = 0; poll < 2; poll++) {
       const result = await maybeDispatchAmaClosureFor(f.args);
-      assert.equal(result.reason, 'operator-label-required:allow-submodule-pointer-bump');
+      assert.equal(result.reason, 'operator-label-required:gym-freeze-port');
       assert.equal(result.needsOperator, true);
       assert.equal(result.nextAction.action, 'operator-hold');
       assert.equal(result.nextAction.actor, 'operator');
@@ -541,9 +541,9 @@ for (const advisory of ['None.', '**Repair diagnostic** — name the failed inpu
 
 test('Operator label: operator hold returned before shared owner initialization does not dereference the sink', async t => {
   const hold = { dispatched: false, needsOperator: true, skipMergeAgent: true,
-    reason: 'operator-label-required:allow-submodule-pointer-bump',
-    operatorLabelGates: [{ check: 'submodule-pointer-gate', label: 'allow-submodule-pointer-bump',
-      reason: 'operator-label-required:allow-submodule-pointer-bump' }] };
+    reason: 'operator-label-required:gym-freeze-port',
+    operatorLabelGates: [{ check: 'gym-freeze-guard', label: 'gym-freeze-port',
+      reason: 'operator-label-required:gym-freeze-port' }] };
   const f = closureFixture(t);
   f.args.candidate.stackedBaseHold = hold;
   const result = await maybeDispatchAmaClosureFor(f.args);

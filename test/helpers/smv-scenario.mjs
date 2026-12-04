@@ -1367,11 +1367,11 @@ if (scenario === 'clean') {
     execFileImpl: refuse, deliverAlertImpl: refuse, log: quiet });
   assert.equal(incompleteAdmission.reason, 'ci-regression-requeued');
   const labelJob = buildFollowUpJob({ repo, prNumber: 43, branch: 'synthetic', reviewerModel: 'codex', revisionRef: base,
-    reviewBody: '## Blocking issues\n- **Guarded change**\n  - **File:** fixture.md\n  - **Problem:** operator-label-required:allow-submodule-pointer-bump\n\n## Verdict\nRequest changes\n' });
+    reviewBody: '## Blocking issues\n- **Guarded change**\n  - **File:** fixture.md\n  - **Problem:** operator-label-required:gym-freeze-port\n\n## Verdict\nRequest changes\n' });
   labelJob.status = 'stopped';
   labelJob.remediationPlan.currentRound = 1;
   labelJob.remediationPlan.maxRounds = 3;
-  labelJob.remediationPlan.stop = { code: 'operator-label-required:allow-submodule-pointer-bump' };
+  labelJob.remediationPlan.stop = { code: 'operator-label-required:gym-freeze-port' };
   const labelPath = join(rootDir, 'data/follow-up-jobs/stopped', `${labelJob.jobId}.json`);
   writeFollowUpJob(labelPath, labelJob);
   let labelPages = 0;
@@ -1380,10 +1380,10 @@ if (scenario === 'clean') {
     deliverAlertImpl: async () => { labelPages++; }, readOperatorLabelImpl: () => null };
   const absentLabel = await guardRereviewCiBeforeReviewer(labelAdmissionArgs);
   assert.equal(absentLabel.needsOperator, true);
-  assert.match(absentLabel.closureBlocker, /operator-label-required:allow-submodule-pointer-bump/);
+  assert.match(absentLabel.closureBlocker, /operator-label-required:gym-freeze-port/);
   assert.equal(labelPages, 1);
   const satisfiedLabel = await guardRereviewCiBeforeReviewer({ ...labelAdmissionArgs,
-    readOperatorLabelImpl: () => ({ repo, prNumber: 43, label: 'allow-submodule-pointer-bump', eventId: 'synthetic-label',
+    readOperatorLabelImpl: () => ({ repo, prNumber: 43, label: 'gym-freeze-port', eventId: 'synthetic-label',
       actor: 'synthetic-operator', appliedAt: '2026-01-01', observedAt: '2026-01-01', headSha }) });
   assert.equal(satisfiedLabel.reason, 'ci-regression-requeued');
   assert.equal(satisfiedLabel.job.revisionRef, headSha);
@@ -1822,13 +1822,13 @@ if (scenario === 'clean') {
   const result = await consumeNextFollowUpJob(drain);
   assert.equal(result.reason, 'max-rounds-reached'); assert.equal(result.job.status, 'stopped');
   createFollowUpJob({ branch: 'fixture/remediation', ...identity(), prNumber: prNumber + 1, revisionRef: headSha, reviewerModel: 'gemini',
-    reviewBody: '## Blocking issues\n- **[submodule-pointer-gate]** — operator waiver needed.\n## Verdict\nRequest changes' });
+    reviewBody: '## Blocking issues\n- **[gym-freeze-guard]** — operator waiver needed.\n## Verdict\nRequest changes' });
   let holdPages = 0, holdComments = 0;
   const held = await consumeNextFollowUpJob({ ...drain,
     resolvePRLifecycleImpl: async () => ({ prState: 'open', headSha, source: 'live' }),
     deliverAlertImpl: async () => { holdPages++; },
     postCommentImpl: async () => { holdComments++; return { posted: true }; } });
-  assert.equal(held.reason, 'operator-label-required:allow-submodule-pointer-bump');
+  assert.equal(held.reason, 'operator-label-required:gym-freeze-port');
   assert.equal(held.job.status, 'stopped'); assert.equal(held.job.remediationWorker.state, 'never-spawned');
   assert.equal(holdPages, 1); assert.equal(holdComments, 1);
   await tick({ runMerge: async () => { throw new Error('GH013: Repository rule violations: commits must have verified signatures'); } });

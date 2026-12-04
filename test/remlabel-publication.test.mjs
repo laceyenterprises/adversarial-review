@@ -131,6 +131,31 @@ function fixture(t, { changeFragments = false, baseTestPath } = {}) {
       baseBranch: 'main', branch: 'topic', previousHead, pushCommand: 'git', env: fixtureEnv } };
 }
 
+test('gitlink repair JSONL stays nested in the guarded publication receipt', async t => {
+  const f = fixture(t);
+  const deploy = join(f.root, 'deployment');
+  const helperDir = join(deploy, 'modules/worker-pool/lib/python/cwp_dispatch');
+  mkdirSync(helperDir, { recursive: true });
+  const helper = join(helperDir, 'gitlink_repair.py');
+  writeFileSync(helper, '');
+  const repairRows = [{ path: 'first', headSha: 'wrong' }, { path: 'second', published: false, previousHead: 'wrong' }];
+  const result = await publishRemediation({ ...f.publish, repo: 'fixture/Agent-OS',
+    ownerTokens: { routedOwner: () => null },
+    env: { ...f.env, AGENT_OS_DEPLOY_CHECKOUT: deploy, HQ_PYTHON3: 'fixture-python' },
+    execFileImpl: async (command, args, opts) => {
+      if (command !== 'fixture-python') return execAsync(command, args, opts);
+      assert.deepEqual(args, ['-IB', helper, f.git('rev-parse', 'main'), '--expect-head', f.previousHead]);
+      writeFileSync(join(f.work, 'feature.txt'), 'repaired feature\n');
+      f.git('commit', '-am', 'Repair fixture head');
+      return { stdout: repairRows.map(row => JSON.stringify(row)).join('\n\n') + '\n' };
+    },
+  });
+  assert.equal(result.published, true);
+  assert.equal(result.headSha, f.git('rev-parse', 'HEAD'));
+  assert.equal(result.previousHead, f.previousHead);
+  assert.deepEqual(result.gitlinkReceipt, repairRows);
+});
+
 for (const scenario of ['published', 'string PR numbers', 'invalid PR number', 'mismatched PR numbers',
   'permission', 'preflight permission', 'preflight authentication retry', 'preflight unchanged',
   'local move', 'local move from subdirectory', 'local move after auth retry',

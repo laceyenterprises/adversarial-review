@@ -687,13 +687,14 @@ test('companion Git read failures preserve proved admissions and unexpected erro
   for (const path of [fragment, 'outside.txt', testPath]) writeFileSync(join(f.work, path), 'Fixture change.\n');
   f.git('add', fragment, 'outside.txt', testPath);
   f.git('commit', '-m', 'Add companion evidence fixture');
-  const check = failure => observeRemediationScope({
+  const check = (failure, failingPath = testPath) => observeRemediationScope({
     git: args => {
-      if (args[0] === 'ls-tree' && args.at(-1) === `:(literal)${testPath}`) throw failure;
+      if (args[0] === 'ls-tree' && args.at(-1) === `:(literal)${failingPath}`) throw failure;
       return f.git(...args);
     },
     base: f.git('rev-parse', 'main'), originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD'),
     readFindingPaths: () => ['outside.txt'],
+    readFailedChecks: () => [{ path: testPath, source: 'ci', check: 'test', via: 'output' }],
   });
   const observation = await check(Object.assign(new Error('Git output exceeded maxBuffer'),
     { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }));
@@ -702,6 +703,14 @@ test('companion Git read failures preserve proved admissions and unexpected erro
     { path: fragment, kind: 'paired-fragment', evidencePath: 'docs/changes' },
     { path: 'outside.txt', source: 'review' },
   ]);
+  for (const code of ['EAGAIN', 'ENOMEM']) {
+    const earlyFailure = await check(Object.assign(new Error('Companion read failed'), { code }), fragment);
+    assert.deepEqual(earlyFailure.evidenceUnavailable, ['companion']);
+    assert.deepEqual(earlyFailure.admissions, [
+      { path: 'outside.txt', source: 'review' },
+      { path: testPath, source: 'ci', check: 'test', via: 'output' },
+    ]);
+  }
   await assert.rejects(check(new RangeError('Unexpected companion computation failure')), RangeError);
 });
 
@@ -1336,13 +1345,17 @@ test('REMLABEL-01: publisher refreshes a stale base before refusing restoration'
   assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], f.previousHead);
 });
 
-for (const [refusalCode, manual] of [
+for (const [refusalCode, manual, scenario = 'default'] of [
   ['remediation-empties-pr-diff', false],
   ['remediation-protected-paths', false],
   ['remediation-owner-auth-hold', false],
   ['remediation-scope-unproven', false],
+  ['remediation-scope-unproven', true, 'custody'],
+  ['remediation-scope-unproven', false, 'exhausted'],
+  ['remediation-scope-unproven', false, 'mismatched head'],
+  ['remediation-scope-unproven', false, 'non-live'],
   ['remediation-empties-pr-diff', true],
-]) test(`${refusalCode} (manual: ${manual}): publisher artifact settles the round without requesting review`, async t => {
+]) test(`${refusalCode} (manual: ${manual}, ${scenario}): publisher artifact reconciles without requesting review`, async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'remlabel-failed-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const priorEnv = { HQ_ROOT: process.env.HQ_ROOT, AGENT_OS_DEPLOY_CHECKOUT: process.env.AGENT_OS_DEPLOY_CHECKOUT,
@@ -1374,7 +1387,8 @@ for (const [refusalCode, manual] of [
   writeFileSync(`${replyPath}.publication-failure.json`, JSON.stringify({ code: refusalCode, previousHead: head,
     ...(protectedRefusal && { protectedPaths: [protectedPath] }),
     ...((protectedRefusal || legacyScopeRetry) && { jobId: claimed.job.jobId,
-      repo: claimed.job.repo, prNumber: claimed.job.prNumber, localCommit, expectedRemoteSha: head,
+      repo: claimed.job.repo, prNumber: claimed.job.prNumber, localCommit,
+      expectedRemoteSha: scenario === 'mismatched head' ? localCommit : head,
       refusedAt: '2026-10-16T12:02:00Z' }),
     ...(ownerHold && { localCommit, owner: 'sample', capability: 'contents:write (codex)', reason: 'missing owner route' }) }));
   if (legacyScopeRetry) {
@@ -1390,12 +1404,27 @@ for (const [refusalCode, manual] of [
   const spawned = markFollowUpJobSpawned({ rootDir, jobPath: claimed.jobPath, spawnedAt: '2026-10-16T12:01:01Z',
     worker: { processId: 12345, ...(manual && { dispatchMode: 'hq', dispatchId: 'running-dispatch', hqRoot: rootDir }), workspaceDir: relative(rootDir, workspaceDir),
       outputPath: relative(rootDir, outputPath), logPath: relative(rootDir, join(artifactDir, 'worker.log')), replyPath } });
+  if (scenario === 'custody') {
+    const { result } = await observePublicationRefusal({ rootDir, job: spawned.job, jobPath: spawned.jobPath,
+      worker: spawned.job.remediationWorker, isHqWorker: true,
+      liveness: { state: 'exited', dispatchStatus: { status: 'running' } },
+      now: () => '2026-10-16T12:03:00Z', resolvePaths: () => ({ workspaceDir, replyPath }) });
+    assert.equal(result.action, 'active');
+    assert.equal(result.reason, 'publication-handoff-worker-exit-unproven');
+    assert.equal(JSON.parse(readFileSync(spawned.jobPath)).status, 'in_progress');
+    return;
+  }
+  if (scenario === 'exhausted') {
+    spawned.job.remediationPlan.transientRetries = Number.MAX_SAFE_INTEGER;
+    writeFileSync(spawned.jobPath, JSON.stringify(spawned.job));
+  }
   let reviews = 0;
   let comment;
   const result = await reconcileFollowUpJob({ rootDir, job: spawned.job, jobPath: spawned.jobPath,
     now: () => manual ? '2026-11-16T12:03:00Z' : '2026-10-16T12:03:00Z', isWorkerRunning: () => false,
     ...(manual && { execFileImpl: async () => ({ stdout: JSON.stringify({ status: 'running' }) }) }),
     resolvePRLifecycleImpl: async () => {
+      if (scenario === 'non-live') throw new Error('PR read unavailable');
       if (ownerHold || legacyScopeRetry) return { source: 'live', prState: 'open', headSha: head };
       throw new Error('empty-diff refusal must settle before lifecycle recovery');
     },
@@ -1403,6 +1432,20 @@ for (const [refusalCode, manual] of [
     requestReviewRereviewImpl: () => { reviews++; },
     log: { log() {}, warn() {}, error() {} } });
   if (legacyScopeRetry) {
+    if (scenario !== 'default') {
+      assert.equal(reviews, 0);
+      const persisted = JSON.parse(readFileSync(result.jobPath));
+      if (scenario === 'non-live') {
+        assert.equal(result.action, 'active');
+        assert.equal(result.reason, 'publication-scope-lifecycle-pending');
+        assert.equal(persisted.status, 'in_progress');
+        assert.equal(comment, undefined);
+      } else {
+        assert.notEqual(result.action, 'requeued');
+        assert.notEqual(persisted.status, 'pending');
+      }
+      return;
+    }
     assert.equal(result.action, 'requeued');
     assert.equal(result.reason, refusalCode);
     assert.equal(result.job.remediationPlan.transientRetries, 1);

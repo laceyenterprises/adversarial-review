@@ -1377,10 +1377,16 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
     parseHqWorkerWorkspaceFromPayloadImpl: parseHqWorkerWorkspaceFromPayload,
   });
   // A publisher from before scope observation can still leave this sidecar.
-  if (liveness.state === 'exited' && currentPublicationFailure && publicationFailure.code === REMEDIATION_SCOPE_UNPROVEN
-    && !lifecycleStop && lifecycle?.source === 'live' && lifecycle.prState === 'open'
-    && lifecycle.headSha === publicationFailure.expectedRemoteSha
-    && Number(job.remediationPlan?.transientRetries || 0) < resolveMaxTransientRemediationRetries()) {
+  const canRetryLegacyScope = liveness.state === 'exited' && currentPublicationFailure
+    && publicationFailure.code === REMEDIATION_SCOPE_UNPROVEN && !lifecycleStop
+    && Number(job.remediationPlan?.transientRetries || 0) < resolveMaxTransientRemediationRetries();
+  if (canRetryLegacyScope && lifecycle?.source !== 'live') {
+    return { action: 'active', reason: 'publication-scope-lifecycle-pending', job, jobPath };
+  }
+  if (canRetryLegacyScope && lifecycle?.prState === 'open'
+    // The attempt matcher requires a full SHA. Keep the head check explicit here.
+    && publicationFailure.expectedRemoteSha
+    && lifecycle.headSha === publicationFailure.expectedRemoteSha) {
     const requeued = requeueInProgressFollowUpJobForRetry({
       rootDir, jobPath, requeuedAt: handoffAt, allowDirectWorkerRetry: true,
       retryReason: 'The previous publisher could not read required remediation scope evidence.',

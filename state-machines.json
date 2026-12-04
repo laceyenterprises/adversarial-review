@@ -1151,6 +1151,13 @@
           "to": "in_progress",
           "trigger": "lifecycle cancellation refused, failed or pending: retain spawned execution custody, latest receipt and cancellationHold; reconcile authoritative status/reply next tick",
           "codeSource": "src/follow-up-remediation.mjs"
+        },
+        {
+          "id": "follow-up-job.23",
+          "from": "in_progress",
+          "to": "in_progress",
+          "trigger": "exited worker has a matching legacy scope refusal and retry budget remaining, but live PR lifecycle is unavailable: reconcile next tick without charging a retry",
+          "codeSource": "src/follow-up-remediation.mjs"
         }
       ]
     },

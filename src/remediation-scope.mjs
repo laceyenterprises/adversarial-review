@@ -96,6 +96,7 @@ const generatedPairs = new Map([
 
 async function readDeclaration(git, ref, path) {
   const blob = await git(['cat-file', 'blob', `${ref}:${path}`]);
+  if (blob === undefined) return undefined;
   try {
     return JSON.parse(blob);
   } catch (error) {
@@ -195,31 +196,24 @@ export async function observeRemediationScope({ git, base, originalHead, previou
   const admissions = new Map();
   const prBackedAdmissions = new Map();
   const scopeAdmissions = [];
-  try {
-    await describeScope({ git: args => readCompanionGit(git, args), base, originalHead, previous, candidate,
-      candidatePrPaths, previousPaths, changed, evidenceChanges, allowed, outsideDiff, observation,
-      readFindingPaths, readFailedChecks, admissions, prBackedAdmissions, scopeAdmissions });
-  } catch (error) {
-    if (error?.code !== REMEDIATION_SCOPE_UNPROVEN) throw error;
-    warnUnavailableScopeEvidence('companion', error.cause);
-    (observation.evidenceUnavailable ??= []).push('companion');
-  }
+  const companionGit = async args => {
+    try {
+      return await git(args);
+    } catch (error) {
+      if (error instanceof RangeError || error instanceof TypeError || error instanceof ReferenceError) throw error;
+      if (!observation.evidenceUnavailable?.includes('companion')) {
+        warnUnavailableScopeEvidence('companion', error?.cause ?? error);
+        (observation.evidenceUnavailable ??= []).push('companion');
+      }
+      return undefined;
+    }
+  };
+  await describeScope({ git: companionGit, base, originalHead, previous, candidate,
+    candidatePrPaths, previousPaths, changed, evidenceChanges, allowed, outsideDiff, observation,
+    readFindingPaths, readFailedChecks, admissions, prBackedAdmissions, scopeAdmissions });
   scopeAdmissions.sort((a, b) => a.path.localeCompare(b.path));
   return { ...observation, outsideDiff, ...(scopeAdmissions.length && { scopeAdmissions }),
     admissions: [...admissions.values(), ...prBackedAdmissions.values(), ...scopeAdmissions] };
-}
-
-async function readCompanionGit(git, args) {
-  try {
-    return await git(args);
-  } catch (error) {
-    if (Number.isInteger(error?.code) || Number.isInteger(error?.status) || error?.signal
-      || ['ENOENT', 'EACCES', 'EPERM', 'EIO', 'EMFILE', 'ENFILE', 'ENOBUFS', 'ETIMEDOUT',
-        'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(error?.code)) {
-      throw scopeUnproven('Cannot read Git companion evidence', error);
-    }
-    throw error;
-  }
 }
 
 function warnUnavailableScopeEvidence(source, error) {
@@ -236,7 +230,7 @@ async function describeScope({ git, base, originalHead, previous, candidate, can
   const pairedFragment = async (path, head) => {
     const fragment = /^((?:.+\/)?changes)\/[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\.md$/u.exec(path);
     return fragment && fragment[1] !== 'src/changes' && /^040000 tree /u.test(await tree(base, fragment[1]))
-      && !await tree(originalHead, path) && !await tree(base, path) && await regular(head, path);
+      && await tree(originalHead, path) === '' && await tree(base, path) === '' && await regular(head, path);
   };
   const admit = (path, kind, evidencePath) => {
     prBackedAdmissions.delete(path);
@@ -314,7 +308,7 @@ async function describeScope({ git, base, originalHead, previous, candidate, can
     try { findingPaths = await readFindingPaths(); }
     catch (error) {
       warnUnavailableScopeEvidence('reviewer finding', error);
-      observation.evidenceUnavailable = ['reviewer finding'];
+      (observation.evidenceUnavailable ??= []).push('reviewer finding');
       findingPaths = [];
     }
     const reviewPaths = new Set(findingPaths.filter(safeScopePath));

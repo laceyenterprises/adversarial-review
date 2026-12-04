@@ -35,7 +35,9 @@ recorded marker at that published head. Each subsequent publication computes
 its own marker from the history read and clears it once those reads succeed.
 `evidenceUnavailable` lists advisory evidence sources that could not be read
 (`companion`, `reviewer finding`, or `required CI`). A companion Git read
-failure retains admissions supported by evidence already read.
+failure retains proven admissions and allows independent finding and CI reads
+to supply evidence. An unavailable tree read is insufficient to prove a
+path was absent.
 
 The reviewer presents observations for the reviewed head alongside separately
 labeled history from other heads on the same PR. If an observation cannot be

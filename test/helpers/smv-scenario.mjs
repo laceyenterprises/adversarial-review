@@ -664,8 +664,8 @@ if (scenario === 'clean') {
   db.close();
   // A finding routes through the watcher/closure hub to the fake hammer boundary.
   let hammers = 0;
-  await tick({ findings: true, closerImpl: async () => {
-    assert.equal(acquireAmaCloserLease(identity()).acquired, true); hammers++;
+  let closerFailure;
+  const runCloserFixture = async () => {
     let isDraining = true;
     const closerArgs = {
       cfg: { enabled: true, workerClass: 'hammer', branchProtection: { required: false }, eligibility: { riskClasses: ['low'] } },
@@ -673,7 +673,8 @@ if (scenario === 'clean') {
         blockingFindingState: 'known', blockingFindingCount: 1, nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 },
       prMetadata: { prNumber, headSha, isOpen: true, isDraft: false, mergeableState: 'MERGEABLE', labels: [],
         statusCheckRollup: [{ name: 'synthetic-ci', conclusion: 'SUCCESS' }], branchProtection: { requiredContexts: [] } },
-      dispatchContext: { rootDir, repo, reviewedSha: headSha, riskClass: 'low', reviewedBy: 'synthetic-reviewer', reviewer: 'gemini',
+      dispatchContext: { rootDir, repo, prUrl: `https://github.com/${repo}/pull/${prNumber}`,
+        reviewedSha: headSha, riskClass: 'low', reviewedBy: 'synthetic-reviewer', reviewer: 'gemini',
         parentSession: 'synthetic-parent', hqPath: 'hq', hqRoot: join(rootDir, 'hq'), currentUser: userInfo().username, hqOwnerUser: userInfo().username,
         livePrProbeImpl: async () => ({ state: 'OPEN', headRefOid: headSha, headBranchExists: true, headRefName: 'synthetic' }) },
       readDispatchDrainStatusImpl: async () => ({ isDraining, epoch: 7 }),
@@ -746,7 +747,7 @@ if (scenario === 'clean') {
     assert.equal(unknown.retryAfterMs, 30_000);
     assert.equal(readAmaCloserDispatchRecord(rootDir, identity()).state, 'dispatch-deferred-transient');
     assert.equal(readAmaCloserDispatchRecord(rootDir, identity()).retryCount, 0);
-    assert.equal(readAmaCloserLease(identity()), null);
+    assert.equal(readAmaCloserLease(rootDir, identity()), null);
     const forkIdentity = { ...identity(), prNumber: prNumber + 90 };
     let forkProbes = 0;
     const forkArgs = { ...closerArgs,
@@ -768,7 +769,7 @@ if (scenario === 'clean') {
     assert.equal(forkExpired.needsOperator, true);
     assert.equal(readAmaCloserDispatchRecord(rootDir, forkIdentity).state, 'no-dispatch');
     assert.equal(readAmaCloserDispatchRecord(rootDir, forkIdentity).retryCount, 0);
-    assert.equal(readAmaCloserLease(forkIdentity), null);
+    assert.equal(readAmaCloserLease(rootDir, forkIdentity), null);
     assert.equal((await maybeDispatchAmaCloser(forkArgs)).needsOperator, true);
     assert.equal(forkProbes, 2, 'operator inspection stops further same-head probes');
     branchReadable = true;
@@ -800,15 +801,23 @@ if (scenario === 'clean') {
     const result = await maybeDispatchAmaCloser(closerArgs);
     assert.equal(result.dispatched, true, JSON.stringify(result));
     assert.equal(readAmaCloserDispatchRecord(rootDir, identity()).state, 'dispatched');
-    updateAmaCloserLease({ ...identity(), status: 'dispatched', lrqId: 'synthetic-hammer' });
+    assert.equal(readAmaCloserLease(rootDir, identity())?.lrqId, 'synthetic-hammer');
+    hammers++;
     return result;
+  };
+  await tick({ findings: true, closerImpl: async () => {
+    try { return await runCloserFixture(); }
+    catch (error) { closerFailure = error; throw error; }
   } });
+  if (closerFailure) throw closerFailure;
   assert.equal(hammers, 1); assert.equal(store.merged, false);
   const oldHead = headSha;
   writeFileSync(join(gitDir, 'fixture.txt'), 'synthetic remediated change\n'); git('add', 'fixture.txt'); git('commit', '-q', '-m', 'Synthetic hammer repair'); headSha = git('rev-parse', 'HEAD');
 
+  const sourceLease = readAmaCloserLease(rootDir, { ...identity(), headSha: oldHead });
+  assert.equal(sourceLease?.lrqId, 'synthetic-hammer', JSON.stringify(sourceLease));
   const handoff = await handoffExactHead({ ...identity(), reviewedHead: oldHead, cwd: gitDir,
-    env: { HQ_LAUNCH_REQUEST_ID: 'synthetic-hammer', HAM_HQ_ROOT: join(rootDir, 'hq') },
+    env: { HQ_LAUNCH_REQUEST_ID: sourceLease.lrqId, HAM_HQ_ROOT: join(rootDir, 'hq') },
     fetchPr: async () => ({ headSha, state: 'OPEN', isDraft: false, baseRefName: 'main' }) });
   assert.equal(handoff.outcome, 'exact-head-review-required');
   assert.equal(readAmaCloserLease(rootDir, identity()).status, 'handed-to-review');

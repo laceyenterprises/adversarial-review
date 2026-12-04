@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { fetchPostFixReviewDiff, fetchReviewerDiffInput } from '../src/reviewer-repo-checkout.mjs';
 import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadConfig } from '../src/config-loader.mjs';
 import { loadRoleConfig } from '../src/role-config.mjs';
 import { tmpdir } from 'node:os';
@@ -278,6 +278,11 @@ test('exact-head request persists remediation range, preserves budgets and never
   const settled = queueTenureReview({ db, request, repo, prNumber: 7, previousHead, headSha });
   assert.equal(settled.reason, 'exact-head-already-reviewed');
   assert.equal(db.prepare('SELECT review_status FROM reviewed_prs').get().review_status, 'posted');
+  const explicit = request({ repo, prNumber: 7, targetRevisionRef: headSha, preserveBudgets: true,
+    requestedAt: at, reason: postFixReviewReason(previousHead, headSha),
+    explicitReviewRequest: { requestId: 'posted-delta', actor: 'fixture-reviewer' } });
+  assert.equal(explicit.reason, 'review-already-posted');
+  assert.equal(db.prepare('SELECT count(*) AS count FROM explicit_review_intents').get().count, 0);
   db.prepare("UPDATE reviewed_prs SET review_status = 'pending', pr_state = 'merged', rereview_reason = NULL").run();
   queueTenureReview({ db, request, repo, prNumber: 7, previousHead, headSha });
   row = db.prepare('SELECT * FROM reviewed_prs').get();
@@ -397,6 +402,12 @@ test('a delta reviewer rechecks prior advisories at the published head', t => {
   assert.equal(range.priorAdvisories[0].file, '`src/result.mjs`');
   assert.match(formatTenureReviewRange(range), /check the cited file and code at the current head/);
   assert.match(formatTenureReviewRange(range), /only if it still applies/);
+  const updated = openReviewStateDb(rootDir);
+  try {
+    updated.prepare('UPDATE reviewed_prs SET domain_id = ? WHERE repo = ? AND pr_number = 7').run('code-pr-security', repo);
+  } finally { updated.close(); }
+  assert.equal(readTenureReviewRange({ rootDir, repo, prNumber: 7, headSha }), null,
+    'an old delta request must still use full review for a security PR');
 });
 
 test('post-fix review rejects a moved merge base and accepts an unchanged base', async t => {
@@ -413,7 +424,9 @@ test('post-fix review rejects a moved merge base and accepts an unchanged base',
   git('commit', '-qm', 'reviewed implementation');
   const reviewed = git('rev-parse', 'HEAD');
   git('checkout', '-q', '--detach', base);
-  git('commit', '--allow-empty', '-qm', 'upstream moved');
+  writeFileSync(join(checkoutDir, 'upstream.txt'), 'unrelated base change\n');
+  git('add', 'upstream.txt');
+  git('commit', '-qm', 'upstream moved');
   const newBase = git('rev-parse', 'HEAD');
   writeFileSync(join(checkoutDir, 'feature.txt'), 'already-reviewed\nrepaired\n');
   git('add', 'feature.txt');
@@ -434,12 +447,29 @@ test('post-fix review rejects a moved merge base and accepts an unchanged base',
     rootDir: checkoutDir, repo, prNumber: 7, headSha: published, checkoutDir, baseSha: newBase,
     fetchPRDiffImpl: async (...args) => {
       assert.deepEqual(args, [repo, 7, published]);
-      return Buffer.from('full PR diff');
+      return Buffer.from(git('diff', newBase, published, '--'));
     },
   });
-  assert.deepEqual(fallback, { range: null, diff: 'full PR diff' });
+  assert.equal(fallback.range, null);
+  assert.match(fallback.diff, /^\+repaired$/m);
+  assert.doesNotMatch(fallback.diff, /upstream\.txt|unrelated base change/);
   const delta = await fetchPostFixReviewDiff({ ...range, baseSha: base });
   assert.match(delta, /^-needs-fix$/m);
   assert.match(delta, /^\+repaired$/m);
   assert.doesNotMatch(delta, /^\+already-reviewed$/m);
+});
+
+
+test('an unreadable tenure store uses the full PR diff', async t => {
+  const rootDir = root(t);
+  mkdirSync(join(rootDir, 'data'));
+  writeFileSync(join(rootDir, 'data', 'reviews.db'), 'invalid fixture database');
+  const review = await fetchReviewerDiffInput({ rootDir, repo, prNumber: 7, headSha,
+    fetchPRDiffImpl: async (...args) => {
+      assert.deepEqual(args, [repo, 7, headSha]);
+      return Buffer.from('full PR diff');
+    },
+  });
+  assert.equal(review.range, undefined);
+  assert.equal(review.diff, 'full PR diff');
 });

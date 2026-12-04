@@ -260,7 +260,7 @@ ham_release_merge_lease() { export HAM_MERGE_LEASE_HELD=0; }
 case "\${1##*/}:\${3:-}" in
   hammer-helper-step.mjs:close-live-head) printf '{"headRefOid":"%s"}\\n' "$HAM_REVIEWED_SHA" ;;
   hammer-controller.mjs:*|hammer-close-plan.mjs:*|hammer-claim-head.mjs:*) ;;
-  hammer-review-handoff.mjs:1)
+  hammer-review-handoff.mjs:fixture/repo)
     [ "$HAM_MERGE_LEASE_HELD" = 0 ] && [ "$5" = ${rebasedHead} ] && [ "$6" = --exact-head ] && [ "$7" = ${reviewedHead} ] || exit 99
     ;;
   *) exit 99 ;;
@@ -272,16 +272,8 @@ export HAM_PUSHED_FROM_HEAD="$HAM_REVIEWED_SHA" HAM_PUSHED_HEAD=${rebasedHead}
 export POST_REMEDIATION_SHA="$HAM_PUSHED_HEAD"
 HAM_PHASE_OUTCOME=verified
 `);
-  writeFileSync(join(runDir, 'hammer-publish.sh'), `
-[ "$HAM_MERGE_LEASE_HELD" = 1 ] && [ "$POST_REMEDIATION_SHA" = ${rebasedHead} ] || return 99
-HAM_PHASE_OUTCOME=published
-`);
-  writeFileSync(join(runDir, 'hammer-merge.sh'), `
-[ "$HAM_MERGE_LEASE_HELD" = 1 ] && [ "$POST_REMEDIATION_SHA" = ${rebasedHead} ] || return 99
-if [ "\${1:-}" = --wait-ci ]; then HAM_PHASE_OUTCOME=ci-green; return 0; fi
-[ "$HAM_VERDICT_READY_FILE" = "$HAM_VERDICT_FILE" ] || return 99
-HAM_PHASE_OUTCOME=merged
-`);
+  writeFileSync(join(runDir, 'hammer-publish.sh'), 'exit 99\n');
+  writeFileSync(join(runDir, 'hammer-merge.sh'), 'exit 99\n');
   const result = spawnSync('/bin/bash', [join(REPO_ROOT, 'bin/hammer-close-controller.sh'), 'close-plan.json'],
     { env: { PATH: process.env.PATH, HAM_RUN_DIR: runDir }, encoding: 'utf8', timeout: 10_000 });
   assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);

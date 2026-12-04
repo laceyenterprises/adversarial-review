@@ -103,10 +103,11 @@ export function readTenureReviewRange({ rootDir, repo, prNumber, headSha }) {
   let db;
   try {
     db = new Database(join(rootDir, 'data', 'reviews.db'), { readonly: true, fileMustExist: true });
-    const row = db.prepare('SELECT rereview_reason FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
+    const row = db.prepare('SELECT rereview_reason, domain_id FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
       .get(repo, prNumber);
     const range = tenureReviewRange(row?.rereview_reason, headSha);
     if (!range?.delta) return range;
+    if (row.domain_id === 'code-pr-security') return null;
     const pass = db.prepare(`SELECT pass_id FROM reviewer_passes
       WHERE repo = ? AND pr_number = ? AND head_sha = ? AND gh_comment_id IS NOT NULL
         AND pass_kind IN ('first-pass', 'rereview') AND body_captured_at IS NOT NULL

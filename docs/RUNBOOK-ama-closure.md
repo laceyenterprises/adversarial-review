@@ -189,8 +189,9 @@ The final delivered review supplies any surviving advisories to the batch.
 
 Every hammer publication that moves the PR head, including a required branch
 update, releases the merge lease and transfers custody to an independent review
-of the new SHA. A base update uses the full PR diff when the merge base moved. The reviewer receives a Git comparison of
-removed or rewritten lines from the previously reviewed PR, along with prior
+of the new SHA. A base update uses the full PR diff when the merge base moved.
+The reviewer receives a Git comparison of removed or rewritten lines from the
+previously reviewed PR, along with prior
 findings when available. A reversal blocks when it undoes intended PR or ticket
 behavior, or removes behavior without a finding asking for the removal. The
 reviewer assesses rewrites against the resulting behavior. Closure proceeds on

@@ -1910,21 +1910,15 @@ async function main() {
       repo, rootDir: ROOT, headSha: reviewerHeadSha, baseRef: prContext.baseRefName,
     });
 
-    // 1. Fetch diff
-    let diff, range;
-    let reviewedPackLockhash = null;
-    try {
-      console.error(`[reviewer] DEBUG: fetching diff for ${repo}#${prNumber}...`);
-      ({ diff, range } = await fetchReviewerDiffInput({
-        rootDir: ROOT, repo, prNumber, headSha: reviewerHeadSha, baseSha: prContext?.baseRefOid,
-        checkoutDir, fetchPRDiffImpl: fetchPRDiff,
-      }));
-      console.error(`[reviewer] DEBUG: fetched diff (${Buffer.byteLength(diff)} bytes)`);
-    } catch (err) {
-      if (err?.budgetDeferred) throw err;
-      console.error(`[reviewer] Failed to fetch diff for ${repo}#${prNumber}:`, err.message);
+    const { diff: inputDiff, range } = await fetchReviewerDiffInput({
+      rootDir: ROOT, repo, prNumber, headSha: reviewerHeadSha, baseSha: prContext?.baseRefOid,
+      checkoutDir, fetchPRDiffImpl: fetchPRDiff,
+    }).catch(err => {
+      if (!err?.budgetDeferred) console.error(`[reviewer] Failed to fetch diff for ${repo}#${prNumber}:`, err.message);
       throw err;
-    }
+    });
+    let diff = inputDiff;
+    let reviewedPackLockhash = null;
 
     if (!range?.delta && !diff.trim() && (!primaryReversalReview || primaryReversalReview.headSha !== reviewerHeadSha)) {
       return { prContext, diff, emptyDiff: true };

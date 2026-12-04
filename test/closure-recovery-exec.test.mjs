@@ -96,7 +96,17 @@ function bindExactHeadReview(args, { exhausted = false } = {}) {
     '## Non-blocking Issues\n\n- **Example**\n  - **Problem:** Missing units.');
   args.reviewStateRow = { ...args.reviewStateRow, reviewer_head_sha: HEAD, review_body: body };
   args.fetchLatestHeadReviewBodiesImpl = async () => [body];
-  if (exhausted) args.resolveReviewCycleExhaustionImpl = () => ({ riskClass: 'low', reviewCycleExhausted: true });
+  if (exhausted) {
+    args.resolveReviewCycleExhaustionImpl = () => ({ riskClass: 'low', reviewCycleExhausted: true });
+    // These cases exercise closer admission for actionable advisory findings.
+    const loadConfig = args.loadConfigImpl;
+    args.loadConfigImpl = () => {
+      const config = loadConfig();
+      return { ...config, getMergeAuthorityConfig: () => ({
+        ...config.getMergeAuthorityConfig(), strictNonBlockingRemediation: true,
+      }) };
+    };
+  }
 }
 
 const MINUTE = 60_000;

@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { withoutConfigSchemaDiagnostics } from './helpers/config-schema-diagnostic.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -161,6 +162,7 @@ if (command === 'gh') {
   const owned = async (args, env) => JSON.parse((await invoke([ownedCli, subject.repo, String(subject.prNumber), ...args], env)).stdout);
   return {
     root,
+    publicationOptions: { rootDir: root, env: fixtureEnv, ...subject },
     run: async (env = {}) => JSON.parse((await invoke([cli, subject.repo, String(subject.prNumber)], env)).stdout),
     rebase: (head, env) => owned(['rebase', head, 'fixture-pr-id'], { HAM_PUBLICATION_BASE: '0'.repeat(40), ...env }),
     push: env => owned(['head', localSha, 'worker', beforeSha], env),
@@ -172,6 +174,14 @@ if (command === 'gh') {
 
 const evidencePath = (root, launch = launchRequestId, run = runId) =>
   join(root, 'dispatch', launch, 'hammer-publications', run, basename(hammerPublicationPath(root, subject)));
+
+function recordFixtureRebase(f) {
+  return withHammerPublication(f.publicationOptions, async (startMutation, recordVerifiedHead) => {
+    startMutation();
+    recordVerifiedHead(publishedSha, rebasedSha);
+    return { head: rebasedSha };
+  });
+}
 
 test('a successful API publication and rebase retain both exact heads while the first milestone stays fixed', async t => {
   const f = fixture(t, 'success');
@@ -233,8 +243,51 @@ test('publication evidence preserves earlier entries when the per-run head cap i
     })) });
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, evidence, { mode: 0o600 });
-  assert.equal((await f.rebase(publishedSha)).data.updatePullRequestBranch.pullRequest.headRefOid, rebasedSha);
+  const warning = t.mock.method(process.stderr, 'write', () => true);
+  assert.deepEqual(await recordFixtureRebase(f), { head: rebasedSha });
+  assert.deepEqual(warning.mock.calls.map(call => call.arguments), [['HAM publication evidence unavailable (head-limit)\n']]);
   assert.equal(readFileSync(path, 'utf8'), evidence);
+});
+
+test('publication evidence keeps and extends a receipt read in short chunks', async t => {
+  const f = fixture(t, 'success');
+  assert.equal((await f.run()).head, publishedSha);
+  const path = evidencePath(f.root);
+  const first = JSON.parse(readFileSync(path, 'utf8')).publications[0];
+  const readSync = fs.readSync;
+  const chunkedRead = t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) =>
+    readSync(fd, buffer, offset, buffer.length === 8193 ? Math.min(length, 32) : length, position));
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await recordFixtureRebase(f), { head: rebasedSha });
+  } finally {
+    chunkedRead.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const { publications } = JSON.parse(readFileSync(path, 'utf8'));
+  assert.equal(publications.length, 2);
+  assert.deepEqual(publications[0], first);
+  assert.equal(publications[1].headSha, rebasedSha);
+});
+
+test('publication evidence warns with bounded reasons and keeps the successful publication', async t => {
+  const f = fixture(t, 'success');
+  const path = evidencePath(f.root);
+  mkdirSync(dirname(path), { recursive: true });
+  const warning = t.mock.method(process.stderr, 'write', () => true);
+  for (const [content, reason] of [['private invalid JSON', 'invalid-json'], [' '.repeat(8193), 'byte-limit']]) {
+    writeFileSync(path, content);
+    assert.deepEqual(await recordFixtureRebase(f), { head: rebasedSha });
+    assert.equal(readFileSync(path, 'utf8'), content);
+    assert.deepEqual(warning.mock.calls.at(-1)?.arguments, [`HAM publication evidence unavailable (${reason})\n`]);
+  }
+  rmSync(path);
+  const target = join(f.root, 'private-target');
+  writeFileSync(target, 'unchanged');
+  symlinkSync(target, path);
+  assert.deepEqual(await recordFixtureRebase(f), { head: rebasedSha });
+  assert.equal(readFileSync(path, 'utf8'), 'unchanged');
+  assert.deepEqual(warning.mock.calls.at(-1)?.arguments, ['HAM publication evidence unavailable (ELOOP)\n']);
 });
 
 test('Hammer refuses a new workflow path before API mutation or Git fallback', async t => {

@@ -233,6 +233,26 @@ function fixture(t, script, { realCensus = false, timeoutMs = 10000, launchGateC
   };
 }
 
+test('controller registration stores only a positive safe decimal PR number', async t => {
+  const cases = [
+    ['ordinary PR number', '42', 42],
+    ['largest safe PR number', '9007199254740991', 9007199254740991],
+    ['decimal that rounds', '9007199254740993', undefined],
+    ['decimal that overflows', '9'.repeat(309), undefined],
+  ];
+  for (const [description, value, expected] of cases) {
+    await t.test(description, async t => {
+      const f = fixture(t, 'exit 0');
+      f.env.HAM_PR_NUMBER = value;
+      const controller = f.start();
+      assert.deepEqual(await controller.closed, [0, null], controller.output());
+      const receipt = f.receipt();
+      assert.equal(Object.hasOwn(receipt, 'prNumber'), expected !== undefined);
+      assert.equal(receipt.prNumber, expected);
+    });
+  }
+});
+
 for (const outcome of ['canonical-validation-deferred', null]) {
   test(`nonzero controller shell exit reports ${outcome || 'controller-shell-ended without a receipt'}`, async t => {
     const receiptHead = 'b'.repeat(40);

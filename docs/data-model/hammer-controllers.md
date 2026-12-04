@@ -67,7 +67,9 @@ Version 1 fields include `schemaVersion`, random `token`, exact `launchRequestId
 `controllerPid`, isolated `shellPid` (also the PGID), ISO `startedAt`, and `state`.
 The registration also binds `runId` from `HQ_WORKER_RUN_ID`, `repo` from
 `HAM_REPO` and numeric `prNumber` from `HAM_PR_NUMBER` before releasing the
-child. These fields scope [verified publication evidence](hammer-publication-ownership.md#successful-publication-evidence).
+child. `prNumber` is present only for a positive base-10 integer within
+JavaScript's safe integer range. These fields scope
+[verified publication evidence](hammer-publication-ownership.md#successful-publication-evidence).
 Legacy records may lack this binding.
 States are `running`, `stopping`, `quiescent`, and `cleanup-unconfirmed`.
 Normal shell exit, TERM/INT/HUP/ALRM, the absolute two-hour ceiling, validator

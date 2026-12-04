@@ -391,8 +391,10 @@ export async function runHammerController(script, args = [], {
   });
   let exited = false, status;
   child.on('exit', (code, signal) => { exited = true; status = code ?? (signal ? 128 + constants.signals[signal] : 127); });
+  const prNumber = Number(env.HAM_PR_NUMBER);
   const record = { schemaVersion: 1, token, launchRequestId, controllerPid: process.pid,
-    runId: env.HQ_WORKER_RUN_ID, repo: env.HAM_REPO, prNumber: Number(env.HAM_PR_NUMBER),
+    runId: env.HQ_WORKER_RUN_ID, repo: env.HAM_REPO,
+    prNumber: Number.isSafeInteger(prNumber) ? prNumber : undefined,
     shellPid: child.pid, startedAt, state: 'running' };
   // A no-merge audit separates a transient read from a real cancellation.
   const withReads = () => Object.assign(record, { launchReadFailures: launchReads.failures,

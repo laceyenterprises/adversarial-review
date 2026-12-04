@@ -867,8 +867,10 @@ preserves the script's exit status and grants no signaling or lease-release
 authority by itself. FD-4 handshakes correlate replies by per-request UUID and
 advertise gate timeout budgets; stale replies cannot authorize a later step.
 [Controller data](data-model/hammer-controllers.md) describes the
-two-second TERM grace, one-second drain bound and retained scratch. Focused
-offline `hammer-controller` tests extend source acceptance; the existing
+two-second TERM grace, one-second drain bound and retained scratch.
+Controller registrations include `prNumber` only for a positive safe decimal
+PR number. The offline `hammer-controller` tests cover that field and extend
+source acceptance. The existing
 `smv-handoff` smoke promise is unchanged. Deployed organic cancellation and
 next-contender progress remain separate runtime-owner acceptance.
 
@@ -882,6 +884,10 @@ refusal; a valid different source is `head-changed`. A failed API mutation
 re-reads the source branch to classify movement without claiming a foreign
 head or clearing uncertain custody. Local rewrite proofs cover only exact
 replays or the exact conflict-repair head, with no subsequent commits.
+
+The offline `hammer-api-publish-cli` tests cover short reads of retained
+publication evidence and bounded diagnostics for receipt failures while
+publication succeeds. See [publication ownership](data-model/hammer-publication-ownership.md#successful-publication-evidence).
 
 Supported canonical CI-mirror checks inherit the registered group. A deadline
 stops the battery and requests bounded cleanup by the controller. Private

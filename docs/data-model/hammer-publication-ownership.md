@@ -66,9 +66,13 @@ digest as lowercase hex. The version 1 JSON object contains `schemaVersion`,
 verification. Entries are listed in verification order.
 
 The mode-0600 atomic update keeps the first entry and timestamp for each head.
-The producer caps each file at 64 heads and 8 KiB. If the cap is reached or
-the store is malformed or unavailable, the existing entries are retained
-and the publisher emits a warning while continuing normal publication handling.
+The producer caps each file at 64 heads and 8 KiB and reads through short reads
+up to EOF or the byte limit plus one. If the cap is reached or the store is
+malformed or unavailable, the existing entries are retained and publication
+handling continues. The `HAM publication evidence unavailable` warning includes
+a fixed reason (`head-limit`, `byte-limit`, `invalid-file-type`, `invalid-json`,
+`invalid-evidence` or `unexpected-error`) or a standard system error code such
+as `EACCES` or `ELOOP`. The warning excludes paths, contents and raw error text.
 The dispatch directory retains this evidence after scratch cleanup and custody
 retirement, under the existing dispatch retention policy.
 

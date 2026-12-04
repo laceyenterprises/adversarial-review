@@ -251,6 +251,8 @@ test('publication evidence preserves earlier entries when the per-run head cap i
   const warning = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
     if (!String(chunk).startsWith('HAM publication evidence unavailable')) return writeStderr(chunk, ...args);
     warnings.push(String(chunk));
+    const callback = args.at(-1);
+    if (typeof callback === 'function') process.nextTick(callback);
     return true;
   });
   try {

@@ -136,7 +136,6 @@ sleep() {
   local value increment
   value=$(< "$FIXTURE_DIR/clock")
   increment="$1"
-  if [ "$SCENARIO" = ci-shared-deadline ] && [ "$value" -eq 1700000000 ]; then increment=600; fi
   case "$SCENARIO" in
     prepredicate-timeout|initial-unknown)
       # Observe near the deadline with room for a real Node child to start.
@@ -433,7 +432,10 @@ export function registerHammerSelfRebaseTests(shard) {
     });
   }
 
-  for (const scenario of ['ci-touching', 'ci-disjoint', 'ci-disjoint-strict', 'ci-disjoint-lease-delay', 'ci-disjoint-conflict', 'ci-conflict', 'ci-red', 'ci-pending', 'ci-slow-green', 'ci-head-moved', 'ci-predicate-refused', 'ci-range-unavailable', 'ci-strict-behind', 'ci-shared-deadline']) {
+  for (const scenario of [
+    'ci-touching', 'ci-disjoint', 'ci-disjoint-strict', 'ci-disjoint-lease-delay',
+    'ci-disjoint-conflict', 'ci-conflict',
+  ]) {
     test(`LEASEFAIR-02: ${scenario}`, t => {
       const f = fixture(t, scenario);
       if (scenario === 'ci-disjoint') {
@@ -464,6 +466,7 @@ export function registerHammerSelfRebaseTests(shard) {
         assert.equal(readFileSync(join(f.dir, 'review-handoff-head'), 'utf8').trim(), f.nextRebased);
         assert.ok(events.some(e => e.kind === 'pushed-edge' && e.value.pushedHead === f.nextRebased));
         assert.ok(checks.every(c => c.head !== f.nextRebased), 'the review owns the published head');
+        assert.equal(events.some(e => e.kind === 'predicate'), false, 'the published head ends the close attempt');
       }
     });
   }

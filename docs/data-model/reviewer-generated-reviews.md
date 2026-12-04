@@ -60,6 +60,7 @@ in place as evidence. The newest matching reusable record wins.
 | `reviewerAttribution` | object or null | Validated original attribution; a redelivery posts with this value, never the retry session's. |
 | `deferrals[]` | `{sessionUuid, at, phase, elapsedMs, deadlineMs}` | One entry per delivery deadline expiry before a GitHub write. |
 | `redeliveries[]` | `{sessionUuid, reviewDbAttemptNumber, startedAt}` | One entry per claim that reused this record. |
+| `publicHygieneHold` | optional object | Private refusal receipt with timestamp, session, attempt, scanner class, numeric line and rule, and the refused rendering and its digest. Optional `recoveryReason` values are `safe-rendering-unproven` for a conclusive remaining text hit and `clean-scan-unconfirmed` for any unconfirmed scan. Older receipts retain the scanner class and location as recovery evidence. |
 | `writeStartedAt`, `writeStartedSessionUuid` | ISO-8601, string | First GitHub write boundary reached for this record. |
 | `deliveredAt`, `deliveredSessionUuid`, `deliveryPhases[]` | ISO-8601, string, array | Successful post and the measured pre-write phase timings. |
 

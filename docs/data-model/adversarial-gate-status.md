@@ -32,3 +32,8 @@ into `docsFastPathWithdrawn: true`. A missing flag without that legacy reason
 does not imply withdrawal. The docs fast path reads this evidence independently
 of the current gate status or reviewer assignment, including nullish reviewer
 fields. A new head starts without its predecessor's withdrawal.
+
+For a failed exact-head claim with a retained public-hygiene hold, the gate
+records `state: pending` and `reason: public-hygiene-hold`. The public
+description directs the operator to private recovery evidence. The review
+body, record path and scanner location stay in private custody.

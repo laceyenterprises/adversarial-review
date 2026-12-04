@@ -112,6 +112,7 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   // STOPREASONREG-01: unresolved source/base conflicts, branch custody and
   // live merge gates do not become repairable by retrying the same head.
   'conflict-resolver-failed': 'world',
+  'conflict-gitlink-repair-failed': 'world',
   'conflict-markers-pending': 'world',
   'conflict-source-not-fetched-head': 'world',
   'conflict-checkout-failed': 'world',

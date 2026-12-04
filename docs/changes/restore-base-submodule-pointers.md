@@ -6,6 +6,8 @@ conflicts. Remediation publication reports the repair receipts in
 the new head.
 Required CI still evaluates that exact head. Declared forward changes retain
 the existing pointer CI validation.
+When gitlink repair fails, the closer records the existing
+`conflict-gitlink-repair-failed` stop as a world fact.
 
 Submodule pointer check failures leave the operator-label hold registry.
 Persisted mixed holds continue to track their active gates. The closer owns

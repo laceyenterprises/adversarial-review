@@ -477,6 +477,17 @@ test('a local commit the PR lacks is published before verify-head; revalidation 
 });
 
 function gitlinkPublicationFixture(t, { mode = 'repair', inspect = false } = {}) {
+  const receipt = { path: 'synthetic-module' };
+  const receiptLine = `printf '%s\\n' ${shellQuote(JSON.stringify(receipt))}`;
+  const helperBodies = {
+    repair: `git -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m 'Synthetic gitlink repair' || exit 92
+${receiptLine}`,
+    inspect: receiptLine,
+    empty: 'exit 0',
+    failure: 'exit 42',
+  };
+  assert.ok(Object.hasOwn(helperBodies, mode), `Unknown gitlink helper fixture mode: ${mode}`);
+
   const f = hammerFixture(t, { liveHead: inspect ? undefined : 'reviewed', repo: 'fixture/Agent-OS' });
   const remote = join(f.dir, 'remote.git');
   const git = (...args) => execFileSync('git', args, { cwd: f.checkout, env: f.env, encoding: 'utf8' }).trim();
@@ -493,15 +504,6 @@ function gitlinkPublicationFixture(t, { mode = 'repair', inspect = false } = {})
   const helper = join(helperDir, 'gitlink_repair.py');
   writeFileSync(helper, '');
   const python = join(f.bin, 'fixture-python');
-  const receipt = { path: 'synthetic-module' };
-  const receiptLine = `printf '%s\\n' ${shellQuote(JSON.stringify(receipt))}`;
-  const helperBody = {
-    repair: `git -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m 'Synthetic gitlink repair' || exit 92
-${receiptLine}`,
-    inspect: receiptLine,
-    empty: 'exit 0',
-    failure: 'exit 42',
-  }[mode];
   const helperFlag = inspect ? '--inspect' : `--expect-head ${f.shas.head}`;
   writeFileSync(python, `#!/bin/sh
 [ "$#" -eq ${inspect ? 4 : 5} ] && [ "$1" = -IB ] && [ "$2" = ${shellQuote(helper)} ] &&
@@ -509,15 +511,17 @@ ${receiptLine}`,
 shift 3
 [ "$*" = ${shellQuote(helperFlag)} ] || exit 91
 printf 'gitlink-helper %s\\n' "$*" >> "$FIXTURE_LOG"
-${helperBody}
+${helperBodies[mode]}
 `, { mode: 0o755 });
-  writeFileSync(join(f.run, 'hammer-publish.sh'), `
+  if (!inspect) {
+    writeFileSync(join(f.run, 'hammer-publish.sh'), `
 [ "$HAM_COMMIT_PUBLICATION_ONLY" = 1 ] || return 1
 HAM_PUSHED_HEAD=$(git rev-parse HEAD) || return 1
 git push -q --force-with-lease="refs/heads/feature:$FIXTURE_LIVE_HEAD" origin "$HAM_PUSHED_HEAD:refs/heads/feature" || return 1
 printf 'publish %s\\n' "$HAM_PUSHED_HEAD" >> "$FIXTURE_LOG"
 HAM_PHASE_OUTCOME=published
 `);
+  }
 
   const config = join(f.dir, 'config.yaml');
   writeFileSync(config, 'version: 1\n');
@@ -528,6 +532,11 @@ HAM_PHASE_OUTCOME=published
     remoteHead: () => git(`--git-dir=${remote}`, 'rev-parse', 'refs/heads/feature'),
     publicationEvents: () => f.events().filter(event => /^(gitlink-helper|conflict-pr-read|submodule-sync|publish |review-handoff|verify-head|merge-phase)/.test(event)) };
 }
+
+test('the gitlink fixture rejects an unknown helper mode during setup', t => {
+  assert.throws(() => gitlinkPublicationFixture(t, { mode: 'toString' }),
+    /Unknown gitlink helper fixture mode: toString/);
+});
 
 test('the closer repairs local gitlinks against the live base before publication and hands off the repaired head', async t => {
   const f = gitlinkPublicationFixture(t);
@@ -560,6 +569,22 @@ ham_pr() {
   assert.equal(f.remoteHead(), f.shas.head);
   assert.equal(existsSync(f.publicationReceipt), false);
   assert.deepEqual(f.publicationEvents(), ['gitlink-helper --inspect', `conflict-pr-read ${f.shas.head}`]);
+});
+
+test('the closer verifies and merges the live head when gitlink inspection reports no repairs', async t => {
+  const f = gitlinkPublicationFixture(t, { mode: 'empty', inspect: true });
+  const result = await f.close();
+  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+  assert.equal(result.closeResult.outcome, 'merged');
+  assert.equal(result.closeResult.postRemediationSha, f.shas.head);
+  assert.equal(existsSync(f.publicationReceipt), false);
+  assert.equal(existsSync(join(f.run, 'final-gate-rebases')), false);
+  assert.deepEqual(f.publicationEvents(), [
+    'gitlink-helper --inspect',
+    'verify-head validated=none',
+    'publish publication-only=0 held=1 total=1 doc=not applicable',
+    'merge-phase held=1 verdict={"eligible":true}',
+  ]);
 });
 
 test('the closer publishes the original local head without a gitlink receipt or sync when there are no repairs', async t => {

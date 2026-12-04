@@ -326,11 +326,11 @@ function createGeneratedReviewDelivery({
     }
   }
 
-  function holdPublicHygiene({ scanClass, line, rule, reviewBody }) {
+  function holdPublicHygiene({ scanClass, line, rule, reviewBody, recoveryReason }) {
     const stored = updateRecord(() => ({
       publicHygieneHold: {
         at: new Date(now()).toISOString(), sessionUuid, reviewDbAttemptNumber,
-        scanClass, line, rule, reviewBody, reviewBodySha256: sha256(reviewBody),
+        scanClass, line, rule, recoveryReason, reviewBody, reviewBodySha256: sha256(reviewBody),
       },
     }));
     return stored ? relative(rootDir, activeRecordPath) : null;

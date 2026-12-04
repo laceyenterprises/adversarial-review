@@ -36,6 +36,8 @@ import { recoverReviewerRunRecords } from '../src/adapters/reviewer-runtime/inde
 import { writeReviewerRunRecord } from '../src/adapters/reviewer-runtime/run-state.mjs';
 import { reapRunningPassTimeouts } from '../src/reviewer-pass-reaper.mjs';
 import { infraRecoverableFailureClass, unknownReviewerCommandFailureClass, reviewPopulationFailureClass } from '../src/reviewer-failure-classification.mjs';
+import { pickAdversarialGateStatus } from '../src/adversarial-gate-status.mjs';
+import { buildReviewerAttribution } from '../src/reviewer-attribution.mjs';
 
 const HEAD = 'b2c5172002a3f090d6e97f062ef35b4f5ddd7ecc';
 const OTHER_HEAD = '1a5e19f8aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -118,9 +120,10 @@ function preserveOriginal(rootDir, options) {
   return original;
 }
 
-for (const [scenario, { secondScanClean = false, missingPgid = false, currentHead = HEAD, overdue = false, postKillProbeFailure = false, diesOn = 'SIGTERM', staleSnapshot = false }] of [
+for (const [scenario, { secondScanClean = false, redeliver = false, missingPgid = false, currentHead = HEAD, overdue = false, postKillProbeFailure = false, diesOn = 'SIGTERM', staleSnapshot = false }] of [
   ['uses the rescanned rendering', { secondScanClean: true }],
   ['retains exact-head custody after a second refusal', {}],
+  ['redelivers the retained review after the full scanner is available', { redeliver: true }],
   ['settles a held claim without a recorded PGID', { missingPgid: true }],
   ['settles a held claim without a recorded PGID or a reported head', { missingPgid: true, currentHead: null }],
   ['preserves a recorded PGID claim when the head is unknown', { currentHead: null }],
@@ -152,7 +155,12 @@ for (const [scenario, { secondScanClean = false, missingPgid = false, currentHea
       `  - **Problem:** Input or state: an empty message; Wrong outcome: \`acceptEmpty()\` accepts it${citation}.`,
       '  - **Why it matters:** An empty message reaches the sender.',
       '  - **Recommended fix:** Reject empty input.',
-      '', '## Non-blocking issues', '- None.',
+      '', '## Non-blocking issues', '- **The parser name is ambiguous**',
+      '  - **File:** `message.js`',
+      '  - **Lines:** `2`',
+      '  - **Problem:** The helper name omits its parsing role.',
+      '  - **Why it matters:** Callers may mistake the helper for a validator.',
+      '  - **Recommended fix:** Name it `parseMessage`.',
       '', '## Suggested fixes', '- None.',
       '', '## Verdict', 'Request changes',
     ].join('\n');
@@ -167,16 +175,23 @@ for (const [scenario, { secondScanClean = false, missingPgid = false, currentHea
     assert.ok(chunks > 1);
     assert.equal(chunked.chunked, true);
     const { lines, log } = captureLog();
-    const generated = delivery(rootDir, { repo: fixtureRepo, botTokenEnv, reviewerModel: 'codex', diff: largeDiff }, { log });
-    assert.equal(generated.preserve({ rawReviewText: chunked.reviewText, dispatch: chunked }), true);
+    const producer = { repo: fixtureRepo, botTokenEnv, reviewerModel: 'codex', diff: largeDiff };
+    const attribution = buildReviewerAttribution({
+      reviewerModel: 'codex', reviewerAccountReceipt: { lease: { request_id: 'fixture-attempt' } },
+    });
+    const generated = delivery(rootDir, producer, { log });
+    assert.equal(generated.preserve({
+      rawReviewText: chunked.reviewText, dispatch: chunked, reviewerAttribution: attribution,
+    }), true);
     const guard = generated.armDeliveryDeadline();
-    const grounded = await groundBlockingFindingsAtHead(chunked.reviewText, {
+    const ground = text => groundBlockingFindingsAtHead(text, {
       repo: fixtureRepo, headSha: HEAD, requireEvidence: true, log,
       fetchFileAtRefImpl: async (_repo, path, head) => {
         assert.deepEqual([path, head], ['message.js', HEAD]);
         return 'acceptEmpty();\n';
       },
     });
+    const grounded = await ground(chunked.reviewText);
     assert.equal(grounded.grounding.demoted.length, 0);
     const reviewBody = buildReviewCommentBody({ reviewText: grounded.reviewText, publicHygiene: true });
     assert.match(reviewBody, /## Verdict\nRequest changes/);
@@ -185,16 +200,20 @@ for (const [scenario, { secondScanClean = false, missingPgid = false, currentHea
     const writes = [];
     const captures = [];
     const attestations = [];
-    const post = reviewerTest.postGitHubReviewWithCapture({
+    const postReview = (options = {}) => reviewerTest.postGitHubReviewWithCapture({
       rootDir, repo: fixtureRepo, prNumber: 1700, attemptNumber: 1, reviewerModel: 'codex',
-      botTokenEnv, reviewerHeadSha: HEAD, currentHeadSha: HEAD, passKind: 'first-pass', reviewBody, log,
+      botTokenEnv, reviewerHeadSha: HEAD, currentHeadSha: HEAD, passKind: 'first-pass',
+      reviewerAttribution: attribution, reviewBody, log,
       hygieneOptions: {
         getConfigImpl: () => [fixtureRepo],
         async execFileImpl(_cmd, args) {
           const text = readFileSync(args[5], 'utf8');
           scans.push(text);
-          if (scans.length === 2 && secondScanClean) return { stdout: '{"status":"clean"}' };
-          const needle = scans.length === 1 ? citation : '`acceptEmpty()`';
+          if (scans.length % 2 === 0) {
+            if (secondScanClean || (redeliver && scans.length === 4)) return { stdout: '{"status":"clean"}' };
+            if (redeliver) throw new Error('synthetic scanner unavailable');
+          }
+          const needle = scans.length % 2 === 1 ? citation : '`acceptEmpty()`';
           const line = text.split('\n').findIndex(value => value.includes(needle)) + 1;
           assert.ok(line > 0);
           throw Object.assign(new Error('synthetic scanner refusal'), {
@@ -207,14 +226,16 @@ for (const [scenario, { secondScanClean = false, missingPgid = false, currentHea
       onBeforeReviewWrite: guard.markWriteStarted,
       findCapturedReviewerBodyImpl: () => null,
       findPendingReviewerBodyCaptureImpl: () => null,
-      prepareReviewWrite: async () => assert.equal(scans.length, 2),
+      prepareReviewWrite: async () => assert.equal(scans.length, redeliver ? 4 : 2),
       execFileImpl: async (_cmd, _args, options) => {
         writes.push(JSON.parse(options.input));
         return { stdout: JSON.stringify({ id: 42, commit_id: HEAD }) };
       },
       captureReviewerBodyAfterPostImpl: async (_root, value) => captures.push(value),
       emitReviewedAttestationImpl: async value => attestations.push(value),
+      ...options,
     });
+    const post = postReview();
     if (secondScanClean) {
       assert.deepEqual(await post, { reviewBody: reviewBody.replace(citation, '') });
       assert.deepEqual(writes, [{ body: scans[1], event: 'REQUEST_CHANGES', commit_id: HEAD }]);
@@ -246,7 +267,10 @@ for (const [scenario, { secondScanClean = false, missingPgid = false, currentHea
       const [{ record }] = records(rootDir);
       assert.equal(record.headSha, HEAD);
       assert.equal(record.chunked, true);
+      assert.equal(record.deliveryState, 'pending-delivery');
       assert.equal(record.publicHygieneHold.reviewBody, scans[1]);
+      assert.equal(record.publicHygieneHold.recoveryReason,
+        redeliver ? 'clean-scan-unconfirmed' : 'safe-rendering-unproven');
       assert.equal(alerts[0][1].payload.headSha, HEAD);
       assert.ok(alerts[0][1].payload.record);
       assert.doesNotMatch(JSON.stringify({ alerts, lines }), /acceptEmpty|EXAMPLE-123/);
@@ -368,6 +392,19 @@ for (const [scenario, { secondScanClean = false, missingPgid = false, currentHea
       assert.equal(claim.reviewer_head_sha, HEAD);
       assert.equal(claim.reviewer_session_uuid, ORIGIN_SESSION);
       assert.equal(claim.infra_auto_recover_attempts, 0);
+      const heldGate = pickAdversarialGateStatus({ reviewRow: claim, headSha: HEAD });
+      assert.equal(heldGate.state, 'pending');
+      assert.equal(heldGate.reason, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS);
+      assert.doesNotMatch(heldGate.description, /acceptEmpty|EXAMPLE-123/);
+      const movedGate = { reviewRow: claim, headSha: OTHER_HEAD };
+      const headPair = { reviewedHead: HEAD, currentHead: OTHER_HEAD };
+      assert.equal(pickAdversarialGateStatus(movedGate).reason, 'stale-review-head');
+      assert.equal(pickAdversarialGateStatus({
+        ...movedGate, reviewCarryForward: headPair,
+      }).reason, 'stale-review-head');
+      assert.equal(pickAdversarialGateStatus({
+        ...movedGate, reviewCurrency: { ...headPair, current: true, proof: 'reviewed-rebase-replay' },
+      }).reason, 'stale-review-head');
       const expectedProbes = missingPgid ? [true, true] : [false, false];
       if (overdue) expectedProbes.push(true);
       if (postKillProbeFailure) expectedProbes.push(false);
@@ -381,6 +418,39 @@ for (const [scenario, { secondScanClean = false, missingPgid = false, currentHea
       assert.equal(pass.status, 'failed');
       assert.equal(JSON.parse(pass.metadata_json).failureClass, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS);
       assert.deepEqual([writes, captures, attestations], [[], [], []]);
+      if (redeliver) {
+        const originalChunks = chunks;
+        const retry = delivery(rootDir, { ...producer, sessionUuid: RETRY_SESSION, reviewDbAttemptNumber: 2 }, { log });
+        const retained = retry.readReusable();
+        assert.equal(retained.preservedRedelivery.originSessionUuid, ORIGIN_SESSION);
+        const groundedRetry = await ground(retained.reviewText);
+        const retryBody = buildReviewCommentBody({ reviewText: groundedRetry.reviewText, publicHygiene: true });
+        const retryGuard = retry.armDeliveryDeadline();
+        const retryPost = {
+          attemptNumber: 2, reviewBody: retryBody, onBeforeReviewWrite: retryGuard.markWriteStarted,
+          onPublicHygieneHold: retryGuard.holdPublicHygiene, reviewerAttribution: retained.reviewerAttribution,
+        };
+        await assert.rejects(postReview({ ...retryPost, currentHeadSha: OTHER_HEAD }), { failureClass: 'stale-review-head' });
+        assert.equal(scans.length, 2);
+        assert.deepEqual([writes, captures, attestations], [[], [], []]);
+        assert.deepEqual(await postReview(retryPost), { reviewBody: record.publicHygieneHold.reviewBody });
+        retryGuard.delivered();
+        assert.equal(chunks, originalChunks);
+        const sanitizedBody = reviewBody.replace(citation, '');
+        assert.deepEqual(scans, [reviewBody, sanitizedBody, reviewBody, sanitizedBody]);
+        assert.deepEqual(writes, [{ body: scans[3], event: 'REQUEST_CHANGES', commit_id: HEAD }]);
+        assert.equal(captures[0].reviewBody, scans[3]);
+        assert.deepEqual(captures[0].reviewerAttribution, attribution);
+        assert.equal(attestations[0].reviewBody, scans[3]);
+        assert.equal(attestations[0].headSha, HEAD);
+        assert.deepEqual(attestations[0].reviewerAttribution, attribution);
+        const [{ record: delivered }] = records(rootDir);
+        assert.equal(delivered.deliveryState, 'delivered');
+        assert.equal(delivered.deliveredSessionUuid, RETRY_SESSION);
+        assert.equal(delivered.rawReviewText, record.rawReviewText);
+        assert.deepEqual(delivered.publicHygieneHold, record.publicHygieneHold);
+        return;
+      }
     }
     assert.deepEqual(scans, [reviewBody, reviewBody.replace(citation, '')]);
   });

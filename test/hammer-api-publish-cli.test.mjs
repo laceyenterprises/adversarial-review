@@ -243,9 +243,23 @@ test('publication evidence preserves earlier entries when the per-run head cap i
     })) });
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, evidence, { mode: 0o600 });
-  const warning = t.mock.method(process.stderr, 'write', () => true);
-  assert.deepEqual(await recordFixtureRebase(f), { head: rebasedSha });
-  assert.deepEqual(warning.mock.calls.map(call => call.arguments), [['HAM publication evidence unavailable (head-limit)\n']]);
+  const result = await f.rebase(publishedSha);
+  assert.equal(result.data.updatePullRequestBranch.pullRequest.headRefOid, rebasedSha);
+  assert.equal(readFileSync(path, 'utf8'), evidence);
+
+  const warnings = [];
+  const writeStderr = process.stderr.write.bind(process.stderr);
+  const warning = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
+    if (!String(chunk).startsWith('HAM publication evidence unavailable')) return writeStderr(chunk, ...args);
+    warnings.push(String(chunk));
+    return true;
+  });
+  try {
+    assert.deepEqual(await recordFixtureRebase(f), { head: rebasedSha });
+    assert.deepEqual(warnings, ['HAM publication evidence unavailable (head-limit)\n']);
+  } finally {
+    warning.mock.restore();
+  }
   assert.equal(readFileSync(path, 'utf8'), evidence);
 });
 

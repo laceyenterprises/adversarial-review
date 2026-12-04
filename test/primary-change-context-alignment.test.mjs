@@ -110,3 +110,46 @@ test('a retained context-aligned fence cannot cover a separate restored deletion
   assert.equal(result.reason, 'primary-change-reverted');
   assert.deepEqual(result.missingEvidence.regions, [{ start: 16, end: 17 }]);
 });
+
+test('a context-aligned fence cannot share the replacement span with a separate primary edit', () => {
+  // The second copy could satisfy normalized move matching, but differs in bytes.
+  const alternate = `
+@@ -50,0 +55,6 @@
++        fence  = active if expected is None else expected
++        if expected is not None and (
++            "epoch" not in expected
++            or expected["epoch"] != active["epoch"]
++        ):
++            return`;
+  const evidence = contextAlignedFence(contextAlignedHead + alternate);
+  const [primary] = evidence.primaryFiles;
+  primary.patch = primary.patch.replace('         if owns_drain(\n',
+    '-        if owns_drain(\n+        if owns_active_drain(\n');
+  primary.additions++;
+  primary.deletions++;
+
+  const result = checkPrimaryChange(evidence, head);
+  assert.equal(result.reason, 'primary-change-reverted');
+  assert.deepEqual(result.missingEvidence.regions, [{ start: 14, end: 14 }]);
+});
+
+test('a context-aligned fence cannot reuse a prefix line reserved by a longer move', () => {
+  const moved = `+        record_attempt()
++        verify_owner()
++        record_owner()
++        verify_epoch()
++        record_epoch()
++        record_fence()
++        fence = active if expected is None else expected`;
+  const headWithMove = contextAlignedHead.replace('+10,12 @@', '+10,18 @@')
+    .replace('+        fence = active if expected is None else expected', moved);
+  const evidence = contextAlignedFence(headWithMove);
+  const [primary] = evidence.primaryFiles;
+  primary.patch += `\n@@ -30,0 +37,7 @@\n${moved}`;
+  primary.additions += 7;
+
+  const result = checkPrimaryChange(evidence, head);
+  assert.equal(result.reason, 'primary-change-reverted');
+  assert.equal(result.missingEvidence.path, 'src/drain.py');
+  assert.deepEqual(result.missingEvidence.regions, [{ start: 14, end: 14 }]);
+});

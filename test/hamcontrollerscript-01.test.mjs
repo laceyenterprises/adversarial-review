@@ -476,15 +476,15 @@ test('a local commit the PR lacks is published before verify-head; revalidation 
   assert.ok(firstVerify < yielded && yielded < validated && validated < secondVerify, events.join('\n'));
 });
 
-test('the closer repairs local gitlinks against the live base before publication and hands off the repaired head', async t => {
-  const f = hammerFixture(t, { liveHead: 'reviewed', repo: 'fixture/Agent-OS' });
+function gitlinkPublicationFixture(t, { mode = 'repair', inspect = false } = {}) {
+  const f = hammerFixture(t, { liveHead: inspect ? undefined : 'reviewed', repo: 'fixture/Agent-OS' });
   const remote = join(f.dir, 'remote.git');
   const git = (...args) => execFileSync('git', args, { cwd: f.checkout, env: f.env, encoding: 'utf8' }).trim();
   const base = git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
     'commit-tree', `${f.shas.reviewed}^{tree}`, '-p', f.shas.reviewed, '-m', 'Synthetic current base');
   git('init', '-q', '--bare', remote);
   git('remote', 'add', 'origin', remote);
-  git('push', '-q', 'origin', `${base}:refs/heads/trunk`, `${f.shas.reviewed}:refs/heads/feature`);
+  git('push', '-q', 'origin', `${base}:refs/heads/trunk`, `${f.env.FIXTURE_LIVE_HEAD}:refs/heads/feature`);
   appendFileSync(join(f.run, 'inputs.sh'), '\nham_bounded_git_sync() { git fetch --no-tags origin "$@"; }\n');
 
   const deploy = join(f.dir, 'deployment');
@@ -494,11 +494,22 @@ test('the closer repairs local gitlinks against the live base before publication
   writeFileSync(helper, '');
   const python = join(f.bin, 'fixture-python');
   const receipt = { path: 'synthetic-module' };
+  const receiptLine = `printf '%s\\n' ${shellQuote(JSON.stringify(receipt))}`;
+  const helperBody = {
+    repair: `git -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m 'Synthetic gitlink repair' || exit 92
+${receiptLine}`,
+    inspect: receiptLine,
+    empty: 'exit 0',
+    failure: 'exit 42',
+  }[mode];
+  const helperFlag = inspect ? '--inspect' : `--expect-head ${f.shas.head}`;
   writeFileSync(python, `#!/bin/sh
-[ "$#" -eq 5 ] && [ "$1" = -IB ] && [ "$2" = ${shellQuote(helper)} ] &&
-  [ "$3" = ${base} ] && [ "$4" = --expect-head ] && [ "$5" = ${f.shas.head} ] || exit 91
-git -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m 'Synthetic gitlink repair' || exit 92
-printf '%s\\n' ${shellQuote(JSON.stringify(receipt))}
+[ "$#" -eq ${inspect ? 4 : 5} ] && [ "$1" = -IB ] && [ "$2" = ${shellQuote(helper)} ] &&
+  [ "$3" = ${base} ] || exit 91
+shift 3
+[ "$*" = ${shellQuote(helperFlag)} ] || exit 91
+printf 'gitlink-helper %s\\n' "$*" >> "$FIXTURE_LOG"
+${helperBody}
 `, { mode: 0o755 });
   writeFileSync(join(f.run, 'hammer-publish.sh'), `
 [ "$HAM_COMMIT_PUBLICATION_ONLY" = 1 ] || return 1
@@ -508,16 +519,75 @@ printf 'publish %s\\n' "$HAM_PUSHED_HEAD" >> "$FIXTURE_LOG"
 HAM_PHASE_OUTCOME=published
 `);
 
-  const result = await f.close({ AGENT_OS_DEPLOY_CHECKOUT: deploy, HQ_PYTHON3: python, FIXTURE_BASE_BRANCH: 'trunk' });
-  const repaired = git('rev-parse', 'HEAD');
+  const config = join(f.dir, 'config.yaml');
+  writeFileSync(config, 'version: 1\n');
+  const close = () => f.close({ AGENT_OS_DEPLOY_CHECKOUT: deploy, AGENT_OS_CONFIG_PATH: config,
+    HQ_PYTHON3: python, FIXTURE_BASE_BRANCH: 'trunk' });
+  return { ...f, close, receipt, publicationReceipt: join(f.run, 'publication-gitlinks.jsonl'),
+    localHead: () => git('rev-parse', 'HEAD'),
+    remoteHead: () => git(`--git-dir=${remote}`, 'rev-parse', 'refs/heads/feature'),
+    publicationEvents: () => f.events().filter(event => /^(gitlink-helper|conflict-pr-read|submodule-sync|publish |review-handoff|verify-head|merge-phase)/.test(event)) };
+}
+
+test('the closer repairs local gitlinks against the live base before publication and hands off the repaired head', async t => {
+  const f = gitlinkPublicationFixture(t);
+  const result = await f.close();
+  const repaired = f.localHead();
   assert.notEqual(repaired, f.shas.head);
   assert.equal(result.status, 20, `${result.stderr}\n${result.stdout}`);
   assert.equal(result.closeResult.outcome, 'exact-head-review-required');
   assert.equal(result.closeResult.postRemediationSha, repaired);
-  assert.equal(git(`--git-dir=${remote}`, 'rev-parse', 'refs/heads/feature'), repaired);
-  assert.deepEqual(JSON.parse(readFileSync(join(f.run, 'publication-gitlinks.jsonl'), 'utf8')), receipt);
-  assert.deepEqual(f.events().filter(event => /^(submodule-sync|publish |review-handoff|verify-head|merge-phase)/.test(event)),
-    [`submodule-sync ${repaired}`, `publish ${repaired}`, `review-handoff ${repaired} --exact-head`]);
+  assert.equal(f.remoteHead(), repaired);
+  assert.deepEqual(JSON.parse(readFileSync(f.publicationReceipt, 'utf8')), f.receipt);
+  assert.deepEqual(f.publicationEvents(), [`gitlink-helper --expect-head ${f.shas.head}`,
+    `submodule-sync ${repaired}`, `publish ${repaired}`, `review-handoff ${repaired} --exact-head`]);
+});
+
+test('the closer inspects live gitlinks and hands their repair to the conflict script with the observed head', async t => {
+  const f = gitlinkPublicationFixture(t, { mode: 'inspect', inspect: true });
+  // Simulate the PR moving between inspection and conflict repair's fresh read.
+  appendFileSync(join(f.run, 'inputs.sh'), `
+ham_pr() {
+  [ "$*" = '--json state,isDraft,headRefOid,baseRefName,headRefName' ] || return 91
+  printf 'conflict-pr-read %s\\n' "$HAM_FINAL_CONFLICT_HEAD" >> "$FIXTURE_LOG"
+  printf '{"state":"OPEN","isDraft":false,"headRefOid":"%s","baseRefName":"trunk","headRefName":"feature"}\\n' ${f.shas.reviewed}
+}
+`);
+  const result = await f.close();
+  assert.equal(result.status, 20, `${result.stderr}\n${result.stdout}`);
+  assert.equal(result.closeResult.outcome, 'head-changed');
+  assert.equal(f.localHead(), f.shas.head);
+  assert.equal(f.remoteHead(), f.shas.head);
+  assert.equal(existsSync(f.publicationReceipt), false);
+  assert.deepEqual(f.publicationEvents(), ['gitlink-helper --inspect', `conflict-pr-read ${f.shas.head}`]);
+});
+
+test('the closer publishes the original local head without a gitlink receipt or sync when there are no repairs', async t => {
+  const f = gitlinkPublicationFixture(t, { mode: 'empty' });
+  const result = await f.close();
+  assert.equal(result.status, 20, `${result.stderr}\n${result.stdout}`);
+  assert.equal(result.closeResult.outcome, 'exact-head-review-required');
+  assert.equal(result.closeResult.postRemediationSha, f.shas.head);
+  assert.equal(f.remoteHead(), f.shas.head);
+  assert.equal(existsSync(f.publicationReceipt), false);
+  assert.deepEqual(f.publicationEvents(), [`gitlink-helper --expect-head ${f.shas.head}`,
+    `publish ${f.shas.head}`, `review-handoff ${f.shas.head} --exact-head`]);
+});
+
+test('the closer stops before publication when the gitlink helper fails', async t => {
+  for (const inspect of [false, true]) {
+    await t.test(inspect ? 'live-head inspection' : 'local-head repair', async t => {
+      const f = gitlinkPublicationFixture(t, { mode: 'failure', inspect });
+      const result = await f.close();
+      assert.equal(result.status, 1, `${result.stderr}\n${result.stdout}`);
+      assert.equal(result.closeResult.outcome, 'conflict-gitlink-repair-failed');
+      assert.equal(f.localHead(), f.shas.head);
+      assert.equal(f.remoteHead(), f.env.FIXTURE_LIVE_HEAD);
+      assert.equal(existsSync(f.publicationReceipt), false);
+      assert.deepEqual(f.publicationEvents(),
+        [inspect ? 'gitlink-helper --inspect' : `gitlink-helper --expect-head ${f.shas.head}`]);
+    });
+  }
 });
 
 test('outside-lease revalidation binds custody to the live or pushed head without a post-remediation SHA', async t => {

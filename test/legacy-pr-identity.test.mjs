@@ -475,11 +475,11 @@ test('native default reader uses the scoped identity read in the PR writer CLI',
   } } }));
   const ghPath = join(rootDir, 'gh');
   const identityPath = join(rootDir, 'identity.json');
-  const projection = '{number, state, merged_at, headSha: .head.sha, baseBranch: .base.ref, repository: .base.repo.full_name}';
-  // Only the fixture gh is on PATH. Its response represents this projection.
+  const projectionPath = join(rootDir, 'projection');
+  // Only the fixture gh is on PATH. Record the projection used to read its response.
   writeFileSync(ghPath, `#!/bin/sh
-if [ "$#" != 4 ] || [ "$1" != api ] || [ "$2" != 'repos/${repository}/pulls/${prNumber}' ] || [ "$3" != --jq ] ||
-  [ "$4" != '${projection}' ]; then exit 91; fi
+if [ "$#" != 4 ] || [ "$1" != api ] || [ "$2" != 'repos/${repository}/pulls/${prNumber}' ] || [ "$3" != --jq ]; then exit 91; fi
+printf '%s' "$4" > "$FIXTURE_PR_PROJECTION" || exit 91
 IFS= read -r identity < "$FIXTURE_PR_IDENTITY" || exit 92
 printf '%s\\n' "$identity"
 `, { mode: 0o700 });
@@ -494,12 +494,16 @@ printf '%s\\n' "$identity"
       AGENT_OS_ROOT: rootDir,
       GHO_RATE_LIMIT_SHARED_STATE_PATH: join(rootDir, 'rate-limit.json'),
       FIXTURE_PR_IDENTITY: identityPath,
+      FIXTURE_PR_PROJECTION: projectionPath,
     },
     timeout: 10000,
   });
 
   writeFileSync(identityPath, `${JSON.stringify(identity)}\n`);
   const response = await runCli();
+  assert.equal(readFileSync(projectionPath, 'utf8'),
+    '{number, state, merged_at, headSha: .head.sha, baseBranch: .base.ref, repository: .base.repo.full_name}',
+    'unexpected gh --jq projection for live PR identity');
   assert.equal(response.stdout.trim(), head);
 
   for (const patch of [{ headSha: null }, { repository: `${owner}/renamed` }]) {
@@ -517,7 +521,7 @@ printf '%s\\n' "$identity"
   await assert.rejects(runCli(), {
     code: 75,
     stdout: '',
-    stderr: /^legacy PR write unavailable; reconcile before retry:/m,
+    stderr: /^legacy PR write unavailable; reconcile before retry: spawn gh ENOENT$/m,
   });
 });
 

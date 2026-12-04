@@ -945,6 +945,7 @@ test('legacy closure owners adapt to owned workflows faithfully', () => {
     [{ owner: 'wait', reason: 'dispatch-status-waiting-approval' }, ['hammer', 'hammer', 'live-owner']],
     [{ owner: 'wait', reason: `handed-to-review:${HEAD}` }, ['review', 'reviewer', 'handed-to-review']],
     [{ owner: 'wait', reason: 'primary-change-pending' }, ['hammer', 'hammer', 'retry-no-merge']],
+    [{ owner: 'wait', reason: 'synthetic-new-wait' }, ['wait-for-CI', 'watcher', 'unmapped-legacy-wait']],
     [{ owner: 'page', reason: 'hammer-retry-cap' }, ['operator-hold', 'operator', 'retry-exhausted']],
     [{ owner: 'page', reason: 'primary-change-needs-operator' }, ['hammer', 'hammer', 'retry-no-merge']],
     [{ owner: 'page', reason: 'synthetic-new-reason' }, ['operator-hold', 'operator', 'synthetic-new-reason']],

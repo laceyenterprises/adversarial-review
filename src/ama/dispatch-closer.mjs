@@ -7024,12 +7024,13 @@ async function maybeDispatchAmaCloserAttempt({
               const rollup = cached ?? await fetchPullRequestRollupImpl(repo, prNumber, { execFileImpl });
               firstLiveRollup = null;
               const state = String(rollup?.state || '');
+              const candidateHead = rollup?.headSha || rollup?.headRefOid || '';
               const terminalReviewProof = cached ? initialTerminalReviewProof : await readTerminalReviewProof(rollup);
               return {
                 terminalReviewProof,
-                ciCost: await readCiCost(rollup?.headSha || rollup?.headRefOid || ''),
+                ciCost: cached && candidateHead === mergeHead ? initialCiCost : await readCiCost(candidateHead),
                 strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
-                candidateHead: rollup?.headSha || rollup?.headRefOid || '',
+                candidateHead,
                 requiredChecks: resolveRollupRequiredChecks(rollup) ?? [],
                 mergeable: rollup?.mergeable,
                 mergeStateStatus: rollup?.mergeStateStatus,

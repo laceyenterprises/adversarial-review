@@ -624,7 +624,7 @@ async function attemptDaemonCleanMergeInner({
     terminalReviewProof: gate.terminalReviewProof,
     docsFastPath: gate.docsFastPath,
     ciCost: gate.ciCost,
-    ...(docsFastPath ? {} : { reviewedHead: reviewState.headSha ?? validatedHead }),
+    ...(docsFastPath ? {} : { reviewedHead: reviewState.headSha }),
     strictNonBlockingRemediation: gate.strictNonBlockingRemediation,
     verdict,
     operatorApprovedEvidence,

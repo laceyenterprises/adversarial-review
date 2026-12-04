@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 import {
   headHasValidatedHamTerminalRemediation,
-  runDaemonCleanMergeAttempt as runDaemonCleanMergeAttemptReal,
+  runDaemonCleanMergeAttempt,
 } from '../src/daemon-clean-merge.mjs';
 import { DAEMON_MERGE_DISPOSITION } from '../src/ama/daemon-merge.mjs';
 // An existing validation audit cannot authorize a stale review. Current-head
@@ -448,11 +448,3 @@ test('the HAM re-merge declines when the audit marker resolves without a concret
     rmSync(rootDir, { recursive: true, force: true });
   }
 });
-
-// Inject history evidence so these wiring fixtures remain offline.
-function runDaemonCleanMergeAttempt(args) {
-  return runDaemonCleanMergeAttemptReal({
-
-    ...args,
-  });
-}

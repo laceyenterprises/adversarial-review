@@ -673,8 +673,9 @@ test('conflict repair distinguishes unavailable hygiene config from missing publ
   const f = conflictFixture(t);
   configurePublicConflictReplay(f, { repos: 'unreadable' });
   const unavailable = f.repair();
-  assert.equal(unavailable.status, 65, unavailable.stderr);
-  assert.match(unavailable.stderr, /public-identity-refused/);
+  assert.equal(unavailable.status, 75, unavailable.stderr);
+  assert.match(unavailable.stderr, /public-identity-unavailable/);
+  assert.doesNotMatch(unavailable.stderr, /public-identity-refused/);
   configurePublicConflictReplay(f, { repos: ['fixture/repo'] });
   const refused = f.repair();
   assert.equal(refused.status, 65, refused.stderr);

@@ -1901,16 +1901,16 @@ async function main() {
 
     if (primaryReversalReview?.unavailable && primaryReversalReview.headSha === reviewerHeadSha) {
       const reviewedHead = primaryReversalReview.reviewedHead;
-      const cwd = await resolveRepoCheckoutDir({ repo, rootDir: ROOT });
-      if (cwd && await materializeReviewerHead(cwd, reviewedHead)
-        && await materializeReviewerHead(cwd, reviewerHeadSha)) {
-        try {
+      try {
+        const cwd = reviewedHead && await resolveRepoCheckoutDir({ repo, rootDir: ROOT });
+        if (cwd && await materializeReviewerHead(cwd, reviewedHead)
+          && await materializeReviewerHead(cwd, reviewerHeadSha)) {
           const facts = await collectPrimaryReversalReview({ cwd, reviewedHead, headSha: reviewerHeadSha,
             baseRef: prContext.baseRefName });
           if (facts) primaryReversalReview = { ...facts, previousReview: primaryReversalReview.previousReview };
-        } catch (error) {
-          console.warn(`[reviewer] Author-line comparison unavailable for ${repo}#${prNumber}: ${error.code || 'git-diff-failed'}`);
         }
+      } catch (error) {
+        console.warn(`[reviewer] Author-line comparison unavailable for ${repo}#${prNumber}: ${error.code || 'git-diff-failed'}`);
       }
     }
 

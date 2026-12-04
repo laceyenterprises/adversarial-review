@@ -324,6 +324,35 @@ test('closure health and queue telemetry keep one launch sample per completed ro
 });
 
 
+test('same-tick history readers isolate in-flight deadlines and share completed immutable evidence', async () => {
+  const reads = new Map();
+  const exec = async ({ args }) => {
+    const path = args[1];
+    reads.set(path, (reads.get(path) || 0) + 1);
+    return { stdout: JSON.stringify(path.includes('/commits/') ? { sha: path.split('/').at(-1).split('?')[0], files: [], parents: [] } : { head: { sha: head } }) };
+  };
+  const options = { execGhWithRetryImpl: exec };
+  const commit = `repos/${repo}/commits/${head}`;
+  const moved = `repos/${repo}/commits/${otherHead}`;
+  const pr = `repos/${repo}/pulls/1`;
+  const reviews = `${pr}/reviews?per_page=100`;
+  await withClosureEvaluationReadCache(async () => {
+    const first = createHistoryReader(options), second = createHistoryReader(options);
+    await Promise.all([first(commit), second(commit)]);
+    await first(commit);
+    await second(commit);
+    await second(moved);
+    await first(pr); await second(pr);
+    await first(reviews); await second(reviews);
+    assert.equal(reads.get(`${commit}?per_page=100&page=1`), 2);
+    assert.equal(reads.get(pr), 2);
+    assert.equal(reads.get(reviews), 2);
+  });
+  await withClosureEvaluationReadCache(() => createHistoryReader(options)(commit));
+  assert.equal(reads.get(`${commit}?per_page=100&page=1`), 3);
+  assert.equal(reads.get(`${moved}?per_page=100&page=1`), 1);
+});
+
 test('a shorter history deadline cannot cancel a different reader of the same immutable commit', { timeout: 2000 }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const bothStarted = deferred(), reply = deferred();

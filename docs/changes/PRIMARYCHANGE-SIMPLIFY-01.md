@@ -17,6 +17,11 @@ The CI-cost predicate reads live cost evidence independently of source review.
 The hammer edit planner continues to validate authoritative review identity and
 plan shape. Existing GitHub permissions and source publication fences apply.
 
+An unavailable public identity lookup defers conflict repair. Explicit
+attribution refusals still stop it. Once a rebase publishes a new head, the
+review handoff owns the continuation. A transient handoff failure can retry
+without creating a terminal no-merge audit for the published SHA.
+
 ## Verification
 
 The focused offline fixtures cover the reviewed-head comparison across edits

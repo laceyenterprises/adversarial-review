@@ -143,6 +143,24 @@ test('HAMCLOSE-03 replay C: a clean handoff drains in one follow-up tick and mer
   assert.equal(store.merged, true);
 });
 
+for (const status of ['succeeded', 'failed', 'cancelled', 'completed', 'terminal']) {
+  test(`HAMCLOSE-03 terminal hammer ${status} releases the real clean drain without lease expiry`, async t => {
+    const rootDir = root(t), headSha = 'd'.repeat(40), identity = { rootDir, repo, prNumber: 8149, headSha };
+    const path = amaCloserDispatchFilePath(rootDir, identity);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ ...identity, state: 'dispatched', launchRequestId: 'terminal-hammer',
+      lastObservedStatus: status, lastObservedAt: '2026-10-12T09:54:36Z' }));
+    acquireAmaCloserLease(identity); updateAmaCloserLease({ ...identity, status: 'dispatched', lrqId: 'terminal-hammer' });
+    createFollowUpJob({ branch: 'fixture/remediation', rootDir, repo, prNumber: 8149, revisionRef: headSha, reviewerModel: 'gemini',
+      reviewBody: cleanBody, reviewPostedAt: '2026-10-12T09:54:36Z', changedFiles: ['src/a.mjs'] });
+    const drained = await consumeFollowUpJobsUntilCapacity({ rootDir, maxConcurrent: 8,
+      now: () => '2026-10-12T09:55:00Z', promptTemplate: 'fixture', log: quiet,
+      quotaHoldRevalidator: () => ({ available: true }), requestWatcherWakeImpl: () => ({ requested: true }),
+      execFileImpl: async () => { throw new Error('offline terminal drain'); }, spawnImpl: () => { throw new Error('clean drain spawn'); } });
+    assert.equal(drained.stopped, 1);
+  });
+}
+
 test('capped routing refuses posted passes without any usable reviewed head', t => {
   const db = openReviewStateDb(root(t)); ensureReviewStateSchema(db); t.after(() => db.close());
   db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,review_status)

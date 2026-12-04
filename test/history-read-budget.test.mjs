@@ -11,14 +11,12 @@ import { getEventListeners } from 'node:events';
 import { createHistoryReader } from '../src/ama/history-reader.mjs';
 import { execHistoryFile, historyChildExecutor } from '../src/ama/history-child.mjs';
 import { withHistoryReadBudget } from '../src/ama/history-read-policy.mjs';
-import { loadAwareTimeoutMs } from '../src/load-aware-timeout.mjs';
-import { currentGitHubBudgetScope, withGitHubBudgetScope } from '../src/rate-limit-throttle.mjs';
+import { currentGitHubBudgetScope } from '../src/rate-limit-throttle.mjs';
 
 const base = 'a'.repeat(40), head = 'c'.repeat(40);
 const prPath = 'repos/fixture/repo/pulls/42';
 const rootDir = mkdtempSync(join(tmpdir(), 'history-budget-suite-'));
 after(() => rmSync(rootDir, { recursive: true, force: true }));
-const args = { repo: 'fixture/repo', prNumber: 42, headSha: head, rootDir };
 const never = () => new Promise(() => {});
 const compare = { status: 'ahead', total_commits: 0, commits: [], merge_base_commit: { sha: base } };
 
@@ -32,19 +30,6 @@ function value(path) {
   if (path.includes('/git/blobs/')) return { encoding: 'base64', content: 'eAo=', size: 2 };
   assert.fail(`unexpected read ${path}`);
 }
-
-// Deadlines below run on mocked timers: a test arms the deadline, waits for
-// the condition it is about (a read in flight, a proof stage reached), then
-// advances the clock. Host speed cannot move an expiry before that condition.
-function signalled() {
-  let fire;
-  const reached = new Promise(resolve => { fire = resolve; });
-  return { reached, fire };
-}
-
-
-
-
 
 test('synchronous deadline exhaustion retains its code through the history error wrapper', async () => {
   let samples = 0, reads = 0;

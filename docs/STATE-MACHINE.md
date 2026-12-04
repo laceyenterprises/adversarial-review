@@ -3279,24 +3279,23 @@ Key control points:
   recent hammer rebase/validation exists, the PR is not `MERGEABLE`, or the
   newer base touches files changed by this PR. Only the hammer's documented
   no-strict up-to-date lane may merge a `BEHIND` head after those guards pass.
-### Independent review of hammer changes
+- **Independent review of hammer changes.**
+  A hammer push or rebase hands the published SHA to the existing exact-head
+  review queue. The previous verdict cannot authorize that head. The review
+  receives the removed or rewritten PR lines from a Git comparison with the
+  previous reviewed head, intersected with the lines introduced by that PR.
+  The reviewer compares intended behavior, the previous findings and the current
+  implementation. A reversal is blocking when it undoes intended PR or ticket
+  behavior or removes behavior that no finding asked to remove. Equivalent edits
+  and requested corrections are allowed. Incomplete comparison context is named
+  in the prompt so the reviewer can inspect the two commits.
 
-A hammer push or rebase hands the published SHA to the existing exact-head
-review queue. The previous verdict cannot authorize that head. The review
-receives the removed or rewritten PR lines from a Git comparison with the
-previous reviewed head, intersected with the lines introduced by that PR.
-The reviewer compares intended behavior, the previous findings and the current
-implementation. A reversal is blocking when it undoes intended PR or ticket
-behavior or removes behavior that no finding asked to remove. Equivalent edits
-and requested corrections are allowed. Incomplete comparison context is named
-in the prompt so the reviewer can inspect the two commits.
-
-Once the review settles, ordinary closure resumes with required CI at that SHA
-and the merge lease. A blocking exact-head review returns to normal findings
-remediation. Archived preservation refusals use the existing bounded closer
-retry. The old audit rows remain readable.
-
-  A blocking finding the hammer disputes with concrete exact-head evidence is
+  Once the review settles, ordinary closure resumes with required CI at that SHA
+  and the merge lease. A blocking exact-head review returns to normal findings
+  remediation. Archived preservation refusals use the existing bounded closer
+  retry. The old audit rows remain readable. A failed handoff after publication leaves the head available
+  for retry without a terminal no-merge audit.
+- **Finding withdrawals.** A blocking finding the hammer disputes with concrete exact-head evidence is
   withdrawn through `bin/dispute-finding.mjs` as `withdrawn-by-hammer` (HAMFINAL-01:
   "Hammers judgement is final"). No re-review is requested; the gate, closer and
   self-cert accept the withdrawal, and a review whose every blocking finding is
@@ -3340,7 +3339,7 @@ retry. The old audit rows remain readable.
   opening the existing database, the helper checks effective UID ownership of
   daemon state and the configured pager sink. Only the latest authoritative
   review shown applicable to the live head may be disputed.
-  OWNERPROOF-01 admits repair
+- **Repair ownership.** OWNERPROOF-01 admits repair
   after 15 minutes without proven ownership (`OWNERPROOF_IDLE_MINUTES` overrides
   the bound), with a PR-wide clock that survives head changes. Refused or thrown
   launches consume the same two per-head attempts as successful dispatches,

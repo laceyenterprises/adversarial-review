@@ -1165,6 +1165,3 @@ test('a succeeded launch that pushed nothing with a real recorded refusal stays 
   assert.equal(Object.values(readCloserNoDeliveryLedger(root, identity).heads[HEAD]?.classes || {})
     .flatMap(entry => entry.attempts).length, 1);
 });
-
-// (c): an unproven conflict replay is real only when the proof shows a
-// primary-line conflict; a proof that could not run is inconclusive.

@@ -9,7 +9,12 @@ import { hammerRetryCapFilePath, readHammerRetryCapLedger } from '../src/ama/ham
 const base = 'a'.repeat(40), author = 'b'.repeat(40), head = 'c'.repeat(40);
 const repo = 'fixture/repo';
 
-
+test('a history reader reports ENOBUFS with its output limit', async () => {
+  const reader = createHistoryReader({ execGhWithRetryImpl: async () => {
+    throw Object.assign(new Error('spawnSync gh ENOBUFS'), { code: 'ENOBUFS' });
+  } });
+  await assert.rejects(reader(`repos/${repo}/pulls/1`), /output limit 26214400 bytes exceeded.*ENOBUFS/);
+});
 
 test('tree evidence diffs file/submodule transitions and preserves standalone gitlinks', async () => {
   const gitlink = { path: 'entry', type: 'commit', mode: '160000', sha: author };

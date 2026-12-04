@@ -26,7 +26,11 @@ async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead
     throw new Error('Exact-head review handoff lost its closer lease');
   }
   const context = await collectPrimaryReversalReview({ cwd: process.cwd(), reviewedHead, headSha, baseRef: baseRefName })
-    .catch(() => ({ headSha, reviewedHead, unavailable: true }));
+    .catch(error => {
+      const diagnostic = String(error.code || error.name || 'git-diff-failed').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+      process.stderr.write(`Exact-head review comparison unavailable for ${reviewedHead} -> ${headSha} (${diagnostic})\n`);
+      return { headSha, reviewedHead, unavailable: true };
+    });
   if (lease.status === 'dispatched') {
     updateAmaCloserLease({ rootDir, ...identity, status: 'handed-to-review', expectedLease: lease });
   }
@@ -62,8 +66,9 @@ export async function handoffHammerReview({ rootDir, repo, prNumber, headSha }) 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [rootDir, repo, pr, headSha, mode, reviewedHead] = process.argv.slice(2);
-  if (!rootDir || !repo || !Number.isInteger(Number(pr)) || !/^[a-f0-9]{40}$/.test(headSha || '')) {
-    throw new Error('usage: hammer-review-handoff ROOT REPO PR HEAD');
+  if (!rootDir || !repo || !Number.isInteger(Number(pr)) || !/^[a-f0-9]{40}$/.test(headSha || '')
+    || (mode !== undefined && (mode !== '--exact-head' || !/^[a-f0-9]{40}$/.test(reviewedHead || '')))) {
+    throw new Error('usage: hammer-review-handoff ROOT REPO PR HEAD [--exact-head PREVIOUS_REVIEWED_HEAD]');
   }
   const handoff = mode === '--exact-head' ? handoffExactHead : handoffHammerReview;
   const result = await handoff({ rootDir, repo, prNumber: Number(pr), headSha, reviewedHead });

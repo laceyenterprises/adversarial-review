@@ -195,14 +195,19 @@ case "$1" in
       if [ -n "\${FIXTURE_GATE_REAL_DELAY_SECONDS:-}" ]; then /bin/sleep "$FIXTURE_GATE_REAL_DELAY_SECONDS"; fi
       exec "$REAL_NODE" "$FIXTURE_HELPER" gate;
     else exec "$REAL_NODE" "$@"; fi ;;
-  */hammer-progress.mjs|*/hammer-terminal-audit.mjs) echo '{}' ;;
-  */hammer-review-handoff.mjs) printf '%s\\n' "$5" > "$FIXTURE_DIR/review-handoff-head"; echo '{}' ;;
+  */hammer-progress.mjs) echo '{}' ;;
+  */hammer-terminal-audit.mjs) printf '%s\\n' "$*" >> "$FIXTURE_DIR/terminal-audit"; echo '{}' ;;
+  */hammer-review-handoff.mjs)
+    printf '%s\\n' "$5" > "$FIXTURE_DIR/review-handoff-head"
+    if [ "\${FIXTURE_HANDOFF_FAIL:-0}" = 1 ]; then exit 1; fi
+    echo '{}' ;;
   */hammer-ci-stop.mjs) exit 0 ;;
   */ama-check.mjs) exec "$REAL_NODE" "$FIXTURE_HELPER" predicate "$@" ;;
   */load-aware-timeout.mjs) if [ "$2" = 900 ]; then echo scale >> "$FIXTURE_DIR/wait-scales"; fi; echo "$2" ;;
   */hammer-pushed-attestation.mjs) exec "$REAL_NODE" "$FIXTURE_HELPER" pushed "$@" ;;
   */hammer-head-context.mjs) exec "$REAL_NODE" "$FIXTURE_HELPER" range "$@" ;;
-  */ama-audit.mjs|*/merge-action-receipt.mjs|*/watcher-wake.mjs|*/dismiss-withdrawn-reviews.mjs|*/stacked-base-check.mjs) echo '{}' ;;
+  */ama-audit.mjs) printf '%s\\n' "$*" >> "$FIXTURE_DIR/ama-audit"; echo '{}' ;;
+  */merge-action-receipt.mjs|*/watcher-wake.mjs|*/dismiss-withdrawn-reviews.mjs|*/stacked-base-check.mjs) echo '{}' ;;
   *) exec "$REAL_NODE" "$@" ;;
 esac
 `);
@@ -462,6 +467,19 @@ export function registerHammerSelfRebaseTests(shard) {
       }
     });
   }
+
+  test('a failed review handoff after a CI rebase defers without a terminal audit', t => {
+    const f = fixture(t, 'ci-touching');
+    const result = f.run({ FIXTURE_HANDOFF_FAIL: '1' });
+    const diagnostics = result.stdout + result.stderr;
+    assert.equal(result.status, 75, diagnostics);
+    assert.match(diagnostics, /merge=75 outcome=review-handoff-unconfirmed held=0/);
+    assert.equal(readFileSync(join(f.dir, 'review-handoff-head'), 'utf8').trim(), f.nextRebased);
+    assert.equal(existsSync(join(f.dir, 'terminal-audit')), false, diagnostics);
+    const auditPath = join(f.dir, 'ama-audit');
+    const audit = existsSync(auditPath) ? readFileSync(auditPath, 'utf8') : '';
+    assert.doesNotMatch(audit, /--outcome failed-without-merge/);
+  });
 
   for (const scenario of ['old-reply', 'ci-old-reply', 'snapshot-lag', 'old-reply-foreign', 'old-reply-never']) {
     test(`update-branch visibility converges without repeating the CAS: ${scenario}`, t => {

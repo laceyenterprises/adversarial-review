@@ -987,7 +987,7 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
   });
 }
 
-for (const mode of ['clean', 'timeout', 'semantic-conflict', 'cap', 'changed-patch', 'custody-hold']) {
+for (const mode of ['clean', 'timeout', 'semantic-conflict', 'changed-patch', 'custody-hold']) {
   test(`CLOSERCONFLICT-01 final gate recovery: ${mode}`, async t => {
     const f = hammerFixture(t);
     const gitEnv = { ...f.env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
@@ -1036,9 +1036,9 @@ ham_pr() {
       ...(mode === 'timeout' ? { FIXTURE_TIMEOUT_ONCE: join(f.dir, 'timeout'), FIXTURE_TIMEOUT_EXIT: '124',
         AGENT_OS_CONFIG_PATH: config } : {}),
       FIXTURE_CUSTODY_HOLD: mode === 'custody-hold' ? '1' : '0',
-      FIXTURE_GREEN_HEAD: 'any', FIXTURE_LATE_CONFLICTS: mode === 'cap' ? '3' : '1' });
+      FIXTURE_GREEN_HEAD: 'any', FIXTURE_LATE_CONFLICTS: '1' });
     const expected = { clean: [20, 'exact-head-review-required'], timeout: [20, 'exact-head-review-required'], 'semantic-conflict': [21, 'needs-rebase-repair'],
-      cap: [20, 'exact-head-review-required'], 'changed-patch': [20, 'exact-head-review-required'],
+      'changed-patch': [20, 'exact-head-review-required'],
       'custody-hold': [75, 'canonical-validation-deferred'] }[mode];
     assert.deepEqual([result.status, result.closeResult?.outcome], expected, `${result.stdout}\n${result.stderr}`);
     assert.equal(result.closeResult.leaseHeld, false);

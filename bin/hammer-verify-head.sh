@@ -859,8 +859,8 @@ ham_rebase_head() {
   fi
   HAM_PRODUCED_HEAD="$POST_REMEDIATION_SHA"
   if [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "<<REVIEWED_SHA>>" ]; then
-    ham_release_merge_lease || return 1
     HAM_PHASE_OUTCOME=review-handoff-unconfirmed
+    ham_release_merge_lease || return 75
     "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-review-handoff.mjs" \
       "<<ROOT_DIR>>" "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_HEAD" --exact-head "<<REVIEWED_SHA>>" \
       || return 75

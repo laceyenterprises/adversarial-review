@@ -254,19 +254,6 @@ missing finding coverage supplies no completed handoff. A newer delivered
 review, a live reviewer and explicit operator review requests keep precedence.
 The published head requires independent review before merge.
 
-## Independent review of published hammer heads
-
-A hammer edit or conflict rebase that moves the PR head transfers custody to an
-independent review of the new SHA. The reviewer receives a Git comparison of
-removed or rewritten lines from the previously reviewed PR, along with prior
-findings when available. A reversal blocks when it undoes intended PR or ticket
-behavior, or removes behavior without a finding asking for the removal. The
-reviewer assesses rewrites against the resulting behavior. Closure proceeds on
-the reviewed SHA once required CI is green and the merge lease is held.
-
-Archived primary-change and conflict-proof stops re-enter ordinary closer
-admission after the existing bounded backoff.
-
 After both PRs land, SRE lets the submodule float through main-catchup and
 restarts the registered watcher and follow-up services through the deployment
 procedure. On natural traffic, retain receipts showing (1) a newly final-round
@@ -280,6 +267,23 @@ acceptance requires merges rising and the closer failure share falling.
 No source fixture proves these production outcomes. No migration, new check,
 label or live action is part of the worker change. Operator steps are declared
 in `modules/worker-pool/post-merge-actions/LANEAUTO-01.yaml`.
+
+## Independent review of published hammer heads
+
+A hammer edit or conflict rebase that moves the PR head transfers custody to an
+independent review of the new SHA. The reviewer receives a Git comparison of
+removed or rewritten lines from the previously reviewed PR, along with prior
+findings when available. A reversal blocks when it undoes intended PR or ticket
+behavior, or removes behavior without a finding asking for the removal. The
+reviewer assesses rewrites against the resulting behavior. Closure proceeds on
+the reviewed SHA once required CI is green and the merge lease is held.
+
+Archived primary-change and conflict-proof stops re-enter ordinary closer
+admission after the existing bounded backoff. If a rebase publishes a new head
+and handoff is unconfirmed, the controller retries or defers the handoff
+without recording a terminal no-merge outcome. Conflict repair defers on
+unavailable public identity configuration and stops on an explicit attribution
+refusal.
 
 ## Terminal audit review currency (HAMLATEAUDIT-01)
 
@@ -5514,10 +5518,8 @@ a head nudge; offline fixtures do not establish that live receipt.
   `recoveryWait`, and pages once per head (`ama_closer.hammer_stop_hold`) naming
   the predicate the hammer recorded. When an input changes, the hold releases
   and the ordinary gates, lease and per-PR retry cap decide the one re-dispatch;
-  on a hammer-rebased closer head with a stale review it re-admits the hammer
-  (never on standing blocking findings, never while remediation is pending). A
-  stale review on a head whose tip is not a closer commit normally keeps its
-  exact-head re-review as owner. Archived preservation stops enter ordinary closer backoff.
+  a hammer-rebased closer head with a stale review goes to independent
+  exact-head review. Archived preservation stops enter ordinary closer backoff.
   TRANSIENTSTOP-01 gives unresolved, unpaged evidence stops a five-minute
   posted-review cadence instead of deeper lane backoff. The durable lane
   `lastRunAt` anchors it across skips and restarts; wake priority and the idle
@@ -6307,11 +6309,11 @@ sidecars and alert sink, and refuses with exit 78 on a mismatch. Its deferral
 count comes from the canonical normalized findings classifier; unknown findings
 stop before capture.
 Additive tests, docs and guards may proceed only when they change no author line
-and do not neutralize author behavior. `allow/additive-fix` trusts the hammer's
-plan classification; the final patch and merge gates still verify the actual
-change. Deferred findings are audited separately
-from remediated or withdrawn findings. This pre-check does not replace final
-ancestry, commit provenance, patch coverage or merge eligibility checks.
+and do not neutralize author behavior. `allow/additive-fix` uses the hammer's
+plan classification. The independent reviewer judges the published change, and
+ordinary merge eligibility still applies. Deferred findings are audited
+separately from remediated or withdrawn findings.
+
 **The hammer's dispute adjudication is final (HAMFINAL-01).** Operator decision,
 2026-10-10, after agent-os PR 7987:
 

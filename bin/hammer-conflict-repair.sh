@@ -27,7 +27,7 @@
 #
 # Exit codes: 0 rebased head ready to publish; 22 hand-written conflicts to
 # resolve, then --continue; 65 public attribution refusal; 75 deferred source
-# custody; 76 credential refresh failure; 78 unavailable identity configuration.
+# custody or unavailable identity configuration; 76 credential refresh failure.
 # Other nonzero exits stop with the printed reason.
 exec 0</dev/null
 
@@ -70,14 +70,15 @@ HAM_CONFLICT_PUBLISH="$HAM_RUN_DIR/conflict-repair-publish.env"
 ham_conflict_automatic=0
 ham_public_identity=$("$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-public-identity.mjs" "$HAM_REPO") \
   || {
-    [ "$?" -eq 65 ] && ham_conflict_stop 65 public-identity-refused
-    ham_conflict_stop 65 public-identity-refused
+    ham_public_identity_status=$?
+    [ "$ham_public_identity_status" -eq 65 ] && ham_conflict_stop 65 public-identity-refused
+    ham_conflict_stop 75 public-identity-unavailable
   }
 ham_public_rebase=()
 if [ "$ham_public_identity" != null ]; then
-  if ! GIT_COMMITTER_NAME=$(jq -er '.name' <<< "$ham_public_identity") \
-    || ! GIT_COMMITTER_EMAIL=$(jq -er '.email' <<< "$ham_public_identity"); then
-    ham_conflict_stop 65 public-identity-refused
+  if ! GIT_COMMITTER_NAME=$(jq -er '.name | strings | select(length > 0)' <<< "$ham_public_identity") \
+    || ! GIT_COMMITTER_EMAIL=$(jq -er '.email | strings | select(length > 0)' <<< "$ham_public_identity"); then
+    ham_conflict_stop 75 public-identity-unavailable
   fi
   export GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
   ham_public_rebase=(--reapply-cherry-picks --keep-empty --empty=keep)

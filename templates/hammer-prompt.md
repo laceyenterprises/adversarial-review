@@ -1082,12 +1082,13 @@ HAM_PHASE_OUTCOME=claim-build-failed
 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-claim-head.mjs" "$HAM_RUN_DIR/terminal-remediation.json" || exit 1
 ```
 
-The close command validates the live post-remediation head after publishing the audit. It exports the owned, run-scoped verdict file for the merge helper. Remove both owned files after merge:
+The close command validates the live post-remediation head after publishing the audit. It exports the owned, run-scoped verdict file for the merge helper. Remove the owned file after merge:
 
 ```bash
 export HAM_PROCEDURE_STEP=predicate
 HAM_PHASE_OUTCOME=predicate-build-failed
 HAM_VERDICT_FILE=$(mktemp "${TMPDIR:-/tmp}/ham-verdict.XXXXXX") || exit 1
+trap 'rm -f "$HAM_VERDICT_FILE"; ham_release_merge_lease' EXIT
 chmod 600 "$HAM_VERDICT_FILE"
 export HAM_VERDICT_FILE
 HAM_VERDICT_READY_FILE=""
@@ -1150,8 +1151,9 @@ At most one re-author per run, after that close command released its lease
    `ham_git push origin "HEAD:refs/heads/$branch" --force-with-lease="$branch:$old_head"`,
    where `old_head` is the exact saved SHA, never a refreshed tracking ref.
    A failed lease push stops the repair; never retry with a weaker lease.
-4. Hand the pushed SHA to independent review through `hammer-review-handoff.mjs`
-   using `--exact-head '<<REVIEWED_SHA>>'`. End the run after the handoff.
+4. Hand the pushed SHA to independent review through `hammer-review-handoff.mjs`.
+   Pass `$(git rev-parse HEAD)` as `HEAD` and `--exact-head '<<REVIEWED_SHA>>'`
+   to name the previous reviewed SHA for comparison. End the run after the handoff.
 <!-- /hammer-reference:E1 -->
 
 Do not merge unless all of these are true:

@@ -13,7 +13,7 @@ import {
   enqueueArgusSecurityReview,
   findArgusJob,
 } from '../src/argus-security-queue.mjs';
-import { runDaemonCleanMergeAttempt as runDaemonCleanMergeAttemptReal } from '../src/daemon-clean-merge.mjs';
+import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 import { attemptDaemonCleanMerge } from '../src/ama/daemon-merge.mjs';
 import { ARGUS_CI_WAIT_DEFERRAL_BUDGET, CI_WAIT_RETRY_MS } from '../src/argus-dependency-evidence.mjs';
 import { isArgusJobClaimable } from '../src/argus-security-drain.mjs';
@@ -368,14 +368,6 @@ test('daemon clean merge returns the live gate when pre-lease CI is pending', as
   assert.deepEqual(result.reasons, ['ci-not-green', 'labels-unavailable']);
   assert.deepEqual(result.liveGate.requiredChecks, [pendingCheck]);
 }));
-
-// Inject history evidence so these wiring fixtures remain offline.
-function runDaemonCleanMergeAttempt(args) {
-  return runDaemonCleanMergeAttemptReal({
-
-    ...args,
-  });
-}
 
 const GREEN_CHECKS = [{ __typename: 'CheckRun', name: 'fixture-suite', status: 'COMPLETED', conclusion: 'SUCCESS' }];
 const PENDING_CHECKS = [{ __typename: 'CheckRun', name: 'fixture-suite', status: 'IN_PROGRESS', conclusion: null }];

@@ -56,7 +56,7 @@ export function classifyQueueAdmission(entry, receipt, live, derivation = null) 
     // execution-stage inputs; they are retained below, never turned green.
     leaseHeld: true, labels, prState: 'OPEN', candidateHead,
     validatedHead: candidateHead,
-    verdict: receipt.kind === 'clean' ? 'settled-success' : 'ham_terminal_remediation_validated',
+    verdict: 'settled-success',
   });
   const reasons = eligibility.reasons.filter(reason => reason !== 'ci-not-green'
     && !(reason === 'pr-not-mergeable' && live.eligibility.mergeable === 'MERGEABLE'

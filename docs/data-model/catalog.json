@@ -237,7 +237,7 @@
         "src/reviewed-head-dispatch-gate.mjs"
       ],
       "owner": "watcher review dispatch",
-      "compatibility": "No schema change. Pending intents never expire for capacity; expires_at is a load-scaled one-time waiting-notice threshold. Remediation-watch receipts follow ordinary admission and settle atomically with automatic closure or same-head restoration. Cycle-cap settlement rechecks the routed row snapshot; newer priority requests retain pending intent. Priority requests coalesce worker receipts at the same head while retaining the original threshold. Positively unstarted launches return their session-scoped intent to pending. Superseded bot review dismissal grants no merge authority."
+      "compatibility": "Nullable context_json stores head-bound removed or rewritten PR lines for independent review. Legacy context values remain readable. Pending intents never expire for capacity; expires_at is a load-scaled one-time waiting-notice threshold. Remediation-watch receipts follow ordinary admission and settle atomically with automatic closure or same-head restoration. Cycle-cap settlement rechecks the routed row snapshot; newer priority requests retain pending intent. Priority requests coalesce worker receipts at the same head while retaining the original threshold. Positively unstarted launches return their session-scoped intent to pending. Superseded bot review dismissal grants no merge authority."
     },
     {
       "id": "repository-identities",
@@ -586,28 +586,18 @@
       "title": "Exact-head Derived Artifact Receipts",
       "path": "docs/data-model/derived-artifact-receipts.md",
       "store": "<runtime rootDir>/data/derived-artifact-receipts/",
-      "schemaSurface": "src/ama/derived-artifact-receipt.mjs",
-      "relatedSchemaSurfaces": [
-        "bin/derived-artifact-receipt.mjs",
-        "src/ama/derived-artifacts.mjs",
-        "src/ama/primary-change.mjs"
-      ],
-      "owner": "AMA canonical daemon data owner"
+      "schemaSurface": "docs/data-model/derived-artifact-receipts.md",
+      "relatedSchemaSurfaces": [],
+      "owner": "AMA canonical daemon data owner",
+      "runtimeStatus": "retired; retained records are historical"
     },
     {
       "id": "primary-change-history",
       "title": "Primary Change History",
       "path": "docs/data-model/primary-change-history.md",
       "store": "<runtime rootDir>/data/primary-change-history/",
-      "schemaSurface": "src/ama/primary-change-store.mjs",
-      "relatedSchemaSurfaces": [
-        "src/ama/primary-change.mjs",
-        "src/ama/migration-renumber.mjs",
-        "src/ama/history-reader.mjs",
-        "bin/primary-change-context.mjs",
-        "src/watcher.mjs",
-        "src/ama/lane-reversal.mjs"
-      ],
+      "schemaSurface": "docs/data-model/primary-change-history.md",
+      "relatedSchemaSurfaces": [],
       "owner": "AMA canonical daemon data owner",
       "identityVersion": "reversalproof-v9",
       "partialReadProgress": {
@@ -645,7 +635,8 @@
       ],
       "diagnosticCollection": "snapshot attribution is operator opt-in only, 20 commits and 15 seconds; shared reads retain commit-file attribution from rename proof reads, capped at 20 commits when no destination exists",
       "transientMigrationProof": "MIGRENUMBERDERIVED-01: migrationRenumberProofs are hash-verified after history reuse, never cached; body-verified candidates sharing a registry normalize together with unique pair markers and exactly one tuple each; MIGRENUMBERDERIVED-02 also verifies Alembic wrappers, paired revision modules and explicit module registries at every observed hammer snapshot against the protected author head; evaluator returns head/base/blob-bound mechanical-migration-renumber derivedChanges with an observed chain; MIGRENUMBERDERIVED-03 author-SQL proofs bind moduleOrigin, sqlPath/sqlDestination, primarySqlBlob/sqlBlob, moduleIdentity and snapshotMergeBase; rebased non-monotonic chains require head-bound transient migrationRenumberAncestry status=diverged and no slot below the author slot; diagnostics remain outside missingEvidence, its summary and stop identity; no candidates skips diagnostics and timer/load sampling",
-      "laneReversalProof": "LANEREVERSAL-01: transient laneOwner and laneIdentity bind final-fix-all PR/source-head custody and job trailer to exact-commit verified produced launch/class identity; shared review/finding/region proofs apply; lane history bypasses disk reuse and does not populate durable HAM reversal observations. Lane provenance refusal detail includes identity reason, transient flag and credential-free canonical-postgres/runtime routing mode, including original/rebased candidates; durable record shapes are unchanged."
+      "laneReversalProof": "LANEREVERSAL-01: transient laneOwner and laneIdentity bind final-fix-all PR/source-head custody and job trailer to exact-commit verified produced launch/class identity; shared review/finding/region proofs apply; lane history bypasses disk reuse and does not populate durable HAM reversal observations. Lane provenance refusal detail includes identity reason, transient flag and credential-free canonical-postgres/runtime routing mode, including original/rebased candidates; durable record shapes are unchanged.",
+      "runtimeStatus": "retired; retained records are historical"
     },
     {
       "id": "claude-corporate-quota-cooldown",
@@ -1662,7 +1653,6 @@
       "store": "data/daemon-merge-parks/",
       "schemaSurface": "src/daemon-merge-park-log.mjs",
       "relatedSchemaSurfaces": [
-        "src/ama/primary-change.mjs",
         "src/ama-closure-orchestration.mjs"
       ],
       "owner": "AMA daemon clean-merge diagnostics"
@@ -1903,7 +1893,6 @@
         "src/ama/closer-terminal-cancel.mjs",
         "src/follow-up-stuck-claim-sweep.mjs",
         "src/ama/dead-hammer-rearm.mjs",
-        "src/ama/primary-change.mjs",
         "bin/reconcile-ama-closer-dispatches.mjs",
         "bin/settle-legacy-closer-intent.mjs",
         "src/ama/prelaunch-refusal-retry.mjs"
@@ -1990,7 +1979,6 @@
         "src/ama/audit.mjs",
         "src/checks-summary.mjs",
         "src/posted-review-row.mjs",
-        "src/ama/primary-change.mjs",
         "src/operator-hold-release.mjs",
         "src/ama/operator-hold-refund.mjs"
       ],
@@ -2464,12 +2452,11 @@
       "title": "HAM Primary Change Refusals",
       "path": "docs/data-model/ham-primary-change-refusals.md",
       "store": "data/ham-primary-change-refusals.db",
-      "schemaSurface": "src/ama/primary-change-refusal.mjs",
-      "relatedSchemaSurfaces": [
-        "src/ama/dispatch-closer.mjs"
-      ],
+      "schemaSurface": "docs/data-model/ham-primary-change-refusals.md",
+      "relatedSchemaSurfaces": [],
       "owner": "AMA legacy primary-change refusal diagnostics",
-      "status": "legacy-no-runtime-writer"
+      "status": "legacy-no-runtime-writer",
+      "runtimeStatus": "retired; retained records are historical"
     },
     {
       "id": "ham-finding-disputes",

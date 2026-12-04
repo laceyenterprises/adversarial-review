@@ -192,7 +192,7 @@ echo "STATUS=$status HELD=$HAM_MERGE_LEASE_HELD PUBLISHED=\${HAM_PUBLISHED_AUDIT
       range: { verified: true, reviewedHead: reviewed, currentHead: head, baseSha: reviewed, commits: [head] } } });
     assert.equal(verdict.trace.hamTerminalRemediation.checks.docCurrency, expectedStatus !== null, JSON.stringify(verdict));
     // Missing doc evidence is advisory under the existing HAM contract.
-    assert.ok(verdict.reasons.includes('stale-review-head'), JSON.stringify(verdict));
+    assert.deepEqual(verdict.reasons, ['stale-review-head'], JSON.stringify(verdict));
   }
   const body = readFileSync(bodyPath, 'utf8');
   assertDocPredicate(body, ['bin/gate.sh']);

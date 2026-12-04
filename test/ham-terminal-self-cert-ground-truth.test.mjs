@@ -231,6 +231,27 @@ test('HSC-01: the hammer audit comment author is recognised in its GraphQL (bare
 });
 
 
+test('HSC-01: validated hammer provenance still requires independent exact-head review', () => {
+  const { ham, verdict } = evaluate({
+    verifiedCommit: liveVerifiedCommit(),
+    verifiedAuditComment: liveAuditComment(),
+    reviewState: liveReviewState(),
+    exactHeadValidation: true,
+  });
+  assert.equal(ham.ok, true, `expected self-certification; checks=${JSON.stringify(ham.checks)}`);
+  assert.equal(ham.safetyCoreOk, true);
+  assert.deepEqual(ham.advisoryShortfall, [], 'no advisory bookkeeping should be missing');
+  assert.equal(ham.nonBlockingCoverage.ok, true, 'every standing non-blocking finding is covered by identity');
+  assert.ok(
+    ham.waived.includes('blocking-findings-present'),
+    `expected the blocking gate to be waived by validated remediation; waived=${JSON.stringify(ham.waived)}`,
+  );
+  assert.ok(
+    verdict.reasons.includes('stale-review-head'),
+    `stale-review-head must stand; reasons=${JSON.stringify(verdict.reasons)}`,
+  );
+});
+
 // --- Safety invariants: none of the above may certify an unremediated head. ---
 
 test('HSC-01 safety: an external push over the hammer head never self-certifies', () => {

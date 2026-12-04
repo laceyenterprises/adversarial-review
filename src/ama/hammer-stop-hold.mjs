@@ -91,12 +91,18 @@ const RETIRED_PRESERVATION_STOPS = new Set(['primary-change-reverted', 'primary-
   'conflict-primary-failed', 'conflict-primary-timeout', 'reversal-not-authorized']);
 
 export function isRepairableNoMerge(stop) {
+  if (!stop || isInfrastructureStop(stop)) return false;
   const reasons = classifiedStopReasons(stop);
-  if (!stop?.refusal && reasons.length && reasons.every(reason => RETIRED_PRESERVATION_STOPS.has(reason))) return true;
-  return !stop?.refusal && AUTO_REDRIVE_REASONS.has(stop?.predicate)
-    && (stop.reasons || []).every(reason => AUTO_REDRIVE_REASONS.has(reason))
-    && (!CI_REDRIVE_REASONS.has(stop.predicate) || stop.failedChecks?.length > 0)
-    && !isInfrastructureStop(stop);
+  if (!reasons.some(reason => RETIRED_PRESERVATION_STOPS.has(reason))) {
+    return !stop.refusal && AUTO_REDRIVE_REASONS.has(stop.predicate)
+      && (stop.reasons || []).every(reason => AUTO_REDRIVE_REASONS.has(reason))
+      && (!CI_REDRIVE_REASONS.has(stop.predicate) || stop.failedChecks?.length > 0);
+  }
+  const activeReasons = [...reasons, ...(stop.refusal?.reasons || [])]
+    .filter(reason => !RETIRED_PRESERVATION_STOPS.has(reason));
+  return !operatorLabelInputs(stop).length && !stop.refusal?.awaitedInputs?.length
+    && activeReasons.every(reason => AUTO_REDRIVE_REASONS.has(reason)
+      && (!CI_REDRIVE_REASONS.has(reason) || stop.failedChecks?.length > 0));
 }
 
 const MAIN_WAIT_PROBE_INTERVAL_MS = 5 * 60_000;
@@ -187,7 +193,9 @@ function deterministicRefusal(attempt, { repo, prNumber, headSha }) {
   if (!awaitedInputs.length && (!reasons.length || !reasons.every(reason => DETERMINISTIC_STOP_REASONS.has(reason)))) return null;
   const missingEvidence = stable(attempt.missingEvidence || null);
   const key = createHash('sha256').update(JSON.stringify({ repo, prNumber: Number(prNumber), headSha, reasons, missingEvidence, ...(awaitedInputs.length ? { awaitedInputs } : {}) })).digest('hex');
-  const next = attempt.next || null;
+  const next = attempt.next || (awaitedInputs.length
+    ? `Apply the awaited approval label(s): ${awaitedInputs.map(input => input.label).join(', ')}.`
+    : `Supply the missing evidence for ${reasons[0]}.`);
   return { key, reasons, missingEvidence, next, ...(awaitedInputs.length ? { awaitedInputs } : {}),
     repairable: Boolean(String(attempt.next || '').trim()) };
 }

@@ -77,6 +77,18 @@ ham_close_phase() {
 ham_close_read() {
   "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-helper-step.mjs" read:report "$1" 90 540 "$HAM_NODE_BIN" "${@:2}"
 }
+# Every new head published by this closer goes through independent review.
+ham_close_review_head() {
+  HAM_CLOSE_STAGE=review-handoff
+  export POST_REMEDIATION_SHA="$1"
+  if [ "${HAM_MERGE_LEASE_HELD:-0}" -eq 1 ]; then
+    ham_release_merge_lease || ham_close_finish 75 review-handoff-unconfirmed
+  fi
+  "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-review-handoff.mjs" \
+    "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$1" --exact-head "$HAM_REVIEWED_SHA" \
+    || ham_close_finish 75 review-handoff-unconfirmed
+  ham_close_finish 20 exact-head-review-required
+}
 ham_close_phase_or_stop() {
   local status=0
   ham_close_phase "$@" || status=$?
@@ -319,15 +331,6 @@ if [[ "$ham_close_rebase_state" = ci || "$ham_close_rebase_state" = redrive ]]; 
   fi
 fi
 
-# Every new head published by this closer goes through independent review.
-ham_close_review_head() {
-  HAM_CLOSE_STAGE=review-handoff
-  export POST_REMEDIATION_SHA="$1"
-  "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-review-handoff.mjs" \
-    "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$1" --exact-head "$HAM_REVIEWED_SHA" \
-    || ham_close_finish 75 review-handoff-unconfirmed
-  ham_close_finish 20 exact-head-review-required
-}
 if [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "$HAM_REVIEWED_SHA" ]; then
   ham_close_review_head "$HAM_PUSHED_HEAD"
 fi

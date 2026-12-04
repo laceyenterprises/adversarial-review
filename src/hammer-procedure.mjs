@@ -89,6 +89,9 @@ ham_phase_read_retryable() {
   esac
 }
 ham_record_phase_failure() {
+  # A published head belongs to the review handoff. Its helper or close
+  # controller records the continuation, including a retryable handoff failure.
+  if [ -n "\${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "<<REVIEWED_SHA>>" ]; then return 0; fi
   if ham_phase_read_retryable; then
     HAM_MERGE_LEASE_RETRYABLE_ABORT=1
     HAM_MERGE_LEASE_RETRYABLE_ABORT_REASON="$HAM_PHASE_OUTCOME"

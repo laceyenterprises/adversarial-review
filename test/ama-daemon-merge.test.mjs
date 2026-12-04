@@ -44,6 +44,7 @@ function greenGate(overrides = {}) {
 
 function cleanReview(overrides = {}) {
   return {
+    headSha: HEAD,
     blockingFindingCount: 0,
     blockingFindingState: 'known',
     nonBlockingFindingCount: 0,
@@ -494,6 +495,16 @@ test('current-head operator approval merges an older request-changes verdict wit
   }));
   assert.equal(staleResult.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
   assert.equal(stale.calls.merge, 0);
+});
+
+test('a missing reviewed head cannot inherit the validated head', async () => {
+  const h = makeHarness();
+  const result = await attemptDaemonCleanMerge(baseArgs(h, {
+    reviewState: cleanReview({ headSha: null }),
+  }));
+  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
+  assert.equal(h.calls.acquire, 0);
+  assert.equal(h.calls.merge, 0);
 });
 
 test('operator approval removed inside the lease holds the override without a merge', async () => {

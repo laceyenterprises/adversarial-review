@@ -75,6 +75,16 @@ test('clean exact-head review permits merge without a trailer and a stale or blo
   assert.ok(evaluateMergeEligibility({ ...final, requiredChecks: [] }).reasons.includes('ci-not-green'));
 });
 
+test('legacy preservation metadata preserves active redrive evidence requirements', () => {
+  const reasons = ['primary-change-reverted', 'ci-not-green'];
+  const stop = { predicate: reasons[0], reasons, refusal: { reasons: [reasons[0]] } };
+  assert.equal(isRepairableNoMerge(stop), false);
+  const failedChecks = [{ name: 'unit', state: 'FAILURE' }];
+  assert.equal(isRepairableNoMerge({ ...stop, failedChecks }), true);
+  assert.equal(isRepairableNoMerge({ ...stop, failedChecks,
+    refusal: { reasons: ['blocking-findings-present'] } }), false);
+});
+
 test('archived preservation refusals redrive the closer after the existing backoff', async t => {
   const { cwd: rootDir, reviewedHead: headSha } = repository(t);
   for (const [index, reason] of ['primary-change-reverted', 'primary-change-unknown'].entries()) {

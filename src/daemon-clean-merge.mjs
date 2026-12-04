@@ -540,7 +540,7 @@ async function runDaemonCleanMergeAttemptInner({
   if (snapshotOperatorOverride && !liveOperatorOverride && !ordinaryReviewAllowed) {
     return NOT_TAKEN('operator-approval-no-longer-current');
   }
-  const reviewedHead = reviewState.headSha ?? gateSnapshot?.reviewedHeadSha;
+  const reviewedHead = reviewState?.headSha ?? gateSnapshot?.reviewedHeadSha;
   if (!docsFastPath && (validatedHead !== liveHead || reviewedHead !== liveHead)) {
     return NOT_TAKEN('stale-review-head', { reasons: ['stale-review-head'], exactHeadReview: true });
   }
@@ -714,10 +714,9 @@ async function runDaemonCleanMergeAttemptInner({
         || (recoveringCancelled && summary.failedChecks.every(check => check.state === 'CANCELLED')));
   };
   ciMergePathPending = mergePathPendingFor(liveRollup);
-  // A clean verdict still needs approval when it is scoped to an older head.
-  // Record that authority so the in-lease read must see the approval again.
+  // The in-lease read must confirm any approval used by this attempt.
   const operatorOverrideUsed = liveOperatorOverride &&
-    (!ordinaryReviewAllowed || !workerIdentity.ok || validatedHead !== liveHead);
+    (!ordinaryReviewAllowed || !workerIdentity.ok);
   const overrideApproval = operatorOverrideUsed ? {
     label: OPERATOR_APPROVED_LABEL,
     actor: operatorApprovedEvidence.actor,

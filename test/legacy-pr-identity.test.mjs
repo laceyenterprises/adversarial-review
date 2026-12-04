@@ -465,31 +465,52 @@ test('evidence expiry aborts the transport and discards a late identity response
 test('native default reader uses the scoped identity read in the PR writer CLI', async t => {
   const rootDir = fixtureRoot(t);
   const bin = fileURLToPath(new URL('../bin/legacy-pr-write.mjs', import.meta.url));
-  const request = `repos/${repository}/pulls/${prNumber}`;
-  // The isolated PATH contains only a fixture gh. Any extra read or wrong
-  // target fails the run, including the former candidate snapshot command.
-  writeFileSync(join(rootDir, 'gh'), `#!/bin/sh
-if [ "$1" != api ] || [ "$2" != '${request}' ] || [ "$3" != --jq ]; then exit 91; fi
-printf '%s\\n' '${JSON.stringify(identity)}'
+  const configPath = join(rootDir, 'agent-os.yaml');
+  const denylistPath = join(rootDir, 'denylist');
+  writeFileSync(denylistPath, 'literal:invented-fixture\n');
+  writeFileSync(configPath, JSON.stringify({ version: 1, worker_pool: { public_hygiene: {
+    repos: [repository],
+    identities: { codex: { name: 'Fixture Bot', email: 'fixture@example.invalid' } },
+    denylist_path: denylistPath,
+  } } }));
+  const ghPath = join(rootDir, 'gh');
+  const identityPath = join(rootDir, 'identity.json');
+  // Only the fixture gh is on PATH. It accepts the scoped identity read.
+  writeFileSync(ghPath, `#!/bin/sh
+if [ "$#" != 4 ] || [ "$1" != api ] || [ "$2" != 'repos/${repository}/pulls/${prNumber}' ] || [ "$3" != --jq ]; then exit 91; fi
+IFS= read -r identity < "$FIXTURE_PR_IDENTITY" || exit 92
+printf '%s\\n' "$identity"
 `, { mode: 0o700 });
   const args = ['--preserve-symlinks', '--preserve-symlinks-main', bin,
     '--root', rootDir, '--repo', repository, '--pr', String(prNumber), '--head', head,
     '--', process.execPath, '-e', 'console.log(process.argv[1])', head];
-  const response = await promisify(execFile)(process.execPath, args, {
-    env: { ...env, PATH: rootDir }, timeout: 10000,
+  const runCli = () => promisify(execFile)(process.execPath, args, {
+    env: {
+      ...env,
+      PATH: rootDir,
+      AGENT_OS_CONFIG_PATH: configPath,
+      AGENT_OS_ROOT: rootDir,
+      GHO_RATE_LIMIT_SHARED_STATE_PATH: join(rootDir, 'rate-limit.json'),
+      FIXTURE_PR_IDENTITY: identityPath,
+    },
+    timeout: 10000,
   });
+
+  writeFileSync(identityPath, `${JSON.stringify(identity)}\n`);
+  const response = await runCli();
   assert.equal(response.stdout.trim(), head);
-  writeFileSync(join(rootDir, 'gh'), `#!/bin/sh
-printf '%s\\n' '${JSON.stringify({ ...identity, repository: `${owner}/renamed` })}'
-`, { mode: 0o700 });
-  await assert.rejects(promisify(execFile)(process.execPath, args, {
-    env: { ...env, PATH: rootDir }, timeout: 10000,
-  }), error => {
-    assert.equal(error.code, 75);
-    assert.equal(error.stdout, '');
-    assert.match(error.stderr, /legacy PR write deferred: malformed-or-mismatched-identity/);
-    return true;
-  });
+
+  for (const patch of [{ headSha: null }, { repository: `${owner}/renamed` }]) {
+    writeFileSync(identityPath, `${JSON.stringify({ ...identity, ...patch })}\n`);
+    await assert.rejects(runCli(), {
+      code: 75,
+      stdout: '',
+      stderr: /legacy PR write deferred: malformed-or-mismatched-identity/,
+    });
+  }
+
+  rmSync(ghPath);
+  await assert.rejects(runCli(), { code: 75, stdout: '', stderr: /spawn gh ENOENT/ });
 });
 
 test('two live identity reads still use the native lane issuance lock', async t => {

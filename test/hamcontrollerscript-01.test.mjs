@@ -305,6 +305,10 @@ if [ "\${HAM_COMMIT_PUBLICATION_ONLY:-0}" = 1 ] && [ -n "\${FIXTURE_REBASE_REMOT
   git push -q --force-with-lease="refs/heads/feature:$FIXTURE_LIVE_HEAD" "$FIXTURE_REBASE_REMOTE" \
     "$HAM_CLOSE_REBASE_HEAD:refs/heads/feature" || return 1
   HAM_PUSHED_HEAD="$HAM_CLOSE_REBASE_HEAD"
+  if [ "\${FIXTURE_SCOPE_DISCLOSURE_FAIL:-0}" = 1 ]; then
+    HAM_PHASE_OUTCOME=pushed-attestation-unavailable
+    return 1
+  fi
 fi
 if [ "\${HAM_COMMIT_PUBLICATION_ONLY:-0}" != 1 ]; then export HAM_AUDIT_COMMENT_BODY="HAM-Validated-Head: $POST_REMEDIATION_SHA" HAM_PUBLISHED_AUDIT_HEAD="$POST_REMEDIATION_SHA"; fi
 HAM_PHASE_OUTCOME=published
@@ -1096,6 +1100,20 @@ test('post-publication completion retries a transient failure without pushing ag
   assert.equal(f.remoteHead(), f.head);
   assert.equal(f.events().filter(event => event === 'complete-publication').length, 2);
   assert.equal(f.events().filter(event => event.startsWith('publish publication-only=1')).length, 1);
+});
+
+test('a scope disclosure failure after publication still settles custody and hands off review', async t => {
+  const f = conflictRebaseFixture(t);
+  const result = await f.close({ FIXTURE_TIMEOUT_ONCE: f.timeout,
+    FIXTURE_SCOPE_DISCLOSURE_FAIL: '1', FIXTURE_GREEN_HEAD: f.head });
+  assert.equal(result.status, 20, result.stderr);
+  assert.equal(result.closeResult.outcome, 'exact-head-review-required');
+  assert.equal(f.remoteHead(), f.head);
+  assert.match(result.stdout, /status=1 outcome=pushed-attestation-unavailable/);
+  const events = f.events();
+  const completion = events.indexOf('complete-publication');
+  assert.ok(completion >= 0 && completion < events.indexOf(`review-handoff ${f.head} --exact-head`));
+  assert.ok(!events.some(event => event.startsWith('terminal-audit ')));
 });
 
 test('post-publication custody failure defers with status 75 after three attempts', async t => {

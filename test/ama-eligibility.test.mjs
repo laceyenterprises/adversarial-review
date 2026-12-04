@@ -210,10 +210,6 @@ test('canonical rebase coverage retains the exact-head review requirement', () =
     },
   });
   assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
-  assert.equal(
-    result.trace.headMatch.rebaseReviewCoverage.marker,
-    'content_equivalent_rebased_head',
-  );
 });
 
 // Closer-authorship evidence cannot replace a review of the live head.
@@ -258,10 +254,6 @@ test('not eligible: empty patch-id rebase coverage keeps stale-review-head', () 
   });
   assert.equal(result.eligible, false);
   assert.ok(result.reasons.includes('stale-review-head'));
-  assert.equal(
-    result.trace.headMatch.rebaseReviewCoverage.checks.contentEquivalenceNonEmpty,
-    false,
-  );
 });
 
 test('not eligible: rebase coverage ignores legacy enabled and marker aliases', () => {
@@ -289,8 +281,6 @@ test('not eligible: rebase coverage ignores legacy enabled and marker aliases', 
   });
   assert.equal(result.eligible, false);
   assert.ok(result.reasons.includes('stale-review-head'));
-  assert.equal(result.trace.headMatch.rebaseReviewCoverage.checks.active, false);
-  assert.equal(result.trace.headMatch.rebaseReviewCoverage.checks.marker, false);
 });
 
 test('watcher-recorded trailer-only head delta retains the exact-head review requirement', () => {
@@ -321,8 +311,6 @@ test('watcher-recorded trailer-only head delta retains the exact-head review req
     },
   });
   assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
-  assert.equal(result.trace.headMatch.nonReviewableHeadDelta.marker, 'non_reviewable_head_delta');
-  assert.equal(result.trace.headMatch.nonReviewableHeadDelta.checks.emptyDiff, true);
 });
 
 test('not eligible: trailer-marked head with a real code delta keeps stale-review-head', () => {
@@ -354,7 +342,6 @@ test('not eligible: trailer-marked head with a real code delta keeps stale-revie
   });
   assert.equal(result.eligible, false);
   assert.ok(result.reasons.includes('stale-review-head'));
-  assert.equal(result.trace.headMatch.nonReviewableHeadDelta.checks.emptyDiff, false);
 });
 
 test('not eligible: blocking findings still refuse despite trailer-only head delta', () => {
@@ -415,9 +402,8 @@ test('validated HAM terminal remediation still requires a current review', () =>
     hamTerminalRemediationGroundTruth: hamGroundTruth({ headSha: currentHead, parentSha: reviewedHead }),
   });
 
-  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
+  assert.deepEqual(result.reasons, ['stale-review-head']);
   assert.equal(result.trace.headMatch.ok, false);
-  assert.equal(result.trace.headMatch.hamTerminalRemediation, true);
 });
 
 test('validated HAM terminal remediation requires independent review with rounds remaining', () => {
@@ -554,7 +540,6 @@ test('not eligible: ambiguous HAM audit evidence does not clear stale reviewed h
 
   assert.equal(result.eligible, false);
   assert.equal(result.trace.hamTerminalRemediation.ok, false);
-  assert.equal(result.trace.headMatch.hamTerminalRemediation, false);
   assert.ok(result.reasons.includes('stale-review-head'));
 });
 
@@ -2159,14 +2144,13 @@ test('ham terminal remediation: exhausted HAM-authored head records validation a
     hamTerminalRemediationGroundTruth: hamGroundTruth(),
     logger: { warn: (message) => warnings.push(message) },
   });
-  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
+  assert.deepEqual(result.reasons, ['stale-review-head']);
   assert.equal(result.trace.hamTerminalRemediation.marker, 'ham_terminal_remediation_validated');
   assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
   assert.deepEqual(result.trace.hamTerminalRemediation.advisoryShortfall, []);
   assert.deepEqual(warnings, []);
   assert.equal(result.trace.hamTerminalRemediation.auditComment.author, 'hammer-worker');
   assert.deepEqual(result.trace.hamTerminalRemediation.verifiedCommit.changedFiles, ['src/auth.js']);
-  assert.equal(result.trace.headMatch.hamTerminalRemediation, true);
   assert.deepEqual(
     result.trace.hamTerminalRemediation.waived.sort(),
     ['blocking-findings-present', 'verdict-not-settled-success'].sort(),
@@ -2259,7 +2243,7 @@ test('ham terminal remediation: safety-core pass warns about bookkeeping drift a
     logger: { warn: (message) => warnings.push(message) },
   });
 
-  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
+  assert.deepEqual(result.reasons, ['stale-review-head']);
   assert.equal(result.trace.hamTerminalRemediation.marker, 'ham_terminal_remediation_validated');
   assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
   assert.equal(result.trace.hamTerminalRemediation.activeAuthorized, true);
@@ -2307,7 +2291,7 @@ test('ham terminal remediation: COMMENTED review with bookkeeping drift leaves e
     }),
   });
 
-  assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
+  assert.deepEqual(result.reasons, ['stale-review-head']);
   assert.equal(result.trace.hamTerminalRemediation.marker, 'ham_terminal_remediation_validated');
   assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
   assert.ok(result.trace.hamTerminalRemediation.advisoryShortfall.length > 0);
@@ -2359,13 +2343,12 @@ for (const auditAuthor of ['hammer-worker', 'the-hammer-lacey[bot]']) {
         auditBody,
       }), range: { verified: true, reviewedHead, currentHead, baseSha: rebasedParent, commits: [currentHead] } },
     });
-    assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
+    assert.deepEqual(result.reasons, ['stale-review-head']);
     assert.equal(result.trace.hamTerminalRemediation.checks.parent, true);
     assert.equal(result.trace.hamTerminalRemediation.checks.auditCommentAuthor, true);
     assert.equal(result.trace.hamTerminalRemediation.reviewedParent, reviewedHead);
     assert.equal(result.trace.hamTerminalRemediation.actualParent, rebasedParent);
     assert.equal(result.trace.hamTerminalRemediation.reviewedHeadTrailer, reviewedHead);
-    assert.equal(result.trace.headMatch.hamTerminalRemediation, true);
     assert.ok(result.trace.hamTerminalRemediation.waived.includes('verdict-not-settled-success'));
   });
 }
@@ -3028,7 +3011,6 @@ for (const author of ['hammer-worker', 'codex-worker-bot']) {
       }),
     });
 
-    assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
     assert.equal(result.trace.hamTerminalRemediation.safetyCoreOk, true);
     assert.equal(result.trace.hamTerminalRemediation.ok, true);
     assert.equal(result.trace.hamTerminalRemediation.checks.commitIdentity, false);
@@ -3463,13 +3445,12 @@ for (const auditAuthor of ['the-hammer-lacey[bot]']) {
         auditBody,
       }),
     });
-    assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
+    assert.deepEqual(result.reasons, ['stale-review-head']);
     assert.equal(result.trace.hamTerminalRemediation.checks.parent, true);
     assert.equal(result.trace.hamTerminalRemediation.checks.auditCommentAuthor, true);
     assert.equal(result.trace.hamTerminalRemediation.reviewedParent, reviewedHead);
     assert.equal(result.trace.hamTerminalRemediation.actualParent, rebasedParent);
     assert.equal(result.trace.hamTerminalRemediation.reviewedHeadTrailer, reviewedHead);
-    assert.equal(result.trace.headMatch.hamTerminalRemediation, true);
     assert.ok(result.trace.hamTerminalRemediation.waived.includes('verdict-not-settled-success'));
   });
 }
@@ -3493,7 +3474,7 @@ test('HAMCLOSE-01 exact App-attested git heads preserve evidence independently o
     const options = { env: ENV, hamTerminalRemediation: hamEvidence({ headSha: currentHead,
       parentSha: earlier, auditBody }), hamTerminalRemediationGroundTruth: ground };
     const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, options);
-    assert.ok(result.reasons.includes('stale-review-head'), JSON.stringify(result.reasons));
+    assert.deepEqual(result.reasons, ['stale-review-head']);
     assert.equal(result.trace.hamTerminalRemediation.checks.exactValidation, true);
     const moved = isEligibleForAmaClosure(reviewState, { ...prMetadata, headSha: 'd'.repeat(40) }, cfg, options);
     assert.equal(moved.eligible, false, 'a push above the exact attestation does not inherit its authority');

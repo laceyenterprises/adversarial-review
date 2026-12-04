@@ -172,7 +172,7 @@ export function createQueueProductionEvidence({ rootDir, hqRoot, env = process.e
       && (request ? row.payload.source === 'hq_pr_open' : row.head_sha === head));
     if (!builder) throw new Error('queue-builder-identity-unavailable');
     const worker = identityOf(builder);
-    const cost = checkCiCost(await live.ciCost(observed), head);
+    const cost = checkCiCost(await live.ciCost(observed, budget()), head);
     if (!cost.ok) throw new Error(cost.reason);
     const builderAttestation = signedBody(builder);
     let produced = builderAttestation, validation = { head, result: 'unknown', ciAuthoritative: true, sourceRef: produced.sourceRef };

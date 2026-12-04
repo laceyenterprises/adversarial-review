@@ -434,10 +434,6 @@ test('ama-check retains the stale review refusal after a content-equivalent reba
     assert.equal(verdict.eligible, false, JSON.stringify(verdict, null, 2));
     assert.equal(verdict.trace.headMatch.reviewed, HEAD_SHA);
     assert.equal(verdict.trace.headMatch.current, REBASED_SHA);
-    assert.equal(
-      verdict.trace.headMatch.rebaseReviewCoverage.marker,
-      'content_equivalent_rebased_head',
-    );
     assert.ok(verdict.reasons.includes('stale-review-head'));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -475,10 +471,6 @@ test('ama-check rejects incomplete content-equivalent rebase assessments', () =>
     const verdict = JSON.parse(result.stdout);
     assert.equal(verdict.eligible, false, JSON.stringify(verdict, null, 2));
     assert.ok(verdict.reasons.includes('stale-review-head'));
-    assert.equal(verdict.trace.headMatch.rebaseReviewCoverage.reviewedHead, null);
-    assert.equal(verdict.trace.headMatch.rebaseReviewCoverage.currentHead, null);
-    assert.equal(verdict.trace.headMatch.rebaseReviewCoverage.checks.reviewedHead, false);
-    assert.equal(verdict.trace.headMatch.rebaseReviewCoverage.checks.currentHead, false);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -517,10 +509,6 @@ test('ama-check rejects empty patch-id content-equivalent rebase assessments', (
     const verdict = JSON.parse(result.stdout);
     assert.equal(verdict.eligible, false, JSON.stringify(verdict, null, 2));
     assert.ok(verdict.reasons.includes('stale-review-head'));
-    assert.equal(
-      verdict.trace.headMatch.rebaseReviewCoverage.checks.contentEquivalenceNonEmpty,
-      false,
-    );
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -609,7 +597,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     const passing = runAmaCheck(tmp, passingArgs);
     assert.equal(passing.status, 0, passing.stderr);
     const passingVerdict = JSON.parse(passing.stdout);
-    assert.ok(passingVerdict.reasons.includes('stale-review-head'), JSON.stringify(passingVerdict.reasons));
+    assert.deepEqual(passingVerdict.reasons, ['stale-review-head']);
     const tenured = runAmaCheck(tmp, { ...passingArgs, tenureReview: true });
     assert.equal(tenured.status, 0, tenured.stderr);
     const tenureVerdict = JSON.parse(tenured.stdout);
@@ -643,7 +631,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(abbreviatedClaim.status, 0, abbreviatedClaim.stderr);
     const abbreviatedVerdict = JSON.parse(abbreviatedClaim.stdout);
-    assert.ok(abbreviatedVerdict.reasons.includes('stale-review-head'), JSON.stringify(abbreviatedVerdict.reasons));
+    assert.deepEqual(abbreviatedVerdict.reasons, ['stale-review-head']);
     assert.equal(abbreviatedVerdict.trace.hamTerminalRemediation.ok, true);
 
     const dedicatedHammerUserToken = runAmaCheck(tmp, {
@@ -664,8 +652,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(dedicatedHammerUserToken.status, 0, dedicatedHammerUserToken.stderr);
     const dedicatedHammerUserTokenVerdict = JSON.parse(dedicatedHammerUserToken.stdout);
-    assert.ok(dedicatedHammerUserTokenVerdict.reasons.includes('stale-review-head'),
-      JSON.stringify(dedicatedHammerUserTokenVerdict.reasons));
+    assert.deepEqual(dedicatedHammerUserTokenVerdict.reasons, ['stale-review-head']);
     assert.equal(dedicatedHammerUserTokenVerdict.trace.hamTerminalRemediation.ok, true);
 
     const laterNonHam = runAmaCheck(tmp, {
@@ -744,7 +731,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(unresolvedCommitIdentity.status, 0, unresolvedCommitIdentity.stderr);
     const unresolvedCommitIdentityVerdict = JSON.parse(unresolvedCommitIdentity.stdout);
-    assert.ok(unresolvedCommitIdentityVerdict.reasons.includes('stale-review-head'), JSON.stringify(unresolvedCommitIdentityVerdict.reasons));
+    assert.deepEqual(unresolvedCommitIdentityVerdict.reasons, ['stale-review-head']);
     assert.equal(
       unresolvedCommitIdentityVerdict.trace.hamTerminalRemediation.checks.commitIdentity,
       false,
@@ -774,7 +761,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(looseClosedBy.status, 0, looseClosedBy.stderr);
     const looseClosedByVerdict = JSON.parse(looseClosedBy.stdout);
-    assert.ok(looseClosedByVerdict.reasons.includes('stale-review-head'), JSON.stringify(looseClosedByVerdict.reasons));
+    assert.deepEqual(looseClosedByVerdict.reasons, ['stale-review-head']);
     assert.equal(looseClosedByVerdict.trace.hamTerminalRemediation.checks.closedBy, false);
     assert.deepEqual(looseClosedByVerdict.trace.hamTerminalRemediation.advisoryShortfall, ['closedBy']);
 
@@ -796,7 +783,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(mismatchedCounts.status, 0, mismatchedCounts.stderr);
     const mismatchedCountsVerdict = JSON.parse(mismatchedCounts.stdout);
-    assert.ok(mismatchedCountsVerdict.reasons.includes('stale-review-head'), JSON.stringify(mismatchedCountsVerdict.reasons));
+    assert.deepEqual(mismatchedCountsVerdict.reasons, ['stale-review-head']);
     assert.equal(mismatchedCountsVerdict.trace.hamTerminalRemediation.checks.remediatedFindings, false);
     assert.deepEqual(
       mismatchedCountsVerdict.trace.hamTerminalRemediation.advisoryShortfall,
@@ -823,7 +810,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(missingDocCurrency.status, 0, missingDocCurrency.stderr);
     const missingDocCurrencyVerdict = JSON.parse(missingDocCurrency.stdout);
-    assert.ok(missingDocCurrencyVerdict.reasons.includes('stale-review-head'), JSON.stringify(missingDocCurrencyVerdict.reasons));
+    assert.deepEqual(missingDocCurrencyVerdict.reasons, ['stale-review-head']);
     assert.equal(missingDocCurrencyVerdict.trace.hamTerminalRemediation.checks.docCurrency, false);
     assert.deepEqual(
       missingDocCurrencyVerdict.trace.hamTerminalRemediation.advisoryShortfall,
@@ -857,7 +844,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(selfAttestedDocUpdate.status, 0, selfAttestedDocUpdate.stderr);
     const selfAttestedDocUpdateVerdict = JSON.parse(selfAttestedDocUpdate.stdout);
-    assert.ok(selfAttestedDocUpdateVerdict.reasons.includes('stale-review-head'), JSON.stringify(selfAttestedDocUpdateVerdict.reasons));
+    assert.deepEqual(selfAttestedDocUpdateVerdict.reasons, ['stale-review-head']);
     assert.equal(selfAttestedDocUpdateVerdict.trace.hamTerminalRemediation.checks.docCurrency, false);
     assert.deepEqual(
       selfAttestedDocUpdateVerdict.trace.hamTerminalRemediation.advisoryShortfall,
@@ -884,7 +871,7 @@ test('ama-check validates HAM terminal remediation only with HAM head provenance
     });
     assert.equal(emptyDiff.status, 0, emptyDiff.stderr);
     const emptyDiffVerdict = JSON.parse(emptyDiff.stdout);
-    assert.ok(emptyDiffVerdict.reasons.includes('stale-review-head'), JSON.stringify(emptyDiffVerdict.reasons));
+    assert.deepEqual(emptyDiffVerdict.reasons, ['stale-review-head']);
     assert.equal(emptyDiffVerdict.trace.hamTerminalRemediation.checks.nonEmptyCommit, false);
 
     const forgedActiveOnlyReview = [
@@ -1276,7 +1263,7 @@ test('ama-check: exhausted request-changes with blocking findings still requires
     });
     assert.equal(run.status, 0, run.stderr);
     const verdict = JSON.parse(run.stdout);
-    assert.ok(verdict.reasons.includes('stale-review-head'), JSON.stringify(verdict.reasons));
+    assert.deepEqual(verdict.reasons, ['stale-review-head']);
     assert.equal(verdict.trace.verdict.operatorOverride, false);
     assert.equal(verdict.trace.finalHammer.active, true);
     assert.equal(
@@ -1870,6 +1857,6 @@ test('HAMPREDICATE-01: whole CLI predicate retains API signature evidence and gi
     });
     const verdict = JSON.parse(run.stdout);
     assert.equal(verdict.trace.hamTerminalRemediation.checks.commitIdentity, accepted);
-    assert.ok(verdict.reasons.includes('stale-review-head'), JSON.stringify(verdict.reasons));
+    assert.deepEqual(verdict.reasons, ['stale-review-head']);
   }
 });

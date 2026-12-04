@@ -170,10 +170,6 @@ export const SETTLED_SUCCESS_VERDICTS = new Set(['approved', 'comment-only']);
  * Unlike `operator-approved` / `adversarial-merge-requested`, AMA-05 §C explicitly permits PR-author
  * self-application of `adversarial-merge-blocked` (blocking your own PR is fine) so no author check
  * is applied to this evidence.
- * @property {Object=} nonReviewableHeadDelta Optional watcher-recorded proof that the
- * reviewed-head → current-head delta consists only of a non-reviewable bookkeeping
- * commit. Eligibility validates this evidence as exact-head, empty-diff, and
- * closer-trailer scoped; it never shells out or re-derives the classification.
  * @property {Object[]=} hammerWithdrawnFindings HAMFINAL-01 `withdrawn-by-hammer`
  * adjudications (`{identity, headSha, findingReviewedHead, evidenceSha256, resolution}`).
  * Only those naming a blocking finding identity of the cited review, with both
@@ -543,109 +539,6 @@ function verifiedCommitHasNonEmptyDiff(verifiedCommit) {
     return false;
   }
   return Array.isArray(verifiedCommit.changedFiles) && verifiedCommit.changedFiles.length > 0;
-}
-
-function validateRebaseReviewCoverageEvidence(
-  evidence,
-  {
-    reviewedHead,
-    currentHead,
-  } = {},
-) {
-  const active = evidence?.active === true;
-  const coveredReviewedHead = String(evidence?.reviewedHead || '').trim();
-  const coveredCurrentHead = String(evidence?.currentHead || '').trim();
-  const marker = String(evidence?.evidence || '').trim();
-  const contentEquivalence = evidence?.contentEquivalence || null;
-  const reviewedPatchIdCount = Number(contentEquivalence?.reviewedCount);
-  const rebasedPatchIdCount = Number(contentEquivalence?.rebasedCount);
-  const checks = {
-    active,
-    reviewedHead:
-      coveredReviewedHead !== ''
-      && coveredReviewedHead === String(reviewedHead || '').trim(),
-    currentHead:
-      coveredCurrentHead !== ''
-      && coveredCurrentHead === String(currentHead || '').trim(),
-    marker: marker === 'content_equivalent_rebased_head',
-    contentEquivalent: contentEquivalence?.equivalent === true,
-    contentEquivalenceNonEmpty:
-      Number.isSafeInteger(reviewedPatchIdCount)
-      && Number.isSafeInteger(rebasedPatchIdCount)
-      && reviewedPatchIdCount > 0
-      && rebasedPatchIdCount > 0
-      && reviewedPatchIdCount === rebasedPatchIdCount
-      && Array.isArray(contentEquivalence?.dropped)
-      && contentEquivalence.dropped.length === 0
-      && Array.isArray(contentEquivalence?.added)
-      && contentEquivalence.added.length === 0,
-  };
-  const ok = Object.values(checks).every(Boolean);
-  return {
-    active,
-    ok,
-    checks,
-    reviewedHead: coveredReviewedHead || null,
-    currentHead: coveredCurrentHead || null,
-    marker: ok ? 'content_equivalent_rebased_head' : null,
-    contentEquivalence,
-  };
-}
-
-function validateNonReviewableHeadDeltaEvidence(
-  evidence,
-  {
-    reviewedHead,
-    currentHead,
-  } = {},
-) {
-  const active = evidence?.active === true;
-  const coveredReviewedHead = String(evidence?.reviewedHead || '').trim();
-  const coveredCurrentHead = String(evidence?.currentHead || '').trim();
-  const marker = String(evidence?.evidence || evidence?.marker || '').trim();
-  const reason = String(evidence?.reason || evidence?.suppression?.reason || '').trim();
-  const commit = evidence?.commit || {};
-  const commitSha = String(commit?.sha || evidence?.headSha || '').trim();
-  const parentSha = String(commit?.parentSha || evidence?.parentSha || '').trim();
-  const changedFiles = Array.isArray(commit?.changedFiles)
-    ? commit.changedFiles
-    : Array.isArray(evidence?.changedFiles)
-      ? evidence.changedFiles
-      : null;
-  const checks = {
-    active,
-    reviewedHead:
-      coveredReviewedHead !== ''
-      && coveredReviewedHead === String(reviewedHead || '').trim(),
-    currentHead:
-      coveredCurrentHead !== ''
-      && coveredCurrentHead === String(currentHead || '').trim(),
-    marker: marker === 'non_reviewable_head_delta',
-    suppression: evidence?.suppression?.suppressed === true,
-    reason: reason === 'closer-commit-trailer',
-    commitSha:
-      commitSha !== ''
-      && commitSha === String(currentHead || '').trim(),
-    parentSha:
-      parentSha !== ''
-      && parentSha === String(reviewedHead || '').trim(),
-    emptyDiff: Array.isArray(changedFiles) && changedFiles.length === 0,
-  };
-  const ok = Object.values(checks).every(Boolean);
-  return {
-    active,
-    ok,
-    checks,
-    reviewedHead: coveredReviewedHead || null,
-    currentHead: coveredCurrentHead || null,
-    reason: reason || null,
-    marker: ok ? 'non_reviewable_head_delta' : null,
-    commit: {
-      sha: commitSha || null,
-      parentSha: parentSha || null,
-      changedFiles,
-    },
-  };
 }
 
 function validateHamFindingMap(findings) {
@@ -1050,14 +943,6 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
       terminalReviewProof,
       logger: options?.logger || null,
     },
-  );
-  const rebaseReviewCoverage = validateRebaseReviewCoverageEvidence(
-    options?.rebaseReviewCoverage || null,
-    { reviewedHead, currentHead },
-  );
-  const nonReviewableHeadDelta = validateNonReviewableHeadDeltaEvidence(
-    options?.nonReviewableHeadDelta || null,
-    { reviewedHead, currentHead },
   );
   const headMatchOk = Boolean(reviewedHead) && reviewedHead === currentHead;
   if (!headMatchOk) reasons.push('stale-review-head');
@@ -1470,9 +1355,6 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
       reviewed: reviewedHead,
       current: currentHead,
       ok: headMatchOk,
-      hamTerminalRemediation: hamTerminalRemediation.ok === true,
-      rebaseReviewCoverage,
-      nonReviewableHeadDelta,
     },
     remediation: { pending: remediationPending, known: remediationStateKnown },
     config: { enabled: amaEnabled },

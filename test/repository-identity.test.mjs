@@ -11,7 +11,7 @@ import {
   recoverRepositoryObservations, recoverRepositoryRename,
 } from '../src/repository-identity.mjs';
 import { planRepositoryStateFiles, repositoryStateDigest } from '../src/repository-state-files.mjs';
-import { withRepositoryStateCycle, withRepositoryStateRead } from '../src/repository-state-lock.mjs';
+import { repositoryRenamePendingPath, withRepositoryStateCycle, withRepositoryStateRead } from '../src/repository-state-lock.mjs';
 import { acquireAmaCloserLease, readAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { acquireMergeLease, inspectMergeLease, readMergeLeaseAttempts } from '../src/ama/merge-lease.mjs';
 import { listFollowUpJobsInDir } from '../src/follow-up-jobs.mjs';
@@ -277,6 +277,40 @@ test('an interrupted rename file is fenced and replayed without another review o
   assert.equal(JSON.parse(readFileSync(join(rootDir, 'data', 'ci-recovery', 'state-b.json'))).repo, newName);
   assert.equal(logs.length, 1);
   await withRepositoryStateCycle(rootDir, async () => {});
+});
+
+test('a legacy rename journal resumes after its secondary database commits', async t => {
+  const { db, rootDir, options, json, logs } = fixture(t);
+  seedReview(db);
+  observeRepositoryIdentity({ ...options, repository: repository(oldName) });
+  json('ci-recovery/state.json', { repo: oldName, prNumber: 7 });
+  const crash = () => { throw new Error('synthetic interruption'); };
+  assert.throws(() => observeRepositoryIdentity({ ...options, repository: repository(newName), afterFile: crash }),
+    /synthetic interruption/);
+
+  const path = 'data/ham-primary-change-refusals.db';
+  const secondary = new Database(join(rootDir, path));
+  t.after(() => secondary.close());
+  secondary.exec('CREATE TABLE refusals(repo TEXT, pr INTEGER)');
+  secondary.prepare('INSERT INTO refusals VALUES (?,7)').run(oldName);
+  const pending = repositoryRenamePendingPath(rootDir);
+  const journal = JSON.parse(readFileSync(pending, 'utf8'));
+  writeFileSync(pending, JSON.stringify({ ...journal, databases: [path] }));
+
+  assert.throws(() => recoverRepositoryRename({ ...options, afterDatabase(participant) {
+    assert.equal(participant, path);
+    crash();
+  } }), /synthetic interruption/);
+  assert.equal(secondary.prepare('SELECT repo FROM refusals').get().repo, newName);
+  assert.equal(db.prepare('SELECT repo FROM reviewed_prs').get().repo, oldName);
+  await assert.rejects(withRepositoryStateCycle(rootDir, async () => {}), { code: 'REPOSITORY_STATE_BUSY' });
+
+  recoverRepositoryRename(options);
+  recoverRepositoryRename(options);
+  assert.equal(db.prepare('SELECT repo FROM reviewed_prs').get().repo, newName);
+  assert.equal(secondary.prepare('SELECT count(*) AS n FROM repository_rename_audit').get().n, 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM repository_rename_audit').get().n, 1);
+  assert.equal(logs.length, 1);
 });
 
 test('reused old name has a distinct identity and never inherits the prior review', t => {

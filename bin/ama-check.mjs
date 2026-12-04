@@ -169,10 +169,8 @@ Inputs:
                   required with --ham-terminal-remediation so commit parent
                   and trailers are verified from GitHub, not self-attested.
   --rebase-assessment
-                  optional JSON from ama-rebase-authority.mjs assess. When it
-                  proves content_equivalent_rebased_head for the live head, it
-                  satisfies only the head-match gate while all other gates still
-                  run against fresh state.
+                  optional legacy JSON from ama-rebase-authority.mjs assess.
+                  Eligibility requires a review at the live head.
 
   --tenure-review
                   dispatch observed a tenured build launch; a changed head
@@ -545,7 +543,6 @@ async function main(argv = process.argv.slice(2)) {
   let hamCommitJson = null;
   let hamTerminalRemediation = null;
   let hamTerminalRemediationGroundTruth = null;
-  let rebaseReviewCoverage = null;
   if (args['ham-terminal-remediation']) {
     if (!args['ham-commit']) {
       process.stderr.write('error: --ham-commit is required with --ham-terminal-remediation\n');
@@ -566,16 +563,7 @@ async function main(argv = process.argv.slice(2)) {
   }
   if (args['rebase-assessment']) {
     try {
-      const assessment = loadJson(args['rebase-assessment']);
-      rebaseReviewCoverage = {
-        active:
-          assessment?.action === 'merge'
-          && assessment?.evidence === 'content_equivalent_rebased_head',
-        reviewedHead: assessment?.reviewedHead || null,
-        currentHead: assessment?.currentHead || null,
-        evidence: assessment?.evidence || null,
-        contentEquivalence: assessment?.contentEquivalence || null,
-      };
+      loadJson(args['rebase-assessment']);
     } catch (err) {
       process.stderr.write(`error: failed to load rebase assessment input: ${err.message}\n`);
       return 1;
@@ -681,7 +669,6 @@ async function main(argv = process.argv.slice(2)) {
     hamTerminalRemediation,
     hamTerminalRemediationGroundTruth,
     terminalReviewProof,
-    rebaseReviewCoverage,
     // HAMFINAL-01 ("Hammers judgement is final"): HAM-authored
     // `withdrawn-by-hammer` comments must match successful durable admission.
     hammerWithdrawnFindings,

@@ -90,19 +90,21 @@ const RETIRED_PRESERVATION_STOPS = new Set(['primary-change-reverted', 'primary-
   'primary-change-read-failed', 'primary-change-context-failed', 'conflict-primary-unproven',
   'conflict-primary-failed', 'conflict-primary-timeout', 'reversal-not-authorized']);
 
+function retiredPreservationReasons(stop) {
+  const reasons = [...new Set([...classifiedStopReasons(stop), ...(stop.refusal?.reasons || [])])];
+  if (!reasons.some(reason => RETIRED_PRESERVATION_STOPS.has(reason))
+    || operatorLabelInputs(stop).length || stop.refusal?.awaitedInputs?.length) return null;
+  return reasons.every(reason => RETIRED_PRESERVATION_STOPS.has(reason) || AUTO_REDRIVE_REASONS.has(reason))
+    ? reasons : null;
+}
+
 export function isRepairableNoMerge(stop) {
   if (!stop || isInfrastructureStop(stop)) return false;
-  const reasons = classifiedStopReasons(stop);
-  if (!reasons.some(reason => RETIRED_PRESERVATION_STOPS.has(reason))) {
-    return !stop.refusal && AUTO_REDRIVE_REASONS.has(stop.predicate)
-      && (stop.reasons || []).every(reason => AUTO_REDRIVE_REASONS.has(reason))
-      && (!CI_REDRIVE_REASONS.has(stop.predicate) || stop.failedChecks?.length > 0);
-  }
-  const activeReasons = [...reasons, ...(stop.refusal?.reasons || [])]
-    .filter(reason => !RETIRED_PRESERVATION_STOPS.has(reason));
-  return !operatorLabelInputs(stop).length && !stop.refusal?.awaitedInputs?.length
-    && activeReasons.every(reason => AUTO_REDRIVE_REASONS.has(reason)
-      && (!CI_REDRIVE_REASONS.has(reason) || stop.failedChecks?.length > 0));
+  const retired = retiredPreservationReasons(stop);
+  if (retired) return retired.every(reason => !CI_REDRIVE_REASONS.has(reason) || stop.failedChecks?.length > 0);
+  return !stop.refusal && AUTO_REDRIVE_REASONS.has(stop.predicate)
+    && (stop.reasons || []).every(reason => AUTO_REDRIVE_REASONS.has(reason))
+    && (!CI_REDRIVE_REASONS.has(stop.predicate) || stop.failedChecks?.length > 0);
 }
 
 const MAIN_WAIT_PROBE_INTERVAL_MS = 5 * 60_000;
@@ -206,7 +208,8 @@ function classifiedStopReasons(attempt) {
   // be a wrapper such as predicate-not-eligible. Bare legacy stops still count.
   const reason = attempt?.reason || attempt?.predicate;
   if (reason && !INFRASTRUCTURE_STOP_REASONS.has(reason)
-    && (!reasons.length || !STOP_REASON_WRAPPERS.has(reason)) && !reasons.includes(reason)) reasons.push(reason);
+    && (!reasons.length || (!STOP_REASON_WRAPPERS.has(reason) && !LEGACY_REVIEW_HANDOFF_STOPS.has(reason)))
+    && !reasons.includes(reason)) reasons.push(reason);
   return reasons.sort();
 }
 
@@ -260,6 +263,8 @@ export function anchorHammerStopGateRevision(entry, stop, observed) {
 }
 
 export function normalizeHammerStopHold(entry, { repo, prNumber, headSha, now = new Date().toISOString() } = {}) {
+  const retired = entry.refusal && retiredPreservationReasons(entry);
+  if (retired) entry = { ...entry, refusal: null, reasons: retired, mode: 'transient' };
   const firstObservedAt = entry.firstObservedAt || now;
   const companion = entry.mode === 'companion';
   const deadline = entry.waitUntil || new Date(Date.parse(companion ? entry.companionWait?.mergedAt || firstObservedAt : firstObservedAt)

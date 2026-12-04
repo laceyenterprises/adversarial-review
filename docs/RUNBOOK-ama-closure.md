@@ -277,6 +277,8 @@ findings when available. A reversal blocks when it undoes intended PR or ticket
 behavior, or removes behavior without a finding asking for the removal. The
 reviewer assesses rewrites against the resulting behavior. Closure proceeds on
 the reviewed SHA once required CI is green and the merge lease is held.
+Hammer edit publication records any scope admissions for the published SHA
+without creating a review-currency edge.
 
 Archived primary-change and conflict-proof stops re-enter ordinary closer
 admission after the existing bounded backoff. If a rebase publishes a new head

@@ -298,7 +298,7 @@ echo SHOULD_NOT_CONTINUE
     assert.doesNotMatch(failure.stdout, /SHOULD_NOT_CONTINUE/);
     if (result.pushedHead) {
       assert.equal(readFileSync(env.ATTESTATION_ARGS_FILE, 'utf8').trim(),
-        `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${result.previousHead} ${result.pushedHead} []`);
+        `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${result.previousHead} ${result.pushedHead} [] --scope-only`);
       assert.equal(existsSync(env.PUSH_ARGS_FILE), false, 'unsynchronized local HEAD must never be pushed');
       assert.equal(readFileSync(env.PROGRESS_ARGS_FILE, 'utf8'),
         `remediation-pushed ${result.pushedHead}\n`, 'known pushed head returns before the ordinary progress call');
@@ -1198,15 +1198,14 @@ echo "PUSHED=$HAM_PUSHED_HEAD FROM=$HAM_PUSHED_FROM_HEAD CHECK_START=\${HAM_REMO
     assert.match(result.stdout, new RegExp(`PUSHED=${pushed} FROM=${before} CHECK_START=unset NOTE=$`, 'm'));
     assert.match(result.stdout, /CHILD_HEAD_WAIT=0 CHILD_CHECK_WAIT=0/);
     assert.equal(readFileSync(env.ATTESTATION_ARGS_FILE, 'utf8').trim(),
-      `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${before} ${pushed} ${JSON.stringify(scopeAdmissions)}`);
+      `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${before} ${pushed} ${JSON.stringify(scopeAdmissions)} --scope-only`);
     const failedAudit = run('/bin/bash', ['-c', 'source "$1"; status=$?; echo "STATUS=$status NOTE=$HAM_NO_MERGE_NOTE"', '_', script],
       { ...env, PUSH_ATTESTATION_FAIL: '1' });
     assert.match(failedAudit.stdout, /STATUS=1 NOTE=HAM closing status — no merge/);
-    assert.ok(failedAudit.stdout.includes(`HAM-Base-Head: ${before}`));
-    assert.ok(failedAudit.stdout.includes(`HAM-Pushed-Head: ${pushed}`));
+    assert.ok(failedAudit.stdout.includes(`Scope admission disclosure failed for published head ${pushed}`));
     assert.doesNotMatch(failedAudit.stdout, /HAM-Validated-Head:/);
     assert.deepEqual(hammerAttestationChain([{ author: 'hammer-worker', body: failedAudit.stdout }], before, pushed),
-      [pushed], 'the copied no-merge status retains a machine-readable pushed edge');
+      null, 'the copied no-merge status cannot supply a review-currency edge');
   });
 }
 

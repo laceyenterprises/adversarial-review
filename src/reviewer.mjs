@@ -1831,7 +1831,7 @@ async function main() {
     labels = [],
     ticketPipelinePaused = false,
     advisoryFindings = [],
-    primaryReversalReview,
+    primaryReversalReview: requestedPrimaryReversalReview,
     crossModelReviewWaived = false,
     crossModelReviewWaiverReason = null,
   } = args;
@@ -1899,7 +1899,7 @@ async function main() {
       throw err;
     }
 
-    primaryReversalReview = await hydratePrimaryReversalReview(primaryReversalReview, {
+    const primaryReversalReview = await hydratePrimaryReversalReview(requestedPrimaryReversalReview, {
       repo, rootDir: ROOT, headSha: reviewerHeadSha, baseRef: prContext.baseRefName,
     });
 

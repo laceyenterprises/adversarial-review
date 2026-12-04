@@ -361,7 +361,7 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
   HAM_PUSHED_HEAD=""
 
   # A verified API commit can already be live when scratch fetch/reset fails.
-  # Attest that exact result, then stop: local HEAD is not synchronized and
+  # Disclose scope for that exact result, then stop: local HEAD is not synchronized and
   # must never overwrite the known remote commit through the git fallback.
   HAM_API_KNOWN_PUSHED_HEAD=$(printf '%s' "$HAM_API_PUBLISH_RESULT" | jq -r '.pushedHead // empty')
   if [ -n "$HAM_API_KNOWN_PUSHED_HEAD" ]; then
@@ -372,11 +372,9 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
     HAM_PUSHED_HEAD="$HAM_API_KNOWN_PUSHED_HEAD"
     export HAM_PUSHED_FROM_HEAD HAM_PUSHED_HEAD
     if ! /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation pushed-attestation 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
-      "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_API_KNOWN_PUSHED_HEAD" "$HAM_SCOPE_ADMISSIONS"; then
+      "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_API_KNOWN_PUSHED_HEAD" "$HAM_SCOPE_ADMISSIONS" --scope-only; then
       HAM_PHASE_OUTCOME=pushed-attestation-unavailable
-      printf -v HAM_NO_MERGE_NOTE '%s\nHAM-Base-Head: %s\nHAM-Pushed-Head: %s\nHAM-CI-Validated: false' \
-        'HAM closing status — no merge. API publication succeeded before scratch sync failed; retry this provenance through the hammer App.' \
-        "$HAM_PUSHED_FROM_HEAD" "$HAM_API_KNOWN_PUSHED_HEAD"
+      printf -v HAM_NO_MERGE_NOTE 'HAM closing status — no merge. Scope admission disclosure failed for published head %s.' "$HAM_PUSHED_HEAD"
       echo "$HAM_NO_MERGE_NOTE" >&2
       if declare -F ham_release_merge_lease >/dev/null; then ham_release_merge_lease; fi
       return 1
@@ -385,9 +383,7 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
     if [ "$(printf '%s' "$HAM_API_PUBLISH_RESULT" | jq -r '.phaseOutcome // empty')" = git-credential-refresh-failed ]; then
       HAM_PHASE_OUTCOME=git-credential-refresh-failed
     fi
-    printf -v HAM_NO_MERGE_NOTE '%s\nHAM-Base-Head: %s\nHAM-Pushed-Head: %s\nHAM-CI-Validated: false' \
-      'HAM closing status — no merge. API publication and provenance succeeded, but scratch synchronization failed; preserve the remote head. Stop this run without another push or source review.' \
-      "$HAM_PUSHED_FROM_HEAD" "$HAM_PUSHED_HEAD"
+    printf -v HAM_NO_MERGE_NOTE 'HAM closing status — no merge. API publication succeeded at %s, but the local scratch head could not be synchronized.' "$HAM_PUSHED_HEAD"
     if declare -F ham_release_merge_lease >/dev/null; then ham_release_merge_lease || return 1; fi
     return 1
   fi
@@ -428,16 +424,14 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
   HAM_HEAD_WAITED_SECONDS=0
   HAM_REQUIRED_CHECKS_WAITED_SECONDS=0
   export HAM_PUSHED_HEAD HAM_PUSHED_FROM_HEAD HAM_HEAD_WAITED_SECONDS HAM_REQUIRED_CHECKS_WAITED_SECONDS
-  # Provenance belongs to publication, before any CI/credential/lease stop.
-  # This grants no CI validation or merge authority.
+  # Disclose scope admissions without creating a review-currency edge.
+  # Independent review owns the published head.
   if [ -n "$HAM_PUSHED_HEAD" ] && [ "$HAM_PUSHED_HEAD" != "$HAM_PUSHED_FROM_HEAD" ]; then
     "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-progress.mjs" remediation-pushed "$HAM_PUSHED_HEAD" || true
     if ! /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation pushed-attestation 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
-      "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_PUSHED_HEAD" "$HAM_SCOPE_ADMISSIONS"; then
+      "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_PUSHED_HEAD" "$HAM_SCOPE_ADMISSIONS" --scope-only; then
       HAM_PHASE_OUTCOME=pushed-attestation-unavailable
-      printf -v HAM_NO_MERGE_NOTE '%s\nHAM-Base-Head: %s\nHAM-Pushed-Head: %s\nHAM-CI-Validated: false' \
-        'HAM closing status — no merge. Pushed provenance delivery failed; retry this audit through the hammer App.' \
-        "$HAM_PUSHED_FROM_HEAD" "$HAM_PUSHED_HEAD"
+      printf -v HAM_NO_MERGE_NOTE 'HAM closing status — no merge. Scope admission disclosure failed for published head %s.' "$HAM_PUSHED_HEAD"
       echo "$HAM_NO_MERGE_NOTE" >&2
       if declare -F ham_release_merge_lease >/dev/null; then ham_release_merge_lease; fi
       return 1

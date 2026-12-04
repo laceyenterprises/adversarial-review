@@ -32,6 +32,7 @@ import {
   hammerStopPrIsConflicting,
   isInfrastructureStop,
   isRepairableNoMerge,
+  normalizeHammerStopHold,
   HAMMER_TRANSIENT_STOP_HOLD_REASON,
   HAMMER_TRANSIENT_STOP_BACKOFF_MS,
   readHammerStopForHead,
@@ -122,7 +123,6 @@ function closerDeps({ dispatch, alerts = [], status = null } = {}) {
   return {
     execCalls,
     alerts,
-
     execFileImpl: async (cmd, args) => {
       execCalls.push({ cmd, args });
       if (args[0] === 'dispatch' && args[1] === 'status') {
@@ -470,8 +470,7 @@ for (const reason of INFRA_REASONS) {
   for (const predicate of ['verdict-not-eligible', 'blocking-findings-present', 'review-currency-unproven']) {
     test(`STOPHOLDINFRA-01 ${reason}: preserves an existing ${predicate} refusal`, async t => {
       const f = infrastructureFixture(t, predicate);
-      const deps = { deliverAlertImpl: async () => {},
-        fetchPrimaryChangeImpl: async () => { throw new Error('synthetic unavailable evidence'); } };
+      const deps = { deliverAlertImpl: async () => {} };
       assert.equal((await f.evaluate(deps)).action, 'hold');
       const heldState = readFileSync(f.statePath, 'utf8');
       writeAmaAuditEntry({ hqRoot: f.args.dispatchContext.hqRoot, ...f.identity,
@@ -1571,7 +1570,6 @@ function reviewStopFixture(t, predicate = 'exact-head-review-required', attempt 
     prNumber: 42, headSha: REVIEW_STOP_HEAD, reviewedSha: REVIEW_STOP_HEAD,
     prMetadata: args.prMetadata, reviewState, now, logger: SILENT,
     execFileImpl: async () => assert.fail('review release needs no new GitHub read'),
-    fetchPrimaryChangeImpl: async () => { throw new Error('synthetic primary evidence unavailable'); },
     deliverAlertImpl: async text => alerts.push(text),
   });
   return { rootDir, args, alerts, evaluate };
@@ -1588,7 +1586,37 @@ for (const predicate of ['exact-head-review-required', 'stale-review-head']) {
       assert.deepEqual((await f.evaluate()).changed, ['hammer-responsibility']);
     });
   }
+  test(`HAMNOREREVIEW-01 ${predicate} preserves a blocking finding refusal`, async t => {
+    const f = reviewStopFixture(t, predicate, { reasons: ['blocking-findings-present'] });
+    const result = await f.evaluate();
+    assert.equal(result.action, 'hold');
+    assert.deepEqual(result.hammerStop.refusal.reasons, ['blocking-findings-present']);
+  });
+
+  test(`HAMNOREREVIEW-01 later ${predicate} preserves an earlier blocking finding refusal`, async t => {
+    const f = reviewStopFixture(t, 'blocking-findings-present');
+    writeAmaAuditEntry({ hqRoot: f.args.dispatchContext.hqRoot,
+      repo: f.args.dispatchContext.repo, prNumber: 42, headSha: REVIEW_STOP_HEAD,
+      now: REVIEW_STOP_T1, attempt: { head: REVIEW_STOP_HEAD, path: 'hammer',
+        outcome: 'failed-without-merge', reason: predicate } });
+    const result = await f.evaluate();
+    assert.equal(result.action, 'hold');
+    assert.equal(result.hammerStop.predicate, 'blocking-findings-present');
+  });
 }
+
+test('legacy preservation holds redrive with repairable CI evidence and clear stale refusal metadata', () => {
+  const reasons = ['primary-change-reverted', 'ci-not-green'];
+  const stop = { predicate: 'predicate-not-eligible', reasons, refusal: { reasons: [reasons[0]] },
+    failedChecks: [{ name: 'unit', conclusion: 'FAILURE', steps: [{ name: 'test', conclusion: 'failure' }] }] };
+  assert.equal(isRepairableNoMerge(stop), true);
+  assert.equal(isRepairableNoMerge({ ...stop, failedChecks: [] }), false);
+  const options = { repo: 'example/fixture', prNumber: 42, headSha: REVIEW_STOP_HEAD, now: REVIEW_STOP_T1 };
+  assert.equal(normalizeHammerStopHold(stop, options).refusal, null);
+  const blocked = { ...stop, refusal: { reasons: [...reasons, 'blocking-findings-present'] } };
+  assert.equal(isRepairableNoMerge(blocked), false);
+  assert.deepEqual(normalizeHammerStopHold(blocked, options).refusal, blocked.refusal);
+});
 
 test('STOPHOLDREVIEW-01 a post-stop review at first observation does not satisfy ci-not-green', async t => {
   const f = reviewStopFixture(t, 'ci-not-green');

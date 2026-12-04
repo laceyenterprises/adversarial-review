@@ -148,7 +148,6 @@ import {
   resolveMergeabilityWithSampling,
 } from './github-mergeability.mjs';
 import {
-  buildNonReviewableHeadDeltaEvidence,
   fetchHeadCloserVerifiedCommit,
   getHeadCloserCommitSuppression,
 } from './head-closer-commit-suppression.mjs';
@@ -2507,7 +2506,6 @@ async function dispatchAmaClosureFor({
   let liveHeadCloserAuthored = false;
   let hamTerminalRemediationEvidenceOptions = null;
   let hamTerminalRemediationValidated = false;
-  let nonReviewableHeadDeltaEvidence = null;
   const reviewedHeadIsStale = Boolean(
     reviewState.headSha &&
       currentPrHeadSha &&
@@ -2566,38 +2564,6 @@ async function dispatchAmaClosureFor({
       // ground-truth certificate below remains authoritative independently.
       allowStaleReviewHeadHammerResume = Boolean(hammerResume) || (liveHeadCloserAuthored && !closerHeadHasLiveReview
         && (Boolean(hammerHead) || closerOnlyHeadDelta || authoritativeReviewerLogins.length > 0));
-      if (
-        allowStaleReviewHeadHammerResume &&
-        closerCommitSuppression?.reason === 'closer-commit-trailer'
-      ) {
-        const verifiedCommit = await runCoexistenceOperation(
-          'head-closer-verified-commit',
-          ({ signal: operationSignal }) => cachedCommit({
-            repoPath,
-            prNumber,
-            headSha: currentPrHeadSha,
-            env,
-            execFileImpl: execFileAsync,
-            logger,
-            signal: operationSignal,
-          }),
-          {
-            timeoutMs: operationTimeoutMs,
-            parentSignal: signal,
-            operationTracker,
-            logger,
-            repoPath,
-            prNumber,
-          },
-        );
-        throwIfAborted(signal);
-        nonReviewableHeadDeltaEvidence = buildNonReviewableHeadDeltaEvidence({
-          reviewedHead: reviewState.headSha,
-          currentHead: currentPrHeadSha,
-          verifiedCommit,
-          suppression: closerCommitSuppression,
-        });
-      }
       if (
         (allowStaleReviewHeadHammerResume || closerCommitSuppression?.reason === 'hammer-validated-head') &&
         typeof resolveHamTerminalRemediationEvidenceImpl === 'function'
@@ -3129,9 +3095,6 @@ async function dispatchAmaClosureFor({
     cfg,
     options: {
       env: process.env,
-      ...(nonReviewableHeadDeltaEvidence
-        ? { nonReviewableHeadDelta: nonReviewableHeadDeltaEvidence }
-        : {}),
       ...(hamTerminalRemediationEvidenceOptions || {}),
       adversarialMergeRequested: adversarialMergeRequestedEvent
         ? {

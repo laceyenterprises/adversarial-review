@@ -114,8 +114,8 @@ export function createQueueLiveReads({ rootDir, github, env = process.env, readC
     const snapshot = { state: subject.state, headSha: subject.head, reviews, comments };
     return { comments, applicable: applicable.sort((a, b) => b.row.id - a.row.id), snapshot };
   }
-  const ciCost = ({ subject, get }) => readCiCost({ repo: subject.lane.repository,
-    prNumber: subject.prNumber, headSha: subject.head, rootDir, get });
+  const ciCost = ({ subject, get }, budget) => readCiCost({ repo: subject.lane.repository,
+    prNumber: subject.prNumber, headSha: subject.head, rootDir, get: budget ? github.reader(subject.lane.repository, budget) : get });
   return { snapshot, reviews, ciCost, policyAdapter: { read: ({ entry, ...budget }) =>
     readQueueBranchPolicy(github.reader(entry.lane.repository, budget), entry.lane) },
   liveAdapter: (cfg, readReceipt) => ({ async read({ entry, kind, ...budget }) {

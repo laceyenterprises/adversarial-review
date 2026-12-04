@@ -27,6 +27,11 @@ receipts retain idempotency. A failed same-head review must still respect the
 attempt ceiling. The daemon passes the verified review SHA through its live
 merge eligibility gate, including when the gate snapshot supplied the SHA.
 
+Hammer edit publication discloses scope admissions without carrying the prior
+verdict to the new head. The eligibility trace reports the reviewed and live
+SHAs. Legacy preservation stops with executed CI failures use bounded
+redrive, while active input-change holds retain their refusal evidence.
+
 ## Verification
 
 The focused offline fixtures cover the reviewed-head comparison across edits

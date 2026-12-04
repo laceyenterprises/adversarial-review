@@ -295,19 +295,11 @@ if [ "$ham_close_local_head" != "$ham_close_live_head" ] \
   export HAM_COMMIT_PUBLICATION_ONLY=1
   if [ "$ham_close_rebase_state" != none ]; then export HAM_CLOSE_REBASE_HEAD="$ham_close_local_head"; fi
   if ! ham_close_phase hammer-publish; then
-    # The push may be live even if the subsequent provenance write failed.
-    if [[ "$ham_close_rebase_state" = ci || "$ham_close_rebase_state" = redrive ]] \
-      && [ "${HAM_PUSHED_HEAD:-}" = "$ham_close_local_head" ]; then
-      export POST_REMEDIATION_SHA="$ham_close_local_head"
-      "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" "$HAM_PHASE_OUTCOME" "$POST_REMEDIATION_SHA" \
-        || ham_close_finish $? procedure-step-failed
+    # A confirmed push continues through custody settlement and review even
+    # when scope disclosure or scratch synchronization fails afterward.
+    if [ -z "${HAM_PUSHED_HEAD:-}" ] || [ "$HAM_PUSHED_HEAD" = "$HAM_REVIEWED_SHA" ]; then
+      ham_close_finish "$HAM_PHASE_STATUS" "$HAM_PHASE_OUTCOME"
     fi
-    if [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "$HAM_REVIEWED_SHA" ]; then
-      "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-review-handoff.mjs" \
-        "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$HAM_PUSHED_HEAD" --exact-head "$HAM_REVIEWED_SHA" \
-        || true
-    fi
-    ham_close_finish "$HAM_PHASE_STATUS" "$HAM_PHASE_OUTCOME"
   fi
   unset HAM_COMMIT_PUBLICATION_ONLY HAM_CLOSE_REBASE_HEAD
 fi

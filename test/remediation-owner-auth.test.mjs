@@ -41,6 +41,32 @@ test('declared follow-up reader preserves legacy source-token revocation', async
   assert.equal(await tokens.select({ ...legacy, token: 'current-source-token' }), 'alternate-read-token');
 });
 
+test('owner routes copy only enumerable environment entries allowed for the child', async () => {
+  const env = Object.assign(Object.create({ INHERITED_FIXTURE: 'ignored' }), {
+    FIXTURE_SETTING: 'retained',
+    GIT_TRACE_PACKET: 'ignored',
+    CI_GITHUB_TOKEN: 'ignored',
+    REMEDIATION_PUSH_TOKEN: 'ignored',
+  });
+  Object.defineProperty(env, 'HIDDEN_FIXTURE', { value: 'ignored' });
+  const tokens = createGithubOwnerTokenSelector({ readHomeOwner: () => 'home-org',
+    mint: async () => ({ token: 'alternate-read-token' }) });
+  const route = await selectRemediationReadRoute({ repo: ALT, reviewerModel: 'claude', env, tokens });
+  assert.deepEqual(route.ghEnv, {
+    FIXTURE_SETTING: 'retained',
+    GH_HOST: 'github.com',
+    GH_TOKEN: 'alternate-read-token',
+    GITHUB_TOKEN: 'alternate-read-token',
+    GH_PROMPT_DISABLED: '1',
+  });
+  assert.deepEqual(route.workerEnv(env), { ...route.gitEnv,
+    GH_HOST: 'github.com',
+    GH_TOKEN: 'alternate-read-token',
+    GITHUB_TOKEN: 'alternate-read-token',
+    GH_PROMPT_DISABLED: '1',
+  });
+});
+
 function fixture(t, { refuse = false } = {}) {
   const rootDir = mkdtempSync(join(tmpdir(), 'remediation-owner-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));

@@ -5,6 +5,7 @@ import { isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { HAMMER_PHASES, renderHammerProcedure } from '../src/hammer-procedure.mjs';
+import { envKeys } from '../src/env-keys.mjs';
 
 const phase = process.argv[2];
 if (!HAMMER_PHASES.includes(phase)
@@ -20,8 +21,8 @@ try {
       throw new Error('refusing to render: hammer-procedure.mjs is outside dispatch HAM_ROOT_DIR');
     }
   }
-  const values = Object.fromEntries(Object.entries(process.env)
-    .filter(([key]) => key.startsWith('HAM_')).map(([key, value]) => [key.slice(4), value]));
+  const values = Object.fromEntries(envKeys(process.env)
+    .filter(key => key.startsWith('HAM_')).map(key => [key.slice(4), process.env[key]]));
   process.stdout.write(renderHammerProcedure(phase, values));
 } catch (error) {
   reportHammerEarlyFailure('procedure-render-failed');

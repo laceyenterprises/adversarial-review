@@ -7,6 +7,7 @@ import { DEFAULT_TOP_LEVEL_PATH } from './config-base.mjs';
 import { loadConfigImpl } from './config-cascade.mjs';
 import { PROFILE_ENV, localSibling, nonBlankString, profileOverlaySibling } from './config-profile.mjs';
 import { contractSchemaPath } from './config-schema.mjs';
+import { envKeys } from './env-keys.mjs';
 
 // `getConfig` and `loadConfigCached` share a per-call-shape cache that
 // invalidates when ANY watched file's mtime / inode changes. "Watched" =
@@ -144,7 +145,7 @@ function _cacheKeyFor({ topPath, modulePaths, env, legacyGeminiReviewer = false 
   // the slot. Avoid a native process.env lookup for every absent schema alias.
   // Windows's process environment can match names case-insensitively.
   const envNames = envView === process.env && process.platform !== 'win32'
-    ? new Set(Object.getOwnPropertyNames(envView)) : null;
+    ? new Set(envKeys(envView)) : null;
   const addAlias = name => {
     if (envNames ? envNames.has(name) : Object.hasOwn(envView, name)) {
       envAliases.push([name, envView[name]]);

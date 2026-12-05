@@ -1,11 +1,13 @@
 import { redactPathlikeText, redactSensitiveText } from './adapters/comms/github-pr-comments/redaction.mjs';
+import { envKeys } from './env-keys.mjs';
 
 export function attestationRecordErrorDetails(error, env = process.env) {
   const redact = value => {
     let text = String(value ?? '');
-    for (const [key, secret] of Object.entries(env)) {
-      if (/token|secret|password|credential|private.?key|hmac|dsn/i.test(key)
-        && typeof secret === 'string' && secret.length >= 8) text = text.split(secret).join('[REDACTED]');
+    for (const key of envKeys(env)) {
+      if (!/token|secret|password|credential|private.?key|hmac|dsn/i.test(key)) continue;
+      const secret = env[key];
+      if (typeof secret === 'string' && secret.length >= 8) text = text.split(secret).join('[REDACTED]');
     }
     text = text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@/gi, '[REDACTED]@')
       .replace(/(["']?(?:[\w-]*(?:token|secret|password|hmac[_-]?key)|digest)["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,}]+)/gi, '$1[REDACTED]');

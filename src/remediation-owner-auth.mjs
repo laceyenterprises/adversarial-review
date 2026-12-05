@@ -6,6 +6,7 @@ import { expandClassAliasRecord } from './worker-class-aliases.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { isGitHubRateLimitError } from './rate-limit-throttle.mjs';
 import { isDeclaredFollowUpReviewerRole, legacyFollowUpReviewerRole } from './follow-up-reviewer-identity.mjs';
+import { envKeys } from './env-keys.mjs';
 
 export const OWNER_AUTH_HOLD = 'remediation-owner-auth-hold';
 const DEFAULT_HQ_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -23,10 +24,11 @@ export function ownerAuthHold(repo, capability, reason) {
 }
 
 function networkEnv(env) {
-  return Object.fromEntries(Object.entries(env).filter(([key]) =>
+  const inherited = envKeys(env).filter(key =>
     !/^(?:GIT_CONFIG|GIT_TRACE|GIT_CURL_VERBOSE|GIT_SSL_NO_VERIFY|GIT_ASKPASS|SSH_ASKPASS|GIT_DIR$|GIT_COMMON_DIR$|GIT_WORK_TREE$)/.test(key)
     && !/(?:^|_)(?:GH|GITHUB)(?:_[A-Z0-9]+)*_TOKEN(?:_|$)/.test(key)
-    && !/^(?:ADVERSARIAL_)?REMEDIATION_PUSH_TOKEN(?:_|$)/.test(key)));
+    && !/^(?:ADVERSARIAL_)?REMEDIATION_PUSH_TOKEN(?:_|$)/.test(key));
+  return Object.fromEntries(inherited.map(key => [key, env[key]]));
 }
 
 function scopedGitEnv(env, url, token) {

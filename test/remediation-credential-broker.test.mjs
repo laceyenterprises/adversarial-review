@@ -60,6 +60,18 @@ test('plain Git without broker configuration does not probe', async () => {
   assert.equal((await credentialBrokerReady({ env: {},
     fetchImpl: () => assert.fail('unexpected probe') })).ready, true);
 });
+test('only enumerable enabled broker flags prompt a readiness request', async () => {
+  const env = Object.create({ INHERITED_AUTH_VIA_BROKER: 'yes' });
+  Object.defineProperty(env, 'HIDDEN_AUTH_VIA_BROKER', { value: 'yes' });
+  env.FIXTURE_AUTH_VIA_BROKER = 'off';
+  assert.deepEqual(await credentialBrokerReady({ env, fetchImpl: () => assert.fail('unexpected probe') }),
+    { ready: true, skipped: 'broker-not-configured' });
+  env.FIXTURE_AUTH_VIA_BROKER = ' YeS ';
+  assert.deepEqual(await credentialBrokerReady({ env, fetchImpl: async url => {
+    assert.equal(new URL(url).pathname, '/readyz');
+    return { status: 200 };
+  } }), { ready: true });
+});
 test('consume defers before worker preparation or spawn and retains the round', async t => {
   const { rootDir } = fixture(t);
   let probes = 0;

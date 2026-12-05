@@ -31,6 +31,14 @@ Offline fixtures also verify that a missing project blocks a fresh same-key
 reservation before closer observation. A retained replay seeing only voided
 launch IDs reports unproven absence and leaves the reservation in place.
 
+### Posted-review holds for repositories with merges disabled
+
+The posted-review readiness probe skips repositories listed in the merge-off
+policy. The handler records the existing `merge-disabled-for-repository`
+audit and R02 operator hold before candidate evaluation, coexistence or
+closer dispatch. Offline fixtures assert that the readiness and closure
+reads are skipped for a listed repository and still run for an unlisted one.
+
 ### Closure recovery and repair successors
 
 An unreadable initial empty-close probe can release a PR to ordinary review

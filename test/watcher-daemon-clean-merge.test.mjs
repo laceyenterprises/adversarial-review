@@ -4376,11 +4376,13 @@ test('RDXMERGEOFF-02: repository merge-off audits once and dispatches neither me
   const rootDir = tempRoot();
   try {
     const audits = [];
+    let mergeEvidenceReads = 0;
     const repoPath = 'HOST/Example-Org/Example-Repo';
     const result = await maybeDispatchAmaClosureFor({ ...baseArgs(rootDir), repoPath,
       loadConfigImpl: () => ({ ...loadAmaEnabledConfig(), getMergeAuthorityConfig: () => ({
         ...loadAmaEnabledConfig().getMergeAuthorityConfig(), disabledRepositories: ['example-org/example-repo'],
       }) }),
+      resolveReviewCycleExhaustionImpl: () => { mergeEvidenceReads++; },
       runDaemonCleanMergeAttemptImpl: async () => assert.fail('daemon merge'),
       maybeDispatchAmaCloserImpl: async () => assert.fail('closer dispatch'),
       writeAutonomousMergeDisabledAuditImpl: entry => { audits.push(entry); return { written: true }; },
@@ -4391,6 +4393,7 @@ test('RDXMERGEOFF-02: repository merge-off audits once and dispatches neither me
     assert.equal(result.reason, 'merge-disabled-for-repository');
     assert.equal(result.amaEnabled, true);
     assert.equal(audits.length, 1);
+    assert.equal(mergeEvidenceReads, 0);
     assert.equal(audits[0].reason, 'merge-disabled-for-repository');
     assert.equal(audits[0].repoPath, repoPath);
     assert.equal(audits[0].flagState.autonomousMergeExecutionEnabled, false);

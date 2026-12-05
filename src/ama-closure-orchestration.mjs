@@ -1,7 +1,7 @@
 import { deferredSourceNeedsOperator, deferredSourceRedriveEnabled, deferredSourceRedriveObservation,
   readDeferredSourceHold, readDeferredSourceRedrive, reclaimExpiredDeferredSourceOwner, DEFERRED_SOURCE_HOLD } from './ama/deferred-source-custody.mjs';
 import { closerInconclusiveRetryPolicy } from './ama/closer-inconclusive-retry.mjs';
-import { applyRepositoryMergeOff, MERGE_DISABLED_FOR_REPOSITORY } from './merge-disabled-repositories.mjs';
+import { applyRepositoryMergeOff, isMergeDisabledForRepository, MERGE_DISABLED_FOR_REPOSITORY } from './merge-disabled-repositories.mjs';
 import { postFixReviewReason, readPrTenure, queueTenureReview } from './pr-tenure.mjs';
 import { openReviewStateDb, queuePrimaryReversalReview, requestReviewRereview } from './review-state.mjs';
 import { observeDeferredSourceDecision } from './ama/closer-successor.mjs';
@@ -62,7 +62,7 @@ import { promisify } from 'node:util';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveGateStatusContext } from './adversarial-gate-context.mjs';
-import { buildAdversarialGateSnapshot } from './adversarial-gate-status.mjs';
+import { buildAdversarialGateSnapshot, resolveSettledReviewVerdict } from './adversarial-gate-status.mjs';
 import { writeAmaAuditEntry } from './ama/audit.mjs';
 import {
   COEXISTENCE_ACTION,
@@ -800,6 +800,59 @@ export function writeAutonomousMergeDisabledAudit({
   }
 }
 
+function resolveWatcherMergeAuthority(rootDir, domainId, loadedConfig, fallbackCfg) {
+  return resolveMergeAuthorityConfigFromDomain(loadDomainConfig(rootDir, domainId || 'code-pr'),
+    fallbackCfg, { fallbackSources: loadedConfig.sources || {} });
+}
+
+export function readWatcherRepositoryMergeOff({ rootDir = ROOT, domainId, repoPath,
+  loadConfigImpl = loadConfigCached, logger } = {}) {
+  try {
+    const loadedConfig = loadConfigImpl({ modulePaths: WATCHER_MERGE_AUTHORITY_CONFIG_MODULES });
+    const fallbackCfg = loadedConfig.getMergeAuthorityConfig();
+    if (isMergeDisabledForRepository(fallbackCfg, repoPath)) {
+      return applyRepositoryMergeOff(resolveWatcherMergeAuthority(rootDir, domainId, loadedConfig, fallbackCfg), repoPath);
+    }
+  } catch (error) {
+    logger?.warn?.(`[watcher] repository merge policy load failed: ${error.message}`);
+  }
+  return null;
+}
+
+export async function recordRepositoryMergeOff({ cfg, rootDir = ROOT, repoPath, prNumber, headSha,
+  reviewStateRow, env = process.env, now = Date.now, logger,
+  writeAutonomousMergeDisabledAuditImpl = writeAutonomousMergeDisabledAudit }) {
+  const reviewedHead = reviewStateRow?.reviewer_head_sha || headSha;
+  const identity = { repo: repoPath, prNumber, headSha };
+  amaDispatchCloser.retireAmaCloserDrainHint(rootDir, identity, { logger });
+  let reviewState = {};
+  try {
+    reviewState = resolveSettledReviewVerdict(rootDir, { repo: repoPath, prNumber,
+      reviewRow: reviewStateRow, currentHeadSha: reviewedHead, logger });
+  } catch (error) {
+    logger?.warn?.(`[watcher] repository merge-off review evidence unavailable: ${error.message}`);
+  }
+  reviewState = { ...reviewState, riskClass: reviewStateRow?.risk_class || 'unknown' };
+  const path = isDaemonMergeReviewAllowed(reviewState, cfg) ? 'daemon-merge' : 'hammer-merge';
+  const flagState = { autonomousMergeExecutionEnabled: false, strictMode: cfg.strictMode !== false };
+  const observedAt = new Date(now()).toISOString();
+  const audit = writeAutonomousMergeDisabledAuditImpl({ reason: MERGE_DISABLED_FOR_REPOSITORY,
+    hqRoot: resolveHqRoot(env), repoPath, prNumber, headSha: reviewedHead, path, flagState,
+    eligibilityReasons: [], reviewStateRow, reviewState, logger, now: observedAt });
+  logger?.warn?.(`[watcher] merge disabled for this repository for ${repoPath}#${prNumber}`
+    + `@${String(reviewedHead || '').slice(0, 12)}; audit=${audit?.written ? 'written' : audit?.reason || 'not-written'}`);
+  const shared = await resolveSharedNextAction({ evidence: { subjectKey: `${repoPath}#${prNumber}`,
+    head: headSha, observedAt, observations: { pr: { state: 'OPEN', headSha }, policy: { ...flagState, mergeDisabledForRepository: true } } } });
+  const result = withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+    reason: MERGE_DISABLED_FOR_REPOSITORY, nextAction: shared.decision,
+    closureOwner: closureOwnerFromDecision(shared.decision),
+    autonomousMergeDisabled: { path, eligibilityReasons: [], flagState, auditWritten: Boolean(audit?.written) },
+  }, { amaEnabled: true });
+  try { recordOperatorNoticeCloserOutcome(rootDir, identity, result); }
+  catch (error) { logger?.warn?.(`[watcher] operator notice closer observation failed: ${error.message}`); }
+  return bindClosureNextAction(result, shared);
+}
+
 /**
  * Resolve the AMA cfg subtree, build (reviewState, prMetadata)
  * snapshots from the watcher's existing row + candidate data, and
@@ -853,6 +906,7 @@ async function maybeDispatchAmaClosureForInner({
     }, closerAuthoredStaleSink, ownerProofFactsSink, closureOwnerSink, finalRoundSink, hammerWakeSink };
   const timed = (operation, run) => timeClosureCall(options.logger, operation, run);
   let result = await timed('dispatch-closure', () => dispatchAmaClosureFor(dispatchArgs));
+  if (result?.reason === MERGE_DISABLED_FOR_REPOSITORY) return result;
   const observeMismatch = result => timed('observe-decision-mismatch', () => observeClosureDecisionMismatch({ rootDir: options.rootDir || ROOT,
     repo: options.repoPath, prNumber: options.prNumber, result,
     now: options.now ? options.now() : Date.now(), env: options.env || process.env,
@@ -1147,11 +1201,7 @@ async function dispatchAmaClosureFor({
     // (notably lha.consume_attestations, which gates autonomous merge) come from
     // the reviewed file, not the shell env export that mis-resolves nested keys.
     loadedConfig = loadConfigImpl({ modulePaths: WATCHER_MERGE_AUTHORITY_CONFIG_MODULES });
-    cfg = resolveMergeAuthorityConfigFromDomain(
-      loadDomainConfig(rootDir, domainId || 'code-pr'),
-      loadedConfig.getMergeAuthorityConfig(),
-      { fallbackSources: loadedConfig.sources || {} },
-    );
+    cfg = resolveWatcherMergeAuthority(rootDir, domainId, loadedConfig, loadedConfig.getMergeAuthorityConfig());
     const configuredBuilder = loadedConfig.get?.('roles.build_pack_default_worker_class');
     cfg = {
       ...cfg,
@@ -1173,6 +1223,17 @@ async function dispatchAmaClosureFor({
       { dispatched: false, reason: 'cfg-load-failed' },
       { amaEnabled: false },
     );
+  }
+
+  if (cfg.mergeDisabledForRepository && !probeCloserAuthoredStale) {
+    const state = String(candidate?.prState || reviewStateRow?.pr_state || '').toLowerCase();
+    const terminalReason = candidate?.merged === true ? 'merged' : state;
+    if (['merged', 'closed'].includes(terminalReason)) return withAmaDispatchMetadata({
+      dispatched: false, skipMergeAgent: true, prTerminal: true, reason: terminalReason,
+    }, { amaEnabled: true });
+    return recordRepositoryMergeOff({ cfg, rootDir, repoPath, prNumber,
+      headSha: tenureHead || reviewStateRow?.reviewer_head_sha || reviewStateRow?.revision_ref,
+      reviewStateRow, env, now, logger, writeAutonomousMergeDisabledAuditImpl });
   }
 
   if (!cfg?.enabled) {
@@ -2221,13 +2282,12 @@ async function dispatchAmaClosureFor({
       ? currentPrHeadSha : reviewState.headSha,
   });
   if (!autonomousMergeExecutionEnabled) {
-    const reason = cfg.mergeDisabledForRepository ? MERGE_DISABLED_FOR_REPOSITORY : 'autonomous-merge-execution-disabled';
+    const reason = 'autonomous-merge-execution-disabled';
     amaDispatchCloser.retireAmaCloserDrainHint(rootDir, {
       repo: repoPath, prNumber, headSha: currentPrHeadSha || reviewState?.headSha,
     }, { logger });
     const hqRoot = resolveHqRoot(env);
     const disabledAudit = writeAutonomousMergeDisabledAuditImpl({
-      ...(cfg.mergeDisabledForRepository ? { reason } : {}),
       hqRoot,
       repoPath,
       prNumber,
@@ -2240,7 +2300,7 @@ async function dispatchAmaClosureFor({
       logger,
     });
     logger?.warn?.(
-      `[watcher] ${cfg.mergeDisabledForRepository ? 'merge disabled for this repository' : 'autonomous merge execution disabled'} for ${repoPath}#${prNumber}` +
+      `[watcher] autonomous merge execution disabled for ${repoPath}#${prNumber}` +
         `@${String(reviewState.headSha || '').slice(0, 12)}; ` +
         `would_path=${wouldUseDaemonPath ? 'daemon-merge' : 'hammer-merge'} ` +
         `audit=${disabledAudit?.written ? 'written' : disabledAudit?.reason || 'not-written'}`,

@@ -3328,8 +3328,9 @@ Key control points:
   repositories with reason `merge-disabled-for-repository`. Closure dispatch,
   daemon, fast-merge and all finalization merge surfaces refuse, including
   injected adjudicate and local fallback surfaces before lane routing. The
-  public closure result preserves R02 through watcher coexistence, which returns
-  `await-operator` without automated recovery. Review and remediation paths
+  posted-review handler returns R02 as `await-operator` before reading a merge
+  candidate or running coexistence. Its readiness probe skips listed
+  repositories. Review and remediation paths
   remain unchanged. Names compare lowercased; duplicates are rejected.
   Operators merge these PRs manually after both config readers support the key.
 - **No re-hammer loop.** A stale head does not spawn a second hammer chain;

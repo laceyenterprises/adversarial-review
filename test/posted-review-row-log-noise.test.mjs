@@ -2,13 +2,14 @@ import { FakeClock } from './helpers/load-time-kit.mjs';
 import './helpers/load-aware-timeout-fixture.mjs';
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import {
   PostedReviewStepDeadlineError,
   handlePostedReviewRow,
+  preparePostedReviewHandlers,
   resolveMergeAgentCoexistenceOperationTimeoutMs,
   resolveMergeAgentCoexistenceStepDeadlineMs,
   runQueuedReviewAdoptionPhase,
@@ -79,6 +80,49 @@ function baseArgs(overrides = {}) {
 }
 
 const retained = (logs) => logs.filter((m) => /AMA hammer route retained ownership/.test(m));
+
+test('repository merge-off records the operator hold before candidate preparation or coexistence', async () => {
+  const headSha = 'a'.repeat(40);
+  const disabledRepo = 'example-org/review-only';
+  const enabledRepo = 'example-org/merge-enabled';
+  const row = { pr_state: 'open', review_status: 'posted', reviewer_head_sha: headSha };
+  const loadConfigImpl = () => ({ getMergeAuthorityConfig: () => ({ disabledRepositories: [disabledRepo] }) });
+  const { args } = baseArgs({ existing: row, currentRevisionRef: headSha, loadConfigImpl });
+  args.env = { HQ_ROOT: args.rootDir };
+  const candidateReads = [];
+  const coexistenceReads = [];
+  args.fetchMergeAgentCandidateImpl = async repo => {
+    candidateReads.push(repo);
+    return { prState: 'open', headSha };
+  };
+  args.resolveMergeAgentCoexistenceForWatcherImpl = async ({ repoPath }) => {
+    coexistenceReads.push(repoPath);
+    return { outcome: 'ama-pending', amaClosureResult: { reason: 'fixture-pending' } };
+  };
+  const snapshotReads = [];
+  await preparePostedReviewHandlers([disabledRepo, enabledRepo].map(repoPath => ({ repoPath, prNumber: 1, headSha })), {
+    rootDir: args.rootDir, loadConfigImpl, readReviewRow: () => row,
+    resolveSettled: () => ({ verdict: 'approved', remediationPending: false }),
+    fetchSnapshot: async repo => { snapshotReads.push(repo); return { headRefOid: headSha, state: 'OPEN' }; },
+  });
+  assert.deepEqual(snapshotReads, [enabledRepo]);
+  const held = await handlePostedReviewRow({ ...args, repoPath: disabledRepo });
+  assert.equal(held.outcome, 'await-operator');
+  assert.equal(held.amaClosureResult.reason, 'merge-disabled-for-repository');
+  assert.equal(held.amaClosureResult.nextAction.row, 'R02-hold');
+  assert.equal(held.amaClosureResult.nextAction.reason, held.amaClosureResult.reason);
+  assert.equal(held.amaClosureResult.autonomousMergeDisabled.auditWritten, true);
+  const notices = join(args.rootDir, 'data', 'operator-decision-notices');
+  const [noticeFile] = readdirSync(notices);
+  const notice = JSON.parse(readFileSync(join(notices, noticeFile), 'utf8'));
+  assert.equal(notice.closer.result.reason, held.amaClosureResult.reason);
+  assert.deepEqual(candidateReads, []);
+  assert.deepEqual(coexistenceReads, []);
+  const enabled = await handlePostedReviewRow({ ...args, repoPath: enabledRepo });
+  assert.equal(enabled.outcome, 'ama-pending');
+  assert.deepEqual(candidateReads, [enabledRepo]);
+  assert.deepEqual(coexistenceReads, [enabledRepo]);
+});
 
 test('posted-review rejects malformed attempt identifiers before entering collaborators', async () => {
   let calls = 0;

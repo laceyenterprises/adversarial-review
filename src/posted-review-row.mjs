@@ -11,6 +11,7 @@ import { fromLegacyNoProgressLane, fromLegacyPostedReviewOutcome, noteNextAction
 import { summarizeChecksConclusion } from './checks-summary.mjs';
 import { resolveSettledReviewVerdict } from './adversarial-gate-status.mjs';
 import { resolveHqRoot } from './hq-root.mjs';
+import { loadConfigCached } from './config-cache.mjs';
 import { isGitHubRateLimitError } from './rate-limit-throttle.mjs';
 // ── Posted-review row: per-row post-review dispatch hub ───────────────────────
 //
@@ -35,7 +36,8 @@ import {
 } from './adapters/operator/github-pr-label-controls/index.mjs';
 import { reviewBodyHasScopeViolationFinding } from './additive-only-scope.mjs';
 import { deliverAlert as defaultDeliverAlert } from './alert-delivery.mjs';
-import { finalReviewHammerLatencySummary, resolveMergeAgentCoexistenceForWatcher } from './ama-closure-orchestration.mjs';
+import { finalReviewHammerLatencySummary, readWatcherRepositoryMergeOff, recordRepositoryMergeOff,
+  resolveMergeAgentCoexistenceForWatcher } from './ama-closure-orchestration.mjs';
 import { createLogChangeGate } from './log-change-gate.mjs';
 import { COEXISTENCE_ACTION } from './ama/coexistence.mjs';
 import { isSafetyRecoveryHold } from './ama/automated-recovery.mjs';
@@ -414,6 +416,8 @@ async function handlePostedReviewRowWithinReadCache({
   projectGateStatusSafe,
   execFileImpl = execFileAsync,
   preparedCandidate = null,
+  loadConfigImpl,
+  env = process.env,
   reviewStateDb = rootDir === ROOT ? db : null,
   fetchMergeAgentCandidateImpl = fetchMergeAgentCandidate,
   branchProtectionCache = null,
@@ -528,6 +532,20 @@ async function handlePostedReviewRowWithinReadCache({
         `[watcher] automated dispatch suppressed for ${repoPath}#${prNumber}: scope-violation finding present`
       );
       return { handled: true, outcome: 'scope-violation', gateDecision: gateProjection?.decision || null };
+    }
+
+    const mergeOff = readWatcherRepositoryMergeOff({ rootDir, domainId, repoPath, loadConfigImpl, logger });
+    if (mergeOff) {
+      const headSha = currentRevisionRef || existing.revision_ref || existing.reviewer_head_sha;
+      if (expectedHead && headSha !== expectedHead) return { handled: true, outcome: 'completion-head-moved' };
+      if (liveCandidateTerminalReason({ prState: existing.pr_state })) {
+        retireTerminalHammerIntent();
+        clearNoProgressLane(rootDir, { repo: repoPath, prNumber }, { logger });
+        return { handled: true, prTerminal: true, gateDecision, amaClosureResult: null };
+      }
+      const amaClosureResult = await recordRepositoryMergeOff({ cfg: mergeOff, rootDir, repoPath,
+        prNumber, headSha, reviewStateRow: existing, env, logger });
+      return { handled: true, outcome: 'await-operator', gateDecision, amaClosureResult };
     }
 
     let operatorApprovalEvent;
@@ -1097,12 +1115,16 @@ export async function preparePostedReviewHandlers(handlers, {
   readReviewRow = handler => readCurrentReviewRow(rootDir, { repo: handler.repoPath, prNumber: handler.prNumber }),
   resolveSettled = resolveSettledReviewVerdict,
   fetchSnapshot = fetchMergeAgentCandidateSnapshot,
+  domainId = null,
+  loadConfigImpl = loadConfigCached,
   laneGate = null,
   now = Date.now,
   deadlineAt = Infinity,
 } = {}) {
   let cursor = 0;
   const prepared = [...handlers];
+  let loadedConfig;
+  const loadPreparationConfig = options => loadedConfig ||= loadConfigImpl(options);
   const worker = async () => {
     while (cursor < handlers.length && now() < deadlineAt) {
       const index = cursor++;
@@ -1115,6 +1137,8 @@ export async function preparePostedReviewHandlers(handlers, {
         const ciWait = preview?.run === false && preview.reason === 'slow-lane-backoff'
           ? preview.ciWaitAction : null;
         if (preview?.run === false && !ciWait) continue;
+        if (readWatcherRepositoryMergeOff({ rootDir, domainId, repoPath: handler.repoPath,
+          loadConfigImpl: loadPreparationConfig })) continue;
         const row = readReviewRow(handler);
         if (row?.review_status !== 'posted' || !handler.headSha || row.reviewer_head_sha !== handler.headSha) continue;
         const settled = resolveSettled(rootDir, { repo: handler.repoPath, prNumber: handler.prNumber,
@@ -1615,7 +1639,7 @@ export async function runQueuedReviewAdoptionPhase({
 
   const phaseStartedMs = Date.now();
   const preparedHandlers = await preparePostedReviewHandlersImpl(postedReviewHandlers, {
-    rootDir, logger, execFileImpl, laneGate: noProgressLaneGate,
+    rootDir, logger, execFileImpl, laneGate: noProgressLaneGate, domainId: primaryDomainId,
     deadlineAt: phaseStartedMs + Math.min(loadAwareTimeoutMs(30_000), effectivePostedReviewPhaseBudgetMs / 2),
   });
   const postedReviewSummary = await runPostedReviewHandlersFairlyImpl({

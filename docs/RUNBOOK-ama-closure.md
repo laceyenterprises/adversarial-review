@@ -735,9 +735,12 @@ forced launch, ledger mutation or new smoke step is authorized by this change.
 of `owner/name` strings (default `[]`); names compare lowercased and duplicates
 are rejected. For example, `example-org/example-repo` disables autonomous merge
 for that repository while reviews and remediation rounds still run. Closure
-planning writes a fail-closed `merge-disabled-for-repository` audit and skips
-closer dispatch; the public closure result retains its R02 operator hold, so
-watcher coexistence returns `await-operator` without automated recovery.
+planning short-circuits before the posted-review readiness probe can fetch a
+candidate. The posted-review handler records a fail-closed
+`merge-disabled-for-repository` audit and returns its R02 operator hold as
+`await-operator` before candidate evaluation, coexistence or closer dispatch.
+The audit uses available local review evidence to describe the prospective
+path and leaves candidate eligibility reasons empty.
 Daemon, fast-merge and finalization execution also refuse the merge. The
 finalization executor checks before lane routing and before any injected
 adjudicate surface, local fallback or default GitHub adapter can merge.

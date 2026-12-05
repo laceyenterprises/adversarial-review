@@ -4,6 +4,7 @@
 // [canonical|null, [legacyName, coercer]..., {extras}?] (null keeps the derived
 // name). Never hand-edit an alias here; change it in agent-os and re-vendor.
 import { readFileSync } from 'node:fs';
+import { envKeys } from './env-keys.mjs';
 
 const CFG_ENV = JSON.parse(readFileSync(new URL('./generated/config.env.json', import.meta.url), 'utf8'));
 
@@ -65,8 +66,7 @@ const APP_ENV_PREFIX = 'AGENT_OS_APPS_';
 // no file declares; the id is the lower-cased, dash-joined segment.
 export function dynamicAppEnvAliases(env) {
   const out = [];
-  for (const envName of Object.keys(env).sort()) {
-    if (!envName.startsWith(APP_ENV_PREFIX)) continue;
+  for (const envName of envKeys(env).filter(name => name.startsWith(APP_ENV_PREFIX)).sort()) {
     const tail = envName.slice(APP_ENV_PREFIX.length);
     for (const [suffix, leaf] of Object.entries(APP_ENV_SUFFIXES)) {
       const marker = `_${suffix}`;

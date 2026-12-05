@@ -19,6 +19,7 @@ import { credentialBrokerReady, credentialRefreshUnavailable, credentialRefreshN
 import { OWNER_AUTH_HOLD, ownerAuthHold, remediationOwner, selectRemediationReadRoute, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
 import { publicationPushDiagnostic } from './remediation-publication-diagnostics.mjs';
 import { managedPublicationPin, PUBLICATION_HEAD_MOVED } from './remediation-managed-publication.mjs';
+import { envKeys } from './env-keys.mjs';
 
 const SHA = /^[a-f0-9]{40}$/i;
 const FAST_MIRROR_BUDGET_SECONDS = 45;
@@ -287,9 +288,9 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
           const reason = error.runnerKillReason ?? (error.signal ? `received ${error.signal}` : 'output was incomplete');
           throw unconfirmedPush(`Guarded push ${reason}; verify the live destination before recovery.`, error);
         }
-        const secrets = Object.entries(activeEnv)
-          .filter(([key]) => /(?:^|_)(?:(?:GH|GITHUB)(?:_[A-Z0-9]+)*|REMEDIATION_PUSH)_TOKEN$/u.test(key))
-          .map(([, value]) => value);
+        const secrets = envKeys(activeEnv)
+          .filter(key => /(?:^|_)(?:(?:GH|GITHUB)(?:_[A-Z0-9]+)*|REMEDIATION_PUSH)_TOKEN$/u.test(key))
+          .map(key => activeEnv[key]);
         diagnostic = publicationPushDiagnostic(error, {
           credentialRetried, secrets: [...secrets, pushRoute?.ghEnv?.GH_TOKEN],
         });

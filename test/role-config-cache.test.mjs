@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { __testYamlHooks, ENV_ALIASES, AgentOSConfig } from '../src/config-loader.mjs';
-import { __testCacheHooks } from '../src/config-cache.mjs';
+import { __testCacheHooks, loadConfigCached } from '../src/config-cache.mjs';
 import { loadRoleConfig, resetRoleConfigCache } from '../src/role-config.mjs';
 import { routeSubject } from '../src/adapters/subject/github-pr/routing.mjs';
 
@@ -268,6 +268,59 @@ test('static env alias metadata is deeply immutable through its public accessor'
   assert.throws(() => { table['roles.remediator'].aliases[0][0] = 'AR_TEST_ALIAS'; }, TypeError);
 });
 
+test('dynamic app aliases resolve through cached loads for plain and native env', (t) => {
+  const tmp = makeTmp();
+  const topPath = join(tmp, 'top.yaml');
+  const env = {
+    AGENT_OS_APPS_ENV_SCAN_FIXTURE_MODE: 'standalone',
+    AGENT_OS_APPS_ENV_SCAN_FIXTURE_SUBSCRIBES: 'fixture.created,fixture.closed',
+    AGENT_OS_APPS_ENV_SCAN_FIXTURE_CONTRACT_VERSION: '2.0',
+  };
+  Object.defineProperty(env, 'AGENT_OS_APPS_NON_ENUMERABLE_MODE', { value: 'standalone' });
+  const names = Object.keys(env);
+  const original = names.map(name => [name, process.env[name]]);
+  t.after(() => {
+    for (const [name, value] of original) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    resetRoleConfigCache();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const plain = loadConfigCached({ topPath, env });
+  assert.equal(__testCacheHooks.cacheKeyFor({ topPath, env }), JSON.stringify({
+    resolvedTopPath: topPath,
+    modulePaths: [],
+    envAliases: names.sort().map(name => [name, env[name]]),
+    legacyGeminiReviewer: false,
+  }));
+  assert.equal(plain.get('apps.non-enumerable'), null);
+  assert.deepEqual(plain.get('apps.env-scan-fixture'), {
+    mode: 'standalone',
+    subscribes: ['fixture.created', 'fixture.closed'],
+    contract_version: '2.0',
+  });
+
+  Object.assign(process.env, env);
+  const enumerationSpies = ['keys', 'entries', 'values'].map(method => ({
+    method,
+    spy: t.mock.method(Object, method),
+  }));
+  const native = loadConfigCached({ topPath, env: process.env });
+  assert.deepEqual(native.get('apps.env-scan-fixture'), plain.get('apps.env-scan-fixture'));
+  process.env.AGENT_OS_APPS_ENV_SCAN_FIXTURE_CONTRACT_VERSION = '3.0';
+  assert.equal(loadConfigCached({ topPath, env: process.env }).get('apps.env-scan-fixture.contract_version'), '3.0');
+  delete process.env.AGENT_OS_APPS_ENV_SCAN_FIXTURE_CONTRACT_VERSION;
+  assert.equal(loadConfigCached({ topPath, env: process.env }).get('apps.env-scan-fixture.contract_version'), '1.0');
+  for (const { method, spy } of enumerationSpies) {
+    assert.ok(
+      !spy.mock.calls.some(call => call.arguments[0] === process.env),
+      `Object.${method} must not enumerate the native environment`,
+    );
+  }
+});
+
 test('native and explicit cache keys match including duplicate declarations without a native registry walk',
   { skip: process.platform === 'win32' }, (t) => {
     const values = {
@@ -276,6 +329,8 @@ test('native and explicit cache keys match including duplicate declarations with
       AGENT_OS_POLICY_DEDUP_UNCOMMITTED_LINE_THRESHOLD: '9',
       AGENT_OS_FEATURE_FLAGS_RESUME_CONTEXT_ENVELOPE: 'true',
       AGENT_OS_APPS_CACHE_PARITY_MODE: 'enabled',
+      AGENT_OS_APPS_CACHE_PARITY_SUBSCRIBES: 'fixture.*',
+      AGENT_OS_APPS_CACHE_PARITY_CONTRACT_VERSION: '2.0',
       AGENT_OS_PROFILE: ' core ',
       AR_CONFIG_CACHE_UNRELATED_FIXTURE: 'ignored',
     };

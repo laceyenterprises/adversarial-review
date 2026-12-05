@@ -1,5 +1,6 @@
 import { requeueClaimedFollowUpJobBeforeSpawn } from './remediation-claimed-requeue.mjs';
 import { writeFollowUpJob } from './follow-up-jobs.mjs';
+import { envKeys } from './env-keys.mjs';
 
 export const CREDENTIAL_BROKER_UNREADY = 'credential-broker-unready';
 export const CREDENTIAL_REFRESH_UNAVAILABLE = 'remediation-credential-refresh-unavailable';
@@ -9,8 +10,8 @@ const DEFAULT_BROKER_URL = 'http://127.0.0.1:4099';
 export async function credentialBrokerReady({ env = process.env, fetchImpl = globalThis.fetch,
   timeoutMs = 2000, signalImpl = AbortSignal.timeout } = {}) {
   if (!env.OAUTH_BROKER_URL && !env.HQ_ENTITLEMENT_GH_TOKEN_REFRESH_COMMAND
-    && !Object.entries(env).some(([key, value]) => key.endsWith('_AUTH_VIA_BROKER')
-      && ['1', 'true', 'yes', 'on'].includes(String(value).trim().toLowerCase()))) {
+    && !envKeys(env).some(key => key.endsWith('_AUTH_VIA_BROKER')
+      && ['1', 'true', 'yes', 'on'].includes(String(env[key]).trim().toLowerCase()))) {
     return { ready: true, skipped: 'broker-not-configured' };
   }
   try {

@@ -122,6 +122,33 @@ test('AMA live review reconciliation uses Gemini reviewer authority for native G
   }
 });
 
+test('a review on the moved closer head is reconciled from one read and supersedes ownership', async t => {
+  const rootDir = tempRoot();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const args = baseArgs(rootDir);
+  const previousHead = 'b'.repeat(40), head = 'a'.repeat(40);
+  const reads = [];
+  let ownershipReads = 0;
+  const result = await maybeDispatchAmaClosureFor({
+    ...args,
+    currentRevisionRef: head,
+    candidate: { ...args.candidate, headSha: head },
+    reviewStateRow: { ...args.reviewStateRow, reviewer_head_sha: previousHead },
+    proveCloserAuthoredStaleHeadImpl: async () => ({ proven: true, anchorHead: previousHead }),
+    fetchLatestHeadReviewBodiesImpl: async (_repo, _pr, requestedHead) => {
+      reads.push(requestedHead);
+      return ['## Summary\n\nStill blocked.\n\n## Verdict\n\nRequest changes'];
+    },
+    probeCloserAuthoredStale: true,
+    resolveHeadCloserCommitSuppressionImpl: async () => { ownershipReads++; return { suppressed: false }; },
+    runDaemonCleanMergeAttemptImpl: () => assert.fail('the blocking review cannot take the daemon route'),
+    maybeDispatchAmaCloserImpl: async () => ({ dispatched: false }),
+  });
+  assert.deepEqual(reads, [head]);
+  assert.equal(ownershipReads, 0);
+  assert.equal(result.closerAuthoredStale.carryForward, false);
+});
+
 test('AMA live review reconciliation retries a transient lookup and lets authoritative Request changes win', async () => {
   const rootDir = tempRoot();
   try {
@@ -267,7 +294,7 @@ test('closure uses an initialized database while rereading the current round cou
     assert.deepEqual(exhausted, [true, false]);
   } finally { rmSync(rootDir, { recursive: true, force: true }); }
 });
-// LAC-2072: exercise the producer contract independently of orphan recovery's
+// Exercise the producer contract independently of orphan recovery's
 // injected facts. A final round can close review before the cycle is exhausted.
 for (const reviewCycleExhausted of [false, true]) {
   for (const commentOnlyFinalRoundCompleted of [false, true]) {

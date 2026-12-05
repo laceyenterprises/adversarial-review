@@ -62,7 +62,7 @@ export async function fetchCiCost({ repo, prNumber, headSha, get, rootDir, opera
     // PR merges its base branch back in, and the PR files list then includes
     // every workflow change that merge pulled in, billed to this PR.
     const compareBase = pr.base.ref ? encodeURIComponent(pr.base.ref) : pr.base.sha;
-    const comparison = await get(`repos/${repo}/compare/${compareBase}...${headSha}`);
+    const comparison = await get(`repos/${repo}/compare/${compareBase}...${headSha}`, { includePatch: null });
     const base = comparison.merge_base_commit?.sha;
     if (!/^[0-9a-f]{40}$/i.test(base || '')) throw new Error('missing merge base');
     const files = await pages(get, `repos/${repo}/pulls/${prNumber}/files`);

@@ -550,8 +550,8 @@ export async function getHeadCloserCommitSuppression({
   rootDir = publicationRoot,
   activeHammerPublicationImpl = activeHammerPublication,
   execFileImpl = execFileAsync,
-  execGhWithRetryImpl = execGhWithRetry,
-  fetchVerifiedCommitFromLocalGitImpl = fetchVerifiedCommitFromLocalGit,
+  execGhWithRetryImpl: execGhImpl = execGhWithRetry,
+  fetchVerifiedCommitFromLocalGitImpl: readLocalCommit = fetchVerifiedCommitFromLocalGit,
   logger = console,
   retryBackoffMs = [250, 1000],
   sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -559,14 +559,18 @@ export async function getHeadCloserCommitSuppression({
   statImpl = stat,
   env = process.env,
   readPrTenureImpl = readPrTenure,
+  time = (_step, run) => run(),
   onTenureReadError = error => logger?.warn?.(`[watcher] tenure suppression lookup unavailable for ${repoPath}#${prNumber}: ${error?.message || error}`),
 } = {}) {
   const sha = String(headSha || '').trim();
   if (!repoPath || !sha) return { suppressed: false, reason: null };
-  const active = activeHammerPublicationImpl({ rootDir, repo: repoPath, prNumber, headSha: sha });
+  const fetchVerifiedCommitFromLocalGitImpl = options => time('local-git', () => readLocalCommit(options));
+  const execGhWithRetryImpl = options => time(options.args[1].endsWith('/comments') ? 'github-comments' : 'github-commit',
+    () => execGhImpl(options));
+  const active = await time('publication-and-lease', () => activeHammerPublicationImpl({ rootDir, repo: repoPath, prNumber, headSha: sha }));
   let prTenure;
   try {
-    prTenure = await readPrTenureImpl({ repo: repoPath, prNumber, rootDir, env });
+    prTenure = await time('tenure', () => readPrTenureImpl({ repo: repoPath, prNumber, rootDir, env }));
   } catch (error) {
     onTenureReadError(error);
     // Unknown tenure cannot certify a closer exemption. Leave the head

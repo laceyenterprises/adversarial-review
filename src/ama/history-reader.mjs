@@ -238,7 +238,7 @@ export function createHistoryReader(options = {}) {
     changed.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     if (inventoryOnly) return changed;
     const files = new Array(changed.length);
-    const dir = await mkdtemp(join(tmpdir(), 'ham-history-'));
+    const dir = includePatch && await mkdtemp(join(tmpdir(), 'ham-history-'));
     const changedBlob = async entry => {
       // Gitlinks have no file contents; type transitions diff the blob side
       // against empty bytes without attempting to fetch a submodule commit.
@@ -254,7 +254,7 @@ export function createHistoryReader(options = {}) {
           const index = cursor++;
           const { path, a, b } = changed[index];
           const file = { filename: path, status: !a ? 'added' : !b ? 'removed' : 'modified', sha: b?.sha || a.sha };
-          if (!includePatch(path)) {
+          if (!includePatch?.(path)) {
             files[index] = file;
             continue;
           }
@@ -307,7 +307,7 @@ export function createHistoryReader(options = {}) {
         }
       }
       return files;
-    } finally { await rm(dir, { recursive: true, force: true }); }
+    } finally { if (dir) await rm(dir, { recursive: true, force: true }); }
   };
   const bounded = async operation => withHistoryReadBudget(async signal => {
     const abort = () => controller.abort(signal.reason);
@@ -353,14 +353,14 @@ export function createHistoryReader(options = {}) {
     if (!/^[0-9a-f]{40}$/i.test(result.merge_base_commit?.sha || '')) throw invalidHistory('missing compare merge base');
     return { ...result, commits };
   };
-  const reader = path => bounded(async () => {
+  const reader = (path, { includePatch } = {}) => bounded(async () => {
     try {
       const compare = /^repos\/(.+\/[^/]+)\/compare\/([^?]+)$/.exec(path);
       if (compare) {
         const [, repo, range] = compare;
         const head = range.split('...')[1];
         const result = await commitHistory(path);
-        return { ...result, filesComplete: true, files: await filesBetween(repo, result.merge_base_commit.sha, head) };
+        return { ...result, filesComplete: true, files: await filesBetween(repo, result.merge_base_commit.sha, head, includePatch) };
       }
       if (/^repos\/[^/]+\/[^/]+\/git\/commits\/[0-9a-f]{40}$/i.test(path)) {
         return cached(path, '{sha, tree: {sha: .tree.sha}, parents: [.parents[] | {sha}]}');

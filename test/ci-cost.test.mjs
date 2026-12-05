@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fetchCiCost, checkCiCost, evaluateCiCost, ciCostMode } from '../src/ama/ci-cost.mjs';
+import { createHistoryReader } from '../src/ama/history-reader.mjs';
 import { evaluateMergeEligibility } from '../src/ama/merge-eligibility.mjs';
 
 // The tests below pin the CIGUARD-01 refusal, which stays available behind
@@ -80,6 +82,55 @@ test('REVIEWCHUNK-01: a stale stored base does not bill base-branch workflow cha
     assert.equal(result.flagged, ownWorkflow, `ownWorkflow=${ownWorkflow}`);
     assert.equal(result.ok, !ownWorkflow);
   }
+});
+
+test('CI-cost history scans retain live checks and skip patch reconstruction', async t => {
+  const before = 'c'.repeat(40), after = 'd'.repeat(40);
+  const tree = sha => ({ tree: [{ path: 'feature.mjs', mode: '100644', type: 'blob', sha }] });
+  const counts = [];
+  for (const withPatches of [true, false]) {
+    const calls = { pr: 0, blobs: 0, diffs: 0, checks: 0, statuses: 0 };
+    const get = createHistoryReader({
+      execGhWithRetryImpl: async ({ args: [, path] }) => {
+        let value;
+        if (path.endsWith('/pulls/1')) {
+          calls.pr++;
+          value = { head: { sha: head }, base: { sha: base, ref: 'main' }, changed_files: 1, labels: [] };
+        } else if (path.includes('/compare/')) {
+          value = { merge_base_commit: { sha: base }, commits: [], total_commits: 0 };
+        } else if (path.endsWith(`/trees/${base}`)) value = tree(before);
+        else if (path.endsWith(`/trees/${head}`)) value = tree(after);
+        else if (path.includes('/blobs/')) {
+          calls.blobs++;
+          await delay(25);
+          value = { encoding: 'base64', content: 'eA==', size: 1 };
+        } else if (path.includes('/files?')) value = [{ filename: 'feature.mjs', status: 'modified' }];
+        else if (path.includes('/check-runs?')) {
+          calls.checks++;
+          value = { check_runs: [{ name: 'CI-cost guard', status: 'in_progress' }] };
+        } else if (path.includes('/statuses?')) {
+          calls.statuses++;
+          value = [];
+        } else assert.fail(`unexpected fixture path ${path}`);
+        return { stdout: JSON.stringify(value) };
+      },
+      diffImpl: async () => {
+        calls.diffs++;
+        await delay(45);
+        throw Object.assign(new Error('synthetic diff'), { code: 1, stdout: '@@ synthetic patch' });
+      },
+    });
+    const started = performance.now();
+    const result = await fetchCiCost({ repo: 'fixture/repo', prNumber: 1, headSha: head,
+      get: withPatches ? path => get(path) : get });
+    t.diagnostic(`CI-cost scan ${withPatches ? 'with patches' : 'inventory only'}: ${Math.round(performance.now() - started)} ms`);
+    assert.deepEqual(checkCiCost(result, head), { ok: false, reason: 'ci-cost-check-failed' });
+    counts.push(calls);
+  }
+  assert.deepEqual(counts, [
+    { pr: 2, blobs: 2, diffs: 1, checks: 1, statuses: 1 },
+    { pr: 2, blobs: 0, diffs: 0, checks: 1, statuses: 1 },
+  ]);
 });
 test('Linux path-filtered concurrency-preserving change remains clear', () => {
   const old = { on: { pull_request: { paths: ['src/**'] } }, concurrency: { group: 'ci', 'cancel-in-progress': true }, jobs: { lint: { 'runs-on': 'ubuntu-latest', steps: [{ run: 'python lint.py' }] } } };

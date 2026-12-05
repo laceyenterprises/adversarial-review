@@ -11,6 +11,8 @@ import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { getHeadCloserCommitSuppression } from '../src/head-closer-commit-suppression.mjs';
 
 import { maybeDispatchAmaClosureFor, readHeadAttestationChainForPr, resolveOperatorMergeAccountability, runDaemonCleanMergeAttempt as runDaemonCleanMergeAttemptReal, resolveDaemonWorkerIdentityForPr, resolveDaemonWorkerIdentityFromHeadAttestation } from "../src/watcher.mjs";
 import {
@@ -389,7 +391,7 @@ test('eligible daemon merge during recovery bypasses full closer capacity', asyn
   }
 });
 
-test('a trailer-only hammer head still goes to independent review', async () => {
+test('a trailer-only hammer head still goes to independent review', async t => {
   const rootDir = tempRoot();
   try {
     const reviewedHead = 'reviewed-trailer-head';
@@ -397,6 +399,9 @@ test('a trailer-only hammer head still goes to independent review', async () => 
     let seenOptions = null;
     const result = await maybeDispatchAmaClosureFor({
       ...baseArgs(rootDir),
+      logger: { warn() {}, debug: message => {
+        if (message.includes('hammer-head-ownership')) t.diagnostic(message);
+      } },
       reviewStateRow: {
         ...baseArgs(rootDir).reviewStateRow,
         reviewer_head_sha: reviewedHead,
@@ -417,14 +422,15 @@ test('a trailer-only hammer head still goes to independent review', async () => 
         disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN,
         reason: 'covered-by-closer-test',
       }),
-      resolveHeadCloserCommitSuppressionImpl: async ({ headSha }) => {
-        assert.equal(headSha, currentHead);
-        return {
-          suppressed: true,
-          reason: 'closer-commit-trailer',
-          matched: 'Closed-By',
-        };
-      },
+      resolveHeadCloserCommitSuppressionImpl: options => getHeadCloserCommitSuppression({ ...options,
+        activeHammerPublicationImpl: () => null, readPrTenureImpl: async () => null,
+        fetchVerifiedCommitFromLocalGitImpl: async () => { await delay(10); return null; },
+        execGhWithRetryImpl: async () => {
+          await delay(30);
+          return { stdout: JSON.stringify({ sha: currentHead, message: 'Closed-By: hammer',
+            authorLogin: 'the-hammer-lacey[bot]' }) };
+        },
+      }),
       fetchHeadCloserVerifiedCommitImpl: async ({ headSha }) => {
         assert.equal(headSha, currentHead);
         return {
@@ -4326,7 +4332,7 @@ test('code-pr merges an advisory-only Comment-only review with the backlog queue
   const pass = beginReviewerPass(rootDir, { ...key, reviewerClass: 'codex', headSha });
   updateReviewerPassBodyCapture(rootDir, { ...key, bodyMd: body, verdict: 'comment-only' });
   db.prepare("UPDATE reviewer_passes SET gh_comment_id='123' WHERE pass_id=?").run(pass.pass_id);
-  let merges = 0, gateReads = 0, bootstrapReads = 0;
+  let merges = 0, gateReads = 0, bootstrapReads = 0, costReads = 0;
   const config = { enabled: true, strictMode: true, strictNonBlockingRemediation: true, autonomousMergeExecutionEnabled: true,
     requiredCheckContexts: ['ci'], lha: { consumeAttestations: false } };
   const runDaemon = async options => {
@@ -4336,10 +4342,12 @@ test('code-pr merges an advisory-only Comment-only review with the backlog queue
     const daemonResult = await runDaemonCleanMergeAttempt({ ...options,
       dismissStaleRequestChangesOnResolved: false,
       env: { HQ_ROOT: rootDir },
+      fetchCiCostImpl: async ({ headSha }) => { costReads++; await delay(20); return { headSha, ok: true }; },
       inspectCiBootstrapImpl: () => { bootstrapReads++; return { mode: null }; },
       fetchRollupImpl: async () => {
         gateReads++;
-        return { state: 'OPEN', headRefOid: headSha, headRefName: 'codex/fixture',
+        await delay(12);
+        return { state: merges ? 'MERGED' : 'OPEN', headRefOid: headSha, headRefName: 'codex/fixture',
           checks: args.candidate.statusCheckRollup,
           mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', labels: [] };
       },
@@ -4361,6 +4369,9 @@ test('code-pr merges an advisory-only Comment-only review with the backlog queue
     return daemonResult;
   };
   const result = await maybeDispatchAmaClosureFor({ ...args,
+    logger: { warn() {}, debug: message => {
+      if (message.includes('daemon-clean-merge-attempt')) t.diagnostic(message);
+    } },
     loadConfigImpl: () => ({ getMergeAuthorityConfig: () => config, getOrchestrationMode: () => 'native',
       sources: { 'roles.adversarial.merge_authority.lha.consume_attestations': 'cli' } }),
     runDaemonCleanMergeAttemptImpl: runDaemon,
@@ -4369,7 +4380,9 @@ test('code-pr merges an advisory-only Comment-only review with the backlog queue
   assert.equal(result.daemonCleanMerge.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
   assert.equal(merges, 1);
   assert.equal(bootstrapReads, 0, 'advisories still require real CI');
-  assert.ok(gateReads >= 2, 'real executor rechecks live gates under the lease');
+  assert.equal(result.daemonCleanMerge.remoteMergedConfirmed, true);
+  assert.equal(gateReads, 3, 'pre-lease, in-lease and receipt each read live state');
+  assert.equal(costReads, 2, 'only the pre-lease and in-lease gates evaluate CI cost');
 });
 
 test('RDXMERGEOFF-02: repository merge-off audits once and dispatches neither merge path', async () => {

@@ -392,6 +392,7 @@ async function runDaemonCleanMergeAttemptInner({
   operatorApprovalEvent = null,
   mergeAgentRequestEvent = null,
   logger,
+  time = (_step, run) => run(),
   execFileImpl = execFileAsync,
   execGhWithRetryImpl = execGhWithRetry,
   fetchCiCostImpl = fetchCiCost,
@@ -434,7 +435,7 @@ async function runDaemonCleanMergeAttemptInner({
     return NOT_TAKEN('stale-review-head', { reasons: ['stale-review-head'], exactHeadReview: true });
   }
   try {
-    if (await readPrTenure({ repo: repoPath, prNumber, rootDir, env })
+    if (await time('tenure', () => readPrTenure({ repo: repoPath, prNumber, rootDir, env }))
       && (candidate?.headSha !== reviewState?.headSha
         || !reviewAllowed)) {
       return NOT_TAKEN('tenure-independent-review-required', { exactHeadReview: true });
@@ -488,7 +489,7 @@ async function runDaemonCleanMergeAttemptInner({
   }
   let liveRollup = null;
   try {
-    liveRollup = await fetchRollupImpl(repoPath, prNumber, { execFileImpl });
+    liveRollup = await time('pre-lease-rollup', () => fetchRollupImpl(repoPath, prNumber, { execFileImpl }));
   } catch (err) {
     reportGateSnapshot({ readError: true });
     logger?.warn?.(
@@ -556,7 +557,7 @@ async function runDaemonCleanMergeAttemptInner({
     ? 'settled-success'
     : String(gateSnapshot?.settledReview?.verdict || '');
   const mergeMethod = cfg?.mergeMethod === 'merge' ? 'merge' : 'squash';
-  const workerIdentity = docsFastPath ? { ok: false, reason: 'docs-fast-path' } : await resolveDaemonWorkerIdentityForPr({
+  const workerIdentity = docsFastPath ? { ok: false, reason: 'docs-fast-path' } : await time('worker-identity', () => resolveDaemonWorkerIdentityForPr({
     repo: repoPath,
     prNumber,
     currentHeadSha: liveHead,
@@ -569,7 +570,7 @@ async function runDaemonCleanMergeAttemptInner({
     dispatchSession,
     consumeHeadAttestations: cfg?.lha?.consumeAttestations === true,
     logger,
-  });
+  }));
   // A clean review can use the ordinary lane only when worker identity also
   // resolves. Otherwise the operator label is still the merge accountability.
   if (snapshotOperatorOverride && !liveOperatorOverride && !workerIdentity.ok) {
@@ -671,9 +672,9 @@ async function runDaemonCleanMergeAttemptInner({
   // executor rather than a HAM audit head that may be absent or stale.
   const readCiCost = async (headSha) => {
     // The immutable read owns its lifetime; the merge keeps the tick deadline.
-    const evidence = await fetchCiCostImpl({ repo: repoPath, prNumber, headSha, rootDir,
+    const evidence = await time('ci-cost', () => fetchCiCostImpl({ repo: repoPath, prNumber, headSha, rootDir,
       get: createHistoryReader({ execGhWithRetryImpl, execFileImpl, env }),
-    });
+    }));
     signal?.throwIfAborted();
     return evidence;
   };
@@ -684,10 +685,10 @@ async function runDaemonCleanMergeAttemptInner({
       || cfg?.autonomousMergeExecutionEnabled === false
       || String(rollup?.state || '').toUpperCase() !== 'OPEN') return { mode: null };
     try {
-      return await inspectCiBootstrapImpl({ rootDir, repo: repoPath, prNumber,
+      return await time('ci-bootstrap', () => inspectCiBootstrapImpl({ rootDir, repo: repoPath, prNumber,
         headSha: rollup?.headSha || rollup?.headRefOid, baseBranch: base,
         rollup: resolveRollupRequiredChecks(rollup), ownContext: requiredGateContext,
-        requiredContexts: resolveRequiredCheckContextsFromCfg(cfg), execFileImpl, env, signal });
+        requiredContexts: resolveRequiredCheckContextsFromCfg(cfg), execFileImpl, env, signal }));
     } catch (error) {
       signal?.throwIfAborted();
       logger?.warn?.(`[watcher] CI bootstrap unavailable for ${repoPath}#${prNumber}: ${error.message}`);
@@ -744,9 +745,9 @@ async function runDaemonCleanMergeAttemptInner({
   const readOperatorReview = async rollup => {
     if (String(rollup?.state).toUpperCase() !== 'OPEN' || !rollup.reviews?.length) return null;
     try {
-      return await standingOperatorReviewProof({ reviews: rollup.reviews, headSha: rollup.headSha || rollup.headRefOid,
+      return await time('operator-review', () => standingOperatorReviewProof({ reviews: rollup.reviews, headSha: rollup.headSha || rollup.headRefOid,
         operatorLogins: cfg?.operatorLogins, repo: repoPath,
-        get: createHistoryReader({ execGhWithRetryImpl, execFileImpl, env, signal }) });
+        get: createHistoryReader({ execGhWithRetryImpl, execFileImpl, env, signal }) }));
     } catch {
       return { ok: false, reason: 'terminal-review-evidence-unavailable' };
     }
@@ -909,11 +910,12 @@ async function runDaemonCleanMergeAttemptInner({
         baseSha: liveGate.docsFastPath.baseSha, execFileImpl, env, log: logger });
     } : null,
     // Re-read the LIVE head + gate before each merge attempt (retry included).
-    fetchLiveGateImpl: async () => {
-      const rollup = await fetchRollupImpl(repoPath, prNumber, { execFileImpl }).catch(error => {
-        reportGateSnapshot({ readError: true });
-        throw error;
-      });
+    fetchLiveGateImpl: async ({ verifyMerge = false } = {}) => {
+      const rollup = await time(verifyMerge ? 'receipt-rollup' : 'in-lease-rollup',
+        () => fetchRollupImpl(repoPath, prNumber, { execFileImpl })).catch(error => {
+          reportGateSnapshot({ readError: true });
+          throw error;
+        });
       const state = String(rollup?.state || '');
       const freshDocs = docsFastPath ? await readDocsFastPathImpl({ repoPath, prNumber,
         subject: { headSha: validatedHead }, live: true, execFileImpl, env, execGhWithRetryImpl }) : null;
@@ -926,7 +928,8 @@ async function runDaemonCleanMergeAttemptInner({
         // A moving base tip is normal: the reader reclassifies its immutable
         // base/head range. A retarget still invalidates the base-scoped lease.
         docsFastPath: freshDocs?.baseBranch === docsFastPath?.baseBranch ? freshDocs : null,
-        ciCost: await readCiCost(rollup?.headSha || rollup?.headRefOid || ''),
+        // The post-merge receipt verifies only live state and exact head.
+        ciCost: verifyMerge ? undefined : await readCiCost(rollup?.headSha || rollup?.headRefOid || ''),
         strictNonBlockingRemediation: strictFindings,
         candidateHead: rollup?.headSha || rollup?.headRefOid || '',
         requiredChecks: freshBootstrap.mode === 'no-ci-bootstrap' ? true : resolveRollupRequiredChecks(rollup) ?? [],
@@ -941,7 +944,7 @@ async function runDaemonCleanMergeAttemptInner({
     },
     // Non-blocking single-shot acquire: contention defers this tick (the watcher
     // must not block its poll loop waiting on a lease).
-    acquireLeaseImpl: () => {
+    acquireLeaseImpl: () => time('lease-acquire', () => {
       signal?.throwIfAborted();
       const res = acquireDaemonMergeLease({
         acquireMergeLeaseImpl,
@@ -958,7 +961,7 @@ async function runDaemonCleanMergeAttemptInner({
         now: new Date().toISOString(),
       });
       return { ...res, acquired: Boolean(res?.acquired) };
-    },
+    }),
     releaseLeaseImpl: (lease, outcome) => {
       const released = releaseMergeLeaseImpl({
         rootDir,

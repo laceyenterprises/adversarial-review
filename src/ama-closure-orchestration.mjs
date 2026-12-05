@@ -1139,6 +1139,7 @@ async function dispatchAmaClosureFor({
     AMA_REUSABLE_PROOF_OPERATIONS.has(operation)
       ? runAmaProofOperation(getProofScope(), operation, fn, options)
       : runTimedCoexistenceOperation(operation, fn, options);
+  const time = (operation, run) => timeClosureCall(logger, operation, run);
   let cfg;
   let loadedConfig;
   let orchestrationMode;
@@ -1434,7 +1435,9 @@ async function dispatchAmaClosureFor({
   // Share immutable commit evidence across the ancestry walk, stale-head
   // resume and later passes for this reviewed/current head pair.
   const cachedSuppression = options => getProofScope().read(`suppression:${options.headSha}`,
-    proofSignal => (resolveHeadCloserCommitSuppressionImpl || getHeadCloserCommitSuppression)({ ...options, signal: proofSignal }));
+    proofSignal => (resolveHeadCloserCommitSuppressionImpl || getHeadCloserCommitSuppression)({
+      ...options, signal: proofSignal, time: (step, run) => time(`hammer-head-ownership/${step}`, run),
+    }));
   const cachedCommit = options => getProofScope().read(`commit:${options.headSha}`,
     proofSignal => fetchHeadCloserVerifiedCommitImpl({ ...options, signal: proofSignal }));
   // Warm independent reads together. A serial timeout must not prevent the
@@ -1571,6 +1574,13 @@ async function dispatchAmaClosureFor({
   // this bounds the extra GitHub call to apparently-mergeable PRs. A fresh
   // `Request changes` then wins, and a lookup failure fails closed.
   const authoritativeReviewerLogins = amaAuthoritativeReviewerLoginsForModel(reviewStateRow?.reviewer);
+  const readReviews = (operation, headSha) => runCoexistenceOperation(operation,
+    ({ signal: operationSignal }) => fetchLatestHeadReviewBodiesWithRetry({
+      repoPath, prNumber, headSha, authoritativeReviewerLogins, fetchLatestHeadReviewBodiesImpl,
+      retryDelaysMs: liveReviewRetryDelaysMs, logger, signal: operationSignal,
+    }),
+    { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
+  let closerHeadReviewBodies;
   // COMMENTCLOSE-01: a verdict resolved through a recorded final-round push came
   // from the REVIEWED head, so its live reconcile reads that head's reviews.
   let liveReviewHeadSha = closerOnlyHeadDelta || ceilingMovedHead || gateSnapshot.settledReview?.commentOnlyFinalRoundPush === true
@@ -1594,46 +1604,18 @@ async function dispatchAmaClosureFor({
     try {
       // A review on the live closer head supersedes historical evidence. Never
       // substitute H0 over a fresh blocking review on H1 (or a failed lookup).
+      let bodies;
       if (closerOnlyHeadDelta || ceilingMovedHead) {
-        const currentBodies = await runCoexistenceOperation(
-          'closer-head-live-review',
-          ({ signal: operationSignal }) => fetchLatestHeadReviewBodiesWithRetry({
-            repoPath, prNumber, headSha: settledReviewHeadSha,
-            authoritativeReviewerLogins, fetchLatestHeadReviewBodiesImpl,
-            retryDelaysMs: liveReviewRetryDelaysMs, logger, signal: operationSignal,
-          }),
-          { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber },
-        );
-        if (currentBodies.length > 0) {
+        closerHeadReviewBodies = await readReviews('closer-head-live-review', settledReviewHeadSha);
+        if (closerHeadReviewBodies.length > 0) {
           closerHeadHasLiveReview = true;
           closerOnlyHeadDelta = false;
           evidenceHeadSha = settledReviewHeadSha;
           liveReviewHeadSha = settledReviewHeadSha;
         }
+        if (liveReviewHeadSha === settledReviewHeadSha) bodies = closerHeadReviewBodies;
       }
-      const bodies = authoritativeReviewerLogins.length
-        ? await runCoexistenceOperation(
-            'live-review-reconcile',
-            ({ signal: operationSignal }) => fetchLatestHeadReviewBodiesWithRetry({
-              repoPath,
-              prNumber,
-              headSha: liveReviewHeadSha,
-              authoritativeReviewerLogins,
-              fetchLatestHeadReviewBodiesImpl,
-              retryDelaysMs: liveReviewRetryDelaysMs,
-              logger,
-              signal: operationSignal,
-            }),
-            {
-              timeoutMs: operationTimeoutMs,
-              parentSignal: signal,
-              operationTracker,
-              logger,
-              repoPath,
-              prNumber,
-            },
-          )
-        : [];
+      bodies = authoritativeReviewerLogins.length ? bodies ?? await readReviews('live-review-reconcile', liveReviewHeadSha) : [];
       throwIfAborted(signal);
       if (!authoritativeReviewerLogins.length) {
         logger?.warn?.(
@@ -1682,23 +1664,24 @@ async function dispatchAmaClosureFor({
   // proof. Rescue's read-only probe and the watcher consume this same fact.
   const recordedTerminalReview = headHasValidatedHamTerminalRemediationImpl({ hqRoot: resolveHqRoot(env),
     repo: repoPath, prNumber, headSha: currentPrHeadSha });
-  let ownedHeadSuppression = null;
-  if (recordedTerminalReview) {
-    ownedHeadSuppression = { suppressed: true, reason: 'hammer-validated-head', headSha: currentPrHeadSha };
-  } else if (originalReviewedHead && originalReviewedHead !== currentPrHeadSha) {
-    try {
-      ownedHeadSuppression = await runCoexistenceOperation('hammer-head-ownership',
-        () => cachedSuppression({ repoPath, prNumber, headSha: currentPrHeadSha, logger }),
-        { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
-    } catch (error) {
-      throwIfAborted(signal);
-      if (error?.code === 'AMA_COEXISTENCE_OPERATION_TIMEOUT') throw error;
-      logger?.warn?.(`Hammer head ownership proof failed: ${error.message || error}`);
+  let hammerHead = null;
+  if (!closerHeadHasLiveReview && !(isOrphanHeadReviewRequested(reviewStateRow, currentPrHeadSha)
+    && ['pending', 'reviewing'].includes(reviewStateRow?.review_status))) {
+    if (recordedTerminalReview) {
+      hammerHead = hammerHeadOwnership({ suppressed: true, reason: 'hammer-validated-head' }, currentPrHeadSha);
+    } else if (originalReviewedHead && originalReviewedHead !== currentPrHeadSha) {
+      try {
+        const suppression = await runCoexistenceOperation('hammer-head-ownership',
+          () => cachedSuppression({ repoPath, prNumber, headSha: currentPrHeadSha, logger }),
+          { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
+        hammerHead = hammerHeadOwnership(suppression, currentPrHeadSha);
+      } catch (error) {
+        throwIfAborted(signal);
+        if (error?.code === 'AMA_COEXISTENCE_OPERATION_TIMEOUT') throw error;
+        logger?.warn?.(`Hammer head ownership proof failed: ${error.message || error}`);
+      }
     }
   }
-  const hammerHead = !closerHeadHasLiveReview && !(isOrphanHeadReviewRequested(reviewStateRow, currentPrHeadSha)
-    && ['pending', 'reviewing'].includes(reviewStateRow?.review_status))
-    ? hammerHeadOwnership(ownedHeadSuppression, currentPrHeadSha) : null;
 
   // STALECLOSER-03: the ONE closer-authored-stale rule. A live review on the
   // closer head (which reset `closerOnlyHeadDelta` above) supersedes it.
@@ -2516,15 +2499,8 @@ async function dispatchAmaClosureFor({
       if (ownerProofFactsSink?.value) ownerProofFactsSink.value.liveHeadCloserAuthored = liveHeadCloserAuthored;
       if (liveHeadCloserAuthored && !closerOnlyHeadDelta && !closerHeadHasLiveReview
         && authoritativeReviewerLogins.length > 0) {
-        const currentBodies = await runCoexistenceOperation(
-          'rebased-closer-head-live-review',
-          ({ signal: operationSignal }) => fetchLatestHeadReviewBodiesWithRetry({
-            repoPath, prNumber, headSha: currentPrHeadSha, authoritativeReviewerLogins,
-            fetchLatestHeadReviewBodiesImpl, retryDelaysMs: liveReviewRetryDelaysMs,
-            logger, signal: operationSignal,
-          }),
-          { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber },
-        );
+        const currentBodies = (settledReviewHeadSha === currentPrHeadSha ? closerHeadReviewBodies : undefined)
+          ?? await readReviews('rebased-closer-head-live-review', currentPrHeadSha);
         closerHeadHasLiveReview = currentBodies.length > 0;
       }
       // A HAM rebase can break the chain to the reviewed SHA. Its exact-head
@@ -2792,6 +2768,7 @@ async function dispatchAmaClosureFor({
       hamTerminalRemediationAudit: hamTerminalRemediationEvidenceOptions?.hamTerminalRemediationGroundTruth?.auditComment,
       sharedNextAction: shared,
       passSnapshot,
+      time: (step, run) => time(`daemon-clean-merge-attempt/${step}`, run),
       onGateSnapshot: observeDaemonGate,
       emitProtectivePredecessorFindingImpl: emitProtectivePredecessorFindingImpl
         || ((finding) => emitProtectivePredecessorFindingToLog(logger, finding)),

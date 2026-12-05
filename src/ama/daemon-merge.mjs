@@ -359,7 +359,7 @@ function priorDaemonPermanentFailure({ readAuditImpl, hqRoot, repo, prNumber, va
  *                                      protective-predecessor trailers.
  *
  * Injected collaborators (all required for the merge path; defaulted for audit):
- * @param {() => Promise<object>} args.fetchLiveGateImpl  Re-read live head+gate.
+ * @param {(options?: {verifyMerge: boolean}) => Promise<object>} args.fetchLiveGateImpl  Re-read live head+gate, or confirm the merge receipt.
  * @param {() => (object|Promise<object>)} args.acquireLeaseImpl  `{ acquired, lease, existingLease }`.
  * @param {(lease: object) => any} args.releaseLeaseImpl
  * @param {(ctx: object) => Promise<{exitCode:number, stdout?:string, stderr?:string}>} args.runMergeImpl
@@ -1328,7 +1328,7 @@ export async function attemptDaemonCleanMerge(args = {}) {
       } catch (error) { args.logger?.warn?.(`AMA closure-lag observation failed: ${error.message}`); }
     }
     try {
-      const live = normalizeGateState(await args.fetchLiveGateImpl());
+      const live = normalizeGateState(await args.fetchLiveGateImpl({ verifyMerge: true }));
       if (live.merged && live.candidateHead === args.validatedHead) {
         remoteMergedConfirmed = true;
         if (ownMergeExecuted) writer({ hqRoot: args.hqRoot, repo: args.repo, prNumber: args.prNumber,

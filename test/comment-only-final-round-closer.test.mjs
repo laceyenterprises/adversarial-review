@@ -198,8 +198,8 @@ for (const { name, conclusion, mergeable, mergeStateStatus, blocker, handoff = f
       maybeDispatchAmaCloserImpl: async (args) => { payload = args; return { dispatched: true, launchRequestId: 'lrq_hammer' }; },
     }));
     assert.equal(result.dispatched, true);
-    assert.deepEqual(liveHeads, reviewBody === REQUEST_CHANGES_BODY ? [] : handoff ? [PUSHED, PUSHED] : [REVIEWED],
-      'a general handoff reconciles the current head; a final-round proof reconciles the reviewed head');
+    assert.deepEqual(liveHeads, reviewBody === REQUEST_CHANGES_BODY ? [] : handoff ? [PUSHED] : [REVIEWED],
+      'a general handoff reads the current head once; a final-round proof reads the reviewed head');
     assert.equal(payload.reviewState.verdict, reviewBody === REQUEST_CHANGES_BODY ? 'request-changes' : handoff ? '' : 'comment-only');
     assert.equal(payload.reviewState.headSha, REVIEWED);
     assert.equal(payload.sharedNextAction.decision.action, 'hammer');

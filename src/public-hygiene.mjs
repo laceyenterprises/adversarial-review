@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getConfig } from './config-loader.mjs';
 import { deliverAlert } from './alert-delivery.mjs';
-import { renderReviewWithoutPrivateReferences } from './review-comment-body.mjs';
+import { renderReviewWithoutPrivateReferences, renderReviewWithoutQuotedPublicText } from './review-comment-body.mjs';
 
 export const PUBLIC_SAFE_REVIEW_ADDENDUM = `
 
@@ -68,7 +68,7 @@ async function scanReview({ repo, reviewBody, execFileImpl, log }) {
 }
 
 export async function assertPublicSafeReview({
-  repo, prNumber, reviewBody, headSha = null,
+  repo, prNumber, reviewBody, headSha = null, publicContent = null,
   getConfigImpl = getConfig,
   execFileImpl = promisify(execFile),
   deliverAlertImpl = deliverAlert,
@@ -88,6 +88,25 @@ export async function assertPublicSafeReview({
         if (!refused) {
           log.log?.(JSON.stringify({ event: 'reviewer.public_hygiene_rerendered', repo, prNumber, headSha }));
           return reviewBody;
+        }
+      }
+    }
+    if (refused.textHit && publicContent) {
+      // Quotes of the PR's own public text only; a full clean rescan gates publication.
+      const reworded = renderReviewWithoutQuotedPublicText(reviewBody, refused.line, publicContent);
+      if (reworded.replaced) {
+        const rescan = await scanReview({ repo, reviewBody: reworded.body, execFileImpl, log });
+        if (!rescan) {
+          log.log?.(JSON.stringify({
+            event: 'reviewer.public_hygiene_reworded', repo, prNumber, headSha,
+            line: refused.line, spans: reworded.replaced,
+          }));
+          return reworded.body;
+        }
+        // An inconclusive rescan keeps the reworded text, as the re-render path does.
+        if (!rescan.textHit) {
+          reviewBody = reworded.body;
+          refused = rescan;
         }
       }
     }

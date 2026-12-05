@@ -2358,6 +2358,7 @@ async function main() {
       botTokenEnv: effectiveBotTokenEnv,
       passKind, onBeforeReviewWrite: deliveryGuard.markWriteStarted,
       onPublicHygieneHold: deliveryGuard.holdPublicHygiene,
+      hygieneOptions: { publicContent: { diff, title: prContext?.title, body: prContext?.body } },
       reviewerSpawnToken,
       reviewerIdentity: resolveReviewerIdentityForBotTokenEnv(
         effectiveBotTokenEnv,

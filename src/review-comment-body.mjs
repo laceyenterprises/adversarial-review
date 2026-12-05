@@ -1,5 +1,6 @@
 // Posted-review comment body assembly.
 import { mapUnfencedReviewLines, maskReviewFences } from './kernel/review-markdown.mjs';
+import { parseDiffEntries } from './reviewer-util.mjs';
 //
 // ARC-10: extracted from `reviewer.mjs`. This module owns the shape of what
 // lands on GitHub — the canonical `## Adversarial Review` marker heading, the
@@ -122,8 +123,6 @@ function buildReviewCommentBody({
 }
 
 const FINDING_PROSE_LINE_RE = /^[ \t]*(?:-[ \t]+)?\*\*(?:Problem|Why it matters|Recommended fix)(?::\*\*|\*\*:)/i;
-const FINDING_FIELD_RE = /^[ \t]*(?:-[ \t]+)?\*\*(Category|File|Lines|Problem|Why it matters|Recommended fix)(?::\*\*|\*\*[ \t]*:)[ \t]*(.*?)[ \t]*\r?$/i;
-const FINDING_CARD_START_RE = /^(?:#{3,6}[ \t]|[-*+][ \t]+\*\*)/;
 const QUOTED_SPAN_RE = /`([^`]+)`|"([^"\r\n]+)"|\u201c([^\u201d\r\n]+)\u201d/g;
 
 // Simplify citation-only markup on finding prose fields. Keep titles, paths,
@@ -147,64 +146,85 @@ function renderReviewWithoutPrivateReferences(body, hitLine) {
   return candidate.split('\n')[hitLine - 1] !== body.split('\n')[hitLine - 1] ? candidate : body;
 }
 
-// Nearest File/Lines value inside the same finding card as the line at `index`.
-function findingCardField(lines, index, name) {
-  for (const step of [-1, 1]) {
-    for (let i = index + step; i >= 0 && i < lines.length; i += step) {
-      if (/^##[ \t]/.test(lines[i])) break;
-      const field = lines[i].match(FINDING_FIELD_RE);
-      if (field) {
-        if (field[1].toLowerCase() === name) return field[2];
-        continue;
-      }
-      if (FINDING_CARD_START_RE.test(lines[i])) break;
-    }
-  }
-  return '';
+// The scanner reports a line, not the span. Keep the original offsets so
+// publication can replace just the confirmed quote on that line.
+function findReviewPublicQuoteSpans(body, hitLine) {
+  const lines = maskReviewFences(body).split('\n');
+  const line = lines[hitLine - 1];
+  if (!line || !FINDING_PROSE_LINE_RE.test(line)) return [];
+  const section = lines.slice(0, hitLine - 1).findLast(value => /^##[ \t]+/.test(value));
+  if (!/^##[ \t]+(?:Blocking|Non[- ]blocking)[ \t]+Issues?[ \t]*\r?$/i.test(section ?? '')) return [];
+  if (/(?:``|\\[`"])/.test(line) || (line.match(/`/g)?.length ?? 0) % 2 !== 0) return [];
+  return [...line.matchAll(QUOTED_SPAN_RE)].map(match => {
+    const [quote, code, ascii, curly] = match;
+    return { quote, text: code ?? ascii ?? curly, offset: match.index };
+  });
 }
 
-// Replace quoted spans on the scanner-reported finding-prose line when the span
-// is verbatim text of the PR's own public content (diff +/- lines, title, body).
-// Anything else, including titles, File/Lines bullets and fenced code, is kept.
-function renderReviewWithoutQuotedPublicText(body, hitLine, publicContent) {
-  const diffText = String(publicContent?.diff ?? '').split('\n')
-    .filter((line) => /^[+-]/.test(line) && !/^(?:\+\+\+|---) /.test(line))
-    .map((line) => line.slice(1).replace(/\r$/, '')).join('\n');
-  const descriptionText = `${publicContent?.title ?? ''}\n${publicContent?.body ?? ''}`;
-  const unfenced = maskReviewFences(body).split('\n');
-  let findingSection = false;
-  let lineNumber = 0;
-  let replaced = 0;
-  const rendered = mapUnfencedReviewLines(body, (line) => {
-    lineNumber += 1;
-    if (/^##[ \t]+/.test(line)) {
-      findingSection = /^##[ \t]+(?:Blocking|Non[- ]blocking)[ \t]+Issues?[ \t]*\r?$/i.test(line);
-    }
-    if (lineNumber !== hitLine || !findingSection || !FINDING_PROSE_LINE_RE.test(line)) return line;
-    if (/(?:``|\\`)/.test(line) || (line.match(/`/g)?.length ?? 0) % 2 !== 0) return line;
-    const file = findingCardField(unfenced, lineNumber - 1, 'file');
-    const lines = findingCardField(unfenced, lineNumber - 1, 'lines');
-    return line.replace(QUOTED_SPAN_RE, (span, code, ascii, curly) => {
-      const text = code ?? ascii ?? curly;
-      let pointer;
-      if (!text.trim()) return span;
-      if (diffText.includes(text)) {
-        pointer = file
-          ? `the quoted text in ${file}${lines ? ` lines ${lines}` : ''}`
-          : 'the quoted text in the reviewed diff';
-      } else if (descriptionText.includes(text)) {
-        pointer = 'the text quoted from the PR description';
-      } else {
-        return span;
+function* changedDiffLines(diff) {
+  for (const { parsed, oldPath, newPath, patch } of parseDiffEntries(diff)) {
+    if (!parsed) continue;
+    let oldLine = 0;
+    let newLine = 0;
+    for (const line of patch.split('\n')) {
+      const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (hunk) {
+        oldLine = Number(hunk[1]);
+        newLine = Number(hunk[2]);
+      } else if (line[0] === '+' && newLine > 0) {
+        yield diffLineSource(line, newPath, newLine, 'added');
+        newLine += 1;
+      } else if (line[0] === '-' && oldLine > 0) {
+        yield diffLineSource(line, oldPath, oldLine, 'removed');
+        oldLine += 1;
+      } else if (line[0] === ' ' && oldLine > 0 && newLine > 0) {
+        oldLine += 1;
+        newLine += 1;
       }
-      replaced += 1;
-      return pointer;
-    });
-  }, (line) => {
-    lineNumber += 1;
-    return line;
-  });
-  return replaced > 0 ? { body: rendered, replaced } : { body, replaced: 0 };
+    }
+  }
+}
+
+function diffLineSource(line, path, lineNumber, side) {
+  const anchor = `${path}:${lineNumber}`;
+  const label = /^[\w./-]+$/.test(path) ? anchor : `\`${anchor}\``;
+  return {
+    text: line.slice(1),
+    location: /[`\p{Cc}]/u.test(path) ? null : `${label} on the ${side} side of the reviewed diff`,
+  };
+}
+
+// A unique source occurrence makes this quote independently identifiable,
+// including when another value appears on the same diff line.
+function publicQuoteReference(text, { diff, title, body }) {
+  if (!text.trim()) return null;
+  const sources = changedDiffLines(diff);
+  const alternatives = [
+    String(title ?? '').split('\n').map((value, index) => ({ text: value, location: `PR title line ${index + 1}` })),
+    String(body ?? '').split('\n').map((value, index) => ({ text: value, location: `PR description line ${index + 1}` })),
+  ];
+  for (const lines of [sources, ...alternatives]) {
+    let reference;
+    for (const source of lines) {
+      const start = source.text.indexOf(text);
+      if (start < 0) continue;
+      if (!source.location || reference || start !== source.text.lastIndexOf(text)) return null;
+      const column = [...source.text.slice(0, start)].length + 1;
+      const end = column + [...text].length - 1;
+      reference = `the text at ${source.location}, ${end === column ? `column ${column}` : `columns ${column}–${end}`}`;
+    }
+    if (reference) return reference;
+  }
+  return null;
+}
+
+function renderReviewWithoutQuotedPublicText(body, hitLine, span, publicContent) {
+  const reference = publicQuoteReference(span.text, publicContent);
+  if (!reference) return body;
+  const lines = body.split('\n');
+  const line = lines[hitLine - 1];
+  lines[hitLine - 1] = line.slice(0, span.offset) + reference + line.slice(span.offset + span.quote.length);
+  return lines.join('\n');
 }
 
 export {
@@ -216,6 +236,7 @@ export {
   buildReviewCommentBody,
   buildReviewCommentHeader,
   classifyReviewCommentHeader,
+  findReviewPublicQuoteSpans,
   insertAfterExistingReviewHeader,
   normalizeVerdictMode,
   renderReviewWithoutPrivateReferences,

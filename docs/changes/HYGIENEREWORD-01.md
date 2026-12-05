@@ -1,47 +1,31 @@
 # Reword quotes of a PR's own public text instead of holding the review
 
-## Summary
+A conclusive public-hygiene hit on finding prose can trigger citation cleanup
+and a full rescan. If a conclusive hit remains, the publisher can replace one
+inline-code or quoted span on the reported `Problem`, `Why it matters`, or
+`Recommended fix` line in the Blocking or Non-blocking section. When the line
+contains several quotes, one scan of the isolated quotes must identify a span
+under the same rule. The replacement points to a unique line and column range
+in the added or removed side of the reviewed diff, the PR title, or the PR
+body. Other quotes stay intact so the reader can still distinguish the trigger,
+observed result, and expected result.
 
-A completed review that quoted a sentence or identifier from the PR's own
-change note, diff, title or description was held from posting by the
-public-hygiene scan, even though that text was already public. A held
-exact-head review has no same-head retry lane, so the PR parked.
+The publisher scans the complete candidate before writing. A clean result
+permits the exact-head GitHub write, capture, and attestation with identical
+review text. `reviewer.public_hygiene_reworded` logs the repository, PR, head,
+line and replacement count. Ambiguous source evidence, a remaining hit, or an
+unconfirmed complete scan follows the existing private hold path.
 
-When the final scan still reports a conclusive text hit, the publisher now
-applies one more deterministic rendering pass before holding. On the hit line
-only, and only for `Problem`, `Why it matters` and `Recommended fix` lines
-inside the Blocking or Non-blocking sections, each inline-code span or quoted
-span (`"..."`, `“...”`) whose text appears verbatim in the PR's public content is
-replaced with a neutral pointer: `the quoted text in <File> lines <Lines>`
-using that finding's own File/Lines values, or `the text quoted from the PR
-description` when the text lives only in the title or body. Public content is
-the added and removed lines of the reviewed diff plus the PR title and body,
-passed in by the reviewer from data it already holds. No model is called.
+`assertPublicSafeReview` accepts `publicContent` or a lazy `loadPublicContent`
+callback. The direct reviewer supplies its diff, title and body when its PR
+context matches the reviewed head. Redelivery of a retained generation uses
+this same publication call and can apply quote recovery with that content.
+Caller-post delivery reads PR context only when quote recovery is possible,
+requires the reviewed head in that context, and reads the diff by base and head
+commit IDs. Unavailable or mismatched content leaves the scan refusal in place.
 
-The whole reworded candidate is scanned again. Only a clean result is published,
-through the same exact-head GitHub write, capture and attestation as before, and
-`reviewer.public_hygiene_reworded` is logged with the repository, PR, head, line
-and number of spans replaced, never the text. Any remaining hit, any span that
-is not verbatim PR content, and any hit in a title, File/Lines bullet, code fence,
-verdict or attribution holds exactly as before and retains the original review.
-
-## Interface changes
-
-`assertPublicSafeReview` accepts an optional `publicContent`
-(`{ diff, title, body }`); without it behaviour is unchanged. The reviewer
-supplies it through the existing hygiene options. `src/review-comment-body.mjs`
-exports `renderReviewWithoutQuotedPublicText`. The scanner, its configuration,
-inconclusive-scan handling (`clean-scan-unconfirmed`), and hold custody,
-settlement and gate behaviour are unchanged. Redelivery of a retained
-generation carries no public content and so does not reword.
-
-## Verification
-
-`test/public-hygiene-reword.test.mjs` uses synthetic fixtures and a stub
-scanner. It covers: a quoted identifier present in the diff is reworded and
-published with every title, File/Lines bullet and the verdict intact, with the
-reworded event logged; the same quote absent from the diff, title and body is
-held; hits in a code fence, File/Lines bullet, title or verdict are held; a
-reworded body the stub still flags is held and never published; an inconclusive
-rescan holds as `clean-scan-unconfirmed`; and the reviewer post path publishes
-the reworded body for the exact head with attestation.
+`test/public-hygiene-reword.test.mjs` covers distinct operands, ambiguous source
+locations, protected Markdown regions, inconclusive scans, and the combined
+citation and quote recovery sequence. It verifies exact-head caller-post
+publication, capture and attestation on a clean scan and zero writes on final
+refusal or a moved content head.

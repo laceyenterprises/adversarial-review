@@ -2,12 +2,13 @@ import './helpers/registry-session-fixture.mjs';
 import './helpers/dispatch-files-preload.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertPublicSafeReview } from '../src/public-hygiene.mjs';
-import { renderReviewWithoutQuotedPublicText } from '../src/review-comment-body.mjs';
+import { findReviewPublicQuoteSpans } from '../src/review-comment-body.mjs';
 import { __test__ } from '../src/reviewer.mjs';
+import { spawnReviewer } from './helpers/reviewer-quota-fixture.mjs';
 
 const repo = 'example-org/example-repo';
 const TOKEN = 'synthetic_identifier';
@@ -17,10 +18,10 @@ const publicContent = {
     'diff --git a/docs/note.md b/docs/note.md',
     '--- a/docs/note.md',
     '+++ b/docs/note.md',
-    '@@ -1 +1,2 @@',
-    ` context line`,
-    `+The note mentions \`${TOKEN}\` and "quoted sentence from the note".`,
+    '@@ -1,2 +1,2 @@',
+    ' context line',
     `-removed text with ${SECOND}`,
+    `+The note mentions \`${TOKEN}\` and \`${SECOND}_expected\`.`,
   ].join('\n'),
   title: 'Synthetic title',
   body: 'Synthetic PR description sentence.',
@@ -94,7 +95,7 @@ test('a quote of the PR diff is reworded to a pointer and published with finding
   assert.ok(published.includes('- **Synthetic finding title**'));
   assert.ok(published.includes('  - **File:** docs/note.md'));
   assert.ok(published.includes('  - **Lines:** 2'));
-  assert.ok(published.includes('The note says the quoted text in docs/note.md lines 2 which is wrong.'));
+  assert.match(published, /The note says the text at docs\/note\.md:2 on the added side of the reviewed diff, columns 20–39 which is wrong\./);
   assert.ok(published.endsWith('## Verdict\nComment only'));
   assert.equal(published.split('\n').length, body.split('\n').length);
   assert.deepEqual(JSON.parse(logs.find(value => value.includes('public_hygiene_reworded'))), {
@@ -108,12 +109,44 @@ test('double-quoted and curly-quoted spans from the PR body are reworded', async
   for (const quote of [`"${TOKEN}"`, `“${TOKEN}”`]) {
     const { published, held } = await run(review(`It says ${quote}.`), [TOKEN], content);
     assert.equal(held, undefined);
-    assert.ok(published.includes('It says the quoted text in docs/note.md lines 2.')
-      || published.includes('It says the text quoted from the PR description.'));
+    assert.match(published, /It says the text at docs\/note\.md:2 on the added side of the reviewed diff, columns 20–39\./);
   }
   const fromDescription = await run(review(`It says "${TOKEN}".`), [TOKEN],
     { diff: '', title: '', body: `Mentions ${TOKEN} here.` });
-  assert.ok(fromDescription.published.includes('It says the text quoted from the PR description.'));
+  assert.match(fromDescription.published, /It says the text at PR description line 1, columns 10–29\./);
+});
+
+test('quote recovery preserves the unflagged operand on the same finding and source line', async () => {
+  const expected = `${SECOND}_expected`;
+  const body = review(`When the note is read it returns \`${TOKEN}\` where callers require \`${expected}\`.`);
+  const { published, held, scans } = await run(body, [TOKEN]);
+  assert.equal(held, undefined);
+  assert.equal(scans[1], `\`${TOKEN}\`\n\`${expected}\``);
+  assert.equal(published, body.replace(`\`${TOKEN}\``,
+    'the text at docs/note.md:2 on the added side of the reviewed diff, columns 20–39'));
+});
+
+test('ambiguous source locations and a different probe rule keep the original finding held', async () => {
+  const body = review(`The code returns \`${TOKEN}\` where callers expect \`${SECOND}\`.`);
+  const duplicate = await run(body, [TOKEN], { ...publicContent, diff: publicContent.diff.replace(TOKEN, `${TOKEN} ${TOKEN}`) });
+  assert.equal(duplicate.held?.code, 'PUBLIC_HYGIENE_HOLD');
+  assert.equal(duplicate.holds[0].reviewBody, body);
+  assert.equal(duplicate.scans.length, 2);
+
+  const scans = [];
+  const scanner = stubScanner([TOKEN], scans);
+  await assert.rejects(assertPublicSafeReview({
+    repo, prNumber: 7, reviewBody: body, publicContent,
+    getConfigImpl: () => [repo], deliverAlertImpl: async () => {}, log: { error() {} },
+    async execFileImpl(...args) {
+      try { return await scanner(...args); }
+      catch (error) {
+        if (scans.length === 2) error.stdout = error.stdout.replace('"rule":1', '"rule":2');
+        throw error;
+      }
+    },
+  }), { code: 'PUBLIC_HYGIENE_HOLD' });
+  assert.equal(scans.length, 2);
 });
 
 test('a quote that is not in the diff, title or body is held as today', async () => {
@@ -143,7 +176,7 @@ test('hits in code fences, File/Lines bullets, titles and verdict are not reword
     const { published, held } = await run(body, [TOKEN]);
     assert.equal(published, undefined);
     assert.equal(held.code, 'PUBLIC_HYGIENE_HOLD');
-    assert.equal(renderReviewWithoutQuotedPublicText(body, held.hold.line, publicContent).replaced, 0);
+    assert.deepEqual(findReviewPublicQuoteSpans(body, held.hold.line), []);
   }
 });
 
@@ -218,11 +251,89 @@ test('the reviewer post path publishes the reworded body for the exact head', as
     assert.equal(posted.length, 1);
     assert.equal(posted[0].commit_id, 'abcdef1234567890');
     assert.ok(!posted[0].body.includes(TOKEN));
-    assert.ok(posted[0].body.includes('the quoted text in docs/note.md lines 2'));
+    assert.ok(posted[0].body.includes('the text at docs/note.md:2 on the added side of the reviewed diff'));
     assert.equal(attestations[0].headSha, 'abcdef1234567890');
-    assert.ok(readFileSync(new URL('../src/reviewer.mjs', import.meta.url), 'utf8')
-      .includes('hygieneOptions: { publicContent: { diff, title: prContext?.title, body: prContext?.body } }'));
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
   }
 });
+
+for (const scenario of ['clean', 'remaining hit', 'moved content head', 'title with unreadable diff']) {
+  test(`caller-post custody runs citation and quote recovery for the reviewed head (${scenario})`, async t => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'caller-post-reword-'));
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const head = 'a'.repeat(40);
+    const base = 'b'.repeat(40);
+    const citation = ' (see ticket SYNTHETIC-1)';
+    const body = review(`The note returns \`${TOKEN}\`${citation}.${scenario === 'remaining hit' ? ` It also says ${SECOND}.` : ''}`);
+    const writes = [];
+    const captures = [];
+    const attestations = [];
+    const scans = [];
+    const contentReads = [];
+    const botTokenEnv = 'GH_CODEX_REVIEWER_TOKEN';
+    const previous = process.env[botTokenEnv];
+    process.env[botTokenEnv] = 'synthetic-token';
+    t.after(() => {
+      if (previous === undefined) delete process.env[botTokenEnv];
+      else process.env[botTokenEnv] = previous;
+    });
+    const result = await spawnReviewer({
+      rootDir, repo, prNumber: 7, reviewerModel: 'codex', botTokenEnv,
+      reviewerHeadSha: head, reviewAttemptNumber: 1, reviewDbAttemptNumber: 1,
+      reviewerSessionUuid: 'caller-post-public-quote',
+      fetchPullRequestHeadAndStateImpl: async () => ({ headRefOid: head }),
+      readReviewerQuotaDecisionImpl: async () => ({ available: true, state: 'fixture' }),
+      readBestReviewerEvidenceTokenUsageImpl: async () => null,
+      beginReviewerPassImpl() {}, completeReviewerPassImpl() {},
+      reviewerRuntimeAdapterOverride: {
+        async spawnReviewer() { return { ok: true, reviewBody: body, reviewBodyDelivery: 'caller-post' }; },
+      },
+      publicContentExecGhImpl: async ({ args }) => {
+        contentReads.push(args);
+        if (contentReads.length === 1) return { stdout: JSON.stringify({
+          head: { sha: scenario === 'moved content head' ? 'c'.repeat(40) : head }, base: { sha: base },
+          title: scenario === 'title with unreadable diff' ? TOKEN : 'Synthetic title',
+        }) };
+        if (scenario === 'title with unreadable diff') throw new Error('fixture compare unavailable');
+        return { stdout: publicContent.diff };
+      },
+      postGitHubReviewWithCaptureImpl: options => __test__.postGitHubReviewWithCapture({
+        ...options, currentHeadSha: head,
+        hygieneOptions: { ...options.hygieneOptions, getConfigImpl: () => [repo],
+          execFileImpl: stubScanner(['SYNTHETIC-1', TOKEN, SECOND], scans), deliverAlertImpl: async () => {} },
+        prepareReviewWrite: async () => assert.equal(scans.length, 3),
+        execFileImpl: async (_command, _args, options) => {
+          writes.push(JSON.parse(options.input));
+          return { stdout: JSON.stringify({ id: 7, commit_id: head }) };
+        },
+        captureReviewerBodyAfterPostImpl: async (_root, capture) => captures.push(capture),
+        emitReviewedAttestationImpl: async attestation => attestations.push(attestation),
+        log: { log() {}, error() {}, warn() {} },
+      }),
+    });
+    assert.deepEqual(contentReads, [
+      ['api', `repos/${repo}/pulls/7`],
+      ...(scenario === 'moved content head' ? [] : [
+        ['api', '-H', 'Accept: application/vnd.github.diff', `repos/${repo}/compare/${base}...${head}`],
+      ]),
+    ]);
+    assert.equal(scans[1], scans[0].replace(citation, ''));
+    assert.equal(scans.length, scenario === 'moved content head' ? 2 : 3);
+    if (scenario === 'clean' || scenario === 'title with unreadable diff') {
+      assert.equal(result.ok, true);
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].commit_id, head);
+      assert.equal(writes[0].body, scans[2]);
+      assert.equal(result.reviewBody, scans[2]);
+      assert.equal(captures[0].reviewBody, scans[2]);
+      assert.equal(attestations[0].reviewBody, scans[2]);
+      assert.equal(attestations[0].headSha, head);
+      if (scenario === 'title with unreadable diff') assert.match(scans[2], /PR title line 1, columns 1–20/);
+    } else {
+      assert.equal(result.ok, false);
+      assert.equal(result.failureClass, 'public-hygiene-hold');
+      assert.deepEqual([writes, captures, attestations], [[], [], []]);
+    }
+  });
+}

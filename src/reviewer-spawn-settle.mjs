@@ -119,7 +119,7 @@ import {
   stmtReleaseLegacyStaleReviewerClaim,
 } from './review-state-db.mjs';
 import { fetchPullRequestHeadAndState } from './github-api.mjs';
-import { isTransientGhError } from './gh-cli.mjs';
+import { execGhWithRetry, isTransientGhError } from './gh-cli.mjs';
 import { resolveReviewCycleCapConfig } from './review-cycle-cap.mjs';
 import { loadConfigCached } from './config-loader.mjs';
 import { recordSuccessfulReviewCycleVerdict } from './review-cycle-cap-actions.mjs';
@@ -385,6 +385,25 @@ function readDurableReviewerPostedAt({ rootDir = ROOT, repo, prNumber, reviewerH
 async function defaultPostGitHubReviewWithCapture(args) {
   const { postGitHubReviewWithCapture } = await import('./reviewer.mjs');
   return postGitHubReviewWithCapture(args);
+}
+
+async function readCallerPostPublicContent({ repo, prNumber, headSha, execGhImpl }) {
+  if (!/^[0-9a-f]{40}$/i.test(headSha)) return null;
+  const read = args => execGhImpl({ args, totalTimeoutMs: 15_000 });
+  try {
+    const { stdout } = await read(['api', `repos/${repo}/pulls/${prNumber}`]);
+    const pr = JSON.parse(stdout);
+    if (pr.head?.sha !== headSha) return null;
+    const content = { title: pr.title, body: pr.body };
+    if (!/^[0-9a-f]{40}$/i.test(pr.base?.sha ?? '')) return content;
+    const result = await read([
+      'api', '-H', 'Accept: application/vnd.github.diff', `repos/${repo}/compare/${pr.base.sha}...${headSha}`,
+    ]).catch(() => null);
+    return { ...content, diff: result?.stdout };
+  } catch {
+    // Optional recovery evidence. The scanner's original refusal still owns custody.
+    return null;
+  }
 }
 
 function shouldPostAdapterReviewBody(result) {
@@ -883,6 +902,7 @@ async function spawnReviewerOnceWithAccount({
   domainId = null, // ARC-18: WATCHER_PRIMARY_DOMAIN_ID stays in watcher; threaded by callers (pollOnce always passes domainId in spawnReviewerArgs). Default is never read.
   reviewerRuntimeAdapterOverride = null,
   postGitHubReviewWithCaptureImpl = defaultPostGitHubReviewWithCapture,
+  publicContentExecGhImpl = execGhWithRetry,
   readBestReviewerEvidenceTokenUsageImpl = readReviewerEvidenceInWorker,
   ledgerLookupSleepImpl = sleepMs,
   ledgerLookupBoundMs = null,
@@ -1245,6 +1265,9 @@ async function spawnReviewerOnceWithAccount({
             passKind,
             reviewerSpawnToken,
             reviewerIdentity,
+            hygieneOptions: { loadPublicContent: reviewerHeadSha ? () => readCallerPostPublicContent({
+              repo, prNumber, headSha: reviewerHeadSha, execGhImpl: publicContentExecGhImpl,
+            }) : null },
             onPublicHygieneHold: (hold) => {
               const generated = createGeneratedReviewDelivery({
                 rootDir, repo, prNumber, headSha: reviewerHeadSha, passKind, reviewerModel, botTokenEnv,

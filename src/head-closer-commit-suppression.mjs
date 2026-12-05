@@ -64,6 +64,9 @@ export async function resolveLocalRepoCheckout(repoPath, hqRoot, {execFileImpl =
 const HEAD_CLOSER_SUPPRESSION_RETRY_BACKOFF_MS = [250, 1000];
 const LOCAL_GIT_TIMEOUT_MS = 5000;
 const LOCAL_GIT_MAX_BUFFER = 1024 * 1024 * 16;
+const LOCAL_GIT_ACCESS_FAILURE_TTL_MS = 5 * 60_000;
+const LOCAL_GIT_ACCESS_FAILURE_MAX_REPOS = 256;
+const localGitAccessFailures = new Map();
 const NON_RECURSIVE_FETCH_CONFIG = ['-c', 'fetch.recurseSubmodules=false'];
 const FULL_SHA_RE = /\b[a-f0-9]{40}\b/gi;
 const GIT_STDOUT_DIAGNOSTIC_RE = /^(warning|hint):\s/i;
@@ -102,6 +105,21 @@ function isMissingLocalGitObjectError(err) {
     err?.stdout,
   ].map((part) => String(part || '').toLowerCase()).filter(Boolean).join('\n');
   return /bad object|unknown revision|ambiguous argument|not a valid object name|needed a single revision|invalid object name|object .* not found|could not parse/.test(detail);
+}
+
+function rememberLocalGitAccessFailure(repo, error) {
+  const detail = [error?.stderr, error?.stdout, error?.message].join('\n');
+  const repoMissing = /\brepository(?: ['"][^\n]+?['"])? not found\b/i.test(detail);
+  const authenticationFailed = /\bauthentication (?:failed|required)\b|\bbad credentials\b|\binvalid username or (?:password|token)\b/i.test(detail)
+    || /\bcould not read (?:username|password)\b|\bpermission denied \((?:publickey|password|keyboard-interactive)[^\n)]*\)/i.test(detail)
+    || /\b(?:returned error:\s*|HTTP(?:\/[\d.]+)?\s+)401\b/i.test(detail);
+  if (!repoMissing && !authenticationFailed) return false;
+  localGitAccessFailures.delete(repo);
+  localGitAccessFailures.set(repo, Date.now() + LOCAL_GIT_ACCESS_FAILURE_TTL_MS);
+  if (localGitAccessFailures.size > LOCAL_GIT_ACCESS_FAILURE_MAX_REPOS) {
+    localGitAccessFailures.delete(localGitAccessFailures.keys().next().value);
+  }
+  return true;
 }
 
 function extractIdentityHashes(identityOutput, expectedSha) {
@@ -162,6 +180,10 @@ export async function fetchVerifiedCommitFromLocalGit({
 } = {}) {
   const sha = String(headSha || '').trim();
   if (!repoPath || !sha) return null;
+  const repo = String(repoPath).trim();
+  const repoKey = isAbsolute(repo) ? repo : repo.toLowerCase();
+  if (localGitAccessFailures.get(repoKey) > Date.now()) return null;
+  localGitAccessFailures.delete(repoKey);
   const checkoutDir = await resolveLocalRepoCheckout(repoPath, hqRoot, {execFileImpl});
   if (!checkoutDir) {
     // No local checkout for this repo (the daemon does not clone it, or hqRoot
@@ -251,6 +273,7 @@ export async function fetchVerifiedCommitFromLocalGit({
         ]);
         return true;
       } catch (pullRefFetchErr) {
+        rememberLocalGitAccessFailure(repoKey, pullRefFetchErr);
         if (isTransientLocalGitError(pullRefFetchErr)) {
           logger?.debug?.(
             `[watcher] local closer-commit pull-ref fetch exhausted transient retries for ${repoPath}#${prNumber} ` +
@@ -269,6 +292,11 @@ export async function fetchVerifiedCommitFromLocalGit({
       await runGit([...NON_RECURSIVE_FETCH_CONFIG, 'fetch', '--quiet', '--no-tags', 'origin', sha]);
       return true;
     } catch (shaFetchErr) {
+      if (rememberLocalGitAccessFailure(repoKey, shaFetchErr)) {
+        logger?.debug?.(`[watcher] local closer-commit sha fetch failed for ${repoPath}#${prNumber} ` +
+          `head=${sha.slice(0, 12)}; remote access unavailable, deferring to gh`);
+        return false;
+      }
       if (isTransientLocalGitError(shaFetchErr)) {
         return await fetchPullRef(`exhausted transient retries: ${shaFetchErr?.message || shaFetchErr}`);
       }

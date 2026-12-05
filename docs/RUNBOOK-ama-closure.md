@@ -7574,6 +7574,12 @@ findings or weakening the hammer's remediation contract.
 
 STANDUPGATE-02 probes use 15-second subprocess timeouts without inner retries, bounded by the daemon operation and recovery caps. `gh api --paginate --slurp` requires [GitHub CLI 2.51.0](https://github.com/cli/cli/compare/e83e04930641e062249dc4aba2cba5b2d35d1278...v2.51.0) or newer; older versions refuse the proof and log the unsupported flag. Top-level `ciConfigurationAdmission` records pre-lease admission; `attempts[].ciConfiguration` records the proof actually used by a successful merge. Newly concluded red CI follows normal permanent gate refusal; only empty or pending rollups permit retry after proof revocation.
 
+A local closer-commit fetch that reports a missing repository or rejects
+credentials sends subsequent closer-commit reads for that repository straight
+to the GitHub API for five minutes. The cache is process-local and shared by
+SHA and pull-ref fetches. Other fetch errors follow the usual retry and
+pull-ref fallback behavior.
+
 HAMCIWAKE-01: `closer-commit-trailer` review-spawn suppression also supports
 CI-green resume. A bounded ancestry walk must prove that every commit since the
 reviewed head is a closer commit before the watcher reads that head's verdict

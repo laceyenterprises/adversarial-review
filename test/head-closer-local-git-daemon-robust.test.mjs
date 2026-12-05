@@ -346,6 +346,77 @@ test('fetchVerifiedCommitFromLocalGit retries transient sha fetch failures befor
   );
 });
 
+test('closer-commit reads bypass git for a missing repository until the fetch cache expires', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2025-01-01T00:00:00Z') });
+  const repoPath = 'example-org/missing';
+  const otherRepo = 'example-org/available';
+  const calls = [];
+  let unavailable = true;
+  const execFileImpl = async (file, args) => {
+    if (args[0] === 'repo' && args[1] === 'list') {
+      return { stdout: JSON.stringify({ repos: ['missing', 'available'].map(name => ({
+        name, checkoutPath: join(TEST_HQ_ROOT, name),
+      })) }) };
+    }
+    assert.equal(file, 'git');
+    calls.push(args);
+    if (args[1] === join(TEST_HQ_ROOT, 'missing') && unavailable) {
+      if (args.includes('show')) throw new Error(`fatal: bad object ${HEAD_SHA}`);
+      assert.ok(args.includes('fetch'));
+      throw Object.assign(new Error('git fetch failed'), {
+        stderr: "fatal: repository 'https://github.com/example-org/missing.git/' not found",
+      });
+    }
+    if (args.includes('--format=%H %P%x00%ae%x00%ce')) return { stdout: `${HEAD_SHA} ${PARENT_SHA}` };
+    if (args.includes('--format=%B')) return { stdout: 'Closer fix\n\nClosed-By: hammer\n' };
+    assert.ok(args.includes('diff-tree'));
+    return { stdout: 'fixture.txt\n' };
+  };
+  const apiReads = [];
+  const read = (repo, prNumber) => fetchHeadCloserVerifiedCommit({ repoPath: repo, prNumber,
+    headSha: HEAD_SHA, execFileImpl, logger: {}, getuidImpl: () => 1, statImpl: async () => ({ uid: 1 }),
+    execGhWithRetryImpl: async ({ args }) => {
+      apiReads.push(args[1]);
+      return { stdout: JSON.stringify({ sha: HEAD_SHA, commit: { message: 'API evidence' } }) };
+    },
+  });
+  assert.equal((await read(repoPath, 1)).message, 'API evidence');
+  assert.equal(calls.filter(args => args.includes('fetch')).length, 1);
+  const firstReadCalls = calls.length;
+  assert.equal((await read(repoPath, 2)).message, 'API evidence');
+  assert.equal(calls.length, firstReadCalls);
+  assert.match((await read(otherRepo, 3)).message, /Closed-By: hammer/);
+  assert.ok(calls.length > firstReadCalls);
+  assert.deepEqual(apiReads, Array(2).fill(`repos/${repoPath}/commits/${HEAD_SHA}`));
+  unavailable = false;
+  t.mock.timers.tick(5 * 60_000);
+  assert.match((await read(repoPath, 4)).message, /Closed-By: hammer/);
+  assert.equal(apiReads.length, 2);
+});
+
+test('a pull-ref authentication failure is cached after an ordinary SHA fetch refusal', async () => {
+  const repoPath = 'example-org/ssh-fixture';
+  const calls = [];
+  const execFileImpl = async (file, args) => {
+    if (args[0] === 'repo' && args[1] === 'list') {
+      return { stdout: JSON.stringify({ repos: [{ name: 'ssh-fixture', checkoutPath: TEST_HQ_ROOT }] }) };
+    }
+    assert.equal(file, 'git');
+    calls.push(args);
+    if (args.includes('show')) throw new Error(`fatal: bad object ${HEAD_SHA}`);
+    if (args.at(-1) === HEAD_SHA) throw new Error(`fatal: couldn't find remote ref ${HEAD_SHA}`);
+    assert.match(args.at(-1), /^\+refs\/pull\/1\/head:/);
+    throw new Error('git@example.invalid: Permission denied (publickey).');
+  };
+  const read = prNumber => fetchVerifiedCommitFromLocalGit({ repoPath, prNumber, headSha: HEAD_SHA,
+    execFileImpl, logger: {}, getuidImpl: () => 1, statImpl: async () => ({ uid: 1 }) });
+  assert.equal(await read(1), null);
+  assert.equal(calls.filter(args => args.includes('fetch')).length, 2);
+  const firstReadCalls = calls.length;
+  assert.equal(await read(2), null);
+  assert.equal(calls.length, firstReadCalls);
+});
+
 test('fetchVerifiedCommitFromLocalGit falls back to pull-ref fetch after exhausted transient sha fetch', async () => {
   const git = makeFakeGit({ missingUntilFetch: true, transientShaFetchFailures: 3 });
   const sleeps = [];

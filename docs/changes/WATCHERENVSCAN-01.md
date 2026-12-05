@@ -7,11 +7,6 @@ for each name. App alias discovery sorts only matching names and sees additions,
 updates, and removals on subsequent loads. Remediation, diagnostics, and
 procedure rendering use the same key enumeration helper.
 
-Both watcher startup scripts use the exported
-`AGENT_OS_CFG_FEATURE_FLAGS_ALLOW_MISSING_ALERT_TO` value to decide whether
-startup may proceed without an alert destination. The scripts retain the
-config export.
-
 ## Interface changes
 
 None.

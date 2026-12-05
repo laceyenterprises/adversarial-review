@@ -303,15 +303,22 @@ test('dynamic app aliases resolve through cached loads for plain and native env'
   });
 
   Object.assign(process.env, env);
-  const objectKeys = Object.keys;
-  const keysSpy = t.mock.method(Object, 'keys', object => objectKeys(object));
+  const enumerationSpies = ['keys', 'entries', 'values'].map(method => ({
+    method,
+    spy: t.mock.method(Object, method),
+  }));
   const native = loadConfigCached({ topPath, env: process.env });
   assert.deepEqual(native.get('apps.env-scan-fixture'), plain.get('apps.env-scan-fixture'));
   process.env.AGENT_OS_APPS_ENV_SCAN_FIXTURE_CONTRACT_VERSION = '3.0';
   assert.equal(loadConfigCached({ topPath, env: process.env }).get('apps.env-scan-fixture.contract_version'), '3.0');
   delete process.env.AGENT_OS_APPS_ENV_SCAN_FIXTURE_CONTRACT_VERSION;
   assert.equal(loadConfigCached({ topPath, env: process.env }).get('apps.env-scan-fixture.contract_version'), '1.0');
-  assert.ok(!keysSpy.mock.calls.some(call => call.arguments[0] === process.env));
+  for (const { method, spy } of enumerationSpies) {
+    assert.ok(
+      !spy.mock.calls.some(call => call.arguments[0] === process.env),
+      `Object.${method} must not enumerate the native environment`,
+    );
+  }
 });
 
 test('native and explicit cache keys match including duplicate declarations without a native registry walk',

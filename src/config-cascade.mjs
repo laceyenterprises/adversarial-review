@@ -107,9 +107,7 @@ export function loadConfigImpl({
   const envView = env || process.env;
   // Compose's ${VAR:-} forwards an absent setting as "": absent for every
   // leaf type and alias form, as in Python. envView keeps loader controls.
-  const entries = envView === process.env
-    ? envKeys(envView).map(key => [key, envView[key]])
-    : Object.entries(envView);
+  const entries = envKeys(envView).map(key => [key, envView[key]]);
   const envOverrides = Object.fromEntries(entries.filter(([, value]) => value !== ''));
   checkDeprecatedEnvVars(envOverrides);
   const topPathResolved = topPath || envView.AGENT_OS_CONFIG_PATH || DEFAULT_TOP_LEVEL_PATH;

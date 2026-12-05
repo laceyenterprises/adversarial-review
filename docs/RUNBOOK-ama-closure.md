@@ -9205,7 +9205,8 @@ If the retry audit cannot be read, the attempt defers as
 `docs-fast-path` and the latest eligible classified base/head at terminal
 settlement. Recording authorizes an attempt; a later transport failure can still
 leave an unmerged head with an attestation, and retry must revalidate the live
-gate before reusing it. The merge kill switch and the
+gate before reusing it. Post-merge receipt verification reads live merged state
+and the head SHA without reclassifying the docs range. The merge kill switch and the
 remaining merge authority gates still apply.
 
 Deploy the companion signer/ledger migration before this daemon change. No new

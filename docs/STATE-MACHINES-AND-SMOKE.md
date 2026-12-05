@@ -761,6 +761,8 @@ daemon merge lane, with a signed docs-fast-path attestation and green exact-head
 checks. Under the merge lease, every attempt revalidates live gates before
 recording an attestation. Base tip advancement requires a fresh docs-only range
 on the same base branch; terminal audit metadata records that refreshed range.
+Post-merge receipt verification checks live merged state and the same head SHA
+without reclassifying the docs range.
 Explicit review requests keep full review, withdrawing the waiver with a pending
 gate status at admission, classification or live merge checks. Failed withdrawal
 retains the fast-path wait for retry. Pending checks and unknown mergeability

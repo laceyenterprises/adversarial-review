@@ -31,6 +31,17 @@ function value(path) {
   assert.fail(`unexpected read ${path}`);
 }
 
+test('compare returns file metadata without reconstructing patches when includePatch is false', async () => {
+  const get = createHistoryReader({ execGhWithRetryImpl: async ({ args }) => {
+    const path = args[1];
+    assert.ok(!path.includes('/git/blobs/'), `unexpected blob read: ${path}`);
+    return { stdout: JSON.stringify(value(path)) };
+  } });
+  const result = await get(`repos/fixture/repo/compare/${base}...${head}`, { includePatch: false });
+  assert.equal(result.filesComplete, true);
+  assert.deepEqual(result.files, [{ filename: 'source.mjs', status: 'added', sha: head }]);
+});
+
 test('synchronous deadline exhaustion retains its code through the history error wrapper', async () => {
   let samples = 0, reads = 0;
   const get = createHistoryReader({ contextTimeoutMs: 25,

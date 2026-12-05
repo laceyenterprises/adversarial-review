@@ -917,7 +917,8 @@ async function runDaemonCleanMergeAttemptInner({
           throw error;
         });
       const state = String(rollup?.state || '');
-      const freshDocs = docsFastPath ? await readDocsFastPathImpl({ repoPath, prNumber,
+      // The post-merge receipt verifies only live state and exact head.
+      const freshDocs = !verifyMerge && docsFastPath ? await readDocsFastPathImpl({ repoPath, prNumber,
         subject: { headSha: validatedHead }, live: true, execFileImpl, env, execGhWithRetryImpl }) : null;
       const freshBootstrap = await bootstrapFor(rollup);
       ciMergePathPending = mergePathPendingFor(rollup);
@@ -928,7 +929,6 @@ async function runDaemonCleanMergeAttemptInner({
         // A moving base tip is normal: the reader reclassifies its immutable
         // base/head range. A retarget still invalidates the base-scoped lease.
         docsFastPath: freshDocs?.baseBranch === docsFastPath?.baseBranch ? freshDocs : null,
-        // The post-merge receipt verifies only live state and exact head.
         ciCost: verifyMerge ? undefined : await readCiCost(rollup?.headSha || rollup?.headRefOid || ''),
         strictNonBlockingRemediation: strictFindings,
         candidateHead: rollup?.headSha || rollup?.headRefOid || '',

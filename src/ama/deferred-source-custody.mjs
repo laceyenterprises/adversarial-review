@@ -538,10 +538,11 @@ export function recordDeferredSourceRefusal(pending, refusal) {
   }));
 }
 
-export function recordDeferredSourceCandidate(pending, candidate) {
+export function recordDeferredSourceCandidate(pending, candidate, previousCandidate) {
   if (!sha(candidate)) return false;
   return Boolean(updateRedrive(pending, source => source.redrive?.count === pending.source.redrive?.count
     && source.redrive?.reservationId === pending.source.redrive?.reservationId
+    && (!previousCandidate || source.redrive?.candidate === previousCandidate)
     && !source.redrive?.refusal ? { ...source, redrive: { ...source.redrive, candidate } } : null));
 }
 

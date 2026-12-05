@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publishRemediation } from '../src/remediation-publication.mjs';
 import { findingNamedPaths, formatScopeAdmissions, readRemediationJobFindingPaths, readScopeDisclosure, observeRemediationScope } from '../src/remediation-scope.mjs';
@@ -103,7 +103,7 @@ function fixture(t, { changeFragments = false, baseTestPath } = {}) {
   git('config', 'core.hooksPath', '/dev/null');
   writeFileSync(join(work, 'feature.txt'), 'base\n');
   if (baseTestPath) {
-    mkdirSync(join(work, 'test'));
+    mkdirSync(dirname(join(work, baseTestPath)), { recursive: true });
     writeFileSync(join(work, baseTestPath), 'base test\n');
     git('add', baseTestPath);
   }
@@ -810,7 +810,7 @@ test('observe-mode worker publication refuses protected CI files before a push r
 });
 
 for (const protectedEdit of [false, true]) {
-  test(`owner-routed auth recovery ${protectedEdit ? 'refuses a protected path' : 'publishes and reports out-of-diff paths'}`, async t => {
+  test(`owner-routed auth recovery ${protectedEdit ? 'excludes a protected path' : 'publishes and reports out-of-diff paths'}`, async t => {
     const f = fixture(t);
     const namedPath = 'named.txt';
     const outsidePath = protectedEdit ? 'scripts/fixture.sh' : 'outside.txt';
@@ -847,10 +847,11 @@ for (const protectedEdit of [false, true]) {
     assert.equal(publishRemediationImpl.mock.callCount(), 1);
     const remoteHead = f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0];
     if (protectedEdit) {
-      assert.equal(result.pushed, false);
-      assert.equal(result.reason, 'remediation-protected-paths');
-      assert.equal(selectPushRoute.mock.callCount(), 0);
-      assert.equal(remoteHead, f.previousHead);
+      assert.equal(result.pushed, true, result.reason);
+      assert.equal(selectPushRoute.mock.callCount(), 1);
+      assert.equal(remoteHead, result.headSha);
+      assert.deepEqual(result.excludedProtectedPaths, [outsidePath]);
+      assert.equal(f.git('diff', '--name-only', f.previousHead, remoteHead), namedPath);
     } else {
       assert.equal(result.pushed, true, result.reason);
       assert.equal(remoteHead, candidate);
@@ -859,6 +860,64 @@ for (const protectedEdit of [false, true]) {
       assert.deepEqual(result.scopeObservation.outsideDiff, [namedPath, outsidePath]);
       assert.deepEqual(result.scopeObservation.admissions, [{ path: namedPath, source: 'review' }]);
     }
+  });
+}
+
+for (const scenario of ['partial', 'protected-only', 'empty-pr']) {
+  test(`guarded CLI handles ${scenario} after dropping a protected edit`, async t => {
+    const path = 'scripts/[fixture].sh';
+    const f = fixture(t, { baseTestPath: path });
+    const expectedJob = { jobId: 'partial-publish', repo: f.publish.repo, prNumber: f.publish.prNumber };
+    const replyPath = join(f.root, 'reply.json');
+    const failurePath = `${replyPath}.publication-failure.json`;
+    f.git('rm', '--', path);
+    if (scenario !== 'protected-only') {
+      writeFileSync(join(f.work, 'feature.txt'), scenario === 'empty-pr' ? 'base\n' : 'repaired\n');
+      f.git('add', 'feature.txt');
+    }
+    f.git('commit', '-m', 'Repair the feature', '-m', 'Explain the repair.');
+    const original = f.git('rev-parse', 'HEAD');
+    const run = (script, args, input) => spawnSync(process.execPath, [fileURLToPath(new URL(`../bin/${script}.mjs`, import.meta.url)),
+      ...args, '--job-id', expectedJob.jobId, '--repo', expectedJob.repo, '--pr', String(expectedJob.prNumber)],
+    { cwd: f.work, env: f.env, encoding: 'utf8', input, timeout: 20_000 });
+    const result = run('remediation-publish', ['--base-branch', 'main', '--previous-head', f.previousHead,
+      '--branch', 'topic', '--push-command', 'git', '--failure-path', failurePath]);
+    const live = f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0];
+    if (scenario !== 'partial') {
+      assert.equal(result.status, 1, result.stderr);
+      const failure = JSON.parse(readFileSync(failurePath));
+      assert.equal(failure.code, scenario === 'empty-pr' ? 'remediation-empties-pr-diff' : 'remediation-protected-paths');
+      if (scenario === 'protected-only') {
+        assert.deepEqual(failure.protectedPaths, [path]);
+        assert.equal(failure.reducedCandidateEmpty, true);
+      }
+      assert.equal(live, f.previousHead);
+      assert.equal(f.git('rev-parse', 'HEAD'), original);
+      return;
+    }
+    assert.equal(result.status, 0, result.stderr);
+    const publication = JSON.parse(result.stdout);
+    assert.equal(live, publication.headSha);
+    assert.equal(f.git('rev-parse', `${live}^`), f.previousHead);
+    assert.equal(f.git('show', `${live}:${path}`), f.git('show', `${f.previousHead}:${path}`));
+    assert.equal(f.git('diff', '--name-only', f.previousHead, live), 'feature.txt');
+    assert.equal(f.git('log', '-1', '--format=%B', live),
+      `Repair the feature\n\nExplain the repair.\n\nExcluded-Protected-Paths: ${JSON.stringify([path])}`);
+    assert.equal(existsSync(failurePath), false);
+    const sidecar = JSON.parse(readFileSync(`${replyPath}.scope-admissions.json`));
+    assert.deepEqual(sidecar.excludedProtectedPaths, [path]);
+    assert.equal(sidecar.headSha, live);
+
+    const draft = { kind: 'adversarial-review-remediation-reply', schemaVersion: 1, ...expectedJob,
+      outcome: 'completed', summary: `Pushed ${live}`, validation: [], addressed: [],
+      pushback: [], blockers: [], followUps: ['docs/author-note.md'], reReview: { requested: true, reason: 'Repair published.' } };
+    const written = run('remediation-reply-write', ['--reply-path', replyPath], JSON.stringify(draft));
+    assert.equal(written.status, 0, written.stderr);
+    const reply = readRemediationReplyArtifact(replyPath, { expectedJob });
+    assert.deepEqual(reply.excludedProtectedPaths, [path]);
+    assert.deepEqual(reply.followUps, ['docs/author-note.md', path]);
+    const comment = buildRemediationOutcomeCommentBody({ workerClass: 'codex', action: 'completed', job: expectedJob, reply });
+    assert.ok(comment.includes('scripts/\\[fixture\\].sh'));
   });
 }
 

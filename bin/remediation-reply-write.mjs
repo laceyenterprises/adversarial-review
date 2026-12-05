@@ -26,8 +26,20 @@ function writeReply() {
     throw new Error('Draft must be one valid JSON object. Check JSON syntax and quoting.');
   }
   validateRemediationReply(reply, { expectedJob });
+  let publication;
+  try { publication = JSON.parse(readFileSync(`${replyPath}.scope-admissions.json`, 'utf8')); }
+  catch { /* A scope receipt is optional for ordinary publications. */ }
+  let serialized = draft;
+  if (publication?.jobId === expectedJob.jobId && publication.repo === expectedJob.repo
+    && publication.prNumber === expectedJob.prNumber && Array.isArray(publication.excludedProtectedPaths)
+    && publication.excludedProtectedPaths.length) {
+    reply.excludedProtectedPaths = publication.excludedProtectedPaths;
+    reply.followUps = [...new Set([...(reply.followUps ?? []), ...reply.excludedProtectedPaths])];
+    validateRemediationReply(reply, { expectedJob });
+    serialized = JSON.stringify(reply);
+  }
   // Retries can reuse the job's reply path. Only a valid draft replaces it.
-  writeFileAtomic(replyPath, draft);
+  writeFileAtomic(replyPath, serialized);
 }
 
 try {

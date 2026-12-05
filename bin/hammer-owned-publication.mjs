@@ -11,7 +11,7 @@ import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
 import { proveRebaseResult } from '../src/ama/rebase-result.mjs';
 import { hammerTokenSession } from '../src/hammer-token.mjs';
 import { readCustodyRedriveIntent } from '../src/ama/custody-redrive.mjs';
-import { recordDeferredSourceRefusal } from '../src/ama/deferred-source-custody.mjs';
+import { recordDeferredSourceCandidate, recordDeferredSourceRefusal } from '../src/ama/deferred-source-custody.mjs';
 import { REMEDIATION_PROTECTED_PATHS } from '../src/remediation-scope.mjs';
 import { recordHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
 
@@ -44,7 +44,7 @@ try {
       if (previousHead !== expectedHead && previousHead !== headSha) throw movedPublicationHead('PR head moved before Git publication');
       const kind = await inspectHammerSource({ ...source, localHead: headSha });
       if (kind === 'unchanged') return { route: 'unchanged', head: headSha, previousHead };
-      const observation = await checkHammerRemediationScope(source, headSha);
+      const { candidate, observation, ...exclusions } = await checkHammerRemediationScope(source, headSha);
       const { scopeAdmissions } = observation;
       if (source.custody) {
         const live = await readHammerSource(repo, prNumber);
@@ -62,13 +62,24 @@ try {
           throw publicIdentityUnavailable('live base revision unavailable');
         }
         await hammerNetworkCall('git', ['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', 'origin', base]);
-        await assertPublicPushIdentity({ repo, head: headSha, previousHead, base, git: args =>
+        await assertPublicPushIdentity({ repo, head: candidate, previousHead, base, git: args =>
           hammerLocalGit(['--no-replace-objects', ...args]) });
+      }
+      if (candidate !== headSha) {
+        if (git(['rev-parse', 'HEAD']) !== headSha || git(['status', '--porcelain'])) {
+          throw movedPublicationHead('scratch changed before reduced Git publication');
+        }
+        git(['reset', '--keep', candidate]);
+        // Custody follows the outgoing commit. Only exact-head CI and an
+        // independent review can certify the reduced tree.
+        if (source.custody && !recordDeferredSourceCandidate(readCustodyRedriveIntent(process.env), candidate, headSha)) {
+          throw movedPublicationHead('custody candidate changed before reduced Git publication');
+        }
       }
       beginMutation();
       let output;
       try {
-        output = await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${expectedHead}`, 'origin', `${headSha}:${ref}`]);
+        output = await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${expectedHead}`, 'origin', `${candidate}:${ref}`]);
       } catch (error) {
         if (/\[rejected\]\s+\(stale info\)/.test(String(error.stdout))) {
           return { route: 'refused', phaseOutcome: 'head-changed', reason: 'Git exact-head lease refused publication' };
@@ -79,10 +90,11 @@ try {
         }
         throw error;
       }
-      if (confirmsGitUpdate(output, source, headSha, ref)) confirmPublication(previousHead, headSha);
-      const scopeObservation = recordHammerScopeObservation(source, headSha, observation);
-      recordHammerScopeDisclosure(process.env.HAM_RUN_DIR, headSha, scopeAdmissions);
-      return { route: 'published', head: headSha, previousHead,
+      if (confirmsGitUpdate(output, source, candidate, ref)) confirmPublication(previousHead, candidate);
+      const scopeObservation = recordHammerScopeObservation(source, candidate, observation);
+      recordHammerScopeDisclosure(process.env.HAM_RUN_DIR, candidate, scopeAdmissions,
+        { ...exclusions, ...(candidate !== headSha && { reducedFrom: headSha }) });
+      return { route: 'published', head: candidate, previousHead, ...exclusions,
         ...(scopeObservation && { scopeObservation }), ...(scopeAdmissions?.length && { scopeAdmissions }) };
     }
     if (mode !== 'rebase' || args.length !== 1 || !/^[a-f0-9]{40}$/.test(headSha || '') || !args[0]) {
@@ -242,10 +254,10 @@ try {
   process.stdout.write(`${JSON.stringify(result.result ?? result)}\n`);
   if (result.phaseOutcome === 'head-changed') process.exitCode = 20;
 } catch (error) {
-  const protectedPaths = error.code === REMEDIATION_PROTECTED_PATHS;
+  const protectedRefusal = [REMEDIATION_PROTECTED_PATHS, 'remediation-empties-pr-diff'].includes(error.code);
   let phaseOutcome = error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
     : error.phaseOutcome ?? (custody ? 'publish-head-read-failed' : 'source-publication-refused');
-  if (custody && protectedPaths) {
+  if (custody && protectedRefusal) {
     phaseOutcome = 'source-publication-refused';
     try {
       const pending = readCustodyRedriveIntent(process.env);
@@ -256,7 +268,7 @@ try {
   }
   if (mode === 'head') {
     process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error),
-      ...(protectedPaths && { code: error.code }) })}\n`);
+      ...(typeof error.code === 'string' && error.code.startsWith('remediation-') && { code: error.code }) })}\n`);
   } else {
     process.stderr.write(`${diagnostic(error)}\n`);
   }

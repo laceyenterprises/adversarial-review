@@ -129,6 +129,7 @@ export async function withHammerPublication({ env = process.env, rootDir = env.A
       completed = true;
       record.uncertain = result?.mutationUncertain === true && !sha(result?.observedHead);
       if (result?.scopeObservation) record.scopeObservation = result.scopeObservation;
+      if (result?.excludedProtectedPaths) record.excludedProtectedPaths = result.excludedProtectedPaths;
       for (const head of [result?.route === 'unchanged' ? null : result?.head, result?.observedHead]) {
         if (sha(head) && !record.heads.includes(head)) record.heads.push(head);
       }

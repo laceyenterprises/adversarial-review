@@ -13,6 +13,7 @@
         "src/reviewer-prompt.mjs"
       ],
       "owner": "remediation publishers",
+      "optionalFields": ["excludedProtectedPaths: paths restored before the exact-head publication"],
       "compatibility": "The reviewer labels the exact-head record separately from observations on other heads of the same PR. Legacy flat records remain readable by their exact head. Native recovery proofs without scopeObservation recompute it on resume."
     }
   ]

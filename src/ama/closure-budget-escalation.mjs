@@ -36,6 +36,9 @@ export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha 
   if (!charges.length) return { recovered: false, reason: 'no-open-charge', realAttempts: 0 };
   const retries = readRetriesImpl(rootDir, identity);
   const inconclusive = closerInconclusiveLaunchIds(retries);
+  const replayTime = new Date(now);
+  const replayMs = replayTime.getTime();
+  const lastAttemptByHead = new Map();
   const audits = new Map();
   const auditAttempts = head => {
     if (!hqRoot || !head) return [];
@@ -56,12 +59,18 @@ export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha 
     const heads = [...new Set([charge.headSha, headSha].filter(Boolean))];
     const stop = auditFaultStop(heads.flatMap(auditAttempts), charge.launchRequestId);
     if (!stop) { real.push(charge); continue; }
-    // Credit elapsed backoff on audit replay while preserving newer owner evidence.
-    const lastAttempt = Date.parse(retries?.heads?.[charge.headSha]?.lastAttemptAt) || 0;
-    const stoppedAt = Date.parse(stop.startedAt) || now;
+    // Credit elapsed backoff without moving behind an existing retry or one
+    // recorded for this head earlier in the refund pass.
+    const lastAttempt = lastAttemptByHead.get(charge.headSha)
+      ?? Date.parse(retries?.heads?.[charge.headSha]?.lastAttemptAt);
+    const stoppedAt = Date.parse(stop.startedAt);
+    const replayedStopAt = Number.isFinite(stoppedAt) ? Math.min(replayMs, stoppedAt) : replayMs;
+    const retryAt = Number.isFinite(lastAttempt) ? Math.max(lastAttempt, replayedStopAt) : replayedStopAt;
     try {
-      recordRetryImpl(rootDir, identity, { headSha: charge.headSha, launchRequestId: charge.launchRequestId,
-        reason: stop.reason, now: new Date(Math.min(now, Math.max(stoppedAt, lastAttempt))).toISOString() });
+      const record = recordRetryImpl(rootDir, identity, { headSha: charge.headSha, launchRequestId: charge.launchRequestId,
+        reason: stop.reason, now: new Date(retryAt).toISOString() });
+      const recordedAt = Date.parse(record?.entry?.lastAttemptAt);
+      if (Number.isFinite(recordedAt)) lastAttemptByHead.set(charge.headSha, recordedAt);
     } catch { /* Pacing is best effort; the refund below is still owed. */ }
     faults.push({ charge, source: 'audit', reason: stop.reason });
   }
@@ -69,7 +78,7 @@ export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha 
   const refunds = faults.map(({ charge }) => {
     try {
       return refundImpl(rootDir, identity, { jobKey: charge.jobKey, headSha: charge.headSha,
-        launchRequestId: charge.launchRequestId, now: new Date(now).toISOString() });
+        launchRequestId: charge.launchRequestId, now: replayTime.toISOString() });
     } catch (error) { return { refunded: false, reason: error?.code || 'refund-failed' }; }
   });
   const refunded = refunds.filter(refund => refund.refunded).length;

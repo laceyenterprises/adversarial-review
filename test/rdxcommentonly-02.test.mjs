@@ -215,9 +215,16 @@ test('single-review closeout honors explicit snapshot policy without loading rep
 });
 
 test('repository name case does not change the result', t => {
-  const { rootDir, job } = setup(t, DISABLED_REPO.toUpperCase());
+  const disabledRepo = DISABLED_REPO.toUpperCase();
+  const { rootDir, job } = setup(t, disabledRepo);
   assert.equal(job.remediationPlan.currentRound, 0);
   assert.equal(claim(rootDir).job.remediationPlan.currentRound, 1);
+
+  const loadDisabledPolicy = t.mock.fn(policy);
+  assert.equal(isMergeDisabledForJobRepository({
+    rootDir, repo: disabledRepo, prNumber: job.prNumber, domainId: 'code-pr', loadPolicyImpl: loadDisabledPolicy,
+  }), true);
+  assert.equal(loadDisabledPolicy.mock.callCount(), 1);
 
   const mergeRepo = 'Example-Org/MERGE-repo';
   const { rootDir: mergeRootDir, job: mergeJob } = setup(t, mergeRepo);

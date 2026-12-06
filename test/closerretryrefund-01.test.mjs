@@ -108,6 +108,34 @@ test('a closer that pushed a remediation head before its merge step failed is re
   assert.equal(result.inconclusiveExhaustion.refunded, 3);
 });
 
+test('replaying out-of-order audit stops preserves the latest same-head retry time', t => {
+  const { rootDir, hqRoot } = scratch(t);
+  const launches = ['lrq_first', 'lrq_second', 'lrq_third'];
+  charge(rootDir, launches);
+  launches.forEach((launch, index) => stop(hqRoot, launch, 'needs-rebase-repair', { minute: [19, 10, 12][index] }));
+
+  const result = refundInconclusiveExhaustion({ rootDir, hqRoot, ...identity, now: Date.parse(at(20)) });
+  assert.equal(result.refunded, 3);
+  const record = readCloserInconclusiveRetries(rootDir, identity);
+  assert.equal(record.heads[HEAD].attempt, 3);
+  assert.equal(record.heads[HEAD].lastAttemptAt, at(19));
+  assert.equal(record.heads[HEAD].nextAttemptAt, at(24));
+  assert.equal(evaluateCloserInconclusiveRetryGate(record, { headSha: HEAD, now: at(20) }).wait, true);
+});
+
+test('an ISO replay time records the audit stop and refunds the charge', t => {
+  const { rootDir, hqRoot } = scratch(t);
+  charge(rootDir, ['lrq_iso']);
+  stop(hqRoot, 'lrq_iso', 'needs-rebase-repair', { minute: 19 });
+
+  const result = refundInconclusiveExhaustion({ rootDir, hqRoot, ...identity, now: at(20) });
+  assert.equal(result.refunded, 1);
+  assert.equal(readHammerRetryCapLedger(rootDir, identity).updatedAt, at(20));
+  const retry = readCloserInconclusiveRetries(rootDir, identity).heads[HEAD];
+  assert.equal(retry?.lastAttemptAt, at(19));
+  assert.equal(retry.attempt, 1);
+});
+
 test('genuine PR-attributed closer failures still exhaust the budget and publish a typed terminal state', async t => {
   const { rootDir, hqRoot } = scratch(t);
   charge(rootDir, ['lrq_real_1', 'lrq_real_2', 'lrq_mixed']);

@@ -950,26 +950,30 @@ case sensitivity. Forks under other owners are unrelated. Controller validation
 requires a valid `HAM_REPO` owner/name; a missing identity or unreadable strict
 configuration is an infrastructure stop. Standalone unrelated invocations retain
 the service-runtime default. Standalone non-canonical `--pytest` does not resolve Node pins.
-Unrelated repositories also fall back to the service runtime with a diagnostic
-when a declaration is malformed, unreadable, or has no installed match.
+On initial selection, unrelated repositories fall back to the service runtime
+with a diagnostic when a declaration is malformed, unreadable, or has no
+installed match.
 The strict repositories stop with counted `node-pin-undeclared` when a
 declaration is missing, unsupported or malformed. Runtime probes use a load-aware
 two-second nominal deadline.
 For a range pin (`engines.node` or a non-exact `.nvmrc`), runtime discovery
 checks installed versions with an empty environment. The selected Adversarial
 Review Node tests load their own bindings under the bounded validation runner.
-If every failed case reports a native loader error, the validator can retry the
-same selected tests on another in-range Node within the original deadline. Logs
-distinguish a known ABI mismatch from another loader failure. Mixed test and
-loader failures retain their test verdict. Exact pins and runners without this
-per-test evidence use their ordinary result.
+If every failed case reports an explicit native ABI mismatch, the validator can
+retry the same selected tests on another in-range Node within the original
+deadline. The controller confirms process cleanup after each attempt over the
+same channel. Loader errors without an explicit mismatch and mixed failures
+retain their test verdict. Exact pins and runners without this per-test
+evidence use their ordinary result.
 
-A missing installed runtime or exhaustion of in-range candidates after
-loader-only failures (`node-pin-unavailable`) on a strict canonical run may use
-the existing UNKNOWN-to-CI handoff when the checkout is clean at the exact
+A missing installed runtime or a completed search that exhausts in-range
+candidates after ABI-only failures (`node-pin-unavailable`) on a strict
+canonical run may use the existing UNKNOWN-to-CI handoff when the checkout is clean at the exact
 committed validation head and required contexts are declared. The validation
 receipt records inconclusive evidence. An installed-runtime gap skips the
-battery. A loader stop retains the bounded attempt diagnostics.
+battery. An ABI stop retains the bounded attempt diagnostics. Deadline expiry
+while finding or preparing a retry follows the existing `absolute-timeout`
+validation policy.
 Controller runs retain source/evidence and require the ordinary whole-round drain
 before reusing the UNKNOWN receipt. The exact-head required GitHub contexts must
 all be green before merge. Dirty, mismatched-head or undeclared-context runs keep

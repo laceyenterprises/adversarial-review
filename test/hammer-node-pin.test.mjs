@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resolveValidationNode, validationNodeEnvironment } from '../src/ama/hammer-node-pin.mjs';
+import { runHammerController } from '../src/ama/hammer-controller.mjs';
 import { classifyCloserOutcome } from '../src/ama/closer-inconclusive-retry.mjs';
 import { HAMMER_INFRASTRUCTURE_OUTCOMES, registeredHammerStopOrigin } from '../src/ama/hammer-stop-origin.mjs';
 
@@ -311,6 +312,51 @@ test('range validation retries only when the selected suite cannot load a bindin
   assert.match(result.stderr, /runtime ABI 127 cannot load native addon ABI 147/);
   assert.match(result.stderr, /retrying selected Node tests with v20\.2\.0/);
   assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\ntest/run-tests.mjs\n');
+  const evidence = JSON.parse(readFileSync(fx.receipt, 'utf8'));
+  assert.equal(evidence.status, 0);
+  assert.equal(evidence.checks[0].exitStatus, 0);
+});
+
+test('the controller confirms cleanup on both attempts and preserves the retry verdict', async t => {
+  const fx = abiFixture(t);
+  installTargetedRunner(fx);
+  fx.writeTarget('test/bindings.test.mjs', `import { test } from 'node:test';
+    test('required binding', () => { ${mismatch()} throw new Error('retry exposed a regression'); });`);
+  const script = join(fx.env.HAM_RUN_DIR, 'close.sh');
+  const diagnostics = join(fx.env.HAM_RUN_DIR, 'validator.log');
+  writeFileSync(script, `cd "$FIXTURE_TARGET" || exit 1
+"$FIXTURE_NODE" "$FIXTURE_VALIDATOR" --canonical -- test/bindings.test.mjs > "$FIXTURE_LOG" 2>&1
+`);
+  const launchRequestId = 'lrq_node-pin-fixture';
+  const acknowledgments = [];
+  const status = await runHammerController(script, [], {
+    env: { ...fx.env, HAM_ROOT_DIR: root, HAM_HQ_ROOT: fx.env.HAM_RUN_DIR, HAM_PR_NUMBER: '42',
+      HQ_LAUNCH_REQUEST_ID: launchRequestId, HAM_CLOSE_VALIDATION_RECEIPT: fx.receipt,
+      FIXTURE_TARGET: fx.cwd, FIXTURE_NODE: process.execPath, FIXTURE_LOG: diagnostics,
+      FIXTURE_VALIDATOR: join(root, 'bin/hammer-validate.mjs') },
+    timeoutMs: 15_000, pollMs: 25,
+    readLaunchImpl: async () => ({ ok: true, row: { launch_request_id: launchRequestId, status: 'running' } }),
+    readDispatchFilesImpl: () => ({ ok: true, metadata: { launchRequestId, launchEnvironment: { dispatchReadsEnabled: false } } }),
+    spawnImpl: (...args) => {
+      const child = spawn(...args);
+      const control = child.stdio[4];
+      const write = control.write.bind(control);
+      control.write = (message, ...options) => {
+        if (message.startsWith('clear:')) acknowledgments.push(message);
+        return write(message, ...options);
+      };
+      return child;
+    },
+  });
+  const output = readFileSync(diagnostics, 'utf8');
+  assert.equal(status, 1, output);
+  assert.equal(new Set(acknowledgments).size, 2, output);
+  assert.equal(acknowledgments.length, 2, output);
+  assert.match(output, /retry exposed a regression/);
+  const evidence = JSON.parse(readFileSync(fx.receipt, 'utf8'));
+  assert.equal(evidence.status, 1);
+  assert.equal(evidence.checks[0].status, 'failed');
+  assert.equal(evidence.checks[0].exitStatus, 1);
 });
 
 test('Python-only mirror does not execute unused addons or walk its dependency inventory', t => {
@@ -332,18 +378,35 @@ test('Python-only mirror does not execute unused addons or walk its dependency i
   assert.throws(() => readFileSync(fx.log), { code: 'ENOENT' });
 });
 
-test('a native loader failure without ABI numbers remains an infrastructure error', t => {
+test('an invalid checkout-owned addon retains its failure on a clean exact head', t => {
   const fx = abiFixture(t);
+  installTargetedRunner(fx);
   fx.writeTarget('invalid.node', 'not a native library');
-  const result = runSelected(fx, `import { createRequire } from 'node:module';
+  fx.writeTarget('test/bindings.test.mjs', `import { createRequire } from 'node:module';
     createRequire(import.meta.url)('../invalid.node');`);
-  assert.equal(result.status, 80, result.stderr + result.stdout);
-  assert.match(result.stderr, /node-pin-unavailable: .*native addon loader error/);
-  assert.doesNotMatch(result.stderr, /runtime ABI/);
+  const deferral = commitCandidate(fx);
+  const result = fx.validate([], ['test/bindings.test.mjs']);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.match(result.stdout, /ERR_DLOPEN_FAILED/);
+  assert.doesNotMatch(result.stderr, /retrying selected Node tests|node-pin-unavailable/);
   const evidence = JSON.parse(readFileSync(fx.receipt, 'utf8'));
-  assert.equal(evidence.validation, 'unknown');
-  assert.equal(evidence.outcome, 'node-pin-unavailable');
-  assert.equal(classifyCloserOutcome({ reason: evidence.outcome }).kind, 'inconclusive');
+  assert.equal(evidence.status, 1);
+  assert.equal(evidence.checks[0].status, 'failed');
+  assert.equal(evidence.checks[0].exitStatus, 1);
+  assert.equal(JSON.parse(readFileSync(deferral, 'utf8')).localFailureObserved, true);
+});
+
+test('an unrelated repository retains its failure when only the unsupported service Node could pass', t => {
+  const fx = abiFixture(t);
+  fx.env.HAM_REPO = 'fixture/project';
+  fx.env.HAM_NODE_BIN = process.execPath;
+  const result = runSelected(fx, `import { test } from 'node:test';
+    test('required binding', () => { if (process.env.FIXTURE_ABI) { ${mismatch()} } });`);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.doesNotMatch(result.stderr, /retrying selected Node tests|using the service runtime/);
+  const evidence = JSON.parse(readFileSync(fx.receipt, 'utf8'));
+  assert.equal(evidence.status, 1);
+  assert.equal(evidence.checks[0].status, 'failed');
 });
 
 test('a real test failure alongside an ABI error blocks a runtime retry', t => {
@@ -357,11 +420,7 @@ test('a real test failure alongside an ABI error blocks a runtime retry', t => {
   assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\n');
 });
 
-test('exhausted range runtimes defer loader-only failures on a clean exact head', t => {
-  const fx = abiFixture(t);
-  installTargetedRunner(fx);
-  fx.writeTarget('test/bindings.test.mjs', `import { test } from 'node:test';
-    test('required binding', () => { ${mismatch(99)} });`);
+function commitCandidate(fx) {
   writeFileSync(fx.env.AGENT_OS_CONFIG_PATH, `version: 1
 github:
   org: fixture
@@ -378,9 +437,44 @@ roles:
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--no-verify', '-qm', 'Fixture');
   const head = git('rev-parse', 'HEAD');
   fx.env.HAM_CLOSE_VALIDATION_HEAD = head;
+  return join(fx.env.HAM_RUN_DIR, `validation-deferred-${head}.json`);
+}
+
+test('an expired retry budget uses timeout evidence without probing another runtime', t => {
+  const fx = abiFixture(t);
+  installTargetedRunner(fx);
+  fx.writeTarget('test/bindings.test.mjs', `import { test } from 'node:test';
+    test('required binding', () => { ${mismatch()} });`);
+  // Advance wall time after the first test starts, without racing its real
+  // monotonic child timer. Any second version probe leaves a marker.
+  const probe = join(fx.env.HAM_RUN_DIR, 'second-probe');
+  writeFileSync(fx.second, `#!/bin/sh\ntouch '${probe}'\nprintf 'v20.2.0\\n'\n`);
+  fx.writeTarget('validation-clock.mjs', `import { existsSync } from 'node:fs';
+    const now = Date.now;
+    Date.now = () => now() + (existsSync(${JSON.stringify(fx.log)}) ? 3_600_000 : 0);`);
+  const deferral = commitCandidate(fx);
+  const result = fx.validate(['--import', join(fx.cwd, 'validation-clock.mjs')], ['test/bindings.test.mjs']);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.throws(() => readFileSync(probe), { code: 'ENOENT' });
+  assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\n');
+  const evidence = JSON.parse(readFileSync(fx.receipt, 'utf8'));
+  assert.equal(evidence.status, 124);
+  assert.equal(evidence.validation, 'unknown');
+  assert.equal(evidence.checks[0].reason, 'absolute-timeout');
+  const deferred = JSON.parse(readFileSync(deferral, 'utf8'));
+  assert.equal(deferred.reason, 'absolute-timeout');
+  assert.equal(deferred.ciAuthoritative, true);
+});
+
+test('exhausted range runtimes defer ABI-only failures on a clean exact head', t => {
+  const fx = abiFixture(t);
+  installTargetedRunner(fx);
+  fx.writeTarget('test/bindings.test.mjs', `import { test } from 'node:test';
+    test('required binding', () => { ${mismatch(99)} });`);
+  const deferral = commitCandidate(fx);
   const result = fx.validate([], ['test/bindings.test.mjs']);
   assert.equal(result.status, 0, result.stderr + result.stdout);
-  const evidence = JSON.parse(readFileSync(join(fx.env.HAM_RUN_DIR, `validation-deferred-${head}.json`), 'utf8'));
+  const evidence = JSON.parse(readFileSync(deferral, 'utf8'));
   assert.equal(evidence.reason, 'node-pin-unavailable');
   assert.equal(evidence.localFailureObserved, false);
   assert.equal(evidence.ciAuthoritative, true);

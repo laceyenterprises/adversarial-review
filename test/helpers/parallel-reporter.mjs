@@ -4,7 +4,7 @@ import { tap } from 'node:test/reporters';
 
 function nativeLoadFailure(message) {
   const abi = /NODE_MODULE_VERSION (\d{1,5})\. This version of Node\.js requires\s+NODE_MODULE_VERSION (\d{1,5})\./.exec(message);
-  return abi ? `runtime ABI ${abi[2]} cannot load native addon ABI ${abi[1]}` : 'native addon loader error';
+  if (abi && abi[1] !== abi[2]) return `runtime ABI ${abi[2]} cannot load native addon ABI ${abi[1]}`;
 }
 
 function observeNativeFailures(names) {
@@ -37,9 +37,10 @@ function observeNativeFailures(names) {
         && /\n\s*at Object\.\.node \(node:internal\/modules\/cjs\/loader:/.test(stderr)
         && /\n  code: 'ERR_DLOPEN_FAILED'\r?\n}\s+Node\.js v[\d.]+\s*$/.test(stderr);
       const loaderError = error?.cause?.code === 'ERR_DLOPEN_FAILED';
-      if (file && (loaderError || importFailed)) {
+      const mismatch = loaderError || importFailed ? nativeLoadFailure(loaderError ? error.cause.message : stderr) : null;
+      if (file && mismatch) {
         nativeFiles.add(file);
-        if (reasons.size < 16) reasons.add(nativeLoadFailure(loaderError ? error.cause.message : stderr));
+        if (reasons.size < 16) reasons.add(mismatch);
       } else {
         nativeOnly = false;
       }

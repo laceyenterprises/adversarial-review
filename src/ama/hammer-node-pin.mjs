@@ -60,7 +60,7 @@ export function resolveValidationNode(root, env = process.env, execPath = proces
   }
   try { strict = strictNodePinRepository(env); }
   catch { return { reason: NODE_PIN_UNAVAILABLE, detail: 'cannot read the strict repository configuration' }; }
-  const failure = (reason, detail) => strict ? { reason, detail }
+  const failure = (reason, detail) => strict || rejected.size > 0 ? { reason, detail }
     : { warning: `${reason}: ${detail}; using the service runtime for an unrelated repository` };
   try { pin = declaredPin(root); range = pin?.range; }
   catch (error) { return failure(error instanceof SyntaxError ? NODE_PIN_UNDECLARED : NODE_PIN_UNAVAILABLE,
@@ -70,10 +70,11 @@ export function resolveValidationNode(root, env = process.env, execPath = proces
   const candidates = new Set([env.HAM_VALIDATION_NODE_BIN, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN]);
   const timeout = loadAwareTimeoutSeconds(2) * 1000;
   for (const node of candidates) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
     if (rejected.has(node)) continue;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return { budgetExpired: true };
     const match = matchingNode(node, range, Math.min(timeout, remaining));
+    if (Date.now() >= deadline) return { budgetExpired: true };
     if (match) return pin.exact ? match : { ...match, rangePin: true };
   }
   return { ...failure(NODE_PIN_UNAVAILABLE, `no installed Node matches ${range}`), runtimeUnavailable: true };
@@ -90,7 +91,7 @@ export function readNativeLoadFailures(path) {
     if (bytes === buffer.length) return null;
     const failures = JSON.parse(buffer.toString('utf8', 0, bytes));
     return Array.isArray(failures) && failures.length && failures.every(failure => typeof failure === 'string'
-      && /^(?:runtime ABI \d{1,5} cannot load native addon ABI \d{1,5}|native addon loader error)$/.test(failure)) ? failures : null;
+      && /^runtime ABI \d{1,5} cannot load native addon ABI \d{1,5}$/.test(failure)) ? failures : null;
   } catch { return null; }
   finally { if (fd !== undefined) closeSync(fd); }
 }

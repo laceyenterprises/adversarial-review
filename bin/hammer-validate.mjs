@@ -513,15 +513,16 @@ async function validate() {
       const validationStart = performance.now();
       const rejectedNodes = new Set();
       const nativeDiagnostics = [];
+      const retryNative = Boolean(nodePin.rangePin && runner?.selectedTestFiles);
       for (let attempt = 0; ; attempt++) {
-        const nativeReport = nodePin.rangePin && runner?.selectedTestFiles ? join(scratch, `native-load-${attempt}.json`) : null;
+        const nativeReport = retryNative ? join(scratch, `native-load-${attempt}.json`) : null;
         const attemptEnv = runner?.startupReceipt ? { ...env, HAM_PNPM_VALIDATION_STARTED_FILE: startedFile }
           : nativeReport ? { ...env, AR_TEST_NATIVE_ADDON_REPORT: nativeReport } : env;
         const remainingMs = Math.max(1, deadline - Date.now());
         process.exitCode = execution ? await runBounded(execution.command, execution.args,
           { env: attemptEnv,
             timeoutMs: remainingMs, idleMs: leaseValidationIdleMs(remainingMs),
-            observeOutput, stopOnTimeoutExit: mirror, reusableControllerChannel: canonical && mirror,
+            observeOutput, stopOnTimeoutExit: mirror, reusableControllerChannel: canonical && (mirror || retryNative),
             observeCleanup: result => { validationCleanup = result; },
             observeStop: (reason, status) => {
               for (const stream of ['stdout', 'stderr']) {
@@ -543,17 +544,13 @@ async function validate() {
         if (!failures) break;
         if (startedClean && (!cleanCheckout() || gitOutput('rev-parse', '--verify', 'HEAD') !== head)) break;
 
-        // Only retry completed suites whose failing cases all identify an actual loader error.
+        // Only retry completed suites whose failing cases all identify an ABI mismatch.
         // Other runners and mixed failures keep their ordinary evidence.
         rejectedNodes.add(nodePin.node);
         nativeDiagnostics.push(`v${nodePin.version}: ${failures.join(', ')}`);
         console.error(`hammer-validate: selected Node tests could not load a binding (${nativeDiagnostics.at(-1)}).`);
-        let next = resolveValidationNode(process.cwd(), process.env, process.execPath, { rejected: rejectedNodes, deadline });
-        if (next.warning && !rejectedNodes.has(process.execPath) && Date.now() < deadline) {
-          console.error(`hammer-validate: ${next.warning}`);
-          next = { node: process.execPath, version: process.versions.node };
-        }
-        if (!next.node && !(strictNodePin && next.runtimeUnavailable)) break;
+        const next = resolveValidationNode(process.cwd(), process.env, process.execPath, { rejected: rejectedNodes, deadline });
+        if (!next.node && !next.budgetExpired && !(strictNodePin && next.runtimeUnavailable)) break;
         if (next.node) {
           try {
             env = validationScratchEnv(validationNodeEnvironment(process.env, next.node,
@@ -567,6 +564,11 @@ async function validate() {
         failedTests.clear();
         output = '';
         outputKind = undefined;
+        if (next.budgetExpired || Date.now() >= deadline) {
+          process.exitCode = runnerExit = 124;
+          deferValidation('absolute-timeout', runnerExit);
+          return;
+        }
         if (!next.node) {
           stopForNodePin(NODE_PIN_UNAVAILABLE, nativeDiagnostics.join('; '), true);
           return;

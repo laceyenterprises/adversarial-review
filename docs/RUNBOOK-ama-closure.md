@@ -8096,9 +8096,11 @@ a human listed in `roles.adversarial.operator_logins`. An empty list authorizes 
 or pending cost check still blocks after authorization until CI reruns green.
 Missing, stale or unreadable cost evidence also refuses merge in blocking mode.
 In blocking mode the daemon and closer collect live cost evidence for the shared
-merge predicate; the daemon reads it before the lease and again under it, because
-labels and check runs change on a fixed head. In advisory mode the daemon does not
-read cost evidence at all, since it cannot change the decision (DAEMONCICOST-01).
+merge predicate. The daemon reads it before the lease and again under it because
+labels and check runs change on a fixed head. The daemon skips those reads only
+when both its process environment and the supplied command environment select
+advisory mode. The shared predicate takes its mode from the process environment
+(DAEMONCICOST-01).
 The merge-agent procedure runs `bin/ci-cost-check.mjs` immediately before its
 exact-head merge command. That CLI emits JSON containing both the gate result
 (including an advisory reason when present) and the raw cost evidence; it exits

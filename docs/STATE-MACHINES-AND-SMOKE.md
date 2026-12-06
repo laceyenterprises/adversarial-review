@@ -60,6 +60,10 @@ and uses the full PR diff when the merge base moved. The security domain
 explicitly requires advisory remediation. Existing handoff smoke exercises closure,
 publication barriers, review claims and terminal recovery.
 
+The daemon merge fixtures verify that process-wide CI-cost blocking mode reads
+live evidence before and under the lease, including when the supplied environment
+sets advisory mode, an empty value, or an explicitly undefined value.
+
 Offline advisory CI recovery fixtures exercise a native fixture repair directly
 on the reviewed head with failed CI and after its ordered replay onto the live
 base with a stale workspace tracking ref, with pending or green CI on the

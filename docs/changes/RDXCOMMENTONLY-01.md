@@ -27,3 +27,25 @@ remediation owner; it never blocks or vetoes a merge.
 - `node --test test/rdxcommentonly-01.test.mjs test/strict-settled-remediation.test.mjs`:
   all pass. The two disabled-repository cases fail without the change.
 - `npm run lint`: 0 errors. `npm run typecheck:contracts`: clean.
+
+## RDXCOMMENTONLY-02: single-review jobs in a repository without merge authority
+
+SINGLEREVIEW-01 creates a super-small PR's job "born exhausted" (`currentRound =
+maxRounds`) and stops it at claim with `single-review: ... handing to the hammer
+without remediation`. Where merge authority is disabled for the repository no
+hammer exists, so that stop left the PR with no owner.
+
+`isMergeDisabledForJobRepository` (`src/ama/effective-policy.mjs`) reads the same
+policy loader and `isMergeDisabledForRepository` matcher as RDXCOMMENTONLY-01. For
+such a repository the job is no longer born exhausted and the claim-time
+single-review stop is skipped, so the job takes its normal automatic remediation
+round. A proven worker publication ends the automatic review loop for that exact
+head and leaves the PR with the operator. Independent tenure and explicit
+handoffs retain their review paths. The stored `maxRounds` and non-blocking cap
+still govern claim. Only the historical `single-review:` stop reason earns
+single-review ledger credit. A default code-PR domain ID falls back to the
+recorded PR domain for policy lookup. Unavailable policy leaves the repository
+treated as merge-enabled.
+
+Verification: `node --test test/rdxcommentonly-02.test.mjs test/single-review.test.mjs
+test/rdxcommentonly-01.test.mjs`, `npm run lint`, `npm run typecheck:contracts`.

@@ -74,9 +74,19 @@ priority.
 RDXCOMMENTONLY-02 lets a single-review job claim ordinary remediation where
 repository merge authority is disabled. A proven worker push completes the job
 with the existing exact-head suppression receipt and projects operator custody.
+Closeout uses either boolean from a complete snapshot's repository policy.
+When that observation is unavailable, a successful repository-policy lookup
+can supply the disabled flag to the shared decision even if the snapshot
+contains an unknown or errored policy observation.
 Ordinary budget stops keep the same status and stop code and earn no
 single-review credit. The offline round-cap and closeout fixtures cover these
-paths using the existing graph and smoke commands.
+paths, including conflicting or unreadable snapshot policy, using the existing
+graph and smoke commands.
+
+Watcher startup leaves neutral no-progress ledgers in place. Subsequent
+scheduling writes carry the loaded generation so rollback clears any newly
+recorded debt. Offline lane and retry-exhaustion fixtures exercise this rollback
+under the existing smoke contract.
 
 ### Native remediation publication custody
 

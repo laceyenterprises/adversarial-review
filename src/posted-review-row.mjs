@@ -1184,7 +1184,7 @@ export function createNoProgressLaneGate({
     return recordNoProgressLaneDecisionObservation(rootDir, identity, {
       headSha: handler.headSha,
       decisionFingerprint: decisionFingerprintWithDaemonDecline(existing?.decisionFingerprint, storedDaemonDecline(handler)),
-      now: now(), logger,
+      watcherGeneration, now: now(), logger,
     });
   };
   const freshDrainHint = (identity, observedAt) => {
@@ -1279,6 +1279,7 @@ export function createNoProgressLaneGate({
       if (!decision.due && recordSkip) {
         recordNoProgressLaneSkip(rootDir, identity, {
           headSha: handler.headSha || null,
+          watcherGeneration,
           now: observedAt,
           logger,
         });

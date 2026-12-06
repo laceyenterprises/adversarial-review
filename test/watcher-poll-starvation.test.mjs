@@ -3674,6 +3674,35 @@ test('WATCHERLANESWEEP-01: a skipped neutral lane starts a fresh series under th
   } finally { rmSync(rootDir, { recursive: true, force: true }); }
 });
 
+test('a skipped neutral lane records the current generation with new scheduling evidence', () => {
+  const rootDir = tempRoot();
+  try {
+    const { neutral } = seedSweepDirectory(rootDir);
+    const next = { ...LANE_GENERATION, configGeneration: 'synthetic-config-b' };
+    assert.equal(noProgressLane.resetNoProgressLanesForGeneration(rootDir, next), 2);
+    const options = { headSha: HEAD_A, watcherGeneration: next, logger: silentLogger };
+    noProgressLane.recordNoProgressLaneDecisionObservation(rootDir, neutral[0], {
+      ...options, decisionFingerprint: 'new-decline',
+    });
+    recordNoProgressLaneSkip(rootDir, neutral[1], options);
+    recordNoProgressLaneRun(rootDir, neutral[2], { ...options, fingerprint: 'drained',
+      nextAction: { head: HEAD_A, action: 'hammer', actor: 'hammer', queue: { deferredBy: 'drain' } },
+    });
+
+    assert.equal(readNoProgressLane(rootDir, neutral[0]).decisionResets, 1);
+    assert.equal(readNoProgressLane(rootDir, neutral[1]).skippedTicks, 1);
+    assert.equal(readNoProgressLane(rootDir, neutral[2]).nextAction.queue.deferredBy, 'drain');
+    assert.equal(noProgressLane.resetNoProgressLanesForGeneration(rootDir, LANE_GENERATION), neutral.length);
+    for (const identity of neutral) {
+      const after = readNoProgressLane(rootDir, identity);
+      assert.deepEqual(after.generationHistory.at(-1).watcherGeneration, next);
+      assert.equal(after.decisionResets, 0);
+      assert.equal(after.skippedTicks, 0);
+      assert.equal(after.nextAction, undefined);
+    }
+  } finally { rmSync(rootDir, { recursive: true, force: true }); }
+});
+
 test('WATCHERLANESWEEP-01: operator-blocked, slow, hammer-routed and legacy lanes are not neutral', () => {
   const rootDir = tempRoot();
   try {

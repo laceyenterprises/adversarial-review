@@ -161,6 +161,68 @@ function findReviewPublicQuoteSpans(body, hitLine) {
   });
 }
 
+// Host-specific tokens the reviewer may write itself: absolute paths with two
+// or more segments, home-directory forms and drive-letter paths.
+const HOST_PATH_RE = new RegExp([
+  String.raw`(?<![\w])[A-Za-z]:[\\/][^\s\`'"<>()]*[^\s\`'"<>().,;:!?]`,
+  String.raw`(?:%[A-Za-z]+%|\$\{?HOME\}?|~[\w.-]*)(?=[\\/]|$|[\s\`'"<>().,;:!?])(?:[\\/][\w.@+=%$~-]+)*`,
+  String.raw`(?<![\w.~:/\\-])(?:\/[\w.@+=%$~-]+){2,}\/?`,
+].join('|'), 'g');
+const TEMP_PATH_RE = /^(?:\/private)?\/(?:tmp|var\/tmp|var\/folders)(?:\/|$)|[\\/]Temp(?:[\\/]|$)/i;
+const HOME_PATH_RE = /^(?:~|\$\{?HOME\}?|%[A-Za-z]+%|\/(?:Users|home)\/|[A-Za-z]:[\\/]Users[\\/])/i;
+
+function describeHostPath(path) {
+  if (TEMP_PATH_RE.test(path)) return 'the OS temporary-directory path';
+  if (HOME_PATH_RE.test(path)) return 'a user home-directory path';
+  return 'an absolute host path';
+}
+
+function replaceHostPaths(text) {
+  let count = 0;
+  const rendered = text.replace(HOST_PATH_RE, (path) => {
+    // Keep sentence punctuation that the path pattern may have absorbed.
+    const trailing = /[.,;:!?]+$/.exec(path)?.[0] ?? '';
+    const bare = trailing ? path.slice(0, -trailing.length) : path;
+    count += 1;
+    return describeHostPath(bare) + trailing;
+  });
+  return { rendered, count };
+}
+
+// Reword host-specific tokens the reviewer wrote itself on the one line the
+// scanner reported. Only finding prose (Problem / Why it matters / Recommended
+// fix inside Blocking or Non-blocking) and Summary paragraph lines qualify.
+// Returns { body, spans }; `spans` is 0 when nothing was changed.
+function renderReviewWithoutHostPaths(body, hitLine) {
+  const unchanged = { body, spans: 0 };
+  const lines = maskReviewFences(body).split('\n');
+  const line = lines[hitLine - 1];
+  if (!line) return unchanged;
+  const section = lines.slice(0, hitLine - 1).findLast(value => /^##[ \t]+/.test(value)) ?? '';
+  const findingProse = FINDING_PROSE_LINE_RE.test(line)
+    && /^##[ \t]+(?:Blocking|Non[- ]blocking)[ \t]+Issues?[ \t]*\r?$/i.test(section);
+  const summaryProse = /^##[ \t]+Summary[ \t]*\r?$/i.test(section)
+    && line.trim() !== '' && !/^(?:#|[ \t]*(?:```|~~~))/.test(line);
+  if (!findingProse && !summaryProse) return unchanged;
+  // Leave a line with ambiguous inline code delimiters intact.
+  if (/(?:``|\\`)/.test(line) || (line.match(/`/g)?.length ?? 0) % 2 !== 0) return unchanged;
+  const original = body.split('\n');
+  let spans = 0;
+  original[hitLine - 1] = original[hitLine - 1].split(/(`[^`]+`)/).map((part, index) => {
+    if (index % 2) {
+      // A code span holding a host path is replaced whole; other spans stay.
+      const match = new RegExp(HOST_PATH_RE.source, 'g').exec(part.slice(1, -1));
+      if (!match) return part;
+      spans += 1;
+      return describeHostPath(match[0]);
+    }
+    const { rendered, count } = replaceHostPaths(part);
+    spans += count;
+    return rendered;
+  }).join('');
+  return spans ? { body: original.join('\n'), spans } : unchanged;
+}
+
 function* changedDiffLines(diff) {
   for (const { parsed, oldPath, newPath, patch } of parseDiffEntries(diff)) {
     if (!parsed) continue;
@@ -239,6 +301,7 @@ export {
   findReviewPublicQuoteSpans,
   insertAfterExistingReviewHeader,
   normalizeVerdictMode,
+  renderReviewWithoutHostPaths,
   renderReviewWithoutPrivateReferences,
   renderReviewWithoutQuotedPublicText,
   startsWithReviewCommentHeader,

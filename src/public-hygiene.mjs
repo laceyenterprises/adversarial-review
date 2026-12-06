@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getConfig } from './config-loader.mjs';
 import { deliverAlert } from './alert-delivery.mjs';
-import { findReviewPublicQuoteSpans, renderReviewWithoutPrivateReferences, renderReviewWithoutQuotedPublicText } from './review-comment-body.mjs';
+import {
+  findReviewPublicQuoteSpans, renderReviewWithoutHostPaths, renderReviewWithoutPrivateReferences,
+  renderReviewWithoutQuotedPublicText,
+} from './review-comment-body.mjs';
 
 const SCANNER_RULE_IDENTIFIER = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
@@ -82,6 +85,10 @@ export async function assertPublicSafeReview({
   log = console,
 }) {
   let refused;
+  // The body and scan the host-token pass starts from: the quote-reword
+  // candidate when it still hits, otherwise the held body.
+  let proseBody;
+  let proseRefused;
   try {
     if (!isPublicHygieneRepo(repo, getConfigImpl)) return reviewBody;
     refused = await scanReview({ repo, reviewBody, execFileImpl, log });
@@ -118,10 +125,33 @@ export async function assertPublicSafeReview({
             }));
             return candidate;
           }
-          if (!rescan.textHit) {
+          if (rescan.textHit) {
+            proseBody = candidate;
+            proseRefused = rescan;
+          } else {
             reviewBody = candidate;
             refused = rescan;
           }
+        }
+      }
+    }
+    if (refused.textHit) {
+      // Reviewer-written host tokens (absolute paths, home directories) are not
+      // quotes of the PR: describe them neutrally on the reported line only.
+      const reworded = renderReviewWithoutHostPaths(proseBody ?? reviewBody, (proseRefused ?? refused).line);
+      if (reworded.spans) {
+        const rescan = await scanReview({ repo, reviewBody: reworded.body, execFileImpl, log });
+        if (!rescan) {
+          log.log?.(JSON.stringify({
+            event: 'reviewer.public_hygiene_reworded', repo, prNumber, headSha,
+            kind: 'reviewer-prose', line: (proseRefused ?? refused).line, spans: reworded.spans,
+          }));
+          return reworded.body;
+        }
+        // Like the quote pass, an inconclusive rescan is reported as such.
+        if (!rescan.textHit) {
+          reviewBody = reworded.body;
+          refused = rescan;
         }
       }
     }

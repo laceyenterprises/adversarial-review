@@ -368,3 +368,109 @@ for (const scenario of ['clean', 'remaining hit', 'moved content head', 'title w
     }
   });
 }
+
+const HOST = '/synthetic/host';
+
+test('a reviewer-written absolute path on a Problem line is reworded, rescanned clean and published', async () => {
+  const body = review(`The helper canonicalizes \`${HOST}/tmpdir/work\` and later compares ${HOST}/other/dir.`);
+  const { published, held, logs, holds, scans } = await run(body, [HOST], null);
+  assert.equal(held, undefined);
+  assert.equal(holds.length, 0);
+  assert.equal(scans.length, 2);
+  assert.equal(published, body.replace(`\`${HOST}/tmpdir/work\``, 'an absolute host path')
+    .replace(`${HOST}/other/dir`, 'an absolute host path'));
+  assert.ok(!published.includes(HOST));
+  assert.equal(published.split('\n').length, body.split('\n').length);
+  for (const kept of ['## Adversarial Review — Example (automated)', '- **Synthetic finding title**',
+    '  - **File:** docs/note.md', '  - **Lines:** 2', '  - **Why it matters:** Synthetic reason.']) {
+    assert.ok(published.includes(kept));
+  }
+  assert.ok(published.endsWith('## Verdict\nComment only'));
+  assert.deepEqual(JSON.parse(logs.find(value => value.includes('public_hygiene_reworded'))), {
+    event: 'reviewer.public_hygiene_reworded', repo, prNumber: 7, headSha: 'abc123',
+    kind: 'reviewer-prose', line: 13, spans: 2,
+  });
+  assert.ok(!logs.join('').includes(HOST));
+});
+
+test('temporary, home and drive-letter forms get neutral descriptions and sentence punctuation survives', async () => {
+  const tokens = ['/private/var', '~/', 'C:\\', '/tmp/'];
+  const cases = [
+    ['The path `/private/var/folders/ab/T/dir` is canonicalized.', 'The path the OS temporary-directory path is canonicalized.'],
+    ['It writes /tmp/work/out, then fails.', 'It writes the OS temporary-directory path, then fails.'],
+    ['It reads ~/config/settings.', 'It reads a user home-directory path.'],
+    ['It reads C:\\Work\\proj\\file.txt.', 'It reads an absolute host path.'],
+  ];
+  for (const [problem, expected] of cases) {
+    const { published, held } = await run(review(problem), tokens, null);
+    assert.equal(held, undefined, problem);
+    assert.ok(published.includes(`  - **Problem:** ${expected}`), published);
+  }
+});
+
+test('relative paths, URLs and single-segment paths are not treated as host paths', async () => {
+  const body = review('See docs/note.md, https://example.com/a/b/c and /tmp only; the hit is private_token.');
+  const { published, held, scans } = await run(body, ['private_token'], null);
+  assert.equal(published, undefined);
+  assert.equal(held.code, 'PUBLIC_HYGIENE_HOLD');
+  assert.equal(scans.length, 1);
+});
+
+test('a host path in the Summary paragraph is reworded', async () => {
+  const body = review('Synthetic problem.').replace('Synthetic summary.', `The change resolves ${HOST}/a/b first.`);
+  const { published, held } = await run(body, [HOST], null);
+  assert.equal(held, undefined);
+  assert.ok(published.includes('## Summary\nThe change resolves an absolute host path first.'));
+});
+
+test('a PR-quote hit and a reviewer-written path on one line are both reworded', async () => {
+  const body = review(`The note says \`${TOKEN}\` and canonicalizes ${HOST}/x/y.`);
+  const { published, held, logs } = await run(body, [TOKEN, HOST]);
+  assert.equal(held, undefined);
+  assert.ok(!published.includes(TOKEN) && !published.includes(HOST));
+  assert.match(published, /The note says the text at docs\/note\.md:2 .* and canonicalizes an absolute host path\./);
+  assert.ok(logs.some(value => value.includes('reviewer-prose')));
+});
+
+test('a host path in a code fence, File/Lines bullet, title or verdict is held as today', async () => {
+  const cases = [
+    review('Synthetic problem.', `\`\`\`\n${HOST}/a/b\n\`\`\``),
+    review('Synthetic problem.').replace('docs/note.md', `${HOST}/a/b`),
+    review('Synthetic problem.').replace('Synthetic finding title', `Title ${HOST}/a/b`),
+    review('Synthetic problem.').replace('Comment only', `Comment only ${HOST}/a/b`),
+  ];
+  for (const body of cases) {
+    const { published, held, holds, logs } = await run(body, [HOST], null);
+    assert.equal(published, undefined);
+    assert.equal(held.code, 'PUBLIC_HYGIENE_HOLD');
+    assert.equal(holds[0].reviewBody, body);
+    assert.ok(!logs.join('').includes('public_hygiene_reworded'));
+  }
+});
+
+test('a reworded line the scanner still flags for a non-path token is held with the original body', async () => {
+  const body = review(`It canonicalizes ${HOST}/a/b for ${SECOND}.`);
+  const { published, held, holds, scans } = await run(body, [HOST, SECOND], null);
+  assert.equal(published, undefined);
+  assert.equal(held.code, 'PUBLIC_HYGIENE_HOLD');
+  assert.equal(held.hold.recoveryReason, 'safe-rendering-unproven');
+  assert.equal(scans.length, 2);
+  assert.ok(!scans[1].includes(HOST));
+  assert.equal(holds[0].reviewBody, body);
+});
+
+test('an inconclusive rescan of the host-path rewording holds as an unconfirmed scan', async () => {
+  let calls = 0;
+  const base = stubScanner([HOST]);
+  const execFileImpl = async (...args) => {
+    calls += 1;
+    return calls === 2 ? { stdout: 'not json' } : base(...args);
+  };
+  const logs = [];
+  await assert.rejects(assertPublicSafeReview({
+    repo, prNumber: 7, reviewBody: review(`It reads ${HOST}/a/b.`),
+    getConfigImpl: () => [repo], execFileImpl, deliverAlertImpl: async () => {},
+    log: { log: value => logs.push(value), error: value => logs.push(value) },
+  }), error => error.hold.recoveryReason === 'clean-scan-unconfirmed');
+  assert.ok(!logs.join('').includes('public_hygiene_reworded'));
+});

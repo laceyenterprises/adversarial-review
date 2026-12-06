@@ -14,8 +14,10 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { claimNextFollowUpJob, createFollowUpJob, readFollowUpJob, stopFollowUpJob } from '../src/follow-up-jobs.mjs';
+import { claimNextFollowUpJob, createFollowUpJob, markFollowUpJobStopped, readFollowUpJob, stopFollowUpJob, writeFollowUpJob } from '../src/follow-up-jobs.mjs';
 import { consumeNextFollowUpJob } from '../src/follow-up-remediation.mjs';
+import { sweepStuckInProgressClaims } from '../src/follow-up-stuck-claim-sweep.mjs';
+import { main as retriggerRemediation } from '../src/retrigger-remediation.mjs';
 import { holdClaimedJobForCappedRemediator } from '../src/remediation-claimed-requeue.mjs';
 import {
   remediatorFallbackAudit,
@@ -393,4 +395,126 @@ test('a failed Gemini reviewer lookup defers the claim until routing can recover
   assert.equal(routing.hold, false);
   assert.equal(routing.workerClass, 'gemini');
   assert.equal(routing.reviewerReassignment.to, 'claude');
+});
+
+for (const probeFails of [false, true]) {
+  test(`cancellation during a ${probeFails ? 'failed' : 'successful'} quota probe leaves no claimable copy`, async t => {
+    const { result, rootDir } = await consumeRecoveredJob(t, {
+      rows: [OPENAI_CAPPED, { ...GOOGLE_CAPPED, resetAtUtc: FALLBACK_RESET }],
+      fallbackWorkerClasses: ['gemini'],
+    });
+    let cancelled;
+    const claim = claimNextFollowUpJob({ rootDir, claimedAt: PRIMARY_RESET,
+      quotaHoldRevalidator: ({ jobPath }) => {
+        assert.equal(jobPath, result.jobPath);
+        cancelled = stopFollowUpJob({ rootDir, jobPath, requestedAt: PRIMARY_RESET });
+        if (probeFails) throw new Error('quota probe failed');
+        return { available: true, lastGoodAt: PRIMARY_RESET };
+      },
+    });
+    assert.equal(claim, null);
+    assert.equal(readFollowUpJob(cancelled.jobPath).status, 'stopped');
+    assert.equal(fs.existsSync(result.jobPath), false);
+    assert.equal(claimNextFollowUpJob({ rootDir, claimedAt: FALLBACK_RESET }), null);
+  });
+}
+
+test('a probe for a replaced quota hold leaves the newer hold alone', async t => {
+  const { result, rootDir } = await consumeRecoveredJob(t, {
+    rows: [OPENAI_CAPPED, { ...GOOGLE_CAPPED, resetAtUtc: FALLBACK_RESET }],
+    fallbackWorkerClasses: ['gemini'],
+  });
+  const claim = claimNextFollowUpJob({ rootDir, claimedAt: PRIMARY_RESET,
+    quotaHoldRevalidator: ({ jobPath }) => {
+      const replacement = readFollowUpJob(jobPath);
+      replacement.remediationPlan.retryAfter = CLAUDE_PERSONAL_RESET;
+      writeFollowUpJob(jobPath, replacement);
+      return { available: true, lastGoodAt: PRIMARY_RESET };
+    },
+  });
+  assert.equal(claim, null);
+  assert.equal(readFollowUpJob(result.jobPath).remediationPlan.retryAfter, CLAUDE_PERSONAL_RESET);
+});
+
+test('a capped advisory job retains its explicit retrigger through a fallback hold', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'fallback-retrigger-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const heldAt = new Date(NOW).toISOString();
+  const { job, jobPath } = createFollowUpJob({ rootDir, repo: 'example/service', prNumber: 12,
+    branch: 'synthetic/fix', builderTag: 'codex', reviewerModel: 'claude',
+    reviewBody: '## Non-blocking issues\n- Advisory finding\n\n## Verdict\nComment only' });
+  writeFollowUpJob(jobPath, {
+    ...job,
+    builderTagRecovery: recoveredCodexJob().builderTagRecovery,
+    nonBlockingOnly: true,
+    nonBlockingRoundsBefore: 1,
+    nonBlockingMaxRounds: 1,
+  });
+  markFollowUpJobStopped({ rootDir, jobPath, stoppedAt: heldAt, sourceStatus: 'pending',
+    stopCode: 'review-settled', stopReason: 'Advisory verdict', commentDeliveryExemption: 'no-remediation-started' });
+  const output = { write() {} };
+  assert.equal(retriggerRemediation(['--root-dir', rootDir, '--audit-root-dir', rootDir,
+    '--repo', 'example/service', '--pr', '12', '--reason', 'address advisory finding'],
+  { stdout: output, stderr: output }), 0);
+  const claimed = claimNextFollowUpJob({ rootDir, claimedAt: heldAt });
+  assert.equal(claimed.job.remediationPlan.nextAction.operatorOverride, true);
+  const routing = await claimRouting({ job: claimed.job,
+    rows: [OPENAI_CAPPED, { ...GOOGLE_CAPPED, resetAtUtc: FALLBACK_RESET }] });
+  assert.equal(routing.hold, true);
+  assert.equal(routing.workerClass, 'gemini');
+  const hold = holdClaimedJobForCappedRemediator({ rootDir, jobPath: claimed.jobPath, heldAt, routing, log: { log() {} } });
+  assert.equal(hold.job.remediationPlan.nextAction.operatorOverride, true);
+  assert.equal(hold.job.remediationPlan.currentRound, 0);
+  const reclaimed = claimNextFollowUpJob({ rootDir, claimedAt: FALLBACK_RESET });
+  assert.equal(reclaimed.job.remediationPlan.nextAction.operatorOverride, true);
+  assert.equal(reclaimed.job.remediationPlan.currentRound, 1);
+  assert.equal(reclaimed.job.preparedFallbackRequeue, undefined);
+  const recoveredRouting = await resolve({
+    job: reclaimed.job, rows: [OPENAI_CAPPED, GOOGLE_OK], nowMs: Date.parse(FALLBACK_RESET),
+  });
+  assert.equal(recoveredRouting.hold, false);
+  assert.equal(recoveredRouting.workerClass, 'gemini');
+});
+
+test('the stale-claim sweep resumes an interrupted fallback hold and continues scanning', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'fallback-recover-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const heldAt = new Date(NOW).toISOString();
+  const seed = prNumber => createFollowUpJob({ rootDir, repo: 'example/service', prNumber,
+    branch: 'synthetic/fix', builderTag: 'codex', reviewerModel: 'claude', reviewBody: '## Verdict\nRequest changes' });
+  const pending = seed(12);
+  const claimed = claimNextFollowUpJob({ rootDir, claimedAt: heldAt });
+  seed(13);
+  const following = claimNextFollowUpJob({ rootDir, claimedAt: heldAt });
+  writeFollowUpJob(following.jobPath, { ...following.job, lastHeartbeatAt: heldAt });
+  const renameSync = fs.renameSync;
+  const interruption = new Error('interrupted before pending rename');
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from === claimed.jobPath && to === pending.jobPath) throw interruption;
+    return renameSync(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => holdClaimedJobForCappedRemediator({ rootDir, jobPath: claimed.jobPath, heldAt,
+      routing: { workerClass: 'gemini', holdUntil: FALLBACK_RESET, timedRetry: true }, log: { log() {} },
+    }), interruption);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const prepared = readFollowUpJob(claimed.jobPath);
+  assert.equal(prepared.status, 'pending');
+  assert.equal(fs.existsSync(pending.jobPath), false);
+
+  const swept = await sweepStuckInProgressClaims({ rootDir, nowMs: Date.parse(PRIMARY_RESET), thresholdMs: 60_000,
+    maxTransientRetries: 2, sendWorkerSignalImpl: async () => ({ signalled: true }), log: { log() {} } });
+  assert.equal(swept.scanned, 2);
+  assert.equal(swept.requeued, 2);
+  assert.equal(fs.existsSync(claimed.jobPath), false);
+  assert.equal(fs.existsSync(following.jobPath), false);
+  const recovered = readFollowUpJob(pending.jobPath);
+  assert.deepEqual(recovered, prepared);
+  assert.equal(recovered.remediationPlan.currentRound, 0);
+  assert.equal(recovered.remediationPlan.transientRetries, 0);
+  assert.equal(recovered.remediationPlan.retryAfter, FALLBACK_RESET);
 });

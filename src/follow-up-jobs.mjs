@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { enqueueRemediationCloser } from './remediation-closer-queue.mjs';
 import { legacyFollowUpReviewerRole } from './follow-up-reviewer-identity.mjs';
 import { addCiRegressionFinding, captureAdvisoryCiSource } from './ci-regression-finding.mjs';
@@ -984,6 +985,51 @@ function normalizeFollowUpJob(job) {
 
 function readFollowUpJob(jobPath) {
   return normalizeFollowUpJob(JSON.parse(readFileSync(jobPath, 'utf8')));
+}
+
+function readFollowUpJobIfPresent(jobPath) {
+  try {
+    return readFollowUpJob(jobPath);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function movePendingFollowUpJobForClaim(rootDir, pendingPath, inProgressPath, pendingJob) {
+  return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+    const current = readFollowUpJobIfPresent(pendingPath);
+    if (!isDeepStrictEqual(current, pendingJob) || existsSync(inProgressPath)) return false;
+    // Once this file moves into in-progress, it represents a claim again.
+    if (pendingJob.preparedFallbackRequeue === true) {
+      delete pendingJob.preparedFallbackRequeue;
+      writeFollowUpJob(pendingPath, pendingJob);
+    }
+    try {
+      renameSync(pendingPath, inProgressPath);
+    } catch (error) {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    }
+    return true;
+  });
+}
+
+function recoverPreparedFallbackRequeue({ rootDir, jobPath, nowMs, thresholdMs }) {
+  const pendingPath = join(getFollowUpJobDir(rootDir, 'pending'), basename(jobPath));
+  return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+    const job = readFollowUpJobIfPresent(jobPath);
+    const plan = job?.remediationPlan;
+    const hold = plan?.retryHistory?.at(-1);
+    if (job?.status !== 'pending' || job.claimedAt || job.claimedBy || job.remediationWorker
+      || hold?.retryMetadata?.source !== 'remediator-fallback-resolution'
+      || hold.requeuedAt !== job.pendingAt || !Number.isFinite(Date.parse(hold.retryAfter))
+      || plan.nextAction?.type !== 'consume-pending-round' || existsSync(pendingPath)) return false;
+    // Older hold records lack a marker and can also appear briefly during a claim.
+    if (job.preparedFallbackRequeue !== true && nowMs - statSync(jobPath).mtimeMs <= thresholdMs) return false;
+    renameSync(jobPath, pendingPath);
+    return true;
+  });
 }
 
 function listPendingFollowUpJobPaths(rootDir) {
@@ -2459,6 +2505,7 @@ function recordQuotaHoldRevalidationError({
 }
 
 function maybeRevalidateQuotaHold({
+  rootDir,
   pendingPath,
   pendingJob,
   claimedAt,
@@ -2479,14 +2526,17 @@ function maybeRevalidateQuotaHold({
       now: claimedAt,
       nowMs: claimedAtMs,
     });
-  } catch (err) {
-    return recordQuotaHoldRevalidationError({
-      pendingPath,
-      pendingJob,
-      claimedAt,
-      error: err,
-    });
+  } catch (error) {
+    decision = { state: 'error', error };
   }
+  // The probe can outlive cancellation, a claim, or replacement of the hold.
+  return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+    if (!isDeepStrictEqual(readFollowUpJobIfPresent(pendingPath), pendingJob)) return { stale: true };
+    return applyQuotaHoldRevalidation({ pendingPath, pendingJob, claimedAt, claimedAtMs, holdTarget, decision });
+  });
+}
+
+function applyQuotaHoldRevalidation({ pendingPath, pendingJob, claimedAt, claimedAtMs, holdTarget, decision }) {
   if (decision?.state === 'error') {
     return recordQuotaHoldRevalidationError({
       pendingPath,
@@ -2596,12 +2646,14 @@ function claimNextFollowUpJob({
     const claimedAtMs = parseIsoTimestamp(claimedAt);
     if (retryAfterMs !== null && claimedAtMs !== null && retryAfterMs > claimedAtMs) {
       const revalidation = maybeRevalidateQuotaHold({
+        rootDir,
         pendingPath,
         pendingJob,
         claimedAt,
         claimedAtMs,
         quotaHoldRevalidator,
       });
+      if (revalidation.stale) continue;
       if (revalidation.cleared) {
         pendingJob = revalidation.job;
       } else {
@@ -2642,12 +2694,7 @@ function claimNextFollowUpJob({
 
     const inProgressPath = join(getFollowUpJobDir(rootDir, 'inProgress'), basename(pendingPath));
 
-    try {
-      renameSync(pendingPath, inProgressPath);
-    } catch (err) {
-      if (err?.code === 'ENOENT') continue;
-      throw err;
-    }
+    if (!movePendingFollowUpJobForClaim(rootDir, pendingPath, inProgressPath, pendingJob)) continue;
 
     // The closer can acquire between the pre-check and our atomic claim.
     if (heldCloserForJob(rootDir, pendingJob, claimedAt, reconciliation)) {
@@ -2981,12 +3028,7 @@ function stopPendingNoRemediationJobs({
     if (excluded.has(followUpJobRepoPrKey(job)) || !isSettledReviewJob(job, { rootDir })) continue;
 
     const inProgressPath = join(getFollowUpJobDir(rootDir, 'inProgress'), basename(pendingPath));
-    try {
-      renameSync(pendingPath, inProgressPath);
-    } catch (err) {
-      if (err?.code === 'ENOENT') continue;
-      throw err;
-    }
+    if (!movePendingFollowUpJobForClaim(rootDir, pendingPath, inProgressPath, job)) continue;
 
     try {
       const stopped = markStoppedImpl({
@@ -3970,6 +4012,7 @@ export {
   readRemediationReplyArtifact,
   salvagePartialRemediationReply,
   readFollowUpJob,
+  recoverPreparedFallbackRequeue,
   remediationAttemptNumber,
   resolveRoundBudgetForJob,
   resolveSettledCleanStopCode,

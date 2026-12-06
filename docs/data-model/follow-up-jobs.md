@@ -1513,6 +1513,17 @@ evidence.
 An alternate-reviewer lookup failure records
 `reviews-next-round:gemini;reviewer-route-unavailable` in `skipped[].reason`.
 The complete retry record is persisted before the claim moves to `pending`.
+The retry action retains `nextAction.operatorOverride: true` from an explicit
+retrigger. The optional `preparedFallbackRequeue: true` marks the prepared
+move. If the process exits before the rename, the stale-claim sweep checks
+that the hold is complete and finishes the move under the queue lock, preserving
+the deadline and budgets. Legacy unmarked holds are recovered after the stale
+threshold. The next claim clears the marker under the same lock before moving
+the file back to `in-progress`.
+
+Early quota probe results apply only if the queue lock confirms the pending
+record still matches the one probed. Cancellation, claim, or replacement of
+the record discards the result.
 
 When the claim moves the job to a fallback class, the spawned
 `remediationWorker` records the substitution:

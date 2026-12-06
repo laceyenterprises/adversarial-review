@@ -57,6 +57,7 @@ import {
   listFollowUpJobsInDir,
   listInProgressFollowUpJobs,
   markFollowUpJobStopped,
+  recoverPreparedFallbackRequeue,
   requeueInProgressFollowUpJobForRetry,
   writeFollowUpJob,
 } from './follow-up-jobs.mjs';
@@ -948,6 +949,16 @@ async function sweepStuckInProgressClaims({
 
   for (const { job, jobPath } of listInProgressFollowUpJobs(rootDir)) {
     scanned += 1;
+    if (job?.status === 'pending') {
+      if (recoverPreparedFallbackRequeue({ rootDir, jobPath, nowMs, thresholdMs })) {
+        log.log?.(`[follow-up-tick ${reclaimedAtIso}] resumed fallback hold jobId=${job.jobId}`);
+        requeued += 1;
+        reclaimed += 1;
+      } else {
+        skipped += 1;
+      }
+      continue;
+    }
     if (job?.remediationWorker?.dispatchMode === 'hq') {
       skipped += 1;
       continue;

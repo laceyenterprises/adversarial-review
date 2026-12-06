@@ -59,15 +59,15 @@ export function requeueClaimedFollowUpJobBeforeSpawn({
 }, preparePendingJob = job => job) {
   const pendingPath = join(getFollowUpJobDir(rootDir, 'pending'), basename(jobPath));
   return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
-    const pendingJob = preparePendingJob(buildPreSpawnRequeue({ jobPath, requeuedAt, error, ownerAuthHold }));
+    const currentJob = JSON.parse(readFileSync(jobPath, 'utf8'));
+    const pendingJob = preparePendingJob(buildPreSpawnRequeue({ currentJob, requeuedAt, error, ownerAuthHold }), currentJob);
     writeFollowUpJob(jobPath, pendingJob);
     renameSync(jobPath, pendingPath);
     return { job: pendingJob, jobPath: pendingPath };
   });
 }
 
-function buildPreSpawnRequeue({ jobPath, requeuedAt, error, ownerAuthHold }) {
-  const currentJob = JSON.parse(readFileSync(jobPath, 'utf8'));
+function buildPreSpawnRequeue({ currentJob, requeuedAt, error, ownerAuthHold }) {
   const currentPlan = currentJob.remediationPlan || {};
   const currentRound = Number(currentPlan.currentRound || 0);
   const rounds = Array.isArray(currentPlan.rounds) ? [...currentPlan.rounds] : [];
@@ -119,7 +119,8 @@ export function holdClaimedJobForCappedRemediator({
   const retryReason = `Remediator ${cause}. Holding without respawning until ${routing.holdUntil}; the next claim re-resolves the class.`;
   // Persist the complete hold before making it visible to pending claimers or
   // cancellers. A later write could recreate a pending job that was removed.
-  const requeued = requeueClaimedFollowUpJobBeforeSpawn({ rootDir, jobPath, requeuedAt: heldAt }, pendingJob => {
+  const requeued = requeueClaimedFollowUpJobBeforeSpawn({ rootDir, jobPath, requeuedAt: heldAt }, (pendingJob, claimedJob) => {
+    pendingJob.preparedFallbackRequeue = true;
     const plan = pendingJob.remediationPlan;
     const heldRound = Number(plan.currentRound || 0) + 1;
     pendingJob.remediationPlan = {
@@ -132,6 +133,7 @@ export function holdClaimedJobForCappedRemediator({
         requestedAt: heldAt,
         requestedBy: 'system',
         reason: retryReason,
+        ...(claimedJob.remediationPlan?.nextAction?.operatorOverride === true && { operatorOverride: true }),
       },
       retryHistory: [
         ...(plan.retryHistory || []),

@@ -1171,7 +1171,10 @@ fallback can become runnable, the claim returns to pending without spending a
 round. The retry uses the earliest applicable reset across viable Claude
 lanes and accounts that could supply Gemini's alternate reviewer. The hold
 lasts at most one hour and defaults to one hour when no reset is known. A fresh
-good probe can release a direct quota hold. Missing quota evidence, mode,
+good probe can release a direct quota hold if it still matches the pending
+record after the probe. The stale-claim sweep finishes interrupted fallback
+hold moves without charging a retry. An explicit retrigger remains valid
+through the hold. Missing quota evidence, mode,
 registry, account and alternate-reviewer holds wait for their deadline.
 An unreadable Gemini alternate-reviewer route retries at that deadline. A
 successfully resolved route with no eligible alternate excludes Gemini.

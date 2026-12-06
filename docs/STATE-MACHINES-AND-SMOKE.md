@@ -489,9 +489,12 @@ Recovered jobs retain the cross-family remediation requirement. The existing
 explicit retrigger transition resumes these stops after evidence correction.
 A subject-refused primary can dispatch an eligible fallback. A temporarily
 unavailable fallback returns the claim to `pending` without charging the round.
-The hold record is complete when the pending job becomes visible, and operator
-cancellation uses the same job lock as the requeue. A failed lookup of Gemini's
-alternate reviewer counts as a timed dependency hold.
+The hold record is complete when the pending job becomes visible and retains
+any explicit operator retrigger. The stale-claim sweep finishes an interrupted
+hold move without charging another retry. The requeue, cancellation and
+quota-probe write use the queue lock. A probe result applies only to the same
+pending record it read. A failed lookup of Gemini's alternate reviewer counts
+as a timed dependency hold.
 Direct quota holds can release on a fresh good probe. Missing quota evidence,
 mode, registry, account and Gemini alternate-reviewer holds retry at their
 deadline, bounded by the one-hour hold window. Claude account holds use the

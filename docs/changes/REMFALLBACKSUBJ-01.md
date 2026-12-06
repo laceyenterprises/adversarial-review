@@ -57,6 +57,16 @@ selected to run.
 
 ## Verification
 
+- State projection review confirmed that the existing `in_progress` to
+  `pending` budget-neutral fallback edge still owns the resumed hold. Claim
+  and cancellation keep their existing edges and require a matching pending
+  snapshot before moving or rewriting the job. Terminal states and smoke
+  commands stay the same.
+
+- The fallback suite also covers cancellation or replacement during early
+  quota revalidation, retaining an explicit advisory retrigger through a
+  fallback hold, and resuming an interrupted hold while continuing the sweep.
+
 - The fallback test suite verifies that a cancellation at the pending rename
   sees the complete hold and leaves no claimable job. It also verifies that a
   failed Gemini alternate-reviewer lookup refunds the round and recovers at the

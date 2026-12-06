@@ -1,5 +1,6 @@
 // Posted-review comment body assembly.
-import { mapUnfencedReviewLines } from './kernel/review-markdown.mjs';
+import { mapUnfencedReviewLines, maskReviewFences } from './kernel/review-markdown.mjs';
+import { parseDiffEntries } from './reviewer-util.mjs';
 //
 // ARC-10: extracted from `reviewer.mjs`. This module owns the shape of what
 // lands on GitHub — the canonical `## Adversarial Review` marker heading, the
@@ -121,6 +122,9 @@ function buildReviewCommentBody({
   return header + auditBlocks + text;
 }
 
+const FINDING_PROSE_LINE_RE = /^[ \t]*(?:-[ \t]+)?\*\*(?:Problem|Why it matters|Recommended fix)(?::\*\*|\*\*:)/i;
+const QUOTED_SPAN_RE = /`([^`]+)`|"([^"\r\n]+)"|\u201c([^\u201d\r\n]+)\u201d/g;
+
 // Simplify citation-only markup on finding prose fields. Keep titles, paths,
 // line anchors, fenced excerpts and inline code evidence as rendered.
 function renderReviewWithoutPrivateReferences(body, hitLine) {
@@ -129,7 +133,7 @@ function renderReviewWithoutPrivateReferences(body, hitLine) {
     if (/^##[ \t]+/.test(line)) {
       findingSection = /^##[ \t]+(?:Blocking|Non[- ]blocking)[ \t]+Issues?[ \t]*\r?$/i.test(line);
     }
-    if (!findingSection || !/^[ \t]*(?:-[ \t]+)?\*\*(?:Problem|Why it matters|Recommended fix)(?::\*\*|\*\*:)/i.test(line)) {
+    if (!findingSection || !FINDING_PROSE_LINE_RE.test(line)) {
       return line;
     }
     // Leave a line with ambiguous inline code delimiters intact.
@@ -142,6 +146,87 @@ function renderReviewWithoutPrivateReferences(body, hitLine) {
   return candidate.split('\n')[hitLine - 1] !== body.split('\n')[hitLine - 1] ? candidate : body;
 }
 
+// The scanner reports a line, not the span. Keep the original offsets so
+// publication can replace just the confirmed quote on that line.
+function findReviewPublicQuoteSpans(body, hitLine) {
+  const lines = maskReviewFences(body).split('\n');
+  const line = lines[hitLine - 1];
+  if (!line || !FINDING_PROSE_LINE_RE.test(line)) return [];
+  const section = lines.slice(0, hitLine - 1).findLast(value => /^##[ \t]+/.test(value));
+  if (!/^##[ \t]+(?:Blocking|Non[- ]blocking)[ \t]+Issues?[ \t]*\r?$/i.test(section ?? '')) return [];
+  if (/(?:``|\\[`"])/.test(line) || (line.match(/`/g)?.length ?? 0) % 2 !== 0) return [];
+  return [...line.matchAll(QUOTED_SPAN_RE)].map(match => {
+    const [quote, code, ascii, curly] = match;
+    return { quote, text: code ?? ascii ?? curly, offset: match.index };
+  });
+}
+
+function* changedDiffLines(diff) {
+  for (const { parsed, oldPath, newPath, patch } of parseDiffEntries(diff)) {
+    if (!parsed) continue;
+    let oldLine = 0;
+    let newLine = 0;
+    for (const line of patch.split('\n')) {
+      const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (hunk) {
+        oldLine = Number(hunk[1]);
+        newLine = Number(hunk[2]);
+      } else if (line[0] === '+' && newLine > 0) {
+        yield diffLineSource(line, newPath, newLine, 'added');
+        newLine += 1;
+      } else if (line[0] === '-' && oldLine > 0) {
+        yield diffLineSource(line, oldPath, oldLine, 'removed');
+        oldLine += 1;
+      } else if (line[0] === ' ' && oldLine > 0 && newLine > 0) {
+        oldLine += 1;
+        newLine += 1;
+      }
+    }
+  }
+}
+
+function diffLineSource(line, path, lineNumber, side) {
+  const anchor = `${path}:${lineNumber}`;
+  const label = /^[\w./-]+$/.test(path) ? anchor : `\`${anchor}\``;
+  return {
+    text: line.slice(1),
+    location: /[`\p{Cc}]/u.test(path) ? null : `${label} on the ${side} side of the reviewed diff`,
+  };
+}
+
+// A unique source occurrence makes this quote independently identifiable,
+// including when another value appears on the same diff line.
+function publicQuoteReference(text, { diff, title, body }) {
+  if (!text.trim()) return null;
+  const sources = changedDiffLines(diff);
+  const alternatives = [
+    String(title ?? '').split('\n').map((value, index) => ({ text: value, location: `PR title line ${index + 1}` })),
+    String(body ?? '').split('\n').map((value, index) => ({ text: value, location: `PR description line ${index + 1}` })),
+  ];
+  for (const lines of [sources, ...alternatives]) {
+    let reference;
+    for (const source of lines) {
+      const start = source.text.indexOf(text);
+      if (start < 0) continue;
+      if (!source.location || reference || start !== source.text.lastIndexOf(text)) return null;
+      const column = [...source.text.slice(0, start)].length + 1;
+      const end = column + [...text].length - 1;
+      reference = `the text at ${source.location}, ${end === column ? `column ${column}` : `columns ${column}–${end}`}`;
+    }
+    if (reference) return reference;
+  }
+  return null;
+}
+
+function renderReviewWithoutQuotedPublicText(body, hitLine, span, publicContent) {
+  const reference = publicQuoteReference(span.text, publicContent);
+  if (!reference) return body;
+  const lines = body.split('\n');
+  const line = lines[hitLine - 1];
+  lines[hitLine - 1] = line.slice(0, span.offset) + reference + line.slice(span.offset + span.quote.length);
+  return lines.join('\n');
+}
+
 export {
   ADVISORY_ONLY_REVIEW_HEADER_RE,
   ANY_ADVERSARIAL_REVIEW_HEADER_RE,
@@ -151,8 +236,10 @@ export {
   buildReviewCommentBody,
   buildReviewCommentHeader,
   classifyReviewCommentHeader,
+  findReviewPublicQuoteSpans,
   insertAfterExistingReviewHeader,
   normalizeVerdictMode,
   renderReviewWithoutPrivateReferences,
+  renderReviewWithoutQuotedPublicText,
   startsWithReviewCommentHeader,
 };

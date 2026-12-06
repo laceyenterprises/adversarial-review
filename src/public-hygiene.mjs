@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getConfig } from './config-loader.mjs';
 import { deliverAlert } from './alert-delivery.mjs';
-import { renderReviewWithoutPrivateReferences } from './review-comment-body.mjs';
+import { findReviewPublicQuoteSpans, renderReviewWithoutPrivateReferences, renderReviewWithoutQuotedPublicText } from './review-comment-body.mjs';
+
+const SCANNER_NAMED_RULES = new Set(['token', 'private-key', 'credential-url', 'host-path', 'launch-id', 'tracker-link']);
 
 export const PUBLIC_SAFE_REVIEW_ADDENDUM = `
 
@@ -53,7 +55,9 @@ async function scanReview({ repo, reviewBody, execFileImpl, log }) {
     }
     const record = JSON.parse(output.stdout);
     if (exitCode === 0 && record.status === 'clean') return null;
-    return { ...scanLocation(record), textHit: exitCode === 1 && record.status === 'hit' && record.kind === 'text' };
+    const location = scanLocation(record);
+    const ruleKey = location.rule || (SCANNER_NAMED_RULES.has(record.rule) ? record.rule : null);
+    return { ...location, ruleKey, textHit: exitCode === 1 && record.status === 'hit' && record.kind === 'text' };
   } catch {
     return scanLocation(null);
   } finally {
@@ -68,7 +72,7 @@ async function scanReview({ repo, reviewBody, execFileImpl, log }) {
 }
 
 export async function assertPublicSafeReview({
-  repo, prNumber, reviewBody, headSha = null,
+  repo, prNumber, reviewBody, headSha = null, publicContent = null, loadPublicContent = null,
   getConfigImpl = getConfig,
   execFileImpl = promisify(execFile),
   deliverAlertImpl = deliverAlert,
@@ -88,6 +92,34 @@ export async function assertPublicSafeReview({
         if (!refused) {
           log.log?.(JSON.stringify({ event: 'reviewer.public_hygiene_rerendered', repo, prNumber, headSha }));
           return reviewBody;
+        }
+      }
+    }
+    if (refused.textHit && (publicContent || loadPublicContent)) {
+      const spans = findReviewPublicQuoteSpans(reviewBody, refused.line);
+      const content = spans.length ? publicContent ?? await loadPublicContent?.() : null;
+      let span = spans[0];
+      if (content && spans.length > 1) {
+        // Probe each quote on its own line in one bounded scan. A changed rule
+        // or inconclusive location cannot establish which quote to replace.
+        const probe = await scanReview({ repo, reviewBody: spans.map(value => value.quote).join('\n'), execFileImpl, log });
+        span = probe?.textHit && refused.ruleKey && probe.ruleKey === refused.ruleKey ? spans[probe.line - 1] : null;
+      }
+      if (content && span) {
+        const candidate = renderReviewWithoutQuotedPublicText(reviewBody, refused.line, span, content);
+        if (candidate !== reviewBody) {
+          const rescan = await scanReview({ repo, reviewBody: candidate, execFileImpl, log });
+          if (!rescan) {
+            log.log?.(JSON.stringify({
+              event: 'reviewer.public_hygiene_reworded', repo, prNumber, headSha,
+              line: refused.line, spans: 1,
+            }));
+            return candidate;
+          }
+          if (!rescan.textHit) {
+            reviewBody = candidate;
+            refused = rescan;
+          }
         }
       }
     }

@@ -6738,9 +6738,13 @@ shared queue's ceiling.
 The daemon clean path runs before hammer capacity, including automated recovery.
 Posted review submits daemon merges to the same bounded PR@head queue as background
 hammer dispatch. Hammer and daemon receipts are consumed independently, and the
-queue still permits only one active execution per PR. Queued and running daemon
-attempts report `ama-closer-dispatch-backgrounded` as an ordinary wait. Discovery
-resumes after settlement even when posted review has changed routes.
+queue permits only one active execution per PR. Each pass re-evaluates a queued
+daemon attempt against the current routing decision. An eligible attempt keeps
+its queue position and reports `ama-closer-dispatch-backgrounded`. If another
+route takes ownership, the pass removes the waiting daemon attempt. Running
+daemon attempts report the same wait until settlement or the execution deadline.
+Submissions of another kind wait for the active attempt, including during
+timeout unwind. Discovery resumes when the daemon attempt leaves the queue.
 
 The daemon execution deadline starts when work leaves the queue. It is nominally
 120 seconds and scales with host load independently of the posted-review deadline.

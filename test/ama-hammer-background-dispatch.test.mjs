@@ -949,6 +949,31 @@ test('abort removes a queued task without launching it', async () => {
   assert.equal(launched, false);
 });
 
+test('queued cancellation leaves a replacement and a started attempt alone', async () => {
+  const queue = createAmaHammerBackgroundQueue({ maxConcurrent: 1 });
+  const blocker = deferred();
+  const started = deferred();
+  const completion = deferred();
+  const key = 'owner/repo#1@head';
+  queue.submit({ key: 'owner/repo#2@busy', run: () => blocker.promise });
+  queue.submit({ key, kind: 'daemon-merge', run: () => assert.fail('canceled attempt started') });
+  const oldEntry = queue.get(key, 'daemon-merge');
+  assert.equal(oldEntry.cancelQueued(), true);
+
+  queue.submit({ key, kind: 'daemon-merge', run: (signal) => {
+    started.resolve(signal);
+    return completion.promise;
+  } });
+  const replacement = queue.get(key, 'daemon-merge');
+  assert.equal(oldEntry.cancelQueued(), false);
+  blocker.resolve();
+  const signal = await started.promise;
+  assert.equal(replacement.cancelQueued(), false);
+  assert.equal(signal.aborted, false);
+  completion.resolve();
+  await queue.drain();
+});
+
 function closerResumeFixture(scenario, { reviewedHead = HEAD, liveHead = 'H1', repo = 'subject-07' } = {}) {
   const body = SETTLED_BODY.replace('- None.', scenario === 'blocking' ? '- Blocking defect.' : '- None.')
     .replace('## Non-blocking Issues\n\n- None.', '## Non-blocking Issues\n\n- Measurement evidence needs clarification.');

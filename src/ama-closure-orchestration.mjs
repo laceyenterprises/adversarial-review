@@ -1024,7 +1024,16 @@ async function recoverMissingRemediationJob({ recoverImpl, rootDir, repoPath, pr
   return recovery || null;
 }
 
-async function dispatchAmaClosureFor({
+async function dispatchAmaClosureFor(options) {
+  const queuedDaemon = {};
+  const result = await evaluateAmaClosureFor({ ...options, queuedDaemon });
+  // Early holds and handoffs can return before reaching dispatch selection.
+  if (!options.probeCloserAuthoredStale && !result?.backgroundMerge) queuedDaemon.cancel?.();
+  return result;
+}
+
+async function evaluateAmaClosureFor({
+  queuedDaemon,
   hammerWakeSink = null,
   resolvedNextAction = null,
   passSnapshot = null,
@@ -1185,14 +1194,18 @@ async function dispatchAmaClosureFor({
 
   const daemonQueue = backgroundDaemonMerge
     ? amaHammerBackgroundQueueImpl({ maxConcurrent: cfg.amaCloserMaxConcurrentLaunches }) : null;
-  const daemonEntry = daemonQueue?.get?.(daemonKey, 'daemon-merge');
-  if (daemonEntry?.state === 'timed-out') throw daemonEntry.error;
-  if (daemonEntry && daemonEntry.state !== 'settled') {
-    return daemonWait(daemonEntry.state === 'running' ? 'in-flight' : daemonEntry.state);
-  }
+  const readDaemonEntry = () => daemonQueue?.get?.(daemonKey, 'daemon-merge');
+  const daemonInFlight = entry => {
+    if (entry?.state === 'timed-out') throw entry.error;
+    return entry?.state === 'running' ? daemonWait('in-flight') : null;
+  };
+  const daemonEntry = readDaemonEntry();
+  const activeDaemon = daemonInFlight(daemonEntry);
+  if (activeDaemon) return activeDaemon;
+  queuedDaemon.cancel = daemonEntry?.cancelQueued;
   // A receipt is useful on this evaluation only. If another route owns this
   // pass, its live gate evidence must not influence a later same-head pass.
-  const settledDaemon = daemonEntry?.state === 'settled'
+  let settledDaemon = daemonEntry?.state === 'settled'
     ? daemonQueue.takeSettled(daemonKey, 'daemon-merge') : null;
 
   if (candidate?.stackedBaseHold) return withAmaDispatchMetadata(candidate.stackedBaseHold, { amaEnabled: true });
@@ -2299,6 +2312,15 @@ async function dispatchAmaClosureFor({
     );
   }
 
+  const selectsDaemonAttempt = () => (shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon')
+    || shared.decision.action === 'wait-for-CI';
+  if (daemonEntry?.state === 'queued') {
+    // The queue can start the attempt while this pass awaits policy evidence.
+    const active = daemonInFlight(readDaemonEntry());
+    if (active) return active;
+    if (!selectsDaemonAttempt()) queuedDaemon.cancel?.();
+  }
+
   // RPL-05: wake only after the full policy snapshot has cleared, including
   // the explicit protective-predecessor/gate-keeper hold above. This is an
   // edge-trigger into the existing watcher AMA route, not merge authority.
@@ -2628,8 +2650,16 @@ async function dispatchAmaClosureFor({
     shared = observed || reviseDaemonGate(shared, live, passSnapshot);
     if (closureOwnerSink) closureOwnerSink.shared = shared;
   };
-  const daemonSelected = (shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon')
-    || shared.decision.action === 'wait-for-CI';
+  const daemonSelected = selectsDaemonAttempt();
+  if (daemonEntry?.state === 'queued') {
+    const entry = readDaemonEntry();
+    const active = daemonInFlight(entry);
+    if (active) return active;
+    if (!daemonSelected) {
+      queuedDaemon.cancel?.();
+      if (entry?.state === 'settled') daemonQueue.takeSettled(daemonKey, 'daemon-merge');
+    }
+  }
   // DAEMONSUPERSEDE-01: the shared decision set aside a closer that has not
   // booted. Cancel it (audited, typed reason) and confirm it ended before the
   // daemon merges; an unconfirmed cancel leaves the closer as the owner.
@@ -2707,6 +2737,11 @@ async function dispatchAmaClosureFor({
   } else if (priorDaemonCleanMerge && priorDaemonCleanMerge.disposition !== DAEMON_MERGE_DISPOSITION.DEFERRED) {
     daemonCleanMerge = priorDaemonCleanMerge;
   } else if (daemonQueue) {
+    const entry = readDaemonEntry();
+    const active = daemonInFlight(entry);
+    if (active) return active;
+    if (entry?.state === 'queued') return daemonWait('queued');
+    if (entry?.state === 'settled') settledDaemon = daemonQueue.takeSettled(daemonKey, 'daemon-merge');
     if (settledDaemon && !settledDaemon.ok) throw settledDaemon.error;
     const previousResult = settledDaemon?.result;
     const retryLease = previousResult?.disposition === DAEMON_MERGE_DISPOSITION.DEFERRED

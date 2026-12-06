@@ -306,8 +306,8 @@ export function createAmaHammerBackgroundQueue({
       discardOlderHeads(key);
       const existing = entries.get(key);
       if (existing) {
-        if (existing.deadlineFailure) return { state: 'timed-out', key, error: existing.deadlineFailure };
         if (existing.kind !== kind) return { state: 'blocked-by-kind', key };
+        if (existing.deadlineFailure) return { state: 'timed-out', key, error: existing.deadlineFailure };
         // Report what the existing entry is actually doing: still waiting for a
         // slot reads as `queued`, a started run as `in-flight`.
         return {
@@ -335,13 +335,16 @@ export function createAmaHammerBackgroundQueue({
       waiting.push(entry);
       return { state: 'queued', key, queuedAtMs: entry.queuedAtMs, boundMs: entry.boundMs };
     },
-    /** Read launch evidence without consuming the next tick's settled outcome. */
+    /** Read launch evidence. A queued result can cancel only that same waiting entry. */
     get(key, kind = 'hammer') {
       const entry = entries.get(key);
       if (entry?.kind === kind) {
         if (entry.deadlineFailure) return { state: 'timed-out', error: entry.deadlineFailure };
         if (!entry.controller.signal.aborted) return {
           state: entry.state, startedAtMs: entry.startedAtMs, boundMs: entry.boundMs,
+          ...(entry.state === 'queued' ? {
+            cancelQueued: () => entries.get(key) === entry && entry.state === 'queued' && abort(key),
+          } : {}),
           ...(entry.sharedNextAction ? { nextAction: entry.sharedNextAction.decision } : {}),
         };
       }

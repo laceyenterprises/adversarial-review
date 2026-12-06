@@ -2272,10 +2272,10 @@ test('AMAGAP-01: resolveMergeAgentCoexistenceForWatcher supplies a default bound
 });
 
 function postedReviewDaemonFixture(t, runDaemonCleanMergeAttemptImpl, {
-  closureOverrides = {}, ...coexistenceOverrides
+  closureOverrides = {}, queueOptions, ...coexistenceOverrides
 } = {}) {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'posted-daemon-merge-'));
-  const queue = createAmaHammerBackgroundQueue();
+  const queue = createAmaHammerBackgroundQueue(queueOptions);
   t.after(async () => {
     queue.shutdown();
     await queue.drain();
@@ -2291,8 +2291,9 @@ function postedReviewDaemonFixture(t, runDaemonCleanMergeAttemptImpl, {
     prAuthor: 'codex-worker-bot', prState: 'open', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
     statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', conclusion: 'SUCCESS' }],
     branchProtection: { requiredContexts: [] }, isDraft: false, prUpdatedAt: '2026-05-07T12:05:00.000Z' };
-  const pass = () => handlePostedReviewRow({ rootDir, repoPath: row.repo, prNumber: row.pr_number,
+  const pass = (labelNames = []) => handlePostedReviewRow({ rootDir, repoPath: row.repo, prNumber: row.pr_number,
     existing: row, currentRevisionRef: candidate.headSha, expectedHead: candidate.headSha, logger,
+    labelNames,
     currentReviewRowReader: () => row,
     projectGateStatusSafe: async () => ({ decision: { state: 'success' } }),
     fetchMergeAgentCandidateImpl: async () => candidate,
@@ -2412,6 +2413,41 @@ test('a hammer pass discards an obsolete daemon refusal at the same head', async
   assert.equal(submit.mock.callCount(), 2);
 });
 
+test('posted review rechecks queued daemon work before the slot opens', async t => {
+  const { pass, queue, candidate, row } = postedReviewDaemonFixture(t, () => {
+    assert.fail('obsolete queued daemon work must not start');
+  }, {
+    queueOptions: { maxConcurrent: 1 },
+    closureOverrides: {
+      maybeDispatchAmaCloserImpl: async () => ({ dispatched: true, launchRequestId: 'lrq_ci_repair' }),
+      resolveAmaHammerDispatchModeImpl: () => 'inline',
+    },
+  });
+  const blocker = Promise.withResolvers();
+  try {
+    queue.submit({ key: `${row.repo}#52@busy`, run: () => blocker.promise });
+    const submit = t.mock.method(queue, 'submit');
+    const first = (await pass()).amaClosureResult;
+    assert.equal(first.backgroundMerge.state, 'queued');
+    const { key } = first.backgroundMerge;
+    assert.equal((await pass()).amaClosureResult.backgroundMerge.state, 'queued');
+    assert.equal(submit.mock.callCount(), 1, 'an eligible pass keeps its queue position');
+
+    const held = await pass(['no-merge-hold']);
+    assert.equal(held.amaClosureResult.nextAction.action, 'operator-hold');
+    assert.equal(queue.get(key, 'daemon-merge'), null);
+
+    assert.equal((await pass()).amaClosureResult.backgroundMerge.state, 'queued');
+    candidate.statusCheckRollup = [{ ...candidate.statusCheckRollup[0], conclusion: 'FAILURE' }];
+    assert.equal((await pass()).outcome, 'ama-dispatched');
+    assert.equal(queue.get(key, 'daemon-merge'), null);
+    assert.equal(queue.snapshot().running, 1, 'hammer handoff does not wait for the saturated queue');
+  } finally {
+    blocker.resolve();
+  }
+  await queue.drain();
+});
+
 test('each contended daemon pass refreshes the same FIFO reservation', async t => {
   const clock = new FakeClock(t, { wall: Date.now() });
   const pollIntervalMs = 300_000;
@@ -2502,14 +2538,19 @@ test('posted review reports the daemon deadline while concrete cancellation reta
   await clock.advance(boundMs);
   assert.equal(mergeSignal.aborted, true);
   assert.equal(queue.snapshot().running, 1);
+  const otherKind = queue.submit({ key, kind: 'hammer', run: () => assert.fail('overlapping dispatch') });
+  assert.deepEqual(otherKind, { key, state: 'blocked-by-kind' });
+  const sameKind = queue.submit({ key, kind: 'daemon-merge', run: () => assert.fail('duplicate merge') });
+  assert.equal(sameKind.state, 'timed-out');
+  assert.equal(sameKind.error, mergeSignal.reason);
   assert.equal((await pass()).amaClosureResult.timedOutOperation, 'daemon-clean-merge-attempt');
-  assert.equal(submit.mock.callCount(), 1);
+  assert.equal(submit.mock.callCount(), 3);
 
   resolve({ disposition: 'deferred', reason: 'operation-aborted' });
   await queue.drain();
   assert.equal(queue.get(key, 'daemon-merge').state, 'settled');
   assert.equal((await pass()).amaClosureResult.reason, 'ama-coexistence-operation-timeout');
-  assert.equal(submit.mock.callCount(), 1);
+  assert.equal(submit.mock.callCount(), 3);
   assert.match(messages.join('\n'), /AMA daemon background merge settled .*error=.*timed out/);
 });
 

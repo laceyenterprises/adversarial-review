@@ -180,6 +180,40 @@ test('the default code-pr job domain resolves through the recorded PR domain', t
   assert.equal(claim(rootDir, domainPolicy).job.status, 'in_progress');
 });
 
+for (const state of ['unknown', 'error']) {
+  test(`single-review closeout uses confirmed repository policy when the snapshot is ${state}`, t => {
+    const { rootDir } = setup(t, DISABLED_REPO, { reviewBody: BLOCKING_BODY, maxRemediationRounds: 2 });
+    const { job } = claim(rootDir);
+    const snapshot = deriveNextActionSnapshot({ head: PUSHED, observedAt: CLAIM_AT, observations: {
+      policy: { state, value: null, provenance: { sourceRef: 'fixture-policy' } },
+    } });
+    const shared = remediationCloseout({ rootDir, job, completedAt: CLAIM_AT, headSha: PUSHED,
+      workerPushedHeadSha: PUSHED, ciGate: { state: 'green', headSha: PUSHED }, snapshot, loadPolicyImpl: policy });
+
+    assert.equal(shared.decision.reason, 'merge-disabled-for-repository');
+    assert.equal(closeoutRereview(shared).requested, false);
+    assert.equal(shared.snapshot.observations.policy.state, 'complete');
+    assert.deepEqual(shared.snapshot.observations.policy.value, { mergeDisabledForRepository: true });
+  });
+}
+
+test('single-review closeout honors explicit snapshot policy without loading repository policy', t => {
+  const { rootDir } = setup(t, DISABLED_REPO, { reviewBody: BLOCKING_BODY, maxRemediationRounds: 2 });
+  const { job } = claim(rootDir);
+  const snapshot = deriveNextActionSnapshot({ head: PUSHED, observedAt: CLAIM_AT, observations: {
+    policy: { mergeDisabledForRepository: false, autonomousMergeExecutionEnabled: true },
+  } });
+  let policyReads = 0;
+  const shared = remediationCloseout({ rootDir, job, completedAt: CLAIM_AT, headSha: PUSHED,
+    workerPushedHeadSha: PUSHED, ciGate: { state: 'green', headSha: PUSHED }, snapshot,
+    loadPolicyImpl: () => { policyReads += 1; return policy(); } });
+
+  assert.equal(shared.reviewRange, `post-fix-review: ${HEAD}..${PUSHED}`);
+  assert.equal(closeoutRereview(shared).requested, true);
+  assert.equal(policyReads, 0);
+  assert.deepEqual(shared.snapshot.observations.policy, snapshot.observations.policy);
+});
+
 test('repository name case does not change the result', t => {
   const { rootDir, job } = setup(t, DISABLED_REPO.toUpperCase());
   assert.equal(job.remediationPlan.currentRound, 0);

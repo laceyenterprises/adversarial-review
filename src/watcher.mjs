@@ -1322,6 +1322,7 @@ async function pollOnceWithinBudget(
       activeMergeAgentPRs,
       currentRepoPRs,
       ROOT,
+      watcherGeneration: watcherLaneGeneration,
       execFileAsync: reviewerQuotaPoll.execFile,
       WATCHER_PRIMARY_DOMAIN_ID,
       reviewerHeadDispatchLease,

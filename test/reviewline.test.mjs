@@ -10,7 +10,10 @@ import { buildPromptForReviewerModel } from '../src/reviewer-prompt.mjs';
 import { persistReviewElisions } from '../src/reviewer.mjs';
 import { extractReviewVerdict } from '../src/kernel/verdict.mjs';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from '../src/kernel/review-findings.mjs';
-import { clearNoProgressLane, maybeFireOperatorDecisionRequiredAlert } from '../src/watcher-no-progress-lane.mjs';
+import {
+  clearNoProgressLane, maybeFireOperatorDecisionRequiredAlert, readNoProgressLane,
+  recordNoProgressLaneRun, resetNoProgressLanesForGeneration,
+} from '../src/watcher-no-progress-lane.mjs';
 import { deliverAlert, ensureAlertSinkDirs, drainPendingAlerts } from '../src/alert-delivery.mjs';
 import { parkExhaustedReview, readReviewFailureDecision } from '../src/review-retry-exhaustion.mjs';
 
@@ -60,6 +63,31 @@ test('REVIEWLINE-01: failed gate shows its owner without changing success semant
   } });
   assert.equal(gate.state, 'success');
   assert.equal(gate.description, 'Adversarial review failed before posting; operator decides. — operator decision review-failure-test');
+});
+
+test('retry exhaustion after a skipped neutral lane resets on config rollback', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'reviewline-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const identity = { repo: 'example/repo', prNumber: 1 };
+  const headSha = 'a'.repeat(40);
+  const configA = { buildIdentity: 'fixture-build', configGeneration: 'a' };
+  const configB = { ...configA, configGeneration: 'b' };
+  recordNoProgressLaneRun(rootDir, identity, { headSha, fingerprint: 'previous-review' });
+  assert.equal(resetNoProgressLanesForGeneration(rootDir, configA), 1);
+  assert.equal(resetNoProgressLanesForGeneration(rootDir, configB), 0);
+  assert.deepEqual(readNoProgressLane(rootDir, identity).watcherGeneration, configA);
+
+  const args = { rootDir, ...identity, headSha, reason: 'retry cap exhausted', watcherGeneration: configB };
+  await parkExhaustedReview(args);
+  await parkExhaustedReview(args);
+  const blocked = readNoProgressLane(rootDir, identity);
+  assert.equal(blocked.lane, 'operator-blocked');
+  assert.equal(blocked.noProgressTicks, 1);
+  assert.equal(resetNoProgressLanesForGeneration(rootDir, configA), 1);
+  const reset = readNoProgressLane(rootDir, identity);
+  assert.equal(reset.lane, 'active');
+  assert.equal(reset.noProgressTicks, 0);
+  assert.deepEqual(reset.generationHistory.at(-1).watcherGeneration, configB);
 });
 
 test('failure decision descriptions preserve the terminal failure class', () => {

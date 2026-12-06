@@ -71,13 +71,16 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
     && normalizeHead(workerPushedHeadSha) === head;
   const handoff = job.closureHandoff;
   const finalFixAll = handoff?.reason === 'final-fix-all';
+  const observedPolicy = snapshot?.observations?.policy;
+  const observedMergeDisabled = observedPolicy?.state === 'complete'
+    ? observedPolicy.value?.mergeDisabledForRepository : undefined;
   // An ordinary single-review fix settles only its own proven replacement head.
   // Explicit operator work and independent review handoffs retain their admission.
   const singleReviewPublication = workerPublishedHead && sourceHead && head !== sourceHead
     && job.singleReview?.applied === true && !handoff && !job.remediationWorker?.originTenureId
     && plan.nextAction?.operatorOverride !== true && plan.prRound?.chargedTo !== CHARGED_TO.OPERATOR
-    && (snapshot?.observations?.policy?.value?.mergeDisabledForRepository === true
-      || isMergeDisabledForJobRepository({
+    && (typeof observedMergeDisabled === 'boolean' ? observedMergeDisabled
+      : isMergeDisabledForJobRepository({
         rootDir, repo: job.repo, prNumber: job.prNumber, domainId: job.domainId, loadPolicyImpl,
       }));
   const roundsLeft = singleReviewPublication || job.finalRound === 'comment-only'
@@ -134,13 +137,20 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
   // original findings and must validate the live head before any merge.
   const finalPush = final && !fullReviewRequired && workerPublishedHead
     && (!finalFixAll || boundFinalFixAll);
-  let policy = snapshot?.observations?.policy;
+  let policy = observedPolicy;
   if (!policy) {
     try {
       const cfg = loadConfigCached({ modulePaths: [join(import.meta.dirname, '..', 'config.yaml')] });
       policy = resolveMergeAuthorityConfigFromDomain(loadDomainConfig(rootDir, job.domainId || 'code-pr'),
         cfg.getMergeAuthorityConfig(), { fallbackSources: cfg.sources || {} });
     } catch { policy = { state: 'error', value: null, provenance: { sourceRef: 'merge-authority-policy' } }; }
+  }
+  if (singleReviewPublication && observedMergeDisabled !== true) {
+    if (policy.state === 'complete') {
+      policy = { ...policy, value: { ...policy.value, mergeDisabledForRepository: true } };
+    } else {
+      policy = { ...(policy.state === undefined ? policy : {}), mergeDisabledForRepository: true };
+    }
   }
   const checksValue = ciGate && normalizeHead(ciGate.headSha) === head
     ? { conclusion: ({ green: 'SUCCESS', failed: 'FAILURE', pending: 'PENDING' })[ciGate.state] || 'PENDING',
@@ -180,8 +190,7 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
           live: retryActiveJob },
         ...(finalPush ? { finalPush: { headSha: head, suppressed: true } } : {}) },
       checks, leases, launches,
-      policy: singleReviewPublication
-        ? { ...(policy.value ?? policy), mergeDisabledForRepository: true } : policy,
+      policy,
       ...((lease?.terminalOutcome === 'succeeded' || receipt?.terminalOutcome === 'succeeded' || receipt?.outcome === 'succeeded')
         ? { progress: { ...snapshot?.observations?.progress?.value,
           mergeReceipt: { merged: true, headSha: head, path: 'hammer' } } } : {}),

@@ -134,11 +134,12 @@ Optional `stalledEvent` field:
   and config leave ledger bytes and backoff unchanged. A neutral lane (active,
   zero counters, null fingerprints and `firstNoProgressAt`, no stall event,
   operator reason or selected action, self-resolving, not hammer-routed) has
-  nothing to reset and is skipped, not rewritten and not removed: its stale
-  `watcherGeneration` is harmless and the next walk stamps the current one. Removal
-  would also drop the alert debounce and the `lastRunAt` anchor ownership recovery
-  reads. Legacy records with state migrate
-  once. Identity hashing runs inside guarded startup, follows symlinked files
+  nothing to reset. Startup leaves its ledger bytes, alert debounce and
+  `lastRunAt` anchor in place. The next write of scheduling state stamps the
+  current generation, including retry-exhaustion or withheld-head parking,
+  skips, decision-only observations and drain-deferred walks. A rollback
+  clears any state recorded under the intervening generation. Legacy records
+  with state migrate once. Identity hashing runs inside guarded startup, follows symlinked files
   and directories with cycle detection, and skips absent optional `bin`,
   `domains` and `prompts` roots. Unreadable source/manifests or symlink cycles
   log a startup warning and skip generation reset. Directory-list faults log

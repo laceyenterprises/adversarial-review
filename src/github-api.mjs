@@ -258,6 +258,8 @@ query PullRequestCommitSubjects(
 ) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $prNumber) {
+      headRefOid
+      baseRefOid
       commits(last: $commitLast) {
         nodes {
           commit {
@@ -1929,6 +1931,7 @@ async function fetchPullRequestCommitSubjects(repo, prNumber, {
   execFileImpl = execFileAsync,
   recordApiCallImpl = recordApiCall,
   limit = 5,
+  includeRevisions = false,
 } = {}) {
   const normalizedPrNumber = normalizePrNumber(prNumber);
   const normalizedLimit = Number(limit);
@@ -1950,7 +1953,10 @@ async function fetchPullRequestCommitSubjects(repo, prNumber, {
     });
     const pr = extractGraphqlPr(payload);
     const nodes = pr?.commits?.nodes || [];
-    return Array.isArray(nodes) ? nodes.map(normalizeCommitSubject).filter(Boolean) : [];
+    const subjects = Array.isArray(nodes) ? nodes.map(normalizeCommitSubject).filter(Boolean) : [];
+    return includeRevisions
+      ? { subjects, headSha: pr?.headRefOid ?? null, baseSha: pr?.baseRefOid ?? null }
+      : subjects;
   } catch (err) {
     throw err;
   }

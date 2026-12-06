@@ -61,6 +61,7 @@ import {
   requeueInProgressFollowUpJobForRetry,
   writeFollowUpJob,
 } from './follow-up-jobs.mjs';
+import { retryDeferredFallbackHolds } from './remediation-claimed-requeue.mjs';
 import { lifecycleStopDecision, resolveJobPRLifecycleSafe } from './follow-up-lifecycle.mjs';
 import { resolveMaxTransientRemediationRetries } from './remediation-admission.mjs';
 import { sendWorkerSignal, workerCancelHandle } from './follow-up-worker-cancel.mjs';
@@ -936,9 +937,10 @@ async function sweepStuckInProgressClaims({
   reconcileFollowUpJobImpl = null,
   isWorkerRunning = isWorkerProcessRunning,
 } = {}) {
-  let scanned = 0;
-  let reclaimed = 0;
-  let requeued = 0;
+  const { waiting: waitingForQueueLock, restored } = retryDeferredFallbackHolds(rootDir, log);
+  let scanned = restored;
+  let reclaimed = restored;
+  let requeued = restored;
   let completed = 0;
   let terminalStopped = 0;
   let skipped = 0;
@@ -949,6 +951,10 @@ async function sweepStuckInProgressClaims({
 
   for (const { job, jobPath } of listInProgressFollowUpJobs(rootDir)) {
     scanned += 1;
+    if (waitingForQueueLock.has(jobPath)) {
+      skipped += 1;
+      continue;
+    }
     if (job?.status === 'pending') {
       let restored = false;
       try {

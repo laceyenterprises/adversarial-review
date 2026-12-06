@@ -1019,15 +1019,30 @@ function mutatePendingClaim(rootDir, jobPath, claim, action) {
     const current = statSync(jobPath, { bigint: true, throwIfNoEntry: false });
     if (!current || current.dev !== claim.dev || current.ino !== claim.ino
       || current.ctimeNs !== claim.ctimeNs) return null;
+    if (removeClaimWithTerminalReceipt(rootDir, jobPath, readFollowUpJob(jobPath))) return null;
     return action();
   });
+}
+
+// Call under the queue lock before restoring or updating an active copy.
+function removeClaimWithTerminalReceipt(rootDir, jobPath, job) {
+  for (const status of ['completed', 'failed', 'stopped']) {
+    const receipt = readFollowUpJobIfPresent(join(getFollowUpJobDir(rootDir, status), basename(jobPath)));
+    if (receipt?.status === status && receipt.jobId === job.jobId
+      && receipt.repo === job.repo && receipt.prNumber === job.prNumber) {
+      rmSync(jobPath, { force: true });
+      return true;
+    }
+  }
+  return false;
 }
 
 function recoverInterruptedPendingClaim({ rootDir, jobPath, nowMs, thresholdMs }) {
   const pendingPath = join(getFollowUpJobDir(rootDir, 'pending'), basename(jobPath));
   return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
     const job = readFollowUpJobIfPresent(jobPath);
-    if (job?.status !== 'pending' || existsSync(pendingPath)) return false;
+    if (job?.status !== 'pending' || removeClaimWithTerminalReceipt(rootDir, jobPath, job)
+      || existsSync(pendingPath)) return false;
     // A marked hold was persisted after giving up the claim. All other
     // pending records may still be undergoing claim finalization.
     if (job.preparedFallbackRequeue !== true && nowMs - statSync(jobPath).mtimeMs <= thresholdMs) return false;
@@ -4029,6 +4044,7 @@ export {
   salvagePartialRemediationReply,
   readFollowUpJob,
   recoverInterruptedPendingClaim,
+  removeClaimWithTerminalReceipt,
   remediationAttemptNumber,
   resolveRoundBudgetForJob,
   resolveSettledCleanStopCode,

@@ -498,7 +498,9 @@ as a timed dependency hold.
 Direct quota holds can release on a fresh good probe. Missing quota evidence,
 mode, registry, account and Gemini alternate-reviewer holds retry at their
 deadline, bounded by the one-hour hold window. Claude account holds use the
-earliest reset among lanes that can run in the current mode. With no runnable
+earliest reset among lanes that can run in the current mode. A busy queue lock
+gets bounded retries. The sweep resumes a durably deferred hold only for the
+same claim file. A matching terminal receipt takes precedence over recovery. With no runnable
 or retryable fallback, the primary refusal stops the claim before spawn.
 A Grok subject-policy refusal after
 assignment also stops the claim with `subject-refused`. Terminal subject
@@ -2280,7 +2282,7 @@ stateDiagram-v2
     state "stopped" as s4
     state "cancelled" as s5
     [*] --> s0: follow-up-job.01 create from delivered review
-    s0 --> s1: follow-up-job.02 resolve head branch, finalize the matching claim and start round; interrupted handoffs restore the pending payload after the stale threshold
+    s0 --> s1: follow-up-job.02 resolve head branch, finalize the matching claim and start round; interrupted handoffs restore the pending payload after the stale threshold when no matching terminal receipt exists
     s0 --> s4: follow-up-job.03 settled clean bypasses branch hold, exhausted branch lookups or rounds; settled clean is merge authority's strict-mode predicate in the watcher release too (STRICTSETTLED-01)
     s0 --> s3: follow-up-job.04 claim failure
     s0 --> s5: follow-up-job.05 operator cancellation
@@ -2288,7 +2290,7 @@ stateDiagram-v2
     s1 --> s3: follow-up-job.07 worker failure
     s1 --> s4: follow-up-job.08 lifecycle, budget, terminal subject refusal before spawn, committed-unpublished or incomplete final fix-all stop
     s1 --> s5: follow-up-job.09 operator cancellation
-    s1 --> s0: follow-up-job.10 transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery, orchestration-mode refusal hold or retryable fallback for a subject-refused primary without round charge, including sweep recovery after a failed pending rename
+    s1 --> s0: follow-up-job.10 transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery, orchestration-mode refusal hold or retryable fallback for a subject-refused primary without round charge, including sweep recovery after queue lock contention or a failed pending rename, honoring matching terminal receipts
     s2 --> s0: follow-up-job.11 next round unless a completed final remediation owns closure
     s3 --> s0: follow-up-job.12 explicit retrigger, all-infrastructure CI stop with successful current-head replacement checks, or ended execution failure with remaining ordinary round budget and no live owner; automatic recovery preserves spent rounds and backoff
     s4 --> s0: follow-up-job.13 allowlisted explicit retrigger or live satisfied required-label event with unchanged round cap; branch-unresolved resets lookup attempts; all-infrastructure CI stops except max-rounds recover on successful current-head replacements; ended unpublished/no-progress/execution stops automatically requeue once per head/spent round within ordinary budget, preserving retained work; explicit worker-authenticated recovery may attempt publication first; STRICTSETTLED-01 settled-clean release recovery remains once per PR head

@@ -1008,7 +1008,7 @@
           "id": "follow-up-job.02",
           "from": "pending",
           "to": "in_progress",
-          "trigger": "resolve head branch, finalize the matching claim and start round; interrupted handoffs restore the pending payload after the stale threshold",
+          "trigger": "resolve head branch, finalize the matching claim and start round; interrupted handoffs restore the pending payload after the stale threshold when no matching terminal receipt exists",
           "codeSource": "src/follow-up-jobs.mjs"
         },
         {
@@ -1064,7 +1064,7 @@
           "id": "follow-up-job.10",
           "from": "in_progress",
           "to": "pending",
-          "trigger": "transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery, orchestration-mode refusal hold or retryable fallback for a subject-refused primary without round charge, including sweep recovery after a failed pending rename",
+          "trigger": "transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery, orchestration-mode refusal hold or retryable fallback for a subject-refused primary without round charge, including sweep recovery after queue lock contention or a failed pending rename, honoring matching terminal receipts",
           "codeSource": "src/follow-up-jobs.mjs"
         },
         {

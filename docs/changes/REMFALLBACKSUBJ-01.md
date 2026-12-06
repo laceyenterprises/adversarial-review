@@ -57,7 +57,10 @@ selected to run.
 
 - The claim sweep restores ordinary unfinished claims after the stale
   threshold. A fallback hold whose rename keeps failing remains available
-  for sweep recovery with its original deadline and retry action.
+  for sweep recovery with its original deadline and retry action. A busy queue
+  lock gets bounded retries, then the prepared payload is stored separately
+  for sweep recovery against the same claim file. A matching terminal receipt
+  takes precedence over recovery or finalization.
 
 ## Verification
 
@@ -70,6 +73,8 @@ selected to run.
 - The fallback suite also covers cancellation or replacement during early
   quota revalidation, retaining an explicit advisory retrigger through a
   fallback hold, and resuming an interrupted hold while continuing the sweep.
+  It also covers recovery after a terminal receipt commits and the consumer’s
+  budget-neutral deferral when another process holds the queue lock.
 
 - The fallback test suite verifies that a cancellation at the pending rename
   sees the complete hold and leaves no claimable job. It also verifies that a

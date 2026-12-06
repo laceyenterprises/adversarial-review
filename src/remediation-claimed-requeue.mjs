@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, renameSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { getFollowUpJobDir, markFollowUpJobStopped, requeueInProgressFollowUpJobForRetry, writeFollowUpJob } from './follow-up-jobs.mjs';
+import { getFollowUpJobDir, markFollowUpJobStopped, removeClaimWithTerminalReceipt, requeueInProgressFollowUpJobForRetry, writeFollowUpJob } from './follow-up-jobs.mjs';
+import { writeFileAtomic } from './atomic-write.mjs';
 import { withFollowUpJobLock } from './follow-up-job-write.mjs';
 import { DEFAULT_REMEDIATOR_ENV } from './remediation-dispatch-mode.mjs';
 import { MAX_QUOTA_HOLD_WINDOW_MS } from './remediation-quota-evidence.mjs';
@@ -56,18 +57,13 @@ export function requeueClaimedJobForConflictedBaseProbe({
 // This covers both config errors and a shutdown during workspace preparation.
 export function requeueClaimedFollowUpJobBeforeSpawn({
   rootDir, jobPath, requeuedAt = new Date().toISOString(), error = null, ownerAuthHold = null,
-}, preparePendingJob = job => job) {
+}) {
   const pendingPath = join(getFollowUpJobDir(rootDir, 'pending'), basename(jobPath));
   return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
     const currentJob = JSON.parse(readFileSync(jobPath, 'utf8'));
-    const pendingJob = preparePendingJob(buildPreSpawnRequeue({ currentJob, requeuedAt, error, ownerAuthHold }), currentJob);
+    const pendingJob = buildPreSpawnRequeue({ currentJob, requeuedAt, error, ownerAuthHold });
     writeFollowUpJob(jobPath, pendingJob);
-    if (pendingJob.preparedFallbackRequeue === true) {
-      const moveError = movePreparedFallbackHold(jobPath, pendingPath);
-      if (moveError) return { job: pendingJob, jobPath, moveError };
-    } else {
-      renameSync(jobPath, pendingPath);
-    }
+    renameSync(jobPath, pendingPath);
     return { job: pendingJob, jobPath: pendingPath };
   });
 }
@@ -75,6 +71,73 @@ export function requeueClaimedFollowUpJobBeforeSpawn({
 const RETRYABLE_RENAME_CODES = new Set(['EAGAIN', 'EBUSY', 'EINTR', 'EIO', 'ETIMEDOUT']);
 const RENAME_RETRY_DELAYS_MS = [10, 25];
 const renameRetryWait = new Int32Array(new SharedArrayBuffer(4));
+
+function claimFileIdentity(jobPath) {
+  const stat = statSync(jobPath, { bigint: true, throwIfNoEntry: false });
+  return stat ? `${stat.dev}_${stat.ino}_${stat.ctimeNs}` : null;
+}
+
+function deferredFallbackHoldDir(rootDir) {
+  return join(rootDir, 'data', 'follow-up-jobs', 'fallback-holds');
+}
+
+function tryFallbackHold({ rootDir, jobPath, expectedClaim, pendingJob }) {
+  const pendingPath = join(getFollowUpJobDir(rootDir, 'pending'), basename(jobPath));
+  for (const delayMs of [10, 25, null]) {
+    let acquired = false;
+    try {
+      return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+        acquired = true;
+        if (claimFileIdentity(jobPath) !== expectedClaim
+          || removeClaimWithTerminalReceipt(rootDir, jobPath, pendingJob)) return null;
+        writeFollowUpJob(jobPath, pendingJob);
+        const moveError = movePreparedFallbackHold(jobPath, pendingPath);
+        return { job: pendingJob, jobPath: moveError ? jobPath : pendingPath, moveError };
+      });
+    } catch (error) {
+      if (acquired || !['EAGAIN', 'EWOULDBLOCK'].includes(error.code)) throw error;
+      if (delayMs !== null) Atomics.wait(renameRetryWait, 0, 0, delayMs);
+    }
+  }
+  return undefined;
+}
+
+export function retryDeferredFallbackHolds(rootDir, log) {
+  const waiting = new Set();
+  let restored = 0;
+  const dir = deferredFallbackHoldDir(rootDir);
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch (error) {
+    if (error.code === 'ENOENT') return { waiting, restored };
+    throw error;
+  }
+  for (const entry of entries) {
+    const match = /^(\d+_\d+_\d+)-(.+\.json)$/u.exec(entry);
+    if (!match) continue;
+    const [, expectedClaim, filename] = match;
+    const jobPath = join(getFollowUpJobDir(rootDir, 'inProgress'), filename);
+    const intentPath = join(dir, entry);
+    try {
+      if (claimFileIdentity(jobPath) === expectedClaim) {
+        const pendingJob = JSON.parse(readFileSync(intentPath, 'utf8'));
+        const result = tryFallbackHold({ rootDir, jobPath, expectedClaim, pendingJob });
+        if (result === undefined) {
+          waiting.add(jobPath);
+          continue;
+        }
+        if (result && !result.moveError) restored += 1;
+      }
+      rmSync(intentPath, { force: true });
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      log.warn?.(`[follow-up-remediation] Deferred fallback hold at ${jobPath}: ${error.message}`);
+      waiting.add(jobPath);
+    }
+  }
+  return { waiting, restored };
+}
 
 function movePreparedFallbackHold(jobPath, pendingPath) {
   for (let attempt = 0; ; attempt += 1) {
@@ -142,51 +205,69 @@ export function holdClaimedJobForCappedRemediator({
   const retryReason = `Remediator ${cause}. Holding without respawning until ${routing.holdUntil}; the next claim re-resolves the class.`;
   // Persist the complete hold before making it visible to pending claimers or
   // cancellers. A later write could recreate a pending job that was removed.
-  const { moveError, ...requeued } = requeueClaimedFollowUpJobBeforeSpawn({ rootDir, jobPath, requeuedAt: heldAt }, (pendingJob, claimedJob) => {
-    pendingJob.preparedFallbackRequeue = true;
-    const plan = pendingJob.remediationPlan;
-    const heldRound = Number(plan.currentRound || 0) + 1;
-    pendingJob.remediationPlan = {
-      ...plan,
-      retryAfter: routing.holdUntil,
-      nextAction: {
-        type: 'consume-pending-round',
+  const expectedClaim = claimFileIdentity(jobPath);
+  if (!expectedClaim) return { consumed: false, reason: 'fallback-claim-settled' };
+  let claimedJob;
+  try {
+    claimedJob = JSON.parse(readFileSync(jobPath, 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return { consumed: false, reason: 'fallback-claim-settled' };
+  }
+  const pendingJob = buildPreSpawnRequeue({ currentJob: claimedJob, requeuedAt: heldAt });
+  pendingJob.preparedFallbackRequeue = true;
+  const plan = pendingJob.remediationPlan;
+  const heldRound = Number(plan.currentRound || 0) + 1;
+  pendingJob.remediationPlan = {
+    ...plan,
+    retryAfter: routing.holdUntil,
+    nextAction: {
+      type: 'consume-pending-round',
+      round: heldRound,
+      operatorVisibility: 'explicit',
+      requestedAt: heldAt,
+      requestedBy: 'system',
+      reason: retryReason,
+      ...(claimedJob.remediationPlan?.nextAction?.operatorOverride === true && { operatorOverride: true }),
+    },
+    retryHistory: [
+      ...(plan.retryHistory || []),
+      {
         round: heldRound,
-        operatorVisibility: 'explicit',
-        requestedAt: heldAt,
-        requestedBy: 'system',
-        reason: retryReason,
-        ...(claimedJob.remediationPlan?.nextAction?.operatorOverride === true && { operatorOverride: true }),
-      },
-      retryHistory: [
-        ...(plan.retryHistory || []),
-        {
-          round: heldRound,
-          transientRetry: Number(plan.transientRetries || 0),
-          requeuedAt: heldAt,
-          retryAfter: routing.holdUntil,
-          retryReason,
-          retryMetadata: {
-            code: routing.timedRetry ? 'remediator-fallback-deferred' : 'quota-exhausted',
-            harness: routing.workerClass,
-            workerClass: routing.workerClass,
-            model: routing.model || null,
-            resetAt: routing.resetAt || null,
-            ...(!routing.timedRetry && { providerResetAt: routing.resetAt || null }),
-            source: 'remediator-fallback-resolution',
-            capSource: holdReason,
-            fallbackReason: routing.reason || routing.status || holdReason,
-            skipped: routing.skipped || [],
-            ...(routing.modeRefusals?.length ? { modeRefusals: routing.modeRefusals } : {}),
-            noRespawn: true,
-            maxUnvalidatedHoldMs: MAX_QUOTA_HOLD_WINDOW_MS,
-          },
-          worker: null,
+        transientRetry: Number(plan.transientRetries || 0),
+        requeuedAt: heldAt,
+        retryAfter: routing.holdUntil,
+        retryReason,
+        retryMetadata: {
+          code: routing.timedRetry ? 'remediator-fallback-deferred' : 'quota-exhausted',
+          harness: routing.workerClass,
+          workerClass: routing.workerClass,
+          model: routing.model || null,
+          resetAt: routing.resetAt || null,
+          ...(!routing.timedRetry && { providerResetAt: routing.resetAt || null }),
+          source: 'remediator-fallback-resolution',
+          capSource: holdReason,
+          fallbackReason: routing.reason || routing.status || holdReason,
+          skipped: routing.skipped || [],
+          ...(routing.modeRefusals?.length ? { modeRefusals: routing.modeRefusals } : {}),
+          noRespawn: true,
+          maxUnvalidatedHoldMs: MAX_QUOTA_HOLD_WINDOW_MS,
         },
-      ],
-    };
-    return pendingJob;
-  });
+        worker: null,
+      },
+    ],
+  };
+  const result = tryFallbackHold({ rootDir, jobPath, expectedClaim, pendingJob });
+  if (result === undefined) {
+    // The active record belongs to the lock holder. Store a separate intent
+    // fenced to this file instance so the next sweep can retry after a restart.
+    const intentPath = join(deferredFallbackHoldDir(rootDir), `${expectedClaim}-${basename(jobPath)}`);
+    writeFileAtomic(intentPath, `${JSON.stringify(pendingJob, null, 2)}\n`);
+    log.warn?.(`[follow-up-remediation] Queue lock busy for fallback hold at ${jobPath}; sweep will retry`);
+    return { consumed: false, reason: 'fallback-hold-queue-busy', jobPath };
+  }
+  if (result === null) return { consumed: false, reason: 'fallback-claim-settled' };
+  const { moveError, ...requeued } = result;
   // Not claimable again in this drain, whatever the revalidator's cache says.
   delayedPendingPaths?.add?.(join(getFollowUpJobDir(rootDir, 'pending'), basename(jobPath)));
   if (moveError) {

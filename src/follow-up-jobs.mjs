@@ -2294,13 +2294,15 @@ function buildFollowUpJob({
 
 // SINGLEREVIEW-01: only an applied decision marks a job; anything else is a
 // normal-rounds job and carries no record.
+const SINGLE_REVIEW_STOP_REASON = 'single-review: super-small PR; the first review was the final round';
+
 function normalizeSingleReviewRecord(singleReview) {
   if (!singleReview || singleReview.applied !== true) return null;
   return {
     applied: true,
     basis: typeof singleReview.basis === 'string' ? singleReview.basis : null,
     stats: singleReview.stats && typeof singleReview.stats === 'object' ? singleReview.stats : null,
-    reason: 'single-review: super-small PR; the first review was the final round',
+    reason: SINGLE_REVIEW_STOP_REASON,
   };
 }
 
@@ -2309,9 +2311,12 @@ function isSingleReviewJob(job) {
 }
 
 function isSingleReviewStop(job) {
+  const stop = job?.remediationPlan?.stop;
   return isSingleReviewJob(job)
     && job?.status === 'stopped'
-    && job?.remediationPlan?.stop?.code === 'max-rounds-reached';
+    && stop?.code === 'max-rounds-reached'
+    && typeof stop.reason === 'string'
+    && stop.reason.startsWith(SINGLE_REVIEW_STOP_REASON);
 }
 
 function createFollowUpJob({ rootDir, readPRHeadImpl, loadPolicyImpl, skipSettledAdvisories = false, ...jobInput }) {
@@ -2772,7 +2777,7 @@ function claimNextFollowUpJob({
           stopCode: 'max-rounds-reached',
           sourceStatus: job.status,
           stopReason: singleReviewFinal
-            ? `single-review: super-small PR; the first review was the final round (${job.singleReview.basis || 'super-small'}); handing to the hammer without remediation.`
+            ? `${SINGLE_REVIEW_STOP_REASON} (${job.singleReview.basis || 'super-small'}); handing to the hammer without remediation.`
             : nonBlockingCapReached
             ? `Reached non-blocking remediation rounds (${job.nonBlockingRoundsBefore}/${job.nonBlockingMaxRounds}) before claim.`
             : `Reached max remediation rounds (${currentRound}/${maxRounds}) before claim.${prRound?.liftTo

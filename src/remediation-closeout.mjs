@@ -1,7 +1,7 @@
 // Closeout adapts observations to the shared policy. It never launches an agent
 // or grants merge permission; the successor revalidates its own execution gates.
 import { readAmaCloserLease } from './ama/closer-lease.mjs';
-import { readMergeAuthorityDomain } from './ama/effective-policy.mjs';
+import { isMergeDisabledForJobRepository, readMergeAuthorityDomain } from './ama/effective-policy.mjs';
 import { amaCloserDispatchFilePath } from './ama/dispatch-record-read.mjs';
 import { readFileSync } from 'node:fs';
 import { deriveNextActionSnapshot, nextAction } from './pr-next-action.mjs';
@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { postFixReviewReason } from './pr-tenure.mjs';
 import { isRemediationRoundBudgetSpent } from './remediation-round-recovery.mjs';
 import { digestWorkerFinalMessage, summarizeWorkerFinalMessage } from './remediation-reply-paths.mjs';
+import { CHARGED_TO } from './pr-round-ledger.mjs';
 
 export function isSettledCommentOnlyReview({ verdict, blockingFindingState, blockingFindingCount,
   nonBlockingFindingState } = {}) {
@@ -59,12 +60,10 @@ export function buildRemediationCompletionMetadata({
 }
 
 export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha = null,
-  lifecycle = null, ciGate = null, completedAt, snapshot = null }) {
+  lifecycle = null, ciGate = null, completedAt, snapshot = null, loadPolicyImpl }) {
   const plan = job.remediationPlan || {};
   const round = Number(plan.currentRound || 0);
   const max = Number(plan.maxRounds);
-  const roundsLeft = job.finalRound === 'comment-only' ? false : Number.isFinite(max) ? round < max : null;
-  const final = roundsLeft === false;
   const normalizeHead = value => value ? String(value).toLowerCase() : null;
   const head = normalizeHead(headSha || lifecycle?.headSha || job.revisionRef);
   const sourceHead = normalizeHead(job.revisionRef);
@@ -72,7 +71,19 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
     && normalizeHead(workerPushedHeadSha) === head;
   const handoff = job.closureHandoff;
   const finalFixAll = handoff?.reason === 'final-fix-all';
-  const postFixRange = workerPublishedHead && (job.remediationWorker?.originTenureId
+  // An ordinary single-review fix settles only its own proven replacement head.
+  // Explicit operator work and independent review handoffs retain their admission.
+  const singleReviewPublication = workerPublishedHead && sourceHead && head !== sourceHead
+    && job.singleReview?.applied === true && !handoff && !job.remediationWorker?.originTenureId
+    && plan.nextAction?.operatorOverride !== true && plan.prRound?.chargedTo !== CHARGED_TO.OPERATOR
+    && (snapshot?.observations?.policy?.value?.mergeDisabledForRepository === true
+      || isMergeDisabledForJobRepository({
+        rootDir, repo: job.repo, prNumber: job.prNumber, domainId: job.domainId, loadPolicyImpl,
+      }));
+  const roundsLeft = singleReviewPublication || job.finalRound === 'comment-only'
+    ? false : Number.isFinite(max) ? round < max : null;
+  const final = roundsLeft === false;
+  const postFixRange = !singleReviewPublication && workerPublishedHead && (job.remediationWorker?.originTenureId
     || (job.finalRound !== 'comment-only' && !finalFixAll)) ? postFixReviewReason(sourceHead, head) : null;
   // Older jobs could carry the default domain even for a recorded security PR.
   const domainId = postFixRange && (!job.domainId || job.domainId === 'code-pr')
@@ -168,7 +179,9 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
           // liveness. Reconciliation requeues it through the bounded retry path.
           live: retryActiveJob },
         ...(finalPush ? { finalPush: { headSha: head, suppressed: true } } : {}) },
-      checks, leases, launches, policy,
+      checks, leases, launches,
+      policy: singleReviewPublication
+        ? { ...(policy.value ?? policy), mergeDisabledForRepository: true } : policy,
       ...((lease?.terminalOutcome === 'succeeded' || receipt?.terminalOutcome === 'succeeded' || receipt?.outcome === 'succeeded')
         ? { progress: { ...snapshot?.observations?.progress?.value,
           mergeReceipt: { merged: true, headSha: head, path: 'hammer' } } } : {}),

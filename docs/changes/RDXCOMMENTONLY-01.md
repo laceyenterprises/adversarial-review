@@ -39,11 +39,13 @@ hammer exists, so that stop left the PR with no owner.
 policy loader and `isMergeDisabledForRepository` matcher as RDXCOMMENTONLY-01. For
 such a repository the job is no longer born exhausted and the claim-time
 single-review stop is skipped, so the job takes its normal automatic remediation
-round. The single-review record, the one-review-pass behavior, `maxRounds`, the
-non-blocking cap and operator overrides are unchanged; a PR already at `maxRounds`
-still stops with the max-rounds reason. Repositories with merge authority behave as
-before. No configuration key, gate, label or veto was added. An unreadable policy
-leaves the repository treated as merge-enabled.
+round. A proven worker publication ends the automatic review loop for that exact
+head and leaves the PR with the operator. Independent tenure and explicit
+handoffs retain their review paths. The stored `maxRounds` and non-blocking cap
+still govern claim. Only the historical `single-review:` stop reason earns
+single-review ledger credit. A default code-PR domain ID falls back to the
+recorded PR domain for policy lookup. Unavailable policy leaves the repository
+treated as merge-enabled.
 
 Verification: `node --test test/rdxcommentonly-02.test.mjs test/single-review.test.mjs
 test/rdxcommentonly-01.test.mjs`, `npm run lint`, `npm run typecheck:contracts`.

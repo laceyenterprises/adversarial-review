@@ -71,6 +71,12 @@ The exact repair retains closer custody through the existing pending-CI
 observer and closer gates. An operator review request retains admission
 priority.
 
+RDXCOMMENTONLY-02 lets a single-review job claim ordinary remediation where
+repository merge authority is disabled. A proven worker push completes the job
+with the existing exact-head suppression receipt and projects operator custody.
+Ordinary budget stops keep the same status and stop code and earn no
+single-review credit. The offline round-cap and closeout fixtures cover these
+paths using the existing graph and smoke commands.
 
 ### Native remediation publication custody
 

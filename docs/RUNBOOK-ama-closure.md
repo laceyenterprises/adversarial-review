@@ -4016,11 +4016,17 @@ regressions and broken contracts blocking.
 
 - **No findings.** The normal clean path (`no-remediation-required`).
 - **Findings.** The follow-up job is stopped `max-rounds-reached` with no
-  remediation worker and no re-review, and the existing ROUNDCAP / terminal
-  hammer handoff closes the PR. This includes a `Comment only` verdict with
+  remediation worker or re-review where the existing ROUNDCAP / terminal
+  hammer handoff is available. This includes a `Comment only` verdict with
   non-blocking findings: the single review replaces the comment-only
   final-round worker, so the hammer owns those findings too. Security-surface PRs never reach this lane,
   because they are refused below and queue for Argus as before.
+
+When repository policy disables merge authority, the job can claim an ordinary
+remediation round within the stored caps. A proven publication from that round
+suppresses automatic re-review on its exact head and leaves the PR with the
+operator. Independent tenure review, explicit handoffs and operator actions
+retain their existing paths.
 
 **What counts as super-small.** Either of these:
 
@@ -4055,11 +4061,12 @@ header refuses the whole PR as `changed-files-unknown` rather than classifying
 the files that did parse. The lane applies only to what would have been the PR's *first* review;
 a PR already in the round loop never enters it.
 
-**How it rides the existing budget.** There is no second counter. The job is
+**How it rides the existing budget.** There is no second counter. Where
+merge authority is available, the job is
 created with `remediationPlan.currentRound = maxRounds` (the tier budget),
 and the decision is recorded on the job as `singleReview`. The remediation
-ledger then counts that stop as `maxRounds` completed rounds, which gives two
-things:
+ledger counts a `single-review:` stop as `maxRounds` completed rounds. Ordinary
+round and advisory cap stops do not earn that credit. This gives two things:
 
 - the terminal Hammer's "the remediator had a turn" check passes;
 - a later author push that is still super-small is re-reviewed once at the

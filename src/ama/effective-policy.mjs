@@ -69,12 +69,14 @@ export function resolveMergeAuthorityStrictMode({
 // Same loader and matcher as the strict-mode resolver; an unreadable policy
 // leaves the repository treated as merge-enabled (the unchanged behaviour).
 export function isMergeDisabledForJobRepository({
-  rootDir, repo, prNumber, domainId = readMergeAuthorityDomain({ rootDir, repo, prNumber }),
+  rootDir, repo, prNumber, domainId,
   loadPolicyImpl = loadEffectiveMergeAuthorityConfig,
 } = {}) {
-  if (!domainId) return false;
+  const resolvedDomain = !domainId || domainId === 'code-pr'
+    ? readMergeAuthorityDomain({ rootDir, repo, prNumber }) : domainId;
+  if (!resolvedDomain) return false;
   try {
-    return isMergeDisabledForRepository(loadPolicyImpl({ rootDir, domainId }), repo);
+    return isMergeDisabledForRepository(loadPolicyImpl({ rootDir, domainId: resolvedDomain }), repo);
   } catch {
     return false;
   }

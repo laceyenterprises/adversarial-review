@@ -2585,6 +2585,77 @@ test('DCA-01: clean PR with real-contract `checks` rollup now MERGES (was parked
   }
 });
 
+async function withCiCostMode(mode, run) {
+  const saved = process.env.AMA_CI_COST_MODE;
+  if (mode === undefined) delete process.env.AMA_CI_COST_MODE;
+  else process.env.AMA_CI_COST_MODE = mode;
+  try {
+    return await run();
+  } finally {
+    if (saved === undefined) delete process.env.AMA_CI_COST_MODE;
+    else process.env.AMA_CI_COST_MODE = saved;
+  }
+}
+
+async function costModeAttempt({ mode, evidence }) {
+  const rootDir = tempRoot();
+  const reads = [];
+  let merges = 0;
+  try {
+    const result = await withCiCostMode(mode, () => runDaemonCleanMergeAttempt({
+      ...realRollupHelpers({ rootDir, prNumber: 710, head: 'cost-head' }),
+      fetchCiCostImpl: async ({ headSha }) => {
+        reads.push(headSha);
+        return { headSha, ...evidence };
+      },
+      fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: 'cost-head', labels: [],
+        checks: [{ name: 'tests', conclusion: 'SUCCESS' }], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }),
+      execFileImpl: async () => { merges += 1; return { stdout: '', stderr: '' }; },
+    }));
+    return { result, reads, merges };
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+}
+
+test('DAEMONCICOST-01: advisory mode merges without reading CI cost', async () => {
+  const { result, reads, merges } = await costModeAttempt({ mode: undefined,
+    evidence: { ok: false, error: 'must not be read' } });
+  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
+  assert.ok(merges >= 1);
+  assert.deepEqual(reads, [], 'advisory evidence cannot change the decision, so it is not fetched');
+});
+
+test('DAEMONCICOST-01: any non-blocking mode value is advisory and skips the read', async () => {
+  const { result, reads } = await costModeAttempt({ mode: 'advisory', evidence: { ok: true } });
+  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
+  assert.deepEqual(reads, []);
+});
+
+for (const [name, evidence, reason] of [
+  ['an unauthorized workflow change', { ok: false, flagged: true, failedCheck: false }, 'ci-cost-unauthorized'],
+  ['a failed cost check run', { ok: true, failedCheck: true }, 'ci-cost-check-failed'],
+  ['an unreadable cost read', { ok: false, error: 'fixture read error' }, 'ci-cost-read-failed'],
+]) {
+  test(`DAEMONCICOST-01: blocking mode still refuses ${name}`, async () => {
+    const { result, reads, merges } = await costModeAttempt({ mode: 'blocking', evidence });
+    assert.equal(merges, 0, 'no merge command runs');
+    assert.notEqual(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
+    assert.match(JSON.stringify(result), new RegExp(reason));
+    assert.ok(reads.length >= 1);
+  });
+}
+
+test('DAEMONCICOST-01: blocking mode merges an authorized change and re-reads under the lease', async () => {
+  const { result, reads, merges } = await costModeAttempt({ mode: 'blocking',
+    evidence: { ok: true, flagged: true, authorized: true, failedCheck: false } });
+  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
+  assert.ok(merges >= 1);
+  // The in-lease read is deliberate: label provenance and check runs are mutable
+  // on a fixed head, so the pre-lease read cannot stand in for it.
+  assert.deepEqual(reads, ['cost-head', 'cost-head']);
+});
+
 test('LEASEFAIR-01 production daemon wiring registers a stable priority reservation', async t => {
   const rootDir = tempRoot();
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
@@ -4382,7 +4453,7 @@ test('code-pr merges an advisory-only Comment-only review with the backlog queue
   assert.equal(bootstrapReads, 0, 'advisories still require real CI');
   assert.equal(result.daemonCleanMerge.remoteMergedConfirmed, true);
   assert.equal(gateReads, 3, 'pre-lease, in-lease and receipt each read live state');
-  assert.equal(costReads, 2, 'only the pre-lease and in-lease gates evaluate CI cost');
+  assert.equal(costReads, 0, 'advisory CI cost is never read on the merge path');
 });
 
 test('RDXMERGEOFF-02: repository merge-off audits once and dispatches neither merge path', async () => {

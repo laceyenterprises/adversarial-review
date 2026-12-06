@@ -16,7 +16,7 @@ import { verifyNoCiConfigured } from './ama/no-ci-configured.mjs';
 import { observeClosureLag } from './ama/closure-lag.mjs';
 import { inspectCiBootstrap, recoverCancelledChecks, emptyExternalRollup } from './ci-recovery.mjs';
 import { summarizeExternalChecks } from './remediation-ci-regression.mjs';
-import { fetchCiCost } from './ama/ci-cost.mjs';
+import { ciCostMode, fetchCiCost } from './ama/ci-cost.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { hostname } from 'node:os';
@@ -670,7 +670,14 @@ async function runDaemonCleanMergeAttemptInner({
   // refreshed live head above, after the same head-moved guard has ruled out a
   // snapshot mismatch, so it must pass that proven closer head to the merge
   // executor rather than a HAM audit head that may be absent or stale.
+  // Advisory mode (CIGUARDADV-01) cannot change the merge decision: the shared
+  // predicate turns any cost evidence, including none, into an advisory that is
+  // never recorded. The read costs several sequential GitHub calls plus a
+  // blocking engine spawn, so it stays off the merge path. The predicate reads
+  // the mode from process.env, so skip only when neither source selects blocking.
+  const ciCostBlocking = ciCostMode({ ...process.env, ...env }) === 'blocking';
   const readCiCost = async (headSha) => {
+    if (!ciCostBlocking) return undefined;
     // The immutable read owns its lifetime; the merge keeps the tick deadline.
     const evidence = await time('ci-cost', () => fetchCiCostImpl({ repo: repoPath, prNumber, headSha, rootDir,
       get: createHistoryReader({ execGhWithRetryImpl, execFileImpl, env }),

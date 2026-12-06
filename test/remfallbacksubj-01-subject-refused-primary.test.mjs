@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { claimNextFollowUpJob, createFollowUpJob } from '../src/follow-up-jobs.mjs';
+import { claimNextFollowUpJob, createFollowUpJob, readFollowUpJob } from '../src/follow-up-jobs.mjs';
 import { consumeNextFollowUpJob } from '../src/follow-up-remediation.mjs';
 import {
   remediatorFallbackAudit,
@@ -30,6 +30,11 @@ const GROK_ENABLED = { AGENT_OS_GROK_ENABLED: 'true', AGENT_OS_GROK_REMEDIATOR_E
 const OWN_PR = 'builder-cannot-remediate-own-pr';
 const FALLBACK_RESET = '2026-12-05T12:20:00.000Z';
 const PRIMARY_RESET = '2026-12-05T12:05:00.000Z';
+const CLAUDE_PERSONAL_RESET = '2026-12-05T12:45:00.000Z';
+const CLAUDE_ACCOUNTS_CAPPED = [
+  { ...ANTHROPIC_OK, state: 'exhausted', resetAtUtc: CLAUDE_PERSONAL_RESET },
+  { ...ANTHROPIC_OK, authPath: 'oauth-corp', state: 'exhausted', resetAtUtc: FALLBACK_RESET },
+];
 const OPENAI_CAPPED = { ...OPENAI_OK, state: 'exhausted', resetAtUtc: PRIMARY_RESET };
 
 const fleet = (rows) => async () => ({ stdout: JSON.stringify({ providerStatuses: rows }) });
@@ -217,6 +222,7 @@ test('the daemon requeues a subject-refused primary on its capped fallback witho
   assert.equal(result.job.remediationPlan.currentRound, 0);
   assert.equal(result.job.remediationPlan.retryAfter, FALLBACK_RESET);
   const retry = result.job.remediationPlan.retryHistory.at(-1).retryMetadata;
+  assert.equal(retry.code, 'quota-exhausted');
   assert.equal(retry.workerClass, 'gemini');
   assert.equal(retry.providerResetAt, FALLBACK_RESET);
   const earlyClaim = claimNextFollowUpJob({ rootDir, claimedAt: PRIMARY_RESET,
@@ -249,7 +255,7 @@ test('a mode-blocked Claude fallback stays terminal when Claude is a next-round 
   assert.equal(claimNextFollowUpJob({ rootDir, claimedAt: '2026-12-05T13:01:00.000Z' }), null);
 });
 
-for (const { name, rows, fallbackWorkerClasses, reviewerModels, routingOptions, deadline } of [
+for (const { name, rows, fallbackWorkerClasses, reviewerModels, routingOptions, deadline, resetAt = null } of [
   {
     name: 'mode-blocked fallback with healthy quota',
     rows: [{ ...ANTHROPIC_OK, authPath: 'oauth-corp' }],
@@ -264,15 +270,45 @@ for (const { name, rows, fallbackWorkerClasses, reviewerModels, routingOptions, 
     fallbackWorkerClasses: ['gemini'],
     reviewerModels: ['gemini'],
     deadline: FALLBACK_RESET,
+    resetAt: FALLBACK_RESET,
+  },
+  {
+    name: 'Claude fallback with an earlier corporate reset',
+    rows: CLAUDE_ACCOUNTS_CAPPED,
+    fallbackWorkerClasses: ['remediator-claude'],
+    reviewerModels: [],
+    routingOptions: { remediationMode: 'os' },
+    deadline: FALLBACK_RESET,
+    resetAt: FALLBACK_RESET,
+  },
+  {
+    name: 'Claude fallback whose earlier corporate reset cannot help in local mode',
+    rows: CLAUDE_ACCOUNTS_CAPPED,
+    fallbackWorkerClasses: ['remediator-claude'],
+    reviewerModels: [],
+    routingOptions: { remediationMode: 'local', env: {} },
+    deadline: CLAUDE_PERSONAL_RESET,
+    resetAt: CLAUDE_PERSONAL_RESET,
+  },
+  {
+    name: 'Gemini fallback with a missing provider row',
+    rows: [OPENAI_OK],
+    fallbackWorkerClasses: ['gemini'],
+    deadline: '2026-12-05T13:00:00.000Z',
   },
 ]) {
   test(`${name} waits for the deadline despite a fresh good quota probe`, async t => {
     const { result, rootDir } = await consumeRecoveredJob(t,
       { rows, fallbackWorkerClasses, reviewerModels, routingOptions });
-    assert.equal(result.job.status, 'pending');
-    assert.equal(result.job.remediationPlan.currentRound, 0);
-    assert.equal(result.job.remediationPlan.retryAfter, deadline);
-    assert.equal(result.job.remediationPlan.retryHistory.at(-1).retryMetadata.code, 'remediator-fallback-deferred');
+    const pending = readFollowUpJob(result.jobPath);
+    assert.equal(pending.status, 'pending');
+    assert.equal(pending.remediationPlan.currentRound, 0);
+    assert.equal(pending.remediationPlan.retryAfter, deadline);
+    const retry = pending.remediationPlan.retryHistory.at(-1).retryMetadata;
+    assert.equal(retry.code, 'remediator-fallback-deferred');
+    assert.equal(retry.workerClass, fallbackWorkerClasses[0]);
+    assert.equal(retry.resetAt, resetAt);
+    assert.equal(retry.providerResetAt, undefined);
     let probes = 0;
     assert.equal(claimNextFollowUpJob({ rootDir, claimedAt: PRIMARY_RESET,
       quotaHoldRevalidator: () => {

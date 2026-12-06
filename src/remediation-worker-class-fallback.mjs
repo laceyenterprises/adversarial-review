@@ -154,8 +154,8 @@ function resolveHqPath(env = process.env) {
 // good probe landed after that hold was recorded (the cap cleared early). A
 // reset inside one hold window does not reroute: the class keeps the job and
 // holds until the reset ("a short hold keeps codex").
-function classCapState(workerClass, { evidence, statuses, model }) {
-  const fleet = statuses ? harnessCapFromStatuses(statuses, { harness: workerClass, model }) : null;
+function classCapState(workerClass, { evidence, statuses, model, authPath }) {
+  const fleet = statuses ? harnessCapFromStatuses(statuses, { harness: workerClass, model, authPath }) : null;
   if (fleet?.capped) {
     return { capped: true, capSource: fleet.capSource, state: fleet.state, model: fleet.model, resetAt: fleet.resetAt, available: false };
   }
@@ -170,6 +170,10 @@ function classCapState(workerClass, { evidence, statuses, model }) {
       : { capped: false, resetsWithinHoldWindow: true, state, model, resetAt: local.resetAt, available: false };
   }
   return { capped: false, state, model, resetAt: null, available: fleet ? fleet.available : null };
+}
+
+function hasQuotaHold(cap) {
+  return cap.capped || cap.resetsWithinHoldWindow === true;
 }
 
 // A capped class with nothing to take its place is held, never respawned: until
@@ -391,10 +395,11 @@ async function resolveModeRunnableWorkerClass({
     return unresolvedModels.get(workerClass) || null;
   };
   // Model lookups only matter against fleet `models[]` rows.
-  const capOf = (workerClass) => classCapState(workerClass, {
+  const capOf = (workerClass, authPath) => classCapState(workerClass, {
     evidence,
     statuses,
     model: statuses ? modelFor(workerClass) : null,
+    authPath,
   });
 
   const automaticCodex = !refusal && isAutomaticCodexAccountPolicy(codexAccountPolicy)
@@ -431,19 +436,32 @@ async function resolveModeRunnableWorkerClass({
   const accountLane = (name) => {
     if (!snapshot) return null;
     const workerClass = ['claude', 'claude-code'].includes(name) ? 'remediator-claude' : name;
+    const corporate = corporateClaudeLane(workerClass);
+    if (!corporate) return null;
     const model = modelFor(name);
     const blocked = ['remediator-claude', 'remediator-claude-corp'].filter(name => capOf(name).capped);
     const select = (blockedWorkerClasses) => selectClaudeAccountLaneFromSnapshot(snapshot, {
       statuses, blockedWorkerClasses, workerClass, model,
     });
-    const lane = select(blocked);
+    let lane = select(blocked);
     // Selecting a lane the mode refuses, or holding on its unknown evidence,
     // strands the job. Re-select without it: the existing account order then
     // falls through to the next Claude account, or holds when none is ready.
-    const corporate = corporateClaudeLane(workerClass);
-    if (lane && corporate && ((lane.workerClass === corporate && !lane.hold)
+    if (lane && ((lane.workerClass === corporate && !lane.hold)
       || (lane.reason === 'claude-account-evidence-unknown' && !blocked.includes(corporate))) && refuseInMode(corporate)) {
-      return select([...blocked, corporate]);
+      lane = select([...blocked, corporate]);
+    }
+    if (refusal && lane?.hold) {
+      // Account readiness also depends on the broker and reserve floor. Use
+      // each eligible lane's quota reset only to time the next full selection.
+      const retryCaps = [
+        [corporate, 'oauth-corp'],
+        [corporate.replace(/-corp$/, ''), 'oauth'],
+      ].filter(([laneClass]) => !remediationLaneModeRefusal(laneClass, remediationMode, { env })
+        && !unresolvedModel(laneClass))
+        .map(([laneClass, authPath]) => capOf(laneClass, authPath))
+        .filter(hasQuotaHold);
+      return { ...lane, retryCaps };
     }
     return lane;
   };
@@ -555,7 +573,8 @@ async function resolveModeRunnableWorkerClass({
     }
     const account = accountLane(candidate);
     if (account?.hold) {
-      deferFallback({ workerClass: candidate, reason: account.reason }, { caps: [capOf(candidate)] });
+      deferFallback({ workerClass: candidate, reason: account.reason },
+        account.retryCaps?.length ? { caps: account.retryCaps } : undefined);
       continue;
     }
     // A replacement account lane needs its own mode and model checks.
@@ -572,19 +591,16 @@ async function resolveModeRunnableWorkerClass({
       }
     }
     const cap = capOf(candidate);
-    if (candidate === 'remediator-codex-corp' && cap.available !== true) {
-      deferFallback({ workerClass: candidate, reason: `unavailable:${cap.state}` }, { caps: [cap], timedRetry: false });
-      continue;
-    }
+    // A readable snapshot must confirm availability. The corporate Codex
+    // lane needs positive evidence even when the snapshot is unreadable.
+    const needsAvailability = statuses !== null || candidate === 'remediator-codex-corp';
     const quotaRefusal = cap.capped
       ? `capped:${cap.capSource}`
       : cap.resetsWithinHoldWindow
         ? 'resets-within-hold-window'
-        // A readable fleet status must confirm quota; an unreadable one leaves
-        // the candidate unverified, which beats respawning a known-capped primary.
-        : statuses && !cap.available ? `unavailable:${cap.state}` : null;
+        : needsAvailability && !cap.available ? `unavailable:${cap.state}` : null;
     if (quotaRefusal) {
-      deferFallback({ workerClass: candidate, reason: quotaRefusal }, { caps: [cap], timedRetry: false });
+      deferFallback({ workerClass: candidate, reason: quotaRefusal }, { caps: [cap], timedRetry: !hasQuotaHold(cap) });
       continue;
     }
     return {

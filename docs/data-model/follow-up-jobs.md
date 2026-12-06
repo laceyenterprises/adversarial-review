@@ -1501,13 +1501,14 @@ with its claimed round removed, `remediationPlan.retryAfter` set to the hold end
 - `noRespawn: true`: the claim gate releases the hold early only on a fleet
   probe whose `lastGoodAt` is newer than the entry's `requeuedAt`.
 
-When a subject-refused primary defers for mode, registry, account availability
-or Gemini's alternate reviewer, the same pre-spawn writer records
-`retryMetadata.code: "remediator-fallback-deferred"`. `harness` and
-`workerClass` identify the fallback, and `resetAt` can record the applicable
-dependency reset. These entries omit `providerResetAt` and wait for
-`retryAfter` before re-resolving. They supply neither early quota revalidation
-nor job-local cap evidence.
+When a subject-refused primary defers for missing quota evidence, mode, registry,
+account availability or Gemini's alternate reviewer, the same pre-spawn writer
+records `retryMetadata.code: "remediator-fallback-deferred"`. `harness` and
+`workerClass` identify the fallback. `resetAt` can record the applicable
+dependency reset, including the earliest reset across viable Claude account
+lanes. These entries omit `providerResetAt` and wait for `retryAfter` before
+re-resolving. They supply neither early quota revalidation nor job-local cap
+evidence.
 
 When the claim moves the job to a fallback class, the spawned
 `remediationWorker` records the substitution:

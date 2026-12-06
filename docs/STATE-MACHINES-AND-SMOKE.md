@@ -489,10 +489,12 @@ Recovered jobs retain the cross-family remediation requirement. The existing
 explicit retrigger transition resumes these stops after evidence correction.
 A subject-refused primary can dispatch an eligible fallback. A temporarily
 unavailable fallback returns the claim to `pending` without charging the round.
-Direct quota holds can release on a fresh good probe. Mode, registry, account
-and Gemini alternate-reviewer holds retry at their deadline, bounded by the
-one-hour hold window. With no runnable or retryable fallback, the primary
-refusal stops the claim before spawn. A Grok subject-policy refusal after
+Direct quota holds can release on a fresh good probe. Missing quota evidence,
+mode, registry, account and Gemini alternate-reviewer holds retry at their
+deadline, bounded by the one-hour hold window. Claude account holds use the
+earliest reset among lanes that can run in the current mode. With no runnable
+or retryable fallback, the primary refusal stops the claim before spawn.
+A Grok subject-policy refusal after
 assignment also stops the claim with `subject-refused`. Terminal subject
 refusals record an operator correction/retrigger action under the existing cap.
 See the [follow-up job model](data-model/follow-up-jobs.md).

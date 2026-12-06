@@ -876,8 +876,10 @@ primary, the claim holds as described below. A subject-refused primary stops
 before spawn when all fallbacks are permanently excluded. If an eligible
 fallback is temporarily unavailable, the claim returns to pending without
 spending a round. The earliest applicable reset bounds the hold to one hour.
-A fresh good quota probe can release a direct quota hold. Mode, registry,
-account and Gemini alternate-reviewer holds retry at their deadline.
+A fresh good quota probe can release a direct quota hold backed by a confirmed
+cap or an existing reset-window hold. Missing quota evidence, mode, registry,
+account and Gemini alternate-reviewer holds retry at their deadline. Claude
+account holds consider the resets of both lanes that can run in the current mode.
 GEMINIREMEDIATE-01: `gemini` is the exception to that skip. Gemini is the
 always-on reviewer, so skipping it whenever it reviews the next round meant it
 could never remediate. The rule it protects (no model reviews a head it

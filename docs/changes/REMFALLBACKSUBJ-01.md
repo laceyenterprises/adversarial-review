@@ -45,11 +45,12 @@ selected to run.
   Holds with no refused fallbacks keep the previous shape.
 - A subject-refused primary that falls back reports the subject refusal in
   `capSource`, even if a prior retry recorded infrastructure failure.
-- A direct fallback quota hold identifies the fallback for early quota
-  revalidation. Mode, registry, account and alternate-reviewer dependencies
-  use `remediator-fallback-deferred` and retry at the deadline. A Gemini hold
-  for its alternate reviewer uses the earliest applicable reviewer account
-  reset. A refused primary's reset is excluded from fallback timing.
+- A confirmed direct fallback cap or an existing reset-window hold identifies
+  the fallback for early quota revalidation. Missing quota evidence, mode,
+  registry, account and alternate-reviewer dependencies use
+  `remediator-fallback-deferred` and retry at the deadline. Claude account holds
+  and Gemini alternate-reviewer holds use the earliest applicable account reset.
+  A refused primary's reset is excluded from fallback timing.
 - Follow-up lifecycle edges `.08` and `.10` describe terminal subject refusal
   and budget-neutral fallback retry respectively. The existing `refusals`
   smoke verifies both edges and the fallback reclaim.

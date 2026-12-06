@@ -192,7 +192,7 @@ case "\${path##*/}" in
         exec /bin/bash -c 'IFS= read -r ready || true; source "$@"' hammer-controller "$ctl" "$@" < /dev/null ;;
     esac ;;
   hammer-validate.mjs)
-    if [ "$1" != --check-deferred ] && [ ! -f "\${FIXTURE_TIMEOUT_ONCE:-/nonexistent}" ]; then log "validate $*"; fi
+    if [ "$1" != --check-deferred ]; then log "validate $*"; fi
     if [ -n "\${FIXTURE_VALIDATION_REMOTE_HEAD:-}" ] && [ "$1" != --check-deferred ]; then
       printf '%s\\n' "\${HAM_CLOSE_VALIDATION_REMOTE_HEAD:-}" > "$FIXTURE_VALIDATION_REMOTE_HEAD"
     fi
@@ -200,16 +200,13 @@ case "\${path##*/}" in
       exec ${shellQuote(process.execPath)} "$path" --nominal-timeout 2 "$@"
     fi
     if [ "\${FIXTURE_REAL_VALIDATE:-0}" = 1 ]; then exec ${shellQuote(process.execPath)} "$path" "$@"; fi
-    if [ "\${FIXTURE_NORMAL_KILL:-0}" -eq 1 ] && { [ "$1" = --check-deferred ] || [ -f "$FIXTURE_TIMEOUT_ONCE" ]; }; then
-      exec ${shellQuote(process.execPath)} "$path" "$@"
-    fi
     if [ "$1" = --check-deferred ]; then
       if [ -n "\${FIXTURE_CHECK_DEFERRED_EXIT:-}" ] && ls "$HAM_RUN_DIR"/validation-deferred-*.json >/dev/null 2>&1; then
         exit "$FIXTURE_CHECK_DEFERRED_EXIT"
       fi
       exec ${shellQuote(process.execPath)} "$path" "$@"
     fi
-    if [ -n "\${FIXTURE_TIMEOUT_ONCE:-}" ] && [ -f "$FIXTURE_TIMEOUT_ONCE" ] && [ -n "\${FIXTURE_REBASE_REMOTE:-}" ]; then
+    if [ -n "\${FIXTURE_TIMEOUT_ONCE:-}" ] && [ -f "$FIXTURE_TIMEOUT_ONCE" ]; then
       exec ${shellQuote(process.execPath)} "$path" "$@"
     fi
     # MRQ-20: a validator timeout stops the whole controller round once.
@@ -229,7 +226,6 @@ case "\${path##*/}" in
           > "$HAM_RUN_DIR/validation-deferred-$head.json"
         case "\${FIXTURE_VALIDATION_EVIDENCE:-unknown}" in
           failed) jq -cn --arg head "$head" '{head:$head,checks:[{name:"fixture regression",result:"fail",failure:{tests:["fixture regression"],outputTail:"expected checksum"}}]}' ;;
-          unreadable) printf '{\\n' ;;
           *) jq -cn --arg head "$head" '{head:$head,selectedCheckCount:1,checks:[{name:"local",result:"pass"}]}' ;;
         esac > "$HAM_CLOSE_VALIDATION_RECEIPT"
         state="\${FIXTURE_DRAIN_STATE:-quiescent}"
@@ -1098,7 +1094,11 @@ test('a drained validation timeout publishes the repaired rebase for exact-head 
     assert.ok(publish > events.indexOf('validation-timeout'), events.join('\n'));
     const wait = events.indexOf(`required-ci head=${f.head}`);
     assert.ok(wait > publish && events.indexOf(`review-handoff ${f.head} --exact-head`) > wait, events.join('\n'));
-    assert.equal(events.filter(event => event.startsWith('validate ')).length, 1);
+    // The fresh round calls the real validator, which reuses the receipt checked by the launcher.
+    assert.equal(events.filter(event => event.startsWith('validate --canonical ')).length, 2, events.join('\n'));
+    assert.equal(events.filter(event => event === 'validation-timeout').length, 1, events.join('\n'));
+    assert.equal([...result.stderr.matchAll(/hammer-validate: local-validation-unknown-github-required-gate-authoritative:/g)].length,
+      2, result.stderr);
     assert.ok(!events.some(event => event.startsWith('gh pr merge')));
   }
 });

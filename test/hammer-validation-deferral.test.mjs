@@ -263,20 +263,25 @@ for (const [reason, status, deferred, runnerStatus = status] of [
   });
 }
 
-test('source publication rechecks for a late local failure at the writer boundary', t => {
+test('source publication refuses unreadable evidence or a late local failure at the writer boundary', t => {
   const root = mkdtempSync(join(tmpdir(), 'ham-publication-validation-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const candidate = 'a'.repeat(40);
   const live = 'b'.repeat(40);
   const evidence = join(root, 'checks.json');
-  writeFileSync(evidence, JSON.stringify({ head: candidate, checks: [{ name: 'late failure', result: 'fail' }] }));
   writeFileSync(join(root, `validation-deferred-${candidate}.json`), JSON.stringify({ schemaVersion: 1,
     head: candidate, localFailureObserved: false, ciAuthoritative: true, localValidationReceipt: evidence }));
   const moduleUrl = new URL('../src/ama/hammer-source-publication.mjs', import.meta.url);
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
+    import { writeFileSync } from 'node:fs';
     import { assertHammerSourceValidation } from ${JSON.stringify(moduleUrl.href)};
-    assert.throws(() => assertHammerSourceValidation('${candidate}', '${live}'), { phaseOutcome: 'validation-failed' });
+    const validate = () => assertHammerSourceValidation('${candidate}', '${live}');
+    const evidence = ${JSON.stringify(evidence)};
+    writeFileSync(evidence, '{\\n');
+    assert.throws(validate, { phaseOutcome: 'source-publication-refused', message: 'local validation evidence is unreadable' });
+    writeFileSync(evidence, JSON.stringify({ head: '${candidate}', checks: [{ name: 'late failure', result: 'fail' }] }));
+    assert.throws(validate, { phaseOutcome: 'validation-failed' });
   `], { cwd: root, env: { ...process.env, HAM_RUN_DIR: root, HAM_HQ_ROOT: root,
     HAM_REPO: 'fixture/repo', HAM_PR_NUMBER: '42', HQ_LAUNCH_REQUEST_ID: 'lrq_fixture' }, encoding: 'utf8', timeout: 10_000 });
   assert.equal(result.status, 0, result.stderr);

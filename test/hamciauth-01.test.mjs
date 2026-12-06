@@ -129,7 +129,7 @@ const deferralOf = ({ root, head }) => {
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
 };
 
-test('an unavailable Node pin skips the battery and defers only a clean exact canonical head to declared CI', t => {
+test('an unavailable Node pin permits publication on a clean exact head and requires declared CI for merge', t => {
   for (const options of [{}, { clean: false }, { declared: false }, { mismatch: true }]) {
     const repo = fixture(t, options);
     writeFileSync(repo.config, readFileSync(repo.config, 'utf8').replace(`repository: ${REPO}`, 'repository: example/agent-os'));
@@ -141,20 +141,25 @@ test('an unavailable Node pin skips the battery and defers only a clean exact ca
     const extraEnv = { HAM_REPO: 'example/agent-os',
       ...(options.mismatch ? { HAM_CLOSE_VALIDATION_HEAD: REMOTE } : {}) };
     const result = runValidator(repo, { exit: 0 }, { extraEnv });
-    const eligible = options.clean !== false && !options.mismatch;
-    assert.equal(result.status, eligible ? 0 : 75, result.stderr);
+    const canPublish = options.clean !== false && !options.mismatch;
+    const contexts = options.declared === false ? [] : CONTEXTS;
+    assert.equal(result.status, canPublish ? 0 : 75, result.stderr);
     assert.equal(result.batteries, 0);
     const recorded = deferralOf(repo);
-    if (eligible) {
+    assert.equal(recorded.ciAuthoritative, canPublish, 'the receipt records the publication decision');
+    if (canPublish) {
       assert.equal(recorded.reason, 'node-pin-unavailable');
-      assert.equal(recorded.ciAuthoritative, true);
+      assert.deepEqual(recorded.requiredContexts, contexts);
       assert.equal(recorded.coverageComplete, false);
       assert.equal(recorded.cleanup, 'finished');
       const evidence = JSON.parse(readFileSync(recorded.localValidationReceipt, 'utf8'));
       assert.equal(evidence.validation, 'unknown');
       assert.equal(evidence.checks[0].result, 'inconclusive');
-      assert.equal(finalizedUnknownDefersToCi(repo.root, repo.head, recorded, options.declared === false ? [] : CONTEXTS), options.declared !== false);
-    } else assert.equal(recorded.ciAuthoritative, false);
+      assert.equal(finalizedUnknownDefersToCi(repo.root, repo.head, recorded, contexts), contexts.length > 0);
+      const queue = runValidator(repo, { exit: 1 }, { args: ['--queue-validation-result', repo.head], extraEnv });
+      assert.equal(queue.status, contexts.length ? 0 : 75, queue.stderr);
+      assert.equal(queue.batteries, 0);
+    }
   }
 });
 
@@ -253,18 +258,21 @@ test('standalone hammer: timeout with partial coverage on a clean committed head
 });
 
 for (const exit of [75, 137]) {
-  test(`controller: runner cleanup after exit ${exit} requires the owning round to drain`, async t => {
-    const repo = fixture(t);
-    const stopped = runValidator(repo, { rows: PARTIAL, exit, cleanup: 'controller-owned' }, { controlled: true });
-    assert.equal(stopped.status, 75, stopped.stderr);
-    assert.equal(deferralOf(repo).cleanup, 'controller-owned');
-    const check = () => runValidator(repo, { exit: 1 }, { args: ['--check-deferred'] });
-    assert.equal(check().status, 75);
-    await drainController(repo, { drained: false, reason: 'shell-exited' });
-    assert.equal(check().status, 0);
-    await drainController(repo, { reason: 'shell-exited' });
-    assert.equal(check().status, 0);
-  });
+  for (const [drained, cleanup] of [[false, 'unconfirmed'], [true, 'finished']]) {
+    test(`controller: shell exit ${exit} with ${cleanup} cleanup promotes a deferred receipt`, async t => {
+      const repo = fixture(t);
+      const stopped = runValidator(repo, { rows: PARTIAL, exit, cleanup: 'controller-owned' }, { controlled: true });
+      assert.equal(stopped.status, 75, stopped.stderr);
+      const check = () => runValidator(repo, { exit: 1 }, { args: ['--check-deferred'] });
+      assert.equal(check().status, 75);
+      assert.equal(deferralOf(repo).cleanup, 'controller-owned');
+      await drainController(repo, { drained, reason: 'shell-exited' });
+      const resumed = check();
+      assert.equal(resumed.status, 0, resumed.stderr);
+      assert.equal(resumed.batteries, 1);
+      assert.equal(deferralOf(repo).cleanup, cleanup);
+    });
+  }
 }
 
 test('close, queue and merge evidence require the final exact-head check receipt for a new UNKNOWN', async t => {

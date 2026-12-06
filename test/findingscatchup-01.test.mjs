@@ -1,0 +1,274 @@
+import './helpers/dispatch-read-fixture.mjs';
+import './helpers/load-aware-timeout-fixture.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.mjs';
+import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
+import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
+import { captureReadyFindings } from '../src/findings-backlog.mjs';
+import { claimFindingBatches, createFindingBatchTicker, findingBatchOptions } from '../src/findings-batch.mjs';
+import { isDaemonMergeReviewAllowed } from '../src/ama/daemon-merge.mjs';
+import { main } from '../bin/hammer-edit-plan.mjs';
+import { checkHammerEditPlan } from '../src/ama/hammer-edit-plan.mjs';
+import { amaAllAuthoritativeReviewerLogins } from '../src/ama/reviewer-authority.mjs';
+
+const head = 'a'.repeat(40);
+const fixtureNow = Date.parse('2026-01-02T00:00:00Z');
+const HOUR = 3600000;
+const DAY = 24 * HOUR;
+
+// A synthetic store holding merged PRs whose pending findings each carry an
+// explicit repository, area and severity.
+function store(t, repos) {
+  const rootDir = mkdtempSync(join(tmpdir(), 'findingscatchup-'));
+  const db = openReviewStateDb(rootDir);
+  db.transaction(() => ensureReviewStateSchema(db))();
+  t.after(() => { db.close(); rmSync(rootDir, { recursive: true, force: true }); });
+  const addFinding = db.prepare(`INSERT INTO review_findings
+    (finding_id,pass_id,ordinal,content_sha256,blocking,finding_json,head_sha,reviewer_identity,hammer_identity)
+    VALUES (?,?,?,?,0,?,?,'codex','synthetic-hammer')`);
+  const addBacklog = db.prepare(`INSERT OR REPLACE INTO finding_backlog
+    (finding_id,repo,pr_number,head_sha,content_sha256,reviewer_family,area,captured_at)
+    VALUES (?,?,?,?,?,'codex',?,?)`);
+  const passes = new Map();
+  repos.forEach((repo, index) => {
+    const prNumber = index + 1;
+    db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,revision_ref,merged_at)
+      VALUES (?,?,'2026-01-01T00:00:00Z','codex','merged',?,'2026-01-02T00:00:00Z')`).run(repo, prNumber, head);
+    const key = { repo, prNumber, attemptNumber: 1, passKind: 'first-pass' };
+    const pass = beginReviewerPass(rootDir, { ...key, reviewerClass: 'codex', headSha: head });
+    updateReviewerPassBodyCapture(rootDir, { ...key, bodyMd: '## Verdict\nComment only\n', verdict: 'comment-only' });
+    db.prepare('UPDATE reviewer_passes SET gh_comment_id=?,body_captured_at=? WHERE pass_id=?')
+      .run(String(prNumber), '2026-01-01T00:00:01Z', pass.pass_id);
+    passes.set(repo, { passId: pass.pass_id, prNumber, ordinal: 0 });
+  });
+  let seq = 0;
+  const add = (repo, area, severity, capturedAt = '2026-01-01T00:00:00Z') => {
+    const pass = passes.get(repo);
+    const id = `synthetic-${seq++}`;
+    addFinding.run(id, pass.passId, ++pass.ordinal, id, JSON.stringify({ severity }), head);
+    addBacklog.run(id, repo, pass.prNumber, head, id, area, capturedAt);
+    return id;
+  };
+  const batchOf = id => db.prepare('SELECT batch_id FROM finding_backlog WHERE finding_id=?').get(id).batch_id;
+  return { rootDir, db, add, batchOf };
+}
+
+test('FINDINGSCATCHUP-01 one repository with several areas and priorities claims one batch', t => {
+  const { db, add, batchOf } = store(t, ['sample/alpha']);
+  const ids = [add('sample/alpha', 'src', 'low'), add('sample/alpha', 'docs', 'high'),
+    add('sample/alpha', 'test', 'medium'), add('sample/alpha', 'src', 'high')];
+  const batches = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].repo, 'sample/alpha');
+  assert.deepEqual(new Set(ids.map(batchOf)), new Set([batches[0].batch_id]));
+});
+
+test('FINDINGSCATCHUP-01 two repositories claim two batches, one each', t => {
+  const { db, add, batchOf } = store(t, ['sample/alpha', 'sample/beta']);
+  const a = [add('sample/alpha', 'src', 'high'), add('sample/alpha', 'docs', 'low')];
+  const b = [add('sample/beta', 'src', 'high'), add('sample/beta', 'ci', 'low')];
+  const batches = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
+  assert.deepEqual(batches.map(batch => batch.repo).sort(), ['sample/alpha', 'sample/beta']);
+  assert.equal(new Set(a.map(batchOf)).size, 1);
+  assert.equal(new Set(b.map(batchOf)).size, 1);
+  assert.notEqual(batchOf(a[0]), batchOf(b[0]));
+});
+
+test('FINDINGSCATCHUP-01 priority orders the findings in a repository batch', t => {
+  const { db, add, batchOf } = store(t, ['sample/alpha']);
+  // Oldest first would put the low findings ahead; priority must win.
+  const low = [add('sample/alpha', 'src', 'low', '2026-01-01T00:00:00Z'), add('sample/alpha', 'docs', 'low', '2026-01-01T00:00:01Z')];
+  const high = [add('sample/alpha', 'src', 'high', '2026-01-01T00:01:00Z'), add('sample/alpha', 'docs', 'critical', '2026-01-01T00:01:01Z')];
+  const batches = claimFindingBatches(db, '2026-01-02', { now: fixtureNow, batchSize: 2 });
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches.map(batch => batch.batch_id), [batchOf(high[0]), batchOf(low[0])]);
+  assert.equal(batchOf(high[0]), batchOf(high[1]));
+  assert.equal(batchOf(low[0]), batchOf(low[1]));
+});
+
+test('FINDINGSCATCHUP-01 a repository larger than the batch size is chunked, never across repositories', t => {
+  const { db, add } = store(t, ['sample/alpha', 'sample/beta']);
+  for (let i = 0; i < 5; i++) add('sample/alpha', `area-${i % 3}`, i % 2 ? 'high' : 'low');
+  for (let i = 0; i < 3; i++) add('sample/beta', `area-${i}`, 'medium');
+  const batches = claimFindingBatches(db, '2026-01-02', { now: fixtureNow, batchSize: 2 });
+  const sizes = repo => batches.filter(batch => batch.repo === repo)
+    .map(batch => db.prepare('SELECT count(*) n FROM finding_backlog WHERE batch_id=?').get(batch.batch_id).n).sort();
+  assert.deepEqual(sizes('sample/alpha'), [1, 2, 2]);
+  assert.deepEqual(sizes('sample/beta'), [1, 2]);
+  for (const batch of batches) {
+    const repos = db.prepare('SELECT DISTINCT repo FROM finding_backlog WHERE batch_id=?').all(batch.batch_id);
+    assert.deepEqual(repos.map(row => row.repo), [batch.repo]);
+  }
+  assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog WHERE batch_id IS NULL').get().n, 0);
+});
+
+test('FINDINGSCATCHUP-01 a retried finding keeps a fresh identity under repository grouping', t => {
+  const { db, add, batchOf } = store(t, ['sample/alpha']);
+  const id = add('sample/alpha', 'src', 'high');
+  const [first] = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
+  // Release as the batch-release path does: the finding returns to the pool with an attempt.
+  db.prepare('UPDATE finding_backlog SET batch_id=NULL,batch_attempts=1 WHERE finding_id=?').run(id);
+  const [second] = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
+  assert.notEqual(second.batch_id, first.batch_id);
+  assert.equal(batchOf(id), second.batch_id);
+});
+
+test('FINDINGSCATCHUP-01 the claim cadence defaults to 24 hours and the env override still works', () => {
+  assert.equal(findingBatchOptions({}).intervalMs, DAY);
+  assert.equal(findingBatchOptions({ ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS: String(HOUR) }).intervalMs, HOUR);
+  assert.throws(() => findingBatchOptions({ ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS: '0' }), /invalid ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS/);
+});
+
+async function claimsAt(t, env, offsets) {
+  const { rootDir, db, add } = store(t, ['sample/alpha']);
+  const execFileImpl = async (_bin, args) => (args[1] === 'status'
+    ? { stdout: JSON.stringify({ launchRequestId: args[2], repo: 'sample/alpha', status: 'running', terminal: false, succeeded: false }) }
+    : { stdout: '{"launchRequestId":"fixture-launch"}' });
+  const ticker = createFindingBatchTicker({ rootDir, db, env: { HQ_ROOT: rootDir, ...env }, execFileImpl,
+    logger: { warn() {}, info() {} } });
+  const start = Date.parse('2026-01-02T01:00:00Z');
+  const counts = [];
+  for (const offset of offsets) {
+    // Each poll finds one new finding; only a claim poll batches it.
+    add('sample/alpha', 'src', 'high');
+    await ticker.tick(start + offset);
+    counts.push(db.prepare('SELECT count(*) n FROM finding_batches').get().n);
+  }
+  return counts;
+}
+
+test('FINDINGSCATCHUP-01 the ticker claims at most daily by default while resolution stays hourly', async t => {
+  // Poll at 0, +1h, +23h (resolution passes only), then +24h (the next claim).
+  assert.deepEqual(await claimsAt(t, {}, [0, HOUR, 23 * HOUR, DAY]), [1, 1, 1, 2]);
+});
+
+test('FINDINGSCATCHUP-01 the interval override moves the claim cadence', async t => {
+  assert.deepEqual(await claimsAt(t, { ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS: String(HOUR) }, [0, HOUR / 2, HOUR]), [1, 1, 2]);
+});
+
+// --- Closer: fix on the ticket ------------------------------------------------
+
+const logins = amaAllAuthoritativeReviewerLogins();
+const finalReview = { id: 1, node_id: 'PRR_synthetic', state: 'CHANGES_REQUESTED', commit_id: head,
+  user: { login: logins[0] }, body: `## Blocking Issues
+- **Required correction**
+  - **File:** \`src/router.mjs\`
+  - **Lines:** 2
+  - **Problem:** The route drops a valid request.
+## Non-blocking Issues
+- **Keep routing simple**
+  - **File:** \`src/router.mjs\`
+  - **Lines:** 5
+  - **Problem:** The routing table can be simplified.
+- **Describe the option**
+  - **File:** \`docs/options.md\`
+  - **Lines:** 1
+  - **Problem:** The option lacks a description.
+## Verdict
+Request changes
+` };
+const planFor = fields => ({ reviewedHead: head, ...fields });
+const finalPlans = [
+  planFor({ kind: 'blocking', findingNumber: 1, editKind: 'author-lines', path: 'src/router.mjs', startLine: 2, endLine: 2 }),
+  planFor({ kind: 'non-blocking', findingNumber: 1, editKind: 'author-lines', path: 'src/router.mjs', startLine: 5, endLine: 5 }),
+  planFor({ kind: 'non-blocking', findingNumber: 2, editKind: 'author-lines', path: 'docs/options.md', startLine: 1, endLine: 1 }),
+];
+
+test('FINDINGSCATCHUP-01 a closer commit takes the blocking and every advisory finding, deferring none', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'findingscatchup-plan-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const planFile = join(rootDir, 'plan.json');
+  for (const strictNonBlockingRemediation of [false, true]) {
+    for (const plan of finalPlans) {
+      writeFileSync(planFile, JSON.stringify(plan));
+      const result = await main(['sample/service', '7', '1', planFile], {
+        rootDir, env: { HAM_REVIEWED_SHA: head }, readReviewImpl: async () => finalReview,
+        loadPolicy: () => ({ strictNonBlockingRemediation }),
+        captureImpl: () => assert.fail('no finding of the final review may be deferred to the backlog'),
+      });
+      assert.equal(result.action, 'allow', JSON.stringify(plan));
+    }
+  }
+});
+
+test('FINDINGSCATCHUP-01 a rebase or conflict repair commit also takes the advisory findings', () => {
+  // The repair commit is a closer commit like any other: its advisory plans are allowed,
+  // and the uncited repair edit itself is unchanged.
+  for (const plan of finalPlans.slice(1)) {
+    assert.deepEqual(checkHammerEditPlan(finalReview, plan, { strictNonBlockingRemediation: false }),
+      { action: 'allow', reason: 'in-place-repair' });
+  }
+  assert.equal(checkHammerEditPlan(finalReview, planFor({ path: 'src/router.mjs', startLine: 2, endLine: 2,
+    editKind: 'in-place', requiredCiRepair: true }), { strictNonBlockingRemediation: false }).action, 'allow');
+});
+
+test('FINDINGSCATCHUP-01 only an explicitly reasoned unsafe advisory finding is deferred, as before', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'findingscatchup-defer-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const planFile = join(rootDir, 'plan.json');
+  writeFileSync(planFile, JSON.stringify(planFor({ kind: 'non-blocking', findingNumber: 2, editKind: 'defer',
+    reason: 'The option text is owned by another repository.' })));
+  const captures = [];
+  const result = await main(['sample/service', '7', '1', planFile], {
+    rootDir, env: { HAM_REVIEWED_SHA: head }, readReviewImpl: async () => finalReview,
+    loadPolicy: () => ({ strictNonBlockingRemediation: false }),
+    assertOwner: () => {}, captureImpl: capture => captures.push(capture),
+  });
+  assert.equal(result.action, 'defer');
+  assert.equal(result.backlogRecorded, true);
+  assert.equal(result.reason, 'Deferred to findings backlog: The option text is owned by another repository.');
+  assert.equal(captures.length, 1);
+  assert.equal(captures[0].deferredFinding.findingNumber, 2);
+  assert.equal(captures[0].deferredFinding.reason, result.reason);
+  assert.equal(captures[0].count, 2);
+});
+
+test('FINDINGSCATCHUP-01 the closer prompt no longer tells the closer to defer fixable advisories', () => {
+  const template = readFileSync(new URL('../templates/hammer-prompt.md', import.meta.url), 'utf8');
+  assert.match(template, /Remediate blocking and non-blocking findings/);
+  assert.doesNotMatch(template, /Otherwise record advisory deferrals/);
+  assert.doesNotMatch(template, /preserve protected author code and record advisory conflicts/);
+});
+
+// --- A clean, daemon-mergeable PR is not given a commit for advisories ---------
+
+test('FINDINGSCATCHUP-01 a clean PR with only advisory findings still defers them with no new commit', t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'findingscatchup-clean-'));
+  const db = openReviewStateDb(rootDir);
+  db.transaction(() => ensureReviewStateSchema(db))();
+  t.after(() => { db.close(); rmSync(rootDir, { recursive: true, force: true }); });
+  const body = `## Blocking Issues
+- None.
+## Non-blocking Issues
+- **Keep routing simple**
+  - **File:** \`src/router.mjs\`
+  - **Lines:** 5
+  - **Problem:** The routing table can be simplified.
+- **Describe the option**
+  - **File:** \`docs/options.md\`
+  - **Lines:** 1
+  - **Problem:** The option lacks a description.
+## Verdict
+Comment only
+`;
+  db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,revision_ref)
+    VALUES ('sample/service',7,'2026-01-01','codex','open',?)`).run(head);
+  const key = { repo: 'sample/service', prNumber: 7, attemptNumber: 1, passKind: 'first-pass' };
+  const pass = beginReviewerPass(rootDir, { ...key, reviewerClass: 'codex', headSha: head });
+  updateReviewerPassBodyCapture(rootDir, { ...key, bodyMd: body, verdict: 'comment-only' });
+  db.prepare("UPDATE reviewer_passes SET gh_comment_id='1',body_captured_at='2026-01-01' WHERE pass_id=?").run(pass.pass_id);
+  const review = { headSha: head, blockingFindingCount: 0, blockingFindingState: 'known',
+    nonBlockingFindingCount: 2, nonBlockingFindingState: 'known' };
+  // The daemon's own predicate already clears this PR for merge under non-strict policy,
+  // so no closer commit is spent on the advisories...
+  assert.equal(isDaemonMergeReviewAllowed(review, { strictNonBlockingRemediation: false }), true);
+  // ...and the merge-boundary capture the daemon runs sends every advisory finding to the backlog.
+  captureReadyFindings({ rootDir, repo: 'sample/service', prNumber: 7, headSha: head, count: 2,
+    version: createHash('sha256').update(body).digest('hex') });
+  assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog WHERE outcome IS NULL').get().n, 2);
+});

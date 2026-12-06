@@ -67,12 +67,13 @@ async function run(reviewBody, tokens, content = publicContent, rule = 1) {
   const logs = [];
   const errors = [];
   const holds = [];
+  const alerts = [];
   const scans = [];
   const options = {
     repo, prNumber: 7, headSha: 'abc123', reviewBody, publicContent: content,
     getConfigImpl: () => [repo],
     execFileImpl: stubScanner(tokens, scans, rule),
-    deliverAlertImpl: async () => {},
+    deliverAlertImpl: async (message, options) => alerts.push({ message, ...options }),
     onHold: hold => holds.push(hold),
     log: { log: value => logs.push(value), error: value => errors.push(value) },
   };
@@ -83,7 +84,7 @@ async function run(reviewBody, tokens, content = publicContent, rule = 1) {
   } catch (error) {
     held = error;
   }
-  return { published, held, logs, errors, holds, scans };
+  return { published, held, logs, errors, holds, alerts, scans };
 }
 
 test('a quote of the PR diff is reworded to a pointer and published with findings intact', async () => {
@@ -144,13 +145,26 @@ test('multi-quote recovery accepts new scanner rule identifiers and redacts malf
   }
 });
 
-test('ambiguous source locations and a different probe rule keep the original finding held', async () => {
+test('an ambiguous quote source holds the original finding without exposing a named rule', async () => {
   const body = review(`The code returns \`${TOKEN}\` where callers expect \`${SECOND}\`.`);
-  const duplicate = await run(body, [TOKEN], { ...publicContent, diff: publicContent.diff.replace(TOKEN, `${TOKEN} ${TOKEN}`) });
+  const rule = 'new-scanner-rule';
+  const content = { ...publicContent, diff: publicContent.diff.replace(TOKEN, `${TOKEN} ${TOKEN}`) };
+  const duplicate = await run(body, [TOKEN], content, rule);
   assert.equal(duplicate.held?.code, 'PUBLIC_HYGIENE_HOLD');
+  assert.equal(duplicate.held.hold.rule, 0);
+  assert.equal(Object.hasOwn(duplicate.held.hold, 'ruleKey'), false);
   assert.equal(duplicate.holds[0].reviewBody, body);
-  assert.equal(duplicate.scans.length, 2);
+  assert.deepEqual(duplicate.scans, [body, `\`${TOKEN}\`\n\`${SECOND}\``]);
+  assert.equal(duplicate.alerts.length, 1);
+  assert.deepEqual(duplicate.alerts[0].payload, duplicate.held.hold);
+  assert.ok(!JSON.stringify({
+    hold: duplicate.held.hold, holds: duplicate.holds, alerts: duplicate.alerts,
+    logs: duplicate.logs, errors: duplicate.errors,
+  }).includes(rule));
+});
 
+test('a different probe rule keeps the original finding held', async () => {
+  const body = review(`The code returns \`${TOKEN}\` where callers expect \`${SECOND}\`.`);
   const scans = [];
   const scanner = stubScanner([TOKEN], scans);
   await assert.rejects(assertPublicSafeReview({

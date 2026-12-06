@@ -147,7 +147,6 @@ import {
 import { fetchPullRequestHeadAndState } from './github-api.mjs';
 import {
   createHeadCloserCommitSuppressionResolver,
-  createImmutableCommitCache,
   getHeadCloserCommitSuppressionWithBoundedRetry,
 } from './head-closer-commit-suppression.mjs';
 import { checkHcpHealthz } from './hcp-health.mjs';
@@ -325,7 +324,7 @@ const reviewerModelFallbackAlertState = {
 // Evicted PR/head keys may warn again; retain at most 4096 recently used keys.
 const tenureRoutingWarnings = createLogChangeGate({ maxEntries: 4096 });
 // PERFARWATCH-01: closer-commit identity is immutable per SHA; read it once, not once per poll.
-const closerCommitCache = createImmutableCommitCache();
+const closerCommitCache = new Map(); // opaque store; see createImmutableCommitCache()
 
 function resolvePositiveIntegerEnv(env, name, fallback) {
   const parsed = Number(env?.[name]);

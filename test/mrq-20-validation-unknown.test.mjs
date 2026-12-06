@@ -220,7 +220,8 @@ test('hammer-validate: without declared contexts a timeout permits publication, 
   const result = runValidator(repo, { stop: ['absolute-timeout', 124], exit: 124 });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /canonical-validation-deferred/);
-  assert.equal(deferralOf(repo).ciAuthoritative, true);
+  assert.equal(deferralOf(repo).publishable, true);
+  assert.equal(deferralOf(repo).ciAuthoritative, false);
   assert.equal(runValidator(repo, { exit: 0 }, ['--check-deferred']).status, 0);
 });
 
@@ -270,7 +271,8 @@ test('hammer-validate: the mirror budget stop and an external kill are UNKNOWN, 
   const undeclared = fixture(t, { declared: false });
   const deferred = runValidator(undeclared, { exit: 137 });
   assert.equal(deferred.status, 0);
-  assert.equal(deferralOf(undeclared).ciAuthoritative, true);
+  assert.equal(deferralOf(undeclared).publishable, true);
+  assert.equal(deferralOf(undeclared).ciAuthoritative, false);
 });
 
 // ---- the hammer's exact-head merge gate (bin/hammer-merge.sh), I/O stubbed ----

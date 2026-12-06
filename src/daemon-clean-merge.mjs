@@ -672,13 +672,11 @@ async function runDaemonCleanMergeAttemptInner({
   // executor rather than a HAM audit head that may be absent or stale.
   // Advisory mode (CIGUARDADV-01) cannot change the merge decision: the shared
   // predicate turns any cost evidence, including none, into an advisory that is
-  // never recorded. The read costs several sequential GitHub calls plus a
-  // blocking engine spawn, so it stays off the merge path. The predicate reads
-  // the mode from process.env, so skip only when neither source selects blocking.
-  const ciCostBlocking = ciCostMode(process.env) === 'blocking'
-    || (env != null && ciCostMode(env) === 'blocking');
+  // never recorded. Read and enforce using the same mode throughout the attempt.
+  const costMode = ciCostMode() === 'blocking' || (env != null && ciCostMode(env) === 'blocking')
+    ? 'blocking' : 'advisory';
   const readCiCost = async (headSha) => {
-    if (!ciCostBlocking) return undefined;
+    if (costMode !== 'blocking') return undefined;
     // The immutable read owns its lifetime; the merge keeps the tick deadline.
     const evidence = await time('ci-cost', () => fetchCiCostImpl({ repo: repoPath, prNumber, headSha, rootDir,
       get: createHistoryReader({ execGhWithRetryImpl, execFileImpl, env }),
@@ -766,6 +764,7 @@ async function runDaemonCleanMergeAttemptInner({
     docsFastPath,
     ciRecoveryPending: ciMergePathPending,
     ciCost,
+    ciCostMode: costMode,
     strictNonBlockingRemediation: strictFindings,
     candidateHead: liveHead,
     requiredChecks: ciBootstrap.mode === 'no-ci-bootstrap' ? true : resolveRollupRequiredChecks(liveRollup)
@@ -938,6 +937,7 @@ async function runDaemonCleanMergeAttemptInner({
         // base/head range. A retarget still invalidates the base-scoped lease.
         docsFastPath: freshDocs?.baseBranch === docsFastPath?.baseBranch ? freshDocs : null,
         ciCost: verifyMerge ? undefined : await readCiCost(rollup?.headSha || rollup?.headRefOid || ''),
+        ciCostMode: costMode,
         strictNonBlockingRemediation: strictFindings,
         candidateHead: rollup?.headSha || rollup?.headRefOid || '',
         requiredChecks: freshBootstrap.mode === 'no-ci-bootstrap' ? true : resolveRollupRequiredChecks(rollup) ?? [],

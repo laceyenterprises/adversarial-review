@@ -35,7 +35,12 @@ test('the rule: partial coverage with no failure on a clean head defers to decla
   assert.equal(unknownDefersToCi({ ...base, localFailureObserved: true }).reason, 'local-failure-observed');
   assert.equal(unknownDefersToCi({ ...base, checks: [...PARTIAL.checks, { name: 'third', result: 'fail' }] }).reason,
     'local-failure-observed');
+  assert.equal(unknownDefersToCi({ ...base, checks: [{ name: 'interrupted check', failure: { tests: ['fixture'] } }] }).reason,
+    'local-failure-observed');
   assert.equal(unknownDefersToCi({ ...base, requiredContexts: [] }).ciAuthoritative, false);
+  assert.deepEqual(unknownDefersToCi({ ...base, forPublication: true, requiredContexts: [] }),
+    { ciAuthoritative: false, publishable: true, requiredContexts: [] });
+  assert.equal(unknownDefersToCi({ ...base, forPublication: true, requiredContexts: [], cleanCheckout: false }).publishable, false);
   assert.equal(unknownDefersToCi({ ...base, cleanCheckout: false }).reason, 'checkout-not-clean-at-head');
   for (const reason of ['canceled:SIGTERM', 'node-pin-undeclared']) {
     assert.equal(unknownDefersToCi({ ...base, reason }).ciAuthoritative, false, reason);
@@ -43,6 +48,7 @@ test('the rule: partial coverage with no failure on a clean head defers to decla
   const receipt = { validation: 'unknown', reason: 'absolute-timeout', ciAuthoritative: true, cleanup: 'finished',
     coverageComplete: false, cleanCheckout: true, localFailureObserved: false };
   assert.equal(hasCompletedUnknownValidationEvidence(receipt), true);
+  assert.equal(hasCompletedUnknownValidationEvidence({ ...receipt, requiredContexts: [] }), false);
   assert.equal(recordedUnknownDefersToCi(receipt, CONTEXTS), true);
   assert.equal(recordedUnknownDefersToCi({ ...receipt, cleanCheckout: undefined }, CONTEXTS), false);
   assert.equal(recordedUnknownDefersToCi({ ...receipt, cleanup: 'controller-owned' }, CONTEXTS), false);
@@ -146,7 +152,8 @@ test('an unavailable Node pin permits publication on a clean exact head and requ
     assert.equal(result.status, canPublish ? 0 : 75, result.stderr);
     assert.equal(result.batteries, 0);
     const recorded = deferralOf(repo);
-    assert.equal(recorded.ciAuthoritative, canPublish, 'the receipt records the publication decision');
+    assert.equal(recorded.publishable, canPublish);
+    assert.equal(recorded.ciAuthoritative, canPublish && contexts.length > 0);
     if (canPublish) {
       assert.equal(recorded.reason, 'node-pin-unavailable');
       assert.deepEqual(recorded.requiredContexts, contexts);

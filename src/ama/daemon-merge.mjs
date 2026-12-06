@@ -271,6 +271,7 @@ function normalizeGateState(live = {}) {
     terminalReviewProof: live.terminalReviewProof,
     docsFastPath: live.docsFastPath,
     ciCost: live.ciCost,
+    ciCostMode: live.ciCostMode,
     strictNonBlockingRemediation: live.strictNonBlockingRemediation,
     candidateHead: String(live.candidateHead ?? live.headSha ?? live.headRefOid ?? '').trim(),
     requiredChecks: Array.isArray(live.requiredChecks)
@@ -625,6 +626,7 @@ async function attemptDaemonCleanMergeInner({
     terminalReviewProof: gate.terminalReviewProof,
     docsFastPath: gate.docsFastPath,
     ciCost: gate.ciCost,
+    ciCostMode: gate.ciCostMode,
     ...(docsFastPath ? {} : { reviewedHead: reviewState.headSha }),
     strictNonBlockingRemediation: gate.strictNonBlockingRemediation,
     verdict,

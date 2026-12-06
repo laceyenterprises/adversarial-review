@@ -1960,13 +1960,13 @@ test('ordinary and advice-only batches hand off the prepared head without a deci
       assert.equal(publish[publish.indexOf(flag) + 1], initial[initial.indexOf(flag) + 1]);
     }
     const prompt = readFileSync(publish[publish.indexOf('--prompt') + 1], 'utf8');
-    assert.match(prompt, /hq pr open --spec-ref none/);
+    assert.match(prompt, /Reuse an existing PR\.\nOnly if no PR exists, run hq pr open --spec-ref none for the bound head\./);
     assert.ok(prompt.includes(`Finding-Batch: ${f.batch.batch_id}`));
-    assert.match(prompt, /never open a second PR/);
     assert.match(prompt, /Do not reopen a closed PR or merge anything/);
     assert.match(prompt, /Update only prNumber and headSha/);
     assert.match(prompt, /leave the batch unresolved/);
-    assert.match(prompt, /already validated and pushed this exact head\. Do not re-run local test suites; run hq pr open for the\s+bound head\. GitHub CI runs on the PR\./);
+    assert.match(prompt, /already validated and pushed this exact head\. Do not re-run local test suites or re-push\./);
+    assert.match(prompt, /GitHub CI runs on the PR\./);
     assert.equal(f.db.prepare('SELECT completed_at FROM finding_batches').get().completed_at, null);
     await f.run(); // A restart/next hourly pass sees the existing publisher.
     assert.equal(f.dispatches.length, 2);

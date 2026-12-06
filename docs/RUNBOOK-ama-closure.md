@@ -5819,8 +5819,11 @@ leave canonical local validation inconclusive. The closer reads its run-local
 check receipt after controller teardown. With a clean, committed candidate and
 no observed local failure, it publishes under the captured PR-head lease,
 waits for required checks on the resulting SHA and hands a changed head to
-independent review. The merge gate requires a nonempty set of declared exact-head
-contexts for an inconclusive result. Configure per-repository contexts under
+independent review. The receipt records publication eligibility separately
+from CI authority. The publication writer rechecks the deferrable reason,
+checkout and cleanup evidence, and local check results. The merge gate requires
+a nonempty set of declared exact-head contexts for an inconclusive result.
+Configure per-repository contexts under
 `roles.adversarial.merge_authority.required_check_contexts_by_repository`.
 
 A known local failure ends the attempt with `validation-failed`. The live-head
@@ -5829,9 +5832,9 @@ The replacement starts at the live PR head after the existing retry pacing,
 subject to the existing round budget. An unreadable or mismatched validation
 receipt blocks publication until a subsequent ordinary attempt.
 
-On first startup after deployment, the watcher releases legacy holds and logs
+On first startup after deployment, the watcher releases unresolved legacy holds and logs
 `ama_closer.legacy_validation_hold_released` with `action=discard-remediation`.
-The old audit records retain their dispositions for historical inspection.
+Previously continued or resolved holds retain their original audit records.
 
 #### Restore an unreadable retry record
 
@@ -7874,11 +7877,10 @@ a human listed in `roles.adversarial.operator_logins`. An empty list authorizes 
 `operator-approved` nor terminal HAM remediation can waive this check. A failed
 or pending cost check still blocks after authorization until CI reruns green.
 Missing, stale or unreadable cost evidence also refuses merge in blocking mode.
-The daemon's clean-merge path reads live cost evidence when either its process
-environment or the supplied command environment selects blocking mode
-(DAEMONCICOST-01). It reads before taking the lease and again under it because
-labels and check runs can change on a fixed head. The shared predicate takes
-its mode from the process environment. The closer's same-head Hammer merge
+The daemon's clean-merge path reads and enforces live cost evidence when either
+its process environment or the supplied command environment selects blocking
+mode (DAEMONCICOST-01). It reads before taking the lease and again under it
+because labels and check runs can change on a fixed head. The closer's same-head Hammer merge
 path reads live cost evidence for the shared merge predicate in both modes.
 The merge-agent procedure also runs `bin/ci-cost-check.mjs` in both modes before
 its exact-head merge command. That CLI emits JSON containing both the gate result

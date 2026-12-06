@@ -2630,7 +2630,7 @@ async function costModeAttempt({ mode, envOverlay, evidence }) {
       env: { ...helpers.env, ...envOverlay },
       fetchCiCostImpl: async ({ headSha }) => {
         reads.push(headSha);
-        return { headSha, ...evidence };
+        return { headSha, ...(Array.isArray(evidence) ? evidence[reads.length - 1] : evidence) };
       },
       fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: 'cost-head', labels: [],
         checks: [{ name: 'tests', conclusion: 'SUCCESS' }], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }),
@@ -2654,6 +2654,18 @@ test('DAEMONCICOST-01: any non-blocking mode value is advisory and skips the rea
   const { result, reads } = await costModeAttempt({ mode: 'advisory', evidence: { ok: true } });
   assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
   assert.deepEqual(reads, []);
+});
+
+test('supplied blocking CI-cost mode is enforced before and under the daemon lease', async () => {
+  const authorized = { ok: true, flagged: true, authorized: true };
+  const unauthorized = { ok: false, flagged: true };
+  for (const evidence of [[unauthorized], [authorized, unauthorized]]) {
+    const { result, reads, merges } = await costModeAttempt({ mode: 'advisory',
+      envOverlay: { AMA_CI_COST_MODE: 'blocking' }, evidence });
+    assert.match(JSON.stringify(result), /ci-cost-unauthorized/);
+    assert.equal(merges, 0);
+    assert.deepEqual(reads, evidence.map(() => 'cost-head'));
+  }
 });
 
 for (const [name, evidence, reason] of [

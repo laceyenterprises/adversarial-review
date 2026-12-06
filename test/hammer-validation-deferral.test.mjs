@@ -269,8 +269,10 @@ test('source publication refuses unreadable evidence or a late local failure at 
   const candidate = 'a'.repeat(40);
   const live = 'b'.repeat(40);
   const evidence = join(root, 'checks.json');
-  writeFileSync(join(root, `validation-deferred-${candidate}.json`), JSON.stringify({ schemaVersion: 1,
-    head: candidate, localFailureObserved: false, ciAuthoritative: true, localValidationReceipt: evidence }));
+  const receiptPath = join(root, `validation-deferred-${candidate}.json`);
+  const receipt = { schemaVersion: 1, head: candidate, validation: 'unknown', reason: 'absolute-timeout',
+    localFailureObserved: false, cleanCheckout: true, cleanup: 'finished',
+    publishable: true, ciAuthoritative: false, requiredContexts: [], localValidationReceipt: evidence };
   const moduleUrl = new URL('../src/ama/hammer-source-publication.mjs', import.meta.url);
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
@@ -278,8 +280,28 @@ test('source publication refuses unreadable evidence or a late local failure at 
     import { assertHammerSourceValidation } from ${JSON.stringify(moduleUrl.href)};
     const validate = () => assertHammerSourceValidation('${candidate}', '${live}');
     const evidence = ${JSON.stringify(evidence)};
+    const receipt = ${JSON.stringify(receipt)};
+    const record = (overrides = {}) => writeFileSync(${JSON.stringify(receiptPath)}, JSON.stringify({ ...receipt, ...overrides }));
+    record();
     writeFileSync(evidence, '{\\n');
     assert.throws(validate, { phaseOutcome: 'source-publication-refused', message: 'local validation evidence is unreadable' });
+    writeFileSync(evidence, JSON.stringify({ head: '${candidate}', checks: {} }));
+    assert.throws(validate, { phaseOutcome: 'source-publication-refused', message: 'local validation evidence is unreadable' });
+    const failure = { tests: ['fixture diagnostic'] };
+    writeFileSync(evidence, JSON.stringify({ head: '${candidate}', checks: [
+      { name: 'passing TAP TODO', result: 'pass', failure },
+      { name: 'skipped check', result: 'skipped', failure },
+      { name: 'socket harness failure', result: 'fail', socketPathFault: true, failure },
+    ] }));
+    assert.doesNotThrow(validate);
+    for (const overrides of [{ cleanCheckout: false }, { cleanup: 'controller-owned' }, { publishable: false },
+      { reason: 'canceled:SIGTERM' }, { validation: 'failed' }]) {
+      record(overrides);
+      assert.throws(validate, { phaseOutcome: 'source-publication-refused', message: 'local validation evidence does not permit publication' });
+    }
+    record({ publishable: undefined, ciAuthoritative: true, requiredContexts: ['tests'] });
+    assert.doesNotThrow(validate);
+    record();
     writeFileSync(evidence, JSON.stringify({ head: '${candidate}', checks: [{ name: 'late failure', result: 'fail' }] }));
     assert.throws(validate, { phaseOutcome: 'validation-failed' });
   `], { cwd: root, env: { ...process.env, HAM_RUN_DIR: root, HAM_HQ_ROOT: root,

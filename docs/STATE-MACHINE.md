@@ -2341,16 +2341,20 @@ A validator timeout records `validation-stopped` in the controller. After
 teardown the same launch can start one fresh controller round and reuse the
 exact candidate's run-local evidence. An inconclusive battery with no local
 failure permits publication of the clean, committed candidate under the
-captured PR-head lease. The closer waits for required CI on the published SHA
-and hands a new head to independent review. Merge requires all declared
-contexts green, including on queue-v2 lanes that otherwise accept no-CI proof.
+captured PR-head lease. At the write boundary the closer rechecks why the
+battery was inconclusive, checkout and cleanup evidence, and check results.
+The closer waits for required CI on the published SHA and hands a new head to
+independent review. CI authority requires a nonempty set of declared contexts.
+All must be green to merge, including on queue-v2 lanes that otherwise accept
+no-CI proof.
 
 A local failure stops publication. The closer records `validation-failed` on
 the live PR head with bounded test names and output. The next ordinary closer
 starts at the live head and receives that audit context, subject to the same
 round budget and retry pacing. A reproduced base failure retains the existing
-`waiting-on-main` behavior. At startup the watcher releases each legacy hold
-as `discard-remediation` and records its disposition once.
+`waiting-on-main` behavior. At startup the watcher releases each unresolved
+legacy hold as `discard-remediation` and preserves previously continued and
+resolved records.
 
 The PR remediation budget counts closer launches that published a distinct
 head or recorded a substantive merge, refusal, or operator outcome. An

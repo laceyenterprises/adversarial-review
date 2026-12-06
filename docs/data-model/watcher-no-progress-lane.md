@@ -144,7 +144,9 @@ Optional `stalledEvent` field:
   `domains` and `prompts` roots. Unreadable source/manifests or symlink cycles
   log a startup warning and skip generation reset. Directory-list faults log
   and skip the reset; individual write faults log and leave that ledger's old
-  backoff while other ledgers continue. The watcher still starts.
+  backoff while other ledgers continue. The watcher still starts. Writes that
+  carry the old scheduling state keep its generation so a restart can retry
+  the reset.
   No new config keys or backoff constants are introduced.
 - A successful generation reset deliberately clears fingerprints. Formerly slow,
   unchanged self-resolving PRs therefore receive a new baseline walk plus up to

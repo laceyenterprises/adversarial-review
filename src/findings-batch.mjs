@@ -524,8 +524,8 @@ Do not reopen a closed PR or merge anything. Preserve every finding/advisory out
 Update only prNumber and headSha to the published PR number and head in ${batch.repo}. Write the complete JSON to a
 temporary file in the same directory, chmod it to 0664, and rename it over the outcomes file before ending.
 Do not commit the artifact. If publication fails, leave the batch unresolved.
-The prepare launch already validated and pushed this exact head. Do not re-run local test suites; run hq pr open for the
-bound head. GitHub CI runs on the PR.
+The prepare launch already validated and pushed this exact head. Do not re-run local test suites or re-push.
+Reuse the existing PR if found. Otherwise run hq pr open for the bound head. GitHub CI runs on the PR.
 `;
 }
 

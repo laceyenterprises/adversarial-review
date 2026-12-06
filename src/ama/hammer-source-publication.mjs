@@ -1,4 +1,4 @@
-import { readDeferredValidationChecks, readUnknownValidationReceipt, validationCheckFailed } from './local-validation-unknown.mjs';
+import { readDeferredValidationChecks, readUnknownValidationReceipt, unknownDefersToCi, validationCheckFailed } from './local-validation-unknown.mjs';
 import { reportHammerEarlyFailure } from './hammer-terminal-audit.mjs';
 import { validationFailureEvidence } from './validation-failure.mjs';
 import { conflictPublishBinding } from './hammer-conflict-binding.mjs';
@@ -98,6 +98,14 @@ export function assertHammerSourceValidation(localHead, previousHead) {
     throw refusal('local validation failed', 'validation-failed');
   }
   if (validation.unreadable || !evidence) throw refusal('local validation evidence is unreadable');
+  const legacy = validation.cleanCheckout === undefined;
+  const cleanupComplete = validation.cleanup === 'finished' || (!legacy && validation.cleanup === 'unconfirmed');
+  const decision = unknownDefersToCi({ ...validation, checks: evidence.checks, forPublication: true,
+    cleanCheckout: legacy ? validation.coverageComplete : validation.cleanCheckout });
+  if (validation.validation !== 'unknown' || validation.localFailureObserved !== false
+    || !cleanupComplete || !decision.publishable) {
+    throw refusal('local validation evidence does not permit publication');
+  }
 }
 
 export async function inspectHammerSource({ branch, previousHead, baseRef, localHead }) {

@@ -63,6 +63,9 @@ publication barriers, review claims and terminal recovery.
 The daemon merge fixtures verify that process-wide CI-cost blocking mode reads
 live evidence before and under the lease, including when the supplied environment
 sets advisory mode, an empty value, or an explicitly undefined value.
+Process-wide advisory mode skips those reads even when the command environment
+requests blocking. The publication dispatch fixture checks that the worker
+reuses an existing batch PR and skips local tests and pushes for a prepared head.
 
 Offline advisory CI recovery fixtures exercise a native fixture repair directly
 on the reviewed head with failed CI and after its ordered replay onto the live
@@ -80,8 +83,9 @@ repository merge authority is disabled. A proven worker push completes the job
 with the existing exact-head suppression receipt and projects operator custody.
 Closeout uses either boolean from a complete snapshot's repository policy.
 When that observation is unavailable, a successful repository-policy lookup
-can supply the disabled flag to the shared decision even if the snapshot
-contains an unknown or errored policy observation.
+can supply the disabled flag to the shared decision with a lookup source
+reference and the prior observation's state and source. The domain lookup
+accepts a casing difference between the recorded repository and the job.
 Ordinary budget stops keep the same status and stop code and earn no
 single-review credit. The offline round-cap and closeout fixtures cover these
 paths, including conflicting or unreadable snapshot policy, using the existing
@@ -89,8 +93,10 @@ graph and smoke commands.
 
 Watcher startup leaves neutral no-progress ledgers in place. Subsequent
 scheduling writes carry the loaded generation so rollback clears any newly
-recorded debt. Offline lane and retry-exhaustion fixtures exercise this rollback
-under the existing smoke contract.
+recorded debt. If startup cannot write a lane reset, the next same-head write
+clears the prior generation's debt before stamping the current generation.
+Offline lane and retry-exhaustion fixtures exercise rollback and a transient
+startup write failure under the existing smoke contract.
 
 ### Native remediation publication custody
 
@@ -809,7 +815,10 @@ and prevents another local battery on that head in the same run. After confirmed
 cleanup, the close command can publish a completed conflict repair with an
 UNKNOWN verdict and let the exact published head's required CI decide. If
 required CI authority is unavailable, the watcher retries the published head
-under a fresh lease. A validation stop that requires supervisor cleanup leaves
+under a fresh lease. The receipt tracks publication eligibility separately from
+CI authority. The publication fixture rejects deferrals with an ineligible
+reason, dirty checkout, unfinished cleanup, or malformed check evidence.
+A validation stop that requires supervisor cleanup leaves
 one fresh close round to publish after drain. Verify-head reuses a successful
 local validation or confirmed CI deferral for the same published head. A
 genuine local failure blocks publication. If the conflict repair's publication

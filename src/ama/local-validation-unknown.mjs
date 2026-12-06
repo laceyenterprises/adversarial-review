@@ -46,7 +46,7 @@ export function declaredRequiredContexts(cfg, repository) {
  * Decide whether an UNKNOWN local result may hand its verdict to exact-head CI.
  * A failure already observed in the same battery keeps it blocking.
  *
- * @returns {{ciAuthoritative: boolean, requiredContexts: string[], reason?: string}}
+ * @returns {{ciAuthoritative: boolean, publishable?: boolean, requiredContexts: string[], reason?: string}}
  */
 export function unknownValidationDeferral({ reason, requiredContexts, localFailureObserved = false, forPublication = false }) {
   const contexts = declared(requiredContexts);
@@ -55,7 +55,8 @@ export function unknownValidationDeferral({ reason, requiredContexts, localFailu
     return { ciAuthoritative: false, requiredContexts: contexts, reason: 'unknown-reason-not-deferrable' };
   }
   if (!forPublication && !contexts.length) return { ciAuthoritative: false, requiredContexts: contexts, reason: UNKNOWN_CONTEXTS_UNDECLARED };
-  return { ciAuthoritative: true, requiredContexts: contexts };
+  return { ciAuthoritative: contexts.length > 0, requiredContexts: contexts,
+    ...(forPublication ? { publishable: true } : {}) };
 }
 
 /**
@@ -66,14 +67,15 @@ export function unknownValidationDeferral({ reason, requiredContexts, localFailu
  * row), a checkout that was clean at the exact validated head (the remediation
  * is committed, so it can be published) and declared required contexts.
  *
- * @returns {{ciAuthoritative: boolean, requiredContexts: string[], reason?: string}}
+ * @returns {{ciAuthoritative: boolean, publishable?: boolean, requiredContexts: string[], reason?: string}}
  */
-export const validationCheckFailed = check => Boolean(check?.failure || (check?.result === 'fail' && !check.socketPathFault));
+export const validationCheckFailed = check => Boolean(check && !check.socketPathFault
+  && !['pass', 'skipped'].includes(check.result) && (check.failure || check.result === 'fail'));
 
 export function unknownDefersToCi({ reason, requiredContexts, localFailureObserved = false, checks = [], cleanCheckout, forPublication = false }) {
   const failed = localFailureObserved === true || (Array.isArray(checks) && checks.some(validationCheckFailed));
   const decision = unknownValidationDeferral({ reason, requiredContexts, localFailureObserved: failed, forPublication });
-  if (decision.ciAuthoritative && cleanCheckout !== true) {
+  if ((decision.ciAuthoritative || decision.publishable) && cleanCheckout !== true) {
     return { ciAuthoritative: false, requiredContexts: decision.requiredContexts, reason: 'checkout-not-clean-at-head' };
   }
   return decision;

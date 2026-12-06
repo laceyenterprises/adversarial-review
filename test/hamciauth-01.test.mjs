@@ -147,7 +147,8 @@ test('an unavailable Node pin skips the battery and defers only a clean exact ca
     const recorded = deferralOf(repo);
     if (eligible) {
       assert.equal(recorded.reason, 'node-pin-unavailable');
-      assert.equal(recorded.ciAuthoritative, true);
+      assert.equal(recorded.publishable, true);
+      assert.equal(recorded.ciAuthoritative, options.declared !== false);
       assert.equal(recorded.coverageComplete, false);
       assert.equal(recorded.cleanup, 'finished');
       const evidence = JSON.parse(readFileSync(recorded.localValidationReceipt, 'utf8'));

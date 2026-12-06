@@ -2632,8 +2632,9 @@ test('DAEMONCICOST-01: advisory mode merges without reading CI cost', async () =
   assert.deepEqual(reads, [], 'advisory evidence cannot change the decision, so it is not fetched');
 });
 
-test('DAEMONCICOST-01: any non-blocking mode value is advisory and skips the read', async () => {
-  const { result, reads } = await costModeAttempt({ mode: 'advisory', evidence: { ok: true } });
+test('DAEMONCICOST-01: the command environment cannot turn advisory process mode into blocking', async () => {
+  const { result, reads } = await costModeAttempt({ mode: 'advisory',
+    envOverlay: { AMA_CI_COST_MODE: 'blocking' }, evidence: { ok: false, flagged: true } });
   assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
   assert.deepEqual(reads, []);
 });

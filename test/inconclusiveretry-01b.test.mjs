@@ -639,3 +639,23 @@ test('a validation failure charges the round and reaches the next ordinary close
   assert.match(prompts[1], new RegExp(HEAD));
   assert.equal(readHammerRetryCapLedger(root, identity).lifetimeAttemptCount, 2);
 });
+
+test('terminal audit only adds validation evidence to validation failures', t => {
+  const root = scratch(t);
+  const env = { HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
+    HAM_TARGET_REMEDIATION_SHA: HEAD, HQ_LAUNCH_REQUEST_ID: 'lrq_validation_evidence' };
+  const validationFailure = { testNames: ['fixture failure'] };
+  const attempts = () => readAmaAuditEntry(env.HAM_HQ_ROOT, REPO, PR, HEAD).attempts;
+  recordHammerEarlyFailure('head-changed', { env });
+  recordHammerEarlyFailure('head-changed', { env, validationFailure });
+  assert.equal(attempts().length, 1);
+  assert.equal(attempts()[0].validationFailure, undefined);
+
+  const validationEnv = { ...env, HQ_LAUNCH_REQUEST_ID: 'lrq_validation_failure' };
+  recordHammerEarlyFailure('validation-failed', { env: validationEnv });
+  recordHammerEarlyFailure('validation-failed', { env: validationEnv, validationFailure });
+  assert.equal(attempts().length, 3);
+  assert.deepEqual(attempts().at(-1).validationFailure, validationFailure);
+  recordHammerEarlyFailure('validation-failed', { env: validationEnv, validationFailure });
+  assert.equal(attempts().length, 3);
+});

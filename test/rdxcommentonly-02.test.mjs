@@ -49,7 +49,7 @@ const policy = () => ({ strictNonBlockingRemediation: false, disabledRepositorie
 // Comment-only review is settled clean and never reaches the claim guard).
 const strictPolicy = () => ({ strictNonBlockingRemediation: true, disabledRepositories: [DISABLED_REPO] });
 
-function setup(t, repo, extra = {}, loadPolicyImpl = policy, recordedDomain = 'code-pr') {
+function setup(t, repo, extra = {}, loadPolicyImpl = policy, recordedDomain = 'code-pr', recordedRepo = repo) {
   const rootDir = mkdtempSync(join(tmpdir(), 'rdxcommentonly02-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   mkdirSync(join(rootDir, 'domains'));
@@ -58,7 +58,7 @@ function setup(t, repo, extra = {}, loadPolicyImpl = policy, recordedDomain = 'c
   try {
     ensureReviewStateSchema(db);
     db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,revision_ref,domain_id)
-      VALUES (?,?,?,'codex','open',?,?)`).run(repo, 9, AT, HEAD, recordedDomain);
+      VALUES (?,?,?,'codex','open',?,?)`).run(recordedRepo, 9, AT, HEAD, recordedDomain);
   } finally {
     db.close();
   }
@@ -194,6 +194,9 @@ for (const state of ['unknown', 'error']) {
     assert.equal(closeoutRereview(shared).requested, false);
     assert.equal(shared.snapshot.observations.policy.state, 'complete');
     assert.deepEqual(shared.snapshot.observations.policy.value, { mergeDisabledForRepository: true });
+    assert.deepEqual(shared.snapshot.observations.policy.provenance, {
+      sourceRef: 'repository-merge-disabled-lookup', replacedState: state, replacedSourceRef: 'fixture-policy',
+    });
   });
 }
 
@@ -214,13 +217,13 @@ test('single-review closeout honors explicit snapshot policy without loading rep
   assert.deepEqual(shared.snapshot.observations.policy, snapshot.observations.policy);
 });
 
-test('repository name case does not change the result', t => {
-  const { rootDir, job } = setup(t, DISABLED_REPO.toUpperCase());
+test('repository name case can differ between the job and the recorded domain', t => {
+  const { rootDir, job } = setup(t, DISABLED_REPO.toUpperCase(), {}, policy, 'code-pr', DISABLED_REPO);
   assert.equal(job.remediationPlan.currentRound, 0);
   assert.equal(claim(rootDir).job.remediationPlan.currentRound, 1);
 
   const mergeRepo = 'Example-Org/MERGE-repo';
-  const { rootDir: mergeRootDir, job: mergeJob } = setup(t, mergeRepo);
+  const { rootDir: mergeRootDir, job: mergeJob } = setup(t, mergeRepo, {}, policy, 'code-pr', MERGE_REPO);
   const loadPolicyImpl = t.mock.fn(policy);
   assert.equal(isMergeDisabledForJobRepository({
     rootDir: mergeRootDir, repo: mergeRepo, prNumber: mergeJob.prNumber, domainId: 'code-pr', loadPolicyImpl,

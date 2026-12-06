@@ -471,6 +471,30 @@ function isNeutralLane(ledger) {
     && ledger.progressClass === PROGRESS_CLASS_SELF_RESOLVING;
 }
 
+// Also used by live writes so a failed startup write cannot relabel old debt.
+function resetLaneForGeneration(ledger, watcherGeneration, now) {
+  if (!ledger || !watcherGeneration || isNeutralLane(ledger)) return ledger;
+  if (ledger.watcherGeneration?.buildIdentity === watcherGeneration.buildIdentity
+    && ledger.watcherGeneration?.configGeneration === watcherGeneration.configGeneration) return ledger;
+  const resetAt = now || new Date().toISOString();
+  const history = Array.isArray(ledger.generationHistory) ? ledger.generationHistory : [];
+  const previous = { watcherGeneration: ledger.watcherGeneration ?? null, lane: ledger.lane,
+    noProgressTicks: normalizeCount(ledger.noProgressTicks), skippedTicks: normalizeCount(ledger.skippedTicks),
+    decisionResets: normalizeCount(ledger.decisionResets), firstNoProgressAt: ledger.firstNoProgressAt ?? null,
+    resetAt };
+  // A deploy is not a new operator blocker. Preserve the head/row debounce.
+  const retained = { ...ledger };
+  delete retained.stalledEvent;
+  delete retained.operatorReason;
+  delete retained.nextAction;
+  return { ...retained, watcherGeneration,
+    generationHistory: [...history, previous].slice(-MAX_PROMOTION_HISTORY_ENTRIES),
+    generationResets: normalizeCount(ledger.generationResets) + 1,
+    lane: LANE_ACTIVE, noProgressTicks: 0, skippedTicks: 0, decisionResets: 0,
+    fingerprint: null, decisionFingerprint: null, firstNoProgressAt: null,
+    progressClass: PROGRESS_CLASS_SELF_RESOLVING, hammerRouteActive: false, updatedAt: resetAt };
+}
+
 export function resetNoProgressLanesForGeneration(rootDir, watcherGeneration, {
   now = new Date().toISOString(), logger = console,
   readdirSyncImpl = readdirSync, writeLedgerImpl = writeLedger,
@@ -494,26 +518,10 @@ export function resetNoProgressLanesForGeneration(rootDir, watcherGeneration, {
     if (!ledger?.repo || !Number.isInteger(ledger.prNumber) || !ledger.headSha) continue;
     const identity = { repo: ledger.repo, prNumber: ledger.prNumber };
     if (filePath !== noProgressLaneFilePath(rootDir, identity)) continue;
-    if (ledger.watcherGeneration?.buildIdentity === watcherGeneration.buildIdentity
-      && ledger.watcherGeneration?.configGeneration === watcherGeneration.configGeneration) continue;
-    if (isNeutralLane(ledger)) continue;
-    const history = Array.isArray(ledger.generationHistory) ? ledger.generationHistory : [];
-    const previous = { watcherGeneration: ledger.watcherGeneration ?? null, lane: ledger.lane,
-      noProgressTicks: normalizeCount(ledger.noProgressTicks), skippedTicks: normalizeCount(ledger.skippedTicks),
-      decisionResets: normalizeCount(ledger.decisionResets), firstNoProgressAt: ledger.firstNoProgressAt ?? null,
-      resetAt: now };
-    // A deploy is not a new operator blocker. Preserve the head/row debounce.
-    const retained = { ...ledger };
-    delete retained.stalledEvent;
-    delete retained.operatorReason;
-    delete retained.nextAction;
+    const refreshed = resetLaneForGeneration(ledger, watcherGeneration, now);
+    if (refreshed === ledger) continue;
     try {
-      writeLedgerImpl(rootDir, identity, { ...retained, watcherGeneration,
-        generationHistory: [...history, previous].slice(-MAX_PROMOTION_HISTORY_ENTRIES),
-        generationResets: normalizeCount(ledger.generationResets) + 1,
-        lane: LANE_ACTIVE, noProgressTicks: 0, skippedTicks: 0, decisionResets: 0,
-        fingerprint: null, decisionFingerprint: null, firstNoProgressAt: null,
-        progressClass: PROGRESS_CLASS_SELF_RESOLVING, hammerRouteActive: false, updatedAt: now });
+      writeLedgerImpl(rootDir, identity, refreshed);
       reset += 1;
     } catch (error) {
       logger?.warn?.(`[watcher] no-progress lane: generation reset could not write ${filePath}: ${error.message}`);
@@ -527,8 +535,9 @@ export function resetNoProgressLanesForGeneration(rootDir, watcherGeneration, {
 export function recordNoProgressLaneDecisionObservation(rootDir, identity, {
   headSha, decisionFingerprint, watcherGeneration = null, now = null, logger = console,
 } = {}) {
-  const existing = readNoProgressLane(rootDir, identity, { logger });
-  if (!existing || !normalizeHead(headSha) || existing.headSha !== headSha) return null;
+  const ledger = readNoProgressLane(rootDir, identity, { logger });
+  if (!ledger || !normalizeHead(headSha) || ledger.headSha !== headSha) return null;
+  const existing = resetLaneForGeneration(ledger, watcherGeneration, now);
   if (typeof decisionFingerprint !== 'string' || decisionFingerprint === existing.decisionFingerprint) return existing;
   const resets = normalizeCount(existing.decisionResets);
   if (resets < DEFAULT_NO_PROGRESS_DECISION_RESET_CAP) {
@@ -877,6 +886,11 @@ export function recordNoProgressLaneSkip(rootDir, identity, {
     // fabricate a series against the new head.
     return { skippedTicks: 0, headSha: head };
   }
+  const refreshed = resetLaneForGeneration(existing, watcherGeneration, now);
+  if (refreshed !== existing) {
+    writeLedger(rootDir, identity, refreshed);
+    return { skippedTicks: 0, headSha: head };
+  }
   const skippedTicks = normalizeCount(existing.skippedTicks) + 1;
   writeLedger(rootDir, identity, {
     ...existing,
@@ -936,8 +950,9 @@ export function recordNoProgressLaneRun(rootDir, identity, {
     }
     if (selected.queue?.deferredBy === 'drain') escalate = false;
   }
-  const existing = readNoProgressLane(rootDir, identity, { logger });
-  const sameHead = normalizeHead(existing?.headSha) === head;
+  const ledger = readNoProgressLane(rootDir, identity, { logger });
+  const sameHead = normalizeHead(ledger?.headSha) === head;
+  const existing = sameHead ? resetLaneForGeneration(ledger, watcherGeneration, now) : ledger;
   if (sameHead && !operatorHold && selected?.queue?.deferredBy === 'drain'
     && (selected.actor !== 'remediator' || hammerRouteActive)) {
     // Drain is a scheduling observation, never progress or a charged attempt.

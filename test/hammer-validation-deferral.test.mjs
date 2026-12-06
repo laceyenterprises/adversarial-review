@@ -281,3 +281,41 @@ test('source publication rechecks for a late local failure at the writer boundar
     HAM_REPO: 'fixture/repo', HAM_PR_NUMBER: '42', HQ_LAUNCH_REQUEST_ID: 'lrq_fixture' }, encoding: 'utf8', timeout: 10_000 });
   assert.equal(result.status, 0, result.stderr);
 });
+
+test('source publication requires eligible UNKNOWN evidence and respects completed check results', t => {
+  const root = mkdtempSync(join(tmpdir(), 'ham-publication-evidence-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const candidate = 'a'.repeat(40);
+  const live = 'b'.repeat(40);
+  const moduleUrl = new URL('../src/ama/hammer-source-publication.mjs', import.meta.url);
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { writeFileSync } from 'node:fs';
+    import { assertHammerSourceValidation } from ${JSON.stringify(moduleUrl.href)};
+    const head = '${candidate}';
+    const failure = { tests: ['transient output'] };
+    const checks = [
+      { result: 'pass', failure },
+      { result: 'skipped', failure },
+      { result: 'fail', socketPathFault: true, failure },
+      { result: 'inconclusive' },
+    ];
+    writeFileSync('checks.json', JSON.stringify({ head, checks }));
+    const receipt = { schemaVersion: 1, head, localValidationReceipt: 'checks.json', validation: 'unknown',
+      reason: 'absolute-timeout', cleanup: 'finished', cleanCheckout: true, localFailureObserved: false,
+      ciAuthoritative: false, requiredContexts: [], publishable: true };
+    const check = () => assertHammerSourceValidation(head, '${live}');
+    const write = patch => writeFileSync('validation-deferred-' + head + '.json', JSON.stringify({ ...receipt, ...patch }));
+    write({});
+    assert.doesNotThrow(check);
+    for (const patch of [{ cleanCheckout: false }, { cleanup: 'controller-owned' }, { reason: 'unrecognized-stop' }]) {
+      write(patch);
+      assert.throws(check, { phaseOutcome: 'source-publication-refused',
+        message: 'local validation evidence does not permit publication' });
+    }
+    write({});
+    writeFileSync('checks.json', JSON.stringify({ head, checks: {} }));
+    assert.throws(check, { phaseOutcome: 'source-publication-refused', message: 'local validation evidence is unreadable' });
+  `], { cwd: root, env: { ...process.env, HAM_RUN_DIR: root }, encoding: 'utf8', timeout: 10_000 });
+  assert.equal(result.status, 0, result.stderr);
+});

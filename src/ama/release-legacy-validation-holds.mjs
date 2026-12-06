@@ -30,7 +30,7 @@ export function releaseLegacyValidationHolds(hqRoot, { logger = console, now = (
         let hold;
         try { hold = JSON.parse(readFileSync(path, 'utf8')); }
         catch (error) { if (!(error instanceof SyntaxError)) throw error; }
-        if (hold?.resolution) continue;
+        if (hold?.resolution || (hold?.schemaVersion === 1 && hold.continuedAt)) continue;
         if (hold?.schemaVersion === 1) {
           writeFileAtomic(path, JSON.stringify({ ...hold, continuedAt: resolution.at, resolution }), { mode: 0o600 });
         } else {

@@ -1133,12 +1133,13 @@ child.wait()
       assert.equal(existsSync(handoffPath), false, 'operator cancellation retains its own outcome');
     } else {
       const bytes = readFileSync(handoffPath, 'utf8');
-      const { coverageComplete, cleanCheckout, cleanup, failure, ...handoff } = JSON.parse(bytes);
+      const { coverageComplete, cleanCheckout, cleanup, failure, publishable, ...handoff } = JSON.parse(bytes);
       assert.deepEqual(handoff, { schemaVersion: 1, head: checkoutHead, outcome: 'deferred',
         validation: 'unknown', reason: mode === 'inner' ? 'child-check-timeout' : 'absolute-timeout',
         status: 124, ciAuthoritative: false, requiredContexts: [], localFailureObserved: true,
         localValidationReceipt: validationPath, cleanupOwner: 'controller',
         controllerRecord: `controller-${f.receipt().token}.json` });
+      assert.notEqual(publishable, true, 'a failed check prevents publication');
       assert.equal(failure.liveHead, checkoutHead);
       // The supervisor registration below records teardown if the validator was interrupted.
       if (coverageComplete !== undefined || cleanup !== undefined) {

@@ -3703,6 +3703,39 @@ test('a skipped neutral lane records the current generation with new scheduling 
   } finally { rmSync(rootDir, { recursive: true, force: true }); }
 });
 
+test('live lane writes retry a failed generation reset before they carry forward scheduling state', t => {
+  const options = { headSha: HEAD_A, watcherGeneration: { ...LANE_GENERATION, buildIdentity: 'replacement' },
+    logger: silentLogger };
+  const writers = [
+    (root) => recordNoProgressLaneSkip(root, RESET_IDENTITY, options),
+    (root) => noProgressLane.recordNoProgressLaneDecisionObservation(root, RESET_IDENTITY, {
+      ...options, decisionFingerprint: 'observed',
+    }),
+    (root) => recordNoProgressLaneRun(root, RESET_IDENTITY, { ...options, fingerprint: 'same-review-row',
+      nextAction: { head: HEAD_A, action: 'hammer', actor: 'hammer', queue: { deferredBy: 'drain' } },
+    }),
+    (root) => recordNoProgressLaneRun(root, RESET_IDENTITY, { ...options, fingerprint: 'same-review-row' }),
+  ];
+  for (const write of writers) {
+    const rootDir = tempRoot();
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const before = seedResetSlowLane(rootDir);
+    assert.equal(noProgressLane.resetNoProgressLanesForGeneration(rootDir, options.watcherGeneration, {
+      logger: silentLogger, writeLedgerImpl: () => { throw new Error('transient write fault'); },
+    }), 0);
+    assert.deepEqual(readNoProgressLane(rootDir, RESET_IDENTITY).watcherGeneration, LANE_GENERATION);
+
+    write(rootDir);
+    const after = readNoProgressLane(rootDir, RESET_IDENTITY);
+    assert.deepEqual(after.watcherGeneration, options.watcherGeneration);
+    assert.equal(after.lane, LANE_ACTIVE);
+    assert.equal(after.noProgressTicks, 0);
+    assert.equal(after.skippedTicks, 0);
+    assert.equal(after.generationHistory.at(-1).noProgressTicks, before.noProgressTicks);
+    assert.equal(noProgressLane.resetNoProgressLanesForGeneration(rootDir, options.watcherGeneration), 0);
+  }
+});
+
 test('WATCHERLANESWEEP-01: operator-blocked, slow, hammer-routed and legacy lanes are not neutral', () => {
   const rootDir = tempRoot();
   try {

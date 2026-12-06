@@ -353,6 +353,12 @@ canonical head with declared required contexts. Its skipped battery claims no
 pass, retains inconclusive evidence, and controller runs require confirmed round
 drain before continuation. Merge still requires green exact-head contexts.
 Other runtime gaps retain retryable infrastructure `node-pin-unavailable`.
+HAMNODEABI-01: a range pin (`engines.node` or a non-exact `.nvmrc`) also requires
+the chosen runtime to load the native addons (`.node` files) in the target's
+`node_modules`; the first in-range candidate that does wins. A tree with no addons
+keeps the first in-range candidate, exact pins are unchanged, and when no
+candidate can load the addons the result is `node-pin-unavailable` with an ABI
+detail, never a local test failure.
 Dedicated validator exits 80/81 retain pin classification if receipt writing
 fails; the controller normalizes them to close status 78 and audits the reason.
 Battery exits with those numbers remain ordinary validation failures.

@@ -955,6 +955,11 @@ when a declaration is malformed, unreadable, or has no installed match.
 The strict repositories stop with counted `node-pin-undeclared` when a
 declaration is missing, unsupported or malformed. Runtime probes use a load-aware
 two-second nominal deadline.
+For a range pin (`engines.node` or a non-exact `.nvmrc`), the resolver also
+probes each in-range runtime against the native addons in the target's
+`node_modules` and keeps the first that loads them; the managed default still
+wins whenever it is compatible. If none can, the stop is `node-pin-unavailable`
+naming the ABI mismatch, so it defers instead of reading as `validation-failed`.
 
 A missing installed runtime (`node-pin-unavailable`) on a canonical run may use
 the existing UNKNOWN-to-CI handoff when the checkout is clean at the exact

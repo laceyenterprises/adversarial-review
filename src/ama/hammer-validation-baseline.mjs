@@ -144,7 +144,7 @@ export async function compareMirrorFailures({ observed, candidateReceipt, candid
     const cleanBase = () => git(baseEnv, '-C', checkout, 'rev-parse', 'HEAD') === base
       && git(baseEnv, '-C', checkout, 'status', '--porcelain', '--untracked-files=normal') === '';
     if (!cleanBase()) return decline('base-checkout-changed');
-    const baseNode = resolveValidationNode(checkout, process.env);
+    const baseNode = resolveValidationNode(checkout, process.env, process.execPath, candidateCheckout);
     if (baseNode.reason || baseNode.warning || baseNode.node !== node) return decline('base-node-mismatch');
     const candidateRoots = diagnosticRoots(candidateCheckout, candidateScratch);
     const baseRoots = diagnosticRoots(checkout, scratch);

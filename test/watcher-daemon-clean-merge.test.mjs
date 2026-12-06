@@ -30,19 +30,24 @@ import { hasOperatorApprovedOverride } from '../src/ama/eligibility.mjs';
 // the daemon clean-merge attempt runs BEFORE the AMA closer dispatch, and any
 // disposition other than `not-taken` short-circuits (no closer/hammer spawn).
 
-// These tests run sequentially. Apply the advisory default only to callbacks
-// registered here so a shared-process import leaves other tests alone.
+// Saving and restoring the CI cost mode relies on node:test's default serial
+// execution of top-level tests in this file. Scope the override to test bodies.
 function advisoryTest(register) {
   return (name, options, run) => {
     if (typeof name === 'function') {
       run = name;
-      name = run.name;
+      name = undefined;
+    } else if (name !== null && typeof name === 'object') {
+      run = options;
+      options = name;
+      name = undefined;
     } else if (typeof options === 'function') {
       run = options;
       options = undefined;
     }
     if (typeof run !== 'function') return register(name, options, run);
-    return register(name, options, t => withCiCostMode(undefined, () => run(t)));
+    if (run.length === 2) throw new TypeError('CI cost mode fixture requires a synchronous or promise-based test body');
+    return register(name ?? run.name, options, t => withCiCostMode(undefined, () => run(t)));
   };
 }
 
@@ -50,6 +55,20 @@ const test = Object.assign(advisoryTest(nodeTest), nodeTest, {
   only: advisoryTest(nodeTest.only),
   skip: advisoryTest(nodeTest.skip),
   todo: advisoryTest(nodeTest.todo),
+});
+
+test('advisory test registration runs options-first bodies and rejects done callbacks', async t => {
+  const register = advisoryTest(t.test.bind(t));
+  await withCiCostMode('blocking', async () => {
+    let ran = false;
+    await register({ timeout: 1000 }, async function optionsFirst() {
+      ran = true;
+      assert.equal(process.env.AMA_CI_COST_MODE, undefined);
+    });
+    assert.equal(ran, true, 'node:test ran the options-first body');
+    assert.equal(process.env.AMA_CI_COST_MODE, 'blocking');
+    assert.throws(() => register('done callback', (_t, done) => done()), /requires a synchronous or promise-based test body/);
+  });
 });
 
 function tempRoot() {
@@ -2682,7 +2701,7 @@ for (const [name, evidence, reason] of [
   });
 }
 
-test('DAEMONCICOST-01: process blocking mode merges an authorized change and re-reads under the lease', { concurrency: false }, async t => {
+test('DAEMONCICOST-01: process blocking mode merges an authorized change and re-reads under the lease', async t => {
   for (const [name, envOverlay] of [
     ['mode omitted', {}],
     ['advisory mode', { AMA_CI_COST_MODE: 'advisory' }],

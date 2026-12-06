@@ -240,7 +240,7 @@ case "\${path##*/}" in
       kill -TERM "$PPID"; exit 124
     fi
     if [ -n "\${FIXTURE_VALIDATION_ARGV:-}" ]; then
-      ${shellQuote(process.execPath)} -e 'require("node:fs").writeFileSync(process.env.FIXTURE_VALIDATION_ARGV, JSON.stringify(process.argv.slice(1)))' -- "$@"
+      ${shellQuote(process.execPath)} -e 'require("node:fs").appendFileSync(process.env.FIXTURE_VALIDATION_ARGV, JSON.stringify(process.argv.slice(1)) + "\\n")' -- "$@"
     fi
     if [ -n "\${FIXTURE_VALIDATION_OUTCOME:-}" ]; then
       jq -cn --arg head "$HAM_CLOSE_VALIDATION_HEAD" --arg outcome "$FIXTURE_VALIDATION_OUTCOME" \
@@ -1320,24 +1320,36 @@ test('the launcher resolves an unset or empty Node pin through the real inputs r
   }
 });
 
-test('fallback revalidation preserves unusual git paths as individual validator arguments', async t => {
-  const f = hammerFixture(t);
-  const paths = ['src/with space.mjs', 'src/with\ttab.mjs', 'src/with\nnewline.mjs',
-    'src/café.mjs', 'src/with"quote.mjs', 'src/with\\backslash.mjs'];
-  for (const path of paths) writeFileSync(join(f.checkout, path), 'export const fixed = true;\n');
-  execFileSync('git', ['add', '--', ...paths], { cwd: f.checkout });
-  execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-    'commit', '--no-verify', '-qm', 'Synthetic unusual paths'], { cwd: f.checkout });
-  const { validationFiles: _omitted, ...plan } = f.plan;
-  writeFileSync(join(f.run, 'close-plan.json'), JSON.stringify(plan));
-  const argvPath = join(f.dir, 'validation-argv.json');
-  const liveHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: f.checkout, encoding: 'utf8' }).trim();
-  const result = await f.close({ FIXTURE_LIVE_HEAD: liveHead, FIXTURE_NEEDS_REVALIDATION: '1', FIXTURE_VALIDATION_ARGV: argvPath });
-  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
-  const argv = JSON.parse(readFileSync(argvPath, 'utf8'));
-  assert.deepEqual(argv.slice(0, 2), ['--canonical', '--']);
-  assert.deepEqual(argv.slice(2).sort(), ['src/example.mjs', ...paths].sort());
-});
+for (const [stage, alreadyPublished, status, outcome] of [
+  ['before publication', false, 20, 'exact-head-review-required'],
+  ['during verify-head revalidation', true, 0, 'merged'],
+]) {
+  test(`fallback validation ${stage} preserves unusual git paths as individual validator arguments`, async t => {
+    const f = hammerFixture(t);
+    const paths = ['src/with space.mjs', 'src/with\ttab.mjs', 'src/with\nnewline.mjs',
+      'src/café.mjs', 'src/with"quote.mjs', 'src/with\\backslash.mjs'];
+    for (const path of paths) writeFileSync(join(f.checkout, path), 'export const fixed = true;\n');
+    execFileSync('git', ['add', '--', ...paths], { cwd: f.checkout });
+    execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit', '--no-verify', '-qm', 'Synthetic unusual paths'], { cwd: f.checkout });
+    const { validationFiles: _omitted, ...plan } = f.plan;
+    writeFileSync(join(f.run, 'close-plan.json'), JSON.stringify(plan));
+    const argvPath = join(f.dir, 'validation-argv.jsonl');
+    const localHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: f.checkout, encoding: 'utf8' }).trim();
+    const result = await f.close({
+      FIXTURE_LIVE_HEAD: alreadyPublished ? localHead : f.shas.reviewed,
+      FIXTURE_NEEDS_REVALIDATION: '1',
+      FIXTURE_VALIDATION_ARGV: argvPath,
+    });
+    assert.equal(result.status, status, `${result.stderr}\n${result.stdout}`);
+    assert.equal(result.closeResult.outcome, outcome);
+    const calls = readFileSync(argvPath, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+    assert.equal(calls.length, 1, 'the controller validates exactly once');
+    const [argv] = calls;
+    assert.deepEqual(argv.slice(0, 2), ['--canonical', '--']);
+    assert.deepEqual(argv.slice(2).sort(), ['src/example.mjs', ...paths].sort());
+  });
+}
 
 test('a refusal at every stage stops without merge and releases a held lease', async t => {
   for (const [extra, status, outcome, stage, held] of [

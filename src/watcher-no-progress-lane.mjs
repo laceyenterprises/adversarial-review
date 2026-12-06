@@ -455,6 +455,22 @@ function writeLedger(rootDir, identity, doc) {
   return doc;
 }
 
+// A lane the generation reset would leave behaviourally identical: nothing in it
+// is current-series state. It is skipped, not removed. A removed lane would also
+// drop the operator-decision alert debounce and the `lastRunAt` anchor that
+// ownership recovery reads, so it is not equivalent to having no lane file.
+function isNeutralLane(ledger) {
+  return ledger.lane === LANE_ACTIVE
+    && normalizeCount(ledger.noProgressTicks) === 0
+    && normalizeCount(ledger.skippedTicks) === 0
+    && normalizeCount(ledger.decisionResets) === 0
+    && ledger.fingerprint == null && ledger.decisionFingerprint == null
+    && ledger.firstNoProgressAt == null
+    && ledger.stalledEvent == null && ledger.operatorReason == null && ledger.nextAction == null
+    && ledger.hammerRouteActive !== true
+    && ledger.progressClass === PROGRESS_CLASS_SELF_RESOLVING;
+}
+
 export function resetNoProgressLanesForGeneration(rootDir, watcherGeneration, {
   now = new Date().toISOString(), logger = console,
   readdirSyncImpl = readdirSync, writeLedgerImpl = writeLedger,
@@ -480,6 +496,7 @@ export function resetNoProgressLanesForGeneration(rootDir, watcherGeneration, {
     if (filePath !== noProgressLaneFilePath(rootDir, identity)) continue;
     if (ledger.watcherGeneration?.buildIdentity === watcherGeneration.buildIdentity
       && ledger.watcherGeneration?.configGeneration === watcherGeneration.configGeneration) continue;
+    if (isNeutralLane(ledger)) continue;
     const history = Array.isArray(ledger.generationHistory) ? ledger.generationHistory : [];
     const previous = { watcherGeneration: ledger.watcherGeneration ?? null, lane: ledger.lane,
       noProgressTicks: normalizeCount(ledger.noProgressTicks), skippedTicks: normalizeCount(ledger.skippedTicks),

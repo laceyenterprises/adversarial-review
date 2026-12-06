@@ -350,7 +350,6 @@ if [ -n "\${FIXTURE_LATE_CONFLICTS:-}" ]; then
   attempts=0
   if [ -f "$HAM_RUN_DIR/final-gate-rebases" ]; then read -r attempts < "$HAM_RUN_DIR/final-gate-rebases"; fi
   if [ "$attempts" -lt "$FIXTURE_LATE_CONFLICTS" ]; then
-    ham_append_terminal_audit() { log "gate-audit $*"; }
     ham_release_merge_lease --yield final-gate-conflict
     HAM_PHASE_OUTCOME=retry-final-gate-conflict
     return 20
@@ -1142,7 +1141,7 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
   });
 }
 
-for (const mode of ['clean', 'timeout', 'semantic-conflict', 'changed-patch', 'custody-hold']) {
+for (const mode of ['clean', 'timeout', 'semantic-conflict', 'budget-exhausted', 'changed-patch', 'custody-hold']) {
   test(`CLOSERCONFLICT-01 final gate recovery: ${mode}`, async t => {
     const f = hammerFixture(t);
     const gitEnv = { ...f.env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
@@ -1187,25 +1186,31 @@ ham_pr() {
 `);
     const config = join(f.dir, 'config.yaml');
     writeFileSync(config, 'version: 1\nroles:\n  adversarial:\n    merge_authority:\n      required_check_contexts: [unit]\n');
+    if (mode === 'budget-exhausted') writeFileSync(join(f.run, 'final-gate-rebases'), '2\n');
     const result = await f.close({ ...gitEnv, FIXTURE_LIVE_HEAD: source, FIXTURE_REBASE_REMOTE: remote,
+      ...(mode === 'budget-exhausted' ? { FIXTURE_VERIFY_EXIT: '20' } : {}),
       ...(mode === 'timeout' ? { FIXTURE_TIMEOUT_ONCE: join(f.dir, 'timeout'), FIXTURE_TIMEOUT_EXIT: '124',
         AGENT_OS_CONFIG_PATH: config } : {}),
       FIXTURE_CUSTODY_HOLD: mode === 'custody-hold' ? '1' : '0',
       FIXTURE_GREEN_HEAD: 'any', FIXTURE_LATE_CONFLICTS: '1' });
     const expected = { clean: [20, 'exact-head-review-required'], timeout: [20, 'exact-head-review-required'], 'semantic-conflict': [21, 'needs-rebase-repair'],
-      'changed-patch': [20, 'exact-head-review-required'],
+      'budget-exhausted': [20, 'needs-rebase-repair'], 'changed-patch': [20, 'exact-head-review-required'],
       'custody-hold': [75, 'canonical-validation-deferred'] }[mode];
     assert.deepEqual([result.status, result.closeResult?.outcome], expected, `${result.stdout}\n${result.stderr}`);
     assert.equal(result.closeResult.leaseHeld, false);
     const events = f.events();
     const remoteHead = git(`--git-dir=${remote}`, 'rev-parse', 'refs/heads/feature');
-    if (mode === 'semantic-conflict') {
+    if (mode === 'semantic-conflict' || mode === 'budget-exhausted') {
       assert.equal(remoteHead, source);
-      assert.match(events.join('\n'), /gate-audit deferred needs-rebase-repair/);
-      assert.equal(git('diff', '--name-only', '--diff-filter=U'), 'src/example.mjs');
+      const audit = readAmaAuditEntry(f.dir, f.auditIdentity.repo, f.auditIdentity.prNumber, source);
+      const { continuation, reason, launchRequestId } = audit.attempts.at(-1);
+      assert.deepEqual([audit.status, reason, launchRequestId], ['deferred', 'needs-rebase-repair', 'lrq_fixture']);
+      assert.deepEqual(continuation, { kind: 'redrive', owner: 'closure-sweep', headSha: source,
+        notBefore: new Date(continuation.notBefore).toISOString(), lease: 'fresh' });
+      assert.equal(git('diff', '--name-only', '--diff-filter=U'), mode === 'semantic-conflict' ? 'src/example.mjs' : '');
     } else if (mode === 'custody-hold') {
       assert.equal(remoteHead, source);
-      assert.ok(events.includes('gate-audit deferred canonical-validation-deferred'));
+      assert.ok(events.includes(`terminal-audit canonical-validation-deferred ${source}`));
       assert.match(result.stderr, /HAM conflict repair: canonical-validation-deferred/);
     } else {
       assert.notEqual(remoteHead, source);

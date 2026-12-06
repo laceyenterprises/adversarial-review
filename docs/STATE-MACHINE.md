@@ -1754,6 +1754,8 @@ controller permits two such replays per run. A changed patch hands the new head
 to independent review. A replay stopped at conflict markers or at the budget
 records `needs-rebase-repair` for same-head closure recovery. Confirmed conflict
 can enter closer dispatch. The daemon and queue executor require `MERGEABLE`.
+Unavailable public identity configuration during replay reports
+`public-identity-unavailable` as a retryable infrastructure stop.
 
 Completed remediation publishes a priority event for the same posted-review
 closure handler used by the regular poll. The watcher refreshes the subject
@@ -1775,9 +1777,11 @@ and CI-covered results before the normal merge gates. See the
 [closure runbook](RUNBOOK-ama-closure.md#leasefair-01-fair-merge-lease-service).
 
 A local validation socket budget refusal or a qualifying runtime socket
-diagnostic records `harness-fault:socket-path` and returns exit 75. The
-watcher treats it as a counted validation stop from the first occurrence.
-Mixed socket and test output keeps its ordinary validation outcome.
+diagnostic records `harness-fault:socket-path`. With an inconclusive receipt
+bound to a clean head, the close can continue to exact-head CI after cleanup.
+Without a deferral receipt, the close exits 75 and the watcher counts the
+socket-path stop. Mixed socket and test output keeps its ordinary validation
+outcome.
 
 Durable identity absence at a merge-ready exact head retains page ownership
 with `daemon-identity-absent-parked` and no closer dispatch. The diagnostic reason

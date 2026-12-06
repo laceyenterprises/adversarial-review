@@ -154,7 +154,7 @@ test('an unavailable Node pin skips the battery and defers only a clean exact ca
       assert.equal(evidence.validation, 'unknown');
       assert.equal(evidence.checks[0].result, 'inconclusive');
       assert.equal(finalizedUnknownDefersToCi(repo.root, repo.head, recorded, options.declared === false ? [] : CONTEXTS), options.declared !== false);
-    } else assert.equal(recorded.ciAuthoritative, false);
+    } else assert.equal(recorded, null);
   }
 });
 

@@ -153,7 +153,7 @@ for (const [reason, status, deferred, runnerStatus = status] of [
   ['socket-path', 75, true, 42],
   ['mixed-socket-and-product-failures', 1, true, 42],
 ]) {
-  test(`canonical validator preserves ${reason} with runner status ${status}`, t => {
+  test(`canonical validator preserves ${reason} evidence with runner status ${runnerStatus}`, t => {
     const root = mkdtempSync(join(tmpdir(), 'ham-validation-deferral-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     mkdirSync(join(root, 'scripts/ci-mirror'), { recursive: true });
@@ -163,9 +163,10 @@ for (const [reason, status, deferred, runnerStatus = status] of [
     writeFileSync(join(root, 'scripts/ci-mirror/run-ci-mirror.py'), '');
     const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
     git('init', '-q');
-    git('add', '.nvmrc');
+    git('add', '.');
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
       'commit', '--no-verify', '--allow-empty', '-qm', 'Synthetic validation');
+    writeFileSync(join(root, '.git/info/exclude'), '/*\n');
     const head = git('rev-parse', 'HEAD');
     const receipt = join(root, 'validation.json');
     const loader = join(root, 'loader.mjs');
@@ -177,6 +178,7 @@ for (const [reason, status, deferred, runnerStatus = status] of [
         if (${JSON.stringify(reason)} === 'inspection-and-import-fault') {
           options.observeOutput("ModuleNotFoundError: No module named 'synthetic_package'");
           writeFileSync(process.env.HAM_CLOSE_VALIDATION_RECEIPT, JSON.stringify({
+            head: ${JSON.stringify(head)},
             checks: [{ name: 'telegram-responder-guard', status: 'failed',
               result: 'inconclusive', localReason: 'process-inspection-unavailable' }]
           }));
@@ -185,7 +187,7 @@ for (const [reason, status, deferred, runnerStatus = status] of [
           if (${JSON.stringify(reason)}.startsWith('mixed')) {
             checks.push({ name: 'product', status: 'failed', result: 'fail' });
           }
-          writeFileSync(process.env.HAM_CLOSE_VALIDATION_RECEIPT, JSON.stringify({ checks }));
+          writeFileSync(process.env.HAM_CLOSE_VALIDATION_RECEIPT, JSON.stringify({ head: ${JSON.stringify(head)}, checks }));
         } else {
           if (${reason === 'absolute-timeout-with-trailing-failure'}) {
             options.observeOutput('not ok 1 - product failure without a trailing newline');
@@ -229,13 +231,15 @@ for (const [reason, status, deferred, runnerStatus = status] of [
     assert.ifError(result.error);
     const retained = result.stderr.match(/scratch retained for orphan cleanup: (.+)/)?.[1];
     if (retained) t.after(() => rmSync(retained, { recursive: true, force: true }));
-    assert.equal(result.status, status, result.stderr);
+    const ciAuthoritative = deferred && status !== 1;
+    assert.equal(result.status, ciAuthoritative ? 0 : status, result.stderr);
     assert.doesNotMatch(result.stderr, /local-battery-skipped-github-required-gate-authoritative/);
-    assert.equal(existsSync(join(root, `validation-deferred-${head}.json`)), deferred);
-    if (reason === 'absolute-timeout-with-trailing-failure') {
-      const deferral = JSON.parse(readFileSync(join(root, `validation-deferred-${head}.json`), 'utf8'));
-      assert.equal(deferral.localFailureObserved, true);
-      assert.equal(deferral.ciAuthoritative, false);
+    const deferredPath = join(root, `validation-deferred-${head}.json`);
+    assert.equal(existsSync(deferredPath), deferred);
+    if (deferred) {
+      const deferral = JSON.parse(readFileSync(deferredPath, 'utf8'));
+      assert.equal(deferral.localFailureObserved, status === 1);
+      assert.equal(deferral.ciAuthoritative, ciAuthoritative);
     }
     const evidence = JSON.parse(readFileSync(receipt, 'utf8'));
     assert.equal(evidence.status, reason === 'absolute-timeout-with-trailing-failure' ? 125 :
@@ -270,13 +274,18 @@ test('source publication rechecks for a late local failure at the writer boundar
   const live = 'b'.repeat(40);
   const evidence = join(root, 'checks.json');
   writeFileSync(evidence, JSON.stringify({ head: candidate, checks: [{ name: 'late failure', result: 'fail' }] }));
-  writeFileSync(join(root, `validation-deferred-${candidate}.json`), JSON.stringify({ schemaVersion: 1,
-    head: candidate, localFailureObserved: false, ciAuthoritative: true, localValidationReceipt: evidence }));
+  const deferral = join(root, `validation-deferred-${candidate}.json`);
+  const recorded = { schemaVersion: 1, head: candidate, localFailureObserved: false,
+    ciAuthoritative: true, localValidationReceipt: evidence };
+  writeFileSync(deferral, JSON.stringify(recorded));
   const moduleUrl = new URL('../src/ama/hammer-source-publication.mjs', import.meta.url);
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
+    import { writeFileSync } from 'node:fs';
     import { assertHammerSourceValidation } from ${JSON.stringify(moduleUrl.href)};
     assert.throws(() => assertHammerSourceValidation('${candidate}', '${live}'), { phaseOutcome: 'validation-failed' });
+    writeFileSync(${JSON.stringify(deferral)}, JSON.stringify({ ...${JSON.stringify(recorded)}, cleanCheckout: false }));
+    assert.throws(() => assertHammerSourceValidation('${candidate}', '${live}'), { phaseOutcome: 'source-publication-refused' });
   `], { cwd: root, env: { ...process.env, HAM_RUN_DIR: root, HAM_HQ_ROOT: root,
     HAM_REPO: 'fixture/repo', HAM_PR_NUMBER: '42', HQ_LAUNCH_REQUEST_ID: 'lrq_fixture' }, encoding: 'utf8', timeout: 10_000 });
   assert.equal(result.status, 0, result.stderr);

@@ -151,7 +151,8 @@ ham_close_validation_stop() {
     POST_REMEDIATION_SHA="$HAM_CLOSE_VALIDATION_LIVE_HEAD"
     HAM_NO_MERGE_NOTE="Validation reproduced on the target branch. Closure will resume after the base advances."
     ham_close_finish "$status" waiting-on-main
-  elif [ "$status" -eq 75 ] && [ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = harness-fault:socket-path ]; then
+  elif [ "$status" -eq 75 ] && [ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = harness-fault:socket-path ] \
+    && [ ! -f "$HAM_RUN_DIR/validation-deferred-$head.json" ]; then
     ham_close_finish 75 harness-fault:socket-path
   elif [ "$status" -eq 78 ] && [[ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = node-pin-unavailable || "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = node-pin-undeclared ]]; then
     "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" "$HAM_CLOSE_VALIDATION_OUTCOME" "$head" \
@@ -200,6 +201,7 @@ ham_close_repair_conflict() {
         ham_close_finish 21 needs-rebase-repair ;;
     20) ham_close_finish 20 head-changed ;;
     65) ham_close_finish 1 public-identity-refused ;;
+    75) ham_close_finish 75 public-identity-unavailable ;;
     76) ham_close_finish 76 git-credential-refresh-failed ;;
     *) ham_close_finish "$ham_close_conflict_status" conflict-rebase-failed ;;
   esac

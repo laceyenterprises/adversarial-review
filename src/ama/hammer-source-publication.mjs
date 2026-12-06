@@ -88,6 +88,7 @@ export function assertHammerSourceValidation(localHead, previousHead) {
   const runDir = process.env.HAM_RUN_DIR;
   const validation = readUnknownValidationReceipt(runDir, localHead);
   if (!validation) return;
+  if (validation.cleanCheckout === false) throw refusal('local validation evidence is not bound to a clean checkout');
   let evidence;
   try { evidence = readDeferredValidationChecks(runDir, localHead, validation); }
   catch { if (!validation.localFailureObserved) throw refusal('local validation evidence is unreadable'); }

@@ -199,6 +199,45 @@ const deferralOf = ({ root, head }) => {
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
 };
 
+test('dirty canonical failures leave the committed head available for validation', t => {
+  const repo = fixture(t);
+  const source = join(repo.root, 'source.txt');
+  const git = (...args) => execFileSync('git', args, { cwd: repo.root, encoding: 'utf8' }).trim();
+  writeFileSync(source, 'committed\n');
+  git('add', '-f', 'source.txt');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--no-verify', '-qm', 'Track a validation input');
+  repo.head = git('rev-parse', 'HEAD');
+  writeFileSync(source, 'dirty\n');
+  const failed = runValidator(repo, { output: 'not ok 1 - dirty failure\n', exit: 42 });
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.equal(deferralOf(repo), null);
+  const timedOut = runValidator(repo, { output: 'not ok 1 - interrupted dirty failure\n',
+    stop: ['absolute-timeout', 124], exit: 124 });
+  assert.equal(timedOut.status, 1, timedOut.stderr);
+  assert.equal(deferralOf(repo), null);
+  git('restore', 'source.txt');
+  const passed = runValidator(repo, { exit: 0 });
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.equal(passed.batteries, 3);
+
+  assert.equal(runValidator(repo, { exit: 42 }).status, 1);
+  const original = deferralOf(repo);
+  assert.equal(original.localFailureObserved, true);
+  writeFileSync(source, 'another dirty iteration\n');
+  const local = runValidator(repo, { exit: 0 });
+  assert.equal(local.status, 0, local.stderr);
+  assert.equal(local.batteries, 5);
+  assert.deepEqual(deferralOf(repo), original);
+});
+
+test('successful canonical validation ignores TAP failure text', t => {
+  const repo = fixture(t);
+  const result = runValidator(repo, { output: 'not ok 1 - fixture text\nnot ok 2 - expected # TODO known\n', exit: 0 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(deferralOf(repo), null);
+});
+
 test('hammer-validate: a timeout with missing local results continues to exact-head CI', t => {
   const repo = fixture(t);
   const first = runValidator(repo, { stop: ['absolute-timeout', 124], exit: 124 });

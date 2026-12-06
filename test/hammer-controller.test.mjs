@@ -1091,10 +1091,6 @@ async function checkCanonicalStops(t, modes) {
     const git = (...args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8',
       env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
     git('init', '-q');
-    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-      'commit', '--no-verify', '--allow-empty', '-qm', 'Synthetic validation head');
-    const checkoutHead = git('rev-parse', 'HEAD');
-    const handoffPath = join(f.dir, `validation-deferred-${checkoutHead}.json`);
     writeFileSync(join(f.dir, 'load.mjs'), "import os from 'node:os'; os.loadavg = () => [0, 0, 0];\n");
     writeFileSync(join(checkout, 'scripts/ci-mirror/run-ci-mirror.py'),
       readFileSync(join(root, 'test/fixtures/ci-mirror-budget.py')));
@@ -1122,6 +1118,11 @@ temporary.replace(path)
 time.sleep(6)
 child.wait()
 `);
+    git('add', 'check.py', 'scripts/ci-mirror/run-ci-mirror.py');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit', '--no-verify', '-qm', 'Synthetic validation head');
+    const checkoutHead = git('rev-parse', 'HEAD');
+    const handoffPath = join(f.dir, `validation-deferred-${checkoutHead}.json`);
     const p = f.start();
     const check = await until(() => existsSync(ready) && JSON.parse(readFileSync(ready, 'utf8')), 7000);
     if (mode === 'cancel') {
@@ -1143,7 +1144,7 @@ child.wait()
       // The supervisor registration below records teardown if the validator was interrupted.
       if (coverageComplete !== undefined || cleanup !== undefined) {
         assert.equal(coverageComplete, false);
-        assert.equal(cleanCheckout, false);
+        assert.equal(cleanCheckout, true);
         assert.equal(cleanup, 'controller-owned');
       }
       if (mode === 'inner') {
@@ -1183,10 +1184,13 @@ child.wait()
   assert.equal(bad.length, 0, JSON.stringify(bad));
 }
 
-test('sequential canonical budget stops retain check evidence and drain the registered group', { timeout: 25000 },
+// Allow for process startup and teardown across multiple sequential controller
+// rounds even when other test workers are active. The individual stop budgets
+// and the assertions on the controller reason and descendant drain still apply.
+test('sequential canonical budget stops retain check evidence and drain the registered group', { timeout: 60000 },
   t => checkCanonicalStops(t, ['outer', 'outer', 'outer']));
 test('mirror check deadline and launch-status cancellation retain check evidence and drain the registered group',
-  { timeout: 15000 }, t => checkCanonicalStops(t, ['inner', 'cancel']));
+  { timeout: 40000 }, t => checkCanonicalStops(t, ['inner', 'cancel']));
 
 test('standalone canonical diagnostics are bounded and a recorded check failure stays red', t => {
   const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-output-'));

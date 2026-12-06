@@ -68,6 +68,61 @@ for (const { name, output, stdout = '', socketPathFault } of diagnostics) {
   });
 }
 
+for (const status of ['pass', 'skipped', 'inconclusive', 'fail']) {
+  test(`a mirror check ending in ${status} settles its provisional failure evidence`, t => {
+    const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-stream-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const script = join(dir, 'mirror.py');
+    const plan = join(dir, 'plan.json');
+    const receipt = join(dir, 'receipt.json');
+    writeFileSync(plan, '{"manifests":{},"reason":"fixture"}');
+    writeFileSync(script, fixture.replace('"fail" if result.returncode else "pass"', JSON.stringify(status)));
+    const result = spawnSync('python3', ['-B', '-c', `
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+wrapper = sys.argv.pop(1)
+spec = importlib.util.spec_from_file_location("wrapper", wrapper)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+receipt = Path(sys.argv[2])
+
+def run_attached(command, *, cwd, env, timeout, capture):
+    first = b"not ok 1 - fixture failure\\n"
+    capture(first)
+    assert json.loads(receipt.read_text())["checks"][-1]["failure"]["tests"] == ["fixture failure"]
+    inode = receipt.stat().st_ino
+    capture(first)
+    assert receipt.stat().st_ino == inode
+    capture(b"more output\\n")
+    assert receipt.stat().st_ino == inode
+    second = b"FAILED second failure\\n"
+    capture(second)
+    assert json.loads(receipt.read_text())["checks"][-1]["failure"]["tests"] == ["fixture failure", "second failure"]
+    return subprocess.CompletedProcess(command, 7, (first + second + b"final diagnostic\\n").decode())
+
+module.run_attached = run_attached
+sys.exit(module.main())
+`, wrapper, plan, receipt, script], { cwd: dir, encoding: 'utf8', timeout: 5000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, status === 'fail' ? 42 : 0, result.stderr);
+    const { checks } = JSON.parse(readFileSync(receipt, 'utf8'));
+    assert.equal(checks.length, 2);
+    for (const row of checks) {
+      assert.equal(row.result, status);
+      if (status === 'fail') {
+        assert.deepEqual(row.failure.tests, ['fixture failure', 'second failure']);
+        assert.match(row.failure.outputTail, /final diagnostic\n$/);
+      } else {
+        assert.equal(row.failure, undefined);
+      }
+    }
+  });
+}
+
 for (const [name, signature, extraCall, compatible] of [
   ['annotated production contract',
     'command: str, *, cwd: Path, env: dict[str, str], timeout: float | None', '', true],

@@ -270,13 +270,18 @@ def main():
             tail = (tail + chunk)[-4096:]
             lines = (pending + chunk).split(b"\n")
             pending = lines.pop()[-4096:]
+            previous_count = len(tests)
             for line in lines:
                 match = re.match(rb"\s*(?:not ok \d+\s*-\s*|FAILED\s+)(.+)", line)
+                if match and line.lstrip().startswith(b"not ok ") and re.search(
+                    rb"\s+#\s*(?:TODO|SKIP)\b", line, re.IGNORECASE
+                ):
+                    continue
                 if match and len(tests) < 20:
                     name = match[1][:240].decode("utf-8", errors="replace").strip()
                     if name not in tests:
                         tests.append(name)
-            if tests:
+            if len(tests) > previous_count:
                 row["failure"] = {
                     "tests": tests,
                     "outputTail": tail.decode("utf-8", errors="replace"),
@@ -398,10 +403,13 @@ def main():
             )
         elif result.status in {"fail", "inconclusive"}:
             row.update(status="failed", result=result.status)
-            if result.status == "fail" and not row.get("failure"):
-                row["failure"] = {"tests": [], "outputTail": output[-4096:]}
+            if result.status == "fail":
+                failure = row.setdefault("failure", {"tests": []})
+                if output:
+                    failure["outputTail"] = output[-4096:]
+                else:
+                    failure.setdefault("outputTail", "")
             if result.status == "fail" and command_socket_faults == [True]:
-                row.pop("failure", None)
                 row["socketPathFault"] = True
         elif result.status == "skipped":
             row.update(status="not-run", result=result.status)
@@ -418,6 +426,8 @@ def main():
             if log is not None:
                 with suppress(OSError), log:
                     capture(output.encode("utf-8", errors="replace"))
+        if row.get("result") != "fail" or row.get("socketPathFault"):
+            row.pop("failure", None)
         logs = (
             row.pop("diagnostics", [])
             if result.status == "pass" and not inspection_unavailable

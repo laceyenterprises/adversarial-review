@@ -91,6 +91,9 @@ on finding prose, followed by a full scan. A remaining conclusive hit can
 trigger one quote replacement if the quote has a unique source location in
 the reviewed-head PR content. When the flagged line has several quotes, one
 bounded scan of the isolated quotes must locate a quote under the same rule.
+The probe can match a positive numeric rule or a named identifier of up to 64
+ASCII characters, starting with a letter and containing only letters, digits,
+hyphens or underscores. Named identifiers stay in memory for the comparison.
 The publisher preserves the other quotes. The reviewer supplies its PR content
 when the context matches the reviewed head. Caller-post delivery reads PR
 context on demand, checks the head, and fetches the diff between the recorded

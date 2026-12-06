@@ -113,7 +113,7 @@ export function createHistoryReader(options = {}) {
     if (bytes.length !== data.size) throw invalidHistory(`incomplete blob ${entry.sha}`);
     return bytes;
   };
-  const filesBetween = async (repo, base, head, includePatch = () => true, inventoryOnly = false) => {
+  const filesBetween = async (repo, base, head, includePatch = true, inventoryOnly = false) => {
     const changed = [];
     const invalidTree = inventoryOnly
       ? message => Object.assign(new Error(message), { code: 'SOURCE_INVENTORY_INVALID' })
@@ -238,7 +238,7 @@ export function createHistoryReader(options = {}) {
     changed.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     if (inventoryOnly) return changed;
     const files = new Array(changed.length);
-    const patchFilter = typeof includePatch === 'function' ? includePatch : null;
+    const patchFilter = typeof includePatch === 'function' ? includePatch : includePatch ? () => true : null;
     const dir = patchFilter ? await mkdtemp(join(tmpdir(), 'ham-history-')) : null;
     const changedBlob = async entry => {
       // Gitlinks have no file contents; type transitions diff the blob side
@@ -443,7 +443,7 @@ export function createHistoryReader(options = {}) {
   // A full tree inventory does not require paging commit messages. Callers
   // select the paths that need hunks; inventory-only rows never write patch
   // checkpoints. Both sides are pinned to immutable tree inputs.
-  reader.compareFiles = (path, includePatch = true) => bounded(async () => {
+  reader.compareFiles = (path, includePatch) => bounded(async () => {
     const match = /^repos\/([^/]+\/[^/]+)\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/i.exec(path);
     if (!match) throw new Error('file inventory requires an exact compare pair');
     const [, repo] = match;
@@ -452,8 +452,7 @@ export function createHistoryReader(options = {}) {
     const result = await reader.metadata(path);
     const base = result.merge_base_commit?.sha;
     if (!/^[0-9a-f]{40}$/i.test(base || '')) throw invalidHistory('missing compare merge base');
-    const filter = typeof includePatch === 'function' ? includePatch : () => Boolean(includePatch);
-    const files = await filesBetween(repo, base.toLowerCase(), head, filter);
+    const files = await filesBetween(repo, base.toLowerCase(), head, includePatch);
     return { ...result, filesComplete: true, files };
   });
   // Provenance proofs request compact web-flow verification separately; avoid

@@ -50,7 +50,7 @@ const review = (problem, extra = '') => [
 ].join('\n');
 
 // Stub scanner: flags the first line holding a synthetic private token.
-function stubScanner(tokens, scans = []) {
+function stubScanner(tokens, scans = [], rule = 1) {
   return async (_command, args) => {
     const { readFile } = await import('node:fs/promises');
     const text = await readFile(args[5], 'utf8');
@@ -58,12 +58,12 @@ function stubScanner(tokens, scans = []) {
     const line = text.split('\n').findIndex(value => tokens.some(token => value.includes(token)));
     if (line < 0) return { stdout: '{"status":"clean"}' };
     throw Object.assign(new Error('scanner hit'), {
-      code: 1, stdout: JSON.stringify({ status: 'hit', kind: 'text', line: line + 1, rule: 1 }),
+      code: 1, stdout: JSON.stringify({ status: 'hit', kind: 'text', line: line + 1, rule }),
     });
   };
 }
 
-async function run(reviewBody, tokens, content = publicContent) {
+async function run(reviewBody, tokens, content = publicContent, rule = 1) {
   const logs = [];
   const errors = [];
   const holds = [];
@@ -71,7 +71,7 @@ async function run(reviewBody, tokens, content = publicContent) {
   const options = {
     repo, prNumber: 7, headSha: 'abc123', reviewBody, publicContent: content,
     getConfigImpl: () => [repo],
-    execFileImpl: stubScanner(tokens, scans),
+    execFileImpl: stubScanner(tokens, scans, rule),
     deliverAlertImpl: async () => {},
     onHold: hold => holds.push(hold),
     log: { log: value => logs.push(value), error: value => errors.push(value) },
@@ -124,6 +124,24 @@ test('quote recovery preserves the unflagged operand on the same finding and sou
   assert.equal(scans[1], `\`${TOKEN}\`\n\`${expected}\``);
   assert.equal(published, body.replace(`\`${TOKEN}\``,
     'the text at docs/note.md:2 on the added side of the reviewed diff, columns 20–39'));
+});
+
+test('multi-quote recovery accepts new scanner rule identifiers and redacts malformed rules', async () => {
+  const body = review(`The note returns \`${TOKEN}\` where callers require \`${SECOND}_expected\`.`);
+  const { published, held, scans } = await run(body, [TOKEN], publicContent, 'new-scanner-rule');
+  assert.equal(held, undefined);
+  assert.equal(published, body.replace(`\`${TOKEN}\``,
+    'the text at docs/note.md:2 on the added side of the reviewed diff, columns 20–39'));
+  assert.equal(scans.length, 3);
+
+  for (const rule of ['', 'unsafe diagnostic: private text', 'x'.repeat(65)]) {
+    const rejected = await run(body, [TOKEN], publicContent, rule);
+    assert.equal(rejected.held?.code, 'PUBLIC_HYGIENE_HOLD');
+    assert.equal(rejected.held.hold.rule, 0);
+    assert.equal(rejected.holds[0].reviewBody, body);
+    assert.equal(rejected.scans.length, 2);
+    if (rule) assert.ok(!rejected.errors.join('').includes(rule));
+  }
 });
 
 test('ambiguous source locations and a different probe rule keep the original finding held', async () => {

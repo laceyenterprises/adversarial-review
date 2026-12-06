@@ -4229,7 +4229,8 @@ older head's posting or final-round timestamp.
 A spent closure budget first refunds each closer-fault charge (closer or
 infrastructure stop origin in the AMA audit, an owned inconclusive launch, or a
 not-booted closer the pipeline superseded) and re-arms one ordinary closer
-(`closure-budget-refunded`), with backoff measured from the recorded stop. A zero-finding exact-head
+(`closure-budget-refunded`), with backoff measured from the recorded stop or a
+later retry timestamp already recorded for that head. A zero-finding exact-head
 review on a green MERGEABLE head is not shadowed by the spent budget: it selects
 the daemon row. A budget still spent by real attempts selects a named operator
 escalation: `closure-retry-exhausted` or `closure-lifetime-exhausted`, published

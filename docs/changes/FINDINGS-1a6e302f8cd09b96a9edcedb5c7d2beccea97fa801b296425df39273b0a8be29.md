@@ -23,3 +23,14 @@ None.
 - `npm run typecheck:contracts` passed.
 - `bash demo/research-finding-walkthrough.sh` produced three byte-stable
   transcript deliveries.
+
+The five test files changed in PR #2242 were rerun with the offline test
+runner on `origin/main` at `8203cc25b`.
+
+```sh
+npm test -- test/findings-batch.test.mjs test/hamciauth-01.test.mjs \
+  test/hamcontrollerscript-01.test.mjs test/rdxcommentonly-02.test.mjs \
+  test/watcher-daemon-clean-merge.test.mjs
+```
+
+All 493 tests passed, with zero failures or skips.

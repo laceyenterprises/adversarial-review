@@ -1141,8 +1141,11 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
   });
 }
 
-for (const mode of ['clean', 'timeout', 'semantic-conflict', 'budget-exhausted', 'changed-patch', 'custody-hold']) {
-  test(`CLOSERCONFLICT-01 final gate recovery: ${mode}`, async t => {
+for (const [mode, auditExit] of [
+  ['clean'], ['timeout'], ['semantic-conflict'], ['budget-exhausted'], ['changed-patch'], ['custody-hold'],
+  ['semantic-conflict', 70], ['budget-exhausted', 70], ['custody-hold', 70],
+]) {
+  test(`CLOSERCONFLICT-01 final gate recovery: ${mode}${auditExit ? ' with terminal audit failure' : ''}`, async t => {
     const f = hammerFixture(t);
     const gitEnv = { ...f.env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
       GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -1191,16 +1194,23 @@ ham_pr() {
       ...(mode === 'budget-exhausted' ? { FIXTURE_VERIFY_EXIT: '20' } : {}),
       ...(mode === 'timeout' ? { FIXTURE_TIMEOUT_ONCE: join(f.dir, 'timeout'), FIXTURE_TIMEOUT_EXIT: '124',
         AGENT_OS_CONFIG_PATH: config } : {}),
+      ...(auditExit ? { FIXTURE_TERMINAL_AUDIT_EXIT: String(auditExit) } : {}),
       FIXTURE_CUSTODY_HOLD: mode === 'custody-hold' ? '1' : '0',
       FIXTURE_GREEN_HEAD: 'any', FIXTURE_LATE_CONFLICTS: '1' });
-    const expected = { clean: [20, 'exact-head-review-required'], timeout: [20, 'exact-head-review-required'], 'semantic-conflict': [21, 'needs-rebase-repair'],
+    const expected = auditExit ? [auditExit, 'procedure-step-failed'] : {
+      clean: [20, 'exact-head-review-required'], timeout: [20, 'exact-head-review-required'], 'semantic-conflict': [21, 'needs-rebase-repair'],
       'budget-exhausted': [20, 'needs-rebase-repair'], 'changed-patch': [20, 'exact-head-review-required'],
       'custody-hold': [75, 'canonical-validation-deferred'] }[mode];
     assert.deepEqual([result.status, result.closeResult?.outcome], expected, `${result.stdout}\n${result.stderr}`);
+    assert.equal(result.closeResult.status, expected[0]);
     assert.equal(result.closeResult.leaseHeld, false);
     const events = f.events();
     const remoteHead = git(`--git-dir=${remote}`, 'rev-parse', 'refs/heads/feature');
-    if (mode === 'semantic-conflict' || mode === 'budget-exhausted') {
+    if (auditExit) {
+      const reason = mode === 'custody-hold' ? 'canonical-validation-deferred' : 'needs-rebase-repair';
+      assert.ok(events.includes(`terminal-audit ${reason} ${source}`), events.join('\n'));
+      assert.equal(remoteHead, source);
+    } else if (mode === 'semantic-conflict' || mode === 'budget-exhausted') {
       assert.equal(remoteHead, source);
       const audit = readAmaAuditEntry(f.dir, f.auditIdentity.repo, f.auditIdentity.prNumber, source);
       const { continuation, reason, launchRequestId } = audit.attempts.at(-1);

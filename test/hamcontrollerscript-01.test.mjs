@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runHelperStep } from '../bin/hammer-helper-step.mjs';
 import { amaAuditFilePath, readAmaAuditEntry } from '../src/ama/audit.mjs';
-import { readDeferredSourceHold } from '../src/ama/deferred-source-custody.mjs';
+import { readDeferredSourceHold, startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
 import { resolveHammerShellHelper, HAMMER_SERVICE_ROOT } from '../src/ama/hammer-shell-helper-command.mjs';
 import { parseClosePlan } from '../bin/hammer-close-plan.mjs';
 import { parseCloseCommands } from '../bin/close-commands.mjs';
@@ -1190,6 +1190,14 @@ ham_pr() {
     const config = join(f.dir, 'config.yaml');
     writeFileSync(config, 'version: 1\nroles:\n  adversarial:\n    merge_authority:\n      required_check_contexts: [unit]\n');
     if (mode === 'budget-exhausted') writeFileSync(join(f.run, 'final-gate-rebases'), '2\n');
+    if (mode === 'custody-hold') {
+      const { repo, prNumber } = f.auditIdentity;
+      assert.ok(startDeferredSourceCustody({
+        env: { HAM_HQ_ROOT: f.dir, HAM_REPO: repo, HAM_PR_NUMBER: prNumber, HAM_TARGET_REMEDIATION_SHA: source },
+        launchRequestId: f.env.HQ_LAUNCH_REQUEST_ID, sourceHead: source, clean: false,
+      }));
+    }
+    const startedAt = Date.now();
     const result = await f.close({ ...gitEnv, FIXTURE_LIVE_HEAD: source, FIXTURE_REBASE_REMOTE: remote,
       ...(mode === 'budget-exhausted' ? { FIXTURE_VERIFY_EXIT: '20' } : {}),
       ...(mode === 'timeout' ? { FIXTURE_TIMEOUT_ONCE: join(f.dir, 'timeout'), FIXTURE_TIMEOUT_EXIT: '124',
@@ -1197,6 +1205,7 @@ ham_pr() {
       ...(auditExit ? { FIXTURE_TERMINAL_AUDIT_EXIT: String(auditExit) } : {}),
       FIXTURE_CUSTODY_HOLD: mode === 'custody-hold' ? '1' : '0',
       FIXTURE_GREEN_HEAD: 'any', FIXTURE_LATE_CONFLICTS: '1' });
+    const finishedAt = Date.now();
     const expected = auditExit ? [auditExit, 'procedure-step-failed'] : {
       clean: [20, 'exact-head-review-required'], timeout: [20, 'exact-head-review-required'], 'semantic-conflict': [21, 'needs-rebase-repair'],
       'budget-exhausted': [20, 'needs-rebase-repair'], 'changed-patch': [20, 'exact-head-review-required'],
@@ -1217,11 +1226,21 @@ ham_pr() {
       assert.deepEqual([audit.status, reason, launchRequestId], ['deferred', 'needs-rebase-repair', 'lrq_fixture']);
       assert.deepEqual(continuation, { kind: 'redrive', owner: 'closure-sweep', headSha: source,
         notBefore: new Date(continuation.notBefore).toISOString(), lease: 'fresh' });
+      const notBefore = Date.parse(continuation.notBefore);
+      assert.ok(notBefore >= startedAt && notBefore <= finishedAt, `Redrive scheduled at ${continuation.notBefore} outside the close run`);
       assert.equal(git('diff', '--name-only', '--diff-filter=U'), mode === 'semantic-conflict' ? 'src/example.mjs' : '');
     } else if (mode === 'custody-hold') {
       assert.equal(remoteHead, source);
       assert.ok(events.includes(`terminal-audit canonical-validation-deferred ${source}`));
       assert.match(result.stderr, /HAM conflict repair: canonical-validation-deferred/);
+      const audit = readAmaAuditEntry(f.dir, f.auditIdentity.repo, f.auditIdentity.prNumber, source);
+      const { attemptPhase, outcome, reason, launchRequestId, continuation } = audit.attempts.at(-1);
+      assert.deepEqual({ status: audit.status, attemptPhase, outcome, reason, launchRequestId, continuation }, {
+        status: 'deferred', attemptPhase: 'hammer-early-exit', outcome: 'deferred',
+        reason: 'canonical-validation-deferred', launchRequestId: 'lrq_fixture',
+        continuation: { kind: 'park', owner: 'operator',
+          operatorAction: 'canonical-validation-operator-decision: review retained source and validation cleanup evidence' },
+      });
     } else {
       assert.notEqual(remoteHead, source);
       git('merge-base', '--is-ancestor', base, remoteHead);

@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { recoverOverdueOwnership } from '../src/ownerproof-review-recovery.mjs';
+import { amaHammerBackgroundKey, amaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
 import { probeOrphanOwnership, recoverOrphan } from '../src/ama/orphan-watchdog.mjs';
 import { noProgressLaneFilePath } from '../src/watcher-no-progress-lane.mjs';
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
@@ -103,6 +104,26 @@ function closureArgs(rootDir, overrides = {}) {
     ...overrides,
   };
 }
+
+test('discovery leaves an overdue lane to its background daemon merge and posted-review settlement', async t => {
+  const rootDir = scratch(t);
+  seedLaneWithoutAction(rootDir);
+  const queue = amaHammerBackgroundQueue();
+  const key = amaHammerBackgroundKey({ ...IDENTITY, headSha: PUSHED });
+  const { promise, resolve } = Promise.withResolvers();
+  t.after(async () => {
+    resolve();
+    await queue.drain();
+    queue.takeSettled(key, 'daemon-merge');
+  });
+  queue.submit({ key, kind: 'daemon-merge', run: () => promise });
+  const args = discovery(rootDir);
+  args.recoverImpl = () => assert.fail('discovery must let posted review consume the background result');
+  assert.equal(await recoverOverdueOwnership(args), null);
+  resolve({ disposition: 'failed-closed', reason: 'pr-head-moved' });
+  await queue.drain();
+  assert.equal(await recoverOverdueOwnership(args), null);
+});
 
 test('the park gets an owner: the lapsed evidence-free deadline pages once and the closer then dispatches the hammer', async t => {
   const rootDir = scratch(t);

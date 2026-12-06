@@ -33,6 +33,8 @@ import {
   DEFAULT_AMA_CLOSURE_OPERATION_TIMEOUT_MS,
   fetchMergedProtectiveDependentsForPr,
 } from '../src/ama-closure-orchestration.mjs';
+import { AMA_HAMMER_BACKGROUND_REASON, createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
+import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 import { resetConfigCache } from '../src/config-loader.mjs';
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
 import { HANDOFF_EVENTS } from '../src/handoff-telemetry.mjs';
@@ -109,7 +111,7 @@ function makeJob(overrides = {}) {
 
 function makeOperatorApproval(overrides = {}) {
   return {
-    actor: 'VirtualPaul',
+    actor: 'fixture-operator',
     createdAt: '2026-05-07T18:05:00.000Z',
     labelEventId: 'evt-operator-approved',
     labelEventNodeId: 'LE_operator_approved',
@@ -1000,7 +1002,7 @@ test('pickAdversarialGateStatus ignores unvalidated operator approvals', () => {
       reviewBody: '## Summary\nStill blocked.\n## Verdict\nRequest changes',
     }),
     operatorApproval: {
-      actor: 'VirtualPaul',
+      actor: 'fixture-operator',
     },
     headSha: 'abc123',
   });
@@ -2267,71 +2269,101 @@ test('AMAGAP-01: resolveMergeAgentCoexistenceForWatcher supplies a default bound
   assert.equal(observedTimeout, DEFAULT_AMA_CLOSURE_OPERATION_TIMEOUT_MS);
 });
 
-test('RVCOEX-01: resolveMergeAgentCoexistenceForWatcher returns a named result on internal AMA operation timeout', async () => {
-  const warnings = [];
-  const decision = await resolveMergeAgentCoexistenceForWatcher({
-    reviewStateRow: makeReviewRow({
-      last_verdict: 'Comment only',
-      risk_class: 'low',
-      remediation_pending: 0,
-      reviewer: 'claude',
-      reviewer_head_sha: 'abc123',
-      review_body: '## Verdict\nComment only\n\n## Blocking Issues\n\n- None.\n\n## Non-blocking Issues\n\n- None.',
-    }),
-    dispatchJob: {
-      repo: 'laceyenterprises/adversarial-review',
-      prNumber: 53,
-      headSha: 'abc123',
-      prUpdatedAt: '2026-05-07T12:05:00.000Z',
-    },
-    candidate: {
-      headSha: 'abc123',
-      riskClass: 'low',
-      prAuthor: 'codex-worker-bot',
-      prState: 'open',
-      mergeable: 'MERGEABLE',
-      mergeStateStatus: 'CLEAN',
-      statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', conclusion: 'SUCCESS' }],
-      branchProtection: { requiredContexts: [] },
-      isDraft: false,
-      prUpdatedAt: '2026-05-07T12:05:00.000Z',
-    },
-    labelNames: [],
-    mergeAgentRequestEvent: null,
-    repoPath: 'laceyenterprises/adversarial-review',
-    prNumber: 53,
-    currentRevisionRef: 'abc123',
-    logger: { log() {}, warn: (m) => warnings.push(String(m)), error() {} },
-    operationTimeoutMs: 10,
-    operationTracker: {},
-    maybeDispatchAmaClosureForImpl: (args) => maybeDispatchAmaClosureFor({
-      ...args,
-      fetchLatestHeadReviewBodiesImpl: async () => [
-        '## Verdict\nComment only\n\n## Blocking Issues\n\n- None.\n\n## Non-blocking Issues\n\n- None.',
-      ],
-      loadConfigImpl: () => ({
-        getMergeAuthorityConfig() {
-          return {
-            enabled: true,
-            eligibility: {
-              riskClasses: ['low', 'medium', 'high', 'critical'],
-              highRiskRequiresTwoKey: false,
-            },
-            branchProtection: { required: false },
-          };
-        },
-      }),
-      runDaemonCleanMergeAttemptImpl: ({ signal }) => new Promise((_, reject) => {
-        signal.addEventListener('abort', () => reject(signal.reason));
+function postedReviewDaemonFixture(t, runDaemonCleanMergeAttemptImpl) {
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'posted-daemon-merge-'));
+  const queue = createAmaHammerBackgroundQueue();
+  t.after(async () => {
+    queue.shutdown();
+    await queue.drain();
+    rmSync(rootDir, { recursive: true, force: true });
+  });
+  const messages = [];
+  const log = message => messages.push(String(message));
+  const logger = { log, warn: log, info: log, error: log };
+  const reviewBody = '## Verdict\nComment only\n\n## Blocking Issues\n\n- None.\n\n## Non-blocking Issues\n\n- None.';
+  const row = makeReviewRow({ last_verdict: 'Comment only', risk_class: 'low', remediation_pending: 0,
+    reviewer: 'claude', reviewer_head_sha: 'abc123', review_body: reviewBody });
+  const candidate = { repoPath: row.repo, headSha: 'abc123', baseBranch: 'main', riskClass: 'low',
+    prAuthor: 'codex-worker-bot', prState: 'open', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+    statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', conclusion: 'SUCCESS' }],
+    branchProtection: { requiredContexts: [] }, isDraft: false, prUpdatedAt: '2026-05-07T12:05:00.000Z' };
+  const pass = () => handlePostedReviewRow({ rootDir, repoPath: row.repo, prNumber: row.pr_number,
+    existing: row, currentRevisionRef: candidate.headSha, expectedHead: candidate.headSha, logger,
+    currentReviewRowReader: () => row,
+    projectGateStatusSafe: async () => ({ decision: { state: 'success' } }),
+    fetchMergeAgentCandidateImpl: async () => candidate,
+    buildMergeAgentDispatchJobImpl: () => ({ repo: row.repo, prNumber: row.pr_number, headSha: candidate.headSha }),
+    dispatchMergeAgentForPRImpl: () => assert.fail('daemon must retain ownership'),
+    resolveMergeAgentCoexistenceForWatcherImpl: args => resolveMergeAgentCoexistenceForWatcher({
+      ...args, operationTimeoutMs: 10,
+      amaHammerBackgroundQueueImpl: () => queue,
+      recoverAmaAutomationImpl: () => assert.fail('daemon work must not enter automated recovery'),
+      recoverOrphanImpl: async () => null,
+      maybeDispatchAmaClosureForImpl: input => maybeDispatchAmaClosureFor({
+        ...input, runDaemonCleanMergeAttemptImpl,
+        fetchLatestHeadReviewBodiesImpl: async () => [reviewBody],
+        loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true,
+          eligibility: { riskClasses: ['low', 'medium', 'high', 'critical'], highRiskRequiresTwoKey: false },
+          branchProtection: { required: false } }) }),
       }),
     }),
   });
+  return { pass, queue, candidate, messages };
+}
 
-  assert.equal(decision.outcome, 'ama-pending');
-  assert.equal(decision.amaClosureResult.reason, 'ama-coexistence-operation-timeout');
-  assert.equal(decision.amaClosureResult.timedOutOperation, 'daemon-clean-merge-attempt');
-  assert.equal(decision.amaClosureResult.timeoutMs, 10);
-  assert.match(warnings.join('\n'), /operation=daemon-clean-merge-attempt timeout_ms=10/);
+test('posted review releases a slow daemon merge and reuses the in-flight entry', async t => {
+  const clock = new FakeClock(t, { wall: Date.now() });
+  let merges = 0;
+  let attempts = 0;
+  let mergeSignal;
+  const { pass, queue, candidate, messages } = postedReviewDaemonFixture(t, async ({ signal }) => {
+    attempts += 1;
+    mergeSignal = signal;
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 25);
+      signal.addEventListener('abort', () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      }, { once: true });
+    });
+    signal.throwIfAborted();
+    merges += 1;
+    candidate.prState = 'merged';
+    return { disposition: 'merged', reason: 'merged', merged: true, remoteMergedConfirmed: true };
+  });
+  const submit = t.mock.method(queue, 'submit');
+
+  const first = await pass();
+  assert.equal(first.outcome, 'ama-pending');
+  assert.equal(first.amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
+  assert.equal(merges, 0);
+  await clock.advance(15);
+  const second = await pass();
+  assert.equal(second.outcome, 'ama-pending');
+  assert.equal(second.amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
+  assert.equal(second.amaClosureResult.backgroundMerge.state, 'in-flight');
+  assert.equal(submit.mock.callCount(), 1);
+  assert.equal(mergeSignal.aborted, false);
+  await clock.advance(10);
+  await queue.drain();
+  assert.equal(attempts, 1);
+  assert.equal(merges, 1);
+  assert.equal((await pass()).prTerminal, true);
+  assert.match(messages.join('\n'), /AMA daemon background merge settled .*disposition=merged/);
+  assert.doesNotMatch(messages.join('\n'), /pending-required-checks|recovery-exhausted|coexistence operation timed out/);
+});
+
+test('posted review keeps the real daemon gate reason when the head moves before execution', async t => {
+  const { pass, queue, messages } = postedReviewDaemonFixture(t, input => runDaemonCleanMergeAttempt({
+    ...input, fetchRollupImpl: async () => ({ state: 'OPEN', headSha: 'different-head', mergeable: 'MERGEABLE' }),
+    acquireMergeLeaseImpl: () => assert.fail('a moved head must not acquire the merge lease'),
+    execFileImpl: () => assert.fail('a moved head must not reach GitHub mutation'),
+  }));
+  assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
+  await queue.drain();
+  const settled = await pass();
+  assert.equal(settled.amaClosureResult.daemonCleanMerge.reason, 'pr-head-moved');
+  assert.match(messages.join('\n'), /AMA daemon background merge settled .*reason=pr-head-moved/);
 });
 
 test('RVCOEX-01: resolveMergeAgentCoexistenceForWatcher propagates live review reconcile timeouts', async () => {

@@ -240,14 +240,14 @@ export function createAmaHammerBackgroundQueue({
     entry.promise = settled
       .then(
         (result) => {
-          if (!entry.controller.signal.aborted) recordSettled(entry.key, { ok: true,
+          if (!entry.controller.signal.aborted) recordSettled(entry.key, { kind: entry.kind, ok: true,
             result: result?.dispatched === true
               ? { ...result, closerProgressAt: new Date(entry.startedAtMs).toISOString() } : result });
           entry.onSettled?.({ ok: true, result, elapsedMs: nowMs() - entry.startedAtMs });
           return result;
         },
         (error) => {
-          if (!entry.controller.signal.aborted) recordSettled(entry.key, { ok: false, error });
+          if (!entry.controller.signal.aborted) recordSettled(entry.key, { kind: entry.kind, ok: false, error });
           entry.onSettled?.({ ok: false, error, elapsedMs: nowMs() - entry.startedAtMs });
           return null;
         },
@@ -280,7 +280,7 @@ export function createAmaHammerBackgroundQueue({
     /**
      * @returns {{state: 'started'|'queued'|'in-flight', key: string, queuedAtMs: number, startedAtMs?: number, boundMs: number}}
      */
-    submit({ key, run, onSettled = null, pendingDispatch = null, timeoutMs = null, sharedNextAction = null }) {
+    submit({ key, kind, run, onSettled = null, pendingDispatch = null, timeoutMs = null, sharedNextAction = null }) {
       if (stopping) return { state: 'stopped', key };
       discardOlderHeads(key);
       for (const oldKey of settled.keys()) {
@@ -298,7 +298,7 @@ export function createAmaHammerBackgroundQueue({
           boundMs: existing.boundMs,
         };
       }
-      const entry = { key, prKey: prKey(key), run, onSettled, sharedNextAction,
+      const entry = { key, kind, prKey: prKey(key), run, onSettled, sharedNextAction,
         state: 'queued', queuedAtMs: nowMs(), promise: null, controller: new AbortController() };
       const dispatchTimeoutMs = Number(timeoutMs);
       entry.boundMs = Number.isFinite(dispatchTimeoutMs) && dispatchTimeoutMs > 0
@@ -316,21 +316,22 @@ export function createAmaHammerBackgroundQueue({
       return { state: 'queued', key, queuedAtMs: entry.queuedAtMs, boundMs: entry.boundMs };
     },
     /** Read launch evidence without consuming the next tick's settled outcome. */
-    get(key) {
+    get(key, kind) {
       const entry = entries.get(key);
-      if (entry && !entry.controller.signal.aborted) return {
+      if (entry && entry.kind === kind && !entry.controller.signal.aborted) return {
         state: entry.state, startedAtMs: entry.startedAtMs, boundMs: entry.boundMs,
         ...(entry.sharedNextAction ? { nextAction: entry.sharedNextAction.decision } : {}),
       };
       const outcome = settled.get(key);
-      return outcome && nowMs() - outcome.settledAtMs <= settledTtlMs ? { state: 'settled' } : null;
+      return outcome && outcome.kind === kind && nowMs() - outcome.settledAtMs <= settledTtlMs
+        ? { state: 'settled' } : null;
     },
     /**
      * Consume the settled outcome for `key` (`{ ok, result | error, settledAtMs }`),
      * or return null when there is none or it is older than `settledTtlMs`.
      * Refusals are consumed too, so subsequent ticks re-evaluate same-head gates.
      */
-    takeSettled(key) {
+    takeSettled(key, kind) {
       discardOlderHeads(key);
       for (const oldKey of settled.keys()) {
         if (prKey(oldKey) === prKey(key) && oldKey !== key) settled.delete(oldKey);
@@ -338,8 +339,8 @@ export function createAmaHammerBackgroundQueue({
       const outcome = settled.get(key);
       if (!outcome) return null;
       settled.delete(key);
-      if (nowMs() - outcome.settledAtMs > settledTtlMs) return null;
-      return outcome;
+      const { kind: settledKind, ...result } = outcome;
+      return settledKind === kind && nowMs() - result.settledAtMs <= settledTtlMs ? result : null;
     },
     snapshot() {
       return {
@@ -369,6 +370,9 @@ export function createAmaHammerBackgroundQueue({
 // The shared queue uses a process bound. Each run's maybeDispatchAmaCloser
 // enforces its domain ceiling; the first domain must not configure this queue.
 let processQueue = null;
+export const hasBackgroundDaemonMerge = identity =>
+  Boolean(processQueue?.get(amaHammerBackgroundKey(identity), 'daemon-merge'));
+
 export function amaHammerBackgroundQueue({ maxConcurrent } = {}) {
   if (!processQueue) warnCloserFloor(maxConcurrent ?? DEFAULT_AMA_HAMMER_BACKGROUND_MAX_CONCURRENT, AMA_HAMMER_BACKGROUND_PROCESS_CEILING);
   if (!processQueue) processQueue = createAmaHammerBackgroundQueue({

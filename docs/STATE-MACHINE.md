@@ -2511,7 +2511,7 @@ redispatched by ordinary or orphan recovery, or lose their scratch directory
 while parked. Parked observations are re-read rather than cached as final.
 Positive resumed execution occupies fleet capacity again, including through a
 matching rekeyed deferred lease. A resolved decision retains the same PR owner and fences
-both closer redispatch and inline daemon merge, including after the observed
+both closer redispatch and daemon merge, including after the observed
 status is persisted as running. Only confirmed terminal launch/retry evidence
 restores the existing retry/settlement policy. Unknown status or unreadable retry
 evidence preserves the last ownership observation. The recovery probe persists
@@ -2754,7 +2754,7 @@ guards still apply, and an already captured prompt path must remain unchanged.
 | Path | When | What happens |
 |---|---|---|
 | **Hammer (repair and fallback)** | Blocking final findings, conflicts, CI-only repair, or findings required by the domain policy; configured eligibility still applies | The watcher dispatches exactly one hammer terminal-remediation worker (`templates/hammer-prompt.md`, via `src/ama/dispatch-closer.mjs`). In the default `watcher.ama_hammer_dispatch_mode: inline` mode, the posted-review phase awaits that `hq dispatch` attempt. In `background` mode, the phase submits the same closer call to a bounded in-process queue keyed by PR@head with durable pending intent under `data/ama-hammer-background/` (recovered through normal guards on the first adoption phase after restart), returns retained ownership (`ama-pending`) with reason `ama-closer-dispatch-backgrounded`, and lets the closer's lease/dispatch-record guards prevent duplicate launches on later ticks. The hammer remediates and rebases when GitHub reports a conflict or strict/unknown BEHIND. When remediation or a required rebase publishes a new head, REVIEWCONVERGE-01 releases any held merge lease before requesting independent review of the published SHA. Once that review settles, ordinary closure applies the required checks and merge predicates to that head. An eligible, already-reviewed head can proceed under the hammer’s merge lease with `--match-head-commit`. Required checks and applicable changed-surface tests still gate merge. LEASEFAIR-01 releases the lease during the first CI wait. HAMRESUMEOWED-01 retains CLEAN and known non-strict MERGEABLE BEHIND heads, including overlapping-file base advances. |
-| **Daemon inline merge (clean completion)** | Settled Comment-only or Approved exact-head review with known zero blocking findings and a known non-blocking count. `code-pr` and `research-finding` queue those advisories in the FINDINGS backlog before merge. `code-pr-security` requires zero non-blocking findings. Current-head `operator-approved` also follows its existing approval rules; green required checks, a MERGEABLE PR, and a live validated head remain mandatory. Advisory-only deferred merges require real green CI; explicit no-CI bootstrap evidence applies only to zero-finding reviews (or when `strict_mode` is off) | The watcher daemon clicks merge inline through a bounded `gh pr merge --match-head-commit` subprocess under the shared merge lease (`src/ama/daemon-merge.mjs`). An approval override records operator evidence and distinct closure authority in the audit. No agent is spawned. Dispositions: `merged`, `failed-closed` (conflicts, real CI failures and stale heads fall through to capped HAM; a current MERGEABLE clean head waiting on empty/no-CI evidence or cancelled recovery returns to the merge-agent path), `deferred` (lease contention; retry next tick), `not-taken` (a current MERGEABLE zero-finding settled head waiting on empty/no-CI evidence or cancelled recovery returns to the merge path; remediable failures and findings requiring remediation fall through to HAM). Protective predecessor and revoked-approval holds remain authoritative. |
+| **Daemon merge (clean completion)** | Settled Comment-only or Approved exact-head review with known zero blocking findings and a known non-blocking count. `code-pr` and `research-finding` queue those advisories in the FINDINGS backlog before merge. `code-pr-security` requires zero non-blocking findings. Current-head `operator-approved` also follows its existing approval rules; green required checks, a MERGEABLE PR, and a live validated head remain mandatory. Advisory-only deferred merges require real green CI; explicit no-CI bootstrap evidence applies only to zero-finding reviews (or when `strict_mode` is off) | Posted review submits to the shared PR@head background queue and returns `ama-closer-dispatch-backgrounded` while the daemon runs. The daemon merges through a bounded `gh pr merge --match-head-commit` subprocess under the shared merge lease (`src/ama/daemon-merge.mjs`). An approval override records operator evidence and distinct closure authority in the audit. No agent is spawned. Dispositions: `merged`, `failed-closed` (conflicts, real CI failures and stale heads fall through to capped HAM; a current MERGEABLE clean head waiting on empty/no-CI evidence or cancelled recovery returns to the merge-agent path), `deferred` (lease contention; retry next tick), `not-taken` (a current MERGEABLE zero-finding settled head waiting on empty/no-CI evidence or cancelled recovery returns to the merge path; remediable failures and findings requiring remediation fall through to HAM). Protective predecessor and revoked-approval holds remain authoritative. |
 
 
 **Queue-v2 lanes (MRQ-21).** The two paths above are the legacy rule. On a
@@ -2839,7 +2839,7 @@ dead-child/live-parent empty-lane progress. Holder fences and merge-authority ed
 
 Posted-review cleanup puts the posted-review candidate exits inside this cleanup lifecycle:
 operator skip and terminal/head-change exits remove abandoned daemon ownership
-even when no next acquire runs. Only eligible daemon contention retains it;
+even when no next acquire runs. Queued or running daemon merges and eligible contention retain it;
 a concrete in-flight coexistence promise also retains ownership across a soft
 caller deadline until its reservation scope settles, including terminal or
 stacked-base exits before closure dispatch and rejected operations. Watcher PID liveness supplies no acquire
@@ -2847,8 +2847,8 @@ ownership. Other FIFO waiters and the
 holder fence are unchanged. The clean smoke covers empty-lane progress after a
 hold with a live watcher PID; dedicated fixtures also cover head changes and
 cleanup while a holder remains. No states or merge-authority edges are added.
-The clean-merge operation's own deadline cancels acquisition retries and
-withdraws its registered waiter through the native exact-snapshot CAS.
+Cancellation of a clean-merge attempt stops acquisition retries and withdraws
+its registered waiter through the native exact-snapshot CAS.
 Acquisition failure after registration uses the same fence. A refreshed
 registration survives settlement. Cancellation before registration instead
 compares matching entry-time snapshots through that CAS.
@@ -3207,7 +3207,7 @@ Key control points:
   (`src/ama/merge-eligibility.mjs`), which fails closed on empty required
   checks, non-mergeable state, stale heads, and a missing lease — the two paths
   cannot drift apart on "may this PR merge right now?". `BEHIND` also fails
-  closed for daemon inline merge and for hammer closes when the branch requires
+  closed for daemon merge and for hammer closes when the branch requires
   strict up-to-date heads, branch-protection strictness cannot be determined, no
   recent hammer rebase/validation exists, the PR is not `MERGEABLE`, or the
   newer base touches files changed by this PR. Only the hammer's documented
@@ -3291,7 +3291,7 @@ Key control points:
   with REST node IDs preserved. Trusted HAM author plus durable comment
   reservation/digest is required for dispute prompt context. Failed reads defer as `gate-read-failed`.
 - **`strictNonBlockingRemediation`** controls advisory remediation for an exact-head
-  review. Deferral queues known non-blocking findings before inline merge.
+  review. Deferral queues known non-blocking findings before daemon merge.
 - **`strict_mode`** (default `true`) limits approval and terminal-evidence
   exceptions. A current-head `operator-approved` can override the verdict.
   Strict mode requires zero findings for that exception. The daemon verifies

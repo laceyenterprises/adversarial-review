@@ -14,7 +14,7 @@ import { nodeTestWorkerLimit } from '../src/node-test-concurrency.mjs';
 import { reportHammerProgress, reportRemediationCommit } from '../src/ama/hammer-progress.mjs';
 import { execFileSync } from 'node:child_process';
 import { readRunClosureResume } from '../src/ama/closure-resume.mjs';
-import { canonicalHammerValidation, ownPackageImportFault, repositoryPythonPackages } from '../src/ama/hammer-canonical-validation.mjs';
+import { ManagedMirrorUnavailableError, canonicalHammerValidation, ownPackageImportFault, repositoryPythonPackages } from '../src/ama/hammer-canonical-validation.mjs';
 import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
 import { reportHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 import { ValidationSelectionError, UnsupportedPnpmWorkflowError } from '../src/ama/pnpm-validation.mjs';
@@ -36,6 +36,7 @@ let closeReceipt = process.env.HAM_CLOSE_VALIDATION_RECEIPT;
 const expectedHead = process.env.HAM_CLOSE_VALIDATION_HEAD;
 const runDir = process.env.HAM_RUN_DIR;
 const mirrorScript = 'scripts/ci-mirror/run-ci-mirror.py';
+const isMirrorRunner = runner => runner?.mirror === true || runner?.args[0] === mirrorScript;
 const deferredOutcome = 'canonical-validation-deferred';
 const ciAuthoritativeOutcome = 'local-validation-unknown-github-required-gate-authoritative';
 const environmentCiOutcome = 'local-battery-skipped-github-required-gate-authoritative';
@@ -270,7 +271,7 @@ function finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathD
   const status = process.exitCode;
   if (!observed.checks.length && (!observed.perCheck || runnerExit !== 0)) {
     observed.checks.push({
-      name: runner?.args[0] === mirrorScript ? 'CI mirror' : 'canonical validator',
+      name: isMirrorRunner(runner) ? 'CI mirror' : 'canonical validator',
       status: runnerExit === 0 ? 'run' : validationUnknown ? 'interrupted' : 'failed',
       reason: deferral?.reason || fallbackReason || (runner ? 'no-per-check-evidence' : 'validation-runner-unavailable'),
       ...(validationUnknown ? { result: 'inconclusive' } : {}),
@@ -450,7 +451,7 @@ async function validate() {
         runner = canonicalHammerValidation(process.cwd(), paths, { node: nodePin.node });
       }
       catch (error) {
-        if (error instanceof UnsupportedPnpmWorkflowError) {
+        if (error instanceof UnsupportedPnpmWorkflowError || error instanceof ManagedMirrorUnavailableError) {
           console.error(error.message);
         } else if (error instanceof ValidationSelectionError) {
           console.error(error.message);
@@ -502,7 +503,7 @@ async function validate() {
         }
       };
       const startedFile = join(scratch, 'pnpm-started');
-      const mirror = runner?.args[0] === mirrorScript;
+      const mirror = isMirrorRunner(runner);
       if ((canonical || mirror) && !closeReceipt) {
         // Evidence must survive removal of the validator's disposable scratch.
         const evidenceRoot = process.env.HAM_RUN_DIR || tmpdir();
@@ -670,7 +671,7 @@ async function validate() {
       baselineComparison ? evidence : undefined);
     if (canonical && !canContinue && !canceled) {
       const observed = readValidationReceipt();
-      const failed = localFailureObserved() || (runner?.args[0] === mirrorScript && runnerExit === 42 && !validationUnknown)
+      const failed = localFailureObserved() || (isMirrorRunner(runner) && runnerExit === 42 && !validationUnknown)
         || (!validationUnknown && !fallbackReason && runnerExit > 0 && (runnerExit < 124 || startedPnpm));
       if (failed) {
         deferral = { ...deferral, localFailureObserved: true, publishable: false, ciAuthoritative: false, failure: failureDetails() };

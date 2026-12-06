@@ -30,6 +30,10 @@ only resets the no-progress counter, it would not trigger the retry.
 
 - `runDaemonCleanMergeAttempt` accepts an optional `laneWaitMs`; only the
   background attempt passes it. Without it the lane probe is non-blocking.
+- The queue runs one daemon attempt at a time per repository and base. The
+  lane wait uses one quarter of the execution budget assigned on submission
+  and closes its watcher when canceled. The live base must match the locked
+  base after the wait and again at the merge subprocess boundary.
 - `daemonExecution` gains `laneWaitExpired` (result `outcome: 'lane-busy'`) and
   `nonGateRetries` (re-attempts spent).
 - `isNonGateDecline` and `NON_GATE_RETRY_LIMIT` in `src/ama/daemon-decline.mjs`
@@ -44,11 +48,14 @@ No setting, gate, check, label or override is added. See the
 - `test/daemonlanebusy-01.test.mjs`: R15 and refresh-cycle behaviour for every
   non-gate decline, the bound, gate-predicate declines unchanged, two merges
   contending for one real lane lock, a wait that ends in the full merge path, and a
-  wait that expires without running it.
+  wait that expires without running it, same-head retargets after the wait
+  and before the merge subprocess, and per-lane capacity with cancellation.
 - `test/adversarial-gate-status.test.mjs`: the background pass retries a busy
   settlement; an identity decline is retried and merges once identity evidence
   appears; an identity decline whose evidence stays absent fails closed on each of
-  its 4 attempts and is then ordinary.
+  its 4 attempts and is then ordinary. Lease contention follows the same
+  four-attempt bound. A load increase while queued cannot resize the wait
+  beyond its share of the assigned execution budget.
 - `test/closerretryrefund-01.test.mjs`, `test/daemon-next-action.test.mjs`,
   `test/watcher-ama-live-review-retry.test.mjs`: expectations for the reclassified
   declines.

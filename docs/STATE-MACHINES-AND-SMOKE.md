@@ -1273,7 +1273,11 @@ snapshot-refresh or count as a refresh cycle. The same PR and head retry the ful
 daemon merge path up to 3 times (`nonGateRetries`), re-proving identity each time.
 After that, or after a lane wait that expired (`laneWaitExpired`), the decline takes
 the ordinary snapshot-refresh, handoff and `needsOperator` escalation. A decline
-that fails a gate predicate is unchanged.
+that fails a gate predicate follows its existing recovery path. The shared
+background queue runs at most one daemon attempt per repository and base.
+The lane wait uses one quarter of the budget assigned on submission, and
+cancellation closes the watcher. A live base change or unavailable base
+defers the daemon at the post-wait check or at the merge transport check.
 
 CLOSERREFRESHLOOP-01 retries explicit transient declines at the same head after
 changed live gate observations supersede transient execution evidence and

@@ -2735,21 +2735,22 @@ async function dispatchAmaClosureFor({
     // A non-gate settlement (lane contention, identity read) is retried on the
     // same head by the full merge path, a bounded number of times.
     const nonGateRetry = isNonGateDecline(previousResult);
-    const retryLease = (previousResult?.disposition === DAEMON_MERGE_DISPOSITION.DEFERRED
-      && previousResult.reason === 'lease-contended') || nonGateRetry;
     const nonGateRetries = nonGateRetry ? (Number(previousResult.nonGateRetries) || 0) + 1 : 0;
-    if (settledDaemon && !retryLease) {
+    if (settledDaemon && !nonGateRetry) {
       daemonCleanMerge = previousResult;
     } else {
+      // Size the wait from the same execution budget the queue will enforce.
+      const timeoutMs = loadAwareTimeoutMs(DAEMON_BACKGROUND_EXECUTION_TIMEOUT_MS);
+      const laneWaitMs = Math.floor(timeoutMs * DAEMON_LANE_WAIT_MS / DAEMON_BACKGROUND_EXECUTION_TIMEOUT_MS);
       const submission = daemonQueue.submit({
         key: daemonKey, kind: 'daemon-merge',
-        timeoutMs: loadAwareTimeoutMs(DAEMON_BACKGROUND_EXECUTION_TIMEOUT_MS),
+        lane: candidate?.baseBranch ? { repository: repoPath, base: candidate.baseBranch } : null,
+        timeoutMs,
         deadlineError: boundMs => new AmaCoexistenceOperationTimeoutError('daemon-clean-merge-attempt', boundMs),
         run: async (mergeSignal) => {
           let liveGate;
           const result = { ...await time('daemon-clean-merge-attempt',
-            () => runDaemon(mergeSignal, gate => { liveGate = gate; }, null,
-              loadAwareTimeoutMs(DAEMON_LANE_WAIT_MS))) };
+            () => runDaemon(mergeSignal, gate => { liveGate = gate; }, null, laneWaitMs)) };
           // Apply live gate evidence to the consuming pass's decision generation.
           delete result.nextActionShared;
           return { ...result, liveGate: result.liveGate || liveGate,
@@ -2767,7 +2768,7 @@ async function dispatchAmaClosureFor({
       }
       // Retry contention on this pass so the FIFO reservation is refreshed
       // before its two-poll deadline. Keep the previous wait for diagnostics.
-      return daemonWait(submission.state, retryLease ? {
+      return daemonWait(submission.state, nonGateRetry ? {
         disposition: previousResult.disposition,
         reason: previousResult.reason,
         waitMessage: previousResult.waitMessage,

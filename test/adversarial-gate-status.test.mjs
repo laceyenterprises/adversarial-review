@@ -1,4 +1,4 @@
-import { FakeClock } from './helpers/load-time-kit.mjs';
+import { FakeClock, underMaxLoad } from './helpers/load-time-kit.mjs';
 import './helpers/load-aware-timeout-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -2432,6 +2432,31 @@ test('a queued daemon that starts during the route recheck retains execution own
   }
 });
 
+test('a queued daemon sizes its lane wait from the execution bound assigned at submission', async t => {
+  const { pass, queue } = postedReviewDaemonFixture(t, async ({ laneWaitMs }) => ({
+    disposition: 'deferred', reason: 'owner-operation-in-flight', outcome: 'lane-busy', waitedMs: laneWaitMs,
+  }), { queueOptions: { maxConcurrent: 1 } });
+  const blocker = Promise.withResolvers();
+  queue.submit({ key: 'earlier-pr', run: () => blocker.promise });
+  try {
+    const { backgroundMerge } = (await pass()).amaClosureResult;
+    const { key } = backgroundMerge;
+    assert.equal(backgroundMerge.state, 'queued');
+    const { boundMs } = queue.get(key, 'daemon-merge');
+    assert.equal(boundMs, 120_000);
+    underMaxLoad(t);
+    blocker.resolve();
+    await queue.drain();
+    const { ok, result } = queue.takeSettled(key, 'daemon-merge');
+    assert.equal(ok, true);
+    assert.equal(result.outcome, 'lane-busy');
+    assert.equal(result.waitedMs, boundMs / 4);
+  } finally {
+    blocker.resolve();
+    await queue.drain();
+  }
+});
+
 test('posted review releases a slow daemon merge and reuses the in-flight entry', async t => {
   const clock = new FakeClock(t, { wall: Date.now() });
   let merges = 0;
@@ -2509,7 +2534,7 @@ test('a hammer pass discards an obsolete daemon refusal at the same head', async
   assert.equal(submit.mock.callCount(), 2);
 });
 
-test('each contended daemon pass refreshes the same FIFO reservation', async t => {
+test('a contended daemon refreshes its FIFO reservation for three re-attempts, then refreshes the snapshot', async t => {
   const clock = new FakeClock(t, { wall: Date.now() });
   const pollIntervalMs = 300_000;
   const { pass, queue, rootDir, row } = postedReviewDaemonFixture(t, async input => {
@@ -2518,7 +2543,7 @@ test('each contended daemon pass refreshes the same FIFO reservation', async t =
     assert.equal(lease.acquired, false);
     return { disposition: 'deferred', reason: 'lease-contended',
       waitMessage: `waiting for the merge lease, position ${lease.queuePosition}` };
-  });
+  }, { recoverAmaAutomationImpl: async ({ result }) => ({ outcome: 'ama-pending', amaClosureResult: result }) });
   const lane = { rootDir, repo: row.repo, base: 'main', holderPid: process.pid };
   assert.equal(acquireMergeLease({ ...lane, holderPr: 52, holderHead: 'busy',
     deadlineSeconds: 3600, now: new Date().toISOString() }).acquired, true);
@@ -2527,7 +2552,7 @@ test('each contended daemon pass refreshes the same FIFO reservation', async t =
   await queue.drain();
   const [first] = readMergeLeaseWaiters(rootDir, lane);
   assert.equal(first.pr, row.pr_number);
-  for (const count of [2, 3]) {
+  for (const count of [2, 3, 4]) {
     await clock.advance(pollIntervalMs + 1000);
     const result = (await pass()).amaClosureResult;
     assert.equal(result.reason, AMA_HAMMER_BACKGROUND_REASON);
@@ -2538,6 +2563,10 @@ test('each contended daemon pass refreshes the same FIFO reservation', async t =
     assert.equal(refreshed.arrivedAt, first.arrivedAt);
     assert.equal(refreshed.updatedAt, new Date().toISOString());
   }
+  const consumed = (await pass()).amaClosureResult;
+  assert.notEqual(consumed.reason, AMA_HAMMER_BACKGROUND_REASON);
+  assert.equal(submit.mock.callCount(), 4);
+  assert.ok(refreshCycles(rootDir, row) >= 1, 'the exhausted lease wait records refresh debt');
 });
 
 // DAEMONLANEBUSY-01: a settled lane-busy decline never evaluated the merge.

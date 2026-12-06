@@ -7,6 +7,7 @@ import { observeDaemonGate, observeDaemonResult } from './ama/closure-next-actio
 import { readDocsFastPath } from './docs-only.mjs';
 import { emitDocsFastPathAttestation } from './reviewed-attestation.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
+import { readLivePullRequestIdentity } from './github-pr-identity.mjs';
 import { isGitHubRateLimitError, rateLimitErrorObservation } from './rate-limit-throttle.mjs';
 import { guardStackedBase } from './ama/stacked-base.mjs';
 import { resolveHqRoot } from './hq-root.mjs';
@@ -351,20 +352,22 @@ export function runDaemonCleanMergeAttempt(args = {}) {
   // lane wait (HAMLANEWAIT-01) instead of declining at the first busy probe.
   const legacyDeadline = Number(args.laneWaitMs) > 0
     ? new Date(Date.now() + Number(args.laneWaitMs)).toISOString() : undefined;
-  return routeFinalizationWriter({ rootDir: args.rootDir || ROOT, cfg: args.cfg, legacyDeadline,
-    lane: { repository: args.repoPath, base: args.candidate?.baseBranch }, kind: 'daemon',
+  const lockedBase = args.candidate?.baseBranch;
+  return routeFinalizationWriter({ rootDir: args.rootDir || ROOT, cfg: args.cfg, legacyDeadline, signal: args.signal,
+    lane: { repository: args.repoPath, base: lockedBase }, kind: 'daemon',
     subject: { prNumber: args.prNumber, head: args.currentPrHeadSha || args.candidate?.headSha || null },
     queue: queueAdmissionCallback({ rootDir: args.rootDir || ROOT, prNumber: args.prNumber,
-      head: args.currentPrHeadSha || args.candidate?.headSha, admit: args.queueAdmission }), legacy: () => runLegacyDaemonCleanMergeAttempt(args) });
+      head: args.currentPrHeadSha || args.candidate?.headSha, admit: args.queueAdmission }),
+    legacy: () => runLegacyDaemonCleanMergeAttempt(args, lockedBase) });
 }
 
-function runLegacyDaemonCleanMergeAttempt(args = {}) {
+function runLegacyDaemonCleanMergeAttempt(args, lockedBase) {
   let shared = args.sharedNextAction;
   return withDaemonMergeReservation({ rootDir: args.rootDir || ROOT,
-    repo: args.repoPath, base: args.candidate?.baseBranch, pr: args.prNumber,
+    repo: args.repoPath, base: lockedBase, pr: args.prNumber,
     head: args.currentPrHeadSha || args.candidate?.headSha, signal: args.signal, logger: args.logger,
   }, async onWaiterRegistered => {
-    const result = await runDaemonCleanMergeAttemptInner({ ...args,
+    const result = await runDaemonCleanMergeAttemptInner({ ...args, lockedBase,
       onWaiterRegistered,
       getNextAction: () => shared?.decision,
       onGateSnapshot: gate => {
@@ -393,6 +396,7 @@ async function runDaemonCleanMergeAttemptInner({
   reviewState,
   reviewStateRow,
   currentPrHeadSha,
+  lockedBase: base,
   operatorApprovalEvent = null,
   mergeAgentRequestEvent = null,
   logger,
@@ -418,6 +422,8 @@ async function runDaemonCleanMergeAttemptInner({
   dismissStaleRequestChangesOnResolved = true,
   emitProtectivePredecessorFindingImpl = null,
   guardStackedBaseImpl = guardStackedBase,
+  readLivePullRequestIdentityImpl = readLivePullRequestIdentity,
+  laneWaitMs,
   onGateSnapshot = null,
   getNextAction = () => null,
 } = {}) {
@@ -426,7 +432,6 @@ async function runDaemonCleanMergeAttemptInner({
     onGateSnapshot?.(gate);
     return gate;
   };
-  const base = candidate?.baseBranch;
   const validatedHead = docsFastPath?.headSha || gateSnapshot?.reviewedHeadSha || reviewState?.headSha || null;
   const strictMode = cfg?.strictMode !== false;
   const strictFindings = requiresNonBlockingRemediation(cfg);
@@ -542,6 +547,18 @@ async function runDaemonCleanMergeAttemptInner({
       liveHead,
     };
   }
+  // The production rollup always includes baseRefName. Legacy inline
+  // callers with a partial rollup have no lane wait to revalidate.
+  const enforceBaseCurrency = laneWaitMs > 0 || liveRollup?.baseRefName !== undefined;
+  const baseRouteHold = liveBase => {
+    if (liveBase === base) return null;
+    const reason = liveBase ? 'pr-base-moved' : 'live-base-unresolved';
+    logger?.warn?.(`[watcher] AMA daemon clean-merge ${reason} for ${repoPath}#${prNumber}: locked=${base} live=${liveBase || 'unknown'}`);
+    return { disposition: DAEMON_MERGE_DISPOSITION.DEFERRED, reason, merged: false,
+      recoveryWait: true, skipMergeAgent: true, lockedBase: base, liveBase: liveBase || null };
+  };
+  const preLeaseBaseHold = enforceBaseCurrency ? baseRouteHold(liveRollup?.baseRefName) : null;
+  if (preLeaseBaseHold) return { ...preLeaseBaseHold, attempts: 0, leaseAcquired: false, auditWritten: false };
   const liveOperatorOverride = hasOperatorApprovedOverride({
     operatorApprovedEvidence,
     operatorLogins: cfg?.operatorLogins,
@@ -782,6 +799,7 @@ async function runDaemonCleanMergeAttemptInner({
     labels: liveRollup?.labels,
   };
   reportGateSnapshot(initialGate);
+  let clickBaseHold;
   const daemonResult = await attemptDaemonCleanMergeImpl({
     signal,
     disabledRepositories: cfg?.disabledRepositories,
@@ -1003,6 +1021,24 @@ async function runDaemonCleanMergeAttemptInner({
           // The transport can retry internally; fence every actual subprocess.
           execFileImpl: async (...args) => {
             signal?.throwIfAborted();
+            if (enforceBaseCurrency) {
+              let live;
+              try {
+                live = await readLivePullRequestIdentityImpl(repo, pr, {
+                  execFileImpl, env, signal, timeoutMs: loadAwareTimeoutMs(5_000),
+                });
+              } catch (error) {
+                signal?.throwIfAborted();
+                logger?.warn?.(`[watcher] AMA daemon clean-merge base read failed for ${repo}#${pr}: ${error.message}`);
+              }
+              clickBaseHold = baseRouteHold(live?.baseBranch);
+              if (clickBaseHold) {
+                // Use the merge core's existing base safety hold for audit and
+                // lease release, then expose the precise route failure below.
+                transportHold = { reason: 'stacked-base-read-failed', needsOperator: false };
+                throw new Error(transportHold.reason);
+              }
+            }
             transportHold = stopHold();
             if (transportHold) throw new Error(transportHold.reason);
             signal?.throwIfAborted();
@@ -1011,6 +1047,7 @@ async function runDaemonCleanMergeAttemptInner({
           },
           args: ['pr', 'merge', String(pr), '--repo', repo, methodFlag, '--match-head-commit', head, '--subject', subject, '--body', filterGitHubBody(body, { repo, reviewerHeadSha: head })],
           timeoutMs: loadAwareTimeoutMs(DAEMON_MERGE_SUBPROCESS_TIMEOUT_MS),
+          signal,
         });
         return { exitCode: 0, stdout: String(stdout || ''), stderr: String(stderr || '') };
       } catch (err) {
@@ -1030,6 +1067,10 @@ async function runDaemonCleanMergeAttemptInner({
   });
   if (daemonResult?.reason?.startsWith('fleet-stop-')) {
     return { ...daemonResult, disposition: DAEMON_MERGE_DISPOSITION.DEFERRED };
+  }
+  if (clickBaseHold && daemonResult?.reason === 'stacked-base-read-failed') {
+    return { ...daemonResult, ...clickBaseHold,
+      ...(daemonResult.mergeNotInvoked ? { manualCloseRequired: false } : {}) };
   }
   if (['stacked-base-merged', 'stacked-base-read-failed'].includes(daemonResult?.reason)) return daemonResult;
   if (operatorOverrideUsed && daemonResult?.disposition === DAEMON_MERGE_DISPOSITION.MERGED) {

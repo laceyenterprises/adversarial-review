@@ -1997,11 +1997,17 @@ or `identity-read-transient`). Every re-attempt re-proves head, checks, review,
 attestation, identity, mergeability and lease, so a merge never happens without
 proven identity.
 
-- **Lane wait.** The background attempt waits on the existing bounded,
-  release-woken lane wait (HAMLANEWAIT-01), sized below the 120-second execution
-  deadline, before it runs the merge path. When the wait expires with the lane
-  still busy (`outcome=lane-busy`) the decline is stored with `laneWaitExpired`
-  and takes the existing `snapshot-refresh` path.
+- **Lane wait.** At most one background daemon attempt per repository and
+  base branch occupies a dispatch slot. The release-woken lane wait
+  (HAMLANEWAIT-01) uses one quarter of the execution budget assigned at
+  submission, nominally 30 of 120 seconds. Execution cancellation closes the
+  lock watcher. When the wait expires with the lane still busy
+  (`outcome=lane-busy`) the decline is stored with `laneWaitExpired` and takes
+  the `snapshot-refresh` path.
+- **Base currency.** The daemon checks the live base against the locked base
+  after acquiring the lane and immediately before invoking the merge command.
+  A retarget or unavailable base defers the attempt for a fresh route. The
+  daemon skips lease acquisition when it detects that condition after the wait.
 - **Bounded re-attempts.** A non-gate decline settled by the background queue is
   re-submitted on the next pass for the same PR and head. Each re-attempt is
   counted in `daemonExecution.nonGateRetries`; after 3 re-attempts the decline

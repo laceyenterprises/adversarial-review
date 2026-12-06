@@ -10,6 +10,7 @@ import { observeDaemonResult } from '../src/ama/closure-next-action.mjs';
 import { observeClosureRefreshLoop } from '../src/ama/closure-refresh-loop.mjs';
 import { isNonGateDecline } from '../src/ama/daemon-decline.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
+import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
 import { routeFinalizationWriter } from '../src/finalization/queue-routing-boundary.mjs';
 import { openFinalizationQueueStore } from '../src/finalization/queue-store.mjs';
 import { resolveQueueOwnerAdapter } from '../src/finalization/queue-owner.mjs';
@@ -34,7 +35,7 @@ const rootFixture = t => {
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   return rootDir;
 };
-// The lane release wake is a directory-entry watch. Capture its listener so a
+// The lane release wake watches the lock inode. Capture its listener so a
 // release is delivered deterministically, as the lane-wait suites do.
 function captureWakes(t) {
   const listeners = [];
@@ -163,6 +164,89 @@ test('a lane that stays busy past the bound declines lane-busy and never runs th
   assert.ok(Date.now() - started >= 50);
   const settled = observeDaemonResult(pair(), result);
   assert.equal(settled.decision.reason, 'snapshot-refresh');
+});
+
+test('a same-head retarget while waiting for the lane cannot acquire the old lease', async t => {
+  const rootDir = rootFixture(t);
+  const wake = captureWakes(t);
+  const free = holdLane(t, rootDir);
+  let liveBase = lane.base;
+  const waiting = runDaemonCleanMergeAttempt({
+    rootDir, cfg: {}, repoPath: lane.repository, prNumber: 17, currentPrHeadSha: HEAD, laneWaitMs: 10_000,
+    candidate: { baseBranch: lane.base, headSha: HEAD },
+    reviewState: { headSha: HEAD, verdict: 'approved', blockingFindingCount: 0, blockingFindingState: 'known',
+      nonBlockingFindingCount: 0, nonBlockingFindingState: 'known' },
+    gateSnapshot: { reviewedHeadSha: HEAD, settledReview: { verdict: 'approved' } },
+    fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: HEAD, baseRefName: liveBase }),
+    attemptDaemonCleanMergeImpl: () => assert.fail('the old route cannot reach merge eligibility or lease acquisition'),
+    execFileImpl: () => assert.fail('the old route cannot issue a GitHub write'),
+  });
+  liveBase = 'release';
+  free();
+  wake();
+  const result = await waiting;
+  assert.deepEqual([result.disposition, result.reason, result.lockedBase, result.liveBase],
+    ['deferred', 'pr-base-moved', 'main', 'release']);
+  assert.equal(result.leaseAcquired, false);
+});
+
+test('a same-head retarget after preflight fences the merge transport', async t => {
+  const rootDir = rootFixture(t);
+  const result = await runDaemonCleanMergeAttempt({
+    rootDir, cfg: {}, repoPath: lane.repository, prNumber: 17, currentPrHeadSha: HEAD, laneWaitMs: 10_000,
+    candidate: { baseBranch: lane.base, headSha: HEAD },
+    docsFastPath: { baseBranch: lane.base, headSha: HEAD },
+    fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: HEAD, baseRefName: lane.base }),
+    guardStackedBaseImpl: async () => null,
+    readLivePullRequestIdentityImpl: async () => ({ headSha: HEAD, baseBranch: 'release' }),
+    execGhWithRetryImpl: ({ execFileImpl, args }) => execFileImpl('gh', args, {}),
+    execFileImpl: () => assert.fail('retargeted PR must not reach the merge subprocess'),
+    attemptDaemonCleanMergeImpl: async ({ base, runMergeImpl }) => {
+      assert.equal(base, lane.base);
+      const merge = await runMergeImpl({ repo: lane.repository, prNumber: 17, head: HEAD, body: 'Merge review' });
+      assert.equal(merge.mergeNotInvoked, true);
+      assert.equal(merge.exitCode, 1);
+      return { reason: merge.closureHold.reason, attempts: 1, mergeNotInvoked: merge.mergeNotInvoked };
+    },
+  });
+  assert.deepEqual([result.disposition, result.reason, result.lockedBase, result.liveBase],
+    ['deferred', 'pr-base-moved', 'main', 'release']);
+  assert.equal(result.mergeNotInvoked, true);
+});
+
+test('one held lane uses one background slot and cancellation closes its watcher before the next waiter starts', async t => {
+  const rootDir = rootFixture(t);
+  const free = holdLane(t, rootDir);
+  const watches = [];
+  const mocked = t.mock.method(fs, 'watch', (_path, listener) => {
+    const watcher = { listener, closed: false, on() {}, close() { this.closed = true; } };
+    watches.push(watcher);
+    return watcher;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  const queue = createAmaHammerBackgroundQueue({ maxConcurrent: 2 });
+  t.after(async () => { queue.shutdown(); await queue.drain(); });
+  const wait = signal => routeFinalizationWriter({ rootDir, cfg: {}, lane, kind: 'daemon', signal,
+    legacyDeadline: new Date(Date.now() + 60_000).toISOString(),
+    legacy: () => assert.fail('the held lane cannot enter the legacy writer') });
+  const firstKey = 'example/review#1@head';
+  assert.equal(queue.submit({ key: firstKey, kind: 'daemon-merge', lane, run: wait }).state, 'started');
+  assert.equal(queue.submit({ key: 'example/review#2@head', kind: 'daemon-merge',
+    lane: { ...lane, repository: 'Example/Review' }, run: wait }).state, 'queued');
+  assert.equal(watches.length, 1);
+  const unrelated = Promise.withResolvers();
+  assert.equal(queue.submit({ key: 'example/review#3@head', kind: 'daemon-merge',
+    lane: { ...lane, base: 'release' }, run: () => unrelated.resolve() }).state, 'started');
+  await unrelated.promise;
+  queue.abort(firstKey);
+  assert.equal(watches[0].closed, true, 'abort synchronously detaches the first release watcher');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(watches.length, 2, 'the next same-lane waiter starts after cancellation settles');
+  queue.shutdown();
+  await queue.drain();
+  assert.equal(watches[1].closed, true);
+  free();
 });
 
 // A decline that names no gate fact (lane contention, an unreadable or absent

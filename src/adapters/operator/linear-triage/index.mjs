@@ -66,6 +66,9 @@ function ticketPipelinePauseDaemonStatusPath(rootDir = DEFAULT_ROOT) {
   return join(resolve(rootDir), 'data', 'ticket-pipeline-pauses', 'daemon-root-status.json');
 }
 
+const PAUSE_ROOT_STATUS_REFRESH_MS = 60_000;
+const pauseRootStatusWrites = new Map();
+
 function persistTicketPipelinePauseRootStatus(rootDir = DEFAULT_ROOT, {
   env = process.env,
   logger = null,
@@ -86,9 +89,23 @@ function persistTicketPipelinePauseRootStatus(rootDir = DEFAULT_ROOT, {
       HQ_ROOT: env?.HQ_ROOT || null,
     },
   };
+  // PERFARWATCH-02: the adapter is built once per PR, so a poll rewrote this
+  // fsync'd file for every PR with a record that differed only by `recordedAt`.
+  // An identical record written in the last minute by this process is skipped.
+  const stable = { ...record };
+  delete stable.recordedAt;
+  const signature = JSON.stringify(stable);
+  const previous = pauseRootStatusWrites.get(filePath);
+  const wallNow = Date.parse(recordedAt);
+  if (previous?.signature === signature && wallNow >= previous.at
+    && wallNow - previous.at < PAUSE_ROOT_STATUS_REFRESH_MS && existsSync(filePath)) {
+    return { filePath, record };
+  }
   try {
     writeFileAtomic(filePath, `${JSON.stringify(record, null, 2)}\n`);
+    pauseRootStatusWrites.set(filePath, { signature, at: wallNow });
   } catch (err) {
+    pauseRootStatusWrites.delete(filePath);
     logger?.error?.(`[linear-triage] failed to persist ticket-pipeline daemon root status at ${filePath}: ${err?.message || err}`);
   }
   return { filePath, record };
@@ -192,7 +209,7 @@ function normalizeStatusName(status, stateNames) {
 }
 
 // Read the operator's issue, not the PR title/labels or review text. Manually
-// filed SEVs (including LAC-2089) predate incident labels. This adapter has no
+// filed SEVs predate incident labels. This adapter has no
 // incident-acceptance authority, even after a source merge.
 async function incidentIssueReason(issue) {
   if (/^\s*(?:\[SEV(?:[- ]?[0-4])?\]|SEV(?:[- ]?[0-4])?(?=[:\s]|$))/i.test(issue.title || '')) {
@@ -376,7 +393,7 @@ function createLinearTriageAdapter({
   }
 
   async function recordReviewerEngagement(subjectRef, attempt) {
-    // Reserved operator-surface hook for LAC-486's reviewer-attempt-start
+    // Reserved operator-surface hook for the reviewer-attempt-start
     // integration. Keep the method live in the composite adapter so future
     // watcher/reviewer callers can adopt it without another public-surface
     // churn, even though the current watcher only calls syncTriageStatus and

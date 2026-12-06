@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { persistTicketPipelinePauseRootStatus } from '../src/adapters/operator/linear-triage/index.mjs';
 import Database from 'better-sqlite3';
 import {
   createImmutableCommitCache,
@@ -160,4 +164,28 @@ test('an unchanged TTM lane observation does not rewrite the row; a change does'
   assert.equal(row().observed_at, '2026-01-01T00:10:00.000Z');
   observed({ headSha: 'head-b', observedAt: '2026-01-01T00:15:00.000Z' });
   assert.equal(row().head_sha, 'head-b');
+});
+
+test('the pause-root status file is not rewritten per PR within a minute, and recovers if removed', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'perfarwatch-pause-root-'));
+  const statusPath = path.join(root, 'data', 'ticket-pipeline-pauses', 'daemon-root-status.json');
+  const env = { HQ_ROOT: root };
+  const write = (recordedAt, overrides = {}) => persistTicketPipelinePauseRootStatus(root,
+    { env, recordedAt, pid: 111, ...overrides });
+  const recorded = () => JSON.parse(readFileSync(statusPath, 'utf8')).recordedAt;
+  try {
+    write('2026-01-01T00:00:00.000Z');
+    write('2026-01-01T00:00:05.000Z');
+    write('2026-01-01T00:00:59.000Z');
+    assert.equal(recorded(), '2026-01-01T00:00:00.000Z', 'an identical record inside the window is skipped');
+    write('2026-01-01T00:01:00.000Z');
+    assert.equal(recorded(), '2026-01-01T00:01:00.000Z', 'the record is refreshed once the window passes');
+    write('2026-01-01T00:01:01.000Z', { pid: 222 });
+    assert.equal(recorded(), '2026-01-01T00:01:01.000Z', 'a changed record is written immediately');
+    rmSync(statusPath);
+    write('2026-01-01T00:01:02.000Z', { pid: 222 });
+    assert.ok(existsSync(statusPath), 'a removed file is recreated');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

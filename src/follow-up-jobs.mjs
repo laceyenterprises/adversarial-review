@@ -2316,7 +2316,7 @@ function isSingleReviewStop(job) {
     && job?.status === 'stopped'
     && stop?.code === 'max-rounds-reached'
     && typeof stop.reason === 'string'
-    && stop.reason.startsWith(SINGLE_REVIEW_STOP_REASON);
+    && stop.reason.startsWith('single-review:');
 }
 
 function createFollowUpJob({ rootDir, readPRHeadImpl, loadPolicyImpl, skipSettledAdvisories = false, ...jobInput }) {

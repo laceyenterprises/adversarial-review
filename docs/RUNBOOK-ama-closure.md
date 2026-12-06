@@ -888,14 +888,18 @@ with 50/100 ms synchronous backoff, within the existing read budget and any
 caller deadline. The nominal transport timeout remains eight seconds. An
 own-launch token continues to select `readHcpDispatchLookupSync` first.
 
-Failures expose only `timeout`, `spawn-failure`, `unavailable`, `denied` or
-`malformed`. A definitive not-found reply is classified as `denied` (no owner
-is authorized). The closer returns a retryable `host-identity-<class>` defer
-for the three transient classes before dispatch bookkeeping. It preserves
-the selected closure owner, lease, artifacts and anchored deadline for the
-next poll; this is not a new lease state or a terminal refusal. Definitive
-denial, not-found, malformed identity and current-user mismatch refuse.
-No merge predicate or lease transition is relaxed.
+When the synchronous reader reports `session-missing`, the closer’s async
+`readHostIdentity` attempts registration once through
+`prepareDispatchReadContext` and retries the synchronous lookup after successful
+registration. A failed registration, an exhausted budget at the registration
+check, or cancellation at that check returns `session-unavailable`.
+
+The closer returns a retryable `host-identity-<class>` defer for `timeout`,
+`spawn-failure`, `unavailable` and `session-unavailable` before dispatch
+bookkeeping. The defer preserves the selected closure owner, lease, artifacts
+and anchored deadline for the next poll. A second `session-missing` result is
+logged and refused. Definitive denial, including a not-found response,
+malformed identity and current-user mismatch also refuse.
 
 Offline synthetic fixtures cover timeout-then-success, caching, failure
 classes, retry/deadline bounds, owner mismatch and unchanged custody across

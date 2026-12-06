@@ -2001,11 +2001,10 @@ part of this change.
 
 ## Lane-busy daemon merges retry (DAEMONLANEBUSY-01)
 
-A stored daemon decline that names no gate fact is re-attempted by the normal
-daemon merge path instead of waiting for a pr, checks or reviews change. Lane
-state and identity evidence are not gate facts, so nothing else would retry
-them. The non-gate declines are lane or owner contention (`owner-operation-in-flight`,
-`lease-contended`) and unreadable or not-yet-present build identity
+A bounded non-gate decline retries through the normal daemon merge path
+without waiting for a PR, checks or reviews change. These declines include lane
+or owner contention (`owner-operation-in-flight`, `lease-contended`) and unreadable
+or not-yet-present build identity
 (`worker-identity-unresolved` whose details are only `worker-observation-inconclusive`
 or `identity-read-transient`). Every re-attempt re-proves head, checks, review,
 attestation, identity, mergeability and lease, so a merge never happens without
@@ -2020,8 +2019,12 @@ proven identity.
   the `snapshot-refresh` path.
 - **Base currency.** The daemon checks the live base against the locked base
   after acquiring the lane and immediately before invoking the merge command.
-  A retarget or unavailable base defers the attempt for a fresh route. The
-  daemon skips lease acquisition when it detects that condition after the wait.
+  A retarget (`pr-base-moved`) or unavailable base (`live-base-unresolved`)
+  defers the attempt. When the result proves the merge command was never
+  invoked, the background queue uses the next poll's candidate and base
+  for a bounded re-attempt, even at the same head. The daemon skips lease
+  acquisition when it detects the deferral after the wait. A deferral after
+  a possible merge invocation follows snapshot refresh.
 - **Bounded re-attempts.** A non-gate decline settled by the background queue is
   re-submitted on the next pass for the same PR and head. Each re-attempt is
   counted in `daemonExecution.nonGateRetries`; after 3 re-attempts the decline
@@ -2029,7 +2032,7 @@ proven identity.
   `snapshot-refresh` hold and its no-progress `needsOperator` escalation all
   apply as before. Until then the stored decline neither holds R15 nor adds a
   refresh no-progress cycle. The inline (non-queue) path owes no re-attempt, so
-  an identity decline there is ordinary at once.
+  an identity decline or base deferral there is ordinary at once.
 - **Unchanged.** A decline that fails a gate predicate (checks, review,
   eligibility, `missing-produced-head-attestation`, permanent refusals, every
   other reason) keeps its next action. The lock semantics, merge lease,

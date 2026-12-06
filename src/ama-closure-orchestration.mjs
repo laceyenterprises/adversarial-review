@@ -31,7 +31,7 @@ import {
   evaluateHammerRetryCap, readHammerRetryCapLedger, rearmOperatorApprovedCloser, resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
-import { isDurableIdentityAbsence, isNonGateDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
+import { isDurableIdentityAbsence, isNonGateDecline, isPreMergeBaseDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
 import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
 import { observeClosureWait } from './ama/closure-wait.mjs';
@@ -2750,8 +2750,8 @@ async function dispatchAmaClosureFor({
   } else if (daemonQueue) {
     if (settledDaemon && !settledDaemon.ok) throw settledDaemon.error;
     const previousResult = settledDaemon?.result;
-    // A non-gate settlement (lane contention, identity read) is retried on the
-    // same head by the full merge path, a bounded number of times.
+    // Non-gate settlements retry through the full merge path, using this
+    // pass's candidate and lane, a bounded number of times on the same head.
     const nonGateRetry = isNonGateDecline(previousResult);
     const nonGateRetries = nonGateRetry ? (Number(previousResult.nonGateRetries) || 0) + 1 : 0;
     if (settledDaemon && !nonGateRetry) {
@@ -2796,9 +2796,9 @@ async function dispatchAmaClosureFor({
     daemonCleanMerge = await runCoexistenceOperation('daemon-clean-merge-attempt',
       ({ signal: operationSignal }) => runDaemon(operationSignal, observeDaemonGate, passSnapshot),
       { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
-    // The inline path keeps no retry count: an identity decline here owes no
-    // re-attempt and takes the ordinary park, handoff and escalation.
-    if (daemonCleanMerge?.reason === 'worker-identity-unresolved' && isNonGateDecline(daemonCleanMerge)) {
+    // The inline path keeps no retry count for identity and base deferrals.
+    if ((daemonCleanMerge?.reason === 'worker-identity-unresolved' || isPreMergeBaseDecline(daemonCleanMerge))
+      && isNonGateDecline(daemonCleanMerge)) {
       daemonCleanMerge = { ...daemonCleanMerge, nonGateRetries: NON_GATE_RETRY_LIMIT };
     }
   }

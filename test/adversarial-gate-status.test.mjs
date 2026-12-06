@@ -2493,6 +2493,44 @@ test('a queued daemon sizes its lane wait from the execution bound assigned at s
   }
 });
 
+for (const [reason, nextBase] of [['pr-base-moved', 'release'], ['live-base-unresolved', 'main']]) {
+  test(`posted review retries ${reason} on the next poll using the current base`, async t => {
+    const attempts = [];
+    const { pass, queue, candidate } = postedReviewDaemonFixture(t, async ({ candidate }) => {
+      attempts.push({ head: candidate.headSha, base: candidate.baseBranch });
+      if (attempts.length === 1) {
+        return { disposition: 'deferred', reason, mergeNotInvoked: true };
+      }
+      return { disposition: 'merged', reason: 'merged', merged: true, remoteMergedConfirmed: true };
+    });
+    const first = (await pass()).amaClosureResult.backgroundMerge;
+    await queue.drain();
+    candidate.baseBranch = nextBase;
+    const retry = (await pass()).amaClosureResult;
+    assert.equal(retry.backgroundMerge?.key, first.key);
+    assert.equal(retry.backgroundMerge?.state, 'started');
+    assert.equal(retry.daemonCleanMerge?.reason, reason);
+    await queue.drain();
+    assert.deepEqual(attempts, [{ head: candidate.headSha, base: 'main' }, { head: candidate.headSha, base: nextBase }]);
+    assert.equal((await pass()).prTerminal, true);
+  });
+}
+
+test('posted review stops resubmitting a base deferral after three re-attempts', async t => {
+  const { pass, queue } = postedReviewDaemonFixture(t, async () => ({
+    disposition: 'deferred', reason: 'live-base-unresolved', mergeNotInvoked: true,
+  }));
+  const submit = t.mock.method(queue, 'submit');
+  for (let attempt = 0; attempt < 4; attempt++) {
+    assert.equal((await pass()).amaClosureResult.backgroundMerge?.state, 'started');
+    await queue.drain();
+  }
+  const { amaClosureResult } = await pass();
+  assert.equal(submit.mock.callCount(), 4);
+  assert.equal(amaClosureResult.daemonCleanMerge?.nonGateRetries, 3);
+  assert.equal(amaClosureResult.nextAction?.reason, 'snapshot-refresh');
+});
+
 test('posted review releases a slow daemon merge and reuses the in-flight entry', async t => {
   const clock = new FakeClock(t, { wall: Date.now() });
   let merges = 0;

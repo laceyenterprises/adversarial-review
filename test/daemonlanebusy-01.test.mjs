@@ -188,31 +188,45 @@ test('a same-head retarget while waiting for the lane cannot acquire the old lea
   assert.deepEqual([result.disposition, result.reason, result.lockedBase, result.liveBase],
     ['deferred', 'pr-base-moved', 'main', 'release']);
   assert.equal(result.leaseAcquired, false);
+  assert.equal(result.mergeNotInvoked, true);
+  assert.equal(observeDaemonResult(pair(), result).decision.action, 'daemon-merge');
 });
 
-test('a same-head retarget after preflight fences the merge transport', async t => {
-  const rootDir = rootFixture(t);
-  const result = await runDaemonCleanMergeAttempt({
-    rootDir, cfg: {}, repoPath: lane.repository, prNumber: 17, currentPrHeadSha: HEAD, laneWaitMs: 10_000,
-    candidate: { baseBranch: lane.base, headSha: HEAD },
-    docsFastPath: { baseBranch: lane.base, headSha: HEAD },
-    fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: HEAD, baseRefName: lane.base }),
-    guardStackedBaseImpl: async () => null,
-    readLivePullRequestIdentityImpl: async () => ({ headSha: HEAD, baseBranch: 'release' }),
-    execGhWithRetryImpl: ({ execFileImpl, args }) => execFileImpl('gh', args, {}),
-    execFileImpl: () => assert.fail('retargeted PR must not reach the merge subprocess'),
-    attemptDaemonCleanMergeImpl: async ({ base, runMergeImpl }) => {
-      assert.equal(base, lane.base);
-      const merge = await runMergeImpl({ repo: lane.repository, prNumber: 17, head: HEAD, body: 'Merge review' });
-      assert.equal(merge.mergeNotInvoked, true);
-      assert.equal(merge.exitCode, 1);
-      return { reason: merge.closureHold.reason, attempts: 1, mergeNotInvoked: merge.mergeNotInvoked };
-    },
+for (const reason of ['pr-base-moved', 'live-base-unresolved']) {
+  test(`${reason} after preflight fences the merge transport and allows a retry`, async t => {
+    const rootDir = rootFixture(t);
+    const result = await runDaemonCleanMergeAttempt({
+      rootDir, cfg: {}, repoPath: lane.repository, prNumber: 17, currentPrHeadSha: HEAD, laneWaitMs: 10_000,
+      candidate: { baseBranch: lane.base, headSha: HEAD },
+      docsFastPath: { baseBranch: lane.base, headSha: HEAD },
+      fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: HEAD, baseRefName: lane.base }),
+      guardStackedBaseImpl: async () => null,
+      readLivePullRequestIdentityImpl: async () => {
+        if (reason === 'live-base-unresolved') throw new Error('synthetic identity read failure');
+        return { headSha: HEAD, baseBranch: 'release' };
+      },
+      execGhWithRetryImpl: ({ execFileImpl, args }) => execFileImpl('gh', args, {}),
+      execFileImpl: () => assert.fail('retargeted PR must not reach the merge subprocess'),
+      attemptDaemonCleanMergeImpl: async ({ base, runMergeImpl }) => {
+        assert.equal(base, lane.base);
+        const merge = await runMergeImpl({ repo: lane.repository, prNumber: 17, head: HEAD, body: 'Merge review' });
+        assert.equal(merge.mergeNotInvoked, true);
+        assert.equal(merge.exitCode, 1);
+        return { reason: merge.closureHold.reason, attempts: 1, mergeNotInvoked: merge.mergeNotInvoked };
+      },
+    });
+    assert.deepEqual([result.disposition, result.reason, result.lockedBase, result.liveBase],
+      ['deferred', reason, 'main', reason === 'pr-base-moved' ? 'release' : null]);
+    assert.equal(observeDaemonResult(pair(), result).decision.action, 'daemon-merge');
+    for (const refusal of [
+      { ...result, mergeNotInvoked: false },
+      { ...result, nonGateRetries: 3 },
+      { ...result, permanent: true },
+    ]) {
+      assert.equal(observeDaemonResult(pair(), refusal).decision.reason, 'snapshot-refresh');
+    }
   });
-  assert.deepEqual([result.disposition, result.reason, result.lockedBase, result.liveBase],
-    ['deferred', 'pr-base-moved', 'main', 'release']);
-  assert.equal(result.mergeNotInvoked, true);
-});
+}
 
 test('one held lane uses one background slot and cancellation closes its watcher before the next waiter starts', async t => {
   const rootDir = rootFixture(t);

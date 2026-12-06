@@ -558,7 +558,8 @@ async function runDaemonCleanMergeAttemptInner({
       recoveryWait: true, skipMergeAgent: true, lockedBase: base, liveBase: liveBase || null };
   };
   const preLeaseBaseHold = enforceBaseCurrency ? baseRouteHold(liveRollup?.baseRefName) : null;
-  if (preLeaseBaseHold) return { ...preLeaseBaseHold, attempts: 0, leaseAcquired: false, auditWritten: false };
+  if (preLeaseBaseHold) return { ...preLeaseBaseHold, attempts: 0, mergeNotInvoked: true,
+    leaseAcquired: false, auditWritten: false };
   const liveOperatorOverride = hasOperatorApprovedOverride({
     operatorApprovedEvidence,
     operatorLogins: cfg?.operatorLogins,

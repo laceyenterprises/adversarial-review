@@ -1293,8 +1293,13 @@ the ordinary snapshot-refresh, handoff and `needsOperator` escalation. A decline
 that fails a gate predicate follows its existing recovery path. The shared
 background queue runs at most one daemon attempt per repository and base.
 The lane wait uses one quarter of the budget assigned on submission, and
-cancellation closes the watcher. A live base change or unavailable base
-defers the daemon at the post-wait check or at the merge transport check.
+cancellation closes the watcher. A live base change (`pr-base-moved`) or
+unavailable base (`live-base-unresolved`) defers the daemon at the post-wait
+check or at the merge transport check. When the result proves the merge
+command never ran, the background queue retries with the next poll's candidate
+and lane within the same three-retry budget. A possible merge invocation takes
+snapshot refresh. The offline daemon lane and posted-review fixtures cover
+the transport fence, same-head recovery with the current base, and the retry cap.
 
 CLOSERREFRESHLOOP-01 retries explicit transient declines at the same head after
 changed live gate observations supersede transient execution evidence and

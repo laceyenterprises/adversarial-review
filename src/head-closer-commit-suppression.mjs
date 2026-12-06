@@ -531,6 +531,7 @@ export async function fetchHeadCloserVerifiedCommit({
   sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   getuidImpl = process.getuid,
   statImpl = stat,
+  commitCache = null,
 } = {}) {
   const sha = String(headSha || '').trim();
   if (!repoPath || !sha) return null;

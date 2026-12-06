@@ -45,7 +45,7 @@ function advisoryTest(register) {
       run = options;
       options = undefined;
     }
-    if (typeof run !== 'function') return register(name, options, run);
+    if (typeof run !== 'function' || options?.skip) return register(name, options, run);
     if (run.length === 2) throw new TypeError('CI cost mode fixture requires a synchronous or promise-based test body');
     return register(name ?? run.name, options, t => withCiCostMode(undefined, () => run(t)));
   };
@@ -53,11 +53,10 @@ function advisoryTest(register) {
 
 const test = Object.assign(advisoryTest(nodeTest), nodeTest, {
   only: advisoryTest(nodeTest.only),
-  skip: advisoryTest(nodeTest.skip),
   todo: advisoryTest(nodeTest.todo),
 });
 
-test('advisory test registration runs options-first bodies and rejects done callbacks', async t => {
+test('advisory test registration wraps runnable bodies and allows skipped done callbacks', async t => {
   const register = advisoryTest(t.test.bind(t));
   await withCiCostMode('blocking', async () => {
     let ran = false;
@@ -68,6 +67,16 @@ test('advisory test registration runs options-first bodies and rejects done call
     assert.equal(ran, true, 'node:test ran the options-first body');
     assert.equal(process.env.AMA_CI_COST_MODE, 'blocking');
     assert.throws(() => register('done callback', (_t, done) => done()), /requires a synchronous or promise-based test body/);
+    for (const [name, skip] of [
+      ['skip option', (name, run) => register(name, { skip: true }, run)],
+      ['skip registrar', test.skip],
+    ]) {
+      await skip(name, (_t, done) => {
+        ran = false;
+        done();
+      });
+    }
+    assert.equal(ran, true, 'skipped bodies did not run');
   });
 });
 

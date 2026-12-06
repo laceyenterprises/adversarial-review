@@ -301,6 +301,44 @@ function runSelected(fx, source) {
   return fx.validate([], ['test/bindings.test.mjs']);
 }
 
+test('range validation retries a native ABI mismatch before any test case is registered', t => {
+  const fx = abiFixture(t);
+  // Declare the legacy module layout locally so the fixture can compile
+  // offline without Node headers. Node checks the ABI before initialization.
+  fx.writeTarget('mismatch.c', `
+    extern void node_module_register(void *module);
+
+    static struct node_module {
+      int version;
+      unsigned int flags;
+      void *dso_handle;
+      const char *filename;
+      void (*register_func)(void);
+      void (*context_register_func)(void);
+      const char *name;
+      void *private_data;
+      struct node_module *link;
+    } addon = { .version = 99, .filename = __FILE__, .name = "abi_mismatch" };
+
+    __attribute__((constructor)) static void register_addon(void) {
+      node_module_register(&addon);
+    }
+  `);
+  const linkerFlags = process.platform === 'darwin' ? ['-undefined', 'dynamic_lookup'] : [];
+  execFileSync('cc', ['-shared', '-fPIC', ...linkerFlags, '-o', join(fx.cwd, 'mismatch.node'),
+    join(fx.cwd, 'mismatch.c')]);
+  const result = runSelected(fx, `import { createRequire } from 'node:module';
+    import { test } from 'node:test';
+    if (process.env.FIXTURE_ABI === '127') createRequire(import.meta.url)('../mismatch.node');
+    test('compatible runtime reaches test registration', () => {});`);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /not ok .*bindings\.test\.mjs/);
+  assert.match(result.stdout, /ok .*compatible runtime reaches test registration/);
+  assert.ok(result.stderr.includes(`runtime ABI ${process.versions.modules} cannot load native addon ABI 99`));
+  assert.match(result.stderr, /retrying selected Node tests with v20\.2\.0/);
+  assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\ntest/run-tests.mjs\n');
+});
+
 test('range validation retries only when the selected suite cannot load a binding', t => {
   const fx = abiFixture(t);
   fx.writeTarget('native/build/Release/first.cjs', 'module.exports = true;');

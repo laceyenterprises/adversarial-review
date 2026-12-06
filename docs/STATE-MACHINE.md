@@ -4091,6 +4091,7 @@ reset cap. A new watcher build identity or effective config generation resets
 persisted lanes to active at startup, including legacy unstamped records.
 Prior counters remain in bounded generation history; the last actual walk
 anchor is preserved. Operator alert debounce survives generation changes.
+Neutral lanes (nothing to reset) are skipped rather than rewritten (WATCHERLANESWEEP-01).
 Incomplete walks absorb local decline changes and charge the decision-reset cap
 without clearing scheduling debt; resource-limited observations leave tick debt
 unchanged. Startup identity/list/write faults warn and preserve affected backoff

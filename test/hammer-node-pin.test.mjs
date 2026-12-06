@@ -151,6 +151,17 @@ test('unrelated repositories fall back without a usable pin and unsupported .nvm
   assert.equal(resolveValidationNode(cwd, { ...env, HAM_REPO: 'fixture/agent-os' }).node, workerNode);
 });
 
+test('an expired candidate search ignores missing, malformed and rejected runtime paths', t => {
+  const { cwd, env, workerNode, writeTarget } = fixture(t);
+  writeTarget('package.json', '{"engines":{"node":"26.x"}}');
+  const result = resolveValidationNode(cwd, {
+    ...env, HAM_VALIDATION_NODE_BIN: undefined, HAM_NODE_BIN: 'relative/node', AGENT_OS_NODE_BIN: '/invalid/not-node',
+  }, workerNode, { rejected: new Set([workerNode]), deadline: 0 });
+  assert.equal(result.runtimeUnavailable, true);
+  assert.equal(result.reason, 'node-pin-unavailable');
+  assert.equal(result.budgetExpired, undefined);
+});
+
 test('malformed immutable declarations are counted', t => {
   const { cwd, env, writeTarget } = fixture(t);
   env.HAM_REPO = 'fixture/agent-os';
@@ -317,6 +328,21 @@ test('range validation retries only when the selected suite cannot load a bindin
   assert.equal(evidence.checks[0].exitStatus, 0);
 });
 
+test('range validation skips an alias of a rejected Node before retrying a distinct binary', t => {
+  const fx = abiFixture(t);
+  const aliasDir = join(fx.env.HAM_RUN_DIR, 'runtime-alias');
+  mkdirSync(aliasDir);
+  fx.env.HAM_NODE_BIN = join(aliasDir, 'node');
+  symlinkSync(fx.first, fx.env.HAM_NODE_BIN);
+  fx.env.AGENT_OS_NODE_BIN = fx.second;
+  const result = runSelected(fx, `import { test } from 'node:test';
+    test('required binding', () => { ${mismatch()} });`);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.doesNotMatch(result.stderr, /retrying selected Node tests with v20\.1\.0/);
+  assert.match(result.stderr, /retrying selected Node tests with v20\.2\.0/);
+  assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\ntest/run-tests.mjs\n');
+});
+
 test('the controller confirms cleanup on both attempts and preserves the retry verdict', async t => {
   const fx = abiFixture(t);
   installTargetedRunner(fx);
@@ -465,6 +491,38 @@ test('an expired retry budget uses timeout evidence without probing another runt
   assert.equal(deferred.reason, 'absolute-timeout');
   assert.equal(deferred.ciAuthoritative, true);
 });
+
+for (const strict of [true, false]) {
+  test(`an exhausted ${strict ? 'strict' : 'unrelated'} runtime search keeps its result at the deadline`, t => {
+    const fx = abiFixture(t);
+    if (!strict) fx.env.HAM_REPO = 'fixture/project';
+    delete fx.env.HAM_NODE_BIN;
+    installTargetedRunner(fx);
+    fx.writeTarget('test/bindings.test.mjs', `import { test } from 'node:test';
+      test('required binding', () => { ${mismatch()} });`);
+    // The service path is the same candidate. Advance wall time once the
+    // suite starts, leaving its monotonic child timer alone.
+    fx.writeTarget('validation-clock.mjs', `import { existsSync } from 'node:fs';
+      process.execPath = ${JSON.stringify(fx.first)};
+      const now = Date.now;
+      Date.now = () => now() + (existsSync(${JSON.stringify(fx.log)}) ? 3_600_000 : 0);`);
+    const deferral = commitCandidate(fx);
+    const result = fx.validate(['--import', join(fx.cwd, 'validation-clock.mjs')], ['test/bindings.test.mjs']);
+    assert.equal(result.status, strict ? 0 : 1, result.stderr + result.stdout);
+    assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\n');
+    const deferred = JSON.parse(readFileSync(deferral, 'utf8'));
+    const evidence = JSON.parse(readFileSync(fx.receipt, 'utf8'));
+    if (strict) {
+      assert.equal(deferred.reason, 'node-pin-unavailable');
+      assert.equal(deferred.localFailureObserved, false);
+      assert.equal(deferred.ciAuthoritative, true);
+    } else {
+      assert.equal(deferred.localFailureObserved, true);
+      assert.equal(evidence.status, 1);
+      assert.equal(evidence.checks[0].status, 'failed');
+    }
+  });
+}
 
 test('exhausted range runtimes defer ABI-only failures on a clean exact head', t => {
   const fx = abiFixture(t);

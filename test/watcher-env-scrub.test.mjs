@@ -26,6 +26,8 @@ test('dropExportedConfigTree removes the exported tree and keeps loader controls
     ...syntheticExportedTree(2000),
     AGENT_OS_CFG_MODULES: '/synthetic/module.yaml',
     AGENT_OS_CFG_VALIDATION_EVENT_LOG: '/synthetic/events.log',
+    AGENT_OS_CFG_VALIDATION_EVENT_LOG_MAX_AGE_DAYS: '7',
+    AGENT_OS_CFG_VALIDATION_EVENT_LOG_MAX_BYTES: '2048',
     AGENT_OS_FEATURE_FLAGS_ALLOW_MISSING_ALERT_TO: 'true',
     PATH: '/synthetic/bin',
   };
@@ -33,15 +35,19 @@ test('dropExportedConfigTree removes the exported tree and keeps loader controls
   assert.deepEqual(Object.keys(env).sort(), [
     'AGENT_OS_CFG_MODULES',
     'AGENT_OS_CFG_VALIDATION_EVENT_LOG',
+    'AGENT_OS_CFG_VALIDATION_EVENT_LOG_MAX_AGE_DAYS',
+    'AGENT_OS_CFG_VALIDATION_EVENT_LOG_MAX_BYTES',
     'AGENT_OS_FEATURE_FLAGS_ALLOW_MISSING_ALERT_TO',
     'PATH',
   ]);
 });
 
-test('a child launched with a 2,000-variable tree inherits both loader controls after the scrub', () => {
+test('a child launched with a 2,000-variable tree inherits the loader control values after the scrub', () => {
   const controls = {
     AGENT_OS_CFG_MODULES: '/synthetic/module.yaml',
     AGENT_OS_CFG_VALIDATION_EVENT_LOG: '/synthetic/events.log',
+    AGENT_OS_CFG_VALIDATION_EVENT_LOG_MAX_AGE_DAYS: '7',
+    AGENT_OS_CFG_VALIDATION_EVENT_LOG_MAX_BYTES: '2048',
   };
   const childScript = `
     const controls = Object.entries(process.env).filter(([name]) => name.startsWith('AGENT_OS_CFG_'));

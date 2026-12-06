@@ -186,16 +186,9 @@ export function finalReviewHammerLatencySummary(now = Date.now()) {
 const execFileAsync = promisify(execFile);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-// The adversarial-review config module. The node watcher normally reads config
-// from env vars exported by the shell `agent_os_config_export`, but that shell
-// exporter mis-resolves nested overrides (2026-07-16: it emits
-// AGENT_OS_CFG_..._LHA_CONSUME_ATTESTATIONS=true even when this file sets it
-// false, so the merge-authority daemon kept enforcing head-attestation
-// consumption and parked every worker PR worker-identity-unresolved). Loading
-// this file as a config MODULE makes the authoritative, reviewed config.yaml win
-// for the keys it sets (verified: consume_attestations flips to false while
-// env-sourced keys like `enabled` are preserved) — the right posture for the
-// security-critical merge-authority read.
+// Load reviewed merge-authority settings from the adversarial-review module.
+// The Node loader resolves configuration from files and canonical environment
+// aliases. The watcher discards the shell exporter's flattened config tree.
 const WATCHER_MERGE_AUTHORITY_CONFIG_MODULES = Object.freeze([join(ROOT, 'config.yaml')]);
 const {
   maybeDispatchAmaCloser,
@@ -1144,9 +1137,6 @@ async function dispatchAmaClosureFor({
   let loadedConfig;
   let orchestrationMode;
   try {
-    // Load the adversarial config.yaml as a module so merge-authority values
-    // (notably lha.consume_attestations, which gates autonomous merge) come from
-    // the reviewed file, not the shell env export that mis-resolves nested keys.
     loadedConfig = loadConfigImpl({ modulePaths: WATCHER_MERGE_AUTHORITY_CONFIG_MODULES });
     cfg = resolveMergeAuthorityConfigFromDomain(
       loadDomainConfig(rootDir, domainId || 'code-pr'),

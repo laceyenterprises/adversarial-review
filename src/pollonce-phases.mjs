@@ -147,6 +147,7 @@ import {
 import { fetchPullRequestHeadAndState } from './github-api.mjs';
 import {
   createHeadCloserCommitSuppressionResolver,
+  createImmutableCommitCache,
   getHeadCloserCommitSuppressionWithBoundedRetry,
 } from './head-closer-commit-suppression.mjs';
 import { checkHcpHealthz } from './hcp-health.mjs';
@@ -323,8 +324,9 @@ const reviewerModelFallbackAlertState = {
 // Process-local diagnostics only; retry the read on every enabled poll.
 // Evicted PR/head keys may warn again; retain at most 4096 recently used keys.
 const tenureRoutingWarnings = createLogChangeGate({ maxEntries: 4096 });
-// PERFARWATCH-01: closer-commit identity is immutable per SHA; read it once, not once per poll.
-const closerCommitCache = new Map(); // opaque store; see createImmutableCommitCache()
+// Reuse local Git commit objects by full SHA across polls. GitHub identity
+// and verification are read live.
+const closerCommitCache = createImmutableCommitCache();
 
 function resolvePositiveIntegerEnv(env, name, fallback) {
   const parsed = Number(env?.[name]);

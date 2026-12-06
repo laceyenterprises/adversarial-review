@@ -53,6 +53,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
   const rootDir = mkdtempSync(join(tmpdir(), 'docs-fast-path-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   let merged = 0, mergedBeforeAttempt = 0, attested = 0, rollupReads = 0;
+  let postMergeRestReads = 0;
   const published = [], comparedRanges = [], daemonResults = [];
   let scenario = 'green';
   let leaseClockOffset = 0;
@@ -90,6 +91,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
     execGhWithRetryImpl: async ({ args: command }) => {
       if (command[0] === 'api') {
         const afterMerge = merged > mergedBeforeAttempt;
+        if (afterMerge) postMergeRestReads++;
         // The REST eligibility read can fail while the rollup still reports the merged head.
         if (afterMerge && scenario === 'receipt-rest-outage') {
           throw new Error('gh: Service unavailable (HTTP 503)');
@@ -153,6 +155,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
     assert.equal(await run(), 'terminal', unsettled);
     leaseClockOffset = 0;
     assert.equal(merged, priorMerged + 1, unsettled);
+    assert.equal(postMergeRestReads, 0, `REST reads after merging with ${unsettled} recovered`);
   }
   for (scenario of ['green', 'base-advanced', 'receipt-rest-outage']) {
     rollupReads = 0; prNumber++;
@@ -160,6 +163,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
     assert.equal(await run(), 'terminal');
     assert.equal(merged, priorMerged + 1);
     assert.equal(daemonResults.at(-1).remoteMergedConfirmed, true, scenario);
+    assert.equal(postMergeRestReads, 0, `REST reads after merging in ${scenario}`);
     const audit = readAmaAuditEntry(rootDir, repoPath, prNumber, head);
     assert.equal(audit.closureAuthority, 'docs-fast-path');
     assert.equal(audit.status, 'succeeded');

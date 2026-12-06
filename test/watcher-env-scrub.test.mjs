@@ -16,6 +16,11 @@ function syntheticExportedTree(count) {
   return env;
 }
 
+const exportedConfigLeaves = {
+  AGENT_OS_CFG_FEATURE_FLAGS_ALLOW_MISSING_ALERT_TO: 'false',
+  AGENT_OS_CFG_APPS_FIXTURE_MODE: 'standalone',
+};
+
 test('dropExportedConfigTree removes the exported tree and keeps loader controls', () => {
   const env = {
     ...syntheticExportedTree(2000),
@@ -33,14 +38,20 @@ test('dropExportedConfigTree removes the exported tree and keeps loader controls
   ]);
 });
 
-test('a child launched with a 2,000-variable tree sees only the kept names after the scrub', () => {
+test('a child launched with a 2,000-variable tree inherits both loader controls after the scrub', () => {
+  const controls = {
+    AGENT_OS_CFG_MODULES: '/synthetic/module.yaml',
+    AGENT_OS_CFG_VALIDATION_EVENT_LOG: '/synthetic/events.log',
+  };
+  const childScript = `
+    const controls = Object.entries(process.env).filter(([name]) => name.startsWith('AGENT_OS_CFG_'));
+    console.log(JSON.stringify(Object.fromEntries(controls)));
+  `;
   const script = `
     const { dropExportedConfigTree } = await import(${JSON.stringify(new URL('../src/watcher-env-scrub.mjs', import.meta.url).href)});
     dropExportedConfigTree();
     const { execFileSync } = await import('node:child_process');
-    const inherited = execFileSync(process.execPath, ['-e',
-      'console.log(JSON.stringify(Object.keys(process.env).filter(k => k.startsWith("AGENT_OS_CFG_")).sort()))'],
-      { encoding: 'utf8' });
+    const inherited = execFileSync(process.execPath, ['-e', ${JSON.stringify(childScript)}], { encoding: 'utf8' });
     console.log(inherited.trim());
   `;
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
@@ -48,10 +59,10 @@ test('a child launched with a 2,000-variable tree sees only the kept names after
     env: {
       PATH: process.env.PATH,
       ...syntheticExportedTree(2000),
-      AGENT_OS_CFG_MODULES: '/synthetic/module.yaml',
+      ...controls,
     },
   });
-  assert.deepEqual(JSON.parse(out.trim()), ['AGENT_OS_CFG_MODULES']);
+  assert.deepEqual(JSON.parse(out.trim()), controls);
 });
 
 for (const load of [loadConfig, loadConfigRuntime]) {
@@ -60,21 +71,30 @@ for (const load of [loadConfig, loadConfigRuntime]) {
     const topPath = join(dir, 'config.yaml');
     const modulePath = join(dir, 'module.yaml');
     try {
-      writeFileSync(topPath, 'version: 1\nroots:\n  agent_users: [worker, reviewer]\n');
-      writeFileSync(modulePath, 'feature_flags:\n  allow_missing_alert_to: false\n');
-      const reduced = {
+      writeFileSync(topPath, `version: 1
+roots:
+  agent_users: [worker, reviewer]
+apps:
+  fixture:
+    mode: agent-os
+`);
+      writeFileSync(modulePath, 'feature_flags:\n  allow_missing_alert_to: true\n');
+      const full = {
         AGENT_OS_APPS_SYNTHETIC_APP_MODE: 'standalone',
-        AGENT_OS_FEATURE_FLAGS_ALLOW_MISSING_ALERT_TO: 'true',
         AGENT_OS_CFG_MODULES: modulePath,
+        ...syntheticExportedTree(2000),
+        ...exportedConfigLeaves,
       };
-      const full = { ...reduced, ...syntheticExportedTree(2000) };
+      const reduced = { ...full };
+      assert.equal(dropExportedConfigTree(reduced), 2002);
       const a = load({ topPath, modulePaths: [modulePath], env: reduced });
       const b = load({ topPath, modulePaths: [modulePath], env: full });
       for (const key of ['feature_flags.allow_missing_alert_to', 'roots.agent_users', 'apps']) {
         assert.deepEqual(b.get(key), a.get(key), key);
       }
       assert.equal(a.get('feature_flags.allow_missing_alert_to'), true);
-      assert.ok(a.get('apps')['synthetic-app'], 'dynamic app alias still resolves');
+      assert.equal(a.get('apps.fixture.mode'), 'agent-os');
+      assert.equal(a.get('apps.synthetic-app.mode'), 'standalone');
       assert.deepEqual(b.resolutionTrace('feature_flags.allow_missing_alert_to'),
         a.resolutionTrace('feature_flags.allow_missing_alert_to'));
     } finally {
@@ -87,12 +107,16 @@ test('the cached config slot is the same with and without the exported tree', ()
   const dir = mkdtempSync(join(tmpdir(), 'env-scrub-cache-'));
   const topPath = join(dir, 'config.yaml');
   try {
-    writeFileSync(topPath, 'version: 1\n');
-    const reduced = { AGENT_OS_FEATURE_FLAGS_ALLOW_MISSING_ALERT_TO: 'true' };
+    writeFileSync(topPath, 'version: 1\nfeature_flags:\n  allow_missing_alert_to: true\napps:\n  fixture:\n    mode: agent-os\n');
+    const full = { ...syntheticExportedTree(2000), ...exportedConfigLeaves };
+    const reduced = { ...full };
+    dropExportedConfigTree(reduced);
     resetConfigCache();
-    const a = loadConfigCached({ topPath, modulePaths: [], env: reduced });
-    const b = loadConfigCached({ topPath, modulePaths: [], env: { ...reduced, ...syntheticExportedTree(2000) } });
-    assert.equal(b, a);
+    const withTree = loadConfigCached({ topPath, modulePaths: [], env: full });
+    const withoutTree = loadConfigCached({ topPath, modulePaths: [], env: reduced });
+    assert.equal(withoutTree, withTree);
+    assert.equal(withTree.get('feature_flags.allow_missing_alert_to'), true);
+    assert.equal(withTree.get('apps.fixture.mode'), 'agent-os');
   } finally {
     resetConfigCache();
     rmSync(dir, { recursive: true, force: true });

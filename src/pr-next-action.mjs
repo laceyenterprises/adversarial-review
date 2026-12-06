@@ -23,7 +23,7 @@ import { isUnresolvedLaunchReference } from './launch-reference.mjs';
 import { classifyCheckRollup } from './checks-summary.mjs';
 import { hasOperatorApprovedOverride, SETTLED_SUCCESS_VERDICTS } from './ama/eligibility.mjs';
 import { isDaemonMergeReviewAllowed, isFullyCleanSettledReview } from './ama/daemon-merge.mjs';
-import { isTransientDaemonDecline } from './ama/daemon-decline.mjs';
+import { isLaneBusyDecline, isTransientDaemonDecline } from './ama/daemon-decline.mjs';
 import { launchRequestOwned, withLiveLaunchRetry } from './ama/launch-request-status.mjs';
 import { AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS, AMA_CLOSER_PENDING_LEASE_RECLAIM_AGE_MS } from './ama/closer-lease.mjs';
 import { OPERATOR_HOLD_LABELS } from './operator-hold-labels.mjs';
@@ -734,7 +734,8 @@ function selectRow(facts, options = {}) {
   }
   // R15: a valid clean review on a green, mergeable
   // head is the daemon's. Execution still re-proves every merge predicate.
-  if (execution) {
+  // A lane-busy decline never evaluated the merge, so it does not hold R15.
+  if (execution && !isLaneBusyDecline(execution)) {
     if (execution.reason === 'merge-retry-budget-exhausted') {
       return { row: 'R08-retry', action: 'hammer', actor: 'hammer', reason: 'retry-no-merge',
         deadlineKind: 'admission', queue: 'dispatch' };

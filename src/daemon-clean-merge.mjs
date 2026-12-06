@@ -347,7 +347,11 @@ export function headHasValidatedHamTerminalRemediation({
  * the same shared decision generation through live evidence and declines.
  */
 export function runDaemonCleanMergeAttempt(args = {}) {
-  return routeFinalizationWriter({ rootDir: args.rootDir || ROOT, cfg: args.cfg,
+  // DAEMONLANEBUSY-01: a background attempt waits on the existing release-woken
+  // lane wait (HAMLANEWAIT-01) instead of declining at the first busy probe.
+  const legacyDeadline = Number(args.laneWaitMs) > 0
+    ? new Date(Date.now() + Number(args.laneWaitMs)).toISOString() : undefined;
+  return routeFinalizationWriter({ rootDir: args.rootDir || ROOT, cfg: args.cfg, legacyDeadline,
     lane: { repository: args.repoPath, base: args.candidate?.baseBranch }, kind: 'daemon',
     subject: { prNumber: args.prNumber, head: args.currentPrHeadSha || args.candidate?.headSha || null },
     queue: queueAdmissionCallback({ rootDir: args.rootDir || ROOT, prNumber: args.prNumber,

@@ -31,7 +31,7 @@ import {
   evaluateHammerRetryCap, readHammerRetryCapLedger, rearmOperatorApprovedCloser, resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
-import { isDurableIdentityAbsence } from './ama/daemon-decline.mjs';
+import { isDurableIdentityAbsence, isLaneBusyDecline } from './ama/daemon-decline.mjs';
 import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
 import { observeClosureWait } from './ama/closure-wait.mjs';
@@ -691,6 +691,9 @@ const MERGEABILITY_SAMPLE_DELAY_MS = Math.max(
 );
 export const DEFAULT_AMA_CLOSURE_OPERATION_TIMEOUT_MS = 5_000;
 const DAEMON_BACKGROUND_EXECUTION_TIMEOUT_MS = 120_000;
+// DAEMONLANEBUSY-01: the lane wait is a fraction of the execution deadline, so
+// the merge it waits for still has its budget. Both scale with host load.
+const DAEMON_LANE_WAIT_MS = 30_000;
 
 // DIRTYOWN-02: a bare `reason=not-eligible` does not say which eligibility
 // reasons parked the PR, so the background log lines carry the array too.
@@ -2682,9 +2685,10 @@ async function dispatchAmaClosureFor({
   const ownerlessDaemonMerge = orphanRecovery?.ownerProof === true
     && shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon';
   const hammerOnlyRecovery = orphanRecovery?.ownerProof && !ownerlessDaemonMerge;
-  const runDaemon = async (mergeSignal, onGateSnapshot, daemonPassSnapshot) => {
+  const runDaemon = async (mergeSignal, onGateSnapshot, daemonPassSnapshot, laneWaitMs) => {
     const result = await runDaemonCleanMergeAttemptImpl({
       rootDir,
+      ...(laneWaitMs ? { laneWaitMs } : {}),
       cfg,
       repoPath,
       prNumber,
@@ -2728,8 +2732,9 @@ async function dispatchAmaClosureFor({
   } else if (daemonQueue) {
     if (settledDaemon && !settledDaemon.ok) throw settledDaemon.error;
     const previousResult = settledDaemon?.result;
-    const retryLease = previousResult?.disposition === DAEMON_MERGE_DISPOSITION.DEFERRED
-      && previousResult.reason === 'lease-contended';
+    // A lane-busy settlement never evaluated the merge: retry the same head now.
+    const retryLease = (previousResult?.disposition === DAEMON_MERGE_DISPOSITION.DEFERRED
+      && previousResult.reason === 'lease-contended') || isLaneBusyDecline(previousResult);
     if (settledDaemon && !retryLease) {
       daemonCleanMerge = previousResult;
     } else {
@@ -2740,7 +2745,8 @@ async function dispatchAmaClosureFor({
         run: async (mergeSignal) => {
           let liveGate;
           const result = { ...await time('daemon-clean-merge-attempt',
-            () => runDaemon(mergeSignal, gate => { liveGate = gate; }, null)) };
+            () => runDaemon(mergeSignal, gate => { liveGate = gate; }, null,
+              loadAwareTimeoutMs(DAEMON_LANE_WAIT_MS))) };
           // Apply live gate evidence to the consuming pass's decision generation.
           delete result.nextActionShared;
           return { ...result, liveGate: result.liveGate || liveGate };
@@ -2779,6 +2785,10 @@ async function dispatchAmaClosureFor({
     shared = observeDaemonResult(shared, daemonCleanMerge, passSnapshot);
   }
   if (closureOwnerSink) closureOwnerSink.shared = shared;
+  if (daemonSelected && !hammerOnlyRecovery && isLaneBusyDecline(daemonCleanMerge)) {
+    return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
+      reason: 'daemon-lane-busy', daemonCleanMerge, retryAfterMs: 30_000 }, { amaEnabled: true });
+  }
   if (daemonCleanMerge?.queued === true) return withAmaDispatchMetadata(daemonCleanMerge, { amaEnabled: true });
   if (['stacked-base-merged', 'stacked-base-read-failed'].includes(daemonCleanMerge?.reason)) {
     return withAmaDispatchMetadata({ ...daemonCleanMerge, dispatched: false, skipMergeAgent: true }, { amaEnabled: true });

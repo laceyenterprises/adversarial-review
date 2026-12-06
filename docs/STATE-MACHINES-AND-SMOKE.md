@@ -1263,6 +1263,11 @@ combined unknown/stop evidence. Rollback uses source revision `4d06237c`.
 First live hammer observations for each earlier caller remain pending separate
 operator/SRE rollout evidence. This source change performs no live operation.
 
+DAEMONLANEBUSY-01: a daemon decline `owner-operation-in-flight` that did not wait
+for the lane is lane contention. It does not select snapshot-refresh or count as
+a refresh cycle; the same PR and head retry the full daemon merge path. A decline
+stored after the bounded lane wait expired (`laneWaitExpired`) keeps snapshot-refresh.
+
 CLOSERREFRESHLOOP-01 retries explicit transient declines at the same head after
 changed live gate observations supersede transient execution evidence and
 current R15 predicates pass. Unchanged declines select snapshot-refresh. Missing

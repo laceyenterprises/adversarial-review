@@ -1985,6 +1985,22 @@ and any named mismatches read-only. Synthetic fixtures prove source behavior;
 live recovery remains pending. No restart, forced dispatch or live repair is
 part of this change.
 
+## Lane-busy daemon merges retry (DAEMONLANEBUSY-01)
+
+A background daemon merge that cannot take the finalization lane is lane
+contention, not a decline of the PR: no merge predicate ran. The background
+attempt waits on the existing bounded, release-woken lane wait (HAMLANEWAIT-01),
+sized below the 120-second execution deadline, then runs the full daemon merge
+path, so head, checks, review, attestation, identity, mergeability and lease are
+re-proved after the wait. A merge settled `owner-operation-in-flight` without a
+wait is retried on the next pass for the same PR and head, and the stored
+decline does not hold R15 at `snapshot-refresh` or add a refresh no-progress
+cycle. When the wait expires with the lane still busy (`outcome=lane-busy`) the
+decline is stored with `laneWaitExpired` and takes the existing
+`snapshot-refresh` path. Every other decline reason is unchanged. The lock
+semantics, merge lease, strictness, identity requirement and hammer paths are
+unchanged; there is no new setting.
+
 ## Same-head daemon decline recovery (CLOSERREFRESHLOOP-01)
 
 The shared R15 clean-merge row retries explicit transient daemon declines on

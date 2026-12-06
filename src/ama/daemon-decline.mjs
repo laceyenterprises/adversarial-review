@@ -28,6 +28,19 @@ export function isTransientDaemonDecline(execution) {
     && details.length > 0 && details.every(reason => TRANSIENT_DETAILS.has(reason));
 }
 
+// DAEMONLANEBUSY-01: another operation held the finalization lane when the
+// daemon merge asked for it, so no merge predicate was evaluated. That is lane
+// contention, not a decline of the PR. It is retried until the bounded lane wait
+// (`outcome: 'lane-busy'`) has run out; only then does the ordinary refresh
+// path own it.
+export const LANE_BUSY_DECLINE_REASON = 'owner-operation-in-flight';
+
+export function isLaneBusyDecline(execution) {
+  return Boolean(execution) && execution.reason === LANE_BUSY_DECLINE_REASON
+    && execution.permanent !== true && execution.outcome !== 'lane-busy'
+    && execution.laneWaitExpired !== true;
+}
+
 // INTERACTIVEPRIDENTITY-02: the identity read succeeded and found NO build
 // identity for the PR (an authorized provenance read that returned no rows, or
 // no produced head attestation at this exact head). That is a durable

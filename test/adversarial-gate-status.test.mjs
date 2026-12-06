@@ -5,6 +5,12 @@ import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import nodeFs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { openFinalizationQueueStore } from '../src/finalization/queue-store.mjs';
+import { resolveQueueOwnerAdapter } from '../src/finalization/queue-owner.mjs';
+import { createHash } from 'node:crypto';
+import Database from 'better-sqlite3';
 import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
 
 import {
@@ -2532,6 +2538,84 @@ test('each contended daemon pass refreshes the same FIFO reservation', async t =
     assert.equal(refreshed.arrivedAt, first.arrivedAt);
     assert.equal(refreshed.updatedAt, new Date().toISOString());
   }
+});
+
+// DAEMONLANEBUSY-01: a settled lane-busy decline never evaluated the merge.
+const LANE_BUSY = { ok: false, reason: 'owner-operation-in-flight', taken: false, dispatched: false, skipMergeAgent: true };
+function refreshCycles(rootDir, row) {
+  const dir = path.join(rootDir, 'data', 'ama-closure-waits');
+  const file = path.join(dir, createHash('sha256').update(`${row.repo}#${row.pr_number}`).digest('hex') + '.db');
+  if (!existsSync(file)) return 0;
+  const db = new Database(file, { readonly: true });
+  try {
+    return db.prepare("SELECT name FROM sqlite_master WHERE name='refresh_cycle'").get()
+      ? db.prepare('SELECT coalesce(max(cycles),0) AS n FROM refresh_cycle').get().n : 0;
+  } finally { db.close(); }
+}
+
+test('a settled lane-busy daemon merge retries the same head on the next pass and records no refresh debt', async t => {
+  const calls = [];
+  const { pass, queue, candidate, rootDir, row } = postedReviewDaemonFixture(t, async input => {
+    calls.push(input.currentPrHeadSha);
+    if (calls.length <= 2) return { ...LANE_BUSY };
+    candidate.prState = 'merged';
+    return { disposition: 'merged', reason: 'merged', merged: true, remoteMergedConfirmed: true };
+  });
+  const submit = t.mock.method(queue, 'submit');
+  assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
+  await queue.drain();
+  for (const count of [2, 3]) {
+    const retried = (await pass()).amaClosureResult;
+    assert.equal(retried.reason, AMA_HAMMER_BACKGROUND_REASON, 'the busy settlement is retried, not consumed');
+    assert.equal(submit.mock.callCount(), count);
+    await queue.drain();
+    assert.equal(refreshCycles(rootDir, row), 0);
+  }
+  assert.equal(submit.mock.calls[0].arguments[0].timeoutMs > 0, true);
+  assert.equal((await pass()).prTerminal, true);
+  assert.deepEqual(calls, ['abc123', 'abc123', 'abc123']);
+  assert.equal(refreshCycles(rootDir, row), 0);
+});
+
+test('a head that moves while the daemon waits for the lane is never merged', async t => {
+  const wakes = [];
+  const watch = t.mock.method(nodeFs, 'watch', (_path, listener) => { wakes.push(listener); return { on() {}, close() {} }; });
+  syncBuiltinESMExports();
+  t.after(() => { watch.mock.restore(); syncBuiltinESMExports(); });
+  const { pass, queue, rootDir, messages, row } = postedReviewDaemonFixture(t, input => runDaemonCleanMergeAttempt({
+    ...input, fetchRollupImpl: async () => ({ state: 'OPEN', headSha: 'moved-head', mergeable: 'MERGEABLE' }),
+    acquireMergeLeaseImpl: () => assert.fail('a moved head must not acquire the merge lease'),
+    execFileImpl: () => assert.fail('a moved head must not reach GitHub mutation'),
+  }));
+  const store = openFinalizationQueueStore({ rootDir });
+  const release = resolveQueueOwnerAdapter(store).tryLock({ repository: row.repo, base: 'main' });
+  t.after(() => store.close());
+  assert.equal(typeof release, 'function');
+  assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(queue.snapshot().running, 1, 'the attempt waits on the busy lane');
+  release();
+  wakes.splice(0).forEach(listener => listener());
+  await queue.drain();
+  assert.equal((await pass()).amaClosureResult.daemonCleanMerge.reason, 'pr-head-moved');
+  assert.match(messages.join('\n'), /AMA daemon background merge settled .*reason=pr-head-moved/);
+});
+
+test('a lane that outlasts the bounded wait falls back to the existing refresh path and is not retried', async t => {
+  let attempts = 0;
+  const { pass, queue, rootDir, row } = postedReviewDaemonFixture(t, async () => {
+    attempts += 1;
+    return { ...LANE_BUSY, outcome: 'lane-busy', waitedMs: 30_000 };
+  }, { recoverAmaAutomationImpl: async ({ result }) => ({ outcome: 'ama-pending', amaClosureResult: result }) });
+  const submit = t.mock.method(queue, 'submit');
+  assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
+  await queue.drain();
+  const consumed = (await pass()).amaClosureResult;
+  assert.notEqual(consumed.reason, AMA_HAMMER_BACKGROUND_REASON);
+  assert.equal(consumed.daemonCleanMerge, undefined);
+  assert.equal(submit.mock.callCount(), 1);
+  assert.equal(attempts, 1);
+  assert.ok(refreshCycles(rootDir, row) >= 1, 'the expired wait is ordinary refresh debt');
 });
 
 test('non-queue daemon attempts retain the caller operation deadline', async t => {

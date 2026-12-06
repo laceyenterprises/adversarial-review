@@ -6,7 +6,7 @@ import { createNoProgressLaneGate, handlePostedReviewRow } from '../src/posted-r
 import { proveCloserAuthoredStaleHead } from '../src/closer-authored-stale.mjs';
 import { updateAmaCloserDispatchRecord, readAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
 import { inspectCiBootstrap } from '../src/ci-recovery.mjs';
-import test from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -30,9 +30,11 @@ import { hasOperatorApprovedOverride } from '../src/ama/eligibility.mjs';
 // the daemon clean-merge attempt runs BEFORE the AMA closer dispatch, and any
 // disposition other than `not-taken` short-circuits (no closer/hammer spawn).
 
-// Start this test process in default advisory mode. Cost-mode cases opt in
-// explicitly with withCiCostMode so the caller's environment cannot affect the suite.
-delete process.env.AMA_CI_COST_MODE;
+// Run each test in default advisory mode, restoring the caller's mode on
+// exit. Cost-mode cases opt in explicitly with a nested withCiCostMode call.
+function test(name, run) {
+  return nodeTest(name, t => withCiCostMode(undefined, () => run(t)));
+}
 
 function tempRoot() {
   return mkdtempSync(join(tmpdir(), 'watcher-daemon-clean-merge-'));

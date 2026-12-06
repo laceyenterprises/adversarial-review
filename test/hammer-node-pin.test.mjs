@@ -74,6 +74,14 @@ test('the validation-only runtime takes precedence and a version mismatch falls 
   assert.deepEqual(resolveValidationNode(cwd, env, workerNode), { node: workerNode, version: '26.10.0' });
 });
 
+test('AR uses the hydrated service interpreter even when the deploy Node also matches engines', t => {
+  const { cwd, env, pinnedNode, workerNode, writeTarget } = fixture(t);
+  env.HAM_REPO = 'fixture/adversarial-review';
+  env.HAM_VALIDATION_NODE_BIN = pinnedNode;
+  writeTarget('package.json', '{"name":"adversarial-review","engines":{"node":">=22.10 <27"}}');
+  assert.deepEqual(resolveValidationNode(cwd, env, workerNode), { node: workerNode, version: '26.10.0' });
+});
+
 test('missing pins are counted; installed-runtime gaps remain retryable', t => {
   const { env, validate, receipt, writeTarget } = fixture(t);
   env.HAM_REPO = 'fixture/agent-os';

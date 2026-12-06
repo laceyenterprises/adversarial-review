@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -53,7 +53,6 @@ const receipt = { schemaVersion: 1, head, checks: [] };
 let validationUnknown = false;
 let ownsDeferral = false;
 let ownsReceipt = false;
-let ciAuthoritative = false;
 let deferral;
 let localTestFailure = false;
 let output = '';
@@ -63,6 +62,8 @@ const failureDetails = () => ({ tests: [...failedTests], outputTail: output.slic
 let validationCleanup;
 let startedClean = false;
 let binding;
+const dependency = 'node_modules/fs-ext';
+const abiMismatch = /NODE_MODULE_VERSION \d+\. This version of Node\.js requires/;
 const cleanCheckout = () => gitOutput('status', '--porcelain', '--untracked-files=normal') === '';
 let launchRequestId;
 try { launchRequestId = controllerLaunchId(process.env); } catch { /* Standalone invocation. */ }
@@ -128,6 +129,22 @@ function validationState() {
   try { evidence = readDeferredValidationChecks(runDir, head, recorded); }
   catch { if (!recorded.localFailureObserved) return 'blocked'; }
   if (recorded.localFailureObserved || evidence?.checks.some(validationCheckFailed)) {
+    const tail = recorded.failure?.outputTail || '';
+    const summary = tail.match(/# tests (\d+)\r?\n# suites 0\r?\n# pass 0\r?\n# fail \1\b/);
+    const loaderFault = /Cannot find (?:module|package) ['"]fs-ext['"]/.test(tail)
+      || (/\/node_modules\/fs-ext\/.*fs_ext\.node/.test(tail)
+        && (abiMismatch.test(tail) || tail.includes('ERR_DLOPEN_FAILED')));
+    if (summary && evidence?.checks.length === 1 && evidence.checks[0].name === 'canonical validator' && loaderFault
+      && summary[1] === tail.match(/Test suite: (\d+) files, \1 failed/)?.[1]
+      && Array.isArray(recorded.failure.tests) && recorded.failure.tests.length
+      && recorded.failure.tests.every(file => /\/test\/.*\.test\.mjs$/.test(file))
+      && !/ERR_ASSERTION/.test(tail)) {
+      try {
+        if (!checkDeferred) rmSync(deferredPath, { force: true });
+        return 'validate';
+      }
+      catch { return 'blocked'; }
+    }
     deferral = { ...recorded, localFailureObserved: true, ciAuthoritative: false };
     writeDeferral(true);
     recordFailure(evidence, recorded.failure);
@@ -173,7 +190,7 @@ function recordFailure(evidence, failure) {
 
 // A failed mirror check row or a TAP `not ok` line is a genuine local failure.
 function localFailureObserved() {
-  return localTestFailure || readValidationReceipt().checks?.some(validationCheckFailed) === true;
+  return localTestFailure || readValidationReceipt().checks.some(validationCheckFailed);
 }
 
 function writeDeferral(overwrite) {
@@ -202,20 +219,23 @@ function deferValidation(reason, status) {
   deferral.cleanCheckout = startedClean && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head;
   if (process.env.HAM_CONTROLLER_RECORD) deferral.controllerRecord = basename(process.env.HAM_CONTROLLER_RECORD);
   ownsReceipt = writeDeferral(false);
-  const existing = ownsReceipt ? null : readUnknownValidationReceipt(runDir, head);
-  if (existing) return;
+  if (!ownsReceipt && readUnknownValidationReceipt(runDir, head)) return;
   ownsDeferral = true;
   console.error(`hammer-validate: ${deferredOutcome}: ${reason}; validation unknown. Check the existing cleanup receipt and hand off without retrying this head.`);
-  // The controller can terminate this helper during teardown. Keep the
-  // progress reason now and leave the potentially locked audit until after it.
-  if (process.env.HAM_CONTROLLER_RECORD) {
-    try { recordHammerPhase(deferredOutcome); } catch { /* The private receipt still records the reason. */ }
-  }
+  if (process.env.HAM_CONTROLLER_RECORD) recordPhase(deferredOutcome);
 }
 
 function writeValidationReceipt(value) {
   try { writeFileAtomic(closeReceipt, JSON.stringify(value), { mode: 0o600 }); return true; }
   catch { console.error('hammer-validate: local validation receipt unavailable'); return false; }
+}
+
+async function startValidationReceipt(label) {
+  if (!closeReceipt) {
+    closeReceipt = join(await mkdtemp(join(runDir || tmpdir(), 'ham-validation-evidence-')), 'local-validation.json');
+    console.error(`hammer-validate: ${label} evidence: ${closeReceipt}`);
+  }
+  writeValidationReceipt(receipt);
 }
 
 async function withMirrorSupport(runner, scratch, env) {
@@ -306,6 +326,24 @@ function recordSocketPathFault(detail) {
   });
 }
 
+function recordPhase(reason) {
+  try { recordHammerPhase(reason); } catch { /* Preserve the classified exit and receipt. */ }
+}
+
+async function hydrateValidationFsExt(node, env, deadline) {
+  const probe = () => {
+    try { execFileSync(node, ['-e', 'require("fs-ext")'], { env, timeout: 5000, stdio: 'pipe' }); }
+    catch (error) { return String(error.stderr || error.message); }
+  };
+  const fault = probe();
+  if (!fault) return true;
+  // A shared dependency tree belongs to its hydration owner.
+  if (abiMismatch.test(fault) && Date.now() < deadline
+    && realpathSync(dependency) === join(process.cwd(), dependency)
+    && await runBounded('npm', ['rebuild', 'fs-ext'], { env, timeoutMs: Math.max(1, deadline - Date.now()) }) === 0) return !probe();
+  return false;
+}
+
 // CLOSERGATES-01: a closure-resume launch validated nothing new. While the
 // checkout is still the receipt's validated head, that launch's evidence
 // stands and the suite is not re-run. Any other head validates normally.
@@ -370,11 +408,7 @@ async function validate() {
   let baselineComparison, canceled = false, startedPnpm = false;
   startedClean = cleanCheckout();
   binding = conflictBinding();
-  if (canonical && !closeReceipt && head) {
-    closeReceipt = join(await mkdtemp(join(runDir || tmpdir(), 'ham-validation-evidence-')), 'local-validation.json');
-    console.error(`hammer-validate: local validation evidence: ${closeReceipt}`);
-  }
-  if (closeReceipt) writeValidationReceipt(receipt);
+  if (closeReceipt || (canonical && head)) await startValidationReceipt('local validation');
   try {
     if (canonical && baselinePath) rmSync(baselinePath, { force: true });
     const nodePin = !canonical && pytest && !process.env.HAM_CONTROLLER_RECORD ? {} : resolveValidationNode(process.cwd());
@@ -390,12 +424,15 @@ async function validate() {
       }
       validationUnknown = true;
       process.exitCode = fallbackReason === NODE_PIN_UNDECLARED ? NODE_PIN_UNDECLARED_EXIT : NODE_PIN_UNAVAILABLE_EXIT;
-      try { recordHammerPhase(fallbackReason); }
-      catch { /* Preserve the infrastructure exit and validation receipt. */ }
+      recordPhase(fallbackReason);
       return;
     }
     if (nodePin.node) console.error(`hammer-validate: target Node v${nodePin.version} (${nodePin.node})`);
-    try { scratch = await createValidationScratch(); }
+    let scratchEnv;
+    try {
+      scratch = await createValidationScratch();
+      scratchEnv = validationScratchEnv(validationNodeEnvironment(process.env, nodePin.node, scratch), scratch);
+    }
     catch (error) {
       validationCleanup = { cleanup: 'finished' };
       const prefix = `${SOCKET_PATH_HARNESS_FAULT}: `;
@@ -408,26 +445,15 @@ async function validate() {
       } else {
         fallbackReason = 'validation-environment-failed';
         process.exitCode = 78;
-        console.error(`hammer-validate: ${fallbackReason}: unable to prepare validation scratch (${error.code || 'setup failed'})`);
+        console.error(`hammer-validate: ${fallbackReason}: unable to prepare ${scratch ? 'target Node PATH' : 'validation scratch'} (${error.code || 'setup failed'})`);
         if (canonical) deferValidation(fallbackReason, 78);
-        else { validationUnknown = true; recordHammerPhase(fallbackReason); }
+        else { validationUnknown = true; recordPhase(fallbackReason); }
       }
       return;
     }
     try { await reapValidationScratch(dirname(scratch)); }
     catch { /* Missing process evidence retains orphan candidates. */ }
     reportRemediationCommit();
-    let scratchEnv;
-    try { scratchEnv = validationScratchEnv(validationNodeEnvironment(process.env, nodePin.node, scratch), scratch); }
-    catch (error) {
-      validationCleanup = { cleanup: 'finished' };
-      fallbackReason = 'validation-environment-failed';
-      process.exitCode = 78;
-      console.error(`hammer-validate: ${fallbackReason}: unable to prepare target Node PATH (${error.code || 'setup failed'})`);
-      if (canonical) deferValidation(fallbackReason, 78);
-      else { validationUnknown = true; recordHammerPhase(fallbackReason); }
-      return;
-    }
     const env = !canonical && pytest ? pytestValidationEnvironment(scratchEnv, scratch,
       join(dirname(fileURLToPath(import.meta.url)), 'pytest')) : scratchEnv;
     if (canonical) {
@@ -492,17 +518,19 @@ async function validate() {
       };
       const startedFile = join(scratch, 'pnpm-started');
       const mirror = runner?.args[0] === mirrorScript;
-      if ((canonical || mirror) && !closeReceipt) {
-        // Evidence must survive removal of the validator's disposable scratch.
-        const evidenceRoot = process.env.HAM_RUN_DIR || tmpdir();
-        closeReceipt = join(await mkdtemp(join(evidenceRoot, 'ham-validation-evidence-')), 'local-validation.json');
-        writeValidationReceipt(receipt);
-        console.error(`hammer-validate: ${mirror ? 'CI mirror' : 'local validation'} evidence: ${closeReceipt}`);
-      }
+      if ((canonical || mirror) && !closeReceipt) await startValidationReceipt(mirror ? 'CI mirror' : 'local validation');
       const execution = mirror ? await withMirrorSupport(runner, scratch, env) : runner;
       const timeoutMs = loadAwareTimeoutSeconds(explicitTimeout ? nominalSeconds
         : runner?.nominalSeconds || nominalSeconds) * 1000;
       const deadline = Date.now() + timeoutMs;
+      if (runner?.selectedTestFiles && !await hydrateValidationFsExt(runner.command, env, deadline).catch(() => false)) {
+        fallbackReason = 'validation-environment-failed';
+        validationUnknown = true;
+        process.exitCode = 78;
+        console.error(`hammer-validate: ${fallbackReason}: fs-ext failed to load before tests`);
+        recordPhase(fallbackReason);
+        return;
+      }
       const validationStart = performance.now();
       // A missing startup receipt distinguishes npm/tool provisioning from a
       // repository script failure. Retry startup once within the same budget.
@@ -632,7 +660,7 @@ async function validate() {
           || validationCleanup?.cleanup !== 'finished') ? 'controller-owned' : validationCleanup?.cleanup || 'unconfirmed';
         const decision = unknownDefersToCi({ reason: deferral.reason, requiredContexts: requiredContexts(),
           checks: observed.checks, cleanCheckout: atHead, forPublication: true });
-        ciAuthoritative = receiptWritten && ownsReceipt && cleanup !== 'controller-owned' && decision.ciAuthoritative;
+        let ciAuthoritative = receiptWritten && ownsReceipt && cleanup !== 'controller-owned' && decision.ciAuthoritative;
         deferral = { ...deferral, localFailureObserved: false, ciAuthoritative, cleanCheckout: atHead,
           coverageComplete: completeCoverage(observed), cleanup };
         ciAuthoritative = writeDeferral(true) && ciAuthoritative;
@@ -640,10 +668,7 @@ async function validate() {
         const phase = ciAuthoritative ? (deferral.reason === 'canonical-mirror-environment-unavailable'
           ? environmentCiOutcome : ciAuthoritativeOutcome) : deferredOutcome;
         if (ciAuthoritative) console.error(`hammer-validate: ${phase}; wait for exact-head GitHub checks.`);
-        if (!process.env.HAM_CONTROLLER_RECORD) {
-          try { recordHammerPhase(phase); }
-          catch { /* The private receipt records the reason. */ }
-        }
+        if (!process.env.HAM_CONTROLLER_RECORD) recordPhase(phase);
       }
     }
     if (scratch) {

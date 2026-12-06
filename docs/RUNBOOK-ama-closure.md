@@ -928,57 +928,33 @@ without attempting the rejected executable. Persisted `ham_gh`, `ham_git` and
 `ham_pr` helpers use the resolved export directly. Keep sourcing the original
 inputs in every shell; do not reconstruct lease ownership on resume.
 
-The close controller's validator selects the target checkout's Node runtime. A
-`runtime/node/manifest.json` exact version takes precedence over `.nvmrc` and
-`package.json` `engines.node`. The validator checks `HAM_VALIDATION_NODE_BIN`,
-`HAM_NODE_BIN`, its own Node executable and `AGENT_OS_NODE_BIN` in order. Each
-candidate must be an absolute path named `node` and report a version that
-matches the declaration. Bootstrap saves the launch's `HAM_VALIDATION_NODE_BIN`
-in `inputs.sh` for resumed controller runs. The validator runs
-with the review service's Node, which matches native dependencies such as
-`fs-ext`. It sets `HAM_NODE_BIN` and puts a private scratch directory containing
-only a `node` symlink first on PATH for the validation battery, including commands
-launched by the mirror. Other tools keep their prior PATH order. Each battery
-resolves the pin from the current checkout. The resolver consults
-`runtime/node/manifest.json`, then a numeric `.nvmrc`, then `package.json`
-`engines.node`; a well-formed manifest without an exact semver version falls
-through to `.nvmrc` and engines, and an unsupported `.nvmrc` falls through to
-`engines.node`.
-Strict repositories are the explicit `owner/agent-os` and
-`owner/adversarial-review` names formed from CFG `github.org`, compared without
-case sensitivity. Forks under other owners are unrelated. Controller validation
-requires a valid `HAM_REPO` owner/name; a missing identity or unreadable strict
-configuration is an infrastructure stop. Standalone unrelated invocations retain
-the service-runtime default. Standalone non-canonical `--pytest` does not resolve Node pins.
-Unrelated repositories also fall back to the service runtime with a diagnostic
-when a declaration is malformed, unreadable, or has no installed match.
-The strict repositories stop with counted `node-pin-undeclared` when a
-declaration is missing, unsupported or malformed. Runtime probes use a load-aware
-two-second nominal deadline.
+The validator reads an exact `runtime/node/manifest.json` version, a numeric `.nvmrc`, then
+`engines.node`. AR uses only the service interpreter that hydrates its dependencies. Other
+targets use the first matching absolute `node` from `HAM_VALIDATION_NODE_BIN`, `HAM_NODE_BIN`,
+the validator interpreter, then `AGENT_OS_NODE_BIN`. Probes have a two-second load-aware
+budget. Bootstrap persists the validation override in `inputs.sh`, and a private `node`
+symlink puts the selected interpreter first on the battery PATH.
 
-A missing installed runtime (`node-pin-unavailable`) on a canonical run may use
-the existing UNKNOWN-to-CI handoff when the checkout is clean at the exact
-committed validation head and required contexts are declared. The battery is
-skipped and its receipt records an inconclusive result; no local pass is claimed.
-Controller runs retain source/evidence and require the ordinary whole-round drain
-before reusing the UNKNOWN receipt. The exact-head required GitHub contexts must
-all be green before merge. Dirty, mismatched-head or undeclared-context runs keep
-the retryable infrastructure stop. Missing declarations never defer to CI.
+Before AR tests, validation probes `fs-ext` and rebuilds a checkout-local ABI mismatch once
+with the same Node. A remaining loader fault is inconclusive `validation-environment-failed`
+and enters paced retry. Legacy file-only `fs-ext` ABI receipts with zero passing tests are
+discarded before a fresh same-head run. Genuine test failures remain reusable.
 
-For an `agent-os` manifest bump, operators can pre-install the target version
-using the trusted installation procedure and expose its absolute executable via
-`HAM_VALIDATION_NODE_BIN` at launch to run local validation. A qualifying
-UNKNOWN-to-CI handoff can proceed without pre-installation.
+Controller runs require valid `HAM_REPO` and readable config. The strict repositories are
+CFG `github.org` plus `/agent-os` or `/adversarial-review`, case-insensitively. An unusable
+strict declaration is counted `node-pin-undeclared`. Unrelated targets fall back to the
+service runtime with diagnostics for unusable declarations or installed runtimes. Standalone
+non-canonical pytest skips pin resolution.
 
-Hard Node-pin stops use dedicated validator statuses 80 (unavailable) and 81
-(undeclared). The controller decodes these without needing a writable receipt,
-normalizes the close status to 78, and requires the corresponding terminal audit.
-If a battery itself exits 80 or 81, the validator exits 1 and records the
-battery's raw status in its check evidence.
-If that audit fails, the controller releases its lease and exits with the audit's
-status as `procedure-step-failed`. A diagnostic phase-write failure during target
-Node PATH setup preserves the classified 78 `validation-environment-failed` exit
-and validation receipt.
+A missing strict runtime can defer as UNKNOWN on a clean exact committed head with declared
+required contexts and controller round drain. Merge requires green exact-head checks. Other
+runtime gaps retain `node-pin-unavailable`. Operators can supply a pre-installed Agent OS
+manifest runtime as `HAM_VALIDATION_NODE_BIN` to run local validation.
+
+Exits 80/81 identify unavailable and undeclared pins without a receipt. The controller
+normalizes them to 78 and audits the stop. Audit failure releases the lease and propagates
+as `procedure-step-failed`. A battery returning either reserved number records its raw
+status and exits 1. Failed PATH diagnostics preserve the classified environment exit.
 
 Mandatory helper calls use `bin/hammer-helper-step.mjs MODE STEP NOMINAL CEILING
 COMMAND [ARG...]`. It sizes each attempt through `bin/load-aware-timeout.mjs`

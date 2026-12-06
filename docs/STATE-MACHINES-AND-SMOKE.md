@@ -328,35 +328,16 @@ per-check and absolute timeouts with live descendants under the controller,
 run-local disclosure reset and queue-v2 stopping on the candidate failure.
 The closing-comment fixtures verify legacy disclosure of both results.
 
-HAMNODEPIN-01 resolves the target checkout's declared Node version before
-running its battery. Strict names are `github.org/agent-os` and
-`github.org/adversarial-review`, compared without case sensitivity; another
-owner's fork is unrelated. Controller invocations require `HAM_REPO` owner/name.
-Missing, unsupported or malformed declarations in strict repositories stop with
-counted `node-pin-undeclared`. Unrelated repositories retain the service runtime
-when a declaration or installed runtime is unavailable and log fallback faults;
-standalone non-canonical pytest does not resolve Node pins. Well-formed manifests without
-an exact version fall through to `.nvmrc` and engines. Runtime discovery checks
-`HAM_VALIDATION_NODE_BIN` first, then `HAM_NODE_BIN`, the validator's interpreter
-and `AGENT_OS_NODE_BIN`. The first candidate whose version matches the declaration
-runs the target battery. Bootstrap persists `HAM_VALIDATION_NODE_BIN` in
-`inputs.sh` when supplied, and the controller and validator use the service Node.
-A strict installed-runtime gap may defer as UNKNOWN on a clean exact committed
-canonical head with declared required contexts. Its skipped battery claims no
-pass, retains inconclusive evidence, and controller runs require confirmed round
-drain before continuation. Merge still requires green exact-head contexts.
-Other runtime gaps retain retryable infrastructure `node-pin-unavailable`.
-Dedicated validator exits 80/81 retain pin classification if receipt writing
-fails; the controller normalizes them to close status 78 and audits the reason.
-Battery exits with those numbers remain ordinary validation failures.
-A failed audit propagates its status as `procedure-step-failed` and releases the
-lease. A failed PATH-setup diagnostic write preserves its classified exit.
-Offline coverage in `test/hammer-node-pin.test.mjs`, `test/hamciauth-01.test.mjs`
-and `test/hamcontrollerscript-01.test.mjs` checks these paths, including
-controller drain and exact-head CI evidence reuse. The bootstrap test in
-`test/hambootnocustody-01.test.mjs` checks restoration for child helpers. The
-[closure runbook](RUNBOOK-ama-closure.md) describes optional runtime pre-installation.
-Lifecycle states, merge gates and deployed smoke commands are unchanged.
+The [closure runbook](RUNBOOK-ama-closure.md) defines Node selection, strict pin
+stops and exact-head CI handoff. AR uses the hydration runtime and rebuilds a
+checkout-local `fs-ext` ABI mismatch once. An unrepaired load failure stops with
+inconclusive `validation-environment-failed`; the existing owner paces the retry.
+Legacy file-only ABI failures get fresh same-head validation. Real failures keep
+their receipts. Offline fixtures cover pin stops, rebuild and receipt replay.
+
+After normal deployment, observe fresh canonical runs for AR PRs #2223, #2231
+and #2238. Confirm tests start or the loader stop enters paced retry, and check
+that real failures retain their evidence.
 
 During conflict replay, a failed terminal audit for an exhausted replay
 budget or unresolved conflict markers records

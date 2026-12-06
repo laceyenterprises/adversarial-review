@@ -71,7 +71,8 @@ export function resolveValidationNode(root, env = process.env, execPath = proces
     'cannot read the target Node declaration'); }
   if (!range && !strict) return {};
   if (!range) return { reason: NODE_PIN_UNDECLARED, detail: 'the target has no supported Node declaration' };
-  const candidates = new Set([env.HAM_VALIDATION_NODE_BIN, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN]);
+  const candidates = strict && env.HAM_REPO.trim().toLowerCase().endsWith('/adversarial-review')
+    ? [execPath] : new Set([env.HAM_VALIDATION_NODE_BIN, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN]);
   for (const node of candidates) {
     const match = matchingNode(node, range, env);
     if (match) return match;

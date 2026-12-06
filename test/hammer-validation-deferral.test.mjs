@@ -8,6 +8,65 @@ import { parseCloseCommands } from '../bin/close-commands.mjs';
 
 const validator = new URL('../bin/hammer-validate.mjs', import.meta.url).pathname;
 
+for (const scenario of ['rebuild', 'unloadable', 'legacy ABI', 'legacy missing module', 'real failure']) {
+  test(`canonical AR validation handles ${scenario}`, t => {
+    const dir = mkdtempSync(join(tmpdir(), 'ar-val-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const checkout = join(dir, 'checkout');
+    mkdirSync(join(checkout, 'node_modules/fs-ext'), { recursive: true });
+    mkdirSync(join(checkout, 'test'));
+    const git = (...args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' }).trim();
+    const changed = 'test/probe.test.mjs';
+    const abi = "The module '/fixture/node_modules/fs-ext/build/Release/fs_ext.node' was compiled using NODE_MODULE_VERSION 147. This version of Node.js requires NODE_MODULE_VERSION 127.";
+    const addon = join(checkout, 'node_modules/fs-ext/index.js');
+    const attempt = join(dir, 'rebuilds');
+    const rebuild = scenario === 'rebuild';
+    writeFileSync(join(checkout, 'package.json'), JSON.stringify({ name: 'adversarial-review', engines: { node: process.versions.node } }));
+    writeFileSync(join(checkout, '.gitignore'), 'node_modules/\n');
+    writeFileSync(join(checkout, changed), '');
+    writeFileSync(join(checkout, 'test/run-tests.mjs'), 'console.log(`battery started under ${process.execPath}`);\n');
+    writeFileSync(addon, rebuild ? `throw new Error(${JSON.stringify(abi)});` : scenario === 'unloadable' ? 'throw new Error("dlopen failed");' : '');
+    writeFileSync(join(dir, 'npm'), `#!/bin/sh\n[ "$*" = 'rebuild fs-ext' ] || exit 1
+node -p process.execPath >> '${attempt}'
+: > node_modules/fs-ext/index.js
+`, { mode: 0o755 });
+    git('init', '-q');
+    git('add', '.gitignore', 'package.json', 'test');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Fixture');
+    const head = git('rev-parse', 'HEAD');
+    const receipt = join(dir, 'checks.json');
+    const saved = join(dir, `validation-deferred-${head}.json`);
+    const legacy = scenario.startsWith('legacy');
+    const loaderError = scenario === 'legacy missing module' ? "Error: Cannot find package 'fs-ext'" : abi;
+    if (legacy || scenario === 'real failure') {
+      writeFileSync(receipt, JSON.stringify({ head, checks: [{ name: 'canonical validator', status: 'failed' }] }));
+      writeFileSync(saved, JSON.stringify({ schemaVersion: 1, head, localFailureObserved: true,
+        localValidationReceipt: receipt, failure: { tests: [legacy ? `/fixture/${changed}` : 'test body failed'],
+          outputTail: `${loaderError}\n# tests 1\n# suites 0\n# pass 0\n# fail 1\nTest suite: 1 files, 1 failed` } }));
+    }
+    const config = join(dir, 'config.yaml');
+    writeFileSync(config, 'version: 1\ngithub:\n  org: fixture\n');
+    const run = () => spawnSync(process.execPath, [validator, '--canonical', '--', changed], {
+      cwd: checkout, encoding: 'utf8', timeout: 15000,
+      env: { PATH: `${dir}:${process.env.PATH}`, HAM_REPO: 'fixture/adversarial-review',
+        HAM_RUN_DIR: dir, HAM_HQ_ROOT: dir, HAM_CLOSE_VALIDATION_RECEIPT: receipt,
+        AGENT_OS_CONFIG_PATH: config, TMPDIR: dir },
+    });
+    const result = run();
+    assert.ifError(result.error);
+    assert.equal(result.status, scenario === 'real failure' ? 1 : scenario === 'unloadable' ? 78 : 0, result.stderr);
+    assert.equal(result.stdout.includes(`battery started under ${process.execPath}`), rebuild || legacy);
+    assert.equal(existsSync(saved), scenario === 'real failure');
+    if (rebuild) assert.equal(readFileSync(attempt, 'utf8').trim(), process.execPath);
+    else assert.equal(existsSync(attempt), false);
+    if (scenario === 'unloadable') {
+      assert.equal(JSON.parse(readFileSync(receipt, 'utf8')).checks[0].result, 'inconclusive');
+      writeFileSync(addon, '');
+      assert.match(run().stdout, /battery started/);
+    }
+  });
+}
+
 test('worker-authored close commands never create local scope evidence', t => {
   const root = mkdtempSync(join(tmpdir(), 'scope-validation-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

@@ -8,12 +8,15 @@ import './helpers/rate-limit-state-isolation.mjs';
 // quota, mode and next-round reviewer rules. Synthetic and offline.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { claimNextFollowUpJob, createFollowUpJob, readFollowUpJob } from '../src/follow-up-jobs.mjs';
+import { claimNextFollowUpJob, createFollowUpJob, readFollowUpJob, stopFollowUpJob } from '../src/follow-up-jobs.mjs';
 import { consumeNextFollowUpJob } from '../src/follow-up-remediation.mjs';
+import { holdClaimedJobForCappedRemediator } from '../src/remediation-claimed-requeue.mjs';
 import {
   remediatorFallbackAudit,
   resolveClaimedRemediatorRouting,
@@ -322,3 +325,72 @@ for (const { name, rows, fallbackWorkerClasses, reviewerModels, routingOptions, 
     assert.equal(reclaimed.job.remediationPlan.currentRound, 1);
   });
 }
+
+test('a cancellation at the pending rename sees the complete hold and leaves no pending job', t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'fallback-cancel-'));
+  const heldAt = new Date(NOW).toISOString();
+  createFollowUpJob({ rootDir, repo: 'example/service', prNumber: 12, branch: 'synthetic/fix',
+    builderTag: 'codex', reviewerModel: 'claude', reviewBody: '## Verdict\nRequest changes' });
+  const claimed = claimNextFollowUpJob({ rootDir, claimedAt: heldAt });
+  const renameSync = fs.renameSync;
+  let cancelled;
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    renameSync(from, to);
+    if (from === claimed.jobPath) {
+      cancelled = stopFollowUpJob({ rootDir, jobPath: to, requestedAt: heldAt });
+    }
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  const result = holdClaimedJobForCappedRemediator({
+    rootDir, jobPath: claimed.jobPath, heldAt,
+    routing: { workerClass: 'gemini', holdUntil: FALLBACK_RESET, timedRetry: true },
+    log: { log() {} },
+  });
+  assert.equal(cancelled.job.status, 'stopped');
+  assert.equal(cancelled.job.remediationPlan.retryHistory.at(-1).retryAfter, FALLBACK_RESET);
+  assert.equal(fs.existsSync(result.jobPath), false);
+  assert.equal(claimNextFollowUpJob({ rootDir, claimedAt: FALLBACK_RESET }), null);
+});
+
+test('a failed Gemini reviewer lookup defers the claim until routing can recover', async t => {
+  const readFileSync = fs.readFileSync;
+  let available = false;
+  const mock = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (!available && typeof path === 'string' && path.endsWith('/domains/code-pr.json')) {
+      throw Object.assign(new Error('simulated domain read failure'), { code: 'EIO' });
+    }
+    return readFileSync(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  const options = {
+    rows: [GOOGLE_OK, ANTHROPIC_OK], fallbackWorkerClasses: ['gemini'], reviewerModels: ['gemini'],
+  };
+  const { result, rootDir } = await consumeRecoveredJob(t, options);
+  const pending = readFollowUpJob(result.jobPath);
+  const deadline = '2026-12-05T13:00:00.000Z';
+  assert.equal(result.reason, 'remediator-capped-hold');
+  assert.equal(pending.remediationPlan.currentRound, 0);
+  assert.equal(pending.remediationPlan.retryAfter, deadline);
+  const retry = pending.remediationPlan.retryHistory.at(-1).retryMetadata;
+  assert.equal(retry.code, 'remediator-fallback-deferred');
+  assert.deepEqual(retry.skipped, [{ workerClass: 'gemini', reason: 'reviews-next-round:gemini;reviewer-route-unavailable' }]);
+  assert.equal(claimNextFollowUpJob({ rootDir, claimedAt: FALLBACK_RESET }), null);
+
+  available = true;
+  const reclaimed = claimNextFollowUpJob({ rootDir, claimedAt: deadline });
+  const routing = await resolve({ ...options, job: reclaimed.job, nowMs: Date.parse(deadline) });
+  assert.equal(routing.hold, false);
+  assert.equal(routing.workerClass, 'gemini');
+  assert.equal(routing.reviewerReassignment.to, 'claude');
+});

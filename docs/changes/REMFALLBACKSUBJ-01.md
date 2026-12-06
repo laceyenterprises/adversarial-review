@@ -57,6 +57,10 @@ selected to run.
 
 ## Verification
 
+- The fallback test suite verifies that a cancellation at the pending rename
+  sees the complete hold and leaves no claimable job. It also verifies that a
+  failed Gemini alternate-reviewer lookup refunds the round and recovers at the
+  retry deadline.
 - `npm test -- test/remfallbacksubj-01-subject-refused-primary.test.mjs` covers
   a capped fallback, mode refusal, permanent reviewer exclusion, earliest
   fallback reset, audit attribution, budget-neutral requeue, and claim

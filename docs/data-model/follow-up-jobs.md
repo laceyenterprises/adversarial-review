@@ -1510,6 +1510,10 @@ lanes. These entries omit `providerResetAt` and wait for `retryAfter` before
 re-resolving. They supply neither early quota revalidation nor job-local cap
 evidence.
 
+An alternate-reviewer lookup failure records
+`reviews-next-round:gemini;reviewer-route-unavailable` in `skipped[].reason`.
+The complete retry record is persisted before the claim moves to `pending`.
+
 When the claim moves the job to a fallback class, the spawned
 `remediationWorker` records the substitution:
 

@@ -3875,7 +3875,12 @@ export function releaseInfrastructureCiStop({ rootDir, jobPath, repo, prNumber, 
   });
 }
 
-function stopFollowUpJob({
+function stopFollowUpJob(options) {
+  return withFollowUpJobLock(join(options.rootDir, 'data', 'follow-up-jobs'),
+    () => stopFollowUpJobLocked(options));
+}
+
+function stopFollowUpJobLocked({
   rootDir,
   jobPath,
   requestedAt = new Date().toISOString(),

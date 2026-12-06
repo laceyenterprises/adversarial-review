@@ -207,23 +207,21 @@ function modelUnresolvedSkip(workerClass, error) {
 // excludes Gemini from that PR's reviews (gemini-remediated-head). With no
 // alternate (or no builder to judge it by) today's refusal stands, and says why.
 // The alternate is the reviewer the watcher will route that head to: the
-// builder's domain route with Gemini excluded (gemini-remediated-head). A route
-// that cannot be resolved leaves no alternate, so the refusal stands.
-function geminiExcludedReviewerModel(job, builderClass, { env, topPath, loaderImpl }) {
-  try {
-    const route = routeSubject({ builderClass, domainId: job?.domainId || 'code-pr' },
-      { env, topPath, loaderImpl, geminiReviewerMode: 'off', excludedReviewerModels: ['gemini'] });
-    return route?.configBroken ? null : (route?.reviewerModel ?? null);
-  } catch {
-    return null;
-  }
-}
-
+// builder's domain route with Gemini excluded (gemini-remediated-head).
 function geminiNextRoundDecision({ job, capOf, routeConfig }) {
   const builderClass = String(job?.builderTag || '').trim().toLowerCase();
   if (!builderClass) return { refusal: 'reviews-next-round:gemini' };
+  let route;
+  const lookupFailure = { refusal: 'reviews-next-round:gemini;reviewer-route-unavailable', retryable: true };
+  try {
+    route = routeSubject({ builderClass, domainId: job?.domainId || 'code-pr' },
+      { ...routeConfig, geminiReviewerMode: 'off', excludedReviewerModels: ['gemini'] });
+  } catch {
+    return lookupFailure;
+  }
+  if (route?.configBroken) return lookupFailure;
   const alternate = alternateReviewerForGeminiRemediation({ builderClass, capOf,
-    reviewerModel: geminiExcludedReviewerModel(job, builderClass, routeConfig) });
+    reviewerModel: route?.reviewerModel ?? null });
   if (!alternate.available) return {
     refusal: `reviews-next-round:gemini;${alternate.reason}`,
     blockedQuota: alternate.blockedQuota,
@@ -550,7 +548,8 @@ async function resolveModeRunnableWorkerClass({
         : { refusal: `reviews-next-round:${ownReviewer}` };
       if (decision.refusal) {
         const skip = { workerClass: candidate, reason: decision.refusal };
-        if (decision.blockedQuota) deferFallback(skip, { caps: decision.blockedQuota });
+        if (decision.retryable) deferFallback(skip);
+        else if (decision.blockedQuota) deferFallback(skip, { caps: decision.blockedQuota });
         else skipped.push(skip);
         continue;
       }

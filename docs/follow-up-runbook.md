@@ -1173,6 +1173,8 @@ lanes and accounts that could supply Gemini's alternate reviewer. The hold
 lasts at most one hour and defaults to one hour when no reset is known. A fresh
 good probe can release a direct quota hold. Missing quota evidence, mode,
 registry, account and alternate-reviewer holds wait for their deadline.
+An unreadable Gemini alternate-reviewer route retries at that deadline. A
+successfully resolved route with no eligible alternate excludes Gemini.
 Mode refusals retain their warnings. If all fallbacks are ruled out
 by subject policy, reviewer eligibility or lack of a tracked provider, the
 primary's subject refusal stops the claim before spawn. The same subject check applies after assignment

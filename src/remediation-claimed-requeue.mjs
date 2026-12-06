@@ -1,6 +1,7 @@
 import { readFileSync, renameSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { getFollowUpJobDir, markFollowUpJobStopped, requeueInProgressFollowUpJobForRetry, writeFollowUpJob } from './follow-up-jobs.mjs';
+import { withFollowUpJobLock } from './follow-up-job-write.mjs';
 import { DEFAULT_REMEDIATOR_ENV } from './remediation-dispatch-mode.mjs';
 import { MAX_QUOTA_HOLD_WINDOW_MS } from './remediation-quota-evidence.mjs';
 import { remediationSubjectRefusal } from './remediation-worker-class-fallback.mjs';
@@ -55,7 +56,17 @@ export function requeueClaimedJobForConflictedBaseProbe({
 // This covers both config errors and a shutdown during workspace preparation.
 export function requeueClaimedFollowUpJobBeforeSpawn({
   rootDir, jobPath, requeuedAt = new Date().toISOString(), error = null, ownerAuthHold = null,
-}) {
+}, preparePendingJob = job => job) {
+  const pendingPath = join(getFollowUpJobDir(rootDir, 'pending'), basename(jobPath));
+  return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+    const pendingJob = preparePendingJob(buildPreSpawnRequeue({ jobPath, requeuedAt, error, ownerAuthHold }));
+    writeFollowUpJob(jobPath, pendingJob);
+    renameSync(jobPath, pendingPath);
+    return { job: pendingJob, jobPath: pendingPath };
+  });
+}
+
+function buildPreSpawnRequeue({ jobPath, requeuedAt, error, ownerAuthHold }) {
   const currentJob = JSON.parse(readFileSync(jobPath, 'utf8'));
   const currentPlan = currentJob.remediationPlan || {};
   const currentRound = Number(currentPlan.currentRound || 0);
@@ -66,7 +77,7 @@ export function requeueClaimedFollowUpJobBeforeSpawn({
     if (!lastRound.spawnedAt && !lastRound.publishedHeadSha) rounds.pop();
     nextCurrentRound = Math.max(0, currentRound - 1);
   }
-  const nextJob = {
+  return {
     ...currentJob,
     status: 'pending',
     pendingAt: requeuedAt,
@@ -85,10 +96,6 @@ export function requeueClaimedFollowUpJobBeforeSpawn({
     remediationPlan: { ...currentPlan, currentRound: nextCurrentRound, rounds, nextAction: null,
       ...(ownerAuthHold && { retryAfter: new Date(Date.parse(requeuedAt) + 5 * 60_000).toISOString() }) },
   };
-  writeFollowUpJob(jobPath, nextJob);
-  const pendingPath = join(getFollowUpJobDir(rootDir, 'pending'), basename(jobPath));
-  renameSync(jobPath, pendingPath);
-  return { job: nextJob, jobPath: pendingPath };
 }
 
 // REMFALLBACK-01 item 3: the claim resolved the routed remediator as capped and
@@ -100,9 +107,6 @@ export function requeueClaimedFollowUpJobBeforeSpawn({
 export function holdClaimedJobForCappedRemediator({
   rootDir, jobPath, heldAt, routing, delayedPendingPaths = null, log = console,
 }) {
-  const requeued = requeueClaimedFollowUpJobBeforeSpawn({ rootDir, jobPath, requeuedAt: heldAt });
-  const plan = requeued.job.remediationPlan || {};
-  const heldRound = Number(plan.currentRound || 0) + 1;
   const passedOver = (routing.skipped || [])
     .map(({ workerClass, reason }) => `${workerClass} ${reason}`)
     .join(', ') || 'none declared';
@@ -113,9 +117,12 @@ export function holdClaimedJobForCappedRemediator({
     ? `${routing.workerClass} resets inside the hold window${resets}`
     : `${routing.workerClass} ${holdState} (${holdReason}${resets}); fallback: ${passedOver}`;
   const retryReason = `Remediator ${cause}. Holding without respawning until ${routing.holdUntil}; the next claim re-resolves the class.`;
-  const job = {
-    ...requeued.job,
-    remediationPlan: {
+  // Persist the complete hold before making it visible to pending claimers or
+  // cancellers. A later write could recreate a pending job that was removed.
+  const requeued = requeueClaimedFollowUpJobBeforeSpawn({ rootDir, jobPath, requeuedAt: heldAt }, pendingJob => {
+    const plan = pendingJob.remediationPlan;
+    const heldRound = Number(plan.currentRound || 0) + 1;
+    pendingJob.remediationPlan = {
       ...plan,
       retryAfter: routing.holdUntil,
       nextAction: {
@@ -152,16 +159,16 @@ export function holdClaimedJobForCappedRemediator({
           worker: null,
         },
       ],
-    },
-  };
-  writeFollowUpJob(requeued.jobPath, job);
+    };
+    return pendingJob;
+  });
   // Not claimable again in this drain, whatever the revalidator's cache says.
   delayedPendingPaths?.add?.(requeued.jobPath);
   // Deliberately not the `quota-exhausted (<harness>) ... [provider-reported]`
   // shape: no provider was contacted, so the fleet hold counter must not count it.
   log?.log?.(
-    `[follow-up-remediation] Held ${job.repo}#${job.prNumber} -> remediator-capped-hold ` +
+    `[follow-up-remediation] Held ${requeued.job.repo}#${requeued.job.prNumber} -> remediator-capped-hold ` +
       `(${cause}) until ${routing.holdUntil}; not respawning the held remediator`
   );
-  return { consumed: false, reason: 'remediator-capped-hold', job, jobPath: requeued.jobPath };
+  return { consumed: false, reason: 'remediator-capped-hold', ...requeued };
 }

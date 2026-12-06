@@ -30,11 +30,27 @@ import { hasOperatorApprovedOverride } from '../src/ama/eligibility.mjs';
 // the daemon clean-merge attempt runs BEFORE the AMA closer dispatch, and any
 // disposition other than `not-taken` short-circuits (no closer/hammer spawn).
 
-// Run each test in default advisory mode, restoring the caller's mode on
-// exit. Cost-mode cases opt in explicitly with a nested withCiCostMode call.
-function test(name, run) {
-  return nodeTest(name, t => withCiCostMode(undefined, () => run(t)));
+// These tests run sequentially. Apply the advisory default only to callbacks
+// registered here so a shared-process import leaves other tests alone.
+function advisoryTest(register) {
+  return (name, options, run) => {
+    if (typeof name === 'function') {
+      run = name;
+      name = run.name;
+    } else if (typeof options === 'function') {
+      run = options;
+      options = undefined;
+    }
+    if (typeof run !== 'function') return register(name, options, run);
+    return register(name, options, t => withCiCostMode(undefined, () => run(t)));
+  };
 }
+
+const test = Object.assign(advisoryTest(nodeTest), nodeTest, {
+  only: advisoryTest(nodeTest.only),
+  skip: advisoryTest(nodeTest.skip),
+  todo: advisoryTest(nodeTest.todo),
+});
 
 function tempRoot() {
   return mkdtempSync(join(tmpdir(), 'watcher-daemon-clean-merge-'));
@@ -2654,7 +2670,7 @@ for (const [name, evidence, reason] of [
   });
 }
 
-test('DAEMONCICOST-01: process blocking mode merges an authorized change and re-reads under the lease', async t => {
+test('DAEMONCICOST-01: process blocking mode merges an authorized change and re-reads under the lease', { concurrency: false }, async t => {
   for (const [name, envOverlay] of [
     ['mode omitted', {}],
     ['advisory mode', { AMA_CI_COST_MODE: 'advisory' }],

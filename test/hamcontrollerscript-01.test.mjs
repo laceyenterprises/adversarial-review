@@ -290,11 +290,14 @@ return 0
   writeFileSync(join(run, 'hammer-publish.sh'), `${phasePrelude}
 log "publish publication-only=\${HAM_COMMIT_PUBLICATION_ONLY:-0} held=\${HAM_MERGE_LEASE_HELD:-0} total=$HAM_AUDIT_REMEDIATED_TOTAL doc=$HAM_DOC_CURRENCY"
 [ -s "$HAM_AUDIT_DETAILS_FILE" ] || return 1
-if [ "\${HAM_COMMIT_PUBLICATION_ONLY:-0}" = 1 ] && [ -n "\${FIXTURE_REBASE_REMOTE:-}" ]; then
-  [ "$HAM_CLOSE_REBASE_HEAD" = "$(git rev-parse HEAD)" ] || return 1
-  git push -q --force-with-lease="refs/heads/feature:$FIXTURE_LIVE_HEAD" "$FIXTURE_REBASE_REMOTE" \
-    "$HAM_CLOSE_REBASE_HEAD:refs/heads/feature" || return 1
-  HAM_PUSHED_HEAD="$HAM_CLOSE_REBASE_HEAD"
+if [ "\${HAM_COMMIT_PUBLICATION_ONLY:-0}" = 1 ]; then
+  published_head=$(git rev-parse HEAD) || return 1
+  if [ -n "\${FIXTURE_REBASE_REMOTE:-}" ]; then
+    [ "$HAM_CLOSE_REBASE_HEAD" = "$published_head" ] || return 1
+    git push -q --force-with-lease="refs/heads/feature:$FIXTURE_LIVE_HEAD" "$FIXTURE_REBASE_REMOTE" \
+      "$published_head:refs/heads/feature" || return 1
+  fi
+  export HAM_PUSHED_HEAD="$published_head"
   if [ "\${FIXTURE_SCOPE_DISCLOSURE_FAIL:-0}" = 1 ]; then
     HAM_PHASE_OUTCOME=pushed-attestation-unavailable
     return 1
@@ -451,18 +454,17 @@ test('MRQ-21: an unconfirmed or world-ended handoff stops without merge and rele
   assert.equal(result.closeResult.outcome, 'something-else');
 });
 
-test('a local commit the PR lacks is published before verify-head; revalidation yields the lease and runs the plan files', async t => {
+test('a local commit the PR lacks is validated once, published, and handed off for review', async t => {
   const f = hammerFixture(t, { liveHead: 'reviewed' });
   const result = await f.close({ FIXTURE_NEEDS_REVALIDATION: '1' });
-  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+  assert.equal(result.status, 20, `${result.stderr}\n${result.stdout}`);
+  assert.equal(result.closeResult.outcome, 'exact-head-review-required');
   const events = f.events();
-  const publish = events.indexOf('publish publication-only=1 held=0 total=1 doc=not applicable');
-  const firstVerify = events.indexOf('verify-head validated=none');
-  assert.ok(events.indexOf('validate --canonical -- src/example.mjs') < publish && publish < firstVerify, events.join('\n'));
-  const yielded = events.indexOf('release --yield local-validation lease=ml_fixture');
-  const validated = events.lastIndexOf('validate --canonical -- src/example.mjs');
-  const secondVerify = events.indexOf(`verify-head validated=${f.shas.head}`);
-  assert.ok(firstVerify < yielded && yielded < validated && validated < secondVerify, events.join('\n'));
+  assert.deepEqual(events.filter(event => /^(validate |publish |review-handoff |verify-head |acquire$|release )/.test(event)), [
+    'validate --canonical -- src/example.mjs',
+    'publish publication-only=1 held=0 total=1 doc=not applicable',
+    `review-handoff ${f.shas.head} --exact-head`,
+  ], events.join('\n'));
 });
 
 function gitlinkPublicationFixture(t, { mode = 'repair', inspect = false } = {}) {
@@ -615,8 +617,7 @@ test('outside-lease revalidation binds evidence to the live or pushed head witho
     const f = hammerFixture(t, { liveHead });
     const receipt = join(f.run, 'remote-head');
     const result = await f.close({ FIXTURE_NEEDS_REVALIDATION: '1', FIXTURE_UNSET_POST_SHA: '1',
-      FIXTURE_VALIDATION_REMOTE_HEAD: receipt,
-      ...(liveHead === 'reviewed' ? { HAM_PUSHED_HEAD: f.shas.head } : {}) });
+      FIXTURE_VALIDATION_REMOTE_HEAD: receipt });
     if (liveHead === 'reviewed') {
       assert.equal(result.closeResult.outcome, 'exact-head-review-required');
       assert.ok(f.events().includes(`review-handoff ${f.shas.head} --exact-head`));
@@ -624,6 +625,12 @@ test('outside-lease revalidation binds evidence to the live or pushed head witho
     } else {
       assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
       assert.equal(readFileSync(receipt, 'utf8').trim(), f.shas.head);
+      assert.deepEqual(f.events().filter(event => /^(verify-head |release --yield local-validation|validate )/.test(event)), [
+        'verify-head validated=none',
+        'release --yield local-validation lease=ml_fixture',
+        'validate --canonical -- src/example.mjs',
+        `verify-head validated=${f.shas.head}`,
+      ]);
     }
   }
 });
@@ -1061,7 +1068,10 @@ ham_pr() {
       assert.deepEqual(continuation, { kind: 'redrive', owner: 'watcher', headSha: source,
         notBefore: new Date(continuation.notBefore).toISOString(), lease: 'fresh' });
       const notBefore = Date.parse(continuation.notBefore);
-      assert.ok(notBefore >= startedAt && notBefore <= finishedAt, `Redrive scheduled at ${continuation.notBefore} outside the close run`);
+      // The parent and audit subprocess both use wall time, which can step during the close.
+      const clockSkewMs = 1_000;
+      assert.ok(notBefore >= startedAt - clockSkewMs && notBefore <= finishedAt + clockSkewMs,
+        `Redrive scheduled at ${continuation.notBefore} outside the close run`);
       assert.equal(git('diff', '--name-only', '--diff-filter=U'), mode === 'semantic-conflict' ? 'src/example.mjs' : '');
     } else {
       assert.notEqual(remoteHead, source);
@@ -1321,7 +1331,8 @@ test('fallback revalidation preserves unusual git paths as individual validator 
   const { validationFiles: _omitted, ...plan } = f.plan;
   writeFileSync(join(f.run, 'close-plan.json'), JSON.stringify(plan));
   const argvPath = join(f.dir, 'validation-argv.json');
-  const result = await f.close({ FIXTURE_NEEDS_REVALIDATION: '1', FIXTURE_VALIDATION_ARGV: argvPath });
+  const liveHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: f.checkout, encoding: 'utf8' }).trim();
+  const result = await f.close({ FIXTURE_LIVE_HEAD: liveHead, FIXTURE_NEEDS_REVALIDATION: '1', FIXTURE_VALIDATION_ARGV: argvPath });
   assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
   const argv = JSON.parse(readFileSync(argvPath, 'utf8'));
   assert.deepEqual(argv.slice(0, 2), ['--canonical', '--']);

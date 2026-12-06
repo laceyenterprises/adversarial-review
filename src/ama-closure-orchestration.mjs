@@ -3527,6 +3527,7 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
         'orphan-ownership', fn, { timeoutMs: operationTimeoutMs, parentSignal: signal,
           operationTracker, logger, repoPath, prNumber }),
       ownershipTimeoutMs: operationTimeoutMs,
+      ownershipTime: (step, run) => timed(`orphan-ownership/${step}`, run),
       onOwnershipObserved: owner => {
         const observed = observeClosureOwnership(readClosureNextAction(amaClosureResult), owner, passSnapshot);
         if (observed) {

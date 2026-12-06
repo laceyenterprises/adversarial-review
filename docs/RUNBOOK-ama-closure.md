@@ -10018,7 +10018,7 @@ one fixed identity, so re-observation cannot spend its retry.
 
 - **Gate.** After the hammer cap and before the prompt write, harness
   resolution and quota probe, the closer stops when the latest failure class has
-  already ended two attempts on the current head. It returns
+  already ended two counted attempts on the current head. It returns
   `closer-repeat-no-delivery-skipped` with `needsOperator: true`, the existing
   stuck signal. It adds no label.
 - **Record.** Every skipped poll logs `ama_closer.repeat_no_delivery_skipped`
@@ -10032,8 +10032,11 @@ one fixed identity, so re-observation cannot spend its retry.
   clears the head's attempts once per grant (`ama_closer.no_delivery_redrive`);
   or `npm run reset-pr -- <owner/repo> <pr>`, which moves the ledger into the
   operator reset archive and names it as `closerNoDeliveryLedger` in the receipt.
-- **Spends no key.** Infrastructure-read and lane-busy deferrals, and an
-  infrastructure death whose dispatch was refunded under CLOSERREUSE-01.
+- **Spends no key.** Inconclusive stops enter the owned retry even when the PR
+  remains open. Before blocking, the watcher removes historical attempts in
+  that class with launch-bound inconclusive phase evidence. Unreadable evidence
+  retains the attempt. Infrastructure-read and lane-busy deferrals and refunded
+  CLOSERREUSE-01 deaths also spend no key.
 - **Unreadable file.** An unreadable or corrupt ledger blocks and is never
   overwritten. A re-drive replaces it.
 

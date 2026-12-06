@@ -64,7 +64,16 @@ function readHammerProgressReceipt({ hqRoot, launchRequestId, runId }, milestone
   return null;
 }
 
-export function hammerNoMergeDetails({ hqRoot, launchRequestId, runId, raw }) {
+export function hammerNoMergeDetails({ hqRoot, launchRequestId, runId, raw, inferSingleRun = false }) {
+  // Older no-delivery rows identify only the launch; multiple runs require the launch row.
+  if (inferSingleRun && !runId && /^lrq_[A-Za-z0-9-]+$/.test(launchRequestId || '')) {
+    try {
+      const runs = readdirSync(join(hqRoot, 'dispatch', launchRequestId, 'hammer-progress'), { withFileTypes: true })
+        .filter(entry => entry.isDirectory());
+      if (runs.length === 1) runId = runs[0].name;
+      if (runs.length > 1) return { phaseOutcome: 'unclassified', lastPhase: raw || 'unknown', ambiguousRun: true };
+    } catch { /* No readable run evidence. */ }
+  }
   const identity = { hqRoot, launchRequestId, runId };
   const lastPhase = String(readHammerProgressReceipt(identity, 'terminal-stop')?.reason
     || readHammerProgressReceipt(identity, 'last-phase')?.reason || raw || 'unknown').slice(0, 512);

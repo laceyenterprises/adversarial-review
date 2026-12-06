@@ -836,7 +836,10 @@ fallback, while operator cancellation retains its outcome even with unconfirmed
 drain. Across launches, the watcher records these deferrals as owned inconclusive
 retries: full refunds, exponential backoff from the configured attempt threshold,
 and one notification, using the existing last-phase receipt without a final
-terminal-stop receipt.
+terminal-stop receipt. Before blocking on repeated same-head failures, the
+watcher removes attempts with launch-bound inconclusive phase evidence. After
+deploy, observe a fresh closer within two watcher passes for heads blocked only
+by such attempts, without an operator re-drive.
 
 A retained Telegram guard process-inspection refusal holds the exact target
 for operator recovery, including when a previous watcher continued the source

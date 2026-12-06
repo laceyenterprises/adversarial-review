@@ -5987,7 +5987,11 @@ launch wrote to the AMA audit (at the charge's head or the decision head, so a
 closer that pushed a remediation head first is covered) has `closer` or
 `infrastructure` origin. `needs-rebase-repair` now refunds unfinished rebase
 attempts, including historical audits. Backoff credits elapsed time since the
-audit stop without moving the retry timestamp backward on the same head.
+audit stop and preserves any later retry timestamp for the same head, capped
+at the current pass time to correct clock skew. An invalid replay clock leaves
+the charge ledger and retry records intact. The pass enters operator escalation
+and the page names `invalid replay timestamp` as the reason refund checks
+could not run.
 Each refunded launch is recorded once and the pass reports
 `closure-budget-refunded` with `needsOperator: false`. The pipeline refunds
 pre-boot supersessions at cancellation. World stops, unknown reasons and

@@ -184,8 +184,14 @@ test('repository name case does not change the result', t => {
   const { rootDir, job } = setup(t, DISABLED_REPO.toUpperCase());
   assert.equal(job.remediationPlan.currentRound, 0);
   assert.equal(claim(rootDir).job.remediationPlan.currentRound, 1);
-  assert.equal(isMergeDisabledForJobRepository({ rootDir, repo: 'Example-Org/MERGE-repo', domainId: 'code-pr',
-    loadPolicyImpl: policy }), false);
+
+  const mergeRepo = 'Example-Org/MERGE-repo';
+  const { rootDir: mergeRootDir, job: mergeJob } = setup(t, mergeRepo);
+  const loadPolicyImpl = t.mock.fn(policy);
+  assert.equal(isMergeDisabledForJobRepository({
+    rootDir: mergeRootDir, repo: mergeRepo, prNumber: mergeJob.prNumber, domainId: 'code-pr', loadPolicyImpl,
+  }), false);
+  assert.equal(loadPolicyImpl.mock.callCount(), 1);
 });
 
 test('an unreadable policy leaves single review unchanged', t => {

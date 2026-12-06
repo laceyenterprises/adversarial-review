@@ -1166,8 +1166,9 @@ establish Grok subject eligibility. Batch dispatch uses the remediation-owned
 which recognizes normalized remediation routes and legacy Grok actor aliases
 without granting those aliases dispatch admission.
 Reconciliation applies that same pin exemption to outcome attribution and
-GitHub-auth recovery, retaining the recorded non-Grok worker class. Subject
-refusals, including after assignment handoffs, stop before spawn with
+GitHub-auth recovery, retaining the recorded non-Grok worker class. A
+subject-refused primary walks its declared fallbacks like a capped one. Subject
+refusals that leave no runnable class, including after assignment handoffs, stop before spawn with
 `subject-refused`, never quota exhaustion. The stop reason names the
 adversarial-review operator: correct the lane flags or select a different
 family, then explicitly retrigger within the existing round cap. Automatic

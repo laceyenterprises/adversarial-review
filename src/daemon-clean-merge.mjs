@@ -675,7 +675,8 @@ async function runDaemonCleanMergeAttemptInner({
   // never recorded. The read costs several sequential GitHub calls plus a
   // blocking engine spawn, so it stays off the merge path. The predicate reads
   // the mode from process.env, so skip only when neither source selects blocking.
-  const ciCostBlocking = ciCostMode({ ...process.env, ...env }) === 'blocking';
+  const ciCostBlocking = ciCostMode(process.env) === 'blocking'
+    || (env != null && ciCostMode(env) === 'blocking');
   const readCiCost = async (headSha) => {
     if (!ciCostBlocking) return undefined;
     // The immutable read owns its lifetime; the merge keeps the tick deadline.

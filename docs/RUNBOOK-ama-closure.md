@@ -8116,10 +8116,12 @@ a human listed in `roles.adversarial.operator_logins`. An empty list authorizes 
 `operator-approved` nor terminal HAM remediation can waive this check. A failed
 or pending cost check still blocks after authorization until CI reruns green.
 Missing, stale or unreadable cost evidence also refuses merge in blocking mode.
-The daemon's clean-merge path reads live cost evidence only in blocking mode
+The daemon's clean-merge path reads live cost evidence when either its process
+environment or the supplied command environment selects blocking mode
 (DAEMONCICOST-01). It reads before taking the lease and again under it because
-labels and check runs can change on a fixed head. The closer's same-head Hammer
-merge path reads live cost evidence for the shared merge predicate in both modes.
+labels and check runs can change on a fixed head. The shared predicate takes
+its mode from the process environment. The closer's same-head Hammer merge
+path reads live cost evidence for the shared merge predicate in both modes.
 The merge-agent procedure also runs `bin/ci-cost-check.mjs` in both modes before
 its exact-head merge command. That CLI emits JSON containing both the gate result
 (including an advisory reason when present) and the raw cost evidence; it exits

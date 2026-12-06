@@ -2601,13 +2601,15 @@ async function withCiCostMode(mode, run) {
   }
 }
 
-async function costModeAttempt({ mode, evidence }) {
+async function costModeAttempt({ mode, envOverlay, evidence }) {
   const rootDir = tempRoot();
   const reads = [];
   let merges = 0;
   try {
+    const helpers = realRollupHelpers({ rootDir, prNumber: 710, head: 'cost-head' });
     const result = await withCiCostMode(mode, () => runDaemonCleanMergeAttempt({
-      ...realRollupHelpers({ rootDir, prNumber: 710, head: 'cost-head' }),
+      ...helpers,
+      env: { ...helpers.env, ...envOverlay },
       fetchCiCostImpl: async ({ headSha }) => {
         reads.push(headSha);
         return { headSha, ...evidence };
@@ -2650,14 +2652,22 @@ for (const [name, evidence, reason] of [
   });
 }
 
-test('DAEMONCICOST-01: blocking mode merges an authorized change and re-reads under the lease', async () => {
-  const { result, reads, merges } = await costModeAttempt({ mode: 'blocking',
-    evidence: { ok: true, flagged: true, authorized: true, failedCheck: false } });
-  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
-  assert.ok(merges >= 1);
-  // The in-lease read is deliberate: label provenance and check runs are mutable
-  // on a fixed head, so the pre-lease read cannot stand in for it.
-  assert.deepEqual(reads, ['cost-head', 'cost-head']);
+test('DAEMONCICOST-01: process blocking mode merges an authorized change and re-reads under the lease', async t => {
+  for (const [name, envOverlay] of [
+    ['mode omitted', {}],
+    ['advisory mode', { AMA_CI_COST_MODE: 'advisory' }],
+    ['empty mode', { AMA_CI_COST_MODE: '' }],
+    ['explicitly undefined mode', { AMA_CI_COST_MODE: undefined }],
+  ]) {
+    await t.test(name, async () => {
+      const { result, reads, merges } = await costModeAttempt({ mode: 'blocking', envOverlay,
+        evidence: { ok: true, flagged: true, authorized: true, failedCheck: false } });
+      assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED, JSON.stringify(result));
+      assert.ok(merges >= 1);
+      // Label provenance and check runs can change on a fixed head.
+      assert.deepEqual(reads, ['cost-head', 'cost-head']);
+    });
+  }
 });
 
 test('LEASEFAIR-01 production daemon wiring registers a stable priority reservation', async t => {

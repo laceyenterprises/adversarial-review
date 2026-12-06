@@ -50,6 +50,7 @@ import {
 import { resolveGateStatusContext } from './adversarial-gate-context.mjs';
 import { resolveRequiredCheckContextsFromCfg } from './ama/required-check-contexts.mjs';
 import { fleetStopReason } from './fleet-stop.mjs';
+import { kbPolicyForRepo, readUnconfirmedCommitters } from './kb-repository.mjs';
 
 const execFileAsync = promisify(execFile);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -587,6 +588,28 @@ async function runDaemonCleanMergeAttemptInner({
   // The label must be pinned to the EXACT head being merged (`liveHead`).
   let operatorMergeAccountability = null;
   let autonomousAccountabilitySubstituted = false;
+  let autonomousAccountability = autonomousMergeAccountability;
+  const kbPolicy = kbPolicyForRepo(repoPath, env);
+  const kbMergeAccountability = async ({ workerIdentity: unresolved }) => {
+    if (!kbPolicy || !isFullyCleanSettledReview(reviewState)
+      || settledVerdict !== 'settled-success' || reviewedHead !== liveHead) return null;
+    let committers;
+    try {
+      committers = await readUnconfirmedCommitters({ repo: repoPath, prNumber, env, execFileImpl,
+        execGhWithRetryImpl, signal });
+    } catch (error) {
+      signal?.throwIfAborted();
+      logger?.warn?.(`[watcher] KB committer read unavailable for ${repoPath}#${prNumber}: ${error?.message || error}`);
+      return null;
+    }
+    return { label: 'kb-repository-declaration', actor: 'kb-repos', headSha: liveHead,
+      eventId: `kb-repos:${kbPolicy.hash.slice(0, 12)}:${liveHead}`, observedAt: new Date().toISOString(),
+      reason: 'kb-repository-unconfirmed-committers',
+      inputs: { kbRepository: repoPath, kbPolicyHash: kbPolicy.hash, reviewedHead: liveHead,
+        review: { verdict: settledVerdict, blockingFindingCount: 0, nonBlockingFindingCount: 0 },
+        workerIdentityReason: unresolved?.reason || 'worker-identity-unresolved',
+        unconfirmedCommitters: committers } };
+  };
   if (!workerIdentity.ok && !docsFastPath) {
     operatorMergeAccountability = resolveOperatorMergeAccountabilityImpl({
       operatorApprovalEvent,
@@ -596,10 +619,15 @@ async function runDaemonCleanMergeAttemptInner({
       operatorLabelActorEnforcement: cfg?.operatorLabelActorEnforcement,
     });
     if (!operatorMergeAccountability) {
-      const autonomousHead = String(autonomousMergeAccountability?.headSha || '').trim();
-      const autonomousActor = String(autonomousMergeAccountability?.actor || '').trim();
-      const autonomousEventId = String(autonomousMergeAccountability?.eventId || '').trim();
-      const autonomousObservedAt = String(autonomousMergeAccountability?.observedAt || '').trim();
+      // KBCLOSE-01: a knowledge-base repository may be opened without a
+      // build-completion identity. Its committers are recorded as unconfirmed;
+      // the exact-head clean review and live head stay mandatory.
+      autonomousAccountability = autonomousMergeAccountability
+        || await kbMergeAccountability({ workerIdentity });
+      const autonomousHead = String(autonomousAccountability?.headSha || '').trim();
+      const autonomousActor = String(autonomousAccountability?.actor || '').trim();
+      const autonomousEventId = String(autonomousAccountability?.eventId || '').trim();
+      const autonomousObservedAt = String(autonomousAccountability?.observedAt || '').trim();
       if (
         autonomousHead &&
         autonomousHead === liveHead &&
@@ -608,13 +636,13 @@ async function runDaemonCleanMergeAttemptInner({
         autonomousObservedAt
       ) {
         operatorMergeAccountability = {
-          label: autonomousMergeAccountability.label || 'autonomous-merge-accountability',
+          label: autonomousAccountability.label || 'autonomous-merge-accountability',
           actor: autonomousActor,
           eventId: autonomousEventId,
           observedAt: autonomousObservedAt,
           headSha: autonomousHead,
-          reason: autonomousMergeAccountability.reason || 'autonomous-merge-accountability',
-          inputs: autonomousMergeAccountability.inputs || null,
+          reason: autonomousAccountability.reason || 'autonomous-merge-accountability',
+          inputs: autonomousAccountability.inputs || null,
         };
       }
     }
@@ -631,8 +659,8 @@ async function runDaemonCleanMergeAttemptInner({
       };
     }
     autonomousAccountabilitySubstituted = Boolean(
-      autonomousMergeAccountability
-      && operatorMergeAccountability?.label === (autonomousMergeAccountability.label || null)
+      autonomousAccountability
+      && operatorMergeAccountability?.label === (autonomousAccountability.label || null)
     );
     const accountabilityEvent = autonomousAccountabilitySubstituted
         ? 'ama.daemon_clean_merge.autonomous_accountability_substituted'
@@ -689,6 +717,8 @@ async function runDaemonCleanMergeAttemptInner({
   const ciCost = await readCiCost(liveHead);
   let ciMergePathPending = false;
   const bootstrapFor = async (rollup) => {
+    // A KB repository has no CI by declaration; it never pages "repo has no CI".
+    if (kbPolicy) return { mode: null };
     if (!(settledVerdict === 'settled-success' && isFullyCleanSettledReview(reviewState))
       || cfg?.autonomousMergeExecutionEnabled === false
       || String(rollup?.state || '').toUpperCase() !== 'OPEN') return { mode: null };
@@ -804,7 +834,7 @@ async function runDaemonCleanMergeAttemptInner({
       nonBlockingFindingState: reviewState?.nonBlockingFindingState,
     },
     branchProtectionRequired,
-    noCiRepositories: cfg?.noCiRepositories,
+    noCiRepositories: kbPolicy ? [...(cfg?.noCiRepositories || []), repoPath] : cfg?.noCiRepositories,
     requiredGateContext,
     branchProtectionRequiredContexts,
     requiredCheckContexts: docsFastPath
@@ -905,7 +935,7 @@ async function runDaemonCleanMergeAttemptInner({
         })
       : null,
     verifyNoCiConfiguredImpl: ({ head }) => verifyNoCiConfigured({
-      repo: repoPath, base, head, logger,
+      repo: repoPath, base, head, logger, scanConfigFiles: !kbPolicy,
       get: async (path, { paginate = false } = {}) => {
         const { stdout } = await execGhWithRetryImpl({ execFileImpl,
           args: ['api', path, ...(paginate ? ['--paginate', '--slurp'] : [])],

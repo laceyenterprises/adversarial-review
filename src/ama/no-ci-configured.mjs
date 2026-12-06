@@ -3,13 +3,15 @@ import { isTransientGhError } from '../gh-cli.mjs';
 const CI_CONFIG_PATH = /(?:^|\/)(?:\.github\/workflows\/|\.circleci\/|\.buildkite\/|Jenkinsfile(?:$|\.)|\.travis\.yml$|azure-pipelines\.ya?ml$|\.gitlab-ci\.yml$|vercel\.json$|netlify\.toml$|bitbucket-pipelines\.yml$|\.drone\.ya?ml$|\.?appveyor\.ya?ml$|cloudbuild\.ya?ml$|\.woodpecker(?:[.\/]|$)|\.semaphore\/|codemagic\.ya?ml$)/;
 
 /** Corroborates the operator's no-CI declaration; unknown, truncated, or failed responses never authorize closure. */
-async function readNoCiConfiguration({ repo, base, head, get }) {
+async function readNoCiConfiguration({ repo, base, head, get, scanConfigFiles = true }) {
   const branch = await get(`repos/${repo}/branches/${encodeURIComponent(base)}`);
   if (typeof branch?.protected !== 'boolean' || typeof branch?.commit?.sha !== 'string' || !branch.commit.sha) throw new Error('branch state unavailable');
   if (!head) throw new Error('head unavailable');
   // Once the base SHA is known, all remaining reads are independent. Settle
   // every request before returning so refusal leaves no detached probe work.
-  const refs = [...new Set([branch.commit.sha, head])];
+  // A knowledge-base repository declares itself; its proof reads required checks
+  // and head activity only, so a large tree cannot make the proof unavailable.
+  const refs = scanConfigFiles ? [...new Set([branch.commit.sha, head])] : [];
   const reads = await Promise.allSettled([
     ...refs.map((ref) => get(`repos/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`)),
     get(`repos/${repo}/commits/${encodeURIComponent(head)}/check-suites?per_page=100`),

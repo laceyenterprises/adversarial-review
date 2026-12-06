@@ -191,15 +191,21 @@ function classifyCheckRollup(statusCheckRollup, { requiredContexts = [], exclude
 // rollups': undefined→null, {}→null, []→null). Required check contexts are the
 // one exception: [] with configured required contexts means "waiting on those
 // named checks" and returns PENDING.
-function summarizeChecksConclusion(statusCheckRollup, { env = process.env, cfg = null, additionalRequiredContexts = [] } = {}) {
+//
+// KBCLOSE-01: `noRequiredChecksProven` is live proof that a knowledge-base
+// repository requires no checks and the exact head has none. It reads an
+// otherwise-unknown (empty) rollup as green; pending, failed and configured
+// required checks are classified exactly as before.
+function summarizeChecksConclusion(statusCheckRollup, { env = process.env, cfg = null, additionalRequiredContexts = [], noRequiredChecksProven = false } = {}) {
   if (!Array.isArray(statusCheckRollup)) {
     return null;
   }
   const config = cfg || loadConfigCached({ env });
-  return classifyCheckRollup(statusCheckRollup, {
+  const conclusion = classifyCheckRollup(statusCheckRollup, {
     requiredContexts: [...resolveRequiredCheckContextsFromCfg(config), ...additionalRequiredContexts],
     excludeContexts: adversarialOwnCheckContexts(env),
   });
+  return conclusion === null && noRequiredChecksProven === true ? 'SUCCESS' : conclusion;
 }
 
 export { adversarialOwnCheckContexts, checkItemState, classifyCheckRollup, isAdversarialOwnStatusContext, latestCheckRollupItems, summarizeChecksConclusion };

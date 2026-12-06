@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { buildLegacyHqRemediationDispatchArgs } from './remediation-dispatch-mode.mjs';
+import { applyKbDispatchRoute, resolveKbDispatchRoute } from './kb-repository.mjs';
 import { normalizeTag } from './adapters/subject/github-pr/title-tagging.mjs';
 import { parseDispatchJsonOutput, readDispatchReceipt } from './producer-contracts/dispatch-receipt.mjs';
 import { resolveHqRoot } from './hq-root.mjs';
@@ -45,16 +46,19 @@ export function readSizeFacts(result, headSha) {
     largestFiles: [], chunkPlan: null };
 }
 
-export async function dispatchReviewerSizeUpdate({ repo, prNumber, workerClass, promptPath, dispatchKey,
+export async function dispatchReviewerSizeUpdate({ repo, prNumber, headSha, workerClass, promptPath, dispatchKey,
   env = process.env, execFileImpl = execute, sleepImpl = delay }) {
   if (process.env.NODE_TEST_CONTEXT && execFileImpl === execute) {
     throw new Error('offline tests must inject size update transport');
   }
-  const args = buildLegacyHqRemediationDispatchArgs({ ticketRef: `SHRINK-DIFF-PR-${prNumber}`,
+  // KBCLOSE-01: a KB repository takes only `iq` with its declared source agent.
+  const kbRoute = await resolveKbDispatchRoute({ repo, prNumber, headSha, env, execFileImpl });
+  if (kbRoute.kb && !kbRoute.kbSourceAgent) throw new Error(kbRoute.hold || 'kb-source-read-deferred');
+  const args = applyKbDispatchRoute(buildLegacyHqRemediationDispatchArgs({ ticketRef: `SHRINK-DIFF-PR-${prNumber}`,
     workerClass, repo, prNumber, promptPath, hqRoot: resolveHqRoot(env),
     project: 'adversarial-merge-authority',
     parentSession: env.HQ_PARENT_SESSION || 'session:unknown:reviewer-size',
-  });
+  }), kbRoute);
   args.push('--defer-provision', '--idempotency-key', dispatchKey, '--fleet-retry-policy', 'origin-owned');
   const timeout = resolveHqDispatchTimeoutMs(env);
   let response;

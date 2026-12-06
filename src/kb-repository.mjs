@@ -1,0 +1,131 @@
+import {
+  findingBatchKbSource, KB_SOURCE_HOLD, kbRepoSlug, readFindingBatchKbPolicy,
+} from './finding-batch-kb-source.mjs';
+import { execGhWithRetry } from './gh-cli.mjs';
+import { verifyNoCiConfigured } from './ama/no-ci-configured.mjs';
+
+// KBCLOSE-01: a knowledge-base repository is one declared in kb-repos.json (the
+// agent-os KB write-authority boundary). This module only answers questions about
+// that declaration; it adds no configuration of its own.
+
+// KB commits are accepted only from this worker class with a source agent.
+export const KB_WORKER_CLASS = 'iq';
+
+const MEMO_TTL_MS = 60_000;
+const MEMO_MAX = 256;
+const memo = new Map();
+
+function remember(key, value, now) {
+  if (memo.size >= MEMO_MAX) memo.delete(memo.keys().next().value);
+  memo.set(key, { value, at: now });
+  return value;
+}
+
+function recall(key, now) {
+  const hit = memo.get(key);
+  if (!hit) return undefined;
+  if (now - hit.at > MEMO_TTL_MS) { memo.delete(key); return undefined; }
+  return hit.value;
+}
+
+/** The KB policy when `repo` is declared in it; otherwise null. */
+export function kbPolicyForRepo(repo, env = process.env, policy = undefined) {
+  const read = policy === undefined ? readFindingBatchKbPolicy(env) : policy;
+  return read?.repos.has(kbRepoSlug(String(repo || ''))) ? read : null;
+}
+
+export const isKbRepository = (repo, env = process.env, policy = undefined) =>
+  kbPolicyForRepo(repo, env, policy) !== null;
+
+/**
+ * Worker route for any remediation, hammer or closer dispatch.
+ *
+ * - `{ kb: false }`: not a KB repository; dispatch is unchanged.
+ * - `{ kb: true, workerClass, kbSourceAgent }`: dispatch as `iq` for that agent.
+ * - `{ kb: true, hold, detail }`: the source agent is ambiguous or unresolvable.
+ *   The caller holds with the existing KB-source reason and surfaces an
+ *   operator next action; it never falls back to a code worker class.
+ * - `{ kb: true, deferred }`: the commit read was transient; retry next pass.
+ */
+export async function resolveKbDispatchRoute({
+  repo, prNumber, headSha, env = process.env, execFileImpl, logger, policy, now = Date.now(),
+} = {}) {
+  const kbPolicy = kbPolicyForRepo(repo, env, policy);
+  if (!kbPolicy) return { kb: false };
+  const key = `source|${kbPolicy.hash}|${String(repo).toLowerCase()}|${prNumber}|${String(headSha).toLowerCase()}`;
+  const cached = recall(key, now);
+  if (cached) return cached;
+  const { agent, detail, deferred } = await findingBatchKbSource({
+    policy: kbPolicy, repo, sources: [{ prNumber: Number(prNumber), headSha }], env, execFileImpl, logger,
+  });
+  if (deferred) return { kb: true, deferred };
+  if (agent) return remember(key, { kb: true, workerClass: KB_WORKER_CLASS, kbSourceAgent: agent }, now);
+  return remember(key, { kb: true, hold: KB_SOURCE_HOLD,
+    detail: detail || 'no source commit attribution' }, now);
+}
+
+/** Rewrites `hq dispatch` argv for a KB route; other routes return `args` unchanged. */
+export function applyKbDispatchRoute(args, route) {
+  if (!route?.kbSourceAgent) return args;
+  const out = [...args];
+  const at = out.indexOf('--worker-class');
+  if (at < 0) throw new Error('KB dispatch requires an explicit worker class');
+  out[at + 1] = route.workerClass;
+  const prior = out.indexOf('--kb-source-agent');
+  if (prior >= 0) out.splice(prior, 2);
+  return [...out, '--kb-source-agent', route.kbSourceAgent];
+}
+
+/** Operator-facing result for a KB route that cannot dispatch. */
+export function kbRouteHold(route) {
+  return route.hold
+    ? { dispatched: false, skipMergeAgent: true, needsOperator: true, reason: route.hold,
+      operatorReason: route.hold, detail: route.detail }
+    : { dispatched: false, skipMergeAgent: true, recoveryWait: true, retryAfterMs: 30_000,
+      reason: 'kb-source-read-deferred', detail: route.deferred };
+}
+
+/**
+ * True when the base branch has no required status checks (classic protection or
+ * rulesets) AND the exact head has no check runs or status contexts. Any unread
+ * or unknown evidence is false, so "no checks yet" right after a push still waits.
+ */
+export async function kbNoRequiredChecks({
+  repo, base, head, env = process.env, execFileImpl, signal, logger, policy, now = Date.now(),
+} = {}) {
+  if (!base || !head || !isKbRepository(repo, env, policy)) return false;
+  const key = `checks|${String(repo).toLowerCase()}|${base}|${String(head).toLowerCase()}`;
+  const cached = recall(key, now);
+  if (cached !== undefined) return cached;
+  const proof = await verifyNoCiConfigured({
+    repo, base, head, logger, scanConfigFiles: false,
+    get: async (path, { paginate = false } = {}) => {
+      const { stdout } = await execGhWithRetry({ execFileImpl,
+        args: ['api', path, ...(paginate ? ['--paginate', '--slurp'] : [])],
+        timeoutMs: 15_000, retries: 0, env, signal });
+      return JSON.parse(stdout);
+    },
+  }).catch(() => undefined);
+  // A transient read is not evidence either way; do not remember it.
+  return proof === undefined ? false : remember(key, proof !== null, now);
+}
+
+/**
+ * Distinct authors of the PR's commits, recorded as unconfirmed committers when
+ * no build-completion identity resolves. An unreadable list throws.
+ */
+export async function readUnconfirmedCommitters({
+  repo, prNumber, env = process.env, execFileImpl, execGhWithRetryImpl = execGhWithRetry, signal,
+} = {}) {
+  const { stdout } = await execGhWithRetryImpl({ execFileImpl, env, signal, timeoutMs: 15_000,
+    args: ['api', `repos/${repo}/pulls/${prNumber}/commits?per_page=100`, '--paginate', '--jq',
+      '.[] | {login: .author.login, name: .commit.author.name} | @json'] });
+  const authors = String(stdout).trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+  const names = authors.map(({ login, name }) => String(login || name || '').trim());
+  if (!authors.length || names.some(name => !name)) throw new Error('commit authors unavailable');
+  return [...new Set(names)].sort();
+}
+
+export function resetKbRepositoryMemoForTesting() {
+  memo.clear();
+}

@@ -367,7 +367,7 @@ function makeJob(overrides = {}) {
     prNumber: 7,
     baseBranch: 'main',
     branch: 'fixture/remediation',
-    linearTicketId: 'LAC-207',
+    linearTicketId: 'TKT-207',
     reviewerModel: 'claude',
     builderTag: 'claude-code',
     critical: true,
@@ -5475,7 +5475,7 @@ test('spawnCodexRemediationWorker fails closed on conflicting inherited local OA
   const promptPath = path.join(workspaceDir, 'prompt.md');
   const outputPath = path.join(workspaceDir, 'codex-last-message.md');
   const logPath = path.join(workspaceDir, 'codex.log');
-  const authRoot = path.join(workspaceDir, 'placey');
+  const authRoot = path.join(workspaceDir, 'oauth-owner');
   const codexHome = path.join(authRoot, '.codex');
   const authPath = path.join(codexHome, 'auth.json');
   mkdirSync(codexHome, { recursive: true });
@@ -5490,7 +5490,7 @@ test('spawnCodexRemediationWorker fails closed on conflicting inherited local OA
   process.env.CODEX_AUTH_PATH = authPath;
   process.env.CODEX_CLI_PATH = '/tmp/codex';
   process.env.CODEX_HOME = codexHome;
-  process.env.HOME = path.join(workspaceDir, 'airlock');
+  process.env.HOME = path.join(workspaceDir, 'agent-home');
 
   try {
     assert.throws(
@@ -6336,7 +6336,7 @@ function makeQueuedJob(rootDir, overrides = {}) {
     repo: 'laceyenterprises/clio',
     prNumber: 7,
     reviewerModel: 'claude',
-    linearTicketId: 'LAC-207',
+    linearTicketId: 'TKT-207',
     reviewBody: '## Summary\nHandle token refresh before retrying.\n\n## Verdict\nRequest changes',
     reviewPostedAt: '2026-04-21T08:00:00.000Z',
     changedFiles: ['src/follow-up-remediation.mjs'],
@@ -6383,7 +6383,7 @@ function createPendingRemediationJob(rootDir, overrides = {}) {
     repo: 'laceyenterprises/clio',
     prNumber: 7,
     reviewerModel: 'claude',
-    linearTicketId: 'LAC-207',
+    linearTicketId: 'TKT-207',
     reviewBody: '## Summary\nHandle token refresh before retrying.\n\n## Verdict\nRequest changes',
     reviewPostedAt: '2026-04-21T08:00:00.000Z',
     changedFiles: ['src/follow-up-remediation.mjs'],
@@ -7343,7 +7343,7 @@ test('consumeNextFollowUpJob keeps a persisted medium maxRounds=2 budget and spa
   );
   writeFileSync(
     path.join(projectsDir, 'PLAN-track-a.json.linear-mapping.json'),
-    `${JSON.stringify({ 'PMO-A1': 'LAC-207' }, null, 2)}\n`,
+    `${JSON.stringify({ 'PMO-A1': 'TKT-207' }, null, 2)}\n`,
     'utf8'
   );
 
@@ -7352,7 +7352,7 @@ test('consumeNextFollowUpJob keeps a persisted medium maxRounds=2 budget and spa
     repo: 'laceyenterprises/clio',
     prNumber: 7,
     reviewerModel: 'claude',
-    linearTicketId: 'LAC-207',
+    linearTicketId: 'TKT-207',
     reviewBody: '## Summary\nHandle token refresh before retrying.\n\n## Verdict\nRequest changes',
     reviewPostedAt: '2026-04-21T08:00:00.000Z',
     critical: true,
@@ -7422,7 +7422,7 @@ test('consumeNextFollowUpJob still spawns when a high-risk job enters round 2 wi
   );
   writeFileSync(
     path.join(projectsDir, 'PLAN-track-a.json.linear-mapping.json'),
-    `${JSON.stringify({ 'PMO-A2': 'LAC-208' }, null, 2)}\n`,
+    `${JSON.stringify({ 'PMO-A2': 'TKT-208' }, null, 2)}\n`,
     'utf8'
   );
 
@@ -7431,7 +7431,7 @@ test('consumeNextFollowUpJob still spawns when a high-risk job enters round 2 wi
     repo: 'laceyenterprises/clio',
     prNumber: 8,
     reviewerModel: 'claude',
-    linearTicketId: 'LAC-208',
+    linearTicketId: 'TKT-208',
     reviewBody: '## Summary\nHandle token refresh before retrying.\n\n## Verdict\nRequest changes',
     reviewPostedAt: '2026-04-21T08:01:00.000Z',
     critical: true,
@@ -7497,7 +7497,7 @@ test('consumeNextFollowUpJob persists max-rounds-reached when a critical-risk jo
   );
   writeFileSync(
     path.join(projectsDir, 'PLAN-track-a.json.linear-mapping.json'),
-    `${JSON.stringify({ 'PMO-A2': 'LAC-208' }, null, 2)}\n`,
+    `${JSON.stringify({ 'PMO-A2': 'TKT-208' }, null, 2)}\n`,
     'utf8'
   );
 
@@ -7506,7 +7506,7 @@ test('consumeNextFollowUpJob persists max-rounds-reached when a critical-risk jo
     repo: 'laceyenterprises/clio',
     prNumber: 8,
     reviewerModel: 'claude',
-    linearTicketId: 'LAC-208',
+    linearTicketId: 'TKT-208',
     reviewBody: '## Summary\nHandle token refresh before retrying.\n\n## Verdict\nRequest changes',
     reviewPostedAt: '2026-04-21T08:01:00.000Z',
     critical: true,
@@ -7636,7 +7636,7 @@ test('reconcileFollowUpJob stops exited workers for no-progress when the final a
   assert.match(result.job.completion.finalMessageSummary, /Implemented fix and ran npm test/);
 });
 
-test('LAC-2131: daemon reconciliation cleans only an exited local worker credential and retains sessions', async () => {
+test('TKT-2131: daemon reconciliation cleans only an exited local worker credential and retains sessions', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
   const authPath = writeDummyCodexAuth(path.join(rootDir, '.codex', 'auth.json'));
   const home = prepareServiceCodexHome({
@@ -8031,7 +8031,7 @@ test('consumeNextFollowUpJob threads claimed jobId through to the spawned worker
       repo: 'laceyenterprises/clio',
       prNumber: 7,
       reviewerModel: 'claude',
-      linearTicketId: 'LAC-207',
+      linearTicketId: 'TKT-207',
       reviewBody: '## Summary\nFix.\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-04-21T08:00:00.000Z',
       critical: true,
@@ -8147,7 +8147,7 @@ test('consumeNextFollowUpJob invokes oss-readiness --apply once, commits the mec
       repo: 'laceyenterprises/clio',
       prNumber: 74,
       reviewerModel: 'claude',
-      linearTicketId: 'LAC-274',
+      linearTicketId: 'TKT-274',
       reviewBody: [
         '## Summary',
         'CI failure: oss-readiness-audit failed because src/config.mjs hard-coded a category.',
@@ -8260,7 +8260,7 @@ test('consumeNextFollowUpJob surfaces unfixable oss-readiness baseline bumps wit
       repo: 'laceyenterprises/clio',
       prNumber: 75,
       reviewerModel: 'claude',
-      linearTicketId: 'LAC-275',
+      linearTicketId: 'TKT-275',
       reviewBody: '## Summary\noss-readiness-audit failed and requires a baseline bump.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-06-20T08:10:00.000Z',
       critical: true,
@@ -8343,7 +8343,7 @@ test('consumeNextFollowUpJob rolls back workspace when oss-readiness apply crash
       repo: 'laceyenterprises/clio',
       prNumber: 76,
       reviewerModel: 'claude',
-      linearTicketId: 'LAC-276',
+      linearTicketId: 'TKT-276',
       reviewBody: [
         '## Summary',
         'CI failure: oss-readiness-audit failed because src/config.mjs hard-coded a category.',
@@ -8430,7 +8430,7 @@ test('consumeNextFollowUpJob skips oss-readiness --apply when the audit did not 
       repo: 'laceyenterprises/clio',
       prNumber: 76,
       reviewerModel: 'claude',
-      linearTicketId: 'LAC-276',
+      linearTicketId: 'TKT-276',
       reviewBody: '## Summary\nGood job passing the oss-readiness-audit while fixing a normal reviewer finding.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-06-20T08:20:00.000Z',
       critical: true,
@@ -8507,7 +8507,7 @@ test('consumeNextFollowUpJob dispatches remediation through hq branch-push when 
         prNumber: 71,
         branch: 'codex/fix-pr-71',
         reviewerModel: 'claude',
-        linearTicketId: 'LAC-271',
+        linearTicketId: 'TKT-271',
         reviewBody: '## Summary\nFix the worker-pool dispatch path.\n\n## Verdict\nRequest changes',
         reviewPostedAt: '2026-04-21T08:00:00.000Z',
         critical: true,
@@ -8627,7 +8627,7 @@ test('consumeNextFollowUpJob applies and pushes oss-readiness remediation before
         prNumber: 72,
         branch: 'codex/fix-pr-72',
         reviewerModel: 'claude',
-        linearTicketId: 'LAC-272',
+        linearTicketId: 'TKT-272',
         reviewBody: [
           '## Summary',
           'CI failure: oss-readiness-audit failed because src/config.mjs hard-coded a category.',
@@ -8755,7 +8755,7 @@ test('consumeNextFollowUpJob rolls back local oss-readiness commit when pre-disp
         repo: 'laceyenterprises/clio',
         prNumber: 73,
         reviewerModel: 'claude',
-        linearTicketId: 'LAC-273',
+        linearTicketId: 'TKT-273',
         reviewBody: [
           '## Summary',
           'CI failure: oss-readiness-audit failed because src/config.mjs hard-coded a category.',
@@ -8900,7 +8900,7 @@ test('consumeNextFollowUpJob dispatches gemini through broker-backed hq without 
         prNumber: 73,
         reviewerModel: 'codex',
         builderTag: 'claude-code',
-        linearTicketId: 'LAC-273',
+        linearTicketId: 'TKT-273',
         reviewBody: '## Summary\nFix it.\n\n## Verdict\nRequest changes',
         reviewPostedAt: '2026-06-17T08:00:00.000Z',
         critical: true,
@@ -8981,7 +8981,7 @@ test('consumeNextFollowUpJob dispatches gemini through broker-backed hq without 
 for (const recoveredModel of ['codex', 'gemini', 'remediator-gemini']) {
 test(`reconcileFollowUpJob recovers ${recoveredModel} HQ remediation across daemon bounce and completes from its reply`, async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
-  const { claimed } = makeQueuedJob(rootDir, { prNumber: 72, linearTicketId: 'LAC-272' });
+  const { claimed } = makeQueuedJob(rootDir, { prNumber: 72, linearTicketId: 'TKT-272' });
   const hqRoot = path.join(rootDir, 'hq');
   const { replyPath } = prepareCanonicalReply(rootDir, claimed.job, { hqRoot });
   const promptPath = path.join(rootDir, 'data', 'follow-up-jobs', 'workspaces', claimed.job.jobId, '.adversarial-follow-up', 'prompt.md');
@@ -9082,7 +9082,7 @@ test(`reconcileFollowUpJob recovers ${recoveredModel} HQ remediation across daem
 
 test('health.worker.terminal topic event completes an HQ remediation worker without dispatch-status polling', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
-  const { claimed } = makeQueuedJob(rootDir, { prNumber: 73, linearTicketId: 'LAC-273' });
+  const { claimed } = makeQueuedJob(rootDir, { prNumber: 73, linearTicketId: 'TKT-273' });
   const hqRoot = path.join(rootDir, 'hq');
   const workspaceDir = path.join(hqRoot, 'adversarial-review', 'follow-up-workspaces', claimed.job.jobId);
   const promptPath = path.join(workspaceDir, '.adversarial-follow-up', 'prompt.md');
@@ -9165,7 +9165,7 @@ test('health.worker.terminal topic event completes an HQ remediation worker with
 
 test('health.worker.terminal succeeded topic waits for durable reply before treating the worker as exited', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
-  const { claimed } = makeQueuedJob(rootDir, { prNumber: 730, linearTicketId: 'LAC-2730' });
+  const { claimed } = makeQueuedJob(rootDir, { prNumber: 730, linearTicketId: 'TKT-2730' });
   const hqRoot = path.join(rootDir, 'hq');
   const workspaceDir = path.join(hqRoot, 'adversarial-review', 'follow-up-workspaces', claimed.job.jobId);
   const promptPath = path.join(workspaceDir, '.adversarial-follow-up', 'prompt.md');
@@ -9231,7 +9231,7 @@ test('health.worker.terminal succeeded topic waits for durable reply before trea
 
 test('health.worker.terminal failed topic event polls HQ status when failureClass is absent', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
-  const { claimed } = makeQueuedJob(rootDir, { prNumber: 720, linearTicketId: 'LAC-2720' });
+  const { claimed } = makeQueuedJob(rootDir, { prNumber: 720, linearTicketId: 'TKT-2720' });
   const hqRoot = path.join(rootDir, 'hq');
   const promptPath = path.join(rootDir, 'data', 'follow-up-jobs', 'workspaces', claimed.job.jobId, '.adversarial-follow-up', 'prompt.md');
   mkdirSync(path.dirname(promptPath), { recursive: true });
@@ -9554,7 +9554,7 @@ test('cleanupReconcileClaimArtifacts removes stale tmp files and stale locks onl
 
 test('reconcileFollowUpJob requeues a dead HQ remediation worker when dispatch status reports a transient failure with no reply', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
-  const { claimed } = makeQueuedJob(rootDir, { prNumber: 722, linearTicketId: 'LAC-2722' });
+  const { claimed } = makeQueuedJob(rootDir, { prNumber: 722, linearTicketId: 'TKT-2722' });
   const hqRoot = path.join(rootDir, 'hq');
   const promptPath = path.join(rootDir, 'data', 'follow-up-jobs', 'workspaces', claimed.job.jobId, '.adversarial-follow-up', 'prompt.md');
   mkdirSync(path.dirname(promptPath), { recursive: true });
@@ -9622,7 +9622,7 @@ test('reconcileFollowUpJob requeues a dead HQ remediation worker when dispatch s
 
 test('reconcileFollowUpJob fails HQ transient dispatches once the retry budget is exhausted', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
-  const { claimed } = makeQueuedJob(rootDir, { prNumber: 722, linearTicketId: 'LAC-2722' });
+  const { claimed } = makeQueuedJob(rootDir, { prNumber: 722, linearTicketId: 'TKT-2722' });
   const hqRoot = path.join(rootDir, 'hq');
   const promptPath = path.join(rootDir, 'data', 'follow-up-jobs', 'workspaces', claimed.job.jobId, '.adversarial-follow-up', 'prompt.md');
   mkdirSync(path.dirname(promptPath), { recursive: true });
@@ -9700,7 +9700,7 @@ test('reconcileFollowUpJob fails HQ transient dispatches once the retry budget i
 
 test('reconcileFollowUpJob still terminalizes non-transient HQ dispatch failures with no reply', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
-  const { claimed } = makeQueuedJob(rootDir, { prNumber: 723, linearTicketId: 'LAC-2723' });
+  const { claimed } = makeQueuedJob(rootDir, { prNumber: 723, linearTicketId: 'TKT-2723' });
   const hqRoot = path.join(rootDir, 'hq');
   const promptPath = path.join(rootDir, 'data', 'follow-up-jobs', 'workspaces', claimed.job.jobId, '.adversarial-follow-up', 'prompt.md');
   mkdirSync(path.dirname(promptPath), { recursive: true });
@@ -9760,7 +9760,7 @@ test('reconcileFollowUpJob still terminalizes non-transient HQ dispatch failures
 
 test('reconcileFollowUpJob resolves the HQ workspace from dispatch status when the persisted path is unusable', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
-  const { claimed } = makeQueuedJob(rootDir, { prNumber: 721, linearTicketId: 'LAC-2721' });
+  const { claimed } = makeQueuedJob(rootDir, { prNumber: 721, linearTicketId: 'TKT-2721' });
   const hqRoot = path.join(rootDir, 'hq');
   const staleWorkspaceDir = path.join(hqRoot, 'adversarial-review', 'follow-up-workspaces', 'stale-workspace');
   const resolvedWorkspaceDir = path.join(hqRoot, 'adversarial-review', 'follow-up-workspaces', claimed.job.jobId);
@@ -9858,7 +9858,7 @@ test('consumeNextFollowUpJob falls back to the legacy local spawner when HQ disp
       repo: 'laceyenterprises/clio',
       prNumber: 73,
       reviewerModel: 'claude',
-      linearTicketId: 'LAC-273',
+      linearTicketId: 'TKT-273',
       reviewBody: '## Summary\nStay on the legacy spawner.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-04-21T08:00:00.000Z',
       critical: false,
@@ -9915,7 +9915,7 @@ test('consumeNextFollowUpJob routes agentos remediation through HQ branch-push d
       repo: 'laceyenterprises/clio',
       prNumber: 76,
       reviewerModel: 'claude',
-      linearTicketId: 'LAC-276',
+      linearTicketId: 'TKT-276',
       reviewBody: '## Summary\nRoute this through agentos orchestration.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-04-21T08:00:00.000Z',
       critical: false,
@@ -10520,7 +10520,7 @@ test('consumeNextFollowUpJob keeps native remediation on the bare spawner withou
       repo: 'laceyenterprises/clio',
       prNumber: 77,
       reviewerModel: 'claude',
-      linearTicketId: 'LAC-277',
+      linearTicketId: 'TKT-277',
       reviewBody: '## Summary\nKeep this native remediation bare.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-04-21T08:00:00.000Z',
       critical: false,
@@ -10579,7 +10579,7 @@ test('consumeNextFollowUpJob lets legacy HQ flag override native orchestration m
       prNumber: 78,
         branch: 'codex/fix-pr-78',
       reviewerModel: 'claude',
-      linearTicketId: 'LAC-278',
+      linearTicketId: 'TKT-278',
       reviewBody: '## Summary\nNative mode with legacy HQ override.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-04-21T08:00:00.000Z',
       critical: false,
@@ -10998,7 +10998,7 @@ test('mixed-mode cutover keeps legacy in-progress ownership and dispatches newly
       repo: legacy.job.repo,
       prNumber: legacy.job.prNumber,
       reviewerModel: 'claude',
-      linearTicketId: 'LAC-274A',
+      linearTicketId: 'TKT-274A',
       reviewBody: '## Summary\nShould stay pending behind the legacy lane.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-04-21T08:02:00.000Z',
       critical: false,
@@ -11008,7 +11008,7 @@ test('mixed-mode cutover keeps legacy in-progress ownership and dispatches newly
       repo: 'laceyenterprises/clio',
       prNumber: 75,
       reviewerModel: 'claude',
-      linearTicketId: 'LAC-275',
+      linearTicketId: 'TKT-275',
       reviewBody: '## Summary\nDispatch this through hq.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-04-21T08:03:00.000Z',
       critical: false,
@@ -11258,7 +11258,7 @@ const pendingCiOperationalBlocker = {
 // Replay the original PR 2085 reply at the daemon entry point. Git,
 // process state and CI are fixture boundaries.
 for (const state of ['pending', 'green', 'other-head', 'mixed-blockers']) {
-  test(`LAC-2318: PR 2085 final Comment-only reply projection with ${state}`, async t => {
+  test(`TKT-2318: PR 2085 final Comment-only reply projection with ${state}`, async t => {
     const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
     const pushedHead = '67e8e29f0e5aa7aa8009abaf09ccbfa20b210916';
@@ -11334,7 +11334,7 @@ for (const scenario of [
     state: 'pending', legacy: true, approval: true, stopped: true },
   { name: 'legacy CI title with approval request and partial outcome',
     state: 'pending', legacy: true, approval: true, partial: true, stopped: true },
-]) test(`LAC-2333: final remediation closeout with ${scenario.name}`, async t => {
+]) test(`TKT-2333: final remediation closeout with ${scenario.name}`, async t => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const pendingCheck = { name: 'Node 22', state: 'PENDING', workflowName: 'Offline tests',
@@ -11407,7 +11407,7 @@ for (const scenario of [
   assert.equal(observedRed.reason, 'ci-regression-hammer-owned');
 });
 
-test('LAC-2333: published round metadata tolerates legacy plans', async () => {
+test('TKT-2333: published round metadata tolerates legacy plans', async () => {
   const { publishedCiRound } = await import('../src/remediation-closeout.mjs');
   const completion = { publishedCiObservation: {} };
   const revisionRef = 'a'.repeat(40);
@@ -11416,7 +11416,7 @@ test('LAC-2333: published round metadata tolerates legacy plans', async () => {
     { round: 1, startHeadSha: revisionRef });
 });
 
-test('LAC-2333: the managed checks reader preserves an empty rollup as unknown', async () => {
+test('TKT-2333: the managed checks reader preserves an empty rollup as unknown', async () => {
   const headSha = 'b'.repeat(40);
   const result = await inspectRemediationCiRegression({
     repo: 'example/fixture', prNumber: 2030, env: {},
@@ -11452,7 +11452,7 @@ test('a final round reporting only pending PR-head CI completes as final with it
 for (const [maxRemediationRounds, stopCode, commentPattern] of [
   [1, 'max-rounds-reached', /Terminal close queued.*exhausted its bounded round cap/],
   [2, 'no-progress', /The worker did not request a re-review pass; this PR will retain its current adversarial-review verdict/],
-]) test(`LAC-2318: withheld pending-CI final round retains ${stopCode} and HELDHEAD recovery`, async t => {
+]) test(`TKT-2318: withheld pending-CI final round retains ${stopCode} and HELDHEAD recovery`, async t => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const liveHead = 'c'.repeat(40);
@@ -11954,7 +11954,7 @@ test('consumeNextFollowUpJob requeues a claimed job when remediator override is 
       prNumber: 7,
       reviewerModel: 'codex',
       builderTag: 'claude-code',
-      linearTicketId: 'LAC-207',
+      linearTicketId: 'TKT-207',
       reviewBody: '## Summary\nFix it.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-04-21T08:00:00.000Z',
       critical: true,
@@ -12011,7 +12011,7 @@ test('consumeNextFollowUpJob requeues a claimed job when orchestration_mode is i
     prNumber: 79,
     reviewerModel: 'claude',
     builderTag: 'codex',
-    linearTicketId: 'LAC-279',
+    linearTicketId: 'TKT-279',
     reviewBody: '## Summary\nRoute with a config typo.\n\n## Verdict\nRequest changes',
     reviewPostedAt: '2026-04-21T08:00:00.000Z',
     critical: false,
@@ -12089,7 +12089,7 @@ test('consumeNextFollowUpJob moves a claimed job to failed/ when codex OAuth pre
       prNumber: 7,
       reviewerModel: 'codex',
       builderTag: 'claude-code',
-      linearTicketId: 'LAC-207',
+      linearTicketId: 'TKT-207',
       reviewBody: '## Summary\nFix it.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-04-21T08:00:00.000Z',
       critical: true,
@@ -12179,7 +12179,7 @@ test('consumeNextFollowUpJob keeps post-spawn cleanup failures budget-neutral wh
       prNumber: 7,
       reviewerModel: 'codex',
       builderTag: 'claude-code',
-      linearTicketId: 'LAC-207',
+      linearTicketId: 'TKT-207',
       reviewBody: '## Summary\nFix it.\n\n## Verdict\nRequest changes',
       reviewPostedAt: '2026-04-21T08:00:00.000Z',
       critical: true,
@@ -13827,7 +13827,7 @@ function consumeFollowUpJobsUntilCapacity(options) {
   });
 }
 
-test('LAC-2218 refused HQ lifecycle cancellation retains custody, then terminal status settles without cancel or false failure comment', async t => {
+test('TKT-2218 refused HQ lifecycle cancellation retains custody, then terminal status settles without cancel or false failure comment', async t => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'lac-2218-custody-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const hqRoot = path.join(rootDir, 'hq');
@@ -13877,7 +13877,7 @@ test('LAC-2218 refused HQ lifecycle cancellation retains custody, then terminal 
 });
 
 
-test('LAC-2218 cancellation hold supports default clock and optional loggers', t => {
+test('TKT-2218 cancellation hold supports default clock and optional loggers', t => {
   for (const log of [undefined, null, {}]) {
     const rootDir = mkdtempSync(path.join(tmpdir(), 'lac-2218-hold-defaults-'));
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
@@ -13900,7 +13900,7 @@ test('LAC-2218 cancellation hold supports default clock and optional loggers', t
   }
 });
 
-test('LAC-2218 cancellation receipt commit rechecks current custody and preserves concurrent observations', t => {
+test('TKT-2218 cancellation receipt commit rechecks current custody and preserves concurrent observations', t => {
   for (const change of ['progress', 'owner', 'terminal']) {
     for (let run = 0; run < 5; run += 1) {
       const rootDir = mkdtempSync(path.join(tmpdir(), 'lac-2218-cas-'));
@@ -13933,4 +13933,109 @@ test('LAC-2218 cancellation receipt commit rechecks current custody and preserve
       }
     }
   }
+});
+
+// KBCLOSE-01: knowledge-base repositories accept commits only from `iq` with a
+// source agent. Synthetic repository, agent and PR names only.
+const KB_HEAD = 'a'.repeat(40);
+
+function kbRemediationFixture(t, agents) {
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'kb-remediation-'));
+  const kbRoot = mkdtempSync(path.join(tmpdir(), 'kb-remediation-policy-'));
+  t.after(() => { rmSync(rootDir, { recursive: true, force: true }); rmSync(kbRoot, { recursive: true, force: true }); });
+  mkdirSync(path.join(kbRoot, 'modules', 'worker-pool'), { recursive: true });
+  writeFileSync(path.join(kbRoot, 'modules', 'worker-pool', 'kb-repos.json'),
+    JSON.stringify({ repos: { 'sample-kb': {} }, sourceAgents: agents }));
+  const priorRoot = process.env.HQ_REPO_ROOT;
+  process.env.HQ_REPO_ROOT = kbRoot;
+  t.after(() => { if (priorRoot === undefined) delete process.env.HQ_REPO_ROOT; else process.env.HQ_REPO_ROOT = priorRoot; });
+  return { rootDir };
+}
+
+async function consumeKbJob(t, { messages, agents, read }) {
+  const { rootDir } = kbRemediationFixture(t, agents);
+  const { githubOwnerTokens } = await import('../src/github-owner-token.mjs');
+  const { resetKbRepositoryMemoForTesting } = await import('../src/kb-repository.mjs');
+  t.mock.method(githubOwnerTokens, 'routedOwner', () => null);
+  resetKbRepositoryMemoForTesting();
+  const created = createPendingRemediationJob(rootDir, { repo: 'sample/sample-kb', prNumber: 7,
+    revisionRef: KB_HEAD, changedFiles: ['notes/topic.md'] });
+  const spawnCalls = [];
+  const result = await withOAuthTestEnv(rootDir, () => consumeFollowUpJobsUntilCapacity({
+    guardStackedBaseImpl: async () => null,
+    rootDir,
+    maxConcurrent: 1,
+    promptTemplate: 'You are a remediation worker.',
+    now: () => '2026-07-04T10:00:00.000Z',
+    resolvePRLifecycleImpl: async () => null,
+    log: { log() {}, warn() {}, error() {} },
+    execFileImpl: async (command, args) => {
+      if (command === 'gh' && args[0] === 'api' && String(args[1]).includes('/commits')) {
+        if (read) return read();
+        return { stdout: messages.map((message, i) => JSON.stringify({
+          sha: i === messages.length - 1 ? KB_HEAD : String(i).repeat(40), parents: [], commit: { message } })).join('\n') };
+      }
+      throw new Error(`unexpected command before the KB route settles: ${command} ${args.join(' ')}`);
+    },
+    spawnImpl: (...args) => { spawnCalls.push(args); return { pid: 9999, unref() {} }; },
+  }));
+  return { rootDir, created, result, spawnCalls };
+}
+
+const kbTrailer = agent => `Update notes\n\nKB-Source-Agent: ${agent}`;
+
+test('KBCLOSE-01 an ambiguous KB source agent stops the claimed remediation for an operator', async t => {
+  const { rootDir, created, result, spawnCalls } = await consumeKbJob(t, {
+    messages: [kbTrailer('sample-writer'), kbTrailer('other-writer')],
+    agents: { 'sample-writer': { permittedRepos: ['sample-kb'] }, 'other-writer': { permittedRepos: ['sample-kb'] } },
+  });
+  assert.equal(spawnCalls.length, 0, 'no code worker is spawned');
+  assert.equal(result.spawned, 0);
+  assert.equal(result.results[0].reason, 'batch-kb-source-agent-unattributable');
+  const stoppedDir = getFollowUpJobDir(rootDir, 'stopped');
+  const [file] = readdirSync(stoppedDir).filter(name => name.endsWith('.json'));
+  const stopped = JSON.parse(readFileSync(path.join(stoppedDir, file), 'utf8'));
+  assert.equal(stopped.jobId, created.job.jobId);
+  assert.deepEqual({ code: stopped.failure.code, needsOperator: stopped.failure.needsOperator },
+    { code: 'batch-kb-source-agent-unattributable', needsOperator: true });
+  assert.match(readFileSync(path.join(stoppedDir, file), 'utf8'), /trailers disagree across source commits/);
+  assert.equal(stopped.remediationWorker.state, 'never-spawned');
+});
+
+test('KBCLOSE-01 a transient KB commit read requeues the job without spending a round', async t => {
+  const { rootDir, result, spawnCalls } = await consumeKbJob(t, {
+    agents: { 'sample-writer': { permittedRepos: ['sample-kb'] } },
+    read: () => { const error = new Error('HTTP 503 Service Unavailable'); error.stderr = 'HTTP 503 Service Unavailable'; throw error; },
+  });
+  assert.equal(spawnCalls.length, 0);
+  assert.equal(result.results[0].reason, 'kb-source-read-deferred');
+  const pendingDir = getFollowUpJobDir(rootDir, 'pending');
+  const [file] = readdirSync(pendingDir).filter(name => name.endsWith('.json'));
+  const pending = JSON.parse(readFileSync(path.join(pendingDir, file), 'utf8'));
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.remediationPlan.currentRound, 0);
+  assert.ok(pending.remediationPlan.retryAfter);
+});
+
+test('KBCLOSE-01 a KB remediation round dispatches as iq with the source agent on the direct transport', async t => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'kb-remediation-hq-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const promptPath = path.join(rootDir, 'prompt.md');
+  writeFileSync(promptPath, 'prompt\n');
+  const calls = [];
+  const handle = await createRemediationRuntime({
+    // The app-contract transport carries no source agent, so agent-os mode must not use it.
+    env: { AGENT_OS_ROLES_ADVERSARIAL_ORCHESTRATION_MODE: 'agentos', HQ_ROOT: rootDir,
+      HQ_PARENT_SESSION: 'session:test', HQ_PROJECT: 'adversarial-review' },
+    execFileImpl: async (_command, args) => {
+      calls.push(args);
+      if (args[1] === 'status') return { stdout: JSON.stringify({ status: 'queued', workspacePath: rootDir }) };
+      return { stdout: JSON.stringify({ launch_request_id: 'lrq-test', dispatch_id: 'disp-test' }) };
+    },
+  }).run({ mode: 'os', role: { workerClass: 'iq' }, kbSourceAgent: 'sample-writer', repo: 'sample/sample-kb',
+    prNumber: 7, promptPath, replyPath: path.join(rootDir, 'reply.json'), jobId: 'kb-pr-7' });
+  const args = calls[0];
+  assert.equal(args[args.indexOf('--worker-class') + 1], 'iq');
+  assert.equal(args[args.indexOf('--kb-source-agent') + 1], 'sample-writer');
+  assert.equal(handle.worker.workerClass, 'iq');
 });

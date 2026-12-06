@@ -1,5 +1,6 @@
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
+import { resolveClaimedKbRemediation } from './remediation-kb-route.mjs';
 import { readPrTenure } from './pr-tenure.mjs';
 import { prepareRemediationBuilder, readRemediationBuilderEvidence, readRemediationTaskBrief, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
 import { cleanupServiceCodexAuth } from './codex-service-home.mjs';
@@ -382,6 +383,7 @@ function createRemediationRuntime({
           || request.modelResolution?.source === 'osg-remediator' ? request.modelResolution : null,
         requiresWorkflowPush: Boolean(request.requiresWorkflowPush),
         allowConflictedBase: Boolean(request.allowConflictedBase),
+        kbSourceAgent: request.kbSourceAgent || null,
         execFileImpl,
         env,
         now,
@@ -530,6 +532,7 @@ async function dispatchRemediationViaHq({
   allowConflictedBase = false,
   requiresProducedAttestation = false,
   priorLaunchRequestId = null,
+  kbSourceAgent = null,
   execFileImpl = execFileAsync,
   env = process.env,
   now = () => new Date().toISOString(),
@@ -553,7 +556,7 @@ async function dispatchRemediationViaHq({
   // The released app dispatch translator does not forward the PR alias.
   // Tenured stages use the existing native lane, retaining their role class.
   const useAppContract = !prTenure && appMode === 'agent-os' && !modelResolution && !allowConflictedBase
-    && !requiresProducedAttestation;
+    && !requiresProducedAttestation && !kbSourceAgent;
   const hqBin = resolveHqBin(env);
   const dispatchEnv = { ...env };
   dispatchEnv.HQ_ROOT = hqRoot;
@@ -561,7 +564,7 @@ async function dispatchRemediationViaHq({
     ? applyMergeAgentBrokerEnv(dispatchEnv, env, { workerClass, requiresWorkflowPush })
     : null;
   const legacyHqArgs = buildLegacyHqRemediationDispatchArgs({
-    ticketRef, workerClass, repo, prNumber, branch, promptPath, parentSession, project, hqRoot, allowConflictedBase,
+    ticketRef, workerClass, repo, prNumber, branch, promptPath, parentSession, project, hqRoot, allowConflictedBase, kbSourceAgent,
   });
   appendHqRemediationDispatchOptions(legacyHqArgs, {
     requiresProducedAttestation, requestId, priorLaunchRequestId, modelResolution,
@@ -3229,15 +3232,19 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       readEvidenceImpl: readBuilderEvidenceImpl });
     if (!authorship.ok) return authorship.result;
     claimed.job = authorship.job;
-    const { runtimeMode, routing } = await resolveInitialRemediatorRouting({ job: claimed.job,
+    const kb = await resolveClaimedKbRemediation({ rootDir, claimed, env: jobEnv, execFileImpl, now, log,
+      delayedPendingPaths });
+    if (kb.result) return kb.result;
+    const kbSourceAgent = kb.kbSourceAgent || null;
+    const { runtimeMode, routing } = kbSourceAgent ? kb : await resolveInitialRemediatorRouting({ job: claimed.job,
       healthRouter, env: jobEnv, topPath, loaderImpl, ensureWorkerRegistryReadyImpl,
       resolveImpl: resolveRemediationWorkerClassImpl, log });
     let remediatorRouting = routing;
     workerClass = remediatorRouting.workerClass;
-    const ownBuilderStop = stopRecoveredBuilderRemediator({
+    const ownBuilderStop = kbSourceAgent ? null : stopRecoveredBuilderRemediator({
       rootDir, job: claimed.job, jobPath: claimed.jobPath, workerClass, now, log });
     if (ownBuilderStop) return ownBuilderStop;
-    const initialSubjectStop = stopClaimedJobForRefusedSubject({ rootDir, claimed, routing: remediatorRouting, env: jobEnv, topPath, loaderImpl, now, log });
+    const initialSubjectStop = kbSourceAgent ? null : stopClaimedJobForRefusedSubject({ rootDir, claimed, routing: remediatorRouting, env: jobEnv, topPath, loaderImpl, now, log });
     if (initialSubjectStop) return initialSubjectStop;
     if (!remediatorRouting.pooled) {
       jobEnv.CODEX_BROKER_PROVIDER = workerClass === 'remediator-codex-corp' ? 'codex-corp' : 'codex';
@@ -3267,7 +3274,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     }
     if (accountBoundHandoff) applyHqDispatchHandoffEnv(jobEnv, { workerClass, runtimeMode, log });
     const remediationDispatchPath = remediationMode === 'os' ? 'hq' : 'bare';
-    if (remediationMode === 'os') {
+    if (remediationMode === 'os' && !kbSourceAgent) {
       remediatorRouting = await resolveOsgRemediatorRouteImpl({ current: remediatorRouting,
         kind: 'remediator', rootDir, repo: claimed.job.repo, prNumber: claimed.job.prNumber,
         reviewerModels: nextRoundReviewerModels(claimed.job, { env: jobEnv }), env: jobEnv, log });
@@ -3276,7 +3283,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
         rootDir, job: claimed.job, jobPath: claimed.jobPath, workerClass, now, log });
       if (ownBuilderStop) return ownBuilderStop;
     }
-    const subjectStop = stopClaimedJobForRefusedSubject({ rootDir, claimed, routing: remediatorRouting, env: jobEnv, topPath, loaderImpl, now, log });
+    const subjectStop = kbSourceAgent ? null : stopClaimedJobForRefusedSubject({ rootDir, claimed, routing: remediatorRouting, env: jobEnv, topPath, loaderImpl, now, log });
     if (subjectStop) return subjectStop;
     if (remediatorRouting.pooled || !['codex', 'remediator-codex', 'remediator-codex-corp'].includes(workerClass)) {
       delete jobEnv.CODEX_BROKER_PROVIDER;
@@ -3635,6 +3642,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       requiresWorkflowPush: Boolean(workflowPushPreflight?.workflowTouch?.touches),
       ownerPushRoute: workflowPushPreflight.ownerPushRoute,
       allowConflictedBase: conflictedBase?.allowConflictedBase === true,
+      kbSourceAgent,
     });
     const worker = runHandle.worker;
     log.info?.(`[follow-up-remediation] spawn-preparation jobId=${claimed.job.jobId} env_ms=${envPreparationMs} workspace_ms=${workspacePreparationMs} pre_spawn_total_ms=${runtimeStartedMs - preparationStartedMs} runtime_spawn_ms=${Date.now() - runtimeStartedMs} CODEX_HOME=${worker.codexHome || 'n/a'} config_sha256=${worker.configDigest || 'n/a'}`);

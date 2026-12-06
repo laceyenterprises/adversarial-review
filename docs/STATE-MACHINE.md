@@ -3590,6 +3590,17 @@ locking the head or requiring manual close; later ticks evaluate real CI again.
 A merged daemon result remains terminal for dispatch and never sends this clean
 head to the hammer's non-empty-remediation contract.
 
+KBCLOSE-01 gives repositories declared in `kb-repos.json` (and only those) a
+working closer. An empty rollup reads green only with live proof of no required
+checks on the base and no checks on the exact head (the STANDUPGATE-02 reads
+without the config-file scan); an unresolved worker identity records the KB
+declaration, exact-head clean review and commit authors as unconfirmed
+committers; every remediation, hammer, merge-agent, cap re-head, repair and size
+dispatch uses `iq` with the source agent, holding as
+`batch-kb-source-agent-unattributable` for an operator when it is ambiguous; and
+non-blocking findings are remediated. No lifecycle state or transition is added.
+See [the change note](changes/KBCLOSE-01.md).
+
 ## Deploy drain deferrals (DRAINDEFER-01)
 
 An exit-6 `dispatch refused: drain in effect` refusal persists

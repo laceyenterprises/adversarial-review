@@ -2003,7 +2003,7 @@
     "src/ama/closer-lease.mjs": "c2aa021100d2cc5fc0ba2de3ca035dab42d46d416039853d0df4a69a8b2c3900",
     "src/ama/receipted-closer-alias.mjs": "873f9f5084047190a230275cf716b7dcf21b5deef7ab0eb5318dbc9081c3cdac",
     "src/ama/closure-owner.mjs": "2448cded95d11c7a03d85758d16bf1719a433daef79e8d7454c1696c6bfc079e",
-    "src/ama/dispatch-closer.mjs": "37e80bbf971a17166797bbea8452e641e2735f72605fe4308d0611dfb5b46fe0",
+    "src/ama/dispatch-closer.mjs": "fbfb23b3bcb9ac3b8dc43960cbc474b9164c6a0f2add773d46c8275bb41b582c",
     "src/fast-merge-processing.mjs": "ee24d2edf253284bec8fcbce50ac15c91aa8a4154d34ce594e077d3557c411fb",
     "src/follow-up-jobs.mjs": "8f23d517235654bf40ba4a8aab3ace35cf1527cdbb0a13e2d8fbde2085faf62a",
     "src/follow-up-remediation.mjs": "507d538a099e47aaeb8b617d0e392166ced023376b5a1a74a0e3fb1c701a1d6b",

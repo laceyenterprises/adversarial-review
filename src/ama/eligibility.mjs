@@ -413,7 +413,7 @@ function presentHardStopLabels(reviewState, prMetadata, recoveryEvidence, advers
 function classifyCiGreen(prMetadata, env) {
   const conclusion = summarizeChecksConclusion(
     prMetadata?.statusCheckRollup,
-    { env },
+    { env, noRequiredChecksProven: prMetadata?.noRequiredChecksProven === true },
   );
   return {
     // `null` is unknown/fail-closed here: the classifier returns it for

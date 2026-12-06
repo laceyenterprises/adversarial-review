@@ -29,6 +29,7 @@ import {
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { summarizeChecksConclusion } from './checks-summary.mjs';
+import { resolveKbDispatchRoute } from './kb-repository.mjs';
 import { createLogChangeGate } from './log-change-gate.mjs';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { fastMergeAuditDir, fastMergeAuditPath } from './fast-merge-audit-storage.mjs';
@@ -2589,6 +2590,13 @@ async function dispatchMergeAgentForPRWithinRepositoryCycle({
     };
   }
 
+  // KBCLOSE-01: KB repositories take only the `iq` class with a source agent.
+  const kbRoute = await resolveKbDispatchRoute({ repo, prNumber, headSha, env: runtimeEnv,
+    execFileImpl: ghExecFileImpl, logger });
+  if (kbRoute.kb && !kbRoute.kbSourceAgent) {
+    return { decision: 'dispatch-deferred', reason: kbRoute.hold || 'kb-source-read-deferred',
+      needsOperator: Boolean(kbRoute.hold), detail: kbRoute.detail || kbRoute.deferred };
+  }
   const prompt = buildMergeAgentPrompt(job, { trigger });
   const promptPath = writeMergeAgentPrompt(rootDir, job, prompt, { dispatchedAt: now });
   const dispatchPriority = resolveMergeAgentDispatchPriority(trigger);
@@ -2607,7 +2615,7 @@ async function dispatchMergeAgentForPRWithinRepositoryCycle({
   // is not.
   // CLOSERREUSE-01: the closer's grounding and fallback; a grounded class with
   // nothing to take its place defers instead of dispatching (merge-agent-harness.mjs).
-  const harness = await resolveMergeAgentHarnessImpl({
+  const harness = kbRoute.kbSourceAgent ? { workerClass: kbRoute.workerClass } : await resolveMergeAgentHarnessImpl({
     workerClass: resolveMergeAgentWorkerClass(runtimeEnv), env: runtimeEnv, hqPath: resolvedHqPath, execFileImpl, logger, rootDir,
     deferral: { dir: join(mergeAgentSkippedDispatchDir(rootDir), '..', 'merge-agent-harness-deferrals'), job, now },
   });
@@ -2634,6 +2642,7 @@ async function dispatchMergeAgentForPRWithinRepositoryCycle({
     '--worker-class', mergeAgentWorkerClass,
     '--task-kind', 'merge',
     '--required-outcome', 'terminal-audit',
+    ...(kbRoute.kbSourceAgent ? ['--kb-source-agent', kbRoute.kbSourceAgent] : []),
   ];
   const hqDispatchTailArgs = [
     '--repo', repo.split('/')[1] || repo,

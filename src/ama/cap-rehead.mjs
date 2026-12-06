@@ -22,6 +22,7 @@ import { builderClassFromTitle, KNOWN_TAGS } from '../pr-title-tagging.mjs';
 import { resolveHqBin } from '../remediation-hq-dispatch.mjs';
 import { resolveHqRoot } from '../hq-root.mjs';
 import { OPERATOR_HOLD_LABELS } from '../operator-hold-labels.mjs';
+import { resolveKbDispatchRoute } from '../kb-repository.mjs';
 import { parseDispatchJsonOutput, readDispatchReceipt } from '../producer-contracts/dispatch-receipt.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -175,7 +176,12 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
       return report(false, 'final-remediation-integration-changed');
     }
     if (signal?.aborted) return report(false, 'aborted');
-    const attempt = { headSha, workerClass, updateMode, status: 'reserved', recordedAt: now() };
+    // KBCLOSE-01: a KB repository takes only `iq` with its declared source agent.
+    // An unresolved agent spends no attempt and never falls back to a code class.
+    const kbRoute = await resolveKbDispatchRoute({ repo, prNumber, headSha, env, execFileImpl });
+    if (kbRoute.kb && !kbRoute.kbSourceAgent) return report(false, kbRoute.hold || 'kb-source-read-deferred');
+    const dispatchClass = kbRoute.kbSourceAgent ? kbRoute.workerClass : workerClass;
+    const attempt = { headSha, workerClass: dispatchClass, updateMode, status: 'reserved', recordedAt: now() };
     ledger.attempts.push(attempt);
     const save = () => writeFileAtomic(file, JSON.stringify(ledger, null, 2) + '\n');
     save(); // fsynced before calling hq; failures/refusals spend this attempt.
@@ -183,7 +189,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     const promptPath = file.replace(/\.json$/, `-${headSha}.prompt.md`);
     writeFileAtomic(promptPath, `Verified dispatch context (retain the exact source head):\n${JSON.stringify({ repo, prNumber, oldHead: headSha, branch, updateMode })}\n\n${readFileSync(PROMPT, 'utf8')}`);
     const argv = ['dispatch', '--idempotency-key', idempotencyKey,
-      '--worker-class', workerClass, '--task-kind', 'coding',
+      '--worker-class', dispatchClass, '--task-kind', 'coding',
       '--completion-shape', 'branch-push', '--required-outcome', 'push',
       '--fleet-retry-policy', 'origin-owned',
       '--project', 'adversarial-merge-authority', '--repo', repo.split('/').at(-1),
@@ -191,6 +197,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
       '--parent-session', env.HQ_PARENT_SESSION || 'session:unknown:watcher',
       '--prompt', promptPath, '--root', resolveHqRoot(env)];
     if (live.mergeable === 'CONFLICTING') argv.push('--allow-conflicted-base');
+    if (kbRoute.kbSourceAgent) argv.push('--kb-source-agent', kbRoute.kbSourceAgent);
     let receipt;
     try {
       const { stdout } = await execFileImpl(resolveHqBin(env), argv, { env, signal, timeout: operationTimeoutMs || loadAwareTimeoutMs(8000), maxBuffer: 1024 * 1024 });
@@ -208,7 +215,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     attempt.status = 'dispatched';
     attempt.launchRequestId = receipt.launchRequestId;
     save();
-    return report(true, 'retry-exhausted', { workerClass, launchRequestId: receipt.launchRequestId });
+    return report(true, 'retry-exhausted', { workerClass: dispatchClass, launchRequestId: receipt.launchRequestId });
   } finally { closeSync(fd); }
 }
 

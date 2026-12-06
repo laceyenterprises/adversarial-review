@@ -306,8 +306,8 @@ export function createAmaHammerBackgroundQueue({
       discardOlderHeads(key);
       const existing = entries.get(key);
       if (existing) {
-        if (existing.deadlineFailure) return { state: 'timed-out', key, error: existing.deadlineFailure };
         if (existing.kind !== kind) return { state: 'blocked-by-kind', key };
+        if (existing.deadlineFailure) return { state: 'timed-out', key, error: existing.deadlineFailure };
         // Report what the existing entry is actually doing: still waiting for a
         // slot reads as `queued`, a started run as `in-flight`.
         return {

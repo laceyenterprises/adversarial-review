@@ -21,6 +21,11 @@ that pass neither behave exactly as before.
 
 ## Verification
 
-- `npm test -- test/watcher-poll-caches.test.mjs test/head-closer-local-git-daemon-robust.test.mjs test/ttm-owner.test.mjs test/watcher-vocabulary-fatigue.test.mjs test/ticket-pipeline-pause.test.mjs test/adapters/operator-linear-triage.test.mjs`
-- `npm run lint`, `npm run typecheck:contracts`, diff-selected `npm test -- --base origin/main`
-  (results in the PR body).
+- Focused: `npm test -- test/watcher-poll-caches.test.mjs` 8/8 pass; disabling the
+  commit cache or the TTM skip fails it. The 40 test files that reference the
+  changed modules: 1516/1516 pass. `test/watcher-claim-loop.test.mjs`: 217/217.
+- `npm run lint`: 0 errors. `npm run typecheck:contracts`: pass.
+  `bash demo/research-finding-walkthrough.sh`: exit 0.
+- Diff-selected `npm test -- --base origin/main` outran the 20 minute limit
+  after 1178 passes; its one failure (`SMV canonical sandbox smoke`) passes on
+  its own on both the base and this tree (load-flaky).

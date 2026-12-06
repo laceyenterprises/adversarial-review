@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { runBounded } from '../src/ama/bounded-command.mjs';
 import { leaseValidationIdleMs, pytestValidationEnvironment } from '../src/ama/lease-validation.mjs';
 import { loadAwareTimeoutSeconds } from '../src/load-aware-timeout.mjs';
@@ -53,7 +54,6 @@ const receipt = { schemaVersion: 1, head, checks: [] };
 let validationUnknown = false;
 let ownsDeferral = false;
 let ownsReceipt = false;
-let ciAuthoritative = false;
 let deferral;
 let localTestFailure = false;
 let output = '';
@@ -128,7 +128,7 @@ function validationState() {
   try { evidence = readDeferredValidationChecks(runDir, head, recorded); }
   catch { if (!recorded.localFailureObserved) return 'blocked'; }
   if (recorded.localFailureObserved || evidence?.checks.some(validationCheckFailed)) {
-    deferral = { ...recorded, localFailureObserved: true, ciAuthoritative: false };
+    deferral = { ...recorded, localFailureObserved: true, publishable: false, ciAuthoritative: false };
     writeDeferral(true);
     recordFailure(evidence, recorded.failure);
     return 'failed';
@@ -140,21 +140,25 @@ function validationState() {
     : recorded.controllerRecord ? controllerDrain(recorded) : recorded.cleanup;
   if (cleanup === 'draining') return 'draining';
   if (!['finished', 'unconfirmed'].includes(cleanup)) return 'blocked';
-  if (!finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) {
-    const decision = unknownDefersToCi({ reason: recorded.reason, requiredContexts: requiredContexts(),
-      checks: evidence.checks, cleanCheckout: true, forPublication: true });
-    if (!decision.ciAuthoritative) return 'blocked';
-    deferral = { ...recorded, ...decision, cleanup, coverageComplete: completeCoverage(evidence) };
+  if (finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) return 'ci';
+  const decision = unknownDefersToCi({ reason: recorded.reason, requiredContexts: requiredContexts(),
+    checks: evidence.checks, cleanCheckout: true, forPublication: true });
+  if (!decision.publishable) return 'blocked';
+  const finalized = { ...decision, cleanup, coverageComplete: completeCoverage(evidence) };
+  const unchanged = Object.entries(finalized).every(([key, value]) => isDeepStrictEqual(recorded[key], value));
+  if (!unchanged) {
+    deferral = { ...recorded, ...finalized };
     if (!writeDeferral(true)) return 'blocked';
   }
-  return 'ci';
+  return decision.ciAuthoritative ? 'ci' : 'publishable';
 }
 
 function validationDeferred() {
   const state = validationState();
   if (state === 'validate') return false;
-  if (state === 'ci') {
-    console.error(`hammer-validate: ${ciAuthoritativeOutcome}: ${deferredPath}`);
+  if (state === 'ci' || state === 'publishable') {
+    const outcome = state === 'ci' ? ciAuthoritativeOutcome : deferredOutcome;
+    console.error(`hammer-validate: ${outcome}: ${deferredPath}`);
     process.exitCode = 0;
   } else {
     process.exitCode = state === 'failed' ? 1 : 75;
@@ -196,7 +200,7 @@ function deferValidation(reason, status) {
   if (validationUnknown) return;
   validationUnknown = true;
   const localFailure = localFailureObserved();
-  deferral = { reason, status, ciAuthoritative: false, requiredContexts: requiredContexts(),
+  deferral = { reason, status, publishable: false, ciAuthoritative: false, requiredContexts: requiredContexts(),
     localFailureObserved: localFailure, failure: failureDetails() };
   // HAMCIAUTH-01: CI can only judge a committed remediation at this exact head.
   deferral.cleanCheckout = startedClean && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head;
@@ -621,7 +625,7 @@ async function validate() {
       const failed = localFailureObserved() || (runner?.args[0] === mirrorScript && runnerExit === 42 && !validationUnknown)
         || (!validationUnknown && !fallbackReason && runnerExit > 0 && (runnerExit < 124 || startedPnpm));
       if (failed) {
-        deferral = { ...deferral, localFailureObserved: true, ciAuthoritative: false, failure: failureDetails() };
+        deferral = { ...deferral, localFailureObserved: true, publishable: false, ciAuthoritative: false, failure: failureDetails() };
         if (deferredPath) writeDeferral(true);
         recordFailure(observed, deferral.failure);
         process.exitCode = 1;
@@ -632,14 +636,19 @@ async function validate() {
           || validationCleanup?.cleanup !== 'finished') ? 'controller-owned' : validationCleanup?.cleanup || 'unconfirmed';
         const decision = unknownDefersToCi({ reason: deferral.reason, requiredContexts: requiredContexts(),
           checks: observed.checks, cleanCheckout: atHead, forPublication: true });
-        ciAuthoritative = receiptWritten && ownsReceipt && cleanup !== 'controller-owned' && decision.ciAuthoritative;
-        deferral = { ...deferral, localFailureObserved: false, ciAuthoritative, cleanCheckout: atHead,
+        const publishable = receiptWritten && ownsReceipt && cleanup !== 'controller-owned' && decision.publishable;
+        deferral = { ...deferral, localFailureObserved: false, publishable,
+          ciAuthoritative: publishable && decision.ciAuthoritative, cleanCheckout: atHead,
           coverageComplete: completeCoverage(observed), cleanup };
-        ciAuthoritative = writeDeferral(true) && ciAuthoritative;
-        process.exitCode = ciAuthoritative ? 0 : atHead ? 75 : deferral.status || 75;
-        const phase = ciAuthoritative ? (deferral.reason === 'canonical-mirror-environment-unavailable'
+        const canPublish = writeDeferral(true) && publishable;
+        process.exitCode = canPublish ? 0 : atHead ? 75 : deferral.status || 75;
+        const phase = canPublish && deferral.ciAuthoritative ? (deferral.reason === 'canonical-mirror-environment-unavailable'
           ? environmentCiOutcome : ciAuthoritativeOutcome) : deferredOutcome;
-        if (ciAuthoritative) console.error(`hammer-validate: ${phase}; wait for exact-head GitHub checks.`);
+        if (canPublish) {
+          const next = deferral.ciAuthoritative ? 'wait for exact-head GitHub checks.'
+            : 'candidate can publish; required GitHub check contexts are undeclared.';
+          console.error(`hammer-validate: ${phase}; ${next}`);
+        }
         if (!process.env.HAM_CONTROLLER_RECORD) {
           try { recordHammerPhase(phase); }
           catch { /* The private receipt records the reason. */ }

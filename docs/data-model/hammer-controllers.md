@@ -234,10 +234,17 @@ receipt print the path to a private evidence directory separate from their
 disposable validation scratch.
 
 The run-local deferral receipt records the exact `head`, stop `reason` and
-`status`, `cleanupOwner`, `cleanCheckout`, `requiredContexts` and
-`localFailureObserved`. `localValidationReceipt` points to the check evidence.
-The closer checks that evidence after controller teardown. When no local check
-failed, it can publish the clean candidate with `ciAuthoritative: true`.
+`status`, `cleanupOwner`, `cleanCheckout`, `requiredContexts`,
+`localFailureObserved`, `publishable` and `ciAuthoritative`.
+`localValidationReceipt` points to the check evidence. The closer checks that
+evidence after controller teardown. `publishable: true` allows source publication
+for a clean committed candidate with a deferrable stop reason and no observed
+local failure. The source publisher falls back to `ciAuthoritative` on legacy
+receipts without `publishable` and rechecks the receipt and check evidence.
+New receipts set `ciAuthoritative: true` only when publication is eligible and
+`requiredContexts` contains at least one declared context. Merge still
+requires those exact-head contexts to be green. A publishable deferral without
+declared contexts uses the `canonical-validation-deferred` phase.
 `coverageComplete` describes completed local evidence and can be false.
 Unknown cleanup keeps the existing controller and merge-lease fencing.
 A failed check or detected test failure records `validation-failed` with
@@ -256,7 +263,8 @@ bound source lease. A passing pre-publish
 battery or qualifying UNKNOWN is reused on the same published head. A clean,
 drained repair without declared contexts can publish and
 hand off to watcher backoff, with merge still blocked. Local failure, unreadable
-check evidence or unconfirmed cleanup blocks the UNKNOWN publication route.
+check evidence or cleanup still owned by the controller blocks the source
+publication check.
 
 Retention belongs to the caller/run-directory owner. Passing checks delete their
 command logs immediately. Failed or interrupted diagnostic files remain with

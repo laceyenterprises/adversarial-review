@@ -143,7 +143,8 @@ export function recordHammerEarlyFailure(reason, {
   // wrapper exits still preserve the phase's original failure receipt.
   const authoritativeFence = origin === 'world';
   const companionEvidenceAdded = companion && prior?.reason === reason && !prior.companionWait;
-  const validationEvidenceAdded = validationFailure && prior?.reason === reason && !prior.validationFailure;
+  const validationEvidence = reason === 'validation-failed' ? validationFailure : null;
+  const validationEvidenceAdded = validationEvidence && prior?.reason === reason && !prior.validationFailure;
   if (prior && !companionEvidenceAdded && !validationEvidenceAdded && !(authoritativeFence && prior.outcome === 'deferred'
     && HAMMER_RETRYABLE_READ_OUTCOMES.has(prior.reason))) {
     if (final === true && prior.outcome === 'failed-without-merge') {
@@ -160,7 +161,7 @@ export function recordHammerEarlyFailure(reason, {
       ...(originalReason !== reason ? { reasonDetail: originalReason } : {}),
       ...(unregistered ? { originalReason } : {}),
       ...(companion ? { companionWait: companion } : {}),
-      ...(reason === 'validation-failed' && validationFailure ? { validationFailure } : {}),
+      ...(validationEvidence ? { validationFailure: validationEvidence } : {}),
       ...(reason === 'waiting-on-main' && /^[a-f0-9]{40}$/i.test(baseSha || '') ? { baselineFailureBase: baseSha } : {}),
       attemptPhase: 'hammer-early-exit', ...(overloadEvidence ? { overloadEvidence } : {}) },
     { headSha: identity.headSha }),

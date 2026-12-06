@@ -5,7 +5,6 @@ import { ownerScopedOrgClient } from './watcher-additional-org-client.mjs';
 import { ensureWorkerRegistryReady } from './adapters/agent-runtime/local/remediation.mjs';
 import { prepareDispatchReadContext } from './dispatch-read-client.mjs';
 import { shutdownAmaHammerBackgroundQueue } from './ama-hammer-background-dispatch.mjs';
-import { releaseLegacyValidationHoldsAtStartup } from './ama/release-legacy-validation-holds.mjs';
 import { resolveHqRoot } from './hq-root.mjs';
 import { createOverloadRescueRetry } from './overload-rescue-retry.mjs';
 import { withHoldRecordPoll } from './ama/hold-record.mjs';
@@ -1652,7 +1651,7 @@ async function main() {
     logger: { log: (msg) => console.log(`[watcher] ${msg}`) },
   });
   process.once('exit', () => singleton.release());
-  releaseLegacyValidationHoldsAtStartup();
+  (await import('./ama/release-legacy-validation-holds.mjs')).releaseLegacyValidationHoldsAtStartup();
   await ensureWorkerRegistryReady().catch(error => console.warn(error.message));
   void checkReviewServiceIdentityAtBoot('watcher').catch(() => console.warn('[watcher] boot identity probe failed'));
   process.env.GHO_RATE_LIMIT_SHARED_STATE_PATH = resolveRateLimitSharedStatePath(process.env, ROOT);

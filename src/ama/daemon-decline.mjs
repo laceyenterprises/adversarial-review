@@ -28,11 +28,15 @@ export function isTransientDaemonDecline(execution) {
     && details.length > 0 && details.every(reason => TRANSIENT_DETAILS.has(reason));
 }
 
-// DAEMONLANEBUSY-01: a decline that names no gate fact. Lane or owner contention
-// (nothing was evaluated) and an unreadable or not-yet-present build identity
-// are not changed by any pr, checks or reviews observation, so waiting for one
-// freezes the PR. The normal daemon merge path re-attempts them and re-proves
-// every predicate; identity still has to be proven before any merge. Each retry
+export function isPreMergeBaseDecline(execution) {
+  return execution?.mergeNotInvoked === true
+    && ['pr-base-moved', 'live-base-unresolved'].includes(execution.reason);
+}
+
+// DAEMONLANEBUSY-01: lane contention, a base route deferral before any merge
+// invocation, or an unreadable or not-yet-present build identity can retry
+// without waiting for gate facts to change. The daemon re-proves every
+// predicate on each attempt using the current route. Each retry
 // is counted in `nonGateRetries`, and after NON_GATE_RETRY_LIMIT the decline
 // takes the ordinary refresh, hammer-handoff and escalation paths. A lane wait
 // that already ran out (`outcome: 'lane-busy'`) is not retried either.
@@ -43,6 +47,7 @@ export function isNonGateDecline(execution) {
   if (!execution || execution.permanent === true) return false;
   if ((Number(execution.nonGateRetries) || 0) >= NON_GATE_RETRY_LIMIT) return false;
   if (execution.reason === 'lease-contended') return true;
+  if (isPreMergeBaseDecline(execution)) return true;
   if (execution.reason === 'owner-operation-in-flight') {
     return execution.outcome !== 'lane-busy' && execution.laneWaitExpired !== true;
   }

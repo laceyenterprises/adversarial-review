@@ -6984,14 +6984,19 @@ shared queue's ceiling.
 The daemon clean path runs before hammer capacity, including automated recovery.
 Posted review submits daemon merges to the same bounded PR@head queue as background
 hammer dispatch. Hammer and daemon receipts are consumed independently, and the
-queue still permits only one active execution per PR. Queued and running daemon
-attempts report `ama-closer-dispatch-backgrounded` as an ordinary wait. Discovery
-resumes after settlement even when posted review has changed routes.
+queue still permits only one active execution per PR. Posted review reevaluates
+queued daemon work against the current closure decision. If the route changes,
+it withdraws the queued attempt so a hold or hammer handoff can take effect
+without waiting for a slot. Queued daemon work that remains selected and running
+daemon work report `ama-closer-dispatch-backgrounded` as an ordinary wait.
+Discovery resumes after withdrawal or settlement.
 
 The daemon execution deadline starts when work leaves the queue. It is nominally
 120 seconds and scales with host load independently of the posted-review deadline.
 It signals cancellation and exposes the timeout to closure recovery while the
-queue retains the execution slot until the attempt unwinds. Settlement logs
+queue retains the execution slot until the attempt unwinds. Hammer submissions
+for that head see `ama-daemon-background-active` while the daemon unwinds.
+Settlement logs
 `AMA daemon background merge settled` with the disposition and gate reason or the
 error. A settled rejection reaches the posted-review error and no-progress path.
 

@@ -42,6 +42,7 @@ import { isSafetyRecoveryHold } from './ama/automated-recovery.mjs';
 import { parkRecordPath } from './daemon-merge-park-log.mjs';
 import { withDaemonMergeReservation } from './ama/merge-lease.mjs';
 import {
+  cancelQueuedBackgroundDaemonMerge,
   clearPendingAmaHammerDispatch,
   clearPendingAmaHammerDispatchForTerminalPr,
   readPendingAmaHammerDispatch,
@@ -420,6 +421,7 @@ async function handlePostedReviewRowWithinReadCache({
   buildMergeAgentDispatchJobImpl = buildMergeAgentDispatchJob,
   dispatchMergeAgentForPRImpl = dispatchMergeAgentForPR,
   resolveMergeAgentCoexistenceForWatcherImpl = resolveMergeAgentCoexistenceForWatcher,
+  cancelQueuedBackgroundDaemonMergeImpl = cancelQueuedBackgroundDaemonMerge,
   latestFollowUpJobFinder = findLatestFollowUpJob,
   latestPostedReviewBodyFinder = findLatestPostedReviewBody,
   reviewBodyHasScopeViolationFindingImpl = reviewBodyHasScopeViolationFinding,
@@ -697,6 +699,7 @@ async function handlePostedReviewRowWithinReadCache({
     // closes the pass. Executing consumers retain live exact-head/effect checks.
 
     if (gateDecision?.reason === 'operator-skip-label') {
+      cancelQueuedBackgroundDaemonMergeImpl({ repo: repoPath, prNumber, headSha: candidate?.headSha || currentRevisionRef });
       const terminalReason = liveCandidateTerminalReason(candidate);
       if (terminalReason) {
         retireTerminalHammerIntent();

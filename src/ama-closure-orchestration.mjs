@@ -1190,17 +1190,36 @@ async function dispatchAmaClosureFor({
 
   const daemonQueue = backgroundDaemonMerge
     ? amaHammerBackgroundQueueImpl({ maxConcurrent: cfg.amaCloserMaxConcurrentLaunches }) : null;
-  const daemonEntry = daemonQueue?.get?.(daemonKey, 'daemon-merge');
+  const readDaemonEntry = () => daemonQueue?.get?.(daemonKey, 'daemon-merge');
+  const daemonEntry = readDaemonEntry();
   if (daemonEntry?.state === 'timed-out') throw daemonEntry.error;
-  if (daemonEntry && daemonEntry.state !== 'settled') {
-    return daemonWait(daemonEntry.state === 'running' ? 'in-flight' : daemonEntry.state);
-  }
+  if (daemonEntry?.state === 'running') return daemonWait('in-flight');
+  const cancelQueuedDaemon = () => daemonQueue?.abortQueued(daemonKey, 'daemon-merge');
+  // Evidence reads yield to the queue. If the daemon started during a read,
+  // retain its ownership and let the next pass consume any new receipt.
+  const reconsiderQueuedDaemon = (keepQueued) => {
+    if (daemonEntry?.state !== 'queued') return null;
+    const entry = readDaemonEntry();
+    if (entry?.state === 'timed-out') throw entry.error;
+    if (entry?.state === 'running') return daemonWait('in-flight');
+    if (entry?.state === 'settled') return daemonWait('settled');
+    if (entry?.state === 'queued') {
+      if (keepQueued) return daemonWait('queued');
+      cancelQueuedDaemon();
+    }
+    return null;
+  };
+  const selectsDaemon = decision => (decision.action === 'daemon-merge' && decision.actor === 'daemon')
+    || decision.action === 'wait-for-CI';
   // A receipt is useful on this evaluation only. If another route owns this
   // pass, its live gate evidence must not influence a later same-head pass.
   const settledDaemon = daemonEntry?.state === 'settled'
     ? daemonQueue.takeSettled(daemonKey, 'daemon-merge') : null;
 
-  if (candidate?.stackedBaseHold) return withAmaDispatchMetadata(candidate.stackedBaseHold, { amaEnabled: true });
+  if (candidate?.stackedBaseHold) {
+    cancelQueuedDaemon();
+    return withAmaDispatchMetadata(candidate.stackedBaseHold, { amaEnabled: true });
+  }
 
   throwIfAborted(signal);
   if (candidate?.headSha && String(candidate.prState).toLowerCase() === 'open') {
@@ -1964,11 +1983,14 @@ async function dispatchAmaClosureFor({
     const wait = await evaluateHammerStopHoldImpl({ rootDir, hqRoot: resolveHqRoot(env), repo: repoPath, prNumber,
       headSha: currentPrHeadSha, reviewedSha: reviewState.headSha, prMetadata,
       logger, deliverAlertImpl, now: new Date(now()).toISOString() });
-    if (wait.action === 'hold') return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-      recoveryWait: true,
-      reason: recordedStop?.baselineFailureBase ? WAITING_ON_MAIN
-        : wait.hammerStop?.status || 'hammer-stop-awaiting-companion',
-      hammerStop: wait.hammerStop }, { amaEnabled: true });
+    if (wait.action === 'hold') {
+      cancelQueuedDaemon();
+      return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+        recoveryWait: true,
+        reason: recordedStop?.baselineFailureBase ? WAITING_ON_MAIN
+          : wait.hammerStop?.status || 'hammer-stop-awaiting-companion',
+        hammerStop: wait.hammerStop }, { amaEnabled: true });
+    }
     if (wait.action === 'release') {
       if (recordedStop?.baselineFailureBase) mainWaitRelease = wait;
       recordedStop = null;
@@ -2139,8 +2161,11 @@ async function dispatchAmaClosureFor({
     const held = await observeDeferredSourceDecision({ rootDir, hqRoot: custodyRoot, ...custodyIdentity,
       now: new Date(now()).toISOString(), retryPolicy: custodyPolicy, enabled: custodyEnabled,
       requiredContexts, observeWaitImpl: observeWait, env, signal, logger });
-    if (held && !(custodyRedrive && held.status === 'custody-redrive-pending')) return withAmaDispatchMetadata({ ...held, dispatched: false, skipMergeAgent: true,
-      nextAction: shared.decision }, { amaEnabled: true });
+    if (held && !(custodyRedrive && held.status === 'custody-redrive-pending')) {
+      cancelQueuedDaemon();
+      return withAmaDispatchMetadata({ ...held, dispatched: false, skipMergeAgent: true,
+        nextAction: shared.decision }, { amaEnabled: true });
+    }
   }
   const observedCustody = exactCustody && readDeferredSourceHold(custodyRoot, custodyIdentity, { includeContinued: true });
   const custodyReleased = observedCustody?.resolution && observedCustody.attempt === exactCustody.attempt
@@ -2163,6 +2188,10 @@ async function dispatchAmaClosureFor({
       ...(custody.hold.ownerExpiry?.reason === 'owner-expired' && controls?.safetyRefusal?.reason === DEFERRED_SOURCE_HOLD
         ? { controls: { ...controls, safetyRefusal: null } } : {}),
     }, passSnapshot);
+  }
+  if (!selectsDaemon(shared.decision)) {
+    const daemonWaitResult = reconsiderQueuedDaemon(false);
+    if (daemonWaitResult) return daemonWaitResult;
   }
   if (shared.decision.reason === 'repair-in-place-owned') {
     return bindClosureNextAction(withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
@@ -2322,6 +2351,7 @@ async function dispatchAmaClosureFor({
     logger,
   });
   if (protectiveHold) {
+    cancelQueuedDaemon();
     const daemonHeadShort = String(gateSnapshot?.reviewedHeadSha || '').slice(0, 12);
     logger?.warn?.(
       `[watcher] AMA protective predecessor hold before closeout routing for ` +
@@ -2439,6 +2469,7 @@ async function dispatchAmaClosureFor({
   if (shared.decision.action === 'wait-for-CI'
     && !(wouldUseDaemonPath && reviewState.headSha === currentPrHeadSha
       && String(candidate?.prState || '').toUpperCase() === 'OPEN')) {
+    cancelQueuedDaemon();
     const decision = shared.decision;
     closureOwner = closureOwnerFromDecision(decision);
     if (closureOwnerSink) closureOwnerSink.value = closureOwner;
@@ -2649,6 +2680,17 @@ async function dispatchAmaClosureFor({
   if (closureOwnerSink) closureOwnerSink.shadowInput = { input: { ...closureOwnerInput, attested: hamTerminalRemediationValidated },
     autonomousMergeExecutionEnabled, cfg };
 
+  const daemonSelected = selectsDaemon(shared.decision);
+  // ORPHANDAEMONMERGE-01: ownerless recovery proved no live closer (OWNERPROOF/
+  // DAEMONSUPERSEDE fences), so when the re-derived decision is itself the clean
+  // exact-head daemon merge, recovery is the sole owner and runs the ordinary
+  // daemon attempt with every gate. Hammer/remediate/wait decisions are unchanged.
+  const ownerlessDaemonMerge = orphanRecovery?.ownerProof === true
+    && shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon';
+  const hammerOnlyRecovery = orphanRecovery?.ownerProof && !ownerlessDaemonMerge;
+  const daemonWaitResult = reconsiderQueuedDaemon(daemonSelected && !hammerOnlyRecovery);
+  if (daemonWaitResult) return daemonWaitResult;
+
   if (['review', 'remediate'].includes(shared.decision.action)) {
     const decision = shared.decision;
     if (decision.reason === DISPUTE_REVIEW_REASON) {
@@ -2686,8 +2728,6 @@ async function dispatchAmaClosureFor({
     shared = observed || reviseDaemonGate(shared, live, passSnapshot);
     if (closureOwnerSink) closureOwnerSink.shared = shared;
   };
-  const daemonSelected = (shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon')
-    || shared.decision.action === 'wait-for-CI';
   // DAEMONSUPERSEDE-01: the shared decision set aside a closer that has not
   // booted. Cancel it (audited, typed reason) and confirm it ended before the
   // daemon merges; an unconfirmed cancel leaves the closer as the owner.
@@ -2714,13 +2754,6 @@ async function dispatchAmaClosureFor({
     logger?.log?.(`[watcher] AMA closer ${closerSupersede.launchRequestId} superseded by the clean exact-head `
       + `review for ${repoPath}#${prNumber}@${String(currentPrHeadSha || '').slice(0, 12)}; daemon merges`);
   }
-  // ORPHANDAEMONMERGE-01: ownerless recovery proved no live closer (OWNERPROOF/
-  // DAEMONSUPERSEDE fences), so when the re-derived decision is itself the clean
-  // exact-head daemon merge, recovery is the sole owner and runs the ordinary
-  // daemon attempt with every gate. Hammer/remediate/wait decisions are unchanged.
-  const ownerlessDaemonMerge = orphanRecovery?.ownerProof === true
-    && shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon';
-  const hammerOnlyRecovery = orphanRecovery?.ownerProof && !ownerlessDaemonMerge;
   const runDaemon = async (mergeSignal, onGateSnapshot, daemonPassSnapshot) => {
     const result = await runDaemonCleanMergeAttemptImpl({
       rootDir,

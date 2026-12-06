@@ -288,6 +288,11 @@ export function createAmaHammerBackgroundQueue({
   return {
     /** Cancel waiting work or signal a running task without freeing its slot early. */
     abort,
+    /** Withdraw a queued entry of the specified kind. */
+    abortQueued(key, kind) {
+      const entry = entries.get(key);
+      return entry?.state === 'queued' && entry.kind === kind && abort(key);
+    },
     // Abort listeners persist interrupted closer intents synchronously before
     // watcher exit. Queued retry hints remain available for the next watcher.
     shutdown() {
@@ -306,8 +311,8 @@ export function createAmaHammerBackgroundQueue({
       discardOlderHeads(key);
       const existing = entries.get(key);
       if (existing) {
-        if (existing.deadlineFailure) return { state: 'timed-out', key, error: existing.deadlineFailure };
         if (existing.kind !== kind) return { state: 'blocked-by-kind', key };
+        if (existing.deadlineFailure) return { state: 'timed-out', key, error: existing.deadlineFailure };
         // Report what the existing entry is actually doing: still waiting for a
         // slot reads as `queued`, a started run as `in-flight`.
         return {
@@ -393,6 +398,10 @@ let processQueue = null;
 export function hasBackgroundDaemonMerge(identity) {
   const state = processQueue?.get(amaHammerBackgroundKey(identity), 'daemon-merge')?.state;
   return state === 'queued' || state === 'running' || state === 'timed-out';
+}
+
+export function cancelQueuedBackgroundDaemonMerge(identity) {
+  return processQueue?.abortQueued(amaHammerBackgroundKey(identity), 'daemon-merge') ?? false;
 }
 
 export function amaHammerBackgroundQueue({ maxConcurrent } = {}) {

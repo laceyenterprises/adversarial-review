@@ -2272,10 +2272,10 @@ test('AMAGAP-01: resolveMergeAgentCoexistenceForWatcher supplies a default bound
 });
 
 function postedReviewDaemonFixture(t, runDaemonCleanMergeAttemptImpl, {
-  closureOverrides = {}, ...coexistenceOverrides
+  closureOverrides = {}, postedReviewOverrides = {}, maxConcurrent, beforeLiveReview, ...coexistenceOverrides
 } = {}) {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'posted-daemon-merge-'));
-  const queue = createAmaHammerBackgroundQueue();
+  const queue = createAmaHammerBackgroundQueue({ maxConcurrent });
   t.after(async () => {
     queue.shutdown();
     await queue.drain();
@@ -2305,7 +2305,10 @@ function postedReviewDaemonFixture(t, runDaemonCleanMergeAttemptImpl, {
       recoverOrphanImpl: async () => null,
       maybeDispatchAmaClosureForImpl: input => maybeDispatchAmaClosureFor({
         ...input, runDaemonCleanMergeAttemptImpl,
-        fetchLatestHeadReviewBodiesImpl: async () => [reviewBody],
+        fetchLatestHeadReviewBodiesImpl: async () => {
+          await beforeLiveReview?.();
+          return [reviewBody];
+        },
         loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true,
           eligibility: { riskClasses: ['low', 'medium', 'high', 'critical'], highRiskRequiresTwoKey: false },
           branchProtection: { required: false } }) }),
@@ -2313,6 +2316,7 @@ function postedReviewDaemonFixture(t, runDaemonCleanMergeAttemptImpl, {
       }),
       ...coexistenceOverrides,
     }),
+    ...postedReviewOverrides,
   });
   return { pass, queue, candidate, messages, rootDir, row, logger };
 }
@@ -2333,6 +2337,102 @@ test('background queue fences both active jobs and settled receipts by kind', as
   assert.equal(queue.takeSettled(key, 'hammer').result.reason, 'dispatch-attempt-cap');
   assert.equal(queue.takeSettled(key, 'hammer'), null);
   assert.equal(queue.takeSettled(key, 'daemon-merge').result.reason, 'pr-head-moved');
+});
+
+test('a daemon deadline is only returned to daemon submissions while it unwinds', async t => {
+  const clock = new FakeClock(t, { wall: Date.now() });
+  const queue = createAmaHammerBackgroundQueue();
+  const key = 'owner/repo#53@abc123';
+  const { promise, resolve } = Promise.withResolvers();
+  const error = new Error('daemon deadline');
+  const noOverlap = () => assert.fail('the timed-out daemon still owns the key');
+  queue.submit({ key, kind: 'daemon-merge', run: () => promise, timeoutMs: 10, deadlineError: () => error });
+  try {
+    await clock.advance(10);
+    assert.deepEqual(queue.submit({ key, kind: 'daemon-merge', run: noOverlap }), { state: 'timed-out', key, error });
+    assert.deepEqual(queue.submit({ key, run: noOverlap }), { state: 'blocked-by-kind', key });
+  } finally {
+    resolve({ reason: 'operation-aborted' });
+    await queue.drain();
+  }
+});
+
+for (const route of ['hammer', 'hold', 'posted-review hold']) {
+  test(`posted review cancels a queued daemon merge when the same head moves to ${route}`, async t => {
+    const busy = Promise.withResolvers();
+    t.after(busy.resolve);
+    const labelNames = [];
+    let gateDecision = { state: 'success' };
+    const { pass, queue, candidate } = postedReviewDaemonFixture(t, () => assert.fail('obsolete daemon ran'), {
+      labelNames, maxConcurrent: 1,
+      closureOverrides: {
+        maybeDispatchAmaCloserImpl: async () => ({ dispatched: true, launchRequestId: 'lrq_ci_repair' }),
+        resolveAmaHammerDispatchModeImpl: () => 'inline',
+      },
+      postedReviewOverrides: {
+        projectGateStatusSafe: async () => ({ decision: gateDecision }),
+        cancelQueuedBackgroundDaemonMergeImpl: ({ repo, prNumber, headSha }) =>
+          queue.abortQueued(`${repo}#${prNumber}@${headSha}`, 'daemon-merge'),
+      },
+    });
+    queue.submit({ key: 'owner/repo#1@busy', run: () => busy.promise });
+    const first = (await pass()).amaClosureResult;
+    assert.equal(first.backgroundMerge.state, 'queued');
+    assert.equal((await pass()).amaClosureResult.backgroundMerge.state, 'queued');
+
+    if (route === 'hammer') {
+      candidate.statusCheckRollup = [{ ...candidate.statusCheckRollup[0], conclusion: 'FAILURE' }];
+      assert.equal((await pass()).outcome, 'ama-dispatched');
+    } else if (route === 'hold') {
+      labelNames.push('no-merge-hold');
+      assert.equal((await pass()).amaClosureResult.reason, 'hold-label');
+    } else {
+      gateDecision = { state: 'success', reason: 'operator-skip-label' };
+      assert.equal((await pass()).outcome, 'operator-skip-label');
+    }
+    assert.equal(queue.get(first.backgroundMerge.key, 'daemon-merge'), null);
+    assert.equal(queue.snapshot().waiting, 0);
+    busy.resolve();
+    await queue.drain();
+    assert.equal(queue.get(first.backgroundMerge.key, 'daemon-merge'), null);
+  });
+}
+
+test('a queued daemon that starts during route reevaluation keeps ownership until settlement', async t => {
+  const busy = Promise.withResolvers();
+  const daemon = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let daemonSignal;
+  let changeRoute = false;
+  t.after(() => {
+    busy.resolve();
+    daemon.resolve({ disposition: 'failed-closed', reason: 'ci-not-green' });
+  });
+  const { pass, queue, candidate } = postedReviewDaemonFixture(t, ({ signal }) => {
+    daemonSignal = signal;
+    started.resolve();
+    return daemon.promise;
+  }, {
+    maxConcurrent: 1,
+    beforeLiveReview: async () => {
+      if (!changeRoute) return;
+      busy.resolve();
+      await started.promise;
+    },
+    closureOverrides: {
+      maybeDispatchAmaCloserImpl: async () => ({ dispatched: true, launchRequestId: 'lrq_ci_repair' }),
+      resolveAmaHammerDispatchModeImpl: () => 'inline',
+    },
+  });
+  queue.submit({ key: 'owner/repo#1@busy', run: () => busy.promise });
+  assert.equal((await pass()).amaClosureResult.backgroundMerge.state, 'queued');
+  candidate.statusCheckRollup = [{ ...candidate.statusCheckRollup[0], conclusion: 'FAILURE' }];
+  changeRoute = true;
+  assert.equal((await pass()).amaClosureResult.backgroundMerge.state, 'in-flight');
+  assert.equal(daemonSignal.aborted, false);
+  daemon.resolve({ disposition: 'failed-closed', reason: 'ci-not-green' });
+  await queue.drain();
+  assert.equal((await pass()).outcome, 'ama-dispatched');
 });
 
 test('posted review releases a slow daemon merge and reuses the in-flight entry', async t => {

@@ -1874,6 +1874,12 @@ failure, and cancellation during in-lease gate reads or after requeue while
 the attempt is settling. Runtime acceptance uses read-only status and logs
 after ordinary rollout.
 
+The offline posted-review fixtures verify that a same-head CI failure or hold
+withdraws a queued daemon merge, and that a daemon starting during reevaluation
+keeps ownership until settlement. The queue fixture verifies that a hammer
+submission stays blocked by a timed-out daemon until it unwinds, with the
+timeout reported to daemon submissions.
+
 RECOVERYDEADLINE-01: every closure-recovery deadline is handled on its first due
 wake. Readable ownerless receipt/lease recovery enters hammer admission under
 existing caps and lease; input-dependent or unreadable evidence escalates once

@@ -11,7 +11,7 @@ const VOCABULARY_FATIGUE_DETAIL =
 function normalizeVocabularyFatigueStem(subject) {
   // Strip the builder tag (e.g. `[codex] `) first.
   let withoutPrefix = String(subject || '').replace(/^\[[^\]]*\]\s+/, '').trim();
-  // Then strip a leading ticket-id token (e.g. `CRG-09:` / `LAC-1234`) so that
+  // Then strip a leading ticket-id token (e.g. `CRG-09:` / `ABC-1234`) so that
   // ordinary same-ticket iteration is keyed off the change *verb*, not the
   // ticket id. Without this, five commits on one ticket all stem to the ticket
   // slug and the detector fires vocabulary fatigue on the normal remediation
@@ -133,19 +133,43 @@ export function resolveVocabularyFatigueConfig({ cfg = null, env = process.env, 
   };
 }
 
+// PERFARWATCH-02: a head's commit list does not change, so a poll that sees the
+// same head reuses the verdict instead of re-running the GraphQL read. Opt-in via
+// `headSha`; a failed read is never remembered. Entries expire so a base-branch
+// rewrite that changes the PR's commit window is still picked up.
+const FATIGUE_CACHE_TTL_MS = 10 * 60_000;
+const FATIGUE_CACHE_MAX = 256;
+const fatigueCache = new Map();
+
+export function resetVocabularyFatigueCacheForTests() {
+  fatigueCache.clear();
+}
+
 export async function computeVocabularyFatigueFindingForPR({
   repoPath,
   prNumber,
+  headSha = null,
   fetchCommitSubjectsImpl = fetchPullRequestCommitSubjects,
   logger = console,
+  now = Date.now,
 } = {}) {
   const cfg = resolveVocabularyFatigueConfig({ logger });
+  const cacheKey = /^[0-9a-f]{40}$/i.test(String(headSha || ''))
+    ? JSON.stringify([repoPath, prNumber, String(headSha).toLowerCase(), cfg]) : null;
+  const hit = cacheKey ? fatigueCache.get(cacheKey) : null;
+  if (hit && now() - hit.at < FATIGUE_CACHE_TTL_MS) return structuredClone(hit.value);
   try {
     const subjects = await fetchCommitSubjectsImpl(repoPath, prNumber, {
       execFileImpl: execFileAsync,
       limit: cfg.windowCommits,
     });
-    return detectCommitVocabularyFatigue(subjects, { ...cfg, logger });
+    const value = detectCommitVocabularyFatigue(subjects, { ...cfg, logger });
+    if (cacheKey) {
+      fatigueCache.delete(cacheKey);
+      if (fatigueCache.size >= FATIGUE_CACHE_MAX) fatigueCache.delete(fatigueCache.keys().next().value);
+      fatigueCache.set(cacheKey, { at: now(), value: structuredClone(value) });
+    }
+    return value;
   } catch (err) {
     logger?.warn?.(
       `[watcher] vocabulary fatigue commit scan failed for ${repoPath}#${prNumber}: ${err?.message || err}`

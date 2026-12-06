@@ -3596,7 +3596,8 @@ function seedSweepDirectory(rootDir) {
   const stateful = [201, 202].map(prNumber => ({ repo: RESET_IDENTITY.repo, prNumber }));
   for (const identity of neutral) {
     recordNoProgressLaneRun(rootDir, identity, { headSha: HEAD_A, fingerprint: null,
-      watcherGeneration: LANE_GENERATION, now: '2026-10-27T08:00:00.000Z', logger: silentLogger });
+      watcherGeneration: identity === neutral.at(-1) ? null : LANE_GENERATION,
+      now: '2026-10-27T08:00:00.000Z', logger: silentLogger });
   }
   for (const identity of stateful) {
     for (let tick = 0; tick < 5; tick += 1) {
@@ -3613,6 +3614,7 @@ test('WATCHERLANESWEEP-01: generation reset rewrites only lanes that carry state
     const { neutral, stateful } = seedSweepDirectory(rootDir);
     const bytes = id => readFileSync(noProgressLaneFilePath(rootDir, id), 'utf8');
     const neutralBefore = neutral.map(bytes);
+    assert.equal(readNoProgressLane(rootDir, neutral.at(-1)).watcherGeneration, undefined);
     for (const identity of neutral) assert.equal(readNoProgressLane(rootDir, identity).noProgressTicks, 0);
     for (const identity of stateful) assert.ok(readNoProgressLane(rootDir, identity).noProgressTicks > 0);
     const next = { ...LANE_GENERATION, buildIdentity: 'synthetic-build-b' };

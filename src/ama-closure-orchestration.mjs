@@ -1106,8 +1106,9 @@ async function dispatchAmaClosureFor({
   throwIfAborted(signal);
   const tenureHead = candidate?.headSha || currentRevisionRef;
   const daemonKey = amaHammerBackgroundKey({ repo: repoPath, prNumber, headSha: tenureHead });
-  const daemonWait = state => withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-    reason: AMA_HAMMER_BACKGROUND_REASON, backgroundMerge: { key: daemonKey, state } }, { amaEnabled: true });
+  const daemonWait = (state, deferred) => withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+    reason: AMA_HAMMER_BACKGROUND_REASON, backgroundMerge: { key: daemonKey, state },
+    ...(deferred ? { daemonCleanMerge: deferred } : {}) }, { amaEnabled: true });
   if (domainId === 'code-pr' && String(candidate?.prState || reviewStateRow?.pr_state).toLowerCase() === 'open'
     && reviewStateRow?.reviewer_head_sha
     && tenureHead && tenureHead !== reviewStateRow.reviewer_head_sha) {
@@ -1194,6 +1195,10 @@ async function dispatchAmaClosureFor({
   if (daemonEntry && daemonEntry.state !== 'settled') {
     return daemonWait(daemonEntry.state === 'running' ? 'in-flight' : daemonEntry.state);
   }
+  // A receipt is useful on this evaluation only. If another route owns this
+  // pass, its live gate evidence must not influence a later same-head pass.
+  const settledDaemon = daemonEntry?.state === 'settled'
+    ? daemonQueue.takeSettled(daemonKey, 'daemon-merge') : null;
 
   if (candidate?.stackedBaseHold) return withAmaDispatchMetadata(candidate.stackedBaseHold, { amaEnabled: true });
 
@@ -2760,10 +2765,12 @@ async function dispatchAmaClosureFor({
   } else if (priorDaemonCleanMerge && priorDaemonCleanMerge.disposition !== DAEMON_MERGE_DISPOSITION.DEFERRED) {
     daemonCleanMerge = priorDaemonCleanMerge;
   } else if (daemonQueue) {
-    const settled = daemonQueue.takeSettled(daemonKey, 'daemon-merge');
-    if (settled) {
-      if (!settled.ok) throw settled.error;
-      daemonCleanMerge = settled.result;
+    if (settledDaemon && !settledDaemon.ok) throw settledDaemon.error;
+    const previousResult = settledDaemon?.result;
+    const retryLease = previousResult?.disposition === DAEMON_MERGE_DISPOSITION.DEFERRED
+      && previousResult.reason === 'lease-contended';
+    if (settledDaemon && !retryLease) {
+      daemonCleanMerge = previousResult;
     } else {
       const submission = daemonQueue.submit({
         key: daemonKey, kind: 'daemon-merge',
@@ -2787,10 +2794,18 @@ async function dispatchAmaClosureFor({
         return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
           reason: 'ama-hammer-background-active' }, { amaEnabled: true });
       }
-      return daemonWait(submission.state);
+      // Retry contention on this pass so the FIFO reservation is refreshed
+      // before its two-poll deadline. Keep the previous wait for diagnostics.
+      return daemonWait(submission.state, retryLease ? {
+        disposition: previousResult.disposition,
+        reason: previousResult.reason,
+        waitMessage: previousResult.waitMessage,
+      } : null);
     }
   } else {
-    daemonCleanMerge = await runDaemon(signal, observeDaemonGate, passSnapshot);
+    daemonCleanMerge = await runCoexistenceOperation('daemon-clean-merge-attempt',
+      ({ signal: operationSignal }) => runDaemon(operationSignal, observeDaemonGate, passSnapshot),
+      { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
   }
   throwIfAborted(signal);
   // Adopt the adapter's generation before folding returned live facts. The

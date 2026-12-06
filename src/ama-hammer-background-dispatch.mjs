@@ -1,5 +1,6 @@
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { effectiveCloserCap, warnCloserFloor } from './ama/closure-capacity.mjs';
+import { DAEMON_MERGE_DISPOSITION } from './ama/daemon-merge.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -251,7 +252,9 @@ export function createAmaHammerBackgroundQueue({
       settled = Promise.reject(err);
     }
     const finish = (outcome) => {
-      const receipt = entry.deadlineFailure
+      const merged = entry.kind === 'daemon-merge' && outcome.ok
+        && outcome.result?.disposition === DAEMON_MERGE_DISPOSITION.MERGED;
+      const receipt = entry.deadlineFailure && !merged
         ? { ok: false, error: entry.deadlineFailure } : outcome;
       if (!entry.controller.signal.aborted || entry.deadlineFailure) {
         const recorded = receipt.result?.dispatched === true
@@ -389,7 +392,7 @@ export function createAmaHammerBackgroundQueue({
 let processQueue = null;
 export function hasBackgroundDaemonMerge(identity) {
   const state = processQueue?.get(amaHammerBackgroundKey(identity), 'daemon-merge')?.state;
-  return state === 'queued' || state === 'running';
+  return state === 'queued' || state === 'running' || state === 'timed-out';
 }
 
 export function amaHammerBackgroundQueue({ maxConcurrent } = {}) {

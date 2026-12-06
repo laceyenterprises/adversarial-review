@@ -7762,6 +7762,9 @@ coexistence promise that outlives its caller deadline. That entire operation own
 scope, including terminal and stacked-base exits before closure dispatch; its
 settlement removes the reservation on those exits or errors. The background
 merge attempt owns reservation cleanup after execution.
+When a pass consumes a lease-contention receipt and still selects the daemon,
+it submits the next attempt immediately. This allows the existing acquire to
+refresh the waiter once per poll and retain its original FIFO arrival.
 A process-local guard keyed by review root, repository and PR excludes competing
 posted-review passes, including moved heads, until both the handler and its
 concrete coexistence operation settle. A competing poll returns

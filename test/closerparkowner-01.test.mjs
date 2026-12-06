@@ -19,6 +19,7 @@ import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs
 import { acquireAmaCloserLease, readAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { observeClosureWait } from '../src/ama/closure-wait.mjs';
+import { FakeClock } from './helpers/load-time-kit.mjs';
 
 const REPO = 'fixture/project';
 const PR = 4242;
@@ -105,7 +106,8 @@ function closureArgs(rootDir, overrides = {}) {
   };
 }
 
-test('discovery resumes overdue recovery after an unconsumed daemon CI refusal', async t => {
+for (const timeout of [false, true]) test(`discovery resumes after a daemon ${timeout ? 'deadline unwinds' : 'CI refusal settles'}`, async t => {
+  const clock = timeout ? new FakeClock(t, { wall: Date.now() }) : null;
   const rootDir = scratch(t);
   seedFinalRoundPush(rootDir);
   seedLaneWithoutAction(rootDir);
@@ -117,12 +119,20 @@ test('discovery resumes overdue recovery after an unconsumed daemon CI refusal',
     await queue.drain();
     queue.takeSettled(key, 'daemon-merge');
   });
-  queue.submit({ key, kind: 'daemon-merge', run: () => promise });
+  const submission = queue.submit({ key, kind: 'daemon-merge', run: () => promise,
+    timeoutMs: 10, deadlineError: () => new Error('deadline') });
   const pages = [];
   const dispatches = [];
   const args = discovery(rootDir, { pages, dispatches });
   assert.equal(await recoverOverdueOwnership({ ...args,
     recoverImpl: () => assert.fail('discovery must defer to active daemon execution') }), null);
+  if (clock) {
+    await clock.advance(submission.boundMs);
+    assert.equal(queue.get(key, 'daemon-merge').state, 'timed-out');
+    assert.equal(await recoverOverdueOwnership({ ...args,
+      recoverImpl: () => assert.fail('discovery must defer until daemon cancellation settles') }), null);
+  }
+  assert.equal(pages.length, 0);
   resolve({ disposition: 'failed-closed', reason: 'ci-not-green' });
   await queue.drain();
   assert.equal(await recoverOverdueOwnership(args), null);

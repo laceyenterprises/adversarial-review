@@ -12,9 +12,9 @@ import fs from 'node:fs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
-import { claimNextFollowUpJob, createFollowUpJob, markFollowUpJobStopped, readFollowUpJob, stopFollowUpJob, writeFollowUpJob } from '../src/follow-up-jobs.mjs';
+import { claimNextFollowUpJob, createFollowUpJob, getFollowUpJobDir, listInProgressFollowUpJobs, markFollowUpJobStopped, readFollowUpJob, stopFollowUpJob, writeFollowUpJob } from '../src/follow-up-jobs.mjs';
 import { consumeNextFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { sweepStuckInProgressClaims } from '../src/follow-up-stuck-claim-sweep.mjs';
 import { main as retriggerRemediation } from '../src/retrigger-remediation.mjs';
@@ -488,16 +488,18 @@ test('the stale-claim sweep resumes an interrupted fallback hold and continues s
   const following = claimNextFollowUpJob({ rootDir, claimedAt: heldAt });
   writeFollowUpJob(following.jobPath, { ...following.job, lastHeartbeatAt: heldAt });
   const renameSync = fs.renameSync;
-  const interruption = new Error('interrupted before pending rename');
+  const interruption = Object.assign(new Error('interrupted before pending rename'), { code: 'EIO' });
   const mock = t.mock.method(fs, 'renameSync', (from, to) => {
     if (from === claimed.jobPath && to === pending.jobPath) throw interruption;
     return renameSync(from, to);
   });
   syncBuiltinESMExports();
   try {
-    assert.throws(() => holdClaimedJobForCappedRemediator({ rootDir, jobPath: claimed.jobPath, heldAt,
-      routing: { workerClass: 'gemini', holdUntil: FALLBACK_RESET, timedRetry: true }, log: { log() {} },
-    }), interruption);
+    const held = holdClaimedJobForCappedRemediator({ rootDir, jobPath: claimed.jobPath, heldAt,
+      routing: { workerClass: 'gemini', holdUntil: FALLBACK_RESET, timedRetry: true }, log: { log() {}, warn() {} },
+    });
+    assert.equal(held.reason, 'remediator-capped-hold');
+    assert.equal(held.jobPath, claimed.jobPath);
   } finally {
     mock.mock.restore();
     syncBuiltinESMExports();
@@ -517,4 +519,61 @@ test('the stale-claim sweep resumes an interrupted fallback hold and continues s
   assert.equal(recovered.remediationPlan.currentRound, 0);
   assert.equal(recovered.remediationPlan.transientRetries, 0);
   assert.equal(recovered.remediationPlan.retryAfter, FALLBACK_RESET);
+});
+
+
+test('the stale-claim sweep restores an ordinary unfinished claim without changing its record', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'ordinary-claim-recover-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const pending = createFollowUpJob({ rootDir, repo: 'example/service', prNumber: 14,
+    branch: 'synthetic/fix', builderTag: 'codex', reviewerModel: 'claude', reviewBody: '## Verdict\nRequest changes' });
+  const oldClaim = claimNextFollowUpJob({ rootDir, claimedAt: new Date(NOW).toISOString() });
+  writeFollowUpJob(oldClaim.jobPath, pending.job);
+  const originalRecord = fs.readFileSync(oldClaim.jobPath, 'utf8');
+  fs.utimesSync(oldClaim.jobPath, NOW / 1000, NOW / 1000);
+  const sweep = nowMs => sweepStuckInProgressClaims({ rootDir, nowMs, thresholdMs: 60_000, log: { log() {} } });
+
+  assert.equal((await sweep(NOW + 30_000)).requeued, 0);
+  assert.equal((await sweep(NOW + 61_000)).requeued, 1);
+  assert.equal(fs.existsSync(oldClaim.jobPath), false);
+  assert.equal(fs.readFileSync(pending.jobPath, 'utf8'), originalRecord);
+  const reclaimed = claimNextFollowUpJob({ rootDir, claimedAt: new Date(NOW + 62_000).toISOString() });
+  assert.equal(reclaimed.job.remediationPlan.currentRound, 1);
+});
+
+test('the consumer leaves a prepared hold recoverable after bounded rename retries', async t => {
+  let attempts = 0;
+  const renameSync = fs.renameSync;
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from.includes('/in-progress/') && to.includes('/pending/') && from.endsWith('.json')) {
+      attempts += 1;
+      throw Object.assign(new Error('hold rename failed'), { code: 'EIO' });
+    }
+    return renameSync(from, to);
+  });
+  syncBuiltinESMExports();
+  let consumed;
+  try {
+    consumed = await consumeRecoveredJob(t, {
+      rows: [OPENAI_CAPPED, { ...GOOGLE_CAPPED, resetAtUtc: FALLBACK_RESET }],
+      fallbackWorkerClasses: ['remediator-codex-corp', 'gemini'],
+    });
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const { result, rootDir } = consumed;
+  assert.equal(attempts, 3);
+  assert.equal(result.reason, 'remediator-capped-hold');
+  assert.equal(result.consumed, false);
+  const preparedRecord = fs.readFileSync(result.jobPath, 'utf8');
+  assert.equal(JSON.parse(preparedRecord).preparedFallbackRequeue, true);
+  const swept = await sweepStuckInProgressClaims({ rootDir, nowMs: NOW, thresholdMs: 60_000, log: { log() {} } });
+  assert.equal(swept.requeued, 1);
+  assert.deepEqual(listInProgressFollowUpJobs(rootDir), []);
+  const recoveredRecord = fs.readFileSync(join(getFollowUpJobDir(rootDir, 'pending'), basename(result.jobPath)), 'utf8');
+  assert.equal(recoveredRecord, preparedRecord);
+  const recovered = JSON.parse(recoveredRecord);
+  assert.equal(recovered.remediationPlan.retryAfter, FALLBACK_RESET);
+  assert.equal(recovered.remediationPlan.currentRound, 0);
 });

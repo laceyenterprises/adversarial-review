@@ -1000,32 +1000,36 @@ function movePendingFollowUpJobForClaim(rootDir, pendingPath, inProgressPath, pe
   return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
     const current = readFollowUpJobIfPresent(pendingPath);
     if (!isDeepStrictEqual(current, pendingJob) || existsSync(inProgressPath)) return false;
-    // Once this file moves into in-progress, it represents a claim again.
-    if (pendingJob.preparedFallbackRequeue === true) {
-      delete pendingJob.preparedFallbackRequeue;
-      writeFollowUpJob(pendingPath, pendingJob);
-    }
+    // Give each handoff a fresh inode and stale-sweep deadline. The pending
+    // payload stays intact so a crash here does not charge a round.
+    delete pendingJob.preparedFallbackRequeue;
+    writeFollowUpJob(pendingPath, pendingJob);
     try {
       renameSync(pendingPath, inProgressPath);
     } catch (error) {
       if (error.code === 'ENOENT') return false;
       throw error;
     }
-    return true;
+    return statSync(inProgressPath, { bigint: true });
   });
 }
 
-function recoverPreparedFallbackRequeue({ rootDir, jobPath, nowMs, thresholdMs }) {
+function mutatePendingClaim(rootDir, jobPath, claim, action) {
+  return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+    const current = statSync(jobPath, { bigint: true, throwIfNoEntry: false });
+    if (!current || current.dev !== claim.dev || current.ino !== claim.ino
+      || current.ctimeNs !== claim.ctimeNs) return null;
+    return action();
+  });
+}
+
+function recoverInterruptedPendingClaim({ rootDir, jobPath, nowMs, thresholdMs }) {
   const pendingPath = join(getFollowUpJobDir(rootDir, 'pending'), basename(jobPath));
   return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
     const job = readFollowUpJobIfPresent(jobPath);
-    const plan = job?.remediationPlan;
-    const hold = plan?.retryHistory?.at(-1);
-    if (job?.status !== 'pending' || job.claimedAt || job.claimedBy || job.remediationWorker
-      || hold?.retryMetadata?.source !== 'remediator-fallback-resolution'
-      || hold.requeuedAt !== job.pendingAt || !Number.isFinite(Date.parse(hold.retryAfter))
-      || plan.nextAction?.type !== 'consume-pending-round' || existsSync(pendingPath)) return false;
-    // Older hold records lack a marker and can also appear briefly during a claim.
+    if (job?.status !== 'pending' || existsSync(pendingPath)) return false;
+    // A marked hold was persisted after giving up the claim. All other
+    // pending records may still be undergoing claim finalization.
     if (job.preparedFallbackRequeue !== true && nowMs - statSync(jobPath).mtimeMs <= thresholdMs) return false;
     renameSync(jobPath, pendingPath);
     return true;
@@ -2694,11 +2698,13 @@ function claimNextFollowUpJob({
 
     const inProgressPath = join(getFollowUpJobDir(rootDir, 'inProgress'), basename(pendingPath));
 
-    if (!movePendingFollowUpJobForClaim(rootDir, pendingPath, inProgressPath, pendingJob)) continue;
+    let claim = movePendingFollowUpJobForClaim(rootDir, pendingPath, inProgressPath, pendingJob);
+    if (!claim) continue;
+    const updateClaim = action => mutatePendingClaim(rootDir, inProgressPath, claim, action);
 
     // The closer can acquire between the pre-check and our atomic claim.
     if (heldCloserForJob(rootDir, pendingJob, claimedAt, reconciliation)) {
-      renameSync(inProgressPath, pendingPath);
+      updateClaim(() => renameSync(inProgressPath, pendingPath));
       delayedPendingPaths?.add?.(pendingPath);
       console.log(`[follow-up] deferred ${pendingJob.repo}#${pendingJob.prNumber}: closer lease acquired during claim`);
       continue;
@@ -2707,24 +2713,28 @@ function claimNextFollowUpJob({
     // Resolve under the atomic queue claim, before charging any remediation round.
     if (branchBlocked) {
       pendingJob = resolveFollowUpBranch(pendingJob, { readPRHeadImpl, now: claimedAt });
-      writeFollowUpJob(inProgressPath, pendingJob);
+      claim = updateClaim(() => {
+        writeFollowUpJob(inProgressPath, pendingJob);
+        return statSync(inProgressPath, { bigint: true });
+      });
+      if (!claim) continue;
       if (pendingJob.branchResolution?.state === 'blocked') {
         if (pendingJob.branchResolution.attempts >= MAX_BRANCH_RESOLUTION_ATTEMPTS) {
           let stopped = null;
           try {
-            stopped = markStoppedImpl({ rootDir, jobPath: inProgressPath, stoppedAt: claimedAt,
+            stopped = updateClaim(() => markStoppedImpl({ rootDir, jobPath: inProgressPath, stoppedAt: claimedAt,
               commentDeliveryExemption: 'no-remediation-started', sourceStatus: pendingJob.status,
               stopCode: 'branch-unresolved',
               stopReason: 'PR head branch could not be resolved after three attempts; operator must verify PR metadata and requeue.',
-            });
+            }));
           } catch (err) {
-            handleClaimedStopFailure({ pendingPath, inProgressPath, stopCode: 'branch-unresolved', err });
+            updateClaim(() => handleClaimedStopFailure({ pendingPath, inProgressPath, stopCode: 'branch-unresolved', err }));
           }
           if (returnStopped && stopped) return { job: stopped.job, jobPath: stopped.jobPath,
             stopped: true, reason: 'branch-unresolved' };
           continue;
         }
-        renameSync(inProgressPath, pendingPath);
+        updateClaim(() => renameSync(inProgressPath, pendingPath));
         continue;
       }
     }
@@ -2745,7 +2755,7 @@ function claimNextFollowUpJob({
     if (settled) {
       let stopped = null;
       try {
-        stopped = markStoppedImpl({
+        stopped = updateClaim(() => markStoppedImpl({
           commentDeliveryExemption: 'no-remediation-started',
           rootDir,
           jobPath: inProgressPath,
@@ -2756,14 +2766,14 @@ function claimNextFollowUpJob({
           completion: {
             preview: 'Latest adversarial review is settled cleanly; no remediation worker required.',
           },
-        });
+        }));
       } catch (err) {
-        handleClaimedStopFailure({
+        updateClaim(() => handleClaimedStopFailure({
           pendingPath,
           inProgressPath,
           stopCode: 'no-remediation-required',
           err,
-        });
+        }));
       }
       if (returnStopped && stopped) {
         return {
@@ -2793,7 +2803,7 @@ function claimNextFollowUpJob({
     if (currentRound >= maxRounds || nonBlockingCapReached || singleReviewFinal) {
       let stopped = null;
       try {
-        stopped = markStoppedImpl({
+        stopped = updateClaim(() => markStoppedImpl({
           commentDeliveryExemption: 'no-remediation-started',
           rootDir,
           jobPath: inProgressPath,
@@ -2807,14 +2817,14 @@ function claimNextFollowUpJob({
             : `Reached max remediation rounds (${currentRound}/${maxRounds}) before claim.${prRound?.liftTo
               ? ` PR round ledger: ${formatPrRoundLedgerSummary(prRound.summary)}.` : ''}`,
           jobUpdates: { finalCapResult: null },
-        });
+        }));
       } catch (err) {
-        handleClaimedStopFailure({
+        updateClaim(() => handleClaimedStopFailure({
           pendingPath,
           inProgressPath,
           stopCode: 'max-rounds-reached',
           err,
-        });
+        }));
       }
       if (returnStopped && stopped) {
         return {
@@ -2876,8 +2886,11 @@ function claimNextFollowUpJob({
     };
 
     delete claimedJob.finalCapResult;
-    writeFollowUpJob(inProgressPath, claimedJob);
-    return { job: claimedJob, jobPath: inProgressPath };
+    const finalized = updateClaim(() => {
+      writeFollowUpJob(inProgressPath, claimedJob);
+      return { job: claimedJob, jobPath: inProgressPath };
+    });
+    if (finalized) return finalized;
   }
 
   return null;
@@ -3028,10 +3041,12 @@ function stopPendingNoRemediationJobs({
     if (excluded.has(followUpJobRepoPrKey(job)) || !isSettledReviewJob(job, { rootDir })) continue;
 
     const inProgressPath = join(getFollowUpJobDir(rootDir, 'inProgress'), basename(pendingPath));
-    if (!movePendingFollowUpJobForClaim(rootDir, pendingPath, inProgressPath, job)) continue;
+    const claim = movePendingFollowUpJobForClaim(rootDir, pendingPath, inProgressPath, job);
+    if (!claim) continue;
+    const updateClaim = action => mutatePendingClaim(rootDir, inProgressPath, claim, action);
 
     try {
-      const stopped = markStoppedImpl({
+      const stopped = updateClaim(() => markStoppedImpl({
         commentDeliveryExemption: 'no-remediation-started',
         rootDir,
         jobPath: inProgressPath,
@@ -3042,7 +3057,8 @@ function stopPendingNoRemediationJobs({
         completion: {
           preview: 'Latest adversarial review is settled cleanly; no remediation worker required.',
         },
-      });
+      }));
+      if (!stopped) continue;
       stoppedJobs.push({
         job: stopped.job,
         jobPath: stopped.jobPath,
@@ -3050,12 +3066,12 @@ function stopPendingNoRemediationJobs({
         reason: 'no-remediation-required',
       });
     } catch (err) {
-      handleClaimedStopFailure({
+      updateClaim(() => handleClaimedStopFailure({
         pendingPath,
         inProgressPath,
         stopCode: 'no-remediation-required',
         err,
-      });
+      }));
     }
   }
 
@@ -4012,7 +4028,7 @@ export {
   readRemediationReplyArtifact,
   salvagePartialRemediationReply,
   readFollowUpJob,
-  recoverPreparedFallbackRequeue,
+  recoverInterruptedPendingClaim,
   remediationAttemptNumber,
   resolveRoundBudgetForJob,
   resolveSettledCleanStopCode,

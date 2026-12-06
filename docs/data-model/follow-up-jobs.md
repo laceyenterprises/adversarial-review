@@ -1515,11 +1515,14 @@ An alternate-reviewer lookup failure records
 The complete retry record is persisted before the claim moves to `pending`.
 The retry action retains `nextAction.operatorOverride: true` from an explicit
 retrigger. The optional `preparedFallbackRequeue: true` marks the prepared
-move. If the process exits before the rename, the stale-claim sweep checks
-that the hold is complete and finishes the move under the queue lock, preserving
-the deadline and budgets. Legacy unmarked holds are recovered after the stale
-threshold. The next claim clears the marker under the same lock before moving
-the file back to `in-progress`.
+move. Transient rename errors get bounded retries. If the move remains
+incomplete, the consumer defers and leaves the prepared hold for the sweep,
+which finishes the move under the queue lock and preserves the deadline and
+budgets. The next claim clears the marker and refreshes the file timestamp
+before moving it to `in-progress`. If the claim never finalizes, the sweep
+returns the original pending payload after the stale threshold. This also
+recovers unmarked legacy holds. Finalization checks that the claim still
+owns the file under the queue lock.
 
 Early quota probe results apply only if the queue lock confirms the pending
 record still matches the one probed. Cancellation, claim, or replacement of

@@ -1008,7 +1008,7 @@
           "id": "follow-up-job.02",
           "from": "pending",
           "to": "in_progress",
-          "trigger": "resolve head branch, claim and start round",
+          "trigger": "resolve head branch, finalize the matching claim and start round; interrupted handoffs restore the pending payload after the stale threshold",
           "codeSource": "src/follow-up-jobs.mjs"
         },
         {
@@ -1064,7 +1064,7 @@
           "id": "follow-up-job.10",
           "from": "in_progress",
           "to": "pending",
-          "trigger": "transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery, orchestration-mode refusal hold or retryable fallback for a subject-refused primary without round charge",
+          "trigger": "transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery, orchestration-mode refusal hold or retryable fallback for a subject-refused primary without round charge, including sweep recovery after a failed pending rename",
           "codeSource": "src/follow-up-jobs.mjs"
         },
         {
@@ -2006,7 +2006,7 @@
     "src/ama/closure-owner.mjs": "2448cded95d11c7a03d85758d16bf1719a433daef79e8d7454c1696c6bfc079e",
     "src/ama/dispatch-closer.mjs": "30f320e6e81e59bfeb1af7d6d1e94586edd4797770df75ea9d1923831024b590",
     "src/fast-merge-processing.mjs": "ee24d2edf253284bec8fcbce50ac15c91aa8a4154d34ce594e077d3557c411fb",
-    "src/follow-up-jobs.mjs": "ab12ed6d0af9942801ba29506e75097ad12aa754dc41689beb9519717a06e28f",
+    "src/follow-up-jobs.mjs": "7fe8c3a02167c9313014ebcdf6eaeb7e7a9a2a85a44277429a6c687b16d37eb7",
     "src/follow-up-remediation.mjs": "507d538a099e47aaeb8b617d0e392166ced023376b5a1a74a0e3fb1c701a1d6b",
     "src/orphan-post-reconcile.mjs": "a4f21f7764d361da91bfa699ad5261e41a2f8348f13c6330ea113b3ae4dad826",
     "src/posted-review-row.mjs": "ae3be33e5c3812b6d421eae1fa19311767e966681da0f8a997ae93127a1f3a07",

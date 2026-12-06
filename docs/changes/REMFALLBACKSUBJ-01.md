@@ -55,6 +55,10 @@ selected to run.
   and budget-neutral fallback retry respectively. The existing `refusals`
   smoke verifies both edges and the fallback reclaim.
 
+- The claim sweep restores ordinary unfinished claims after the stale
+  threshold. A fallback hold whose rename keeps failing remains available
+  for sweep recovery with its original deadline and retry action.
+
 ## Verification
 
 - State projection review confirmed that the existing `in_progress` to

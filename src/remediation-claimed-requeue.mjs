@@ -1,4 +1,4 @@
-import { readFileSync, renameSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { getFollowUpJobDir, markFollowUpJobStopped, requeueInProgressFollowUpJobForRetry, writeFollowUpJob } from './follow-up-jobs.mjs';
 import { withFollowUpJobLock } from './follow-up-job-write.mjs';
@@ -62,9 +62,32 @@ export function requeueClaimedFollowUpJobBeforeSpawn({
     const currentJob = JSON.parse(readFileSync(jobPath, 'utf8'));
     const pendingJob = preparePendingJob(buildPreSpawnRequeue({ currentJob, requeuedAt, error, ownerAuthHold }), currentJob);
     writeFollowUpJob(jobPath, pendingJob);
-    renameSync(jobPath, pendingPath);
+    if (pendingJob.preparedFallbackRequeue === true) {
+      const moveError = movePreparedFallbackHold(jobPath, pendingPath);
+      if (moveError) return { job: pendingJob, jobPath, moveError };
+    } else {
+      renameSync(jobPath, pendingPath);
+    }
     return { job: pendingJob, jobPath: pendingPath };
   });
+}
+
+const RETRYABLE_RENAME_CODES = new Set(['EAGAIN', 'EBUSY', 'EINTR', 'EIO', 'ETIMEDOUT']);
+const RENAME_RETRY_DELAYS_MS = [10, 25];
+const renameRetryWait = new Int32Array(new SharedArrayBuffer(4));
+
+function movePreparedFallbackHold(jobPath, pendingPath) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      if (existsSync(pendingPath)) return new Error('pending destination already exists');
+      renameSync(jobPath, pendingPath);
+      return null;
+    } catch (error) {
+      const delayMs = RENAME_RETRY_DELAYS_MS[attempt];
+      if (delayMs === undefined || !RETRYABLE_RENAME_CODES.has(error.code)) return error;
+      Atomics.wait(renameRetryWait, 0, 0, delayMs);
+    }
+  }
 }
 
 function buildPreSpawnRequeue({ currentJob, requeuedAt, error, ownerAuthHold }) {
@@ -119,7 +142,7 @@ export function holdClaimedJobForCappedRemediator({
   const retryReason = `Remediator ${cause}. Holding without respawning until ${routing.holdUntil}; the next claim re-resolves the class.`;
   // Persist the complete hold before making it visible to pending claimers or
   // cancellers. A later write could recreate a pending job that was removed.
-  const requeued = requeueClaimedFollowUpJobBeforeSpawn({ rootDir, jobPath, requeuedAt: heldAt }, (pendingJob, claimedJob) => {
+  const { moveError, ...requeued } = requeueClaimedFollowUpJobBeforeSpawn({ rootDir, jobPath, requeuedAt: heldAt }, (pendingJob, claimedJob) => {
     pendingJob.preparedFallbackRequeue = true;
     const plan = pendingJob.remediationPlan;
     const heldRound = Number(plan.currentRound || 0) + 1;
@@ -165,7 +188,10 @@ export function holdClaimedJobForCappedRemediator({
     return pendingJob;
   });
   // Not claimable again in this drain, whatever the revalidator's cache says.
-  delayedPendingPaths?.add?.(requeued.jobPath);
+  delayedPendingPaths?.add?.(join(getFollowUpJobDir(rootDir, 'pending'), basename(jobPath)));
+  if (moveError) {
+    log.warn?.(`[follow-up-remediation] Prepared fallback hold remains at ${jobPath}; sweep will retry: ${moveError.message}`);
+  }
   // Deliberately not the `quota-exhausted (<harness>) ... [provider-reported]`
   // shape: no provider was contacted, so the fleet hold counter must not count it.
   log?.log?.(

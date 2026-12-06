@@ -2013,6 +2013,10 @@ A green moved head at the review ceiling wakes terminal
 remediation independently of the legacy exhaustion reason/snapshot, keeps the older
 review identity, and logs only one routing transition.
 
+An interrupted pre-spawn claim returns to `pending` after its file reaches the
+stale threshold. A persistently failing pending rename leaves a prepared fallback
+hold for the sweep, with the retry deadline and budgets intact.
+
 <a id="smv-refusals"></a>**smv-refusals:** lease expiry alone cannot steal a
 claim; exhaustion selects operator paging. The subject-refusal scenario verifies
 a capped fallback requeues budget-neutral and is reclaimed at its reset, while

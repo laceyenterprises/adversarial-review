@@ -278,6 +278,10 @@ Unfinished rebases join the same retry. Unsafe resolutions remain counted.
 Verify that heads charged only for unfinished rebases and deferred validation
 merge or get a fresh closer within two watcher passes without operator re-drive.
 
+When a spent closer budget replays audit stops, the watcher credits elapsed
+backoff time and preserves the newest retry timestamp per head. Offline
+fixtures cover out-of-order stops and ISO timestamps supplied to the replay.
+
 The PR's remediation budget charges a closer launch when it publishes a
 distinct head or reaches a substantive terminal. An unpublished infrastructure
 deferral spends zero. The next watcher pass recomputes historical charges from

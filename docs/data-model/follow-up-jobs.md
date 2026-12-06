@@ -258,9 +258,11 @@ allocation remains unchanged. These codes permit explicit operator retrigger
 after evidence correction. Recovered jobs also refuse an own-family remediator,
 including pins and fallback/pool proposals. A refused primary is treated as
 capped: the remaining fallbacks are walked under the usual quota, mode and
-next-round reviewer rules, and `skipped` names each class's refusal. Only when
-none can run does the job hold; `builder-cannot-remediate-own-pr` stops name the
-operator and action to select a different family.
+next-round reviewer rules, and `skipped` names each class's refusal. If an
+eligible fallback is temporarily unavailable, the existing budget-neutral
+hold records that fallback as its revalidation target and uses its retry
+window. If every fallback is ruled out, `builder-cannot-remediate-own-pr`
+stops name the operator and action to select a different family.
 Existing noncanonical tags are persisted in canonical form with recovery evidence
 from `job.builderTag` before routing; canonical-tag jobs and non-code domains
 retain their existing routing.

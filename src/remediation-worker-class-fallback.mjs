@@ -458,15 +458,18 @@ async function resolveModeRunnableWorkerClass({
   // A routed or pinned primary the mode refuses, or whose model cannot be
   // resolved, is treated like a capped one: the declared fallbacks are tried,
   // and the job holds (or defers on the model fault) if none can run.
-  const primaryUnresolved = refusal || refuseInMode(primaryClass) ? null : unresolvedModel(primaryClass);
-  const primaryCap = refusal || refuseInMode(primaryClass)
-    ? { ...capOf(primaryClass), capped: true, available: false, capSource: refusal || 'remediation-lane-unrunnable-in-mode' }
-    : primaryUnresolved
-      ? { ...capOf(primaryClass), capped: true, available: false, capSource: 'model-unresolvable' }
-      : primaryAccount?.hold
-        ? { ...capOf(primaryClass), capped: true, available: false, capSource: primaryAccount.reason }
-        : capOf(primaryClass);
-  const infrastructureFallback = lastInfrastructureRetry?.retryMetadata?.harnessSpecific
+  const primaryModeRefused = !refusal && refuseInMode(primaryClass);
+  const primaryUnresolved = refusal || primaryModeRefused ? null : unresolvedModel(primaryClass);
+  const primaryCap = refusal
+    ? { capped: true, available: false, capSource: refusal, resetAt: null }
+    : primaryModeRefused
+      ? { ...capOf(primaryClass), capped: true, available: false, capSource: 'remediation-lane-unrunnable-in-mode' }
+      : primaryUnresolved
+        ? { ...capOf(primaryClass), capped: true, available: false, capSource: 'model-unresolvable' }
+        : primaryAccount?.hold
+          ? { ...capOf(primaryClass), capped: true, available: false, capSource: primaryAccount.reason }
+          : capOf(primaryClass);
+  const infrastructureFallback = !refusal && lastInfrastructureRetry?.retryMetadata?.harnessSpecific
     && (lastInfrastructureRetry.retryMetadata.workerClass === primaryClass
       || (lastInfrastructureRetry.retryMetadata.reason === 'codex-tool-host-unavailable'
         && ['codex', 'remediator-codex-corp'].includes(primaryClass)));
@@ -582,6 +585,28 @@ async function resolveModeRunnableWorkerClass({
     };
   }
 
+  if (refusal) {
+    let retry = null;
+    for (const skip of skipped.slice(refusedSkips.length)) {
+      // Gemini's alternate reviewer can itself be temporarily quota-held.
+      if (skip.reason === 'provider-untracked' ||
+        (skip.reason.startsWith('reviews-next-round:') &&
+          !/;no-alternate-reviewer:[^=]+=(?:capped|unavailable):/.test(skip.reason))) continue;
+
+      const cap = skip.reason.startsWith('unrunnable-in-mode:') ? null : capOf(skip.workerClass);
+      const holdUntil = holdUntilFor(cap, nowMs);
+      if (!retry || holdUntil < retry.holdUntil) {
+        retry = { workerClass: skip.workerClass, holdUntil, model: cap?.model || null, resetAt: cap?.resetAt || null };
+      }
+    }
+    // The daemon revalidates the held class on the next claim. Point it at
+    // the eligible fallback, so the refused primary cannot stop or wake it.
+    return retry
+      ? { ...base, ...retry, hold: true, skipped,
+        reason: modeRefusals.length ? 'remediation-lane-unrunnable-in-mode' : 'no-available-fallback' }
+      : { ...base, hold: true, reason: refusal, capSource: refusal, skipped };
+  }
+
   // Infrastructure fallback is a preference. An uncapped primary may have
   // recovered; never create a quota hold solely because its harness failed.
   if (infrastructureFallback && !primaryCap.capped && !primaryCap.resetsWithinHoldWindow) {
@@ -690,14 +715,15 @@ export async function resolveClaimedRemediatorRouting({
     topPath,
     loaderImpl,
   });
-  const subjectRefusal = remediationSubjectRefusal(job, routing?.workerClass, { env, topPath, loaderImpl });
-  if (subjectRefusal) return { ...routing, hold: true, reason: subjectRefusal };
   for (const refusal of routing?.modeRefusals || []) {
     log.warn?.(
       `[follow-up-remediation] remediation lane ${refusal.workerClass} refused in ${refusal.mode} mode ` +
         `(${refusal.reason}); selected ${routing.hold ? `hold (${routing.reason})` : routing.workerClass}`
     );
   }
+  if (routing?.hold) return routing;
+  const subjectRefusal = remediationSubjectRefusal(job, routing?.workerClass, { env, topPath, loaderImpl });
+  if (subjectRefusal) return { ...routing, hold: true, reason: subjectRefusal };
   if (routing?.fellBack && !routing.authPath) {
     log.warn?.(
       `[follow-up-remediation] remediation-worker-class cap-fallback: ` +

@@ -1120,9 +1120,8 @@ A candidate is skipped when it is:
   next review of its head goes to the named reviewer; the watcher logs
   `reviewer-reassignment` when it claims that review (GEMINIREMEDIATE-01).
 
-One unresolvable candidate never aborts the selection. When every candidate is
-skipped, the job holds as before. An unresolvable routed primary with nothing
-to replace it keeps its typed registry deferral.
+One unresolvable candidate never aborts the selection. An unresolvable routed
+primary with nothing to replace it keeps its typed registry deferral.
 
 `gemini` runs on the Antigravity harness. Locally the daemon spawns the managed
 `agy` binary with the `remediator-gemini` registry model as `--model` and the
@@ -1167,9 +1166,14 @@ which recognizes normalized remediation routes and legacy Grok actor aliases
 without granting those aliases dispatch admission.
 Reconciliation applies that same pin exemption to outcome attribution and
 GitHub-auth recovery, retaining the recorded non-Grok worker class. A
-subject-refused primary walks its declared fallbacks like a capped one. Subject
-refusals that leave no runnable class, including after assignment handoffs, stop before spawn with
-`subject-refused`, never quota exhaustion. The stop reason names the
+subject-refused primary walks its declared fallbacks like a capped one. If a
+fallback can become runnable, the claim returns to pending without spending a
+round. The retry uses the earliest applicable fallback quota reset, capped at
+one hold window, or one window if the reset is unknown. Mode refusals retain
+their warnings. If all fallbacks are ruled out by subject policy, reviewer
+eligibility or lack of a tracked provider, the primary's subject refusal
+stops the claim before spawn. The same subject check applies after assignment
+handoffs. The stop reason names the
 adversarial-review operator: correct the lane flags or select a different
 family, then explicitly retrigger within the existing round cap. Automatic
 claims cannot re-arm this stop. Grok outcome delivery uses the existing

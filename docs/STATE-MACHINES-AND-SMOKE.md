@@ -108,21 +108,24 @@ budget handoff. Verified publication uses the existing head-attribution checks.
 
 A conclusive public-hygiene text hit can trigger one citation cleanup pass
 on finding prose, followed by a full scan. A remaining conclusive hit can
-trigger one quote replacement if the quote has a unique source location in
-the reviewed-head PR content. When the flagged line has several quotes, one
-bounded scan of the isolated quotes must locate a quote under the same rule.
+trigger a quote replacement if the quote has a unique source location in
+the reviewed-head PR content. One bounded scan of the isolated quotes must
+locate a quote under the same rule, including when the line has a single quote.
 The probe can match a positive numeric rule or a named identifier of up to 64
 ASCII characters, starting with a letter and containing only letters, digits,
 hyphens or underscores. Named identifiers stay in memory for the comparison.
 The publisher preserves the other quotes. If a conclusive hit remains, a
 bounded probe of standalone host-path spans on the reported prose line can
-identify one span under the same rule. The publisher describes only that span
-and preserves the surrounding text and other operands verbatim. Mixed code
-operands, ambiguous quoted path boundaries and public evidence without a
-unique source location remain subject to the hold. The reviewer supplies its
+identify one span under the same rule. For a quoted path, the publisher checks
+the source on the newly reported line. It uses a unique source reference for
+reviewed evidence and holds ambiguous sources. It can describe reviewer-written
+paths and preserves the surrounding text and other operands verbatim. Mixed code
+operands and ambiguous quoted path boundaries remain subject to the hold. The reviewer supplies its
 PR content when the context matches the reviewed head. Caller-post delivery
 reads PR context on demand, checks the head, and fetches the diff between the
-recorded base and reviewed commit. Both paths require a clean scan of the
+recorded base and reviewed commit. A confirmed head mismatch during that read
+ends delivery as `stale-review-head` before any review write preparation,
+capture or attestation. Both paths require a clean scan of the
 complete candidate before the GitHub write. Capture and attestation use that
 same body, bound to the original reviewer and reviewed commit.
 
@@ -162,7 +165,9 @@ review. Use that path only with a confirmed matching record and binding.
 Offline fixtures exercise citation cleanup, quote replacement and host-path
 prose recovery. The exact-head publication fixture checks that the posted
 body matches the clean full scan and retains the unflagged expected value
-verbatim. It also verifies that an inconclusive full rescan prevents any write
+verbatim. The fixtures include a single unflagged quote next to a flagged bare
+path and a full rescan that reports a second quote with an ambiguous source.
+They also verify that an inconclusive full rescan prevents any write
 or attestation. The caller-post fixtures verify byte-consistent capture and
 attestation on the reviewed head and refusal when the content read reports a
 moved head.
@@ -183,7 +188,8 @@ the existing smoke commands and operator recovery controls.
 For clean posted-review merges, the shared PR@head queue reports
 `ama-closer-dispatch-backgrounded` while the daemon route stays selected in the
 queue or the attempt runs within its execution deadline. A same-head route
-change removes a still-queued daemon attempt. The review stays `posted` during
+change removes a still-queued daemon attempt, including a stacked-base hold,
+a recorded Hammer hold or an exact-head review handoff. The review stays `posted` during
 execution. Discovery can resume after queued cancellation or settlement, even if
 the daemon receipt is still cached. It defers while a timed-out attempt unwinds.
 A pass that selects another route discards the prior daemon receipt. Eligible
@@ -192,7 +198,8 @@ FIFO arrival as the waiter refreshes.
 Non-queue callers retain their soft coexistence operation deadline.
 Offline fixtures cover these boundaries, a merge that outlives the caller budget,
 duplicate-pass suppression, live head movement, kind-specific receipts and timeouts,
-same-head queued handoffs to holds and CI repair, starts during route rechecks,
+same-head queued handoffs to operator, stacked-base and recorded Hammer holds
+and CI repair, starts during route rechecks,
 rejection accounting and confirmed merge settlement after deadline cancellation.
 After deployment, observe natural green PRs under load completing within one or
 two watcher passes without spurious `pending-required-checks` or recovery exhaustion.

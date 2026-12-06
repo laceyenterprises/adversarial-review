@@ -6741,7 +6741,9 @@ queue permits only one active execution per PR. Posted review rechecks the
 same-head route while a daemon attempt is queued. A pass that still selects the
 daemon reports `ama-closer-dispatch-backgrounded` and preserves the queue
 position. A pass that selects a different route removes the queued daemon and
-continues on that route. Started attempts retain ownership through settlement.
+continues on that route. This includes stacked-base and recorded Hammer holds
+and exact-head review handoffs that return before the shared route decision.
+Started attempts retain ownership through settlement.
 Discovery resumes after cancellation of a queued attempt or settlement of a
 started one.
 

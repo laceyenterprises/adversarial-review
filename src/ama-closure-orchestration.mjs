@@ -1024,6 +1024,14 @@ async function recoverMissingRemediationJob({ recoverImpl, rootDir, repoPath, pr
   return recovery || null;
 }
 
+function discardInactiveDaemonForRouteChange(queue, key) {
+  // Re-read after any policy awaits. A daemon that already started owns its
+  // slot until settlement, even when this pass observes a protective hold.
+  const entry = queue?.get?.(key, 'daemon-merge');
+  if (entry?.state === 'queued') queue.abort(key);
+  if (entry?.state === 'settled') queue.takeSettled(key, 'daemon-merge');
+}
+
 async function dispatchAmaClosureFor({
   hammerWakeSink = null,
   resolvedNextAction = null,
@@ -1192,12 +1200,18 @@ async function dispatchAmaClosureFor({
   };
   const daemonEntry = readDaemonEntry();
   if (daemonEntry?.state === 'running') return daemonWait('in-flight');
+  const releaseQueuedDaemonOnEarlyExit = () => {
+    if (daemonEntry?.state === 'queued') discardInactiveDaemonForRouteChange(daemonQueue, daemonKey);
+  };
   // A receipt is useful on this evaluation only. If another route owns this
   // pass, its live gate evidence must not influence a later same-head pass.
   let settledDaemon = daemonEntry?.state === 'settled'
     ? daemonQueue.takeSettled(daemonKey, 'daemon-merge') : null;
 
-  if (candidate?.stackedBaseHold) return withAmaDispatchMetadata(candidate.stackedBaseHold, { amaEnabled: true });
+  if (candidate?.stackedBaseHold) {
+    releaseQueuedDaemonOnEarlyExit();
+    return withAmaDispatchMetadata(candidate.stackedBaseHold, { amaEnabled: true });
+  }
 
   throwIfAborted(signal);
   if (candidate?.headSha && String(candidate.prState).toLowerCase() === 'open') {
@@ -1531,6 +1545,7 @@ async function dispatchAmaClosureFor({
             if (result?.triggered === true || (result?.reviewRow?.pr_state === 'open'
               && result.reviewRow.revision_ref === settledReviewHeadSha
               && ['pending', 'pending-upstream', 'ci-blocked', 'reviewing'].includes(result.reviewRow.review_status))) {
+              releaseQueuedDaemonOnEarlyExit();
               return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
                 reason: 'exact-head-review-queued', exactHeadReview: true, headSha: settledReviewHeadSha }, { amaEnabled: true });
             }
@@ -1961,11 +1976,14 @@ async function dispatchAmaClosureFor({
     const wait = await evaluateHammerStopHoldImpl({ rootDir, hqRoot: resolveHqRoot(env), repo: repoPath, prNumber,
       headSha: currentPrHeadSha, reviewedSha: reviewState.headSha, prMetadata,
       logger, deliverAlertImpl, now: new Date(now()).toISOString() });
-    if (wait.action === 'hold') return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-      recoveryWait: true,
-      reason: recordedStop?.baselineFailureBase ? WAITING_ON_MAIN
-        : wait.hammerStop?.status || 'hammer-stop-awaiting-companion',
-      hammerStop: wait.hammerStop }, { amaEnabled: true });
+    if (wait.action === 'hold') {
+      releaseQueuedDaemonOnEarlyExit();
+      return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+        recoveryWait: true,
+        reason: recordedStop?.baselineFailureBase ? WAITING_ON_MAIN
+          : wait.hammerStop?.status || 'hammer-stop-awaiting-companion',
+        hammerStop: wait.hammerStop }, { amaEnabled: true });
+    }
     if (wait.action === 'release') {
       if (recordedStop?.baselineFailureBase) mainWaitRelease = wait;
       recordedStop = null;
@@ -3421,6 +3439,10 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
     return { outcome: 'pr-terminal', terminalReason: liveMerged ? 'merged' : 'closed' };
   }
   if (candidate?.stackedBaseHold) {
+    if (backgroundDaemonMerge) {
+      const key = amaHammerBackgroundKey({ repo: repoPath, prNumber, headSha: candidate.headSha || currentRevisionRef });
+      discardInactiveDaemonForRouteChange(amaHammerBackgroundQueueImpl({ existingOnly: true }), key);
+    }
     return { outcome: candidate.stackedBaseHold.needsOperator ? 'await-operator' : 'ama-pending',
       amaClosureResult: candidate.stackedBaseHold };
   }

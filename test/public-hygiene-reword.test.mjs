@@ -227,8 +227,8 @@ test('a reworded body the scanner still flags is held, never published', async (
   assert.equal(published, undefined);
   assert.equal(held.code, 'PUBLIC_HYGIENE_HOLD');
   assert.equal(held.hold.recoveryReason, 'safe-rendering-unproven');
-  assert.equal(scans.length, 2);
-  assert.ok(!scans[1].includes(TOKEN));
+  assert.equal(scans.length, 3);
+  assert.ok(!scans[2].includes(TOKEN));
   assert.equal(holds[0].reviewBody, body);
 });
 
@@ -237,7 +237,7 @@ test('an inconclusive rescan of the reworded body holds as an unconfirmed scan',
   const base = stubScanner([TOKEN]);
   const execFileImpl = async (...args) => {
     calls += 1;
-    if (calls === 2) return { stdout: 'not json' };
+    if (calls === 3) return { stdout: 'not json' };
     return base(...args);
   };
   const logs = [];
@@ -284,7 +284,7 @@ for (const scenario of ['quote recovery', 'prose recovery', 'inconclusive prose 
         if (options.input) posted.push(JSON.parse(options.input));
         return { stdout: JSON.stringify({ id: 1, commit_id: 'abcdef1234567890' }) };
       },
-      prepareReviewWrite: async () => assert.equal(scans.length, quoteRecovery ? 2 : 3),
+      prepareReviewWrite: async () => assert.equal(scans.length, 3),
       emitReviewedAttestationImpl: async (attestation) => attestations.push(attestation),
       log: { log() {}, error() {}, warn() {} },
     });
@@ -317,12 +317,14 @@ for (const scenario of ['clean', 'remaining hit', 'moved content head', 'title w
     const head = 'a'.repeat(40);
     const base = 'b'.repeat(40);
     const citation = ' (see ticket SYNTHETIC-1)';
-    const body = review(`The note returns \`${TOKEN}\`${citation}.${scenario === 'remaining hit' ? ` It also says ${SECOND}.` : ''}`);
+    const operand = scenario === 'moved content head' ? HOST : TOKEN;
+    const body = review(`The note returns \`${operand}\`${citation}.${scenario === 'remaining hit' ? ` It also says ${SECOND}.` : ''}`);
     const writes = [];
     const captures = [];
     const attestations = [];
     const scans = [];
     const contentReads = [];
+    let preparations = 0;
     const botTokenEnv = 'GH_CODEX_REVIEWER_TOKEN';
     const previous = process.env[botTokenEnv];
     process.env[botTokenEnv] = 'synthetic-token';
@@ -353,8 +355,8 @@ for (const scenario of ['clean', 'remaining hit', 'moved content head', 'title w
       postGitHubReviewWithCaptureImpl: options => __test__.postGitHubReviewWithCapture({
         ...options, currentHeadSha: head,
         hygieneOptions: { ...options.hygieneOptions, getConfigImpl: () => [repo],
-          execFileImpl: stubScanner(['SYNTHETIC-1', TOKEN, SECOND], scans), deliverAlertImpl: async () => {} },
-        prepareReviewWrite: async () => assert.equal(scans.length, 3),
+          execFileImpl: stubScanner(['SYNTHETIC-1', operand, SECOND], scans), deliverAlertImpl: async () => {} },
+        prepareReviewWrite: async () => { preparations += 1; },
         execFileImpl: async (_command, _args, options) => {
           writes.push(JSON.parse(options.input));
           return { stdout: JSON.stringify({ id: 7, commit_id: head }) };
@@ -371,26 +373,49 @@ for (const scenario of ['clean', 'remaining hit', 'moved content head', 'title w
       ]),
     ]);
     assert.equal(scans[1], scans[0].replace(citation, ''));
-    assert.equal(scans.length, scenario === 'moved content head' ? 2 : 3);
+    assert.equal(scans.length, scenario === 'moved content head' ? 2 : 4);
     if (scenario === 'clean' || scenario === 'title with unreadable diff') {
       assert.equal(result.ok, true);
+      assert.equal(preparations, 1);
       assert.equal(writes.length, 1);
       assert.equal(writes[0].commit_id, head);
-      assert.equal(writes[0].body, scans[2]);
-      assert.equal(result.reviewBody, scans[2]);
-      assert.equal(captures[0].reviewBody, scans[2]);
-      assert.equal(attestations[0].reviewBody, scans[2]);
+      assert.equal(writes[0].body, scans[3]);
+      assert.equal(result.reviewBody, scans[3]);
+      assert.equal(captures[0].reviewBody, scans[3]);
+      assert.equal(attestations[0].reviewBody, scans[3]);
       assert.equal(attestations[0].headSha, head);
-      if (scenario === 'title with unreadable diff') assert.match(scans[2], /PR title line 1, columns 1–20/);
+      if (scenario === 'title with unreadable diff') assert.match(scans[3], /PR title line 1, columns 1–20/);
     } else {
       assert.equal(result.ok, false);
-      assert.equal(result.failureClass, 'public-hygiene-hold');
+      assert.equal(result.failureClass, scenario === 'moved content head' ? 'stale-review-head' : 'public-hygiene-hold');
+      assert.equal(preparations, 0);
       assert.deepEqual([writes, captures, attestations], [[], [], []]);
     }
   });
 }
 
 const HOST = '/synthetic/host';
+
+test('a flagged bare path is reworded without replacing a single unflagged quote from the PR', async () => {
+  const body = review(`The router reads ${HOST}/config where callers expect \`/api/v1\`.`);
+  const content = { ...publicContent, body: 'The expected value is /api/v1.' };
+  const { published, held } = await run(body, [HOST], content);
+  assert.equal(held, undefined);
+  assert.equal(published, body.replace(`${HOST}/config`, 'an absolute host path'));
+});
+
+test('a rescan checks the source of a quoted path on a second finding line', async () => {
+  const body = review(`The note says \`${TOKEN}\`.`)
+    .replace('Synthetic reason.', `The trigger is \`${HOST}\`.`);
+  const content = { ...publicContent, body: `Reads ${HOST} and ${HOST}.` };
+  const { published, held, holds } = await run(body, [TOKEN, HOST], content);
+  assert.equal(published, undefined);
+  assert.equal(held?.hold.recoveryReason, 'safe-rendering-unproven');
+  assert.equal(holds[0].reviewBody, body);
+  const unique = await run(body, [TOKEN, HOST], { ...content, body: `Reads ${HOST}.` });
+  assert.equal(unique.held, undefined);
+  assert.match(unique.published, /The trigger is the text at PR description line 1, columns 7–21\./);
+});
 
 test('a reviewer-written absolute path on a Problem line is reworded, rescanned clean and published', async () => {
   const body = review(`The helper canonicalizes \`${HOST}/tmpdir/work\` and later compares /other/dir.`);

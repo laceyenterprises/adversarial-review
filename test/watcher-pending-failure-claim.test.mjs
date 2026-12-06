@@ -273,7 +273,7 @@ for (const reason of [REPAIR_REASON, exhaustedHeadVerdictReason(HEAD)]) {
 test(`final completion during preflight refuses ${reason.split(':')[0]}`, () => {
   const f = fixture({ failed_at: null, failure_message: null, revision_ref: HEAD,
     rereview_requested_at: FAILED_AT, rereview_reason: reason });
-  const rootDir = mkdtempSync(join(tmpdir(), 'lac2293-completion-'));
+  const rootDir = mkdtempSync(join(tmpdir(), 'final-completion-'));
   try {
     const reviewedHead = 'b'.repeat(40);
     const expected = f.read();

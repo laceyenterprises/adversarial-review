@@ -1,10 +1,6 @@
-import { deferredSourceNeedsOperator, deferredSourceRedriveEnabled, deferredSourceRedriveObservation,
-  readDeferredSourceHold, readDeferredSourceRedrive, reclaimExpiredDeferredSourceOwner, DEFERRED_SOURCE_HOLD } from './ama/deferred-source-custody.mjs';
-import { closerInconclusiveRetryPolicy } from './ama/closer-inconclusive-retry.mjs';
 import { applyRepositoryMergeOff, MERGE_DISABLED_FOR_REPOSITORY } from './merge-disabled-repositories.mjs';
 import { postFixReviewReason, readPrTenure, queueTenureReview } from './pr-tenure.mjs';
 import { openReviewStateDb, queuePrimaryReversalReview, requestReviewRereview } from './review-state.mjs';
-import { observeDeferredSourceDecision } from './ama/closer-successor.mjs';
 import { repairEpochObservation } from './repair-epochs.mjs';
 import { maybeDispatchCapRehead, capReheadCounters } from './ama/cap-rehead.mjs';
 import { escalateClosureBudget } from './ama/closure-budget-escalation.mjs';
@@ -92,7 +88,6 @@ import { isSafetyRecoveryHold, recoverAmaAutomation, repairableHammerStop } from
 import { amaRetainLoopCapFor } from './kernel/convergence-budget.mjs';
 import { amaAuthoritativeReviewerLoginsForModel } from './ama/reviewer-authority.mjs';
 import { resolveRequiredCheckContextsFromCfg } from './ama/required-check-contexts.mjs';
-import { declaredRequiredContexts } from './ama/local-validation-unknown.mjs';
 import { loadConfigCached } from './config-loader.mjs';
 import { abandonAmaCloserLease, reconcileAndAbandonAmaCloserLease } from './ama/abandoned-closer-lease.mjs';
 import { loadDomainConfig } from './domain-config.mjs';
@@ -2111,59 +2106,6 @@ async function dispatchAmaClosureFor({
   }, passSnapshot);
   shared = await reconcileRepairClosureDecision(shared, { rootDir, repo: repoPath, prNumber,
     now: now(), logger, signal, env, passSnapshot });
-  const custodyRoot = resolveHqRoot(env);
-  const custodyIdentity = { repo: repoPath, prNumber, headSha: currentPrHeadSha };
-  const custodyPolicy = closerInconclusiveRetryPolicy(cfg);
-  const mayObserveCustody = prMetadata.isOpen && !prMetadata.isDraft;
-  const custodyEnabled = mayObserveCustody && deferredSourceRedriveEnabled(cfg);
-  const { row, reason, deadline, evidenceRefs } = shared.decision;
-  const deferredSourceRefusal = reason === DEFERRED_SOURCE_HOLD
-    || evidenceRefs?.includes(`refusal:${DEFERRED_SOURCE_HOLD}`);
-  if (custodyEnabled && !['R01-terminal', 'R03-live-owner', 'R04-ownership'].includes(row)
-    && (row !== 'R02-hold' || deferredSourceRefusal)) {
-    await reclaimExpiredDeferredSourceOwner({ rootDir, hqRoot: custodyRoot, ...custodyIdentity,
-      now: now(), signal, env,
-      deadlineMs: deferredSourceRefusal ? Date.parse(deadline?.at) : undefined });
-  }
-  const custody = mayObserveCustody
-    ? readDeferredSourceRedrive(custodyRoot, custodyIdentity, { includePublished: custodyEnabled }) : null;
-  let custodyRedrive = custodyEnabled
-    ? deferredSourceRedriveObservation(custody, currentPrHeadSha, custodyPolicy) : null;
-  const custodyNoticeAllowed = !['R01-terminal', 'R03-live-owner', 'R04-ownership'].includes(shared.decision.row)
-    && (shared.decision.row !== 'R02-hold'
-      || [MERGE_DISABLED_FOR_REPOSITORY, 'merge-execution-disabled'].includes(shared.decision.reason));
-  const exactCustody = mayObserveCustody && custodyNoticeAllowed
-    && readDeferredSourceHold(custodyRoot, custodyIdentity, { includeContinued: true });
-  const requiredContexts = declaredRequiredContexts(cfg, repoPath);
-  if (exactCustody) {
-    const held = await observeDeferredSourceDecision({ rootDir, hqRoot: custodyRoot, ...custodyIdentity,
-      now: new Date(now()).toISOString(), retryPolicy: custodyPolicy, enabled: custodyEnabled,
-      requiredContexts, observeWaitImpl: observeWait, env, signal, logger });
-    if (held && !(custodyRedrive && held.status === 'custody-redrive-pending')) return withAmaDispatchMetadata({ ...held, dispatched: false, skipMergeAgent: true,
-      nextAction: shared.decision }, { amaEnabled: true });
-  }
-  const observedCustody = exactCustody && readDeferredSourceHold(custodyRoot, custodyIdentity, { includeContinued: true });
-  const custodyReleased = observedCustody?.resolution && observedCustody.attempt === exactCustody.attempt
-    && observedCustody.launchRequestId === exactCustody.launchRequestId;
-  if (custodyReleased) custodyRedrive = null;
-  const otherCustodyNeedsOperator = hold => new Set([hold.dispatchHead, handoffLease?.rekeyedFromHeadSha])
-    .values().some(headSha => headSha && headSha !== currentPrHeadSha
-      && deferredSourceNeedsOperator(readDeferredSourceHold(custodyRoot, { ...custodyIdentity, headSha },
-        { includeContinued: true }), { liveHead: currentPrHeadSha, requiredContexts, retryPolicy: custodyPolicy }));
-  if (custodyReleased && deferredSourceRefusal && !otherCustodyNeedsOperator(observedCustody)) {
-    const controls = shared.snapshot.observations.controls?.value;
-    if (controls?.safetyRefusal?.reason === DEFERRED_SOURCE_HOLD) {
-      shared = reviseClosureNextAction(shared, { controls: { ...controls, safetyRefusal: null } }, passSnapshot);
-    }
-  }
-  if (custodyRedrive) {
-    const controls = shared.snapshot.observations.controls?.value;
-    shared = reviseClosureNextAction(shared, {
-      progress: { ...shared.snapshot.observations.progress?.value, custodyRedrive },
-      ...(custody.hold.ownerExpiry?.reason === 'owner-expired' && controls?.safetyRefusal?.reason === DEFERRED_SOURCE_HOLD
-        ? { controls: { ...controls, safetyRefusal: null } } : {}),
-    }, passSnapshot);
-  }
   if (shared.decision.reason === 'repair-in-place-owned') {
     return bindClosureNextAction(withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
       inFlight: true, reason: shared.decision.reason, nextAction: shared.decision,
@@ -2395,7 +2337,7 @@ async function dispatchAmaClosureFor({
         immediate: true, waitClass: wake.reason,
         reason: 'Three renewed closer wake windows expired without a confirmed owner.' });
     }
-    const capRehead = custodyRedrive ? null : await runCoexistenceOperation('cap-rehead',
+    const capRehead = await runCoexistenceOperation('cap-rehead',
       ({ signal: operationSignal }) => maybeDispatchCapReheadImpl({
       rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha,
       branch: candidate?.branch, baseBranch: candidate?.baseBranch, title: candidate?.title, wake,

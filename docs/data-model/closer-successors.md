@@ -3,7 +3,7 @@
 Historical receipt format. The watcher retired creation, admission and deadline
 processing when final fix-all was removed. Existing files are retained for audit.
 
-Owner: `src/ama/closer-successor.mjs`.
+Historical owner: AMA closure orchestration.
 Store: `data/closer-successors/<sha256(repo#pr@head)>.json` with a sibling
 persistent flock inode. Records use schemaVersion 1 and retain repo, prNumber,
 headSha, source, requestedAt, the refusing reviewBody and refusingReasons.

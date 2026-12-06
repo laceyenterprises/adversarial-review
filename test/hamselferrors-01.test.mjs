@@ -312,7 +312,7 @@ test('review-service canonical selection runs touched and importer tests through
   }
 });
 
-test('legacy canonical validation defers Git discovery failures to the required GitHub gate without claiming a pass', t => {
+test('legacy canonical validation defers Git discovery failures on the committed head to GitHub CI', t => {
   const root = scratch(t);
   writeFileSync(join(root, '.nvmrc'), `${process.version}\n`);
   const env = { ...strictFixtureEnv(root, 'adversarial-review'),
@@ -325,6 +325,7 @@ test('legacy canonical validation defers Git discovery failures to the required 
     const result = spawnSync('git', args, { cwd: root, env, encoding: 'utf8', timeout: 10000 });
     assert.equal(result.status, 0, result.stderr);
   }
+  writeFileSync(join(root, '.git/info/exclude'), '/*\n');
   for (const reviewedSha of [undefined, 'missing-reviewed-sha']) {
     const result = spawnSync(process.execPath, [new URL('../bin/hammer-validate.mjs', import.meta.url).pathname,
       '--', process.execPath, '-e', 'throw new Error("legacy command must not execute")'],

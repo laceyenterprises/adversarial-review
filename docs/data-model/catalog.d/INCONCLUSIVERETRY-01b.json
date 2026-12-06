@@ -13,7 +13,7 @@
       ],
       "owner": "watcher AMA closer",
       "unregisteredStopBackoff": "Ended audited unregistered-stop-code deferrals record the existing receipt. The exponential interval starts at attempt one and surfaceAfterAttempts controls the once-per-head notice.",
-      "semantics": "Unsafe or unreadable exact-target custody holds successors. Clean matching-target source with confirmed cleanup resumes paced retry. Explicit launches[].custodyRequired retains unsafe fallback; legacy retry entries alone and corrupt retry files do not hold unrelated heads. Teardown retries source bundling and continuation uses bounded lock contention recovery."
+      "semantics": "Ended infrastructure stops are paced and deduplicated by launch. Validation failures use ordinary charged remediation and the live-head audit."
     }
   ]
 }

@@ -1740,8 +1740,7 @@ defers the successor's shorter deadline. That sweep shares the 25-hour page
 if the hold remains active. Fresh branch advancement
 records a reusable release to ordinary lease-aware admission. Each head can
 receive up to two matching target-branch wait refunds. Further advancement,
-including unrelated base changes, incurs ordinary attempt charges. A custody redrive that
-parks this way retains its source bundle.
+including unrelated base changes, incurs ordinary attempt charges.
 PR-specific validation and conflict failures can release to another closer
 after the durable five-minute backoff. Exhaustion retains cap escalation when no
 repair owner has custody. A cap-successor repair that ends at its original head
@@ -2338,99 +2337,21 @@ letting an admitted read finish before deadline refusal. Unreadable grace waits
 for that bounded gate; terminal evidence and other stop reasons remain immediate.
 HAMVALTIMEOUTFLAKE-01 requires an unreadable latest completed read for
 `launch-unreadable`; a scheduling stall alone cannot trigger that transition.
-A validator timeout records `validation-stopped` in the controller and
-`canonical-validation-deferred` for the exact head in the closer. The deferral
-preserves UNKNOWN, the check evidence and the local source in HQ custody. The
-cleanup owner retains the exact unpublished commit and records drain separately.
-Ordinary same-head stops do not start a fresh battery. UNKNOWN from a
-deferrable timeout, load stop or unavailable Node runtime can continue to exact-head CI with no observed
-local failure, a clean committed exact head and confirmed cleanup, even with
-partial per-check coverage (HAMCIAUTH-01). Under the controller, confirmed
-cleanup is the controller's drain; the close command re-judges the recorded
-UNKNOWN from the final check receipt. A local failure or typed process-inspection
-refusal recorded during drain blocks continuation. The watcher can upgrade
-pre-upgrade controller custody under lock from the original launch-bound
-drain, lease disposition and exact-head checks. Missing or unverifiable
-original evidence keeps the hold active for the next pass. The launcher can
-start one fresh round after an interruption or explicit local-validation deferral, using the
-current conflict binding. A queue-v2 handoff persists the authenticated audit's
-UNKNOWN result. Current declared contexts must all report green on the exact
-merge candidate, including in a queue lane configured to allow no-CI proof.
+A validator timeout records `validation-stopped` in the controller. After
+teardown the same launch can start one fresh controller round and reuse the
+exact candidate's run-local evidence. An inconclusive battery with no local
+failure permits publication of the clean, committed candidate under the
+captured PR-head lease. The closer waits for required CI on the published SHA
+and hands a new head to independent review. Merge requires all declared
+contexts green, including on queue-v2 lanes that otherwise accept no-CI proof.
 
-A completed local conflict repair validates before source-fenced publication
-outside the merge lease. A confirmed local failure blocks its push. For a
-completed mirror battery, the closer replays failed checks once on the PR's
-merge base within the remaining validation budget. Matching command exit
-sequences and complete failure diagnostics without setup faults qualify a check
-as `baseline-red`. Diagnostic comparison normalizes checkout and scratch roots
-and recognized TAP and pytest durations. If every failure qualifies and the
-other checks settled,
-legacy publication can continue without starting custody. Required CI still
-decides on the exact head. Existing custody redrive can use the same receipt to
-certify a restored candidate for source-fenced publication and exact-head review
-handoff. A passing, timed-out or unavailable base run or a queue-v2 lane leaves
-its candidate failure blocking. The candidate failure receipt is finalized
-before replay. The controller confirms cleanup before a replay timeout returns
-the candidate failure as `targeted-validation-failed`. Confirmed drain and
-readable launch-bound evidence allow one fresh round to publish an eligible
-UNKNOWN with the captured source as the Git lease. Verify-head reuses a passing
-pre-publish battery or qualified CI deferral only on the same published SHA.
-Without declared CI, publication leaves a
-watcher continuation. A launch-bound push receipt transfers retry backoff to
-the published head. The watcher refunds the old launch and holds unrecovered
-source on its corresponding live head. Notice refresh follows changes in
-source and cleanup facts. Unreadable custody or an explicitly recorded unsafe custody fallback holds.
-A clean matching-target hold with confirmed cleanup ordinarily returns
-to existing paced retry, including a finalized non-CI UNKNOWN with no local
-failure. A retained Telegram process-inspection no-verdict
-holds the exact target for operator recovery even if the source marker was
-previously continued. The process-inspection refusal is ineligible for CI
-continuation. Legacy retry rows alone and corrupt retry files cannot
-hold unrelated heads. An ended inconclusive launch with an unreadable retry
-record pauses its own retry and surfaces a deduplicated operator notice.
-For a clean unpublished custody bundle with confirmed cleanup, the watcher
-selects `custody-redrive` on the original PR head after holds and live
-ownership settle. A controller that recorded `acquisition-not-owned` can
-enter this path after the recovery deadline plus ten minutes, an exact drained
-controller receipt, stopped launch and retry proof, and absence of a PR merge
-lease. A deferred-source refusal can be reconciled while it holds the PR.
-Operator holds, disabled execution and unresolved ownership still fence
-reclamation. The recovery deadline is at least five minutes after confirmed
-cleanup, including when the action deadline is unavailable. The hold records
-`ownerExpiry` with `reason`, `at`, `deadline`,
-`launchRequestId`, `controller`, and `cleanupFinishedAt`. The original cleanup
-receipt and bundle remain available. Admission reserves an attempt and retry
-clock. Confirmed non-launch refunds the charge, including an interruption while the intent is still
-`prepared`. A different dispatch key with confirmed no-launch or terminal
-launch and retry evidence settles the old slot without charge and preserves
-its retry clock. Live or unknown ownership keeps the old reservation.
-Evidenced infrastructure exits refund the charge. Repeat validation deferrals,
-deterministic refusals and confirmed publication rejections keep the charge.
-Every reservation counts toward backoff and the total attempt cap. Disabled recovery, a deterministic replay
-refusal, or an exhausted budget surfaces the deduplicated
-`canonical-validation-operator-decision` on the original target head. The
-watcher persists an HQ decision tied to the launch and exact attempt. When the
-cap creates the decision, the custody source and decision records carry the
-applied cap, surfacing timestamp and available reservation binding. Preserved
-source evidence must match the current reservation. Existing decisions remain
-write-once, and do not cause later source evidence backfills. A keep answer preserves custody. A
-discard answer releases custody after owner
-and PR lease checks. A clean published head with a finalized deferrable UNKNOWN
-and declared contexts can continue directly to CI after owner expiry or terminal
-launch and a clear PR merge lease. A five-minute quiet wait starts at the
-latest of hold creation, confirmed cleanup and any saved discard answer.
-After the deadline, the watcher raises an exact-attempt decision for CI-eligible
-custody or surfaces the existing discard answer, then sends a deduplicated
-operator notice. Release still requires owner and lease clearance. Legacy
-cleanup evidence can be finalized under the hold lock during the quiet wait.
-Unreadable custody, explicit retry fallback and invalid answers retain custody
-and surface operator ownership. A current-head release preserves a custody
-refusal if its companion dispatch-head marker still requires an operator.
-An unrelated live head follows normal closure routing. Exact live publication of the
-retained source or validated candidate advances custody to `matches-target`.
-The publication-only closer requests independent review for the resulting
-head. See the
-[declared lifecycle and smoke contract](STATE-MACHINES-AND-SMOKE.md).
+A local failure stops publication. The closer records `validation-failed` on
+the live PR head with bounded test names and output. The next ordinary closer
+starts at the live head and receives that audit context, subject to the same
+round budget and retry pacing. A reproduced base failure retains the existing
+`waiting-on-main` behavior. At startup the watcher releases each legacy hold
+as `discard-remediation` and records its disposition once.
+
 The PR remediation budget counts closer launches that published a distinct
 head or recorded a substantive merge, refusal, or operator outcome. An
 unpublished infrastructure exit or superseded head spends zero. The watcher
@@ -2443,10 +2364,7 @@ The stale automatic handoff check includes completed re-reviews when
 reconstructing mixed histories. Live review-cycle admission still uses the
 independent remediation and re-review caps.
 
-Teardown matches the ending launch across target heads, retries retention in the
-resolved worker checkout with per-hold backoff, and accepts continued custody
-with exact-source publication. The watcher attempts the custody lock once per
-pass. For standalone validation, a closed child and an absent process group
+For standalone validation, a closed child and an absent process group
 or a bounded census showing no live members establishes drain, including
 after EPERM. A live member, unreadable census or unclosed child leaves group
 cleanup unconfirmed and exits 125.

@@ -8021,8 +8021,11 @@ published head before trying merge again. At most two final-gate replays are
 allowed per run. A changed patch or unavailable local equivalence proof requires
 independent review of the published head.
 Conflict markers or an exhausted replay budget record `needs-rebase-repair`
-for the current head. The closure sweep can reserve one continuation for that
-head. Closer and successor dispatch can repair a confirmed conflict.
+for the current head. A preceding same-launch, same-head gate-cap audit stays
+in the history when the repair handoff is appended. The audit command returns
+an error if it lacks a valid head or a preserved refusal prevents the handoff.
+The closure sweep can reserve one continuation for that head. Closer and
+successor dispatch can repair a confirmed conflict.
 Draft and closed PRs are refused. UNKNOWN, null, omitted or empty mergeability
 waits for a fresh snapshot before queue preparation or closer dispatch.
 Existing closer ownership and certified deferral queues are still reconciled,

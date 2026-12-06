@@ -50,6 +50,11 @@ precedence over missing project scope. Repair reconciliation fixtures cover a
 failure-specific page on retirement, continued review admission after delivery
 failure, and daemon retry of an alert queued without routing.
 
+The offline closer controller fixture verifies that stopped conflict repair
+adds a same-head closure-sweep continuation after verify-head records a gate
+cap. The terminal-audit fixture verifies that a malformed head fails the
+handoff and that retrying a written handoff appends no duplicate.
+
 ### Post-fix review and advisory findings
 
 The offline fixtures verify that a settled advisory-only code PR skips

@@ -330,6 +330,34 @@ test('CLOSERGATES-01: a conflict at verification is rebased and revalidated, nev
   assert.equal(JSON.parse(readFileSync(terminalReceipt(hqRoot), 'utf8')).reason, 'conflict-repair-exhausted');
 });
 
+test('a stopped conflict repair requires a valid head for its continuation', t => {
+  const hqRoot = scratch(t);
+  const env = hammerEnv(hqRoot, scratch(t), { HAM_TARGET_REMEDIATION_SHA: 'unknown' });
+  const audit = headSha => spawnSync(process.execPath,
+    [join(ROOT, 'bin', 'hammer-terminal-audit.mjs'), 'needs-rebase-repair', headSha],
+    { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 30_000 });
+  const malformed = audit('');
+  assert.equal(malformed.status, 70, malformed.stderr);
+  assert.equal(readAmaAuditEntry(hqRoot, REPO, PR, 'unknown'), null);
+  const valid = audit(HEAD);
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(readAmaAuditEntry(hqRoot, REPO, PR, HEAD).attempts.at(-1).continuation.headSha, HEAD);
+});
+
+test('repair handoff is idempotent and preserves a same-head world refusal', t => {
+  const hqRoot = scratch(t);
+  const env = hammerEnv(hqRoot, scratch(t));
+  const repair = headSha => recordHammerEarlyFailure('needs-rebase-repair', { env, headSha });
+  assert.ok(repair(HEAD));
+  assert.ok(repair(HEAD));
+  assert.equal(readAmaAuditEntry(hqRoot, REPO, PR, HEAD).attempts.length, 1);
+
+  recordHammerEarlyFailure('head-changed', { env, headSha: MOVED });
+  assert.equal(repair(MOVED), null);
+  const audit = readAmaAuditEntry(hqRoot, REPO, PR, MOVED);
+  assert.deepEqual(audit.attempts.map(({ reason }) => reason), ['head-changed']);
+});
+
 test('CLOSERGATES-01: final conflict reports alone count distinct heads and exhaust the repair budget', t => {
   const hqRoot = scratch(t);
   const runDir = scratch(t);

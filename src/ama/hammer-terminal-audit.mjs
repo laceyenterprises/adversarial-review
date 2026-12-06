@@ -94,6 +94,7 @@ export function recordHammerEarlyFailure(reason, {
     prNumber: Number(env.HAM_PR_NUMBER),
     headSha: headFor,
   };
+  const rebaseRedrive = reason === 'needs-rebase-repair' ? hammerRedriveContinuation(identity) : null;
   const recordPhaseAndFinal = () => {
     try { recordHammerPhase(reason, { env }); } catch { /* Diagnostic capture cannot block the original failure. */ }
     if (final === true && !HAMMER_RETRYABLE_READ_OUTCOMES.has(reason)) reportHammerProgress('terminal-stop', { env, reason, final });
@@ -114,7 +115,8 @@ export function recordHammerEarlyFailure(reason, {
       throw new CloserCorrectionRequired(reason);
     }
   };
-  if (!identity.hqRoot || !identity.repo || !identity.prNumber || !identity.headSha) {
+  if (!identity.hqRoot || !identity.repo || !identity.prNumber || !identity.headSha
+    || (reason === 'needs-rebase-repair' && !rebaseRedrive)) {
     requireCorrection();
     recordPhaseAndFinal();
     return null;
@@ -146,8 +148,18 @@ export function recordHammerEarlyFailure(reason, {
   // wrapper exits still preserve the phase's original failure receipt.
   const authoritativeFence = origin === 'world';
   const companionEvidenceAdded = companion && prior?.reason === reason && !prior.companionWait;
-  if (prior && !companionEvidenceAdded && !(authoritativeFence && prior.outcome === 'deferred'
+  const latest = existing?.attempts?.at(-1);
+  // Verify-head records the gate cap before handing a confirmed conflict to
+  // local repair. If repair stops, supersede only that same-launch receipt.
+  const repairAfterGateCap = rebaseRedrive && prior && prior === latest
+    && prior.attemptPhase === 'hammer-gate-attempt-cap' && prior.outcome === 'failed-without-merge';
+  if (prior && !companionEvidenceAdded && !repairAfterGateCap && !(authoritativeFence && prior.outcome === 'deferred'
     && HAMMER_RETRYABLE_READ_OUTCOMES.has(prior.reason))) {
+    if (rebaseRedrive) {
+      return prior === latest && prior.reason === reason && prior.outcome === 'deferred'
+        && prior.continuation?.kind === rebaseRedrive.kind && prior.continuation.owner === 'closure-sweep'
+        && prior.continuation.headSha === rebaseRedrive.headSha ? existing : null;
+    }
     if (final === true && prior.outcome === 'failed-without-merge') {
       // Audit dedupe preserves the earlier observation; the run's final
       // progress receipt must describe the actual exit.
@@ -160,12 +172,12 @@ export function recordHammerEarlyFailure(reason, {
   // The watcher reconciles the remaining custody facts after the launch ends.
   const hold = reason === 'canonical-validation-deferred' && findDeferredSourceHold(env, identity,
     hold => hold.unreadable || hold.clean === false || deferredProcessInspectionUnavailable(hold));
-  const rebaseRepairOwed = reason === 'needs-rebase-repair';
-  const continuation = rebaseRepairOwed ? { ...hammerRedriveContinuation(identity), owner: 'closure-sweep' }
+  const continuation = rebaseRedrive ? { ...rebaseRedrive, owner: 'closure-sweep' }
     : hold ? deferredSourceParkContinuation : null;
-  return appendAmaAuditAttempt({
+  const written = appendAmaAuditAttempt({
     ...identity,
-    attempt: hammerPhaseAttempt({ outcome: rebaseRepairOwed ? 'deferred' : 'failed-without-merge', reason, stopOrigin: origin, launchRequestId,
+    ...(repairAfterGateCap ? { expectedLastAttemptNumber: prior.attemptNumber } : {}),
+    attempt: hammerPhaseAttempt({ outcome: rebaseRedrive ? 'deferred' : 'failed-without-merge', reason, stopOrigin: origin, launchRequestId,
       ...(originalReason !== reason ? { reasonDetail: originalReason } : {}),
       ...(unregistered ? { originalReason } : {}),
       ...(companion ? { companionWait: companion } : {}),
@@ -175,6 +187,7 @@ export function recordHammerEarlyFailure(reason, {
     { headSha: identity.headSha }),
     metadata: { closureAuthority: 'ham-terminal-remediation', stopOrigin: origin },
   });
+  return written.skipped ? null : written;
 }
 
 export function reportHammerEarlyFailure(reason, options) {

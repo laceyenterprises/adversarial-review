@@ -8,7 +8,7 @@ import { hammerBootstrapInputs } from './helpers/hammer-bootstrap-inputs.mjs';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runHelperStep } from '../bin/hammer-helper-step.mjs';
@@ -1186,9 +1186,28 @@ ham_pr() {
 `);
     const config = join(f.dir, 'config.yaml');
     writeFileSync(config, 'version: 1\nroles:\n  adversarial:\n    merge_authority:\n      required_check_contexts: [unit]\n');
-    if (mode === 'budget-exhausted') writeFileSync(join(f.run, 'final-gate-rebases'), '2\n');
+    if (mode === 'budget-exhausted') {
+      writeFileSync(join(f.run, 'final-gate-rebases'), '2\n');
+      // Verify-head can record a gate cap and then route the conflicting head
+      // to local repair. Use the same audit CLI and launch environment.
+      const verify = join(f.run, 'hammer-verify-head.sh');
+      const auditCli = realpathSync(join(root, 'bin', 'ama-audit.mjs'));
+      const gateCapAudit = amaAuditFilePath(f.dir, f.auditIdentity.repo, f.auditIdentity.prNumber, source);
+      writeFileSync(verify, `POST_REMEDIATION_SHA=${shellQuote(source)}
+"$HAM_NODE_BIN" ${shellQuote(auditCli)} append \\
+  --hq-root ${shellQuote(f.dir)} --repo ${shellQuote(f.auditIdentity.repo)} --pr ${f.auditIdentity.prNumber} \\
+  --head "$POST_REMEDIATION_SHA" --outcome failed-without-merge \\
+  --closure-authority ham-terminal-remediation \\
+  --attempt-json ${shellQuote(join(f.dir, 'gate-cap.json'))} || return 1
+test -f ${shellQuote(gateCapAudit)} || return 1
+HAM_PHASE_OUTCOME=rebase-conflict
+return 21
+`);
+      writeFileSync(join(f.dir, 'gate-cap.json'), JSON.stringify({
+        reason: 'max-gate-attempts', attemptPhase: 'hammer-gate-attempt-cap',
+      }));
+    }
     const result = await f.close({ ...gitEnv, FIXTURE_LIVE_HEAD: source, FIXTURE_REBASE_REMOTE: remote,
-      ...(mode === 'budget-exhausted' ? { FIXTURE_VERIFY_EXIT: '20' } : {}),
       ...(mode === 'timeout' ? { FIXTURE_TIMEOUT_ONCE: join(f.dir, 'timeout'), FIXTURE_TIMEOUT_EXIT: '124',
         AGENT_OS_CONFIG_PATH: config } : {}),
       FIXTURE_CUSTODY_HOLD: mode === 'custody-hold' ? '1' : '0',
@@ -1207,6 +1226,10 @@ ham_pr() {
       assert.deepEqual([audit.status, reason, launchRequestId], ['deferred', 'needs-rebase-repair', 'lrq_fixture']);
       assert.deepEqual(continuation, { kind: 'redrive', owner: 'closure-sweep', headSha: source,
         notBefore: new Date(continuation.notBefore).toISOString(), lease: 'fresh' });
+      if (mode === 'budget-exhausted') {
+        assert.equal(audit.attempts.at(-2)?.attemptPhase, 'hammer-gate-attempt-cap', result.stdout);
+        assert.equal(audit.attempts.at(-2).launchRequestId, launchRequestId);
+      }
       assert.equal(git('diff', '--name-only', '--diff-filter=U'), mode === 'semantic-conflict' ? 'src/example.mjs' : '');
     } else if (mode === 'custody-hold') {
       assert.equal(remoteHead, source);

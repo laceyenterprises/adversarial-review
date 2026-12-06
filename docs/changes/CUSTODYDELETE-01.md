@@ -15,3 +15,6 @@ Watcher startup releases old source holds with a `discard-remediation`
 disposition and logs one audit event per release. Subsequent closure routing
 uses the normal audit and dispatch records. The previous bundles remain archived
 where they were written.
+
+The watcher delegates the startup migration to its owner module. A confirmed
+socket-path harness fault retains its classified status in the validation receipt.

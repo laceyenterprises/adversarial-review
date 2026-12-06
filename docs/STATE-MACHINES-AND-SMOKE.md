@@ -292,6 +292,8 @@ PR-head lease and requires green GitHub checks on the actual published SHA.
 The controller reads the final check evidence after teardown before reusing
 an interrupted result. A late test failure blocks publication. A new head
 returns to independent review, and queue-v2 preserves the CI requirement.
+Unconfirmed validation cleanup can retain scratch and controller lock custody
+while a clean committed candidate with no observed local failure proceeds to CI.
 A `validation-failed` attempt records bounded test names and output on the
 live head. The next closer gets those diagnostics through ordinary paced
 retry and spends an ordinary remediation round.

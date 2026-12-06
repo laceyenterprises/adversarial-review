@@ -288,7 +288,8 @@ function finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathD
   }
   // Only an owned canonical deferral keeps the raw runner status. Scratch
   // setup and socket faults retain their classified 78/75 exit status.
-  return writeValidationReceipt({ ...observed, status: ownsDeferral ? (runnerExit ?? deferral.status) : status,
+  const receiptStatus = ownsDeferral ? (socketPathDiagnostic ? deferral.status : runnerExit ?? deferral.status) : status;
+  return writeValidationReceipt({ ...observed, status: receiptStatus,
     ...(validationUnknown ? { validation: 'unknown' } : {}),
     ...([NODE_PIN_UNAVAILABLE, NODE_PIN_UNDECLARED].includes(fallbackReason) ? { outcome: fallbackReason } : {}),
     ...(socketPathDiagnostic ? { outcome: SOCKET_PATH_HARNESS_FAULT, socketPathDiagnostic } : {}) });

@@ -1,6 +1,15 @@
 import { lstatSync, readFileSync, readdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../atomic-write.mjs';
+import { resolveHqRoot } from '../hq-root.mjs';
+
+export function releaseLegacyValidationHoldsAtStartup() {
+  try {
+    releaseLegacyValidationHolds(resolveHqRoot());
+  } catch (error) {
+    console.warn(`[watcher] legacy validation hold migration incomplete (${error.code || 'unknown'})`);
+  }
+}
 
 // Startup migration. The resolved hold is the durable discard receipt for HQ's
 // old decision reader. Leave legacy bundles and decision history untouched.

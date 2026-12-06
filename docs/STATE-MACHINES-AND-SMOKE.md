@@ -353,6 +353,16 @@ canonical head with declared required contexts. Its skipped battery claims no
 pass, retains inconclusive evidence, and controller runs require confirmed round
 drain before continuation. Merge still requires green exact-head contexts.
 Other runtime gaps retain retryable infrastructure `node-pin-unavailable`.
+HAMNODEABI-01: targeted Adversarial Review Node tests under a range pin load
+only the bindings their code chooses, inside the supervised battery. Complete
+ABI mismatch evidence for all failed cases permits trying another matching
+runtime within the same deadline. The controller confirms cleanup for each
+attempt over the same channel. A completed search with no match permits
+`node-pin-unavailable` to enter the same
+clean, committed exact-head UNKNOWN-to-CI transition with declared required
+contexts and confirmed cleanup. Deadline expiry during retry selection or
+setup follows `absolute-timeout`. Loader errors without an explicit ABI
+mismatch and other test failures preserve the blocking verdict.
 Dedicated validator exits 80/81 retain pin classification if receipt writing
 fails; the controller normalizes them to close status 78 and audits the reason.
 Battery exits with those numbers remain ordinary validation failures.

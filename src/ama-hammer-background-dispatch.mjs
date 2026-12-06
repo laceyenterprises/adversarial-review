@@ -402,7 +402,8 @@ export function hasBackgroundDaemonMerge(identity) {
   return state === 'queued' || state === 'running' || state === 'timed-out';
 }
 
-export function amaHammerBackgroundQueue({ maxConcurrent } = {}) {
+export function amaHammerBackgroundQueue({ maxConcurrent, existingOnly = false } = {}) {
+  if (existingOnly) return processQueue;
   if (!processQueue) warnCloserFloor(maxConcurrent ?? DEFAULT_AMA_HAMMER_BACKGROUND_MAX_CONCURRENT, AMA_HAMMER_BACKGROUND_PROCESS_CEILING);
   if (!processQueue) processQueue = createAmaHammerBackgroundQueue({
     maxConcurrent, ceiling: AMA_HAMMER_BACKGROUND_PROCESS_CEILING,

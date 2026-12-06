@@ -2398,6 +2398,42 @@ test('a queued daemon keeps its position while eligible and yields to a same-hea
   assert.equal(daemonAttempts, 0);
 });
 
+for (const route of ['stacked-base hold', 'recorded Hammer hold']) {
+  test(`a queued daemon yields to a same-head ${route}`, async t => {
+    let daemonAttempts = 0;
+    let recordedStop = null;
+    const { pass, queue, candidate } = postedReviewDaemonFixture(t, async () => {
+      daemonAttempts += 1;
+      return { disposition: 'failed-closed', reason: 'test' };
+    }, {
+      queueOptions: { maxConcurrent: 1 },
+      closureOverrides: {
+        readHammerStopForHeadImpl: () => recordedStop,
+        evaluateHammerStopHoldImpl: async () => ({ action: 'hold' }),
+      },
+    });
+    const blocker = Promise.withResolvers();
+    queue.submit({ key: 'earlier-pr', run: () => blocker.promise });
+    try {
+      const initial = await pass();
+      const { key, state } = initial.amaClosureResult.backgroundMerge;
+      assert.equal(state, 'queued');
+      if (route === 'stacked-base hold') {
+        candidate.stackedBaseHold = { reason: 'stacked-base-hold', skipMergeAgent: true, needsOperator: true };
+      } else {
+        recordedStop = { baselineFailureBase: 'base-sha' };
+      }
+      const result = await pass();
+      assert.equal(result.amaClosureResult.reason, route === 'stacked-base hold' ? 'stacked-base-hold' : 'waiting-on-main');
+      assert.equal(queue.get(key, 'daemon-merge'), null);
+    } finally {
+      blocker.resolve();
+      await queue.drain();
+    }
+    assert.equal(daemonAttempts, 0);
+  });
+}
+
 test('a queued daemon that starts during the route recheck retains execution ownership', async t => {
   const blocker = Promise.withResolvers();
   const started = Promise.withResolvers();

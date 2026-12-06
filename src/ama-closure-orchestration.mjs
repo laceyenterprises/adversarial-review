@@ -31,7 +31,7 @@ import {
   evaluateHammerRetryCap, readHammerRetryCapLedger, rearmOperatorApprovedCloser, resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
-import { isDurableIdentityAbsence } from './ama/daemon-decline.mjs';
+import { isDurableIdentityAbsence, isNonGateDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
 import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
 import { observeClosureWait } from './ama/closure-wait.mjs';
@@ -691,6 +691,9 @@ const MERGEABILITY_SAMPLE_DELAY_MS = Math.max(
 );
 export const DEFAULT_AMA_CLOSURE_OPERATION_TIMEOUT_MS = 5_000;
 const DAEMON_BACKGROUND_EXECUTION_TIMEOUT_MS = 120_000;
+// DAEMONLANEBUSY-01: the lane wait is a fraction of the execution deadline, so
+// the merge it waits for still has its budget. Both scale with host load.
+const DAEMON_LANE_WAIT_MS = 30_000;
 
 // DIRTYOWN-02: a bare `reason=not-eligible` does not say which eligibility
 // reasons parked the PR, so the background log lines carry the array too.
@@ -2700,9 +2703,10 @@ async function dispatchAmaClosureFor({
   const ownerlessDaemonMerge = orphanRecovery?.ownerProof === true
     && shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon';
   const hammerOnlyRecovery = orphanRecovery?.ownerProof && !ownerlessDaemonMerge;
-  const runDaemon = async (mergeSignal, onGateSnapshot, daemonPassSnapshot) => {
+  const runDaemon = async (mergeSignal, onGateSnapshot, daemonPassSnapshot, laneWaitMs) => {
     const result = await runDaemonCleanMergeAttemptImpl({
       rootDir,
+      ...(laneWaitMs ? { laneWaitMs } : {}),
       cfg,
       repoPath,
       prNumber,
@@ -2746,22 +2750,29 @@ async function dispatchAmaClosureFor({
   } else if (daemonQueue) {
     if (settledDaemon && !settledDaemon.ok) throw settledDaemon.error;
     const previousResult = settledDaemon?.result;
-    const retryLease = previousResult?.disposition === DAEMON_MERGE_DISPOSITION.DEFERRED
-      && previousResult.reason === 'lease-contended';
-    if (settledDaemon && !retryLease) {
+    // A non-gate settlement (lane contention, identity read) is retried on the
+    // same head by the full merge path, a bounded number of times.
+    const nonGateRetry = isNonGateDecline(previousResult);
+    const nonGateRetries = nonGateRetry ? (Number(previousResult.nonGateRetries) || 0) + 1 : 0;
+    if (settledDaemon && !nonGateRetry) {
       daemonCleanMerge = previousResult;
     } else {
+      // Size the wait from the same execution budget the queue will enforce.
+      const timeoutMs = loadAwareTimeoutMs(DAEMON_BACKGROUND_EXECUTION_TIMEOUT_MS);
+      const laneWaitMs = Math.floor(timeoutMs * DAEMON_LANE_WAIT_MS / DAEMON_BACKGROUND_EXECUTION_TIMEOUT_MS);
       const submission = daemonQueue.submit({
         key: daemonKey, kind: 'daemon-merge',
-        timeoutMs: loadAwareTimeoutMs(DAEMON_BACKGROUND_EXECUTION_TIMEOUT_MS),
+        lane: candidate?.baseBranch ? { repository: repoPath, base: candidate.baseBranch } : null,
+        timeoutMs,
         deadlineError: boundMs => new AmaCoexistenceOperationTimeoutError('daemon-clean-merge-attempt', boundMs),
         run: async (mergeSignal) => {
           let liveGate;
           const result = { ...await time('daemon-clean-merge-attempt',
-            () => runDaemon(mergeSignal, gate => { liveGate = gate; }, null)) };
+            () => runDaemon(mergeSignal, gate => { liveGate = gate; }, null, laneWaitMs)) };
           // Apply live gate evidence to the consuming pass's decision generation.
           delete result.nextActionShared;
-          return { ...result, liveGate: result.liveGate || liveGate };
+          return { ...result, liveGate: result.liveGate || liveGate,
+            ...(nonGateRetries ? { nonGateRetries } : {}) };
         },
         onSettled: ({ ok, result, error, elapsedMs }) => logger?.log?.(
           `[watcher] AMA daemon background merge settled for ${daemonKey}: ` +
@@ -2775,7 +2786,7 @@ async function dispatchAmaClosureFor({
       }
       // Retry contention on this pass so the FIFO reservation is refreshed
       // before its two-poll deadline. Keep the previous wait for diagnostics.
-      return daemonWait(submission.state, retryLease ? {
+      return daemonWait(submission.state, nonGateRetry ? {
         disposition: previousResult.disposition,
         reason: previousResult.reason,
         waitMessage: previousResult.waitMessage,
@@ -2785,6 +2796,11 @@ async function dispatchAmaClosureFor({
     daemonCleanMerge = await runCoexistenceOperation('daemon-clean-merge-attempt',
       ({ signal: operationSignal }) => runDaemon(operationSignal, observeDaemonGate, passSnapshot),
       { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
+    // The inline path keeps no retry count: an identity decline here owes no
+    // re-attempt and takes the ordinary park, handoff and escalation.
+    if (daemonCleanMerge?.reason === 'worker-identity-unresolved' && isNonGateDecline(daemonCleanMerge)) {
+      daemonCleanMerge = { ...daemonCleanMerge, nonGateRetries: NON_GATE_RETRY_LIMIT };
+    }
   }
   throwIfAborted(signal);
   // Adopt the adapter's generation before folding returned live facts. The
@@ -2797,6 +2813,13 @@ async function dispatchAmaClosureFor({
     shared = observeDaemonResult(shared, daemonCleanMerge, passSnapshot);
   }
   if (closureOwnerSink) closureOwnerSink.shared = shared;
+  // Only lane contention is held here: the inline path keeps no retry count, so
+  // an identity decline there takes the ordinary handoff, park and escalation.
+  if (daemonSelected && !hammerOnlyRecovery && isNonGateDecline(daemonCleanMerge)
+    && daemonCleanMerge.reason === 'owner-operation-in-flight') {
+    return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
+      reason: 'daemon-lane-busy', daemonCleanMerge, retryAfterMs: 30_000 }, { amaEnabled: true });
+  }
   if (daemonCleanMerge?.queued === true) return withAmaDispatchMetadata(daemonCleanMerge, { amaEnabled: true });
   if (['stacked-base-merged', 'stacked-base-read-failed'].includes(daemonCleanMerge?.reason)) {
     return withAmaDispatchMetadata({ ...daemonCleanMerge, dispatched: false, skipMergeAgent: true }, { amaEnabled: true });

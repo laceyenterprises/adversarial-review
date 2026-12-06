@@ -1999,6 +1999,42 @@ and any named mismatches read-only. Synthetic fixtures prove source behavior;
 live recovery remains pending. No restart, forced dispatch or live repair is
 part of this change.
 
+## Lane-busy daemon merges retry (DAEMONLANEBUSY-01)
+
+A stored daemon decline that names no gate fact is re-attempted by the normal
+daemon merge path instead of waiting for a pr, checks or reviews change. Lane
+state and identity evidence are not gate facts, so nothing else would retry
+them. The non-gate declines are lane or owner contention (`owner-operation-in-flight`,
+`lease-contended`) and unreadable or not-yet-present build identity
+(`worker-identity-unresolved` whose details are only `worker-observation-inconclusive`
+or `identity-read-transient`). Every re-attempt re-proves head, checks, review,
+attestation, identity, mergeability and lease, so a merge never happens without
+proven identity.
+
+- **Lane wait.** At most one background daemon attempt per repository and
+  base branch occupies a dispatch slot. The release-woken lane wait
+  (HAMLANEWAIT-01) uses one quarter of the execution budget assigned at
+  submission, nominally 30 of 120 seconds. Execution cancellation closes the
+  lock watcher. When the wait expires with the lane still busy
+  (`outcome=lane-busy`) the decline is stored with `laneWaitExpired` and takes
+  the `snapshot-refresh` path.
+- **Base currency.** The daemon checks the live base against the locked base
+  after acquiring the lane and immediately before invoking the merge command.
+  A retarget or unavailable base defers the attempt for a fresh route. The
+  daemon skips lease acquisition when it detects that condition after the wait.
+- **Bounded re-attempts.** A non-gate decline settled by the background queue is
+  re-submitted on the next pass for the same PR and head. Each re-attempt is
+  counted in `daemonExecution.nonGateRetries`; after 3 re-attempts the decline
+  is an ordinary one again: the identity hammer handoff or named park, the
+  `snapshot-refresh` hold and its no-progress `needsOperator` escalation all
+  apply as before. Until then the stored decline neither holds R15 nor adds a
+  refresh no-progress cycle. The inline (non-queue) path owes no re-attempt, so
+  an identity decline there is ordinary at once.
+- **Unchanged.** A decline that fails a gate predicate (checks, review,
+  eligibility, `missing-produced-head-attestation`, permanent refusals, every
+  other reason) keeps its next action. The lock semantics, merge lease,
+  strictness and hammer paths are unchanged; there is no new setting.
+
 ## Same-head daemon decline recovery (CLOSERREFRESHLOOP-01)
 
 The shared R15 clean-merge row retries explicit transient daemon declines on

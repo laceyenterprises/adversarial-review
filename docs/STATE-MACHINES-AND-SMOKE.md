@@ -1284,6 +1284,18 @@ combined unknown/stop evidence. Rollback uses source revision `4d06237c`.
 First live hammer observations for each earlier caller remain pending separate
 operator/SRE rollout evidence. This source change performs no live operation.
 
+DAEMONLANEBUSY-01: a daemon decline that names no gate fact (lane or owner
+contention, or an unreadable or not-yet-present build identity) does not select
+snapshot-refresh or count as a refresh cycle. The same PR and head retry the full
+daemon merge path up to 3 times (`nonGateRetries`), re-proving identity each time.
+After that, or after a lane wait that expired (`laneWaitExpired`), the decline takes
+the ordinary snapshot-refresh, handoff and `needsOperator` escalation. A decline
+that fails a gate predicate follows its existing recovery path. The shared
+background queue runs at most one daemon attempt per repository and base.
+The lane wait uses one quarter of the budget assigned on submission, and
+cancellation closes the watcher. A live base change or unavailable base
+defers the daemon at the post-wait check or at the merge transport check.
+
 CLOSERREFRESHLOOP-01 retries explicit transient declines at the same head after
 changed live gate observations supersede transient execution evidence and
 current R15 predicates pass. Unchanged declines select snapshot-refresh. Missing

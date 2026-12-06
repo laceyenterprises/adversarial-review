@@ -821,7 +821,11 @@ required CI authority is unavailable, the watcher retries the published head
 under a fresh lease. A validation stop that requires supervisor cleanup leaves
 one fresh close round to publish after drain. Verify-head reuses a successful
 local validation or confirmed CI deferral for the same published head. A
-genuine local failure blocks publication. If the conflict repair's publication
+qualifying deferral can reuse controller evidence after a drained normal shell
+exit as well as a validation stop. A genuine local failure blocks publication.
+Standalone dirty validation leaves diagnostics without an exact-head failure
+verdict. Conflict repair with unavailable public attribution configuration
+stops at exit 75 with `public-identity-unavailable`. If the conflict repair's publication
 evidence is blocked, the close reports `source-publication-refused`.
 The no-verdict line applies only to `telegram-responder-guard`; quoted output
 from other checks retains its result. UNKNOWN takes precedence over import-fault

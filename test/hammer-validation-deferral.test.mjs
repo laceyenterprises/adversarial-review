@@ -140,20 +140,20 @@ for (const group of ['normal', 'zombie', 'live']) {
   });
 }
 
-for (const [reason, status, deferred, runnerStatus = status] of [
+for (const [reason, receiptStatus, deferred, runnerStatus = receiptStatus] of [
   ['inspection-and-import-fault', 75, true],
   ['canceled:SIGTERM', 125, false],
   ['canceled:SIGINT', 125, false],
   ['canceled:SIGHUP', 125, false],
   ['absolute-timeout', 125, true],
-  ['absolute-timeout-with-trailing-failure', 1, true, 125],
+  ['absolute-timeout-with-trailing-failure', 125, true],
   ['validation-drain-unconfirmed', 125, true],
   ['scratch-unwritable', 78, true],
   ['scratch-budget', 75, true],
   ['socket-path', 75, true, 42],
-  ['mixed-socket-and-product-failures', 1, true, 42],
+  ['mixed-socket-and-product-failures', 42, true],
 ]) {
-  test(`canonical validator preserves ${reason} with runner status ${status}`, t => {
+  test(`canonical validator preserves ${reason} with runner status ${runnerStatus}`, t => {
     const root = mkdtempSync(join(tmpdir(), 'ham-validation-deferral-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     mkdirSync(join(root, 'scripts/ci-mirror'), { recursive: true });
@@ -163,9 +163,10 @@ for (const [reason, status, deferred, runnerStatus = status] of [
     writeFileSync(join(root, 'scripts/ci-mirror/run-ci-mirror.py'), '');
     const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
     git('init', '-q');
-    git('add', '.nvmrc');
+    git('add', '.');
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
       'commit', '--no-verify', '--allow-empty', '-qm', 'Synthetic validation');
+    writeFileSync(join(root, '.git/info/exclude'), '/*\n');
     const head = git('rev-parse', 'HEAD');
     const receipt = join(root, 'validation.json');
     const loader = join(root, 'loader.mjs');
@@ -229,7 +230,8 @@ for (const [reason, status, deferred, runnerStatus = status] of [
     assert.ifError(result.error);
     const retained = result.stderr.match(/scratch retained for orphan cleanup: (.+)/)?.[1];
     if (retained) t.after(() => rmSync(retained, { recursive: true, force: true }));
-    assert.equal(result.status, status, result.stderr);
+    const localFailure = reason === 'absolute-timeout-with-trailing-failure' || reason.startsWith('mixed');
+    assert.equal(result.status, localFailure ? 1 : deferred ? 0 : runnerStatus, result.stderr);
     assert.doesNotMatch(result.stderr, /local-battery-skipped-github-required-gate-authoritative/);
     assert.equal(existsSync(join(root, `validation-deferred-${head}.json`)), deferred);
     if (reason === 'absolute-timeout-with-trailing-failure') {
@@ -238,8 +240,7 @@ for (const [reason, status, deferred, runnerStatus = status] of [
       assert.equal(deferral.ciAuthoritative, false);
     }
     const evidence = JSON.parse(readFileSync(receipt, 'utf8'));
-    assert.equal(evidence.status, reason === 'absolute-timeout-with-trailing-failure' ? 125 :
-      reason === 'mixed-socket-and-product-failures' ? 42 : status);
+    assert.equal(evidence.status, receiptStatus);
     if (reason === 'scratch-unwritable') {
       assert.match(result.stderr, /validation-environment-failed: .*ENOSPC/);
       assert.equal(evidence.outcome, undefined);

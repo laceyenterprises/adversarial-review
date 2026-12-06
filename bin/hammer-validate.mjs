@@ -64,6 +64,8 @@ let validationCleanup;
 let startedClean = false;
 let binding;
 const cleanCheckout = () => gitOutput('status', '--porcelain', '--untracked-files=normal') === '';
+const cleanAtHead = () => Boolean(head && startedClean && (!expectedHead || expectedHead === head)
+  && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head);
 let launchRequestId;
 try { launchRequestId = controllerLaunchId(process.env); } catch { /* Standalone invocation. */ }
 
@@ -94,9 +96,7 @@ function controllerDrain(recorded) {
       return 'draining';
     }
     if (controller.state === 'quiescent' && controller.drained === true
-      && (controller.reason === 'validation-stopped'
-        || (controller.reason === 'shell-exited'
-          && ['validation-killed', 'validation-budget-exceeded', NODE_PIN_UNAVAILABLE].includes(recorded.reason)))
+      && ['validation-stopped', 'shell-exited'].includes(controller.reason)
       && (controller.leaseCleanup?.released === true
         || ['already-released', 'no-acquisition-receipt'].includes(controller.leaseCleanup?.reason))) return 'finished';
     if (controller.state === 'cleanup-unconfirmed' && ['validation-stopped', 'shell-exited'].includes(controller.reason)) {
@@ -171,9 +171,9 @@ function recordFailure(evidence, failure) {
   });
 }
 
-// A failed mirror check row or a TAP `not ok` line is a genuine local failure.
-function localFailureObserved() {
-  return localTestFailure || readValidationReceipt().checks?.some(validationCheckFailed) === true;
+// TAP output can be evidence when a runner fails or stops before giving a verdict.
+function localFailureObserved(runnerExit) {
+  return (runnerExit !== 0 && localTestFailure) || readValidationReceipt().checks.some(validationCheckFailed);
 }
 
 function writeDeferral(overwrite) {
@@ -199,9 +199,9 @@ function deferValidation(reason, status) {
   deferral = { reason, status, ciAuthoritative: false, requiredContexts: requiredContexts(),
     localFailureObserved: localFailure, failure: failureDetails() };
   // HAMCIAUTH-01: CI can only judge a committed remediation at this exact head.
-  deferral.cleanCheckout = startedClean && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head;
+  deferral.cleanCheckout = cleanAtHead();
   if (process.env.HAM_CONTROLLER_RECORD) deferral.controllerRecord = basename(process.env.HAM_CONTROLLER_RECORD);
-  ownsReceipt = writeDeferral(false);
+  ownsReceipt = deferral.cleanCheckout && writeDeferral(false);
   const existing = ownsReceipt ? null : readUnknownValidationReceipt(runDir, head);
   if (existing) return;
   ownsDeferral = true;
@@ -355,7 +355,7 @@ if (queueValidation) {
 } else if (!valid || args.shift() !== '--' || !args.length) {
   console.error(usage);
   process.exitCode = 64;
-} else if (canonical && validationDeferred()) {
+} else if (canonical && (expectedHead || process.env.HAM_CONTROLLER_RECORD || cleanCheckout()) && validationDeferred()) {
   // The exact head already has a handoff. Preserve its original evidence.
 } else if ((resumed = closureResumeReceipt())) {
   const receipt = resumed;
@@ -484,7 +484,7 @@ async function validate() {
         const lines = (pending[stream] + String(chunk)).split(/\r\n?|\n/);
         pending[stream] = lines.pop().slice(0, 8192);
         for (const line of lines) observeLine(line, stream);
-        if (ownsReceipt && localTestFailure) {
+        if (ownsReceipt && localTestFailure && cleanAtHead()) {
           deferral.localFailureObserved = true;
           deferral.failure = failureDetails();
           writeDeferral(true);
@@ -618,16 +618,17 @@ async function validate() {
       baselineComparison ? evidence : undefined);
     if (canonical && !canContinue && !canceled) {
       const observed = readValidationReceipt();
-      const failed = localFailureObserved() || (runner?.args[0] === mirrorScript && runnerExit === 42 && !validationUnknown)
+      const failed = localFailureObserved(runnerExit) || (runner?.args[0] === mirrorScript && runnerExit === 42 && !validationUnknown)
         || (!validationUnknown && !fallbackReason && runnerExit > 0 && (runnerExit < 124 || startedPnpm));
       if (failed) {
-        deferral = { ...deferral, localFailureObserved: true, ciAuthoritative: false, failure: failureDetails() };
-        if (deferredPath) writeDeferral(true);
-        recordFailure(observed, deferral.failure);
+        if (cleanAtHead()) {
+          deferral = { ...deferral, localFailureObserved: true, ciAuthoritative: false, failure: failureDetails() };
+          if (deferredPath) writeDeferral(true);
+          recordFailure(observed, deferral.failure);
+        }
         process.exitCode = 1;
       } else if (ownsDeferral) {
-        const atHead = startedClean && (!expectedHead || expectedHead === head) && cleanCheckout()
-          && gitOutput('rev-parse', '--verify', 'HEAD') === head;
+        const atHead = cleanAtHead();
         const cleanup = deferral.controllerRecord && (runnerExit === 75 || runnerExit === 137 || runnerExit === 143
           || validationCleanup?.cleanup !== 'finished') ? 'controller-owned' : validationCleanup?.cleanup || 'unconfirmed';
         const decision = unknownDefersToCi({ reason: deferral.reason, requiredContexts: requiredContexts(),
@@ -635,7 +636,7 @@ async function validate() {
         ciAuthoritative = receiptWritten && ownsReceipt && cleanup !== 'controller-owned' && decision.ciAuthoritative;
         deferral = { ...deferral, localFailureObserved: false, ciAuthoritative, cleanCheckout: atHead,
           coverageComplete: completeCoverage(observed), cleanup };
-        ciAuthoritative = writeDeferral(true) && ciAuthoritative;
+        if (ownsReceipt) ciAuthoritative = writeDeferral(true) && ciAuthoritative;
         process.exitCode = ciAuthoritative ? 0 : atHead ? 75 : deferral.status || 75;
         const phase = ciAuthoritative ? (deferral.reason === 'canonical-mirror-environment-unavailable'
           ? environmentCiOutcome : ciAuthoritativeOutcome) : deferredOutcome;

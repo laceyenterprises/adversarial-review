@@ -28,6 +28,9 @@ export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha 
   hqRoot = null, readLedgerImpl = readHammerRetryCapLedger,
   refundImpl = refundCloserSelfError, readRetriesImpl = readCloserInconclusiveRetries,
   readAuditImpl = readAmaAuditEntry, recordRetryImpl = recordCloserInconclusiveRetry } = {}) {
+  if (typeof now !== 'number' && typeof now !== 'string' && !(now instanceof Date)) {
+    return { recovered: false, reason: 'invalid-now' };
+  }
   const replayTime = new Date(now);
   const replayMs = replayTime.getTime();
   if (!Number.isFinite(replayMs)) return { recovered: false, reason: 'invalid-now' };

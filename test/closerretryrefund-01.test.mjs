@@ -105,7 +105,7 @@ test('a closer that pushed a remediation head before its merge step failed is re
     stop(hqRoot, launch, 'predicate-verdict-unavailable', { headSha: PUSHED });
   }
   const result = await escalateClosureBudget({ result: { nextAction: { ...R07, head: PUSHED } },
-    rootDir, hqRoot, ...identity, now: Date.parse(at(20)), observeWaitImpl: noPage });
+    rootDir, hqRoot, ...identity, now: new Date(at(20)), observeWaitImpl: noPage });
   assert.equal(result.inconclusiveExhaustion.refunded, 3);
 });
 
@@ -153,30 +153,41 @@ test('an ISO replay time records the audit stop and refunds the charge', t => {
   assert.equal(retry.attempt, 1);
 });
 
-test('an invalid replay time leaves the ledger and retries intact and pages for the spent budget', async t => {
-  const { rootDir, hqRoot } = scratch(t);
-  const launches = ['lrq_a', 'lrq_b', 'lrq_c'];
-  charge(rootDir, launches);
-  for (const launch of launches) stop(hqRoot, launch, 'needs-rebase-repair');
-  assert.equal(capOf(rootDir).capExhausted, true);
-  const ledger = readHammerRetryCapLedger(rootDir, identity);
-  const retries = readCloserInconclusiveRetries(rootDir, identity);
-  const options = { rootDir, hqRoot, ...identity, now: 'invalid-clock' };
-  const pages = [];
-  const observeWaitImpl = args => observeClosureWait({ ...args, pageImpl: async message => { pages.push(message); } });
+for (const [label, now] of [
+  ['an unparseable string', 'invalid-clock'],
+  ['null', null],
+  ['false', false],
+  ['true', true],
+  ['an array', [at(20)]],
+  ['an object', { valueOf: () => Date.parse(at(20)) }],
+]) {
+  test(`${label} as a replay clock leaves the ledger and retries intact and pages for the spent budget`, async t => {
+    const { rootDir, hqRoot } = scratch(t);
+    const launches = ['lrq_a', 'lrq_b', 'lrq_c'];
+    charge(rootDir, launches);
+    for (const launch of launches) stop(hqRoot, launch, 'needs-rebase-repair');
+    recordCloserInconclusiveRetry(rootDir, identity,
+      { headSha: HEAD, launchRequestId: 'lrq_prior', reason: 'needs-rebase-repair', now: at(19) });
+    assert.equal(capOf(rootDir).capExhausted, true);
+    const ledger = readHammerRetryCapLedger(rootDir, identity);
+    const retries = readCloserInconclusiveRetries(rootDir, identity);
+    const options = { rootDir, hqRoot, ...identity, now };
+    const pages = [];
+    const observeWaitImpl = args => observeClosureWait({ ...args, pageImpl: async message => { pages.push(message); } });
 
-  const result = await escalateClosureBudget({ ...options, result: { nextAction: R07 }, observeWaitImpl });
-  assert.equal(result.reason, 'closure-retry-exhausted');
-  assert.equal(result.needsOperator, true);
-  assert.equal(result.closureTerminal.owner, 'operator');
-  assert.deepEqual(result.inconclusiveExhaustion, { recovered: false, reason: 'invalid-now' });
-  assert.equal(pages.length, 1);
-  assert.match(pages[0], /invalid replay timestamp/);
-  assert.ok(Number.isFinite(result.boundedWait.startedAt));
-  assert.deepEqual(refundInconclusiveExhaustion(options), result.inconclusiveExhaustion);
-  assert.deepEqual(readHammerRetryCapLedger(rootDir, identity), ledger);
-  assert.deepEqual(readCloserInconclusiveRetries(rootDir, identity), retries);
-});
+    const result = await escalateClosureBudget({ ...options, result: { nextAction: R07 }, observeWaitImpl });
+    assert.equal(result.reason, 'closure-retry-exhausted');
+    assert.equal(result.needsOperator, true);
+    assert.equal(result.closureTerminal.owner, 'operator');
+    assert.deepEqual(result.inconclusiveExhaustion, { recovered: false, reason: 'invalid-now' });
+    assert.equal(pages.length, 1);
+    assert.match(pages[0], /invalid replay timestamp/);
+    assert.ok(Number.isFinite(result.boundedWait.startedAt));
+    assert.deepEqual(refundInconclusiveExhaustion(options), result.inconclusiveExhaustion);
+    assert.deepEqual(readHammerRetryCapLedger(rootDir, identity), ledger);
+    assert.deepEqual(readCloserInconclusiveRetries(rootDir, identity), retries);
+  });
+}
 
 test('genuine PR-attributed closer failures still exhaust the budget and publish a typed terminal state', async t => {
   const { rootDir, hqRoot } = scratch(t);

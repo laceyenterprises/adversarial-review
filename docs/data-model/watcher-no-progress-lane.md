@@ -131,7 +131,13 @@ Optional `stalledEvent` field:
   selected action and stall event. Operator-decision alert debounce survives:
   a deployment alone is not a changed blocker. Prior counters remain in
   `generationHistory`; `lastRunAt` remains the actual last walk. The same build
-  and config leave ledger bytes and backoff unchanged. Legacy records migrate
+  and config leave ledger bytes and backoff unchanged. A neutral lane (active,
+  zero counters, null fingerprints and `firstNoProgressAt`, no stall event,
+  operator reason or selected action, self-resolving, not hammer-routed) has
+  nothing to reset and is skipped, not rewritten and not removed: its stale
+  `watcherGeneration` is harmless and the next walk stamps the current one. Removal
+  would also drop the alert debounce and the `lastRunAt` anchor ownership recovery
+  reads. Legacy records with state migrate
   once. Identity hashing runs inside guarded startup, follows symlinked files
   and directories with cycle detection, and skips absent optional `bin`,
   `domains` and `prompts` roots. Unreadable source/manifests or symlink cycles

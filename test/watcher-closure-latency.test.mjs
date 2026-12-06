@@ -6,6 +6,7 @@ import { profilePostedReviews } from './helpers/posted-review-profile.mjs';
 import * as closureModules from '../src/ama-closure-orchestration.mjs';
 import * as gateModules from '../src/adversarial-gate-status.mjs';
 import * as controlModules from '../src/adapters/operator/github-pr-label-controls/index.mjs';
+import { AMA_HAMMER_BACKGROUND_REASON, createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -645,6 +646,26 @@ test('read-only snapshot reuse saves the PR read and still runs the normal stack
 });
 
 
+function profileBackgroundPostedReviews(options) {
+  const queue = createAmaHammerBackgroundQueue();
+  return profilePostedReviews({ fetchMergeAgentCandidate, fetchLatestLabelEvent,
+    ...closureModules, ...gateModules, ...controlModules,
+    resolveMergeAgentCoexistenceForWatcher: args => closureModules.resolveMergeAgentCoexistenceForWatcher({
+      ...args, amaHammerBackgroundQueueImpl: () => queue,
+    }),
+    async handlePostedReviewRow(args) {
+      try {
+        const result = await handlePostedReviewRow(args);
+        assert.equal(result.amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
+        return result;
+      } finally {
+        // Finish detached work before the profile closes its disposable store.
+        await queue.drain();
+      }
+    },
+  }, options);
+}
+
 test('synthetic posted-review pass pins GitHub and database read counts per step', async t => {
   const overrides = { GITHUB_TOKEN: 'synthetic-token', GHA_ADAPTER_BIN: '/fixture/adapter',
     AGENT_OS_GITHUB_ADAPTER_AUTO_DISCOVERY: 'false', AGENT_OS_CONFIG_PATH: '/fixture/config.yaml' };
@@ -653,8 +674,7 @@ test('synthetic posted-review pass pins GitHub and database read counts per step
     process.env[key] = value;
     t.after(() => { if (prior === undefined) delete process.env[key]; else process.env[key] = prior; });
   }
-  const profile = await profilePostedReviews({ handlePostedReviewRow, fetchMergeAgentCandidate,
-    fetchLatestLabelEvent, ...closureModules, ...gateModules, ...controlModules }, { prCount: 3, delayMs: 0 });
+  const profile = await profileBackgroundPostedReviews({ prCount: 3, delayMs: 0 });
   const { projectGateStatusSafe: gate, fetchMergeAgentCandidate: candidate,
     resolveMergeAgentCoexistence: closure } = profile.steps;
   assert.equal(gate.runs, 3);
@@ -668,26 +688,27 @@ test('synthetic posted-review pass pins GitHub and database read counts per step
   assert.equal(candidate.database.count, 0);
   assert.equal(closure.runs, 3);
   assert.equal(closure.github['rest:reviews-page'].count, 6, 'two live pages per PR still read');
-  // Schema initialization runs twice per PR. Each pass checks every SQL
-  // migration once and performs four independent schema probes.
+  // Schema initialization runs twice per PR. The closure-wait column probe
+  // runs once because the background wait returns before ordinary recovery.
   const migrationChecks = closure.database.migrationChecks;
   const probesPerMigration = migrationChecks['review-state.bootstrap'];
   assert.equal(probesPerMigration, 2 * closure.runs, 'two schema initializations per PR');
   const migrationFiles = readdirSync(new URL('../migrations/', import.meta.url))
     .filter(name => name.endsWith('.sql')).sort();
   assert.equal(migrationFiles.length, 36, 'migration startup budget after dropping the review-delta backlog migration');
-  const schemaProbes = ['waits_by_class.last_paged', 'explicit_review_intents.context_json',
-    'review-state.bootstrap', 'repository-identity.commit-check'];
-  assert.deepEqual(Object.keys(migrationChecks).sort(), [...migrationFiles, ...schemaProbes].sort());
+  const schemaProbes = ['explicit_review_intents.context_json', 'review-state.bootstrap', 'repository-identity.commit-check'];
+  const closureWaitProbe = 'waits_by_class.last_paged';
+  assert.deepEqual(Object.keys(migrationChecks).sort(), [...migrationFiles, ...schemaProbes, closureWaitProbe].sort());
   for (const name of migrationFiles) {
     assert.equal(migrationChecks[name], probesPerMigration, `${name} per-schema probe count`);
   }
   for (const name of schemaProbes.filter(name => name !== 'review-state.bootstrap')) {
     assert.equal(migrationChecks[name], probesPerMigration, `${name} per-schema probe count`);
   }
-  const startupReads = probesPerMigration * (migrationFiles.length + schemaProbes.length);
+  assert.equal(migrationChecks[closureWaitProbe], closure.runs);
+  const startupReads = probesPerMigration * (migrationFiles.length + schemaProbes.length) + closure.runs;
   // Exclude migration startup reads from the per-PR read budget.
-  assert.equal(closure.database.count - startupReads, 42, 'steady-state closure database reads');
+  assert.equal(closure.database.count - startupReads, 39, 'steady-state closure database reads');
   assert.equal(profile.steps['handler-overhead'].subprocesses.gh, undefined);
   assert.ok(profile.outcomes.every(result => result.handled && !result.terminal));
 });
@@ -700,8 +721,7 @@ test('synthetic coexistence timing isolates the slow dispatch sub-call', async t
     process.env[key] = value;
     t.after(() => { if (prior === undefined) delete process.env[key]; else process.env[key] = prior; });
   }
-  const profile = await profilePostedReviews({ handlePostedReviewRow, fetchMergeAgentCandidate,
-    fetchLatestLabelEvent, ...closureModules, ...gateModules, ...controlModules }, { prCount: 3, delayMs: 5, ledgerDelayMs: 60 });
+  const profile = await profileBackgroundPostedReviews({ prCount: 3, delayMs: 5, ledgerDelayMs: 60 });
   const daemon = profile.timings.filter(row => row.operation === 'daemon-clean-merge-attempt');
   const spans = profile.timings.filter(row => !['maybe-dispatch-closure', 'dispatch-closure'].includes(row.operation));
   assert.equal(daemon.length, 3);

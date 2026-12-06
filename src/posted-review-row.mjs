@@ -605,8 +605,7 @@ async function handlePostedReviewRowWithinReadCache({
       const reason = 'fetch-merge-agent-candidate-deadline-exceeded';
       logger?.error?.(
         `[watcher] merge-agent candidate fetch deadline exceeded for ${repoPath}#${prNumber}; ` +
-          `reason=${reason} deadline_ms=${candidateDeadlineMs}. ` +
-          'Skipping merge action for this PR on this tick so the posted-review phase can continue.',
+          `reason=${reason} deadline_ms=${candidateDeadlineMs}`,
       );
       return {
         handled: true,
@@ -777,6 +776,7 @@ async function handlePostedReviewRowWithinReadCache({
             domainId,
             logger,
             signal,
+            backgroundDaemonMerge: true,
             operationTimeoutMs: coexistenceOperationTimeoutMs,
             operationTracker: coexistenceOperationTracker,
           })); } finally {
@@ -874,6 +874,8 @@ async function handlePostedReviewRowWithinReadCache({
     }
     if (coexistenceDecision.outcome === 'ama-pending') {
       const { amaClosureResult } = coexistenceDecision;
+      if (amaClosureResult?.backgroundMerge) return { handled: true, outcome: 'ama-pending',
+        amaClosureResult, gateDecision: gateProjection?.decision || null };
       const operatorHoldReason = isSafetyRecoveryHold(amaClosureResult)
         || amaClosureResult?.reason === HAMMER_STOP_HOLD_REASON
         ? amaClosureResult?.operatorReason || amaClosureResult?.reason || 'ama-operator-hold' : null;
@@ -1289,7 +1291,7 @@ export function createNoProgressLaneGate({
     },
     async record(handler, { timedOut = false, error = null, value = null, laneAdmission = null } = {}) {
       // Without a head there is no series to key on; skip the row read too.
-      if (!handler.headSha) return null;
+      if (!handler.headSha || value?.amaClosureResult?.backgroundMerge) return null;
       const incomplete = Boolean(timedOut || error || !value);
       const previous = incomplete || isGitHubRateLimitError(error) || value?.rateLimited
         ? observeDecision(handler) : null;

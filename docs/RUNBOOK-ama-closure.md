@@ -4016,11 +4016,17 @@ regressions and broken contracts blocking.
 
 - **No findings.** The normal clean path (`no-remediation-required`).
 - **Findings.** The follow-up job is stopped `max-rounds-reached` with no
-  remediation worker and no re-review, and the existing ROUNDCAP / terminal
-  hammer handoff closes the PR. This includes a `Comment only` verdict with
+  remediation worker or re-review where the existing ROUNDCAP / terminal
+  hammer handoff is available. This includes a `Comment only` verdict with
   non-blocking findings: the single review replaces the comment-only
   final-round worker, so the hammer owns those findings too. Security-surface PRs never reach this lane,
   because they are refused below and queue for Argus as before.
+
+When repository policy disables merge authority, the job can claim an ordinary
+remediation round within the stored caps. A proven publication from that round
+suppresses automatic re-review on its exact head and leaves the PR with the
+operator. Independent tenure review, explicit handoffs and operator actions
+retain their existing paths.
 
 **What counts as super-small.** Either of these:
 
@@ -4055,11 +4061,12 @@ header refuses the whole PR as `changed-files-unknown` rather than classifying
 the files that did parse. The lane applies only to what would have been the PR's *first* review;
 a PR already in the round loop never enters it.
 
-**How it rides the existing budget.** There is no second counter. The job is
+**How it rides the existing budget.** There is no second counter. Where
+merge authority is available, the job is
 created with `remediationPlan.currentRound = maxRounds` (the tier budget),
 and the decision is recorded on the job as `singleReview`. The remediation
-ledger then counts that stop as `maxRounds` completed rounds, which gives two
-things:
+ledger counts a `single-review:` stop as `maxRounds` completed rounds. Ordinary
+round and advisory cap stops do not earn that credit. This gives two things:
 
 - the terminal Hammer's "the remediator had a turn" check passes;
 - a later author push that is still super-small is re-reviewed once at the
@@ -5296,7 +5303,7 @@ redispatched by ordinary or orphan recovery, or lose their scratch directory
 while parked. Parked observations are re-read rather than cached as final.
 Positive resumed execution occupies fleet capacity again, including through a
 matching rekeyed deferred lease. A resolved decision retains the same PR owner and fences
-both closer redispatch and inline daemon merge, including after the observed
+both closer redispatch and daemon merge, including after the observed
 status is persisted as running. Only confirmed terminal launch/retry evidence
 restores the existing retry/settlement policy. Unknown status or unreadable retry
 evidence preserves the last ownership observation. The recovery probe persists
@@ -6975,7 +6982,18 @@ checks before launching a worker. The first domain processed cannot set the
 shared queue's ceiling.
 
 The daemon clean path runs before hammer capacity, including automated recovery.
-No eligible inline merge waits behind `ama-closer-launch-in-progress`.
+Posted review submits daemon merges to the same bounded PR@head queue as background
+hammer dispatch. Hammer and daemon receipts are consumed independently, and the
+queue still permits only one active execution per PR. Queued and running daemon
+attempts report `ama-closer-dispatch-backgrounded` as an ordinary wait. Discovery
+resumes after settlement even when posted review has changed routes.
+
+The daemon execution deadline starts when work leaves the queue. It is nominally
+120 seconds and scales with host load independently of the posted-review deadline.
+It signals cancellation and exposes the timeout to closure recovery while the
+queue retains the execution slot until the attempt unwinds. Settlement logs
+`AMA daemon background merge settled` with the disposition and gate reason or the
+error. A settled rejection reaches the posted-review error and no-progress path.
 
 ### Remediation completion to closer launch
 
@@ -7010,7 +7028,7 @@ completion with no confirmed launch has no sample.
 `ama.closure_queue_depth` emits the eligible unmerged queue depth and p95 lag.
 Observations persist under the runtime root in `data/ama-closure-lag/`. Lifecycle
 sync settles hammer merges from live terminal state. The common daemon merge
-boundary records every inline success, including closer recovery, before
+boundary records every success, including closer recovery, before
 post-merge receipt verification. Terminal diagnostic entries survive stale
 eligibility and backlog observations; reopening requires a newer OPEN
 observation at a different known head. Before emitting or retrying an
@@ -7738,12 +7756,15 @@ under the existing mutation lock. See the
 
 Posted-review cleanup: the posted-review candidate handler owns reservation cleanup even when
 an operator skip or terminal candidate prevents closure dispatch. It drops the
-old head before evaluating closure and keeps the current reservation only for
-eligible daemon lease contention or while its concrete coexistence promise still
-runs after a soft caller deadline. That entire operation owns a reservation
+old head before evaluating closure and retains a current reservation for eligible
+daemon lease contention, queued or running daemon merges, or a concrete
+coexistence promise that outlives its caller deadline. That entire operation owns a reservation
 scope, including terminal and stacked-base exits before closure dispatch; its
-settlement removes the reservation on those exits or errors and retains it only
-for eligible daemon lease contention.
+settlement removes the reservation on those exits or errors. The background
+merge attempt owns reservation cleanup after execution.
+When a pass consumes a lease-contention receipt and still selects the daemon,
+it submits the next attempt immediately. This allows the existing acquire to
+refresh the waiter once per poll and retain its original FIFO arrival.
 A process-local guard keyed by review root, repository and PR excludes competing
 posted-review passes, including moved heads, until both the handler and its
 concrete coexistence operation settle. A competing poll returns
@@ -8095,14 +8116,14 @@ a human listed in `roles.adversarial.operator_logins`. An empty list authorizes 
 `operator-approved` nor terminal HAM remediation can waive this check. A failed
 or pending cost check still blocks after authorization until CI reruns green.
 Missing, stale or unreadable cost evidence also refuses merge in blocking mode.
-In blocking mode the daemon and closer collect live cost evidence for the shared
-merge predicate. The daemon reads it before the lease and again under it because
-labels and check runs change on a fixed head. The daemon skips those reads only
-when both its process environment and the supplied command environment select
-advisory mode. The shared predicate takes its mode from the process environment
-(DAEMONCICOST-01).
-The merge-agent procedure runs `bin/ci-cost-check.mjs` immediately before its
-exact-head merge command. That CLI emits JSON containing both the gate result
+The daemon's clean-merge path reads live cost evidence when either its process
+environment or the supplied command environment selects blocking mode
+(DAEMONCICOST-01). It reads before taking the lease and again under it because
+labels and check runs can change on a fixed head. The shared predicate takes
+its mode from the process environment. The closer's same-head Hammer merge
+path reads live cost evidence for the shared merge predicate in both modes.
+The merge-agent procedure also runs `bin/ci-cost-check.mjs` in both modes before
+its exact-head merge command. That CLI emits JSON containing both the gate result
 (including an advisory reason when present) and the raw cost evidence; it exits
 zero for an advisory result and nonzero for a blocking refusal. The required
 checks must independently be green.
@@ -9084,7 +9105,7 @@ existing behavior.
 
 The `code-pr` and `research-finding` domains defer non-blocking findings. A
 settled Comment-only or Approved review with known zero blocking findings and
-green required checks on the same head can merge inline under the shared merge
+green required checks on the same head can merge under the shared merge
 lease. Pending advisory-only remediation stops before spending a round. The
 daemon captures the exact review body and queues its advisories in the existing
 FINDINGS backlog before merging. The existing batch consumer takes ownership
@@ -9428,7 +9449,7 @@ is introduced. Source changes authorize no service restart.
 ## Queue-v2 hammer handoff (MRQ-21)
 
 This is the queue-v2 rule beside the legacy two-path rule (hammer common path,
-daemon inline merge; see `docs/STATE-MACHINE.md`). Legacy lanes are unchanged.
+daemon clean merge; see `docs/STATE-MACHINE.md`). Legacy lanes are unchanged.
 
 | Step | Owner | Result |
 |---|---|---|

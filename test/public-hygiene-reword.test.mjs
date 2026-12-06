@@ -50,7 +50,7 @@ const review = (problem, extra = '') => [
 ].join('\n');
 
 // Stub scanner: flags the first line holding a synthetic private token.
-function stubScanner(tokens, scans = [], rule = 1) {
+function stubScanner(tokens, scans = [], rule = 1, probeRule = rule) {
   return async (_command, args) => {
     const { readFile } = await import('node:fs/promises');
     const text = await readFile(args[5], 'utf8');
@@ -58,12 +58,14 @@ function stubScanner(tokens, scans = [], rule = 1) {
     const line = text.split('\n').findIndex(value => tokens.some(token => value.includes(token)));
     if (line < 0) return { stdout: '{"status":"clean"}' };
     throw Object.assign(new Error('scanner hit'), {
-      code: 1, stdout: JSON.stringify({ status: 'hit', kind: 'text', line: line + 1, rule }),
+      code: 1, stdout: JSON.stringify({
+        status: 'hit', kind: 'text', line: line + 1, rule: scans.length === 2 ? probeRule : rule,
+      }),
     });
   };
 }
 
-async function run(reviewBody, tokens, content = publicContent, rule = 1) {
+async function run(reviewBody, tokens, content = publicContent, rule = 1, probeRule = rule) {
   const logs = [];
   const errors = [];
   const holds = [];
@@ -72,7 +74,7 @@ async function run(reviewBody, tokens, content = publicContent, rule = 1) {
   const options = {
     repo, prNumber: 7, headSha: 'abc123', reviewBody, publicContent: content,
     getConfigImpl: () => [repo],
-    execFileImpl: stubScanner(tokens, scans, rule),
+    execFileImpl: stubScanner(tokens, scans, rule, probeRule),
     deliverAlertImpl: async (message, options) => alerts.push({ message, ...options }),
     onHold: hold => holds.push(hold),
     log: { log: value => logs.push(value), error: value => errors.push(value) },
@@ -148,6 +150,11 @@ test('multi-quote recovery accepts new scanner rule identifiers and redacts malf
 test('an ambiguous quote source holds the original finding without exposing a named rule', async () => {
   const body = review(`The code returns \`${TOKEN}\` where callers expect \`${SECOND}\`.`);
   const rule = 'new-scanner-rule';
+  const unique = await run(body, [TOKEN], publicContent, rule);
+  assert.equal(unique.held, undefined);
+  assert.equal(unique.published, body.replace(`\`${TOKEN}\``,
+    'the text at docs/note.md:2 on the added side of the reviewed diff, columns 20–39'));
+
   const content = { ...publicContent, diff: publicContent.diff.replace(TOKEN, `${TOKEN} ${TOKEN}`) };
   const duplicate = await run(body, [TOKEN], content, rule);
   assert.equal(duplicate.held?.code, 'PUBLIC_HYGIENE_HOLD');
@@ -163,23 +170,15 @@ test('an ambiguous quote source holds the original finding without exposing a na
   }).includes(rule));
 });
 
-test('a different probe rule keeps the original finding held', async () => {
-  const body = review(`The code returns \`${TOKEN}\` where callers expect \`${SECOND}\`.`);
-  const scans = [];
-  const scanner = stubScanner([TOKEN], scans);
-  await assert.rejects(assertPublicSafeReview({
-    repo, prNumber: 7, reviewBody: body, publicContent,
-    getConfigImpl: () => [repo], deliverAlertImpl: async () => {}, log: { error() {} },
-    async execFileImpl(...args) {
-      try { return await scanner(...args); }
-      catch (error) {
-        if (scans.length === 2) error.stdout = error.stdout.replace('"rule":1', '"rule":2');
-        throw error;
-      }
-    },
-  }), { code: 'PUBLIC_HYGIENE_HOLD' });
-  assert.equal(scans.length, 2);
-});
+for (const [kind, rule, probeRule] of [['numeric', 1, 2], ['named', 'rule-a', 'rule-b']]) {
+  test(`a different ${kind} probe rule keeps the original finding held`, async () => {
+    const body = review(`The code returns \`${TOKEN}\` where callers expect \`${SECOND}\`.`);
+    const { held, holds, scans } = await run(body, [TOKEN], publicContent, rule, probeRule);
+    assert.equal(held?.code, 'PUBLIC_HYGIENE_HOLD');
+    assert.equal(holds[0].reviewBody, body);
+    assert.deepEqual(scans, [body, `\`${TOKEN}\`\n\`${SECOND}\``]);
+  });
+}
 
 test('a quote that is not in the diff, title or body is held as today', async () => {
   const { published, held, holds } = await run(review(`It says \`${TOKEN}\`.`), [TOKEN],

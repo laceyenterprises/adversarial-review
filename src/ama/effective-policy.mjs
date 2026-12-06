@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { loadConfigCached } from '../config-loader.mjs';
 import { loadDomainConfig } from '../domain-config.mjs';
 import { resolveMergeAuthorityConfigFromDomain } from '../domain-policy.mjs';
+import { isMergeDisabledForRepository } from '../merge-disabled-repositories.mjs';
 
 // Use the same module and domain precedence as AMA closure orchestration.
 export function loadEffectiveMergeAuthorityConfig({
@@ -47,13 +48,17 @@ export function readMergeAuthorityDomain({ rootDir, repo, prNumber } = {}) {
   }
 }
 
+// RDXCOMMENTONLY-01: deferring advisory findings assumes an autonomous merge
+// path will land the PR. Where merge authority is disabled for the repository
+// nothing merges, so the findings stay owed to a remediation round.
 export function resolveMergeAuthorityStrictMode({
   rootDir, repo, prNumber, domainId = readMergeAuthorityDomain({ rootDir, repo, prNumber }),
   loadPolicyImpl = loadEffectiveMergeAuthorityConfig,
 } = {}) {
   if (!domainId) return true;
   try {
-    return requiresNonBlockingRemediation(loadPolicyImpl({ rootDir, domainId }));
+    const policy = loadPolicyImpl({ rootDir, domainId });
+    return requiresNonBlockingRemediation(policy) || isMergeDisabledForRepository(policy, repo);
   } catch {
     return true;
   }

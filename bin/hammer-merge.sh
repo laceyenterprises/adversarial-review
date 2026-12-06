@@ -147,9 +147,6 @@ ham_append_terminal_audit() {
       + (if $reason == "merge-writer-deferred" then
         {continuation: {kind: "park", owner: "closure-recovery", headSha: $validatedHead,
           operatorAction: "Reconcile the GitHub PR and inspect the legacy writer audit before retrying."}}
-      elif $reason == "needs-rebase-repair" then
-        {continuation: {kind: "redrive", owner: "closure-sweep", headSha: $validatedHead,
-          notBefore: (now | todateiso8601), lease: "fresh"}}
       else {} end)
       + (if $historyReadError | startswith("history read failed: history-read-failed:") then
       ($historyReadError | capture("^history read failed: [^ ]+ attempts=(?<count>[0-9]+) ")

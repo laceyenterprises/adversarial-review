@@ -245,7 +245,7 @@ ham_close_repair_conflict() {
   fi
   case "$ham_close_conflict_count" in
     0|1) ;;
-    2) ham_append_terminal_audit deferred needs-rebase-repair || ham_close_finish 1 procedure-step-failed
+    2) "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" needs-rebase-repair "$POST_REMEDIATION_SHA" || ham_close_finish 1 procedure-step-failed
        ham_close_finish 20 needs-rebase-repair ;;
     *) ham_close_finish 1 conflict-state-unwritable ;;
   esac
@@ -256,11 +256,11 @@ ham_close_repair_conflict() {
     "$HAM_RUN_DIR/inputs.sh" || ham_close_conflict_status=$?
   case "$ham_close_conflict_status" in
     0) ;;
-    22) ham_append_terminal_audit deferred needs-rebase-repair || ham_close_finish 1 procedure-step-failed
+    22) "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" needs-rebase-repair "$POST_REMEDIATION_SHA" || ham_close_finish 1 procedure-step-failed
         ham_close_finish 21 needs-rebase-repair ;;
     20) ham_close_finish 20 head-changed ;;
     65) ham_close_finish 1 public-identity-refused ;;
-    75) ham_append_terminal_audit deferred canonical-validation-deferred || ham_close_finish 1 procedure-step-failed
+    75) "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" canonical-validation-deferred "$POST_REMEDIATION_SHA" || ham_close_finish 1 procedure-step-failed
         ham_close_finish 75 canonical-validation-deferred ;;
     76) ham_close_finish 76 git-credential-refresh-failed ;;
     *) ham_close_finish "$ham_close_conflict_status" conflict-rebase-failed ;;

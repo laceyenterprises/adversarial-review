@@ -1,7 +1,7 @@
 import { recordHammerPhase } from './hammer-outcome.mjs';
 import { appendAmaAuditAttempt, readAmaAuditEntry } from './audit.mjs';
 import { reportHammerProgress } from './hammer-progress.mjs';
-import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt } from './hammer-phase-outcome.mjs';
+import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt, hammerRedriveContinuation } from './hammer-phase-outcome.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../atomic-write.mjs';
@@ -160,10 +160,12 @@ export function recordHammerEarlyFailure(reason, {
   // The watcher reconciles the remaining custody facts after the launch ends.
   const hold = reason === 'canonical-validation-deferred' && findDeferredSourceHold(env, identity,
     hold => hold.unreadable || hold.clean === false || deferredProcessInspectionUnavailable(hold));
-  const continuation = hold ? deferredSourceParkContinuation : null;
+  const rebaseRepairOwed = reason === 'needs-rebase-repair';
+  const continuation = rebaseRepairOwed ? { ...hammerRedriveContinuation(identity), owner: 'closure-sweep' }
+    : hold ? deferredSourceParkContinuation : null;
   return appendAmaAuditAttempt({
     ...identity,
-    attempt: hammerPhaseAttempt({ outcome: 'failed-without-merge', reason, stopOrigin: origin, launchRequestId,
+    attempt: hammerPhaseAttempt({ outcome: rebaseRepairOwed ? 'deferred' : 'failed-without-merge', reason, stopOrigin: origin, launchRequestId,
       ...(originalReason !== reason ? { reasonDetail: originalReason } : {}),
       ...(unregistered ? { originalReason } : {}),
       ...(companion ? { companionWait: companion } : {}),

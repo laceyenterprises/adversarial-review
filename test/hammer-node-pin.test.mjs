@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resolveValidationNode, validationNodeEnvironment } from '../src/ama/hammer-node-pin.mjs';
@@ -34,7 +34,8 @@ function fixture(t) {
     AGENT_OS_CONFIG_PATH: config,
     HAM_LOCAL_VALIDATION_CI_DEDUP: '0', AGENT_OS_NODE_BIN: pinnedNode };
   const receipt = join(runDir, 'validation.json');
-  const validate = (nodeArgs = []) => spawnSync(process.execPath, [...nodeArgs, join(root, 'bin/hammer-validate.mjs'), '--canonical', '--', 'some-file'],
+  const validate = (nodeArgs = [], paths = ['some-file']) => spawnSync(process.execPath,
+    [...nodeArgs, join(root, 'bin/hammer-validate.mjs'), '--canonical', '--', ...paths],
     { cwd, env: { ...env, HAM_CLOSE_VALIDATION_RECEIPT: receipt }, encoding: 'utf8', timeout: 15000 });
   return { cwd, workerNode, pinnedNode, env, validate, receipt,
     writeTarget: (path, body) => write(join(cwd, path), body) };
@@ -68,7 +69,7 @@ test('the validation-only runtime takes precedence and a version mismatch falls 
   const { cwd, env, pinnedNode, workerNode, writeTarget } = fixture(t);
   writeTarget('package.json', '{"engines":{"node":">=22 <27"}}');
   env.HAM_VALIDATION_NODE_BIN = pinnedNode;
-  assert.deepEqual(resolveValidationNode(cwd, env, workerNode), { node: pinnedNode, version: pinnedVersion });
+  assert.deepEqual(resolveValidationNode(cwd, env, workerNode), { node: pinnedNode, version: pinnedVersion, rangePin: true });
 
   writeTarget('.nvmrc', '26.10.0\n');
   assert.deepEqual(resolveValidationNode(cwd, env, workerNode), { node: workerNode, version: '26.10.0' });
@@ -101,7 +102,7 @@ test('.nvmrc and engines match installed versions and keep either supported matr
   const { cwd, workerNode, pinnedNode, env, writeTarget } = fixture(t);
   writeTarget('package.json', '{"name":"adversarial-review","engines":{"node":">=22.10 <27"}}');
   for (const [node, version] of [[pinnedNode, pinnedVersion], [workerNode, '26.10.0']]) {
-    assert.deepEqual(resolveValidationNode(cwd, { ...env, HAM_NODE_BIN: node }), { node, version });
+    assert.deepEqual(resolveValidationNode(cwd, { ...env, HAM_NODE_BIN: node }), { node, version, rangePin: true });
   }
   writeTarget('.nvmrc', `v${pinnedVersion} # target version\n`);
   assert.deepEqual(resolveValidationNode(cwd, env, workerNode),
@@ -145,7 +146,7 @@ test('unrelated repositories fall back without a usable pin and unsupported .nvm
   writeTarget('.nvmrc', 'lts/iron\n');
   assert.deepEqual(resolveValidationNode(cwd, env), {});
   writeTarget('package.json', '{"engines":{"node":"26.10.0"}}');
-  assert.deepEqual(resolveValidationNode(cwd, env), { node: workerNode, version: '26.10.0' });
+  assert.deepEqual(resolveValidationNode(cwd, env), { node: workerNode, version: '26.10.0', rangePin: true });
   assert.equal(resolveValidationNode(cwd, { ...env, HAM_REPO: 'fixture/agent-os' }).node, workerNode);
 });
 
@@ -207,7 +208,7 @@ test('non-exact manifest versions fall through to usable declarations or service
     }
   }
   writeTarget('package.json', '{"engines":{"node":"26.10.0"}}');
-  assert.deepEqual(resolveValidationNode(cwd, env), { node: workerNode, version: '26.10.0' });
+  assert.deepEqual(resolveValidationNode(cwd, env), { node: workerNode, version: '26.10.0', rangePin: true });
   writeTarget('.nvmrc', `${pinnedVersion}\n`);
   assert.deepEqual(resolveValidationNode(cwd, env), { node: pinnedNode, version: pinnedVersion });
 });
@@ -253,107 +254,147 @@ test('target Node PATH keeps existing tool order', t => {
   assert.equal(readlinkSync(join(scratch, 'node-bin', 'node')), pinnedNode);
 });
 
-// Stub runtimes report a fake version and emulate only the native-addon ABI check:
-// synthetic ".node" files declare "abi=<n>" and the shim rejects a different runtime ABI.
-function abiRuntime(scratch, name, version, abi) {
-  const shim = join(scratch, 'abi-shim.cjs');
-  writeFileSync(shim, `const { readFileSync } = require('node:fs');
-process.dlopen = (module, file) => {
-  const built = /abi=(\\d+)/.exec(readFileSync(file, 'utf8'))[1];
-  if (built !== process.env.STUB_RUNTIME_ABI) {
-    throw new Error("The module '" + file + "' was compiled against a different Node.js version using\\n"
-      + 'NODE_MODULE_VERSION ' + built + '. This version of Node.js requires\\nNODE_MODULE_VERSION '
-      + process.env.STUB_RUNTIME_ABI + '. Please try re-compiling.');
-  }
-};
-`);
-  const node = join(scratch, name, 'bin', 'node');
-  mkdirSync(dirname(node), { recursive: true });
-  writeFileSync(node, `#!/bin/sh
-[ "$1" = --version ] && { printf 'v${version}\\n'; exit 0; }
-STUB_RUNTIME_ABI=${abi} exec '${process.execPath}' --require '${shim}' "$@"
-`, { mode: 0o755 });
-  return node;
-}
-
-function abiFixture(t, { pin = '{"engines":{"node":">=22.10 <27"}}', addonAbi = null, versions = ['22.22.3', '26.10.0'] } = {}) {
+// These two installed candidates use the host executable to run the real test
+// coordinator. A fixture variable models which ABI a selected binding needs.
+function abiFixture(t) {
   const fx = fixture(t);
-  const scratch = dirname(dirname(fx.cwd));
-  const first = abiRuntime(scratch, 'first', versions[0], 127);
-  const second = abiRuntime(scratch, 'second', versions[1], 147);
-  Object.assign(fx.env, { HAM_VALIDATION_NODE_BIN: first, HAM_NODE_BIN: second });
+  const first = fx.pinnedNode;
+  const second = fx.workerNode;
+  const log = join(fx.cwd, '..', 'runtime.log');
+  for (const [node, version, abi] of [[first, '20.1.0', 127], [second, '20.2.0', 147]]) {
+    writeFileSync(node, `#!/bin/sh
+if [ "$1" = --version ]; then
+  [ -z "$SYNTHETIC_VALIDATOR_SECRET" ] || exit 99
+  printf 'v${version}\\n'
+  exit 0
+fi
+printf '%s\\n' "$1" >> '${log}'
+FIXTURE_ABI=${abi} exec '${process.execPath}' "$@"
+`);
+  }
+  Object.assign(fx.env, { HAM_VALIDATION_NODE_BIN: first, HAM_NODE_BIN: second, HAM_REPO: 'fixture/adversarial-review',
+    SYNTHETIC_VALIDATOR_SECRET: 'fixture-only' });
   delete fx.env.AGENT_OS_NODE_BIN;
-  fx.writeTarget('package.json', pin);
-  if (addonAbi) fx.writeTarget('node_modules/native-pkg/build/Release/addon.node', `abi=${addonAbi}`);
-  return { ...fx, first, second };
+  fx.writeTarget('package.json', '{"name":"adversarial-review","engines":{"node":"20.x"}}');
+  return { ...fx, first, second, log };
 }
 
-test('range pin skips an in-range runtime that cannot load the tree native addons', t => {
-  const { cwd, env, first, second } = abiFixture(t, { addonAbi: 147 });
-  assert.deepEqual(resolveValidationNode(cwd, env, first), { node: second, version: '26.10.0' });
+function installTargetedRunner(fx) {
+  mkdirSync(join(fx.cwd, 'test/adapters'), { recursive: true });
+  fx.writeTarget('test/run-tests.mjs', readFileSync(join(root, 'test/run-tests.mjs')));
+  symlinkSync(join(root, 'test/helpers'), join(fx.cwd, 'test/helpers'), 'dir');
+  symlinkSync(join(root, 'src'), join(fx.cwd, 'src'), 'dir');
+  symlinkSync(join(root, 'node_modules'), join(fx.cwd, 'node_modules'), 'dir');
+}
+
+function mismatch(abi = 147) {
+  return `if (+process.env.FIXTURE_ABI !== ${abi}) {
+    throw Object.assign(new Error('NODE_MODULE_VERSION ${abi}. This version of Node.js requires\\n'
+      + 'NODE_MODULE_VERSION ' + process.env.FIXTURE_ABI + '.'), { code: 'ERR_DLOPEN_FAILED' });
+  }`;
+}
+
+function runSelected(fx, source) {
+  installTargetedRunner(fx);
+  fx.writeTarget('test/bindings.test.mjs', source);
+  return fx.validate([], ['test/bindings.test.mjs']);
+}
+
+test('range validation retries only when the selected suite cannot load a binding', t => {
+  const fx = abiFixture(t);
+  fx.writeTarget('native/build/Release/first.cjs', 'module.exports = true;');
+  fx.writeTarget('native/build/Release/second.cjs', mismatch());
+  const result = runSelected(fx, `import { test } from 'node:test';
+    test('first binding', async () => { await import('../native/build/Release/first.cjs'); });
+    test('second binding', async () => { await import('../native/build/Release/second.cjs'); });`);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stderr, /runtime ABI 127 cannot load native addon ABI 147/);
+  assert.match(result.stderr, /retrying selected Node tests with v20\.2\.0/);
+  assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\ntest/run-tests.mjs\n');
 });
 
-test('range pin keeps the first in-range runtime when it loads the addons or the tree has none', t => {
-  const loadable = abiFixture(t, { addonAbi: 127 });
-  assert.deepEqual(resolveValidationNode(loadable.cwd, loadable.env, loadable.first),
-    { node: loadable.first, version: '22.22.3' });
-  const plain = abiFixture(t);
-  assert.deepEqual(resolveValidationNode(plain.cwd, plain.env, plain.first),
-    { node: plain.first, version: '22.22.3' });
+test('Python-only mirror does not execute unused addons or walk its dependency inventory', t => {
+  const fx = abiFixture(t);
+  fx.writeTarget('node_modules/unused/build/Release/addon.node', 'fixture');
+  fx.writeTarget('scripts/ci-mirror/run-ci-mirror.py', 'print("python validated")\n');
+  fx.writeTarget('deny-addon-scan.mjs', `import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const read = fs.readdirSync;
+    fs.readdirSync = (path, ...args) => {
+      if (String(path).endsWith('/node_modules')) throw Error('dependency walk forbidden');
+      return read(path, ...args);
+    };
+    syncBuiltinESMExports();`);
+  const validation = fx.validate(['--import', join(fx.cwd, 'deny-addon-scan.mjs')]);
+  assert.equal(validation.status, 0, validation.stderr);
+  assert.match(validation.stdout, /python validated/);
+  assert.match(validation.stderr, /target Node v20\.1\.0/);
+  assert.throws(() => readFileSync(fx.log), { code: 'ENOENT' });
 });
 
-test('range pin accepts a prebuilt directory when any ABI variant loads', t => {
-  const { cwd, env, first, writeTarget } = abiFixture(t);
-  writeTarget('node_modules/prebuilt/prebuilds/linux-x64/node.abi115.node', 'abi=115');
-  writeTarget('node_modules/prebuilt/prebuilds/linux-x64/node.abi127.node', 'abi=127');
-  assert.deepEqual(resolveValidationNode(cwd, env, first), { node: first, version: '22.22.3' });
-});
-
-test('the addon tree can be named separately from the declaration checkout', t => {
-  const { cwd, env, first, second, writeTarget } = abiFixture(t);
-  const base = join(dirname(cwd), 'base');
-  mkdirSync(base);
-  writeFileSync(join(base, 'package.json'), '{"engines":{"node":">=22.10 <27"}}');
-  writeTarget('node_modules/native-pkg/build/Release/addon.node', 'abi=147');
-  assert.equal(resolveValidationNode(base, env, first).node, first);
-  assert.equal(resolveValidationNode(base, env, first, cwd).node, second);
-});
-
-test('range pin with no loadable runtime is node-pin-unavailable naming the ABI mismatch', t => {
-  // Versions outside the host runtime's range keep the real interpreter out of the candidate list.
-  const { cwd, env, first, writeTarget, validate, receipt } = abiFixture(t,
-    { addonAbi: 99, pin: '{"engines":{"node":"20.x"}}', versions: ['20.1.0', '20.2.0'] });
-  const strictEnv = { ...env, HAM_REPO: 'fixture/agent-os' };
-  const result = resolveValidationNode(cwd, strictEnv, first);
-  assert.equal(result.reason, 'node-pin-unavailable');
-  assert.equal(result.runtimeUnavailable, true);
-  assert.match(result.detail, /runtime ABI 127 cannot load native addon ABI 99/);
-  assert.match(result.detail, /runtime ABI 147 cannot load native addon ABI 99/);
-  assert.equal(resolveValidationNode(cwd, strictEnv, first).node, undefined);
-
-  Object.assign(env, { HAM_REPO: 'fixture/agent-os' });
-  writeTarget('scripts/ci-mirror/run-ci-mirror.py', 'raise RuntimeError("mirror ran")\n');
-  const validation = validate();
-  assert.equal(validation.status, 80, validation.stderr);
-  assert.match(validation.stderr, /node-pin-unavailable: .*ABI/);
-  assert.doesNotMatch(validation.stderr, /mirror ran/);
-  const evidence = JSON.parse(readFileSync(receipt, 'utf8'));
+test('a native loader failure without ABI numbers remains an infrastructure error', t => {
+  const fx = abiFixture(t);
+  fx.writeTarget('invalid.node', 'not a native library');
+  const result = runSelected(fx, `import { createRequire } from 'node:module';
+    createRequire(import.meta.url)('../invalid.node');`);
+  assert.equal(result.status, 80, result.stderr + result.stdout);
+  assert.match(result.stderr, /node-pin-unavailable: .*native addon loader error/);
+  assert.doesNotMatch(result.stderr, /runtime ABI/);
+  const evidence = JSON.parse(readFileSync(fx.receipt, 'utf8'));
   assert.equal(evidence.validation, 'unknown');
   assert.equal(evidence.outcome, 'node-pin-unavailable');
   assert.equal(classifyCloserOutcome({ reason: evidence.outcome }).kind, 'inconclusive');
 });
 
-test('exact pins ignore addon ABI and never pick a different version', t => {
-  const { cwd, env, first, second, writeTarget } = abiFixture(t, { addonAbi: 147 });
-  writeTarget('runtime/node/manifest.json', JSON.stringify({ version: '22.22.3' }));
-  assert.deepEqual(resolveValidationNode(cwd, env, first), { node: first, version: '22.22.3' });
-  writeTarget('runtime/node/manifest.json', '{}');
-  writeTarget('.nvmrc', '22.22.3\n');
-  assert.deepEqual(resolveValidationNode(cwd, env, first), { node: first, version: '22.22.3' });
-  writeTarget('.nvmrc', '26.10.0\n');
-  assert.deepEqual(resolveValidationNode(cwd, env, first), { node: second, version: '26.10.0' });
-  // An exact pin with no installed match stays unavailable even though another version loads the addon.
-  writeTarget('.nvmrc', '22.22.9\n');
-  assert.match(resolveValidationNode(cwd, { ...env, HAM_REPO: 'fixture/agent-os' }, first).detail,
-    /^no installed Node matches /);
+test('a real test failure alongside an ABI error blocks a runtime retry', t => {
+  const fx = abiFixture(t);
+  const result = runSelected(fx, `import { test } from 'node:test';
+    test('abi mismatch', () => { ${mismatch()} });
+    test('regression', () => { throw new Error('real failure'); });`);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.match(result.stdout, /not ok .*regression/);
+  assert.doesNotMatch(result.stderr, /retrying selected Node tests/);
+  assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\n');
+});
+
+test('exhausted range runtimes defer loader-only failures on a clean exact head', t => {
+  const fx = abiFixture(t);
+  installTargetedRunner(fx);
+  fx.writeTarget('test/bindings.test.mjs', `import { test } from 'node:test';
+    test('required binding', () => { ${mismatch(99)} });`);
+  writeFileSync(fx.env.AGENT_OS_CONFIG_PATH, `version: 1
+github:
+  org: fixture
+roles:
+  adversarial:
+    merge_authority:
+      required_check_contexts_by_repository:
+        - repository: fixture/adversarial-review
+          contexts: [offline-ci]
+`);
+  const git = (...args) => execFileSync('git', args, { cwd: fx.cwd, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('add', '.');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--no-verify', '-qm', 'Fixture');
+  const head = git('rev-parse', 'HEAD');
+  fx.env.HAM_CLOSE_VALIDATION_HEAD = head;
+  const result = fx.validate([], ['test/bindings.test.mjs']);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const evidence = JSON.parse(readFileSync(join(fx.env.HAM_RUN_DIR, `validation-deferred-${head}.json`), 'utf8'));
+  assert.equal(evidence.reason, 'node-pin-unavailable');
+  assert.equal(evidence.localFailureObserved, false);
+  assert.equal(evidence.ciAuthoritative, true);
+  assert.deepEqual(evidence.requiredContexts, ['offline-ci']);
+  assert.match(result.stderr, /runtime ABI 127 cannot load native addon ABI 99/);
+  assert.match(result.stderr, /runtime ABI 147 cannot load native addon ABI 99/);
+});
+
+test('exact pins never retry a battery on a different version', t => {
+  const fx = abiFixture(t);
+  fx.writeTarget('runtime/node/manifest.json', '{"version":"20.1.0"}');
+  const result = runSelected(fx, `import { test } from 'node:test';
+    test('load native binding', () => { ${mismatch()} });`);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.doesNotMatch(result.stderr, /retrying selected Node tests/);
+  assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\n');
 });

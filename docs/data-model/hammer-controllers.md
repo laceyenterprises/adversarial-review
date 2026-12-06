@@ -247,6 +247,8 @@ A failed check or detected test failure on a clean committed candidate records
 and blocks publication for that attempt. A standalone validation of uncommitted
 edits reports its own result without creating a verdict for the commit.
 Failure-like TAP text alone does not override a successful runner exit.
+A failed check during teardown invalidates the exact-head deferral created by
+that run, even when the check leaves uncommitted edits.
 
 Close, queue publication and the legacy merge gate reread the referenced
 exact-head check receipt before reusing a CI-authoritative UNKNOWN. Receipts

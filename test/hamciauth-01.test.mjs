@@ -106,6 +106,10 @@ function runValidator(repo, scenario, { args = ['--canonical', '--', 'example.py
         selectedCheckCount: scenario.rows.selectedCheckCount, checks: scenario.rows.checks }));
       if (scenario.output) options.observeOutput(scenario.output);
       if (scenario.stop) options.observeStop(...scenario.stop);
+      if (scenario.teardownOutput) {
+        writeFileSync('example.py', 'value = 3\\n');
+        for (const chunk of scenario.teardownOutput) options.observeOutput(chunk);
+      }
       options.observeCleanup?.({ cleanup: scenario.cleanup || 'finished' });
       return scenario.exit;
     }`;
@@ -170,6 +174,12 @@ test('an unavailable Node pin permits publication on a clean exact head and requ
       const queue = runValidator(repo, { exit: 1 }, { args: ['--queue-validation-result', repo.head], extraEnv });
       assert.equal(queue.status, contexts.length ? 0 : 75, queue.stderr);
       assert.equal(queue.batteries, 0);
+
+      writeFileSync(join(repo.root, 'example.py'), 'value = 2\n');
+      const dirty = runValidator(repo, { exit: 0 }, { extraEnv: { ...extraEnv, HAM_CLOSE_VALIDATION_HEAD: '' } });
+      assert.equal(dirty.status, 75, dirty.stderr);
+      assert.equal(dirty.batteries, 0);
+      assert.deepEqual(deferralOf(repo), recorded);
     }
   }
 });
@@ -240,6 +250,40 @@ test('standalone edits neither create nor reuse committed validation failures', 
   assert.equal(dirtyPass.status, 0, dirtyPass.stderr);
   assert.equal(dirtyPass.batteries, 4, 'uncommitted changes run their own validation');
   assert.deepEqual(deferralOf(repo), committedFailure);
+});
+
+test('a dirty standalone socket deferral returns 75 and preserves the committed receipt', t => {
+  const repo = fixture(t);
+  const extraEnv = { HAM_CLOSE_VALIDATION_HEAD: '' };
+  const socket = { rows: { checks: [{ name: 'socket', result: 'fail', socketPathFault: true }] }, exit: 42 };
+  const first = runValidator(repo, socket, { extraEnv });
+  assert.equal(first.status, 0, first.stderr);
+  const committed = deferralOf(repo);
+  assert.equal(committed.ciAuthoritative, true);
+
+  writeFileSync(join(repo.root, 'example.py'), 'value = 2\n');
+  const dirty = runValidator(repo, socket, { extraEnv });
+  assert.equal(dirty.status, 75, dirty.stderr);
+  assert.equal(dirty.batteries, 2);
+  assert.deepEqual(deferralOf(repo), committed);
+});
+
+test('a failure during teardown invalidates an owned deferral even if the check dirties the checkout', t => {
+  const repo = fixture(t);
+  const stopped = runValidator(repo, { rows: PARTIAL, stop: ['absolute-timeout', 124], exit: 124,
+    teardownOutput: ['not ok 1 - teardown failure\n', 'trailing assertion details\n'] });
+  assert.equal(stopped.status, 1, stopped.stderr);
+  const recorded = deferralOf(repo);
+  assert.equal(recorded.cleanCheckout, false);
+  assert.equal(recorded.localFailureObserved, true);
+  assert.equal(recorded.ciAuthoritative, false);
+  assert.deepEqual(recorded.failure.tests, ['teardown failure']);
+  assert.match(recorded.failure.outputTail, /trailing assertion details/);
+
+  writeFileSync(join(repo.root, 'example.py'), 'value = 1\n');
+  const check = runValidator(repo, { exit: 0 }, { args: ['--check-deferred'] });
+  assert.equal(check.status, 1, check.stderr);
+  assert.equal(check.batteries, 1);
 });
 
 test('successful runner output alone cannot create a committed validation failure', t => {

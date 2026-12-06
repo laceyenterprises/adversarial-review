@@ -202,8 +202,8 @@ function deferValidation(reason, status) {
   deferral.cleanCheckout = cleanAtHead();
   if (process.env.HAM_CONTROLLER_RECORD) deferral.controllerRecord = basename(process.env.HAM_CONTROLLER_RECORD);
   ownsReceipt = deferral.cleanCheckout && writeDeferral(false);
-  const existing = ownsReceipt ? null : readUnknownValidationReceipt(runDir, head);
-  if (existing) return;
+  process.exitCode = status || 75;
+  if (deferral.cleanCheckout && !ownsReceipt && readUnknownValidationReceipt(runDir, head)) return;
   ownsDeferral = true;
   console.error(`hammer-validate: ${deferredOutcome}: ${reason}; validation unknown. Check the existing cleanup receipt and hand off without retrying this head.`);
   // The controller can terminate this helper during teardown. Keep the
@@ -483,8 +483,9 @@ async function validate() {
         output = output.slice(-8192);
         const lines = (pending[stream] + String(chunk)).split(/\r\n?|\n/);
         pending[stream] = lines.pop().slice(0, 8192);
+        const previousFailureCount = failedTests.size;
         for (const line of lines) observeLine(line, stream);
-        if (ownsReceipt && localTestFailure && cleanAtHead()) {
+        if (ownsReceipt && localTestFailure && (!deferral.localFailureObserved || failedTests.size > previousFailureCount)) {
           deferral.localFailureObserved = true;
           deferral.failure = failureDetails();
           writeDeferral(true);
@@ -621,8 +622,10 @@ async function validate() {
       const failed = localFailureObserved(runnerExit) || (runner?.args[0] === mirrorScript && runnerExit === 42 && !validationUnknown)
         || (!validationUnknown && !fallbackReason && runnerExit > 0 && (runnerExit < 124 || startedPnpm));
       if (failed) {
-        if (cleanAtHead()) {
-          deferral = { ...deferral, localFailureObserved: true, ciAuthoritative: false, failure: failureDetails() };
+        const atHead = cleanAtHead();
+        if (ownsReceipt || atHead) {
+          deferral = { ...deferral, cleanCheckout: atHead, localFailureObserved: true, ciAuthoritative: false,
+            failure: failureDetails() };
           if (deferredPath) writeDeferral(true);
           recordFailure(observed, deferral.failure);
         }

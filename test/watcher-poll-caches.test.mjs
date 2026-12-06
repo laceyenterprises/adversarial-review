@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { persistTicketPipelinePauseRootStatus } from '../src/adapters/operator/linear-triage/index.mjs';
@@ -10,6 +10,8 @@ import {
   fetchVerifiedCommitFromLocalGit,
   getHeadCloserCommitSuppression,
 } from '../src/head-closer-commit-suppression.mjs';
+import { restoreHammerOwnedReview } from '../src/closer-head-rereview-decline.mjs';
+import { fetchPullRequestCommitSubjects } from '../src/github-api.mjs';
 import {
   computeVocabularyFatigueFindingForPR,
   resetVocabularyFatigueCacheForTests,
@@ -19,6 +21,8 @@ import { ensureReviewStateSchema } from '../src/review-state.mjs';
 
 const HEAD = 'a'.repeat(40);
 const OTHER_HEAD = 'b'.repeat(40);
+const BASE = 'c'.repeat(40);
+const OTHER_BASE = 'd'.repeat(40);
 const quiet = { warn() {}, debug() {}, log() {} };
 
 // A synthetic checkout inventory plus a git that answers the three reads the
@@ -82,23 +86,53 @@ test('a cached identity is a copy: a caller mutating it cannot poison the next p
   assert.equal(second.files.length, 1);
 });
 
-test('the gh commit identity is cached per head and the comment read stays live', async () => {
+test('remote provenance changes at the same head preserve a queued review', async (t) => {
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  ensureReviewStateSchema(db);
+  const repoPath = 'example/project';
+  const prNumber = 1;
+  const requestedAt = '2026-01-01T00:00:00.000Z';
+  db.prepare(`INSERT INTO reviewed_prs
+    (repo, pr_number, pr_state, review_status, reviewer, reviewed_at, posted_at, reviewer_head_sha, rereview_requested_at)
+    VALUES (?, ?, 'open', 'pending', 'codex', ?, ?, ?, ?)`)
+    .run(repoPath, prNumber, requestedAt, requestedAt, OTHER_HEAD, requestedAt);
+  const readRow = () => db.prepare('SELECT * FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
+    .get(repoPath, prNumber);
   const reads = { commit: 0, comments: 0 };
+  let authorLogin = 'the-hammer-lacey[bot]';
+  let committerLogin = 'web-flow';
+  let verified = true;
   const execGhWithRetryImpl = async ({ args }) => {
     if (args.some(arg => arg.includes('/comments'))) { reads.comments++; return { stdout: '[]' }; }
     reads.commit++;
-    return { stdout: JSON.stringify({ sha: HEAD, message: 'synthetic builder commit', authorLogin: 'dev' }) };
+    return { stdout: JSON.stringify({
+      sha: HEAD, message: 'Close review\n\nClosed-By: hammer (adversarial-pipe-mode)',
+      authorLogin, committerLogin, commit: { verification: { verified, reason: verified ? 'valid' : 'unknown_key' } },
+    }) };
   };
   const commitCache = createImmutableCommitCache();
-  const call = () => getHeadCloserCommitSuppression({
-    repoPath: 'example/project', prNumber: 1, headSha: HEAD, commitCache,
+  const readSuppression = () => getHeadCloserCommitSuppression({
+    repoPath, prNumber, headSha: HEAD, commitCache,
+    activeHammerPublicationImpl: async () => null, readPrTenureImpl: () => null,
     fetchVerifiedCommitFromLocalGitImpl: async () => null, execGhWithRetryImpl, logger: quiet,
   });
-  const first = await call();
-  const second = await call();
-  assert.deepEqual(second, first);
-  assert.equal(reads.commit, 1, 'identity read once');
-  assert.equal(reads.comments, 2, 'attestation comments can change without the head, so they are read each time');
+  assert.equal((await readSuppression()).reason, 'closer-commit-trailer');
+  const refreshQueuedReview = async () => {
+    if ((await readSuppression()).suppressed) {
+      restoreHammerOwnedReview({ db, repoPath, prNumber, reviewRow: readRow(),
+        headSha: HEAD, reviewedHeadSha: OTHER_HEAD });
+    }
+    assert.equal(readRow().review_status, 'pending');
+    assert.equal(readRow().rereview_requested_at, requestedAt);
+  };
+  verified = false;
+  await refreshQueuedReview();
+  verified = true;
+  authorLogin = null;
+  committerLogin = null;
+  await refreshQueuedReview();
+  assert.deepEqual(reads, { commit: 3, comments: 2 });
 });
 
 test('a failed local read is not remembered', async () => {
@@ -114,37 +148,71 @@ test('a failed local read is not remembered', async () => {
   assert.equal((await localRead(execFileImpl, HEAD, commitCache)).sha, HEAD);
 });
 
-test('vocabulary fatigue reads commit subjects once per head and re-reads on a new head', async () => {
+test('vocabulary fatigue reuses a positive advisory only for the same commit window', async () => {
   resetVocabularyFatigueCacheForTests();
   let reads = 0;
   let clock = 1_000;
-  const subjects = ['fix alpha', 'fix beta', 'fix gamma'].map(subject => ({ subject, headline: subject }));
-  const fetchCommitSubjectsImpl = async () => { reads++; return subjects; };
-  const run = headSha => computeVocabularyFatigueFindingForPR({
-    repoPath: 'example/project', prNumber: 1, headSha, fetchCommitSubjectsImpl, logger: quiet, now: () => clock,
+  const subjects = ['fix alpha', 'fix beta', 'fix gamma', 'add delta', 'remove epsilon'];
+  let observed = { headSha: HEAD, baseSha: BASE, subjects };
+  const fetchCommitSubjectsImpl = async (_repo, _pr, { includeRevisions }) => {
+    reads++;
+    return includeRevisions ? observed : observed.subjects;
+  };
+  const run = (headSha, baseSha) => computeVocabularyFatigueFindingForPR({
+    repoPath: 'example/project', prNumber: 1, headSha, baseSha, fetchCommitSubjectsImpl, logger: quiet, now: () => clock,
   });
-  const first = await run(HEAD);
-  assert.deepEqual(await run(HEAD), first);
-  assert.equal(reads, 1);
-  await run(OTHER_HEAD);
-  assert.equal(reads, 2);
-  clock += 11 * 60_000;
-  await run(HEAD);
-  assert.equal(reads, 3, 'entries expire');
-
-  // No head, no memo; a failed read is retried.
-  await computeVocabularyFatigueFindingForPR({ repoPath: 'example/project', prNumber: 1,
-    fetchCommitSubjectsImpl, logger: quiet });
-  await computeVocabularyFatigueFindingForPR({ repoPath: 'example/project', prNumber: 1,
-    fetchCommitSubjectsImpl, logger: quiet });
+  observed = { ...observed, headSha: OTHER_HEAD };
+  assert.equal(await run(HEAD, BASE), null, 'a revision change during the fetch is ignored');
+  observed = { ...observed, headSha: HEAD, baseSha: OTHER_BASE };
+  assert.equal(await run(HEAD, BASE), null, 'a base change during the fetch is ignored');
+  observed = { ...observed, baseSha: BASE };
+  const first = await run(HEAD, BASE);
+  assert.equal(first?.stem, 'fix');
+  assert.equal(first.count, 3);
+  assert.equal(first.window, 5);
+  assert.deepEqual(await run(HEAD, BASE), first);
+  assert.equal(reads, 3);
+  observed = { ...observed, baseSha: OTHER_BASE, subjects: ['add a', 'add b', 'add c', 'add d', 'remove e'] };
+  assert.equal((await run(HEAD, OTHER_BASE))?.stem, 'add');
+  assert.equal(reads, 4, 'a new base is read at the same head');
+  observed = { ...observed, headSha: OTHER_HEAD };
+  await run(OTHER_HEAD, OTHER_BASE);
   assert.equal(reads, 5);
+  clock += 11 * 60_000;
+  observed = { headSha: HEAD, baseSha: BASE, subjects };
+  assert.deepEqual(await run(HEAD, BASE), first);
+  assert.equal(reads, 6, 'entries expire');
+
+  // Reads without a complete revision pair and failed reads are retried.
+  await run(HEAD);
+  await run(HEAD);
+  await computeVocabularyFatigueFindingForPR({ repoPath: 'example/project', prNumber: 1,
+    fetchCommitSubjectsImpl, logger: quiet });
+  await computeVocabularyFatigueFindingForPR({ repoPath: 'example/project', prNumber: 1,
+    fetchCommitSubjectsImpl, logger: quiet });
+  assert.equal(reads, 10);
   let failures = 0;
   const failing = async () => { failures++; throw new Error('transient'); };
   for (let i = 0; i < 2; i++) {
     assert.equal(await computeVocabularyFatigueFindingForPR({ repoPath: 'example/project', prNumber: 2,
-      headSha: HEAD, fetchCommitSubjectsImpl: failing, logger: quiet }), null);
+      headSha: HEAD, baseSha: BASE, fetchCommitSubjectsImpl: failing, logger: quiet }), null);
   }
   assert.equal(failures, 2);
+});
+
+test('the commit-subject request returns the revisions from the same GraphQL response', async () => {
+  const result = await fetchPullRequestCommitSubjects('example/project', 1, {
+    includeRevisions: true,
+    recordApiCallImpl: () => {},
+    execFileImpl: async (_command, args) => {
+      const query = args.find(arg => arg.startsWith('query='));
+      assert.match(query, /headRefOid\s+baseRefOid\s+commits/);
+      return { stdout: JSON.stringify({ data: { repository: { pullRequest: {
+        headRefOid: HEAD, baseRefOid: BASE, commits: { nodes: [{ commit: { messageHeadline: 'fix alpha' } }] },
+      } } } }) };
+    },
+  });
+  assert.deepEqual(result, { headSha: HEAD, baseSha: BASE, subjects: ['fix alpha'] });
 });
 
 test('an unchanged TTM lane observation does not rewrite the row; a change does', () => {
@@ -166,13 +234,14 @@ test('an unchanged TTM lane observation does not rewrite the row; a change does'
   assert.equal(row().head_sha, 'head-b');
 });
 
-test('the pause-root status file is not rewritten per PR within a minute, and recovers if removed', () => {
+test('the pause-root status file skips identical writes and repairs replacement within a minute', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'perfarwatch-pause-root-'));
   const statusPath = path.join(root, 'data', 'ticket-pipeline-pauses', 'daemon-root-status.json');
   const env = { HQ_ROOT: root };
   const write = (recordedAt, overrides = {}) => persistTicketPipelinePauseRootStatus(root,
     { env, recordedAt, pid: 111, ...overrides });
-  const recorded = () => JSON.parse(readFileSync(statusPath, 'utf8')).recordedAt;
+  const readStatus = () => JSON.parse(readFileSync(statusPath, 'utf8'));
+  const recorded = () => readStatus().recordedAt;
   try {
     write('2026-01-01T00:00:00.000Z');
     write('2026-01-01T00:00:05.000Z');
@@ -182,8 +251,19 @@ test('the pause-root status file is not rewritten per PR within a minute, and re
     assert.equal(recorded(), '2026-01-01T00:01:00.000Z', 'the record is refreshed once the window passes');
     write('2026-01-01T00:01:01.000Z', { pid: 222 });
     assert.equal(recorded(), '2026-01-01T00:01:01.000Z', 'a changed record is written immediately');
+    const watcherStatus = readStatus();
+    const watcherRoot = watcherStatus.pauseRootDir;
+    const reviewerRoot = path.join(root, 'reviewer');
+    writeFileSync(statusPath, JSON.stringify({ ...watcherStatus, pid: 333,
+      recordedAt: '2026-01-01T00:01:02.000Z', pauseRootDir: reviewerRoot,
+      env: { ...watcherStatus.env, ADVERSARIAL_TICKET_PIPELINE_ROOT: reviewerRoot } }));
+    write('2026-01-01T00:01:03.000Z', { pid: 222 });
+    assert.equal(readStatus().pauseRootDir, watcherRoot, 'restore the watcher root after another process writes');
+    writeFileSync(statusPath, '{');
+    write('2026-01-01T00:01:04.000Z', { pid: 222 });
+    assert.equal(readStatus().pauseRootDir, watcherRoot, 'restore the watcher root after an invalid write');
     rmSync(statusPath);
-    write('2026-01-01T00:01:02.000Z', { pid: 222 });
+    write('2026-01-01T00:01:05.000Z', { pid: 222 });
     assert.ok(existsSync(statusPath), 'a removed file is recreated');
   } finally {
     rmSync(root, { recursive: true, force: true });

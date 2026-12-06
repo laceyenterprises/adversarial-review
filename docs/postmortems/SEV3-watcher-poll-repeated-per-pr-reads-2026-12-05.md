@@ -59,23 +59,24 @@ Two writes were repeated although nothing changed:
 ## Fix
 
 - `src/head-closer-commit-suppression.mjs`: opt-in `commitCache` (the poll
-  passes a process-lifetime store). Only a successfully read full-SHA commit is
-  kept, as a copy, for at most an hour, 512 entries. Attestation comments are
-  still read live, since they change without the head. Checkout inventory TTL
-  5 s -> 60 s. The first attempt forwarded `commitCache` from
+  passes a process-lifetime store). Successfully read local Git content is
+  kept by full SHA as a copy, for at most an hour, with up to 512 entries.
+  The review fix reads GitHub linked identity and verification live, as with
+  attestation comments. Checkout inventory TTL 5 s -> 60 s.
+  The first attempt forwarded `commitCache` from
   `fetchHeadCloserVerifiedCommit` without declaring it; four existing tests
   caught that and it is fixed.
-- `src/vocabulary-fatigue.mjs`: opt-in `headSha` memo (10 minutes, 256 entries;
-  failures are never remembered). `src/pollonce-phases.mjs` passes the head.
+- `src/vocabulary-fatigue.mjs`: memoizes advisories for confirmed head and base
+  pairs (10 minutes, 256 entries). Both revisions are read with the subjects.
 - `src/ttm-owner.mjs`: skip the upsert when head, suppression flag and reason
   are unchanged.
-- `src/adapters/operator/linear-triage/index.mjs`: skip an identical status
-  record written by this process in the last 60 s; a deleted file is recreated.
+- `src/adapters/operator/linear-triage/index.mjs`: skip a write when the record
+  currently on disk matches and is less than 60 seconds old. Repair replaced,
+  corrupt and deleted status files.
 
-Tests: `test/watcher-poll-caches.test.mjs` (an unchanged second read performs
-no `git`/`gh` identity call, a new head and non-SHA refs read through, cached
-values are copies, failures are not cached, fatigue memo expiry, TTM and
-status-file skips). Disabling the commit cache or the TTM skip fails them.
+`test/watcher-poll-caches.test.mjs` covers local Git reuse, revoked remote
+provenance, changed fatigue windows, positive advisory reuse and expiry,
+unchanged TTM rows, and replaced pause-root files.
 
 ## Target not met, and why
 

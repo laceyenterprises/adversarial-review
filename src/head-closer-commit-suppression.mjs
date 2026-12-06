@@ -17,14 +17,9 @@ const checkoutInventories = new WeakMap();
 // wrapper that fans out to Python and git) for most PRs of one pass.
 const CHECKOUT_INVENTORY_TTL_MS = 60_000;
 
-// Commit objects are immutable per full SHA, so the identity read (local git or
-// the gh commit API) is reusable across polls. The cache is opt-in: a caller
-// that owns a process-lifetime store passes `commitCache`, and callers that do
-// not (tests, one-shot CLIs) keep reading every time. Only a full 40-hex SHA is
-// cached, since a ref name can move.
+// Local Git commit objects are immutable per full SHA. GitHub's linked
+// identities and verification still require a fresh read on each remote probe.
 const IMMUTABLE_COMMIT_CACHE_MAX = 512;
-// Linked logins and signature verification come from GitHub and can change
-// without the SHA changing, so entries still expire.
 const IMMUTABLE_COMMIT_CACHE_TTL_MS = 60 * 60_000;
 const FULL_HEX_SHA_RE = /^[0-9a-f]{40}$/i;
 
@@ -32,9 +27,9 @@ export function createImmutableCommitCache() {
   return new Map();
 }
 
-async function readImmutableCommitOnce(cache, kind, key, sha, produce) {
+async function readImmutableCommitOnce(cache, checkoutDir, sha, produce) {
   if (!cache || !FULL_HEX_SHA_RE.test(sha)) return produce();
-  const cacheKey = `${kind}\0${key}\0${sha.toLowerCase()}`;
+  const cacheKey = `${checkoutDir}\0${sha.toLowerCase()}`;
   const hit = cache.get(cacheKey);
   if (hit && Date.now() - hit.at < IMMUTABLE_COMMIT_CACHE_TTL_MS) return structuredClone(hit.value);
   const value = await produce();
@@ -310,7 +305,7 @@ export async function fetchVerifiedCommitFromLocalGit({
       return await fetchPullRef(`failed: ${shaFetchErr?.message || shaFetchErr}`);
     }
   };
-  return readImmutableCommitOnce(commitCache, 'local', checkoutDir, sha, async () => {
+  return readImmutableCommitOnce(commitCache, checkoutDir, sha, async () => {
     try {
       return await readCommit();
     } catch (err) {
@@ -647,22 +642,20 @@ export async function getHeadCloserCommitSuppression({
   }
   const retryDelays = Array.isArray(retryBackoffMs) ? retryBackoffMs : [];
   try {
-    const raw = await readImmutableCommitOnce(commitCache, 'remote', repoPath, sha, async () => {
-      const { stdout } = await withCloserGitHubBudget(() => execGhWithRetryImpl({
-        execFileImpl,
-        args: [
-          'api',
-          `repos/${repoPath}/commits/${sha}`,
-          '--jq',
-          '{sha:.sha,message:.commit.message,authorLogin:.author.login,committerLogin:.committer.login,'
-            + 'authorEmail:.commit.author.email,committerEmail:.commit.committer.email,commit:{verification:.commit.verification}}',
-        ],
-        retries: retryDelays.length,
-        backoffMs: Number(retryDelays[0]) || 500,
-        sleep: sleepImpl,
-      }));
-      return JSON.parse(String(stdout || '{}'));
-    });
+    const { stdout } = await withCloserGitHubBudget(() => execGhWithRetryImpl({
+      execFileImpl,
+      args: [
+        'api',
+        `repos/${repoPath}/commits/${sha}`,
+        '--jq',
+        '{sha:.sha,message:.commit.message,authorLogin:.author.login,committerLogin:.committer.login,'
+          + 'authorEmail:.commit.author.email,committerEmail:.commit.committer.email,commit:{verification:.commit.verification}}',
+      ],
+      retries: retryDelays.length,
+      backoffMs: Number(retryDelays[0]) || 500,
+      sleep: sleepImpl,
+    }));
+    const raw = JSON.parse(String(stdout || '{}'));
     const commit = {
       sha: raw.sha || sha,
       message: raw.message || '',

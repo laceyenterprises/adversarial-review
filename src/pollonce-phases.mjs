@@ -3663,7 +3663,8 @@ async function runReviewSubjectPhases(entry, ctx) {
             execFileImpl: execFileAsync, env: process.env, log: console, cfg: domainAdapterSet?.domainConfig });
         },
         fatigue: () => preflightInputs().passKind === 'rereview'
-          ? computeVocabularyFatigueFindingForPR({ repoPath, prNumber, headSha: subject?.headSha || null }) : null,
+          ? computeVocabularyFatigueFindingForPR({ repoPath, prNumber, headSha: subject?.headSha,
+            baseSha: subject?.baseSha }) : null,
         closer: () => preflightInputs().passKind === 'rereview'
           ? getHeadCloserCommitSuppressionWithBoundedRetry({ repoPath, prNumber,
             headSha: subject?.headSha || null, logger: console, commitCache: closerCommitCache }) : null,

@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { writeFileAtomic } from '../../../atomic-write.mjs';
 import { classifyFollowUpCriticality } from '../../../follow-up-jobs.mjs';
 import {
@@ -67,7 +68,6 @@ function ticketPipelinePauseDaemonStatusPath(rootDir = DEFAULT_ROOT) {
 }
 
 const PAUSE_ROOT_STATUS_REFRESH_MS = 60_000;
-const pauseRootStatusWrites = new Map();
 
 function persistTicketPipelinePauseRootStatus(rootDir = DEFAULT_ROOT, {
   env = process.env,
@@ -89,23 +89,17 @@ function persistTicketPipelinePauseRootStatus(rootDir = DEFAULT_ROOT, {
       HQ_ROOT: env?.HQ_ROOT || null,
     },
   };
-  // PERFARWATCH-02: the adapter is built once per PR, so a poll rewrote this
-  // fsync'd file for every PR with a record that differed only by `recordedAt`.
-  // An identical record written in the last minute by this process is skipped.
-  const stable = { ...record };
-  delete stable.recordedAt;
-  const signature = JSON.stringify(stable);
-  const previous = pauseRootStatusWrites.get(filePath);
-  const wallNow = Date.parse(recordedAt);
-  if (previous?.signature === signature && wallNow >= previous.at
-    && wallNow - previous.at < PAUSE_ROOT_STATUS_REFRESH_MS && existsSync(filePath)) {
+  // The reviewer can replace this file between watcher calls. Skip the fsync
+  // only when the current on-disk record still matches this adapter.
+  const current = readTicketPipelinePauseRootStatus(rootDir)?.record;
+  const age = Date.parse(recordedAt) - Date.parse(current?.recordedAt);
+  if (age >= 0 && age < PAUSE_ROOT_STATUS_REFRESH_MS
+    && isDeepStrictEqual(current, { ...record, recordedAt: current.recordedAt })) {
     return { filePath, record };
   }
   try {
     writeFileAtomic(filePath, `${JSON.stringify(record, null, 2)}\n`);
-    pauseRootStatusWrites.set(filePath, { signature, at: wallNow });
   } catch (err) {
-    pauseRootStatusWrites.delete(filePath);
     logger?.error?.(`[linear-triage] failed to persist ticket-pipeline daemon root status at ${filePath}: ${err?.message || err}`);
   }
   return { filePath, record };

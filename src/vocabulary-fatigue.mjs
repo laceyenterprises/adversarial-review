@@ -133,12 +133,10 @@ export function resolveVocabularyFatigueConfig({ cfg = null, env = process.env, 
   };
 }
 
-// PERFARWATCH-02: a head's commit list does not change, so a poll that sees the
-// same head reuses the verdict instead of re-running the GraphQL read. Opt-in via
-// `headSha`; a failed read is never remembered. Entries expire so a base-branch
-// rewrite that changes the PR's commit window is still picked up.
+// Memoize only a commit window confirmed for the caller's head and base.
 const FATIGUE_CACHE_TTL_MS = 10 * 60_000;
 const FATIGUE_CACHE_MAX = 256;
+const FULL_HEX_SHA_RE = /^[0-9a-f]{40}$/i;
 const fatigueCache = new Map();
 
 export function resetVocabularyFatigueCacheForTests() {
@@ -149,20 +147,28 @@ export async function computeVocabularyFatigueFindingForPR({
   repoPath,
   prNumber,
   headSha = null,
+  baseSha = null,
   fetchCommitSubjectsImpl = fetchPullRequestCommitSubjects,
   logger = console,
   now = Date.now,
 } = {}) {
   const cfg = resolveVocabularyFatigueConfig({ logger });
-  const cacheKey = /^[0-9a-f]{40}$/i.test(String(headSha || ''))
-    ? JSON.stringify([repoPath, prNumber, String(headSha).toLowerCase(), cfg]) : null;
+  const expectedHead = FULL_HEX_SHA_RE.test(headSha) ? headSha.toLowerCase() : null;
+  const expectedBase = FULL_HEX_SHA_RE.test(baseSha) ? baseSha.toLowerCase() : null;
+  const includeRevisions = Boolean(expectedHead || expectedBase);
+  const cacheKey = expectedHead && expectedBase
+    ? JSON.stringify([repoPath, prNumber, expectedHead, expectedBase, cfg]) : null;
   const hit = cacheKey ? fatigueCache.get(cacheKey) : null;
   if (hit && now() - hit.at < FATIGUE_CACHE_TTL_MS) return structuredClone(hit.value);
   try {
-    const subjects = await fetchCommitSubjectsImpl(repoPath, prNumber, {
+    const result = await fetchCommitSubjectsImpl(repoPath, prNumber, {
       execFileImpl: execFileAsync,
       limit: cfg.windowCommits,
+      includeRevisions,
     });
+    if ((expectedHead && result?.headSha?.toLowerCase() !== expectedHead)
+      || (expectedBase && result?.baseSha?.toLowerCase() !== expectedBase)) return null;
+    const subjects = includeRevisions ? result.subjects : result;
     const value = detectCommitVocabularyFatigue(subjects, { ...cfg, logger });
     if (cacheKey) {
       fatigueCache.delete(cacheKey);

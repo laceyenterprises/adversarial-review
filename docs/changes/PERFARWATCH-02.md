@@ -2,12 +2,16 @@
 
 ## Summary
 
-Closer-commit identity (per full SHA), the vocabulary-fatigue commit scan (per
-head) and the `hq repo list` checkout inventory (60 s) are no longer re-read on
-every poll; unchanged TTM lane observations and identical pause-root status
-records are no longer rewritten. Measured on a synthetic 12-PR fixture: child
-processes per poll 125.4 -> 89.3 (-29%), CPU per poll 259 -> 197 ms (-24%). The
--75% / -50% goal was not met; see
+The watcher reuses local Git commit content by full SHA, vocabulary-fatigue
+advisories by verified head and base, and `hq repo list` results for 60 seconds.
+GitHub linked identity, signature verification and attestation comments stay
+live. The watcher skips unchanged TTM lane writes and skips pause-root status
+writes only when the live file contains a matching record less than 60 seconds
+old. A replaced, corrupt or missing status file is rewritten.
+
+The initial patch measured 125.4 to 89.3 child processes per poll (-29%) and
+259 to 197 ms of CPU per poll (-24%) on a synthetic 12-PR fixture. This
+measurement predates the review fixes. See
 [the postmortem](../postmortems/SEV3-watcher-poll-repeated-per-pr-reads-2026-12-05.md).
 
 ## Interface changes
@@ -16,8 +20,15 @@ None for operators. `fetchVerifiedCommitFromLocalGit`,
 `fetchHeadCloserVerifiedCommit`, `getHeadCloserCommitSuppression` and
 `getHeadCloserCommitSuppressionWithBoundedRetry` accept an optional
 `commitCache` (from `createImmutableCommitCache()`);
-`computeVocabularyFatigueFindingForPR` accepts an optional `headSha`. Callers
-that pass neither behave exactly as before.
+`computeVocabularyFatigueFindingForPR` accepts optional `headSha` and `baseSha`.
+The commit subjects and revisions come from one GraphQL response. A revision
+mismatch drops the advisory, and reuse requires a confirmed head and base pair.
+
+The state projection confirms the existing transition guards. The watcher can
+restore a queued automatic review to the delivered verdict when the current
+closer evidence supports the existing suppression rule. When the remote linked
+identity or required verification is revoked and there is no other qualifying
+evidence, it leaves the queued review eligible for dispatch.
 
 ## Verification
 

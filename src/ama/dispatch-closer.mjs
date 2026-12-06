@@ -24,7 +24,7 @@ import { CLOSER_INCONCLUSIVE_BACKOFF_REASON, CLOSER_INCONCLUSIVE_WAIT_CLASS, cla
 import { repositoryObservationCache } from '../repository-state-cache.mjs';
 import { withRepositoryStateCycle } from '../repository-state-lock.mjs';
 import { infrastructureOnlyFailures, recordedCiFailures } from '../ci-infrastructure.mjs';
-import { readWorkerDispatchFiles, readHostIdentitySync } from '../dispatch-files-client.mjs';
+import { readWorkerDispatchFiles, readHostIdentity } from '../dispatch-files-client.mjs';
 import { readWorkerObservation } from '../dispatch-read-client.mjs';
 import { loadAppSdkSync } from '../app-sdk-loader.mjs';
 import { prepareQueueCloserDispatch, queueAdmissionCallback } from '../finalization/queue-closer.mjs';
@@ -5587,15 +5587,16 @@ async function maybeDispatchAmaCloserAttempt({
     : [];
   const promptDir = dispatchContext.promptDir || amaCloserPromptDir(rootDir);
   const hostIdentity = dispatchContext.hqOwnerUser ? {ownerUser: dispatchContext.hqOwnerUser}
-    : readHostIdentitySync({hqRoot, env, signal, deadlineMs: dispatchContext.deadlineMs});
+    : await readHostIdentity({hqRoot, env, signal, deadlineMs: dispatchContext.deadlineMs});
   const ownerUser = hostIdentity.ownerUser;
-  if (!ownerUser && ['timeout', 'spawn-failure', 'unavailable'].includes(hostIdentity.reason)) {
+  if (!ownerUser && ['timeout', 'spawn-failure', 'unavailable', 'session-unavailable'].includes(hostIdentity.reason)) {
     const reason = `host-identity-${hostIdentity.reason}`;
     logger.log?.(`[ama-closer] deferred ${repo}#${prNumber}: ${reason}`);
     return noAmaDispatch({dispatched: false, skipMergeAgent: true, recoveryWait: true,
       retryable: true, preservePredecessorArtifacts: true, reason});
   }
   if (!ownerUser) {
+    if (hostIdentity.reason === 'session-missing') logger.log?.(`[ama-closer] refused ${repo}#${prNumber}: host-identity-session-missing`);
     throw new Error(`AMA audit bootstrap refused: HQ ownerUser is unavailable for ${hqRoot} (host-identity-${hostIdentity.reason})`);
   }
   const auditPath = amaAuditFilePath(hqRoot, repo, prNumber, reviewedSha);

@@ -1,0 +1,41 @@
+# RESCUEHOSTID-01: one-shot closer dispatch resolves host identity
+
+## Summary
+
+A re-drive of a PR at `closure-retry-exhausted` runs the AMA closer in a fresh
+one-shot process. The closer's host-identity lookup is synchronous, and the
+synchronous transport only reuses an app-contract session that an earlier async
+read registered. A fresh process has none, so the SDK threw
+`dispatch lookup requires an existing session_token`. That generic error was
+classified as the transient `unavailable`, so the closer deferred every time
+with `host-identity-unavailable` and never launched.
+
+- `readHostIdentitySync` now classifies the missing-session error as its own
+  non-transient reason, `session-missing`, instead of `unavailable`.
+- New `readHostIdentity` (async, `src/dispatch-files-client.mjs`) runs the sync
+  lookup first. Only on `session-missing` does it register a session once
+  through the existing `prepareDispatchReadContext`, then repeats the same sync
+  lookup. A process with a session already registered (the daemon) or a cached
+  identity never registers.
+- The closer awaits `readHostIdentity`. If registration fails or the caller
+  deadline is spent, it keeps the retryable defer, with the distinct reason
+  `host-identity-session-unavailable`. A `session-missing` result that survives
+  registration is refused as before, and is logged once.
+
+## Interface changes
+
+- Added export `readHostIdentity`. No new configuration, environment variable,
+  gate, check, label or override.
+- New identity reasons `session-missing` (non-transient) and
+  `session-unavailable` (retryable defer).
+- The HOSTIDCACHE-01 cache, its key and its budgets are unchanged.
+- Unchanged: closure budgets, `closure-retry-exhausted` semantics, merge gates,
+  the merge lease, review policy and the watcher path.
+
+## Verification
+
+Synthetic transports only, offline: `test/host-identity-cache.test.mjs`
+covers a fresh process with exactly one registration, the registered-session
+shape with no extra registration and a cache hit, registration failure and an
+expired deadline as retryable defers with no launch, and the existing
+HOSTIDCACHE-01 fixtures.

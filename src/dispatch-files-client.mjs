@@ -1,6 +1,6 @@
 // Public dispatch-file evidence only. Transport failure always retains custody.
 import { resolve } from 'node:path';
-import { dispatchReadTransport, hostObservationFailure, readWorkerObservation, readWorkerObservationSync, resolveDispatchHqRoot } from './dispatch-read-client.mjs';
+import { dispatchReadTransport, hostObservationFailure, prepareDispatchReadContext, readWorkerObservation, readWorkerObservationSync, resolveDispatchHqRoot } from './dispatch-read-client.mjs';
 
 const unavailable = () => ({ok: false, reason: 'dispatch-files-unavailable'});
 function checked(reply) {
@@ -114,6 +114,9 @@ function hostIdentityFailure(error) {
   const status = Number(error?.status ?? error?.statusCode ?? error?.response?.status);
   const code = error?.cause?.code || error?.code;
   const message = String(error?.message || '');
+  // A synchronous read never registers a session. This is a fixed, non-transient
+  // precondition failure, not an outage: retrying the same call cannot succeed.
+  if (/requires an existing session_token/i.test(message)) return 'session-missing';
   if ([401, 403, 404].includes(status)
     || ['EACCES', 'EPERM', 'scope_denied', 'read_scope_denied', 'dispatch_read_scope_denied', 'dag_read_scope_denied'].includes(code)
     || /^app-contract (?:401|403|404|scope_denied|read_scope_denied|dispatch_read_scope_denied|dag_read_scope_denied)\b/.test(message)) return 'denied';
@@ -160,6 +163,18 @@ export function readHostIdentitySync(args = {}) {
     Atomics.wait(identityBackoff, 0, 0, delay);
   }
   return {ownerUser: null, reason};
+}
+
+// One-shot processes (the rescue re-drive) have no session from an earlier async
+// read. Register one through the shared async path, once, then repeat the same
+// synchronous lookup so the cache, key and budgets stay those of the sync read.
+export async function readHostIdentity(args = {}) {
+  const first = readHostIdentitySync(args);
+  if (first.reason !== 'session-missing') return first;
+  const timeoutMs = Math.min(args.deadlineMs ?? Infinity, Date.now() + (args.timeoutMs ?? 8000)) - Date.now();
+  if (!(timeoutMs > 0) || args.signal?.aborted) return {ownerUser: null, reason: 'session-unavailable'};
+  const ready = await prepareDispatchReadContext({...args, timeoutMs});
+  return ready.ok ? readHostIdentitySync(args) : {ownerUser: null, reason: 'session-unavailable'};
 }
 
 export function readHostObservationSync(action, args = {}) {

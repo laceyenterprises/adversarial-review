@@ -146,7 +146,10 @@ Optional `stalledEvent` field:
   and skip the reset; individual write faults log and leave that ledger's old
   backoff while other ledgers continue. The watcher still starts. Writes that
   carry the old scheduling state keep its generation so a restart can retry
-  the reset.
+  the reset. A same-head walk from a non-neutral ledger can clear its tick
+  counts while retaining the previous generation and same-head decision state.
+  The next startup reset can clear its fingerprints and require a fresh
+  baseline walk.
   No new config keys or backoff constants are introduced.
 - A successful generation reset deliberately clears fingerprints. Formerly slow,
   unchanged self-resolving PRs therefore receive a new baseline walk plus up to

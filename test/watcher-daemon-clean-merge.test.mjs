@@ -30,6 +30,10 @@ import { hasOperatorApprovedOverride } from '../src/ama/eligibility.mjs';
 // the daemon clean-merge attempt runs BEFORE the AMA closer dispatch, and any
 // disposition other than `not-taken` short-circuits (no closer/hammer spawn).
 
+// Start this test process in default advisory mode. Cost-mode cases opt in
+// explicitly with withCiCostMode so the caller's environment cannot affect the suite.
+delete process.env.AMA_CI_COST_MODE;
+
 function tempRoot() {
   return mkdtempSync(join(tmpdir(), 'watcher-daemon-clean-merge-'));
 }

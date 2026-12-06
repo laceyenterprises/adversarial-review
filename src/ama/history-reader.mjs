@@ -238,7 +238,8 @@ export function createHistoryReader(options = {}) {
     changed.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     if (inventoryOnly) return changed;
     const files = new Array(changed.length);
-    const dir = includePatch && await mkdtemp(join(tmpdir(), 'ham-history-'));
+    const patchFilter = typeof includePatch === 'function' ? includePatch : null;
+    const dir = patchFilter ? await mkdtemp(join(tmpdir(), 'ham-history-')) : null;
     const changedBlob = async entry => {
       // Gitlinks have no file contents; type transitions diff the blob side
       // against empty bytes without attempting to fetch a submodule commit.
@@ -254,7 +255,7 @@ export function createHistoryReader(options = {}) {
           const index = cursor++;
           const { path, a, b } = changed[index];
           const file = { filename: path, status: !a ? 'added' : !b ? 'removed' : 'modified', sha: b?.sha || a.sha };
-          if (!includePatch?.(path)) {
+          if (!patchFilter?.(path)) {
             files[index] = file;
             continue;
           }

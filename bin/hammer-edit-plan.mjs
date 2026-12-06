@@ -32,10 +32,13 @@ Additive fix:
 \`\`\`json
 {"kind":"non-blocking","findingNumber":1,"editKind":"additive"}
 \`\`\`
-Strict non-blocking fix:
+Non-blocking line edit:
 \`\`\`json
 {"kind":"non-blocking","findingNumber":1,"path":"src/example.mjs","startLine":2,"endLine":2,"editKind":"author-lines"}
 \`\`\`
+Fix every advisory finding in this commit. Only when policy is non-strict, a non-blocking
+finding that cannot be fixed safely here may instead use editKind "defer" with a one-line
+"reason" (no path or lines); it is recorded in the findings backlog and authorizes no edit.
 Blocking in-place repair uses the blocking shape with editKind "in-place".
 Only exit 0 from a plan check permits an edit; help performs no plan check.
 `;
@@ -97,7 +100,7 @@ export async function main(argv = process.argv.slice(2), {
       error.exitCode = 78;
       throw error;
     }
-    const reason = 'Deferred to findings backlog: advisory finding would change reviewed author code.';
+    const reason = `Deferred to findings backlog: ${result.deferReason}`;
     captureImpl({ rootDir, repo, prNumber: Number(pr), headSha: review.commit_id,
       version: createHash('sha256').update(review.body).digest('hex'),
       count: nonBlocking.count,

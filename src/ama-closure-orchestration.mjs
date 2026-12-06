@@ -1185,14 +1185,16 @@ async function dispatchAmaClosureFor({
 
   const daemonQueue = backgroundDaemonMerge
     ? amaHammerBackgroundQueueImpl({ maxConcurrent: cfg.amaCloserMaxConcurrentLaunches }) : null;
-  const daemonEntry = daemonQueue?.get?.(daemonKey, 'daemon-merge');
-  if (daemonEntry?.state === 'timed-out') throw daemonEntry.error;
-  if (daemonEntry && daemonEntry.state !== 'settled') {
-    return daemonWait(daemonEntry.state === 'running' ? 'in-flight' : daemonEntry.state);
-  }
+  const readDaemonEntry = () => {
+    const entry = daemonQueue?.get?.(daemonKey, 'daemon-merge');
+    if (entry?.state === 'timed-out') throw entry.error;
+    return entry;
+  };
+  const daemonEntry = readDaemonEntry();
+  if (daemonEntry?.state === 'running') return daemonWait('in-flight');
   // A receipt is useful on this evaluation only. If another route owns this
   // pass, its live gate evidence must not influence a later same-head pass.
-  const settledDaemon = daemonEntry?.state === 'settled'
+  let settledDaemon = daemonEntry?.state === 'settled'
     ? daemonQueue.takeSettled(daemonKey, 'daemon-merge') : null;
 
   if (candidate?.stackedBaseHold) return withAmaDispatchMetadata(candidate.stackedBaseHold, { amaEnabled: true });
@@ -2106,6 +2108,26 @@ async function dispatchAmaClosureFor({
   }, passSnapshot);
   shared = await reconcileRepairClosureDecision(shared, { rootDir, repo: repoPath, prNumber,
     now: now(), logger, signal, env, passSnapshot });
+  const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState, cfg);
+  const canUseDaemonForCiWait = wouldUseDaemonPath
+    && reviewState.headSha === currentPrHeadSha && String(candidate?.prState || '').toUpperCase() === 'OPEN';
+  if (daemonEntry?.state === 'queued') {
+    throwIfAborted(signal);
+    // Policy reads yield while the queue can start the attempt. Once it has
+    // started, keep its ownership through settlement and never abort it here.
+    const currentEntry = readDaemonEntry();
+    if (currentEntry?.state === 'running') return daemonWait('in-flight');
+    if (currentEntry?.state === 'settled') settledDaemon = daemonQueue.takeSettled(daemonKey, 'daemon-merge');
+    if (currentEntry?.state === 'queued') {
+      const { action, actor } = shared.decision;
+      const keepQueued = autonomousMergeExecutionEnabled && (
+        (action === 'daemon-merge' && actor === 'daemon')
+        || (action === 'wait-for-CI' && canUseDaemonForCiWait && !orphanRecovery?.ownerProof)
+      );
+      if (keepQueued) return daemonWait('queued');
+      daemonQueue.abort(daemonKey);
+    }
+  }
   if (shared.decision.reason === 'repair-in-place-owned') {
     return bindClosureNextAction(withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
       inFlight: true, reason: shared.decision.reason, nextAction: shared.decision,
@@ -2132,7 +2154,6 @@ async function dispatchAmaClosureFor({
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
       reason: shared.decision.reason }, { amaEnabled: true });
   }
-  const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState, cfg);
   const disabledEligibility = evaluateMergeEligibility({
     verdict: settledVerdict,
     operatorApprovedEvidence: reviewState.operatorApprovedEvidence,
@@ -2378,9 +2399,7 @@ async function dispatchAmaClosureFor({
   // into a ceiling-repair dispatch. Reuse the shared decision and ordinary
   // bounded observer; an overdue report never consumes another round or refuses
   // later work. Every settled-head launch still runs the existing gates below.
-  if (shared.decision.action === 'wait-for-CI'
-    && !(wouldUseDaemonPath && reviewState.headSha === currentPrHeadSha
-      && String(candidate?.prState || '').toUpperCase() === 'OPEN')) {
+  if (shared.decision.action === 'wait-for-CI' && !canUseDaemonForCiWait) {
     const decision = shared.decision;
     closureOwner = closureOwnerFromDecision(decision);
     if (closureOwnerSink) closureOwnerSink.value = closureOwner;

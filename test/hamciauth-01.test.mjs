@@ -284,11 +284,20 @@ test('controller: unreadable final validation evidence keeps a drained receipt d
   assert.equal(recorded.cleanup, 'controller-owned');
 
   await drainController(repo);
+  const validEvidence = readFileSync(recorded.localValidationReceipt);
+  const checkDeferred = () => runValidator(repo, { exit: 1 }, { args: ['--check-deferred'] });
   writeFileSync(recorded.localValidationReceipt, '{\n');
-  const resumed = runValidator(repo, { exit: 1 }, { args: ['--check-deferred'] });
+  const resumed = checkDeferred();
   assert.equal(resumed.status, 75, resumed.stderr);
   assert.equal(resumed.batteries, stopped.batteries, 'the deferred check starts no battery');
   assert.deepEqual(deferralOf(repo), recorded, 'the unreadable evidence leaves the receipt unpromoted');
+
+  writeFileSync(recorded.localValidationReceipt, validEvidence);
+  const restored = checkDeferred();
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.equal(restored.batteries, stopped.batteries, 'restored evidence is reused without a battery');
+  assert.equal(deferralOf(repo).cleanup, 'finished');
+  assert.equal(deferralOf(repo).ciAuthoritative, true);
 });
 
 test('close, queue and merge evidence require the final exact-head check receipt for a new UNKNOWN', async t => {

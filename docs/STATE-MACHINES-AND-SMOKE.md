@@ -159,7 +159,16 @@ infrastructure retry.
 Keep scan diagnostics and held text private. This is a live observation using
 the existing smoke commands and operator recovery controls.
 
-For clean posted-review merges, the shared PR@head queue reports `ama-closer-dispatch-backgrounded` until settlement. The review stays `posted` during execution, and discovery leaves the head to the posted-review path while the queue owns it. The live terminal check settles a successful merge and the closure decision consumes a gate refusal. Offline fixtures cover a merge that outlives the caller budget, duplicate-pass suppression, and a live head move. After deployment, natural green PRs under load should settle within one or two watcher passes, without `pending-required-checks` or automated-recovery exhaustion caused by the merge attempt.
+For clean posted-review merges, the shared PR@head queue reports
+`ama-closer-dispatch-backgrounded` while the daemon job queues or runs within its
+execution deadline. The review stays `posted` during execution. Discovery
+can resume after settlement even if the daemon receipt is still cached. The live
+terminal check settles a successful merge, and only the matching route consumes
+a gate refusal. Offline fixtures cover a merge that outlives the caller budget,
+duplicate-pass suppression, a live head move, independent receipts, rejection
+accounting and deadline cancellation with the execution slot held until settlement.
+After deployment, observe natural green PRs under load completing within one or
+two watcher passes without spurious `pending-required-checks` or recovery exhaustion.
 
 Guarded public Hammer rebases retain the original commit authors. Offline
 fixtures cover paused conflict continuation, clean publication and refusal

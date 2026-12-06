@@ -6982,7 +6982,18 @@ checks before launching a worker. The first domain processed cannot set the
 shared queue's ceiling.
 
 The daemon clean path runs before hammer capacity, including automated recovery.
-Posted review submits daemon merges to the same bounded PR@head queue as background hammer dispatch. The daemon reports `ama-closer-dispatch-backgrounded` while queued or running and emits `AMA daemon background merge settled` with the disposition and gate reason. The posted-review deadline and automated recovery budget exclude this work.
+Posted review submits daemon merges to the same bounded PR@head queue as background
+hammer dispatch. Hammer and daemon receipts are consumed independently, and the
+queue still permits only one active execution per PR. Queued and running daemon
+attempts report `ama-closer-dispatch-backgrounded` as an ordinary wait. Discovery
+resumes after settlement even when posted review has changed routes.
+
+The daemon execution deadline starts when work leaves the queue. It is nominally
+120 seconds and scales with host load independently of the posted-review deadline.
+It signals cancellation and exposes the timeout to closure recovery while the
+queue retains the execution slot until the attempt unwinds. Settlement logs
+`AMA daemon background merge settled` with the disposition and gate reason or the
+error. A settled rejection reaches the posted-review error and no-progress path.
 
 ### Remediation completion to closer launch
 

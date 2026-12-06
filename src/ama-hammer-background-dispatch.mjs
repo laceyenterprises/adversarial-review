@@ -154,7 +154,7 @@ export function clearPendingAmaHammerDispatchForTerminalPr(rootDir, identity) {
  * A bounded background runner. One entry per key (PR@head), with at most one
  * running entry per PR; at most `maxConcurrent` runs overall. Eligible waiters
  * run FIFO. When a run settles its entry
- * leaves the map and its outcome is kept for `takeSettled(key)`, so the next
+ * leaves the map and its outcome is kept for `takeSettled(key, kind)`, so the next
  * tick applies it instead of dispatching again.
  */
 export function createAmaHammerBackgroundQueue({
@@ -184,6 +184,8 @@ export function createAmaHammerBackgroundQueue({
     return headSeparator < 0 ? key : key.slice(0, headSeparator);
   }
 
+  const outcomeKey = (key, kind) => JSON.stringify([key, kind]);
+
   function launchWaiting() {
     while (!stopping && running < limit()) {
       const nextIndex = waiting.findIndex((entry) => !runningPrKeys.has(entry.prKey));
@@ -193,9 +195,10 @@ export function createAmaHammerBackgroundQueue({
     }
   }
 
-  function recordSettled(key, outcome) {
-    settled.delete(key);
-    settled.set(key, { ...outcome, settledAtMs: nowMs() });
+  function recordSettled(entry, outcome) {
+    const id = outcomeKey(entry.key, entry.kind);
+    settled.delete(id);
+    settled.set(id, { key: entry.key, receipt: { ...outcome, settledAtMs: nowMs() } });
     // Map iteration is insertion order, so the first key is the oldest.
     while (settled.size > Math.max(1, settledMaxEntries)) {
       settled.delete(settled.keys().next().value);
@@ -205,8 +208,9 @@ export function createAmaHammerBackgroundQueue({
   function abort(key) {
     const entry = entries.get(key);
     if (!entry) return false;
+    entry.deadlineFailure = null;
     entry.controller.abort();
-    settled.delete(key);
+    settled.delete(outcomeKey(key, entry.kind));
     if (entry.state === 'queued') {
       try { clearPendingDispatch(entry); }
       catch (error) { logger?.warn?.(`[watcher] pending hammer dispatch cleanup failed: ${error.message}`); }
@@ -222,6 +226,9 @@ export function createAmaHammerBackgroundQueue({
     for (const oldKey of entries.keys()) {
       if (prKey(oldKey) === prKey(key) && oldKey !== key) abort(oldKey);
     }
+    for (const [id, outcome] of settled) {
+      if (prKey(outcome.key) === prKey(key) && outcome.key !== key) settled.delete(id);
+    }
   }
 
   function launch(entry) {
@@ -229,6 +236,12 @@ export function createAmaHammerBackgroundQueue({
     runningPrKeys.add(entry.prKey);
     entry.state = 'running';
     entry.startedAtMs = nowMs();
+    const timer = entry.deadlineError && setTimeout(() => {
+      if (entry.controller.signal.aborted) return;
+      entry.deadlineFailure = entry.deadlineError(entry.boundMs);
+      entry.controller.abort(entry.deadlineFailure);
+    }, entry.boundMs);
+    timer?.unref?.();
     let settled;
     try {
       settled = Promise.resolve(entry.run(entry.controller.signal, shared => {
@@ -237,22 +250,25 @@ export function createAmaHammerBackgroundQueue({
     } catch (err) {
       settled = Promise.reject(err);
     }
+    const finish = (outcome) => {
+      const receipt = entry.deadlineFailure
+        ? { ok: false, error: entry.deadlineFailure } : outcome;
+      if (!entry.controller.signal.aborted || entry.deadlineFailure) {
+        const recorded = receipt.result?.dispatched === true
+          ? { ...receipt, result: { ...receipt.result, closerProgressAt: new Date(entry.startedAtMs).toISOString() } }
+          : receipt;
+        recordSettled(entry, recorded);
+      }
+      entry.onSettled?.({ ...receipt, elapsedMs: nowMs() - entry.startedAtMs });
+      return receipt.result ?? null;
+    };
     entry.promise = settled
       .then(
-        (result) => {
-          if (!entry.controller.signal.aborted) recordSettled(entry.key, { kind: entry.kind, ok: true,
-            result: result?.dispatched === true
-              ? { ...result, closerProgressAt: new Date(entry.startedAtMs).toISOString() } : result });
-          entry.onSettled?.({ ok: true, result, elapsedMs: nowMs() - entry.startedAtMs });
-          return result;
-        },
-        (error) => {
-          if (!entry.controller.signal.aborted) recordSettled(entry.key, { kind: entry.kind, ok: false, error });
-          entry.onSettled?.({ ok: false, error, elapsedMs: nowMs() - entry.startedAtMs });
-          return null;
-        },
+        (result) => finish({ ok: true, result }),
+        (error) => finish({ ok: false, error }),
       )
       .finally(() => {
+        clearTimeout(timer);
         running -= 1;
         runningPrKeys.delete(entry.prKey);
         entries.delete(entry.key);
@@ -278,16 +294,17 @@ export function createAmaHammerBackgroundQueue({
       for (const [key, entry] of entries) if (entry.state === 'queued') entries.delete(key);
     },
     /**
-     * @returns {{state: 'started'|'queued'|'in-flight', key: string, queuedAtMs: number, startedAtMs?: number, boundMs: number}}
+     * `deadlineError`, when supplied, aborts a run at its bound. The run
+     * retains its slot until the concrete operation settles.
      */
-    submit({ key, kind, run, onSettled = null, pendingDispatch = null, timeoutMs = null, sharedNextAction = null }) {
+    submit({ key, kind = 'hammer', run, onSettled = null, pendingDispatch = null,
+      timeoutMs = null, deadlineError = null, sharedNextAction = null }) {
       if (stopping) return { state: 'stopped', key };
       discardOlderHeads(key);
-      for (const oldKey of settled.keys()) {
-        if (prKey(oldKey) === prKey(key) && oldKey !== key) settled.delete(oldKey);
-      }
       const existing = entries.get(key);
       if (existing) {
+        if (existing.deadlineFailure) return { state: 'timed-out', key, error: existing.deadlineFailure };
+        if (existing.kind !== kind) return { state: 'blocked-by-kind', key };
         // Report what the existing entry is actually doing: still waiting for a
         // slot reads as `queued`, a started run as `in-flight`.
         return {
@@ -298,7 +315,7 @@ export function createAmaHammerBackgroundQueue({
           boundMs: existing.boundMs,
         };
       }
-      const entry = { key, kind, prKey: prKey(key), run, onSettled, sharedNextAction,
+      const entry = { key, kind, prKey: prKey(key), run, onSettled, sharedNextAction, deadlineError,
         state: 'queued', queuedAtMs: nowMs(), promise: null, controller: new AbortController() };
       const dispatchTimeoutMs = Number(timeoutMs);
       entry.boundMs = Number.isFinite(dispatchTimeoutMs) && dispatchTimeoutMs > 0
@@ -316,14 +333,17 @@ export function createAmaHammerBackgroundQueue({
       return { state: 'queued', key, queuedAtMs: entry.queuedAtMs, boundMs: entry.boundMs };
     },
     /** Read launch evidence without consuming the next tick's settled outcome. */
-    get(key, kind) {
+    get(key, kind = 'hammer') {
       const entry = entries.get(key);
-      if (entry && entry.kind === kind && !entry.controller.signal.aborted) return {
-        state: entry.state, startedAtMs: entry.startedAtMs, boundMs: entry.boundMs,
-        ...(entry.sharedNextAction ? { nextAction: entry.sharedNextAction.decision } : {}),
-      };
-      const outcome = settled.get(key);
-      return outcome && outcome.kind === kind && nowMs() - outcome.settledAtMs <= settledTtlMs
+      if (entry?.kind === kind) {
+        if (entry.deadlineFailure) return { state: 'timed-out', error: entry.deadlineFailure };
+        if (!entry.controller.signal.aborted) return {
+          state: entry.state, startedAtMs: entry.startedAtMs, boundMs: entry.boundMs,
+          ...(entry.sharedNextAction ? { nextAction: entry.sharedNextAction.decision } : {}),
+        };
+      }
+      const outcome = settled.get(outcomeKey(key, kind))?.receipt;
+      return outcome && nowMs() - outcome.settledAtMs <= settledTtlMs
         ? { state: 'settled' } : null;
     },
     /**
@@ -331,16 +351,13 @@ export function createAmaHammerBackgroundQueue({
      * or return null when there is none or it is older than `settledTtlMs`.
      * Refusals are consumed too, so subsequent ticks re-evaluate same-head gates.
      */
-    takeSettled(key, kind) {
+    takeSettled(key, kind = 'hammer') {
       discardOlderHeads(key);
-      for (const oldKey of settled.keys()) {
-        if (prKey(oldKey) === prKey(key) && oldKey !== key) settled.delete(oldKey);
-      }
-      const outcome = settled.get(key);
+      const id = outcomeKey(key, kind);
+      const outcome = settled.get(id)?.receipt;
       if (!outcome) return null;
-      settled.delete(key);
-      const { kind: settledKind, ...result } = outcome;
-      return settledKind === kind && nowMs() - result.settledAtMs <= settledTtlMs ? result : null;
+      settled.delete(id);
+      return nowMs() - outcome.settledAtMs <= settledTtlMs ? outcome : null;
     },
     snapshot() {
       return {
@@ -348,7 +365,7 @@ export function createAmaHammerBackgroundQueue({
         waiting: waiting.length,
         limit: limit(),
         keys: [...entries.keys()],
-        settledKeys: [...settled.keys()],
+        settledKeys: [...new Set([...settled.values()].map(outcome => outcome.key))],
       };
     },
     /** Test/shutdown helper: resolves once every submitted run has settled. */
@@ -370,8 +387,10 @@ export function createAmaHammerBackgroundQueue({
 // The shared queue uses a process bound. Each run's maybeDispatchAmaCloser
 // enforces its domain ceiling; the first domain must not configure this queue.
 let processQueue = null;
-export const hasBackgroundDaemonMerge = identity =>
-  Boolean(processQueue?.get(amaHammerBackgroundKey(identity), 'daemon-merge'));
+export function hasBackgroundDaemonMerge(identity) {
+  const state = processQueue?.get(amaHammerBackgroundKey(identity), 'daemon-merge')?.state;
+  return state === 'queued' || state === 'running';
+}
 
 export function amaHammerBackgroundQueue({ maxConcurrent } = {}) {
   if (!processQueue) warnCloserFloor(maxConcurrent ?? DEFAULT_AMA_HAMMER_BACKGROUND_MAX_CONCURRENT, AMA_HAMMER_BACKGROUND_PROCESS_CEILING);

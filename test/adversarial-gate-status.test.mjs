@@ -35,6 +35,7 @@ import {
 } from '../src/ama-closure-orchestration.mjs';
 import { AMA_HAMMER_BACKGROUND_REASON, createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
+import { createNoProgressLaneGate } from '../src/posted-review-row.mjs';
 import { resetConfigCache } from '../src/config-loader.mjs';
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
 import { HANDOFF_EVENTS } from '../src/handoff-telemetry.mjs';
@@ -2269,7 +2270,7 @@ test('AMAGAP-01: resolveMergeAgentCoexistenceForWatcher supplies a default bound
   assert.equal(observedTimeout, DEFAULT_AMA_CLOSURE_OPERATION_TIMEOUT_MS);
 });
 
-function postedReviewDaemonFixture(t, runDaemonCleanMergeAttemptImpl) {
+function postedReviewDaemonFixture(t, runDaemonCleanMergeAttemptImpl, coexistenceOverrides = {}) {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'posted-daemon-merge-'));
   const queue = createAmaHammerBackgroundQueue();
   t.after(async () => {
@@ -2306,10 +2307,29 @@ function postedReviewDaemonFixture(t, runDaemonCleanMergeAttemptImpl) {
           eligibility: { riskClasses: ['low', 'medium', 'high', 'critical'], highRiskRequiresTwoKey: false },
           branchProtection: { required: false } }) }),
       }),
+      ...coexistenceOverrides,
     }),
   });
-  return { pass, queue, candidate, messages };
+  return { pass, queue, candidate, messages, rootDir, row, logger };
 }
+
+test('background queue fences both active jobs and settled receipts by kind', async () => {
+  const queue = createAmaHammerBackgroundQueue();
+  const key = 'owner/repo#53@abc123';
+  const { promise, resolve } = Promise.withResolvers();
+  queue.submit({ key, kind: 'hammer', run: () => promise });
+  assert.equal(queue.submit({ key, kind: 'daemon-merge', run: () => assert.fail('overlapping merge') }).state,
+    'blocked-by-kind');
+  resolve({ reason: 'dispatch-attempt-cap' });
+  await queue.drain();
+  assert.equal(queue.takeSettled(key, 'daemon-merge'), null);
+
+  queue.submit({ key, kind: 'daemon-merge', run: () => ({ reason: 'pr-head-moved' }) });
+  await queue.drain();
+  assert.equal(queue.takeSettled(key, 'hammer').result.reason, 'dispatch-attempt-cap');
+  assert.equal(queue.takeSettled(key, 'hammer'), null);
+  assert.equal(queue.takeSettled(key, 'daemon-merge').result.reason, 'pr-head-moved');
+});
 
 test('posted review releases a slow daemon merge and reuses the in-flight entry', async t => {
   const clock = new FakeClock(t, { wall: Date.now() });
@@ -2364,6 +2384,56 @@ test('posted review keeps the real daemon gate reason when the head moves before
   const settled = await pass();
   assert.equal(settled.amaClosureResult.daemonCleanMerge.reason, 'pr-head-moved');
   assert.match(messages.join('\n'), /AMA daemon background merge settled .*reason=pr-head-moved/);
+});
+
+test('posted review records no-progress debt when background daemon attempts reject', async t => {
+  let attempts = 0;
+  const { pass, queue, rootDir, candidate, row, logger, messages } = postedReviewDaemonFixture(t, async () => {
+    attempts += 1;
+    throw new Error('waiter data unreadable');
+  });
+  const lane = createNoProgressLaneGate({ rootDir, logger, readReviewRow: () => row });
+  const handler = { repoPath: row.repo, prNumber: row.pr_number, headSha: candidate.headSha };
+  for (const attempt of [1, 2]) {
+    const waiting = await pass();
+    assert.equal(waiting.amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
+    assert.equal(await lane.record(handler, { value: waiting }), null);
+    await queue.drain();
+    const failed = await pass();
+    assert.equal(failed, undefined);
+    assert.equal(attempts, attempt, 'the consuming pass must not resubmit');
+    const debt = await lane.record(handler, { value: failed });
+    assert.equal(debt.noProgressTicks, attempt - 1, 'the first failure establishes the lane baseline');
+  }
+  assert.match(messages.join('\n'), /merge-agent dispatch check failed.*\nwaiter data unreadable/);
+});
+
+test('posted review reports the daemon deadline while concrete cancellation retains the queue slot', async t => {
+  const clock = new FakeClock(t, { wall: Date.now() });
+  const { promise, resolve } = Promise.withResolvers();
+  t.after(resolve);
+  let mergeSignal;
+  const { pass, queue, messages } = postedReviewDaemonFixture(t, ({ signal }) => {
+    mergeSignal = signal;
+    return promise;
+  }, {
+    recoverAmaAutomationImpl: async ({ result }) => ({ outcome: 'ama-pending', amaClosureResult: result }),
+  });
+  const submit = t.mock.method(queue, 'submit');
+  assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
+  const { key, boundMs } = submit.mock.calls[0].result;
+  await clock.advance(boundMs);
+  assert.equal(mergeSignal.aborted, true);
+  assert.equal(queue.snapshot().running, 1);
+  assert.equal((await pass()).amaClosureResult.timedOutOperation, 'daemon-clean-merge-attempt');
+  assert.equal(submit.mock.callCount(), 1);
+
+  resolve({ disposition: 'deferred', reason: 'operation-aborted' });
+  await queue.drain();
+  assert.equal(queue.get(key, 'daemon-merge').state, 'settled');
+  assert.equal((await pass()).amaClosureResult.reason, 'ama-coexistence-operation-timeout');
+  assert.equal(submit.mock.callCount(), 1);
+  assert.match(messages.join('\n'), /AMA daemon background merge settled .*error=.*timed out/);
 });
 
 test('RVCOEX-01: resolveMergeAgentCoexistenceForWatcher propagates live review reconcile timeouts', async () => {

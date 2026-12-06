@@ -1999,7 +1999,7 @@
     "src/adapters/reviewer-runtime/agent-runtime/index.mjs": "37a25e62f889f9d87e83a20495a9a3baef75f53db163ef6ed7638f7d6ac09f82",
     "src/adapters/reviewer-runtime/cli-direct/index.mjs": "7504ea77f768c47f85cbb5ecf9d4b00e73635571b363460608854e9ed480b991",
     "src/adapters/reviewer-runtime/run-state.mjs": "58c66556e1e4eeb550b001c00daeebcb22ed72daf475d2ced6703926a7ce2729",
-    "src/ama-closure-orchestration.mjs": "651624538d786db7280d666f99ca557edbb9a7f674b9a550fc8222e18015a2af",
+    "src/ama-closure-orchestration.mjs": "c2556eb5dfaee8a15fcc88e712076753faec1dfc8900e56e00051b278f868af8",
     "src/ama/closer-lease.mjs": "c2aa021100d2cc5fc0ba2de3ca035dab42d46d416039853d0df4a69a8b2c3900",
     "src/ama/receipted-closer-alias.mjs": "873f9f5084047190a230275cf716b7dcf21b5deef7ab0eb5318dbc9081c3cdac",
     "src/ama/closure-owner.mjs": "2448cded95d11c7a03d85758d16bf1719a433daef79e8d7454c1696c6bfc079e",

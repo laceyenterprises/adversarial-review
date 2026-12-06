@@ -105,8 +105,9 @@ function closureArgs(rootDir, overrides = {}) {
   };
 }
 
-test('discovery leaves an overdue lane to its background daemon merge and posted-review settlement', async t => {
+test('discovery resumes overdue recovery after an unconsumed daemon CI refusal', async t => {
   const rootDir = scratch(t);
+  seedFinalRoundPush(rootDir);
   seedLaneWithoutAction(rootDir);
   const queue = amaHammerBackgroundQueue();
   const key = amaHammerBackgroundKey({ ...IDENTITY, headSha: PUSHED });
@@ -117,12 +118,18 @@ test('discovery leaves an overdue lane to its background daemon merge and posted
     queue.takeSettled(key, 'daemon-merge');
   });
   queue.submit({ key, kind: 'daemon-merge', run: () => promise });
-  const args = discovery(rootDir);
-  args.recoverImpl = () => assert.fail('discovery must let posted review consume the background result');
-  assert.equal(await recoverOverdueOwnership(args), null);
-  resolve({ disposition: 'failed-closed', reason: 'pr-head-moved' });
+  const pages = [];
+  const dispatches = [];
+  const args = discovery(rootDir, { pages, dispatches });
+  assert.equal(await recoverOverdueOwnership({ ...args,
+    recoverImpl: () => assert.fail('discovery must defer to active daemon execution') }), null);
+  resolve({ disposition: 'failed-closed', reason: 'ci-not-green' });
   await queue.drain();
   assert.equal(await recoverOverdueOwnership(args), null);
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].event, 'ama.orphan_recovery.missing-transition');
+  assert.equal(dispatches.length, 0);
+  assert.equal(queue.get(key, 'daemon-merge').state, 'settled');
 });
 
 test('the park gets an owner: the lapsed evidence-free deadline pages once and the closer then dispatches the hammer', async t => {

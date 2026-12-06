@@ -695,6 +695,7 @@ const MERGEABILITY_SAMPLE_DELAY_MS = Math.max(
   Number.parseInt(process.env.ADVERSARIAL_MERGEABILITY_SAMPLE_DELAY_MS || '', 10) || 2500,
 );
 export const DEFAULT_AMA_CLOSURE_OPERATION_TIMEOUT_MS = 5_000;
+const DAEMON_BACKGROUND_EXECUTION_TIMEOUT_MS = 120_000;
 
 // DIRTYOWN-02: a bare `reason=not-eligible` does not say which eligibility
 // reasons parked the PR, so the background log lines carry the array too.
@@ -1189,6 +1190,7 @@ async function dispatchAmaClosureFor({
   const daemonQueue = backgroundDaemonMerge
     ? amaHammerBackgroundQueueImpl({ maxConcurrent: cfg.amaCloserMaxConcurrentLaunches }) : null;
   const daemonEntry = daemonQueue?.get?.(daemonKey, 'daemon-merge');
+  if (daemonEntry?.state === 'timed-out') throw daemonEntry.error;
   if (daemonEntry && daemonEntry.state !== 'settled') {
     return daemonWait(daemonEntry.state === 'running' ? 'in-flight' : daemonEntry.state);
   }
@@ -2759,11 +2761,14 @@ async function dispatchAmaClosureFor({
     daemonCleanMerge = priorDaemonCleanMerge;
   } else if (daemonQueue) {
     const settled = daemonQueue.takeSettled(daemonKey, 'daemon-merge');
-    if (settled?.ok) {
+    if (settled) {
+      if (!settled.ok) throw settled.error;
       daemonCleanMerge = settled.result;
     } else {
       const submission = daemonQueue.submit({
         key: daemonKey, kind: 'daemon-merge',
+        timeoutMs: loadAwareTimeoutMs(DAEMON_BACKGROUND_EXECUTION_TIMEOUT_MS),
+        deadlineError: boundMs => new AmaCoexistenceOperationTimeoutError('daemon-clean-merge-attempt', boundMs),
         run: async (mergeSignal) => {
           let liveGate;
           const result = { ...await runDaemon(mergeSignal, gate => { liveGate = gate; }, null) };
@@ -2776,6 +2781,11 @@ async function dispatchAmaClosureFor({
           (ok ? `disposition=${result.disposition || 'none'} reason=${result.reason || 'none'}${formatAmaResultReasons(result)}`
             : `error=${error?.message || error}`) + ` elapsed_ms=${elapsedMs}`),
       });
+      if (submission.state === 'timed-out') throw submission.error;
+      if (submission.state === 'blocked-by-kind') {
+        return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
+          reason: 'ama-hammer-background-active' }, { amaEnabled: true });
+      }
       return daemonWait(submission.state);
     }
   } else {
@@ -3100,7 +3110,7 @@ async function dispatchAmaClosureFor({
     const backgroundQueue = amaHammerBackgroundQueueImpl({
       maxConcurrent: cfg.amaCloserMaxConcurrentLaunches,
     });
-    backgroundSettled = backgroundQueue.takeSettled?.(backgroundKey) || null;
+    backgroundSettled = backgroundQueue.takeSettled?.(backgroundKey, 'hammer') || null;
     // A settled classification wait is not a refusal. Submit fresh work in
     // this pass instead of spending a whole pass consuming the wait.
     if (backgroundSettled?.ok && ['operator-label-classification-pending',
@@ -3120,6 +3130,7 @@ async function dispatchAmaClosureFor({
       let mergeabilityElapsedMs = 0;
       const submission = backgroundQueue.submit({
         key: backgroundKey,
+        kind: 'hammer',
         sharedNextAction: shared,
         timeoutMs: Number(cfg.dispatchTimeoutMs) > 0 ? loadAwareTimeoutMs(cfg.dispatchTimeoutMs) : undefined,
         pendingDispatch: { rootDir, repo: repoPath, prNumber, headSha: dispatchContext.targetRemediationSha },
@@ -3221,6 +3232,11 @@ async function dispatchAmaClosureFor({
           );
         },
       });
+      if (submission.state === 'timed-out') throw submission.error;
+      if (submission.state === 'blocked-by-kind') {
+        return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
+          reason: 'ama-daemon-background-active' }, { amaEnabled: true });
+      }
       logger?.log?.(
         `[watcher] AMA hammer dispatch ${submission.state} in background for ${backgroundKey}; ` +
           `posted-review phase continues`,

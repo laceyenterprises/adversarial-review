@@ -260,9 +260,11 @@ after evidence correction. Recovered jobs also refuse an own-family remediator,
 including pins and fallback/pool proposals. A refused primary is treated as
 capped: the remaining fallbacks are walked under the usual quota, mode and
 next-round reviewer rules, and `skipped` names each class's refusal. If an
-eligible fallback is temporarily unavailable, the existing budget-neutral
-hold records that fallback as its revalidation target and uses its retry
-window. If every fallback is ruled out, `builder-cannot-remediate-own-pr`
+eligible fallback is temporarily unavailable because of a confirmed direct
+quota cap or reset-window hold, the existing budget-neutral hold records that
+fallback as its revalidation target and uses its retry window. Dependency holds
+wait until their recorded deadline, as described in the retry metadata section.
+If every fallback is ruled out, `builder-cannot-remediate-own-pr`
 stops name the operator and action to select a different family.
 Existing noncanonical tags are persisted in canonical form with recovery evidence
 from `job.builderTag` before routing; canonical-tag jobs and non-code domains

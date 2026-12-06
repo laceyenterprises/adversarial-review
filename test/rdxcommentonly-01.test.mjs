@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -66,37 +66,53 @@ function fixture(t, { repo, body }) {
   return { rootDir, created, prNumber: 7 };
 }
 
-function stubbed(t, repo, body) {
+function storedJob(t, repo, body) {
   const { rootDir, created, prNumber } = fixture(t, { repo, body });
   return { job: readFollowUpJob(created.jobPath), rootDir, prNumber };
 }
 
-test('disabled-merge repository: comment-only with non-blocking findings is not settled', t => {
-  const { job, rootDir, prNumber } = stubbed(t, DISABLED_REPO, COMMENT_WITH_FINDING);
-  assert.equal(isSettledReviewJob(job, { rootDir, loadPolicyImpl: policy }), false);
-  assert.equal(resolveMergeAuthorityStrictMode({ rootDir, repo: DISABLED_REPO, prNumber,
-    loadPolicyImpl: policy }), true);
-  // Repository matching is case-insensitive like the merge fence.
-  assert.equal(isSettledReviewJob({ ...job, repo: DISABLED_REPO.toUpperCase() },
-    { rootDir, loadPolicyImpl: policy }), false);
+test('real merge-authority config keeps comment-only findings owed only in the disabled repository', t => {
+  const configDir = mkdtempSync(join(tmpdir(), 'rdxcommentonly-config-'));
+  const topPath = join(configDir, 'config.yaml');
+  const originalEnv = process.env;
+  process.env = { AGENT_OS_CONFIG_PATH: topPath };
+  t.after(() => {
+    process.env = originalEnv;
+    rmSync(configDir, { recursive: true, force: true });
+  });
+  writeFileSync(topPath, 'version: 1\n');
+  for (const repo of [DISABLED_REPO, MERGE_REPO]) {
+    const { job, rootDir, prNumber } = storedJob(t, repo, COMMENT_WITH_FINDING);
+    writeFileSync(join(rootDir, 'config.yaml'), `roles:
+  adversarial:
+    merge_authority:
+      disabled_repositories: [${DISABLED_REPO}]
+`);
+    const disabled = repo === DISABLED_REPO;
+    assert.equal(resolveMergeAuthorityStrictMode({ rootDir, repo, prNumber }), disabled, repo);
+    assert.equal(isSettledReviewJob(job, { rootDir }), !disabled, repo);
+  }
 });
 
-test('merge-authority repository: the same review stays settled', t => {
-  const { job, rootDir, prNumber } = stubbed(t, MERGE_REPO, COMMENT_WITH_FINDING);
-  assert.equal(isSettledReviewJob(job, { rootDir, loadPolicyImpl: policy }), true);
-  assert.equal(resolveMergeAuthorityStrictMode({ rootDir, repo: MERGE_REPO, prNumber,
-    loadPolicyImpl: policy }), false);
+test('the repository fence matches a recorded repo regardless of case', t => {
+  for (const [repo, settled] of [[DISABLED_REPO, false], [MERGE_REPO, true]]) {
+    // Record the spelling used by the job so a missing domain cannot stand in for a fence match.
+    const { job, rootDir } = storedJob(t, repo.toUpperCase(), COMMENT_WITH_FINDING);
+    const loadPolicyImpl = t.mock.fn(policy);
+    assert.equal(isSettledReviewJob(job, { rootDir, loadPolicyImpl }), settled, job.repo);
+    assert.equal(loadPolicyImpl.mock.callCount(), 1, job.repo);
+  }
 });
 
 test('blocking findings are never settled, in either kind of repository', t => {
   for (const repo of [DISABLED_REPO, MERGE_REPO]) {
-    const { job, rootDir } = stubbed(t, repo, BLOCKING);
+    const { job, rootDir } = storedJob(t, repo, BLOCKING);
     assert.equal(isSettledReviewJob(job, { rootDir, loadPolicyImpl: policy }), false, repo);
   }
 });
 
 test('zero-finding comment-only review is settled in a disabled-merge repository', t => {
-  const { job, rootDir } = stubbed(t, DISABLED_REPO, COMMENT_ZERO);
+  const { job, rootDir } = storedJob(t, DISABLED_REPO, COMMENT_ZERO);
   assert.equal(isSettledReviewJob(job, { rootDir, loadPolicyImpl: policy }), true);
 });
 
@@ -107,12 +123,13 @@ function release(t, repo, body) {
   const job = readFollowUpJob(created.jobPath);
   const released = stopTerminalPendingFollowUpJob({ rootDir, currentRevisionRef: HEAD, stoppedAt: AT,
     latest: { job, jobPath: created.jobPath }, loadPolicyImpl: policy });
-  return { released, job };
+  return { released, jobPath: created.jobPath };
 }
 
 test('disabled-merge repository: the pending job is kept for the remediation round', t => {
-  const { released, job } = release(t, DISABLED_REPO, COMMENT_WITH_FINDING);
+  const { released, jobPath } = release(t, DISABLED_REPO, COMMENT_WITH_FINDING);
   assert.equal(released, null);
+  const job = readFollowUpJob(jobPath);
   assert.equal(job.status, 'pending');
   assert.equal(job.remediationPlan.currentRound, 0);
 });

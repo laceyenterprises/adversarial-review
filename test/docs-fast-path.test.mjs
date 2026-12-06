@@ -92,7 +92,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
       if (command[0] === 'api') {
         const afterMerge = merged > mergedBeforeAttempt;
         if (afterMerge) postMergeRestReads++;
-        // The REST eligibility read can fail while the rollup still reports the merged head.
+        // Fail any reintroduced post-merge REST read in the outage scenario.
         if (afterMerge && scenario === 'receipt-rest-outage') {
           throw new Error('gh: Service unavailable (HTTP 503)');
         }
@@ -118,13 +118,15 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
     publishStatusImpl: async (_root, { decision }) => { published.push(decision.state); },
     fetchProtectionImpl: async () => ({ requiredContexts: ['ci', 'agent-os/adversarial-gate'] }),
     runDaemonImpl: async args => {
+      rollupReads = 0;
+      postMergeRestReads = 0;
       mergedBeforeAttempt = merged;
       const result = await runDaemonImpl(args);
       daemonResults.push(result);
       return result;
     } });
   for (scenario of ['red', 'conflict', 'live-red', 'live-conflict', 'moved', 'attestation-outage', 'late-review', 'retarget', 'base-non-docs']) {
-    rollupReads = 0; prNumber++;
+    prNumber++;
     const priorAttested = attested;
     const handled = await run();
     const normalReview = ['red', 'conflict', 'live-red', 'live-conflict', 'late-review'].includes(scenario);
@@ -140,7 +142,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
   }
   for (const unsettled of ['pending-ci', 'mergeability-unknown', 'live-pending-ci']) {
     scenario = unsettled;
-    rollupReads = 0; prNumber++;
+    prNumber++;
     const priorMerged = merged;
     const priorAttested = attested;
     const priorPublished = published.length;
@@ -150,7 +152,6 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
     assert.equal(attested, priorAttested);
     assert.deepEqual(published.slice(priorPublished), ['success']);
     scenario = 'green';
-    rollupReads = 0;
     leaseClockOffset = unsettled === 'live-pending-ci' ? 30_000 : 0;
     assert.equal(await run(), 'terminal', unsettled);
     leaseClockOffset = 0;
@@ -158,7 +159,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
     assert.equal(postMergeRestReads, 0, `REST reads after merging with ${unsettled} recovered`);
   }
   for (scenario of ['green', 'base-advanced', 'receipt-rest-outage']) {
-    rollupReads = 0; prNumber++;
+    prNumber++;
     const priorMerged = merged;
     assert.equal(await run(), 'terminal');
     assert.equal(merged, priorMerged + 1);

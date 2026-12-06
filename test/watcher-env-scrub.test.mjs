@@ -20,6 +20,8 @@ const exportedConfigLeaves = {
   AGENT_OS_CFG_FEATURE_FLAGS_ALLOW_MISSING_ALERT_TO: 'false',
   AGENT_OS_CFG_APPS_FIXTURE_MODE: 'standalone',
 };
+const liveFeatureFlag = 'AGENT_OS_FEATURE_FLAGS_DISMISS_STALE_REQUEST_CHANGES_ON_RESOLVED';
+const liveFeatureFlagPath = 'feature_flags.dismiss_stale_request_changes_on_resolved';
 
 test('dropExportedConfigTree removes the exported tree and keeps loader controls', () => {
   const env = {
@@ -78,10 +80,11 @@ apps:
   fixture:
     mode: agent-os
 `);
-      writeFileSync(modulePath, 'feature_flags:\n  allow_missing_alert_to: true\n');
+      writeFileSync(modulePath, 'feature_flags:\n  allow_missing_alert_to: true\n  dismiss_stale_request_changes_on_resolved: true\n');
       const full = {
         AGENT_OS_APPS_SYNTHETIC_APP_MODE: 'standalone',
         AGENT_OS_CFG_MODULES: modulePath,
+        [liveFeatureFlag]: 'false',
         ...syntheticExportedTree(2000),
         ...exportedConfigLeaves,
       };
@@ -89,10 +92,11 @@ apps:
       assert.equal(dropExportedConfigTree(reduced), 2002);
       const a = load({ topPath, modulePaths: [modulePath], env: reduced });
       const b = load({ topPath, modulePaths: [modulePath], env: full });
-      for (const key of ['feature_flags.allow_missing_alert_to', 'roots.agent_users', 'apps']) {
+      for (const key of ['feature_flags.allow_missing_alert_to', liveFeatureFlagPath, 'roots.agent_users', 'apps']) {
         assert.deepEqual(b.get(key), a.get(key), key);
       }
       assert.equal(a.get('feature_flags.allow_missing_alert_to'), true);
+      assert.equal(a.get(liveFeatureFlagPath), false);
       assert.equal(a.get('apps.fixture.mode'), 'agent-os');
       assert.equal(a.get('apps.synthetic-app.mode'), 'standalone');
       assert.deepEqual(b.resolutionTrace('feature_flags.allow_missing_alert_to'),
@@ -107,8 +111,15 @@ test('the cached config slot is the same with and without the exported tree', ()
   const dir = mkdtempSync(join(tmpdir(), 'env-scrub-cache-'));
   const topPath = join(dir, 'config.yaml');
   try {
-    writeFileSync(topPath, 'version: 1\nfeature_flags:\n  allow_missing_alert_to: true\napps:\n  fixture:\n    mode: agent-os\n');
-    const full = { ...syntheticExportedTree(2000), ...exportedConfigLeaves };
+    writeFileSync(topPath, `version: 1
+feature_flags:
+  allow_missing_alert_to: true
+  dismiss_stale_request_changes_on_resolved: true
+apps:
+  fixture:
+    mode: agent-os
+`);
+    const full = { ...syntheticExportedTree(2000), ...exportedConfigLeaves, [liveFeatureFlag]: 'false' };
     const reduced = { ...full };
     dropExportedConfigTree(reduced);
     resetConfigCache();
@@ -116,7 +127,10 @@ test('the cached config slot is the same with and without the exported tree', ()
     const withoutTree = loadConfigCached({ topPath, modulePaths: [], env: reduced });
     assert.equal(withoutTree, withTree);
     assert.equal(withTree.get('feature_flags.allow_missing_alert_to'), true);
+    assert.equal(withoutTree.get(liveFeatureFlagPath), false);
     assert.equal(withTree.get('apps.fixture.mode'), 'agent-os');
+    const changedOverride = loadConfigCached({ topPath, modulePaths: [], env: { ...reduced, [liveFeatureFlag]: 'true' } });
+    assert.equal(changedOverride.get(liveFeatureFlagPath), true);
   } finally {
     resetConfigCache();
     rmSync(dir, { recursive: true, force: true });

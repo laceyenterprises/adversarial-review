@@ -159,6 +159,20 @@ infrastructure retry.
 Keep scan diagnostics and held text private. This is a live observation using
 the existing smoke commands and operator recovery controls.
 
+For clean posted-review merges, the shared PR@head queue reports
+`ama-closer-dispatch-backgrounded` while the daemon job queues or runs within its
+execution deadline. The review stays `posted` during execution. Discovery
+can resume after settlement even if the daemon receipt is still cached. It defers
+while a timed-out attempt unwinds. A pass that selects another route discards
+the prior daemon receipt. Eligible lease contention submits the next attempt on
+the consuming pass, preserving the FIFO arrival as the waiter refreshes.
+Non-queue callers retain their soft coexistence operation deadline.
+Offline fixtures cover these boundaries, a merge that outlives the caller budget,
+duplicate-pass suppression, live head movement, kind-specific receipts,
+rejection accounting and confirmed merge settlement after deadline cancellation.
+After deployment, observe natural green PRs under load completing within one or
+two watcher passes without spurious `pending-required-checks` or recovery exhaustion.
+
 Guarded public Hammer rebases retain the original commit authors. Offline
 fixtures cover paused conflict continuation, clean publication and refusal
 of an unconfigured author. Every published hammer head requires independent

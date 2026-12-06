@@ -695,6 +695,7 @@ const MERGEABILITY_SAMPLE_DELAY_MS = Math.max(
   Number.parseInt(process.env.ADVERSARIAL_MERGEABILITY_SAMPLE_DELAY_MS || '', 10) || 2500,
 );
 export const DEFAULT_AMA_CLOSURE_OPERATION_TIMEOUT_MS = 5_000;
+const DAEMON_BACKGROUND_EXECUTION_TIMEOUT_MS = 120_000;
 
 // DIRTYOWN-02: a bare `reason=not-eligible` does not say which eligibility
 // reasons parked the PR, so the background log lines carry the array too.
@@ -846,6 +847,7 @@ async function maybeDispatchAmaClosureForInner({
     }, closerAuthoredStaleSink, ownerProofFactsSink, closureOwnerSink, finalRoundSink, hammerWakeSink };
   const timed = (operation, run) => timeClosureCall(options.logger, operation, run);
   let result = await timed('dispatch-closure', () => dispatchAmaClosureFor(dispatchArgs));
+  if (result?.backgroundMerge) return result;
   const observeMismatch = result => timed('observe-decision-mismatch', () => observeClosureDecisionMismatch({ rootDir: options.rootDir || ROOT,
     repo: options.repoPath, prNumber: options.prNumber, result,
     now: options.now ? options.now() : Date.now(), env: options.env || process.env,
@@ -859,6 +861,7 @@ async function maybeDispatchAmaClosureForInner({
       { repo: options.repoPath, prNumber: options.prNumber, headSha: resolved.decision.head })) {
       result = await dispatchAmaClosureFor({ ...dispatchArgs, resolvedNextAction: resolved,
         passSnapshot: resolved.snapshot, priorDaemonCleanMerge: null });
+      if (result?.backgroundMerge) return result;
     } else {
       result = { ...result, reason: resolved.decision.reason, nextAction: resolved.decision, nextActionShared: resolved,
         retryAfterMs: 30_000 };
@@ -1035,6 +1038,7 @@ async function dispatchAmaClosureFor({
   ownerProofFactsSink = null,
   automatedRecovery = false,
   orphanRecovery = null,
+  backgroundDaemonMerge = false,
   priorDaemonCleanMerge = null,
   rootDir = ROOT,
   reviewStateRow,
@@ -1101,6 +1105,10 @@ async function dispatchAmaClosureFor({
   const closureLagObservedAt = Number.isFinite(snapshotObservedAt) ? snapshotObservedAt : now();
   throwIfAborted(signal);
   const tenureHead = candidate?.headSha || currentRevisionRef;
+  const daemonKey = amaHammerBackgroundKey({ repo: repoPath, prNumber, headSha: tenureHead });
+  const daemonWait = (state, deferred) => withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+    reason: AMA_HAMMER_BACKGROUND_REASON, backgroundMerge: { key: daemonKey, state },
+    ...(deferred ? { daemonCleanMerge: deferred } : {}) }, { amaEnabled: true });
   if (domainId === 'code-pr' && String(candidate?.prState || reviewStateRow?.pr_state).toLowerCase() === 'open'
     && reviewStateRow?.reviewer_head_sha
     && tenureHead && tenureHead !== reviewStateRow.reviewer_head_sha) {
@@ -1179,6 +1187,18 @@ async function dispatchAmaClosureFor({
       { amaEnabled: false },
     );
   }
+
+  const daemonQueue = backgroundDaemonMerge
+    ? amaHammerBackgroundQueueImpl({ maxConcurrent: cfg.amaCloserMaxConcurrentLaunches }) : null;
+  const daemonEntry = daemonQueue?.get?.(daemonKey, 'daemon-merge');
+  if (daemonEntry?.state === 'timed-out') throw daemonEntry.error;
+  if (daemonEntry && daemonEntry.state !== 'settled') {
+    return daemonWait(daemonEntry.state === 'running' ? 'in-flight' : daemonEntry.state);
+  }
+  // A receipt is useful on this evaluation only. If another route owns this
+  // pass, its live gate evidence must not influence a later same-head pass.
+  const settledDaemon = daemonEntry?.state === 'settled'
+    ? daemonQueue.takeSettled(daemonKey, 'daemon-merge') : null;
 
   if (candidate?.stackedBaseHold) return withAmaDispatchMetadata(candidate.stackedBaseHold, { amaEnabled: true });
 
@@ -2653,34 +2673,8 @@ async function dispatchAmaClosureFor({
       nextAction: decision, boundedWait, retryAfterMs: boundedWait?.retryAfterMs || 30_000 }, { amaEnabled: true });
   }
 
-  // CI-SETTLEMENT MODEL — read this before hunting for a wait loop; there is
-  // no blocking wait for CI anywhere in this tick, by design. When required
-  // checks are PENDING (or not yet registered) on the candidate head:
-  //   - the eligibility predicate reads `ci-not-green` (SPEC §4.2 #5), and
-  //   - the daemon clean-path below returns disposition `not-taken`
-  //     (its shared MSM-02 predicate requires COMPLETED+SUCCESS checks),
-  // and the tick simply ends for this PR. The "settle loop" IS the watcher
-  // poll loop (`config.pollIntervalMs`, default 300000 ms in config.json):
-  // each tick re-fetches the rollup and re-runs this same function until the
-  // checks settle one way or the other. The one place that DOES wait on CI is
-  // the hammer worker itself — `ci-not-green` is a hammer-remediable miss, so
-  // a hammer may be dispatched while checks are still pending, and its prompt
-  // (templates/hammer-prompt.md, HAM remote-CI window) owns the bounded
-  // remote-CI wait on the exact post-remediation head. Do not add an inline
-  // CI wait here: a single tick must stay bounded or one slow PR head-blocks
-  // every other PR in the poll.
-  //
-  // MSM-03 — daemon clean-path merge ("Path B"). A fully clean settled review,
-  // or a current-head operator-approved override, may enter this lane when
-  // GitHub reports green checks and mergeability. The daemon re-reads the live
-  // label and head before merging under its lease. Without the override, strict
-  // mode declines findings and falls through to the hammer (MSM-04).
-  // Dispositions other than `not-taken` normally own this tick:
-  //   - merged        → PR landed, `daemon-merge` audit written, lease released.
-  //   - failed-closed → audit written and lease released; hammer-remediable
-  //                     eligibility gates hand off to the capped hammer.
-  //   - deferred      → lease contention / audit bootstrap failure; retry next
-  //                     tick with no double-merge.
+  // MSM-03 rechecks live head, review and CI under the daemon lease.
+  // CI settlement belongs to subsequent watcher passes or the hammer's CI wait.
   throwIfAborted(signal);
   try {
     if (!priorDaemonCleanMerge && !wouldUseDaemonPath) await observeLag({ rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha,
@@ -2727,14 +2721,8 @@ async function dispatchAmaClosureFor({
   const ownerlessDaemonMerge = orphanRecovery?.ownerProof === true
     && shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon';
   const hammerOnlyRecovery = orphanRecovery?.ownerProof && !ownerlessDaemonMerge;
-  const daemonCleanMerge = !daemonSelected
-    ? { disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, reason: shared.decision.reason }
-    : hammerOnlyRecovery
-    ? { disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, reason: 'ownerless-hammer-recovery' }
-    : priorDaemonCleanMerge && priorDaemonCleanMerge.disposition !== DAEMON_MERGE_DISPOSITION.DEFERRED
-    ? priorDaemonCleanMerge : await runCoexistenceOperation(
-    'daemon-clean-merge-attempt',
-    ({ signal: operationSignal }) => runDaemonCleanMergeAttemptImpl({
+  const runDaemon = async (mergeSignal, onGateSnapshot, daemonPassSnapshot) => {
+    const result = await runDaemonCleanMergeAttemptImpl({
       rootDir,
       cfg,
       repoPath,
@@ -2745,9 +2733,6 @@ async function dispatchAmaClosureFor({
       reviewState,
       reviewStateRow,
       currentPrHeadSha,
-      // Deliverable 1 — the head-scoped operator labels that substitute for an
-      // unresolved worker identity so a clean un-attributed PR closes under an
-      // operator-accountable lease instead of parking `worker-identity-unresolved`.
       operatorApprovalEvent,
       mergeAgentRequestEvent,
       logger,
@@ -2757,22 +2742,71 @@ async function dispatchAmaClosureFor({
       hamTerminalRemediationValidated,
       hamTerminalRemediationAudit: hamTerminalRemediationEvidenceOptions?.hamTerminalRemediationGroundTruth?.auditComment,
       sharedNextAction: shared,
-      passSnapshot,
+      passSnapshot: daemonPassSnapshot,
       time: (step, run) => time(`daemon-clean-merge-attempt/${step}`, run),
-      onGateSnapshot: observeDaemonGate,
+      onGateSnapshot,
       emitProtectivePredecessorFindingImpl: emitProtectivePredecessorFindingImpl
         || ((finding) => emitProtectivePredecessorFindingToLog(logger, finding)),
-      signal: operationSignal,
-    }),
-    {
-      timeoutMs: operationTimeoutMs,
-      parentSignal: signal,
-      operationTracker,
-      logger,
-      repoPath,
-      prNumber,
-    },
-  );
+      signal: mergeSignal,
+    });
+    if (result?.disposition === DAEMON_MERGE_DISPOSITION.MERGED) {
+      try { await observeLag({ rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha,
+        merged: true, mergedAt: result.mergedAt, logger }); }
+      catch (error) { logger?.warn?.(`AMA closure-lag observation failed: ${error.message}`); }
+      clearDaemonMergePark({ rootDir, repo: repoPath, prNumber });
+      clearDaemonRouteDisagreement(rootDir, { repo: repoPath, prNumber });
+    }
+    return result;
+  };
+  let daemonCleanMerge;
+  if (!daemonSelected || hammerOnlyRecovery) {
+    daemonCleanMerge = { disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN,
+      reason: daemonSelected ? 'ownerless-hammer-recovery' : shared.decision.reason };
+  } else if (priorDaemonCleanMerge && priorDaemonCleanMerge.disposition !== DAEMON_MERGE_DISPOSITION.DEFERRED) {
+    daemonCleanMerge = priorDaemonCleanMerge;
+  } else if (daemonQueue) {
+    if (settledDaemon && !settledDaemon.ok) throw settledDaemon.error;
+    const previousResult = settledDaemon?.result;
+    const retryLease = previousResult?.disposition === DAEMON_MERGE_DISPOSITION.DEFERRED
+      && previousResult.reason === 'lease-contended';
+    if (settledDaemon && !retryLease) {
+      daemonCleanMerge = previousResult;
+    } else {
+      const submission = daemonQueue.submit({
+        key: daemonKey, kind: 'daemon-merge',
+        timeoutMs: loadAwareTimeoutMs(DAEMON_BACKGROUND_EXECUTION_TIMEOUT_MS),
+        deadlineError: boundMs => new AmaCoexistenceOperationTimeoutError('daemon-clean-merge-attempt', boundMs),
+        run: async (mergeSignal) => {
+          let liveGate;
+          const result = { ...await time('daemon-clean-merge-attempt',
+            () => runDaemon(mergeSignal, gate => { liveGate = gate; }, null)) };
+          // Apply live gate evidence to the consuming pass's decision generation.
+          delete result.nextActionShared;
+          return { ...result, liveGate: result.liveGate || liveGate };
+        },
+        onSettled: ({ ok, result, error, elapsedMs }) => logger?.log?.(
+          `[watcher] AMA daemon background merge settled for ${daemonKey}: ` +
+          (ok ? `disposition=${result.disposition || 'none'} reason=${result.reason || 'none'}${formatAmaResultReasons(result)}`
+            : `error=${error?.message || error}`) + ` elapsed_ms=${elapsedMs}`),
+      });
+      if (submission.state === 'timed-out') throw submission.error;
+      if (submission.state === 'blocked-by-kind') {
+        return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
+          reason: 'ama-hammer-background-active' }, { amaEnabled: true });
+      }
+      // Retry contention on this pass so the FIFO reservation is refreshed
+      // before its two-poll deadline. Keep the previous wait for diagnostics.
+      return daemonWait(submission.state, retryLease ? {
+        disposition: previousResult.disposition,
+        reason: previousResult.reason,
+        waitMessage: previousResult.waitMessage,
+      } : null);
+    }
+  } else {
+    daemonCleanMerge = await runCoexistenceOperation('daemon-clean-merge-attempt',
+      ({ signal: operationSignal }) => runDaemon(operationSignal, observeDaemonGate, passSnapshot),
+      { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
+  }
   throwIfAborted(signal);
   // Adopt the adapter's generation before folding returned live facts. The
   // result may carry a gate newer than its last onGateSnapshot callback.
@@ -2815,13 +2849,7 @@ async function dispatchAmaClosureFor({
     // a generic `terminal_but_unmerged` that lists candidate causes instead of
     // the one that applied (foundry#35, 8.8h on `worker-identity-unresolved`).
     // Diagnostics only — nothing reads these records to decide a merge.
-    if (daemonCleanMerge.disposition === DAEMON_MERGE_DISPOSITION.MERGED) {
-      try { await observeLag({ rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha,
-        merged: true, mergedAt: daemonCleanMerge.mergedAt, logger }); }
-      catch (error) { logger?.warn?.(`AMA closure-lag observation failed: ${error.message}`); }
-      clearDaemonMergePark({ rootDir, repo: repoPath, prNumber });
-      clearDaemonRouteDisagreement(rootDir, { repo: repoPath, prNumber });
-    } else if (!identityAbsentPark) {
+    if (daemonCleanMerge.disposition !== DAEMON_MERGE_DISPOSITION.MERGED && !identityAbsentPark) {
       // Identity absence records its final reason below; an intermediate
       // reason here would reset the observation streak twice on every pass.
       recordDaemonMergePark({
@@ -3098,7 +3126,7 @@ async function dispatchAmaClosureFor({
     const backgroundQueue = amaHammerBackgroundQueueImpl({
       maxConcurrent: cfg.amaCloserMaxConcurrentLaunches,
     });
-    backgroundSettled = backgroundQueue.takeSettled?.(backgroundKey) || null;
+    backgroundSettled = backgroundQueue.takeSettled?.(backgroundKey, 'hammer') || null;
     // A settled classification wait is not a refusal. Submit fresh work in
     // this pass instead of spending a whole pass consuming the wait.
     if (backgroundSettled?.ok && ['operator-label-classification-pending',
@@ -3118,6 +3146,7 @@ async function dispatchAmaClosureFor({
       let mergeabilityElapsedMs = 0;
       const submission = backgroundQueue.submit({
         key: backgroundKey,
+        kind: 'hammer',
         sharedNextAction: shared,
         timeoutMs: Number(cfg.dispatchTimeoutMs) > 0 ? loadAwareTimeoutMs(cfg.dispatchTimeoutMs) : undefined,
         pendingDispatch: { rootDir, repo: repoPath, prNumber, headSha: dispatchContext.targetRemediationSha },
@@ -3219,6 +3248,11 @@ async function dispatchAmaClosureFor({
           );
         },
       });
+      if (submission.state === 'timed-out') throw submission.error;
+      if (submission.state === 'blocked-by-kind') {
+        return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
+          reason: 'ama-daemon-background-active' }, { amaEnabled: true });
+      }
       logger?.log?.(
         `[watcher] AMA hammer dispatch ${submission.state} in background for ${backgroundKey}; ` +
           `posted-review phase continues`,
@@ -3404,6 +3438,7 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
   operationTimeoutMs = loadAwareTimeoutMs(DEFAULT_AMA_CLOSURE_OPERATION_TIMEOUT_MS),
   operationTracker = null,
   passSnapshot = null,
+  backgroundDaemonMerge = false,
 }) {
   const timed = (operation, run) => timeClosureCall(logger, operation, run);
   throwIfAborted(signal);
@@ -3428,40 +3463,24 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
     return { outcome: candidate.stackedBaseHold.needsOperator ? 'await-operator' : 'ama-pending',
       amaClosureResult: candidate.stackedBaseHold };
   }
+  const dispatchClosure = options => maybeDispatchAmaClosureForImpl({
+    rootDir, reviewStateRow, reviewStateDb, dispatchJob, candidate, labelNames,
+    operatorApprovalEvent, mergeAgentRequestEvent, adversarialMergeRequestedEvent,
+    repoPath, prNumber, currentRevisionRef, domainId, logger, signal,
+    operationTimeoutMs, operationTracker, backgroundDaemonMerge, amaHammerBackgroundQueueImpl, ...options,
+  });
   let amaClosureResult;
   try {
-    amaClosureResult = await timed('maybe-dispatch-closure', () => maybeDispatchAmaClosureForImpl({
-      rootDir,
-      reviewStateRow,
-      reviewStateDb,
-      dispatchJob,
-      candidate,
-      labelNames,
-      operatorApprovalEvent,
-      // Deliverable 1 — thread the operator merge-agent-requested label event into
-      // the closure dispatch so the daemon path can substitute it for an unresolved
-      // worker identity (head-scoped) instead of parking.
-      mergeAgentRequestEvent,
-      adversarialMergeRequestedEvent,
-      repoPath,
-      prNumber,
-      currentRevisionRef,
-      domainId,
-      logger,
-      signal,
-      operationTimeoutMs,
-      operationTracker,
-      // NXA-01 pass snapshot, observational only (NXA-02 shadow).
-      ...(passSnapshot ? { passSnapshot } : {}),
-    }));
+    amaClosureResult = await timed('maybe-dispatch-closure', () => dispatchClosure(
+      passSnapshot ? { passSnapshot } : {},
+    ));
   } catch (err) {
     throwIfAborted(signal);
     if (err?.code !== 'AMA_COEXISTENCE_OPERATION_TIMEOUT') throw err;
     const operation = err.operation || operationTracker?.current || 'unknown';
     logger?.warn?.(
       `[watcher] AMA/merge-agent coexistence internal timeout for ${repoPath}#${prNumber}: ` +
-        `operation=${operation} timeout_ms=${err.timeoutMs || operationTimeoutMs || 'unknown'}. ` +
-        'Skipping merge action for this PR on this tick so the posted-review phase can continue.',
+        `operation=${operation} timeout_ms=${err.timeoutMs || operationTimeoutMs || 'unknown'}`,
     );
     amaClosureResult = withAmaDispatchMetadata({
       dispatched: false, skipMergeAgent: true,
@@ -3473,7 +3492,7 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
   }
   // Partial executor results still project the shared policy. Missing decision
   // evidence is an owned refresh/reconciliation, never proof of launch absence.
-  if (amaClosureResult?.amaEnabled && !amaClosureResult.nextAction) {
+  if (amaClosureResult?.amaEnabled && !amaClosureResult.nextAction && !amaClosureResult.backgroundMerge) {
     const head = currentRevisionRef || candidate?.headSha || dispatchJob?.headSha || null;
     let anchor = reviewStateRow?.posted_at || reviewStateRow?.reviewed_at || null;
     try {
@@ -3497,6 +3516,7 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
     // REMLANEACCOUNT-01: a held job is not a missing one; name the hold (lane, reason).
     ...(closureBlockerReason === 'remediation-job-missing'
       ? remediationJobMissingDetail({ rootDir, repo: repoPath, prNumber }) : {}) }));
+  if (amaClosureResult?.backgroundMerge) return { outcome: 'ama-pending', amaClosureResult };
   if (amaClosureResult?.dispatched) {
     return { outcome: 'ama-dispatched', amaClosureResult };
   }
@@ -3558,11 +3578,7 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
       rootDir, repo: repoPath, prNumber,
       headSha: candidate?.headSha || currentRevisionRef || dispatchJob?.headSha || '',
       candidate, labels: labelNames, result: amaClosureResult, reviewStateRow, dispatchJob, logger, signal,
-      dispatchHammer: (orphanRecovery) => maybeDispatchAmaClosureForImpl({
-        rootDir, reviewStateRow, reviewStateDb, dispatchJob, candidate, labelNames,
-        operatorApprovalEvent, mergeAgentRequestEvent, adversarialMergeRequestedEvent,
-        repoPath, prNumber, currentRevisionRef, domainId, logger, signal,
-        operationTimeoutMs, operationTracker, orphanRecovery,
+      dispatchHammer: (orphanRecovery) => dispatchClosure({ orphanRecovery,
         priorDaemonCleanMerge: amaClosureResult?.daemonCleanMerge,
       }),
       ownershipOperation: (fn) => runTimedCoexistenceOperation(
@@ -3649,11 +3665,7 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
       headSha: currentRevisionRef || candidate?.headSha || dispatchJob?.headSha || null,
       result: amaClosureResult, reviewStateRow, logger, signal,
       maxAttempts: amaRetainLoopCapFor(dispatchJob?.remediationPlan?.maxRounds),
-      dispatchHammer: () => maybeDispatchAmaClosureForImpl({
-        rootDir, reviewStateRow, reviewStateDb, dispatchJob, candidate, labelNames,
-        operatorApprovalEvent, mergeAgentRequestEvent, adversarialMergeRequestedEvent,
-        repoPath, prNumber, currentRevisionRef, domainId, logger, signal,
-        operationTimeoutMs, operationTracker, automatedRecovery: true,
+      dispatchHammer: () => dispatchClosure({ automatedRecovery: true,
         priorDaemonCleanMerge: amaClosureResult?.daemonCleanMerge,
       }),
       ...recoveryOptions,

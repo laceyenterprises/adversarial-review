@@ -6,6 +6,7 @@ const fetchMergeAgentCandidate = async (...args) => (await import('./merge-agent
 import { normalizeEffectiveReviewVerdict } from './review-verdict.mjs';
 import { redactPublicSafeText } from './adapters/comms/github-pr-comments/redaction.mjs';
 import { amaAuthoritativeReviewerLoginsForModel } from './ama/reviewer-authority.mjs';
+import { hasBackgroundDaemonMerge } from './ama-hammer-background-dispatch.mjs';
 const fetchReviews = async (...args) => (await import('./github-api.mjs')).fetchReviewBodiesForHead(...args);
 const maybeDispatchAmaClosureFor = async (...args) => (await import('./ama-closure-orchestration.mjs')).maybeDispatchAmaClosureFor(...args);
 
@@ -16,23 +17,19 @@ function recoveryRunsSelected(selected, headSha) {
       || (selected.action === 'hammer' && selected.actor === 'hammer'));
 }
 
-// Outcomes recoverOrphan returns when it changed nothing but its own page and
-// bookkeeping. A review request or a dispatch always names itself elsewhere.
 const NO_EFFECT_OUTCOMES = new Set(['ama-pending', 'recovery-exhausted']);
 const reasonCode = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,79}$/.test(value)
   ? value : 'redacted';
 const discoveryHeld = labels => isOperatorHeld(labels || []) || (labels || []).some(
   label => (typeof label === 'string' ? label : label.name) === 'adversarial-merge-blocked');
 
-// Every discovered open PR visits this local check before admission/backoff.
-// Only actual recovery enters the normal executor and its fresh candidate read.
 export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject, reviewStateRow,
   domainId, enabled, now = new Date().toISOString(), env = process.env, logger = console, execFileImpl,
   allowCloserReconciliation = true,
   readLaneImpl = readNoProgressLane, recoverImpl = recoverOrphan,
   fetchCandidateImpl = fetchMergeAgentCandidate, dispatchImpl = maybeDispatchAmaClosureFor }) {
   if (!enabled || subject?.terminal || subject?.isDraft || subject?.draft || !subject?.headSha
-    || discoveryHeld(subject.labels)) return null;
+    || discoveryHeld(subject.labels) || hasBackgroundDaemonMerge({ repo, prNumber, headSha: subject.headSha })) return null;
   const lane = readLaneImpl(rootDir, { repo, prNumber }, { logger });
   // Pre-contract lane records may have no selected action. Missing evidence
   // selects the shared refresh row, anchored to durable lack of progress.

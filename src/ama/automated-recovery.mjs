@@ -101,7 +101,7 @@ async function recoverAmaAutomationLocked({
   // not start the generic stalled-recovery timer or spend a recovery attempt.
   if (result?.reason === 'hammer-stop-awaiting-companion') return waiting('companion');
   if (result?.reason === WAITING_ON_COMPANION) return waiting(WAITING_ON_COMPANION);
-  const ordinaryWait = value => Boolean(value?.nextAction && (value.nextAction.queue?.intent !== 'dispatch'
+  const ordinaryWait = value => Boolean(value?.backgroundMerge || value?.nextAction && (value.nextAction.queue?.intent !== 'dispatch'
     || value.nextAction.queue?.deferredBy));
   async function exhausted(refusalKey = null, detail = null) {
     const event = refusalKey ? { event: 'ama.automated_recovery.exhausted', severity: 'SEV1',

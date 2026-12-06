@@ -34,7 +34,7 @@
       "title": "Closer Successor Custody",
       "path": "docs/data-model/closer-successors.md",
       "store": "data/closer-successors/*.json",
-      "schemaSurface": "src/ama/closer-successor.mjs",
+      "schemaSurface": "docs/data-model/closer-successors.md",
       "relatedSchemaSurfaces": [
         "src/ama/dispatch-closer.mjs",
         "src/ama-closure-orchestration.mjs",
@@ -51,9 +51,6 @@
       "path": "docs/data-model/ama-closure-waits.md",
       "store": "data/ama-closure-waits/*.db",
       "schemaSurface": "src/ama/closure-wait.mjs",
-      "relatedSchemaSurfaces": [
-        "src/ama/closer-successor.mjs"
-      ],
       "owner": "AMA closure orchestration",
       "waitClass": "closer-successor"
     },
@@ -63,9 +60,6 @@
       "path": "docs/data-model/follow-up-jobs.md",
       "store": "data/follow-up-jobs/stopped/*.json",
       "schemaSurface": "src/follow-up-jobs.mjs",
-      "relatedSchemaSurfaces": [
-        "src/ama/closer-successor.mjs"
-      ],
       "owner": "follow-up remediation queue",
       "optionalField": "finalCapResult",
       "successorState": "successor-pending or needs-closer; enrollment precedes terminal move"

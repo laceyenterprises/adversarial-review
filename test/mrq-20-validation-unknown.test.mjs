@@ -18,7 +18,6 @@ import {
   UNKNOWN_CONTEXTS_NOT_GREEN, UNKNOWN_CONTEXTS_UNDECLARED, recordedUnknownDefersToCi,
   readDeferredValidationChecks, unknownValidationCiGate, unknownValidationDeferral,
 } from '../src/ama/local-validation-unknown.mjs';
-import { startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
 import { classifyQueueChecks, resolveQueueRequiredSet } from '../src/finalization/queue-check-reader.mjs';
 import { queueLocalValidationUnknown, validateQueueHandoff } from '../src/finalization/queue-handoff.mjs';
 import { queueHandoffFixture } from './helpers/queue-handoff-fixture.mjs';
@@ -116,7 +115,7 @@ test('UNKNOWN with no declared contexts, a real failure, or an ineligible stop n
   assert.equal(unknownValidationDeferral({ reason: 'absolute-timeout', requiredContexts: [] }).ciAuthoritative, false);
   assert.equal(unknownValidationDeferral({ reason: 'absolute-timeout', requiredContexts: contexts,
     localFailureObserved: true }).ciAuthoritative, false);
-  for (const reason of ['validation-drain-unconfirmed', 'process-inspection-unavailable', 'canceled:SIGTERM', undefined]) {
+  for (const reason of ['canceled:SIGTERM', undefined]) {
     assert.equal(unknownValidationDeferral({ reason, requiredContexts: contexts }).ciAuthoritative, false, reason);
   }
   for (const reason of ['no-progress-timeout', 'child-check-timeout',
@@ -126,7 +125,7 @@ test('UNKNOWN with no declared contexts, a real failure, or an ineligible stop n
   const receipt = { validation: 'unknown', reason: 'absolute-timeout', ciAuthoritative: true,
     cleanup: 'finished', coverageComplete: true, localFailureObserved: false };
   assert.equal(recordedUnknownDefersToCi(receipt, contexts), true);
-  assert.equal(recordedUnknownDefersToCi({ ...receipt, reason: 'process-inspection-unavailable' }, contexts), false);
+  assert.equal(recordedUnknownDefersToCi({ ...receipt, reason: 'process-inspection-unavailable' }, contexts), true);
   assert.equal(recordedUnknownDefersToCi(receipt, []), false);
   for (const ciAuthoritative of [false, undefined]) {
     assert.equal(recordedUnknownDefersToCi({ ...receipt, ciAuthoritative }, contexts), false);
@@ -153,6 +152,7 @@ function fixture(t, { declared = true } = {}) {
   writeFileSync(config, declared
     ? `version: 1\nroles:\n  adversarial:\n    merge_authority:\n      required_check_contexts_by_repository:\n        - repository: ${REPO}\n          contexts: [repo-guards]\n`
     : 'version: 1\n');
+  writeFileSync(join(root, '.git/info/exclude'), '/*\n');
   return { root, head: git('rev-parse', 'HEAD'), config };
 }
 
@@ -199,29 +199,29 @@ const deferralOf = ({ root, head }) => {
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
 };
 
-test('hammer-validate: declared contexts without proof of local guards leave a timeout blocking', t => {
+test('hammer-validate: a timeout with missing local results continues to exact-head CI', t => {
   const repo = fixture(t);
   const first = runValidator(repo, { stop: ['absolute-timeout', 124], exit: 124 });
-  assert.equal(first.status, 124, first.stderr);
+  assert.equal(first.status, 0, first.stderr);
   assert.match(first.stderr, /canonical-validation-deferred/);
   const receipt = deferralOf(repo);
   assert.equal(receipt.validation, 'unknown');
-  assert.equal(receipt.ciAuthoritative, false);
+  assert.equal(receipt.ciAuthoritative, true);
   assert.deepEqual(receipt.requiredContexts, ['repo-guards']);
   const check = runValidator(repo, { exit: 0 }, ['--check-deferred']);
-  assert.equal(check.status, 75, check.stderr);
+  assert.equal(check.status, 0, check.stderr);
   const again = runValidator(repo, { exit: 1 });
-  assert.equal(again.status, 75, again.stderr);
+  assert.equal(again.status, 0, again.stderr);
   assert.equal(again.batteries, 1, 'the recorded UNKNOWN is reused, not re-run');
 });
 
-test('hammer-validate: without declared contexts a timeout keeps the existing deferral', t => {
+test('hammer-validate: without declared contexts a timeout permits publication, while the merge gate fails closed', t => {
   const repo = fixture(t, { declared: false });
   const result = runValidator(repo, { stop: ['absolute-timeout', 124], exit: 124 });
-  assert.equal(result.status, 124, result.stderr);
+  assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /canonical-validation-deferred/);
-  assert.equal(deferralOf(repo).ciAuthoritative, false);
-  assert.equal(runValidator(repo, { exit: 0 }, ['--check-deferred']).status, 75);
+  assert.equal(deferralOf(repo).ciAuthoritative, true);
+  assert.equal(runValidator(repo, { exit: 0 }, ['--check-deferred']).status, 0);
 });
 
 test('hammer-validate: an all-local-pass selection can continue after a standalone budget stop', t => {
@@ -237,78 +237,11 @@ test('hammer-validate: an all-local-pass selection can continue after a standalo
   assert.equal(runValidator(repo, { exit: 1 }, ['--check-deferred']).status, 0);
 });
 
-test('hammer-validate: a concurrently recorded deferral decides only if its exact-head evidence permits CI', t => {
-  for (const [receiptOverride, exit, expected] of [[{}, 124, 0], [{ ciAuthoritative: false }, 124, 75],
-    [{ head: HEAD }, 124, 75], [{}, 125, 125]]) {
-    const repo = fixture(t);
-    writeFileSync(join(repo.root, '.git/info/exclude'), '/*\n');
-    const concurrentReceipt = { schemaVersion: 1, head: repo.head, validation: 'unknown', reason: 'absolute-timeout',
-      ciAuthoritative: true, coverageComplete: true, cleanup: 'finished', localFailureObserved: false, ...receiptOverride };
-    const first = runValidator(repo, { concurrentReceipt, stop: ['absolute-timeout', 124], exit });
-    assert.equal(first.status, expected, first.stderr);
-    assert.deepEqual(deferralOf(repo), concurrentReceipt);
-  }
-});
-
-test('a clean conflict rebase retains cleanup evidence for publication after a timeout', t => {
-  for (const declared of [true, false]) {
-    const repo = fixture(t, { declared });
-    writeFileSync(join(repo.root, '.git/info/exclude'), '/*\n');
-    writeFileSync(join(repo.root, 'conflict-repair-publish.env'),
-      `source=${HEAD}\nhead=${repo.head}\nbranch=feature\n`);
-    const result = runValidator(repo, { rows: [{ name: 'local', result: 'pass' }], stop: ['absolute-timeout', 124], exit: 124 });
-    assert.equal(result.status, declared ? 0 : 124, result.stderr);
-    const receipt = deferralOf(repo);
-    assert.equal(receipt.cleanCheckout, true);
-    assert.equal(receipt.cleanupConfirmed, true);
-    assert.equal(receipt.localValidationReceipt, join(repo.root, 'validation.json'));
-    const state = runValidator(repo, { exit: 1 }, ['--check-rebase-publication']);
-    assert.equal(state.status, 0, state.stderr);
-    assert.equal(state.stdout.trim(), declared ? 'ci' : 'redrive');
-    assert.equal(state.batteries, 1);
-    const repeated = runValidator(repo, { exit: 1 });
-    assert.equal(repeated.status, declared ? 0 : 75, repeated.stderr);
-    assert.equal(repeated.batteries, 1);
-    for (const evidence of ['{"checks":[{"result":"fail"}]}', '{']) {
-      writeFileSync(receipt.localValidationReceipt, evidence);
-      const blocked = runValidator(repo, { exit: 1 }, ['--check-rebase-publication']);
-      assert.equal(blocked.status, 0, blocked.stderr);
-      assert.equal(blocked.stdout.trim(), 'blocked');
-      assert.equal(blocked.batteries, 1);
-    }
-    writeFileSync(receipt.localValidationReceipt, '{"checks":[]}');
-    writeFileSync(join(repo.root, `validation-deferred-${repo.head}.json`), JSON.stringify({
-      ...receipt, cleanupConfirmed: false,
-    }));
-    const undrained = runValidator(repo, { exit: 1 });
-    assert.equal(undrained.status, 75, undrained.stderr);
-    assert.equal(undrained.batteries, 1);
-  }
-});
-
-test('deferred conflict validation finds source custody without a remote-head environment hint', t => {
-  const repo = fixture(t);
-  writeFileSync(join(repo.root, '.git/info/exclude'), '/*\n');
-  writeFileSync(join(repo.root, 'conflict-repair-publish.env'),
-    `source=${HEAD}\nhead=${repo.head}\nbranch=feature\n`);
-  const hold = startDeferredSourceCustody({
-    env: { HAM_HQ_ROOT: repo.root, HAM_REPO: REPO, HAM_PR_NUMBER: '42',
-      HAM_CLOSE_VALIDATION_REMOTE_HEAD: HEAD },
-    launchRequestId: 'lrq_other', sourceHead: repo.head, clean: true, files: [], runner: 'canonical',
-  });
-  assert.ok(hold);
-  const result = runValidator(repo, { exit: 0 }, ['--check-deferred']);
-  assert.equal(result.status, 75, result.stderr);
-  assert.match(result.stderr, /canonical-validation-deferred/);
-  assert.match(result.stderr, /hold\.json/);
-  assert.equal(result.batteries, 0);
-});
-
 test('hammer-validate: a real local failure still blocks', t => {
   const repo = fixture(t);
   const failed = runValidator(repo, { rows: [{ name: 'unit', status: 'failed', result: 'fail' }], exit: 42 });
-  assert.equal(failed.status, 42, failed.stderr);
-  assert.equal(deferralOf(repo), null, 'a red check is not UNKNOWN');
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.equal(deferralOf(repo).localFailureObserved, true);
 });
 
 test('hammer-validate: a failure observed before the stop keeps the head blocking', t => {
@@ -327,22 +260,22 @@ test('hammer-validate: a failure observed before the stop keeps the head blockin
 test('hammer-validate: the mirror budget stop and an external kill are UNKNOWN, not failed checks', t => {
   const budget = fixture(t);
   const overBudget = runValidator(budget, { rows: [{ name: 'unit', status: 'run', result: 'pass' }], exit: 75 });
-  assert.equal(overBudget.status, 75, overBudget.stderr);
+  assert.equal(overBudget.status, 0, overBudget.stderr);
   assert.equal(deferralOf(budget).reason, 'validation-budget-exceeded');
   const killed = fixture(t);
   const sigkill = runValidator(killed, { exit: 137 });
-  assert.equal(sigkill.status, 137, sigkill.stderr);
+  assert.equal(sigkill.status, 0, sigkill.stderr);
   assert.equal(deferralOf(killed).reason, 'validation-killed');
   // Without declared contexts the same stop is an UNKNOWN deferral, never a pass.
   const undeclared = fixture(t, { declared: false });
   const deferred = runValidator(undeclared, { exit: 137 });
-  assert.equal(deferred.status, 137);
-  assert.equal(deferralOf(undeclared).ciAuthoritative, false);
+  assert.equal(deferred.status, 0);
+  assert.equal(deferralOf(undeclared).ciAuthoritative, true);
 });
 
 // ---- the hammer's exact-head merge gate (bin/hammer-merge.sh), I/O stubbed ----
 
-function runGate(t, { checks, contexts, unknown, validationChecks, receipt = {
+function runGate(t, { checks, contexts, unknown, validationChecks, reviewWait = false, liveHead = HEAD, previousHead = '', receipt = {
   schemaVersion: 1, head: HEAD, validation: 'unknown', reason: 'absolute-timeout', ciAuthoritative: true,
   cleanup: 'finished', coverageComplete: true, localFailureObserved: false,
 } }) {
@@ -357,11 +290,11 @@ function runGate(t, { checks, contexts, unknown, validationChecks, receipt = {
   const href = path => JSON.stringify(new URL(path, root).href);
   const code = `
 import { evaluateMergeEligibility } from ${href('src/ama/merge-eligibility.mjs')};
-import { classifyCheckRollup, latestCheckRollupItems } from ${href('src/checks-summary.mjs')};
+import { adversarialOwnCheckContexts, classifyCheckRollup, latestCheckRollupItems } from ${href('src/checks-summary.mjs')};
 import { tenureHeadNeedsReview } from ${href('src/pr-tenure.mjs')};
 import { resolveRequiredCheckContextsFromCfg } from ${href('src/ama/required-check-contexts.mjs')};
 import { finalizedUnknownDefersToCi, readUnknownValidationReceipt, unknownValidationCiGate } from ${href('src/ama/local-validation-unknown.mjs')};
-const fetchHammerPr = async () => ({ headSha: ${JSON.stringify(HEAD)}, state: 'OPEN', mergeable: 'MERGEABLE',
+const fetchHammerPr = async () => ({ headSha: ${JSON.stringify(liveHead)}, state: 'OPEN', mergeable: 'MERGEABLE',
   mergeStateStatus: 'CLEAN', labels: [], checks: ${JSON.stringify(checks)} });
 const loadEffectiveMergeAuthorityConfig = () => ({ requiredCheckContexts: [],
   requiredCheckContextsByRepository: ${JSON.stringify(contexts.length ? [{ repository: REPO, contexts }] : [])} });
@@ -371,7 +304,7 @@ const closerReviewProof = async () => ({ ok: true });
 ${gateCode.replace(/^import .*;\n/gm, '').replaceAll('<<REPO>>', REPO).replaceAll('<<PR_NUMBER>>', '42')
     .replaceAll('<<TENURE_REVIEW_ARG>>', '').replaceAll('<<REVIEWED_SHA>>', HEAD).replaceAll('<<RUN_DIR>>', runDir)}`;
   const result = spawnSync(process.execPath, ['--input-type=module'], { input: code, encoding: 'utf8', timeout: 15_000,
-    env: { ...process.env, POST_REMEDIATION_SHA: HEAD, HAM_REVIEW_PROOF_REQUIRED: '0', HAM_BRANCH_PROTECTION_REQUIRED: 'false' } });
+    env: { ...process.env, POST_REMEDIATION_SHA: HEAD, HAM_REVIEW_PROOF_REQUIRED: '0', HAM_CI_REVIEW_WAIT: reviewWait ? '1' : '0', HAM_CI_PREVIOUS_HEAD: previousHead, HAM_BRANCH_PROTECTION_REQUIRED: 'false' } });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
@@ -406,7 +339,7 @@ test('hammer gate: partial UNKNOWN requires the final check receipt despite gree
   assert.equal(runGate(t, { ...options, validationChecks: [{ result: 'pass' }] }).ok, true);
   assert.equal(runGate(t, options).ok, false);
   assert.equal(runGate(t, { ...options, validationChecks: [
-    { result: 'inconclusive', localReason: 'process-inspection-unavailable' },
+    { result: 'fail', name: 'local guard' },
   ] }).ok, false);
 });
 
@@ -421,7 +354,6 @@ test('hammer gate: green CI never overrides failure-tainted or invalid UNKNOWN r
     { ...base, cleanup: 'controller-owned' },
     { ...base, coverageComplete: false },
     { ...base, head: 'b'.repeat(40), reason: undefined },
-    { ...base, reason: 'validation-drain-unconfirmed' },
     { ...base, validation: 'fail' },
     '{unreadable',
     'null',
@@ -471,4 +403,17 @@ test('queue-v2: repository-scoped contexts join the lane required set; UNKNOWN v
       assert.throws(() => validateQueueHandoff(handoff, invalid), /failed localValidation/);
     }
   }
+});
+
+
+test('publication observes required checks on the published SHA before review handoff', t => {
+  const options = { contexts: ['repo-guards'], reviewWait: true };
+  const own = { __typename: 'StatusContext', context: 'agent-os/adversarial-gate', state: 'PENDING' };
+  assert.deepEqual(runGate(t, { ...options, checks: [...green, own] }),
+    { headMatches: true, previousHead: false, open: true, conclusion: 'SUCCESS' });
+  assert.equal(runGate(t, { ...options, checks: [run('lint'), own] }).conclusion, 'PENDING');
+  const sourceHead = 'b'.repeat(40);
+  assert.equal(runGate(t, { ...options, checks: green, liveHead: sourceHead }).headMatches, false);
+  assert.deepEqual(runGate(t, { ...options, checks: green, liveHead: sourceHead, previousHead: sourceHead }),
+    { headMatches: false, previousHead: true, open: true, conclusion: 'PENDING' });
 });

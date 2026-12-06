@@ -10,13 +10,11 @@ import { classifyCheckRollup } from '../checks-summary.mjs';
 import { resolveRequiredCheckContextsFromCfg } from './required-check-contexts.mjs';
 
 // Stop reasons that mean "no local verdict" rather than "a check failed".
-// Cleanup uncertainty after a finished battery (`validation-drain-unconfirmed`)
-// and process-inspection denial by the Telegram guard require local recovery.
 export const PROCESS_INSPECTION_UNAVAILABLE = 'process-inspection-unavailable';
 export const processInspectionRefused = checks => checks?.some(
   check => check?.result === 'inconclusive' && check.localReason === PROCESS_INSPECTION_UNAVAILABLE,
 ) === true;
-export const CI_AUTHORITATIVE_UNKNOWN_REASONS = Object.freeze([
+const CI_AUTHORITATIVE_UNKNOWN_REASONS = Object.freeze([
   'absolute-timeout',
   'no-progress-timeout',
   'child-check-timeout',
@@ -24,6 +22,11 @@ export const CI_AUTHORITATIVE_UNKNOWN_REASONS = Object.freeze([
   'validation-budget-exceeded',
   'validation-killed',
   'node-pin-unavailable',
+  'validation-drain-unconfirmed',
+  'process-inspection-unavailable',
+  'canonical-mirror-environment-unavailable',
+  'validation-environment-failed',
+  'harness-fault:socket-path',
 ]);
 
 export const UNKNOWN_CONTEXTS_UNDECLARED = 'local-validation-unknown-required-contexts-undeclared';
@@ -45,13 +48,13 @@ export function declaredRequiredContexts(cfg, repository) {
  *
  * @returns {{ciAuthoritative: boolean, requiredContexts: string[], reason?: string}}
  */
-export function unknownValidationDeferral({ reason, requiredContexts, localFailureObserved = false }) {
+export function unknownValidationDeferral({ reason, requiredContexts, localFailureObserved = false, forPublication = false }) {
   const contexts = declared(requiredContexts);
   if (localFailureObserved) return { ciAuthoritative: false, requiredContexts: contexts, reason: 'local-failure-observed' };
   if (!CI_AUTHORITATIVE_UNKNOWN_REASONS.includes(reason)) {
     return { ciAuthoritative: false, requiredContexts: contexts, reason: 'unknown-reason-not-deferrable' };
   }
-  if (!contexts.length) return { ciAuthoritative: false, requiredContexts: contexts, reason: UNKNOWN_CONTEXTS_UNDECLARED };
+  if (!forPublication && !contexts.length) return { ciAuthoritative: false, requiredContexts: contexts, reason: UNKNOWN_CONTEXTS_UNDECLARED };
   return { ciAuthoritative: true, requiredContexts: contexts };
 }
 
@@ -65,12 +68,11 @@ export function unknownValidationDeferral({ reason, requiredContexts, localFailu
  *
  * @returns {{ciAuthoritative: boolean, requiredContexts: string[], reason?: string}}
  */
-export function unknownDefersToCi({ reason, requiredContexts, localFailureObserved = false, checks = [], cleanCheckout }) {
-  if (Array.isArray(checks) && processInspectionRefused(checks)) {
-    return { ciAuthoritative: false, requiredContexts: declared(requiredContexts), reason: PROCESS_INSPECTION_UNAVAILABLE };
-  }
-  const failed = localFailureObserved === true || (Array.isArray(checks) && checks.some(check => check?.result === 'fail'));
-  const decision = unknownValidationDeferral({ reason, requiredContexts, localFailureObserved: failed });
+export const validationCheckFailed = check => Boolean(check?.failure || (check?.result === 'fail' && !check.socketPathFault));
+
+export function unknownDefersToCi({ reason, requiredContexts, localFailureObserved = false, checks = [], cleanCheckout, forPublication = false }) {
+  const failed = localFailureObserved === true || (Array.isArray(checks) && checks.some(validationCheckFailed));
+  const decision = unknownValidationDeferral({ reason, requiredContexts, localFailureObserved: failed, forPublication });
   if (decision.ciAuthoritative && cleanCheckout !== true) {
     return { ciAuthoritative: false, requiredContexts: decision.requiredContexts, reason: 'checkout-not-clean-at-head' };
   }
@@ -124,15 +126,13 @@ export function readDeferredValidationChecks(runDir, head, recorded) {
   return evidence;
 }
 
-// Re-judge a recorded UNKNOWN against current configuration. An unreadable
-// receipt, absent/withdrawn CI authority, a recorded local failure, unconfirmed
-// cleanup or an ineligible reason stays deferred. HAMCIAUTH-01: partial
-// coverage qualifies when the battery ran on the clean, committed exact head.
-// Receipts written before that rule recorded only complete coverage.
+// Re-judge a recorded UNKNOWN against current configuration. The current
+// format requires an exact committed head and finished or explicitly unconfirmed
+// cleanup. Historical coverage-only evidence requires confirmed cleanup.
 export function hasCompletedUnknownValidationEvidence(receipt) {
-  return receipt?.ciAuthoritative === true && receipt.cleanup === 'finished'
-    && (receipt.cleanCheckout === true
-      || (receipt.cleanCheckout === undefined && receipt.coverageComplete === true))
+  return receipt?.ciAuthoritative === true
+    && (receipt.cleanCheckout === true && ['finished', 'unconfirmed'].includes(receipt.cleanup)
+      || (receipt.cleanup === 'finished' && receipt.cleanCheckout === undefined && receipt.coverageComplete === true))
     && receipt.localFailureObserved === false;
 }
 

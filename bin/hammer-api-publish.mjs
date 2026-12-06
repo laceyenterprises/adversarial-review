@@ -2,7 +2,7 @@
 import { withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { hammerNetworkCall, hammerLocalGit } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
-import { checkHammerRemediationScope, inspectHammerSource, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
+import { assertHammerSourceValidation, checkHammerRemediationScope, inspectHammerSource, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
 import { recordHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
 import { REMEDIATION_PROTECTED_PATHS } from '../src/remediation-scope.mjs';
 
@@ -36,7 +36,7 @@ try {
       .map(path => ({ path, oldMode: before.get(path)?.mode, mode: after.get(path)?.mode,
         contents: after.get(path)?.mode === '100644'
           ? hammerLocalGit(['--no-replace-objects', 'cat-file', 'blob', after.get(path).oid]).toString('base64') : undefined }));
-    let scopeFailure, observation;
+    let admissionFailure, observation;
     const result = await publishHammerTree({ repo, branch, expectedHead: previousHead,
       localTree: git('rev-parse', `${localHead}^{tree}`).trim(), message: git('log', '-1', '--format=%B', localHead).trim(), changes,
       api: async (path, input) => {
@@ -45,14 +45,15 @@ try {
           try {
             observation = await checkHammerRemediationScope(source, localHead);
             scopeAdmissions = observation.scopeAdmissions;
+            assertHammerSourceValidation(localHead, previousHead);
           }
-          catch (error) { scopeFailure = error; throw error; }
+          catch (error) { admissionFailure = error; throw error; }
           beginMutation();
         }
         return api(path, input);
       } });
-    // Keep the scope diagnostic rather than the API transport's generic refusal.
-    if (scopeFailure) throw scopeFailure;
+    // Preserve a local admission refusal through the API transport.
+    if (admissionFailure) throw admissionFailure;
     if (result.route === 'published') {
       if (source.sameRepository) confirmPublication(previousHead, result.head);
       const scopeObservation = recordHammerScopeObservation(source, result.head, observation);

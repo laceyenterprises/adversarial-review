@@ -23,14 +23,12 @@ import { conflictPublishBinding } from '../src/ama/hammer-conflict-binding.mjs';
 import { createValidationScratch, reapValidationScratch, validationScratchEnv } from '../src/ama/hammer-validation-scratch.mjs';
 import { compareMirrorFailures } from '../src/ama/hammer-validation-baseline.mjs';
 import { isSocketPathFailure, SOCKET_PATH_HARNESS_FAULT } from '../src/harness-fault.mjs';
-import { CI_AUTHORITATIVE_UNKNOWN_REASONS, PROCESS_INSPECTION_UNAVAILABLE, declaredRequiredContexts, finalizedUnknownDefersToCi, processInspectionRefused, readDeferredValidationChecks, readUnknownValidationReceipt,
-  recordedUnknownDefersToCi, unknownDefersToCi, unknownValidationReceiptPath } from '../src/ama/local-validation-unknown.mjs';
-import { assertHammerController, controllerLaunchId } from '../src/ama/hammer-controller.mjs';
+import { PROCESS_INSPECTION_UNAVAILABLE, declaredRequiredContexts, finalizedUnknownDefersToCi, processInspectionRefused, readDeferredValidationChecks, readUnknownValidationReceipt,
+  unknownDefersToCi, unknownValidationReceiptPath, validationCheckFailed } from '../src/ama/local-validation-unknown.mjs';
+import { controllerLaunchId } from '../src/ama/hammer-controller.mjs';
 import { NODE_PIN_UNAVAILABLE, NODE_PIN_UNDECLARED, NODE_PIN_UNAVAILABLE_EXIT, NODE_PIN_UNDECLARED_EXIT,
   resolveValidationNode, strictNodePinRepository, validationNodeEnvironment } from '../src/ama/hammer-node-pin.mjs';
-import { CUSTODY_REDRIVE_FILE } from '../src/ama/custody-redrive.mjs';
-import { continueDeferredSourceCustody, deferredSourceIdentity, deferredSourceNotice, deferredSourcePublishedCiEvidence, findDeferredSourceHold, readDeferredSourceHold, retainDeferredCommit,
-  retainDeferredValidation, startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
+import { validationFailureEvidence } from '../src/ama/validation-failure.mjs';
 
 let closeReceipt = process.env.HAM_CLOSE_VALIDATION_RECEIPT;
 const expectedHead = process.env.HAM_CLOSE_VALIDATION_HEAD;
@@ -38,6 +36,7 @@ const runDir = process.env.HAM_RUN_DIR;
 const mirrorScript = 'scripts/ci-mirror/run-ci-mirror.py';
 const deferredOutcome = 'canonical-validation-deferred';
 const ciAuthoritativeOutcome = 'local-validation-unknown-github-required-gate-authoritative';
+const environmentCiOutcome = 'local-battery-skipped-github-required-gate-authoritative';
 
 function gitOutput(...args) {
   try {
@@ -57,10 +56,11 @@ let ownsReceipt = false;
 let ciAuthoritative = false;
 let deferral;
 let localTestFailure = false;
-let custodyDir;
+let output = '';
+const failedTests = new Set();
+const failureDetails = () => ({ tests: [...failedTests], outputTail: output.slice(-4096),
+  liveHead: process.env.HAM_CLOSE_VALIDATION_REMOTE_HEAD || process.env.HAM_TARGET_REMEDIATION_SHA || process.env.HAM_REVIEWED_SHA });
 let validationCleanup;
-let validationRunner;
-let validationFiles;
 let startedClean = false;
 let binding;
 const cleanCheckout = () => gitOutput('status', '--porcelain', '--untracked-files=normal') === '';
@@ -83,23 +83,13 @@ function conflictBinding() {
   return binding?.source !== head ? binding : null;
 }
 
-function matchingHold(binding) {
-  const env = binding ? { ...process.env, HAM_CLOSE_VALIDATION_REMOTE_HEAD: binding.source } : process.env;
-  return findDeferredSourceHold(env);
-}
-
-function ownsHold(hold) {
-  return !hold || (!hold.unreadable && hold.launchRequestId === launchRequestId && hold.sourceHead === head);
-}
-
 function controllerDrain(recorded) {
   const name = recorded.controllerRecord;
-  if (!name && recorded.cleanupConfirmed === true) return 'finished';
-  if (!/^controller-[a-f0-9-]{36}\.json$/.test(name || '')) return 'unconfirmed';
+  if (!/^controller-[a-f0-9-]{36}\.json$/.test(name || '')) return 'blocked';
   try {
     const path = join(runDir, name);
     const controller = JSON.parse(readFileSync(path, 'utf8'));
-    if (!launchRequestId || controller.launchRequestId !== launchRequestId) return 'unconfirmed';
+    if (!launchRequestId || controller.launchRequestId !== launchRequestId) return 'blocked';
     if (path === process.env.HAM_CONTROLLER_RECORD && ['running', 'stopping'].includes(controller.state)) {
       return 'draining';
     }
@@ -109,8 +99,11 @@ function controllerDrain(recorded) {
           && ['validation-killed', 'validation-budget-exceeded', NODE_PIN_UNAVAILABLE].includes(recorded.reason)))
       && (controller.leaseCleanup?.released === true
         || ['already-released', 'no-acquisition-receipt'].includes(controller.leaseCleanup?.reason))) return 'finished';
+    if (controller.state === 'cleanup-unconfirmed' && ['validation-stopped', 'shell-exited'].includes(controller.reason)) {
+      return 'unconfirmed';
+    }
   } catch { /* An incomplete registration does not certify drain. */ }
-  return 'unconfirmed';
+  return 'blocked';
 }
 
 function completeCoverage(observed) {
@@ -125,126 +118,62 @@ function completeCoverage(observed) {
       : check.result === 'pass');
 }
 
-function conflictRebasePublication(binding = conflictBinding()) {
-  if (!binding) return 'none';
-  if (!cleanCheckout() || !ownsHold(matchingHold(binding))) return 'blocked';
+// Re-read the check evidence after the controller stops the battery, since a
+// check can report a failure during teardown.
+function validationState() {
   const recorded = readUnknownValidationReceipt(runDir, head);
   if (!recorded) return 'validate';
-  if (recorded.validation !== 'unknown' || recorded.localFailureObserved !== false || recorded.cleanCheckout !== true
-    || !CI_AUTHORITATIVE_UNKNOWN_REASONS.includes(recorded.reason)) return 'blocked';
-  const drain = controllerDrain(recorded);
-  if (drain !== 'finished') return drain === 'draining' ? drain : 'blocked';
-  try {
-    // The mirror can report a failure while the group is stopping. Read the
-    // final check receipt after drain, before deciding whether source can move.
-    const evidence = readDeferredValidationChecks(runDir, head, recorded);
-    if (!evidence) return 'blocked';
-    const coverageComplete = completeCoverage(evidence);
-    // HAMCIAUTH-01: partial coverage with no observed failure defers to CI.
-    const decision = unknownDefersToCi({ reason: recorded.reason, requiredContexts: requiredContexts(),
-      checks: evidence.checks, cleanCheckout: true });
-    if (['local-failure-observed', PROCESS_INSPECTION_UNAVAILABLE].includes(decision.reason)) return 'blocked';
-    if (!decision.ciAuthoritative) return 'redrive';
-    if (!recordedUnknownDefersToCi(recorded, requiredContexts())) {
-      deferral = { ...recorded, ...decision, coverageComplete, cleanup: drain };
-      if (!writeDeferral(true)) return 'blocked';
-    }
-    return 'ci';
-  } catch { return 'blocked'; }
-}
-
-// The hold a controller-run validator started. Its target can be the live head
-// the controller passed in, not this shell's dispatch head.
-function recordedControllerHold(recorded) {
-  if (!runDir || !/^controller-[a-f0-9-]{36}\.json$/.test(recorded.controllerRecord || '')) return null;
-  let headSha;
-  try { ({ headSha } = JSON.parse(readFileSync(join(runDir, `deferred-controller-${recorded.controllerRecord}`), 'utf8'))); }
-  catch (error) { return error.code === 'ENOENT' ? null : { unreadable: true }; }
-  return readDeferredSourceHold(process.env.HAM_HQ_ROOT, { ...deferredSourceIdentity(process.env), headSha });
-}
-
-// HAMCIAUTH-01: a validator stopped by its controller cannot record CI
-// authority itself. The round's group, including the validator, drains only
-// after the stop. Once the controller certifies that drain, re-judge the
-// recorded UNKNOWN from the final check receipt. A qualifying head continues
-// its source custody instead of parking for an operator, and the close
-// publishes it and waits for its exact-head required contexts.
-function rejudgeAfterDrain(recorded) {
-  if (!recorded || recorded.unreadable || recorded.validation !== 'unknown' || recorded.head !== head
-    || gitOutput('rev-parse', '--verify', 'HEAD') !== head) return false;
-  if (recorded.controllerRecord ? controllerDrain(recorded) !== 'finished' : recorded.cleanup !== 'finished') return false;
+  if (recorded.unreadable || (expectedHead && expectedHead !== head)) return 'blocked';
   let evidence;
-  try { evidence = readDeferredValidationChecks(runDir, head, recorded); } catch { return false; }
-  if (!evidence) return false;
-  const decision = unknownDefersToCi({ reason: recorded.reason, requiredContexts: requiredContexts(),
-    localFailureObserved: recorded.localFailureObserved !== false, checks: evidence.checks,
-    cleanCheckout: recorded.cleanCheckout === true });
-  if (!decision.ciAuthoritative) return false;
-  const holds = new Map();
-  for (const hold of [recordedControllerHold(recorded), findDeferredSourceHold(process.env)]) {
-    if (hold && !hold.continuedAt) holds.set(hold.path, hold);
+  try { evidence = readDeferredValidationChecks(runDir, head, recorded); }
+  catch { if (!recorded.localFailureObserved) return 'blocked'; }
+  if (recorded.localFailureObserved || evidence?.checks.some(validationCheckFailed)) {
+    deferral = { ...recorded, localFailureObserved: true, ciAuthoritative: false };
+    writeDeferral(true);
+    recordFailure(evidence, recorded.failure);
+    return 'failed';
   }
-  try {
-    for (const hold of holds.values()) {
-      if (!ownsHold(hold) || !continueDeferredSourceCustody(hold)) return false;
-    }
-  } catch { return false; }
-  deferral = { ...recorded, ...decision, localFailureObserved: false, cleanup: 'finished',
-    coverageComplete: completeCoverage(evidence) };
-  return writeDeferral(true);
+  if (!cleanCheckout() || recorded.validation !== 'unknown' || !evidence) return 'blocked';
+  if (recorded.cleanCheckout === undefined && finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) return 'ci';
+  if (recorded.cleanCheckout !== true) return 'blocked';
+  const cleanup = recorded.cleanup === 'finished' || recorded.cleanup === 'unconfirmed' ? recorded.cleanup
+    : recorded.controllerRecord ? controllerDrain(recorded) : recorded.cleanup;
+  if (cleanup === 'draining') return 'draining';
+  if (!['finished', 'unconfirmed'].includes(cleanup)) return 'blocked';
+  if (!finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) {
+    const decision = unknownDefersToCi({ reason: recorded.reason, requiredContexts: requiredContexts(),
+      checks: evidence.checks, cleanCheckout: true, forPublication: true });
+    if (!decision.ciAuthoritative) return 'blocked';
+    deferral = { ...recorded, ...decision, cleanup, coverageComplete: completeCoverage(evidence) };
+    if (!writeDeferral(true)) return 'blocked';
+  }
+  return 'ci';
 }
 
-// A fresh closer can reuse the watcher's exact published-head release. Copy
-// only the finalized UNKNOWN evidence that the existing merge checks consume.
-function reuseReleasedCustody() {
-  if (!runDir || !head || !cleanCheckout() || (expectedHead && expectedHead !== head)) return;
-  const identity = deferredSourceIdentity(process.env);
-  if (identity.headSha !== head) return;
-  const hold = readDeferredSourceHold(process.env.HAM_HQ_ROOT, identity, { includeContinued: true });
-  if (hold?.resolution?.action !== 'continue-to-ci' || hold.publishedHead !== head) return;
-  const contexts = requiredContexts();
-  const evidence = deferredSourcePublishedCiEvidence(hold, { liveHead: head, requiredContexts: contexts });
-  if (!evidence) return;
-  const localValidationReceipt = join(runDir, `custody-validation-${head}.json`);
-  try {
-    writeFileAtomic(localValidationReceipt, JSON.stringify({ head, checks: evidence.checks }), { mode: 0o600 });
-  } catch { return; }
-  deferral = { reason: evidence.deferred.reason, status: evidence.deferred.status, localValidationReceipt,
-    cleanup: 'finished', ciAuthoritative: true, requiredContexts: contexts, localFailureObserved: false,
-    cleanCheckout: true, coverageComplete: false, custodyLaunchRequestId: hold.launchRequestId };
-  writeDeferral(false);
-}
-
-function validationDeferred({ reuseCustody = false } = {}) {
-  const binding = conflictBinding();
-  let hold = matchingHold(binding);
-  let recorded = readUnknownValidationReceipt(runDir, head);
-  if (!hold && !recorded && !binding && reuseCustody) {
-    reuseReleasedCustody();
-    recorded = readUnknownValidationReceipt(runDir, head);
-  }
-  if (!hold && !recorded) return false;
-  const exactHead = (!expectedHead || expectedHead === head) && cleanCheckout();
-  if (exactHead && !binding && !recordedUnknownDefersToCi(recorded, requiredContexts()) && rejudgeAfterDrain(recorded)) {
-    hold = matchingHold(binding);
-    recorded = readUnknownValidationReceipt(runDir, head);
-  }
-  if (exactHead && !hold
-    && finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())
-    && (!binding || conflictRebasePublication(binding) === 'ci')) {
-    console.error(`hammer-validate: ${ciAuthoritativeOutcome}: ${deferredPath}; no local pass is claimed. Proceed to the close; it merges only when this exact head's declared required GitHub contexts are all green.`);
+function validationDeferred() {
+  const state = validationState();
+  if (state === 'validate') return false;
+  if (state === 'ci') {
+    console.error(`hammer-validate: ${ciAuthoritativeOutcome}: ${deferredPath}`);
     process.exitCode = 0;
-    return true;
+  } else {
+    process.exitCode = state === 'failed' ? 1 : 75;
+    console.error(`hammer-validate: ${state === 'failed' ? 'validation-failed' : deferredOutcome}: ${deferredPath}`);
   }
-  if (hold) console.error(`hammer-validate: ${deferredSourceNotice(hold)}`);
-  console.error(`hammer-validate: ${deferredOutcome}: ${hold?.path || deferredPath}`);
-  process.exitCode = 75;
   return true;
+}
+
+function recordFailure(evidence, failure) {
+  reportHammerEarlyFailure('validation-failed', {
+    headSha: failure?.liveHead || process.env.HAM_CLOSE_VALIDATION_REMOTE_HEAD || process.env.HAM_TARGET_REMEDIATION_SHA
+      || process.env.HAM_REVIEWED_SHA || head,
+    validationFailure: validationFailureEvidence(evidence, failure),
+  });
 }
 
 // A failed mirror check row or a TAP `not ok` line is a genuine local failure.
 function localFailureObserved() {
-  return localTestFailure || readValidationReceipt().checks?.some(check => check.result === 'fail') === true;
+  return localTestFailure || readValidationReceipt().checks?.some(validationCheckFailed) === true;
 }
 
 function writeDeferral(overwrite) {
@@ -268,7 +197,7 @@ function deferValidation(reason, status) {
   validationUnknown = true;
   const localFailure = localFailureObserved();
   deferral = { reason, status, ciAuthoritative: false, requiredContexts: requiredContexts(),
-    localFailureObserved: localFailure };
+    localFailureObserved: localFailure, failure: failureDetails() };
   // HAMCIAUTH-01: CI can only judge a committed remediation at this exact head.
   deferral.cleanCheckout = startedClean && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head;
   if (process.env.HAM_CONTROLLER_RECORD) deferral.controllerRecord = basename(process.env.HAM_CONTROLLER_RECORD);
@@ -281,36 +210,6 @@ function deferValidation(reason, status) {
   // progress reason now and leave the potentially locked audit until after it.
   if (process.env.HAM_CONTROLLER_RECORD) {
     try { recordHammerPhase(deferredOutcome); } catch { /* The private receipt still records the reason. */ }
-  }
-  if (runDir && existsSync(join(runDir, CUSTODY_REDRIVE_FILE))) return;
-  try {
-    const env = binding ? {
-      ...process.env,
-      HAM_CLOSE_VALIDATION_REMOTE_HEAD: binding.source,
-      ...(binding.base && { HAM_CLOSE_VALIDATION_BASE: binding.base }),
-    } : process.env;
-    custodyDir = startDeferredSourceCustody({ env, launchRequestId, sourceHead: head,
-      clean: startedClean && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head,
-      files: validationFiles, runner: validationRunner });
-    if (custodyDir && runDir && process.env.HAM_CONTROLLER_RECORD) {
-      writeFileAtomic(join(runDir, `deferred-controller-${basename(process.env.HAM_CONTROLLER_RECORD)}`),
-        JSON.stringify({ headSha: deferredSourceIdentity(env).headSha }), { mode: 0o600 });
-    }
-    retainValidationEvidence();
-    if (custodyDir) console.error(`hammer-validate: retained deferred source and evidence: ${custodyDir}`);
-  } catch (error) {
-    console.error(`hammer-validate: deferred source custody incomplete (${error.code || 'unknown'})`);
-  }
-}
-
-function retainValidationEvidence() {
-  if (!custodyDir) return;
-  const evidence = readExactValidationReceipt();
-  if (!evidence) return;
-  retainDeferredValidation(custodyDir, { head, validation: 'unknown', ...deferral }, evidence, closeReceipt);
-  if (validationCleanup) {
-    writeFileAtomic(join(custodyDir, 'bounded-cleanup.json'),
-      JSON.stringify({ head, launchRequestId, ...validationCleanup }), { mode: 0o600 });
   }
 }
 
@@ -389,7 +288,8 @@ function finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathD
   }
   // Only an owned canonical deferral keeps the raw runner status. Scratch
   // setup and socket faults retain their classified 78/75 exit status.
-  return writeValidationReceipt({ ...observed, status: ownsDeferral ? runnerExit : status,
+  const receiptStatus = ownsDeferral ? (socketPathDiagnostic ? deferral.status : runnerExit ?? deferral.status) : status;
+  return writeValidationReceipt({ ...observed, status: receiptStatus,
     ...(validationUnknown ? { validation: 'unknown' } : {}),
     ...([NODE_PIN_UNAVAILABLE, NODE_PIN_UNDECLARED].includes(fallbackReason) ? { outcome: fallbackReason } : {}),
     ...(socketPathDiagnostic ? { outcome: SOCKET_PATH_HARNESS_FAULT, socketPathDiagnostic } : {}) });
@@ -413,9 +313,6 @@ const closureResumeReceipt = () => runDir && head ? readRunClosureResume(runDir,
 
 const args = process.argv.slice(2);
 const checkDeferred = args.length === 1 && args[0] === '--check-deferred';
-const checkCustody = args.length === 1 && args[0] === '--check-custody';
-const checkRebase = args.length === 1 && args[0] === '--check-rebase-publication';
-const completeRebase = args.length === 2 && args[0] === '--complete-rebase-publication';
 const queueValidation = args.length === 2 && args[0] === '--queue-validation-result';
 const usage = 'usage: hammer-validate.mjs --canonical [--nominal-timeout 1..3600] -- <changed repository-relative files>';
 let pytest = false;
@@ -424,7 +321,7 @@ try { canonical = strictNodePinRepository(); } catch { /* The resolver reports u
 let nominalSeconds = 360;
 let explicitTimeout = false;
 let valid = true;
-while (!checkDeferred && !checkCustody && !checkRebase && !completeRebase && !queueValidation && args.length && args[0] !== '--') {
+while (!checkDeferred && !queueValidation && args.length && args[0] !== '--') {
   const flag = args.shift();
   if (flag === '--pytest') pytest = true;
   else if (flag === '--canonical') canonical = true;
@@ -452,41 +349,13 @@ if (queueValidation) {
     console.error(`hammer-validate: ${error.message}`);
     process.exitCode = 75;
   }
-} else if (checkRebase || completeRebase) {
-  try {
-    if (expectedHead && expectedHead !== head) throw new Error('validation head mismatch');
-    const currentBinding = conflictBinding();
-    const state = conflictRebasePublication(currentBinding);
-    if (checkRebase) console.log(state);
-    else {
-      if (args[1] !== head || !['ci', 'redrive'].includes(state)) throw new Error('published head mismatch');
-      const hold = matchingHold(currentBinding);
-      if (hold) {
-        assertHammerController();
-        const recorded = readUnknownValidationReceipt(runDir, head);
-        const evidence = readDeferredValidationChecks(runDir, head, recorded);
-        if (evidence) retainDeferredValidation(hold.evidenceDir, recorded, evidence, recorded.localValidationReceipt);
-        if (!continueDeferredSourceCustody(hold, { publishedHead: head })) throw new Error('source custody still active');
-      }
-      if (state === 'ci') recordHammerPhase(ciAuthoritativeOutcome);
-    }
-  } catch {
-    console.error('hammer-validate: conflict-repair publication binding unavailable');
-    process.exitCode = 1;
-  }
-} else if (checkCustody) {
-  const hold = findDeferredSourceHold(process.env);
-  if (hold) {
-    console.error(`hammer-validate: ${deferredSourceNotice(hold)}`);
-    process.exitCode = 75;
-  }
 } else if (checkDeferred) {
   if (expectedHead && expectedHead !== head) process.exitCode = 75;
   else validationDeferred();
 } else if (!valid || args.shift() !== '--' || !args.length) {
   console.error(usage);
   process.exitCode = 64;
-} else if (canonical && validationDeferred({ reuseCustody: true })) {
+} else if (canonical && validationDeferred()) {
   // The exact head already has a handoff. Preserve its original evidence.
 } else if ((resumed = closureResumeReceipt())) {
   const receipt = resumed;
@@ -498,9 +367,13 @@ if (queueValidation) {
 async function validate() {
   let scratch;
   let runner, runnerExit, fallbackReason, socketPathDiagnostic;
-  let baselineComparison;
+  let baselineComparison, canceled = false, startedPnpm = false;
   startedClean = cleanCheckout();
   binding = conflictBinding();
+  if (canonical && !closeReceipt && head) {
+    closeReceipt = join(await mkdtemp(join(runDir || tmpdir(), 'ham-validation-evidence-')), 'local-validation.json');
+    console.error(`hammer-validate: local validation evidence: ${closeReceipt}`);
+  }
   if (closeReceipt) writeValidationReceipt(receipt);
   try {
     if (canonical && baselinePath) rmSync(baselinePath, { force: true });
@@ -509,28 +382,11 @@ async function validate() {
     if (nodePin.reason) {
       fallbackReason = nodePin.reason;
       console.error(`hammer-validate: ${fallbackReason}: ${nodePin.detail}`);
-      if (fallbackReason === NODE_PIN_UNAVAILABLE && nodePin.runtimeUnavailable && canonical && runDir && head
-        && (!expectedHead || expectedHead === head)
-        && unknownDefersToCi({ reason: fallbackReason, requiredContexts: requiredContexts(),
-          cleanCheckout: startedClean }).ciAuthoritative) {
-        // No battery was spawned. Retain UNKNOWN evidence; controller-owned
-        // runs still require the ordinary whole-round drain before reuse.
-        let evidenceReady = false;
-        try {
-          if (!closeReceipt) closeReceipt = join(await mkdtemp(join(runDir, 'ham-validation-evidence-')), 'local-validation.json');
-          evidenceReady = writeValidationReceipt(receipt);
-        } catch { /* A missing evidence directory keeps the classified pin stop. */ }
-        if (evidenceReady) {
-          validationFiles = args;
-          runnerExit = process.exitCode = 75;
-          deferValidation(fallbackReason, runnerExit);
-          validationCleanup = { cleanup: 'finished' };
-          ciAuthoritative = ownsReceipt && !deferral.controllerRecord && deferral.cleanCheckout;
-          deferral = { ...deferral, ciAuthoritative, coverageComplete: false,
-            cleanup: deferral.controllerRecord ? 'controller-owned' : 'finished' };
-          if (!writeDeferral(true)) ciAuthoritative = false;
-          return;
-        }
+      if (fallbackReason === NODE_PIN_UNAVAILABLE && nodePin.runtimeUnavailable && canonical && head) {
+        runnerExit = 75;
+        deferValidation(fallbackReason, runnerExit);
+        validationCleanup = { cleanup: 'finished' };
+        return;
       }
       validationUnknown = true;
       process.exitCode = fallbackReason === NODE_PIN_UNDECLARED ? NODE_PIN_UNDECLARED_EXIT : NODE_PIN_UNAVAILABLE_EXIT;
@@ -541,17 +397,20 @@ async function validate() {
     if (nodePin.node) console.error(`hammer-validate: target Node v${nodePin.version} (${nodePin.node})`);
     try { scratch = await createValidationScratch(); }
     catch (error) {
+      validationCleanup = { cleanup: 'finished' };
       const prefix = `${SOCKET_PATH_HARNESS_FAULT}: `;
       if (error.message.startsWith(prefix)) {
         fallbackReason = SOCKET_PATH_HARNESS_FAULT;
+        process.exitCode = 75;
         socketPathDiagnostic = error.message.slice(prefix.length);
-        recordSocketPathFault(socketPathDiagnostic);
+        if (canonical) deferValidation(fallbackReason, 75);
+        else recordSocketPathFault(socketPathDiagnostic);
       } else {
         fallbackReason = 'validation-environment-failed';
-        validationUnknown = true;
         process.exitCode = 78;
         console.error(`hammer-validate: ${fallbackReason}: unable to prepare validation scratch (${error.code || 'setup failed'})`);
-        recordHammerPhase(fallbackReason);
+        if (canonical) deferValidation(fallbackReason, 78);
+        else { validationUnknown = true; recordHammerPhase(fallbackReason); }
       }
       return;
     }
@@ -561,12 +420,12 @@ async function validate() {
     let scratchEnv;
     try { scratchEnv = validationScratchEnv(validationNodeEnvironment(process.env, nodePin.node, scratch), scratch); }
     catch (error) {
+      validationCleanup = { cleanup: 'finished' };
       fallbackReason = 'validation-environment-failed';
-      validationUnknown = true;
       process.exitCode = 78;
       console.error(`hammer-validate: ${fallbackReason}: unable to prepare target Node PATH (${error.code || 'setup failed'})`);
-      try { recordHammerPhase(fallbackReason); }
-      catch { /* Preserve the infrastructure exit and validation receipt. */ }
+      if (canonical) deferValidation(fallbackReason, 78);
+      else { validationUnknown = true; recordHammerPhase(fallbackReason); }
       return;
     }
     const env = !canonical && pytest ? pytestValidationEnvironment(scratchEnv, scratch,
@@ -579,9 +438,7 @@ async function validate() {
           : execFileSync('git', ['diff', '--name-only',
             `${process.env.HAM_REVIEWED_SHA || 'origin/main'}...HEAD`],
           { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim().split('\n').filter(Boolean);
-        validationFiles = paths;
         runner = canonicalHammerValidation(process.cwd(), paths, { node: nodePin.node });
-        validationRunner = { command: runner?.command, args: runner?.args };
       }
       catch (error) {
         if (error instanceof UnsupportedPnpmWorkflowError) {
@@ -603,13 +460,17 @@ async function validate() {
       args: pytest ? ['-u', '-m', 'pytest', '-p', 'ham_pytest_progress', ...args] : args };
     if (valid && runner && canonical && !startedClean) {
       console.error('hammer-validate: validating an uncommitted checkout. A timeout here cannot defer to exact-head CI'
-        + ' and keeps the edits in operator custody; commit the remediation first (HAMCIAUTH-01).');
+        + '; commit the remediation first.');
     }
     if (valid) {
-      let output = '', packageImportFault = false, outputKind, stopReason;
+      let packageImportFault = false, outputKind, stopReason;
       const pending = { stdout: '', stderr: '' };
       const observeLine = (line, stream) => {
-        localTestFailure ||= /^[ \t]*not ok \d+\b/.test(line);
+        const tap = line.match(/^\s*not ok \d+(?:\s*-\s*(.+))?/);
+        if (tap) {
+          localTestFailure = true;
+          if (tap[1] && failedTests.size < 20) failedTests.add(tap[1].slice(0, 240));
+        }
         if (/^[ \t]*$/.test(line)) return;
         outputKind = !outputKind && stream === 'stderr' && isSocketPathFailure(line) ? 'socket-only' : 'other';
       };
@@ -619,17 +480,15 @@ async function validate() {
       const observeOutput = (chunk, stream = 'stdout') => {
         output += String(chunk);
         packageImportFault ||= ownPackageImportFault(output, packages);
-        if (!localTestFailure && /(?:^|\n)[ \t]*not ok \d+/.test(output)) {
-          localTestFailure = true;
-          if (ownsReceipt) {
-            deferral.localFailureObserved = true;
-            writeDeferral(true);
-          }
-        }
         output = output.slice(-8192);
         const lines = (pending[stream] + String(chunk)).split(/\r\n?|\n/);
         pending[stream] = lines.pop().slice(0, 8192);
         for (const line of lines) observeLine(line, stream);
+        if (ownsReceipt && localTestFailure) {
+          deferral.localFailureObserved = true;
+          deferral.failure = failureDetails();
+          writeDeferral(true);
+        }
       };
       const startedFile = join(scratch, 'pnpm-started');
       const mirror = runner?.args[0] === mirrorScript;
@@ -671,6 +530,8 @@ async function validate() {
           || process.exitCode >= 124 || Date.now() >= deadline) break;
       }
       runnerExit = process.exitCode;
+      canceled = stopReason?.startsWith('canceled:') === true;
+      startedPnpm = runner?.startupReceipt && existsSync(startedFile);
       // Reserve the pin exits for preflight. Keep the battery's raw status in
       // its check evidence without sending the controller down a pin-stop path.
       if (runnerExit === NODE_PIN_UNAVAILABLE_EXIT || runnerExit === NODE_PIN_UNDECLARED_EXIT) {
@@ -685,7 +546,9 @@ async function validate() {
         && confirmedSocketPathFault) {
         fallbackReason = SOCKET_PATH_HARNESS_FAULT;
         socketPathDiagnostic = `local validation reported an overlong Unix socket path (validation scratch: ${scratch}).`;
-        recordSocketPathFault(socketPathDiagnostic);
+        if (canonical && !localFailureObserved()) deferValidation(fallbackReason, 75);
+        else if (!canonical) recordSocketPathFault(socketPathDiagnostic);
+        else process.exitCode = 1;
         return;
       }
       const inspectionUnavailable = mirror && processInspectionRefused(readValidationReceipt().checks);
@@ -724,7 +587,8 @@ async function validate() {
         && ![124, 125, 130, 143].includes(process.exitCode);
       if (startupFault) {
         console.error('hammer-validate: validation-environment-failed; pnpm runner did not start.');
-        recordHammerPhase('validation-environment-failed');
+        if (canonical && !localFailureObserved()) deferValidation('validation-environment-failed', 78);
+        else recordHammerPhase('validation-environment-failed');
         process.exitCode = 78;
       }
       // The mirror's explicit failed-check status remains red if the receipt
@@ -734,41 +598,7 @@ async function validate() {
       const environmentFault = canonical && !validationUnknown && !runner?.required && !realMirrorFailure
         && (!runner || [76, 78, 127].includes(process.exitCode)
           || (process.exitCode !== 0 && process.exitCode < 124 && packageImportFault));
-      if (environmentFault && (mirror || existsSync(mirrorScript))) {
-        deferValidation('canonical-mirror-environment-unavailable', runnerExit);
-      }
-      if (ownsDeferral) {
-        const observed = readExactValidationReceipt();
-        const localFailure = realMirrorFailure || localFailureObserved();
-        const atHead = startedClean && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head;
-        const coverageComplete = mirror && atHead && completeCoverage(observed);
-        // HAMCIAUTH-01: partial coverage qualifies. Under the controller the
-        // cleanup is controller-owned, so the drained re-judgement decides.
-        const cleanup = deferral.controllerRecord ? 'controller-owned' : validationCleanup?.cleanup || 'unconfirmed';
-        ciAuthoritative = Boolean(observed) && cleanup === 'finished'
-          && unknownDefersToCi({ reason: deferral.reason, requiredContexts: deferral.requiredContexts,
-            localFailureObserved: localFailure, checks: observed.checks, cleanCheckout: atHead }).ciAuthoritative;
-        deferral = { ...deferral, localFailureObserved: localFailure, ciAuthoritative,
-          coverageComplete, cleanCheckout: atHead, cleanup,
-          ...(binding && { cleanupConfirmed: cleanup === 'finished' }) };
-        if (!ownsReceipt || !writeDeferral(true)) ciAuthoritative = false;
-      } else if (validationUnknown && validationCleanup?.cleanup === 'finished' && runnerExit !== 125) {
-        // A concurrent writer's receipt owns the decision. A failure from
-        // this battery must still prevent exact-head reuse.
-        const recorded = readUnknownValidationReceipt(runDir, head);
-        if (recorded && !recorded.unreadable && (realMirrorFailure || localFailureObserved())) {
-          deferral = { ...recorded, ciAuthoritative: false, localFailureObserved: true };
-          writeDeferral(true);
-        } else if (!realMirrorFailure && !localFailureObserved()) {
-          validationDeferred();
-        }
-      }
-      if (environmentFault && !validationUnknown) {
-        fallbackReason = 'canonical-runner-environment-unavailable';
-        console.error('hammer-validate: local-battery-skipped-github-required-gate-authoritative; canonical runner environment unavailable. Re-enter verify-head and require exact-head GitHub required checks; no local validation pass is claimed.');
-        recordHammerPhase('local-battery-skipped-github-required-gate-authoritative');
-        process.exitCode = 0;
-      }
+      if (environmentFault) deferValidation('canonical-mirror-environment-unavailable', runnerExit);
       // Timeouts, cleanup uncertainty, signals and spawn failures are unknown.
       if (!environmentFault && !startupFault && !validationUnknown && process.env.HQ_WORKER_RUN_ID
         && process.exitCode >= 0 && process.exitCode < 124) {
@@ -784,44 +614,36 @@ async function validate() {
       evidence.baseSha = baseSha;
       console.error(`hammer-validate: the same validation failed on target base ${baseSha}.`);
     }
-    if (closeReceipt && !finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic,
-      baselineComparison ? evidence : undefined)) ciAuthoritative = false;
-    if (ownsDeferral) {
-      try {
-        retainValidationEvidence();
-        const hold = findDeferredSourceHold(process.env);
-        if (custodyDir && hold?.evidenceDir === custodyDir && !hold.controller) {
-          await retainDeferredCommit(hold, process.env);
-          if (ciAuthoritative) ciAuthoritative = continueDeferredSourceCustody(hold);
-        } else if (hold || launchRequestId) {
-          ciAuthoritative = false;
+    const receiptWritten = closeReceipt && finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic,
+      baselineComparison ? evidence : undefined);
+    if (canonical && !canContinue && !canceled) {
+      const observed = readValidationReceipt();
+      const failed = localFailureObserved() || (runner?.args[0] === mirrorScript && runnerExit === 42 && !validationUnknown)
+        || (!validationUnknown && !fallbackReason && runnerExit > 0 && (runnerExit < 124 || startedPnpm));
+      if (failed) {
+        deferral = { ...deferral, localFailureObserved: true, ciAuthoritative: false, failure: failureDetails() };
+        if (deferredPath) writeDeferral(true);
+        recordFailure(observed, deferral.failure);
+        process.exitCode = 1;
+      } else if (ownsDeferral) {
+        const atHead = startedClean && (!expectedHead || expectedHead === head) && cleanCheckout()
+          && gitOutput('rev-parse', '--verify', 'HEAD') === head;
+        const cleanup = deferral.controllerRecord && (runnerExit === 75 || runnerExit === 137 || runnerExit === 143
+          || validationCleanup?.cleanup !== 'finished') ? 'controller-owned' : validationCleanup?.cleanup || 'unconfirmed';
+        const decision = unknownDefersToCi({ reason: deferral.reason, requiredContexts: requiredContexts(),
+          checks: observed.checks, cleanCheckout: atHead, forPublication: true });
+        ciAuthoritative = receiptWritten && ownsReceipt && cleanup !== 'controller-owned' && decision.ciAuthoritative;
+        deferral = { ...deferral, localFailureObserved: false, ciAuthoritative, cleanCheckout: atHead,
+          coverageComplete: completeCoverage(observed), cleanup };
+        ciAuthoritative = writeDeferral(true) && ciAuthoritative;
+        process.exitCode = ciAuthoritative ? 0 : atHead ? 75 : deferral.status || 75;
+        const phase = ciAuthoritative ? (deferral.reason === 'canonical-mirror-environment-unavailable'
+          ? environmentCiOutcome : ciAuthoritativeOutcome) : deferredOutcome;
+        if (ciAuthoritative) console.error(`hammer-validate: ${phase}; wait for exact-head GitHub checks.`);
+        if (!process.env.HAM_CONTROLLER_RECORD) {
+          try { recordHammerPhase(phase); }
+          catch { /* The private receipt records the reason. */ }
         }
-      }
-      catch {
-        ciAuthoritative = false;
-        console.error('hammer-validate: deferred validation evidence incomplete');
-      }
-      if (ciAuthoritative) {
-        console.error(`hammer-validate: ${ciAuthoritativeOutcome}; continue to verify-head and the exact-head required GitHub contexts. No local validation pass is claimed.`);
-        process.exitCode = 0;
-      } else {
-        if (deferral.ciAuthoritative) {
-          deferral.ciAuthoritative = false;
-          if (ownsReceipt) writeDeferral(true);
-        }
-        // The close controller owns the terminal audit for a publishable
-        // conflict repair, and the close command re-judges a controller-owned
-        // drain (HAMCIAUTH-01). An early audit would outlive CI continuation.
-        const continuable = CI_AUTHORITATIVE_UNKNOWN_REASONS.includes(deferral.reason) && !deferral.localFailureObserved
-          && (binding || (process.env.HAM_CONTROLLER_RECORD && deferral.cleanCheckout === true
-            && deferral.requiredContexts?.length > 0));
-        if (!continuable) {
-          reportHammerEarlyFailure(deferredOutcome, { headSha: head });
-        }
-      }
-      if (!process.env.HAM_CONTROLLER_RECORD) {
-        try { recordHammerPhase(ciAuthoritative ? ciAuthoritativeOutcome : deferredOutcome); }
-        catch { /* The private receipt still records the reason. */ }
       }
     }
     if (scratch) {

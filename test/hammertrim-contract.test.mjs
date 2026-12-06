@@ -378,8 +378,9 @@ test('hammer and every remediation stage forbid full suites and polling', () => 
   assert.match(template, /hammer-validate\.mjs --canonical/);
   assert.match(template, /idle ceiling scales from 120 seconds/);
   assert.match(template, /Timeout or denied\s+process inspection hands off through Appendix G2/);
-  assert.match(template, /Do not retry\s+validation, conflict repair, publication or close on that head after this stop/);
-  assert.match(template, /Preserve the existing cleanup receipt and any\s+unpublished commit/);
+  assert.match(template, /A stopped round reuses its final evidence after\s+supervisor teardown/);
+  assert.match(template, /An observed failure ends this run with `validation-failed`/);
+  assert.match(template, /That closer starts from the live PR head/);
 });
 test('bounded runner preserves exit status and caps combined output', () => {
   const path = join(root, 'bin/run-bounded.sh');

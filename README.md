@@ -93,13 +93,6 @@ Exits non-zero if any kernel or adapter invariant fails. The same
 contracts the demo exercises are the contracts the production
 GitHub-PR pipeline depends on.
 
-Deferred validation preserves unpublished source and unknown cleanup in HQ custody.
-A clean published source with confirmed cleanup resumes the existing paced closer
-retry; every merge still needs exact-head review, source provenance and required
-CI. See [the custody contract](docs/data-model/deferred-source-custody.md).
-Without a CI mirror, local environment faults may defer to exact-head GitHub
-checks. Mirror setup faults instead remain UNKNOWN under source custody and
-paced retry; unpublished source or unconfirmed cleanup requires operator recovery.
 The existing five-second group TERM-to-KILL escalation, isolated pytest phases,
 lease release before failure audit, and head/base/file-overlap gates still apply.
 

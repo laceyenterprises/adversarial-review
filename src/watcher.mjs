@@ -1651,7 +1651,7 @@ async function main() {
     logger: { log: (msg) => console.log(`[watcher] ${msg}`) },
   });
   process.once('exit', () => singleton.release());
-
+  (await import('./ama/release-legacy-validation-holds.mjs')).releaseLegacyValidationHoldsAtStartup();
   await ensureWorkerRegistryReady().catch(error => console.warn(error.message));
   void checkReviewServiceIdentityAtBoot('watcher').catch(() => console.warn('[watcher] boot identity probe failed'));
   process.env.GHO_RATE_LIMIT_SHARED_STATE_PATH = resolveRateLimitSharedStatePath(process.env, ROOT);

@@ -41,7 +41,7 @@ empty CLI stdout, recovery without charging an attempt, closure with fresh
 base and head proof, and head or base movement during closure verification.
 
 Offline controller and closer fixtures cover a failure reproduced on the exact
-target branch during normal validation and custody redrive, five-minute
+target branch during local validation, five-minute
 parked probes, reuse of persisted release evidence, the two-refund cap, and
 one escalation after 25 hours across repeated stops on the same head, including
 delivery retry after a failed handoff. The repair reservation fixture verifies one extra worker per
@@ -276,60 +276,6 @@ Focused offline coverage runs the audit CLI and controller fixtures in
 `test/finalclose-01.test.mjs` and `test/hamcontrollerscript-01.test.mjs`.
 Existing smoke commands are unchanged.
 
-When the watcher reconciles an ended `canonical-validation-deferred` launch
-whose retained custody requires operator action, it appends a `park`
-continuation to each matching latest deferred audit across the dispatch and
-current heads, including when custody and audit use different heads. A hold
-belonging to another launch alone cannot park this launch's audit during
-reconciliation. The original attempt and audit status are preserved, and the
-park attempt carries forward `reasonDetail` and `overloadEvidence` when present.
-The early audit checks its resolved head, the validation remote head and the
-dispatch target in order, skipping clean holds to find custody requiring a park.
-This early check is PR/head-scoped, not launch-scoped: a non-continued dirty
-hold from an earlier launch can park the current launch's audit even if its
-own hold is clean. The audit's launch ID identifies the reporting launch;
-inspect the candidate heads' custody markers for the owning `launchRequestId`
-and evidence path before recovery. Reconciliation retains the launch filter above.
-Confirmed cleanup of clean source
-matching the target retains the existing watcher backoff. Offline coverage is in
-`test/inconclusiveretry-01b.test.mjs`. Existing smoke commands are unchanged.
-
-A clean unpublished bundle with confirmed cleanup selects `custody-redrive`
-when AMA execution is enabled and the authoritative PR is open, unheld and
-ownerless at the retained target head. A retry reserves a durable clock on the
-bundle and doubles the existing retry base interval with total attempts, up to
-its maximum. A confirmed non-launch refunds the charge, including interruption while
-the dispatch intent is still `prepared`. Offline fixtures verify a subsequent
-pass can reserve again and a different dispatch key can release an orphaned
-slot without charge when launch evidence is absent or terminal. A live or
-unknown launch retains the slot. Evidenced infrastructure exits refund the
-charge and keep the retry clock. Repeat validation deferrals, deterministic
-refusals and confirmed publication rejections keep the charge, including a
-custody `public-identity-refused` stop. An unreadable public identity check
-records `publish-head-read-failed` and refunds the charge. All reservations count
-toward the existing `surfaceAfterAttempts` cap. The watcher settles legacy
-unsettled reservations on the next pass. On the original head, the existing
-decision surfaces disabled recovery, a deterministic replay refusal, or an
-exhausted total cap once for unchanged evidence. Offline fixtures verify the
-applied cap on reservation and the matching cap, timestamp and reservation
-binding in both the source and newly created decision records on exhaustion.
-They also verify immutable legacy and disabled-recovery decisions without
-source backfills, and rejection of stale reservation evidence before decision
-creation. Lifecycle states and deployed smoke commands remain unchanged. Unrelated live heads follow
-normal closure routing. Successful exact-head
-publication moves `bundled` to `matches-target` and hands the published head
-to independent review. A successful push whose exact candidate remains
-unconfirmed records `review-handoff-unconfirmed` with that SHA and retains
-the bundle for watcher reconciliation. A process exit or stale reviewer pass
-carries no merge or publication proof. After ordinary float, observe a natural
-wake, closer launch and matching live publication receipt without operator PR
-updates. If a natural refusal or exhausted bundle appears, confirm that the
-exact-attempt decision is written, its notice is delivered and automatic
-launches stop. For a natural repeat validation deferral, confirm the controller
-reports `canonical-validation-deferred` from the close receipt. Offline fixtures
-also cover missing close receipts, legacy unsettled reservations, and growing
-backoff and decision delivery through repeated infrastructure refunds.
-
 The PR's remediation budget charges a closer launch when it publishes a
 distinct head or reaches a substantive terminal. An unpublished infrastructure
 deferral spends zero. The next watcher pass recomputes historical charges from
@@ -340,27 +286,25 @@ operator repair. [SEV1 report](postmortems/SEV1-ROUNDBUDGETDEFER-01-unpublished-
 The recovery check includes automatic handoffs with both a completed re-review
 and an unpublished closer exit. A genuinely exhausted re-review cap still holds.
 
-HAMCIAUTH-01: a validation timeout or load stop with no local failure, on a
-clean committed head, in a repository with declared required contexts, defers
-validation to the exact-head required GitHub checks, including under the hammer
-controller and with partial coverage. A controller-stopped round is re-judged
-from its final check receipt after the controller confirms drain. Late failed
-checks or process-inspection refusals keep custody. The launcher reads the
-current conflict binding and can run one fresh round after interruption or an
-explicit local-validation deferral. The watcher releases qualifying published
-source custody under lock using launch-bound cleanup and finalized exact-head
-checks. For old controller cleanup receipts, the watcher verifies the original
-run and persists the finalized proof before release. Offline fixtures verify
-recovery on a later pass and custody when original evidence is unavailable.
-Queue-v2 admission preserves the authenticated audit's UNKNOWN result,
-so configured no-CI proof cannot authorize merge. Offline coverage is in
-`test/hamciauth-01.test.mjs`, `test/hamcontrollerscript-01.test.mjs` and
-`test/finalization-queue-production.test.mjs`. Deployed smoke commands are unchanged.
+A closer validates the committed candidate before publication. Inconclusive
+validation with no observed local failure permits publication under the
+PR-head lease and requires green GitHub checks on the actual published SHA.
+The controller reads the final check evidence after teardown before reusing
+an interrupted result. A late test failure blocks publication. A new head
+returns to independent review, and queue-v2 preserves the CI requirement.
+Unconfirmed validation cleanup can retain scratch and controller lock custody
+while a clean committed candidate with no observed local failure proceeds to CI.
+A `validation-failed` attempt records bounded test names and output on the
+live head. The next closer gets those diagnostics through ordinary paced
+retry and spends an ordinary remediation round.
+On watcher startup, legacy holds receive one `discard-remediation` audit
+record per hold. Offline controller, dispatch and migration fixtures exercise
+these paths. After deployment, inspect organic timeout publications, late
+failures and the startup release records.
 
 A completed mirror battery can classify matching command failures as
 `baseline-red` on the exact target branch. When all failures match, the
-controller records `waiting-on-main` on the live PR head before publication,
-including during custody redrive. The retained source remains in custody.
+controller records `waiting-on-main` on the live PR head before publication.
 The close-controller
 fixtures cover selective replay through the same controller, missing
 dependencies, reporter normalization, mixed matching and unmatched failures,
@@ -399,9 +343,9 @@ controller drain and exact-head CI evidence reuse. The bootstrap test in
 Lifecycle states, merge gates and deployed smoke commands are unchanged.
 
 During conflict replay, a failed terminal audit for an exhausted replay
-budget, unresolved conflict markers, or deferred validation records
+budget or unresolved conflict markers records
 `procedure-step-failed` with the helper's exit status in `close-result.json`.
-The offline controller fixture checks all three paths.
+The offline controller fixture checks both paths.
 
 An authenticated Hammer publication can reach the watcher before the handoff
 receipt. The watcher checks for a nonempty single-parent commit on the reviewed
@@ -1175,21 +1119,9 @@ lease outcome and one mismatch diagnostic; existing smoke promises are unchanged
 
 CLOSUREOWNEREXPIRY-01 focused fixtures cover expiry with missing or invalid
 action deadlines, later valid deadlines, terminal worker runs with no PID, a
-live retry or fallback PID, and preservation of bundled source. After
+live retry or fallback PID. After
 normal deployment, observe an organic `owner-expired` receipt and the next
 ordinary closure decision. Existing smoke commands cover their usual scope.
-
-CUSTODYDECISION-01 requires the HQ CLI to deploy before the watcher float.
-On the target HQ host, confirm `hq decision reply --help` lists
-`--custody-attempt` before floating the watcher. After deployment, verify unsafe
-custody shows a pending attempt and reply command after its closer launch ends.
-A natural safe published hold records
-`continue-to-ci` and uses ordinary exact-head CI. Offline fixtures cover both
-routes, the five-minute quiet wait, one overdue page for unchanged evidence,
-continued custody until owner and lease clearance, legacy proof finalization
-during a live-owner wait, HQ answer shape and invalid-answer reporting,
-discard settlement, paced retry after finalized
-setup faults, and normalization of concatenated legacy markers by locked writers.
 
 [state-machines.json](../state-machines.json) declares owned lifecycle objects
 and related operational verification records, including launch custody

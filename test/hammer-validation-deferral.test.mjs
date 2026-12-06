@@ -51,7 +51,7 @@ test('worker-authored close commands never create local scope evidence', t => {
 });
 
 for (const group of ['normal', 'zombie', 'live']) {
-  test(`canonical timeout grants exact-head CI authority only after ${group} group cleanup`, t => {
+  test(`canonical timeout defers to CI and records ${group} group cleanup evidence`, t => {
     const root = mkdtempSync(join(tmpdir(), 'ham-cleanup-authority-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const checkout = join(root, 'checkout');
@@ -129,15 +129,14 @@ for (const group of ['normal', 'zombie', 'live']) {
     assert.ifError(result.error);
     const retained = result.stderr.match(/scratch retained for orphan cleanup: (.+)/)?.[1];
     if (retained) t.after(() => rmSync(retained, { recursive: true, force: true }));
-    const authoritative = group !== 'live';
-    assert.equal(result.status, authoritative ? 0 : 125, result.stderr);
+    assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stderr.includes('run-bounded: cleanup EPERM'), group !== 'normal');
     const deferral = JSON.parse(readFileSync(join(root, `validation-deferred-${head}.json`), 'utf8'));
     assert.equal(deferral.validation, 'unknown');
     assert.equal(deferral.reason, 'absolute-timeout');
-    assert.equal(deferral.cleanup, authoritative ? 'finished' : 'unconfirmed');
-    assert.equal(deferral.ciAuthoritative, authoritative);
-    assert.equal(JSON.parse(readFileSync(receipt, 'utf8')).status, authoritative ? 124 : 125);
+    assert.equal(deferral.cleanup, group === 'live' ? 'unconfirmed' : 'finished');
+    assert.equal(deferral.ciAuthoritative, true);
+    assert.equal(JSON.parse(readFileSync(receipt, 'utf8')).status, group === 'live' ? 125 : 124);
   });
 }
 
@@ -147,12 +146,12 @@ for (const [reason, status, deferred, runnerStatus = status] of [
   ['canceled:SIGINT', 125, false],
   ['canceled:SIGHUP', 125, false],
   ['absolute-timeout', 125, true],
-  ['absolute-timeout-with-trailing-failure', 125, true],
+  ['absolute-timeout-with-trailing-failure', 1, true, 125],
   ['validation-drain-unconfirmed', 125, true],
-  ['scratch-unwritable', 78, false],
-  ['scratch-budget', 75, false],
-  ['socket-path', 75, false, 42],
-  ['mixed-socket-and-product-failures', 42, false],
+  ['scratch-unwritable', 78, true],
+  ['scratch-budget', 75, true],
+  ['socket-path', 75, true, 42],
+  ['mixed-socket-and-product-failures', 1, true, 42],
 ]) {
   test(`canonical validator preserves ${reason} with runner status ${status}`, t => {
     const root = mkdtempSync(join(tmpdir(), 'ham-validation-deferral-'));
@@ -239,7 +238,8 @@ for (const [reason, status, deferred, runnerStatus = status] of [
       assert.equal(deferral.ciAuthoritative, false);
     }
     const evidence = JSON.parse(readFileSync(receipt, 'utf8'));
-    assert.equal(evidence.status, status);
+    assert.equal(evidence.status, reason === 'absolute-timeout-with-trailing-failure' ? 125 :
+      reason === 'mixed-socket-and-product-failures' ? 42 : status);
     if (reason === 'scratch-unwritable') {
       assert.match(result.stderr, /validation-environment-failed: .*ENOSPC/);
       assert.equal(evidence.outcome, undefined);
@@ -259,6 +259,25 @@ for (const [reason, status, deferred, runnerStatus = status] of [
       assert.equal(evidence.outcome, undefined);
       assert.ok(evidence.checks.every(check => check.result === 'fail'));
     }
-    assert.equal(result.stderr.includes('canonical-validation-deferred'), deferred);
+    assert.equal(result.stderr.includes('canonical-validation-deferred'), deferred && !reason.startsWith('mixed'));
   });
 }
+
+test('source publication rechecks for a late local failure at the writer boundary', t => {
+  const root = mkdtempSync(join(tmpdir(), 'ham-publication-validation-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const candidate = 'a'.repeat(40);
+  const live = 'b'.repeat(40);
+  const evidence = join(root, 'checks.json');
+  writeFileSync(evidence, JSON.stringify({ head: candidate, checks: [{ name: 'late failure', result: 'fail' }] }));
+  writeFileSync(join(root, `validation-deferred-${candidate}.json`), JSON.stringify({ schemaVersion: 1,
+    head: candidate, localFailureObserved: false, ciAuthoritative: true, localValidationReceipt: evidence }));
+  const moduleUrl = new URL('../src/ama/hammer-source-publication.mjs', import.meta.url);
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { assertHammerSourceValidation } from ${JSON.stringify(moduleUrl.href)};
+    assert.throws(() => assertHammerSourceValidation('${candidate}', '${live}'), { phaseOutcome: 'validation-failed' });
+  `], { cwd: root, env: { ...process.env, HAM_RUN_DIR: root, HAM_HQ_ROOT: root,
+    HAM_REPO: 'fixture/repo', HAM_PR_NUMBER: '42', HQ_LAUNCH_REQUEST_ID: 'lrq_fixture' }, encoding: 'utf8', timeout: 10_000 });
+  assert.equal(result.status, 0, result.stderr);
+});

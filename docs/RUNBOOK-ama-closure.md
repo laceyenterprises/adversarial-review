@@ -5806,9 +5806,7 @@ and complete failure output after normalizing checkout paths, scratch paths
 and recognized TAP and pytest durations. Setup and import faults cannot
 qualify. The receipt records both exit sequences and the target branch SHA.
 When all failures match, the controller stops with `waiting-on-main` before
-publication. Custody redrive records the same stop on the live PR head and
-retains the source bundle for the next eligible redrive. The watcher resumes
-ordinary admission on target branch movement.
+publication. The watcher resumes ordinary admission on target branch movement.
 
 A passing base check, an unmatched failure, a timeout or unavailable comparison
 evidence preserves the candidate failure. The validator finalizes the failure
@@ -5816,273 +5814,30 @@ receipt before replay. On timeout the controller confirms process drain.
 Whole-battery runners without per-check evidence and queue-v2 lanes retain
 the candidate failure.
 
-Canonical absolute, idle, check and SIGALRM deadlines, mirror budget stops,
-unexpected kills, unconfirmed validation drain and the Telegram guard's
-explicit process-inspection no-verdict use `canonical-validation-deferred`.
-The exact-head receipt records UNKNOWN and names the cleanup owner. Inspect the
-controller registration for group drain and lease disposition, or the
-bounded-command cleanup receipt for standalone validation. Only
-`telegram-responder-guard` can report the Python-lane inspection no-verdict. Reload
-cases and other checks quoting that line supply no proof. An UNKNOWN receipt
-takes precedence over own-package import-fault fallback. Operator cancellation
-retains its own outcome even when drain is unconfirmed.
+Timeout, load termination, uncertain cleanup and environment failures can
+leave canonical local validation inconclusive. The closer reads its run-local
+check receipt after controller teardown. With a clean, committed candidate and
+no observed local failure, it publishes under the captured PR-head lease,
+waits for required checks on the resulting SHA and hands a changed head to
+independent review. The merge gate requires a nonempty set of declared exact-head
+contexts for an inconclusive result. Configure per-repository contexts under
+`roles.adversarial.merge_authority.required_check_contexts_by_repository`.
 
-**Continuing after UNKNOWN (MRQ-20, HAMCIAUTH-01).** A timeout or load stop can
-defer to declared exact-head CI when validation ran on a clean committed
-checkout, cleanup is confirmed, and the final evidence contains neither a local
-failure nor a Telegram process-inspection refusal. Selection coverage can be
-partial. The receipt reports coverage separately from CI authority.
-HAMCLEANUPEPERM-01 preserves the timeout result after observed standalone
-group drain, even when signal delivery reported EPERM. If the leader closes
-before escalation, the group probe must report ESRCH for cleanup to finish
-early. A present or unreadable group keeps escalation armed.
-If the referenced check receipt is missing, unreadable, or names a different
-head, close and queue publication keep the validation deferred. The legacy
-merge gate also checks that evidence again before merging.
+A known local failure ends the attempt with `validation-failed`. The live-head
+AMA audit carries test names and an output tail into the next closer's prompt.
+The replacement starts at the live PR head after the existing retry pacing,
+subject to the existing round budget. An unreadable or mismatched validation
+receipt blocks publication until a subsequent ordinary attempt.
 
-A completed local conflict repair validates outside the lease before publication.
-Revalidation keys custody to the last pushed head, or the live PR head when no
-push was needed. An active conflict-publication binding keys deferred hold
-lookups to its remote source head. Missing check receipts provide no evidence;
-unreadable or malformed receipts fail with `invalid validation receipt`.
-An eligible UNKNOWN can publish only with a clean checkout, an exact source
-binding, confirmed drain and readable evidence without failed checks or an
-inspection refusal. The launcher re-reads the binding after the first round.
-It can start one fresh round after supervisor drain when the first round was
-interrupted or returned a local-validation deferral. `source-publication-refused`
-identifies a blocked source check. Verify-head reuses a passing pre-publication
-battery or a CI-authoritative UNKNOWN only on the same published SHA. An UNKNOWN
-can enter the exact-head CI gate with partial coverage and currently declared
-required contexts. A published repair without CI authority
-ends with a durable watcher continuation on the published head. Launch-bound
-push evidence lets the watcher pace that head under INCONCLUSIVERETRY-01b,
-using its existing backoff, notification and infrastructure refund. Repeating
-validation or close after an unrecovered deferral returns 75 before another
-battery starts. A changed head remains subject to ordinary validation.
-Declare contexts per repository in
-`roles.adversarial.merge_authority.required_check_contexts_by_repository`
-(`- repository: owner/name` with `contexts: [...]`). `required_check_contexts`
-applies to every repository, so a context that only one repository runs
-belongs in the per-repository list. Both lists also make an absent context
-read PENDING at the hammer gate and in the queue-v2 required set. The daemon
-and closer read only the global list until they are given the repository.
-A proved standalone CI continuation and a confirmed conflict publication mark
-custody `continuedAt`. The CI-authoritative phase makes no claim of a local
-pass. Retained evidence remains available and a continued launch's marker and
-legacy fallback do not block normal closure. Current required contexts must all
-report green on that exact head before merge.
-For a queue-v2 handoff, the publish phase records `HAM-Queue-Validation` in
-the authenticated audit for that exact head and launch. The queue persists
-`result: unknown` with `ciAuthoritative: true`, `cleanCheckout: true`,
-`cleanup: finished` and `localFailureObserved: false`. Legacy completed
-UNKNOWN receipts can still use `coverageComplete: true` in place of
-`cleanCheckout`. The final merge gate requires currently declared, green
-contexts on the exact candidate for every UNKNOWN. Configured no-CI proof
-cannot satisfy that condition.
-Signed, exact-head, zero-finding clean admissions have no closer battery and
-retain their CI-only UNKNOWN evidence at both admission and merge. Only
-remediated UNKNOWN receipts require the completed local-evidence fields.
-
-**Operator decision for unrecovered source.** Before requesting drain, the
-validator writes an exact-target hold in the [HQ custody store](data-model/deferred-source-custody.md).
-The cleanup owner retains check and cleanup receipts and an incremental Git
-bundle for an unpublished commit. A bundle failure keeps the original workspace
-under custody. The watcher retains the infrastructure refund and suppresses
-same-head replacements while the hold is active. A clean matching-target hold
-with confirmed cleanup can return to the existing per-head backoff and
-notification. A timeout or load stop also needs finalized exact-head check
-evidence with no local failure or inspection refusal. On a qualifying published
-head with declared contexts, the watcher records `publishedHead` under the
-custody lock. For older controller cleanup records that lack
-`validationFinalized`, the watcher verifies the original controller's launch,
-drain and lease disposition and rereads the run's exact-head check receipt.
-It saves the finalized proof before continuing the hold, and retries on
-later passes if the original evidence is unavailable. When the final Telegram
-guard result reports unavailable process inspection, the watcher
-holds the exact target and requests operator recovery even if an earlier
-watcher marked the source continued. The same decision applies when a legacy
-mirror recorded an environment fault and the matching check receipt identifies
-the Telegram guard's exit 75 and explicit no-verdict reason. A legacy retry
-entry alone does not establish unpublished source or unsafe cleanup. New retry observations record
-`custodyRequired: true` for an operator hold at the retry head or
-the current remote head, preserving its fallback if the marker disappears.
-For a conflict replay, the validator and controller pointer use the captured
-remote publication-lease head to locate custody for the local replay commit.
-Corrupt retry files are preserved for recovery but
-only matching custody evidence holds admission; other heads remain eligible. The validator or closer records
-this deferral with the audit helper without `--final`. The `last-phase` receipt
-supplies the observation for the watcher.
-
-Teardown checks all custody markers for the ending launch across target heads,
-including after publication changed the dispatch head. A continued marker with
-confirmed exact-source publication can release a workspace without a bundle.
-Unreadable custody fails closed. Teardown retries incomplete source retention
-asynchronously at most once per hold every five minutes in the resolved
-checkout under the ending launch's worker root. Missing local prerequisite
-objects are omitted so the bundle can be self-contained. The retention owner
-prunes its temporary ref after persisting the verified bundle receipt. A missing source receipt implies matches-target
-only when source equals target and cleanliness is not explicitly false. Corrupt
-source receipts remain unconfirmed. The watcher tries the lock once per pass.
-For overdue release, the watcher skips launch reads while the PR has a merge
-lease and spaces unresolved owner probes ten minutes apart for the same hold
-and decision answer. A rejected read, transient SDK failure, or timeout lets the
-next pass retry. A skipped or failed read supplies no proof of stopped ownership.
-Explicit continuation waits up to one second for the lock, and the controller
-retries post-publication completion three times
-before ending `canonical-validation-deferred` with exit 75, without repeating
-publication. Notices refresh when source or cleanup facts
-change and unchanged observations retain their delivery latch. After SIGKILL,
-the bounded runner allows up to one second for the group to disappear before
-reporting unconfirmed cleanup with exit 125. A custody refusal during conflict
-repair exits 75 with the `canonical-validation-deferred` outcome.
-
-Confirm cleanup using the notice's launch, head and evidence directory. To
-recover, inspect the Git bundle and prerequisites in `source.json` from an
-operator-owned recovery checkout, verify the imported object matches
-`sourceHead`, and preserve the commit identity through the outstanding guards
-and normal publication gates. To discard, inspect and explicitly dispose of the
-attempt under the runtime owner's custody. A custody hold applies to its
-original target head. An unrelated live head can dispatch a closer or merge
-through the daemon while the historical bundle remains available for recovery.
-
-**Recover a guard that could not inspect processes.** Capability-based decisions
-in the installed worker pool recognize `docker` and
-`disposable-postgres-socket`. Neither establishes this guard's capability, and
-the registered cross-class decision fallback is for coding tasks. The runtime
-owner can use the existing approved native environment that can run the guard.
-First confirm the matching cleanup receipt. Use a separate owner-controlled
-checkout and verify the bundled commit, the dirty checkout's base plus full
-diff, or the already published SHA against the retained attempt. Keep the
-original attempt and its diagnostics intact.
-
-From that checkout, invoke `node <review-service>/bin/hammer-validate.mjs
---canonical -- <changed files>` once with the repository's actual change
-selection. Use a fresh private `HAM_RUN_DIR` outside the checkout and save
-stderr there for the bounded runner's cleanup verdict. For a standalone
-local recovery evaluation, use an operator shell without a live launch or
-controller identity and leave `HAM_HQ_ROOT` unset. The validator prints the
-per-check evidence path. Inspect the check results, selection and cleanup
-evidence together. An exit code, a passing reload subtest, or a successful `ps`
-probe in a different environment cannot establish a validation pass. The
-Telegram guard must have a real verdict. A process-inspection no-verdict
-cannot use CI continuation. For other eligible UNKNOWN reasons, require
-complete exact-head coverage, passing mandatory local-only checks, finished
-cleanup and the declared green exact-head contexts. Use the normal source
-publication, review and merge gates with the recovered source. An exact-head
-validation result is separate from publication and closure.
-
-For an already published source on the same SHA, this standalone recovery
-does not write owner-attested closure-resume evidence or release the hold.
-Closure after successful recovery therefore requires an operator merge under
-the normal exact-head review, validation and required-check gates, with the
-recovery receipts retained for that decision. Keep automatic closer admission
-paused until that merge is confirmed. Clearing the hold and resuming the same
-restricted closer on the same SHA would repeat the inspection refusal.
-
-For authorized same-head release after confirmed closure, pause admission through the runtime owner's
-supported controls and archive both the custody marker and the matching
-`canonical-validation-deferred` entries in the inconclusive retry record. Keep
-the original evidence and audit history. Verify that both records are clear of
-the active hold before resuming. Archiving the marker alone leaves an explicitly recorded custody fallback active. A combined runtime-owned release command and host-wide toolchain
-incident paging remain follow-ups. Environment-unavailable deferrals with unpublished source, unconfirmed
-cleanup or evidenced process-inspection denial page per affected head. Other published clean sources with confirmed
-cleanup use ordinary retry backoff.
-The early audit checks its resolved head, the validation remote head and the
-dispatch target for dirty, unreadable or process-inspection-denied custody.
-It skips clean holds and does not filter by launch ownership. A non-continued
-dirty hold from an earlier launch at any candidate head can therefore park
-the reporting launch's audit even when that launch's own hold is clean.
-The audit launch ID names the reporter, not necessarily the custody owner.
-Before recovery, inspect the candidate heads' `hold.json` markers under
-`<HQ_ROOT>/dispatch/audit/deferred-source-custody/<owner>/<repo>/pr-<number>/<target-head>/`
-for the owning `launchRequestId` and retained attempt evidence. This early
-PR/head-scoped safety check differs from the launch-scoped audit update below.
-The watcher reconciles the latest matching `canonical-validation-deferred`
-audit at each dispatch/current candidate head when the launch ends. If retained
-custody for that launch requires an operator decision at either head (or custody
-is unreadable), it appends the `park` continuation to each matching latest audit,
-even when the hold uses the other head. The latest-attempt guard prevents
-overwriting a newer attempt. The original attempt remains for diagnosis, and
-its reason detail and overload evidence carry forward to the park attempt.
-If an ended inconclusive launch's retry record is unreadable, the watcher logs
-`retry-record-unreadable`, keeps the record, and pauses that head's retry with
-one operator notice. Restore a validated copy before resuming that retry.
-An ended unregistered stop whose record cannot be written pauses admission
-with `retry-record-unwritable` and a separate once-per-head notice. Restore
-the watcher's write access to the retry record directory to resume pacing.
-
-#### Automatic retry of a retained bundle
-
-A clean bundle with confirmed launch cleanup uses `custody-redrive` on its
-original PR head after the existing owner and holds clear. Look for that reason
-in the watcher wake and closer dispatch and for `nextAttemptAt` in the attempt
-source receipt. The first eligible pass can dispatch immediately. Subsequent
-attempts double the delay from the configured inconclusive retry base up to
-its maximum. `closer_inconclusive_retry.surface_after_attempts` caps total
-reservations per hold, including refunded attempts. Confirmed non-launch,
-infrastructure stops such as lost leases, and unconfirmed publication
-observation refund the charge and keep the retry clock. Repeat validation
-deferrals, deterministic refusals and confirmed publication rejections keep
-the charge. On a nonzero shell exit the controller reports the outcome from
-`close-result.json` when available. `controller-shell-ended` indicates no
-usable close outcome.
-A custody `public-identity-refused` stop spends the slot and includes the
-publisher's reason in the close result. An unreadable public identity check
-returns the slot as `publish-head-read-failed` and retains pacing. The
-candidate stays in custody.
-A closer interrupted while its dispatch intent is still `prepared` refunds
-the charge and retains pacing. An interruption after submission starts retains
-the reservation pending reconciliation. If a later dispatch record has a
-different key, a confirmed absence of a launch or terminal launch and retry
-evidence returns the old slot and keeps its retry clock. Live or unreadable
-ownership evidence keeps the reservation and the dispatch record available
-for a later probe.
-Fast-forward publication preserves existing PR commits under the PR-head lease.
-If the base advances after validation, required CI on the published head
-evaluates the resulting changes. A retained rewrite must include the validated
-base, and the publisher checks that the base still matches before pushing.
-Successful
-publication records `matches-target` and `publishedHead` before independent
-review of the published head. If the PR API still reports the source head after
-the push, the closer rechecks up to twice. If the exact validated candidate
-remains unconfirmed, the close result records `review-handoff-unconfirmed`
-with the candidate SHA. The helper logs the observed and expected heads,
-distinguishing a PR API read still at the source head from a head that diverged
-from both source and candidate. A live candidate whose custody settlement fails
-has a separate diagnostic. Custody stays with the bundle and the watcher can
-settle it when the candidate becomes visible. An older bundle may settle when
-the live head exactly matches its retained source or validated candidate.
-On the original target head, disabled automatic recovery, exhausted retries,
-a proven base conflict, or a failed canonical check routes to
-`canonical-validation-operator-decision`.
-Rescue prints `hq decision reply <launch> --custody-attempt <attempt> --answer keep-custody`.
-Deploy the HQ CLI from `laceyenterprises/agent-os#11806` before floating the
-watcher. On the target HQ host, run `hq decision reply --help` and confirm it
-lists `--custody-attempt` before proceeding with the watcher float.
-Use `hq decision show <launch>` to see the retained attempt and choices.
-`keep-custody` preserves the hold while you inspect or recover the source.
-Use `--answer discard-remediation` to release the attempt when its owner is
-stopped and the PR lease clears. Add `--revise` to change a saved keep answer.
-A clean, already published source with a finalized deferrable UNKNOWN and
-required contexts resumes to exact-head CI after its owner stops or expires
-and the PR lease clears. When those checks remain unsettled for five minutes
-after the later of hold creation and confirmed cleanup, the watcher opens an
-exact-attempt decision and sends a deduplicated page. A saved discard also
-pages after five minutes, measured from the latest of those timestamps and the
-answer. Inspect the owner launch and retry family, ledger availability and PR
-merge lease. The watcher keeps checking and releases when ownership and lease
-evidence permit it. A finalized mirror setup fault without local failure
-returns to paced local retry. HQ shows a released attempt as resolved. If the watcher
-reports an invalid answer, inspect the named answer and its matching decision
-before retrying. An unreadable or missing exact marker must be restored before
-HQ can record an answer for the hold.
-Unavailable prerequisites and other inconclusive reads use the bounded retry.
+On first startup after deployment, the watcher releases legacy holds and logs
+`ama_closer.legacy_validation_hold_released` with `action=discard-remediation`.
+The old audit records retain their dispositions for historical inspection.
 
 #### Restore an unreadable retry record
 
 The runtime owner first pauses closer admission and confirms no writer remains
 for this PR. Use a known-good backup
-that preserves all heads' attempt counts, launch IDs, backoff and custody flags;
+that preserves all heads' attempt counts, launch IDs, and backoff;
 do not delete the record to reset the budget. From this checkout, set
 `RETRY_ROOT` to the adversarial-review runtime root, `RETRY_REPO` to `owner/repo`,
 `RETRY_PR` to the PR number and `RETRY_BACKUP` to that backup's absolute path.
@@ -6122,8 +5877,7 @@ If there is no valid backup, retain the hold for operator reconstruction from
 launch/audit evidence; never silently rebuild empty accounting. Before resuming
 admission, verify the restored record retains the affected head and launches.
 On the next watcher pass confirm `retry-record-unreadable` clears, then verify
-the normal backoff or dispatch decision. Matching unsafe source custody remains
-held until the separate source-recovery procedure above is complete.
+the normal backoff or dispatch decision.
 
 The validator owns its timeout and process cleanup. Avoid a second shell alarm
 around it. If the outer tool returns 124 or 142 first, follow the same handoff
@@ -8042,8 +7796,8 @@ published head before trying merge again. At most two final-gate replays are
 allowed per run. A changed patch or unavailable local equivalence proof requires
 independent review of the published head.
 Conflict markers or an exhausted replay budget record `needs-rebase-repair`
-for the current head. If the terminal audit for either stop or for a replay
-deferral fails, the controller exits with the audit helper's status and records
+for the current head. If the terminal audit for either stop fails, the
+controller exits with the audit helper's status and records
 it in `close-result.json` as `procedure-step-failed`.
 The closure sweep can reserve one continuation for that head. Closer and
 successor dispatch can repair a confirmed conflict.

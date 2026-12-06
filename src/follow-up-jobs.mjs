@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { enqueueRemediationCloser } from './remediation-closer-queue.mjs';
 import { legacyFollowUpReviewerRole } from './follow-up-reviewer-identity.mjs';
 import { addCiRegressionFinding, captureAdvisoryCiSource } from './ci-regression-finding.mjs';
@@ -988,6 +989,70 @@ function normalizeFollowUpJob(job) {
 
 function readFollowUpJob(jobPath) {
   return normalizeFollowUpJob(JSON.parse(readFileSync(jobPath, 'utf8')));
+}
+
+function readFollowUpJobIfPresent(jobPath) {
+  try {
+    return readFollowUpJob(jobPath);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function movePendingFollowUpJobForClaim(rootDir, pendingPath, inProgressPath, pendingJob) {
+  return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+    const current = readFollowUpJobIfPresent(pendingPath);
+    if (!isDeepStrictEqual(current, pendingJob) || existsSync(inProgressPath)) return false;
+    // Give each handoff a fresh inode and stale-sweep deadline. The pending
+    // payload stays intact so a crash here does not charge a round.
+    delete pendingJob.preparedFallbackRequeue;
+    writeFollowUpJob(pendingPath, pendingJob);
+    try {
+      renameSync(pendingPath, inProgressPath);
+    } catch (error) {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    }
+    return statSync(inProgressPath, { bigint: true });
+  });
+}
+
+function mutatePendingClaim(rootDir, jobPath, claim, action) {
+  return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+    const current = statSync(jobPath, { bigint: true, throwIfNoEntry: false });
+    if (!current || current.dev !== claim.dev || current.ino !== claim.ino
+      || current.ctimeNs !== claim.ctimeNs) return null;
+    if (removeClaimWithTerminalReceipt(rootDir, jobPath, readFollowUpJob(jobPath))) return null;
+    return action();
+  });
+}
+
+// Call under the queue lock before restoring or updating an active copy.
+function removeClaimWithTerminalReceipt(rootDir, jobPath, job) {
+  for (const status of ['completed', 'failed', 'stopped']) {
+    const receipt = readFollowUpJobIfPresent(join(getFollowUpJobDir(rootDir, status), basename(jobPath)));
+    if (receipt?.status === status && receipt.jobId === job.jobId
+      && receipt.repo === job.repo && receipt.prNumber === job.prNumber) {
+      rmSync(jobPath, { force: true });
+      return true;
+    }
+  }
+  return false;
+}
+
+function recoverInterruptedPendingClaim({ rootDir, jobPath, nowMs, thresholdMs }) {
+  const pendingPath = join(getFollowUpJobDir(rootDir, 'pending'), basename(jobPath));
+  return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+    const job = readFollowUpJobIfPresent(jobPath);
+    if (job?.status !== 'pending' || removeClaimWithTerminalReceipt(rootDir, jobPath, job)
+      || existsSync(pendingPath)) return false;
+    // A marked hold was persisted after giving up the claim. All other
+    // pending records may still be undergoing claim finalization.
+    if (job.preparedFallbackRequeue !== true && nowMs - statSync(jobPath).mtimeMs <= thresholdMs) return false;
+    renameSync(jobPath, pendingPath);
+    return true;
+  });
 }
 
 function listPendingFollowUpJobPaths(rootDir) {
@@ -2476,6 +2541,7 @@ function recordQuotaHoldRevalidationError({
 }
 
 function maybeRevalidateQuotaHold({
+  rootDir,
   pendingPath,
   pendingJob,
   claimedAt,
@@ -2496,14 +2562,17 @@ function maybeRevalidateQuotaHold({
       now: claimedAt,
       nowMs: claimedAtMs,
     });
-  } catch (err) {
-    return recordQuotaHoldRevalidationError({
-      pendingPath,
-      pendingJob,
-      claimedAt,
-      error: err,
-    });
+  } catch (error) {
+    decision = { state: 'error', error };
   }
+  // The probe can outlive cancellation, a claim, or replacement of the hold.
+  return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+    if (!isDeepStrictEqual(readFollowUpJobIfPresent(pendingPath), pendingJob)) return { stale: true };
+    return applyQuotaHoldRevalidation({ pendingPath, pendingJob, claimedAt, claimedAtMs, holdTarget, decision });
+  });
+}
+
+function applyQuotaHoldRevalidation({ pendingPath, pendingJob, claimedAt, claimedAtMs, holdTarget, decision }) {
   if (decision?.state === 'error') {
     return recordQuotaHoldRevalidationError({
       pendingPath,
@@ -2614,12 +2683,14 @@ function claimNextFollowUpJob({
     const claimedAtMs = parseIsoTimestamp(claimedAt);
     if (retryAfterMs !== null && claimedAtMs !== null && retryAfterMs > claimedAtMs) {
       const revalidation = maybeRevalidateQuotaHold({
+        rootDir,
         pendingPath,
         pendingJob,
         claimedAt,
         claimedAtMs,
         quotaHoldRevalidator,
       });
+      if (revalidation.stale) continue;
       if (revalidation.cleared) {
         pendingJob = revalidation.job;
       } else {
@@ -2660,16 +2731,13 @@ function claimNextFollowUpJob({
 
     const inProgressPath = join(getFollowUpJobDir(rootDir, 'inProgress'), basename(pendingPath));
 
-    try {
-      renameSync(pendingPath, inProgressPath);
-    } catch (err) {
-      if (err?.code === 'ENOENT') continue;
-      throw err;
-    }
+    let claim = movePendingFollowUpJobForClaim(rootDir, pendingPath, inProgressPath, pendingJob);
+    if (!claim) continue;
+    const updateClaim = action => mutatePendingClaim(rootDir, inProgressPath, claim, action);
 
     // The closer can acquire between the pre-check and our atomic claim.
     if (heldCloserForJob(rootDir, pendingJob, claimedAt, reconciliation)) {
-      renameSync(inProgressPath, pendingPath);
+      updateClaim(() => renameSync(inProgressPath, pendingPath));
       delayedPendingPaths?.add?.(pendingPath);
       console.log(`[follow-up] deferred ${pendingJob.repo}#${pendingJob.prNumber}: closer lease acquired during claim`);
       continue;
@@ -2678,24 +2746,28 @@ function claimNextFollowUpJob({
     // Resolve under the atomic queue claim, before charging any remediation round.
     if (branchBlocked) {
       pendingJob = resolveFollowUpBranch(pendingJob, { readPRHeadImpl, now: claimedAt });
-      writeFollowUpJob(inProgressPath, pendingJob);
+      claim = updateClaim(() => {
+        writeFollowUpJob(inProgressPath, pendingJob);
+        return statSync(inProgressPath, { bigint: true });
+      });
+      if (!claim) continue;
       if (pendingJob.branchResolution?.state === 'blocked') {
         if (pendingJob.branchResolution.attempts >= MAX_BRANCH_RESOLUTION_ATTEMPTS) {
           let stopped = null;
           try {
-            stopped = markStoppedImpl({ rootDir, jobPath: inProgressPath, stoppedAt: claimedAt,
+            stopped = updateClaim(() => markStoppedImpl({ rootDir, jobPath: inProgressPath, stoppedAt: claimedAt,
               commentDeliveryExemption: 'no-remediation-started', sourceStatus: pendingJob.status,
               stopCode: 'branch-unresolved',
               stopReason: 'PR head branch could not be resolved after three attempts; operator must verify PR metadata and requeue.',
-            });
+            }));
           } catch (err) {
-            handleClaimedStopFailure({ pendingPath, inProgressPath, stopCode: 'branch-unresolved', err });
+            updateClaim(() => handleClaimedStopFailure({ pendingPath, inProgressPath, stopCode: 'branch-unresolved', err }));
           }
           if (returnStopped && stopped) return { job: stopped.job, jobPath: stopped.jobPath,
             stopped: true, reason: 'branch-unresolved' };
           continue;
         }
-        renameSync(inProgressPath, pendingPath);
+        updateClaim(() => renameSync(inProgressPath, pendingPath));
         continue;
       }
     }
@@ -2716,7 +2788,7 @@ function claimNextFollowUpJob({
     if (settled) {
       let stopped = null;
       try {
-        stopped = markStoppedImpl({
+        stopped = updateClaim(() => markStoppedImpl({
           commentDeliveryExemption: 'no-remediation-started',
           rootDir,
           jobPath: inProgressPath,
@@ -2727,14 +2799,14 @@ function claimNextFollowUpJob({
           completion: {
             preview: 'Latest adversarial review is settled cleanly; no remediation worker required.',
           },
-        });
+        }));
       } catch (err) {
-        handleClaimedStopFailure({
+        updateClaim(() => handleClaimedStopFailure({
           pendingPath,
           inProgressPath,
           stopCode: 'no-remediation-required',
           err,
-        });
+        }));
       }
       if (returnStopped && stopped) {
         return {
@@ -2769,7 +2841,7 @@ function claimNextFollowUpJob({
     if (currentRound >= maxRounds || nonBlockingCapReached || singleReviewFinal) {
       let stopped = null;
       try {
-        stopped = markStoppedImpl({
+        stopped = updateClaim(() => markStoppedImpl({
           commentDeliveryExemption: 'no-remediation-started',
           rootDir,
           jobPath: inProgressPath,
@@ -2783,14 +2855,14 @@ function claimNextFollowUpJob({
             : `Reached max remediation rounds (${currentRound}/${maxRounds}) before claim.${prRound?.liftTo
               ? ` PR round ledger: ${formatPrRoundLedgerSummary(prRound.summary)}.` : ''}`,
           jobUpdates: { finalCapResult: null },
-        });
+        }));
       } catch (err) {
-        handleClaimedStopFailure({
+        updateClaim(() => handleClaimedStopFailure({
           pendingPath,
           inProgressPath,
           stopCode: 'max-rounds-reached',
           err,
-        });
+        }));
       }
       if (returnStopped && stopped) {
         return {
@@ -2852,8 +2924,11 @@ function claimNextFollowUpJob({
     };
 
     delete claimedJob.finalCapResult;
-    writeFollowUpJob(inProgressPath, claimedJob);
-    return { job: claimedJob, jobPath: inProgressPath };
+    const finalized = updateClaim(() => {
+      writeFollowUpJob(inProgressPath, claimedJob);
+      return { job: claimedJob, jobPath: inProgressPath };
+    });
+    if (finalized) return finalized;
   }
 
   return null;
@@ -3004,15 +3079,12 @@ function stopPendingNoRemediationJobs({
     if (excluded.has(followUpJobRepoPrKey(job)) || !isSettledReviewJob(job, { rootDir })) continue;
 
     const inProgressPath = join(getFollowUpJobDir(rootDir, 'inProgress'), basename(pendingPath));
-    try {
-      renameSync(pendingPath, inProgressPath);
-    } catch (err) {
-      if (err?.code === 'ENOENT') continue;
-      throw err;
-    }
+    const claim = movePendingFollowUpJobForClaim(rootDir, pendingPath, inProgressPath, job);
+    if (!claim) continue;
+    const updateClaim = action => mutatePendingClaim(rootDir, inProgressPath, claim, action);
 
     try {
-      const stopped = markStoppedImpl({
+      const stopped = updateClaim(() => markStoppedImpl({
         commentDeliveryExemption: 'no-remediation-started',
         rootDir,
         jobPath: inProgressPath,
@@ -3023,7 +3095,8 @@ function stopPendingNoRemediationJobs({
         completion: {
           preview: 'Latest adversarial review is settled cleanly; no remediation worker required.',
         },
-      });
+      }));
+      if (!stopped) continue;
       stoppedJobs.push({
         job: stopped.job,
         jobPath: stopped.jobPath,
@@ -3031,12 +3104,12 @@ function stopPendingNoRemediationJobs({
         reason: 'no-remediation-required',
       });
     } catch (err) {
-      handleClaimedStopFailure({
+      updateClaim(() => handleClaimedStopFailure({
         pendingPath,
         inProgressPath,
         stopCode: 'no-remediation-required',
         err,
-      });
+      }));
     }
   }
 
@@ -3898,7 +3971,12 @@ export function releaseInfrastructureCiStop({ rootDir, jobPath, repo, prNumber, 
   });
 }
 
-function stopFollowUpJob({
+function stopFollowUpJob(options) {
+  return withFollowUpJobLock(join(options.rootDir, 'data', 'follow-up-jobs'),
+    () => stopFollowUpJobLocked(options));
+}
+
+function stopFollowUpJobLocked({
   rootDir,
   jobPath,
   requestedAt = new Date().toISOString(),
@@ -3988,6 +4066,8 @@ export {
   readRemediationReplyArtifact,
   salvagePartialRemediationReply,
   readFollowUpJob,
+  recoverInterruptedPendingClaim,
+  removeClaimWithTerminalReceipt,
   remediationAttemptNumber,
   resolveRoundBudgetForJob,
   resolveSettledCleanStopCode,

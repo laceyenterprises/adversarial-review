@@ -188,11 +188,11 @@ test('the remediator resolves the alternate through the reviewer route, as the w
     execFileImpl: fleet([OPENAI_CAPPED, ANTHROPIC_OK, GOOGLE_OK]),
   });
   assert.equal((await resolve(undefined)).reviewerReassignment.to, 'claude');
-  // A reviewer route the watcher cannot resolve leaves no alternate, so gemini stays refused.
+  // Defer Gemini when the reviewer route cannot be read.
   const broken = await resolve(() => { throw Object.assign(new Error('bad config'), { name: 'AgentOSConfigError' }); });
   assert.equal(broken.hold, true);
   assert.deepEqual(broken.skipped, [{ workerClass: 'gemini',
-    reason: 'reviews-next-round:gemini;no-alternate-reviewer:no-routed-reviewer' }]);
+    reason: 'reviews-next-round:gemini;reviewer-route-unavailable' }]);
 });
 
 // ── review side ──────────────────────────────────────────────────────────────

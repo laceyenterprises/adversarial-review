@@ -226,15 +226,16 @@ operator-overridden round number cannot move a job out of chronological order.
 
 ## Builder authorship recovery
 
-Grok subject-policy refusals before spawn, including after an assignment
-handoff, use the existing `stopped` state with
+Grok subject-policy refusals before spawn use the existing `stopped` state when
+the primary and its fallbacks cannot serve the subject or when the selected
+lane fails subject policy after an assignment handoff. The stop records
 `remediationPlan.stop.code: subject-refused`. The stop reason includes the
 refusal reason, the adversarial-review operator owner, and the action to
 correct lane flags or choose a different family, then explicitly retrigger.
 The worker is `never-spawned`; no quota retry history is written and automatic
 claims cannot re-arm the stop. Explicit retrigger is allowlisted, with the
-existing round cap and claim-time allocation unchanged. Existing lifecycle
-values and smoke promises remain unchanged.
+existing round cap and claim-time allocation. An eligible fallback that is
+temporarily unavailable returns the claim to pending without charging a round.
 
 For code-PR jobs with missing or unrecognized `builderTag`, the claim consumer
 compares the PR title harness prefix, head-independent `pr_opened` worker
@@ -256,7 +257,14 @@ contains `builderAuthorshipEscalation` (`owner`, `nextAction`, `observedAt`,
 operator action. No worker is spawned or publication charged; claim-time round
 allocation remains unchanged. These codes permit explicit operator retrigger
 after evidence correction. Recovered jobs also refuse an own-family remediator,
-including pins and fallback/pool proposals; `builder-cannot-remediate-own-pr`
+including pins and fallback/pool proposals. A refused primary is treated as
+capped: the remaining fallbacks are walked under the usual quota, mode and
+next-round reviewer rules, and `skipped` names each class's refusal. If an
+eligible fallback is temporarily unavailable because of a confirmed direct
+quota cap or reset-window hold, the existing budget-neutral hold records that
+fallback as its revalidation target and uses its retry window. Dependency holds
+wait until their recorded deadline, as described in the retry metadata section.
+If every fallback is ruled out, `builder-cannot-remediate-own-pr`
 stops name the operator and action to select a different family.
 Existing noncanonical tags are persisted in canonical form with recovery evidence
 from `job.builderTag` before routing; canonical-tag jobs and non-code domains
@@ -1440,8 +1448,9 @@ writes it when a spawned worker hit a provider usage cap:
 
 Claim (`holdClaimedJobForCappedRemediator`, `src/remediation-claimed-requeue.mjs`)
 writes it when the routed remediator is capped and no declared fallback class
-can take the job. The job returns to `pending/` budget neutral, with its claimed
-round removed, `remediationPlan.retryAfter` set to the hold end and a
+can take the job, or when the selected retry for a subject-refused primary
+waits on a fallback's own quota. The job returns to `pending/` budget neutral,
+with its claimed round removed, `remediationPlan.retryAfter` set to the hold end and a
 `consume-pending-round` `nextAction`. The entry has `worker: null`, and
 `retryMetadata` carries `code`, `harness`, `workerClass`, `model`, `resetAt`,
 `providerResetAt`, `maxUnvalidatedHoldMs` as above, plus:
@@ -1494,11 +1503,44 @@ round removed, `remediationPlan.retryAfter` set to the hold end and a
 - `noRespawn: true`: the claim gate releases the hold early only on a fleet
   probe whose `lastGoodAt` is newer than the entry's `requeuedAt`.
 
+When a subject-refused primary defers for missing quota evidence, mode, registry,
+account availability or Gemini's alternate reviewer, the same pre-spawn writer
+records `retryMetadata.code: "remediator-fallback-deferred"`. `harness` and
+`workerClass` identify the fallback. `resetAt` can record the applicable
+dependency reset, including the earliest reset across viable Claude account
+lanes. These entries omit `providerResetAt` and wait for `retryAfter` before
+re-resolving. They supply neither early quota revalidation nor job-local cap
+evidence.
+
+An alternate-reviewer lookup failure records
+`reviews-next-round:gemini;reviewer-route-unavailable` in `skipped[].reason`.
+The complete retry record is persisted before the claim moves to `pending`.
+The retry action retains `nextAction.operatorOverride: true` from an explicit
+retrigger. The optional `preparedFallbackRequeue: true` marks the prepared
+move. Lock contention gets bounded retries. If the lock stays busy, the
+consumer saves the complete prepared job payload in
+`data/follow-up-jobs/fallback-holds/<dev>_<ino>_<ctimeNs>-<job-filename>` without
+changing the claim. The sweep applies it under the queue lock only to the
+matching active file and removes stale intents. A matching terminal receipt
+wins over a prepared hold or unfinished claim. Transient rename errors get
+bounded retries. If the move remains
+incomplete, the consumer defers and leaves the prepared hold for the sweep,
+which finishes the move under the queue lock and preserves the deadline and
+budgets. The next claim clears the marker and refreshes the file timestamp
+before moving it to `in-progress`. If the claim never finalizes, the sweep
+returns the original pending payload after the stale threshold. This also
+recovers unmarked legacy holds. Finalization checks that the claim still
+owns the file under the queue lock.
+
+Early quota probe results apply only if the queue lock confirms the pending
+record still matches the one probed. Cancellation, claim, or replacement of
+the record discards the result.
+
 When the claim moves the job to a fallback class, the spawned
 `remediationWorker` records the substitution:
 
-- `fallbackFrom`: the routed class that was capped.
-- `fallbackReason`: the cap source, or the routing reason when none.
+- `fallbackFrom`: the routed class that could not serve the claim.
+- `fallbackReason`: the cap source, subject refusal, or routing reason.
 - `fallbackResolution`: `{ reason: "primary-grounded-fallback", capSource,
   primaryState, resetAt, candidateState, skipped[] }`. `candidateState` is the
   fallback's fleet quota state, or `"unverified"` when the fleet status could

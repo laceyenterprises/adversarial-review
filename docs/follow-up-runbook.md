@@ -1120,9 +1120,8 @@ A candidate is skipped when it is:
   next review of its head goes to the named reviewer; the watcher logs
   `reviewer-reassignment` when it claims that review (GEMINIREMEDIATE-01).
 
-One unresolvable candidate never aborts the selection. When every candidate is
-skipped, the job holds as before. An unresolvable routed primary with nothing
-to replace it keeps its typed registry deferral.
+One unresolvable candidate never aborts the selection. An unresolvable routed
+primary with nothing to replace it keeps its typed registry deferral.
 
 `gemini` runs on the Antigravity harness. Locally the daemon spawns the managed
 `agy` binary with the `remediator-gemini` registry model as `--model` and the
@@ -1166,9 +1165,26 @@ establish Grok subject eligibility. Batch dispatch uses the remediation-owned
 which recognizes normalized remediation routes and legacy Grok actor aliases
 without granting those aliases dispatch admission.
 Reconciliation applies that same pin exemption to outcome attribution and
-GitHub-auth recovery, retaining the recorded non-Grok worker class. Subject
-refusals, including after assignment handoffs, stop before spawn with
-`subject-refused`, never quota exhaustion. The stop reason names the
+GitHub-auth recovery, retaining the recorded non-Grok worker class. A
+subject-refused primary walks its declared fallbacks like a capped one. If a
+fallback can become runnable, the claim returns to pending without spending a
+round. The retry uses the earliest applicable reset across viable Claude
+lanes and accounts that could supply Gemini's alternate reviewer. The hold
+lasts at most one hour and defaults to one hour when no reset is known. A fresh
+good probe can release a direct quota hold if it still matches the pending
+record after the probe. After bounded retries on a busy queue lock, the daemon
+records a deferred hold for the matching claim file. The stale-claim sweep
+resumes these holds and interrupted moves without charging a retry. A matching
+terminal receipt takes precedence and the sweep removes the surviving active
+copy. An explicit retrigger remains valid
+through the hold. Missing quota evidence, mode,
+registry, account and alternate-reviewer holds wait for their deadline.
+An unreadable Gemini alternate-reviewer route retries at that deadline. A
+successfully resolved route with no eligible alternate excludes Gemini.
+Mode refusals retain their warnings. If all fallbacks are ruled out
+by subject policy, reviewer eligibility or lack of a tracked provider, the
+primary's subject refusal stops the claim before spawn. The same subject check applies after assignment
+handoffs. The stop reason names the
 adversarial-review operator: correct the lane flags or select a different
 family, then explicitly retrigger within the existing round cap. Automatic
 claims cannot re-arm this stop. Grok outcome delivery uses the existing

@@ -1,7 +1,7 @@
 import { recordHammerPhase } from './hammer-outcome.mjs';
 import { appendAmaAuditAttempt, readAmaAuditEntry } from './audit.mjs';
 import { reportHammerProgress } from './hammer-progress.mjs';
-import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt, hammerRedriveContinuation } from './hammer-phase-outcome.mjs';
+import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt } from './hammer-phase-outcome.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../atomic-write.mjs';
@@ -154,15 +154,12 @@ export function recordHammerEarlyFailure(reason, {
     return existing;
   }
   recordPhaseAndFinal();
-  const rebaseRepairOwed = reason === 'needs-rebase-repair';
-  const continuation = rebaseRepairOwed ? { ...hammerRedriveContinuation(identity), owner: 'closure-sweep' } : null;
   return appendAmaAuditAttempt({
     ...identity,
-    attempt: hammerPhaseAttempt({ outcome: rebaseRepairOwed ? 'deferred' : 'failed-without-merge', reason, stopOrigin: origin, launchRequestId,
+    attempt: hammerPhaseAttempt({ outcome: 'failed-without-merge', reason, stopOrigin: origin, launchRequestId,
       ...(originalReason !== reason ? { reasonDetail: originalReason } : {}),
       ...(unregistered ? { originalReason } : {}),
       ...(companion ? { companionWait: companion } : {}),
-      ...(continuation ? { continuation } : {}),
       ...(reason === 'validation-failed' && validationFailure ? { validationFailure } : {}),
       ...(reason === 'waiting-on-main' && /^[a-f0-9]{40}$/i.test(baseSha || '') ? { baselineFailureBase: baseSha } : {}),
       attemptPhase: 'hammer-early-exit', ...(overloadEvidence ? { overloadEvidence } : {}) },

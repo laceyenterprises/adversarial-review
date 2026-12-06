@@ -5499,7 +5499,7 @@ async function maybeDispatchAmaCloserAttempt({
       queuedParkAudit = readAmaAuditEntry(dispatchContext.hqRoot || DEFAULT_HQ_ROOT,
         dispatchContext.repo, prNumber, prMetadata.headSha);
       if (verdict.trace?.hamTerminalRemediation?.ok !== true
-        && !['lane-busy', 'needs-rebase-repair'].includes(queuedParkAudit?.attempts?.at(-1)?.reason)
+        && queuedParkAudit?.attempts?.at(-1)?.reason !== 'lane-busy'
         && !HAMMER_RETRYABLE_READ_OUTCOMES.has(queuedParkAudit?.attempts?.at(-1)?.reason)) queuedParkAudit = null;
     } catch (error) {
       logger?.warn?.(`[ama-closer] park audit unreadable: ${error?.message || error}`);
@@ -5779,10 +5779,6 @@ async function maybeDispatchAmaCloserAttempt({
   const parkAudit = queuedParkAudit || sourceRetryAudit;
   const parkAttempt = parkAudit?.attempts?.at(-1);
   const parkReason = parkAttempt?.reason;
-  const rebaseRepairOwed = parkAudit?.status === 'deferred' && parkReason === 'needs-rebase-repair'
-    && prMetadata.mergeableState === 'CONFLICTING' && parkAttempt.continuation?.headSha === queuedHead
-    && parkAttempt.continuation?.kind === 'redrive' && parkAttempt.continuation?.owner === 'closure-sweep'
-    && Boolean(existingRecord?.launchRequestId) && parkAttempt.launchRequestId === existingRecord.launchRequestId;
   const deferredPark = parkAudit?.status === 'deferred'
     && AMA_CLOSER_RETRYABLE_DEFERRAL_REASONS.has(parkReason)
     && (!parkAttempt?.launchRequestId || parkAttempt.launchRequestId === existingRecord?.launchRequestId)
@@ -6493,14 +6489,14 @@ async function maybeDispatchAmaCloserAttempt({
         }, { level: 'warn' });
       }
     }
-    const reportedNoWork = status === 'failed' && !rebaseRepairOwed
+    const reportedNoWork = status === 'failed' && !endedReadAbort
       && prefetchedLaunchRequestProbe?.row?.failure_class === 'no_work_done';
-    const capFinalDecision = rebaseRepairOwed ? null : await reconcileCapFinalDecision(status);
+    const capFinalDecision = await reconcileCapFinalDecision(status);
     if (capFinalDecision) return capFinalDecision;
     // A timed-out legacy lock wait never issued a merge. Even without current
     // HAM certification, a settled launch must re-enter ordinary repair/admission
     // rather than being classified as a final no-merge or an exit without close.
-    if ((laneBusyPark || infrastructureReadPark || rebaseRepairOwed) && !certifiedPark && ['succeeded', 'failed'].includes(status)) {
+    if ((laneBusyPark || infrastructureReadPark) && !certifiedPark && ['succeeded', 'failed'].includes(status)) {
       status = 'failed';
       existingDispatchStatus = status;
     }

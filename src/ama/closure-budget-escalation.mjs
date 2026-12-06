@@ -8,8 +8,6 @@ import { resolveHqRoot } from '../hq-root.mjs';
 export const CLOSURE_BUDGET_NEXT_ACTION = 'inspect the latest closer audit for this head, then push a fix '
   + 'for the refused condition (a reviewed new head re-arms the budget) or grant an operator re-drive';
 
-// INCONCLUSIVERETRY-01b: a budget spent only by launches the owner recorded as
-// inconclusive was never spent.
 // CLOSERRETRYREFUND-01: the rule is per charge, not all-or-nothing. A charge is
 // a fault, never an adjudication, when its own launch is named by the owner's
 // inconclusive record (including a launch the pipeline itself superseded) or
@@ -22,9 +20,8 @@ function auditFaultStop(attempts, launchRequestId) {
   const own = attempts.filter(attempt => attempt?.launchRequestId === launchRequestId);
   if (!own.length || own.some(attempt => attempt.outcome === 'succeeded')) return null;
   const stops = own.filter(attempt => typeof attempt.reason === 'string' && attempt.reason.trim());
-  if (!stops.length) return null;
-  const classes = stops.map(attempt => classifyCloserOutcome({ reason: attempt.reason }));
-  return classes.every(value => value.kind === 'inconclusive') ? classes.at(-1).reason : null;
+  const classes = stops.map(attempt => ({ ...classifyCloserOutcome({ reason: attempt.reason }), startedAt: attempt.startedAt }));
+  return classes.length && classes.every(value => value.kind === 'inconclusive') ? classes.at(-1) : null;
 }
 
 export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha = null, now = Date.now(),
@@ -37,7 +34,8 @@ export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha 
   const charges = Object.values(ledger.dispatchCharges || {}).filter(charge => charge?.jobKey === ledger.jobKey
     && !Object.values(charge.refundedBudgets || {}).some(Boolean));
   if (!charges.length) return { recovered: false, reason: 'no-open-charge', realAttempts: 0 };
-  const inconclusive = closerInconclusiveLaunchIds(readRetriesImpl(rootDir, identity));
+  const retries = readRetriesImpl(rootDir, identity);
+  const inconclusive = closerInconclusiveLaunchIds(retries);
   const audits = new Map();
   const auditAttempts = head => {
     if (!hqRoot || !head) return [];
@@ -56,13 +54,16 @@ export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha 
     // The closer may have pushed a remediation head before its merge step
     // stopped, so its audit can sit at the current head instead.
     const heads = [...new Set([charge.headSha, headSha].filter(Boolean))];
-    const reason = auditFaultStop(heads.flatMap(auditAttempts), charge.launchRequestId);
-    if (!reason) { real.push(charge); continue; }
+    const stop = auditFaultStop(heads.flatMap(auditAttempts), charge.launchRequestId);
+    if (!stop) { real.push(charge); continue; }
+    // Credit elapsed backoff on audit replay while preserving newer owner evidence.
+    const lastAttempt = Date.parse(retries?.heads?.[charge.headSha]?.lastAttemptAt) || 0;
+    const stoppedAt = Date.parse(stop.startedAt) || now;
     try {
       recordRetryImpl(rootDir, identity, { headSha: charge.headSha, launchRequestId: charge.launchRequestId,
-        reason, now: new Date(now).toISOString() });
+        reason: stop.reason, now: new Date(Math.min(now, Math.max(stoppedAt, lastAttempt))).toISOString() });
     } catch { /* Pacing is best effort; the refund below is still owed. */ }
-    faults.push({ charge, source: 'audit', reason });
+    faults.push({ charge, source: 'audit', reason: stop.reason });
   }
   if (!faults.length) return { recovered: false, reason: 'real-attempts-spent-budget', realAttempts: real.length };
   const refunds = faults.map(({ charge }) => {

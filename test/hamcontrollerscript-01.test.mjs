@@ -1060,9 +1060,9 @@ ham_pr() {
     } else if (mode === 'semantic-conflict' || mode === 'budget-exhausted') {
       assert.equal(remoteHead, source);
       const audit = readAmaAuditEntry(f.dir, f.auditIdentity.repo, f.auditIdentity.prNumber, source);
-      const { continuation, reason, launchRequestId } = audit.attempts.at(-1);
-      assert.deepEqual([audit.status, reason, launchRequestId], ['deferred', 'needs-rebase-repair', 'lrq_fixture']);
-      assert.deepEqual(continuation, { kind: 'redrive', owner: 'closure-sweep', headSha: source,
+      const { continuation, reason, launchRequestId, stopOrigin } = audit.attempts.at(-1);
+      assert.deepEqual([audit.status, reason, launchRequestId, stopOrigin], ['deferred', 'needs-rebase-repair', 'lrq_fixture', 'closer']);
+      assert.deepEqual(continuation, { kind: 'redrive', owner: 'watcher', headSha: source,
         notBefore: new Date(continuation.notBefore).toISOString(), lease: 'fresh' });
       const notBefore = Date.parse(continuation.notBefore);
       assert.ok(notBefore >= startedAt && notBefore <= finishedAt, `Redrive scheduled at ${continuation.notBefore} outside the close run`);

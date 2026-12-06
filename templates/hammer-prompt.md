@@ -71,7 +71,7 @@ The close command's `close-result.json` `stage` is the phase; `status` is its ex
 | any | 0 | `HAM closing comment` with `posted` or `already-posted` completes closeout. A missing or unconfirmed delivery goes to mandate 7, even if scratch disappeared. |
 | verify-head | 20 | Stop with the printed named outcome. Preserve parked/deferred audits and retry semantics (Appendix B, mandate 0b). Report `already-merged` for operator follow-up. `ci-infrastructure` stops without HQ decision. |
 | verify-head / merge | 21 | Run **Appendix D — Resolving merge conflicts**, starting with its lease-state query/release block. Repair, commit, then rerun the close command. |
-| merge | 21 (`needs-rebase-repair`) | The automatic replay is already stopped at conflict markers. Verify lease release, then use Appendix D `--continue` after staging a safe resolution. If you cannot resolve it safely, preserve the recorded continuation and end with `needs-rebase-repair`. |
+| merge | 21 (`needs-rebase-repair`) | The automatic replay is stopped at conflict markers. Verify lease release and use Appendix D `--continue` after staging a safe resolution. Audit `conflict-semantic-unsafe` if policy forbids the required edit or you cannot safely reconcile the changes. |
 | publish | nonzero | Stop; preserve pushed-head provenance and the named failure. No merge or source re-review. |
 | local-validation | nonzero (`waiting-on-main`) | End the run with the recorded outcome. The watcher resumes closure after the tested target branch advances. |
 | local-validation | `validation-failed` | End the attempt. The next closer uses the recorded tests and output to reproduce the failure. |

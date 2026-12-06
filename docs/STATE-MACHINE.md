@@ -1749,11 +1749,11 @@ The repair CLI observes the same head-scoped latch for PR-wide budget refusals
 and authorized above-cap operator replacements.
 
 At the legacy closer's final gate, a confirmed conflict can yield the merge
-lease and re-enter local replay, validation and exact-head publication. The
-controller permits two such replays per run. A changed patch hands the new head
-to independent review. A replay stopped at conflict markers or at the budget
-records `needs-rebase-repair` for same-head closure recovery. Confirmed conflict
-can enter closer dispatch. The daemon and queue executor require `MERGEABLE`.
+lease for up to two local replays with validation and exact-head publication.
+A changed patch goes to independent review. An unfinished replay records
+`needs-rebase-repair` and enters the existing inconclusive retry. An unsafe
+resolution records `conflict-semantic-unsafe` and counts against the budget.
+The daemon and queue executor require `MERGEABLE`.
 
 Completed remediation publishes a priority event for the same posted-review
 closure handler used by the regular poll. The watcher refreshes the subject
@@ -4229,7 +4229,7 @@ older head's posting or final-round timestamp.
 A spent closure budget first refunds each closer-fault charge (closer or
 infrastructure stop origin in the AMA audit, an owned inconclusive launch, or a
 not-booted closer the pipeline superseded) and re-arms one ordinary closer
-(`closure-budget-refunded`; CLOSERRETRYREFUND-01). A zero-finding exact-head
+(`closure-budget-refunded`), with backoff measured from the recorded stop. A zero-finding exact-head
 review on a green MERGEABLE head is not shadowed by the spent budget: it selects
 the daemon row. A budget still spent by real attempts selects a named operator
 escalation: `closure-retry-exhausted` or `closure-lifetime-exhausted`, published

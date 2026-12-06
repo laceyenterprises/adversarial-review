@@ -63,3 +63,19 @@ export function resolveMergeAuthorityStrictMode({
     return true;
   }
 }
+
+// RDXCOMMENTONLY-02: where merge authority is disabled nothing hands the PR to
+// the hammer, so a single-review job still owes its automatic remediation round.
+// Same loader and matcher as the strict-mode resolver; an unreadable policy
+// leaves the repository treated as merge-enabled (the unchanged behaviour).
+export function isMergeDisabledForJobRepository({
+  rootDir, repo, prNumber, domainId = readMergeAuthorityDomain({ rootDir, repo, prNumber }),
+  loadPolicyImpl = loadEffectiveMergeAuthorityConfig,
+} = {}) {
+  if (!domainId) return false;
+  try {
+    return isMergeDisabledForRepository(loadPolicyImpl({ rootDir, domainId }), repo);
+  } catch {
+    return false;
+  }
+}

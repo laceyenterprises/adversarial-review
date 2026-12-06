@@ -2577,6 +2577,50 @@ test('a settled lane-busy daemon merge retries the same head on the next pass an
   assert.equal(refreshCycles(rootDir, row), 0);
 });
 
+// DAEMONLANEBUSY-01: an identity decline is not a gate fact either.
+const IDENTITY_DECLINE = { disposition: 'not-taken', reason: 'worker-identity-unresolved',
+  reasons: ['worker-observation-inconclusive'], ok: false, taken: false, dispatched: false, skipMergeAgent: true };
+
+test('an identity decline is retried once the identity evidence appears for the same head', async t => {
+  const calls = [];
+  let identityRestored = false;
+  const { pass, queue, candidate } = postedReviewDaemonFixture(t, async input => {
+    calls.push(input.currentPrHeadSha);
+    if (!identityRestored) return { ...IDENTITY_DECLINE };
+    candidate.prState = 'merged';
+    return { disposition: 'merged', reason: 'merged', merged: true, remoteMergedConfirmed: true };
+  });
+  const submit = t.mock.method(queue, 'submit');
+  assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
+  await queue.drain();
+  assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON, 'retried, not consumed');
+  await queue.drain();
+  identityRestored = true;
+  assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
+  await queue.drain();
+  assert.equal((await pass()).prTerminal, true);
+  assert.equal(submit.mock.callCount(), 3);
+  assert.deepEqual(calls, ['abc123', 'abc123', 'abc123']);
+});
+
+test('an identity decline whose evidence stays absent fails closed on every bounded re-attempt, then takes the ordinary path', async t => {
+  let attempts = 0;
+  const { pass, queue } = postedReviewDaemonFixture(t, async () => {
+    attempts += 1;
+    return { ...IDENTITY_DECLINE };
+  }, { recoverAmaAutomationImpl: async ({ result }) => ({ outcome: 'ama-pending', amaClosureResult: result }) });
+  const submit = t.mock.method(queue, 'submit');
+  for (let i = 0; i <= 3; i++) {
+    assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON, `attempt ${i + 1}`);
+    await queue.drain();
+  }
+  const consumed = (await pass()).amaClosureResult;
+  assert.notEqual(consumed.reason, AMA_HAMMER_BACKGROUND_REASON, 'the bound ends the re-attempts');
+  assert.equal(submit.mock.callCount(), 4);
+  assert.equal(attempts, 4);
+  assert.notEqual(consumed.merged, true);
+});
+
 test('a head that moves while the daemon waits for the lane is never merged', async t => {
   const wakes = [];
   const watch = t.mock.method(nodeFs, 'watch', (_path, listener) => { wakes.push(listener); return { on() {}, close() {} }; });

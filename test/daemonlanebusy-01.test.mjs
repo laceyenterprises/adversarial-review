@@ -8,7 +8,7 @@ import Database from 'better-sqlite3';
 import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
 import { observeDaemonResult } from '../src/ama/closure-next-action.mjs';
 import { observeClosureRefreshLoop } from '../src/ama/closure-refresh-loop.mjs';
-import { isLaneBusyDecline } from '../src/ama/daemon-decline.mjs';
+import { isNonGateDecline } from '../src/ama/daemon-decline.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 import { routeFinalizationWriter } from '../src/finalization/queue-routing-boundary.mjs';
 import { openFinalizationQueueStore } from '../src/finalization/queue-store.mjs';
@@ -68,14 +68,13 @@ test('a lane-busy decline that never waited does not hold R15 at snapshot-refres
 test('a decline whose bounded lane wait expired keeps today\'s refresh path', () => {
   const shared = observeDaemonResult(pair(), { ...BUSY, outcome: 'lane-busy', waitedMs: 30000 });
   assert.equal(shared.decision.reason, 'snapshot-refresh');
-  assert.equal(isLaneBusyDecline(BUSY), true);
-  assert.equal(isLaneBusyDecline({ ...BUSY, outcome: 'lane-busy' }), false);
-  assert.equal(isLaneBusyDecline({ ...BUSY, permanent: true }), false);
-  assert.equal(isLaneBusyDecline(null), false);
+  assert.equal(isNonGateDecline(BUSY), true);
+  assert.equal(isNonGateDecline({ ...BUSY, outcome: 'lane-busy' }), false);
+  assert.equal(isNonGateDecline({ ...BUSY, permanent: true }), false);
+  assert.equal(isNonGateDecline(null), false);
 });
 
 for (const result of [
-  { disposition: 'deferred', reason: 'lease-contended' },
   { disposition: 'deferred', reason: 'gate-read-failed' },
   { disposition: 'not-taken', reason: 'not-eligible', reasons: ['ci-not-green'] },
   { disposition: 'not-taken', reason: 'unrecognized-synthetic-reason' },
@@ -164,4 +163,69 @@ test('a lane that stays busy past the bound declines lane-busy and never runs th
   assert.ok(Date.now() - started >= 50);
   const settled = observeDaemonResult(pair(), result);
   assert.equal(settled.decision.reason, 'snapshot-refresh');
+});
+
+// A decline that names no gate fact (lane contention, an unreadable or absent
+// build identity) is retried by the daemon; a gate-predicate decline is not.
+const IDENTITY = { disposition: 'failed-closed', reason: 'worker-identity-unresolved', ok: false };
+const NON_GATE = [
+  { disposition: 'deferred', reason: 'lease-contended' },
+  { ...IDENTITY, reasons: ['worker-observation-inconclusive'] },
+  { ...IDENTITY, reasons: ['identity-read-transient'] },
+  { ...IDENTITY, reasons: ['identity-read-transient', 'worker-observation-inconclusive'] },
+];
+
+for (const result of NON_GATE) {
+  test(`a non-gate decline does not hold R15 until it is retried ${result.reason}/${result.reasons?.[0] || ''}`, () => {
+    const shared = observeDaemonResult(pair(), result);
+    assert.equal(shared.decision.row, 'R15-daemon');
+    assert.deepEqual([shared.decision.action, shared.decision.actor], ['daemon-merge', 'daemon']);
+    assert.equal(isNonGateDecline(shared.snapshot.observations.progress.value.daemonExecution), true);
+  });
+  test(`after three re-attempts the decline takes the ordinary path again ${result.reason}/${result.reasons?.[0] || ''}`, () => {
+    const exhausted = observeDaemonResult(pair(), { ...result, nonGateRetries: 3 });
+    assert.equal(exhausted.snapshot.observations.progress.value.daemonExecution.nonGateRetries, 3);
+    assert.equal(isNonGateDecline(exhausted.snapshot.observations.progress.value.daemonExecution), false);
+    assert.notEqual(exhausted.decision.row, 'R15-daemon');
+    assert.notEqual(exhausted.decision.action, 'daemon-merge');
+    // One retry short of the bound is still a daemon retry.
+    assert.equal(observeDaemonResult(pair(), { ...result, nonGateRetries: 2 }).decision.action, 'daemon-merge');
+  });
+}
+
+test('a decline that fails a gate predicate is not a non-gate decline', () => {
+  for (const result of [
+    { disposition: 'not-taken', reason: 'not-eligible', reasons: ['ci-not-green'] },
+    { disposition: 'deferred', reason: 'pending-required-checks' },
+    { ...IDENTITY, reasons: ['missing-produced-head-attestation'] },
+    { ...IDENTITY, reasons: ['head-attestation-chain-read-failed'] },
+    { ...IDENTITY, reasons: ['worker-observation-inconclusive', 'unconfirmed-pr-opener-provenance'] },
+    { ...IDENTITY },
+    { ...IDENTITY, reasons: [] },
+    { ...IDENTITY, reasons: ['identity-read-transient'], permanent: true },
+  ]) assert.equal(isNonGateDecline(result), false, JSON.stringify(result));
+  // Identity absence at this head keeps the hammer handoff on a clean green head.
+  const absent = observeDaemonResult(pair(), { ...IDENTITY, reasons: ['missing-produced-head-attestation'] });
+  assert.deepEqual([absent.decision.action, absent.decision.reason], ['hammer', 'daemon-failed-closed']);
+});
+
+test('a repeated identity decline records refresh debt and escalates once the retries are spent', async t => {
+  const rootDir = rootFixture(t);
+  const pages = [];
+  const observe = shared => observeClosureRefreshLoop({ rootDir, repo: 'example/review', prNumber: 17, shared,
+    result: { dispatched: false, reason: shared.decision.reason },
+    observeWaitImpl: async options => { pages.push(options.reason); return { exhausted: true }; } });
+  const identity = { ...IDENTITY, reasons: ['identity-read-transient'] };
+  // While a retry is owed there is no refresh debt.
+  for (let cycle = 1; cycle <= 4; cycle++) {
+    assert.equal((await observe(observeDaemonResult(pair(), { ...identity, nonGateRetries: 2 }))).closureBlocker, undefined);
+  }
+  assert.deepEqual(pages, []);
+  // Spent retries are ordinary refresh debt: the operator escalation still fires.
+  for (let cycle = 1; cycle <= 3; cycle++) {
+    const result = await observe(observeDaemonResult(pair(), { ...identity, nonGateRetries: 3 }));
+    if (cycle < 3) assert.equal(result.closureBlocker, undefined);
+    else assert.match(result.closureBlocker, /snapshot-refresh-no-progress: daemon:worker-identity-unresolved cycles=3/);
+  }
+  assert.equal(pages.length, 1);
 });

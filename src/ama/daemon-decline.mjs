@@ -28,17 +28,27 @@ export function isTransientDaemonDecline(execution) {
     && details.length > 0 && details.every(reason => TRANSIENT_DETAILS.has(reason));
 }
 
-// DAEMONLANEBUSY-01: another operation held the finalization lane when the
-// daemon merge asked for it, so no merge predicate was evaluated. That is lane
-// contention, not a decline of the PR. It is retried until the bounded lane wait
-// (`outcome: 'lane-busy'`) has run out; only then does the ordinary refresh
-// path own it.
-export const LANE_BUSY_DECLINE_REASON = 'owner-operation-in-flight';
+// DAEMONLANEBUSY-01: a decline that names no gate fact. Lane or owner contention
+// (nothing was evaluated) and an unreadable or not-yet-present build identity
+// are not changed by any pr, checks or reviews observation, so waiting for one
+// freezes the PR. The normal daemon merge path re-attempts them and re-proves
+// every predicate; identity still has to be proven before any merge. Each retry
+// is counted in `nonGateRetries`, and after NON_GATE_RETRY_LIMIT the decline
+// takes the ordinary refresh, hammer-handoff and escalation paths. A lane wait
+// that already ran out (`outcome: 'lane-busy'`) is not retried either.
+export const NON_GATE_RETRY_LIMIT = 3;
+const NON_GATE_IDENTITY_DETAILS = new Set(['worker-observation-inconclusive', 'identity-read-transient']);
 
-export function isLaneBusyDecline(execution) {
-  return Boolean(execution) && execution.reason === LANE_BUSY_DECLINE_REASON
-    && execution.permanent !== true && execution.outcome !== 'lane-busy'
-    && execution.laneWaitExpired !== true;
+export function isNonGateDecline(execution) {
+  if (!execution || execution.permanent === true) return false;
+  if ((Number(execution.nonGateRetries) || 0) >= NON_GATE_RETRY_LIMIT) return false;
+  if (execution.reason === 'lease-contended') return true;
+  if (execution.reason === 'owner-operation-in-flight') {
+    return execution.outcome !== 'lane-busy' && execution.laneWaitExpired !== true;
+  }
+  const details = execution.reasons;
+  return execution.reason === 'worker-identity-unresolved' && Array.isArray(details)
+    && details.length > 0 && details.every(reason => NON_GATE_IDENTITY_DETAILS.has(reason));
 }
 
 // INTERACTIVEPRIDENTITY-02: the identity read succeeded and found NO build

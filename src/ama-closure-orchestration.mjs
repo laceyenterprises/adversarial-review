@@ -31,7 +31,7 @@ import {
   evaluateHammerRetryCap, readHammerRetryCapLedger, rearmOperatorApprovedCloser, resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
-import { isDurableIdentityAbsence, isLaneBusyDecline } from './ama/daemon-decline.mjs';
+import { isDurableIdentityAbsence, isNonGateDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
 import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
 import { observeClosureWait } from './ama/closure-wait.mjs';
@@ -2732,9 +2732,12 @@ async function dispatchAmaClosureFor({
   } else if (daemonQueue) {
     if (settledDaemon && !settledDaemon.ok) throw settledDaemon.error;
     const previousResult = settledDaemon?.result;
-    // A lane-busy settlement never evaluated the merge: retry the same head now.
+    // A non-gate settlement (lane contention, identity read) is retried on the
+    // same head by the full merge path, a bounded number of times.
+    const nonGateRetry = isNonGateDecline(previousResult);
     const retryLease = (previousResult?.disposition === DAEMON_MERGE_DISPOSITION.DEFERRED
-      && previousResult.reason === 'lease-contended') || isLaneBusyDecline(previousResult);
+      && previousResult.reason === 'lease-contended') || nonGateRetry;
+    const nonGateRetries = nonGateRetry ? (Number(previousResult.nonGateRetries) || 0) + 1 : 0;
     if (settledDaemon && !retryLease) {
       daemonCleanMerge = previousResult;
     } else {
@@ -2749,7 +2752,8 @@ async function dispatchAmaClosureFor({
               loadAwareTimeoutMs(DAEMON_LANE_WAIT_MS))) };
           // Apply live gate evidence to the consuming pass's decision generation.
           delete result.nextActionShared;
-          return { ...result, liveGate: result.liveGate || liveGate };
+          return { ...result, liveGate: result.liveGate || liveGate,
+            ...(nonGateRetries ? { nonGateRetries } : {}) };
         },
         onSettled: ({ ok, result, error, elapsedMs }) => logger?.log?.(
           `[watcher] AMA daemon background merge settled for ${daemonKey}: ` +
@@ -2773,6 +2777,11 @@ async function dispatchAmaClosureFor({
     daemonCleanMerge = await runCoexistenceOperation('daemon-clean-merge-attempt',
       ({ signal: operationSignal }) => runDaemon(operationSignal, observeDaemonGate, passSnapshot),
       { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
+    // The inline path keeps no retry count: an identity decline here owes no
+    // re-attempt and takes the ordinary park, handoff and escalation.
+    if (daemonCleanMerge?.reason === 'worker-identity-unresolved' && isNonGateDecline(daemonCleanMerge)) {
+      daemonCleanMerge = { ...daemonCleanMerge, nonGateRetries: NON_GATE_RETRY_LIMIT };
+    }
   }
   throwIfAborted(signal);
   // Adopt the adapter's generation before folding returned live facts. The
@@ -2785,7 +2794,10 @@ async function dispatchAmaClosureFor({
     shared = observeDaemonResult(shared, daemonCleanMerge, passSnapshot);
   }
   if (closureOwnerSink) closureOwnerSink.shared = shared;
-  if (daemonSelected && !hammerOnlyRecovery && isLaneBusyDecline(daemonCleanMerge)) {
+  // Only lane contention is held here: the inline path keeps no retry count, so
+  // an identity decline there takes the ordinary handoff, park and escalation.
+  if (daemonSelected && !hammerOnlyRecovery && isNonGateDecline(daemonCleanMerge)
+    && daemonCleanMerge.reason === 'owner-operation-in-flight') {
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
       reason: 'daemon-lane-busy', daemonCleanMerge, retryAfterMs: 30_000 }, { amaEnabled: true });
   }

@@ -224,9 +224,14 @@ test('an exhausted budget still holds a review with any finding, an unknown coun
   }
 });
 
-test('a daemon that refused this head for accountability is not reselected: the budget executor owns it', () => {
-  const decision = nextAction(snapshot({ hammerCap: { headSha: HEAD, retryExhausted: true, recordedAt: at(30) },
-    execution: { headSha: HEAD, reason: 'worker-identity-unresolved', reasons: ['worker-observation-inconclusive'] } }));
+test('a daemon that refused this head for accountability is not reselected once its bounded retries are spent: the budget executor owns it', () => {
+  const execution = { headSha: HEAD, reason: 'worker-identity-unresolved', reasons: ['worker-observation-inconclusive'] };
+  const capped = { hammerCap: { headSha: HEAD, retryExhausted: true, recordedAt: at(30) } };
+  // DAEMONLANEBUSY-01: the first identity decline is a daemon retry...
+  const retried = nextAction(snapshot({ ...capped, execution }));
+  assert.deepEqual([retried.row, retried.actor, retried.reason], ['R15-daemon', 'daemon', 'clean-exact-head']);
+  // ...and a repeated one still fails closed to the budget stop.
+  const decision = nextAction(snapshot({ ...capped, execution: { ...execution, nonGateRetries: 3 } }));
   assert.deepEqual([decision.row, decision.actor, decision.reason], ['R07-stop', 'closure-recovery', 'retry-exhausted']);
 });
 

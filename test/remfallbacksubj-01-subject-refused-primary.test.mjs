@@ -26,6 +26,7 @@ const OPENAI_OK = { provider: 'openai', authPath: 'oauth', state: 'ok' };
 const ANTHROPIC_OK = { provider: 'anthropic', authPath: 'oauth', state: 'ok' };
 const GOOGLE_OK = { provider: 'google', authPath: 'agy', state: 'ok' };
 const GOOGLE_CAPPED = { provider: 'google', authPath: 'agy', state: 'exhausted' };
+const GROK_ENABLED = { AGENT_OS_GROK_ENABLED: 'true', AGENT_OS_GROK_REMEDIATOR_ENABLED: 'true' };
 const OWN_PR = 'builder-cannot-remediate-own-pr';
 const FALLBACK_RESET = '2026-12-05T12:20:00.000Z';
 const PRIMARY_RESET = '2026-12-05T12:05:00.000Z';
@@ -155,18 +156,21 @@ test('the earliest fallback reset controls the hold', async () => {
   assert.equal(result.holdUntil, FALLBACK_RESET);
 });
 
-test('Gemini can retry when its alternate reviewer is quota-held', async () => {
-  const result = await resolve({ rows: [OPENAI_OK, GOOGLE_OK, { ...ANTHROPIC_OK, state: 'exhausted' }],
+test('Gemini retries at the earliest reset among its alternate reviewer accounts', async () => {
+  const result = await resolve({ rows: [OPENAI_OK, GOOGLE_OK,
+    { ...ANTHROPIC_OK, authPath: 'oauth-corp', state: 'exhausted', resetAtUtc: '2026-12-05T12:40:00.000Z' },
+    { ...ANTHROPIC_OK, state: 'exhausted', resetAtUtc: FALLBACK_RESET }],
     fallbackWorkerClasses: ['gemini'], reviewerModels: ['gemini'] });
   assert.equal(result.reason, 'no-available-fallback');
-  assert.equal(result.holdUntil, '2026-12-05T13:00:00.000Z');
+  assert.equal(result.holdUntil, FALLBACK_RESET);
+  assert.equal(result.timedRetry, true);
   assert.match(result.skipped[0].reason, /^reviews-next-round:gemini;no-alternate-reviewer:claude=capped:/);
 });
 
 test('claim-time routing preserves and logs a mode hold for a refused primary', async () => {
   const warnings = [];
   const routing = await claimRouting({ fallbacks: 'remediator-grok', remediationMode: 'local',
-    env: { AGENT_OS_GROK_ENABLED: 'true', AGENT_OS_GROK_REMEDIATOR_ENABLED: 'true' },
+    env: GROK_ENABLED,
     warn: line => warnings.push(line) });
   assert.equal(routing.hold, true);
   assert.equal(routing.reason, 'remediation-lane-unrunnable-in-mode');
@@ -185,7 +189,7 @@ test('claim-time routing retains the terminal subject refusal when only the revi
   assert.deepEqual(routing.skipped.at(-1), { workerClass: 'claude-code', reason: 'reviews-next-round:claude' });
 });
 
-test('the daemon requeues a subject-refused primary on its capped fallback without charging the round', async t => {
+async function consumeRecoveredJob(t, { rows, fallbackWorkerClasses, reviewerModels = ['claude'], routingOptions } = {}) {
   const rootDir = mkdtempSync(join(tmpdir(), 'remfallbacksubj-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   createFollowUpJob({ rootDir, repo: 'example/service', prNumber: 12, branch: 'synthetic/fix',
@@ -195,11 +199,18 @@ test('the daemon requeues a subject-refused primary on its capped fallback witho
     resolvePRLifecycleImpl: async () => ({ prState: 'open' }),
     readBuilderEvidenceImpl: async () => ({ title: '[codex] Synthetic fix' }),
     resolveRemediationWorkerClassImpl: args => resolveRemediationWorkerClassWithFallback({
-      ...args, primary: 'codex', fallbackWorkerClasses: ['remediator-codex-corp', 'gemini'],
-      reviewerModels: ['claude'], execFileImpl: fleet([OPENAI_CAPPED, { ...GOOGLE_CAPPED, resetAtUtc: FALLBACK_RESET }]),
-      modelForClass: () => 'synthetic-model',
+      ...args, primary: 'codex', fallbackWorkerClasses, reviewerModels, execFileImpl: fleet(rows),
+      modelForClass: () => 'synthetic-model', ...routingOptions,
     }),
     spawnImpl: () => assert.fail('a held fallback must not spawn'), log: { log() {}, warn() {}, error() {} },
+  });
+  return { result, rootDir };
+}
+
+test('the daemon requeues a subject-refused primary on its capped fallback without charging the round', async t => {
+  const { result, rootDir } = await consumeRecoveredJob(t, {
+    rows: [OPENAI_CAPPED, { ...GOOGLE_CAPPED, resetAtUtc: FALLBACK_RESET }],
+    fallbackWorkerClasses: ['remediator-codex-corp', 'gemini'],
   });
   assert.equal(result.reason, 'remediator-capped-hold');
   assert.equal(result.job.status, 'pending');
@@ -215,4 +226,63 @@ test('the daemon requeues a subject-refused primary on its capped fallback witho
     },
   });
   assert.equal(earlyClaim, null);
+  const recovered = claimNextFollowUpJob({ rootDir, claimedAt: PRIMARY_RESET,
+    quotaHoldRevalidator: ({ harness }) => {
+      assert.equal(harness, 'gemini');
+      return { available: true, lastGoodAt: PRIMARY_RESET };
+    },
+  });
+  assert.equal(recovered.job.status, 'in_progress');
 });
+
+test('a mode-blocked Claude fallback stays terminal when Claude is a next-round reviewer', async t => {
+  const fallbackWorkerClasses = ['remediator-claude-corp'];
+  const routingOptions = { remediationMode: 'local', env: {} };
+  const routing = await resolve({ fallbackWorkerClasses, ...routingOptions });
+  assert.deepEqual(routing.skipped, [{ workerClass: 'remediator-claude-corp', reason: 'reviews-next-round:claude' }]);
+  const { result, rootDir } = await consumeRecoveredJob(t, {
+    rows: [ANTHROPIC_OK], fallbackWorkerClasses, routingOptions,
+  });
+  assert.equal(result.job.status, 'stopped');
+  assert.equal(result.job.remediationPlan.stop.code, OWN_PR);
+  assert.equal(result.job.remediationPlan.retryHistory?.length ?? 0, 0);
+  assert.equal(claimNextFollowUpJob({ rootDir, claimedAt: '2026-12-05T13:01:00.000Z' }), null);
+});
+
+for (const { name, rows, fallbackWorkerClasses, reviewerModels, routingOptions, deadline } of [
+  {
+    name: 'mode-blocked fallback with healthy quota',
+    rows: [{ ...ANTHROPIC_OK, authPath: 'oauth-corp' }],
+    fallbackWorkerClasses: ['remediator-claude-corp'],
+    reviewerModels: [],
+    routingOptions: { remediationMode: 'local', env: {} },
+    deadline: '2026-12-05T13:00:00.000Z',
+  },
+  {
+    name: 'Gemini fallback waiting on alternate reviewer quota',
+    rows: [GOOGLE_OK, { ...ANTHROPIC_OK, state: 'exhausted', resetAtUtc: FALLBACK_RESET }],
+    fallbackWorkerClasses: ['gemini'],
+    reviewerModels: ['gemini'],
+    deadline: FALLBACK_RESET,
+  },
+]) {
+  test(`${name} waits for the deadline despite a fresh good quota probe`, async t => {
+    const { result, rootDir } = await consumeRecoveredJob(t,
+      { rows, fallbackWorkerClasses, reviewerModels, routingOptions });
+    assert.equal(result.job.status, 'pending');
+    assert.equal(result.job.remediationPlan.currentRound, 0);
+    assert.equal(result.job.remediationPlan.retryAfter, deadline);
+    assert.equal(result.job.remediationPlan.retryHistory.at(-1).retryMetadata.code, 'remediator-fallback-deferred');
+    let probes = 0;
+    assert.equal(claimNextFollowUpJob({ rootDir, claimedAt: PRIMARY_RESET,
+      quotaHoldRevalidator: () => {
+        probes++;
+        return { available: true, lastGoodAt: PRIMARY_RESET };
+      },
+    }), null);
+    assert.equal(probes, 0);
+    const reclaimed = claimNextFollowUpJob({ rootDir, claimedAt: deadline });
+    assert.equal(reclaimed.job.status, 'in_progress');
+    assert.equal(reclaimed.job.remediationPlan.currentRound, 1);
+  });
+}

@@ -487,11 +487,15 @@ missing or conflicting evidence transitions the claimed job to `stopped`, with a
 operator owner and escalation/retrigger action in its stop receipt and output.
 Recovered jobs retain the cross-family remediation requirement. The existing
 explicit retrigger transition resumes these stops after evidence correction.
-Grok subject-policy refusals before spawn, including after assignment, also
-transition to `stopped` with `subject-refused` and an operator correction/retrigger
-action under the existing cap; they create no quota hold or automatic retry.
-The [follow-up job model](data-model/follow-up-jobs.md) describes the receipt;
-deployed smoke commands are unchanged.
+A subject-refused primary can dispatch an eligible fallback. A temporarily
+unavailable fallback returns the claim to `pending` without charging the round.
+Direct quota holds can release on a fresh good probe. Mode, registry, account
+and Gemini alternate-reviewer holds retry at their deadline, bounded by the
+one-hour hold window. With no runnable or retryable fallback, the primary
+refusal stops the claim before spawn. A Grok subject-policy refusal after
+assignment also stops the claim with `subject-refused`. Terminal subject
+refusals record an operator correction/retrigger action under the existing cap.
+See the [follow-up job model](data-model/follow-up-jobs.md).
 
 Review verdict consistency is enforced before closure: disagreement between
 Blocking issues and Verdict yields `verdict_inconsistent: true`, request-changes
@@ -2002,7 +2006,10 @@ remediation independently of the legacy exhaustion reason/snapshot, keeps the ol
 review identity, and logs only one routing transition.
 
 <a id="smv-refusals"></a>**smv-refusals:** lease expiry alone cannot steal a
-claim; exhaustion selects operator paging. WATCHERTIMER-01 sizes a 20-repo poll
+claim; exhaustion selects operator paging. The subject-refusal scenario verifies
+a capped fallback requeues budget-neutral and is reclaimed at its reset, while
+a reviewer-excluded sole fallback leaves a terminal `subject-refused` stop.
+WATCHERTIMER-01 sizes a 20-repo poll
 from a once-scaled 5x reviewer budget within the fixed 24-hour hang ceiling;
 unbounded-policy milliseconds and converted seconds remain timer-safe.
 Final-round waits honor a retained
@@ -2267,9 +2274,9 @@ stateDiagram-v2
     s0 --> s5: follow-up-job.05 operator cancellation
     s1 --> s2: follow-up-job.06 validated worker reply; final fix-all requires all advisory fixes and native exact-head publication proof; proven publication precedes infrastructure hold and legacy published wait completes on green
     s1 --> s3: follow-up-job.07 worker failure
-    s1 --> s4: follow-up-job.08 lifecycle, budget, subject-refused before spawn, committed-unpublished or incomplete final fix-all stop
+    s1 --> s4: follow-up-job.08 lifecycle, budget, terminal subject refusal before spawn, committed-unpublished or incomplete final fix-all stop
     s1 --> s5: follow-up-job.09 operator cancellation
-    s1 --> s0: follow-up-job.10 transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery or orchestration-mode refusal hold without round charge
+    s1 --> s0: follow-up-job.10 transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery, orchestration-mode refusal hold or retryable fallback for a subject-refused primary without round charge
     s2 --> s0: follow-up-job.11 next round unless a completed final remediation owns closure
     s3 --> s0: follow-up-job.12 explicit retrigger, all-infrastructure CI stop with successful current-head replacement checks, or ended execution failure with remaining ordinary round budget and no live owner; automatic recovery preserves spent rounds and backoff
     s4 --> s0: follow-up-job.13 allowlisted explicit retrigger or live satisfied required-label event with unchanged round cap; branch-unresolved resets lookup attempts; all-infrastructure CI stops except max-rounds recover on successful current-head replacements; ended unpublished/no-progress/execution stops automatically requeue once per head/spent round within ordinary budget, preserving retained work; explicit worker-authenticated recovery may attempt publication first; STRICTSETTLED-01 settled-clean release recovery remains once per PR head

@@ -95,9 +95,8 @@ export function requeueClaimedFollowUpJobBeforeSpawn({
 // no declared fallback class can take the job (or its reset is due inside one
 // hold window). Respawning it is a guaranteed failure, so the claim goes back to
 // pending budget-neutral, like any pre-spawn requeue, and holds until the cap
-// can have cleared. It is recorded as a quota hold on the capped class, so the
-// claim gate's live revalidation still releases it on recovery; `noRespawn`
-// makes that release wait for a good probe newer than this hold.
+// can have cleared. Direct quota holds can release early on a good probe newer
+// than the hold. Timed fallback retries wait until the next routing decision.
 export function holdClaimedJobForCappedRemediator({
   rootDir, jobPath, heldAt, routing, delayedPendingPaths = null, log = console,
 }) {
@@ -136,12 +135,12 @@ export function holdClaimedJobForCappedRemediator({
           retryAfter: routing.holdUntil,
           retryReason,
           retryMetadata: {
-            code: 'quota-exhausted',
+            code: routing.timedRetry ? 'remediator-fallback-deferred' : 'quota-exhausted',
             harness: routing.workerClass,
             workerClass: routing.workerClass,
             model: routing.model || null,
             resetAt: routing.resetAt || null,
-            providerResetAt: routing.resetAt || null,
+            ...(!routing.timedRetry && { providerResetAt: routing.resetAt || null }),
             source: 'remediator-fallback-resolution',
             capSource: holdReason,
             fallbackReason: routing.reason || routing.status || holdReason,

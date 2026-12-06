@@ -1168,11 +1168,13 @@ Reconciliation applies that same pin exemption to outcome attribution and
 GitHub-auth recovery, retaining the recorded non-Grok worker class. A
 subject-refused primary walks its declared fallbacks like a capped one. If a
 fallback can become runnable, the claim returns to pending without spending a
-round. The retry uses the earliest applicable fallback quota reset, capped at
-one hold window, or one window if the reset is unknown. Mode refusals retain
-their warnings. If all fallbacks are ruled out by subject policy, reviewer
-eligibility or lack of a tracked provider, the primary's subject refusal
-stops the claim before spawn. The same subject check applies after assignment
+round. The retry uses the earliest applicable reset, including the reset of
+an account that could supply Gemini's alternate reviewer, capped at one hold
+window. Unknown resets use one window. A fresh good probe can release a direct
+quota hold. Mode, registry, account and alternate-reviewer holds wait for their
+deadline. Mode refusals retain their warnings. If all fallbacks are ruled out
+by subject policy, reviewer eligibility or lack of a tracked provider, the
+primary's subject refusal stops the claim before spawn. The same subject check applies after assignment
 handoffs. The stop reason names the
 adversarial-review operator: correct the lane flags or select a different
 family, then explicitly retrigger within the existing round cap. Automatic

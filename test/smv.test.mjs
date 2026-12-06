@@ -11,7 +11,7 @@ const root = new URL('../', import.meta.url);
 const read = file => readFileSync(new URL(file, root), 'utf8');
 const map = JSON.parse(read('state-machines.json'));
 const verification = JSON.parse(read('post-merge-verify.json'));
-const GRAPH_HASH = '303c84d1eda7df8b2595353ca19637c9a6318d0d9d1c103671be8ac9091175ee'; // Independent reviewed snapshot; not generated at test time.
+const GRAPH_HASH = '4c09f4eaae1b7e7f7e923628a6586284ee50531b86de60b3a605f0e93d90021e'; // Independent reviewed snapshot; not generated at test time.
 test('SMV independent graph, producer state and transition drift', () => {
   checkMap(map, read, GRAPH_HASH);
   assert.equal(read(map.documentationPath).split('<!-- smv:diagrams:start -->\n')[1]?.split('\n<!-- smv:diagrams:end -->')[0], diagrams(map));
@@ -152,6 +152,9 @@ test('SMV canonical sandbox smoke merges only disposable Git', () => {
   assert.equal(lines.length, 5); assert.equal(report.verdict, 'pass'); assert.equal(report.mode, 'sandbox');
   assert.ok(report.durationSeconds > 0 && report.durationSeconds <= 180);
   assert.ok(report.steps.every(s => s.evidence.ok && s.verdict === 'pass'));
+  const refusals = report.steps.find(s => s.id === 'refusals').evidence;
+  assert.equal(refusals.subjectFallbackReclaimed, true);
+  assert.equal(refusals.terminalSubjectRefusal, true);
   assert.equal(report.steps.find(s => s.id === 'handoff').evidence.expiredWakeRearmed, true);
   assert.equal(report.steps.find(s => s.id === 'handoff').evidence.missingHeadAlertDeduplicated, true);
   assert.equal(report.steps.find(s => s.id === 'handoff').evidence.endedRoundRecovered, true);

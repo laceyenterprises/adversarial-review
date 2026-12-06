@@ -953,6 +953,7 @@
         "src/reviewer-ci-admission.mjs",
         "src/remediation-publication-recovery.mjs",
         "src/remediation-claimed-requeue.mjs",
+        "src/remediation-worker-class-fallback.mjs",
         "src/remediation-job-missing-recovery.mjs",
         "src/remediation-ended-round-recovery.mjs",
         "src/remediation-round-recovery.mjs",
@@ -1049,7 +1050,7 @@
           "id": "follow-up-job.08",
           "from": "in_progress",
           "to": "stopped",
-          "trigger": "lifecycle, budget, subject-refused before spawn, committed-unpublished or incomplete final fix-all stop",
+          "trigger": "lifecycle, budget, terminal subject refusal before spawn, committed-unpublished or incomplete final fix-all stop",
           "codeSource": "src/follow-up-jobs.mjs"
         },
         {
@@ -1063,7 +1064,7 @@
           "id": "follow-up-job.10",
           "from": "in_progress",
           "to": "pending",
-          "trigger": "transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery or orchestration-mode refusal hold without round charge",
+          "trigger": "transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery, orchestration-mode refusal hold or retryable fallback for a subject-refused primary without round charge",
           "codeSource": "src/follow-up-jobs.mjs"
         },
         {
@@ -2020,6 +2021,7 @@
     "src/ama/gsr-closer-lease.mjs": "fea38cdec29edd83201cacbd0fb4134ac4f79156d98a385e647615b45406bff2",
     "src/remediation-publication-recovery.mjs": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "src/remediation-claimed-requeue.mjs": "cf0a1d822d48135bc08429e42eba27292e064d1c62ab283fcd5455c7dc6a140a",
+    "src/remediation-worker-class-fallback.mjs": "9fbd9cc514b635b39bd2595f4130e97a037750797ce1e0f4a2f76f41e0f08f0d",
     "src/hamclose-review-admission.mjs": "c829e93f16b63b50906a58596b5b96eca31b9e57ac84869e7377d8e629fb84bd",
     "src/ama/zero-output-refusal.mjs": "da6ef0ec280e84b2b884c7f10d27debc925a538fe5d838ac1d6154d7fad82b0e",
     "src/remediation-job-missing-recovery.mjs": "773a4a873e4bd06780ace2bca1fdcfd141bfdbaf29387fac6f19a6828ba32794",

@@ -226,15 +226,16 @@ operator-overridden round number cannot move a job out of chronological order.
 
 ## Builder authorship recovery
 
-Grok subject-policy refusals before spawn, including after an assignment
-handoff, use the existing `stopped` state with
+Grok subject-policy refusals before spawn use the existing `stopped` state when
+the primary and its fallbacks cannot serve the subject or when the selected
+lane fails subject policy after an assignment handoff. The stop records
 `remediationPlan.stop.code: subject-refused`. The stop reason includes the
 refusal reason, the adversarial-review operator owner, and the action to
 correct lane flags or choose a different family, then explicitly retrigger.
 The worker is `never-spawned`; no quota retry history is written and automatic
 claims cannot re-arm the stop. Explicit retrigger is allowlisted, with the
-existing round cap and claim-time allocation unchanged. Existing lifecycle
-values and smoke promises remain unchanged.
+existing round cap and claim-time allocation. An eligible fallback that is
+temporarily unavailable returns the claim to pending without charging a round.
 
 For code-PR jobs with missing or unrecognized `builderTag`, the claim consumer
 compares the PR title harness prefix, head-independent `pr_opened` worker
@@ -1445,8 +1446,9 @@ writes it when a spawned worker hit a provider usage cap:
 
 Claim (`holdClaimedJobForCappedRemediator`, `src/remediation-claimed-requeue.mjs`)
 writes it when the routed remediator is capped and no declared fallback class
-can take the job. The job returns to `pending/` budget neutral, with its claimed
-round removed, `remediationPlan.retryAfter` set to the hold end and a
+can take the job, or when the selected retry for a subject-refused primary
+waits on a fallback's own quota. The job returns to `pending/` budget neutral,
+with its claimed round removed, `remediationPlan.retryAfter` set to the hold end and a
 `consume-pending-round` `nextAction`. The entry has `worker: null`, and
 `retryMetadata` carries `code`, `harness`, `workerClass`, `model`, `resetAt`,
 `providerResetAt`, `maxUnvalidatedHoldMs` as above, plus:
@@ -1499,11 +1501,19 @@ round removed, `remediationPlan.retryAfter` set to the hold end and a
 - `noRespawn: true`: the claim gate releases the hold early only on a fleet
   probe whose `lastGoodAt` is newer than the entry's `requeuedAt`.
 
+When a subject-refused primary defers for mode, registry, account availability
+or Gemini's alternate reviewer, the same pre-spawn writer records
+`retryMetadata.code: "remediator-fallback-deferred"`. `harness` and
+`workerClass` identify the fallback, and `resetAt` can record the applicable
+dependency reset. These entries omit `providerResetAt` and wait for
+`retryAfter` before re-resolving. They supply neither early quota revalidation
+nor job-local cap evidence.
+
 When the claim moves the job to a fallback class, the spawned
 `remediationWorker` records the substitution:
 
-- `fallbackFrom`: the routed class that was capped.
-- `fallbackReason`: the cap source, or the routing reason when none.
+- `fallbackFrom`: the routed class that could not serve the claim.
+- `fallbackReason`: the cap source, subject refusal, or routing reason.
 - `fallbackResolution`: `{ reason: "primary-grounded-fallback", capSource,
   primaryState, resetAt, candidateState, skipped[] }`. `candidateState` is the
   fallback's fleet quota state, or `"unverified"` when the fleet status could

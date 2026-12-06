@@ -134,7 +134,7 @@ The wrapper prints each phase's bounded diagnostic tail, status, outcome, and
 lease state. A final-gate conflict with green or pending CI and no other blocker
 yields the lease for a bounded replay through local validation and exact-head
 publication. Conflict markers return `needs-rebase-repair` for local resolution
-or same-head recovery.
+or an inconclusive retry.
 
 HAMSELFREBASE-01 keeps a successful server-side rebase in this flow: verify-head
 fetches the exact resulting SHA, detaches the scratch checkout and synchronizes

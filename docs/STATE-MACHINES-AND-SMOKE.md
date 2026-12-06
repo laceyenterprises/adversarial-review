@@ -272,9 +272,11 @@ and decision errors retain retry custody. Offline coverage is in
 Classified transient closer history stops record `history-read-failed` with
 the class in audit `reasonDetail`; the audit is `deferred` and enters the
 watcher's existing inconclusive retry. Permanent history stops remain counted.
-Focused offline coverage runs the audit CLI and controller fixtures in
-`test/finalclose-01.test.mjs` and `test/hamcontrollerscript-01.test.mjs`.
-Existing smoke commands are unchanged.
+Offline audit CLI and controller coverage uses `test/finalclose-01.test.mjs`
+and `test/hamcontrollerscript-01.test.mjs`. Existing smoke commands apply.
+Unfinished rebases join the same retry. Unsafe resolutions remain counted.
+Verify that heads charged only for unfinished rebases and deferred validation
+merge or get a fresh closer within two watcher passes without operator re-drive.
 
 The PR's remediation budget charges a closer launch when it publishes a
 distinct head or reaches a substantive terminal. An unpublished infrastructure

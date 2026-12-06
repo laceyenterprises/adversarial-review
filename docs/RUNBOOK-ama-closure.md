@@ -5932,13 +5932,12 @@ classifies each open charge of the current series on its own. A charge is a
 fault when its launch is named in the owner's record, or when every stop that
 launch wrote to the AMA audit (at the charge's head or the decision head, so a
 closer that pushed a remediation head first is covered) has `closer` or
-`infrastructure` origin, for example `predicate-verdict-unavailable`. A launch
-the pipeline itself cancelled before it booted (DAEMONSUPERSEDE-01) is recorded
-and refunded at cancellation. Fault charges are refunded once each, by launch
-id, and recorded as owned retries, so the backoff above paces the re-armed
-closer; the pass reports `closure-budget-refunded` without a page
-(`needsOperator: false`). Real charges (any `world` stop, no audit, an
-unreadable audit or an unknown reason) stay spent. When no fault charge is left
+`infrastructure` origin. `needs-rebase-repair` now refunds unfinished rebase
+attempts, including historical audits. Backoff counts elapsed time since the
+audit stop. Each refunded launch is recorded once and the pass reports
+`closure-budget-refunded` with `needsOperator: false`. The pipeline refunds
+pre-boot supersessions at cancellation. World stops, unknown reasons and
+missing or unreadable audits keep their charges. When no fault charge is left
 and the budget is still spent, it pages once, naming the PR, the reason and the
 recommended next action, and the pass result reason is the typed terminal state
 `closure-retry-exhausted` (or `closure-lifetime-exhausted`) with
@@ -7796,11 +7795,10 @@ published head before trying merge again. At most two final-gate replays are
 allowed per run. A changed patch or unavailable local equivalence proof requires
 independent review of the published head.
 Conflict markers or an exhausted replay budget record `needs-rebase-repair`
-for the current head. If the terminal audit for either stop fails, the
-controller exits with the audit helper's status and records
-it in `close-result.json` as `procedure-step-failed`.
-The closure sweep can reserve one continuation for that head. Closer and
-successor dispatch can repair a confirmed conflict.
+for the same-head inconclusive retry. Use `conflict-semantic-unsafe` for a
+resolution that policy forbids or that cannot safely reconcile the changes.
+An audit failure exits with the helper's status and records
+`procedure-step-failed` in `close-result.json`.
 Draft and closed PRs are refused. UNKNOWN, null, omitted or empty mergeability
 waits for a fresh snapshot before queue preparation or closer dispatch.
 Existing closer ownership and certified deferral queues are still reconciled,

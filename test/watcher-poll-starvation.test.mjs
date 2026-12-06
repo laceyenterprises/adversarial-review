@@ -3590,6 +3590,53 @@ test('NOPROGRESSRESET-01: unchanged cause and generation preserve backoff byte f
   } finally { rmSync(rootDir, { recursive: true, force: true }); }
 });
 
+for (const operation of ['skip', 'decision observation', 'drain', 'ordinary walk']) {
+  test(`a ${operation} preserves the old generation after a failed startup reset`, t => {
+    const rootDir = tempRoot();
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const before = seedResetSlowLane(rootDir);
+    const next = { ...LANE_GENERATION, configGeneration: 'synthetic-config-b' };
+    const warnings = [];
+    assert.equal(noProgressLane.resetNoProgressLanesForGeneration(rootDir, next, {
+      logger: { warn: message => warnings.push(message) },
+      writeLedgerImpl: () => { throw new Error('synthetic write failure'); },
+    }), 0);
+    assert.match(warnings[0], /generation reset could not write.*synthetic write failure/);
+    assert.deepEqual(readNoProgressLane(rootDir, RESET_IDENTITY), before);
+
+    const options = { headSha: HEAD_A, watcherGeneration: next, logger: silentLogger };
+    switch (operation) {
+      case 'skip':
+        recordNoProgressLaneSkip(rootDir, RESET_IDENTITY, options);
+        break;
+      case 'decision observation':
+        noProgressLane.recordNoProgressLaneDecisionObservation(rootDir, RESET_IDENTITY, {
+          ...options, decisionFingerprint: 'observed-decline',
+        });
+        break;
+      case 'drain':
+        recordNoProgressLaneRun(rootDir, RESET_IDENTITY, { ...options, fingerprint: before.fingerprint,
+          nextAction: { head: HEAD_A, action: 'hammer', actor: 'hammer', queue: { deferredBy: 'drain' } },
+        });
+        break;
+      case 'ordinary walk':
+        recordNoProgressLaneRun(rootDir, RESET_IDENTITY, { ...options, fingerprint: before.fingerprint });
+        break;
+    }
+    const afterWrite = readNoProgressLane(rootDir, RESET_IDENTITY);
+    assert.equal(afterWrite.noProgressTicks, before.noProgressTicks + (operation === 'ordinary walk' ? 1 : 0));
+    assert.deepEqual(afterWrite.watcherGeneration, LANE_GENERATION);
+    assert.equal(noProgressLane.resetNoProgressLanesForGeneration(rootDir, next), 1);
+    const afterRestart = readNoProgressLane(rootDir, RESET_IDENTITY);
+    assert.deepEqual(afterRestart.watcherGeneration, next);
+    assert.equal(afterRestart.lane, LANE_ACTIVE);
+    assert.equal(afterRestart.noProgressTicks, 0);
+    assert.equal(afterRestart.skippedTicks, 0);
+    assert.equal(afterRestart.decisionResets, 0);
+    assert.equal(afterRestart.generationHistory.at(-1).noProgressTicks, afterWrite.noProgressTicks);
+  });
+}
+
 // WATCHERLANESWEEP-01: a generation reset must not rewrite lanes with nothing to reset.
 function seedSweepDirectory(rootDir) {
   const neutral = [101, 102, 103].map(prNumber => ({ repo: RESET_IDENTITY.repo, prNumber }));

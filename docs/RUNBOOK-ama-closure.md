@@ -3803,7 +3803,9 @@ Actual decision changes and explicit operator wakes retain their alert resets.
 Startup hashes code lazily, follows symlinks with cycle detection and skips absent
 optional bin/domain/prompt roots. Identity failures warn and skip generation
 reset; lane-list faults skip the reset, and per-ledger write faults preserve
-that ledger while continuing the rest. None prevents watcher startup.
+that ledger while continuing the rest. None prevents watcher startup. Writes
+that carry forward a stateful same-head lane retain its prior generation so
+the next startup can retry the reset.
 Failed or null-result walks absorb current-head local daemon decline evidence
 and consume the decision-reset cap without forgiving prior scheduling debt.
 Resource/rate-limited walks observe that decision baseline without charging

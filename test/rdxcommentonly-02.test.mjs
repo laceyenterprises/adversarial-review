@@ -180,20 +180,25 @@ test('the default code-pr job domain resolves through the recorded PR domain', t
   assert.equal(claim(rootDir, domainPolicy).job.status, 'in_progress');
 });
 
-for (const state of ['unknown', 'error']) {
+for (const state of ['unknown', 'error', 'complete']) {
   test(`single-review closeout uses confirmed repository policy when the snapshot is ${state}`, t => {
     const { rootDir } = setup(t, DISABLED_REPO, { reviewBody: BLOCKING_BODY, maxRemediationRounds: 2 });
     const { job } = claim(rootDir);
+    const knownPolicy = state === 'complete' ? { autonomousMergeExecutionEnabled: false } : null;
     const snapshot = deriveNextActionSnapshot({ head: PUSHED, observedAt: CLAIM_AT, observations: {
-      policy: { state, value: null, provenance: { sourceRef: 'fixture-policy' } },
+      policy: { state, value: knownPolicy, provenance: { sourceRef: 'fixture-policy' } },
     } });
     const shared = remediationCloseout({ rootDir, job, completedAt: CLAIM_AT, headSha: PUSHED,
       workerPushedHeadSha: PUSHED, ciGate: { state: 'green', headSha: PUSHED }, snapshot, loadPolicyImpl: policy });
 
     assert.equal(shared.decision.reason, 'merge-disabled-for-repository');
     assert.equal(closeoutRereview(shared).requested, false);
-    assert.equal(shared.snapshot.observations.policy.state, 'complete');
-    assert.deepEqual(shared.snapshot.observations.policy.value, { mergeDisabledForRepository: true });
+    assert.deepEqual(shared.snapshot.observations.policy, {
+      state: 'complete',
+      value: { ...knownPolicy, mergeDisabledForRepository: true },
+      provenance: { sourceRef: 'repository-merge-disabled-lookup', replacedState: state, replacedSourceRef: 'fixture-policy' },
+    });
+    assert.ok(shared.decision.evidenceRefs.includes('policy:complete:repository-merge-disabled-lookup'));
   });
 }
 

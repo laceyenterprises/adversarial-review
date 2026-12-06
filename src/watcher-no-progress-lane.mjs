@@ -471,6 +471,14 @@ function isNeutralLane(ledger) {
     && ledger.progressClass === PROGRESS_CLASS_SELF_RESOLVING;
 }
 
+function laneGenerationFields(ledger, generation, retainsSeries = true) {
+  // A tick can reuse a neutral ledger or start a new head's series. If it
+  // keeps a stateful series, keep its generation so startup can retry a reset.
+  const watcherGeneration = generation && (!ledger || !retainsSeries || isNeutralLane(ledger))
+    ? generation : ledger?.watcherGeneration;
+  return watcherGeneration ? { watcherGeneration } : {};
+}
+
 export function resetNoProgressLanesForGeneration(rootDir, watcherGeneration, {
   now = new Date().toISOString(), logger = console,
   readdirSyncImpl = readdirSync, writeLedgerImpl = writeLedger,
@@ -536,7 +544,7 @@ export function recordNoProgressLaneDecisionObservation(rootDir, identity, {
   }
   return writeLedger(rootDir, identity, { ...existing, decisionFingerprint,
     decisionResets: resets + (resets < DEFAULT_NO_PROGRESS_DECISION_RESET_CAP ? 1 : 0),
-    ...(watcherGeneration ? { watcherGeneration } : {}),
+    ...laneGenerationFields(existing, watcherGeneration),
     updatedAt: now || existing.updatedAt });
 }
 
@@ -881,7 +889,7 @@ export function recordNoProgressLaneSkip(rootDir, identity, {
   writeLedger(rootDir, identity, {
     ...existing,
     schemaVersion: NO_PROGRESS_LANE_SCHEMA_VERSION,
-    ...(watcherGeneration ? { watcherGeneration } : {}),
+    ...laneGenerationFields(existing, watcherGeneration),
     skippedTicks,
     // Preserve explicit null (no walk) and migrate only absent legacy anchors.
     lastRunAt: existing.lastRunAt !== undefined ? existing.lastRunAt : (existing.updatedAt ?? null),
@@ -944,7 +952,7 @@ export function recordNoProgressLaneRun(rootDir, identity, {
     // Keep the pre-drain fingerprint, counters and first-progress clock intact.
     writeLedger(rootDir, identity, { ...existing, nextAction: selected,
       progressClass: PROGRESS_CLASS_SELF_RESOLVING, hammerRouteActive: true, lane: LANE_ACTIVE,
-      ...(watcherGeneration ? { watcherGeneration } : {}),
+      ...laneGenerationFields(existing, watcherGeneration),
       lastRunAt: now, updatedAt: now });
     return { lane: LANE_ACTIVE, progressClass: PROGRESS_CLASS_SELF_RESOLVING,
       progressed: false, noProgressTicks: normalizeCount(existing.noProgressTicks),
@@ -1041,8 +1049,7 @@ export function recordNoProgressLaneRun(rootDir, identity, {
     schemaVersion: NO_PROGRESS_LANE_SCHEMA_VERSION,
     ...(existing?.generationHistory ? { generationHistory: existing.generationHistory } : {}),
     ...(existing?.generationResets ? { generationResets: existing.generationResets } : {}),
-    ...(watcherGeneration || existing?.watcherGeneration
-      ? { watcherGeneration: watcherGeneration || existing.watcherGeneration } : {}),
+    ...laneGenerationFields(existing, watcherGeneration, sameHead),
     repo: identity?.repo ?? null,
     prNumber: Number(identity?.prNumber),
     headSha: head,

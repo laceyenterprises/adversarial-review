@@ -135,16 +135,17 @@ Optional `stalledEvent` field:
   zero counters, null fingerprints and `firstNoProgressAt`, no stall event,
   operator reason or selected action, self-resolving, not hammer-routed) has
   nothing to reset. Startup leaves its ledger bytes, alert debounce and
-  `lastRunAt` anchor in place. The next write of scheduling state stamps the
-  current generation, including retry-exhaustion or withheld-head parking,
-  skips, decision-only observations and drain-deferred walks. A rollback
-  clears any state recorded under the intervening generation. Legacy records
+  `lastRunAt` anchor in place. A write to a neutral ledger or a new head stamps
+  the current generation. A rollback clears state recorded under the
+  intervening generation. Legacy records
   with state migrate once. Identity hashing runs inside guarded startup, follows symlinked files
   and directories with cycle detection, and skips absent optional `bin`,
   `domains` and `prompts` roots. Unreadable source/manifests or symlink cycles
   log a startup warning and skip generation reset. Directory-list faults log
   and skip the reset; individual write faults log and leave that ledger's old
-  backoff while other ledgers continue. The watcher still starts.
+  backoff while other ledgers continue. The watcher still starts. Skips,
+  decision observations, drain deferrals and walks that retain the old
+  same-head series preserve its generation so a later startup can retry.
   No new config keys or backoff constants are introduced.
 - A successful generation reset deliberately clears fingerprints. Formerly slow,
   unchanged self-resolving PRs therefore receive a new baseline walk plus up to

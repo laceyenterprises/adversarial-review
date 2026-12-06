@@ -146,11 +146,14 @@ export function remediationCloseout({ rootDir, job, headSha, workerPushedHeadSha
     } catch { policy = { state: 'error', value: null, provenance: { sourceRef: 'merge-authority-policy' } }; }
   }
   if (singleReviewPublication && observedMergeDisabled !== true) {
-    if (policy.state === 'complete') {
-      policy = { ...policy, value: { ...policy.value, mergeDisabledForRepository: true } };
-    } else {
-      policy = { ...(policy.state === undefined ? policy : {}), mergeDisabledForRepository: true };
-    }
+    const knownPolicy = policy.state === 'complete' ? policy.value : policy.state === undefined ? policy : null;
+    policy = {
+      state: 'complete',
+      value: { ...knownPolicy, mergeDisabledForRepository: true },
+      provenance: { sourceRef: 'repository-merge-disabled-lookup',
+        ...(policy.state === undefined ? {} : { replacedState: policy.state }),
+        ...(policy.provenance?.sourceRef ? { replacedSourceRef: policy.provenance.sourceRef } : {}) },
+    };
   }
   const checksValue = ciGate && normalizeHead(ciGate.headSha) === head
     ? { conclusion: ({ green: 'SUCCESS', failed: 'FAILURE', pending: 'PENDING' })[ciGate.state] || 'PENDING',

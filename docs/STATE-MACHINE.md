@@ -4095,7 +4095,9 @@ Neutral lanes (nothing to reset) are skipped rather than rewritten (WATCHERLANES
 Incomplete walks absorb local decline changes and charge the decision-reset cap
 without clearing scheduling debt; resource-limited observations leave tick debt
 unchanged. Startup identity/list/write faults warn and preserve affected backoff
-without preventing boot. Reset fingerprints permit a bounded baseline-plus-cap
+without preventing boot. Same-head writes that retain the old scheduling series
+also retain its generation, allowing a later startup to retry a failed reset.
+Reset fingerprints permit a bounded baseline-plus-cap
 burst after deploy. An unchanged cause and generation preserve normal backoff.
 These transitions affect scheduling only and confer no merge authority. See
 [the lane data contract](data-model/watcher-no-progress-lane.md).

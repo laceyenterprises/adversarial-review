@@ -80,17 +80,20 @@ repository merge authority is disabled. A proven worker push completes the job
 with the existing exact-head suppression receipt and projects operator custody.
 Closeout uses either boolean from a complete snapshot's repository policy.
 When that observation is unavailable, a successful repository-policy lookup
-can supply the disabled flag to the shared decision even if the snapshot
-contains an unknown or errored policy observation.
+can supply the disabled flag to the shared decision. The decision evidence
+names the lookup, and the derived snapshot records the prior observation's
+state and source reference while retaining any complete policy fields.
 Ordinary budget stops keep the same status and stop code and earn no
 single-review credit. The offline round-cap and closeout fixtures cover these
 paths, including conflicting or unreadable snapshot policy, using the existing
 graph and smoke commands.
 
 Watcher startup leaves neutral no-progress ledgers in place. Subsequent
-scheduling writes carry the loaded generation so rollback clears any newly
-recorded debt. Offline lane and retry-exhaustion fixtures exercise this rollback
-under the existing smoke contract.
+scheduling writes can stamp a neutral ledger or a new head with the loaded
+generation so rollback clears newly recorded debt. When a startup reset fails,
+same-head writes that carry forward lane debt preserve its generation so the
+next startup can retry the reset. Offline lane and retry-exhaustion fixtures
+exercise the failed-reset retry and rollback under the existing smoke contract.
 
 ### Native remediation publication custody
 

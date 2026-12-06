@@ -142,7 +142,7 @@ test('multi-quote recovery accepts new scanner rule identifiers and redacts malf
     assert.equal(rejected.held?.code, 'PUBLIC_HYGIENE_HOLD');
     assert.equal(rejected.held.hold.rule, 0);
     assert.equal(rejected.holds[0].reviewBody, body);
-    assert.equal(rejected.scans.length, 2);
+    assert.equal(rejected.scans.length, 1);
     if (rule) assert.ok(!rejected.errors.join('').includes(rule));
   }
 });
@@ -249,45 +249,66 @@ test('an inconclusive rescan of the reworded body holds as an unconfirmed scan',
   assert.ok(!logs.join('').includes('public_hygiene_reworded'));
 });
 
-test('the reviewer post path publishes the reworded body for the exact head', async () => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'review-reword-'));
-  mkdirSync(join(rootDir, 'data'), { recursive: true });
-  const posted = [];
-  const attestations = [];
-  const body = review(`The note says \`${TOKEN}\`.`);
-  try {
+for (const scenario of ['quote recovery', 'prose recovery', 'inconclusive prose rescan']) {
+  test(`exact-head reviewer publication handles ${scenario}`, async t => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'review-reword-'));
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    mkdirSync(join(rootDir, 'data'), { recursive: true });
+    const posted = [];
+    const attestations = [];
+    const scans = [];
+    const quoteRecovery = scenario === 'quote recovery';
+    const body = quoteRecovery ? review(`The note says \`${TOKEN}\`.`)
+      : review(`The router returns \`${HOST}\` where callers require \`/api/v1\`.`);
+    const scanner = stubScanner([quoteRecovery ? TOKEN : HOST], scans);
     const previous = process.env.GH_CODEX_REVIEWER_TOKEN;
     process.env.GH_CODEX_REVIEWER_TOKEN = 'synthetic-token';
-    try {
-      await __test__.postGitHubReviewWithCapture({
-        rootDir, repo: 'laceyenterprises/demo', prNumber: 7, attemptNumber: 1, reviewerModel: 'codex',
-        reviewerHeadSha: 'abcdef1234567890', currentHeadSha: 'abcdef1234567890',
-        reviewBody: body, botTokenEnv: 'GH_CODEX_REVIEWER_TOKEN', passKind: 'rereview',
-        hygieneOptions: {
-          getConfigImpl: () => ['laceyenterprises/demo'], execFileImpl: stubScanner([TOKEN]), deliverAlertImpl: async () => {},
-          publicContent,
-        },
-        execFileImpl: async (_command, _args, options = {}) => {
-          if (options.input) posted.push(JSON.parse(options.input));
-          return { stdout: JSON.stringify({ id: 1, commit_id: 'abcdef1234567890' }) };
-        },
-        prepareReviewWrite: async () => {},
-        emitReviewedAttestationImpl: async (attestation) => attestations.push(attestation),
-        log: { log() {}, error() {}, warn() {} },
-      });
-    } finally {
+    t.after(() => {
       if (previous === undefined) delete process.env.GH_CODEX_REVIEWER_TOKEN;
       else process.env.GH_CODEX_REVIEWER_TOKEN = previous;
+    });
+    const post = __test__.postGitHubReviewWithCapture({
+      rootDir, repo: 'laceyenterprises/demo', prNumber: 7, attemptNumber: 1, reviewerModel: 'codex',
+      reviewerHeadSha: 'abcdef1234567890', currentHeadSha: 'abcdef1234567890',
+      reviewBody: body, botTokenEnv: 'GH_CODEX_REVIEWER_TOKEN', passKind: 'rereview',
+      hygieneOptions: {
+        getConfigImpl: () => ['laceyenterprises/demo'],
+        execFileImpl: async (...args) => {
+          const result = await scanner(...args);
+          return scenario === 'inconclusive prose rescan' ? { stdout: 'not json' } : result;
+        },
+        deliverAlertImpl: async () => {},
+        publicContent: quoteRecovery ? publicContent : null,
+      },
+      execFileImpl: async (_command, _args, options = {}) => {
+        if (options.input) posted.push(JSON.parse(options.input));
+        return { stdout: JSON.stringify({ id: 1, commit_id: 'abcdef1234567890' }) };
+      },
+      prepareReviewWrite: async () => assert.equal(scans.length, quoteRecovery ? 2 : 3),
+      emitReviewedAttestationImpl: async (attestation) => attestations.push(attestation),
+      log: { log() {}, error() {}, warn() {} },
+    });
+    if (scenario === 'inconclusive prose rescan') {
+      await assert.rejects(post, error => error.hold?.recoveryReason === 'clean-scan-unconfirmed');
+      assert.deepEqual(posted, []);
+      assert.deepEqual(attestations, []);
+      assert.equal(scans.length, 3);
+      return;
     }
+    await post;
     assert.equal(posted.length, 1);
     assert.equal(posted[0].commit_id, 'abcdef1234567890');
-    assert.ok(!posted[0].body.includes(TOKEN));
-    assert.ok(posted[0].body.includes('the text at docs/note.md:2 on the added side of the reviewed diff'));
+    assert.equal(posted[0].body, scans.at(-1));
+    if (quoteRecovery) {
+      assert.ok(!posted[0].body.includes(TOKEN));
+      assert.ok(posted[0].body.includes('the text at docs/note.md:2 on the added side of the reviewed diff'));
+    } else {
+      assert.equal(scans[1], `\`${HOST}\`\n\`/api/v1\``);
+      assert.equal(posted[0].body, body.replace(`\`${HOST}\``, 'an absolute host path'));
+    }
     assert.equal(attestations[0].headSha, 'abcdef1234567890');
-  } finally {
-    rmSync(rootDir, { recursive: true, force: true });
-  }
-});
+  });
+}
 
 for (const scenario of ['clean', 'remaining hit', 'moved content head', 'title with unreadable diff']) {
   test(`caller-post custody runs citation and quote recovery for the reviewed head (${scenario})`, async t => {
@@ -372,13 +393,12 @@ for (const scenario of ['clean', 'remaining hit', 'moved content head', 'title w
 const HOST = '/synthetic/host';
 
 test('a reviewer-written absolute path on a Problem line is reworded, rescanned clean and published', async () => {
-  const body = review(`The helper canonicalizes \`${HOST}/tmpdir/work\` and later compares ${HOST}/other/dir.`);
+  const body = review(`The helper canonicalizes \`${HOST}/tmpdir/work\` and later compares /other/dir.`);
   const { published, held, logs, holds, scans } = await run(body, [HOST], null);
   assert.equal(held, undefined);
   assert.equal(holds.length, 0);
-  assert.equal(scans.length, 2);
-  assert.equal(published, body.replace(`\`${HOST}/tmpdir/work\``, 'an absolute host path')
-    .replace(`${HOST}/other/dir`, 'an absolute host path'));
+  assert.equal(scans.length, 3);
+  assert.equal(published, body.replace(`\`${HOST}/tmpdir/work\``, 'an absolute host path'));
   assert.ok(!published.includes(HOST));
   assert.equal(published.split('\n').length, body.split('\n').length);
   for (const kept of ['## Adversarial Review — Example (automated)', '- **Synthetic finding title**',
@@ -388,9 +408,29 @@ test('a reviewer-written absolute path on a Problem line is reworded, rescanned 
   assert.ok(published.endsWith('## Verdict\nComment only'));
   assert.deepEqual(JSON.parse(logs.find(value => value.includes('public_hygiene_reworded'))), {
     event: 'reviewer.public_hygiene_reworded', repo, prNumber: 7, headSha: 'abc123',
-    kind: 'reviewer-prose', line: 13, spans: 2,
+    kind: 'reviewer-prose', line: 13, spans: 1,
   });
   assert.ok(!logs.join('').includes(HOST));
+});
+
+test('prose recovery holds a composite code operand or a quoted path with an ambiguous boundary', async () => {
+  for (const operand of [`\`command ${HOST}/file --check\``, `"${HOST}/Project Name/output.log"`,
+    `“${HOST}/Project Name/output.log”`, `'${HOST}/Project Name/output.log'`]) {
+    const body = review(`Run ${operand} to reproduce the failure.`);
+    const { published, held, holds } = await run(body, [HOST], null);
+    assert.equal(published, undefined);
+    assert.equal(held?.hold.recoveryReason, 'safe-rendering-unproven');
+    assert.equal(holds[0].reviewBody, body);
+  }
+});
+
+test('prose recovery cannot erase a quoted path whose reviewed source is ambiguous', async () => {
+  const body = review(`The trigger is \`${HOST}\`.`);
+  const content = { diff: '', title: '', body: `Reads ${HOST} and ${HOST}.` };
+  const { published, held, holds } = await run(body, [HOST], content);
+  assert.equal(published, undefined);
+  assert.equal(held?.hold.recoveryReason, 'safe-rendering-unproven');
+  assert.equal(holds[0].reviewBody, body);
 });
 
 test('temporary, home and drive-letter forms get neutral descriptions and sentence punctuation survives', async () => {
@@ -448,29 +488,22 @@ test('a host path in a code fence, File/Lines bullet, title or verdict is held a
   }
 });
 
-test('a reworded line the scanner still flags for a non-path token is held with the original body', async () => {
-  const body = review(`It canonicalizes ${HOST}/a/b for ${SECOND}.`);
-  const { published, held, holds, scans } = await run(body, [HOST, SECOND], null);
+test('a remaining path hit holds the original body and preserves the second operand', async () => {
+  const body = review(`It canonicalizes ${HOST}/a/b where callers require /api/v1.`);
+  const { published, held, holds, scans } = await run(body, [HOST, '/api/v1'], null);
   assert.equal(published, undefined);
   assert.equal(held.code, 'PUBLIC_HYGIENE_HOLD');
   assert.equal(held.hold.recoveryReason, 'safe-rendering-unproven');
-  assert.equal(scans.length, 2);
-  assert.ok(!scans[1].includes(HOST));
+  assert.equal(scans.length, 3);
+  assert.equal(scans[2], body.replace(`${HOST}/a/b`, 'an absolute host path'));
   assert.equal(holds[0].reviewBody, body);
 });
 
-test('an inconclusive rescan of the host-path rewording holds as an unconfirmed scan', async () => {
-  let calls = 0;
-  const base = stubScanner([HOST]);
-  const execFileImpl = async (...args) => {
-    calls += 1;
-    return calls === 2 ? { stdout: 'not json' } : base(...args);
-  };
-  const logs = [];
-  await assert.rejects(assertPublicSafeReview({
-    repo, prNumber: 7, reviewBody: review(`It reads ${HOST}/a/b.`),
-    getConfigImpl: () => [repo], execFileImpl, deliverAlertImpl: async () => {},
-    log: { log: value => logs.push(value), error: value => logs.push(value) },
-  }), error => error.hold.recoveryReason === 'clean-scan-unconfirmed');
-  assert.ok(!logs.join('').includes('public_hygiene_reworded'));
+test('prose recovery holds when the isolated path does not match the reported rule', async () => {
+  const body = review(`It reads ${HOST}/a/b.`);
+  const { published, held, holds, scans } = await run(body, [HOST], null, 1, 2);
+  assert.equal(published, undefined);
+  assert.equal(held?.hold.recoveryReason, 'safe-rendering-unproven');
+  assert.equal(holds[0].reviewBody, body);
+  assert.deepEqual(scans, [body, `${HOST}/a/b`]);
 });

@@ -15,12 +15,13 @@ bullets, the verdict and attribution are never touched, and a line with
 ambiguous inline-code delimiters is left alone.
 
 Host-specific tokens are absolute paths with two or more segments, `~` and
-`$HOME` forms, `%VAR%` forms and drive-letter paths. An inline-code span that
-contains one is replaced whole. Each token becomes a neutral description: "the
-OS temporary-directory path", "a user home-directory path" or "an absolute host
-path". Sentence punctuation is kept, and the finding, its pointer and the
-verdict are unchanged. Relative paths, URLs and single-segment paths are not
-matched.
+`$HOME` forms, `%VAR%` forms and drive-letter paths. The publisher scans
+eligible tokens on isolated lines and requires the same scanner rule to
+identify the span. Only that span becomes a neutral description, such as
+"the OS temporary-directory path", "a user home-directory path" or "an absolute
+host path". Sentence punctuation and unflagged operands stay verbatim.
+Composite inline code, quoted paths with ambiguous boundaries and quotes
+with ambiguous PR source locations keep the hold.
 
 The publisher rescans the complete candidate once. A clean result is published
 exactly as in the quote path, and `reviewer.public_hygiene_reworded` logs the
@@ -32,5 +33,6 @@ are unchanged.
 
 `test/public-hygiene-reword.test.mjs` covers the reword and its log, the
 temporary, home and drive-letter forms, the Summary paragraph, a line combining
-a PR quote with a reviewer path, protected regions, a still-flagged non-path
-token, and an inconclusive rescan.
+a PR quote with a reviewer path, protected regions and remaining hits. The
+exact-head publication fixtures verify that the expected value survives and
+that an inconclusive full rescan prevents publication.

@@ -20,6 +20,7 @@ import { fetchHammerPr } from './hammer-pr-read.mjs';
 import { waitForReviewerHandoff } from './reviewer-admission-lifecycle.mjs';
 import { withGitHubBudgetScope } from './rate-limit-throttle.mjs';
 import { createHammerScratchSweepTicker } from './ama/hammer-scratch-sweep.mjs';
+import { dropExportedConfigTree } from './watcher-env-scrub.mjs';
 // Polls GitHub for new agent-built PRs and spawns reviewer agents.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -1642,6 +1643,7 @@ function resolveWatcherHandoffEnabled({ loadConfigImpl = loadConfigCached, env =
 }
 
 async function main() {
+  dropExportedConfigTree();
   const singleton = acquireDaemonSingleton({
     rootDir: ROOT,
     daemonName: 'watcher',

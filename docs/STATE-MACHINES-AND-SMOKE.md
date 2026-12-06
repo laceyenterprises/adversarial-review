@@ -114,12 +114,17 @@ bounded scan of the isolated quotes must locate a quote under the same rule.
 The probe can match a positive numeric rule or a named identifier of up to 64
 ASCII characters, starting with a letter and containing only letters, digits,
 hyphens or underscores. Named identifiers stay in memory for the comparison.
-The publisher preserves the other quotes. The reviewer supplies its PR content
-when the context matches the reviewed head. Caller-post delivery reads PR
-context on demand, checks the head, and fetches the diff between the recorded
-base and reviewed commit. Both paths require a clean scan of the complete
-candidate before the GitHub write. Capture and attestation use that same
-body, bound to the original reviewer and reviewed commit.
+The publisher preserves the other quotes. If a conclusive hit remains, a
+bounded probe of standalone host-path spans on the reported prose line can
+identify one span under the same rule. The publisher describes only that span
+and preserves the surrounding text and other operands verbatim. Mixed code
+operands, ambiguous quoted path boundaries and public evidence without a
+unique source location remain subject to the hold. The reviewer supplies its
+PR content when the context matches the reviewed head. Caller-post delivery
+reads PR context on demand, checks the head, and fetches the diff between the
+recorded base and reviewed commit. Both paths require a clean scan of the
+complete candidate before the GitHub write. Capture and attestation use that
+same body, bound to the original reviewer and reviewed commit.
 
 A final refusal records the held body in the private generated-review record,
 with the review head and session. Conclusive text hits include the scanner
@@ -154,11 +159,13 @@ scan, restore scanner health and verify the complete rendering on the same
 head. The existing direct redelivery path can reuse a matching retained
 review. Use that path only with a confirmed matching record and binding.
 
-Offline fixtures exercise citation cleanup followed by quote replacement on
-the same delivery. They check preserved operands, a clean full scan before
-publication, and final refusal without a write. The caller-post fixtures also
-verify byte-consistent capture and attestation on the reviewed head and
-refusal when the content read reports a moved head.
+Offline fixtures exercise citation cleanup, quote replacement and host-path
+prose recovery. The exact-head publication fixture checks that the posted
+body matches the clean full scan and retains the unflagged expected value
+verbatim. It also verifies that an inconclusive full rescan prevents any write
+or attestation. The caller-post fixtures verify byte-consistent capture and
+attestation on the reviewed head and refusal when the content read reports a
+moved head.
 
 After normal deployment, record the loaded watcher and reviewer revision and
 observe a held exact-head review through the ordinary lane. Collect the original

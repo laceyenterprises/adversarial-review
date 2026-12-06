@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getConfig } from './config-loader.mjs';
 import { deliverAlert } from './alert-delivery.mjs';
-import { findReviewPublicQuoteSpans, renderReviewWithoutPrivateReferences, renderReviewWithoutQuotedPublicText } from './review-comment-body.mjs';
+import {
+  findReviewHostPathSpans, findReviewPublicQuoteSpans, renderReviewWithoutHostPath, renderReviewWithoutPrivateReferences,
+  renderReviewWithoutQuotedPublicText,
+} from './review-comment-body.mjs';
 
 const SCANNER_RULE_IDENTIFIER = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
@@ -73,6 +76,12 @@ async function scanReview({ repo, reviewBody, execFileImpl, log }) {
   }
 }
 
+async function locateHitSpan(spans, refused, scan) {
+  if (!spans.length || !refused.ruleKey) return null;
+  const probe = await scan(spans.join('\n'));
+  return probe?.textHit && probe.ruleKey === refused.ruleKey ? probe.line - 1 : null;
+}
+
 export async function assertPublicSafeReview({
   repo, prNumber, reviewBody, headSha = null, publicContent = null, loadPublicContent = null,
   getConfigImpl = getConfig,
@@ -82,15 +91,21 @@ export async function assertPublicSafeReview({
   log = console,
 }) {
   let refused;
+  // The body and scan the host-token pass starts from: the quote-reword
+  // candidate when it still hits, otherwise the held body.
+  let proseBody;
+  let proseRefused;
+  let ambiguousQuote = false;
+  const scan = body => scanReview({ repo, reviewBody: body, execFileImpl, log });
   try {
     if (!isPublicHygieneRepo(repo, getConfigImpl)) return reviewBody;
-    refused = await scanReview({ repo, reviewBody, execFileImpl, log });
+    refused = await scan(reviewBody);
     if (!refused) return reviewBody;
     if (refused.textHit) {
       const candidate = renderReviewWithoutPrivateReferences(reviewBody, refused.line);
       if (candidate !== reviewBody) {
         reviewBody = candidate;
-        refused = await scanReview({ repo, reviewBody, execFileImpl, log });
+        refused = await scan(reviewBody);
         if (!refused) {
           log.log?.(JSON.stringify({ event: 'reviewer.public_hygiene_rerendered', repo, prNumber, headSha }));
           return reviewBody;
@@ -104,13 +119,14 @@ export async function assertPublicSafeReview({
       if (content && spans.length > 1) {
         // Probe each quote on its own line in one bounded scan. A changed rule
         // or inconclusive location cannot establish which quote to replace.
-        const probe = await scanReview({ repo, reviewBody: spans.map(value => value.quote).join('\n'), execFileImpl, log });
-        span = probe?.textHit && refused.ruleKey && probe.ruleKey === refused.ruleKey ? spans[probe.line - 1] : null;
+        const index = await locateHitSpan(spans.map(value => value.quote), refused, scan);
+        span = spans[index];
       }
       if (content && span) {
         const candidate = renderReviewWithoutQuotedPublicText(reviewBody, refused.line, span, content);
-        if (candidate !== reviewBody) {
-          const rescan = await scanReview({ repo, reviewBody: candidate, execFileImpl, log });
+        ambiguousQuote = candidate === null;
+        if (candidate && candidate !== reviewBody) {
+          const rescan = await scan(candidate);
           if (!rescan) {
             log.log?.(JSON.stringify({
               event: 'reviewer.public_hygiene_reworded', repo, prNumber, headSha,
@@ -118,10 +134,36 @@ export async function assertPublicSafeReview({
             }));
             return candidate;
           }
-          if (!rescan.textHit) {
+          if (rescan.textHit) {
+            proseBody = candidate;
+            proseRefused = rescan;
+          } else {
             reviewBody = candidate;
             refused = rescan;
           }
+        }
+      }
+    }
+    if (refused.textHit && !ambiguousQuote) {
+      const body = proseBody ?? reviewBody;
+      const hit = proseRefused ?? refused;
+      const spans = findReviewHostPathSpans(body, hit.line);
+      const index = await locateHitSpan(spans.map(value => value.text), hit, scan);
+      const span = spans[index];
+      if (span) {
+        const reworded = renderReviewWithoutHostPath(body, hit.line, span);
+        const rescan = await scan(reworded);
+        if (!rescan) {
+          log.log?.(JSON.stringify({
+            event: 'reviewer.public_hygiene_reworded', repo, prNumber, headSha,
+            kind: 'reviewer-prose', line: hit.line, spans: 1,
+          }));
+          return reworded;
+        }
+        // Like the quote pass, an inconclusive rescan is reported as such.
+        if (!rescan.textHit) {
+          reviewBody = reworded;
+          refused = rescan;
         }
       }
     }

@@ -42,6 +42,21 @@ test('compare returns file metadata without reconstructing patches when includeP
   assert.deepEqual(result.files, [{ filename: 'source.mjs', status: 'added', sha: head }]);
 });
 
+test('both compare entry points reconstruct patches when includePatch is true', async () => {
+  const get = createHistoryReader({ execGhWithRetryImpl: async ({ args }) => ({
+    stdout: JSON.stringify(value(args[1])),
+  }) });
+  const path = `repos/fixture/repo/compare/${base}...${head}`;
+  const compareFiles = await get.compareFiles(path, true);
+  const result = await get(path, { includePatch: true });
+  assert.equal(result.filesComplete, true);
+  assert.deepEqual(result.files, compareFiles.files);
+  assert.deepEqual(result.files, [{
+    filename: 'source.mjs', status: 'added', sha: head,
+    patch: '@@ -0,0 +1 @@\n+x\n', additions: 1, deletions: 0,
+  }]);
+});
+
 test('synchronous deadline exhaustion retains its code through the history error wrapper', async () => {
   let samples = 0, reads = 0;
   const get = createHistoryReader({ contextTimeoutMs: 25,

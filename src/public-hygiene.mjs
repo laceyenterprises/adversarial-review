@@ -7,7 +7,7 @@ import { getConfig } from './config-loader.mjs';
 import { deliverAlert } from './alert-delivery.mjs';
 import { findReviewPublicQuoteSpans, renderReviewWithoutPrivateReferences, renderReviewWithoutQuotedPublicText } from './review-comment-body.mjs';
 
-const SCANNER_NAMED_RULES = new Set(['token', 'private-key', 'credential-url', 'host-path', 'launch-id', 'tracker-link']);
+const SCANNER_RULE_IDENTIFIER = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
 export const PUBLIC_SAFE_REVIEW_ADDENDUM = `
 
@@ -56,7 +56,9 @@ async function scanReview({ repo, reviewBody, execFileImpl, log }) {
     const record = JSON.parse(output.stdout);
     if (exitCode === 0 && record.status === 'clean') return null;
     const location = scanLocation(record);
-    const ruleKey = location.rule || (SCANNER_NAMED_RULES.has(record.rule) ? record.rule : null);
+    // Named rules are used only to match the probe. Hold records use scanLocation.
+    const ruleKey = location.rule || (typeof record.rule === 'string' && SCANNER_RULE_IDENTIFIER.test(record.rule)
+      ? record.rule : null);
     return { ...location, ruleKey, textHit: exitCode === 1 && record.status === 'hit' && record.kind === 'text' };
   } catch {
     return scanLocation(null);

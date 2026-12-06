@@ -109,6 +109,7 @@ for (const mode of ['suppressed', 'no delivered review', 'operator intent arrive
     let deliveredReads = 0;
     let ownerReads = 0;
     const lanes = [];
+    const closerCommitCache = new Map();
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const bindings = {
       tenureReviewRequired: false, forcedReviewIntent: null,
@@ -118,7 +119,9 @@ for (const mode of ['suppressed', 'no delivered review', 'operator intent arrive
         return mode === 'no delivered review' ? null : previousHead;
       },
       isAutomaticClosureReviewRequested,
-      getHeadCloserCommitSuppressionWithBoundedRetry: async () => {
+      closerCommitCache,
+      getHeadCloserCommitSuppressionWithBoundedRetry: async ({ commitCache }) => {
+        assert.equal(commitCache, closerCommitCache);
         ownerReads += 1;
         return { suppressed: true, reason: 'active-closer-published-head' };
       },

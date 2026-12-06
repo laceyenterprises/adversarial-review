@@ -12,6 +12,40 @@ import { hamCommitIdentityMatches, isHamWorkerTicket, parseCommitTrailers } from
 
 const execFileAsync = promisify(execFile);
 const checkoutInventories = new WeakMap();
+// The inventory is a registry of checkout paths, not review state. A poll walks
+// every PR over tens of seconds, so a 5 s window re-ran `hq repo list` (a shell
+// wrapper that fans out to Python and git) for most PRs of one pass.
+const CHECKOUT_INVENTORY_TTL_MS = 60_000;
+
+// Commit objects are immutable per full SHA, so the identity read (local git or
+// the gh commit API) is reusable across polls. The cache is opt-in: a caller
+// that owns a process-lifetime store passes `commitCache`, and callers that do
+// not (tests, one-shot CLIs) keep reading every time. Only a full 40-hex SHA is
+// cached, since a ref name can move.
+const IMMUTABLE_COMMIT_CACHE_MAX = 512;
+// Linked logins and signature verification come from GitHub and can change
+// without the SHA changing, so entries still expire.
+const IMMUTABLE_COMMIT_CACHE_TTL_MS = 60 * 60_000;
+const FULL_HEX_SHA_RE = /^[0-9a-f]{40}$/i;
+
+export function createImmutableCommitCache() {
+  return new Map();
+}
+
+async function readImmutableCommitOnce(cache, kind, key, sha, produce) {
+  if (!cache || !FULL_HEX_SHA_RE.test(sha)) return produce();
+  const cacheKey = `${kind}\0${key}\0${sha.toLowerCase()}`;
+  const hit = cache.get(cacheKey);
+  if (hit && Date.now() - hit.at < IMMUTABLE_COMMIT_CACHE_TTL_MS) return structuredClone(hit.value);
+  const value = await produce();
+  // Only a successfully read commit is remembered; null/throw re-reads next poll.
+  if (value) {
+    cache.delete(cacheKey);
+    if (cache.size >= IMMUTABLE_COMMIT_CACHE_MAX) cache.delete(cache.keys().next().value);
+    cache.set(cacheKey, { at: Date.now(), value: structuredClone(value) });
+  }
+  return value;
+}
 
 async function readCheckoutInventory(hqRoot, execFileImpl) {
   let cache = checkoutInventories.get(execFileImpl);
@@ -20,7 +54,7 @@ async function readCheckoutInventory(hqRoot, execFileImpl) {
   const key = JSON.stringify([bin, hqRoot]);
   const now = Date.now();
   const prior = cache.get(key);
-  if (prior && now - prior.at < 5000) return prior.promise;
+  if (prior && now - prior.at < CHECKOUT_INVENTORY_TTL_MS) return prior.promise;
   const promise = execFileImpl(bin,
     ['repo', 'list', '--json', ...(hqRoot ? ['--root', hqRoot] : [])],
     {timeout: loadAwareTimeoutMs(5000), maxBuffer: 1024 * 1024})
@@ -159,6 +193,7 @@ export async function fetchVerifiedCommitFromLocalGit({
   sleepImpl = sleepMs,
   getuidImpl = process.getuid,
   statImpl = stat,
+  commitCache = null,
 } = {}) {
   const sha = String(headSha || '').trim();
   if (!repoPath || !sha) return null;
@@ -275,34 +310,36 @@ export async function fetchVerifiedCommitFromLocalGit({
       return await fetchPullRef(`failed: ${shaFetchErr?.message || shaFetchErr}`);
     }
   };
-  try {
-    return await readCommit();
-  } catch (err) {
-    if (isMissingLocalGitObjectError(err)) {
-      const fetched = await fetchMissingCommit();
-      if (fetched) {
-        try {
-          return await readCommit();
-        } catch (retryErr) {
-          logger?.debug?.(
-            `[watcher] local closer-commit still unreadable after fetch for ${repoPath}#${prNumber} ` +
-              `head=${sha.slice(0, 12)}; deferring to gh: ${retryErr?.message || retryErr}`
-          );
-          return null;
+  return readImmutableCommitOnce(commitCache, 'local', checkoutDir, sha, async () => {
+    try {
+      return await readCommit();
+    } catch (err) {
+      if (isMissingLocalGitObjectError(err)) {
+        const fetched = await fetchMissingCommit();
+        if (fetched) {
+          try {
+            return await readCommit();
+          } catch (retryErr) {
+            logger?.debug?.(
+              `[watcher] local closer-commit still unreadable after fetch for ${repoPath}#${prNumber} ` +
+                `head=${sha.slice(0, 12)}; deferring to gh: ${retryErr?.message || retryErr}`
+            );
+            return null;
+          }
         }
+        logger?.debug?.(
+          `[watcher] local closer-commit fetch unavailable for ${repoPath}#${prNumber} ` +
+            `head=${sha.slice(0, 12)}; deferring to gh: ${err?.message || err}`
+        );
+        return null;
       }
       logger?.debug?.(
-        `[watcher] local closer-commit fetch unavailable for ${repoPath}#${prNumber} ` +
+        `[watcher] local closer-commit unavailable for ${repoPath}#${prNumber} ` +
           `head=${sha.slice(0, 12)}; deferring to gh: ${err?.message || err}`
       );
       return null;
     }
-    logger?.debug?.(
-      `[watcher] local closer-commit unavailable for ${repoPath}#${prNumber} ` +
-        `head=${sha.slice(0, 12)}; deferring to gh: ${err?.message || err}`
-    );
-    return null;
-  }
+  });
 }
 
 function normalizeIdentityPart(value) {
@@ -512,6 +549,7 @@ export async function fetchHeadCloserVerifiedCommit({
     sleepImpl,
     getuidImpl,
     statImpl,
+    commitCache,
   });
   if (localCommit) {
     const localIdentity = isTerminalCloserCommitIdentity(localCommit);
@@ -561,6 +599,7 @@ export async function getHeadCloserCommitSuppression({
   readPrTenureImpl = readPrTenure,
   time = (_step, run) => run(),
   onTenureReadError = error => logger?.warn?.(`[watcher] tenure suppression lookup unavailable for ${repoPath}#${prNumber}: ${error?.message || error}`),
+  commitCache = null,
 } = {}) {
   const sha = String(headSha || '').trim();
   if (!repoPath || !sha) return { suppressed: false, reason: null };
@@ -599,6 +638,7 @@ export async function getHeadCloserCommitSuppression({
     sleepImpl,
     getuidImpl,
     statImpl,
+    commitCache,
   });
   if (localCommit) {
     const localIdentity = isTerminalCloserCommitIdentity(localCommit);
@@ -606,20 +646,22 @@ export async function getHeadCloserCommitSuppression({
   }
   const retryDelays = Array.isArray(retryBackoffMs) ? retryBackoffMs : [];
   try {
-    const { stdout } = await withCloserGitHubBudget(() => execGhWithRetryImpl({
-      execFileImpl,
-      args: [
-        'api',
-        `repos/${repoPath}/commits/${sha}`,
-        '--jq',
-        '{sha:.sha,message:.commit.message,authorLogin:.author.login,committerLogin:.committer.login,'
-          + 'authorEmail:.commit.author.email,committerEmail:.commit.committer.email,commit:{verification:.commit.verification}}',
-      ],
-      retries: retryDelays.length,
-      backoffMs: Number(retryDelays[0]) || 500,
-      sleep: sleepImpl,
-    }));
-    const raw = JSON.parse(String(stdout || '{}'));
+    const raw = await readImmutableCommitOnce(commitCache, 'remote', repoPath, sha, async () => {
+      const { stdout } = await withCloserGitHubBudget(() => execGhWithRetryImpl({
+        execFileImpl,
+        args: [
+          'api',
+          `repos/${repoPath}/commits/${sha}`,
+          '--jq',
+          '{sha:.sha,message:.commit.message,authorLogin:.author.login,committerLogin:.committer.login,'
+            + 'authorEmail:.commit.author.email,committerEmail:.commit.committer.email,commit:{verification:.commit.verification}}',
+        ],
+        retries: retryDelays.length,
+        backoffMs: Number(retryDelays[0]) || 500,
+        sleep: sleepImpl,
+      }));
+      return JSON.parse(String(stdout || '{}'));
+    });
     const commit = {
       sha: raw.sha || sha,
       message: raw.message || '',
@@ -667,6 +709,7 @@ export async function getHeadCloserCommitSuppressionWithBoundedRetry({
   logger = console,
   retryBackoffMs = HEAD_CLOSER_SUPPRESSION_RETRY_BACKOFF_MS,
   sleepImpl = sleepMs,
+  commitCache = null,
 } = {}) {
   const retryDelays = Array.isArray(retryBackoffMs) ? retryBackoffMs : [];
   for (let attempt = 0; ; attempt += 1) {
@@ -676,6 +719,7 @@ export async function getHeadCloserCommitSuppressionWithBoundedRetry({
         prNumber,
         headSha,
         logger,
+        ...(commitCache ? { commitCache } : {}),
       });
     } catch (err) {
       if (!isTransientGhError(err) || attempt >= retryDelays.length) throw err;

@@ -72,6 +72,13 @@ export function observeTtmReviewLane(db, { repo, prNumber, headSha, suppressed, 
   if (!headSha) return;
   try {
     ensureTtmOwnerSchema(db);
+    // An unchanged observation only moves `observed_at`, which no decision reads
+    // and which the tracker's per-tick sync (`syncTtmOwnership`) refreshes for
+    // every open row. Skipping it avoids one fsync'd commit per PR per poll.
+    const prior = db.prepare('SELECT head_sha, review_suppressed, review_reason FROM ttm_owner_state WHERE repo = ? AND pr_number = ?')
+      .get(repo, prNumber);
+    if (prior && prior.head_sha === headSha && (suppressed === undefined
+      || (prior.review_suppressed === Number(Boolean(suppressed)) && prior.review_reason === reason))) return;
     db.prepare(`INSERT INTO ttm_owner_state
       (repo, pr_number, head_sha, review_suppressed, review_reason, observed_at)
       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(repo, pr_number) DO UPDATE SET

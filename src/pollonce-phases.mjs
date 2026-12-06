@@ -147,6 +147,7 @@ import {
 import { fetchPullRequestHeadAndState } from './github-api.mjs';
 import {
   createHeadCloserCommitSuppressionResolver,
+  createImmutableCommitCache,
   getHeadCloserCommitSuppressionWithBoundedRetry,
 } from './head-closer-commit-suppression.mjs';
 import { checkHcpHealthz } from './hcp-health.mjs';
@@ -323,6 +324,8 @@ const reviewerModelFallbackAlertState = {
 // Process-local diagnostics only; retry the read on every enabled poll.
 // Evicted PR/head keys may warn again; retain at most 4096 recently used keys.
 const tenureRoutingWarnings = createLogChangeGate({ maxEntries: 4096 });
+// PERFARWATCH-01: closer-commit identity is immutable per SHA; read it once, not once per poll.
+const closerCommitCache = createImmutableCommitCache();
 
 function resolvePositiveIntegerEnv(env, name, fallback) {
   const parsed = Number(env?.[name]);
@@ -1108,6 +1111,7 @@ async function runReviewSubjectPhases(entry, ctx) {
       const resolveHeadCloserCommitSuppression = () => (headCloserCommitSuppressionResolver
         ||= createHeadCloserCommitSuppressionResolver({
           repoPath, prNumber, headSha: subject.headSha, execFileImpl: execFileAsync, logger: console,
+          commitCache: closerCommitCache,
           readPrTenureImpl: async () => {
             if (prTenureReadError) throw prTenureReadError;
             return prTenure;
@@ -3663,7 +3667,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           ? computeVocabularyFatigueFindingForPR({ repoPath, prNumber }) : null,
         closer: () => preflightInputs().passKind === 'rereview'
           ? getHeadCloserCommitSuppressionWithBoundedRetry({ repoPath, prNumber,
-            headSha: subject?.headSha || null, logger: console }) : null,
+            headSha: subject?.headSha || null, logger: console, commitCache: closerCommitCache }) : null,
       });
       const readPreflight = name => preflight[preflightConsumed ? 'take' : 'read'](
         `${route.reviewerModel}:${route.botTokenEnv}:${name}`, async () => {
@@ -3901,7 +3905,7 @@ async function runReviewSubjectPhases(entry, ctx) {
             if (!tenureReviewRequired && !forcedReviewIntent && Boolean(deliveredHead)
               && isAutomaticClosureReviewRequested(current, subject.headSha, () => deliveredHead)) {
               const owner = await getHeadCloserCommitSuppressionWithBoundedRetry({
-                repoPath, prNumber, headSha: subject.headSha, logger: console,
+                repoPath, prNumber, headSha: subject.headSha, logger: console, commitCache: closerCommitCache,
               });
               if (owner?.suppressed && ['closer-publication-in-progress', 'closer-publication-unconfirmed',
                 'active-closer-published-head', 'hammer-validated-head'].includes(owner.reason)

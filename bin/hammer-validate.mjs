@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { runBounded } from '../src/ama/bounded-command.mjs';
 import { leaseValidationIdleMs, pytestValidationEnvironment } from '../src/ama/lease-validation.mjs';
 import { loadAwareTimeoutSeconds } from '../src/load-aware-timeout.mjs';
@@ -143,9 +144,13 @@ function validationState() {
   const decision = unknownDefersToCi({ reason: recorded.reason, requiredContexts: requiredContexts(),
     checks: evidence.checks, cleanCheckout: true, forPublication: true });
   if (!decision.publishable) return 'blocked';
-  deferral = { ...recorded, ...decision, cleanup, coverageComplete: completeCoverage(evidence) };
-  if (!writeDeferral(true)) return 'blocked';
-  return deferral.ciAuthoritative ? 'ci' : 'publishable';
+  const finalized = { ...decision, cleanup, coverageComplete: completeCoverage(evidence) };
+  const unchanged = Object.entries(finalized).every(([key, value]) => isDeepStrictEqual(recorded[key], value));
+  if (!unchanged) {
+    deferral = { ...recorded, ...finalized };
+    if (!writeDeferral(true)) return 'blocked';
+  }
+  return decision.ciAuthoritative ? 'ci' : 'publishable';
 }
 
 function validationDeferred() {

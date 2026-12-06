@@ -228,10 +228,26 @@ test('hammer-validate: without declared contexts a timeout permits publication, 
   assert.equal(JSON.parse(readFileSync(phasePath, 'utf8')).reason, 'canonical-validation-deferred');
   assert.equal(deferralOf(repo).publishable, true);
   assert.equal(deferralOf(repo).ciAuthoritative, false);
+  const receiptPath = join(repo.root, `validation-deferred-${repo.head}.json`);
+  const receiptWithNewline = `${readFileSync(receiptPath, 'utf8')}\n`;
+  writeFileSync(receiptPath, receiptWithNewline);
   const check = runValidator(repo, { exit: 0 }, ['--check-deferred']);
   assert.equal(check.status, 0, check.stderr);
   assert.match(check.stderr, /canonical-validation-deferred/);
   assert.doesNotMatch(check.stderr, /github-required-gate-authoritative/);
+  assert.equal(readFileSync(receiptPath, 'utf8'), receiptWithNewline);
+  const again = runValidator(repo, { exit: 1 });
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(again.batteries, 1, 'the recorded UNKNOWN is reused');
+  assert.equal(readFileSync(receiptPath, 'utf8'), receiptWithNewline);
+
+  const receipt = deferralOf(repo);
+  writeFileSync(receipt.localValidationReceipt, JSON.stringify({
+    head: repo.head, selectedCheckCount: 1, checks: [{ name: 'unit', result: 'pass' }],
+  }));
+  const updated = runValidator(repo, { exit: 0 }, ['--check-deferred']);
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.equal(deferralOf(repo).coverageComplete, true);
 });
 
 test('hammer-validate: an all-local-pass selection can continue after a standalone budget stop', t => {

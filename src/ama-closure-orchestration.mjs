@@ -2771,7 +2771,8 @@ async function dispatchAmaClosureFor({
         deadlineError: boundMs => new AmaCoexistenceOperationTimeoutError('daemon-clean-merge-attempt', boundMs),
         run: async (mergeSignal) => {
           let liveGate;
-          const result = { ...await runDaemon(mergeSignal, gate => { liveGate = gate; }, null) };
+          const result = { ...await time('daemon-clean-merge-attempt',
+            () => runDaemon(mergeSignal, gate => { liveGate = gate; }, null)) };
           // Apply live gate evidence to the consuming pass's decision generation.
           delete result.nextActionShared;
           return { ...result, liveGate: result.liveGate || liveGate };

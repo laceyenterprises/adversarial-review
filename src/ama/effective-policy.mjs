@@ -40,7 +40,14 @@ export function readMergeAuthorityDomain({ rootDir, repo, prNumber } = {}) {
     db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 1000 });
     const row = db.prepare('SELECT domain_id FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
       .get(repo, prNumber);
-    return row ? row.domain_id ?? 'code-pr' : null;
+    if (row) return row.domain_id ?? 'code-pr';
+
+    // GitHub repository names are case-insensitive, but older ledger keys can
+    // differ in case. Use their domain only when the matching rows agree.
+    const matches = db.prepare(`SELECT DISTINCT COALESCE(domain_id, 'code-pr') AS domain_id
+      FROM reviewed_prs WHERE repo = ? COLLATE NOCASE AND pr_number = ? LIMIT 2`)
+      .all(repo, prNumber);
+    return matches.length === 1 ? matches[0].domain_id : null;
   } catch {
     return null;
   } finally {

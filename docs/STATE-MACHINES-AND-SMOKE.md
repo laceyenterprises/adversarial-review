@@ -63,6 +63,8 @@ publication barriers, review claims and terminal recovery.
 The daemon merge fixtures verify that process-wide CI-cost blocking mode reads
 live evidence before and under the lease, including when the supplied environment
 sets advisory mode, an empty value, or an explicitly undefined value.
+An advisory daemon process skips both reads even if the command environment
+sets blocking mode.
 
 Offline advisory CI recovery fixtures exercise a native fixture repair directly
 on the reviewed head with failed CI and after its ordered replay onto the live
@@ -84,8 +86,9 @@ can supply the disabled flag to the shared decision even if the snapshot
 contains an unknown or errored policy observation.
 Ordinary budget stops keep the same status and stop code and earn no
 single-review credit. The offline round-cap and closeout fixtures cover these
-paths, including conflicting or unreadable snapshot policy, using the existing
-graph and smoke commands.
+paths, including different casing in the job and its recorded repository name
+and conflicting or unreadable snapshot policy, using the existing graph and
+smoke commands.
 
 Watcher startup leaves neutral no-progress ledgers in place. Subsequent
 scheduling writes carry the loaded generation so rollback clears any newly
@@ -702,7 +705,9 @@ a fixed reason code and current-main justification; already-fixed drops verify
 the merged fix PR and out-of-scope drops cite a ticket. Empty outcomes fail.
 
 Decision-only preparation pushes tested fixes; one PR-shaped follow-up publishes
-on that same branch. Nullable repository metadata and absent push milestones are
+on that same branch. The offline batch fixtures verify that the publisher prompt
+skips local tests and re-pushes, reuses an existing branch PR, and opens a PR
+only when none exists. Nullable repository metadata and absent push milestones are
 handled using keyed launch evidence and the actual remote branch/head. Native
 absolute workspace repository projections are display metadata; repository
 authority comes from the exact public keyed launch identity and independent

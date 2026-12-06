@@ -17,7 +17,7 @@ import {
   markFollowUpJobSpawned,
   summarizePRRemediationLedger,
 } from '../src/follow-up-jobs.mjs';
-import { isMergeDisabledForJobRepository } from '../src/ama/effective-policy.mjs';
+import { isMergeDisabledForJobRepository, readMergeAuthorityDomain } from '../src/ama/effective-policy.mjs';
 import { findFinalRemediationPushJob } from '../src/comment-only-final-round.mjs';
 import { deriveNextActionSnapshot } from '../src/pr-next-action.mjs';
 import { closeoutRereview, remediationCloseout } from '../src/remediation-closeout.mjs';
@@ -215,7 +215,7 @@ test('single-review closeout honors explicit snapshot policy without loading rep
 });
 
 test('repository name case does not change the result', t => {
-  const { rootDir, job } = setup(t, DISABLED_REPO.toUpperCase());
+  const { rootDir, job } = setup(t, DISABLED_REPO, { repo: 'Example-Org/NO-MERGE-repo' });
   assert.equal(job.remediationPlan.currentRound, 0);
   assert.equal(claim(rootDir).job.remediationPlan.currentRound, 1);
 
@@ -226,6 +226,21 @@ test('repository name case does not change the result', t => {
     rootDir: mergeRootDir, repo: mergeRepo, prNumber: mergeJob.prNumber, domainId: 'code-pr', loadPolicyImpl,
   }), false);
   assert.equal(loadPolicyImpl.mock.callCount(), 1);
+});
+
+test('recorded domain lookup preserves exact matches and rejects conflicting case variants', t => {
+  const { rootDir, job } = setup(t, DISABLED_REPO);
+  const mixedRepo = 'Example-Org/NO-MERGE-repo';
+  const db = openReviewStateDb(rootDir);
+  try {
+    db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,revision_ref,domain_id)
+      VALUES (?,?,?,'codex','open',?,'custom-pr')`).run(mixedRepo, job.prNumber, AT, HEAD);
+  } finally {
+    db.close();
+  }
+  assert.equal(readMergeAuthorityDomain({ rootDir, repo: DISABLED_REPO, prNumber: job.prNumber }), 'code-pr');
+  assert.equal(readMergeAuthorityDomain({ rootDir, repo: mixedRepo, prNumber: job.prNumber }), 'custom-pr');
+  assert.equal(readMergeAuthorityDomain({ rootDir, repo: DISABLED_REPO.toUpperCase(), prNumber: job.prNumber }), null);
 });
 
 test('an unreadable policy leaves single review unchanged', t => {

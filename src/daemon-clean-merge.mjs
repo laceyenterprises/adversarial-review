@@ -670,13 +670,9 @@ async function runDaemonCleanMergeAttemptInner({
   // refreshed live head above, after the same head-moved guard has ruled out a
   // snapshot mismatch, so it must pass that proven closer head to the merge
   // executor rather than a HAM audit head that may be absent or stale.
-  // Advisory mode (CIGUARDADV-01) cannot change the merge decision: the shared
-  // predicate turns any cost evidence, including none, into an advisory that is
-  // never recorded. The read costs several sequential GitHub calls plus a
-  // blocking engine spawn, so it stays off the merge path. The predicate reads
-  // the mode from process.env, so skip only when neither source selects blocking.
-  const ciCostBlocking = ciCostMode(process.env) === 'blocking'
-    || (env != null && ciCostMode(env) === 'blocking');
+  // Use the same process-wide mode as the shared merge predicate. Advisory
+  // evidence cannot change the decision, so skip the GitHub and engine reads.
+  const ciCostBlocking = ciCostMode() === 'blocking';
   const readCiCost = async (headSha) => {
     if (!ciCostBlocking) return undefined;
     // The immutable read owns its lifetime; the merge keeps the tick deadline.

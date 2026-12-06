@@ -517,15 +517,16 @@ async function fetchFindingBatchPublication(repo, branch, options) {
 export function findingBatchPublishPrompt(batch, outputPath, branch) {
   return `Publish the prepared findings batch ${batch.batch_id} in ${batch.repo} from branch ${JSON.stringify(branch)}.
 Do not prepare a fresh branch or reapply findings. Read the provisional outcomes at ${JSON.stringify(outputPath)}.
-Use normal review through hq pr open --spec-ref none for exactly one PR carrying this exact body marker:
-Finding-Batch: ${batch.batch_id}
+The prepare launch already validated and pushed this exact head. Do not re-run local test suites or re-push.
 First look for an existing PR on this branch, including closed and merged PRs. Reuse it; never open a second PR.
+If no PR exists, use hq pr open --spec-ref none for the bound head through normal review.
+The PR must carry this exact body marker:
+Finding-Batch: ${batch.batch_id}
 Do not reopen a closed PR or merge anything. Preserve every finding/advisory outcome and reason.
 Update only prNumber and headSha to the published PR number and head in ${batch.repo}. Write the complete JSON to a
 temporary file in the same directory, chmod it to 0664, and rename it over the outcomes file before ending.
 Do not commit the artifact. If publication fails, leave the batch unresolved.
-The prepare launch already validated and pushed this exact head. Do not re-run local test suites; run hq pr open for the
-bound head. GitHub CI runs on the PR.
+GitHub CI runs on the PR.
 `;
 }
 

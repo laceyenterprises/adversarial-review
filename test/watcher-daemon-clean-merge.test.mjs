@@ -2638,6 +2638,16 @@ test('DAEMONCICOST-01: any non-blocking mode value is advisory and skips the rea
   assert.deepEqual(reads, []);
 });
 
+test('DAEMONCICOST-01: command blocking mode cannot trigger reads in an advisory process', async () => {
+  const { result, reads } = await costModeAttempt({
+    mode: 'advisory',
+    envOverlay: { AMA_CI_COST_MODE: 'blocking' },
+    evidence: { ok: false, flagged: true },
+  });
+  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
+  assert.deepEqual(reads, []);
+});
+
 for (const [name, evidence, reason] of [
   ['an unauthorized workflow change', { ok: false, flagged: true, failedCheck: false }, 'ci-cost-unauthorized'],
   ['a failed cost check run', { ok: true, failedCheck: true }, 'ci-cost-check-failed'],

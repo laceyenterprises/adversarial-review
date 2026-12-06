@@ -364,6 +364,11 @@ controller drain and exact-head CI evidence reuse. The bootstrap test in
 [closure runbook](RUNBOOK-ama-closure.md) describes optional runtime pre-installation.
 Lifecycle states, merge gates and deployed smoke commands are unchanged.
 
+During conflict replay, a failed terminal audit for an exhausted replay
+budget, unresolved conflict markers, or deferred validation records
+`procedure-step-failed` with the helper's exit status in `close-result.json`.
+The offline controller fixture checks all three paths.
+
 An authenticated Hammer publication can reach the watcher before the handoff
 receipt. The watcher checks for a nonempty single-parent commit on the reviewed
 head and confirms the prior lease is inactive before requesting a post-fix

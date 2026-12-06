@@ -16,6 +16,7 @@ import {
 const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname);
 const SUMMARY_MARKER = '@@WATCHER_FAST_MERGE_SUMMARY@@';
 const REPO = 'laceyenterprises/agent-os';
+const FIXTURE_OPERATOR = 'fixture-operator';
 
 function fileUrl(...parts) {
   return pathToFileURL(path.join(REPO_ROOT, ...parts)).href;
@@ -173,7 +174,9 @@ export async function load(url, context, nextLoad) {
     // are exercised by watcher-claim-loop and worker-observation-client.
     'fixture:session-ledger-read-adapter': ${JSON.stringify(`export * from '${fileUrl('src', 'session-ledger-read-adapter.mjs')}?actual'; export async function readPrBuilderProvenanceAsync() { return { ok: false, reason: 'missing-builder-provenance', deferClaim: false }; }`)},
     'fixture:gh-cli': "export const GH_LOOKUP_MAX_BUFFER = 26214400; export const GH_LOOKUP_TIMEOUT_MS = 30000; export function buildAllowlistedGhEnv(env = process.env) { return { ...env }; } export async function execGhWithRetry({ execFileImpl, args } = {}) { return execFileImpl('gh', args); } export function isTransientGhError() { return false; } export function parseDate(value) { return value ? new Date(value) : null; } export function parseJsonLines(stdout) { return String(stdout || '').split('\\\\n').filter(Boolean).map((line) => JSON.parse(line)); }",
-    'fixture:head-closer-commit-suppression': "import { existsSync } from 'node:fs'; import path from 'node:path'; export function createHeadCloserCommitSuppressionResolver() { return async () => ({ suppressed: false, reason: 'fixture' }); } export async function getHeadCloserCommitSuppression() { return { suppressed: false, reason: 'fixture' }; } export async function getHeadCloserCommitSuppressionWithBoundedRetry() { return { suppressed: false, reason: 'fixture' }; } export async function fetchHeadCloserVerifiedCommit() { return null; } export async function proveCloserOnlyHeadDelta() { return false; } export async function fetchVerifiedCommitFromLocalGit({ repoPath, headSha, hqRoot } = {}) { const checkout = await resolveLocalRepoCheckout(repoPath, hqRoot); return checkout ? { sha: headSha, message: 'Fixture commit' } : null; } export function buildNonReviewableHeadDeltaEvidence() { return { status: 'not-applicable', reason: 'fixture' }; } export function isTerminalCloserCommitIdentity() { return false; } export function isTransientLocalGitError() { return false; } export async function resolveLocalRepoCheckout(repoPath, hqRoot) { const repoName = String(repoPath || '').split('/').pop(); const root = String(hqRoot || '').trim(); if (!repoName || !root) return null; const checkout = path.join(root, 'repos', repoName); return existsSync(path.join(checkout, '.git')) ? checkout : null; }",
+    'fixture:head-closer-commit-suppression':
+      "export function createImmutableCommitCache() { return new Map(); } "
+      + "import { existsSync } from 'node:fs'; import path from 'node:path'; export function createHeadCloserCommitSuppressionResolver() { return async () => ({ suppressed: false, reason: 'fixture' }); } export async function getHeadCloserCommitSuppression() { return { suppressed: false, reason: 'fixture' }; } export async function getHeadCloserCommitSuppressionWithBoundedRetry() { return { suppressed: false, reason: 'fixture' }; } export async function fetchHeadCloserVerifiedCommit() { return null; } export async function proveCloserOnlyHeadDelta() { return false; } export async function fetchVerifiedCommitFromLocalGit({ repoPath, headSha, hqRoot } = {}) { const checkout = await resolveLocalRepoCheckout(repoPath, hqRoot); return checkout ? { sha: headSha, message: 'Fixture commit' } : null; } export function buildNonReviewableHeadDeltaEvidence() { return { status: 'not-applicable', reason: 'fixture' }; } export function isTerminalCloserCommitIdentity() { return false; } export function isTransientLocalGitError() { return false; } export async function resolveLocalRepoCheckout(repoPath, hqRoot) { const repoName = String(repoPath || '').split('/').pop(); const root = String(hqRoot || '').trim(); if (!repoName || !root) return null; const checkout = path.join(root, 'repos', repoName); return existsSync(path.join(checkout, '.git')) ? checkout : null; }",
     'fixture:ama-ham-provenance': "export const HAM_AUDIT_COMMENT_AUTHOR_LOGINS = new Set(); export function hamAuditCommentAuthorMatches() { return false; } export function hamCommitIdentityMatches() { return false; } export function parseCommitTrailers() { return {}; } export function parseCommitTrailerValues() { return {}; } export function parseRemediatedFindingsTrailer() { return null; } export function isHamWorkerTicket() { return false; }",
     'fixture:github-api': ${JSON.stringify(`
       const scenario = ${JSON.stringify(scenario)};
@@ -322,7 +325,7 @@ function subject(prNumber, { title = '[codex] fast merge test', headSha = `sha-l
   };
 }
 
-function timelineLabel(label, createdAt, { actor = 'VirtualPaul' } = {}) {
+function timelineLabel(label, createdAt, { actor = FIXTURE_OPERATOR } = {}) {
   return {
     event: 'labeled',
     label: { name: label },
@@ -389,6 +392,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(claudeAccountFixture()))});
           ...process.env,
           GITHUB_TOKEN: 'fixture-token',
           AGENT_OS_HQ_BIN: hqPath,
+          FML_WATCHER_OPERATOR_ACTORS: FIXTURE_OPERATOR,
           FML_WATCHER_SKIP_ENABLED: skipEnabled ? 'true' : 'false',
           PATH: `${tmp}${path.delimiter}${process.env.PATH || ''}`,
           AGENT_OS_REVIEWER_QUOTA_CHECK_ENABLED: 'false',

@@ -1966,7 +1966,7 @@ test('ordinary and advice-only batches hand off the prepared head without a deci
     assert.match(prompt, /Do not reopen a closed PR or merge anything/);
     assert.match(prompt, /Update only prNumber and headSha/);
     assert.match(prompt, /leave the batch unresolved/);
-    assert.match(prompt, /already validated and pushed this exact head\. Do not re-run local test suites; run hq pr open for the\nbound head\. GitHub CI runs on the PR\./);
+    assert.match(prompt.replace(/\s+/g, ' '), /already validated and pushed this exact head\. Do not re-run local test suites; run hq pr open for the bound head\. GitHub CI runs on the PR\./);
     assert.equal(f.db.prepare('SELECT completed_at FROM finding_batches').get().completed_at, null);
     await f.run(); // A restart/next hourly pass sees the existing publisher.
     assert.equal(f.dispatches.length, 2);

@@ -1227,7 +1227,10 @@ ham_pr() {
       assert.deepEqual(continuation, { kind: 'redrive', owner: 'closure-sweep', headSha: source,
         notBefore: new Date(continuation.notBefore).toISOString(), lease: 'fresh' });
       const notBefore = Date.parse(continuation.notBefore);
-      assert.ok(notBefore >= startedAt && notBefore <= finishedAt, `Redrive scheduled at ${continuation.notBefore} outside the close run`);
+      // The parent and audit subprocess sample wall time, which can adjust during the run.
+      const clockSkewMs = 1_000;
+      assert.ok(notBefore >= startedAt - clockSkewMs && notBefore <= finishedAt + clockSkewMs,
+        `Redrive scheduled at ${continuation.notBefore} outside the close run with ${clockSkewMs} ms clock tolerance`);
       assert.equal(git('diff', '--name-only', '--diff-filter=U'), mode === 'semantic-conflict' ? 'src/example.mjs' : '');
     } else if (mode === 'custody-hold') {
       assert.equal(remoteHead, source);

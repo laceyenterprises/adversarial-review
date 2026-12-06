@@ -358,6 +358,7 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
   printf '%s\n' "$HAM_API_PUBLISH_RESULT"
   HAM_PUSHED_FROM_HEAD=$(printf '%s' "$HAM_API_PUBLISH_RESULT" | jq -r '.previousHead // empty')
   HAM_SCOPE_ADMISSIONS=$(jq -c '.scopeAdmissions // []' <<< "$HAM_API_PUBLISH_RESULT")
+  HAM_EXCLUDED_PROTECTED_PATHS=$(jq -c '.excludedProtectedPaths // []' <<< "$HAM_API_PUBLISH_RESULT")
   HAM_PUSHED_HEAD=""
 
   # A verified API commit can already be live when scratch fetch/reset fails.
@@ -371,7 +372,8 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
     "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-progress.mjs" remediation-pushed "$HAM_API_KNOWN_PUSHED_HEAD" || true
     HAM_PUSHED_HEAD="$HAM_API_KNOWN_PUSHED_HEAD"
     export HAM_PUSHED_FROM_HEAD HAM_PUSHED_HEAD
-    if ! /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation pushed-attestation 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
+    if ! HAM_EXCLUDED_PROTECTED_PATHS="$HAM_EXCLUDED_PROTECTED_PATHS" \
+      /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation pushed-attestation 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
       "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_API_KNOWN_PUSHED_HEAD" "$HAM_SCOPE_ADMISSIONS" --scope-only; then
       HAM_PHASE_OUTCOME=pushed-attestation-unavailable
       printf -v HAM_NO_MERGE_NOTE 'HAM closing status — no merge. Scope admission disclosure failed for published head %s.' "$HAM_PUSHED_HEAD"
@@ -408,6 +410,7 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
       HAM_PUSHED_HEAD=$(printf '%s\n' "$HAM_GIT_PUBLISH_RESULT" | jq -r '.head')
       HAM_PUSHED_FROM_HEAD=$(printf '%s\n' "$HAM_GIT_PUBLISH_RESULT" | jq -r '.previousHead')
       HAM_SCOPE_ADMISSIONS=$(jq -c '.scopeAdmissions // []' <<< "$HAM_GIT_PUBLISH_RESULT")
+      HAM_EXCLUDED_PROTECTED_PATHS=$(jq -c '.excludedProtectedPaths // []' <<< "$HAM_GIT_PUBLISH_RESULT")
       ;;
     published|unchanged)
       HAM_PUSHED_HEAD=$(printf '%s\n' "$HAM_API_PUBLISH_RESULT" | jq -r '.head')
@@ -428,7 +431,8 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
   # Independent review owns the published head.
   if [ -n "$HAM_PUSHED_HEAD" ] && [ "$HAM_PUSHED_HEAD" != "$HAM_PUSHED_FROM_HEAD" ]; then
     "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-progress.mjs" remediation-pushed "$HAM_PUSHED_HEAD" || true
-    if ! /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation pushed-attestation 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
+    if ! HAM_EXCLUDED_PROTECTED_PATHS="$HAM_EXCLUDED_PROTECTED_PATHS" \
+      /usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation pushed-attestation 90 540 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-pushed-attestation.mjs" \
       "<<REPO>>" "<<PR_NUMBER>>" "$HAM_PUSHED_FROM_HEAD" "$HAM_PUSHED_HEAD" "$HAM_SCOPE_ADMISSIONS" --scope-only; then
       HAM_PHASE_OUTCOME=pushed-attestation-unavailable
       printf -v HAM_NO_MERGE_NOTE 'HAM closing status — no merge. Scope admission disclosure failed for published head %s.' "$HAM_PUSHED_HEAD"

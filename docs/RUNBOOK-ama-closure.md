@@ -4,9 +4,12 @@ Hammer and closer source publishers record ordinary paths outside the original
 PR diff on the published head for independent review. The reviewer sees paths
 that remain unexplained by final-review citations, exact-head failed required
 checks naming existing base test files, or repository-paired artifacts. Earlier
-unexplained paths remain visible across rounds and rebases. The API publisher
-rechecks [protected CI and hook paths](configuration.md) before each mutation.
-A protected-path edit outside the original diff still stops publication.
+unexplained paths remain visible across rounds and rebases. The guarded
+publishers restore [protected paths](configuration.md) outside the original diff
+from the previous remote head, then check the reduced candidate once and
+publish under the original lease. The published head goes through independent
+review and required CI. The publication record and **Follow-ups** comment list
+the excluded paths for the author lane.
 
 The native PR-update companion `bin/remediation-scope-check.mjs` emits the
 observation as JSON for compatibility with the Agent OS publisher. Hammer lists
@@ -30,9 +33,11 @@ the durable five-minute backoff. Spent
 attempt budgets escalate when no repair owner has custody. Exact-head review,
 required CI and leases continue to govern closure.
 
-For a protected-path refusal, custody records the reason before stopping with
-`validation-failed`. If the custody receipt cannot be written,
-`source-publication-refused` remains retryable.
+If dropping the protected edits leaves no candidate changes, the publisher
+reports `remediation-protected-paths`. If the reduced candidate erases the PR
+diff, it reports `remediation-empties-pr-diff`. Custody records the refusal
+before stopping with `validation-failed`. If the custody receipt cannot be
+written, `source-publication-refused` remains retryable.
 
 Automatic review defers an exact head owned by a live closer publication or
 merge lease, including rebased worker commits without closer trailers. Publication

@@ -20,6 +20,7 @@ import { ValidationSelectionError, UnsupportedPnpmWorkflowError } from '../src/a
 import { writeFileAtomic } from '../src/atomic-write.mjs';
 import { loadEffectiveMergeAuthorityConfig } from '../src/ama/effective-policy.mjs';
 import { conflictPublishBinding } from '../src/ama/hammer-conflict-binding.mjs';
+import { readHammerPublicationDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
 import { createValidationScratch, reapValidationScratch, validationScratchEnv } from '../src/ama/hammer-validation-scratch.mjs';
 import { compareMirrorFailures } from '../src/ama/hammer-validation-baseline.mjs';
 import { isSocketPathFailure, SOCKET_PATH_HARNESS_FAULT } from '../src/harness-fault.mjs';
@@ -454,11 +455,22 @@ if (queueValidation) {
   }
 } else if (checkRebase || completeRebase) {
   try {
-    if (expectedHead && expectedHead !== head) throw new Error('validation head mismatch');
-    const currentBinding = conflictBinding();
-    const state = conflictRebasePublication(currentBinding);
-    if (checkRebase) console.log(state);
+    const reduced = completeRebase && args[1] !== head
+      && readHammerPublicationDisclosure(runDir, head).reducedFrom === args[1];
+    if (expectedHead && expectedHead !== (reduced ? args[1] : head)) throw new Error('validation head mismatch');
+    if (reduced) {
+      assertHammerController();
+      const original = conflictPublishBinding(runDir, () => args[1]);
+      if (!original || gitOutput('--no-replace-objects', 'rev-parse', `${head}^`) !== original.source || !cleanCheckout()) {
+        throw new Error('reduced publication binding unavailable');
+      }
+      const hold = matchingHold(original);
+      if (hold && (hold.unreadable || hold.launchRequestId !== launchRequestId || hold.sourceHead !== args[1]
+        || !continueDeferredSourceCustody(hold, { publishedHead: head }))) throw new Error('source custody still active');
+    } else if (checkRebase) console.log(conflictRebasePublication());
     else {
+      const currentBinding = conflictBinding();
+      const state = conflictRebasePublication(currentBinding);
       if (args[1] !== head || !['ci', 'redrive'].includes(state)) throw new Error('published head mismatch');
       const hold = matchingHold(currentBinding);
       if (hold) {

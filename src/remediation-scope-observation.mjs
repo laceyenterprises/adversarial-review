@@ -25,7 +25,7 @@ function readIfPresent(read) {
   }
 }
 
-function unadmittedPaths(file, { repo, prNumber, headSha }, onIncomplete) {
+function unadmittedPaths(file, { repo, prNumber, headSha }, onIncomplete, onExcluded) {
   let record;
   try {
     record = readIfPresent(() => JSON.parse(readFileSync(file, 'utf8')));
@@ -39,11 +39,14 @@ function unadmittedPaths(file, { repo, prNumber, headSha }, onIncomplete) {
       { code: REMEDIATION_SCOPE_UNPROVEN });
   }
   if (record.historyIncomplete === true) onIncomplete?.();
+  if (Array.isArray(record.excludedProtectedPaths)) {
+    onExcluded?.(record.excludedProtectedPaths.filter(path => typeof path === 'string'));
+  }
   const admitted = new Set(record.admissions.map(entry => entry?.path));
   return record.outsideDiff.filter(path => !admitted.has(path));
 }
 
-function readRemediationScopeHistory({ repo, prNumber, headSha, rootDir = ROOT, env = process.env, onCurrentError, onHistoricalError }) {
+function readRemediationScopeHistory({ repo, prNumber, headSha, rootDir = ROOT, env = process.env, onCurrentError, onHistoricalError, onExcluded }) {
   const target = identity(repo, prNumber, headSha);
   if (!target) return { current: [], historical: [] };
   const directory = historyDir(target, rootDir, env);
@@ -54,9 +57,9 @@ function readRemediationScopeHistory({ repo, prNumber, headSha, rootDir = ROOT, 
   let current = [];
   try {
     current = entries.includes(sameHead)
-      ? unadmittedPaths(join(directory, sameHead), target, markIncomplete)
+      ? unadmittedPaths(join(directory, sameHead), target, markIncomplete, onExcluded)
       // Older installations wrote flat, exact-head records.
-      : unadmittedPaths(join(store(rootDir, env), `${digest(`${target.repo}#${target.prNumber}@${headSha}`)}.json`), target, markIncomplete);
+      : unadmittedPaths(join(store(rootDir, env), `${digest(`${target.repo}#${target.prNumber}@${headSha}`)}.json`), target, markIncomplete, onExcluded);
   } catch (error) {
     onCurrentError(error);
   }
@@ -94,7 +97,8 @@ export function readRemediationScopeBaseline(options) {
 
 export function recordRemediationScopeObservation({ repo, prNumber, headSha, observation,
   rootDir = ROOT, env = process.env }) {
-  if (!observation?.outsideDiff?.length && !observation?.historyIncomplete && !observation?.evidenceUnavailable?.length) return;
+  if (!observation?.outsideDiff?.length && !observation?.historyIncomplete && !observation?.evidenceUnavailable?.length
+    && !observation?.excludedProtectedPaths?.length) return;
   const target = identity(repo, prNumber, headSha);
   const record = { ...observation, repo: repo.toLowerCase(), prNumber: Number(prNumber) || null, headSha };
   console.error(JSON.stringify(record));
@@ -114,7 +118,9 @@ export function formatRemediationScopeObservation({ repo, prNumber, headSha,
   try {
     let currentUnavailable = false;
     let historicalUnavailable = false;
+    let excludedProtectedPaths = [];
     const { current, historical, historyIncomplete } = readRemediationScopeHistory({ repo, prNumber, headSha, rootDir, env,
+      onExcluded: paths => { excludedProtectedPaths = paths; },
       onCurrentError: error => {
         currentUnavailable = true;
         log?.warn?.(`[reviewer] current remediation scope observation unavailable (${error.code || 'read-failed'})`);
@@ -125,7 +131,7 @@ export function formatRemediationScopeObservation({ repo, prNumber, headSha,
       },
     });
     const outside = [...new Set([...current, ...historical])];
-    if (!outside.length && !currentUnavailable && !historicalUnavailable && !historyIncomplete) return '';
+    if (!outside.length && !currentUnavailable && !historicalUnavailable && !historyIncomplete && !excludedProtectedPaths.length) return '';
     const render = paths => paths.map(path => path.length <= 240 && /^[A-Za-z0-9_./-]+$/u.test(path)
       ? JSON.stringify(path) : `sha256:${digest(path)}`).join(', ');
     const currentSet = new Set(current);
@@ -139,6 +145,7 @@ export function formatRemediationScopeObservation({ repo, prNumber, headSha,
       historyIncomplete ? 'A recorded remediation scope comparison used incomplete history.' : '',
       currentVisible.length ? `Paths changed outside the original PR diff by remediation: ${render(currentVisible)}.` : '',
       earlierVisible.length ? `Paths observed outside the PR diff on other remediation heads (check against the current diff): ${render(earlierVisible)}.` : '',
+      excludedProtectedPaths.length ? `Protected paths excluded from publication: ${render(excludedProtectedPaths.slice(0, 32))}. Report any still-applicable advisory fixes as separate author follow-ups in the non-blocking findings.` : '',
       outside.length > visible.length ? `${outside.length - visible.length} additional paths omitted.` : '',
     ];
     return `\n\n${lines.filter(Boolean).join('\n')}\n`;

@@ -212,13 +212,16 @@ if [ "${HAM_CLOSE_PLAN##*/}" = custody-redrive.json ]; then
     head-changed|source-publication-refused|publish-head-read-failed|git-credential-refresh-failed) ham_close_finish 75 "$ham_custody_stop" ;;
   esac
   [ "$ham_custody_push_status" -eq 0 ] || ham_close_finish 75 publish-head-read-failed
-  jq -e --arg head "$ham_custody_head" '(.route == "published" or .route == "unchanged") and .head == $head' \
-    <<< "$ham_custody_pushed" >/dev/null || ham_close_finish 75 publish-head-read-failed
+  ham_custody_head=$(jq -er --arg head "$ham_custody_head" '
+    select((.route == "published" or .route == "unchanged") and (.head == $head or (.excludedProtectedPaths | length > 0)))
+    | .head | select(test("^[0-9a-f]{40}$"))' <<< "$ham_custody_pushed") \
+    || ham_close_finish 75 publish-head-read-failed
   export POST_REMEDIATION_SHA="$ham_custody_head"
   "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-progress.mjs" remediation-pushed "$ham_custody_head" || true
   ham_custody_admissions=$(jq -c '.scopeAdmissions // []' <<< "$ham_custody_pushed")
-  if [ "$ham_custody_admissions" != '[]' ]; then
-    "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-helper-step.mjs" mutation scope-disclosure 90 540 \
+  ham_custody_exclusions=$(jq -c '.excludedProtectedPaths // []' <<< "$ham_custody_pushed")
+  if [ "$ham_custody_admissions" != '[]' ] || [ "$ham_custody_exclusions" != '[]' ]; then
+    HAM_EXCLUDED_PROTECTED_PATHS="$ham_custody_exclusions" "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-helper-step.mjs" mutation scope-disclosure 90 540 \
       "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-pushed-attestation.mjs" \
       "$HAM_REPO" "$HAM_PR_NUMBER" "$ham_custody_previous" "$ham_custody_head" "$ham_custody_admissions" --scope-only \
       || echo "HAM remediation scope comment delivery unconfirmed" >&2
@@ -384,9 +387,11 @@ if [ "$ham_close_local_head" != "$ham_close_live_head" ] \
   unset HAM_COMMIT_PUBLICATION_ONLY HAM_CLOSE_REBASE_HEAD
 fi
 
-# Settle source custody only after the exact repaired head is live.
+# Settle source custody after publication, using the publisher's reduced-head
+# receipt when scope restoration changed the candidate.
 if [[ "$ham_close_rebase_state" = ci || "$ham_close_rebase_state" = redrive ]]; then
-  [ "${HAM_PUSHED_HEAD:-$ham_close_live_head}" = "$ham_close_local_head" ] || ham_close_finish 20 head-changed
+  if [ "${HAM_PUSHED_HEAD:-$ham_close_live_head}" != "$ham_close_local_head" ] \
+    && [ "${HAM_EXCLUDED_PROTECTED_PATHS:-[]}" = '[]' ]; then ham_close_finish 20 head-changed; fi
   ham_close_completion_status=1
   for ham_close_completion_attempt in 1 2 3; do
     ham_close_completion_status=0
@@ -397,7 +402,7 @@ if [[ "$ham_close_rebase_state" = ci || "$ham_close_rebase_state" = redrive ]]; 
   done
   if [ "$ham_close_completion_status" -ne 0 ]; then
     "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-review-handoff.mjs" \
-      "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$ham_close_local_head" --exact-head "$HAM_REVIEWED_SHA" \
+      "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "${HAM_PUSHED_HEAD:-$ham_close_local_head}" --exact-head "$HAM_REVIEWED_SHA" \
       || true
     ham_close_finish 75 canonical-validation-deferred
   fi

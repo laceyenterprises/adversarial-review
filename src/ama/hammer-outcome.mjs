@@ -71,7 +71,7 @@ export function hammerNoMergeDetails({ hqRoot, launchRequestId, runId, raw, infe
       const runs = readdirSync(join(hqRoot, 'dispatch', launchRequestId, 'hammer-progress'), { withFileTypes: true })
         .filter(entry => entry.isDirectory());
       if (runs.length === 1) runId = runs[0].name;
-      if (runs.length > 1) return { phaseOutcome: 'unclassified', lastPhase: raw || 'unknown', ambiguousRun: true };
+      if (runs.length > 1) return { phaseOutcome: classifyHammerExit(), lastPhase: raw || 'unknown', ambiguousRun: true };
     } catch { /* No readable run evidence. */ }
   }
   const identity = { hqRoot, launchRequestId, runId };

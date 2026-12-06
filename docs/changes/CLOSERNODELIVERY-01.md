@@ -8,4 +8,4 @@ None.
 
 ## Verification
 
-`npm test -- test/closer-no-delivery.test.mjs` covers same-head rebase retry pacing, stale canonical validation entries and the existing stop for repeated world-origin failures.
+`npm test -- test/closer-no-delivery.test.mjs test/hamselferrors-01.test.mjs` covers same-head rebase retry pacing, stale canonical validation entries, repeated world-origin failures and the stop-origin registry. Ambiguous run evidence uses the existing exit classifier's fallback.

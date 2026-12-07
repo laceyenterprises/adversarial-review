@@ -42,8 +42,16 @@ sys.exit(${exit})
   return runtime;
 }
 
-const git = (dir, ...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8',
-  stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const fixtureEnv = {
+  PATH: process.env.PATH,
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  ...(process.env.NETGUARD_LOG ? { NETGUARD_LOG: process.env.NETGUARD_LOG } : {}),
+};
+
+const git = (dir, ...args) => execFileSync('git', args, {
+  cwd: dir, env: fixtureEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+}).trim();
 
 function commit(dir, message) {
   git(dir, 'add', '.');
@@ -59,15 +67,14 @@ function checkout(root, { declared = true, binding = true } = {}) {
   if (declared) writeFileSync(join(dir, 'scripts/ci-mirror/checks.json'), '{"checks": []}\n');
   if (binding) writeFileSync(join(dir, '.git-hooks/ci-mirror-binding.json'), '{}\n');
   writeFileSync(join(dir, 'README.md'), 'synthetic\n');
-  git(dir, 'init', '-q');
+  git(dir, 'init', '-q', '--template=');
   commit(dir, 'Synthetic');
   return dir;
 }
 
-const runtimeEnv = (root, runtime) => ({ PATH: process.env.PATH, HOME: root, TMPDIR: root, HQ_ROOT: root,
+const runtimeEnv = (root, runtime) => ({ ...fixtureEnv, HOME: root, TMPDIR: root, HQ_ROOT: root,
   HAM_HQ_ROOT: root, HAM_RUN_DIR: root, HAM_REPO: 'synthetic/example', HQ_PYTHON3: 'python3', AGENT_OS_PY: '',
-  AGENT_OS_DEPLOY_CHECKOUT: runtime,
-  ...(process.env.NETGUARD_LOG ? { NETGUARD_LOG: process.env.NETGUARD_LOG } : {}) });
+  AGENT_OS_DEPLOY_CHECKOUT: runtime });
 
 test('a declared manifest with no in-repository runner selects the managed mirror runner as a mirror run', t => {
   const root = scratch(t);

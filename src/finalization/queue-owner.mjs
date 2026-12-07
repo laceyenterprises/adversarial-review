@@ -40,7 +40,8 @@ export function resolveQueueOwnerAdapter({ rootDir, db }) {
         try { const at = new Date(); utimesSync(path, at, at); } catch { /* deadline remains the fallback */ }
       };
     },
-    async waitForLock(lane, { deadline, now = () => new Date().toISOString() }) {
+    async waitForLock(lane, { deadline, now = () => new Date().toISOString(), signal }) {
+      signal?.throwIfAborted();
       const remaining = Date.parse(deadline) - Date.parse(now());
       if (!Number.isFinite(remaining)) throw new TypeError('invalid lane wait deadline');
       if (remaining <= 0) return null;
@@ -52,8 +53,12 @@ export function resolveQueueOwnerAdapter({ rootDir, db }) {
           settled = true;
           clearTimeout(timer);
           watcher?.close();
-          if (error) reject(error); else resolve(release);
+          signal?.removeEventListener('abort', abort);
+          if (signal?.aborted) reject(signal.reason);
+          else if (error) reject(error);
+          else resolve(release);
         };
+        const abort = () => finish(null);
         const started = performance.now();
         const acquire = () => {
           if (settled) return;
@@ -63,6 +68,7 @@ export function resolveQueueOwnerAdapter({ rootDir, db }) {
             if (release) finish(release);
           } catch (error) { finish(null, error); }
         };
+        signal?.addEventListener('abort', abort, { once: true });
         timer = setTimeout(() => finish(null), Math.min(remaining, 2 ** 31 - 1));
         try {
           // Register before rechecking the CAS, so release cannot be lost

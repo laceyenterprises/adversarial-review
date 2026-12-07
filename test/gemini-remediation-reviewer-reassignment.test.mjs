@@ -268,13 +268,13 @@ test('the AFH fallback never selects gemini for a head gemini remediated', () =>
 
 test('routePR carries the reassignment and the exclusion to the watcher', () => {
   const options = { env: { AGENT_OS_REVIEWER_GEMINI_MODE: 'always-on' }, ...HERMETIC, loaderImpl: undefined };
-  const reassigned = routePR('[codex] LAC-1: change', null, { ...options, excludedReviewerModels: ['gemini'] });
+  const reassigned = routePR('[codex] change', null, { ...options, excludedReviewerModels: ['gemini'] });
   assert.equal(reassigned.reviewerModel, 'claude');
   assert.deepEqual(reassigned.excludedReviewerModels, ['gemini']);
   assert.deepEqual(reassigned.reviewerReassignment, {
     from: 'gemini', to: 'claude', reason: GEMINI_REMEDIATED_HEAD_REASON, mode: 'always-on',
   });
-  const plain = routePR('[codex] LAC-1: change', null, options);
+  const plain = routePR('[codex] change', null, options);
   assert.equal(plain.reviewerModel, 'gemini');
   assert.equal(plain.reviewerReassignment, undefined);
   assert.equal(plain.excludedReviewerModels, undefined);

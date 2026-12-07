@@ -142,7 +142,7 @@
   "merge-writer-deferred": "world",
   "merged": "world",
   "missing-pr-state": "infrastructure",
-  "needs-rebase-repair": "world",
+  "needs-rebase-repair": "closer",
   "node-runtime-unavailable": "closer",
   "non-blocking-findings-present": "world",
   "non-blocking-findings-unknown": "world",

@@ -4,7 +4,7 @@ import { staleClaimMayBeReclaimed } from './remediation-job-ownership.mjs';
 import { completeWorkerPublishedHead, hasWorkerPublishArtifacts } from './remediation-published-head.mjs';
 // Stuck-claim sweep + heartbeat emitter + pre-spawn lifecycle recheck.
 //
-// Why this exists (LAC-957, 2026-05-31):
+// Why this exists (2026-05-31):
 // On 2026-06-01 ~05:02Z the daemon claimed a remediation job for a PR
 // that merged 19 seconds later. The remediator started, noticed the
 // merged state, and died — but did NOT release the claim. Because

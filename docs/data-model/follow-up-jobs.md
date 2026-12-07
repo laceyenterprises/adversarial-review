@@ -25,10 +25,14 @@ because its terminal writer holds a synchronous queue lock.
 The worker and Hammer publishers emit `remediation-scope-observed` in their
 audit output and write a JSON sidecar under
 `data/remediation-scope-observations/<sha256(repo#pr)>/<head>.json` when an
-observed publication changes paths outside the original PR diff. The record
+observed publication changes paths outside the original PR diff or excludes
+protected paths. The record
 contains the lowercase `repo`, `prNumber`, full `headSha`, `originalPaths`,
 `outsideDiff` and `admissions`. Publishers exclude previously observed,
 unexplained paths from the original-path set.
+Optional `excludedProtectedPaths` lists the restored paths for the exact-head
+review. The reply writer copies those paths from the matching job's
+`.scope-admissions.json` into `excludedProtectedPaths` and `followUps[]`.
 `historyIncomplete: true` marks a comparison made with unreadable observation
 history, even when there are no newly observed paths. The reviewer sees the
 recorded marker at that published head. Each subsequent publication computes
@@ -828,7 +832,8 @@ beside the round's existing reply artifact:
 | `authRefusal`, `credentialRetried` | optional string and boolean | `authentication` or `permission` identifies the refusal class. `true` records a retry with a fresh credential. |
 | `previousHead` | string | Original reviewed head, matched to the job's `revisionRef` before reconciliation trusts the refusal. |
 | `protectedPaths` | optional string array | Repository-relative paths that triggered `remediation-protected-paths`. |
-| `localCommit` | SHA or null | Checkout tip captured before running the guarded publisher. |
+| `reducedCandidateEmpty` | optional boolean | Set when restoring protected paths left the previous remote tree unchanged. |
+| `localCommit` | SHA or null | Pinned commit retained locally, including a reduced candidate selected before a failed push. |
 | `expectedRemoteSha` | SHA | Exact lease used by this invocation, including when failure precedes the push. |
 | `jobId`, `repo`, `prNumber` | string, string, integer | Job and PR identity for native follow-up invocations. |
 | `blocker` | object | Reply-ready operational blocker containing `title`, `code`, `finding`, `reasoning` and available full `commitSha` and `expectedRemoteSha`. The publisher omits `kind`. |
@@ -843,8 +848,9 @@ Once the worker exits or requires manual inspection, a matching preservation ref
 completion, reply validation, no-progress handling and published-head recovery.
 The job moves to `failed/` with `failure.code: remediation-empties-pr-diff`, an
 owed failure comment, and a failed worker; no re-review is requested. A matching
-`remediation-protected-paths` refusal uses the same transition with its own code
-and carries `failure.protectedPaths` into the outcome comment as follow-ups. A sidecar
+`remediation-protected-paths` refusal with an empty reduction, or a legacy
+refusal recorded before automatic reduction, uses the same transition and
+carries `failure.protectedPaths` into the outcome comment as follow-ups. A sidecar
 for another reviewed head cannot fail this round. A successful guarded publication
 removes the supplied failure sidecar before reporting success; missing files are
 harmless and other unlink errors are reported. Retained failures follow existing

@@ -21,7 +21,7 @@ export function readReviewFailureDecision(rootDir, repo, prNumber, headSha) {
 
 export async function parkExhaustedReview({
   rootDir, repo, prNumber, headSha, reason, deliverAlertFn, logger = console,
-  operatorReason = 'review-retry-cap-exhausted', fingerprint = operatorReason,
+  operatorReason = 'review-retry-cap-exhausted', fingerprint = operatorReason, watcherGeneration = null,
 }) {
   try {
     const identity = { repo, prNumber };
@@ -58,7 +58,7 @@ export async function parkExhaustedReview({
     recordNoProgressLaneRun(rootDir, identity, {
       headSha, fingerprint, decisionFingerprint: fingerprint,
       progressClass: PROGRESS_CLASS_OPERATOR_DECISION_REQUIRED,
-      operatorReason,
+      operatorReason, watcherGeneration,
       now, logger,
     });
     const paged = await maybeFireOperatorDecisionRequiredAlert({

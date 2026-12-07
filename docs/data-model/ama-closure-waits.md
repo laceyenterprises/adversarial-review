@@ -39,8 +39,24 @@ daemon owns these databases. `CREATE TABLE IF NOT EXISTS` initializes
 | `reason` | `TEXT` | Latest wait reason, refreshed on every observation. |
 | `paged` | `INTEGER DEFAULT 0` | Exhaustion page reservation: 0 available, 1 reserved/sent. |
 | `last_paged` | `INTEGER` | Nullable epoch milliseconds of the latest page reservation. Added transactionally to existing stores; used for opt-in periodic reminders. |
+| `closer_revision` | `TEXT` | Nullable closer code revision (`REVIEW_SERVICE_REVISION`) that first inserted the row. Later observations never rewrite it. Added transactionally to existing stores; rows written before it existed are null. CLOSERREARM-01. |
 
 ## Lifecycle and recovery
+
+CLOSERREARM-01 records permanent receipts in `wait_rearms(head, class, revision,
+granted, settled)`, keyed by `PRIMARY KEY(head, class, revision)`. A snapshot-refresh
+wait with known prior-revision provenance can insert a pending receipt (`settled=0`)
+when removing the stored same-head daemon decline selects the clean, green daemon
+route. The observer retains the old wait. A later pass re-evaluates the exact head
+and hands off through ordinary daemon admission. After the executor returns, one
+transaction marks the receipt settled and clears the prior wait and refresh cycle.
+An interrupted handoff can resume from the pending receipt. Receipts written
+before `settled` was added migrate as settled. The table is created by the
+re-arm writer on its first grant attempt, not by ordinary wait observations. The
+pending-receipt read on a daemon candidate is one statement, and a PR with no table
+has no pending handoff, so a pass that never re-armed adds no database read. A wait spent under the new revision
+can page again, and each (head, revision) has one receipt. Null provenance keeps
+the existing escalation. The daemon re-proves merge predicates under its lease.
 
 `waiting-on-main` uses an anchor-only observation to retain `started` from the
 first wait on the exact head. Later stop keys and branch-advance releases
@@ -129,13 +145,6 @@ without restarting the deadline. An interrupted process after reservation can
 leave `paged=1` without a delivered alert; this store has no automatic reservation
 expiry for ordinary once-only classes. Operators must verify delivery before
 resetting that head/class reservation.
-
-Deferred-source decisions opt into `refreshOnReasonChange`. Changed evidence
-updates the reason and clears the page latch within the same transaction,
-then reserves a refreshed page without resetting the wait deadline. Delivery
-failure keeps the refresh retryable. These delivery keys append a SHA-256 digest
-of the reason so the original notice does not suppress updated source/cleanup
-facts. Unchanged facts keep their existing latch.
 
 RECOVERYSTALL-01 opts `closure-recovery-deadline` into `repeatAfterMs=21600000`.
 An immediate transaction reserves a reminder when `paged=0`, `last_paged` is

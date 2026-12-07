@@ -113,10 +113,11 @@ test('AMA live review reconciliation uses Gemini reviewer authority for native G
     assert.equal(seenReviewStates[0].verdict, 'comment-only');
     assert.equal(result.dispatched, false);
     assert.equal(result.reason, 'daemon-deferred');
-    assert.equal(result.nextAction.action, 'wait-for-CI');
-    assert.equal(result.nextAction.reason, 'snapshot-refresh');
-    assert.equal(result.closureOwner.owner, 'wait');
-    assert.equal(result.closureOwner.actor, 'watcher');
+    // DAEMONLANEBUSY-01: a lease-contended deferral names no gate fact, so the
+    // daemon keeps the retry instead of holding the row at snapshot-refresh.
+    assert.equal(result.nextAction.action, 'daemon-merge');
+    assert.equal(result.nextAction.reason, 'clean-exact-head');
+    assert.equal(result.closureOwner.actor, 'daemon');
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
   }
@@ -217,10 +218,11 @@ test('AMA live review reconciliation treats opencode as Codex reviewer authority
     assert.equal(seenReviewStates[0].verdict, 'comment-only');
     assert.equal(result.dispatched, false);
     assert.equal(result.reason, 'daemon-deferred');
-    assert.equal(result.nextAction.action, 'wait-for-CI');
-    assert.equal(result.nextAction.reason, 'snapshot-refresh');
-    assert.equal(result.closureOwner.owner, 'wait');
-    assert.equal(result.closureOwner.actor, 'watcher');
+    // DAEMONLANEBUSY-01: a lease-contended deferral names no gate fact, so the
+    // daemon keeps the retry instead of holding the row at snapshot-refresh.
+    assert.equal(result.nextAction.action, 'daemon-merge');
+    assert.equal(result.nextAction.reason, 'clean-exact-head');
+    assert.equal(result.closureOwner.actor, 'daemon');
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
   }

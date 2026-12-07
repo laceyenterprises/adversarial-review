@@ -1,12 +1,8 @@
+import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
+import { priorValidationFailureContext } from './validation-failure.mjs';
 import { readPrTenure } from '../pr-tenure.mjs';
 import { isLivePackDeferralText } from '../kernel/remediation-reply.mjs';
 import { isGitHubRateLimitError } from '../rate-limit-throttle.mjs';
-import { observeDeferredSourceDecision } from './closer-successor.mjs';
-import { DEFERRED_SOURCE_HOLD, deferredSourceRetained, deferredSourceNeedsOperator, deferredSourceParkContinuation,
-  readDeferredSourceHold, retainDeferredCommit, readDeferredSourceHoldsForLaunch, readDeferredSourceRedrive,
-  deferredSourceRedriveEnabled, deferredSourceRedriveObservation, reserveDeferredSourceRedrive, refundDeferredSourceRedrive,
-  settleDeferredSourceRedrive,
-  completeDeferredSourceRedrive, reclaimExpiredDeferredSourceOwner } from './deferred-source-custody.mjs';
 import { samePrHammerHolderWorktreePaths } from './branch-holder-paths.mjs';
 export { samePrHammerHolderWorktreePaths } from './branch-holder-paths.mjs';
 import { isZeroOutputRefusal, escalateZeroOutputRefusal } from './zero-output-refusal.mjs';
@@ -39,7 +35,6 @@ import { readExecutionVerdictsFromLedgerAsync } from '../session-ledger-read-ada
 import { validNoWorkVerdict } from '../execution-verdict.mjs';
 import { resolveOsgRemediatorRoute } from '../osg-remediator.mjs';
 import { randomUUID } from 'node:crypto';
-import { closureOwnerStopped } from './closure-owner-expiry.mjs';
 import { captureCloserProcess } from './dispatch-submitter.mjs';
 import { closerLaunchMatches, isPreReceiptIntent, isTerminalCloserPullRequest, reconcilePreReceiptIntent, tryAcquireCloserIntentLock, withCloserIntentWriteLock } from './pre-receipt-intent.mjs';
 import { pendingRepairEpoch, repairEpochMatchesFinalPublication, repairOperatorHoldReason } from '../repair-epochs.mjs';
@@ -155,7 +150,6 @@ import {
 import {
   amaAuditFilePath,
   amaAuditTraceRef,
-  appendAmaAuditAttempt,
   composeAmaTrailers,
   readAmaAuditEntry,
   writeAmaAuditEntry,
@@ -200,7 +194,6 @@ import {
   sameFullReviewHead,
 } from './daemon-merge.mjs';
 import { resolveRequiredCheckContextsFromCfg } from './required-check-contexts.mjs';
-import { declaredRequiredContexts } from './local-validation-unknown.mjs';
 import { resolveCloserDispatchHarness, resolveHarnessAfterResolverError } from './harness-fallback.mjs';
 import { codexWorkerAccountPolicy } from '../role-config.mjs';
 import { logCodexWorkerDispatch } from '../codex-account-routing.mjs';
@@ -219,6 +212,7 @@ import {
   HAMMER_TARGET_REDRIVE_CAP_EXHAUSTED_REASON,
   HAMMER_TARGET_REDRIVE_CAP_SUPPRESSION_STATE,
   evaluateHammerRetryCap,
+  rearmClosureOnCloserRevision,
   rearmOperatorApprovedCloser,
   evaluateHammerDeferralQueue,
   normalizeHammerLifetimeDispatchCeiling,
@@ -253,8 +247,7 @@ import {
   CLOSER_REPEAT_SKIPPED_REASON,
   applyCloserOperatorRedrive,
   closerNoDeliveryAttemptKey,
-  evaluateCloserNoDeliveryGate,
-  readCloserNoDeliveryLedger,
+  reconcileCloserNoDeliveryGate,
   recordCloserNoDeliveryAttempt,
   recordCloserRepeatSkipped,
 } from './closer-no-delivery.mjs';
@@ -453,42 +446,12 @@ export function namedAmaNoDispatchReason(reason, reasons = []) {
 
 // INCONCLUSIVERETRY-01b: the watcher owns an inconclusive ended launch. Record
 // it, surface it once from attempt N on, and pace the next ordinary dispatch.
-// The canonical-validation hold is resolved separately from ordinary backoff.
-async function ownInconclusiveCloserRetry({ rootDir, hqRoot, repo, prNumber, headSha, launchRequestId, reason,
+async function ownInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha, launchRequestId, reason,
   currentHeadSha = headSha, sourcePublished = false, cfg, now, deliverAlertImpl, logger }) {
   if (Number.isFinite(now)) now = new Date(now).toISOString();
-  let custodyRequired = false;
-  if (reason === 'canonical-validation-deferred') {
-    const candidates = new Set([headSha, currentHeadSha]);
-    const holds = [...candidates].map(candidate => readDeferredSourceHold(hqRoot,
-      { repo, prNumber, headSha: candidate }, { includeContinued: true }))
-      .filter(hold => deferredSourceNeedsOperator(hold, { liveHead: currentHeadSha,
-        requiredContexts: declaredRequiredContexts(cfg, repo), retryPolicy: closerInconclusiveRetryPolicy(cfg) }));
-    custodyRequired = holds.length > 0;
-    // Custody and audit may be keyed by different heads of this launch.
-    for (const candidate of holds.some(hold => hold.unreadable || hold.launchRequestId === launchRequestId) ? candidates : []) {
-      try {
-        const prior = readAmaAuditEntry(hqRoot, repo, prNumber, candidate)?.attempts?.at(-1);
-        if (prior?.reason !== reason || prior.launchRequestId !== launchRequestId || prior.outcome !== 'deferred'
-          || prior.continuation?.kind === 'park' || !Number.isInteger(prior.attemptNumber)) continue;
-        // Deliberate carry-forward contract: attemptPhase and stopOrigin identify
-        // the producer; reasonDetail and overloadEvidence retain its diagnostics.
-        // originalReason is emitted only for unregistered-stop-code, never this
-        // registered canonical-validation-deferred reason. New diagnostics on
-        // this path must be added here and to the reconciliation regression test.
-        appendAmaAuditAttempt({ hqRoot, repo, prNumber, headSha: candidate, now,
-          expectedLastAttemptNumber: prior.attemptNumber,
-          attempt: { outcome: 'deferred', reason, launchRequestId, attemptPhase: prior.attemptPhase,
-            reasonDetail: prior.reasonDetail, overloadEvidence: prior.overloadEvidence,
-            stopOrigin: prior.stopOrigin, continuation: deferredSourceParkContinuation } });
-      } catch (error) {
-        logger?.warn?.(`[ama-closer] deferred source audit update failed for ${repo}#${prNumber}: ${error.message}`);
-      }
-    }
-  }
   try {
     const owned = recordCloserInconclusiveRetry(rootDir, { repo, prNumber }, { headSha, launchRequestId,
-      reason, now, sourcePublished, custodyRequired, policy: closerInconclusiveRetryPolicy(cfg) });
+      reason, now, sourcePublished, policy: closerInconclusiveRetryPolicy(cfg) });
     if (owned.recorded) logAmaCloserDispatchEvent(logger, 'ama_closer.inconclusive_owned_retry', {
       repo, prNumber, headSha, launchRequestId, ...owned.entry, launches: undefined });
     else if (owned.reason === 'retry-record-unreadable') {
@@ -503,7 +466,7 @@ async function ownInconclusiveCloserRetry({ rootDir, hqRoot, repo, prNumber, hea
         } catch (error) {
           logger?.warn?.(`[ama-closer] retry-record-unreadable notice failed for ${repo}#${prNumber}: ${error.message}`);
         }
-        if (!custodyRequired) return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
+        return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
           needsOperator: true, reason: owned.reason });
       }
     }
@@ -523,7 +486,6 @@ async function ownInconclusiveCloserRetry({ rootDir, hqRoot, repo, prNumber, hea
         needsOperator: true, reason: 'retry-record-unwritable' });
     }
   }
-  if (custodyRequired) return null;
   return currentHeadSha === headSha
     ? gateInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha, now, deliverAlertImpl, logger }) : null;
 }
@@ -603,14 +565,6 @@ async function gateInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha, n
     reason: CLOSER_INCONCLUSIVE_BACKOFF_REASON, retryAfterMs,
     ownedRetry: { owner: entry.owner, attempt: entry.attempt, reason: entry.reason,
       nextAttemptAt: entry.nextAttemptAt, deadline: entry.deadline } });
-}
-
-async function gateDeferredSourceCustody({ rootDir, hqRoot, repo, prNumber, headSha, now, cfg, deliverAlertImpl, logger }) {
-  const held = await observeDeferredSourceDecision({ rootDir, hqRoot, repo, prNumber, headSha, now, logger,
-    enabled: deferredSourceRedriveEnabled(cfg),
-    requiredContexts: declaredRequiredContexts(cfg, repo), retryPolicy: closerInconclusiveRetryPolicy(cfg),
-    pageImpl: (message, options) => deliverAlertImpl(message, { ...options, event: 'ama_closer.deferred_source_decision' }) });
-  return held && noAmaDispatch({ ...held, dispatched: false, skipMergeAgent: true, recoveryWait: true });
 }
 
 function noAmaDispatch(result) {
@@ -712,7 +666,6 @@ async function defaultAmaLivePrProbe({
   sleepImpl,
   retryDelaysMs,
   signal = null,
-  custody = false,
 }) {
   throwIfAborted(signal);
   const { stdout } = await execAmaLivePrProbeCommandWithTransientRetry(execFileImpl, 'gh', [
@@ -722,7 +675,7 @@ async function defaultAmaLivePrProbe({
     '--repo',
     repo,
     '--json',
-    `state,headRefName,headRefOid,headRepository,isCrossRepository,autoMergeRequest${custody ? ',labels,isDraft' : ''}`,
+    `state,headRefName,headRefOid,headRepository,isCrossRepository,autoMergeRequest`,
   ], {
     env: process.env,
     timeout: loadAwareTimeoutMs(AMA_LIVE_PR_PROBE_TIMEOUT_MS),
@@ -797,7 +750,6 @@ async function probeAmaLivePrForMergeDispatch({
   repo,
   prNumber,
   signal = null,
-  custody = false,
 }) {
   const probeImpl = dispatchContext?.livePrProbeImpl || defaultAmaLivePrProbe;
   try {
@@ -808,7 +760,6 @@ async function probeAmaLivePrForMergeDispatch({
       repo,
       prNumber,
       signal,
-      custody,
     }));
   } catch (err) {
     throwIfAborted(signal);
@@ -885,9 +836,14 @@ async function suppressHammerRetryCapExhaustion({
     ? 'ama_closer.hammer_target_redrive_cap_exhausted'
     : 'ama_closer.hammer_retry_cap_exhausted';
   const effectiveCap = Number.isFinite(Number(cap)) ? Number(cap) : HAMMER_RETRY_CAP_TOTAL_DISPATCHES;
-  const approval = readHammerRetryCapLedger(rootDir, identity)?.operatorApprovalRearms?.[headSha];
-  // A consumed approval is a new exhaustion episode, even in this process.
-  const approvalEpisode = approval?.state === 'consumed' ? `\0approval\0${headSha}` : '';
+  const capLedger = readHammerRetryCapLedger(rootDir, identity);
+  const approval = capLedger?.operatorApprovalRearms?.[headSha];
+  // A consumed approval or closer-revision re-arm is a new exhaustion episode,
+  // even in this process.
+  const rearmedByRevision = Object.entries(capLedger?.closerRevisionRearms || {})
+    .filter(([key, rearm]) => key.startsWith(`${headSha}@`) && rearm?.state === 'consumed').map(([key]) => key);
+  const approvalEpisode = (approval?.state === 'consumed' ? `\0approval\0${headSha}` : '')
+    + rearmedByRevision.map(key => `\0revision\0${key}`).join('');
   const alertSeriesKey = (lifetime
     ? `${repo}\0${prNumber}\0lifetime`
     : target
@@ -1135,20 +1091,6 @@ async function cleanupHammerCloserWorker({
   if (!isHammerWorkerClass(effectiveWorkerClass)) return null;
   const workerId = hammerCloserWorkerIdFromRecord(prNumber, existingRecord);
   if (!workerId) return null;
-  const holdIdentity = { repo: existingRecord?.repo, prNumber, launchRequestId: existingRecord?.launchRequestId };
-  const holds = readDeferredSourceHoldsForLaunch(hqRoot, holdIdentity);
-  for (const hold of holds) {
-    if (!hold.unreadable && !deferredSourceRetained(hold)) {
-      try { await retainDeferredCommit(hold, process.env, { workerRoot: join(hqRoot, 'workers', workerId) }); }
-      catch { /* Retain the workspace if recovery still fails. */ }
-    }
-  }
-  const currentHolds = holds.length ? readDeferredSourceHoldsForLaunch(hqRoot, holdIdentity) : holds;
-  if (currentHolds.some(hold => !deferredSourceRetained(hold))
-    || holds.some(hold => !deferredSourceRetained(hold)
-      && !currentHolds.some(current => current.path === hold.path && current.attempt === hold.attempt))) {
-    return { ok: false, workerId, reason, error: 'deferred-source-retained-in-workspace' };
-  }
   const args = ['worker', 'tear-down', workerId, '--force', '--root', hqRoot];
   for (let attempt = 0; attempt <= AMA_CLOSER_TEARDOWN_TRANSIENT_RETRY_DELAYS_MS.length; attempt += 1) {
     try {
@@ -5309,17 +5251,6 @@ async function maybeDispatchAmaCloserAttempt({
   const ownerProofRecovery = dispatchContext?.orphanRecovery?.ownerProof === true
     && dispatchContext.orphanRecovery.headSha === prMetadata?.headSha;
 
-  const custodyIdentity = { repo: dispatchContext.repo, prNumber, headSha: prMetadata.headSha };
-  const custodyRoot = dispatchContext.hqRoot || DEFAULT_HQ_ROOT;
-  const custodyRetryPolicy = closerInconclusiveRetryPolicy(cfg);
-  if (prMetadata.isOpen === true && !prMetadata.isDraft && !isOperatorHeld(prMetadata.labels)
-    && !sharedNextAction && deferredSourceRedriveEnabled(cfg)) {
-    await reclaimExpiredDeferredSourceOwner({ rootDir: dispatchContext.rootDir || SUBMODULE_ROOT,
-      hqRoot: custodyRoot, ...custodyIdentity, now: Date.parse(dispatchContext.dispatchedAt) || Date.now(), signal, env,
-      ledgerTarget: dispatchContext.ledgerTarget, ledgerDbPath: dispatchContext.ledgerDbPath });
-  }
-  let custodyPending = prMetadata.isOpen === true && deferredSourceRedriveEnabled(cfg)
-    && readDeferredSourceRedrive(custodyRoot, custodyIdentity, { includePublished: true });
   // CAPROUTE-01: evidence holds must be probed even when ordinary eligibility
   // would return early. Keep this result for later reconciliation in this pass.
   let evidenceStopHold = null;
@@ -5337,6 +5268,16 @@ async function maybeDispatchAmaCloserAttempt({
           lifetimeDispatchCeiling: cfg?.hammerLifetimeDispatchCeiling });
     } catch (error) {
       logger?.warn?.(`[ama-closer] operator approval re-arm deferred for ${dispatchContext?.repo}#${prNumber}: ${error?.message || error}`);
+    }
+    // CLOSERREARM-01: the same grant the closure pass makes, for entry points
+    // that reach the closer without one (rescue, standalone dispatch).
+    try {
+      rearmClosureOnCloserRevision(dispatchContext?.rootDir || SUBMODULE_ROOT,
+        { repo: dispatchContext?.repo, prNumber }, { jobKey: reviewState.headSha,
+          headSha: prMetadata.headSha, now: dispatchContext?.dispatchedAt,
+          lifetimeDispatchCeiling: cfg?.hammerLifetimeDispatchCeiling });
+    } catch (error) {
+      logger?.warn?.(`[ama-closer] closer-revision re-arm deferred for ${dispatchContext?.repo}#${prNumber}: ${error?.message || error}`);
     }
     // GUARDREVERT-01: an unchanged deterministic terminal decision fences
     // every hammer route, including ownerless recovery and clean eligible
@@ -5486,28 +5427,6 @@ async function maybeDispatchAmaCloserAttempt({
     } });
   }
   // The eligibility predicate is the second gate.
-  if (custodyPending && [custodyPending.hold.sourceHead, custodyPending.source.redrive?.candidate].includes(prMetadata.headSha)) {
-    const live = await probeAmaLivePrForMergeDispatch({ dispatchContext, execFileImpl,
-      repo: custodyIdentity.repo, prNumber, signal });
-    if (['MERGED', 'CLOSED'].includes(live?.state)) {
-      return noAmaDispatch({ dispatched: false, skipMergeAgent: true, prState: live.state,
-        reason: live.state === 'MERGED' ? 'target-already-merged' : 'live-pr-closed' });
-    }
-    if (live?.state !== 'OPEN' || live.headRefOid !== prMetadata.headSha
-      || !completeDeferredSourceRedrive(custodyPending, live.headRefOid)) {
-      return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
-        reason: 'custody-redrive-pending' });
-    }
-    custodyPending = null;
-  }
-  if (custodyPending && isOperatorHeld(prMetadata.labels)) return noAmaDispatch({ dispatched: false,
-    skipMergeAgent: true, reason: 'hold-label' });
-  const custodyObservation = deferredSourceRedriveObservation(custodyPending, custodyIdentity.headSha, custodyRetryPolicy);
-  if (!custodyObservation) custodyPending = null;
-  if (sharedNextAction && (custodyPending || sharedNextAction.snapshot.observations.progress?.value?.custodyRedrive)) sharedNextAction = reviseClosureNextAction(sharedNextAction, { progress: {
-    ...sharedNextAction.snapshot.observations.progress?.value,
-    custodyRedrive: custodyObservation,
-  } });
   const selectedNextAction = sharedNextAction;
   const verdict = isEligibleForAmaClosure(reviewState, prMetadata, cfg, eligibilityOptions);
   const mergeabilityUnknown = prMetadata.mergeableState === 'UNKNOWN';
@@ -5577,10 +5496,6 @@ async function maybeDispatchAmaCloserAttempt({
       } } : {}),
     },
   });
-  if (custodyPending) sharedNextAction = reviseClosureNextAction(sharedNextAction, { progress: {
-    ...sharedNextAction.snapshot.observations.progress?.value,
-    custodyRedrive: custodyObservation,
-  } });
   observeSharedDecision(sharedNextAction);
   // Report changed routing before enforcing hammer-only admission. The fresh
   // snapshot retains structural safety refusals for successor resolution.
@@ -5600,7 +5515,7 @@ async function maybeDispatchAmaCloserAttempt({
       queuedParkAudit = readAmaAuditEntry(dispatchContext.hqRoot || DEFAULT_HQ_ROOT,
         dispatchContext.repo, prNumber, prMetadata.headSha);
       if (verdict.trace?.hamTerminalRemediation?.ok !== true
-        && !['lane-busy', 'needs-rebase-repair'].includes(queuedParkAudit?.attempts?.at(-1)?.reason)
+        && queuedParkAudit?.attempts?.at(-1)?.reason !== 'lane-busy'
         && !HAMMER_RETRYABLE_READ_OUTCOMES.has(queuedParkAudit?.attempts?.at(-1)?.reason)) queuedParkAudit = null;
     } catch (error) {
       logger?.warn?.(`[ama-closer] park audit unreadable: ${error?.message || error}`);
@@ -5661,7 +5576,7 @@ async function maybeDispatchAmaCloserAttempt({
   const repo = dispatchContext.repo;
   const reviewedHead = dispatchContext.reviewedSha || reviewState.headSha || null;
   const reviewedSha = reviewedHead;
-  const targetRemediationSha = custodyPending ? prMetadata.headSha : dispatchContext.targetRemediationSha || reviewedSha;
+  const targetRemediationSha = dispatchContext.targetRemediationSha || reviewedSha;
   const headAdvancedDuringDispatch =
     Boolean(reviewedSha && targetRemediationSha && reviewedSha !== targetRemediationSha);
   const dispatchRecordHeadSha = dispatchContext.dispatchRecordHeadSha || targetRemediationSha;
@@ -5880,11 +5795,7 @@ async function maybeDispatchAmaCloserAttempt({
   const parkAudit = queuedParkAudit || sourceRetryAudit;
   const parkAttempt = parkAudit?.attempts?.at(-1);
   const parkReason = parkAttempt?.reason;
-  const rebaseRepairOwed = parkAudit?.status === 'deferred' && parkReason === 'needs-rebase-repair'
-    && prMetadata.mergeableState === 'CONFLICTING' && parkAttempt.continuation?.headSha === queuedHead
-    && parkAttempt.continuation?.kind === 'redrive' && parkAttempt.continuation?.owner === 'closure-sweep'
-    && Boolean(existingRecord?.launchRequestId) && parkAttempt.launchRequestId === existingRecord.launchRequestId;
-  const deferredPark = existingRecord?.dispatchReason !== 'custody-redrive' && parkAudit?.status === 'deferred'
+  const deferredPark = parkAudit?.status === 'deferred'
     && AMA_CLOSER_RETRYABLE_DEFERRAL_REASONS.has(parkReason)
     && (!parkAttempt?.launchRequestId || parkAttempt.launchRequestId === existingRecord?.launchRequestId)
     && Date.parse(parkAttempt?.startedAt) >= Date.parse(existingRecord?.dispatchedAt);
@@ -5942,7 +5853,7 @@ async function maybeDispatchAmaCloserAttempt({
         return { ...current, selfErrorRefundedLaunchRequestId: existingRecord.launchRequestId,
           unexecutedRefundCount: Number(current.unexecutedRefundCount || 0) + 1 };
       }) || existingRecord;
-      const backoff = await ownInconclusiveCloserRetry({ rootDir, hqRoot, repo, prNumber, headSha: existingRecord.headSha,
+      const backoff = await ownInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha: existingRecord.headSha,
         launchRequestId: existingRecord.launchRequestId, reason: parkReason, cfg,
         now: dispatchContext.dispatchedAt, deliverAlertImpl, logger });
       if (backoff) {
@@ -5971,7 +5882,7 @@ async function maybeDispatchAmaCloserAttempt({
     // The read-abort fast path bypasses ordinary ended-launch accounting.
     // Record deferred validation and unknown stops with the retry owner here.
     if ((parkLedger && validationPark) || parkReason === UNREGISTERED_STOP_CODE) {
-      const backoff = await ownInconclusiveCloserRetry({ rootDir, hqRoot, repo, prNumber,
+      const backoff = await ownInconclusiveCloserRetry({ rootDir, repo, prNumber,
         headSha: pacedRetryHead, currentHeadSha: queuedHead,
         sourcePublished: pacedRetryHead !== existingRecord.headSha, launchRequestId: existingRecord.launchRequestId,
         reason: parkReason, cfg, now: dispatchContext.dispatchedAt, deliverAlertImpl, logger });
@@ -6077,58 +5988,6 @@ async function maybeDispatchAmaCloserAttempt({
   }
   // Use the reservation's head even when generic retry handling follows a
   // different head's launch. A replacement key cannot charge the old slot.
-  const redrive = custodyPending?.source?.redrive;
-  const custodyRecord = redrive?.unsettled && (existingRecord?.headSha === custodyIdentity.headSha
-    ? existingRecord : readAmaCloserDispatchRecord(rootDir, custodyIdentity));
-  const orphanedReservation = custodyRecord && redrive.reservationId !== custodyRecord.dispatchIdempotencyKey;
-  const custodyProbe = custodyRecord?.launchRequestId && (custodyRecord === existingRecord
-    ? prefetchedLaunchRequestProbe : await probeRecordedLaunch(custodyRecord.launchRequestId));
-  const receiptlessCustodySettled = custodyRecord?.state && !isPreReceiptIntent(custodyRecord)
-    && (!orphanedReservation || (!custodyRecord.dispatchId && !custodyRecord.retryOwnerHeadSha
-      && custodyRecord.state !== 'dispatched'));
-  const custodyLaunchSettled = launchRequestOwned(custodyProbe) === false
-    && (!orphanedReservation || custodyProbe?.row?.identity_ambiguous !== true);
-  if (custodyRecord && (orphanedReservation || custodyRecord.dispatchReason === 'custody-redrive')
-    && (custodyRecord.launchRequestId ? custodyLaunchSettled : receiptlessCustodySettled)) {
-    let charge = false;
-    if (!orphanedReservation) {
-      const { launchRequestId } = custodyRecord;
-      const row = custodyProbe?.row;
-      const audit = custodyRecord === existingRecord ? existingRecordAudit
-        : readAmaAuditEntry(hqRoot, repo, prNumber, custodyRecord.headSha);
-      const audited = launchRequestId && audit?.attempts?.findLast(attempt => attempt.launchRequestId === launchRequestId);
-      const { lastPhase } = hammerNoMergeDetails({ hqRoot, launchRequestId,
-        runId: row?.run_id || custodyRecord.workerRunId, raw: audited?.reason });
-      const stop = classifyCloserOutcome({ reason: audited?.reason || lastPhase });
-      const launch = classifyCloserOutcome({ failureClass: row?.failure_class });
-      // A repeat validation deferral consumes custody budget even though
-      // ordinary closer routing treats it as an inconclusive infrastructure stop.
-      const repeatDeferral = ['canonical-validation-deferred', DEFERRED_SOURCE_HOLD].includes(stop.reason);
-      const infrastructureStop = (stop.origin === 'infrastructure' && stop.reason !== UNREGISTERED_STOP_CODE)
-        || (stop.reason !== 'launch-ended' && classifyHammerExit(stop.reason) === 'lease-lost')
-        || ['controller-setup-failed', 'dispatch-phase-scripts-missing'].includes(stop.reason);
-      const infrastructureLaunch = ['launch', 'infrastructure'].includes(launch.origin)
-        || launch.reason === 'worker-killed';
-      const noConclusiveStop = stop.reason === 'controller-shell-ended' || (!audited && stop.origin === 'unknown');
-      charge = repeatDeferral || !(infrastructureStop || (noConclusiveStop && infrastructureLaunch));
-    }
-    settleDeferredSourceRedrive(custodyPending, redrive.reservationId, { charge });
-    custodyPending = readDeferredSourceRedrive(hqRoot, custodyIdentity);
-    const observation = deferredSourceRedriveObservation(custodyPending, custodyIdentity.headSha, custodyRetryPolicy);
-    if (!observation) {
-      const held = await gateDeferredSourceCustody({ rootDir, hqRoot, repo, prNumber, headSha: custodyIdentity.headSha,
-        now: dispatchContext.dispatchedAt, cfg, deliverAlertImpl, logger });
-      return held || noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
-        reason: 'custody-redrive-pending' });
-    }
-    if (Date.parse(observation.nextAttemptAt) > Date.parse(dispatchContext.dispatchedAt)) {
-      return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
-        reason: 'custody-redrive-backoff' });
-    }
-    sharedNextAction = reviseClosureNextAction(sharedNextAction, { progress: {
-      ...sharedNextAction.snapshot.observations.progress?.value, custodyRedrive: observation,
-    } });
-  }
   if (existingRecord?.launchRequestId && isHammerWorkerClass(existingRecord.workerClass || workerClass)) {
     const reason = missingPhaseInputsOutcome(prefetchedLaunchRequestProbe, existingRecord,
       readAmaAuditEntry(hqRoot, repo, prNumber, existingRecord.headSha));
@@ -6471,16 +6330,13 @@ async function maybeDispatchAmaCloserAttempt({
     }));
   }
   let existingDispatchStatus = null;
+  let existingCloserOutcome = null;
   if (existingRecord?.launchRequestId) {
     let releaseUnprovenTerminalHold = false;
     let releaseUnprovenTerminalHoldError = null;
     let releaseUnprovenTerminalHoldMerged = false;
     let advancedTerminalDispatchSuperseded = false;
-    let hammerEndedWithoutMerge = false;
-    // CLOSERRETRY-01: failure class of a hammer that ended with the PR still open.
-    let hammerNoDeliveryClass = null;
-    // INCONCLUSIVERETRY-01b: an ended launch that could not conclude.
-    let inconclusiveOutcome = null;
+    let openHammerExit = null;
     throwIfAborted(signal);
     const statusProbe = await probeAmaCloserDispatchStatus({
       hqPath,
@@ -6521,17 +6377,7 @@ async function maybeDispatchAmaCloserAttempt({
       recordTerminalCloserLaunch(rootDir, existingDispatchIdentity, existingRecord.launchRequestId,
         status, (typeof now === 'function' ? now() : now) || new Date().toISOString(), cleanupScratchImpl);
     }
-    // A custody-only worker cannot have issued a merge. Once its launch is
-    // terminal, an unpublished bundle stays with the paced retry owner even
-    // if the harness reported success or stopped before writing an audit.
-    const endedCustodyRetry = existingRecord.dispatchReason === 'custody-redrive'
-      && launchRequestOwned(prefetchedLaunchRequestProbe) === false;
-    if (endedCustodyRetry) {
-      status = existingDispatchStatus = 'failed';
-      releaseUnprovenTerminalHold = true;
-    }
-    // A durable closing decision outranks the process exit (including failure
-    // after posting it) and certified parks. Unknown evidence holds the launch;
+    // A durable closing decision outranks the process exit and certified parks.
     // only a readable absence of a decision permits normal retry admission.
     const reconcileCapFinalDecision = async (observedStatus) => {
       if (hammerOwnerRoute === null
@@ -6656,14 +6502,14 @@ async function maybeDispatchAmaCloserAttempt({
         }, { level: 'warn' });
       }
     }
-    const reportedNoWork = status === 'failed' && !rebaseRepairOwed
+    const reportedNoWork = status === 'failed' && !endedReadAbort
       && prefetchedLaunchRequestProbe?.row?.failure_class === 'no_work_done';
-    const capFinalDecision = rebaseRepairOwed || endedCustodyRetry ? null : await reconcileCapFinalDecision(status);
+    const capFinalDecision = await reconcileCapFinalDecision(status);
     if (capFinalDecision) return capFinalDecision;
     // A timed-out legacy lock wait never issued a merge. Even without current
     // HAM certification, a settled launch must re-enter ordinary repair/admission
     // rather than being classified as a final no-merge or an exit without close.
-    if ((laneBusyPark || infrastructureReadPark || rebaseRepairOwed) && !certifiedPark && ['succeeded', 'failed'].includes(status)) {
+    if ((laneBusyPark || infrastructureReadPark) && !certifiedPark && ['succeeded', 'failed'].includes(status)) {
       status = 'failed';
       existingDispatchStatus = status;
     }
@@ -6756,7 +6602,6 @@ async function maybeDispatchAmaCloserAttempt({
           // even when its remediation commit advanced the head. Treating that
           // head advance as supersession hid the failed closure attempt and
           // bypassed the bounded hammer retry/alert path (HAMSYNC-01).
-          hammerEndedWithoutMerge = true;
           const noMergeOutcome = hammerOutcome.outcome;
           const exitedWithoutClose = noMergeOutcome === HAMMER_EXITED_WITHOUT_CLOSE;
           finalHammerRetryReason = noMergeOutcome;
@@ -6782,64 +6627,11 @@ async function maybeDispatchAmaCloserAttempt({
             lastError: noMergeOutcome,
             outcome: noMergeOutcome,
           }));
-          const noMergeDetails = hammerNoMergeDetails({ hqRoot, launchRequestId: existingRecord.launchRequestId,
-            runId: existingRecord.workerRunId, raw: hammerOutcome.reason || noMergeOutcome });
-          // INCONCLUSIVERETRY-01b: the closer's own terminal-stop/last-phase
-          // receipt or the launch failure decides. An unmoved head that could
-          // not conclude is refunded in full; a real or unknown stop keeps the
-          // bounded exit refund below and stays counted.
-          const outcomeClass = exitedWithoutClose && !existingDispatchHeadAdvanced
-            && (terminalLivePr.headRefOid || targetRemediationSha) === existingRecord.headSha
-            ? classifyCloserOutcome({ reason: noMergeDetails.lastPhase,
-              failureClass: prefetchedLaunchRequestProbe?.row?.failure_class }) : null;
-          let inconclusiveRefund = null;
-          if (outcomeClass?.kind === 'inconclusive' && isHammerWorkerClass(existingRecord.workerClass || workerClass)) {
-            inconclusiveOutcome = outcomeClass;
-            inconclusiveRefund = refundInconclusiveCloserLaunch({ rootDir, repo, prNumber, jobKey: reviewedSha,
-              record: existingRecord, dispatchIdentity: existingDispatchIdentity, updateRecord: updateDispatchRecord,
-              now: dispatchContext.dispatchedAt, logger });
-          }
-          // An exit without a close never ran its close, so its re-arm is
-          // refunded (bounded) instead of spending the series' real retry.
-          const releasedCompanion = hammerStopRelease?.hammerStop;
-          const dependencyRearmed = releasedCompanion?.predicate === COMPANION_PR_MISSING
-            && releasedCompanion.launchRequestId === existingRecord.launchRequestId;
-          const retryRefund = exitedWithoutClose && !dependencyRearmed
-            && !(inconclusiveRefund?.refunded || inconclusiveRefund?.reason === 'already-refunded')
-            && existingRecord.dispatchReason !== 'exhausted-final-hammer'
-            && dispatchContext.dispatchReason !== 'exhausted-final-hammer'
-            && isHammerWorkerClass(existingRecord.workerClass || workerClass)
-            ? refundExitedHammerDispatchBestEffort({
-              rootDir,
-              repo,
-              prNumber,
-              jobKey: reviewedSha,
-              record: existingRecord,
-              now: dispatchContext.dispatchedAt,
-              logger,
-            })
-            : null;
-          hammerNoDeliveryClass = noMergeDetails.phaseOutcome !== 'unclassified'
-            ? noMergeDetails.phaseOutcome : noMergeOutcome;
-          logAmaCloserDispatchEvent(logger, exitedWithoutClose
-            ? 'ama_closer.hammer_exited_without_close'
-            : 'ama_closer.hammer_ended_without_merge', {
-            repo,
-            prNumber,
-            headSha: existingRecordLeaseIdentity.headSha,
-            currentHeadSha: terminalLivePr.headRefOid || null,
-            launchRequestId: existingRecord.launchRequestId,
-            dispatchId: existingRecord.dispatchId || null,
-            observedWorkerStatus: reportedNoWork ? 'failed' : 'succeeded',
-            classification: exitedWithoutClose ? HAMMER_EXITED_WITHOUT_CLOSE : 'hammer-ended-without-merge',
-            ...noMergeDetails,
-            ...(retryRefund ? { retryRefund } : {}),
-            ...(inconclusiveOutcome ? { inconclusive: inconclusiveOutcome } : {}),
-          }, { level: 'warn' });
+          openHammerExit = { hammerOutcome, liveHead: terminalLivePr.headRefOid || null, reportedNoWork };
         }
       }
       if (
-        !hammerEndedWithoutMerge &&
+        !openHammerExit &&
         !certifiedPark &&
         existingDispatchHeadAdvanced &&
         AMA_CLOSER_TERMINAL_HOLD_STATUSES.has(status)
@@ -7207,7 +6999,7 @@ async function maybeDispatchAmaCloserAttempt({
         });
       }
       if (
-        !hammerEndedWithoutMerge
+        !openHammerExit
         &&
         !advancedTerminalDispatchSuperseded
         && !existingDispatchHeadAdvanced
@@ -7224,7 +7016,7 @@ async function maybeDispatchAmaCloserAttempt({
         return retainExistingAmaCloserDispatch(existingRecord, workerClass, status);
       }
       if (
-        !hammerEndedWithoutMerge
+        !openHammerExit
         &&
         !advancedTerminalDispatchSuperseded
         && !existingDispatchHeadAdvanced
@@ -7245,7 +7037,7 @@ async function maybeDispatchAmaCloserAttempt({
         return retainExistingAmaCloserDispatch(existingRecord, workerClass, status);
       }
       if (
-        !hammerEndedWithoutMerge
+        !openHammerExit
         && !advancedTerminalDispatchSuperseded
         && auditTerminalOutcome === 'succeeded'
       ) {
@@ -7263,7 +7055,7 @@ async function maybeDispatchAmaCloserAttempt({
           prNumber,
         });
       } else if (
-        !hammerEndedWithoutMerge
+        !openHammerExit
         &&
         !advancedTerminalDispatchSuperseded
         && !mergedSignalUnknown
@@ -7283,7 +7075,7 @@ async function maybeDispatchAmaCloserAttempt({
           prNumber,
         });
       } else if (
-        !hammerEndedWithoutMerge
+        !openHammerExit
         &&
         !advancedTerminalDispatchSuperseded
         &&
@@ -7305,7 +7097,7 @@ async function maybeDispatchAmaCloserAttempt({
           prNumber,
         });
       } else if (
-        !hammerEndedWithoutMerge
+        !openHammerExit
         && !advancedTerminalDispatchSuperseded
         && AMA_CLOSER_TERMINAL_HOLD_STATUSES.has(status)
       ) {
@@ -7323,7 +7115,7 @@ async function maybeDispatchAmaCloserAttempt({
           repo,
           prNumber,
         });
-      } else if (!advancedTerminalDispatchSuperseded && !hammerEndedWithoutMerge) {
+      } else if (!advancedTerminalDispatchSuperseded && !openHammerExit) {
         updateDispatchRecord(rootDir, existingDispatchIdentity, (current) => ({
           ...(current || existingRecord),
           lastObservedStatus: status,
@@ -7501,7 +7293,7 @@ async function maybeDispatchAmaCloserAttempt({
         leaseIdentity: existingRecordLeaseIdentity,
         terminalOutcome: infrastructureReadPark ? `retryable-${parkReason}`
           : laneBusyPark ? 'deferred' : terminalLaunchLeaseOutcome({ status,
-          headAdvanced: existingDispatchHeadAdvanced && !hammerEndedWithoutMerge }),
+          headAdvanced: existingDispatchHeadAdvanced && !openHammerExit }),
         launchRequestId: existingRecord.launchRequestId,
         now: dispatchContext.dispatchedAt,
         logger,
@@ -7539,7 +7331,7 @@ async function maybeDispatchAmaCloserAttempt({
         logger,
       });
       let hostRestartVoided = false;
-      if (status === 'failed' && !hammerEndedWithoutMerge && existingRecord.launchRequestId
+      if (status === 'failed' && !openHammerExit && existingRecord.launchRequestId
         && isHammerWorkerClass(existingRecord.workerClass || workerClass)) {
         const hostRestart = await voidHostRestartLostCloser({ rootDir, hqRoot, repo, prNumber,
           record: existingRecord, dispatchIdentity: existingDispatchIdentity, updateRecord: updateDispatchRecord,
@@ -7555,7 +7347,7 @@ async function maybeDispatchAmaCloserAttempt({
       // pushed nothing gets its dispatch refunded, so the retry cap below
       // re-arms it within the series' budget (see dead-hammer-rearm.mjs).
       let deadHammerRearmOutcome = null;
-      if (status === 'failed' && !endedCustodyRetry && !hammerEndedWithoutMerge && !existingDispatchHeadAdvanced && !hostRestartVoided) {
+      if (status === 'failed' && !openHammerExit && !existingDispatchHeadAdvanced && !hostRestartVoided) {
         const deadHammerRearm = await maybeRearmInfraDeadHammer({
           rootDir,
           hqRoot,
@@ -7612,32 +7404,47 @@ async function maybeDispatchAmaCloserAttempt({
           ));
         }
       }
-      // INCONCLUSIVERETRY-01b: a launch that failed before any closer helper
-      // could conclude (never started, checkout/provision/bootstrap failure)
-      // and pushed nothing is refunded in full and owned, not counted.
-      if (status === 'failed' && !endedCustodyRetry && !chargedWriterRefusal && !hammerEndedWithoutMerge && !existingDispatchHeadAdvanced
-        && deadHammerRearmOutcome?.rearmed !== true && !hostRestartVoided && existingRecord.launchRequestId
-        && existingRecord.headSha === targetRemediationSha
-        && isHammerWorkerClass(existingRecord.workerClass || workerClass)) {
-        const launchClass = classifyCloserOutcome({
-          reason: hammerNoMergeDetails({ hqRoot, launchRequestId: existingRecord.launchRequestId,
-            runId: existingRecord.workerRunId, raw: null }).lastPhase,
-          failureClass: launchRequestProbe?.row?.failure_class });
-        if (launchClass.kind === 'inconclusive') {
-          inconclusiveOutcome = launchClass;
-          refundInconclusiveCloserLaunch({ rootDir, repo, prNumber, jobKey: reviewedSha,
-            record: existingRecord, dispatchIdentity: existingDispatchIdentity, updateRecord: updateDispatchRecord,
-              now: dispatchContext.dispatchedAt, logger });
-        }
+      const noMergeDetails = status === 'failed' ? hammerNoMergeDetails({ hqRoot,
+        launchRequestId: existingRecord.launchRequestId,
+        runId: launchRequestProbe?.row?.run_id || existingRecord.workerRunId,
+        raw: openHammerExit?.hammerOutcome.reason || openHammerExit?.hammerOutcome.outcome, inferSingleRun: true }) : null;
+      existingCloserOutcome = noMergeDetails && classifyCloserOutcome({ reason: noMergeDetails.lastPhase,
+        failureClass: launchRequestProbe?.row?.failure_class });
+      const sameHead = !existingDispatchHeadAdvanced
+        && (openHammerExit?.liveHead || targetRemediationSha) === existingRecord.headSha;
+      const hammerWorker = isHammerWorkerClass(existingRecord.workerClass || workerClass);
+      const inconclusiveOutcome = existingCloserOutcome?.kind === 'inconclusive' ? existingCloserOutcome : null;
+      const ownedInconclusive = inconclusiveOutcome && sameHead && hammerWorker
+        && !chargedWriterRefusal && !hostRestartVoided && deadHammerRearmOutcome?.rearmed !== true;
+      const inconclusiveRefund = ownedInconclusive ? refundInconclusiveCloserLaunch({ rootDir, repo, prNumber,
+        jobKey: reviewedSha, record: existingRecord, dispatchIdentity: existingDispatchIdentity,
+        updateRecord: updateDispatchRecord, now: dispatchContext.dispatchedAt, logger }) : null;
+      let hammerNoDeliveryClass = null;
+      if (openHammerExit) {
+        const { hammerOutcome, liveHead, reportedNoWork } = openHammerExit;
+        const exitedWithoutClose = hammerOutcome.outcome === HAMMER_EXITED_WITHOUT_CLOSE;
+        const dependencyRearmed = hammerStopRelease?.hammerStop?.predicate === COMPANION_PR_MISSING
+          && hammerStopRelease.hammerStop.launchRequestId === existingRecord.launchRequestId;
+        const retryRefund = exitedWithoutClose && !dependencyRearmed && hammerWorker
+          && !(inconclusiveRefund?.refunded || inconclusiveRefund?.reason === 'already-refunded')
+          && existingRecord.dispatchReason !== 'exhausted-final-hammer'
+          && dispatchContext.dispatchReason !== 'exhausted-final-hammer'
+          ? refundExitedHammerDispatchBestEffort({ rootDir, repo, prNumber, jobKey: reviewedSha,
+            record: existingRecord, now: dispatchContext.dispatchedAt, logger }) : null;
+        hammerNoDeliveryClass = noMergeDetails.phaseOutcome !== 'unclassified'
+          ? noMergeDetails.phaseOutcome : hammerOutcome.outcome;
+        logAmaCloserDispatchEvent(logger, exitedWithoutClose
+          ? 'ama_closer.hammer_exited_without_close' : 'ama_closer.hammer_ended_without_merge', {
+          repo, prNumber, headSha: existingRecordLeaseIdentity.headSha, currentHeadSha: liveHead,
+          launchRequestId: existingRecord.launchRequestId, dispatchId: existingRecord.dispatchId || null,
+          observedWorkerStatus: reportedNoWork ? 'failed' : 'succeeded',
+          classification: exitedWithoutClose ? HAMMER_EXITED_WITHOUT_CLOSE : 'hammer-ended-without-merge',
+          ...noMergeDetails,
+          ...(retryRefund ? { retryRefund } : {}),
+          ...(inconclusiveOutcome ? { inconclusive: inconclusiveOutcome } : {}),
+        }, { level: 'warn' });
       }
-      // CLOSERRETRY-01: a launch that ended with the PR open and the head
-      // unmoved delivered neither a merge nor a push. Key it on (PR, head,
-      // failure class) so the gate before the prompt load can refuse a repeat.
-      // An infrastructure death that was just refunded never ran its close and
-      // keeps its own one-per-series re-arm instead of spending the key.
-      // A deferral for infrastructure reads or a busy lane is an observation, not
-      // an attempt to close: it spends no key.
-      if (status === 'failed' && !endedCustodyRetry && !existingDispatchHeadAdvanced && existingRecord.headSha
+      if (status === 'failed' && !existingDispatchHeadAdvanced && existingRecord.headSha
         && !laneBusyPark && !infrastructureReadPark && !inconclusiveOutcome
         && !hammerStopRelease?.hammerStop?.baselineFailureBase
         && deadHammerRearmOutcome?.rearmed !== true && !hostRestartVoided) {
@@ -7657,8 +7464,8 @@ async function maybeDispatchAmaCloserAttempt({
           logger?.warn?.(`[ama-closer] no-delivery attempt record failed for ${repo}#${prNumber}: ${error?.message || error}`);
         }
       }
-      if (inconclusiveOutcome && !custodyPending && !endedCustodyRetry) {
-        const backoff = await ownInconclusiveCloserRetry({ rootDir, hqRoot, repo, prNumber,
+      if (ownedInconclusive) {
+        const backoff = await ownInconclusiveCloserRetry({ rootDir, repo, prNumber,
           headSha: existingRecord.headSha, launchRequestId: existingRecord.launchRequestId,
           ...(inconclusiveOutcome.reason === 'canonical-validation-deferred' ? { currentHeadSha: queuedHead } : {}),
           reason: inconclusiveOutcome.reason, cfg, now: dispatchContext.dispatchedAt, deliverAlertImpl, logger });
@@ -7666,8 +7473,7 @@ async function maybeDispatchAmaCloserAttempt({
       }
     }
     if (
-      !custodyPending
-      && !releaseUnprovenTerminalHold
+      !releaseUnprovenTerminalHold
       && !advancedTerminalDispatchSuperseded
       && !AMA_CLOSER_RETRYABLE_STATUSES.has(status)
     ) {
@@ -7731,8 +7537,8 @@ async function maybeDispatchAmaCloserAttempt({
     // `due`: fall through to one slow-cadence dispatch attempt.
   } else if (
     existingRecord
-    && !custodyPending
     && !approvalCap.operatorApprovalApplied
+    && !approvalCap.closerRevisionRearmApplied
     && Number(existingRecord.retryCount || 0) - Number(existingRecord.unexecutedRefundCount || 0)
       - dependencyWaitRefundCount(rootDir, { repo, prNumber }, existingRecord.headSha) >= AMA_CLOSER_REDISPATCH_BOUND
     && !existingRecordIsReclaimableInterruption
@@ -7862,19 +7668,6 @@ async function maybeDispatchAmaCloserAttempt({
     currentUser: dispatchContext.currentUser,
   });
 
-  const custodyRedrive = custodyPending && sharedNextAction.decision.reason === 'custody-redrive';
-  if (custodyRedrive) {
-    // Preserve the evidence for the next probe until ownership is settled.
-    if (custodyPending.source?.redrive?.unsettled) return noAmaDispatch({
-      dispatched: false, skipMergeAgent: true, recoveryWait: true, reason: 'custody-redrive-backoff',
-    });
-    dispatchReason = 'custody-redrive';
-  } else {
-    const held = await gateDeferredSourceCustody({ rootDir, hqRoot, repo, prNumber,
-      headSha: prMetadata.headSha, now: dispatchContext.dispatchedAt, cfg, deliverAlertImpl, logger });
-    if (held) return held;
-  }
-
   // ── Hammer retry cap (per-PR, robust across head churn) ────────────────────
   // The per-head redispatch bound above resets whenever a hammer moves the head,
   // so it cannot stop the re-hammer loop that burned the weekly Codex quota on
@@ -7884,7 +7677,7 @@ async function maybeDispatchAmaCloserAttempt({
   // authors, then fails loud via a GBI operator alert and suppresses further
   // dispatch. Composes with MSM-01 (hammer-merges-under-lease): this is the
   // safety cap, not a replacement, and it only bounds the re-dispatch count.
-  if (isHammerWorkerClass(workerClass) && !ownerProofRecovery && !custodyRedrive) {
+  if (isHammerWorkerClass(workerClass) && !ownerProofRecovery) {
     const hammerCapIdentity = { repo, prNumber };
     const hammerRetryLedger = readHammerRetryCapLedger(rootDir, hammerCapIdentity);
     const inconclusiveBackoff = await gateInconclusiveCloserRetry({ rootDir, repo, prNumber,
@@ -7970,37 +7763,42 @@ async function maybeDispatchAmaCloserAttempt({
       ...(hammerDispatchMismatch(selectedNextAction, sharedNextAction, decisionIdentity, { logger }) || { reason: sharedNextAction.decision.reason }), nextActionShared: sharedNextAction });
   }
 
-  // CLOSERRETRY-01: a closer that already ended twice on this exact head without
-  // a merge or a push, in the same failure class, is not dispatched a third time.
-  // Each attempt reloads the whole repository context. A new head, a different
-  // failure class, or an operator re-drive (the APPROVALREARM-01 allowance, or
-  // `npm run reset-pr`, which removes the ledger) makes the PR eligible. Placed
-  // before the prompt write,
-  // harness resolution and quota probe, so a skipped repeat costs none of them.
-  if (!custodyRedrive) {
+  // Stop repeated counted failures before loading the prompt or probing quota.
+  {
     const noDeliveryIdentity = { repo, prNumber };
     const noDeliveryHead = prMetadata?.headSha || targetRemediationSha;
     const redrive = approvalCap.operatorApprovalApplied
       ? { key: `approval:${readHammerRetryCapLedger(rootDir, noDeliveryIdentity)?.operatorApprovalRearms?.[noDeliveryHead]?.grantedAt || 'applied'}` }
-      : null;
+      : approvalCap.closerRevisionRearmApplied ? { key: `revision:${REVIEW_SERVICE_REVISION}`, allowLedgerRepair: false } : null;
     let redriveApplied = null;
     if (redrive && noDeliveryHead) {
       try {
         redriveApplied = applyCloserOperatorRedrive(rootDir, noDeliveryIdentity, {
-          headSha: noDeliveryHead, redriveKey: redrive.key, now: dispatchContext.dispatchedAt });
+          headSha: noDeliveryHead, redriveKey: redrive.key, allowLedgerRepair: redrive.allowLedgerRepair, now: dispatchContext.dispatchedAt });
       } catch (error) {
         logger?.warn?.(`[ama-closer] no-delivery re-drive reset failed for ${repo}#${prNumber}: ${error?.message || error}`);
       }
     }
-    const noDeliveryGate = redrive && redriveApplied?.reset === true
-      ? { skip: false, reason: 'operator-redrive' }
-      : evaluateCloserNoDeliveryGate(readCloserNoDeliveryLedger(rootDir, noDeliveryIdentity),
-        { headSha: noDeliveryHead });
     if (redriveApplied?.reset) {
       logAmaCloserDispatchEvent(logger, 'ama_closer.no_delivery_redrive', {
         repo, prNumber, headSha: noDeliveryHead, reason: redriveApplied.reason }, { level: 'info' });
     }
-    if (noDeliveryGate.skip) {
+    const noDeliveryGate = !redriveApplied?.reset && await reconcileCloserNoDeliveryGate(rootDir, noDeliveryIdentity, {
+      headSha: noDeliveryHead, signal, logger,
+      isInconclusive: async launchRequestId => {
+        if (launchRequestId === existingRecord?.launchRequestId && existingCloserOutcome) {
+          return existingCloserOutcome.kind === 'inconclusive';
+        }
+        let details = hammerNoMergeDetails({ hqRoot, launchRequestId, inferSingleRun: true });
+        if (details.ambiguousRun) {
+          const probe = await probeRecordedLaunch(launchRequestId);
+          if (!probe.ok || !isTerminalLaunchRequestStatus(probe.row)) return false;
+          details = hammerNoMergeDetails({ hqRoot, launchRequestId, runId: probe.row.run_id });
+        }
+        return classifyCloserOutcome({ reason: details.lastPhase }).kind === 'inconclusive';
+      },
+    });
+    if (noDeliveryGate?.skip) {
       let skipped = { skippedCount: null, persisted: false };
       try {
         skipped = recordCloserRepeatSkipped(rootDir, noDeliveryIdentity, {
@@ -8395,7 +8193,6 @@ async function maybeDispatchAmaCloserAttempt({
   // Allocate only for a lease-owning launch attempt.
   let scratchDir;
   let retainScratchDir = false;
-  let custodyReservation;
   let closerReclaim;
   try {
   // Re-read under the PR lock before a new intent overwrites the settled proof.
@@ -8472,21 +8269,8 @@ async function maybeDispatchAmaCloserAttempt({
   }
   if (closureResume) writeFileSync(join(scratchDir, CLOSURE_RESUME_FILE), `${JSON.stringify(closureResume, null, 2)}\n`,
     { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-  if (custodyRedrive) {
-    const { hold } = custodyPending;
-    writeFileSync(join(scratchDir, 'custody-redrive.json'), JSON.stringify({ targetHead: hold.targetHead,
-      attempt: hold.attempt, count: (custodyPending.source.redrive?.count ?? 0) + 1,
-      reservationId: dispatchIdempotencyKey }), { mode: 0o600, flag: 'wx' });
-    prompt = `# Restore deferred source for ${repo}#${prNumber}
-
-Run the shipped custody procedure once in the provisioned PR checkout. It restores, validates and publishes the retained commits for independent review. Report its result and stop.
-
-\`\`\`bash
-/bin/bash "<<RUN_DIR>>/hammer-bootstrap.sh" && /bin/bash '${join(rootDir, 'bin', 'hammer-close.sh').replaceAll("'", "'\\''")}' "<<RUN_DIR>>/custody-redrive.json"
-\`\`\`
-`;
-  }
   prompt = substituteTemplate(prompt, { RUN_DIR: scratchDir });
+  prompt += priorValidationFailureContext(readAmaAuditEntry(hqRoot, repo, prNumber, prMetadata.headSha));
   if (writeFileImpl) {
     writeFileImpl(promptDir, promptPath, prompt);
   } else {
@@ -8525,6 +8309,7 @@ Run the shipped custody procedure once in the provisioned PR checkout. It restor
       branchHolderBlockCount: existingBranchHolderBlockCount,
       state: 'dispatching',
       dispatchIdempotencyKey,
+      closerRevision: REVIEW_SERVICE_REVISION,
       dispatchPhase: 'prepared',
       dispatchWatcher: await captureCloserProcess(process.pid, { processExecFileImpl, env }),
       lastObservedStatus: existingRecord?.lastObservedStatus || null,
@@ -8580,7 +8365,6 @@ Run the shipped custody procedure once in the provisioned PR checkout. It restor
     repo,
     prNumber,
     signal,
-    custody: Boolean(custodyRedrive),
   });
   throwIfAborted(signal);
   if (livePrProbe?.state === 'MERGED') {
@@ -8648,11 +8432,6 @@ Run the shipped custody procedure once in the provisioned PR checkout. It restor
       reason: 'live-pr-closed',
       prState: livePrProbe.state,
     });
-  }
-  if (custodyRedrive && (livePrProbe.state !== 'OPEN' || livePrProbe.headRefOid !== targetRemediationSha
-    || livePrProbe.isDraft !== false || !Array.isArray(livePrProbe.labels) || isOperatorHeld(livePrProbe.labels))) {
-    return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
-      reason: isOperatorHeld(livePrProbe.labels) ? 'hold-label' : 'custody-redrive-live-pr-unconfirmed' });
   }
   if (livePrProbe?.state === 'OPEN' && livePrProbe?.headBranchExists === false) {
     updateDispatchRecord(rootDir, targetDispatchIdentity, (current) => {
@@ -8846,20 +8625,6 @@ Run the shipped custody procedure once in the provisioned PR checkout. It restor
     });
   }
 
-  if (custodyRedrive) {
-    const ledgerOptions = { rootDir, hqRoot, env, signal,
-      ledgerTarget: dispatchContext.ledgerTarget, ledgerDbPath: dispatchContext.ledgerDbPath };
-    const origin = await readLaunchRequestStatusImpl({ ...ledgerOptions, launchRequestId: custodyPending.hold.launchRequestId,
-      includeRetryChain: true });
-    const stopped = custodyPending.hold.ownerExpiry
-      ? await closureOwnerStopped(origin, ledgerOptions) : launchRequestOwned(origin) === false;
-    if (!stopped) return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
-      recoveryWait: true, reason: 'custody-redrive-owner-unsettled' });
-    custodyReservation = reserveDeferredSourceRedrive(custodyPending, { now: Date.parse(dispatchContext.dispatchedAt),
-      policy: custodyRetryPolicy, headSha: targetRemediationSha, reservationId: dispatchIdempotencyKey });
-    if (!custodyReservation) return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
-      recoveryWait: true, reason: 'custody-redrive-backoff' });
-  }
 
   // Count a hammer launch against the per-PR firing ceiling. Called from BOTH the
   // confirmed-launch path (exec returned cleanly) AND the ambiguous-launch path
@@ -8873,7 +8638,7 @@ Run the shipped custody procedure once in the provisioned PR checkout. It restor
   // (deploy bounce / branch-holder / transient / admit refusal) does NOT call
   // this — that fail-safe is preserved.
   const recordHammerLaunchAgainstCap = (spawnPath, launchRequestId) => {
-    if (!isHammerWorkerClass(workerClass) || custodyRedrive) return;
+    if (!isHammerWorkerClass(workerClass)) return;
     try {
       recordHammerRetryDispatch(rootDir, { repo, prNumber }, {
         dispatchKey: dispatchIdempotencyKey, launchRequestId,
@@ -9431,7 +9196,6 @@ Run the shipped custody procedure once in the provisioned PR checkout. It restor
     promptPath,
     harnessResolution,
     eligibilityReasons: verdict.trace,
-    ...(custodyRedrive ? { reason: 'custody-redrive' } : {}),
     leasePath: leaseResult.leasePath,
     ...(mergedSignal?.readReason ? {mergeCaptureReadReason:mergedSignal.readReason} : {}),
     ...(leaseUpdateError ? { leaseUpdateError } : {}),
@@ -9444,11 +9208,6 @@ Run the shipped custody procedure once in the provisioned PR checkout. It restor
     const neverSubmitted = ownIntent && unfinished.dispatchPhase === 'prepared';
     if (neverSubmitted) retainScratchDir = false;
     else if (ownIntent && unfinished.dispatchPhase === 'submitting') retainScratchDir = true;
-    if (!retainScratchDir && custodyReservation) {
-      // Refund the charge for the matching reservation, keeping its attempt and retry clock.
-      try { refundDeferredSourceRedrive(custodyPending, custodyReservation); }
-      catch (error) { logger?.warn?.(`[ama-closer] custody retry refund failed: ${error.message}`); }
-    }
     if (neverSubmitted) {
       updateDispatchRecord(rootDir, targetDispatchIdentity, current => ({ ...current,
         state: 'no-dispatch', reason: 'interrupted-before-submission', retryCount: priorRetryCount,

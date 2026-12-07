@@ -261,9 +261,27 @@ def main():
         row.setdefault("diagnostics", []).append(diagnostic)
         persist()
         stored = 0
+        tail = b""
+        pending = b""
+        tests = []
 
         def capture(chunk):
-            nonlocal stored
+            nonlocal stored, tail, pending
+            tail = (tail + chunk)[-4096:]
+            lines = (pending + chunk).split(b"\n")
+            pending = lines.pop()[-4096:]
+            for line in lines:
+                match = re.match(rb"\s*(?:not ok \d+\s*-\s*|FAILED\s+)(.+)", line)
+                if match and len(tests) < 20:
+                    name = match[1][:240].decode("utf-8", errors="replace").strip()
+                    if name not in tests:
+                        tests.append(name)
+            if tests:
+                row["failure"] = {
+                    "tests": tests,
+                    "outputTail": tail.decode("utf-8", errors="replace"),
+                }
+                persist()
             if log is None or diagnostic.get("unavailable"):
                 return
             try:
@@ -380,7 +398,10 @@ def main():
             )
         elif result.status in {"fail", "inconclusive"}:
             row.update(status="failed", result=result.status)
+            if result.status == "fail" and not row.get("failure"):
+                row["failure"] = {"tests": [], "outputTail": output[-4096:]}
             if result.status == "fail" and command_socket_faults == [True]:
+                row.pop("failure", None)
                 row["socketPathFault"] = True
         elif result.status == "skipped":
             row.update(status="not-run", result=result.status)
@@ -440,7 +461,7 @@ def main():
         receipt["selectionSizeReason"] = "selection-size-unavailable"
         persist()
         print(
-            "hammer CI mirror: selection-size-unavailable; UNKNOWN cannot use CI continuation",
+            "hammer CI mirror: selection-size-unavailable; local coverage is incomplete",
             file=sys.stderr,
             flush=True,
         )

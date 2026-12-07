@@ -9,8 +9,10 @@
 
 One JSON file per PR records closer attempts that ended with the PR open and
 its head unmoved (no merge, no push), keyed on `(head, failure class)`. The
-closer gate refuses a third dispatch once a class has ended two attempts on one
-head. See the
+closer gate refuses a third dispatch once the latest class has two counted
+attempts on one head. New inconclusive stops are excluded. Before blocking, the
+gate removes older attempts in that class with launch-bound inconclusive phase
+evidence. See the
 [runbook section](../RUNBOOK-ama-closure.md#repeated-no-delivery-closer-attempts-closerretry-01).
 
 ## Shape (`schemaVersion: 1`)

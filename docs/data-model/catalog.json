@@ -377,12 +377,23 @@
         "src/ama/hammer-validation-scratch.mjs"
       ],
       "owner": "Versioned closer controller or standalone caller for receipts; validator and same-uid orphan reaper for scratch",
-      "unknownDefersToCi": "HAMCIAUTH-01: validation-deferred receipts record cleanCheckout independently of coverageComplete. CI continuation requires cleanup=finished, localFailureObserved=false, no failed row or process-inspection refusal in the final exact-head check receipt, an eligible reason, declared contexts and cleanCheckout=true. Legacy receipts can qualify with coverageComplete=true. Controller-owned stops are re-judged after launch-bound drain.",
+      "unknownDefersToCi": "HAMCIAUTH-01: publishable records whether a clean committed candidate with a deferrable reason and no observed local failure may publish. The source publisher rereads exact-head check evidence and uses ciAuthoritative when a legacy receipt omits publishable. New receipts require publication eligibility and non-empty declared requiredContexts for ciAuthoritative. Merge still requires green exact-head contexts. cleanCheckout is independent of coverageComplete; legacy receipts can qualify with coverageComplete=true and finished cleanup. Controller-owned stops are re-judged after launch-bound drain.",
       "optionalFields": [
-        "outcome: harness-fault:socket-path routes a matching-head status 75 to the counted socket stop",
+        "close-result.localValidation: validation receipts from one closing invocation",
+        "checks[].jobs: GitHub Actions job names and run IDs for a ci-covered check; current step mappings additionally record optional string jobId and step",
+        "selectedCheckCount, coverage: selected check count before execution and authenticated repo/PR/head/base mapping identity",
+        "checks[].commandSha256, manifest, manifestSha256: command and mapping identities for retained checks",
+        "checks[].diagnostics: private per-command output path, byte cap, exit status and truncation or unavailability evidence",
+        "outcome: harness-fault:socket-path routes matching-head status 75 to the counted socket stop; node-pin-unavailable and node-pin-undeclared identify runtime UNKNOWN. Hard validator statuses 80/81 preserve pin classification without a receipt and normalize to close status 78",
         "socketPathDiagnostic: setup temp root and byte budget, or runtime validation scratch path",
         "checks[].socketPathFault: true when a mirror check's single failed command emits only a supported socket diagnostic",
-        "checks[].localReason: includes harness-fault:socket-path when a failed mirror check becomes inconclusive on a socket stop"
+        "checks[].localReason: includes harness-fault:socket-path when a failed mirror check becomes inconclusive on a socket stop",
+        "selectionSizeReason: selection-size-unavailable records incomplete local coverage",
+        "validation-deferred-<head>.json: run-local candidate outcome, stop reason, status, check receipt and cleanup owner",
+        "validation-deferred-<head>.json publishable: source publication eligibility independently of required contexts; legacy receipts fall back to ciAuthoritative",
+        "validation-deferred-<head>.json ciAuthoritative: publication eligibility with non-empty declared requiredContexts; coverageComplete, cleanup and localFailureObserved record local evidence",
+        "validation-deferred-<head>.json cleanCheckout and controllerRecord: bind the clean committed candidate to the validation round",
+        "checks[].failure: failing test names and bounded diagnostic tail, including failures observed before a later timeout"
       ],
       "retention": "Passing command logs are deleted immediately. Caller retains failed/interrupted evidence through diagnosis and removes it only after confirmed drain and evidence collection. No automatic expiry or aggregate cap for evidence; 4 MiB per command. Validator removes mode-0700 scratch and mode-0600 PID file after confirmed cleanup. Exit 125, interruption or failed deletion can leave scratch for same-uid reaping after at least 24 hours, with no live PID and a clear process census. The persistent mode-0600 per-uid marker limits scan attempts to once an hour per temp parent, including failed censuses."
     },
@@ -1733,6 +1744,8 @@
     },
     {
       "id": "hammer-retry-cap",
+      "closerRevisionRearms": "Permanent optional map keyed by headSha@closerRevision with state, reason, jobKey, headSha, closerRevision, spentRevisions and grantedAt. A confirmed launch adds consumedAt, launchRequestId and dispatchKey. The grant never overrides the lifetime cap.",
+      "chargeRevision": "dispatchCharges[key].closerRevision is the nullable producer revision. Recovery uses the persisted dispatch intent revision. Missing or unknown provenance cannot re-arm an active charge.",
       "hostRestartVoids": "Optional permanent charge-key map { terminalClass, launchRequestId, jobKey, headSha, refundedAt, budgets }; exact worker_lost_to_host_restart evidence credits remaining budgets once. Round void and per-head redispatch credit require successful refund or a durable matching refund receipt; refused refunds retain all other charges for later observation.",
       "repairEpochs": "Optional PR repair history with an ordinary two-entry admission cap; qualifying operator supersessions may append beyond the cap and observe the existing per-PR repair-epoch-cap SEV1 page with full history (successful delivery deduplicates across heads and chains; replay retries failed delivery). Supersession writes terminalAt and supersededBy {kind: operator-repair, launch: successor dispatch key, at} on the predecessor and supersedesEpochId on the successor atomically, preserving spend and refunds. Unscoped CWP conflicts retain custody with repair-cwp-enqueue-fence-required until committed owner/epoch enqueue-fence retirement. Supersession alone tolerates monotonic absentObservations growth while absent-unfenced; decreased or cleared counts and every other snapshot field remain fenced; watcher observes ownerObservedAt/ownerState/ownerLaunch and consecutive absentObservations at 30-second cadence; legacy keyed rows may omit head and ambiguity fields or use a null/basename repository, but explicit contradictions refuse ownership; terminal retry evidence at base or a moved head with a successful negative publication read sets terminalAt/terminalLaunch/terminalReason under flock without resetting counters; publicationHead/publicationLaunch persist verified repair publications across ticks; absent dispatch or unreadable evidence retains custody; two consecutive canonical absence proofs after ten minutes mark absent-unfenced, project operator custody and send a deduplicated SEV1 page. After ten minutes, legacy CWP conflict reservations without a project can observe canonical exact-key repository absence. The cwp-repository-dispatch-read producer grant owns the native submission-lock check; AR validates the grant and exact selector without a separate lock attestation and checks local closer custody under the intent lock. A refused or unavailable repository lookup allows one key-only positive ownership fallback, never absence. Local absence-gate faults log class, code and message at the persisted thirty-second cadence. Ledger-absence retirement independently validates PR-wide HQ ownership under the native key lock before rebuilding producer evidence. An unknown observation then clears absent-unfenced and its count for these reservations. Intent try-lock contention alone defers the observation without writing the ledger, preserving state, absentObservations and ownerObservedAt for the next pass. For an aged CWP conflict on a distinct open head, --ledger-absence permits operator retirement without original boot evidence using matching committed owner and epoch fence receipts, fresh canonical family absence and clear competing custody. The version 1 enqueueFenceReceipt submitter can be {kind: canonical-cwp-ledger-absence}. Terminal owner publication evidence that remains invalid or lacks launch/class identity for two observations and ten minutes records publisherObservation.operatorRequired, retains custody and pages once as repair-publication-unproven; next-action and TTM name operator custody. Negative missing-attestation reads are cached for at most two minutes only for the same live owner/head/retry chain; ownership stays freshly observed and changes invalidate the cache. Successor reservation CAS ignores only ownerObservedAt, preserving all identity, state, publication and spend fields.",
       "reviewHarnessRefunds": "PR-wide maximum three claim-identity receipts {id,headSha,failure,reservedAt,nextRetryAt}; ledger failure text capped at 512 characters; refunded review-row failure_message capped at 4096 characters including intact receipt marker; applied receipts retain pacing even if fault text was truncated and are read-only; later failures retain ordinary retry charges and alerts.",
@@ -1835,6 +1848,7 @@
     },
     {
       "id": "ama-closer-dispatches",
+      "closerRevision": "Nullable producer revision written before HQ dispatch. Receipt recovery charges this revision, or unknown for a legacy intent.",
       "hostRestartVoidedLaunchRequestId": "Optional string naming the last host-restart launch with a proven retry-ledger refund; credits unexecutedRefundCount once per launch. Missing, corrupt or invalid retry-ledger evidence leaves this receipt and the per-head bound unchanged.",
       "reviewSupersession": "DAEMONSUPERSEDE-01: optional supersededByReview carries launchRequestId, headSha, reviewedHeadSha, reason, supersededAt and nullable observedStatus. Persist intent before cancellation; failure or missing/replaced record refuses cancellation and lease settlement. Terminal confirmation enriches observedStatus best effort. The durable intent plus complete terminal same-head launch evidence prevents hammer retry after a deferred merge; live/unreadable owners remain protected.",
       "selfErrorRefundedLaunchRequestId": "Optional last ended launch credited in unexecutedRefundCount; deduplicates self-error reconciliation without decreasing monotonic retryCount.",
@@ -2064,6 +2078,7 @@
       "sharedDecisionAnchor": "anchor-only observations reuse bounded-wait started without reserving or delivering a page",
       "owner": "AMA bounded closure wait and exhaustion paging",
       "waitTable": "waits_by_class",
+      "waitRearmsTable": "wait_rearms(head, class, revision, granted, settled), keyed by (head, class, revision). Created by the re-arm writer on first use, never by ordinary wait observations; legacy receipts migrate as settled. A new receipt stays pending until the exact-head daemon executor returns, then settlement clears the prior wait and refresh cycle together.",
       "deferredSourceNoticeRefresh": "Changed source/cleanup facts reset the page latch transactionally without moving the deadline; delivery keys append the reason digest and failed refresh delivery remains retryable.",
       "waitColumns": [
         "head",
@@ -2071,7 +2086,8 @@
         "started",
         "reason",
         "paged",
-        "last_paged"
+        "last_paged",
+        "closer_revision"
       ],
       "recoveryCustodyTable": "recovery_custody(head TEXT PRIMARY KEY, attempts INTEGER NOT NULL, deadline TEXT, observed INTEGER NOT NULL, evidence TEXT NOT NULL)",
       "recoveryCustodyContract": "RECOVERYSTALL-01: each expired R04 execution re-reads exact-head lease and referenced launch/retry custody, revalidates the observed lease after yielding, and atomically increments durable attempts with deadline, observation time and last JSON evidence. Diagnostic only; directory/open/schema/write/close failures warn and return refreshed custody without a durable attempt record. Normal per-PR intent lock and lease CAS own retirement/replacement. No pruning. Pipeline health reads custody only after selecting its oldest 50 expired items; aggregates retain all entries.",
@@ -2590,32 +2606,6 @@
       ]
     },
     {
-      "id": "deferred-source-custody",
-      "title": "Deferred closer source custody",
-      "path": "docs/data-model/deferred-source-custody.md",
-      "store": "<HQ_ROOT>/dispatch/audit/deferred-source-custody/<owner>/<repo>/pr-<number>/<target-head>/",
-      "schemaSurface": "src/ama/deferred-source-custody.mjs",
-      "owner": "Hammer validation and the watcher",
-      "optionalFields": [
-        "source.json redrive.surfaceAfterAttempts, surfacedByCap, surfacedAt and surfacedReservationId: applied cap and surfacing evidence bound to the current reservation when available; existing decisions prevent source backfills"
-      ],
-      "semantics": "An active exact-target hold prevents successor retries after UNKNOWN. Clean matching-target setup faults with finalized non-failing evidence and confirmed cleanup resume paced retry. Watcher continuation records continuedAt and resolution. HQ decisions are bound to launch and attempt, and HQ derives settlement from the hold resolution. Invalid answers and unreadable custody retain operator ownership. Teardown reads all PR target markers for the ending launch and retains incomplete source. Locked writers normalize concatenated legacy snapshots; ordinary reads leave the bytes intact.",
-      "legacyControllerCleanup": "For pre-upgrade controller timeouts, the watcher verifies the original launch-bound drain, lease disposition and final exact-head checks under the custody lock before recording finalized proof. Unverifiable original evidence keeps custody active.",
-      "publishedCiContinuation": "HAMCIAUTH-01: under the custody lock, a clean source matching the live PR head can gain publishedHead when the launch-bound cleanup is confirmed, finalized exact-source evidence records an eligible timeout or load stop without local failure or inspection refusal, and required contexts are declared. Controller cleanup records controller and validationFinalized after copying the post-drain check receipt."
-    },
-    {
-      "id": "deferred-source-decisions",
-      "title": "Deferred closer source custody decisions",
-      "path": "docs/data-model/deferred-source-custody.md",
-      "store": "<HQ_ROOT>/dispatch/audit/deferred-source-decisions/<launch>/<attempt>/",
-      "schemaSurface": "src/ama/deferred-source-decision.mjs",
-      "owner": "The watcher writes decision.json; HQ writes answer.json",
-      "optionalFields": [
-        "decision.json redrive.surfaceAfterAttempts, surfacedByCap, surfacedAt and surfacedReservationId: matching source evidence at creation; decisions remain write-once without evidence backfills"
-      ],
-      "semantics": "Both schema-version-1 records match the hold identity exactly, including lowercase repo and numeric prNumber. The watcher creates an exact-attempt decision for unsafe custody or overdue CI-eligible release. An overdue saved discard gets a deduplicated notice. HQ projects settlement from the hold resolution."
-    },
-    {
       "id": "hammer-remediation-scope-evidence",
       "title": "Hammer remediation scope evidence",
       "path": "docs/data-model/hammer-controllers.md",
@@ -2624,9 +2614,11 @@
       "owner": "Hammer publisher",
       "optionalFields": [
         "head: exact published commit",
-        "admissions: repository paths, evidence sources, and check names and citation types when applicable"
+        "admissions: repository paths, evidence sources, and check names and citation types when applicable",
+        "excludedProtectedPaths: paths restored before publication",
+        "reducedFrom: source candidate SHA when the Git publisher built a reduced tree"
       ],
-      "compatibility": "Legacy worker-written validation scope receipts are ignored and no longer produced. Runs without admissions need no disclosure file."
+      "compatibility": "Legacy worker-written validation scope receipts are ignored. Admissions-only publication receipts remain readable."
     },
     {
       "id": "follow-up-remediation-scope-admissions",
@@ -2639,7 +2631,8 @@
       ],
       "owner": "Follow-up remediation publisher",
       "optionalFields": [
-        "scopeAdmissions: admitted paths and reasons on the observed published head"
+        "scopeAdmissions: admitted paths and reasons on the observed published head",
+        "excludedProtectedPaths: paths carried into the matching remediation reply as follow-ups"
       ],
       "compatibility": "The worker-writable sidecar is only a notification; daemon recomputes disclosure from published paths, captured review and required CI. Older publications need no sidecar."
     }

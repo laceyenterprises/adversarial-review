@@ -331,6 +331,37 @@ predicates remain authoritative. Label presence grants retry admission only;
 a worker/bot-applied label may spend it, while the merge gate still checks
 operator authority. A consumed receipt also identifies a fresh cap-alert episode. No config or label is added.
 
+## Closer-revision re-arm (CLOSERREARM-01)
+
+Each `dispatchCharges[key]` records `closerRevision`, the running
+adversarial-review code revision (`REVIEW_SERVICE_REVISION`, a `git:<sha>` or
+`package:<version>` string, or null when the process cannot name one). A budget
+spent by one revision of the closer's code stays spent after that code is fixed,
+so the existing PR ledger adds optional `closerRevisionRearms`, keyed by
+`<headSha>@<closerRevision>`. Each receipt records `state: pending | consumed`,
+`reason: closer-revision-changed`, the reviewed `jobKey`, `headSha`,
+`closerRevision`, `spentRevisions` and `grantedAt`; a confirmed launch adds
+`consumedAt`, `launchRequestId` and `dispatchKey`.
+
+The closure pass and closer entry point first check eligibility with an
+unlocked read, then confirm it under the PR-scoped lock before writing: the series or target budget is exhausted
+for the head, the lifetime ceiling is not (the lifetime cap still applies and a
+pending receipt never lifts it), the running revision is known, every unrefunded
+charge in the current series or exact target epoch carries a recorded revision,
+and none equals the running one. The series and target use their respective
+refund flags. Receipt recovery uses the producer revision from the dispatch
+intent and records missing legacy provenance as null. A charge with no recorded revision proves no change, so
+ledgers spent before this field existed re-arm nothing. The receipt is permanent
+and survives suppression writes, head changes and fresh review series: the same
+(head, revision) never re-arms twice, and a different head or review series is
+not covered by it. A pending receipt makes `evaluateHammerRetryCap` report
+`closerRevisionRearmApplied` and not exhausted for that head and revision only;
+counters are never decremented, so the next confirmed launch increments them
+and consumes the receipt, and the budget reads exhausted again. A consumed
+receipt also identifies a fresh cap-alert episode. No config, label or gate is
+added; every merge predicate, the merge lease and the queue-owner lock are
+unchanged.
+
 ## Companion and target-branch wait credits
 
 `src/ama/companion-stop-wait.mjs` credits only exactly matched dispatch charges
@@ -436,9 +467,10 @@ Directory: `data/follow-up-jobs/hammer-retry-cap/`
 | `deferralStartedAt` | ISO-8601 string or null | First observed deferral in this series; anchors the six-hour queue deadline. Resets with the job key. |
 | `deferralNextAt` | ISO-8601 string or null | Earliest resume time after the latest newly observed deferral; two-minute exponential backoff capped at thirty minutes. Resets with the job key. |
 | `lifetimeDeferralRefundCount` | integer in 0..12 | Contention lifetime refunds consumed across all series. Never reset by a fresh review or suppression write. New ledgers start at zero. Missing or malformed legacy values are treated as twelve (refunds exhausted); only operator reconciliation can restore unproven refund capacity. |
-| `dispatchCharges` | map of native attempt key to charge | Permanent launch, attempt (1), reviewed series, target SHA/epoch, ISO-8601 `chargedAt` (defaults to the current time when `now` is omitted/null), consumer version, effective wait snapshot, optional consumed transient grant identity and per-budget partial-credit flags. Written atomically with counters. Duplicate native keys/LRQs do not charge again. |
+| `dispatchCharges` | map of native attempt key to charge | Permanent launch, attempt (1), optional `closerRevision` (running closer code revision, CLOSERREARM-01), reviewed series, target SHA/epoch, ISO-8601 `chargedAt` (defaults to the current time when `now` is omitted/null), consumer version, effective wait snapshot, optional consumed transient grant identity and per-budget partial-credit flags. Written atomically with counters. Duplicate native keys/LRQs do not charge again. |
 | `noWorkRefunds` | map of charge key to receipt | Permanent verdict ID, launch/attempt, series/head, refund time and actual refunded budget flags. Stored with counter decrements; never a recent-history ring. |
 | `hostRestartVoids` | map of charge key to receipt, optional | HOSTRESTARTROUNDVOID-01. Permanent receipt for a charged launch whose launch row carries the non-charging terminal class `worker_lost_to_host_restart`: `terminalClass`, launch, series/head, refund time and the budget flags actually credited. Written atomically with the counter decrements, the `dispatchCharges` credit flags and `unexecutedLaunchRequestIds`. Survives series/head resets. Absent on ledgers with no such launch. A charge with either this receipt or a `noWorkRefunds` receipt is never credited again by either path. |
+| `closerRevisionRearms` | map of `<head>@<closerRevision>` to receipt, optional | CLOSERREARM-01. Permanent one-attempt re-arm for an exhausted budget when a different closer code revision runs. `state` is `pending` until a confirmed launch consumes it. Never reset by a head or series change; ledgers without it have no re-arm. |
 | `targetChargeEpoch` | string | New identity when the target changes, including changes stamped by suppression. Returning to an old SHA cannot make its old verdict debit the new epoch. |
 | `pendingTransientCharge` | object or null | Grant UUID, head and series awaiting its next confirmed dispatch. Only that dispatch consumes/binds the grant. |
 | `dispatchHeads` | string array | Unique dispatched head SHAs observed in the current reviewed-head series. Resets on a fresh-review job-key change. |
@@ -579,12 +611,9 @@ Green lease identities are separate from `deferralLaunches`, so they do not
 consume the ordinary queue count or start its six-hour deadline. Other deferrals
 retain their existing bounded budget; a later real failure is charged normally. Daemon recovery still applies its live eligibility predicates.
 
-`canonical-validation-deferred` retains infrastructure refund accounting, but
-dispatch also records its ended launch in the existing
-[closer inconclusive retry store](closer-inconclusive-retries.md). The watcher uses that record as a fallback when a legacy deferral has no
-readable [custody package](deferred-source-custody.md). It holds the live head for
-an operator decision. Repeated observations dedupe by launch.
-No retry-ledger fields or caps change.
+Historical `canonical-validation-deferred` outcomes retain infrastructure
+refunds and ordinary inconclusive retry pacing. A `validation-failed` attempt
+counts as an ordinary failure and follows the existing repairable-stop backoff.
 
 ## Read-only activation
 

@@ -47,24 +47,28 @@ for (const includePatch of [false, null]) {
   });
 }
 
-test('both compare entry points reconstruct patches when includePatch is true or omitted', async () => {
-  const get = createHistoryReader({ execGhWithRetryImpl: async ({ args }) => ({
-    stdout: JSON.stringify(value(args[1])),
-  }) });
-  const path = `repos/fixture/repo/compare/${base}...${head}`;
-  const expected = [{
-    filename: 'source.mjs', status: 'added', sha: head,
-    patch: '@@ -0,0 +1 @@\n+x\n', additions: 1, deletions: 0,
-  }];
-  const result = await get(path, { includePatch: true });
-  assert.equal(result.filesComplete, true);
-  assert.deepEqual(result.files, expected);
-  assert.deepEqual((await get.compareFiles(path, true)).files, expected);
-  const defaultResult = await get(path);
-  assert.equal(defaultResult.filesComplete, true);
-  assert.deepEqual(defaultResult.files, expected);
-  assert.deepEqual((await get.compareFiles(path)).files, expected);
-});
+for (const [usage, read] of [
+  ['compare with includePatch enabled', (get, path) => get(path, { includePatch: true })],
+  ['compare with includePatch omitted', (get, path) => get(path)],
+  ['compareFiles with includePatch enabled', (get, path) => get.compareFiles(path, true)],
+  ['compareFiles with includePatch omitted', (get, path) => get.compareFiles(path)],
+]) {
+  test(`${usage} reads the blob and reconstructs the patch on a fresh reader`, async () => {
+    const blobReads = [];
+    const get = createHistoryReader({ execGhWithRetryImpl: async ({ args }) => {
+      const path = args[1];
+      if (path.includes('/git/blobs/')) blobReads.push(path);
+      return { stdout: JSON.stringify(value(path)) };
+    } });
+    const result = await read(get, `repos/fixture/repo/compare/${base}...${head}`);
+    assert.equal(result.filesComplete, true);
+    assert.deepEqual(result.files, [{
+      filename: 'source.mjs', status: 'added', sha: head,
+      patch: '@@ -0,0 +1 @@\n+x\n', additions: 1, deletions: 0,
+    }]);
+    assert.deepEqual(blobReads, [`repos/fixture/repo/git/blobs/${head}`]);
+  });
+}
 
 test('synchronous deadline exhaustion retains its code through the history error wrapper', async () => {
   let samples = 0, reads = 0;

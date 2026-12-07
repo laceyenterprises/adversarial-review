@@ -830,7 +830,7 @@ async function recoverGithubAuthOperationalBlocker({
         prNumber: job.prNumber,
         requestedAt,
         reason,
-        targetRevisionRef: rescue.commitSha,
+        targetRevisionRef: retry.headSha || rescue.commitSha,
       });
       rereview = buildRereviewResult({
         requested: true,

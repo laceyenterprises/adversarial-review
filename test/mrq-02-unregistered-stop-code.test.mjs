@@ -163,6 +163,21 @@ test('a terminal missing-companion stop records a world dependency and its known
   assert.equal(alerts.length, 0);
 });
 
+test('validation diagnostics only bypass audit deduplication for a validation failure', t => {
+  const root = scratch(t);
+  const diagnostics = { testNames: ['fixture test'], outputTail: 'fixture failure' };
+  const record = (reason, env) => {
+    recordHammerEarlyFailure(reason, { env });
+    recordHammerEarlyFailure(reason, { env, validationFailure: diagnostics });
+    recordHammerEarlyFailure(reason, { env, validationFailure: diagnostics });
+    return readAmaAuditEntry(root, REPO, PR, HEAD).attempts.filter(attempt => attempt.reason === reason);
+  };
+  assert.equal(record('head-changed', auditEnv(root)).length, 1);
+  const attempts = record('validation-failed', { ...auditEnv(root), HQ_LAUNCH_REQUEST_ID: 'lrq_other' });
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts.at(-1).validationFailure, diagnostics);
+});
+
 test('malformed companion JSON still records the terminal world stop', t => {
   const root = scratch(t);
   const result = spawnSync(process.execPath, ['bin/hammer-terminal-audit.mjs', '--final',

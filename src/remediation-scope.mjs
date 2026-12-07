@@ -1,4 +1,5 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from './kernel/review-findings.mjs';
@@ -21,6 +22,55 @@ const scopeUnproven = (reason, cause) => Object.assign(new Error(reason, { cause
 
 const paths = output => output.split('\0').filter(Boolean);
 const diff = (git, before, after) => git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', before, after]);
+
+export async function scopePublicationCandidate({ git, base, previous, candidate, observe }) {
+  try {
+    return { candidate, observation: await observe(candidate) };
+  } catch (error) {
+    if (error.code !== REMEDIATION_PROTECTED_PATHS) throw error;
+    // Reduction builds one child of the previous head. Rewritten candidates
+    // must keep their new base and be repaired before publication.
+    try { await git(['merge-base', '--is-ancestor', previous, candidate]); }
+    catch { throw error; }
+    const excludedProtectedPaths = error.protectedPaths;
+    const excluded = new Set(excludedProtectedPaths);
+    const restore = paths(await diff(git, previous, candidate)).filter(path => excluded.has(path));
+    const directory = mkdtempSync(join(tmpdir(), 'remediation-index-'));
+    try {
+      const index = { GIT_INDEX_FILE: join(directory, 'index') };
+      await git(['read-tree', candidate], index);
+      if (restore.length) {
+        await git(['--literal-pathspecs', 'restore', '--staged', '--ignore-skip-worktree-bits',
+          `--source=${previous}`, '--', ...restore], index);
+      }
+      const tree = (await git(['write-tree'], index)).trim();
+      if (tree === (await git(['rev-parse', `${previous}^{tree}`])).trim()) {
+        throw Object.assign(error, { reducedCandidateEmpty: true });
+      }
+      // Refuse file/directory collisions that would discard other changes.
+      if (paths(await diff(git, candidate, tree)).some(path => !excluded.has(path))
+        || paths(await diff(git, previous, tree)).some(path => excluded.has(path))) {
+        throw scopeUnproven('Protected paths cannot be restored without changing other candidate paths', error);
+      }
+      const [name, email, authorDate, committer, committerEmail, committerDate, message] =
+        (await git(['log', '-1', '--no-show-signature', '--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B%x00', candidate])).split('\0');
+      const messagePath = join(directory, 'message');
+      writeFileSync(messagePath, `${message}${message.endsWith('\n') ? '' : '\n'}\nExcluded-Protected-Paths: ${JSON.stringify(excludedProtectedPaths)}\n`);
+      candidate = (await git(['-c', 'commit.gpgsign=false', 'commit-tree', tree, '-p', previous, '-F', messagePath], {
+        GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: authorDate,
+        GIT_COMMITTER_NAME: committer, GIT_COMMITTER_EMAIL: committerEmail, GIT_COMMITTER_DATE: committerDate,
+      })).trim();
+      const anchor = (await git(['merge-base', base, candidate])).trim();
+      if (!await diff(git, base, candidate) || !await diff(git, anchor, candidate)) {
+        throw Object.assign(new Error('The reduced remediation candidate would empty the PR diff.'),
+          { code: 'remediation-empties-pr-diff', phaseOutcome: 'validation-failed' });
+      }
+      const observation = await observe(candidate);
+      return { candidate, observation: { ...observation, excludedProtectedPaths },
+        excludedProtectedPaths, followUps: excludedProtectedPaths };
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  }
+}
 const checkAdmission = item => typeof item?.path === 'string' && isScopeTestPath(item.path)
   && item.source === 'ci' && typeof item.check === 'string' && item.check.trim()
   && ['output', 'failure location'].includes(item.via);

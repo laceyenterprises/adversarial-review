@@ -28,7 +28,11 @@ import {
 } from './pr-round-ledger.mjs';
 import { findLiveAmaCloserLease, isHeldAmaCloserLease } from './ama/closer-lease.mjs';
 import { isDaemonMergeReviewAllowed } from './ama/daemon-merge.mjs';
-import { readMergeAuthorityDomain, resolveMergeAuthorityStrictMode } from './ama/effective-policy.mjs';
+import {
+  isMergeDisabledForJobRepository,
+  readMergeAuthorityDomain,
+  resolveMergeAuthorityStrictMode,
+} from './ama/effective-policy.mjs';
 import { isActiveAmaCloserDispatchRecord, readAmaCloserDispatchRecord, reconcileAmaCloserLease } from './ama/dispatch-closer.mjs';
 import { ensureWorkspaceTrashDir, launchWorkspaceTrashDeleter, workspaceTrashDir } from './follow-up-workspace-trash.mjs';
 import { getConfig } from './config-loader.mjs';
@@ -2367,13 +2371,15 @@ function buildFollowUpJob({
 
 // SINGLEREVIEW-01: only an applied decision marks a job; anything else is a
 // normal-rounds job and carries no record.
+const SINGLE_REVIEW_STOP_REASON = 'single-review: super-small PR; the first review was the final round';
+
 function normalizeSingleReviewRecord(singleReview) {
   if (!singleReview || singleReview.applied !== true) return null;
   return {
     applied: true,
     basis: typeof singleReview.basis === 'string' ? singleReview.basis : null,
     stats: singleReview.stats && typeof singleReview.stats === 'object' ? singleReview.stats : null,
-    reason: 'single-review: super-small PR; the first review was the final round',
+    reason: SINGLE_REVIEW_STOP_REASON,
   };
 }
 
@@ -2382,15 +2388,18 @@ function isSingleReviewJob(job) {
 }
 
 function isSingleReviewStop(job) {
+  const stop = job?.remediationPlan?.stop;
   return isSingleReviewJob(job)
     && job?.status === 'stopped'
-    && job?.remediationPlan?.stop?.code === 'max-rounds-reached';
+    && stop?.code === 'max-rounds-reached'
+    && typeof stop.reason === 'string'
+    && stop.reason.startsWith('single-review:');
 }
 
-function createFollowUpJob({ rootDir, readPRHeadImpl, skipSettledAdvisories = false, ...jobInput }) {
+function createFollowUpJob({ rootDir, readPRHeadImpl, loadPolicyImpl, skipSettledAdvisories = false, ...jobInput }) {
   const domainId = readMergeAuthorityDomain({ rootDir, repo: jobInput.repo, prNumber: jobInput.prNumber });
   const baseJob = buildFollowUpJob({ ...jobInput, domainId: jobInput.domainId ?? domainId });
-  const settledClean = isSettledReviewJob(baseJob, { rootDir });
+  const settledClean = isSettledReviewJob(baseJob, { rootDir, loadPolicyImpl });
   // COMMENTCLOSE-01: the reviewer and the reviewer-pass reaper can both queue a
   // follow-up for the same posted review; only the first creates a job. A
   // caller that meets an in-flight creation waits for it (see the claim module).
@@ -2409,7 +2418,7 @@ function createFollowUpJob({ rootDir, readPRHeadImpl, skipSettledAdvisories = fa
     }
     // Clean reviews never publish remediation, so branch evidence cannot hold settlement.
     const job = settledClean ? baseJob : resolveFollowUpBranch(baseJob, { readPRHeadImpl });
-    const created = writeNewFollowUpJob(rootDir, job, jobInput);
+    const created = writeNewFollowUpJob(rootDir, job, jobInput, { loadPolicyImpl });
     recordReviewPassRound(rootDir, created.job);
     return created;
   } finally {
@@ -2417,7 +2426,7 @@ function createFollowUpJob({ rootDir, readPRHeadImpl, skipSettledAdvisories = fa
   }
 }
 
-function writeNewFollowUpJob(rootDir, baseJob, jobInput) {
+function writeNewFollowUpJob(rootDir, baseJob, jobInput, { loadPolicyImpl } = {}) {
   const priorNonBlockingRounds = baseJob.nonBlockingOnly && baseJob.closureHandoff?.reason !== 'final-fix-all'
     ? summarizePRRemediationLedger(rootDir, baseJob).consecutiveNonBlockingRounds
     : 0;
@@ -2443,9 +2452,17 @@ function writeNewFollowUpJob(rootDir, baseJob, jobInput) {
   // claim guard then stops it `max-rounds-reached`, the same state every
   // budget-exhausted PR reaches, and the ROUNDCAP hammer handoff takes it from
   // there. No second counter: the bound is still the tier budget.
+  //
+  // RDXCOMMENTONLY-02: not where merge authority is disabled for the repository:
+  // no hammer follows, so the job keeps its seeded round and takes the normal
+  // automatic remediation round (still one review pass, no re-review).
   const singleReview = normalizeSingleReviewRecord(jobInput.singleReview);
+  const bornExhausted = singleReview && !isMergeDisabledForJobRepository({
+    rootDir, repo: baseJob.repo, prNumber: baseJob.prNumber,
+    domainId: baseJob.domainId ?? undefined, loadPolicyImpl,
+  });
   const seededRound = Number(baseJob.remediationPlan?.currentRound || 0);
-  const currentRound = singleReview ? Math.max(seededRound, roundBudget) : seededRound;
+  const currentRound = bornExhausted ? Math.max(seededRound, roundBudget) : seededRound;
   const resolvedJob = {
     ...baseJob,
     generationId: randomUUID(),
@@ -2462,7 +2479,7 @@ function writeNewFollowUpJob(rootDir, baseJob, jobInput) {
     remediationPlan: {
       ...baseJob.remediationPlan,
       maxRounds: roundBudget,
-      ...(singleReview ? {
+      ...(bornExhausted ? {
         currentRound,
         nextAction: { ...baseJob.remediationPlan?.nextAction, round: currentRound + 1 },
       } : {}),
@@ -2642,6 +2659,7 @@ function heldCloserForJob(rootDir, job, now, reconciliation = { probed: new Set(
 
 function claimNextFollowUpJob({
   rootDir,
+  loadPolicyImpl,
   workerType = 'codex-remediation',
   claimedAt = new Date().toISOString(),
   launcherPid = process.pid,
@@ -2715,7 +2733,7 @@ function claimNextFollowUpJob({
       continue;
     }
 
-    const settled = isSettledReviewJob(pendingJob, { rootDir });
+    const settled = isSettledReviewJob(pendingJob, { rootDir, loadPolicyImpl });
     const branchBlocked = pendingJob.branchResolution?.state === 'blocked' && !settled;
     if (branchBlocked
       && Date.parse(pendingJob.branchResolution.retryAfter) > Date.parse(claimedAt)) continue;
@@ -2832,8 +2850,13 @@ function claimNextFollowUpJob({
       && Number(job.nonBlockingRoundsBefore || 0) >= Number(job.nonBlockingMaxRounds || 1);
     // SINGLEREVIEW-01: born exhausted; this also holds if a claim-time budget
     // raise above lifted `maxRounds` past the seeded round.
+    // RDXCOMMENTONLY-02: not where merge authority is disabled for the repository.
     const singleReviewFinal = isSingleReviewJob(job)
-      && job?.remediationPlan?.nextAction?.operatorOverride !== true;
+      && job?.remediationPlan?.nextAction?.operatorOverride !== true
+      && !isMergeDisabledForJobRepository({
+        rootDir, repo: job.repo, prNumber: job.prNumber,
+        domainId: job.domainId ?? undefined, loadPolicyImpl,
+      });
     if (currentRound >= maxRounds || nonBlockingCapReached || singleReviewFinal) {
       let stopped = null;
       try {
@@ -2845,7 +2868,7 @@ function claimNextFollowUpJob({
           stopCode: 'max-rounds-reached',
           sourceStatus: job.status,
           stopReason: singleReviewFinal
-            ? `single-review: super-small PR; the first review was the final round (${job.singleReview.basis || 'super-small'}); handing to the hammer without remediation.`
+            ? `${SINGLE_REVIEW_STOP_REASON} (${job.singleReview.basis || 'super-small'}); handing to the hammer without remediation.`
             : nonBlockingCapReached
             ? `Reached non-blocking remediation rounds (${job.nonBlockingRoundsBefore}/${job.nonBlockingMaxRounds}) before claim.`
             : `Reached max remediation rounds (${currentRound}/${maxRounds}) before claim.${prRound?.liftTo

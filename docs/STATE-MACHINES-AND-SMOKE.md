@@ -201,7 +201,8 @@ An in-lease `stacked-base-read-failed` or `stacked-base-merged` release leaves
 the refund and backoff in the exact-head attempt record and relinquishes the
 daemon turn. A daemon can register again after backoff through fresh admission.
 Offline merge-lease fixtures cover empty-lane progress with a live watcher PID,
-retry accounting, new arrival order and preservation of concurrent registrations.
+retry accounting, new arrival order, and a ready grant during the backoff of a
+same-head registration made after the original grant.
 After rollout, observe a natural base hold and the next eligible contender's
 grant through lease history and watcher logs.
 

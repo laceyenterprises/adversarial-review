@@ -1489,13 +1489,27 @@ function recordNoMergeRelease(rootDir, lease, at, reason, { chargeable = true, r
     attemptPrune = { removed: refund && Boolean(previous), attempts };
     return next;
   });
-  // Grant already removed this reservation. Cancellation and a fresh base
-  // safety hold both require a new pass to earn another place in the queue.
-  // A separate registration made since grant still owns its place in FIFO.
-  if (lease.waiter?.priority === 'daemon'
-    && (!requeueDaemonWaiter || DAEMON_BASE_HOLD_REASONS.has(reason))) return { retry, attemptPrune };
+  const daemonHolder = lease.waiter?.priority === 'daemon';
+  // Grant already removed the served reservation. Cancellation does not
+  // register it again.
+  if (daemonHolder && !requeueDaemonWaiter) return { retry, attemptPrune };
   const path = mergeLeaseWaitersFilePath(rootDir, { repo, base });
-  const waiters = readWaiterDoc(path).waiters.filter(w => Number(w.pr) !== lease.holderPr || w.head !== lease.holderHead);
+  const currentWaiters = readWaiterDoc(path).waiters;
+  if (daemonHolder && DAEMON_BASE_HOLD_REASONS.has(reason)) {
+    // A registration made since grant keeps its FIFO arrival and deadline,
+    // but must yield to ready contenders during this head's backoff.
+    let changed = false;
+    const delayedWaiters = currentWaiters.map(waiter => {
+      if (waiter.priority !== 'daemon' || Number(waiter.pr) !== lease.holderPr
+        || waiter.head !== lease.holderHead
+        || Date.parse(waiter.notBefore) >= Date.parse(retry.nextEligibleAt)) return waiter;
+      changed = true;
+      return { ...waiter, notBefore: retry.nextEligibleAt };
+    });
+    if (changed) writeJsonFile(path, waiterFileDoc(delayedWaiters, at));
+    return { retry, attemptPrune };
+  }
+  const waiters = currentWaiters.filter(w => Number(w.pr) !== lease.holderPr || w.head !== lease.holderHead);
   let requeuedWaiter;
   if (!retry.parkedReason && lease.waiter?.priority === 'daemon') {
     requeuedWaiter = { ...lease.waiter, arrivedAt: at, updatedAt: at, attempt: 1,

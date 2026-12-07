@@ -14,7 +14,8 @@ withdrawal.
 A stacked-base refusal now releases the exact-head turn through the existing
 holder fence. The retry refund and backoff persist. Registration resumes through
 ordinary admission after backoff, with fresh review and CI checks before merge.
-Separate waiters keep their arrival order.
+A separate daemon waiter for the same head keeps its arrival and deadline.
+It yields to ready contenders during backoff.
 
 ## Interface changes
 

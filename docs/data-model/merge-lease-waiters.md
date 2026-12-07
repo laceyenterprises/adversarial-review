@@ -153,9 +153,10 @@ waiters do not block ready requests. A served holder stores its optional `waiter
 snapshot so a fenced non-terminal release can reinsert a daemon reservation at
 its new arrival time. A daemon holder released after `stacked-base-read-failed`
 or `stacked-base-merged` records the existing retry and backoff without
-reinserting the served reservation. Daemon acquisition during that backoff
-does not create a waiter. Separate registrations and their arrival times are
-preserved. CLI reservations are never reinserted: the acquiring
+reinserting the served reservation. A separate daemon registration for the
+same exact head retains its arrival and deadline and waits out the backoff.
+A base hold recorded by either holder role prevents new daemon registration
+for that exact head until backoff expires. CLI reservations are never reinserted: the acquiring
 process has exited. The next invocation registers a fresh identity but restores
 its PR's original closer arrival from the attempt record, including across a
 head change, if it registers before the release's `nextEligibleAt` plus one

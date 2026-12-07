@@ -461,8 +461,12 @@ test('daemon base-hold release preserves a separately registered same-head waite
   assert.equal(sibling.acquired, false);
   assert.equal(releaseMergeLease({ rootDir, ...held.lease, now: at(3), yielded: true,
     reason: 'stacked-base-read-failed' }).released, true);
-  assert.deepEqual(readMergeLeaseWaiters(rootDir, IDENTITY), [fresh.waiter, sibling.waiter]);
-  assert.equal(acquireDaemonMergeLease({ ...other, now: at(4) }).acquired, false);
+  const otherHeld = acquireDaemonMergeLease({ ...other, now: at(3.5) });
+  assert.equal(otherHeld.acquired, true, 'a ready contender can take the lease during backoff');
+  assert.deepEqual(readMergeLeaseWaiters(rootDir, IDENTITY),
+    [{ ...fresh.waiter, notBefore: at(4) }]);
+  assert.equal(acquireDaemonMergeLease({ ...subject, now: at(3.75) }).reason, 'no-merge-backoff');
+  assert.equal(releaseMergeLease({ rootDir, ...otherHeld.lease, merged: true, now: at(3.75) }).released, true);
   assert.equal(acquireDaemonMergeLease({ ...subject, now: at(4) }).acquired, true);
 });
 

@@ -2733,7 +2733,8 @@ closer memory with its fixed expiry while their reservations ordinarily rejoin
 at the tail. A fresh `stacked-base-read-failed` or `stacked-base-merged` outcome
 for the leased head releases the daemon turn with its existing refund and
 backoff. The daemon can register after backoff through ordinary exact-head
-admission. Separate registrations retain their arrival. Parking and merged/closed releases
+admission. Separate same-head daemon reservations retain their arrival and yield during
+backoff. Parking and merged/closed releases
 clear remembered arrivals across heads. Fresh closer invocations restore the
 arrival while measuring their expiry from registration. Consecutive chargeable
 failures through the existing attempt cap park that head with

@@ -7532,9 +7532,10 @@ it is delayed. Daemon no-merge releases ordinarily re-enter behind all existing
 arrivals with PR/head backoff. If the held exact head receives
 `stacked-base-read-failed` or `stacked-base-merged` at the merge boundary, the
 daemon releases its turn and preserves the refund and backoff. An acquire
-during that backoff cannot register a new daemon waiter. After backoff, fresh
-daemon admission can register again in normal arrival order. A separately
-registered waiter retains its place under the shared lock. Existing reservations
+for the same head during that backoff cannot register a daemon waiter, whether
+the release came from a daemon or a closer. After backoff, fresh daemon
+admission joins in normal arrival order. A daemon reservation made during a
+daemon grant keeps its arrival and waits out the backoff under the shared lock. Existing reservations
 from before rollout still expire at their stored deadline. The delay
 doubles from one second to the existing watcher poll interval, load-scaled once.
 Consecutive chargeable failures through the existing

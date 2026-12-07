@@ -1288,6 +1288,11 @@ Finalization lane contention (`owner-operation-in-flight`, including a lane
 wait that expires) retains daemon ownership and spends no `nonGateRetries` or
 snapshot-refresh cycles. A fresh daemon selection during discovery reconciliation
 returns to the ordinary posted-review pass even when an initial wake is recorded.
+Discovery checks overdue stored daemon decisions even on non-posted review rows.
+Posted review also runs the ownership watchdog when it observes lane contention
+past the admission deadline and the ownerless grace period. The watchdog can
+page a missing transition once per head and transition while daemon retries
+continue.
 Other non-gate declines use three retries before ordinary refresh, handoff or
 escalation. Each retry re-proves the live merge predicates. The shared background
 queue runs at most one daemon attempt per repository and base.
@@ -1298,10 +1303,12 @@ check or at the merge transport check. When the result proves the merge
 command never ran, the background queue retries with the next poll's candidate
 and lane within the same three-retry budget. A possible merge invocation takes
 snapshot refresh. The offline daemon lane and posted-review fixtures cover
-the transport fence, same-head retry after lane contention, and the retry cap.
+the transport fence, same-head retry after lane contention, the retry cap, and
+deduplicated escalation for overdue lane contention and non-posted daemon decisions.
 After deployment, inspect two watcher passes for the affected heads and confirm
-each merges or reports a real gate. Check for open clean daemon decisions with
-deadlines more than an hour old.
+each merges, reports a real gate, or eventually pages an overdue missing
+transition. Check for open clean daemon decisions with deadlines more than an
+hour old and inspect their watchdog receipts.
 
 CLOSERREFRESHLOOP-01 retries explicit transient declines at the same head after
 changed live gate observations supersede transient execution evidence and

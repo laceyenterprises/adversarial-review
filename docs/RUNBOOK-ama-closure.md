@@ -2012,6 +2012,10 @@ head, checks, review, attestation, identity, mergeability and lease.
   when the wait expires, retries on the next pass without spending retry
   credit. Discovery reconciliation leaves fresh daemon decisions to the
   ordinary posted-review pass, even with an already-recorded wake.
+  If that pass observes contention after the admission deadline and the
+  ownerless grace period, the ownership watchdog checks for a live successor
+  and can page a missing transition while the retry continues. Discovery also
+  checks overdue stored daemon decisions, including on non-posted review rows.
 - **Base currency.** The daemon rechecks the locked base after lane acquisition
   and before merge transport. `pr-base-moved` and `live-base-unresolved` retry
   using the next poll's candidate and base when no merge command ran. A
@@ -9826,6 +9830,13 @@ safety and live-lease checks. It is distinct from watchdog `orphanRecovery`,
 which calls ordinary closure dispatch directly rather than re-entering
 coexistence. Expired safety reconciliation routes still receive missing-transition
 diagnostics; a deadline never waives their dispatch refusal.
+
+An overdue stored daemon decision still reaches the discovery watchdog when
+no background daemon attempt is active for the head. This check can page the
+missing transition while ordinary discovery continues. Posted review checks
+the same deadline on a settled lane-contention result, including when it has
+already submitted the next attempt. Both paths share the watchdog's transition
+page receipt.
 
 After normal deployment, the runtime owner can observe an organic expired
 route selecting its successor or producing one missing-transition page.

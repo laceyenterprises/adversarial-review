@@ -38,8 +38,7 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
     anchors: { firstActionableAt: lane.firstNoProgressAt || lane.lastRunAt },
     observations: { pr: { state: 'OPEN', headSha: subject.headSha, labels: subject.labels } },
   })) : null;
-  if ((selected?.action === 'daemon-merge' && selected.actor === 'daemon')
-    || !overdueNextAction(selected, subject.headSha, now, env)) return null;
+  if (!overdueNextAction(selected, subject.headSha, now, env)) return null;
   const labels = (subject.labels || []).map(label => typeof label === 'string' ? label : label.name);
   const dispatch = async orphanRecovery => {
     const candidate = await fetchCandidateImpl(repo, prNumber, { rootDir, execFileImpl });

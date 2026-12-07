@@ -778,12 +778,14 @@ function parkedDiscovery(args, overrides = {}) {
     dispatchImpl: input => maybeDispatchAmaClosureFor({ ...args, ...input }), ...overrides };
 }
 
-test('discovery returns a clean expired daemon decision to the posted-review pass after lane contention', async t => {
+test('posted review retries lane contention and pages once after the daemon deadline', async t => {
   const wakes = [];
+  const pages = [];
   const queue = createAmaHammerBackgroundQueue();
   const settled = [];
+  let now = DEADLINE_MS + 20 * MINUTE;
   const args = closerHeadArgs(t, {
-    now: () => DEADLINE_MS + 20 * MINUTE,
+    now: () => now,
     backgroundDaemonMerge: true,
     amaHammerBackgroundQueueImpl: () => queue,
     requestEligibleHammerWakeImpl: input => {
@@ -793,7 +795,7 @@ test('discovery returns a clean expired daemon decision to the posted-review pas
       return wake;
     },
     runDaemonCleanMergeAttemptImpl: async () => {
-      const result = settled.length === 0
+      const result = settled.length < 3
         ? { reason: 'owner-operation-in-flight', outcome: 'lane-busy' }
         : { disposition: 'merged', merged: true, remoteMergedConfirmed: true };
       settled.push(result);
@@ -814,7 +816,8 @@ test('discovery returns a clean expired daemon decision to the posted-review pas
   assert.ok(Date.parse(wakes[0].nextAction.deadline.at) < args.now());
   assert.equal(await recoverOverdueOwnership(parkedDiscovery(args, {
     readLaneImpl: () => ({ headSha: HEAD, nextAction: wakes[0].nextAction }),
-    recoverImpl: () => assert.fail('the posted-review pass owns daemon retries'),
+    now: wakes[0].nextAction.deadline.at,
+    recoverImpl: () => assert.fail('the daemon still has time to retry'),
   })), null);
 
   let reconciled;
@@ -826,11 +829,49 @@ test('discovery returns a clean expired daemon decision to the posted-review pas
   })), null, 'discovery lets the ordinary handler run');
   assert.equal(reconciled?.nextAction?.action, 'daemon-merge');
   assert.equal(settled.length, 1);
-  assert.equal((await maybeDispatchAmaClosureFor(args)).backgroundMerge?.state, 'started');
-  await queue.drain();
+  const pass = () => resolveMergeAgentCoexistenceForWatcher({ ...args,
+    maybeDispatchAmaClosureForImpl: input => maybeDispatchAmaClosureFor({ ...args, ...input }),
+    orphanOptions: { now: new Date(now).toISOString(),
+      pageImpl: async (_message, event) => { pages.push(event); return { queued: true }; } },
+  });
+  now = Date.parse(wakes[0].nextAction.deadline.at);
+  for (const count of [2, 3, 4]) {
+    const result = await pass();
+    assert.equal(result.amaClosureResult?.backgroundMerge?.state, 'started');
+    await queue.drain();
+    assert.equal(settled.length, count);
+    assert.equal(pages.length, count === 2 ? 0 : 1, JSON.stringify({
+      now: new Date(now).toISOString(), result: result.amaClosureResult,
+    }));
+    now += 60 * MINUTE;
+  }
+  assert.equal(pages[0].event, 'ama.orphan_recovery.missing-transition');
+  assert.equal(pages[0].payload.headSha, HEAD);
   assert.equal(wakes.at(-1).outcome, 'duplicate');
-  assert.equal(settled.length, 2);
   assert.equal((await maybeDispatchAmaClosureFor(args)).nextAction?.action, 'done');
+});
+
+test('discovery pages an overdue daemon decision with a non-posted review row', async t => {
+  const pages = [];
+  const args = closerHeadArgs(t, { now: () => DEADLINE_MS + 60 * MINUTE });
+  deleteAmaCloserLease(args.rootDir, IDENTITY);
+  const nextAction = { head: HEAD, action: 'daemon-merge', actor: 'daemon', reason: 'clean-exact-head',
+    row: 'R15-daemon', queue: { intent: 'daemon' },
+    deadline: { at: new Date(DEADLINE_MS).toISOString(), class: 'admission' } };
+  const options = parkedDiscovery(args, {
+    reviewStateRow: { ...args.reviewStateRow, review_status: 'pending' },
+    readLaneImpl: () => ({ headSha: HEAD, nextAction }),
+    fetchCandidateImpl: () => assert.fail('discovery does not try to merge'),
+    recoverImpl: input => recoverOrphan({ ...input, pageImpl: async (_message, event) => {
+      pages.push(event);
+      return { queued: true };
+    } }),
+  });
+  assert.equal(await recoverOverdueOwnership(options), null);
+  assert.equal(await recoverOverdueOwnership(options), null);
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].event, 'ama.orphan_recovery.missing-transition');
+  assert.equal(pages[0].payload.missingTransition, 'selected-owner-executor-unavailable');
 });
 
 test('CLOSERPARKOWNER-02: lapsed exact reviewed head gets one closer', async t => {

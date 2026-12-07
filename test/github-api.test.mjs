@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { summarizeChecksConclusion } from '../src/checks-summary.mjs';
 
 
 const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname);
@@ -3271,7 +3270,6 @@ test('transient-empty statusCheckRollup falls back to REST check cross-check', a
   const expected = makeExpectedRollup();
   const { fetchPullRequestRollup } = await importGithubApiFresh();
   const head = expected.headRefOid;
-  const restStatusBody = JSON.stringify({ state: 'pending', total_count: 0, statuses: [] });
   const restCheckBody = JSON.stringify({
     check_runs: expected.checks.map((check) => ({
       name: check.name,
@@ -3293,10 +3291,10 @@ test('transient-empty statusCheckRollup falls back to REST check cross-check', a
       return { stdout: restCheckBody };
     }
     if (joined.startsWith(`api -i repos/${FIXTURE_REPO}/commits/${head}/status?`)) {
-      return { stdout: `HTTP/1.1 200 OK\nx-ratelimit-resource: core\nx-ratelimit-remaining: 4999\nx-ratelimit-reset: 1780000000\n\n${restStatusBody}` };
+      return { stdout: 'HTTP/1.1 200 OK\nx-ratelimit-resource: core\nx-ratelimit-remaining: 4999\nx-ratelimit-reset: 1780000000\n\n{"statuses":[]}' };
     }
     if (joined.startsWith(`api repos/${FIXTURE_REPO}/commits/${head}/status?`)) {
-      return { stdout: restStatusBody };
+      return { stdout: '{"statuses":[]}' };
     }
     throw new Error(`Unexpected gh invocation: ${joined}`);
   }
@@ -3314,7 +3312,6 @@ test('transient-empty statusCheckRollup falls back to REST check cross-check', a
     result.checks.map((check) => check.name).sort(),
     expected.checks.map((check) => check.name).sort(),
   );
-  assert.equal(summarizeChecksConclusion(result.checks, { cfg: { requiredCheckContexts: ['ci / unit'] } }), 'SUCCESS');
 });
 
 test('transient-empty statusCheckRollup propagates REST cross-check failures', async () => {

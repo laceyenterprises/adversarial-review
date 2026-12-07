@@ -1112,8 +1112,9 @@ async function dispatchAmaClosureFor({
   throwIfAborted(signal);
   const tenureHead = candidate?.headSha || currentRevisionRef;
   const daemonKey = amaHammerBackgroundKey({ repo: repoPath, prNumber, headSha: tenureHead });
-  const daemonWait = (state, deferred) => withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+  const daemonWait = (state, deferred, nextAction) => withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
     reason: AMA_HAMMER_BACKGROUND_REASON, backgroundMerge: { key: daemonKey, state },
+    ...(nextAction ? { nextAction } : {}),
     ...(deferred ? { daemonCleanMerge: deferred } : {}) }, { amaEnabled: true });
   if (domainId === 'code-pr' && String(candidate?.prState || reviewStateRow?.pr_state).toLowerCase() === 'open'
     && reviewStateRow?.reviewer_head_sha
@@ -2670,7 +2671,7 @@ async function dispatchAmaClosureFor({
   };
   const daemonSelected = (shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon')
     || shared.decision.action === 'wait-for-CI';
-  // Discovery reconciles closers. The posted-review pass owns daemon admission.
+  // Discovery can page an overdue daemon decision. Posted review admits merges.
   if (daemonSelected && orphanRecovery?.fromDiscovery) {
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, reason: shared.decision.reason }, { amaEnabled: true });
   }
@@ -2756,8 +2757,9 @@ async function dispatchAmaClosureFor({
     const previousResult = settledDaemon?.result;
     // Finalization lane contention spends no retry credit.
     const nonGateRetry = isNonGateDecline(previousResult);
+    const retryingLane = previousResult?.reason === 'owner-operation-in-flight';
     const nonGateRetries = nonGateRetry ? (Number(previousResult.nonGateRetries) || 0)
-      + Number(previousResult.reason !== 'owner-operation-in-flight') : 0;
+      + Number(!retryingLane) : 0;
     if (settledDaemon && !nonGateRetry) {
       daemonCleanMerge = previousResult;
     } else {
@@ -2794,7 +2796,7 @@ async function dispatchAmaClosureFor({
         disposition: previousResult.disposition,
         reason: previousResult.reason,
         waitMessage: previousResult.waitMessage,
-      } : null);
+      } : null, retryingLane ? shared.decision : null);
     }
   } else {
     daemonCleanMerge = await runCoexistenceOperation('daemon-clean-merge-attempt',
@@ -3527,6 +3529,15 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
     ...(closureBlockerReason === 'remediation-job-missing'
       ? remediationJobMissingDetail({ rootDir, repo: repoPath, prNumber }) : {}) }));
   if (amaClosureResult?.backgroundMerge || amaClosureResult?.reason === 'daemon-lane-busy') {
+    // Background waits do not keep a discovery lane record. Check the
+    // deadline when consuming a same-head contention result, even when the
+    // next attempt has already been submitted.
+    const selected = amaClosureResult.nextAction;
+    if (amaClosureResult.daemonCleanMerge?.reason === 'owner-operation-in-flight'
+      && selected?.action === 'daemon-merge' && selected.actor === 'daemon'
+      && overdueNextAction(selected, candidate?.headSha || currentRevisionRef, orphanOptions.now, orphanOptions.env)) {
+      await recoverOwnerless();
+    }
     return { outcome: 'ama-pending', amaClosureResult };
   }
   if (amaClosureResult?.dispatched) {
@@ -3585,7 +3596,7 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
   // HAMATTEST-03: execute a head-bound review decision before a closure wait
   // can hide it. The watchdog still proves absence of live/uncertain owners and
   // reserves the existing once-per-head request; this grants no merge authority.
-  const recoverOwnerless = async () => {
+  async function recoverOwnerless() {
     const orphan = await timed('recover-orphan', () => recoverOrphanImpl({
       rootDir, repo: repoPath, prNumber,
       headSha: candidate?.headSha || currentRevisionRef || dispatchJob?.headSha || '',
@@ -3613,7 +3624,7 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
           ? closureOwnerFromDecision(amaClosureResult.nextAction) : { owner: 'review', reason: 'exact-head-review' } } };
     }
     return orphan;
-  };
+  }
   // Ordinary scoped operator requests have an executor below. Recovery expiry
   // must still dispatch or report its blocker; all safety/lease gates apply.
   // The closure-recovery executor already ran this pass and owns its one

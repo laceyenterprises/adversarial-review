@@ -8066,8 +8066,14 @@ async function maybeDispatchAmaCloserAttempt({
     inFlight: true, reason: 'ama-closer-launch-in-progress' });
   const repairOwner = pendingRepairEpoch(rootDir, { repo, prNumber });
   if (repairOwner && (repairOperatorHoldReason(repairOwner) || !repairEpochMatchesFinalPublication(repairOwner,
-    sharedNextAction.snapshot.observations.remediation?.value?.finalPush, targetRemediationSha))) return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
-      inFlight: true, reason: 'repair-in-place-owned', owner: 'repair-worker', repairEpoch: repairOwner.id });
+    sharedNextAction.snapshot.observations.remediation?.value?.finalPush, targetRemediationSha))) {
+    const decisionHeld = repairOwner.ownerState === 'decision-held';
+    return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
+      inFlight: !decisionHeld || repairOwner.ownerLive === true,
+      reason: decisionHeld ? 'repair-decision-held' : 'repair-in-place-owned',
+      owner: decisionHeld ? 'operator' : 'repair-worker', repairEpoch: repairOwner.id,
+      ...(decisionHeld && { ownerLive: repairOwner.ownerLive ?? null }) });
+  }
   // Legacy in-flight jobs retain publication custody until settlement.
   if (finalFixAllQueueOwner(rootDir, { repo, prNumber })) return noAmaDispatch({
     dispatched: false, skipMergeAgent: true, reason: 'final-fix-all-builder-owner',

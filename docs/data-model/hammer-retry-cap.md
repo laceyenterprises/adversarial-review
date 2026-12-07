@@ -42,7 +42,7 @@ failed, closed or changed live identity refuses recovery. The review row's
 they can precede the published final remediation and are not live-head proof.
 Before admission, the watcher spaces completed observations of a pending
 reservation by at least 30 seconds, recording `ownerObservedAt`,
-`ownerState` (`live`, `unknown`, `absent`, `absent-unfenced`, or `terminal`)
+`ownerState` (`live`, `decision-held`, `unknown`, `absent`, `absent-unfenced`, or `terminal`)
 and nullable `ownerLaunch`. Canonical exact-key absence increments
 `absentObservations`. An unknown or positive ownership observation clears it,
 except that an unknown observation preserves an existing `absent-unfenced`
@@ -63,6 +63,16 @@ supersession kind is `operator-repair`. `launch` is the successor's dispatch
 idempotency key, available before enqueue. The successor's `baseHead` is the
 exact PR head to use for the publication lease. The transition preserves
 prior spend, refunds and cap history.
+
+An exact launch family with unresolved decision custody and no active
+continuation records `decision-held`. Its optional `ownerLive` field is `true`
+for a running process observation, `false` for complete matched worker evidence
+of closed processes, and `null` when evidence is inconclusive. Older epochs
+acquire these fields on observation. An unavailable launch read clears the
+liveness observation and retains recorded decision custody. A live or queued
+continuation restores ordinary repair ownership. A decision hold fences
+review and replacement, including after verified publication. Expiry retains
+the reservation, publication proof and spend while decision custody persists.
 Complete terminal launch/retry evidence at the reservation base head retires
 custody with `terminalAt`, `terminalLaunch` and `terminalReason: owner-terminal-at-base`.
 At terminal retirement, the ledger also records `voidReason: owner-never-started`
@@ -95,13 +105,13 @@ prove positive ownership, never absence. Transport failures retain custody
 without a key-only fallback. Other legacy reservations use
 the unscoped key.
 
-When a legacy reservation's owner
-resolves to `live` or `terminal`, the reconciler records the dispatch project
-named by that owner launch's own record, once, as `dispatchProjectRef` with
+When a legacy reservation's owner resolves to `live`, `decision-held` or
+`terminal`, the reconciler records the dispatch project named by that owner
+launch's own record, once, as `dispatchProjectRef` with
 `dispatchProjectDerivedAt` (REPAIROWNERSCOPE-01). Subsequent exact-key reads use
 that stored project and the ledger repository. An omitted or malformed
 `project_ref` prevents scope derivation, but compatible launch and retry evidence
-can still establish a `live` or `terminal` owner. An unresolved owner, an absent
+can still establish the owner state. An unresolved owner, an absent
 or malformed launch record, or a record that contradicts a stored scope cannot
 provide a derived scope. Unproven ownership stays `unknown` and uses the overdue
 escalation below. Point-in-time absence and unreadable evidence retain custody.

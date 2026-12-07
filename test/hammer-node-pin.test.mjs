@@ -739,10 +739,10 @@ for (const genuineFailure of [false, true]) test(`the controller records cleanup
     readLaunchImpl: async () => ({ ok: true, row: { launch_request_id: launchRequestId, status: 'running' } }),
     readDispatchFilesImpl: () => ({ ok: true, metadata: { launchRequestId, launchEnvironment: { dispatchReadsEnabled: false } } }),
   });
-  assert.equal(status, genuineFailure ? 1 : 0, readFileSync(diagnostics, 'utf8'));
+  assert.equal(status, genuineFailure ? 1 : 75, readFileSync(diagnostics, 'utf8'));
   const evidence = JSON.parse(readFileSync(deferral, 'utf8'));
   assert.equal(evidence.localFailureObserved, genuineFailure);
   if (!genuineFailure) assert.equal(evidence.reason, 'node-pin-unavailable');
-  assert.equal(evidence.cleanup, 'finished');
+  assert.equal(evidence.cleanup, genuineFailure ? 'finished' : 'controller-owned');
   assert.match(evidence.controllerRecord, /^controller-[a-f0-9-]{36}\.json$/);
 });

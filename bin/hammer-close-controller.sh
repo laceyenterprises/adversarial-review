@@ -207,6 +207,7 @@ ham_close_repair_conflict() {
     22) ham_close_stop_for_repair 21 ;;
     20) ham_close_finish 20 head-changed ;;
     65) ham_close_finish 1 public-identity-refused ;;
+    75) ham_close_finish 75 public-identity-unavailable ;;
     76) ham_close_finish 76 git-credential-refresh-failed ;;
     *) ham_close_finish "$ham_close_conflict_status" conflict-rebase-failed ;;
   esac

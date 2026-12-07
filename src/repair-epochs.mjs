@@ -6,7 +6,8 @@ import { observeClosureWait } from './ama/closure-wait.mjs';
 import { readDispatchLaunches, launchProbe } from './dispatch-read-client.mjs';
 import { closureOwnerOverdue, closureOwnerStopped } from './ama/closure-owner-expiry.mjs';
 import { AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS } from './ama/closer-lease.mjs';
-import { launchRequestMeaning, launchRequestOwned } from './ama/launch-request-status.mjs';
+import { launchRequestMeaning, launchRequestOwned, launchRequestQuotaResumePending } from './ama/launch-request-status.mjs';
+import { readLatestWorkerRunStatusFromLedgerAsync } from './session-ledger-read-adapter.mjs';
 import { readHeadAttestationChainForPr, resolveDaemonWorkerIdentityFromHeadAttestation } from './daemon-worker-identity.mjs';
 import { hasUnsettledAmaCloserDispatch } from './ama/dispatch-record-read.mjs';
 import { tryAcquireCloserIntentLock, withCloserIntentWriteLock } from './ama/pre-receipt-intent.mjs';
@@ -90,6 +91,7 @@ function repairOwnerOperatorText(epoch, repo) {
 
 export function repairOperatorHoldReason(epoch) {
   if (!epoch?.id || epoch.reviewHead || epoch.terminalAt) return null;
+  if (epoch.ownerState === 'decision-held') return 'repair-decision-held';
   if (epoch.ownerState === 'absent-unfenced') return 'repair-absent-unfenced';
   if (epoch.publisherObservation?.operatorRequired) return 'repair-publication-unproven';
   return repairOwnerProofOverdue(epoch) ? 'repair-owner-unproven' : null;
@@ -148,10 +150,41 @@ const EXHAUSTION = new Set(['closure-retry-exhausted', 'closure-lifetime-exhaust
   'budget-exhausted-closure', 'system-budget-exhausted-closure',
   'remediation-round-budget-exhausted', 'review-cycle-cap-paused']);
 
+function decisionHeldLaunches(probe) {
+  if (!Array.isArray(probe.retryChain) || launchRequestQuotaResumePending(probe)) return [];
+  const family = [probe.row, ...probe.retryChain];
+  const held = family.filter(row => launchRequestMeaning(row).status === 'blocked_needs_decision');
+  // A queued or executing continuation takes precedence over an older decision.
+  return held.length && family.every(row => {
+    const meaning = launchRequestMeaning(row);
+    return meaning.status === 'blocked_needs_decision' || meaning.terminal && !meaning.parked;
+  }) ? held : [];
+}
+
+async function observeDecisionWorkerLiveness(held, readWorker, options) {
+  const observations = await Promise.all(held.map(async launch => {
+    const id = launch.launch_request_id;
+    const result = await readWorker({ ...options, launchRequestId: id });
+    if (!result?.ok || !result.rows?.length
+      || result.rows.some(row => row.launch_request_id !== id || row.process_match === 'launch')) return null;
+    // Match the recorded process to its worker run. A saved PID can be reused
+    // and a launch-level process fallback may belong to an earlier session.
+    if (result.rows.some(row => row.process_status === 'running')) return true;
+    return result.complete === true
+      && result.rows.every(row => ['exited', 'dead', 'failed'].includes(row.process_status)) ? false : null;
+  }));
+  if (observations.includes(true)) return true;
+  return observations.every(value => value === false) ? false : null;
+}
+
 export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now = Date.now(),
-  readImpl = readDispatchLaunches, logger = console, closerIntentToken, expiry = false, ...expiryOptions }) {
+  readImpl = readDispatchLaunches, readWorker = readLatestWorkerRunStatusFromLedgerAsync,
+  logger = console, closerIntentToken, expiry = false, ...expiryOptions }) {
   if (!epoch || epoch.reviewHead || epoch.terminalAt) return epoch;
-  const unknown = { ...epoch, ownerState: 'unknown' };
+  const snapshot = { ...epoch };
+  delete snapshot.ownerLive;
+  const unknown = epoch.ownerState === 'decision-held'
+    ? { ...snapshot, ownerLive: null } : { ...snapshot, ownerState: 'unknown' };
   if (typeof repo !== 'string' || !REPO.test(repo) || repo !== repo.trim()
     || !SHA.test(epoch.baseHead) || typeof epoch.ownerKey !== 'string' || !epoch.ownerKey) return unknown;
   const selector = { idempotency_key: epoch.ownerKey };
@@ -178,6 +211,7 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
   if (!result.ok) return unknown;
   if (result.roots?.length === 0 && result.absenceProof?.version === 1
     && result.absenceProof.kind === 'canonical-exact-selector-absence') {
+    if (epoch.ownerState === 'decision-held') return unknown;
     if (unscopedCwp) {
       const clear = canObserveCwpAbsence(rootDir, { repo, prNumber }, epoch, now, logger, closerIntentToken);
       // Returning the original snapshot signals a deferred observation.
@@ -207,7 +241,10 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
     return { ...unknown, ownerLaunch };
   }
   const owned = Array.isArray(probe.retryChain) ? launchRequestOwned(probe) : null;
-  const ownerStopped = expiry && await closureOwnerStopped(probe, { rootDir, ...expiryOptions });
+  const held = decisionHeldLaunches(probe);
+  const ownerLive = held.length ? await observeDecisionWorkerLiveness(held, readWorker, readArgs) : null;
+  const ownerStopped = expiry && !held.length
+    && await closureOwnerStopped(probe, { rootDir, readWorker, ...expiryOptions });
   // The owner launch's own record is durable evidence of its dispatch scope.
   // Offer it only from the matched row, and only in a valid form; never infer it.
   const ownerProjectRef = validProject(probe.row.project_ref) ? probe.row.project_ref : undefined;
@@ -220,7 +257,9 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
     ownerFailure = /^[a-z][a-z0-9_-]{0,79}$/i.test(terminalRow.failure_class || '')
       ? terminalRow.failure_class : launchRequestMeaning(terminalRow.status).status;
   }
-  return { ...epoch, ownerState: owned === false ? 'terminal' : owned ? 'live' : 'unknown',
+  return { ...snapshot, ownerState: held.length ? 'decision-held'
+    : owned === false ? 'terminal' : owned ? 'live' : unknown.ownerState,
+    ...(held.length || owned === null && epoch.ownerState === 'decision-held' ? { ownerLive } : {}),
     ...(ownerFailure && { ownerFailure }),
     ownerLaunch, retryLaunches: probe.retryChain?.map(row => row.launch_request_id) ?? [],
     ...(neverStarted && { neverStartedEvidence: {
@@ -234,7 +273,8 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
 // publication attested by the owner launch or its retry releases the review gate.
 export function repairReservationOwnsPr(epoch, headSha) {
   return Boolean(epoch && !epoch.reviewHead
-    && (!epoch.publicationHead || epoch.publicationHead.toLowerCase() !== headSha?.toLowerCase()));
+    && (epoch.ownerState === 'decision-held' || !epoch.publicationHead
+      || epoch.publicationHead.toLowerCase() !== headSha?.toLowerCase()));
 }
 
 export function repairEpochMatchesFinalPublication(epoch, publication, headSha) {
@@ -246,7 +286,7 @@ export function repairEpochMatchesFinalPublication(epoch, publication, headSha) 
 // complete retry chain can retire custody. A moved head binds with publication
 // proof, or retires after a successful negative read and terminal owner proof.
 export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, now = Date.now(),
-  readImpl = readDispatchLaunches, includeReviewedHead = false,
+  readImpl = readDispatchLaunches, readWorker, includeReviewedHead = false,
   hqRoot = resolveHqRoot(), execFileImpl, readPublisher = readRepairPublisher,
   observeWait = observeClosureWait, logger = console }) {
   const ledger = readHammerRetryCapLedger(rootDir, { repo, prNumber });
@@ -280,12 +320,13 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
   }
   const atBase = sameIdentity(epoch.baseHead, headSha);
   const age = now - Date.parse(epoch.ownerObservedAt);
-  if (sameIdentity(epoch.publicationHead, headSha)
+  const atPublication = sameIdentity(epoch.publicationHead, headSha);
+  if ((atPublication && epoch.ownerState !== 'decision-held')
     || (age >= 0 && age < REPAIR_OWNER_OBSERVE_MS)) return epoch;
-  const observed = await observeRepairOwner({ rootDir, repo, prNumber, epoch, now, readImpl, logger });
+  const observed = await observeRepairOwner({ rootDir, repo, prNumber, epoch, now, readImpl, readWorker, logger });
   if (observed === epoch) return epoch;
   let publicationHead, publicationLaunch, publisherObservation, foreignHead = false;
-  if (!atBase && typeof headSha === 'string' && SHA.test(headSha)
+  if (!atBase && !atPublication && typeof headSha === 'string' && SHA.test(headSha)
     && observed.ownerState !== 'unknown' && observed.retryLaunches) {
     const previous = epoch.publisherObservation;
     const samePublisher = sameIdentity(previous?.headSha, headSha)
@@ -330,11 +371,13 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
     current.ownerState = !isUnscopedCwp(current)
       && current.ownerState === 'absent-unfenced' && observed.ownerState === 'unknown'
       ? 'absent-unfenced' : observed.ownerState;
+    if (current.ownerState === 'decision-held') current.ownerLive = observed.ownerLive;
+    else delete current.ownerLive;
     current.ownerLaunch = observed.ownerLaunch || null;
     // REPAIROWNERSCOPE-01: a legacy reservation has no dispatch scope. Once its
     // owner resolves, record the scope the owner's own launch record names, once.
     // An unresolved owner derives nothing and stays on the overdue escalation path.
-    if (observed.ownerProjectRef && ['live', 'terminal'].includes(observed.ownerState)
+    if (observed.ownerProjectRef && ['live', 'decision-held', 'terminal'].includes(observed.ownerState)
       && !Object.hasOwn(current, 'dispatchProjectRef')) {
       current.dispatchProjectRef = observed.ownerProjectRef;
       current.dispatchProjectDerivedAt = current.ownerObservedAt;
@@ -359,7 +402,7 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
       current.publicationLaunch = publicationLaunch;
     }
     if (publisherObservation) current.publisherObservation = publisherObservation;
-    else if (publicationHead || observed.ownerState === 'live') delete current.publisherObservation;
+    else if (publicationHead || ['live', 'decision-held'].includes(observed.ownerState)) delete current.publisherObservation;
     return current;
   });
   if (reconciled?.terminalAt) {
@@ -547,7 +590,8 @@ export function repairEpochObservation(rootDir, identity) {
 export function bindRepairHead({ rootDir, repo, prNumber, headSha, epochId, now = new Date().toISOString() }) {
   return mutateRepairEpochs(rootDir, { repo, prNumber }, ledger => {
     const epoch = ledger.repairEpochs?.find(entry => entry.id === epochId);
-    if (!epoch || epoch.terminalAt || sameIdentity(epoch.baseHead, headSha) || !SHA.test(headSha)
+    if (!epoch || epoch.terminalAt || epoch.ownerState === 'decision-held'
+      || sameIdentity(epoch.baseHead, headSha) || !SHA.test(headSha)
       || (epoch.reviewHead && !sameIdentity(epoch.reviewHead, headSha))) return null;
     if (!epoch.reviewHead) {
       epoch.reviewHead = headSha;

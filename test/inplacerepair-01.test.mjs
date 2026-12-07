@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
 import { reserveRepairEpoch, bindRepairHead, repairCause, REPAIR_READ_PREFLIGHT_REQUIRED,
   pendingRepairEpoch, observeRepairOwner, reconcileRepairOwner, repairEpochForHead,
+  reclaimExpiredRepairOwner, repairReservationOwnsPr,
   REPAIR_OWNER_OBSERVE_MS, REPAIR_ABSENCE_ESCALATE_MS } from '../src/repair-epochs.mjs';
 import { admitExhaustedHeadVerdict, isExhaustedHeadVerdictRequested,
   owesExhaustedHeadVerdict } from '../src/exhausted-head-verdict.mjs';
@@ -499,7 +500,8 @@ test('published cap successors spend a shared PR budget across heads', t => {
 test('only terminal launch and complete retry evidence permit a successor epoch', async t => {
   const f = fixture(t), epoch = reserveRepairEpoch(f).epoch;
   for (const state of ['requested', 'running', 'blocked_needs_decision', 'succeeded']) {
-    const observed = await observeRepairOwner({ ...f, epoch, readImpl: async () => launchRead(epoch, state) });
+    const observed = await observeRepairOwner({ ...f, epoch, readImpl: async () => launchRead(epoch, state),
+      readWorker: async () => ({ ok: false }) });
     assert.equal(observed.ownerState === 'terminal', state === 'succeeded');
     if (state === 'succeeded') {
       const next = reserveRepairEpoch({ ...f, ownerKey: 'successor', terminalOwner: observed, ownerSnapshot: epoch });
@@ -507,6 +509,74 @@ test('only terminal launch and complete retry evidence permit a successor epoch'
       assert.notEqual(next.epoch.id, epoch.id);
     }
   }
+});
+
+test('an exited decision-held repair keeps its reservation, attested publication and spend', async t => {
+  const f = { ...fixture(t), now: '2026-01-01T00:00:00Z' };
+  const epoch = reserveRepairEpoch(f).epoch;
+  const now = Date.parse(f.now) + 60 * 60_000;
+  const readImpl = async () => launchRead(epoch, 'blocked_needs_decision');
+  const readWorker = async ({ launchRequestId }) => {
+    assert.equal(launchRequestId, 'fixture-launch');
+    // The canonical process exit is tied to this worker, even if Linux or
+    // macOS has since reused its numeric PID.
+    return { ok: true, complete: true, rows: [{ launch_request_id: launchRequestId,
+      process_status: 'exited', process_match: 'session', pid: process.pid }] };
+  };
+  const held = await reconcileRepairOwner({ ...f, headSha: head, now, readImpl, readWorker,
+    readPublisher: async () => ({ ok: true, rowHeadSha: head, launchRequestId: 'fixture-launch' }) });
+  assert.equal(held.ownerState, 'decision-held');
+  assert.equal(held.ownerLive, false);
+  assert.deepEqual(pendingRepairEpoch(f.rootDir, f), held);
+  assert.equal(held.publicationHead, head);
+  assert.equal(held.publicationLaunch, 'fixture-launch');
+  assert.deepEqual(held.priorSpend, epoch.priorSpend);
+  assert.equal(repairReservationOwnsPr(held, head), true);
+  assert.equal(bindRepairHead({ ...f, headSha: head, epochId: epoch.id }), null);
+  assert.equal(reserveRepairEpoch({ ...f, ownerKey: 'successor' }).reason, 'repair-owned');
+  assert.equal(await reclaimExpiredRepairOwner({ ...f, headSha: head, now, readImpl, readWorker }), null);
+  const { resolveTtmOwner } = await import('../src/ttm-owner.mjs');
+  assert.deepEqual(resolveTtmOwner({ repairEpoch: held }), { owner: 'operator',
+    reason: 'repair-decision-held', repairEpoch: epoch.id, ownerLive: false });
+
+  const unreadable = await reconcileRepairOwner({ ...f, headSha: head, now: now + REPAIR_OWNER_OBSERVE_MS,
+    readImpl: async () => ({ ok: false }) });
+  assert.equal(unreadable.ownerState, 'decision-held');
+  assert.equal(unreadable.ownerLive, null);
+
+  const resumed = await reconcileRepairOwner({ ...f, headSha: head, now: now + 2 * REPAIR_OWNER_OBSERVE_MS,
+    readImpl: async () => launchRead(epoch, 'blocked_needs_decision', 'running'),
+    readWorker: () => assert.fail('the active continuation owns the reservation') });
+  assert.equal(resumed.id, epoch.id);
+  assert.equal(resumed.ownerState, 'live');
+  assert.equal(Object.hasOwn(resumed, 'ownerLive'), false);
+  assert.equal(resumed.publicationHead, head);
+});
+
+test('decision custody and worker liveness use independent evidence across the retry family', async t => {
+  const f = fixture(t), epoch = reserveRepairEpoch(f).epoch;
+  for (const [processStatus, complete, identity, live] of [
+    ['running', true, 'retry', true],
+    ['dead', true, 'retry', false],
+    ['exited', false, 'retry', null],
+    ['exited', true, 'foreign', null],
+  ]) {
+    const observed = await observeRepairOwner({ ...f, epoch, expiry: true,
+      readImpl: async () => launchRead(epoch, 'failed', 'blocked_needs_decision'),
+      readWorker: async ({ launchRequestId }) => {
+        assert.equal(launchRequestId, 'retry');
+        return { ok: true, complete, rows: [{ launch_request_id: identity, process_status: processStatus }] };
+      } });
+    assert.equal(observed.ownerState, 'decision-held');
+    assert.equal(observed.ownerLive, live);
+    assert.equal(observed.ownerStopped, false);
+  }
+
+  const active = await observeRepairOwner({ ...f, epoch, expiry: true,
+    readImpl: async () => launchRead(epoch, 'running', 'blocked_needs_decision'),
+    readWorker: () => assert.fail('a parked descendant prevents expiry of the family') });
+  assert.equal(active.ownerState, 'live');
+  assert.equal(active.ownerStopped, false);
 });
 
 test('cancelled owners that never started release the epoch and allow same-key redispatch', async t => {

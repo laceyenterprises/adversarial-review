@@ -393,14 +393,18 @@ failures and the startup release records.
 
 A completed mirror battery can classify a check as `baseline-red` when its
 name, working directory and command hash match a failure on the exact target
-branch. When all failures match, the controller permits publication. A base
-pass or an unmatched failure in a completed replay blocks publication. A base
-timeout, exhausted replay budget or unconfirmed replay cleanup follows the
-existing inconclusive path. The close-controller fixtures verify publication
-for three matching failures with different output and for a base timeout,
-plus refusal for a passing base check and queue-v2's existing behavior. After
-normal rollout, observe a natural repeat of the three-check failure or a base
-replay timeout and match the published SHA to required CI.
+branch, both runs fail in the same command phases, and the failure diagnostics
+exclude recognized setup faults. When all failures match, the controller
+permits publication and hands the new head directly to independent review.
+The exact-head audit retains the waived checks for the closing comment. A base
+pass, setup fault, unmatched failure or exhausted budget before replay preserves
+the candidate failure. A base replay timeout or unconfirmed replay cleanup
+follows the existing inconclusive path, with a required-CI wait after
+publication. Offline fixtures verify these dispositions and queue-v2's
+existing behavior. After normal rollout, observe a natural matched publication
+and verify the waived checks in the exact-head handoff audit. For a natural
+base replay timeout publication, match the controller's required-CI wait to
+the published SHA.
 
 HAMNODEPIN-01 resolves the target checkout's declared Node version before
 running its battery. Strict names are `github.org/agent-os` and

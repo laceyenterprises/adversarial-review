@@ -649,7 +649,7 @@ async function validate() {
         && gitOutput('rev-parse', '--verify', 'HEAD') === head && (!expectedHead || expectedHead === head)) {
         const capturedBase = (expectedHead === head && process.env.HAM_VALIDATION_TARGET_BASE) || binding?.base;
         const comparison = await compareMirrorFailures({ observed: readExactValidationReceipt(), capturedBase,
-          env, node: nodePin.node, deadline, execution,
+          candidateReceipt: closeReceipt, env, node: nodePin.node, deadline, execution,
           prepareReplay: () => finishValidationReceipt(runner, runnerExit),
           deferReplay: (reason, status, observed) => {
             if (!cleanAtValidatedHead() || observed.checks.some(validationCheckFailed)) return;
@@ -662,8 +662,19 @@ async function validate() {
           runBounded });
         if (validationUnknown) return;
         if (comparison && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head) {
-          baselineComparison = comparison;
-          if (comparison.canContinue) return;
+          if (comparison.canContinue && baselinePath) {
+            const checks = comparison.checks.filter(check => check.result === 'baseline-red')
+              .map(({ name, candidate, base }) => ({ name, candidate, base }));
+            try {
+              writeFileAtomic(baselinePath, JSON.stringify({ head, checks }), { mode: 0o600 });
+              baselineComparison = comparison;
+            } catch {
+              console.error('hammer-validate: baseline-red disclosure unavailable');
+            }
+          } else {
+            baselineComparison = comparison;
+          }
+          if (baselineComparison?.canContinue) return;
         }
       }
       // HAMBASERED-01: selected files that already fail or hang on the merge base

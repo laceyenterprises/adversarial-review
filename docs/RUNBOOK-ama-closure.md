@@ -5851,16 +5851,20 @@ require repair.
 When a completed mirror battery on a clean committed candidate reports failed
 checks, the closer uses its remaining validation budget to replay those checks
 once in a private scratch checkout of the exact target branch commit. A check
-qualifies as `baseline-red` when the check with the same name, working directory
-and command hash fails on both runs. The receipt records both exit sequences
-and the target branch SHA. When all failures match, publication proceeds to
-required CI and independent review on the published head.
+qualifies as `baseline-red` when both runs have the same name, working directory
+and command hash, complete command statuses with failures in the same phases,
+and readable failure diagnostics free of recognized setup faults. The receipt
+records both exit sequences and the target branch SHA. When all failures match,
+the closer publishes and hands the head directly to independent exact-head
+review. The handoff audit records the waived checks for closing-comment
+disclosure. Required CI remains a merge gate.
 
-A passing base check, an unmatched failure in a completed comparison or
-unavailable comparison evidence preserves the candidate failure. A replay
-timeout, exhausted validation budget or unconfirmed replay cleanup uses the
-existing inconclusive publication path. The validator finalizes the candidate
-failure receipt before replay, and the controller owns process drain.
+A passing base check, an unmatched failure in a completed comparison,
+unavailable evidence or a budget exhausted before the replay preserves the
+candidate failure. A replay timeout or unconfirmed replay cleanup uses the
+existing inconclusive publication path and its post-publication required-CI
+wait. The validator finalizes the candidate failure receipt before replay, and
+the controller owns process drain.
 Whole-battery runners without per-check evidence and queue-v2 lanes retain
 the candidate failure.
 

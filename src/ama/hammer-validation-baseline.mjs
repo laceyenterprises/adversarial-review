@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, readFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { leaseValidationIdleMs } from './lease-validation.mjs';
 import { resolveValidationNode } from './hammer-node-pin.mjs';
 import { createValidationScratch, validationScratchEnv } from './hammer-validation-scratch.mjs';
@@ -10,6 +10,8 @@ import { writeFileAtomic } from '../atomic-write.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const mirrorScript = 'scripts/ci-mirror/run-ci-mirror.py';
+const maxDiagnosticBytes = 4 * 1024 * 1024;
+const setupFault = /\b(?:ModuleNotFoundError|ImportError|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND|command not found|No such file or directory|Cannot find (?:module|package)|Cannot import name)\b/i;
 
 function boundedGit(env, timeout, ...args) {
   return execFileSync('git', args, { env, encoding: 'utf8', timeout,
@@ -32,14 +34,41 @@ async function targetBase(head, capturedBase, env, deadline) {
 
 const identity = check => JSON.stringify([check.name, check.cwd, check.commandSha256]);
 
-const exitStatuses = check => (check.diagnostics ?? []).map(command => command.exitStatus).filter(Number.isInteger);
+function failureStatuses(check) {
+  if (check.result !== 'fail' || check.socketPathFault || !Array.isArray(check.diagnostics)) return null;
+  const statuses = Array.from(check.diagnostics, command => command?.exitStatus);
+  return statuses.some(status => status > 0)
+    && statuses.every(status => Number.isInteger(status) && status >= 0 && status < 124) ? statuses : null;
+}
+
+function completedFailureDiagnostic({ path, unavailable, truncated }, receipt) {
+  if (typeof path !== 'string' || !isAbsolute(path) || dirname(path) !== dirname(receipt) || unavailable || truncated) return false;
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > maxDiagnosticBytes) return false;
+    const output = Buffer.alloc(stat.size + 1);
+    let length = 0;
+    while (length < output.length) {
+      const count = readSync(fd, output, length, output.length - length, null);
+      if (count === 0) break;
+      length += count;
+    }
+    return length === stat.size && !setupFault.test(output.toString('utf8', 0, length));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
 
 function settled(check) {
   return ['pass', 'skipped', 'baseline-red'].includes(check.result)
     || (!check.result && check.status === 'ci-covered' && check.reason === 'exact-head-ci-success');
 }
 
-export async function compareMirrorFailures({ observed, capturedBase, env, node, deadline, execution,
+export async function compareMirrorFailures({ observed, candidateReceipt, capturedBase, env, node, deadline, execution,
   prepareReplay, deferReplay, runBounded }) {
   if (!observed?.perCheck) return null;
   const { head, checks } = observed;
@@ -48,7 +77,14 @@ export async function compareMirrorFailures({ observed, capturedBase, env, node,
     const key = identity(check);
     counts.set(key, (counts.get(key) || 0) + 1);
   }
-  const failures = new Set(checks.filter(check => check.result === 'fail' && counts.get(identity(check)) === 1));
+  const failures = new Map();
+  for (const check of checks) {
+    const statuses = failureStatuses(check);
+    if (statuses && counts.get(identity(check)) === 1
+      && statuses.every((status, i) => status === 0 || completedFailureDiagnostic(check.diagnostics[i], candidateReceipt))) {
+      failures.set(check, statuses);
+    }
+  }
   if (!failures.size) return null;
   const decline = reason => {
     console.error(`hammer-validate: target-base comparison declined (${reason})`);
@@ -63,8 +99,7 @@ export async function compareMirrorFailures({ observed, capturedBase, env, node,
     deferReplay(reason, status, { ...observed, checks: provisional });
     return null;
   };
-  const exhausted = () => inconclusive('validation-budget-exceeded', 124);
-  if (Date.now() >= deadline) return exhausted();
+  if (Date.now() >= deadline) return decline('validation-budget-exhausted');
 
   let scratch;
   let cleanup;
@@ -72,8 +107,8 @@ export async function compareMirrorFailures({ observed, capturedBase, env, node,
   let phase = 'resolve-target-base';
   try {
     const base = await targetBase(head, capturedBase, env, deadline);
-    if (Date.now() >= deadline) return exhausted();
     if (!base) return decline('target-base-unavailable');
+    if (Date.now() >= deadline) return decline('validation-budget-exhausted');
     const candidateCheckout = git(env, 'rev-parse', '--show-toplevel');
     phase = 'prepare-base-checkout';
     scratch = await createValidationScratch();
@@ -95,13 +130,13 @@ export async function compareMirrorFailures({ observed, capturedBase, env, node,
     if (baseNode.reason || baseNode.warning || baseNode.node !== node) return decline('base-node-mismatch');
     const plan = join(scratch, 'baseline-plan.json');
     const receipt = join(scratch, 'baseline-receipt.json');
-    const baselineChecks = Array.from(failures, ({ name, cwd, commandSha256 }) => ({ name, cwd, commandSha256 }));
+    const baselineChecks = Array.from(failures.keys(), ({ name, cwd, commandSha256 }) => ({ name, cwd, commandSha256 }));
     writeFileAtomic(plan, JSON.stringify({ manifests: {}, reason: 'baseline-comparison', baselineChecks }), { mode: 0o600 });
     writeFileAtomic(receipt, JSON.stringify({ schemaVersion: 1, head: base, checks: [] }), { mode: 0o600 });
-    if (Date.now() >= deadline) return exhausted();
+    if (Date.now() >= deadline) return decline('validation-budget-exhausted');
     if (!prepareReplay()) return decline('candidate-receipt-unavailable');
     const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) return exhausted();
+    if (remainingMs <= 0) return decline('validation-budget-exhausted');
     const readReplay = () => {
       try {
         const replayed = JSON.parse(readFileSync(receipt, 'utf8'));
@@ -138,18 +173,22 @@ export async function compareMirrorFailures({ observed, capturedBase, env, node,
     const replayed = readReplay();
     if (!replayed.length) return decline('base-evidence-unavailable');
     const classified = checks.map(check => {
-      if (!failures.has(check)) return check;
+      const candidateStatuses = failures.get(check);
+      if (!candidateStatuses) return check;
       const matches = replayed.filter(row => identity(row) === identity(check));
-      if (matches.length !== 1 || matches[0].result !== 'fail') return check;
+      const baseStatuses = matches.length === 1 ? failureStatuses(matches[0]) : null;
+      if (!baseStatuses || baseStatuses.length !== candidateStatuses.length
+        || !baseStatuses.every((status, i) => (status === 0) === (candidateStatuses[i] === 0)
+          && (status === 0 || completedFailureDiagnostic(matches[0].diagnostics[i], receipt)))) return check;
       return { ...check, status: 'baseline-red', result: 'baseline-red',
-        candidate: { result: 'fail', exitStatuses: exitStatuses(check) },
-        base: { head: base, result: 'fail', exitStatuses: exitStatuses(matches[0]) } };
+        candidate: { result: 'fail', exitStatuses: candidateStatuses },
+        base: { head: base, result: 'fail', exitStatuses: baseStatuses } };
     });
     if (!classified.some(check => check.result === 'baseline-red')) return decline('no-matching-failure-evidence');
     return { ...observed, baseSha: base, checks: classified, localFailureObserved: classified.some(check => check.result === 'fail'),
       canContinue: classified.length === observed.selectedCheckCount && classified.every(settled) };
   } catch {
-    return Date.now() >= deadline && !replayStarted ? exhausted() : decline(`${phase}-failed`);
+    return decline(`${phase}-failed`);
   } finally {
     if (scratch && (!replayStarted || cleanup?.cleanup === 'finished')) {
       try {

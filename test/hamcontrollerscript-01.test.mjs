@@ -12,12 +12,15 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmS
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runHelperStep } from '../bin/hammer-helper-step.mjs';
+import { handoffExactHead } from '../bin/hammer-review-handoff.mjs';
 import { amaAuditFilePath, readAmaAuditEntry } from '../src/ama/audit.mjs';
+import { acquireAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { resolveHammerShellHelper, HAMMER_SERVICE_ROOT } from '../src/ama/hammer-shell-helper-command.mjs';
 import { parseClosePlan } from '../bin/hammer-close-plan.mjs';
 import { parseCloseCommands } from '../bin/close-commands.mjs';
 import { buildMergeAgentPrompt, FINAL_PASS_ON_BUDGET_EXHAUSTED_TRIGGER } from '../src/merge-agent-prompt.mjs';
 import { hammerQueueInputs } from '../src/finalization/hammer-queue-command.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const template = readFileSync(join(root, 'templates/hammer-prompt.md'), 'utf8');
@@ -1014,8 +1017,7 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
     const result = await f.close({ PATH: `${f.bin}:${process.env.PATH}`, FIXTURE_REAL_VALIDATE: '1',
       HAM_LOCAL_VALIDATION_CI_DEDUP: '0', FIXTURE_BASELINE_TRACE: trace, FIXTURE_BASELINE_MODE: mode,
       FIXTURE_GREEN_HEAD: f.shas.head });
-    const matched = ['fail', 'volatile-output', 'different-exit', 'different-output', 'missing-dependency',
-      'different-phase'].includes(mode);
+    const matched = ['fail', 'volatile-output', 'different-exit', 'different-output'].includes(mode);
     const timedOut = ['timeout', 'controller-timeout'].includes(mode);
     const mixed = ['partial', 'missing-check'].includes(mode);
     const publishes = matched || timedOut;
@@ -1030,10 +1032,34 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
         ...(mixed ? ['fail'] : []), ...(mode === 'different-output' ? ['baseline-red', 'baseline-red'] : [])]);
     if (matched) {
       assert.equal(receipt.baseSha, target);
-      assert.deepEqual(receipt.checks[1].candidate.exitStatuses, mode === 'different-phase' ? [0, 1] : [1]);
+      assert.deepEqual(receipt.checks[1].candidate.exitStatuses, [1]);
       assert.deepEqual(receipt.checks[1].base, { head: target, result: 'fail', exitStatuses: [mode === 'different-exit' ? 2 : 1] });
+      const checks = receipt.checks.filter(check => check.result === 'baseline-red').map(({ name, candidate, base }) => ({ name, candidate, base }));
+      assert.deepEqual(JSON.parse(readFileSync(disclosure, 'utf8')), { head: candidate, checks });
+      if (mode === 'fail') {
+        const identity = { ...f.auditIdentity, rootDir: f.dir, headSha: candidate };
+        const db = openReviewStateDb(f.dir);
+        try {
+          ensureReviewStateSchema(db);
+          db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,
+            review_status,reviewer_head_sha,revision_ref)
+            VALUES (?,?,'2026-10-23','claude','open','posted',?,?)`)
+            .run(identity.repo, identity.prNumber, f.shas.reviewed, f.shas.reviewed);
+        } finally { db.close(); }
+        acquireAmaCloserLease(identity);
+        updateAmaCloserLease({ ...identity, status: 'dispatched', lrqId: 'lrq_fixture' });
+        await handoffExactHead({ ...identity, cwd: f.checkout, reviewedHead: f.shas.reviewed,
+          env: { HAM_RUN_DIR: f.run, HAM_HQ_ROOT: f.dir, HQ_LAUNCH_REQUEST_ID: 'lrq_fixture' },
+          fetchPr: async () => ({ headSha: candidate, state: 'OPEN', isDraft: false, baseRefName: 'upstream' }) });
+        const audit = readAmaAuditEntry(f.dir, identity.repo, identity.prNumber, candidate);
+        const attempt = audit.attempts.at(-1);
+        assert.equal(attempt.validatedHead, candidate);
+        assert.equal(attempt.localCiStatus, 'baseline-red');
+        assert.deepEqual(attempt.baselineRedChecks, checks);
+      }
+    } else {
+      assert.equal(existsSync(disclosure), false);
     }
-    assert.equal(existsSync(disclosure), false);
     const deferred = join(f.run, `validation-deferred-${candidate}.json`);
     if (timedOut) {
       const reason = mode === 'timeout' ? 'child-check-timeout' : 'absolute-timeout';

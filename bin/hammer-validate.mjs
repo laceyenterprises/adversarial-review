@@ -376,7 +376,7 @@ async function validate() {
     if (reason === NODE_PIN_UNAVAILABLE && runtimeUnavailable && canonical && head) {
       runnerExit = 75;
       deferValidation(reason, runnerExit);
-      validationCleanup = { cleanup: 'finished' };
+      if (!deferral.controllerRecord) validationCleanup = { cleanup: 'finished' };
       return;
     }
     validationUnknown = true;

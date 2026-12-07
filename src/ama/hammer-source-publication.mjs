@@ -1,6 +1,7 @@
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { assertCustodyRedriveTarget, CUSTODY_REDRIVE_FILE, readCustodyRedriveIntent } from './custody-redrive.mjs';
+import { hasUnknownValidationCheckoutEvidence, readDeferredValidationChecks, readUnknownValidationReceipt,
+  unknownDefersToCi, validationCheckFailed } from './local-validation-unknown.mjs';
+import { reportHammerEarlyFailure } from './hammer-terminal-audit.mjs';
+import { validationFailureEvidence } from './validation-failure.mjs';
 import { conflictPublishBinding } from './hammer-conflict-binding.mjs';
 import { hammerGhCall, hammerLocalGit, hammerNetworkCall } from './hammer-api-network.mjs';
 import { hammerTokenSession } from '../hammer-token.mjs';
@@ -19,8 +20,6 @@ const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toString().trim();
 const refusal = (reason, phaseOutcome = 'source-publication-refused') => Object.assign(new Error(reason), { phaseOutcome });
 export const movedPublicationHead = reason => refusal(reason, 'head-changed');
-export const isCustodyPublication = () => Boolean(process.env.HAM_RUN_DIR
-  && existsSync(join(process.env.HAM_RUN_DIR, CUSTODY_REDRIVE_FILE)));
 
 function isAncestor(ancestor, head) {
   try { git('merge-base', '--is-ancestor', ancestor, head); return true; }
@@ -33,15 +32,12 @@ function isAncestor(ancestor, head) {
 export async function readHammerSource(repo, prNumber) {
   if (!hammerTokenSession({ hammerToken: true }).managed) throw refusal('hammer publication credential unavailable');
   const live = JSON.parse(await hammerGhCall(['api', `repos/${repo}/pulls/${prNumber}`]));
-  const custody = isCustodyPublication();
-  if (custody) assertCustodyRedriveTarget(live, repo);
   const { ref: branch, sha: previousHead } = live.head ?? {};
   if (!sha(previousHead) || typeof branch !== 'string' || !branch) throw refusal('PR source branch or head unavailable');
   git('check-ref-format', `refs/heads/${branch}`);
   const sourceRepo = live.head?.repo?.full_name;
   return { repo, prNumber, branch, previousHead, baseRef: live.base?.ref, baseSha: live.base?.sha,
-    sameRepository: typeof sourceRepo === 'string' && sourceRepo.toLowerCase() === repo.toLowerCase(),
-    ...(custody ? { custody } : {}) };
+    sameRepository: typeof sourceRepo === 'string' && sourceRepo.toLowerCase() === repo.toLowerCase() };
 }
 
 export async function checkHammerRemediationScope({ repo, prNumber, baseSha, baseRef, previousHead }, candidate) {
@@ -90,7 +86,29 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
   return scopePublicationCandidate({ git: localGit, base, previous: previousHead, candidate, observe });
 }
 
-export async function inspectHammerSource({ branch, previousHead, baseRef, localHead, custody }) {
+// Re-read the local evidence at the write boundary. A stopped runner can
+// leave a failed check in its receipt after the initial publication decision.
+export function assertHammerSourceValidation(localHead, previousHead) {
+  const runDir = process.env.HAM_RUN_DIR;
+  const validation = readUnknownValidationReceipt(runDir, localHead);
+  if (!validation) return;
+  let evidence;
+  try { evidence = readDeferredValidationChecks(runDir, localHead, validation); }
+  catch { if (!validation.localFailureObserved) throw refusal('local validation evidence is unreadable'); }
+  if (validation.localFailureObserved || evidence?.checks.some(validationCheckFailed)) {
+    reportHammerEarlyFailure('validation-failed', { headSha: previousHead,
+      env: { ...process.env, HAM_HELPER_FAILURE_FILE: undefined },
+      validationFailure: validationFailureEvidence(evidence, validation.failure) });
+    throw refusal('local validation failed', 'validation-failed');
+  }
+  if (validation.unreadable || !evidence) throw refusal('local validation evidence is unreadable');
+  const decision = unknownDefersToCi({ ...validation, checks: evidence.checks,
+    cleanCheckout: hasUnknownValidationCheckoutEvidence(validation), forPublication: true });
+  if (validation.validation !== 'unknown' || (validation.publishable ?? validation.ciAuthoritative) !== true
+    || !decision.publishable) throw refusal('local validation evidence does not permit publication');
+}
+
+export async function inspectHammerSource({ branch, previousHead, baseRef, localHead }) {
   if (!sha(localHead) || git('rev-parse', '--verify', 'HEAD^{commit}') !== localHead || git('status', '--porcelain')) {
     throw refusal('local publication head is unavailable, changed or dirty');
   }
@@ -98,30 +116,16 @@ export async function inspectHammerSource({ branch, previousHead, baseRef, local
   if (expectedRebase && localHead !== expectedRebase) {
     throw movedPublicationHead('conflict repair head changed before publication');
   }
-  if (!custody && localHead === previousHead) return 'unchanged';
+  if (localHead === previousHead) return 'unchanged';
   const conflict = conflictPublishBinding(process.env.HAM_RUN_DIR, () => localHead);
   if (expectedRebase && !conflict) throw refusal('conflict repair publication binding unavailable');
   if (conflict && (conflict.branch !== branch || conflict.source !== previousHead)) {
     throw movedPublicationHead('PR head or branch moved after conflict repair captured its source');
   }
-  if (custody) {
-    const pending = readCustodyRedriveIntent(process.env);
-    if (!conflict?.base || pending.source.redrive.candidate !== localHead) throw refusal('validated custody candidate unavailable');
-  }
-  if (localHead === previousHead) return 'unchanged';
   await hammerNetworkCall('git', ['fetch', '--no-recurse-submodules', 'origin', previousHead]);
   if (git('rev-parse', '--is-shallow-repository') !== 'false') throw refusal('publication ancestry is incomplete');
   if (isAncestor(localHead, previousHead)) {
     throw movedPublicationHead('PR head descends from the local candidate; preserve the remote commits');
-  }
-  if (custody) {
-    if (isAncestor(previousHead, localHead)) return 'fast-forward';
-    if (!isAncestor(conflict.base, localHead)) throw refusal('custody rewrite does not include its validated base');
-    const base = `refs/heads/${baseRef}`;
-    git('check-ref-format', base);
-    const current = (await hammerNetworkCall('git', ['ls-remote', '--exit-code', 'origin', base])).toString().trim();
-    if (current !== `${conflict.base}\t${base}`) throw movedPublicationHead('PR base moved after custody validation');
-    return 'rewrite';
   }
   if (conflict) return 'rewrite';
   if (isAncestor(previousHead, localHead)) return 'fast-forward';

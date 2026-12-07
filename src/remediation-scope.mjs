@@ -28,6 +28,10 @@ export async function scopePublicationCandidate({ git, base, previous, candidate
     return { candidate, observation: await observe(candidate) };
   } catch (error) {
     if (error.code !== REMEDIATION_PROTECTED_PATHS) throw error;
+    // Reduction builds one child of the previous head. Rewritten candidates
+    // must keep their new base and be repaired before publication.
+    try { await git(['merge-base', '--is-ancestor', previous, candidate]); }
+    catch { throw error; }
     const excludedProtectedPaths = error.protectedPaths;
     const excluded = new Set(excludedProtectedPaths);
     const restore = paths(await diff(git, previous, candidate)).filter(path => excluded.has(path));

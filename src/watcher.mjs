@@ -20,6 +20,7 @@ import { fetchHammerPr } from './hammer-pr-read.mjs';
 import { waitForReviewerHandoff } from './reviewer-admission-lifecycle.mjs';
 import { withGitHubBudgetScope } from './rate-limit-throttle.mjs';
 import { createHammerScratchSweepTicker } from './ama/hammer-scratch-sweep.mjs';
+import { dropExportedConfigTree } from './watcher-env-scrub.mjs';
 // Polls GitHub for new agent-built PRs and spawns reviewer agents.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -1321,6 +1322,7 @@ async function pollOnceWithinBudget(
       activeMergeAgentPRs,
       currentRepoPRs,
       ROOT,
+      watcherGeneration: watcherLaneGeneration,
       execFileAsync: reviewerQuotaPoll.execFile,
       WATCHER_PRIMARY_DOMAIN_ID,
       reviewerHeadDispatchLease,
@@ -1642,13 +1644,14 @@ function resolveWatcherHandoffEnabled({ loadConfigImpl = loadConfigCached, env =
 }
 
 async function main() {
+  dropExportedConfigTree();
   const singleton = acquireDaemonSingleton({
     rootDir: ROOT,
     daemonName: 'watcher',
     logger: { log: (msg) => console.log(`[watcher] ${msg}`) },
   });
   process.once('exit', () => singleton.release());
-
+  (await import('./ama/release-legacy-validation-holds.mjs')).releaseLegacyValidationHoldsAtStartup();
   await ensureWorkerRegistryReady().catch(error => console.warn(error.message));
   void checkReviewServiceIdentityAtBoot('watcher').catch(() => console.warn('[watcher] boot identity probe failed'));
   process.env.GHO_RATE_LIMIT_SHARED_STATE_PATH = resolveRateLimitSharedStatePath(process.env, ROOT);

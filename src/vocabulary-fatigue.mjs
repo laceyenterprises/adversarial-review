@@ -11,7 +11,7 @@ const VOCABULARY_FATIGUE_DETAIL =
 function normalizeVocabularyFatigueStem(subject) {
   // Strip the builder tag (e.g. `[codex] `) first.
   let withoutPrefix = String(subject || '').replace(/^\[[^\]]*\]\s+/, '').trim();
-  // Then strip a leading ticket-id token (e.g. `CRG-09:` / `LAC-1234`) so that
+  // Then strip a leading ticket-id token (e.g. `CRG-09:` / `ABC-1234`) so that
   // ordinary same-ticket iteration is keyed off the change *verb*, not the
   // ticket id. Without this, five commits on one ticket all stem to the ticket
   // slug and the detector fires vocabulary fatigue on the normal remediation
@@ -133,19 +133,49 @@ export function resolveVocabularyFatigueConfig({ cfg = null, env = process.env, 
   };
 }
 
+// Memoize only a commit window confirmed for the caller's head and base.
+const FATIGUE_CACHE_TTL_MS = 10 * 60_000;
+const FATIGUE_CACHE_MAX = 256;
+const FULL_HEX_SHA_RE = /^[0-9a-f]{40}$/i;
+const fatigueCache = new Map();
+
+export function resetVocabularyFatigueCacheForTests() {
+  fatigueCache.clear();
+}
+
 export async function computeVocabularyFatigueFindingForPR({
   repoPath,
   prNumber,
+  headSha = null,
+  baseSha = null,
   fetchCommitSubjectsImpl = fetchPullRequestCommitSubjects,
   logger = console,
+  now = Date.now,
 } = {}) {
   const cfg = resolveVocabularyFatigueConfig({ logger });
+  const expectedHead = FULL_HEX_SHA_RE.test(headSha) ? headSha.toLowerCase() : null;
+  const expectedBase = FULL_HEX_SHA_RE.test(baseSha) ? baseSha.toLowerCase() : null;
+  const includeRevisions = Boolean(expectedHead || expectedBase);
+  const cacheKey = expectedHead && expectedBase
+    ? JSON.stringify([repoPath, prNumber, expectedHead, expectedBase, cfg]) : null;
+  const hit = cacheKey ? fatigueCache.get(cacheKey) : null;
+  if (hit && now() - hit.at < FATIGUE_CACHE_TTL_MS) return structuredClone(hit.value);
   try {
-    const subjects = await fetchCommitSubjectsImpl(repoPath, prNumber, {
+    const result = await fetchCommitSubjectsImpl(repoPath, prNumber, {
       execFileImpl: execFileAsync,
       limit: cfg.windowCommits,
+      includeRevisions,
     });
-    return detectCommitVocabularyFatigue(subjects, { ...cfg, logger });
+    if ((expectedHead && result?.headSha?.toLowerCase() !== expectedHead)
+      || (expectedBase && result?.baseSha?.toLowerCase() !== expectedBase)) return null;
+    const subjects = includeRevisions ? result.subjects : result;
+    const value = detectCommitVocabularyFatigue(subjects, { ...cfg, logger });
+    if (cacheKey) {
+      fatigueCache.delete(cacheKey);
+      if (fatigueCache.size >= FATIGUE_CACHE_MAX) fatigueCache.delete(fatigueCache.keys().next().value);
+      fatigueCache.set(cacheKey, { at: now(), value: structuredClone(value) });
+    }
+    return value;
   } catch (err) {
     logger?.warn?.(
       `[watcher] vocabulary fatigue commit scan failed for ${repoPath}#${prNumber}: ${err?.message || err}`

@@ -100,7 +100,7 @@ const closerPreflight = between('            const deliveredHead = readDelivered
   '            reservation = await reserveReviewerMemoryAdmission');
 
 for (const mode of ['suppressed', 'no delivered review', 'operator intent arrives', 'request changes']) {
-  test(`LAC-2293 preflight: one delivered-head read with ${mode}`, async () => {
+  test(`preflight reads the delivered head once with ${mode}`, async () => {
     const previousHead = 'b'.repeat(40);
     const row = {
       revision_ref: HEAD, rereview_requested_at: FAILED_AT,
@@ -109,6 +109,7 @@ for (const mode of ['suppressed', 'no delivered review', 'operator intent arrive
     let deliveredReads = 0;
     let ownerReads = 0;
     const lanes = [];
+    const closerCommitCache = new Map();
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const bindings = {
       tenureReviewRequired: false, forcedReviewIntent: null,
@@ -118,7 +119,9 @@ for (const mode of ['suppressed', 'no delivered review', 'operator intent arrive
         return mode === 'no delivered review' ? null : previousHead;
       },
       isAutomaticClosureReviewRequested,
-      getHeadCloserCommitSuppressionWithBoundedRetry: async () => {
+      closerCommitCache,
+      getHeadCloserCommitSuppressionWithBoundedRetry: async ({ commitCache }) => {
+        assert.equal(commitCache, closerCommitCache);
         ownerReads += 1;
         return { suppressed: true, reason: 'active-closer-published-head' };
       },
@@ -218,14 +221,14 @@ function claimBindings(f, decision, head = HEAD) {
 
 for (const mode of ['hold-release', 'pool']) {
   for (const defaultBaseBranch of [undefined, 'release']) {
-    test(`LAC-2293 fragment: ${mode} custody claim refunds its transactional snapshot (base=${defaultBaseBranch || 'main'})`, () => {
-      const rootDir = mkdtempSync(join(tmpdir(), 'lac2293-refund-'));
+    test(`${mode} custody claim refunds its transactional snapshot (base=${defaultBaseBranch || 'main'})`, () => {
+      const rootDir = mkdtempSync(join(tmpdir(), 'custody-refund-'));
       const f = fixture({ failed_at: null, failure_message: null, revision_ref: HEAD,
         rereview_requested_at: FAILED_AT, rereview_reason: mode === 'pool' ? REPAIR_REASON : exhaustedHeadVerdictReason(HEAD) });
       try {
         const { bindings, selected } = claimBindings(f, route(f));
         // The queue's admission snapshot is stale by the time its claim runs.
-        f.db.prepare("UPDATE reviewed_prs SET review_attempts = 4, linear_ticket = 'LAC-2293'").run();
+        f.db.prepare('UPDATE reviewed_prs SET review_attempts = 4, linear_ticket = ?').run('FIXTURE-1');
         const expected = f.read();
         let fenced = false;
         const result = execute(`${custodyBase}\n${snapshotAndRefund}\n${claimClosure}\n${custodyClaim}
@@ -267,10 +270,10 @@ for (const mode of ['hold-release', 'pool']) {
 }
 
 for (const reason of [REPAIR_REASON, exhaustedHeadVerdictReason(HEAD)]) {
-test(`LAC-2293 fragment: final completion during preflight refuses ${reason.split(':')[0]}`, () => {
+test(`final completion during preflight refuses ${reason.split(':')[0]}`, () => {
   const f = fixture({ failed_at: null, failure_message: null, revision_ref: HEAD,
     rereview_requested_at: FAILED_AT, rereview_reason: reason });
-  const rootDir = mkdtempSync(join(tmpdir(), 'lac2293-completion-'));
+  const rootDir = mkdtempSync(join(tmpdir(), 'final-completion-'));
   try {
     const reviewedHead = 'b'.repeat(40);
     const expected = f.read();
@@ -412,6 +415,7 @@ test('unknown failure at the cap parks without claiming or charging another atte
     assert.equal(decision.unknownFailureClass, 'unknown');
     assert.equal(decision.unknownFailureRetryable, false);
     const parked = [];
+    const watcherGeneration = { buildIdentity: 'fixture-build', configGeneration: 'fixture-config' };
     const finalizeSource = between('export function finalizePendingTerminalFailureState(',
       'const REVIEWER_WORKER_CLASS_BY_MODEL').replace('export ', '');
     const finalize = execute(`${finalizeSource}; return finalizePendingTerminalFailureState;`, {
@@ -420,11 +424,12 @@ test('unknown failure at the cap parks without claiming or charging another atte
     await execute(`return (async () => { ${parkUnknown} })();`, {
       ...decision, current: f.read(), finalizePendingTerminalFailureState: finalize,
       parkExhaustedReview: async args => parked.push(args), ROOT: '/synthetic-root',
-      repoPath: REPO, prNumber: PR, subject: { headSha: HEAD },
+      repoPath: REPO, prNumber: PR, subject: { headSha: HEAD }, watcherGeneration,
       REVIEW_UNKNOWN_FAILURE_MAX_RETRIES: 3, deliverAlertFn: () => assert.fail('no live alert'),
     });
     assert.equal(parked.length, 1);
     assert.equal(parked[0].reason, 'unknown reviewer failure attempts=3/3');
+    assert.deepEqual(parked[0].watcherGeneration, watcherGeneration);
     assert.equal(f.read().review_status, 'failed');
     assert.equal(f.read().review_attempts, 3);
     const { bindings } = claimBindings(f, decision);

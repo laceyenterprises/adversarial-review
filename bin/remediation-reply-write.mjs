@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { writeFileAtomic } from '../src/atomic-write.mjs';
 import { validateRemediationReply } from '../src/follow-up-jobs.mjs';
@@ -30,9 +31,16 @@ function writeReply() {
   try { publication = JSON.parse(readFileSync(`${replyPath}.scope-admissions.json`, 'utf8')); }
   catch { /* A scope receipt is optional for ordinary publications. */ }
   let serialized = draft;
+  let head;
   if (publication?.jobId === expectedJob.jobId && publication.repo === expectedJob.repo
     && publication.prNumber === expectedJob.prNumber && Array.isArray(publication.excludedProtectedPaths)
     && publication.excludedProtectedPaths.length) {
+    try {
+      head = execFileSync('git', ['--no-replace-objects', 'rev-parse', '--verify', 'HEAD^{commit}'],
+        { encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    } catch { /* No verified checkout to bind the scope receipt to. */ }
+  }
+  if (head && publication.headSha === head) {
     reply.excludedProtectedPaths = publication.excludedProtectedPaths;
     reply.followUps = [...new Set([...(reply.followUps ?? []), ...reply.excludedProtectedPaths])];
     validateRemediationReply(reply, { expectedJob });

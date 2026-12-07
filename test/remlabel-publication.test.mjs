@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publishRemediation } from '../src/remediation-publication.mjs';
-import { findingNamedPaths, formatScopeAdmissions, readRemediationJobFindingPaths, readScopeDisclosure, observeRemediationScope } from '../src/remediation-scope.mjs';
+import { findingNamedPaths, formatScopeAdmissions, readRemediationJobFindingPaths, readScopeDisclosure, observeRemediationScope, scopePublicationCandidate } from '../src/remediation-scope.mjs';
 import { buildRemediationOutcomeCommentBody } from '../src/adapters/comms/github-pr-comments/pr-comments.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { matchesPublicationFailureAttempt, settlePublicationHandoff } from '../src/remediation-publication-refusal.mjs';
@@ -863,6 +863,41 @@ for (const protectedEdit of [false, true]) {
   });
 }
 
+test('protected path refusal preserves rebased ancestry', async t => {
+  const path = 'scripts/fixture.sh';
+  const f = fixture(t, { baseTestPath: path });
+  f.git('checkout', 'main');
+  writeFileSync(join(f.work, path), 'upstream update\n');
+  f.git('commit', '-am', 'Advance upstream');
+  const base = f.git('rev-parse', 'HEAD');
+  f.git('checkout', 'topic');
+  f.git('rebase', 'main');
+  writeFileSync(join(f.work, path), 'candidate update\n');
+  f.git('commit', '-am', 'Edit the protected path');
+  const candidate = f.git('rev-parse', 'HEAD');
+  const observe = t.mock.fn(async () => {
+    throw Object.assign(new Error('Protected path'), {
+      code: 'remediation-protected-paths',
+      protectedPaths: [path],
+    });
+  });
+  await assert.rejects(scopePublicationCandidate({
+    git: (args, extraEnv) => execFileSync('git', args, {
+      cwd: f.work,
+      env: { ...f.env, ...extraEnv },
+      encoding: 'utf8',
+    }),
+    base,
+    previous: f.previousHead,
+    candidate,
+    observe,
+  }), { code: 'remediation-protected-paths', protectedPaths: [path] });
+  assert.equal(observe.mock.callCount(), 1);
+  assert.equal(f.git('rev-parse', 'HEAD'), candidate);
+  assert.equal(f.git('merge-base', base, candidate), base);
+  assert.equal(f.git('show', `${base}:${path}`), 'upstream update');
+});
+
 for (const scenario of ['partial', 'protected-only', 'empty-pr']) {
   test(`guarded CLI handles ${scenario} after dropping a protected edit`, async t => {
     const path = 'scripts/[fixture].sh';
@@ -918,6 +953,18 @@ for (const scenario of ['partial', 'protected-only', 'empty-pr']) {
     assert.deepEqual(reply.followUps, ['docs/author-note.md', path]);
     const comment = buildRemediationOutcomeCommentBody({ workerClass: 'codex', action: 'completed', job: expectedJob, reply });
     assert.ok(comment.includes('scripts/\\[fixture\\].sh'));
+
+    writeFileSync(join(f.work, 'feature.txt'), 'second repair\n');
+    f.git('commit', '-am', 'Make a subsequent repair');
+    const secondHead = f.git('rev-parse', 'HEAD');
+    const secondDraft = { ...draft, summary: `Pushed ${secondHead}` };
+    const stale = run('remediation-reply-write', ['--reply-path', replyPath], JSON.stringify(secondDraft));
+    assert.equal(stale.status, 0, stale.stderr);
+    assert.equal(readRemediationReplyArtifact(replyPath, { expectedJob }).excludedProtectedPaths, undefined);
+    const next = run('remediation-publish', ['--base-branch', 'main', '--previous-head', live,
+      '--branch', 'topic', '--push-command', 'git', '--failure-path', failurePath]);
+    assert.equal(next.status, 0, next.stderr);
+    assert.equal(existsSync(`${replyPath}.scope-admissions.json`), false);
   });
 }
 
@@ -2097,6 +2144,31 @@ test('publisher exposes failing fixture names and redacts credentials', async t 
   assert.match(failure.message, /test\/finalization-simulator.test.mjs/);
   assert.match(failure.message, /REDACTED_GITHUB_TOKEN/);
   assert.equal(failure.blocker.finding, 'The guarded publisher could not prove publication.');
+});
+
+test('reduced publication runs fixtures on the reduced tree and restores a refused checkout', async t => {
+  const path = 'scripts/fixture.sh';
+  const f = fixture(t, { baseTestPath: path });
+  mkdirSync(join(f.work, 'src'));
+  mkdirSync(join(f.work, 'test'));
+  writeFileSync(join(f.work, 'package.json'), JSON.stringify({ name: 'adversarial-review' }));
+  writeFileSync(join(f.work, 'src/load-aware-timeout.mjs'), '// fixture trigger\n');
+  writeFileSync(join(f.work, 'test/run-tests.mjs'), [
+    "import { readFileSync } from 'node:fs';",
+    "if (readFileSync('scripts/fixture.sh', 'utf8') !== 'base test\\n') throw new Error('wrong tree');",
+    "throw new Error('reduced fixture failed');",
+  ].join('\n'));
+  f.git('add', '.'); f.git('commit', '-m', 'Introduce the offline fixture');
+  const previousHead = f.git('rev-parse', 'HEAD');
+  f.git('push', 'origin', 'topic');
+  writeFileSync(join(f.work, path), 'protected edit\n');
+  writeFileSync(join(f.work, 'feature.txt'), 'corrected feature\n');
+  f.git('commit', '-am', 'Repair with an out-of-scope edit');
+  const candidate = f.git('rev-parse', 'HEAD');
+  await assert.rejects(publishRemediation({ ...f.publish, previousHead, expectedRemoteSha: previousHead }),
+    error => error.code === 'remediation-publication-check-failed' && error.message.includes('reduced fixture failed'));
+  assert.equal(f.git('rev-parse', 'HEAD'), candidate);
+  assert.equal(f.git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0], previousHead);
 });
 
 test('foreign-owned retained source is checked before Git inspection', async t => {

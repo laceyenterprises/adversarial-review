@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { writeFileAtomic } from '../../../atomic-write.mjs';
 import { classifyFollowUpCriticality } from '../../../follow-up-jobs.mjs';
 import {
@@ -66,6 +67,8 @@ function ticketPipelinePauseDaemonStatusPath(rootDir = DEFAULT_ROOT) {
   return join(resolve(rootDir), 'data', 'ticket-pipeline-pauses', 'daemon-root-status.json');
 }
 
+const PAUSE_ROOT_STATUS_REFRESH_MS = 60_000;
+
 function persistTicketPipelinePauseRootStatus(rootDir = DEFAULT_ROOT, {
   env = process.env,
   logger = null,
@@ -86,6 +89,14 @@ function persistTicketPipelinePauseRootStatus(rootDir = DEFAULT_ROOT, {
       HQ_ROOT: env?.HQ_ROOT || null,
     },
   };
+  // The reviewer can replace this file between watcher calls. Skip the fsync
+  // only when the current on-disk record still matches this adapter.
+  const current = readTicketPipelinePauseRootStatus(rootDir)?.record;
+  const age = Date.parse(recordedAt) - Date.parse(current?.recordedAt);
+  if (age >= 0 && age < PAUSE_ROOT_STATUS_REFRESH_MS
+    && isDeepStrictEqual(current, { ...record, recordedAt: current.recordedAt })) {
+    return { filePath, record };
+  }
   try {
     writeFileAtomic(filePath, `${JSON.stringify(record, null, 2)}\n`);
   } catch (err) {
@@ -192,7 +203,7 @@ function normalizeStatusName(status, stateNames) {
 }
 
 // Read the operator's issue, not the PR title/labels or review text. Manually
-// filed SEVs (including LAC-2089) predate incident labels. This adapter has no
+// filed SEVs predate incident labels. This adapter has no
 // incident-acceptance authority, even after a source merge.
 async function incidentIssueReason(issue) {
   if (/^\s*(?:\[SEV(?:[- ]?[0-4])?\]|SEV(?:[- ]?[0-4])?(?=[:\s]|$))/i.test(issue.title || '')) {
@@ -376,7 +387,7 @@ function createLinearTriageAdapter({
   }
 
   async function recordReviewerEngagement(subjectRef, attempt) {
-    // Reserved operator-surface hook for LAC-486's reviewer-attempt-start
+    // Reserved operator-surface hook for the reviewer-attempt-start
     // integration. Keep the method live in the composite adapter so future
     // watcher/reviewer callers can adopt it without another public-surface
     // churn, even though the current watcher only calls syncTriageStatus and

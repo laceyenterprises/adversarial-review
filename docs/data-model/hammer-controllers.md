@@ -199,7 +199,7 @@ to `controller-shell-ended`.
 | `head` | Full commit SHA captured before the local validation stage |
 | `status` | Runner exit code for UNKNOWN, otherwise the validator exit code |
 | `selectedCheckCount` | Optional, the complete mirror selection size recorded before the first check |
-| `selectionSizeReason` | `selection-size-unavailable` when the mirror lacks a hook exposing the full selection before execution. UNKNOWN cannot use CI continuation on that receipt. |
+| `selectionSizeReason` | `selection-size-unavailable` when the mirror lacks a hook exposing the full selection before execution. Local coverage is incomplete. |
 | `coverage` | Optional authenticated mapping identity with repository, PR, head and base |
 | `outcome` | `harness-fault:socket-path` identifies a counted socket stop at exit 75. `node-pin-unavailable` / `node-pin-undeclared` identify Node-pin UNKNOWN results. Hard pin stops use validator status 80/81; the controller also decodes those statuses without a receipt, normalizes close status to 78 and audits the reason. |
 | `socketPathDiagnostic` | Present with the socket outcome. Records the over-budget temp root and byte budget for setup refusals, or the allocated scratch path for runtime failures. |
@@ -236,45 +236,24 @@ checks drop their logs. Standalone canonical mirror runs without a caller
 receipt print the path to a private evidence directory separate from their
 disposable validation scratch.
 
-The create-once deferral receipt has `schemaVersion: 1`, exact `head`,
-`outcome: deferred`, `validation: unknown`, bounded `reason` and original
-`status`. It points to `localValidationReceipt` when available. `cleanupOwner`
-is `controller` or `bounded-command`. For ordinary validation, confirm cleanup
-from that owner's record or output. MRQ-20 adds
-`ciAuthoritative` (boolean), `requiredContexts` (the declared exact-head
-contexts the UNKNOWN would defer to, possibly empty) and `localFailureObserved`
-(a failed mirror check row or a TAP `not ok` line was seen before the stop).
-CI continuation requires `cleanup: finished`, `localFailureObserved: false`,
-an eligible reason under current policy, and a final check receipt without a
-failed row or a typed process-inspection refusal. HAMCIAUTH-01 records
-`cleanCheckout` on every deferral (the battery
-started and ended on a clean checkout at this exact head) and requires it in
-place of `coverageComplete`, which still records whether every selected check
-passed. Receipts written before that rule continue only with
-`coverageComplete: true`. A controller-owned stop records `cleanup:
-controller-owned`. After the controller certifies drain, the close command
-rewrites the receipt with `cleanup: finished` and the re-judged
-`ciAuthoritative`.
-HAMNODEPIN-01 also permits reason `node-pin-unavailable` for a skipped canonical
-battery on a clean exact committed head with declared contexts. Its check row is
-`interrupted` / `inconclusive`, `coverageComplete` is false, and the original
-deferral status is 75. No child was started, so standalone cleanup is finished;
-controller runs still require whole-round drain. A drained `shell-exited` round
-can finalize this reason just as it can a killed battery. A missing declaration
-(`node-pin-undeclared`) never qualifies. Missing identity/configuration and
-unreadable declarations keep their infrastructure or world stop rather than
-using this installed-runtime exception.
-Unqualified or unreadable receipts return 75 before another battery on that head.
-Exact-head merge still requires all declared GitHub contexts to be green. The
-[HQ custody store](deferred-source-custody.md) retains evidence beyond run scratch.
+The run-local deferral receipt records the exact `head`, stop `reason` and
+`status`, `cleanupOwner`, `cleanCheckout`, `requiredContexts`,
+`localFailureObserved`, `publishable` and `ciAuthoritative`.
+`localValidationReceipt` points to the check evidence. The closer checks that
+evidence after controller teardown. `publishable: true` allows source publication
+for a clean committed candidate with a deferrable stop reason and no observed
+local failure. The source publisher falls back to `ciAuthoritative` on legacy
+receipts without `publishable` and rechecks the receipt and check evidence.
+New receipts set `ciAuthoritative: true` only when publication is eligible and
+`requiredContexts` contains at least one declared context. Merge still
+requires those exact-head contexts to be green. A publishable deferral without
+declared contexts uses the `canonical-validation-deferred` phase.
+`coverageComplete` describes completed local evidence and can be false.
+Unknown cleanup keeps the existing controller and merge-lease fencing.
+A failed check or detected test failure records `validation-failed` with
+bounded diagnostic context against the live source. Candidate publication is
+blocked for that attempt.
 
-For a completed conflict repair, `cleanCheckout` covers its exact rebased head.
-Its private `conflict-repair-publish.env` binds source, head and branch. New
-bindings also record the exact rebase base for deferred bundle prerequisites.
-`cleanupConfirmed` records drain when the validator can confirm it directly.
-Inside the controller, a finished runner can return a budget or load stop
-before the controller has drained the round. Those receipts remain
-controller-owned until the same launch's supervisor records cleanup.
 Close, queue publication and the legacy merge gate reread the referenced
 exact-head check receipt before reusing a CI-authoritative UNKNOWN. Receipts
 that record `cleanCheckout` require that reference. Legacy receipts with
@@ -287,7 +266,8 @@ bound source lease. A passing pre-publish
 battery or qualifying UNKNOWN is reused on the same published head. A clean,
 drained repair without declared contexts can publish and
 hand off to watcher backoff, with merge still blocked. Local failure, unreadable
-check evidence or unconfirmed cleanup blocks the UNKNOWN publication route.
+check evidence or cleanup still owned by the controller blocks the source
+publication check.
 
 Retention belongs to the caller/run-directory owner. Passing checks delete their
 command logs immediately. Failed or interrupted diagnostic files remain with

@@ -251,6 +251,20 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   if (exclusions.excludedProtectedPaths) {
     if (await git(['rev-parse', 'HEAD']) !== sourceCandidate) throw headMoved();
     await git(['reset', '--keep', candidate]);
+    try {
+      await checkRemediationPublication({ workspaceDir, candidate, paths: changedPaths, git, execFileImpl, env });
+      if (await git(['rev-parse', 'HEAD']) !== candidate) throw headMoved();
+    } catch (error) {
+      // Only restore our own checkout. Preserve a concurrent edit or move.
+      if (await git(['rev-parse', 'HEAD']).catch(() => null) === candidate) {
+        try { await git(['reset', '--keep', sourceCandidate]); }
+        catch (restoreError) {
+          onCandidate?.(candidate);
+          throw new AggregateError([error, restoreError], 'Reduced candidate validation failed and checkout restoration was refused.');
+        }
+      }
+      throw error;
+    }
     onCandidate?.(candidate);
   }
   let diagnostic;
@@ -352,6 +366,11 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
       throw withDiagnostic(staleLease());
     }
     if (error.code === PUBLICATION_HEAD_MOVED) throw withDiagnostic(error);
+    if (exclusions.excludedProtectedPaths && /\b(?:commits? must have verified signatures?|signed commits? (?:are|is) required)\b/iu
+      .test(error.stderr || '')) {
+      throw withDiagnostic(Object.assign(new Error('GitHub requires signed commits for this reduced publication.'),
+        { code: 'remediation-publication-signature-required' }));
+    }
     if (retryRefused || (preflightRefused() && !diagnostic?.authRefusal)) {
       // A changed destination can explain either refusal. An earlier
       // transport attempt may have landed, so the candidate alone is not proof.

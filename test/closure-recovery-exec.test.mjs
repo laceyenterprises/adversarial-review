@@ -778,6 +778,102 @@ function parkedDiscovery(args, overrides = {}) {
     dispatchImpl: input => maybeDispatchAmaClosureFor({ ...args, ...input }), ...overrides };
 }
 
+test('posted review retries lane contention and pages once after the daemon deadline', async t => {
+  const wakes = [];
+  const pages = [];
+  const queue = createAmaHammerBackgroundQueue();
+  const settled = [];
+  let now = DEADLINE_MS + 20 * MINUTE;
+  const args = closerHeadArgs(t, {
+    now: () => now,
+    backgroundDaemonMerge: true,
+    amaHammerBackgroundQueueImpl: () => queue,
+    requestEligibleHammerWakeImpl: input => {
+      const wake = requestEligibleHammerWake({ ...input,
+        requestWatcherWakeImpl: () => ({ requested: true }) });
+      wakes.push(wake);
+      return wake;
+    },
+    runDaemonCleanMergeAttemptImpl: async () => {
+      const result = settled.length < 3
+        ? { reason: 'owner-operation-in-flight', outcome: 'lane-busy' }
+        : { disposition: 'merged', merged: true, remoteMergedConfirmed: true };
+      settled.push(result);
+      return result;
+    },
+    maybeDispatchAmaCloserImpl: () => assert.fail('the daemon owns the clean head'),
+    observeClosureWaitImpl: () => assert.fail('green checks and lane contention owe no gate wait'),
+  });
+  deleteAmaCloserLease(args.rootDir, IDENTITY);
+  args.reviewStateRow.reviewer_head_sha = HEAD;
+  args.fetchLatestHeadReviewBodiesImpl = async () => [BODY];
+  args.candidate.baseBranch = 'main';
+  assert.equal((await maybeDispatchAmaClosureFor(args)).backgroundMerge?.state, 'started');
+  await queue.drain();
+  assert.equal(settled.length, 1);
+  assert.equal(wakes[0].wakeAttemptKey, 'initial');
+  assert.equal(wakes[0].outcome, 'requested');
+  assert.ok(Date.parse(wakes[0].nextAction.deadline.at) < args.now());
+  assert.equal(await recoverOverdueOwnership(parkedDiscovery(args, {
+    readLaneImpl: () => ({ headSha: HEAD, nextAction: wakes[0].nextAction }),
+    now: wakes[0].nextAction.deadline.at,
+    recoverImpl: () => assert.fail('the daemon still has time to retry'),
+  })), null);
+
+  let reconciled;
+  assert.equal(await recoverOverdueOwnership(parkedDiscovery(args, {
+    dispatchImpl: async input => {
+      reconciled = await maybeDispatchAmaClosureFor({ ...args, backgroundDaemonMerge: false, ...input });
+      return reconciled;
+    },
+  })), null, 'discovery lets the ordinary handler run');
+  assert.equal(reconciled?.nextAction?.action, 'daemon-merge');
+  assert.equal(settled.length, 1);
+  const pass = () => resolveMergeAgentCoexistenceForWatcher({ ...args,
+    maybeDispatchAmaClosureForImpl: input => maybeDispatchAmaClosureFor({ ...args, ...input }),
+    orphanOptions: { now: new Date(now).toISOString(),
+      pageImpl: async (_message, event) => { pages.push(event); return { queued: true }; } },
+  });
+  now = Date.parse(wakes[0].nextAction.deadline.at);
+  for (const count of [2, 3, 4]) {
+    const result = await pass();
+    assert.equal(result.amaClosureResult?.backgroundMerge?.state, 'started');
+    await queue.drain();
+    assert.equal(settled.length, count);
+    assert.equal(pages.length, count === 2 ? 0 : 1, JSON.stringify({
+      now: new Date(now).toISOString(), result: result.amaClosureResult,
+    }));
+    now += 60 * MINUTE;
+  }
+  assert.equal(pages[0].event, 'ama.orphan_recovery.missing-transition');
+  assert.equal(pages[0].payload.headSha, HEAD);
+  assert.equal(wakes.at(-1).outcome, 'duplicate');
+  assert.equal((await maybeDispatchAmaClosureFor(args)).nextAction?.action, 'done');
+});
+
+test('discovery pages an overdue daemon decision with a non-posted review row', async t => {
+  const pages = [];
+  const args = closerHeadArgs(t, { now: () => DEADLINE_MS + 60 * MINUTE });
+  deleteAmaCloserLease(args.rootDir, IDENTITY);
+  const nextAction = { head: HEAD, action: 'daemon-merge', actor: 'daemon', reason: 'clean-exact-head',
+    row: 'R15-daemon', queue: { intent: 'daemon' },
+    deadline: { at: new Date(DEADLINE_MS).toISOString(), class: 'admission' } };
+  const options = parkedDiscovery(args, {
+    reviewStateRow: { ...args.reviewStateRow, review_status: 'pending' },
+    readLaneImpl: () => ({ headSha: HEAD, nextAction }),
+    fetchCandidateImpl: () => assert.fail('discovery does not try to merge'),
+    recoverImpl: input => recoverOrphan({ ...input, pageImpl: async (_message, event) => {
+      pages.push(event);
+      return { queued: true };
+    } }),
+  });
+  assert.equal(await recoverOverdueOwnership(options), null);
+  assert.equal(await recoverOverdueOwnership(options), null);
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].event, 'ama.orphan_recovery.missing-transition');
+  assert.equal(pages[0].payload.missingTransition, 'selected-owner-executor-unavailable');
+});
+
 test('CLOSERPARKOWNER-02: lapsed exact reviewed head gets one closer', async t => {
   let launched = 0;
   const closer = custodyCloser({ readable: () => true });
@@ -831,8 +927,7 @@ test('CLOSERPARKOWNER-02: exhausted closer routes one typed budget escalation', 
     logger: quiet, resolveAmaHammerDispatchModeImpl: () => 'inline',
     maybeDispatchAmaCloserImpl: async () => ({ dispatched: false, skipMergeAgent: true, reason: 'hammer-retry-cap-exhausted' }) });
   deleteAmaCloserLease(args.rootDir, IDENTITY);
-  args.reviewStateRow = { ...args.reviewStateRow, reviewer_head_sha: HEAD };
-  args.fetchLatestHeadReviewBodiesImpl = async () => [BODY];
+  bindExactHeadReview(args);
   markHammerRetryCapExhausted(args.rootDir, IDENTITY, { jobKey: HEAD, headSha: HEAD, attemptCount: 3 });
   for (let pass = 0; pass < 2; pass++) {
     const result = await recoverOverdueOwnership(parkedDiscovery(args));

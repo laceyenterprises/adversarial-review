@@ -46,7 +46,7 @@ record through the runtime owner before retrying, using the runbook's
 [restore and validate command](../RUNBOOK-ama-closure.md#restore-an-unreadable-retry-record).
 Preserve the corrupt bytes and every head's accounting; do not reset the file
 to bypass the hold. A new head requires its own
-ended-launch evidence. Matching unsafe custody evidence still holds its own head.
+ended-launch evidence.
 When an ended unregistered stop cannot write its retry record for the live
 head, `retry-record-unwritable` holds admission and issues a separate
 deduplicated closure-wait notice.
@@ -56,15 +56,9 @@ per charge, not only when every charge is listed). It also records launches it
 proves were closer faults from the AMA audit, and `closer-supersede` records a
 launch the pipeline cancelled before it booted (reason
 `superseded-by-clean-exact-head-review`).
-Dispatch also records ended `canonical-validation-deferred` launches here,
-including full infrastructure refunds. Optional `sourcePublished: true` records
-launch-bound publication. Optional `launches[].custodyRequired: true` records an
-active unsafe custody hold found at either the retry head or the current remote
-head for fallback if its marker disappears. Legacy entries
-without explicit custody evidence do not create operator holds. Readable holds
-with clean matching-target source and confirmed cleanup resume ordinary per-head
-backoff and once-only notification. Corrupt retry files remain preserved for
-recovery; admission holds only heads with matching unsafe custody evidence.
+Dispatch still reads historical `canonical-validation-deferred` launch outcomes
+for infrastructure refunds and per-head retry pacing. `sourcePublished: true`
+records launch-bound publication.
 
 Ended, audited `unregistered-stop-code` deferrals also write this receipt.
 Their `nextAttemptAt` uses the configured exponential delay starting at the

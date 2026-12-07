@@ -113,6 +113,7 @@ async function withDaemonMergeReservationWithinRepositoryState({
     // is still running. Its reservation scope must own eventual cleanup even
     // when closure dispatch is never reached.
     const keep = reason === 'lease-contended' || reason === 'no-merge-backoff'
+      || (closure?.backgroundMerge && closure.backgroundMerge.state !== 'stopped')
       || (closure?.leaseAcquired && closure?.merged === false && !closure?.permanent
         && closure?.disposition !== 'not-taken') || isAttemptActive();
     if (signal?.aborted) onAbort();

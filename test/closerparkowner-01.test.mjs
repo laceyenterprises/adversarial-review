@@ -12,12 +12,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { recoverOverdueOwnership } from '../src/ownerproof-review-recovery.mjs';
+import { amaHammerBackgroundKey, amaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
 import { probeOrphanOwnership, recoverOrphan } from '../src/ama/orphan-watchdog.mjs';
 import { noProgressLaneFilePath } from '../src/watcher-no-progress-lane.mjs';
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
 import { acquireAmaCloserLease, readAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { observeClosureWait } from '../src/ama/closure-wait.mjs';
+import { FakeClock } from './helpers/load-time-kit.mjs';
 
 const REPO = 'fixture/project';
 const PR = 4242;
@@ -103,6 +105,42 @@ function closureArgs(rootDir, overrides = {}) {
     ...overrides,
   };
 }
+
+for (const timeout of [false, true]) test(`discovery resumes after a daemon ${timeout ? 'deadline unwinds' : 'CI refusal settles'}`, async t => {
+  const clock = timeout ? new FakeClock(t, { wall: Date.now() }) : null;
+  const rootDir = scratch(t);
+  seedFinalRoundPush(rootDir);
+  seedLaneWithoutAction(rootDir);
+  const queue = amaHammerBackgroundQueue();
+  const key = amaHammerBackgroundKey({ ...IDENTITY, headSha: PUSHED });
+  const { promise, resolve } = Promise.withResolvers();
+  t.after(async () => {
+    resolve();
+    await queue.drain();
+    queue.takeSettled(key, 'daemon-merge');
+  });
+  const submission = queue.submit({ key, kind: 'daemon-merge', run: () => promise,
+    timeoutMs: 10, deadlineError: () => new Error('deadline') });
+  const pages = [];
+  const dispatches = [];
+  const args = discovery(rootDir, { pages, dispatches });
+  assert.equal(await recoverOverdueOwnership({ ...args,
+    recoverImpl: () => assert.fail('discovery must defer to active daemon execution') }), null);
+  if (clock) {
+    await clock.advance(submission.boundMs);
+    assert.equal(queue.get(key, 'daemon-merge').state, 'timed-out');
+    assert.equal(await recoverOverdueOwnership({ ...args,
+      recoverImpl: () => assert.fail('discovery must defer until daemon cancellation settles') }), null);
+  }
+  assert.equal(pages.length, 0);
+  resolve({ disposition: 'failed-closed', reason: 'ci-not-green' });
+  await queue.drain();
+  assert.equal(await recoverOverdueOwnership(args), null);
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].event, 'ama.orphan_recovery.missing-transition');
+  assert.equal(dispatches.length, 0);
+  assert.equal(queue.get(key, 'daemon-merge').state, 'settled');
+});
 
 test('the park gets an owner: the lapsed evidence-free deadline pages once and the closer then dispatches the hammer', async t => {
   const rootDir = scratch(t);

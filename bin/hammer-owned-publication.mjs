@@ -3,23 +3,19 @@ import { lstatSync, rmSync } from 'node:fs';
 import { hammerNetworkCall, hammerLocalGit, isTransientHammerNetworkError } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason } from '../src/ama/hammer-api-publish.mjs';
 import { withHammerPublication, settleHammerRebasePublication } from '../src/ama/hammer-publication-ownership.mjs';
-import { checkHammerRemediationScope, inspectHammerSource, isCustodyPublication, movedPublicationHead, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
+import { assertHammerSourceValidation, checkHammerRemediationScope, inspectHammerSource, movedPublicationHead, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
 import { progressingOperationTimeoutMs } from '../src/load-aware-timeout.mjs';
 import { spawnCapturedProcessGroup } from '../src/process-group-spawn.mjs';
 import { assertPublicPushIdentity, publicGitIdentity, publicIdentityUnavailable } from '../src/public-git-identity.mjs';
 import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
 import { proveRebaseResult } from '../src/ama/rebase-result.mjs';
 import { hammerTokenSession } from '../src/hammer-token.mjs';
-import { readCustodyRedriveIntent } from '../src/ama/custody-redrive.mjs';
-import { recordDeferredSourceCandidate, recordDeferredSourceRefusal } from '../src/ama/deferred-source-custody.mjs';
-import { REMEDIATION_PROTECTED_PATHS } from '../src/remediation-scope.mjs';
 import { recordHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
 
 const [repo, prNumber, mode, headSha, ...args] = process.argv.slice(2);
 const git = (args, options) => hammerLocalGit(['--no-replace-objects', ...args], options).toString().trim();
 const exists = path => Boolean(lstatSync(path, { throwIfNoEntry: false }));
 const diagnostic = error => String(error.stderr ?? '').trim() || error.message;
-const custody = mode === 'head' && isCustodyPublication();
 
 function confirmsGitUpdate(output, source, head, ref) {
   if (!source.sameRepository) return false;
@@ -46,13 +42,6 @@ try {
       if (kind === 'unchanged') return { route: 'unchanged', head: headSha, previousHead };
       const { candidate, observation, ...exclusions } = await checkHammerRemediationScope(source, headSha);
       const { scopeAdmissions } = observation;
-      if (source.custody) {
-        const live = await readHammerSource(repo, prNumber);
-        if (live.previousHead !== expectedHead || live.branch !== branch
-          || (kind === 'rewrite' && live.baseRef !== source.baseRef)) {
-          throw movedPublicationHead('PR source or base changed before custody publication');
-        }
-      }
       if (isPublicHygieneRepo(repo)) {
         const baseRef = `refs/heads/${source.baseRef}`;
         git(['check-ref-format', baseRef]);
@@ -65,16 +54,12 @@ try {
         await assertPublicPushIdentity({ repo, head: candidate, previousHead, base, git: args =>
           hammerLocalGit(['--no-replace-objects', ...args]) });
       }
+      assertHammerSourceValidation(headSha, previousHead);
       if (candidate !== headSha) {
         if (git(['rev-parse', 'HEAD']) !== headSha || git(['status', '--porcelain'])) {
           throw movedPublicationHead('scratch changed before reduced Git publication');
         }
         git(['reset', '--keep', candidate]);
-        // Custody follows the outgoing commit. Only exact-head CI and an
-        // independent review can certify the reduced tree.
-        if (source.custody && !recordDeferredSourceCandidate(readCustodyRedriveIntent(process.env), candidate, headSha)) {
-          throw movedPublicationHead('custody candidate changed before reduced Git publication');
-        }
       }
       beginMutation();
       let output;
@@ -83,10 +68,6 @@ try {
       } catch (error) {
         if (/\[rejected\]\s+\(stale info\)/.test(String(error.stdout))) {
           return { route: 'refused', phaseOutcome: 'head-changed', reason: 'Git exact-head lease refused publication' };
-        }
-        if (source.custody && /^\!\t[^\n]+\t\[(?:remote )?rejected\]/m.test(String(error.stdout))
-          && !isTransientHammerNetworkError('git', error)) {
-          return { route: 'refused', phaseOutcome: 'source-publication-refused', reason: 'Git rejected custody publication' };
         }
         throw error;
       }
@@ -254,18 +235,8 @@ try {
   process.stdout.write(`${JSON.stringify(result.result ?? result)}\n`);
   if (result.phaseOutcome === 'head-changed') process.exitCode = 20;
 } catch (error) {
-  const protectedRefusal = [REMEDIATION_PROTECTED_PATHS, 'remediation-empties-pr-diff'].includes(error.code);
-  let phaseOutcome = error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
-    : error.phaseOutcome ?? (custody ? 'publish-head-read-failed' : 'source-publication-refused');
-  if (custody && protectedRefusal) {
-    phaseOutcome = 'source-publication-refused';
-    try {
-      const pending = readCustodyRedriveIntent(process.env);
-      if (pending.source.redrive.candidate === headSha && recordDeferredSourceRefusal(pending, error.code)) {
-        phaseOutcome = 'validation-failed';
-      }
-    } catch { /* A refusal without a durable custody receipt remains retryable. */ }
-  }
+  const phaseOutcome = error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
+    : error.phaseOutcome ?? 'source-publication-refused';
   if (mode === 'head') {
     process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error),
       ...(typeof error.code === 'string' && error.code.startsWith('remediation-') && { code: error.code }) })}\n`);

@@ -28,6 +28,27 @@ export function isTransientDaemonDecline(execution) {
     && details.length > 0 && details.every(reason => TRANSIENT_DETAILS.has(reason));
 }
 
+export function isPreMergeBaseDecline(execution) {
+  return execution?.mergeNotInvoked === true
+    && ['pr-base-moved', 'live-base-unresolved'].includes(execution.reason);
+}
+
+// Finalization lane contention never evaluates a gate or spends retry credit.
+// Other non-gate deferrals retry until the existing same-head limit.
+export const NON_GATE_RETRY_LIMIT = 3;
+const NON_GATE_IDENTITY_DETAILS = new Set(['worker-observation-inconclusive', 'identity-read-transient']);
+
+export function isNonGateDecline(execution) {
+  if (!execution || execution.permanent === true) return false;
+  if (execution.reason === 'owner-operation-in-flight') return true;
+  if ((Number(execution.nonGateRetries) || 0) >= NON_GATE_RETRY_LIMIT) return false;
+  if (execution.reason === 'lease-contended') return true;
+  if (isPreMergeBaseDecline(execution)) return true;
+  const details = execution.reasons;
+  return execution.reason === 'worker-identity-unresolved' && Array.isArray(details)
+    && details.length > 0 && details.every(reason => NON_GATE_IDENTITY_DETAILS.has(reason));
+}
+
 // INTERACTIVEPRIDENTITY-02: the identity read succeeded and found NO build
 // identity for the PR (an authorized provenance read that returned no rows, or
 // no produced head attestation at this exact head). That is a durable

@@ -29,6 +29,10 @@ const review = { id: 1, node_id: 'PRR_synthetic', state: 'COMMENTED', commit_id:
   user: { login: amaAllAuthoritativeReviewerLogins()[0] }, body };
 const plan = { reviewedHead: head, kind: 'non-blocking', findingNumber: 1,
   editKind: 'author-lines', path: 'src/router.mjs', startLine: 2, endLine: 2 };
+// FINDINGSCATCHUP-01: an advisory line edit is made in the closer's commit; only an
+// explicit, reasoned deferral for a finding that cannot be fixed safely is recorded.
+const deferPlan = { reviewedHead: head, kind: 'non-blocking', findingNumber: 1,
+  editKind: 'defer', reason: 'The routing table cannot be simplified safely in this commit.' };
 
 function fixture(t) {
   const rootDir = mkdtempSync(join(tmpdir(), 'hamscope-'));
@@ -44,12 +48,12 @@ function fixture(t) {
     .run(pass.pass_id);
   const planFile = join(rootDir, 'plan.json');
   const authorFile = join(rootDir, 'router.mjs');
-  writeFileSync(planFile, JSON.stringify(plan));
+  writeFileSync(planFile, JSON.stringify(deferPlan));
   writeFileSync(authorFile, 'const routes = new Map();\n');
   return { rootDir, db, planFile, authorFile };
 }
 
-test('advisory author-line edit is deferred durably through the backlog with no author edit', async t => {
+test('an unfixable advisory finding is deferred durably through the backlog with no author edit', async t => {
   const { rootDir, db, planFile, authorFile } = fixture(t);
   const before = readFileSync(authorFile, 'utf8');
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -68,9 +72,21 @@ test('advisory author-line edit is deferred durably through the backlog with no 
     assert.equal(rows.length, 1);
     assert.equal(rows[0].head_sha, head);
     assert.equal(rows[0].outcome, null);
-    assert.match(rows[0].reason, /advisory finding would change reviewed author code/);
+    assert.match(rows[0].reason, /cannot be simplified safely in this commit/);
   } finally { reopened.close(); }
   assert.equal(db.prepare('SELECT count(*) n FROM finding_batches').get().n, 0);
+});
+
+test('advisory author-line edit is allowed under non-strict policy and defers nothing', async t => {
+  const { rootDir, db, planFile } = fixture(t);
+  writeFileSync(planFile, JSON.stringify(plan));
+  const result = await main([repo, '7', '1', planFile], {
+    rootDir, env: { HAM_REVIEWED_SHA: head }, readReviewImpl: async () => review,
+    loadPolicy: () => ({ strictNonBlockingRemediation: false }),
+    captureImpl: () => assert.fail('a fixable advisory finding must not reach the backlog'),
+  });
+  assert.deepEqual(result, { action: 'allow', reason: 'in-place-repair' });
+  assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog').get().n, 0);
 });
 
 test('open-PR deferrals become overdue only after the source merges', t => {

@@ -312,7 +312,7 @@ test('review-service canonical selection runs touched and importer tests through
   }
 });
 
-test('legacy canonical validation defers Git discovery failures to the required GitHub gate without claiming a pass', t => {
+test('legacy canonical validation grants CI authority for Git discovery failures only with declared contexts', t => {
   const root = scratch(t);
   writeFileSync(join(root, '.nvmrc'), `${process.version}\n`);
   const env = { ...strictFixtureEnv(root, 'adversarial-review'),
@@ -325,20 +325,38 @@ test('legacy canonical validation defers Git discovery failures to the required 
     const result = spawnSync('git', args, { cwd: root, env, encoding: 'utf8', timeout: 10000 });
     assert.equal(result.status, 0, result.stderr);
   }
-  for (const reviewedSha of [undefined, 'missing-reviewed-sha']) {
+  writeFileSync(join(root, '.git/info/exclude'), '/*\n');
+  const progress = join(root, 'dispatch', env.HQ_LAUNCH_REQUEST_ID, 'hammer-progress', env.HQ_WORKER_RUN_ID);
+  const cases = [
+    { reviewedSha: undefined, phase: 'canonical-validation-deferred', message: 'candidate can publish' },
+    { reviewedSha: 'missing-reviewed-sha', phase: 'canonical-validation-deferred', message: 'candidate can publish' },
+    { reviewedSha: 'missing-reviewed-sha', phase: 'local-battery-skipped-github-required-gate-authoritative',
+      message: 'wait for exact-head GitHub checks', contexts: true },
+  ];
+  for (const { reviewedSha, phase, message, contexts } of cases) {
+    if (contexts) {
+      writeFileSync(env.AGENT_OS_CONFIG_PATH, `version: 1
+github:
+  org: synthetic
+roles:
+  adversarial:
+    merge_authority:
+      required_check_contexts_by_repository:
+        - repository: ${env.HAM_REPO}
+          contexts: [repo-guards]
+`);
+    }
     const result = spawnSync(process.execPath, [new URL('../bin/hammer-validate.mjs', import.meta.url).pathname,
       '--', process.execPath, '-e', 'throw new Error("legacy command must not execute")'],
     { cwd: root, env: { ...env, ...(reviewedSha ? { HAM_REVIEWED_SHA: reviewedSha } : {}) },
       encoding: 'utf8', timeout: 20000 });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stderr, /local-battery-skipped-github-required-gate-authoritative/);
+    assert.ok(result.stderr.includes(`${phase}; ${message}`), result.stderr);
     assert.doesNotMatch(result.stderr, /Command failed|Error:|scratch retained/);
-  }
-  const progress = join(root, 'dispatch', env.HQ_LAUNCH_REQUEST_ID, 'hammer-progress', env.HQ_WORKER_RUN_ID);
-  assert.equal(JSON.parse(readFileSync(join(progress, 'last-phase.json'))).reason,
-    'local-battery-skipped-github-required-gate-authoritative');
-  for (const receipt of ['validation-passed', 'validation-failed', 'terminal-stop']) {
-    assert.equal(existsSync(join(progress, `${receipt}.json`)), false, receipt);
+    assert.equal(JSON.parse(readFileSync(join(progress, 'last-phase.json'))).reason, phase);
+    for (const receipt of ['validation-passed', 'validation-failed', 'terminal-stop']) {
+      assert.equal(existsSync(join(progress, `${receipt}.json`)), false, receipt);
+    }
   }
 });
 

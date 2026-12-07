@@ -12,9 +12,6 @@ import { readLaunchWorldRefusal } from './closer-head-pin.mjs';
 import { SOCKET_PATH_HARNESS_FAULT } from '../harness-fault.mjs';
 import { HAMMER_WRITER_HOLD } from './hammer-writer-hold.mjs';
 
-import { deferredProcessInspectionUnavailable, deferredSourceParkContinuation,
-  findDeferredSourceHold } from './deferred-source-custody.mjs';
-
 export class CloserCorrectionRequired extends Error {
   constructor(reason) {
     super(`Correct the closer's ${reason} once using the canonical helper usage, then retry; no edit or merge is authorized.`);
@@ -58,7 +55,7 @@ export class RepairableConflictError extends Error {
 // The terminal-stop progress receipt is written only when the caller declares
 // the run's final exit; helper failures the closer may still retry write none.
 export function recordHammerEarlyFailure(reason, {
-  env = process.env, headSha, baseSha, final = false, overloadEvidence, companionWait,
+  env = process.env, headSha, baseSha, final = false, overloadEvidence, companionWait, validationFailure,
 } = {}) {
   if (!/^[a-z][a-z0-9:-]*$/.test(reason || '')) throw new TypeError('invalid hammer failure reason');
   // A later controller step must not terminalize with its previous phase's
@@ -146,7 +143,9 @@ export function recordHammerEarlyFailure(reason, {
   // wrapper exits still preserve the phase's original failure receipt.
   const authoritativeFence = origin === 'world';
   const companionEvidenceAdded = companion && prior?.reason === reason && !prior.companionWait;
-  if (prior && !companionEvidenceAdded && !(authoritativeFence && prior.outcome === 'deferred'
+  const validationEvidence = reason === 'validation-failed' ? validationFailure : null;
+  const validationEvidenceAdded = validationEvidence && prior?.reason === reason && !prior.validationFailure;
+  if (prior && !companionEvidenceAdded && !validationEvidenceAdded && !(authoritativeFence && prior.outcome === 'deferred'
     && HAMMER_RETRYABLE_READ_OUTCOMES.has(prior.reason))) {
     if (final === true && prior.outcome === 'failed-without-merge') {
       // Audit dedupe preserves the earlier observation; the run's final
@@ -156,18 +155,13 @@ export function recordHammerEarlyFailure(reason, {
     return existing;
   }
   recordPhaseAndFinal();
-  // These facts can require operator custody before the controller finishes.
-  // The watcher reconciles the remaining custody facts after the launch ends.
-  const hold = reason === 'canonical-validation-deferred' && findDeferredSourceHold(env, identity,
-    hold => hold.unreadable || hold.clean === false || deferredProcessInspectionUnavailable(hold));
-  const continuation = hold ? deferredSourceParkContinuation : null;
   return appendAmaAuditAttempt({
     ...identity,
     attempt: hammerPhaseAttempt({ outcome: 'failed-without-merge', reason, stopOrigin: origin, launchRequestId,
       ...(originalReason !== reason ? { reasonDetail: originalReason } : {}),
       ...(unregistered ? { originalReason } : {}),
       ...(companion ? { companionWait: companion } : {}),
-      ...(continuation ? { continuation } : {}),
+      ...(validationEvidence ? { validationFailure: validationEvidence } : {}),
       ...(reason === 'waiting-on-main' && /^[a-f0-9]{40}$/i.test(baseSha || '') ? { baselineFailureBase: baseSha } : {}),
       attemptPhase: 'hammer-early-exit', ...(overloadEvidence ? { overloadEvidence } : {}) },
     { headSha: identity.headSha }),

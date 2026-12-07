@@ -2,7 +2,7 @@
 import { withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { hammerNetworkCall, hammerLocalGit } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason, isHammerApiChange, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
-import { checkHammerRemediationScope, inspectHammerSource, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
+import { assertHammerSourceValidation, checkHammerRemediationScope, inspectHammerSource, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
 import { recordHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
 import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
 
@@ -23,7 +23,7 @@ try {
     const kind = await inspectHammerSource({ ...source, localHead });
     if (kind === 'unchanged') return { route: 'unchanged', head: localHead };
     const fallback = { route: 'git-fallback', branch, fallbackHead: previousHead, localHead };
-    if (source.custody || isPublicHygieneRepo(repo) || kind === 'rewrite' || git('rev-list', '--count', `${previousHead}..${localHead}`).trim() !== '1'
+    if (isPublicHygieneRepo(repo) || kind === 'rewrite' || git('rev-list', '--count', `${previousHead}..${localHead}`).trim() !== '1'
       || git('rev-list', '--parents', '-n', '1', localHead).trim().split(/\s+/).length !== 2) return fallback;
     const entries = ref => new Map(git('ls-tree', '-rz', ref).split('\0').filter(Boolean).map(entry => {
       const tab = entry.indexOf('\t');
@@ -42,13 +42,19 @@ try {
     const { candidate, observation, ...excluded } = await checkHammerRemediationScope(source, localHead);
     exclusions = excluded;
     scopeAdmissions = observation.scopeAdmissions;
+    let admissionFailure;
     const result = await publishHammerTree({ repo, branch, expectedHead: previousHead,
       localTree: git('rev-parse', `${candidate}^{tree}`).trim(), message: git('log', '-1', '--format=%B', candidate).trim(),
       changes: candidate === localHead ? initialChanges : changesAt(entries(candidate)),
       api: async (path, input) => {
-        if (input) beginMutation();
+        if (input) {
+          try { assertHammerSourceValidation(localHead, previousHead); }
+          catch (error) { admissionFailure = error; throw error; }
+          beginMutation();
+        }
         return api(path, input);
       } });
+    if (admissionFailure) throw admissionFailure;
     if (result.route === 'published') {
       if (source.sameRepository) confirmPublication(previousHead, result.head);
       const scopeObservation = recordHammerScopeObservation(source, result.head, observation);

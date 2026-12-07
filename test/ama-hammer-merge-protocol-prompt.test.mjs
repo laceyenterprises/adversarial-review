@@ -298,12 +298,12 @@ test('hammer terminal evidence producers and predicate inputs use the private ru
   assert.ok(HAMMER_TEMPLATE.includes('Write `$HAM_RUN_DIR/terminal-remediation.json`'));
 });
 
-test('ordinary remediation publishes before validating the live head', () => {
+test('ordinary remediation validates locally before publishing and verifying the live head', () => {
   const ordinary = HAMMER_TEMPLATE.slice(HAMMER_TEMPLATE.indexOf('Commit the remediation:'),
     HAMMER_TEMPLATE.indexOf('## Resolving merge conflicts'));
   assert.match(ordinary, /HAM_COMMIT_PUBLICATION_ONLY=1/);
   // HAMCONTROLLERSCRIPT-01: the shipped close command runs the publication.
-  assert.match(ordinary, /the close command publishes a new local commit \(`HAM_COMMIT_PUBLICATION_ONLY=1` with `hammer-publish\.sh`\)/);
+  assert.match(ordinary, /The close command runs local validation before publishing a new remediation\s+commit or completed Appendix D rebase \(`HAM_COMMIT_PUBLICATION_ONLY=1` with\s+`hammer-publish\.sh`\)/);
   assert.ok(ordinary.indexOf('HAM_COMMIT_PUBLICATION_ONLY=1') < ordinary.indexOf('Refresh and validate the live head'));
   assert.match(HAMMER_TEMPLATE, /Only an explicit pre-mutation `git-fallback` result permits the owned Git publisher/);
   assert.match(HAMMER_TEMPLATE, /API errors stop without Git fallback/);

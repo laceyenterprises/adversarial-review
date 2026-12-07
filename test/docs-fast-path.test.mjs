@@ -52,7 +52,8 @@ const quiet = { log() {}, warn() {} };
 test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded attestation without review or closer', async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'docs-fast-path-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  let merged = 0, attested = 0, rollupReads = 0;
+  let merged = 0, mergedBeforeAttempt = 0, attested = 0, rollupReads = 0;
+  let postMergeRestReads = 0;
   const published = [], comparedRanges = [], daemonResults = [];
   let scenario = 'green';
   let leaseClockOffset = 0;
@@ -67,7 +68,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
       now: new Date(Date.parse(options.now) + leaseClockOffset).toISOString() }),
     fetchRollupImpl: async () => { rollupReads++; return {
       headSha: scenario === 'moved' && rollupReads > 1 ? 'f'.repeat(40) : head,
-      title: 'Document the service', body: '', state: 'OPEN', labels: [],
+      title: 'Document the service', body: '', state: merged > mergedBeforeAttempt ? 'MERGED' : 'OPEN', labels: [],
       mergeable: scenario === 'mergeability-unknown' ? 'UNKNOWN'
         : scenario === 'conflict' || (scenario === 'live-conflict' && rollupReads > 1)
         ? 'CONFLICTING' : 'MERGEABLE', mergeStateStatus: 'CLEAN',
@@ -76,8 +77,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
           || (scenario === 'live-red' && rollupReads > 1) ? 'FAILURE' : 'SUCCESS' }) },
         { context: 'agent-os/adversarial-gate', state: 'SUCCESS' }],
     }; },
-    fetchPrimaryChangeImpl: async ({ headSha }) => ({ headSha, hasHammerCommits: false,
-      ciCost: { headSha, ok: true } }),
+    fetchCiCostImpl: async ({ headSha }) => ({ headSha, ok: true }),
     emitDocsFastPathAttestationImpl: async ({ baseSha }) => {
       assert.equal(inspectMergeLease({ rootDir, repo: repoPath, base: 'main' }).lease.holderHead, head);
       assert.ok(rollupReads > 1, 'live gate was read under the lease before attesting');
@@ -86,17 +86,26 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
       attested++;
       if (scenario === 'attestation-outage') throw new Error('synthetic record outage');
     },
-    readDocsFastPathImpl: args => readDocsFastPath({ ...args, execGhWithRetryImpl: async ({ args: command }) => {
-      if (command[1].includes('/compare/')) {
-        comparedRanges.push(command[1]);
-        return { stdout: JSON.stringify({ files: [{ filename: scenario === 'base-non-docs' ? 'src/code.mjs' : 'docs/guide.md' }] }) };
-      }
-      return { stdout: JSON.stringify({ state: 'open', labels: scenario === 'late-review' ? ['request-review'] : [],
-        head: { sha: head }, base: { sha: ['base-advanced', 'base-non-docs'].includes(scenario) ? 'a'.repeat(40) : base,
-          ref: scenario === 'retarget' ? 'release' : 'main' } }) };
-    } }),
+    readDocsFastPathImpl: readDocsFastPath,
     guardStackedBaseImpl: async () => null,
     execGhWithRetryImpl: async ({ args: command }) => {
+      if (command[0] === 'api') {
+        const afterMerge = merged > mergedBeforeAttempt;
+        if (afterMerge) postMergeRestReads++;
+        // Fail any reintroduced post-merge REST read while the rollup remains available.
+        if (afterMerge && scenario === 'receipt-rest-outage') {
+          throw new Error('gh: Service unavailable (HTTP 503)');
+        }
+        if (command[1].includes('/compare/')) {
+          comparedRanges.push(command[1]);
+          return { stdout: JSON.stringify({ files: [{ filename: scenario === 'base-non-docs' ? 'src/code.mjs' : 'docs/guide.md' }] }) };
+        }
+        assert.equal(command[1], `repos/${repoPath}/pulls/${prNumber}`);
+        return { stdout: JSON.stringify({ state: afterMerge ? 'closed' : 'open', merged: afterMerge,
+          labels: scenario === 'late-review' ? ['request-review'] : [],
+          head: { sha: head }, base: { sha: ['base-advanced', 'base-non-docs'].includes(scenario) ? 'a'.repeat(40) : base,
+            ref: scenario === 'retarget' ? 'release' : 'main' } }) };
+      }
       assert.deepEqual(command.slice(0, 2), ['pr', 'merge']);
       assert.equal(command[command.indexOf('--match-head-commit') + 1], head);
       assert.ok(attested > 0);
@@ -109,12 +118,15 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
     publishStatusImpl: async (_root, { decision }) => { published.push(decision.state); },
     fetchProtectionImpl: async () => ({ requiredContexts: ['ci', 'agent-os/adversarial-gate'] }),
     runDaemonImpl: async args => {
+      rollupReads = 0;
+      postMergeRestReads = 0;
+      mergedBeforeAttempt = merged;
       const result = await runDaemonImpl(args);
       daemonResults.push(result);
       return result;
     } });
   for (scenario of ['red', 'conflict', 'live-red', 'live-conflict', 'moved', 'attestation-outage', 'late-review', 'retarget', 'base-non-docs']) {
-    rollupReads = 0; prNumber++;
+    prNumber++;
     const priorAttested = attested;
     const handled = await run();
     const normalReview = ['red', 'conflict', 'live-red', 'live-conflict', 'late-review'].includes(scenario);
@@ -130,7 +142,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
   }
   for (const unsettled of ['pending-ci', 'mergeability-unknown', 'live-pending-ci']) {
     scenario = unsettled;
-    rollupReads = 0; prNumber++;
+    prNumber++;
     const priorMerged = merged;
     const priorAttested = attested;
     const priorPublished = published.length;
@@ -140,17 +152,19 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
     assert.equal(attested, priorAttested);
     assert.deepEqual(published.slice(priorPublished), ['success']);
     scenario = 'green';
-    rollupReads = 0;
     leaseClockOffset = unsettled === 'live-pending-ci' ? 30_000 : 0;
     assert.equal(await run(), 'terminal', unsettled);
     leaseClockOffset = 0;
     assert.equal(merged, priorMerged + 1, unsettled);
+    assert.equal(postMergeRestReads, 0, `REST reads after merging with ${unsettled} recovered`);
   }
-  for (scenario of ['green', 'base-advanced']) {
-    rollupReads = 0; prNumber++;
+  for (scenario of ['green', 'base-advanced', 'receipt-rest-outage']) {
+    prNumber++;
     const priorMerged = merged;
     assert.equal(await run(), 'terminal');
     assert.equal(merged, priorMerged + 1);
+    assert.equal(daemonResults.at(-1).remoteMergedConfirmed, true, scenario);
+    assert.equal(postMergeRestReads, 0, `REST reads after merging in ${scenario}`);
     const audit = readAmaAuditEntry(rootDir, repoPath, prNumber, head);
     assert.equal(audit.closureAuthority, 'docs-fast-path');
     assert.equal(audit.status, 'succeeded');
@@ -198,7 +212,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
   assert.equal('recorded_at' in recorded, false);
   cfg.autonomousMergeExecutionEnabled = false;
   assert.equal(await run(), 'docs-merge-disabled');
-  assert.equal(merged, 5);
+  assert.equal(merged, 6);
 });
 
 test('DOCSFASTPATH-01 request-review and operator requests select the full path, including a late request', async () => {

@@ -359,7 +359,7 @@ function supersedeNotBootedCloser(facts, options) {
   if (!(launch.owned === true && launch.notBooted === true && !resumed) && !cancelled) return null;
   const next = selectRow({ ...facts, launch: SET_ASIDE_LAUNCH,
     lease: lease.status === 'handed-to-review' ? lease : SET_ASIDE_LEASE }, { ...options, closerSetAside: true });
-  if (next.row !== 'R15-daemon' || !next.deadlineKind) return null;
+  if (next.row !== 'R15-daemon' || facts.pr.mergeable !== 'MERGEABLE') return null;
   return { ...next, refs: [...(next.refs || []), `${CLOSER_SUPERSEDE_REF_PREFIX}${launch.launchRef}`,
     cancelled ? 'closer-supersede:cancelled' : 'closer-supersede:not-booted'] };
 }
@@ -530,7 +530,7 @@ function selectRow(facts, options = {}) {
       if (review.postedMs <= recordedMs) return notFired('review-not-newer');
     }
     const next = selectRow(facts, { ...options, daemonAfterSupersededStop: true });
-    if (next.action === 'daemon-merge' && next.actor === 'daemon' && next.deadlineKind) {
+    if (next.action === 'daemon-merge' && next.actor === 'daemon' && pr.mergeable === 'MERGEABLE') {
       return { ...next, refs: [...(next.refs || []), ...(row.refs || []),
         `stop-reason:${row.reason}`, cleanBudgetOnly ? 'budget-superseded-by-zero-finding-review'
           : 'stop-superseded-by-exact-head-review'] };
@@ -735,7 +735,7 @@ function selectRow(facts, options = {}) {
       : { row: 'R14-findings', action: 'hammer', actor: 'hammer', reason: 'review-findings-final', deadlineKind: 'admission', queue: 'dispatch' };
   }
   // R15 re-proves every merge predicate, including uncomputed mergeability.
-  if (execution && !['non-gate', 'retry', 'gate-read'].includes(decline)) {
+  if (execution && !['non-gate', 'retry'].includes(decline)) {
     if (execution.reason === 'merge-retry-budget-exhausted') {
       return { row: 'R08-retry', action: 'hammer', actor: 'hammer', reason: 'retry-no-merge',
         deadlineKind: 'admission', queue: 'dispatch' };
@@ -746,7 +746,7 @@ function selectRow(facts, options = {}) {
   }
   if (resampleMergeability || (checks.state === 'SUCCESS' && pr.mergeable === 'MERGEABLE' && review.attestation !== 'unknown')) {
     return { row: 'R15-daemon', action: 'daemon-merge', actor: 'daemon', reason: 'clean-exact-head',
-      deadlineKind: resampleMergeability || decline === 'gate-read' ? null : 'admission', queue: 'daemon' };
+      deadlineKind: 'admission', queue: 'daemon' };
   }
   // R16: every other combination is an owned snapshot refresh.
   return refresh(checks.state === 'UNKNOWN' ? 'checks-unknown' : review.attestation === 'unknown' ? 'attestation-unknown' : 'snapshot-refresh');

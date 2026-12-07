@@ -2,7 +2,7 @@
 
 ## Summary
 
-The clean exact-head daemon re-samples pre-lease UNKNOWN inside its existing retry budget. One decline classifier keeps transient gate reads on R15 without a CI observer deadline, refresh cycle or recovery page. The closure-owner graph retains its existing states and edges. Pending checks retain the wait edge and confirmed conflicts retain the hammer edge.
+The clean exact-head daemon can re-sample an UNKNOWN-only pre-lease refusal inside the merge lease. An eligible in-lease read records closure lag when UNKNOWN settles. Three failed UNKNOWN-only audit receipts cap leased sampling per head across restarts. Persistent UNKNOWN, blocking CI-cost refusals and unreadable label or history evidence enter snapshot refresh and page once after three unchanged settled cycles. Pending checks retain the wait edge and confirmed conflicts retain the hammer edge.
 
 ## Interface changes
 

@@ -141,7 +141,7 @@ export function reviseClosureNextAction(shared, observations, passSnapshot = nul
   const progressWrapped = observations.progress && Object.hasOwn(observations.progress, 'state')
     && Object.hasOwn(observations.progress, 'value');
   const progress = progressWrapped ? observations.progress.value : observations.progress;
-  if (['retry', 'transient', 'gate-read'].includes(classifyDaemonDecline(execution))
+  if (['retry', 'transient'].includes(classifyDaemonDecline(execution))
     && changedFields.some(name => ['pr', 'checks', 'reviews'].includes(name))
     && (!progressWrapped || observations.progress.state === 'complete')
     && (!Object.hasOwn(progress || {}, 'daemonExecution') || progress.daemonExecution === execution)) {

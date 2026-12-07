@@ -4313,8 +4313,10 @@ and native launch/lease owner remain authoritative throughout.
 
 The closure resume selector gives this same positive conflict priority over a
 pending/unknown-check debt, after existing owner, safety, hold and cap decisions.
-Unknown mergeability alone still observes. CLEAN/non-strict MERGEABLE BEHIND
-heads retain their source SHA and checks across unrelated main movement.
+A clean, green exact head with unknown mergeability admits bounded daemon
+sampling, then snapshot refresh if unresolved. Other unknown mergeability
+still observes. CLEAN/non-strict MERGEABLE BEHIND heads retain their source
+SHA and checks across unrelated main movement.
 No new actor, budget, check, review pass or merge permission is introduced.
 
 Synthetic scenario: `CONFLICTBEFORECI-01/positive-conflict-absent-checks`.

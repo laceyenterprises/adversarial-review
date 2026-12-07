@@ -317,6 +317,12 @@ function priorDaemonPermanentFailure({ readAuditImpl, hqRoot, repo, prNumber, va
   return Boolean(last && last.permanent !== false && PERMANENT_TERMINAL_REASONS.includes(String(last.reason || '')));
 }
 
+const UNKNOWN_MERGEABILITY_ATTEMPT_LIMIT = 3;
+
+function isUnknownMergeabilityOnly(reasons) {
+  return Array.isArray(reasons) && reasons.length === 1 && reasons[0] === 'pr-mergeability-unknown';
+}
+
 /**
  * Attempt the daemon clean-path merge for a fully-clean, settled-success PR.
  *
@@ -676,7 +682,8 @@ async function attemptDaemonCleanMergeInner({
     preEligibility = evaluateGate(preLease, noCiEvidence);
   }
   if (noCiEvidence) onGateEvidenceImpl?.({ ...preLease, requiredChecks: true });
-  if (!preEligibility.eligible && !preEligibility.reasons.every(reason => TRANSIENT_GATE_READ_REASONS.has(reason))) {
+  const preLeaseUnknown = !preEligibility.eligible && isUnknownMergeabilityOnly(preEligibility.reasons);
+  if (!preEligibility.eligible && !preLeaseUnknown) {
     const docsReviewRequired = docsFastPath && preLease.candidateHead === validatedHead
       && docsGateRefusal(preLease, preEligibility.reasons).reviewRequired;
     return notTaken('not-eligible', { reasons: preEligibility.reasons, liveGate: preLease,
@@ -688,6 +695,25 @@ async function attemptDaemonCleanMergeInner({
   if (priorDaemonPermanentFailure({ readAuditImpl, hqRoot, repo, prNumber, validatedHead })) {
     return notTaken('prior-daemon-terminal-failure');
   }
+
+  // Count existing exact-head terminal receipts so queue consumption and
+  // watcher restarts cannot reopen the UNKNOWN sampling budget.
+  const exhaustedUnknown = () => {
+    if (!preLeaseUnknown) return false;
+    try {
+      const audit = readAuditImpl(hqRoot, repo, prNumber, validatedHead);
+      return (audit?.attempts || []).filter(attempt => attempt?.attemptPhase === 'daemon-failed'
+        && attempt.outcome === 'failed-without-merge' && attempt.reason === 'gate-read-failed'
+        && isUnknownMergeabilityOnly(attempt.eligibilityReasons)).length >= UNKNOWN_MERGEABILITY_ATTEMPT_LIMIT;
+    } catch (error) {
+      logger?.warn?.(`[daemon-merge] cannot read UNKNOWN retry budget: ${error.message}`);
+      return true;
+    }
+  };
+  const unknownBudgetRefusal = extra => notTaken('gate-read-failed', {
+    reasons: preEligibility.reasons, liveGate: preLease, ...extra,
+  });
+  if (exhaustedUnknown()) return unknownBudgetRefusal();
 
   // Durable exact-head budget, independent of queue scheduling. A restart must
   // neither reset the record budget nor append audit rows on every parked tick.
@@ -723,10 +749,14 @@ async function attemptDaemonCleanMergeInner({
 
   // Observability sees the live, head-bound eligibility decision before lease
   // contention can defer it. Observer failures never change merge authority.
-  if (preEligibility.eligible && typeof onEligibleImpl === 'function') {
+  let observedEligibility = false;
+  const observeEligibility = async () => {
+    if (observedEligibility || typeof onEligibleImpl !== 'function') return;
+    observedEligibility = true;
     try { await onEligibleImpl({ repo, prNumber, headSha: validatedHead }); }
     catch (error) { logger?.warn?.(`[daemon-merge] eligibility observation failed: ${error.message}`); }
-  }
+  };
+  if (preEligibility.eligible) await observeEligibility();
 
   // ── Acquire the merge lease for the head. Contention defers cleanly. ───────
   let leaseResult;
@@ -789,6 +819,7 @@ async function attemptDaemonCleanMergeInner({
 
   try {
   releaseOutcome = await (async () => {
+  if (exhaustedUnknown()) return unknownBudgetRefusal({ leaseAcquired: true });
   // A hammer can leave an unresolved intent between the local check and
   // acquisition. Recheck under this lease before starting the daemon attempt.
   const acquiredWriterHold = await checkWriterHold({ leaseAcquired: true });
@@ -967,6 +998,7 @@ async function attemptDaemonCleanMergeInner({
 
     const selected = getNextAction();
     if (selected && (selected.action !== 'daemon-merge' || selected.actor !== 'daemon' || selected.queue?.intent !== 'daemon')) return notTaken(selected.reason, { liveGate: live });
+    if (preLeaseUnknown) await observeEligibility();
 
     const mergeCapability = evaluateMergeCapabilityEnforcement({
       enforcement: mergeCapabilityEnforcement,

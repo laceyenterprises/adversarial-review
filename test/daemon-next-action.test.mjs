@@ -57,8 +57,7 @@ for (const [name, live, action, actor] of [
   assert.equal(first.decision.action, 'daemon-merge');
   if (name === 'read error') assert.equal(observed.snapshot.observations.pr.state, 'error');
   if (name === 'missing head') assert.equal(observed.snapshot.observations.pr.state, 'unknown');
-  if (name === 'UNKNOWN') assert.equal(observed.decision.deadline, null);
-  else owned(observed);
+  owned(observed);
 });
 
 for (const strictMode of [true, false]) {

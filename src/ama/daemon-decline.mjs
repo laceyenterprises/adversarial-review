@@ -1,5 +1,4 @@
 // Scheduling only. Retry and transient declines clear on changed gate evidence.
-// A gate-read decline retains the daemon across bounded batches of retries.
 export const TRANSIENT_GATE_READ_REASONS = new Set([
   'labels-unavailable', 'history-read-failed', 'ci-cost-read-failed',
   'ci-cost-check-failed', 'ci-cost-unauthorized', 'pr-mergeability-unknown',
@@ -33,7 +32,6 @@ export function classifyDaemonDecline(execution) {
       ? 'non-gate' : null;
   }
   const gate = ['not-eligible', 'gate-not-eligible', 'gate-read-failed'].includes(reason);
-  if (gate && reasons.length && reasons.every(detail => TRANSIENT_GATE_READ_REASONS.has(detail))) return 'gate-read';
   if ((TRANSIENT_REASONS.has(reason) || (gate && reasons.length)) && reasons.every(detail =>
     TRANSIENT_GATE_READ_REASONS.has(detail) || IDENTITY_READ_FAILURES.has(detail) || detail === 'ci-not-green'
     || (TRANSIENT_REASONS.has(reason) && TRANSIENT_REASONS.has(detail)))) {

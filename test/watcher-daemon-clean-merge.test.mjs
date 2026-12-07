@@ -22,7 +22,7 @@ import {
 } from '../src/ama/daemon-merge.mjs';
 import { resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
 import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
-import { NON_GATE_RETRY_LIMIT } from '../src/ama/daemon-decline.mjs';
+import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { readDaemonMergeParks } from '../src/daemon-merge-park-log.mjs';
 import { appendAmaAuditAttempt } from '../src/ama/audit.mjs';
 import { __testables__ as daemonCleanMergeTestables } from '../src/daemon-clean-merge.mjs';
@@ -738,43 +738,68 @@ test('transient daemon gate-read failure without manual-close requirement does n
   }
 });
 
-test('persistent daemon UNKNOWN retains R15 after the background retry limit and past the observer deadline', async t => {
+for (const [detail, mergeable, expectedLeases] of [
+  ['pr-mergeability-unknown', 'UNKNOWN', 3],
+  ['ci-cost-unauthorized', 'MERGEABLE', 0],
+]) test(`persistent ${detail} pages once after three refresh cycles`, async t => {
   const rootDir = tempRoot();
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const args = baseArgs(rootDir);
-  const queue = createAmaHammerBackgroundQueue();
+  args.candidate.mergeable = mergeable;
+  args.fetchPullRequestMergeabilityImpl = async () => args.candidate;
+  args.mergeabilitySampleDelayMs = 0;
+  const head = args.currentRevisionRef;
+  let queue = createAmaHammerBackgroundQueue();
   t.after(() => queue.shutdown());
-  args.reviewStateRow.posted_at = '2026-01-01T00:00:00.000Z';
-  let attempts = 0;
-  const refuse = () => assert.fail('the daemon read owns this pass');
-  const pass = () => resolveMergeAgentCoexistenceForWatcher({ ...args,
+  let acquisitions = 0;
+  let attemptResult;
+  const pages = [];
+  let liveGate = {
+    candidateHead: head, prState: 'OPEN', labels: [], mergeable, mergeStateStatus: 'CLEAN',
+    requiredChecks: args.candidate.statusCheckRollup,
+    branchProtectionRequiredContexts: args.candidate.branchProtection.requiredContexts,
+    ...(mergeable === 'MERGEABLE' ? { ciCostMode: 'blocking', ciCost: { headSha: head, ok: false, flagged: true } } : {}),
+  };
+  const pass = () => maybeDispatchAmaClosureFor({ ...args,
     backgroundDaemonMerge: true, amaHammerBackgroundQueueImpl: () => queue,
-    recoverAmaAutomationImpl: refuse, recoverOrphanImpl: refuse,
-    maybeDispatchAmaClosureForImpl: options => maybeDispatchAmaClosureFor({ ...args, ...options,
-      now: () => Date.parse('2026-01-02T00:00:00.000Z'), observeClosureWaitImpl: refuse,
-      runDaemonCleanMergeAttemptImpl: async () => {
-        const first = ++attempts === 1;
-        return { disposition: first ? 'not-taken' : 'failed-closed', reason: first ? 'not-eligible' : 'gate-read-failed',
-          permanent: false, reasons: ['pr-mergeability-unknown'],
-          liveGate: { candidateHead: args.currentRevisionRef, prState: 'OPEN', labels: [],
-            mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN', requiredChecks: args.candidate.statusCheckRollup } };
-      },
-      maybeDispatchAmaCloserImpl: refuse,
-    }),
+    observeClosureWaitImpl: wait => wait.waitClass === 'snapshot-refresh'
+      ? observeClosureWait({ ...wait, pageImpl: message => pages.push(message) })
+      : { exhausted: false },
+    runDaemonCleanMergeAttemptImpl: async options => {
+      attemptResult = await attemptDaemonCleanMerge({
+        repo: args.repoPath, prNumber: args.prNumber, base: args.candidate.baseBranch,
+        validatedHead: head, verdict: 'settled-success', reviewState: options.reviewState,
+        hqRoot: rootDir, prTitle: args.candidate.title, liveGate,
+        requiredGateContext: args.candidate.branchProtection.requiredContexts[0],
+        fetchLiveGateImpl: async () => liveGate, logger: args.logger, sleep: async () => {},
+        acquireLeaseImpl: async () => ({ acquired: true, lease: { leaseId: `lease-${++acquisitions}` } }),
+        releaseLeaseImpl: () => {}, runMergeImpl: async () => ({ exitCode: 0 }),
+      });
+      return attemptResult;
+    },
+    maybeDispatchAmaCloserImpl: () => assert.fail('a gate decline must not dispatch a closer'),
   });
-  for (let attempt = 0; attempt <= NON_GATE_RETRY_LIMIT; attempt++) {
-    assert.equal((await pass()).amaClosureResult.backgroundMerge.state, 'started');
+  for (let cycle = 1; cycle <= 5; cycle++) {
+    assert.equal((await pass()).backgroundMerge.state, 'started');
     await queue.drain();
+    const result = await pass();
+    assert.equal(result.nextAction.reason, 'snapshot-refresh');
+    assert.equal(result.nextAction.deadline.class, 'refresh');
+    assert.deepEqual(attemptResult.reasons, [detail]);
+    assert.equal(pages.length, cycle >= 3 ? 1 : 0);
+    if (cycle === 3) {
+      await queue.shutdown();
+      queue = createAmaHammerBackgroundQueue();
+    }
   }
-  const result = await pass();
-  assert.equal(attempts, NON_GATE_RETRY_LIMIT + 1);
-  assert.equal(result.outcome, 'ama-pending');
-  assert.equal(result.amaClosureResult.daemonCleanMerge.nonGateRetries, NON_GATE_RETRY_LIMIT);
-  assert.equal(result.amaClosureResult.nextAction.row, 'R15-daemon');
-  assert.equal(result.amaClosureResult.nextAction.deadline, null);
-  assert.equal(result.amaClosureResult.boundedWait, undefined);
-  assert.equal((await pass()).amaClosureResult.backgroundMerge.state, 'started');
-  await queue.drain();
+  assert.equal(acquisitions, expectedLeases);
+  if (mergeable === 'UNKNOWN') {
+    args.candidate.mergeable = 'MERGEABLE';
+    liveGate = { ...liveGate, mergeable: 'MERGEABLE' };
+    assert.equal((await pass()).backgroundMerge.state, 'started');
+    await queue.drain();
+    assert.equal((await pass()).daemonCleanMerge?.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
+  }
 });
 
 test('permanent daemon failure reaches shared recovery without a manual-close page', async () => {
@@ -2689,7 +2714,7 @@ test('DAEMONCICOST-01: any non-blocking mode value is advisory and skips the rea
 test('supplied blocking CI-cost mode is enforced before and under the daemon lease', async () => {
   const authorized = { ok: true, flagged: true, authorized: true };
   const unauthorized = { ok: false, flagged: true };
-  for (const evidence of [[unauthorized, unauthorized], [authorized, unauthorized]]) {
+  for (const evidence of [[unauthorized], [authorized, unauthorized]]) {
     const { result, reads, merges } = await costModeAttempt({ mode: 'advisory',
       envOverlay: { AMA_CI_COST_MODE: 'blocking' }, evidence });
     assert.match(JSON.stringify(result), /ci-cost-unauthorized/);

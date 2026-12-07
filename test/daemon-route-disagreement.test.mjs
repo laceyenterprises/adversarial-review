@@ -157,7 +157,7 @@ test('ledger counts per head, resets on a new head, and escalates only past the 
 });
 
 
-test('DIRTYOWN-01 / NXA-05: UNKNOWN+CLEAN retains the daemon without invoking the closer', async () => {
+test('DIRTYOWN-01 / NXA-05: an unresolved UNKNOWN+CLEAN daemon attempt enters refresh without invoking the closer', async () => {
   const rootDir = tempRoot();
   try {
     const closerCalls = [];
@@ -180,8 +180,8 @@ test('DIRTYOWN-01 / NXA-05: UNKNOWN+CLEAN retains the daemon without invoking th
 
     const result = await maybeDispatchAmaClosureFor(args);
     assert.equal(closerMergeableState, null);
-    assert.equal(result.nextAction.row, 'R15-daemon');
-    assert.equal(result.nextAction.deadline, null);
+    assert.equal(result.nextAction.row, 'R16-refresh');
+    assert.equal(result.nextAction.deadline.class, 'refresh');
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
   }
@@ -240,15 +240,15 @@ for (const [name, liveGate, action, actor] of [
   } finally { rmSync(rootDir, { recursive: true, force: true }); }
 });
 
-test('unreadable labels retain the daemon without snapshot refresh or hammer admission', async () => {
+test('unreadable labels route to snapshot refresh without hammer admission', async () => {
   const rootDir = tempRoot();
   try {
     const closerCalls = [], logs = [], warns = [];
     const args = closureArgs(rootDir, { closerCalls, logs, warns, daemonResult: { ...CI_NOT_GREEN, reasons: ['labels-unavailable'] } });
     for (let i = 0; i < 5; i++) {
       const result = await maybeDispatchAmaClosureFor(args);
-      assert.equal(result.nextAction.row, 'R15-daemon');
-      assert.equal(result.nextAction.deadline, null);
+      assert.equal(result.nextAction.row, 'R16-refresh');
+      assert.equal(result.nextAction.deadline.class, 'refresh');
       assert.equal(result.dispatched, false);
     }
     assert.equal(closerCalls.length, 0);

@@ -9,6 +9,8 @@ const executable = /\.(?:cjs|js|mjs|py|sh)$/;
 const harnessPaths = new Set(['bin/ci-install.mjs', 'src/node-test-concurrency.mjs']);
 const schedulers = new Set(['test/run-tests.mjs', 'test/helpers/parallel-plan.mjs']);
 const prose = /^(?:docs\/.*|[^/]+)\.(?:adoc|md|rst|txt)$/i;
+// The data-model catalog and its per-ticket fragments are generated documentation.
+const catalogDocs = /^docs\/data-model\/catalog(?:\.d\/[^/]+)?\.json$/;
 
 export function changedPaths(repoRoot, base) {
   const git = (...args) => execFileSync('git', args, {
@@ -100,7 +102,7 @@ export function buildReverseGraph(repoRoot) {
 
 export function selectAffectedTests(files, changes, loadGraph) {
   const tests = new Set(files);
-  const inputs = changes.filter(({ file }) => !prose.test(file));
+  const inputs = changes.filter(({ file }) => !prose.test(file) && !catalogDocs.test(file));
   if (!inputs.length) return { mode: 'none', reason: 'no test inputs changed', files: [] };
 
   const full = reason => ({ mode: 'full', reason, files });

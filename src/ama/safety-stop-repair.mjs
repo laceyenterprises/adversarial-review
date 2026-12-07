@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../atomic-write.mjs';
 import { buildLegacyHqRemediationDispatchArgs } from '../remediation-dispatch-mode.mjs';
+import { applyKbDispatchRoute, resolveKbDispatchRoute } from '../kb-repository.mjs';
 import { pickRemediationWorkerClass } from '../remediation-worker-routing.mjs';
 import { parseDispatchJsonOutput, readDispatchReceipt } from '../producer-contracts/dispatch-receipt.mjs';
 import { loadConfigCached } from '../config-loader.mjs';
@@ -68,6 +69,9 @@ export async function dispatchSafetyStopRepair({ rootDir, repo, prNumber, headSh
     if (!['behind', 'diverged'].includes(status)) return refuse('repair-ancestry-unreadable');
   }
   const workerClass = workerClassImpl({}, { env });
+  // KBCLOSE-01: a KB repository takes only `iq` with its declared source agent.
+  const kbRoute = await resolveKbDispatchRoute({ repo, prNumber, headSha, env, execFileImpl });
+  if (kbRoute.kb && !kbRoute.kbSourceAgent) return kbRoute.hold ? refuse(kbRoute.hold) : defer('kb-source-read-deferred');
   const promptPath = join(rootDir, 'data', 'follow-up-jobs', 'ama-automated-recovery', `${dispatchKey}.md`);
   const missing = refusal.missingEvidence;
   const brief = [`Scoped closure-recovery PR update: ${repo} PR ${prNumber}`,
@@ -85,10 +89,10 @@ export async function dispatchSafetyStopRepair({ rootDir, repo, prNumber, headSh
   writeFileAtomic(promptPath, `${brief}\n`);
   if (!reserveHammerRepairDispatch(rootDir, { repo, prNumber }, { jobKey, headSha, dispatchKey,
     lifetimeDispatchCeiling: cfg.hammerLifetimeDispatchCeiling, refusal })) return refuse('hammer-budget-exhausted');
-  const args = buildLegacyHqRemediationDispatchArgs({ ticketRef: `AMA-REPAIR-PR-${prNumber}`,
+  const args = applyKbDispatchRoute(buildLegacyHqRemediationDispatchArgs({ ticketRef: `AMA-REPAIR-PR-${prNumber}`,
     workerClass, repo, prNumber, branch: pr.headRefName, promptPath,
     parentSession: env.HQ_PARENT_SESSION || 'session:unknown:closure-recovery',
-    project: 'adversarial-merge-authority', hqRoot: resolveHqRoot(env) });
+    project: 'adversarial-merge-authority', hqRoot: resolveHqRoot(env) }), kbRoute);
   args.push('--idempotency-key', dispatchKey, '--fleet-retry-policy', 'origin-owned');
   const response = await execFileImpl(env.HQ_BIN || 'hq', args,
     { env, signal, timeout: loadAwareTimeoutMs(60_000), maxBuffer: 5 * 1024 * 1024 });

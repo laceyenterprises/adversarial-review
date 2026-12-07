@@ -14,6 +14,7 @@ import { summarizeChecksConclusion } from './checks-summary.mjs';
 import { fetchCachedAdversarialGateBranchProtection } from './branch-protection.mjs';
 import { fetchLatestLabelEvent } from './github-label-events.mjs';
 import { OPERATOR_APPROVED_LABEL, MERGE_AGENT_REQUESTED_LABEL } from './adapters/operator/github-pr-label-controls/index.mjs';
+import { kbNoRequiredChecks } from './kb-repository.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -110,6 +111,12 @@ async function fetchMergeAgentCandidateWithinReadCache(repo, prNumber, {
   const statusCheckRollup = String(parsed.state).toUpperCase() === 'OPEN' && !parsed.mergedAt
     ? await enrichCiInfrastructureEvidence({ rollup: parsed.statusCheckRollup, repo, headSha: parsed.headRefOid,
       execFileImpl, env, signal }) : parsed.statusCheckRollup;
+  const checksConclusion = summarizeChecksConclusion(statusCheckRollup, { env, cfg: checksCfg });
+  const noRequiredChecksProven = checksConclusion === null && !branchProtection?.requiredContexts?.length
+    && Array.isArray(statusCheckRollup) && statusCheckRollup.length === 0
+    && String(parsed.state).toUpperCase() === 'OPEN' && !parsed.mergedAt
+    && await kbNoRequiredChecks({ repo, base: parsed.baseRefName, head: parsed.headRefOid,
+      env, execFileImpl, signal, logger, fresh: true });
   const checkSummary = summarizeExternalChecks(statusCheckRollup, { env, cfg: checksCfg });
   let recovering = false;
   let ciBootstrap = { mode: null };
@@ -139,7 +146,7 @@ async function fetchMergeAgentCandidateWithinReadCache(repo, prNumber, {
     isDraft: typeof parsed.isDraft === 'boolean' ? parsed.isDraft : null,
     mergeable: parsed.mergeable || 'UNKNOWN',
     mergeStateStatus: parsed.mergeStateStatus || null,
-    checksConclusion: recovering ? 'PENDING' : summarizeChecksConclusion(statusCheckRollup, { env, cfg: checksCfg }),
+    checksConclusion: recovering ? 'PENDING' : noRequiredChecksProven ? 'SUCCESS' : checksConclusion,
     ciBootstrap,
     statusCheckRollup: Array.isArray(statusCheckRollup) ? statusCheckRollup : [],
     branchProtection,

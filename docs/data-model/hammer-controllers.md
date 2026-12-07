@@ -184,7 +184,18 @@ Any HQ-level acknowledgement change belongs in a separate Agent OS follow-up.
 uses `<HAM_RUN_DIR or system tmp>/ham-validation-evidence-*/local-validation.json`
 and adjacent `*.check-*.log`. An exact-head canonical deferral additionally
 writes `<HAM_RUN_DIR>/validation-deferred-<head>.json` for a validation bound
-to a clean checkout at the committed head.
+to a clean checkout at the committed head. A selected-test failure
+replayed on the merge base can cache each file's base result in
+`<HAM_RUN_DIR>/validation-base-results-<base-sha>.json`. Standalone callers
+without a run directory replay without caching.
+
+The cache is keyed by merge-base SHA and Node version. Schema version 2
+stores `files` by test path with `outcome` values `pass`, `fail`, `timeout`
+or `missing`. A `fail` entry carries `failedTests` and a `timeout` entry
+carries the full no-progress window as `idleMs`. Replay cut short by the
+shared deadline does not produce a timeout entry. The validator reads regular
+files owned by its UID in a same-UID run directory and rejects group or
+world writable cache entries and directories.
 
 The closing controller starts a private `local-validation.*` receipt for each
 outside-lease validation attempt. It embeds the receipts from that invocation
@@ -204,6 +215,8 @@ to `controller-shell-ended`.
 | `coverage` | Optional authenticated mapping identity with repository, PR, head and base |
 | `outcome` | `harness-fault:socket-path` identifies a counted socket stop at exit 75. `node-pin-unavailable` / `node-pin-undeclared` identify Node-pin UNKNOWN results. Hard pin stops use validator status 80/81; the controller also decodes those statuses without a receipt, normalizes close status to 78 and audits the reason. |
 | `socketPathDiagnostic` | Present with the socket outcome. Records the over-budget temp root and byte budget for setup refusals, or the allocated scratch path for runtime failures. |
+| `preexistingFailures` | Optional selected test files that failed or hung on the merge base as well. Present only when every failed file qualified, so the validation status is 0. |
+| `baseSha` | Merge-base SHA those files were replayed on, with `preexistingFailures` |
 | `checks` | Ordered records with check name, status and reason, plus local result or exit status when available |
 | `checks[].commandSha256` | SHA-256 of the selected command |
 | `checks[].manifest` / `manifestSha256` | Optional manifest path and digest for the authenticated check mapping |
@@ -259,6 +272,15 @@ edits reports its own result without creating a verdict for the commit.
 Failure-like TAP text alone does not override a successful runner exit.
 A failed check during teardown invalidates the exact-head deferral created by
 that run, even when the check leaves uncommitted edits.
+
+Failure receipts written
+under a controller include its `controllerRecord` basename. A recorded
+failure replays even when its referenced check evidence is unreadable.
+Discarding an environment-only failure requires readable referenced checks
+and confirmed cleanup or controller drain. Legacy ordinary failure receipts
+without cleanup, controller or stop metadata were written after the battery
+returned and can also be discarded. Candidate publication is blocked for a
+replayed failure.
 
 Close, queue publication and the legacy merge gate reread the referenced
 exact-head check receipt before reusing a CI-authoritative UNKNOWN. Receipts

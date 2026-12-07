@@ -1,13 +1,10 @@
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { tap } from 'node:test/reporters';
+import { declaredValidationDependencies, nativeAbiMismatch, startupLoaderFailure,
+  VALIDATION_ENVIRONMENT_FAILED } from '../../src/ama/validation-loader-failure.mjs';
 
-function nativeLoadFailure(message) {
-  const abi = /NODE_MODULE_VERSION (\d{1,5})\. This version of Node\.js requires\s+NODE_MODULE_VERSION (\d{1,5})\./.exec(message);
-  if (abi && abi[1] !== abi[2]) return `runtime ABI ${abi[2]} cannot load native addon ABI ${abi[1]}`;
-}
-
-function observeNativeFailures(names) {
+function observeNativeFailures(names, dependencies) {
   const startup = new Map();
   const nativeFiles = new Set();
   const aliases = new Map();
@@ -18,29 +15,28 @@ function observeNativeFailures(names) {
     } catch { /* The regular suite result covers unreadable test files. */ }
   }
   const reasons = new Set();
-  let nativeOnly = true;
+  let nativeOnly = true, ranCase = false;
   return {
     observe({ type, data }) {
-      if (type !== 'test:stderr' && type !== 'test:fail') return;
+      if (!['test:stderr', 'test:pass', 'test:fail'].includes(type)) return;
       const file = names.get(data.entryFile ?? data.file) ?? aliases.get(data.file);
       if (type === 'test:stderr') {
         if (file) startup.set(file, ((startup.get(file) || '') + data.message).slice(-8192));
         return;
       }
       const error = data.details?.error;
+      const fileExit = data.name === data.file;
+      ranCase ||= !fileExit;
+      if (type === 'test:pass') return;
       // Parent failures summarize their child failures, which are observed separately.
       if (error?.failureType === 'subtestsFailed' && nativeFiles.has(file)) return;
       const stderr = startup.get(file) || '';
       // A top-level import can terminate the file before Node emits any case events.
-      const importFailed = data.name === data.file && [1, 7].includes(error?.exitCode) && !error.signal
-        && /\nError: [^\n]*\.node/.test(stderr)
-        && /\n\s*at Object\.\.node \(node:internal\/modules\/cjs\/loader:/.test(stderr)
-        && /\n  code: 'ERR_DLOPEN_FAILED'\r?\n}\s+Node\.js v[\d.]+\s*$/.test(stderr);
-      const loaderError = error?.cause?.code === 'ERR_DLOPEN_FAILED';
-      const mismatch = loaderError || importFailed ? nativeLoadFailure(loaderError ? error.cause.message : stderr) : null;
-      if (file && mismatch) {
+      const reason = fileExit && [1, 7].includes(error?.exitCode) && !error.signal ? startupLoaderFailure(stderr, dependencies)
+        : error?.cause?.code === 'ERR_DLOPEN_FAILED' && nativeAbiMismatch(error.cause.message);
+      if (file && reason) {
         nativeFiles.add(file);
-        if (reasons.size < 16) reasons.add(mismatch);
+        if (reasons.size < 16 || reason === VALIDATION_ENVIRONMENT_FAILED) reasons.add(reason);
       } else {
         nativeOnly = false;
       }
@@ -48,7 +44,8 @@ function observeNativeFailures(names) {
     result(results) {
       const complete = names.size === results.size && [...results.values()].every(row =>
         row.status === 0 || (row.status === 1 && nativeFiles.has(row.file)));
-      return nativeOnly && complete && reasons.size ? [...reasons] : null;
+      return nativeOnly && complete && reasons.size && !(ranCase && reasons.has(VALIDATION_ENVIRONMENT_FAILED))
+        ? [...reasons] : null;
     },
   };
 }
@@ -98,8 +95,12 @@ export default async function* parallelReporter(source) {
   const nativeFileName = trackNativeFiles(names);
   const results = new Map();
   const nativeReport = process.env.AR_TEST_NATIVE_ADDON_REPORT;
+  // The test coordinator runs from a sandbox, outside the target checkout.
+  const targetRoot = process.env.AR_TEST_NATIVE_ADDON_ROOT;
   delete process.env.AR_TEST_NATIVE_ADDON_REPORT;
-  const nativeFailures = nativeReport && observeNativeFailures(names);
+  delete process.env.AR_TEST_NATIVE_ADDON_ROOT;
+  const nativeFailures = nativeReport && observeNativeFailures(names,
+    targetRoot ? declaredValidationDependencies(targetRoot) : new Set());
   const started = performance.now();
   async function* measured() {
     for await (const event of source) {
@@ -121,7 +122,7 @@ export default async function* parallelReporter(source) {
     const failures = nativeFailures && nativeFailures.result(results);
     if (failures) {
       try { writeFileSync(nativeReport, JSON.stringify(failures), { flag: 'wx', mode: 0o600 }); }
-      catch { /* Missing retry evidence leaves the suite result authoritative. */ }
+      catch { /* Missing environment evidence leaves the suite result authoritative. */ }
     }
   }
   const output = tap(measured());

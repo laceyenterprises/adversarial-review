@@ -242,6 +242,7 @@ import { resolveCloserPassAttempt } from './closer-pass-attempt.mjs';
 import { projectCloserPassAfterOutcome, projectCloserPassStatus } from './closer-pass-projection.mjs';
 import { maybeRearmInfraDeadHammer } from './dead-hammer-rearm.mjs';
 import { CLOSURE_RESUME_FILE, composeClosureResumePrompt, readClosureResume } from './closure-resume.mjs';
+import { kbRouteHold, resolveKbDispatchRoute } from '../kb-repository.mjs';
 import {
   CLOSER_REPEAT_SKIPPED_EVENT,
   CLOSER_REPEAT_SKIPPED_REASON,
@@ -7851,11 +7852,24 @@ async function maybeDispatchAmaCloserAttempt({
   // (`hq fleet quota status`). This is placed after every early-return gate so
   // the fleet-quota read + audit only run when we are committed to a launch. It
   // auto-reverts to the primary the moment the provider recovers to `ok`.
-  let dispatchWorkerClass = workerClass;
+  // KBCLOSE-01: a KB repository accepts commits only from the `iq` class with a
+  // source agent. An unresolved agent holds for an operator; it never takes a
+  // code worker class.
+  const kbRoute = await resolveKbDispatchRoute({ repo, prNumber,
+    headSha: prMetadata?.headSha || targetRemediationSha, env, execFileImpl, logger });
+  if (kbRoute.kb && !kbRoute.kbSourceAgent) {
+    updateDispatchRecord(rootDir, targetDispatchIdentity, current => current ? {
+      ...current, state: kbRoute.hold ? 'no-dispatch' : 'dispatch-deferred-transient',
+      reason: kbRoute.hold || 'kb-source-read-deferred', lastError: kbRoute.detail || kbRoute.deferred,
+      lastFailureTransient: !kbRoute.hold } : null);
+    deleteAmaCloserLease(rootDir, leaseIdentity);
+    return noAmaDispatch(kbRouteHold(kbRoute));
+  }
+  let dispatchWorkerClass = kbRoute.kbSourceAgent ? kbRoute.workerClass : workerClass;
   let harnessFallback = null;
   try {
     throwIfAborted(signal);
-    harnessFallback = await resolveCloserDispatchHarnessImpl({
+    harnessFallback = kbRoute.kbSourceAgent ? { workerClass: dispatchWorkerClass } : await resolveCloserDispatchHarnessImpl({
       rootDir,
       workerClass,
       codexAccountPolicy: codexWorkerAccountPolicy('roles.adversarial.merge_authority.worker_class', workerClass, { env }),
@@ -7883,7 +7897,7 @@ async function maybeDispatchAmaCloserAttempt({
   if (harnessFallback?.fellBack === true && harnessFallback.workerClass) {
     dispatchWorkerClass = harnessFallback.workerClass;
   }
-  const osgRemediatorRoute = !harnessFallback?.hold && isHammerWorkerClass(workerClass)
+  const osgRemediatorRoute = !harnessFallback?.hold && isHammerWorkerClass(workerClass) && !kbRoute.kbSourceAgent
     ? await resolveOsgRemediatorRouteImpl({ current: { workerClass: dispatchWorkerClass },
       kind: 'hammer', rootDir, repo, prNumber, env, log: logger })
     : { workerClass: dispatchWorkerClass };
@@ -8558,6 +8572,7 @@ async function maybeDispatchAmaCloserAttempt({
   if (osgRemediatorRoute.modelResolution?.resolvedModel) {
     args.push('--model', osgRemediatorRoute.modelResolution.resolvedModel);
   }
+  if (kbRoute.kbSourceAgent) args.push('--kb-source-agent', kbRoute.kbSourceAgent);
   const reasoningLevel = osgRemediatorRoute.modelResolution?.resolvedReasoningLevel;
   if (typeof reasoningLevel === 'string' && reasoningLevel.trim() && reasoningLevel !== 'default') {
     args.push('--reasoning-level', reasoningLevel);

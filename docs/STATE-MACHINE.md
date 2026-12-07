@@ -2366,7 +2366,10 @@ independent review. CI authority requires a nonempty set of declared contexts.
 All must be green to merge, including on queue-v2 lanes that otherwise accept
 no-CI proof.
 
-A local failure stops publication. A failure from a clean exact-head validation
+After confirming cleanup or controller drain, the closer discards saved
+failure verdicts supported solely by explicit ABI mismatches or missing bare
+dependencies before any test cases ran. These failures use the existing UNKNOWN
+path. A local failure stops publication. A failure from a clean exact-head validation
 records `validation-failed` on the live PR head with bounded test names and
 output. The next ordinary closer starts at the live head and receives that audit context, subject to the same
 round budget and retry pacing. A reproduced base failure retains the existing
@@ -3616,6 +3619,22 @@ inner transient retries. Revoked proof or new CI fails closed without permanentl
 locking the head or requiring manual close; later ticks evaluate real CI again.
 A merged daemon result remains terminal for dispatch and never sends this clean
 head to the hammer's non-empty-remediation contract.
+
+KBCLOSE-01 gives repositories declared in `kb-repos.json` (and only those) a
+working closer. An empty rollup reads green only with live proof of no required
+checks on the base and no checks on the exact head (the STANDUPGATE-02 reads
+without the config-file scan); an unresolved worker identity records the KB
+declaration, exact-head clean review and commit authors as unconfirmed
+committers; every remediation, hammer, merge-agent, cap re-head, repair and size
+dispatch uses `iq` with the source agent, holding as
+`batch-kb-source-agent-unattributable` for an operator when it is ambiguous; and
+non-blocking findings are remediated. KB rounds resolve attribution before
+preparing a code builder. A transient source read requeues the job without
+spending a round. An operator may rearm an attribution hold after correcting
+its source, with the unspawned claim refunded. Size dispatch resolves
+attribution before reserving its per-head action. Committer accountability
+requires a complete listing for the exact reviewed head.
+See [the change note](changes/KBCLOSE-01.md).
 
 ## Deploy drain deferrals (DRAINDEFER-01)
 

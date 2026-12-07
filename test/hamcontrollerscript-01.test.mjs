@@ -1165,8 +1165,8 @@ test('a drained validation timeout publishes the repaired rebase for exact-head 
     assert.ok(publish > events.indexOf('validation-timeout'), events.join('\n'));
     const wait = events.indexOf(`required-ci head=${f.head}`);
     assert.ok(wait > publish && events.indexOf(`review-handoff ${f.head} --exact-head`) > wait, events.join('\n'));
-    // The fresh round calls the real validator, which reuses the receipt checked by the launcher.
-    assert.equal(events.filter(event => event.startsWith('validate --canonical ')).length, 2, events.join('\n'));
+    // Only the initial battery starts. The launcher and fresh round reuse its receipt.
+    assert.equal(events.filter(event => event.startsWith('validate --canonical ')).length, 1, events.join('\n'));
     assert.equal(events.filter(event => event === 'validation-timeout').length, 1, events.join('\n'));
     assert.equal([...result.stderr.matchAll(/hammer-validate: local-validation-unknown-github-required-gate-authoritative:/g)].length,
       2, result.stderr);
@@ -1435,6 +1435,7 @@ test('a refusal at every stage stops without merge and releases a held lease', a
     [{ FIXTURE_VERIFY_EXIT: '21', FIXTURE_CONFLICT_LIVE_HEAD: 'a'.repeat(40) }, 20, 'head-changed', 'hammer-verify-head', true],
     [{ FIXTURE_MERGE_REFUSE: '1' }, 20, 'predicate-not-eligible', 'hammer-merge', true],
     [{ FIXTURE_NEEDS_REVALIDATION: '1', FIXTURE_VALIDATE_EXIT: '1' }, 1, 'targeted-validation-failed', 'local-validation', true],
+    [{ FIXTURE_NEEDS_REVALIDATION: '1', FIXTURE_VALIDATE_EXIT: '75' }, 75, 'canonical-validation-deferred', 'local-validation', true],
     [{ FIXTURE_NEEDS_REVALIDATION: '1', FIXTURE_VALIDATE_EXIT: '78' }, 78, 'validation-environment-failed', 'local-validation', true],
     [{ FIXTURE_NEEDS_REVALIDATION: '1', FIXTURE_VALIDATE_EXIT: '78', FIXTURE_VALIDATION_OUTCOME: 'node-pin-unavailable' },
       78, 'node-pin-unavailable', 'local-validation', true],

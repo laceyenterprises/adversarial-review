@@ -166,6 +166,8 @@ ham_close_validation_stop() {
     ham_close_finish "$status" canonical-validation-deferred
   elif [ "$status" -eq 78 ]; then
     ham_close_finish 78 validation-environment-failed
+  elif [[ "$status" = 75 || "$status" = 124 || "$status" = 125 || "$status" = 137 || "$status" = 143 ]]; then
+    ham_close_finish "$status" canonical-validation-deferred
   else
     POST_REMEDIATION_SHA="$HAM_CLOSE_VALIDATION_LIVE_HEAD"
     ham_close_finish "$status" targeted-validation-failed

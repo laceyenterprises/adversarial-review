@@ -167,6 +167,7 @@ function runValidator({ root, head, config }, scenario, extraArgs = ['--canonica
       const scenario = ${JSON.stringify(scenario)};
       if (scenario.rows) writeFileSync(process.env.HAM_CLOSE_VALIDATION_RECEIPT, JSON.stringify({ head: process.env.HAM_CLOSE_VALIDATION_HEAD, selectedCheckCount: scenario.rows.length, checks: scenario.rows }));
       if (scenario.output) options.observeOutput(scenario.output);
+      if (scenario.createArtifact) writeFileSync(${JSON.stringify(join(root, 'validation-artifact'))}, 'output');
       if (scenario.concurrentReceipt) writeFileSync(${JSON.stringify(join(root, `validation-deferred-${head}.json`))},
         JSON.stringify(scenario.concurrentReceipt));
       if (scenario.stop) options.observeStop(...scenario.stop);
@@ -236,6 +237,21 @@ test('successful canonical validation ignores TAP failure text', t => {
   const result = runValidator(repo, { output: 'not ok 1 - fixture text\nnot ok 2 - expected # TODO known\n', exit: 0 });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(deferralOf(repo), null);
+});
+
+test('a failing battery that dirties a clean checkout retains committed failure evidence', t => {
+  const repo = fixture(t);
+  writeFileSync(join(repo.root, '.git/info/exclude'), '/*\n!/validation-artifact\n');
+  const result = runValidator(repo, { createArtifact: true, output: 'not ok 1 - fixture regression\n', exit: 42 });
+  assert.equal(result.status, 1, result.stderr);
+  const receipt = deferralOf(repo);
+  assert.equal(receipt.cleanCheckout, false);
+  assert.equal(receipt.localFailureObserved, true);
+  assert.equal(receipt.publishable, false);
+  assert.deepEqual(receipt.failure.tests, ['fixture regression']);
+  const preflight = runValidator(repo, { exit: 0 }, ['--check-deferred']);
+  assert.equal(preflight.status, 1, preflight.stderr);
+  assert.equal(preflight.batteries, 1);
 });
 
 test('hammer-validate: a timeout with missing local results continues to exact-head CI', t => {

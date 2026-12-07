@@ -359,6 +359,9 @@ live head for a clean, committed candidate. Direct validation of uncommitted
 edits keeps its result local. The next closer gets the committed candidate's
 diagnostics through ordinary paced retry and spends an ordinary remediation
 round.
+If a battery starts from a clean committed head and leaves worktree artifacts,
+its failure diagnostics still belong to that head. An inconclusive stop without
+a head-bound receipt ends the close round as `canonical-validation-deferred`.
 On watcher startup, legacy holds receive one `discard-remediation` audit
 record per hold. Offline controller, dispatch and migration fixtures exercise
 these paths. After deployment, inspect organic timeout publications, late

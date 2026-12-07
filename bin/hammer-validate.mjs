@@ -209,9 +209,10 @@ function deferValidation(reason, status) {
   // HAMCIAUTH-01: CI can only judge a committed remediation at this exact head.
   deferral.cleanCheckout = Boolean(cleanAtValidatedHead());
   if (process.env.HAM_CONTROLLER_RECORD) deferral.controllerRecord = basename(process.env.HAM_CONTROLLER_RECORD);
-  ownsReceipt = writeDeferral(false);
-  const existing = ownsReceipt ? null : readUnknownValidationReceipt(runDir, head);
-  if (existing) return;
+  if (startedAtValidatedHead()) {
+    ownsReceipt = writeDeferral(false);
+    if (!ownsReceipt && readUnknownValidationReceipt(runDir, head)) return;
+  }
   ownsDeferral = true;
   console.error(`hammer-validate: ${deferredOutcome}: ${reason}; validation unknown. Check the existing cleanup receipt and hand off without retrying this head.`);
   // The controller can terminate this helper during teardown. Keep the
@@ -364,7 +365,7 @@ if (queueValidation) {
 } else if (!valid || args.shift() !== '--' || !args.length) {
   console.error(usage);
   process.exitCode = 64;
-} else if (canonical && validationDeferred()) {
+} else if (canonical && (process.env.HAM_CONTROLLER_RECORD || cleanCheckout()) && validationDeferred()) {
   // The exact head already has a handoff. Preserve its original evidence.
 } else if ((!canonical || cleanCheckout()) && (resumed = closureResumeReceipt())) {
   const receipt = resumed;
@@ -701,7 +702,7 @@ async function validate() {
           ciAuthoritative: publishable && decision.ciAuthoritative, cleanCheckout: atHead,
           coverageComplete: completeCoverage(observed), cleanup };
         const canPublish = writeDeferral(true) && publishable;
-        process.exitCode = canPublish ? 0 : atHead ? 75 : deferral.status || 75;
+        process.exitCode = canPublish ? 0 : 75;
         const phase = canPublish && deferral.ciAuthoritative ? (deferral.reason === 'canonical-mirror-environment-unavailable'
           ? environmentCiOutcome : ciAuthoritativeOutcome) : deferredOutcome;
         if (canPublish) {
@@ -715,6 +716,10 @@ async function validate() {
         }
       } else if (ownsDeferral) {
         process.exitCode = deferral.status || 75;
+        if (!process.env.HAM_CONTROLLER_RECORD) {
+          try { recordHammerPhase(deferredOutcome); }
+          catch { /* Preserve the validation exit even if progress recording fails. */ }
+        }
       }
     }
     if (scratch) {

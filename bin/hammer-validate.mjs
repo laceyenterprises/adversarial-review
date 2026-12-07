@@ -60,9 +60,10 @@ let deferral;
 let localTestFailure = false;
 let output = '';
 const failedTests = new Set();
-// HAMBASERED-01: files the runner reports failed, and whether failedTests names every failure.
+// Base replay requires complete failure attribution from the selected runner.
 const failedFiles = new Set();
 let failedTestsIncomplete = false;
+let failedFilesIncomplete = false;
 const failureDetails = () => ({ tests: [...failedTests], outputTail: output.slice(-4096),
   liveHead: process.env.HAM_CLOSE_VALIDATION_REMOTE_HEAD || process.env.HAM_TARGET_REMEDIATION_SHA || process.env.HAM_REVIEWED_SHA });
 let validationCleanup;
@@ -475,11 +476,14 @@ async function validate() {
         const tap = line.match(/^\s*not ok \d+(?:\s*-\s*(.+))?/);
         if (tap) {
           localTestFailure = true;
-          if (tap[1] && failedTests.size < 20) failedTests.add(tap[1].slice(0, 240));
-          else if (!tap[1] || !failedTests.has(tap[1].slice(0, 240))) failedTestsIncomplete = true;
+          const name = tap[1]?.trim();
+          if (!name || name.length > 240 || (runner?.selectedTestFiles && stream !== 'stdout')) failedTestsIncomplete = true;
+          else if (failedTests.size < 20) failedTests.add(name);
+          else if (!failedTests.has(name)) failedTestsIncomplete = true;
         }
         const failedFile = stream === 'stderr' && line.match(/^Failed test file: (\S+)(?: \(.*\))?$/);
         if (failedFile && failedFiles.size < 50) failedFiles.add(failedFile[1]);
+        else if (failedFile && !failedFiles.has(failedFile[1])) failedFilesIncomplete = true;
         if (/^[ \t]*$/.test(line)) return;
         targetedRunnerFault ||= stream === 'stderr'
           && /^(?:Test suite wrote into the checkout|Test deadline reached|(?:[A-Za-z]+)?Error:)/.test(line);
@@ -565,6 +569,7 @@ async function validate() {
         failedTests.clear();
         failedFiles.clear();
         failedTestsIncomplete = false;
+        failedFilesIncomplete = false;
         output = '';
         outputKind = undefined;
         if (next.budgetExpired || (next.node && Date.now() >= deadline)) {
@@ -622,8 +627,9 @@ async function validate() {
         && startedClean && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head
         && (!expectedHead || expectedHead === head)) {
         const comparison = await classifyPreexistingFailures({
-          failedFiles: [...failedFiles], failedTests: failedTestsIncomplete ? [] : [...failedTests],
-          checkout: gitOutput('rev-parse', '--show-toplevel'), cacheRoot: runDir || tmpdir(),
+          failedFiles: [...failedFiles], failedTests: [...failedTests],
+          attributionIncomplete: failedTestsIncomplete || failedFilesIncomplete,
+          checkout: gitOutput('rev-parse', '--show-toplevel'), cacheRoot: runDir,
           targetBase: (expectedHead === head && process.env.HAM_VALIDATION_TARGET_BASE) || binding?.base,
           env, node: nodePin.node || process.execPath, nodeVersion: nodePin.version || process.version,
           deadline, runBounded });

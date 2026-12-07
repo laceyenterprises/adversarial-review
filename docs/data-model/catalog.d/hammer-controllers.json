@@ -15,7 +15,7 @@
     {
       "title": "Hammer local validation receipts",
       "path": "docs/data-model/hammer-controllers.md",
-      "store": "<HAM_RUN_DIR>/local-validation.*, adjacent *.check-*.log, <HAM_RUN_DIR>/close-result.json and <HAM_RUN_DIR>/validation-deferred-<head>.json; standalone <HAM_RUN_DIR or system tmp>/ham-validation-evidence-*/local-validation.json and adjacent *.check-*.log; <HAM_RUN_DIR or system tmp>/validation-base-results-<base-sha>.json; <real /tmp or budget-checked caller tmpdir>/ar-hv-*/.validator-pid and .ar-hv-reap-<uid> beside the scratch directories",
+      "store": "<HAM_RUN_DIR>/local-validation.*, adjacent *.check-*.log, <HAM_RUN_DIR>/close-result.json and <HAM_RUN_DIR>/validation-deferred-<head>.json; standalone <HAM_RUN_DIR or system tmp>/ham-validation-evidence-*/local-validation.json and adjacent *.check-*.log; <HAM_RUN_DIR>/validation-base-results-<base-sha>.json; <real /tmp or budget-checked caller tmpdir>/ar-hv-*/.validator-pid and .ar-hv-reap-<uid> beside the scratch directories",
       "schemaSurface": "bin/hammer-validate.mjs",
       "relatedSchemaSurfaces": ["bin/hammer-ci-mirror-validation.py", "src/ama/hammer-validation-scratch.mjs"],
       "owner": "Versioned closer controller or standalone caller for receipts; validator and same-uid orphan reaper for scratch",
@@ -26,7 +26,7 @@
         "checks[].commandSha256, manifest, manifestSha256: command and mapping identities for retained checks",
         "checks[].diagnostics: private per-command output path, byte cap, exit status and truncation or unavailability evidence",
         "outcome: harness-fault:socket-path routes matching-head status 75 to the counted socket stop; node-pin-unavailable and node-pin-undeclared identify runtime UNKNOWN. Hard validator statuses 80/81 preserve pin classification without a receipt and normalize to close status 78",
-        "preexistingFailures, baseSha: selected test files that also failed or hung on the merge base, and that merge-base SHA; validation-base-results-<base-sha>.json holds each replayed file's base outcome (pass, fail, timeout or missing), keyed by base SHA and Node version",
+        "preexistingFailures, baseSha: selected test files whose failure or confirmed full-window hang also occurred on the merge base, and that merge-base SHA; run-local cache schema 2 stores outcomes by file with idleMs for a confirmed hang",
         "socketPathDiagnostic: setup temp root and byte budget, or runtime validation scratch path",
         "checks[].socketPathFault: true when a mirror check's single failed command emits only a supported socket diagnostic",
         "checks[].localReason: includes harness-fault:socket-path when a failed mirror check becomes inconclusive on a socket stop",

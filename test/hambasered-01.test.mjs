@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync,
+  writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { baseResultsPath, classifyPreexistingFailures } from '../src/ama/hammer-preexisting-failures.mjs';
@@ -49,12 +50,13 @@ function fixture(t, { base, head }) {
   return { root, state, baseSha, headSha };
 }
 
-function validate({ root, state, baseSha, headSha }, files) {
+function validate({ root, state, baseSha, headSha }, files, { standalone = false } = {}) {
   const receipt = join(state, 'validation.json');
   const result = spawnSync(process.execPath, [validator, '--canonical', '--', ...files], {
     cwd: root, encoding: 'utf8', timeout: 60_000,
     env: { PATH: process.env.PATH, HOME: state, TMPDIR: state, NETGUARD_LOG: process.env.NETGUARD_LOG || '',
-      HAM_RUN_DIR: state, HAM_CLOSE_VALIDATION_RECEIPT: receipt, HAM_CLOSE_VALIDATION_HEAD: headSha,
+      ...(standalone ? {} : { HAM_RUN_DIR: state }),
+      HAM_CLOSE_VALIDATION_RECEIPT: receipt, HAM_CLOSE_VALIDATION_HEAD: headSha,
       HAM_VALIDATION_TARGET_BASE: baseSha },
   });
   assert.ifError(result.error);
@@ -117,19 +119,40 @@ test('a passing selection never replays the base', t => {
   assert.deepEqual(readdirSync(f.state).filter(name => name.startsWith('validation-base-results-')), []);
 });
 
+for (const [label, lines] of [
+  ['unnamed TAP', ['not ok 1']],
+  ['more than 20 names', Array.from({ length: 21 }, (_, i) => `not ok ${i + 1} - failure ${i}`)],
+  ['more than 50 files', ['not ok 1 - known red', ...Array.from({ length: 51 }, (_, i) =>
+    `Failed test file: test/file-${i}.test.mjs`)]],
+]) {
+  test(`incomplete head attribution (${label}) prevents replay`, t => {
+    const file = 'test/known-red.test.mjs';
+    const headRunner = `console.error('Failed test file: ${file}');\n${lines.map(line =>
+      `console.${line.startsWith('Failed test file:') ? 'error' : 'log'}(${JSON.stringify(line)});`).join('\n')}
+process.exitCode = 1;`;
+    const f = fixture(t, { base: { [file]: failing('known red') }, head: { 'test/run-tests.mjs': headRunner } });
+    const { result, receipt } = validate(f, [file]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /target-base comparison declined \(unattributed-failure\)/);
+    assert.equal(receipt.preexistingFailures, undefined);
+    assert.equal(existsSync(baseResultsPath(f.state, f.baseSha)), false);
+  });
+}
+
 function replayHarness(f, outcomes) {
   const calls = [];
   const runBounded = async (_node, args, options) => {
     calls.push(args[1]);
     assert.notEqual(options.cwd, f.root, 'the PR checkout is never the replay directory');
     options.observeOutput('not ok 1 - known red\n');
-    options.observeCleanup({ cleanup: 'finished' });
-    return outcomes[args[1]] ?? 1;
+    const status = outcomes[args[1]] ?? 1;
+    options.observeCleanup({ cleanup: 'finished', reason: status === 124 ? 'no-progress-timeout' : 'exited' });
+    return status;
   };
   const classify = (overrides = {}) => classifyPreexistingFailures({
     failedFiles: ['test/known-red.test.mjs'], failedTests: ['known red'], checkout: f.root, cacheRoot: f.state,
     env: { PATH: process.env.PATH }, node: process.execPath, nodeVersion: 'v-fixture',
-    deadline: Date.now() + 60_000, runBounded, ...overrides });
+    deadline: Date.now() + 900_000, runBounded, ...overrides });
   return { calls, classify };
 }
 
@@ -153,8 +176,10 @@ test('base results are cached per base SHA', async t => {
   assert.deepEqual(readdirSync(f.state).filter(name => name.startsWith('validation-base-results-')).sort(),
     [f.baseSha, otherBase].map(sha => `validation-base-results-${sha}.json`).sort());
   // A cached pass keeps blocking without replaying.
-  writeFileSync(baseResultsPath(f.state, otherBase), JSON.stringify({ schemaVersion: 1, base: otherBase,
-    node: 'v-fixture', files: { 'test/known-red.test.mjs': { outcome: 'pass' } } }));
+  const otherPath = baseResultsPath(f.state, otherBase);
+  const cached = JSON.parse(readFileSync(otherPath, 'utf8'));
+  cached.files['test/known-red.test.mjs'] = { outcome: 'pass' };
+  writeFileSync(otherPath, JSON.stringify(cached));
   const passed = await classify({ targetBase: otherBase });
   assert.deepEqual(passed.blockingFailures, ['test/known-red.test.mjs']);
   assert.equal(calls.length, 2);
@@ -168,14 +193,95 @@ test('a cached result recorded under another Node version is recomputed', async 
   assert.equal(calls.length, 2);
 });
 
-test('a file that hangs on the base is reported, and its timeout is not reused with a larger budget', async t => {
+test('a full no-progress timeout is reported and reused only with a sufficient budget', async t => {
   const f = fixture(t, { base: { 'test/known-red.test.mjs': failing('known red') }, head: { 'README.md': 'one\n' } });
   const { calls, classify } = replayHarness(f, { 'test/known-red.test.mjs': 124 });
   const hung = await classify({ targetBase: f.baseSha, failedTests: ['head-only name'] });
   assert.deepEqual(hung.preexistingFailures, ['test/known-red.test.mjs']);
-  const larger = await classify({ targetBase: f.baseSha, deadline: Date.now() + 600_000 });
-  assert.equal(calls.length, 2, 'a timeout cannot answer for a larger budget');
-  assert.deepEqual(larger.preexistingFailures, ['test/known-red.test.mjs']);
+  const cached = await classify({ targetBase: f.baseSha });
+  assert.deepEqual(cached.preexistingFailures, hung.preexistingFailures);
+  assert.equal(calls.length, 1);
+  const shorter = await classify({ targetBase: f.baseSha, deadline: Date.now() + 10_000 });
+  assert.equal(calls.length, 2, 'the cached hang cannot answer a clipped replay');
+  assert.equal(shorter.declined, 'validation-budget-exhausted');
+});
+
+test('shared-deadline timeouts keep a passing base file blocking and are never cached', async t => {
+  const file = 'test/known-red.test.mjs';
+  const f = fixture(t, { base: { [file]: PASSING }, head: { [file]: failing('known red') } });
+  const { classify } = replayHarness(f, {});
+  for (const [budget, reason] of [[10_000, 'no-progress-timeout'], [900_000, 'absolute-timeout']]) {
+    const result = await classify({ targetBase: f.baseSha, deadline: Date.now() + budget,
+      runBounded: async (_node, _args, { observeCleanup }) => {
+        observeCleanup({ cleanup: 'finished', reason });
+        return 124;
+      } });
+    assert.equal(result.declined, 'validation-budget-exhausted');
+    assert.deepEqual(result.blockingFailures, [file]);
+    assert.equal(existsSync(baseResultsPath(f.state, f.baseSha)), false);
+  }
+});
+
+test('standalone validation ignores the shared temp cache', async t => {
+  const file = 'test/known-red.test.mjs';
+  const f = fixture(t, { base: { [file]: PASSING }, head: { [file]: failing('known red') } });
+  const { classify } = replayHarness(f, {});
+  await classify({ targetBase: f.baseSha, nodeVersion: process.version.slice(1) });
+  const path = baseResultsPath(f.state, f.baseSha);
+  const cached = readFileSync(path, 'utf8');
+  const { result, receipt } = validate(f, [file], { standalone: true });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(receipt.preexistingFailures, undefined);
+  assert.equal(readFileSync(path, 'utf8'), cached);
+});
+
+for (const unsafe of ['symlink', 'writable file', 'writable directory']) {
+  test(`base replay ignores a cache in a ${unsafe}`, async t => {
+    const file = 'test/known-red.test.mjs';
+    const f = fixture(t, { base: { [file]: PASSING }, head: { [file]: failing('known red') } });
+    const { classify, calls } = replayHarness(f, { [file]: 0 });
+    await classify({ targetBase: f.baseSha });
+    const path = baseResultsPath(f.state, f.baseSha);
+    const cached = JSON.parse(readFileSync(path, 'utf8'));
+    cached.files[file] = { outcome: 'fail', failedTests: ['known red'] };
+    writeFileSync(path, JSON.stringify(cached));
+    if (unsafe === 'symlink') {
+      const target = join(f.state, 'untrusted.json');
+      writeFileSync(target, JSON.stringify(cached), { mode: 0o600 });
+      rmSync(path);
+      symlinkSync(target, path);
+    } else chmodSync(unsafe === 'writable file' ? path : f.state, 0o777);
+    const result = await classify({ targetBase: f.baseSha });
+    assert.deepEqual(result.blockingFailures, [file]);
+    assert.equal(calls.length, 2);
+  });
+}
+
+test('base replay checks dependency inputs before cache reuse and rejects an invalid target', async t => {
+  const file = 'test/known-red.test.mjs';
+  const f = fixture(t, { base: { [file]: failing('known red') }, head: { 'README.md': 'one\n' } });
+  const { classify, calls } = replayHarness(f, {});
+  await classify({ targetBase: f.baseSha });
+  commit(f.root, { 'packages/app/package-lock.json': '{}\n' }, 'change dependency inputs');
+  assert.equal((await classify({ targetBase: f.baseSha })).declined, 'dependency-inputs-changed');
+  assert.equal((await classify({ targetBase: 'release' })).declined, 'target-base-unavailable');
+  assert.equal(calls.length, 1);
+});
+
+test('base replay parses stdout across chunks and retains early setup faults from stderr', async t => {
+  const f = fixture(t, { base: { 'test/known-red.test.mjs': failing('known red') }, head: { 'README.md': 'one\n' } });
+  const { classify } = replayHarness(f, {});
+  const replay = (failedTests, stderr) => classify({ targetBase: f.baseSha, cacheRoot: undefined, failedTests,
+    runBounded: async (_node, _args, { observeOutput, observeCleanup }) => {
+      observeOutput('not ok 1 - known ', 'stdout');
+      observeOutput(stderr, 'stderr');
+      observeOutput('red', 'stdout');
+      observeCleanup({ cleanup: 'finished' });
+      return 1;
+    } });
+  assert.equal((await replay(['known red'], 'not ok 1 - forged\n')).preexistingFailures.length, 1);
+  assert.equal((await replay(['forged'], 'not ok 1 - forged\n')).declined, 'failure-absent-on-base');
+  assert.equal((await replay(['known red'], `ERR_MODULE_NOT_FOUND\n${'x'.repeat(9000)}`)).declined, 'replay-setup-fault');
 });
 
 test('an unattributed failure, an exhausted budget or an unconfirmed drain stays blocking', async t => {

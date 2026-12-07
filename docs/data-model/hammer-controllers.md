@@ -185,8 +185,17 @@ uses `<HAM_RUN_DIR or system tmp>/ham-validation-evidence-*/local-validation.jso
 and adjacent `*.check-*.log`. An exact-head canonical deferral additionally
 writes `<HAM_RUN_DIR>/validation-deferred-<head>.json` for a validation bound
 to a clean checkout at the committed head. A selected-test failure
-replayed on the merge base caches each file's base result in
-`<HAM_RUN_DIR or system tmp>/validation-base-results-<base-sha>.json`.
+replayed on the merge base can cache each file's base result in
+`<HAM_RUN_DIR>/validation-base-results-<base-sha>.json`. Standalone callers
+without a run directory replay without caching.
+
+The cache is keyed by merge-base SHA and Node version. Schema version 2
+stores `files` by test path with `outcome` values `pass`, `fail`, `timeout`
+or `missing`. A `fail` entry carries `failedTests` and a `timeout` entry
+carries the full no-progress window as `idleMs`. Replay cut short by the
+shared deadline does not produce a timeout entry. The validator reads regular
+files owned by its UID in a same-UID run directory and rejects group or
+world writable cache entries and directories.
 
 The closing controller starts a private `local-validation.*` receipt for each
 outside-lease validation attempt. It embeds the receipts from that invocation

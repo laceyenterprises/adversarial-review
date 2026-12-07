@@ -4,9 +4,11 @@
 
 When the closer's selected Node test files fail on a clean committed head, the
 validator now replays only those files on the PR's merge base with the target
-branch, in a private clone, and caches each file's base result by base SHA. A
-file that fails or hangs on the base too is reported as pre-existing and does
-not fail validation. Any failure absent on the base still fails it.
+branch in a private clone. A matched base failure or a confirmed hang can
+clear the head failure. A hang requires the full no-progress window and
+confirmed process drain within the shared deadline. Incomplete head failure
+attribution, replay setup faults, changed dependency inputs and failures
+absent on the base keep validation red.
 
 ## Root cause evidence
 
@@ -29,9 +31,13 @@ the host being idle.
   classifier for the selected-tests runner, and writes `preexistingFailures`
   and `baseSha` into the validation receipt. The selected-tests runner now uses
   the reusable controller channel, as the mirror and range-pin runs already do.
-- New run-dir cache file `validation-base-results-<base-sha>.json`.
+- Trusted run directories can cache results in
+  `validation-base-results-<base-sha>.json`. Schema version 2 records the idle
+  window for confirmed hangs. Standalone runs without a run directory replay
+  without caching.
 
 ## Verification
 
-- `node test/run-tests.mjs test/hambasered-01.test.mjs`: 10 pass. Without the
-  validator change the pre-existing-failure case and the new-name case fail.
+- `node test/run-tests.mjs test/hambasered-01.test.mjs` covers matching and
+  new failures, incomplete attribution, deadline-clipped replay, cache
+  isolation and ownership, and dependency and setup faults.

@@ -938,7 +938,7 @@ function conflictRebaseFixture(t, { declared = true, queue = false } = {}) {
     timeout: join(f.dir, 'timed-out') };
 }
 
-for (const mode of ['fail', 'pass', 'timeout', 'volatile-output', 'partial', 'missing-check', 'different-exit', 'different-output', 'missing-dependency',
+for (const mode of ['fail', 'warnings', 'pass', 'timeout', 'volatile-output', 'partial', 'missing-check', 'different-exit', 'different-output', 'missing-dependency',
   'different-phase', 'unavailable', 'controller-timeout', 'queue-v2']) {
   test(`a failing mirror check with exact target-base result ${mode} reaches only the appropriate close phase`, async t => {
     const f = conflictRebaseFixture(t, { queue: mode === 'queue-v2' });
@@ -964,7 +964,7 @@ check = sys.argv[1]
 candidate = Path("candidate").exists()
 with open(os.environ["FIXTURE_BASELINE_TRACE"], "a") as trace:
     print(("candidate" if candidate else "base"), check, file=trace)
-if check == "passing":
+if check.startswith("passing"):
     sys.exit(0)
 mode = os.environ["FIXTURE_BASELINE_MODE"]
 if mode == "missing-dependency":
@@ -1017,9 +1017,11 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
     const result = await f.close({ PATH: `${f.bin}:${process.env.PATH}`, FIXTURE_REAL_VALIDATE: '1',
       HAM_LOCAL_VALIDATION_CI_DEDUP: '0', FIXTURE_BASELINE_TRACE: trace, FIXTURE_BASELINE_MODE: mode,
       FIXTURE_GREEN_HEAD: f.shas.head });
-    const matched = ['fail', 'volatile-output', 'different-exit', 'different-output'].includes(mode);
+    const matched = ['fail', 'warnings', 'volatile-output', 'different-exit', 'different-output'].includes(mode);
     const timedOut = ['timeout', 'controller-timeout'].includes(mode);
     const mixed = ['partial', 'missing-check'].includes(mode);
+    const warnings = ['warnings', 'partial'].includes(mode) ? ['advisory-one', 'advisory-two'] : [];
+    const morePasses = mode === 'warnings' ? Array.from({ length: 28 }, (_, i) => `passing-${i + 1}`) : [];
     const publishes = matched || timedOut;
     assert.equal(result.status, publishes ? 20 : 1, `${result.stderr}\n${result.stdout}`);
     assert.equal(result.closeResult.outcome, publishes ? 'exact-head-review-required' : 'validation-failed');
@@ -1029,7 +1031,11 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
     assert.equal(receipt.status, matched ? 0 : timedOut ? 124 : 42);
     assert.deepEqual(receipt.checks.map(check => check.result),
       ['pass', matched || mixed ? 'baseline-red' : timedOut ? 'inconclusive' : 'fail',
-        ...(mixed ? ['fail'] : []), ...(mode === 'different-output' ? ['baseline-red', 'baseline-red'] : [])]);
+        ...(mixed ? ['fail'] : []), ...(mode === 'different-output' ? ['baseline-red', 'baseline-red'] : []),
+        ...morePasses.map(() => 'pass'), ...warnings.map(() => 'warn')]);
+    assert.deepEqual(receipt.checks.filter(check => check.result === 'warn')
+      .map(({ name, status, localReason }) => ({ name, status, localReason })),
+      warnings.map(name => ({ name, status: 'run', localReason: 'advisory-only' })));
     if (matched) {
       assert.equal(receipt.baseSha, target);
       assert.deepEqual(receipt.checks[1].candidate.exitStatuses, [1]);
@@ -1076,7 +1082,7 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
     const extraChecks = mixed ? ['extra-failure']
       : mode === 'different-output' ? ['overlay-import', 'workflow-parity'] : [];
     assert.deepEqual(readFileSync(trace, 'utf8').trim().split('\n'), ['candidate passing', 'candidate regression',
-      ...extraChecks.map(check => `candidate ${check}`),
+      ...[...extraChecks, ...morePasses, ...warnings].map(check => `candidate ${check}`),
       ...(['unavailable', 'different-phase', 'queue-v2'].includes(mode) ? [] : ['base regression']),
       ...(timedOut ? ['base descendant'] : []),
       ...(mode === 'missing-check' ? [] : extraChecks.map(check => `base ${check}`))]);

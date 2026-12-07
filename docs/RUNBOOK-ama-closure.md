@@ -5856,8 +5856,9 @@ and command hash, complete command statuses with failures in the same phases,
 and readable failure diagnostics free of recognized setup faults. The receipt
 records both exit sequences and the target branch SHA. When all failures match,
 the closer publishes and hands the head directly to independent exact-head
-review. The handoff audit records the waived checks for closing-comment
-disclosure. Required CI remains a merge gate.
+review. Advisory `warn` checks allow publication and retain their warning
+results in the local validation receipt. The handoff audit records the waived
+checks for closing-comment disclosure. Required CI remains a merge gate.
 
 A passing base check, an unmatched failure in a completed comparison,
 unavailable evidence or a budget exhausted before the replay preserves the

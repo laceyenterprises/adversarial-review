@@ -64,7 +64,7 @@ function completedFailureDiagnostic({ path, unavailable, truncated }, receipt) {
 }
 
 function settled(check) {
-  return ['pass', 'skipped', 'baseline-red'].includes(check.result)
+  return ['pass', 'skipped', 'warn', 'baseline-red'].includes(check.result)
     || (!check.result && check.status === 'ci-covered' && check.reason === 'exact-head-ci-success');
 }
 

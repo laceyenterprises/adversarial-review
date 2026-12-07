@@ -536,19 +536,22 @@ A preview creates nothing, not even the lock file.
 An immediate SQLite transaction assigns **all** unassigned findings from confirmed
 merged source PRs to capped batches. Severity (`critical`/P0, `high`/P1,
 `medium`/P2, `low`/P3) sorts first where supplied, then capture age and ID;
-unclassified findings sort by age. FINDINGSCATCHUP-01: a claim makes one
-catch-up per repository. Findings group by repository only, never by area or
-severity, and are ordered by priority inside the batch; only the batch size
-chunks a repository's findings. Batches use a hash of their repository and
-manifest IDs (with the attempt number of a released finding) as stable identity. Combined findings and
-advisories never exceed the cap. Repeating a claim, including on a later day,
-finds no already-assigned IDs. Existing unfinished batches never prevent another
-batch in that repository. Claimed insertion order controls submission order.
+unclassified findings sort by age. Under FINDINGSCATCHUP-01, each claim groups
+findings and advisories by repository, orders each group by priority, and
+splits it into multiple batches when it exceeds the batch size. Batches use a
+hash of their repository and manifest IDs (with the attempt number of a
+released finding) as stable identity. Combined findings and advisories never
+exceed the cap. Repeating a claim, including on a later day, finds no
+already-assigned IDs. Existing unfinished batches never prevent another batch
+in that repository. Claimed insertion order controls submission order.
 
-The watcher claims daily by default (one catch-up per repository per day at most)
-and collects and publishes hourly, checking deadlines after its ordinary poll. `ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS` and
-`ADVERSARIAL_FINDINGS_BATCH_SIZE` configure cadence and cap (defaults 86400000
-and 100); programmatic callers can supply `intervalMs` and `batchSize`.
+The watcher uses a 24-hour claim interval by default and collects and publishes
+hourly, checking deadlines after its ordinary poll. The claim deadline lives in
+memory. A watcher restart can claim newly eligible work before 24 hours have
+elapsed, while existing finding assignments persist.
+`ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS` and `ADVERSARIAL_FINDINGS_BATCH_SIZE`
+configure cadence and cap (defaults 86400000 and 100). Programmatic callers
+can supply `intervalMs` and `batchSize`.
 `ADVERSARIAL_FINDINGS_BATCH_CONCURRENCY` (positive integer, default 2) bounds the
 live collector's concurrent `hq dispatch` submissions. Each pass submits every
 claimed batch; dispatch provisions before it returns, so this bounds the pass's

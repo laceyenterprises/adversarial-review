@@ -124,16 +124,19 @@ test('FINDINGSCATCHUP-01 the claim cadence defaults to 24 hours and the env over
   assert.throws(() => findingBatchOptions({ ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS: '0' }), /invalid ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS/);
 });
 
-async function claimsAt(t, env, offsets) {
+async function claimsAt(t, env, offsets, { restartAt } = {}) {
   const { rootDir, db, add } = store(t, ['sample/alpha']);
+  let launches = 0;
   const execFileImpl = async (_bin, args) => (args[1] === 'status'
     ? { stdout: JSON.stringify({ launchRequestId: args[2], repo: 'sample/alpha', status: 'running', terminal: false, succeeded: false }) }
-    : { stdout: '{"launchRequestId":"fixture-launch"}' });
-  const ticker = createFindingBatchTicker({ rootDir, db, env: { HQ_ROOT: rootDir, ...env }, execFileImpl,
-    logger: { warn() {}, info() {} } });
+    : { stdout: JSON.stringify({ launchRequestId: `fixture-launch-${++launches}` }) });
+  const options = { rootDir, db, env: { HQ_ROOT: rootDir, ...env }, execFileImpl,
+    logger: { warn() {}, info() {} } };
+  let ticker = createFindingBatchTicker(options);
   const start = Date.parse('2026-01-02T01:00:00Z');
   const counts = [];
   for (const offset of offsets) {
+    if (offset === restartAt) ticker = createFindingBatchTicker(options);
     // Each poll finds one new finding; only a claim poll batches it.
     add('sample/alpha', 'src', 'high');
     await ticker.tick(start + offset);
@@ -142,9 +145,13 @@ async function claimsAt(t, env, offsets) {
   return counts;
 }
 
-test('FINDINGSCATCHUP-01 the ticker claims at most daily by default while resolution stays hourly', async t => {
+test('FINDINGSCATCHUP-01 one ticker claims every 24 hours by default while resolution stays hourly', async t => {
   // Poll at 0, +1h, +23h (resolution passes only), then +24h (the next claim).
   assert.deepEqual(await claimsAt(t, {}, [0, HOUR, 23 * HOUR, DAY]), [1, 1, 1, 2]);
+});
+
+test('FINDINGSCATCHUP-01 a restarted ticker can claim again within 24 hours', async t => {
+  assert.deepEqual(await claimsAt(t, {}, [0, HOUR, 2 * HOUR], { restartAt: HOUR }), [1, 2, 2]);
 });
 
 test('FINDINGSCATCHUP-01 the interval override moves the claim cadence', async t => {

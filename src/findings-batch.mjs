@@ -135,7 +135,8 @@ function liveFindingBatchConcurrency(value) {
   return value;
 }
 
-// Claims run once a day (one catch-up per repository per day at most).
+// The default claim interval is 24 hours and resets on watcher restart.
+// Each claim can create multiple batches per repository, each up to batchSize.
 // Collection, publication and stuck-batch handling keep their hourly cadence.
 export const DEFAULT_CLAIM_INTERVAL_MS = 24 * 3600000;
 
@@ -161,9 +162,8 @@ export function findingBatchOptions(env = process.env) {
 // Immediate assignment is the CAS: every open finding gets one durable owner,
 // even while an older batch in its repository is still running. Dispatch
 // admission continues to own worker capacity and budget.
-// FINDINGSCATCHUP-01: one catch-up per repository. Findings group by repository
-// only (priority orders them inside it) and chunk only by batchSize, so a day's
-// backlog becomes one PR per repository rather than one per area and priority.
+// FINDINGSCATCHUP-01: group findings by repository, order them by priority
+// within each repository and split them into batches of up to batchSize.
 export function claimFindingBatches(db, day, { batchSize = 100, manifest = null, readConsensus = readRemediationConsensus,
   now = Date.now(), env = process.env, maxAgeMs } = {}) {
   if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw Error('invalid batchSize');
@@ -1213,7 +1213,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
 
 // Claims follow the configured cadence (daily by default); collection/publication runs at least hourly.
 // Startup failures and fleet stops retry next poll.
-// Restarts retain the durable per-batch fences.
+// Restarts reset the claim deadline and retain the durable per-batch fences.
 export function createFindingBatchTicker(options) {
   let next = 0, nextResolution = 0;
   let running = false;

@@ -670,15 +670,16 @@ declared in `post-merge-verify.json`; see the [RCA](https://github.com/laceyente
 
 FINDINGSBATCH-02 retains non-blocking findings in the existing SQLite review
 store and cuts capped batches until all eligible open findings are assigned.
-There is no per-area active or daily ceiling. Severity and age determine priority
-inside a batch, and a claim cuts one batch per repository (FINDINGSCATCHUP-01),
-chunked only by batch size;
-HQ normal-priority admission owns worker capacity and budget. Claims run daily by
-default and collection and publication run hourly; local environment settings configure cadence,
-size and the oldest-open alert bound. Applied findings require a marked result PR
-that is merged or open on a head attached to the review pipeline. Drops require
-a fixed reason code and current-main justification; already-fixed drops verify
-the merged fix PR and out-of-scope drops cite a ticket. Empty outcomes fail.
+Each claim groups work by repository and splits groups that exceed the batch
+size (FINDINGSCATCHUP-01). Severity and age determine priority. HQ
+normal-priority admission owns worker capacity and budget. The default claim
+interval is 24 hours, tracked in memory and reset on watcher restart.
+Collection and publication run hourly. Local environment settings configure
+cadence, size and the oldest-open alert bound. Applied findings require a marked
+result PR that is merged or open on a head attached to the review pipeline.
+Drops require a fixed reason code and current-main justification. Already-fixed
+drops verify the merged fix PR and out-of-scope drops cite a ticket. Empty
+outcomes fail.
 
 Decision-only preparation pushes tested fixes; one PR-shaped follow-up publishes
 on that same branch. Nullable repository metadata and absent push milestones are

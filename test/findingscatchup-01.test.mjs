@@ -125,7 +125,7 @@ test('FINDINGSCATCHUP-01 the claim cadence defaults to 24 hours and the env over
 });
 
 async function claimsAt(t, env, offsets, { restartAt } = {}) {
-  const { rootDir, db, add } = store(t, ['sample/alpha']);
+  const { rootDir, db, add, batchOf } = store(t, ['sample/alpha']);
   let launches = 0;
   const execFileImpl = async (_bin, args) => (args[1] === 'status'
     ? { stdout: JSON.stringify({ launchRequestId: args[2], repo: 'sample/alpha', status: 'running', terminal: false, succeeded: false }) }
@@ -135,11 +135,21 @@ async function claimsAt(t, env, offsets, { restartAt } = {}) {
   let ticker = createFindingBatchTicker(options);
   const start = Date.parse('2026-01-02T01:00:00Z');
   const counts = [];
+  let initialAssignment;
   for (const offset of offsets) {
     if (offset === restartAt) ticker = createFindingBatchTicker(options);
     // Each poll finds one new finding; only a claim poll batches it.
-    add('sample/alpha', 'src', 'high');
+    const findingId = add('sample/alpha', 'src', 'high');
     await ticker.tick(start + offset);
+    if (restartAt !== undefined) {
+      if (!initialAssignment) {
+        const batchId = batchOf(findingId);
+        assert.ok(batchId, 'the initial tick assigned the first finding');
+        initialAssignment = { findingId, batchId };
+      }
+      assert.equal(batchOf(initialAssignment.findingId), initialAssignment.batchId,
+        `the first finding keeps its assignment at offset ${offset}`);
+    }
     counts.push(db.prepare('SELECT count(*) n FROM finding_batches').get().n);
   }
   return counts;

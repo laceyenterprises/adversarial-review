@@ -859,6 +859,30 @@ test('posted review retries lane contention and pages once after the daemon dead
   assert.equal((await maybeDispatchAmaClosureFor(args)).nextAction?.action, 'done');
 });
 
+test('overdue contended daemon lane pages when ownership proof is unavailable', async t => {
+  const { rootDir, candidate } = closerHeadArgs(t);
+  const pages = [];
+  const result = await recoverOrphan({
+    rootDir, ...IDENTITY, candidate, logger: quiet, env: {},
+    now: new Date(DEADLINE_MS + 60 * MINUTE).toISOString(),
+    result: {
+      amaEnabled: true,
+      daemonCleanMerge: { reason: 'owner-operation-in-flight' },
+      nextAction: { head: HEAD, action: 'daemon-merge', actor: 'daemon', reason: 'clean-exact-head',
+        row: 'R15-daemon', queue: { intent: 'daemon' },
+        deadline: { at: new Date(DEADLINE_MS).toISOString(), class: 'admission' } },
+    },
+    hasOwnerImpl: async () => { throw new Error('synthetic ownership read failure'); },
+    reconcileCloser: () => assert.fail('unavailable ownership proof prevents reconciliation'),
+    pageImpl: async (_message, event) => {
+      pages.push(event);
+      return { queued: true };
+    },
+  });
+  assert.equal(result.outcome, 'recovery-exhausted');
+  assert.deepEqual(pages.map(page => page.payload.missingTransition), ['ownership-proof-unavailable']);
+});
+
 test('discovery pages an overdue daemon decision with a non-posted review row', async t => {
   const pages = [];
   const args = closerHeadArgs(t, { now: () => DEADLINE_MS + 60 * MINUTE });

@@ -435,8 +435,8 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
       }
     }
     if (overdue && (ownership?.uncertain || !canDispatch || isOrphanRecoveryWait(result))) {
-      return await pageTransition(overdueDaemonLane ? 'finalization-lane-contended'
-        : ownership?.uncertain ? 'ownership-proof-unavailable'
+      return await pageTransition(ownership?.uncertain ? 'ownership-proof-unavailable'
+        : overdueDaemonLane ? 'finalization-lane-contended'
         : isOrphanRecoveryWait(result) ? 'recovery-wait-expired'
         : held ? 'hold-label' : selected?.queue?.deferredBy || 'selected-owner-executor-unavailable');
     }

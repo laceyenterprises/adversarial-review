@@ -9,7 +9,7 @@ import { spawnCapturedProcessGroup } from './process-group-spawn.mjs';
 import { fetchPRBranchMetadata, isWorkspaceAccessFailure, isWorkspaceAuthFailure,
   runWorkspaceNetworkCommandWithTransientRetry } from './remediation-git-pr-io.mjs';
 import { checkRemediationPublication } from './remediation-publication-checks.mjs';
-import { REMEDIATION_PROTECTED_PATHS, observeRemediationScope } from './remediation-scope.mjs';
+import { REMEDIATION_PROTECTED_PATHS, observeRemediationScope, scopePublicationCandidate } from './remediation-scope.mjs';
 import { readRemediationScopeBaseline, recordRemediationScopeObservation } from './remediation-scope-observation.mjs';
 import { readRequiredScopeEvidence, scopeEvidencePages } from './remediation-scope-ci.mjs';
 import { withGitHubBudgetScope } from './rate-limit-throttle.mjs';
@@ -84,7 +84,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   // Offline fixtures can inject command results. Production callers use the managed runner.
   execFileImpl = (command, args, options) => runRemediationPublicationCommand(command, args, { signal, ...options }),
   pushCommand, pushTimeoutMs, env = process.env, credentialBrokerReadyImpl = credentialBrokerReady,
-  workerClass, reviewerRole, reviewerModel, requiresWorkflowPush = false, expectedCandidate, readFindingPaths,
+  workerClass, reviewerRole, reviewerModel, requiresWorkflowPush = false, expectedCandidate, readFindingPaths, onCandidate,
   ownerTokens, selectReadRoute = selectRemediationReadRoute, selectPushRoute = selectRemediationPushRoute } = {}) {
   if (typeof previousHead === 'string') previousHead = previousHead.toLowerCase();
   if (typeof expectedRemoteSha === 'string') expectedRemoteSha = expectedRemoteSha.toLowerCase();
@@ -95,8 +95,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   if (typeof repo !== 'string' || !repo.trim()) throw unproven();
   if (((typeof branch !== 'string' || !branch.trim()) && !prNumber)
     || (expectedCandidate && !SHA.test(expectedCandidate))) throw unproven();
-  const git = async args => (await execFileImpl('git', ['--no-replace-objects', '-C', workspaceDir, ...args],
-    { env, timeout: loadAwareTimeoutMs(30_000), maxBuffer: 16 * 1024 * 1024 })).stdout.replace(/\n$/, '');
+  const git = async (args, overlay) => (await execFileImpl('git', ['--no-replace-objects', '-C', workspaceDir, ...args],
+    { env: overlay ? { ...env, ...overlay } : env, timeout: loadAwareTimeoutMs(30_000), maxBuffer: 16 * 1024 * 1024 })).stdout.replace(/\n$/, '');
   let candidate = await git(['rev-parse', '--verify', 'HEAD^{commit}']);
   if (expectedCandidate && candidate !== expectedCandidate) throw unproven();
   // Scope and restoration checks use paths relative to the worktree root.
@@ -193,15 +193,9 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const scopeBaseline = readRemediationScopeBaseline({ repo, prNumber, headSha: previousHead, env });
   const observed = new Set(scopeBaseline.previouslyObservedPaths);
   const originalPaths = paths.filter(path => !observed.has(path));
-  const remaining = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', base, candidate]);
-  const originalRemaining = originalPaths.length ? await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z',
-    base, candidate, '--', ...originalPaths.map(path => `:(literal)${path}`)]) : '';
-  // Refuse both an empty endpoint tree and an empty GitHub (merge-base) diff.
-  const prAnchor = await git(['merge-base', base, candidate]);
-  const prDiff = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', prAnchor, candidate]);
-  const changedPaths = prDiff.split('\0').filter(Boolean);
-  const scope = await observeRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
-    candidate, originalPaths: paths, candidatePaths: changedPaths, ...scopeBaseline, readFindingPaths,
+  const sourceCandidate = candidate;
+  const observe = candidate => observeRemediationScope({ git, base, originalHead: previousHead, previous: expectedRemoteSha,
+    candidate, originalPaths: paths, ...scopeBaseline, readFindingPaths,
     readFailedChecks: async testPaths => {
       if (!/^[\w.-]+\/[\w.-]+$/u.test(repo)) throw new Error('invalid repository for required checks');
       const deadline = AbortSignal.timeout(15_000);
@@ -219,16 +213,27 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
       }));
     },
   });
+  const { candidate: scopedCandidate, observation: scope, ...exclusions } =
+    await scopePublicationCandidate({ git, base, previous: expectedRemoteSha, candidate, observe });
+  candidate = scopedCandidate;
+  const remaining = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', base, candidate]);
+  const originalRemaining = originalPaths.length ? await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z',
+    base, candidate, '--', ...originalPaths.map(path => `:(literal)${path}`)]) : '';
+  const prAnchor = await git(['merge-base', base, candidate]);
+  const prDiff = await git(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', prAnchor, candidate]);
+  const changedPaths = prDiff.split('\0').filter(Boolean);
   if (!remaining || !prDiff || (originalPaths.length && !originalRemaining)) {
     throw Object.assign(new Error('Remediation publication refused: the result empties the PR diff or restores every originally changed file to base. The previous remote head is retained.'),
       { code: 'remediation-empties-pr-diff', previousHead, candidate });
   }
   const outgoingWorkflowPaths = routed ? await git(['log', '--format=', '--name-only', '--no-renames', '-z',
     `${expectedRemoteSha}..${candidate}`, '--', '.github/workflows/']) : '';
-  await checkRemediationPublication({ workspaceDir, candidate, paths: changedPaths, git, execFileImpl, env });
+  if (!exclusions.excludedProtectedPaths) {
+    await checkRemediationPublication({ workspaceDir, candidate, paths: changedPaths, git, execFileImpl, env });
+  }
   const headMoved = () => Object.assign(new Error('Remediation head moved during publication validation.'),
     { code: PUBLICATION_HEAD_MOVED });
-  if (await git(['rev-parse', 'HEAD']) !== candidate) throw headMoved();
+  if (await git(['rev-parse', 'HEAD']) !== sourceCandidate) throw headMoved();
   // Pin the inspected commit as well as the expected old remote head. Neither
   // a concurrent local checkout nor a competing branch push can swap the result.
   const credentialUnavailable = () => Object.assign(
@@ -243,6 +248,25 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
     requiresWorkflowPush: Boolean(requiresWorkflowPush || outgoingWorkflowPaths.trim()
       || changedPaths.some(path => /^\.github\/workflows\//i.test(path))) });
   let pushRoute = routed ? await resolvePushRoute() : null;
+  if (exclusions.excludedProtectedPaths) {
+    if (await git(['rev-parse', 'HEAD']) !== sourceCandidate) throw headMoved();
+    await git(['reset', '--keep', candidate]);
+    try {
+      await checkRemediationPublication({ workspaceDir, candidate, paths: changedPaths, git, execFileImpl, env });
+      if (await git(['rev-parse', 'HEAD']) !== candidate) throw headMoved();
+    } catch (error) {
+      // Only restore our own checkout. Preserve a concurrent edit or move.
+      if (await git(['rev-parse', 'HEAD']).catch(() => null) === candidate) {
+        try { await git(['reset', '--keep', sourceCandidate]); }
+        catch (restoreError) {
+          onCandidate?.(candidate);
+          throw new AggregateError([error, restoreError], 'Reduced candidate validation failed and checkout restoration was refused.');
+        }
+      }
+      throw error;
+    }
+    onCandidate?.(candidate);
+  }
   let diagnostic;
   let pushError;
   let credentialRetried = false;
@@ -342,6 +366,11 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
       throw withDiagnostic(staleLease());
     }
     if (error.code === PUBLICATION_HEAD_MOVED) throw withDiagnostic(error);
+    if (exclusions.excludedProtectedPaths && /\b(?:commits? must have verified signatures?|signed commits? (?:are|is) required)\b/iu
+      .test(error.stderr || '')) {
+      throw withDiagnostic(Object.assign(new Error('GitHub requires signed commits for this reduced publication.'),
+        { code: 'remediation-publication-signature-required' }));
+    }
     if (retryRefused || (preflightRefused() && !diagnostic?.authRefusal)) {
       // A changed destination can explain either refusal. An earlier
       // transport attempt may have landed, so the candidate alone is not proof.
@@ -402,6 +431,6 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   const receipt = await recordWorkspaceRewrite({ git, branch,
     oldHead: expectedRemoteSha, newHead: candidate, actor: 'review-service:remediation', env,
     repository: routed ? `github.com/${repo.toLowerCase()}` : null });
-  return { published: true, headSha: candidate, previousHead, ...receipt, ...(gitlinkReceipt && { gitlinkReceipt }),
+  return { published: true, headSha: candidate, previousHead, ...receipt, ...exclusions, ...(gitlinkReceipt && { gitlinkReceipt }),
     ...(scopeObservation && { scopeObservation }), ...(scopeAdmissions?.length && { scopeAdmissions }) };
 }

@@ -51,6 +51,13 @@ def check_identity(check):
     )
 
 
+def locally_scoped(check):
+    return getattr(check, "tier", "fast") != "slow" and (
+        "audit-oss-readiness-hardcodes.py" not in check.command
+        or "--changed-files-base" in check.command
+    )
+
+
 def compatible_shell_runner(runner):
     """Only replace the known combined-output, keyword-only runner contract."""
     try:
@@ -123,6 +130,9 @@ def run_attached(command, *, cwd, env, timeout, capture):
 def main():
     arguments = sys.argv[1:]
     comparing = arguments[:1] == ["--baseline"]
+    if sys.version_info < (3, 10):
+        print("hammer CI mirror: Python 3.10 or newer is required", file=sys.stderr)
+        return 75 if comparing else 127
     plan_path, receipt_path, script, *args = arguments[1:] if comparing else arguments
     script_path = Path(script).resolve()
     sys.argv = [script, *args]
@@ -138,7 +148,7 @@ def main():
         }
         if not baseline:
             return 75
-    # Other mirror versions keep their original entry point and behavior.
+    # A mirror without the selection seam cannot run as a scoped validator.
     tree = ast.parse(script_path.read_bytes(), filename=script)
     definitions = {
         node.name
@@ -149,9 +159,7 @@ def main():
         not {"main", "load_manifest", "run_check", "Check", "CheckResult"}
         <= definitions
     ):
-        if baseline is not None:
-            return 75
-        os.execv(sys.executable, [sys.executable, script, *args])
+        return 75 if comparing else 127
 
     mirror = ModuleType("_hammer_ci_mirror")
     mirror.__file__ = str(script_path)
@@ -160,7 +168,7 @@ def main():
     if not {"name", "command", "cwd", "skip_reason"} <= set(
         getattr(mirror.Check, "__dataclass_fields__", {})
     ):
-        return 75 if baseline is not None else mirror.main(args)
+        return 75 if comparing else 127
 
     receipt_file = Path(receipt_path)
     receipt = {"schemaVersion": 1, "checks": []}
@@ -211,7 +219,11 @@ def main():
                 declaration = None
         except (OSError, ValueError):
             declaration = None
-        checks = original_load(path, *positional, **keywords)
+        checks = [
+            check
+            for check in original_load(path, *positional, **keywords)
+            if locally_scoped(check)
+        ]
         # A changed working file cannot lend evidence to what the loader saw.
         try:
             if (
@@ -244,7 +256,7 @@ def main():
     command_socket_faults = []
     compared = set()
 
-    def open_diagnostic(row):
+    def open_diagnostic(row, *, capture_failures=True):
         log = None
         diagnostic = {"limitBytes": LOG_LIMIT}
         try:
@@ -267,21 +279,24 @@ def main():
 
         def capture(chunk):
             nonlocal stored, tail, pending
-            tail = (tail + chunk)[-4096:]
-            lines = (pending + chunk).split(b"\n")
-            pending = lines.pop()[-4096:]
-            for line in lines:
-                match = re.match(rb"\s*(?:not ok \d+\s*-\s*|FAILED\s+)(.+)", line)
-                if match and len(tests) < 20:
-                    name = match[1][:240].decode("utf-8", errors="replace").strip()
-                    if name not in tests:
-                        tests.append(name)
-            if tests:
-                row["failure"] = {
-                    "tests": tests,
-                    "outputTail": tail.decode("utf-8", errors="replace"),
-                }
-                persist()
+            if capture_failures:
+                tail = (tail + chunk)[-4096:]
+                lines = (pending + chunk).split(b"\n")
+                pending = lines.pop()[-4096:]
+                previous_test_count = len(tests)
+                for line in lines:
+                    match = re.match(rb"\s*(?:not ok \d+\s*-\s*|FAILED\s+)(.+)", line)
+                    if match and len(tests) < 20:
+                        name = match[1][:240].decode("utf-8", errors="replace").strip()
+                        if name not in tests:
+                            tests.append(name)
+                if tests:
+                    row["failure"] = {
+                        "tests": tests,
+                        "outputTail": tail.decode("utf-8", errors="replace"),
+                    }
+                if len(tests) > previous_test_count:
+                    persist()
             if log is None or diagnostic.get("unavailable"):
                 return
             try:
@@ -313,6 +328,8 @@ def main():
             )
             diagnostic["exitStatus"] = result.returncode
             persist()
+            if result.returncode == 124:
+                raise CheckDeadline
             return result
         finally:
             if log is not None:
@@ -409,12 +426,16 @@ def main():
             row["result"] = result.status
         if result.reason and not inspection_unavailable:
             row["localReason"] = result.reason
+        # A completed check can quote failure-like output. Keep provisional
+        # evidence on interrupted checks, and use the verdict on completion.
+        if result.status != "fail":
+            row.pop("failure", None)
         if (
             (result.status != "pass" or inspection_unavailable)
             and not row.get("diagnostics")
             and output
         ):
-            log, _, capture = open_diagnostic(row)
+            log, _, capture = open_diagnostic(row, capture_failures=result.status == "fail")
             if log is not None:
                 with suppress(OSError), log:
                     capture(output.encode("utf-8", errors="replace"))
@@ -439,25 +460,26 @@ def main():
     mirror.load_manifest = load_manifest
     mirror.run_check = run_check
     original_run_checks = getattr(mirror, "run_checks", None)
-    if callable(original_run_checks):
-        # Persist the entire selection size before the first check. Rows seen
-        # before a timeout cannot stand in for guards the runner never reached.
-        def run_checks(checks, *positional, **keywords):
-            selected = [
-                check
-                for check in checks
-                if baseline is None or check_identity(check) in baseline
-            ]
-            receipt["selectedCheckCount"] = receipt.get("selectedCheckCount", 0) + len(
-                selected
-            )
-            persist()
-            return original_run_checks(selected, *positional, **keywords)
 
+    def run_checks(checks, *positional, **keywords):
+        selected = [
+            check
+            for check in checks
+            if (baseline is None or check_identity(check) in baseline)
+            and locally_scoped(check)
+        ]
+        # Rows seen before a timeout cannot stand in for checks never reached.
+        receipt["selectedCheckCount"] = receipt.get("selectedCheckCount", 0) + len(
+            selected
+        )
+        persist()
+        return original_run_checks(selected, *positional, **keywords)
+
+    if callable(original_run_checks):
         mirror.run_checks = run_checks
+    elif comparing:
+        return 75
     else:
-        if baseline is not None:
-            return 75
         receipt["selectionSizeReason"] = "selection-size-unavailable"
         persist()
         print(

@@ -10,7 +10,8 @@ import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.
 import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
 import { captureReadyFindings } from '../src/findings-backlog.mjs';
-import { claimFindingBatches, createFindingBatchTicker, findingBatchOptions } from '../src/findings-batch.mjs';
+import { claimFindingBatches, createFindingBatchTicker, findingBatchOptions, runFindingBatches,
+  settleFindingBatch } from '../src/findings-batch.mjs';
 import { isDaemonMergeReviewAllowed } from '../src/ama/daemon-merge.mjs';
 import { main } from '../bin/hammer-edit-plan.mjs';
 import { checkHammerEditPlan } from '../src/ama/hammer-edit-plan.mjs';
@@ -50,7 +51,7 @@ function store(t, repos) {
   const add = (repo, area, severity, capturedAt = '2026-01-01T00:00:00Z') => {
     const pass = passes.get(repo);
     const id = `synthetic-${seq++}`;
-    addFinding.run(id, pass.passId, ++pass.ordinal, id, JSON.stringify({ severity }), head);
+    addFinding.run(id, pass.passId, ++pass.ordinal, id, JSON.stringify({ severity, file: `${area}/fixture` }), head);
     addBacklog.run(id, repo, pass.prNumber, head, id, area, capturedAt);
     return id;
   };
@@ -58,14 +59,36 @@ function store(t, repos) {
   return { rootDir, db, add, batchOf };
 }
 
-test('FINDINGSCATCHUP-01 one repository with several areas and priorities claims one batch', t => {
-  const { db, add, batchOf } = store(t, ['sample/alpha']);
+test('FINDINGSCATCHUP-01 one batch prepares and settles findings across a repository’s areas', async t => {
+  const { rootDir, db, add, batchOf } = store(t, ['sample/alpha']);
   const ids = [add('sample/alpha', 'src', 'low'), add('sample/alpha', 'docs', 'high'),
     add('sample/alpha', 'test', 'medium'), add('sample/alpha', 'src', 'high')];
   const batches = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
   assert.equal(batches.length, 1);
-  assert.equal(batches[0].repo, 'sample/alpha');
-  assert.deepEqual(new Set(ids.map(batchOf)), new Set([batches[0].batch_id]));
+  const [batch] = batches;
+  assert.equal(batch.repo, 'sample/alpha');
+  assert.deepEqual(new Set(ids.map(batchOf)), new Set([batch.batch_id]));
+
+  const prompts = [];
+  await runFindingBatches({ rootDir, db, now: fixtureNow, day: '2026-01-02',
+    env: { HQ_ROOT: rootDir }, logger: { warn() {} },
+    execFileImpl: async (_bin, args) => {
+      assert.equal(args[0], 'dispatch');
+      prompts.push(readFileSync(args[args.indexOf('--prompt') + 1], 'utf8'));
+      return { stdout: '{"launchRequestId":"fixture-multi-area"}' };
+    },
+  });
+  assert.equal(prompts.length, 1);
+  const manifest = JSON.parse(prompts[0].split('\nManifest:\n')[1]);
+  assert.deepEqual(new Map(manifest.map(row => [row.findingId, row.finding.file])), new Map([
+    [ids[0], 'src/fixture'], [ids[1], 'docs/fixture'], [ids[2], 'test/fixture'], [ids[3], 'src/fixture'],
+  ]));
+  assert.equal(settleFindingBatch(db, batch, {
+    batchId: batch.batch_id, prNumber: 2, headSha: head,
+    findings: manifest.map(({ findingId }) => ({ findingId, outcome: 'applied', reason: 'Fixed cited file' })),
+  }, { state: 'MERGED', body: `Finding-Batch: ${batch.batch_id}` }), true);
+  const rows = db.prepare("SELECT finding_id FROM finding_backlog WHERE outcome='applied' AND result_pr=2").all();
+  assert.deepEqual(new Set(rows.map(row => row.finding_id)), new Set(ids));
 });
 
 test('FINDINGSCATCHUP-01 two repositories claim two batches, one each', t => {
@@ -113,7 +136,8 @@ test('FINDINGSCATCHUP-01 a retried finding keeps a fresh identity under reposito
   const [first] = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
   // Release as the batch-release path does: the finding returns to the pool with an attempt.
   db.prepare('UPDATE finding_backlog SET batch_id=NULL,batch_attempts=1 WHERE finding_id=?').run(id);
-  const [second] = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
+  // A released finding waits for the repository's next claim window.
+  const [second] = claimFindingBatches(db, '2026-01-03', { now: fixtureNow + DAY });
   assert.notEqual(second.batch_id, first.batch_id);
   assert.equal(batchOf(id), second.batch_id);
 });
@@ -124,48 +148,59 @@ test('FINDINGSCATCHUP-01 the claim cadence defaults to 24 hours and the env over
   assert.throws(() => findingBatchOptions({ ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS: '0' }), /invalid ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS/);
 });
 
-async function claimsAt(t, env, offsets, { restartAt } = {}) {
+async function ticksAt(t, env, offsets) {
+  assert.equal(offsets[0], 0, 'expected the initial tick at offset 0');
   const { rootDir, db, add, batchOf } = store(t, ['sample/alpha']);
-  let launches = 0;
-  const execFileImpl = async (_bin, args) => (args[1] === 'status'
-    ? { stdout: JSON.stringify({ launchRequestId: args[2], repo: 'sample/alpha', status: 'running', terminal: false, succeeded: false }) }
-    : { stdout: JSON.stringify({ launchRequestId: `fixture-launch-${++launches}` }) });
-  const options = { rootDir, db, env: { HQ_ROOT: rootDir, ...env }, execFileImpl,
-    logger: { warn() {}, info() {} } };
-  let ticker = createFindingBatchTicker(options);
+  const statusPolls = [];
+  const execFileImpl = async (_bin, args) => {
+    if (args[0] === 'dispatch' && args[1] === 'status') {
+      statusPolls.push(args[2]);
+      return { stdout: JSON.stringify({ launchRequestId: args[2], repo: 'sample/alpha', status: 'running', terminal: false, succeeded: false }) };
+    }
+    return { stdout: '{"launchRequestId":"fixture-launch"}' };
+  };
+  const ticker = createFindingBatchTicker({ rootDir, db, env: { HQ_ROOT: rootDir, ...env }, execFileImpl,
+    logger: { warn() {}, info() {} } });
   const start = Date.parse('2026-01-02T01:00:00Z');
-  const counts = [];
-  let initialAssignment;
+  const ticks = [];
   for (const offset of offsets) {
-    if (offset === restartAt) ticker = createFindingBatchTicker(options);
     // Each poll finds one new finding; only a claim poll batches it.
     const findingId = add('sample/alpha', 'src', 'high');
+    statusPolls.length = 0;
     await ticker.tick(start + offset);
-    if (restartAt !== undefined) {
-      if (!initialAssignment) {
-        const batchId = batchOf(findingId);
-        assert.ok(batchId, 'the initial tick assigned the first finding');
-        initialAssignment = { findingId, batchId };
-      }
-      assert.equal(batchOf(initialAssignment.findingId), initialAssignment.batchId,
-        `the first finding keeps its assignment at offset ${offset}`);
+    ticks.push({
+      batchCount: db.prepare('SELECT count(*) n FROM finding_batches').get().n,
+      statusPolls: [...statusPolls],
+    });
+    if (offset === 0) {
+      // The collector checks preparation status once provisional outcomes exist.
+      const batchId = batchOf(findingId);
+      assert.ok(batchId, 'expected batch claim at offset 0');
+      const outputPath = join(rootDir, 'data', 'finding-batches', batchId, 'outcomes.json');
+      writeFileSync(outputPath, JSON.stringify({
+        batchId,
+        prNumber: null,
+        headSha: head,
+        findings: [{ findingId, outcome: 'applied', reason: 'Fixture preparation pushed a fix' }],
+      }));
     }
-    counts.push(db.prepare('SELECT count(*) n FROM finding_batches').get().n);
   }
-  return counts;
+  return ticks;
 }
 
-test('FINDINGSCATCHUP-01 one ticker claims every 24 hours by default while resolution stays hourly', async t => {
-  // Poll at 0, +1h, +23h (resolution passes only), then +24h (the next claim).
-  assert.deepEqual(await claimsAt(t, {}, [0, HOUR, 23 * HOUR, DAY]), [1, 1, 1, 2]);
-});
-
-test('FINDINGSCATCHUP-01 a restarted ticker can claim again within 24 hours', async t => {
-  assert.deepEqual(await claimsAt(t, {}, [0, HOUR, 2 * HOUR], { restartAt: HOUR }), [1, 2, 2]);
+test('FINDINGSCATCHUP-01 the ticker claims at most daily by default while resolution stays hourly', async t => {
+  // Claim at 0. Poll status at +1h, +23h and alongside the next claim at +24h.
+  const ticks = await ticksAt(t, {}, [0, HOUR, 23 * HOUR, DAY]);
+  assert.deepEqual(ticks.map(tick => tick.batchCount), [1, 1, 1, 2]);
+  assert.deepEqual(ticks.map(tick => tick.statusPolls), [
+    [], ['fixture-launch'], ['fixture-launch'], ['fixture-launch'],
+  ]);
 });
 
 test('FINDINGSCATCHUP-01 the interval override moves the claim cadence', async t => {
-  assert.deepEqual(await claimsAt(t, { ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS: String(HOUR) }, [0, HOUR / 2, HOUR]), [1, 1, 2]);
+  const ticks = await ticksAt(t, { ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS: String(HOUR) }, [0, HOUR / 2, HOUR]);
+  assert.deepEqual(ticks.map(tick => tick.batchCount), [1, 1, 2]);
+  assert.deepEqual(ticks.map(tick => tick.statusPolls), [[], [], ['fixture-launch']]);
 });
 
 // --- Closer: fix on the ticket ------------------------------------------------

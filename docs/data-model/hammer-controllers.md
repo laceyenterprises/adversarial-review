@@ -183,7 +183,8 @@ Any HQ-level acknowledgement change belongs in a separate Agent OS follow-up.
 `*.check-*.log`, and `<HAM_RUN_DIR>/close-result.json`; standalone evidence
 uses `<HAM_RUN_DIR or system tmp>/ham-validation-evidence-*/local-validation.json`
 and adjacent `*.check-*.log`. An exact-head canonical deferral additionally
-writes `<HAM_RUN_DIR>/validation-deferred-<head>.json`.
+writes `<HAM_RUN_DIR>/validation-deferred-<head>.json` for a validation bound
+to a clean checkout at the committed head.
 
 The closing controller starts a private `local-validation.*` receipt for each
 outside-lease validation attempt. It embeds the receipts from that invocation
@@ -209,6 +210,7 @@ to `controller-shell-ended`.
 | `checks[].jobs` | For `ci-covered`, each declared job's `name` and GitHub Actions `runId` (strings); current step mappings also include string `jobId` and the exact `step` name. Legacy job mappings and older receipts omit these optional fields. |
 | `checks[].socketPathFault` | Optional flag set to `true` by the mirror when a single failed command's only nonblank output is a supported socket diagnostic. |
 | `checks[].localReason` | Optional local check reason. `harness-fault:socket-path` accompanies an inconclusive result when all failed mirror checks qualify for the socket stop. |
+| `checks[].failure` | Bounded test names and output for a failed check. A check interrupted before returning a verdict can retain failure evidence captured during execution. |
 | `checks[].diagnostics` | Optional ordered diagnostics for a check that did not pass or was interrupted |
 | `checks[].diagnostics[].path` | Private combined stdout/stderr file beside the original validation receipt |
 | `checks[].diagnostics[].limitBytes` | Maximum retained bytes per command, currently 4 MiB |
@@ -222,6 +224,9 @@ are ignored. After publication,
 `remediation-scope-published-<head>.json` retains the admissions for comment
 retries on the published head. Its `head` and `admissions` fields include each
 `path`, `source` (`review` or `ci`), and CI `check` and `via` when applicable.
+For reduced publications the receipt includes `excludedProtectedPaths`. Git
+publication also records `reducedFrom`, the local source commit used to settle
+conflict custody while the reduced head awaits review and CI.
 
 Per-check statuses include `run`, `ci-covered`, `failed`, `interrupted` and `not-run`. Runners
 without per-check reporting produce a battery-level record. The controller
@@ -247,9 +252,13 @@ requires those exact-head contexts to be green. A publishable deferral without
 declared contexts uses the `canonical-validation-deferred` phase.
 `coverageComplete` describes completed local evidence and can be false.
 Unknown cleanup keeps the existing controller and merge-lease fencing.
-A failed check or detected test failure records `validation-failed` with
-bounded diagnostic context against the live source. Candidate publication is
-blocked for that attempt.
+A failed check or detected test failure on a clean committed candidate records
+`validation-failed` with bounded diagnostic context against the live source
+and blocks publication for that attempt. A standalone validation of uncommitted
+edits reports its own result without creating a verdict for the commit.
+Failure-like TAP text alone does not override a successful runner exit.
+A failed check during teardown invalidates the exact-head deferral created by
+that run, even when the check leaves uncommitted edits.
 
 Close, queue publication and the legacy merge gate reread the referenced
 exact-head check receipt before reusing a CI-authoritative UNKNOWN. Receipts

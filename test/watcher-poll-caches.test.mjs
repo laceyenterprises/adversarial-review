@@ -146,6 +146,27 @@ test('a failed local read is not remembered', async () => {
   assert.equal(await localRead(execFileImpl, HEAD, commitCache), null);
   failing = false;
   assert.equal((await localRead(execFileImpl, HEAD, commitCache)).sha, HEAD);
+  commitCache.values().next().value.at = 0;
+  failing = true;
+  assert.equal(await localRead(execFileImpl, HEAD, commitCache), null);
+  assert.equal(commitCache.size, 0, 'a failed refresh removes the expired entry');
+});
+
+test('local closer-commit identity evicts the least recently used SHA under churn', async () => {
+  const { counts, execFileImpl } = makeCounters();
+  const commitCache = createImmutableCommitCache();
+  for (let i = 0; i < 512; i++) {
+    await localRead(execFileImpl, i.toString(16).padStart(40, '0'), commitCache);
+  }
+  const hot = '0'.repeat(40);
+  const cold = '0'.repeat(39) + '1';
+  await localRead(execFileImpl, hot, commitCache);
+  await localRead(execFileImpl, HEAD, commitCache);
+  const reads = counts.show;
+  await localRead(execFileImpl, hot, commitCache);
+  assert.equal(counts.show, reads, 'a recently used SHA stays cached at capacity');
+  await localRead(execFileImpl, cold, commitCache);
+  assert.ok(counts.show > reads, 'the least recently used SHA is fetched again');
 });
 
 test('vocabulary fatigue reuses a positive advisory only for the same commit window', async () => {
@@ -200,6 +221,52 @@ test('vocabulary fatigue reuses a positive advisory only for the same commit win
   assert.equal(failures, 2);
 });
 
+test('vocabulary fatigue evicts the least recently used window under churn', async () => {
+  resetVocabularyFatigueCacheForTests();
+  let reads = 0;
+  const fetchCommitSubjectsImpl = async () => {
+    reads++;
+    return { headSha: HEAD, baseSha: BASE, subjects: [] };
+  };
+  const run = prNumber => computeVocabularyFatigueFindingForPR({
+    repoPath: 'example/project', prNumber, headSha: HEAD, baseSha: BASE,
+    fetchCommitSubjectsImpl, logger: quiet, now: () => 1_000,
+  });
+  for (let pr = 1; pr <= 256; pr++) await run(pr);
+  await run(1);
+  await run(257);
+  await run(1);
+  assert.equal(reads, 257, 'a recently used window stays cached at capacity');
+  await run(2);
+  assert.equal(reads, 258, 'the least recently used window is fetched again');
+});
+
+test('an expired vocabulary-fatigue window frees capacity when revisions mismatch', async () => {
+  resetVocabularyFatigueCacheForTests();
+  let clock = 1_000;
+  let reads = 0;
+  let observedHead = HEAD;
+  const fetchCommitSubjectsImpl = async () => {
+    reads++;
+    return { headSha: observedHead, baseSha: BASE, subjects: [] };
+  };
+  const run = prNumber => computeVocabularyFatigueFindingForPR({
+    repoPath: 'example/project', prNumber, headSha: HEAD, baseSha: BASE,
+    fetchCommitSubjectsImpl, logger: quiet, now: () => clock,
+  });
+  await run(1);
+  clock += 5 * 60_000;
+  for (let pr = 2; pr <= 256; pr++) await run(pr);
+  await run(1); // Promote this entry while it is still live.
+  clock += 5 * 60_000;
+  observedHead = OTHER_HEAD;
+  assert.equal(await run(1), null);
+  observedHead = HEAD;
+  await run(257);
+  await run(2);
+  assert.equal(reads, 258, 'the mismatched refresh freed a slot for the new window');
+});
+
 test('the commit-subject request returns the revisions from the same GraphQL response', async () => {
   const result = await fetchPullRequestCommitSubjects('example/project', 1, {
     includeRevisions: true,
@@ -245,9 +312,9 @@ test('the pause-root status file skips identical writes and repairs replacement 
   try {
     write('2026-01-01T00:00:00.000Z');
     write('2026-01-01T00:00:05.000Z');
-    write('2026-01-01T00:00:59.000Z');
+    assert.deepEqual(write('2026-01-01T00:00:59.000Z'), { filePath: statusPath, record: readStatus() });
     assert.equal(recorded(), '2026-01-01T00:00:00.000Z', 'an identical record inside the window is skipped');
-    write('2026-01-01T00:01:00.000Z');
+    assert.deepEqual(write('2026-01-01T00:01:00.000Z'), { filePath: statusPath, record: readStatus() });
     assert.equal(recorded(), '2026-01-01T00:01:00.000Z', 'the record is refreshed once the window passes');
     write('2026-01-01T00:01:01.000Z', { pid: 222 });
     assert.equal(recorded(), '2026-01-01T00:01:01.000Z', 'a changed record is written immediately');

@@ -108,8 +108,8 @@ test('an ended launch whose push never landed releases its findings and the next
     // A later collection pass leaves the released batch alone.
     await f.run({ resolutionOnly: true });
     assert.equal(f.dispatches.length, 1);
-    // The next batching pass claims the findings into a fresh batch and worker.
-    await f.run({ day: '2026-01-03' });
+    // Once the repository's claim window reopens, the next batching pass claims them into a fresh batch and worker.
+    await f.run({ day: '2026-01-03', now: fixtureNow + DAY });
     const [, retry] = f.batches();
     assert.notEqual(retry.batch_id, first.batch_id);
     assert.equal(f.ids(retry).length, 3);
@@ -248,7 +248,7 @@ test('a mixed batch with legacy reasons maps the unambiguous one, re-verifies th
   assert.equal(f.dispatches.length, 1);
   assert.deepEqual(f.db.prepare('SELECT finding_id,taxonomy_code FROM review_finding_grades ORDER BY finding_id').all(),
     [{ finding_id: a, taxonomy_code: 'fp.unclassified' }, { finding_id: c, taxonomy_code: 'ind.cannot-reproduce' }]);
-  await f.run({ day: '2026-01-03' });
+  await f.run({ day: '2026-01-03', now: fixtureNow + DAY });
   assert.deepEqual(f.ids(f.batches()[1]), [b]);
 });
 

@@ -9,7 +9,8 @@ An observe-mode source publication that changes out-of-diff paths also records
 the `scopeObservation` for its returned head. Each publication clears the prior
 observation when writing intent, including same-controller re-entry; a result
 without an observation leaves it absent even though `heads` retains earlier
-owned heads. Independent re-review uses the
+owned heads. A reduced publication also records `excludedProtectedPaths` for
+the returned head. Independent re-review uses the
 [head-specific observation and PR history](follow-up-jobs.md#remediation-scope-observation).
 
 The publisher takes an exclusive PR lock and writes intent before mutating the

@@ -1,5 +1,5 @@
 import { isAmaCloserPidAlive } from './closer-lease.mjs';
-import { launchRequestOwned, launchRequestQuotaResumePending, isTerminalLaunchRequestStatus } from './launch-request-status.mjs';
+import { launchRequestMeaning, launchRequestOwned, launchRequestQuotaResumePending, isTerminalLaunchRequestStatus } from './launch-request-status.mjs';
 import { readLatestWorkerRunStatusFromLedgerAsync } from '../session-ledger-read-adapter.mjs';
 
 export const CLOSURE_OWNER_EXPIRY_GRACE_MS = 10 * 60_000;
@@ -19,6 +19,7 @@ export async function closureOwnerStopped(probe, {
   if (!probe?.ok || !probe.row || !Array.isArray(probe.retryChain)
     || probe.retryChainUnreadable || launchRequestQuotaResumePending(probe)) return false;
   const rows = [probe.row, ...probe.retryChain];
+  if (rows.some(row => launchRequestMeaning(row).parked)) return false;
   if (rows.some(row => isAmaCloserPidAlive(row.pid ?? row.worker_process_pid, processKillImpl) === true)) return false;
   if (launchRequestOwned(probe) === false) return true;
   if (probe.row.status !== 'running' || !probe.retryChain.every(isTerminalLaunchRequestStatus)) return false;

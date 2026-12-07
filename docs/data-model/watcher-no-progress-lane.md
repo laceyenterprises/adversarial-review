@@ -45,7 +45,7 @@ Required fields:
 | `fingerprint` | string or null | Stable review-state fingerprint used to detect progress. |
 | `decisionFingerprint` | string or null | Stable handler-decision fingerprint for the current head. Incomplete walks retain the handler fields but absorb the current-head stored daemon decline, including clearance, so failed output cannot repeatedly bypass backoff. |
 | `decisionResets` | number | Count of decision-only resets or incomplete-walk decline changes consumed for the current head. A new head resets this to `0`; repeated decision changes are capped by the watcher so the lane cannot reset forever on decision churn. |
-| `watcherGeneration` | object, optional | `buildIdentity` is a startup-captured SHA-256 of service source, bin, domains, prompts and package manifests. `configGeneration` hashes the canonical effective role-config values and watcher config. Startup migrates legacy records without a generation. Only hashes are persisted. |
+| `watcherGeneration` | object, optional | `buildIdentity` is a startup-captured SHA-256 of service source, bin, domains, prompts and package manifests. `configGeneration` hashes the canonical effective role-config values and watcher config. Startup migrates unstamped non-neutral records. Only hashes are persisted. |
 | `generationResets` | number, optional | Cumulative count of startup generation resets for this PR, retained across walks. |
 | `generationHistory` | array, optional | Last ten startup resets, retaining the prior generation, lane, no-progress/skip/decision-reset counters, first no-progress timestamp and reset timestamp. |
 | `hammerRouteActive` | boolean, optional | Final-review hammer ownership keeps this head active regardless of unchanged review state. A subsequent operator hold clears it. |
@@ -126,23 +126,26 @@ Optional `stalledEvent` field:
   a reset's null fingerprint is replaced by the first failed walk's baseline.
   Resource/rate-limited walks use the gate's `observeDecision` hook for that
   baseline update without charging no-progress ticks or updating `lastRunAt`.
-- On watcher startup, a different code identity or effective config generation
-  resets each lane to `active`, clearing current-series counters, fingerprints,
-  selected action and stall event. Operator-decision alert debounce survives:
+- On watcher startup, a missing generation stamp or a different code identity
+  or effective config generation resets non-neutral lanes to `active`, clearing
+  current-series counters, fingerprints, selected action and stall event.
+  Operator-decision alert debounce survives:
   a deployment alone is not a changed blocker. Prior counters remain in
   `generationHistory`; `lastRunAt` remains the actual last walk. The same build
   and config leave ledger bytes and backoff unchanged. A neutral lane (active,
   zero counters, null fingerprints and `firstNoProgressAt`, no stall event,
   operator reason or selected action, self-resolving, not hammer-routed) has
   nothing to reset. Startup leaves its ledger bytes, alert debounce and
-  `lastRunAt` anchor in place. The next write of scheduling state stamps the
-  current generation, including retry-exhaustion or withheld-head parking,
-  skips, decision-only observations and drain-deferred walks. A rollback
-  clears any state recorded under the intervening generation. Legacy records
-  with state migrate once. Identity hashing runs inside guarded startup, follows symlinked files
-  and directories with cycle detection, and skips absent optional `bin`,
-  `domains` and `prompts` roots. Unreadable source/manifests or symlink cycles
-  log a startup warning and skip generation reset. Directory-list faults log
+  `lastRunAt` anchor in place. An older generation stamp stays in place,
+  and an unstamped record stays unstamped. The next write of scheduling state
+  stamps the current generation, including retry-exhaustion or withheld-head
+  parking, skips, decision-only observations and drain-deferred walks.
+  A rollback clears any state recorded under the intervening generation.
+  Legacy records with state migrate once. Identity hashing runs inside guarded
+  startup, follows symlinked files and directories with cycle detection, and
+  skips absent optional `bin`, `domains` and `prompts` roots.
+  Unreadable source/manifests or symlink cycles log a startup warning and skip
+  generation reset. Directory-list faults log
   and skip the reset; individual write faults log and leave that ledger's old
   backoff while other ledgers continue. The watcher still starts. Writes that
   carry the old scheduling state keep its generation so a restart can retry

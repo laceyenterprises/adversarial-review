@@ -222,6 +222,9 @@ are ignored. After publication,
 `remediation-scope-published-<head>.json` retains the admissions for comment
 retries on the published head. Its `head` and `admissions` fields include each
 `path`, `source` (`review` or `ci`), and CI `check` and `via` when applicable.
+For reduced publications the receipt includes `excludedProtectedPaths`. Git
+publication also records `reducedFrom`, the local source commit used to settle
+conflict custody while the reduced head awaits review and CI.
 
 Per-check statuses include `run`, `ci-covered`, `failed`, `interrupted` and `not-run`. Runners
 without per-check reporting produce a battery-level record. The controller

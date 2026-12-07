@@ -111,9 +111,7 @@ ham_close_validate() {
   rm -f "$HAM_RUN_DIR/validation-baseline-red-$head.json" || return 1
   if [ "${#files[@]}" -eq 0 ]; then
     changed_paths=$(mktemp "$HAM_RUN_DIR/validation-files.XXXXXX") || return 1
-    local -a diff_filter=(--diff-filter=d)
-    [ "$#" -lt 4 ] || diff_filter=()
-    if ! git diff -z --name-only "${diff_filter[@]}" "$diff_base" "$head" -- > "$changed_paths"; then
+    if ! git diff -z --name-only --no-renames "$diff_base" "$head" -- > "$changed_paths"; then
       rm -f "$changed_paths"
       return 1
     fi
@@ -175,6 +173,19 @@ ham_close_exports=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-close-plan.mjs" 
   || ham_close_finish 65 close-plan-invalid
 eval "$ham_close_exports"
 
+ham_close_stop_for_repair() {
+  local status="$1" refusal audit_status=0
+  refusal=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" needs-rebase-repair "$POST_REMEDIATION_SHA") \
+    || audit_status=$?
+  case "$audit_status" in
+    0) ham_close_finish "$status" needs-rebase-repair ;;
+    23) if [[ "$refusal" =~ ^[a-z][a-z0-9:-]*$ ]]; then
+          ham_close_finish 20 "$refusal"
+        fi ;;
+  esac
+  ham_close_finish "$audit_status" procedure-step-failed
+}
+
 ham_close_repair_conflict() {
   ham_close_conflict_count=0
   ham_close_conflict_budget="$HAM_RUN_DIR/final-gate-rebases"
@@ -183,9 +194,7 @@ ham_close_repair_conflict() {
   fi
   case "$ham_close_conflict_count" in
     0|1) ;;
-    2) "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" needs-rebase-repair "$POST_REMEDIATION_SHA" \
-         || ham_close_finish $? procedure-step-failed
-       ham_close_finish 20 needs-rebase-repair ;;
+    2) ham_close_stop_for_repair 20 ;;
     *) ham_close_finish 1 conflict-state-unwritable ;;
   esac
   printf '%s\n' "$((ham_close_conflict_count + 1))" > "$ham_close_conflict_budget" \
@@ -195,9 +204,7 @@ ham_close_repair_conflict() {
     "$HAM_RUN_DIR/inputs.sh" || ham_close_conflict_status=$?
   case "$ham_close_conflict_status" in
     0) ;;
-    22) "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" needs-rebase-repair "$POST_REMEDIATION_SHA" \
-          || ham_close_finish $? procedure-step-failed
-        ham_close_finish 21 needs-rebase-repair ;;
+    22) ham_close_stop_for_repair 21 ;;
     20) ham_close_finish 20 head-changed ;;
     65) ham_close_finish 1 public-identity-refused ;;
     76) ham_close_finish 76 git-credential-refresh-failed ;;
@@ -274,8 +281,9 @@ if [ "$ham_close_local_head" != "$ham_close_live_head" ] \
   ham_close_validation_exit=0
   if [ -f "$HAM_RUN_DIR/conflict-repair-publish.env" ]; then
     export HAM_CLOSE_REBASE_HEAD="$ham_close_local_head"
-    # The repair captured its own base. The close uses that binding for replay.
-    HAM_VALIDATION_TARGET_BASE='' ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" \
+    # Use the repaired PR's diff, excluding unrelated changes from upstream.
+    ham_close_repair_base=$(sed -n 's/^base=\([0-9a-f]\{40\}\)$/\1/p' "$HAM_RUN_DIR/conflict-repair-publish.env")
+    HAM_VALIDATION_TARGET_BASE='' ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" "$ham_close_repair_base" \
       || ham_close_validation_exit=$?
   else
     ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" \

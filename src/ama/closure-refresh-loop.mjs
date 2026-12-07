@@ -4,7 +4,8 @@ import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { observeClosureWait } from './closure-wait.mjs';
+import { hasPendingSnapshotRefreshRearm, observeClosureWait, rearmClosureWaitOnCloserRevision } from './closure-wait.mjs';
+import { reviseClosureNextAction } from './closure-next-action.mjs';
 import { closureGateFactsKey } from './closure-gate-facts.mjs';
 
 export const CLOSURE_REFRESH_CYCLE_LIMIT = 3;
@@ -40,10 +41,21 @@ async function observeClosureDecisionMismatchWithinRepositoryState({ rootDir, re
     needsOperator: true, skipMergeAgent: true, recoveryWait: true };
 }
 
+export function snapshotRefreshDaemonDecision({ snapshot, decision }) {
+  if (decision.reason !== 'snapshot-refresh') return null;
+  const progress = snapshot.observations.progress?.value;
+  if (progress?.daemonExecution?.headSha !== decision.head) return null;
+  const released = reviseClosureNextAction({ snapshot, decision }, { progress: { ...progress, daemonExecution: null } });
+  const selected = released.decision;
+  return selected.action === 'daemon-merge' && selected.actor === 'daemon' && selected.head === decision.head
+    ? released : null;
+}
+
 // Count settled refresh outcomes, never queue submissions or re-observations of
 // in-flight work. This diagnostic evidence grants no merge/dispatch authority.
 async function observeClosureRefreshLoopWithinRepositoryState({ rootDir, repo, prNumber, shared, result,
-  now = Date.now(), env = process.env, observeWaitImpl = observeClosureWait }) {
+  now = Date.now(), env = process.env, observeWaitImpl = observeClosureWait,
+  rearmWaitImpl = rearmClosureWaitOnCloserRevision, closerRevision }) {
   if (!shared || !result || result.backgroundDispatch) return result;
   const { snapshot, decision } = shared;
   const headSha = decision.head;
@@ -80,6 +92,15 @@ async function observeClosureRefreshLoopWithinRepositoryState({ rootDir, repo, p
     }).immediate();
   } finally { db.close(); }
   if (cycles < CLOSURE_REFRESH_CYCLE_LIMIT) return result;
+  // CLOSERREARM-01: the wait was spent by other closer code, and without the
+  // stored decline this head is a clean, green, mergeable daemon candidate. Give
+  // the daemon path one fresh bounded attempt for this (head, revision).
+  if (snapshotRefreshDaemonDecision(shared)) {
+    const identity = { rootDir, repo, prNumber, headSha, closerRevision };
+    const rearm = await rearmWaitImpl({ ...identity, now, waitClass: 'snapshot-refresh' });
+    if (rearm?.granted || hasPendingSnapshotRefreshRearm(identity)) return { ...result, recoveryWait: true,
+      retryAfterMs: 30_000, snapshotRefreshRearm: { headSha, pending: true } };
+  }
   const closureBlocker = `snapshot-refresh-no-progress: daemon:${declineReason || 'unknown'} cycles=${cycles}`;
   const boundedWait = await observeWaitImpl({ rootDir, repo, prNumber, headSha, env, now,
     reason: closureBlocker, immediate: true, waitClass: 'snapshot-refresh' });

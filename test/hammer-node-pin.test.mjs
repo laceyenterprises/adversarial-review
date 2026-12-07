@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
@@ -11,6 +11,8 @@ import { runHammerController } from '../src/ama/hammer-controller.mjs';
 
 const root = join(import.meta.dirname, '..');
 const pinnedVersion = process.versions.node === '22.22.3' ? '22.22.4' : '22.22.3';
+const mirrorContract = readFileSync(new URL('./fixtures/ci-mirror-baseline.py', import.meta.url), 'utf8');
+const mirrorScript = body => `${mirrorContract}\n${body}`;
 
 function fixture(t) {
   const scratch = mkdtempSync(join(tmpdir(), 'ham-pin-'));
@@ -50,13 +52,14 @@ test('the canonical mirror uses the explicit runtime matching the exact manifest
   writeTarget('runtime/node/manifest.json', JSON.stringify({ version: pinnedVersion }));
   writeTarget('.nvmrc', '26\n');
   assert.deepEqual(resolveValidationNode(cwd, env, process.execPath), { node: pinnedNode, version: pinnedVersion });
-  writeTarget('scripts/ci-mirror/run-ci-mirror.py', `import os
+  writeTarget('scripts/ci-mirror/run-ci-mirror.py', mirrorScript(`import os
 import shutil
 import subprocess
 print(os.environ["HAM_NODE_BIN"], flush=True)
 print(shutil.which("node"), flush=True)
 subprocess.run(["node", "--version"], check=True)
-`);
+raise SystemExit(0)
+`));
   const validation = validate();
   assert.equal(validation.status, 0, validation.stderr);
   assert.ok(validation.stderr.includes(`target Node v${pinnedVersion}`));
@@ -70,7 +73,7 @@ test('the validation-only runtime takes precedence and a version mismatch falls 
   const { cwd, env, pinnedNode, workerNode, writeTarget } = fixture(t);
   writeTarget('package.json', '{"engines":{"node":">=22 <27"}}');
   env.HAM_VALIDATION_NODE_BIN = pinnedNode;
-  assert.deepEqual(resolveValidationNode(cwd, env, workerNode), { node: pinnedNode, version: pinnedVersion });
+  assert.deepEqual(resolveValidationNode(cwd, env, workerNode), { node: pinnedNode, version: pinnedVersion, rangePin: true });
 
   writeTarget('.nvmrc', '26.10.0\n');
   assert.deepEqual(resolveValidationNode(cwd, env, workerNode), { node: workerNode, version: '26.10.0' });
@@ -103,7 +106,7 @@ test('.nvmrc and engines match installed versions and keep either supported matr
   const { cwd, workerNode, pinnedNode, env, writeTarget } = fixture(t);
   writeTarget('package.json', '{"name":"adversarial-review","engines":{"node":">=22.10 <27"}}');
   for (const [node, version] of [[pinnedNode, pinnedVersion], [workerNode, '26.10.0']]) {
-    assert.deepEqual(resolveValidationNode(cwd, { ...env, HAM_NODE_BIN: node }), { node, version });
+    assert.deepEqual(resolveValidationNode(cwd, { ...env, HAM_NODE_BIN: node }), { node, version, rangePin: true });
   }
   writeTarget('.nvmrc', `v${pinnedVersion} # target version\n`);
   assert.deepEqual(resolveValidationNode(cwd, env, workerNode),
@@ -129,7 +132,7 @@ test('validation uses explicit runtimes and ignores PATH-only runtimes and resol
 test('the battery cannot return a reserved Node-pin stop status', t => {
   const { validate, receipt, writeTarget } = fixture(t);
   for (const status of [80, 81]) {
-    writeTarget('scripts/ci-mirror/run-ci-mirror.py', `raise SystemExit(${status})\n`);
+    writeTarget('scripts/ci-mirror/run-ci-mirror.py', mirrorScript(`raise SystemExit(${status})\n`));
     const result = validate();
     assert.equal(result.status, 1, result.stderr);
     const evidence = JSON.parse(readFileSync(receipt, 'utf8'));
@@ -147,8 +150,19 @@ test('unrelated repositories fall back without a usable pin and unsupported .nvm
   writeTarget('.nvmrc', 'lts/iron\n');
   assert.deepEqual(resolveValidationNode(cwd, env), {});
   writeTarget('package.json', '{"engines":{"node":"26.10.0"}}');
-  assert.deepEqual(resolveValidationNode(cwd, env), { node: workerNode, version: '26.10.0' });
+  assert.deepEqual(resolveValidationNode(cwd, env), { node: workerNode, version: '26.10.0', rangePin: true });
   assert.equal(resolveValidationNode(cwd, { ...env, HAM_REPO: 'fixture/agent-os' }).node, workerNode);
+});
+
+test('an expired candidate search ignores missing, malformed and rejected runtime paths', t => {
+  const { cwd, env, workerNode, writeTarget } = fixture(t);
+  writeTarget('package.json', '{"engines":{"node":"26.x"}}');
+  const result = resolveValidationNode(cwd, {
+    ...env, HAM_VALIDATION_NODE_BIN: undefined, HAM_NODE_BIN: 'relative/node', AGENT_OS_NODE_BIN: join(cwd, 'missing', 'node'),
+  }, workerNode, { rejected: new Set([workerNode]), deadline: 0 });
+  assert.equal(result.runtimeUnavailable, true);
+  assert.equal(result.reason, 'node-pin-unavailable');
+  assert.equal(result.budgetExpired, undefined);
 });
 
 test('malformed immutable declarations are counted', t => {
@@ -167,7 +181,7 @@ test('unrelated repositories retain the service runtime for malformed or unavail
     const result = resolveValidationNode(cwd, env);
     assert.equal(result.reason, undefined);
     assert.match(result.warning, /using the service runtime/);
-    writeTarget('scripts/ci-mirror/run-ci-mirror.py', 'print("python validated")\n');
+    writeTarget('scripts/ci-mirror/run-ci-mirror.py', mirrorScript('print("python validated")\nraise SystemExit(0)\n'));
     const validation = validate();
     assert.equal(validation.status, 0, validation.stderr);
     assert.match(validation.stdout, /python validated/);
@@ -232,7 +246,7 @@ test('non-exact manifest versions fall through to usable declarations or service
     }
   }
   writeTarget('package.json', '{"engines":{"node":"26.10.0"}}');
-  assert.deepEqual(resolveValidationNode(cwd, env), { node: workerNode, version: '26.10.0' });
+  assert.deepEqual(resolveValidationNode(cwd, env), { node: workerNode, version: '26.10.0', rangePin: true });
   writeTarget('.nvmrc', `${pinnedVersion}\n`);
   assert.deepEqual(resolveValidationNode(cwd, env), { node: pinnedNode, version: pinnedVersion });
 });
@@ -355,10 +369,103 @@ test('canonical tests use the npm hydration Node instead of the first in-range s
   assert.equal(readFileSync(fx.log, 'utf8'), `${npm}\ntest/run-tests.mjs\n`);
 });
 
+test('range validation skips an alias of a rejected Node before retrying a distinct binary', t => {
+  const fx = abiFixture(t);
+  fx.env.HAM_VALIDATION_NODE_BIN = fx.first;
+  fx.env.AGENT_OS_NODE_BIN = fx.second;
+  const aliasDir = join(fx.env.HAM_RUN_DIR, 'runtime-alias');
+  mkdirSync(aliasDir);
+  fx.env.HAM_NODE_BIN = join(aliasDir, 'node');
+  symlinkSync(fx.first, fx.env.HAM_NODE_BIN);
+  fx.env.AGENT_OS_NODE_BIN = fx.second;
+  const result = runSelected(fx, `import { test } from 'node:test';
+    test('required binding', () => { ${mismatch()} });`);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.doesNotMatch(result.stderr, /retrying selected Node tests with v20\.1\.0/);
+  assert.match(result.stderr, /retrying selected Node tests with v20\.2\.0/);
+  assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\ntest/run-tests.mjs\n');
+});
+
+test('range validation retries when a top-level native load fails before tests register', t => {
+  const fx = abiFixture(t);
+  fx.env.HAM_VALIDATION_NODE_BIN = fx.first;
+  fx.env.AGENT_OS_NODE_BIN = fx.second;
+  fx.writeTarget('binding.node', 'fixture handled by process.dlopen stub');
+  const result = runSelected(fx, `import { createRequire } from 'node:module';
+    import { test } from 'node:test';
+    // Keep the real .node extension loader and uncaught exception reporting.
+    const dlopen = process.dlopen;
+    process.dlopen = (_module, filename) => {
+      if (+process.env.FIXTURE_ABI === 147) return;
+      const message = "The module '" + filename + "'\\n"
+        + 'was compiled against a different Node.js version using\\n'
+        + 'NODE_MODULE_VERSION 147. This version of Node.js requires\\n'
+        + 'NODE_MODULE_VERSION ' + process.env.FIXTURE_ABI + '. Please try re-compiling or re-installing\\n'
+        + 'the module (for instance, using \`npm rebuild\` or \`npm install\`).';
+      throw Object.assign(new Error(message), { code: 'ERR_DLOPEN_FAILED' });
+    };
+    try {
+      createRequire(import.meta.url)('../binding.node');
+    } finally {
+      process.dlopen = dlopen;
+    }
+    test('binding loaded after retry', () => {});`);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /ERR_DLOPEN_FAILED/);
+  assert.match(result.stdout, /ok \d+ - binding loaded after retry/);
+  assert.match(result.stderr, /runtime ABI 127 cannot load native addon ABI 147/);
+  assert.match(result.stderr, /retrying selected Node tests with v20\.2\.0/);
+  assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\ntest/run-tests.mjs\n');
+});
+
+test('the controller confirms cleanup on both attempts and preserves the retry verdict', async t => {
+  const fx = abiFixture(t);
+  fx.env.HAM_VALIDATION_NODE_BIN = fx.first;
+  fx.env.AGENT_OS_NODE_BIN = fx.second;
+  installTargetedRunner(fx);
+  fx.writeTarget('test/bindings.test.mjs', `import { test } from 'node:test';
+    test('required binding', () => { ${mismatch()} throw new Error('retry exposed a regression'); });`);
+  const script = join(fx.env.HAM_RUN_DIR, 'close.sh');
+  const diagnostics = join(fx.env.HAM_RUN_DIR, 'validator.log');
+  writeFileSync(script, `cd "$FIXTURE_TARGET" || exit 1
+"$FIXTURE_NODE" "$FIXTURE_VALIDATOR" --canonical -- test/bindings.test.mjs > "$FIXTURE_LOG" 2>&1
+`);
+  const launchRequestId = 'lrq_node-pin-fixture';
+  const acknowledgments = [];
+  const status = await runHammerController(script, [], {
+    env: { ...fx.env, HAM_ROOT_DIR: root, HAM_HQ_ROOT: fx.env.HAM_RUN_DIR, HAM_PR_NUMBER: '42',
+      HQ_LAUNCH_REQUEST_ID: launchRequestId, HAM_CLOSE_VALIDATION_RECEIPT: fx.receipt,
+      FIXTURE_TARGET: fx.cwd, FIXTURE_NODE: process.execPath, FIXTURE_LOG: diagnostics,
+      FIXTURE_VALIDATOR: join(root, 'bin/hammer-validate.mjs') },
+    timeoutMs: 15_000, pollMs: 25,
+    readLaunchImpl: async () => ({ ok: true, row: { launch_request_id: launchRequestId, status: 'running' } }),
+    readDispatchFilesImpl: () => ({ ok: true, metadata: { launchRequestId, launchEnvironment: { dispatchReadsEnabled: false } } }),
+    spawnImpl: (...args) => {
+      const child = spawn(...args);
+      const control = child.stdio[4];
+      const write = control.write.bind(control);
+      control.write = (message, ...options) => {
+        if (message.startsWith('clear:')) acknowledgments.push(message);
+        return write(message, ...options);
+      };
+      return child;
+    },
+  });
+  const output = readFileSync(diagnostics, 'utf8');
+  assert.equal(status, 1, output);
+  assert.equal(new Set(acknowledgments).size, 2, output);
+  assert.equal(acknowledgments.length, 2, output);
+  assert.match(output, /retry exposed a regression/);
+  const evidence = JSON.parse(readFileSync(fx.receipt, 'utf8'));
+  assert.equal(evidence.status, 1);
+  assert.equal(evidence.checks[0].status, 'failed');
+  assert.equal(evidence.checks[0].exitStatus, 1);
+});
+
 test('Python-only mirror does not execute unused addons or walk its dependency inventory', t => {
   const fx = abiFixture(t);
   fx.writeTarget('node_modules/unused/build/Release/addon.node', 'fixture');
-  fx.writeTarget('scripts/ci-mirror/run-ci-mirror.py', 'print("python validated")\n');
+  fx.writeTarget('scripts/ci-mirror/run-ci-mirror.py', mirrorScript('print("python validated")\nraise SystemExit(0)\n'));
   fx.writeTarget('deny-addon-scan.mjs', `import fs from 'node:fs';
     import { syncBuiltinESMExports } from 'node:module';
     const read = fs.readdirSync;
@@ -498,6 +605,39 @@ for (const [kind, failure] of [
   assert.throws(() => readFileSync(deferral), { code: 'ENOENT' });
 });
 
+for (const strict of [true, false]) {
+  test(`an exhausted ${strict ? 'strict' : 'unrelated'} runtime search keeps its result at the deadline`, t => {
+    const fx = abiFixture(t);
+    if (!strict) fx.env.HAM_REPO = 'fixture/project';
+    fx.env.HAM_VALIDATION_NODE_BIN = fx.first;
+    delete fx.env.HAM_NODE_BIN;
+    installTargetedRunner(fx);
+    fx.writeTarget('test/bindings.test.mjs', `import { test } from 'node:test';
+      test('required binding', () => { ${mismatch()} });`);
+    // The service path is the same candidate. Advance wall time once the
+    // suite starts, leaving its monotonic child timer alone.
+    fx.writeTarget('validation-clock.mjs', `import { existsSync } from 'node:fs';
+      process.execPath = ${JSON.stringify(fx.first)};
+      const now = Date.now;
+      Date.now = () => now() + (existsSync(${JSON.stringify(fx.log)}) ? 3_600_000 : 0);`);
+    const deferral = commitCandidate(fx);
+    const result = fx.validate(['--import', join(fx.cwd, 'validation-clock.mjs')], ['test/bindings.test.mjs']);
+    assert.equal(result.status, strict ? 0 : 1, result.stderr + result.stdout);
+    assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\n');
+    const deferred = JSON.parse(readFileSync(deferral, 'utf8'));
+    const evidence = JSON.parse(readFileSync(fx.receipt, 'utf8'));
+    if (strict) {
+      assert.equal(deferred.reason, 'node-pin-unavailable');
+      assert.equal(deferred.localFailureObserved, false);
+      assert.equal(deferred.ciAuthoritative, true);
+    } else {
+      assert.equal(deferred.localFailureObserved, true);
+      assert.equal(evidence.status, 1);
+      assert.equal(evidence.checks[0].status, 'failed');
+    }
+  });
+}
+
 test('a cached ABI failure with unconfirmed cleanup waits for controller drain', t => {
   const fx = abiFixture(t);
   installTargetedRunner(fx);
@@ -544,12 +684,13 @@ for (const [kind, source, error] of [
   const result = fx.validate([], ['test/bindings.test.mjs']);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   const evidence = JSON.parse(readFileSync(deferral, 'utf8'));
-  assert.equal(evidence.reason, 'validation-environment-failed');
+  const exhaustedAbi = kind.endsWith('ABI');
+  assert.equal(evidence.reason, exhaustedAbi ? 'node-pin-unavailable' : 'validation-environment-failed');
   assert.equal(evidence.localFailureObserved, false);
   assert.equal(evidence.ciAuthoritative, true);
   assert.deepEqual(evidence.requiredContexts, ['offline-ci']);
   assert.match(result.stdout + result.stderr, error);
-  assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\n');
+  assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\n'.repeat(exhaustedAbi ? 2 : 1));
 });
 
 test('a missing dependency in the test coordinator defers before TAP starts', t => {
@@ -601,7 +742,7 @@ for (const genuineFailure of [false, true]) test(`the controller records cleanup
   assert.equal(status, genuineFailure ? 1 : 0, readFileSync(diagnostics, 'utf8'));
   const evidence = JSON.parse(readFileSync(deferral, 'utf8'));
   assert.equal(evidence.localFailureObserved, genuineFailure);
-  if (!genuineFailure) assert.equal(evidence.reason, 'validation-environment-failed');
+  if (!genuineFailure) assert.equal(evidence.reason, 'node-pin-unavailable');
   assert.equal(evidence.cleanup, 'finished');
   assert.match(evidence.controllerRecord, /^controller-[a-f0-9-]{36}\.json$/);
 });

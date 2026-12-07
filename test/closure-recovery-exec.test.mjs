@@ -783,6 +783,7 @@ test('posted review retries lane contention and pages once after the daemon dead
   const pages = [];
   const queue = createAmaHammerBackgroundQueue();
   const settled = [];
+  let ownershipProbes = 0;
   let now = DEADLINE_MS + 20 * MINUTE;
   const args = closerHeadArgs(t, {
     now: () => now,
@@ -795,7 +796,7 @@ test('posted review retries lane contention and pages once after the daemon dead
       return wake;
     },
     runDaemonCleanMergeAttemptImpl: async () => {
-      const result = settled.length < 3
+      const result = settled.length < 4
         ? { reason: 'owner-operation-in-flight', outcome: 'lane-busy' }
         : { disposition: 'merged', merged: true, remoteMergedConfirmed: true };
       settled.push(result);
@@ -832,23 +833,54 @@ test('posted review retries lane contention and pages once after the daemon dead
   const pass = () => resolveMergeAgentCoexistenceForWatcher({ ...args,
     maybeDispatchAmaClosureForImpl: input => maybeDispatchAmaClosureFor({ ...args, ...input }),
     orphanOptions: { now: new Date(now).toISOString(),
-      pageImpl: async (_message, event) => { pages.push(event); return { queued: true }; } },
+      hasOwnerImpl: () => { ownershipProbes++; return { owned: false }; },
+      pageImpl: async (message, event) => {
+        pages.push({ message, ...event });
+        return { queued: pages.length > 1 };
+      } },
   });
   now = Date.parse(wakes[0].nextAction.deadline.at);
-  for (const count of [2, 3, 4]) {
+  for (const count of [2, 3, 4, 5]) {
     const result = await pass();
     assert.equal(result.amaClosureResult?.backgroundMerge?.state, 'started');
     await queue.drain();
     assert.equal(settled.length, count);
-    assert.equal(pages.length, count === 2 ? 0 : 1, JSON.stringify({
+    assert.equal(ownershipProbes, Math.min(count - 2, 2));
+    assert.equal(pages.length, ownershipProbes, JSON.stringify({
       now: new Date(now).toISOString(), result: result.amaClosureResult,
     }));
     now += 60 * MINUTE;
   }
   assert.equal(pages[0].event, 'ama.orphan_recovery.missing-transition');
   assert.equal(pages[0].payload.headSha, HEAD);
+  assert.equal(pages[1].payload.missingTransition, 'finalization-lane-contended');
+  assert.match(pages[1].message, /missing transition finalization-lane-contended/);
   assert.equal(wakes.at(-1).outcome, 'duplicate');
   assert.equal((await maybeDispatchAmaClosureFor(args)).nextAction?.action, 'done');
+});
+
+test('overdue contended daemon lane pages when ownership proof is unavailable', async t => {
+  const { rootDir, candidate } = closerHeadArgs(t);
+  const pages = [];
+  const result = await recoverOrphan({
+    rootDir, ...IDENTITY, candidate, logger: quiet, env: {},
+    now: new Date(DEADLINE_MS + 60 * MINUTE).toISOString(),
+    result: {
+      amaEnabled: true,
+      daemonCleanMerge: { reason: 'owner-operation-in-flight' },
+      nextAction: { head: HEAD, action: 'daemon-merge', actor: 'daemon', reason: 'clean-exact-head',
+        row: 'R15-daemon', queue: { intent: 'daemon' },
+        deadline: { at: new Date(DEADLINE_MS).toISOString(), class: 'admission' } },
+    },
+    hasOwnerImpl: async () => { throw new Error('synthetic ownership read failure'); },
+    reconcileCloser: () => assert.fail('unavailable ownership proof prevents reconciliation'),
+    pageImpl: async (_message, event) => {
+      pages.push(event);
+      return { queued: true };
+    },
+  });
+  assert.equal(result.outcome, 'recovery-exhausted');
+  assert.deepEqual(pages.map(page => page.payload.missingTransition), ['ownership-proof-unavailable']);
 });
 
 test('discovery pages an overdue daemon decision with a non-posted review row', async t => {

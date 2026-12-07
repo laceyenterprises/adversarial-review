@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, symlinkSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, symlinkSync } from 'node:fs';
 import { basename, delimiter, isAbsolute, join } from 'node:path';
 import semver from 'semver';
 import { loadAwareTimeoutSeconds } from '../load-aware-timeout.mjs';
@@ -31,22 +31,26 @@ function declaredPin(root) {
   const manifest = readOptional(join(root, 'runtime/node/manifest.json'));
   if (manifest !== null) {
     const range = semver.valid(JSON.parse(manifest)?.version);
-    if (range) return range;
+    if (range) return { range, exact: true };
   }
   const nvmrc = readOptional(join(root, '.nvmrc'));
   if (nvmrc !== null) {
     const version = nvmrc.split('#', 1)[0].trim();
     const range = /^v?\d+(?:\.\d+){0,2}$/.test(version) && semver.validRange(version);
-    if (range) return range;
+    if (range) return { range, exact: semver.valid(version) !== null };
   }
   const pkg = readOptional(join(root, 'package.json'));
   if (pkg === null) return null;
   const range = semver.validRange(JSON.parse(pkg)?.engines?.node);
-  return range && range !== '*' ? range : null;
+  return range && range !== '*' ? { range, exact: false } : null;
+}
+
+function nodeIdentity(node) {
+  try { return realpathSync(node); }
+  catch { return node; }
 }
 
 function matchingNode(node, range, timeout) {
-  if (!node || !isAbsolute(node) || basename(node) !== 'node') return;
   try {
     const version = semver.valid(execFileSync(node, ['--version'], { env: {}, cwd: '/', encoding: 'utf8',
       timeout, killSignal: 'SIGKILL', maxBuffer: 1024, stdio: ['ignore', 'pipe', 'ignore'] }).trim());
@@ -54,39 +58,52 @@ function matchingNode(node, range, timeout) {
   } catch { /* A failed version read is not an installed match. */ }
 }
 
-export function resolveValidationNode(root, env = process.env, execPath = process.execPath) {
-  let range, strict;
+export function resolveValidationNode(root, env = process.env, execPath = process.execPath,
+  { rejected = new Set(), deadline = Infinity } = {}) {
+  let pin, range, strict;
   if (env.HAM_CONTROLLER_RECORD && !/^[\w.-]+\/[\w.-]+$/.test(env.HAM_REPO || '')) {
     return { reason: NODE_PIN_UNAVAILABLE, detail: 'controller validation requires HAM_REPO owner/name' };
   }
   try { strict = strictNodePinRepository(env); }
   catch { return { reason: NODE_PIN_UNAVAILABLE, detail: 'cannot read the strict repository configuration' }; }
-  const failure = (reason, detail) => strict ? { reason, detail }
+  const failure = (reason, detail) => strict || rejected.size > 0 ? { reason, detail }
     : { warning: `${reason}: ${detail}; using the service runtime for an unrelated repository` };
-  try { range = declaredPin(root); }
+  try { pin = declaredPin(root); range = pin?.range; }
   catch (error) { return failure(error instanceof SyntaxError ? NODE_PIN_UNDECLARED : NODE_PIN_UNAVAILABLE,
     'cannot read the target Node declaration'); }
   if (!range && !strict) return {};
   if (!range) return { reason: NODE_PIN_UNDECLARED, detail: 'the target has no supported Node declaration' };
-  // Worker npm hydration uses PATH. Use that same interpreter for this tree.
+  // Use the worker's installation runtime first for Adversarial Review.
   const hydrationRuntime = strict && /\/adversarial-review$/i.test(env.HAM_REPO.trim());
+  const initialHydration = hydrationRuntime && rejected.size === 0;
+  const explicit = env.HAM_VALIDATION_NODE_BIN;
+  const hydrationSource = explicit ? 'HAM_VALIDATION_NODE_BIN' : 'PATH';
+  const absolutePath = (env.PATH || '').split(delimiter).filter(isAbsolute).join(delimiter);
+  const installedNode = initialHydration
+    ? explicit || resolveExecutableOnPath('node', { env: { PATH: absolutePath } })
+    : null;
+  const candidates = initialHydration ? [installedNode]
+    : [explicit, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN];
+  const seen = new Set([...rejected].map(nodeIdentity));
   const timeout = loadAwareTimeoutSeconds(2) * 1000;
-  if (hydrationRuntime) {
-    const explicit = env.HAM_VALIDATION_NODE_BIN;
-    const source = explicit ? 'HAM_VALIDATION_NODE_BIN' : 'PATH';
-    const absolutePath = (env.PATH || '').split(delimiter).filter(isAbsolute).join(delimiter);
-    const node = explicit || resolveExecutableOnPath('node', { env: { PATH: absolutePath } });
-    const match = matchingNode(node, range, timeout);
-    if (match) return { ...match, source };
-    return { ...failure(NODE_PIN_UNAVAILABLE,
-      `adversarial-review-hydration-node-unavailable: no usable ${source} Node matches ${range}`),
-    runtimeUnavailable: true };
+  for (const node of candidates) {
+    if (typeof node !== 'string' || !isAbsolute(node) || basename(node) !== 'node') continue;
+    let identity;
+    try { identity = realpathSync(node); }
+    catch { continue; }
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return { budgetExpired: true };
+    const match = matchingNode(node, range, Math.min(timeout, remaining));
+    if (Date.now() >= deadline) return { budgetExpired: true };
+    if (match) return { ...match, ...(!pin.exact && { rangePin: true }),
+      ...(initialHydration && { source: hydrationSource }) };
   }
-  for (const node of new Set([env.HAM_VALIDATION_NODE_BIN, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN])) {
-    const match = matchingNode(node, range, timeout);
-    if (match) return match;
-  }
-  return { ...failure(NODE_PIN_UNAVAILABLE, `no installed Node matches ${range}`), runtimeUnavailable: true };
+  const detail = initialHydration
+    ? `adversarial-review-hydration-node-unavailable: no usable ${hydrationSource} Node matches ${range}`
+    : `no installed Node matches ${range}`;
+  return { ...failure(NODE_PIN_UNAVAILABLE, detail), runtimeUnavailable: true };
 }
 
 export function readNodeEnvironmentFailures(path) {

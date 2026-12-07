@@ -157,15 +157,14 @@ test('cold backfill CLI registers once before synchronous OS accounting; failed 
     return page([{run_id:selector.worker_run_id,launch_request_id:'launch',
       token_usage_input:12,token_usage_output:3,token_usage_source:'worker-run'}],{observation:'workers'});
   }}));
-  await prepareWorkerObservationSession({env:{}});
   let output = '', error = '';
-  const io = {env,stdout:{write:text => {output += text;}},stderr:{write:text => {error += text;}}};
+  const io = {env:{...env, APP_CONTRACT_HQ_ROOT:root},stdout:{write:text => {output += text;}},stderr:{write:text => {error += text;}}};
   assert.equal(await backfill(['--root-dir',root,'--dry-run','--json'],io),0,error);
   assert.equal(registers,1); assert.equal(reads,2);
   assert.equal(JSON.parse(output).tokenMatched,2);
-  await prepareWorkerObservationSession({env:{}});
   fail = true;
-  assert.equal(await backfill(['--root-dir',failedRoot,'--json'],io),2);
+  assert.equal(await backfill(['--root-dir',failedRoot,'--json'],
+    {...io, env:{...env, APP_CONTRACT_HQ_ROOT:failedRoot}}),2);
   assert.match(error,/registration unavailable/);
   assert.equal(existsSync(join(failedRoot,'data')),false);
 });

@@ -94,6 +94,30 @@ test('a different review of the same head, or an unkeyed review, still gets its 
   assert.ok(unkeyedA.jobPath && unkeyedB.jobPath);
 });
 
+test('distinct same-timestamp reviews reserve different ids across terminal and archived jobs', t => {
+  const rootDir = tempRoot(t);
+  const queue = options => createFollowUpJob({ branch: 'fixture/remediation', rootDir, ...input(options) });
+  const stop = job => {
+    const dir = getFollowUpJobDir(rootDir, 'stopped');
+    mkdirSync(dir, { recursive: true });
+    const stopPath = join(dir, `${job.job.jobId}.json`);
+    writeFileSync(stopPath, JSON.stringify({ ...job.job, status: 'stopped',
+      stoppedAt: '2026-09-28T21:35:00.000Z' }));
+    rmSync(job.jobPath);
+  };
+  const first = queue();
+  stop(first);
+  const second = queue({ reviewBody: BODY.replace('Retry the RTK download.', 'Retry the formatter.') });
+  assert.notEqual(first.job.jobId, second.job.jobId);
+  assert.notEqual(first.job.generationId, second.job.generationId);
+  stop(second);
+  const sweeper = archiveStoppedFollowUpJobs({ rootDir, nowMs: Date.parse('2026-09-30T00:00:00Z') });
+  assert.equal(sweeper.archived, 2);
+  const third = queue({ reviewBody: BODY.replace('Retry the RTK download.', 'Retry the dependency install.') });
+  assert.ok(third.jobPath);
+  assert.equal(new Set([first.job.jobId, second.job.jobId, third.job.jobId]).size, 3);
+});
+
 test('a fresh claim held by a live creator is waited on, not reported as a duplicate', (t) => {
   const rootDir = tempRoot(t);
   const job = { repo: REPO, prNumber: 7311, revisionRef: HEAD, reviewBody: BODY };

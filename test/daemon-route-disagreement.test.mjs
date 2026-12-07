@@ -157,7 +157,7 @@ test('ledger counts per head, resets on a new head, and escalates only past the 
 });
 
 
-test('DIRTYOWN-01 / NXA-05: UNKNOWN+CLEAN selects the CI observer without invoking the closer', async () => {
+test('DIRTYOWN-01 / NXA-05: UNKNOWN+CLEAN retains the daemon without invoking the closer', async () => {
   const rootDir = tempRoot();
   try {
     const closerCalls = [];
@@ -175,10 +175,13 @@ test('DIRTYOWN-01 / NXA-05: UNKNOWN+CLEAN selects the CI observer without invoki
       },
     });
     args.candidate = { ...args.candidate, mergeable: 'UNKNOWN', mergeStateStatus: 'CLEAN' };
+    args.fetchPullRequestMergeabilityImpl = async () => args.candidate;
+    args.mergeabilitySampleDelayMs = 0;
 
     const result = await maybeDispatchAmaClosureFor(args);
-    assert.equal(closerMergeableState, null, 'the selected observer does not launch a closer');
-    assert.equal(result.nextAction.action, 'wait-for-CI');
+    assert.equal(closerMergeableState, null);
+    assert.equal(result.nextAction.row, 'R15-daemon');
+    assert.equal(result.nextAction.deadline, null);
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
   }
@@ -207,7 +210,8 @@ test('REVIEWNOTICE-01: closer final operator outcome is available to the next no
 // NXA-06: runtime ownership uses the shared generation. The legacy counter
 // helpers above remain covered for a caller-local source rollback.
 for (const [name, liveGate, action, actor] of [
-  ['UNKNOWN', { mergeable: 'UNKNOWN' }, 'wait-for-CI', 'ci'],
+  ['UNKNOWN with pending CI', { mergeable: 'UNKNOWN',
+    requiredChecks: [{ name: 'unit', status: 'IN_PROGRESS' }] }, 'wait-for-CI', 'ci'],
   ['red CI', { requiredChecks: [{ name: 'unit', status: 'COMPLETED', conclusion: 'FAILURE' }] }, 'hammer', 'hammer'],
   ['conflict', { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }, 'hammer', 'hammer'],
   ['stale head', { candidateHead: 'c'.repeat(40) }, 'review', 'reviewer'],
@@ -236,15 +240,15 @@ for (const [name, liveGate, action, actor] of [
   } finally { rmSync(rootDir, { recursive: true, force: true }); }
 });
 
-test('unreadable decline details retain a snapshot refresh owner without speculative hammer admission', async () => {
+test('unreadable labels retain the daemon without snapshot refresh or hammer admission', async () => {
   const rootDir = tempRoot();
   try {
     const closerCalls = [], logs = [], warns = [];
     const args = closureArgs(rootDir, { closerCalls, logs, warns, daemonResult: { ...CI_NOT_GREEN, reasons: ['labels-unavailable'] } });
     for (let i = 0; i < 5; i++) {
       const result = await maybeDispatchAmaClosureFor(args);
-      assert.equal(result.nextAction.actor, 'watcher');
-      assert.equal(result.nextAction.reason, 'snapshot-refresh');
+      assert.equal(result.nextAction.row, 'R15-daemon');
+      assert.equal(result.nextAction.deadline, null);
       assert.equal(result.dispatched, false);
     }
     assert.equal(closerCalls.length, 0);

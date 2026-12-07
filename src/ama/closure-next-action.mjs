@@ -5,7 +5,7 @@ import { closureOwnerShadowEvidence } from '../pr-next-action-consumer.mjs';
 import { registerSharedNextAction, resolveSharedNextAction } from '../pr-next-action-shadow.mjs';
 import { observeClosureWait } from './closure-wait.mjs';
 import { classifyCheckRollup } from '../checks-summary.mjs';
-import { isTransientDaemonDecline } from './daemon-decline.mjs';
+import { classifyDaemonDecline } from './daemon-decline.mjs';
 import { closureGateFactsKey } from './closure-gate-facts.mjs';
 
 const decisionsByResult = new WeakMap();
@@ -141,7 +141,7 @@ export function reviseClosureNextAction(shared, observations, passSnapshot = nul
   const progressWrapped = observations.progress && Object.hasOwn(observations.progress, 'state')
     && Object.hasOwn(observations.progress, 'value');
   const progress = progressWrapped ? observations.progress.value : observations.progress;
-  if (isTransientDaemonDecline(execution)
+  if (['retry', 'transient', 'gate-read'].includes(classifyDaemonDecline(execution))
     && changedFields.some(name => ['pr', 'checks', 'reviews'].includes(name))
     && (!progressWrapped || observations.progress.state === 'complete')
     && (!Object.hasOwn(progress || {}, 'daemonExecution') || progress.daemonExecution === execution)) {

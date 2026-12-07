@@ -32,7 +32,7 @@ import {
   resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
-import { isDurableIdentityAbsence, isNonGateDecline, isPreMergeBaseDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
+import { classifyDaemonDecline, isDurableIdentityAbsence, isPreMergeBaseDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
 import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
 import { hasPendingSnapshotRefreshRearm, observeClosureWait, settleSnapshotRefreshRearm } from './ama/closure-wait.mjs';
@@ -933,6 +933,7 @@ async function maybeDispatchAmaClosureForInner({
       observeWaitImpl: options.observeClosureWaitImpl || observeClosureWait }));
   } catch (error) { options.logger?.warn?.(`[watcher] snapshot-refresh loop observation failed: ${error.message}`); }
   const finalRoundObservable = finalRoundSink.value
+    && !(result?.nextAction?.row === 'R15-daemon' && !result.nextAction.deadline)
     && !['hammer-stop-awaiting-companion', WAITING_ON_COMPANION].includes(result?.reason)
     && !(result?.boundedWait && ['review', 'remediate', 'wait-for-CI'].includes(result.nextAction?.action))
     && !result?.daemonCleanMerge?.reason?.startsWith('fleet-stop-')
@@ -2796,7 +2797,9 @@ async function dispatchAmaClosureFor({
     if (settledDaemon && !settledDaemon.ok) throw settledDaemon.error;
     const previousResult = settledDaemon?.result;
     // Finalization lane contention spends no retry credit.
-    const nonGateRetry = isNonGateDecline(previousResult);
+    const decline = classifyDaemonDecline(previousResult);
+    const nonGateRetry = ['retry', 'non-gate'].includes(decline)
+      || (decline === 'gate-read' && (previousResult.nonGateRetries || 0) < NON_GATE_RETRY_LIMIT);
     const retryingLane = previousResult?.reason === 'owner-operation-in-flight';
     const nonGateRetries = nonGateRetry ? (Number(previousResult.nonGateRetries) || 0)
       + Number(!retryingLane) : 0;
@@ -2844,7 +2847,7 @@ async function dispatchAmaClosureFor({
       { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
     // The inline path keeps no retry count for identity and base deferrals.
     if ((daemonCleanMerge?.reason === 'worker-identity-unresolved' || isPreMergeBaseDecline(daemonCleanMerge))
-      && isNonGateDecline(daemonCleanMerge)) {
+      && ['retry', 'non-gate'].includes(classifyDaemonDecline(daemonCleanMerge))) {
       daemonCleanMerge = { ...daemonCleanMerge, nonGateRetries: NON_GATE_RETRY_LIMIT };
     }
   }
@@ -2861,7 +2864,7 @@ async function dispatchAmaClosureFor({
   if (closureOwnerSink) closureOwnerSink.shared = shared;
   // Only lane contention is held here: the inline path keeps no retry count, so
   // an identity decline there takes the ordinary handoff, park and escalation.
-  if (daemonSelected && !hammerOnlyRecovery && isNonGateDecline(daemonCleanMerge)
+  if (daemonSelected && !hammerOnlyRecovery && classifyDaemonDecline(daemonCleanMerge) === 'non-gate'
     && daemonCleanMerge.reason === 'owner-operation-in-flight') {
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
       reason: 'daemon-lane-busy', daemonCleanMerge, retryAfterMs: 30_000 }, { amaEnabled: true });
@@ -2876,7 +2879,9 @@ async function dispatchAmaClosureFor({
     catch (error) { logger?.warn?.(`AMA closure-lag observation failed: ${error.message}`); }
   }
   let daemonFailedClosedHandoff = false;
-  if (!hammerOnlyRecovery && daemonCleanMerge?.disposition && daemonCleanMerge.disposition !== DAEMON_MERGE_DISPOSITION.NOT_TAKEN) {
+  const retryGateRead = shared.decision.row === 'R15-daemon' && classifyDaemonDecline(daemonCleanMerge) === 'gate-read';
+  if (!hammerOnlyRecovery && daemonCleanMerge?.disposition
+    && (retryGateRead || daemonCleanMerge.disposition !== DAEMON_MERGE_DISPOSITION.NOT_TAKEN)) {
     const daemonHeadShort = String(gateSnapshot?.reviewedHeadSha || '').slice(0, 12);
     logger?.log?.(
       `[watcher] AMA daemon clean-merge ${daemonCleanMerge.disposition} for ${repoPath}#${prNumber}` +
@@ -2908,6 +2913,8 @@ async function dispatchAmaClosureFor({
         reason: daemonCleanMerge.reason || 'failed-closed',
       });
     }
+    if (retryGateRead) return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+      recoveryWait: true, reason: `daemon-${daemonCleanMerge.disposition}`, daemonCleanMerge }, { amaEnabled: true });
     if (identityAbsentPark) {
       // The park re-evaluates every pass: the daemon runs again, so a new
       // attestation merges and a new head is new work. No closer is dispatched.
@@ -3594,6 +3601,9 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
       : { outcome: 'ama-pending', amaClosureResult };
   }
   if (amaClosureResult?.capRehead?.dispatched || amaClosureResult?.capRehead?.custody === true) return { outcome: 'ama-pending', amaClosureResult };
+  if (amaClosureResult?.nextAction?.row === 'R15-daemon' && !amaClosureResult.nextAction.deadline) {
+    return { outcome: 'ama-pending', amaClosureResult };
+  }
   // Live-owner recovery returns early by design. Enforce its independent
   // operator handoff first, including when a heartbeat renews the final-round wait.
   if (!isSafetyRecoveryHold(amaClosureResult) && !labelNames?.some(label =>

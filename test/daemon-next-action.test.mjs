@@ -9,7 +9,7 @@ import { observeDaemonGate, observeDaemonResult, reviseClosureNextAction } from 
 import { attemptDaemonCleanMerge } from '../src/ama/daemon-merge.mjs';
 import { resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
-import { isTransientDaemonDecline } from '../src/ama/daemon-decline.mjs';
+import { classifyDaemonDecline } from '../src/ama/daemon-decline.mjs';
 import { readDaemonBuildIdentity } from '../src/daemon-worker-identity.mjs';
 
 const HEAD = 'a'.repeat(40), OLD = 'b'.repeat(40), OTHER = 'c'.repeat(40);
@@ -42,7 +42,7 @@ for (const [name, live, action, actor] of [
   ['pending', gate({ requiredChecks: [{ name: 'unit', status: 'IN_PROGRESS' }] }), 'wait-for-CI', 'ci'],
   ['missing checks', gate({ requiredChecks: [] }), 'wait-for-CI', 'ci'],
   ['missing required context', gate({ requiredCheckContexts: ['other'] }), 'wait-for-CI', 'ci'],
-  ['UNKNOWN', gate({ mergeable: 'UNKNOWN' }), 'wait-for-CI', 'ci'],
+  ['UNKNOWN', gate({ mergeable: 'UNKNOWN' }), 'daemon-merge', 'daemon'],
   ['conflict', gate({ mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }), 'hammer', 'hammer'],
   ['moved head', gate({ candidateHead: OTHER }), 'review', 'reviewer'],
   ['missing head', gate({ candidateHead: '' }), 'wait-for-CI', 'watcher'],
@@ -57,7 +57,8 @@ for (const [name, live, action, actor] of [
   assert.equal(first.decision.action, 'daemon-merge');
   if (name === 'read error') assert.equal(observed.snapshot.observations.pr.state, 'error');
   if (name === 'missing head') assert.equal(observed.snapshot.observations.pr.state, 'unknown');
-  owned(observed);
+  if (name === 'UNKNOWN') assert.equal(observed.decision.deadline, null);
+  else owned(observed);
 });
 
 for (const strictMode of [true, false]) {
@@ -139,7 +140,7 @@ test('identity recovery requires explicit read failures and never clears missing
     ['head-attestation-chain-read-failed', 'worker-identity-unresolved'],
     ['identity-read-transient', 'unconfirmed-pr-opener-provenance']]) {
     const execution = { headSha: HEAD, reason: 'worker-identity-unresolved', reasons };
-    assert.equal(isTransientDaemonDecline(execution), false);
+    assert.equal(classifyDaemonDecline(execution), null);
     // Missing provenance never becomes a daemon retry. On this clean green exact
     // head the hammer closes it (FAILCLOSEDHAMMER-01); a red gate stays refused.
     const refused = pair({ progress: { daemonExecution: execution } });
@@ -147,17 +148,17 @@ test('identity recovery requires explicit read failures and never clears missing
     assert.equal(observeDaemonGate(refused, gate()).decision.reason, 'daemon-failed-closed');
     assert.equal(observeDaemonGate(refused, gate({ requiredChecks: [{ name: 'unit', status: 'COMPLETED',
       conclusion: 'FAILURE' }] })).decision.reason, 'safety-refusal');
-    assert.equal(isTransientDaemonDecline({ reason: 'gate-not-eligible', reasons }), false);
+    assert.equal(classifyDaemonDecline({ reason: 'gate-not-eligible', reasons }), null);
   }
   for (const reasons of [['head-attestation-chain-read-failed'], ['build-completion-read-failed'],
     ['head-attestation-chain-read-failed', 'build-completion-read-failed'], ['identity-read-transient']]) {
     const execution = { headSha: HEAD, reason: 'worker-identity-unresolved', reasons };
-    assert.equal(isTransientDaemonDecline(execution), true);
+    assert.equal(classifyDaemonDecline(execution), reasons.includes('identity-read-transient') ? 'retry' : 'transient');
     const held = pair({ progress: { daemonExecution: execution } });
     // DAEMONLANEBUSY-01: a bare identity-read failure is retried, not held.
     assert.equal(held.decision.reason, reasons.includes('identity-read-transient') ? 'clean-exact-head' : 'snapshot-refresh');
     assert.equal(observeDaemonGate(held, gate()).decision.action, 'daemon-merge');
-    assert.equal(isTransientDaemonDecline({ ...execution, permanent: true }), false);
+    assert.equal(classifyDaemonDecline({ ...execution, permanent: true }), null);
   }
 });
 
@@ -184,7 +185,7 @@ test('IDENTITYREAD503-01: exhausted opener read reaches the real decline and sam
   assert.equal(result.reason, 'worker-identity-unresolved');
   assert.deepEqual(result.reasons, ['identity-read-transient']);
   assert.equal(result.leaseAcquired, false);
-  assert.equal(isTransientDaemonDecline(result), true);
+  assert.equal(classifyDaemonDecline(result), 'retry');
   const held = observeDaemonResult(first, result);
   assert.equal(held.decision.reason, 'clean-exact-head', 'a non-gate identity read is retried, not held');
   const refreshed = observeDaemonGate(held, gate());

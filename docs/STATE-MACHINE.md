@@ -3013,7 +3013,7 @@ contention, background dispatch, grace and proven final-round CI waits do not
 spend recovery attempts. A per-head durable recovery budget exhausts into a
 structured SEV1 event and one deduplicated page per exhaustion reason, never a
 silent operator wait.
-Background mergeability UNKNOWN is sampled in the same queue slot (three probes,
+Background hammer mergeability UNKNOWN is sampled in the same queue slot (three probes,
 2.5 seconds apart by default). Settled UNKNOWN cycles retain a separate per-head
 count and first-observation timestamp across queue/in-progress ticks and
 transient probe failures. Gate-level `closer-head-mergeability-unknown` and

@@ -1,52 +1,45 @@
-// Scheduling classification only. Every new attempt still proves the live
-// exact-head merge contract and acquires its lease. Unknown reasons fail closed.
+// Scheduling only. Retry and transient declines clear on changed gate evidence.
+// A gate-read decline retains the daemon across bounded batches of retries.
+export const TRANSIENT_GATE_READ_REASONS = new Set([
+  'labels-unavailable', 'history-read-failed', 'ci-cost-read-failed',
+  'ci-cost-check-failed', 'ci-cost-unauthorized', 'pr-mergeability-unknown',
+]);
 const TRANSIENT_REASONS = new Set([
   'lease-contended', 'lease-acquire-error', 'audit-init-failed', 'findings-capture-pending',
   'pending-required-checks', 'pending-mergeability', 'gate-read-failed',
   'live-head-refresh-failed', 'live-head-unresolved',
 ]);
-const TRANSIENT_DETAILS = new Set([
-  'ci-not-green', 'pr-mergeability-unknown', 'labels-unavailable',
-  'history-read-failed', 'ci-cost-read-failed',
-  'ci-cost-check-failed', 'ci-cost-unauthorized',
-  'head-attestation-chain-read-failed', 'build-completion-read-failed',
-  'identity-read-transient',
+const IDENTITY_READ_FAILURES = new Set([
+  'head-attestation-chain-read-failed', 'build-completion-read-failed', 'identity-read-transient',
 ]);
-
-export function isTransientDaemonDecline(execution) {
-  if (!execution || execution.permanent === true) return false;
-  const details = execution.reasons || [];
-  if (!Array.isArray(details)) return false;
-  if (TRANSIENT_REASONS.has(execution.reason)) {
-    return details.every(reason => TRANSIENT_REASONS.has(reason) || TRANSIENT_DETAILS.has(reason));
-  }
-  if (execution.reason === 'worker-identity-unresolved') {
-    return details.length > 0 && details.every(reason => ['head-attestation-chain-read-failed',
-      'build-completion-read-failed', 'identity-read-transient'].includes(reason));
-  }
-  return ['not-eligible', 'gate-not-eligible'].includes(execution.reason)
-    && details.length > 0 && details.every(reason => TRANSIENT_DETAILS.has(reason));
-}
+export const NON_GATE_RETRY_LIMIT = 3;
 
 export function isPreMergeBaseDecline(execution) {
   return execution?.mergeNotInvoked === true
     && ['pr-base-moved', 'live-base-unresolved'].includes(execution.reason);
 }
 
-// Finalization lane contention never evaluates a gate or spends retry credit.
-// Other non-gate deferrals retry until the existing same-head limit.
-export const NON_GATE_RETRY_LIMIT = 3;
-const NON_GATE_IDENTITY_DETAILS = new Set(['worker-observation-inconclusive', 'identity-read-transient']);
-
-export function isNonGateDecline(execution) {
-  if (!execution || execution.permanent === true) return false;
-  if (execution.reason === 'owner-operation-in-flight') return true;
-  if ((Number(execution.nonGateRetries) || 0) >= NON_GATE_RETRY_LIMIT) return false;
-  if (execution.reason === 'lease-contended') return true;
-  if (isPreMergeBaseDecline(execution)) return true;
-  const details = execution.reasons;
-  return execution.reason === 'worker-identity-unresolved' && Array.isArray(details)
-    && details.length > 0 && details.every(reason => NON_GATE_IDENTITY_DETAILS.has(reason));
+export function classifyDaemonDecline(execution) {
+  if (!execution || execution.permanent === true) return null;
+  const { reason, reasons = [] } = execution;
+  const withinLimit = (Number(execution.nonGateRetries) || 0) < NON_GATE_RETRY_LIMIT;
+  if (reason === 'owner-operation-in-flight' || (withinLimit && isPreMergeBaseDecline(execution))) return 'non-gate';
+  if (!Array.isArray(reasons)) return null;
+  if (reason === 'worker-identity-unresolved') {
+    if (!reasons.length) return null;
+    if (reasons.every(detail => detail === 'identity-read-transient') && withinLimit) return 'retry';
+    if (reasons.every(detail => IDENTITY_READ_FAILURES.has(detail))) return 'transient';
+    return withinLimit && reasons.every(detail => ['worker-observation-inconclusive', 'identity-read-transient'].includes(detail))
+      ? 'non-gate' : null;
+  }
+  const gate = ['not-eligible', 'gate-not-eligible', 'gate-read-failed'].includes(reason);
+  if (gate && reasons.length && reasons.every(detail => TRANSIENT_GATE_READ_REASONS.has(detail))) return 'gate-read';
+  if ((TRANSIENT_REASONS.has(reason) || (gate && reasons.length)) && reasons.every(detail =>
+    TRANSIENT_GATE_READ_REASONS.has(detail) || IDENTITY_READ_FAILURES.has(detail) || detail === 'ci-not-green'
+    || (TRANSIENT_REASONS.has(reason) && TRANSIENT_REASONS.has(detail)))) {
+    return reason === 'lease-contended' && withinLimit ? 'retry' : 'transient';
+  }
+  return null;
 }
 
 // INTERACTIVEPRIDENTITY-02: the identity read succeeded and found NO build
@@ -64,7 +57,7 @@ const DURABLE_IDENTITY_ABSENCE_REASONS = new Set([
 export function isDurableIdentityAbsence(execution) {
   if (!execution || execution.reason !== 'worker-identity-unresolved') return false;
   const details = execution.reasons;
-  if (!Array.isArray(details) || !details.length || isTransientDaemonDecline(execution)) return false;
+  if (!Array.isArray(details) || !details.length) return false;
   return details.every(reason => DURABLE_IDENTITY_ABSENCE_REASONS.has(reason))
     && execution.workerIdentity?.launchProvenanceReason !== 'branch-provenance-does-not-prove-pr-opener';
 }

@@ -21,6 +21,8 @@ import {
   DAEMON_MERGE_SUBPROCESS_TIMEOUT_MS,
 } from '../src/ama/daemon-merge.mjs';
 import { resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
+import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
+import { NON_GATE_RETRY_LIMIT } from '../src/ama/daemon-decline.mjs';
 import { readDaemonMergeParks } from '../src/daemon-merge-park-log.mjs';
 import { appendAmaAuditAttempt } from '../src/ama/audit.mjs';
 import { __testables__ as daemonCleanMergeTestables } from '../src/daemon-clean-merge.mjs';
@@ -736,42 +738,43 @@ test('transient daemon gate-read failure without manual-close requirement does n
   }
 });
 
-test('an UNKNOWN-mergeability daemon miss never pages for a manual close (DIRTYOWN-01)', async () => {
-  for (const daemonResult of [
-    { reason: 'gate-read-failed', permanent: false, manualCloseRequired: false },
-    // Defensive: even a gate-not-eligible carrying only transient read gates holds quietly.
-    { reason: 'gate-not-eligible', permanent: false, manualCloseRequired: false },
-  ]) {
-    const rootDir = tempRoot();
-    try {
-      const logs = [];
-      let closerCalls = 0;
-      const result = await maybeDispatchAmaClosureFor({
-        ...baseArgs(rootDir),
-        logger: { log: (m) => logs.push(String(m)), warn() {} },
-        runDaemonCleanMergeAttemptImpl: async () => ({
-          disposition: DAEMON_MERGE_DISPOSITION.FAILED_CLOSED,
-          merged: false,
-          attempts: 2,
-          reasons: ['pr-mergeability-unknown'],
-          ...daemonResult,
-        }),
-        maybeDispatchAmaCloserImpl: async () => {
-          closerCalls += 1;
-          return { dispatched: true };
-        },
-      });
-
-      assert.equal(result.skipMergeAgent, true);
-      assert.equal(closerCalls, 0, 'a transient UNKNOWN read is not handed to the hammer');
-      const parkEvent = logs
-        .map((line) => { try { return JSON.parse(line); } catch { return null; } })
-        .find((doc) => doc?.event === 'ama.daemon_clean_park.manual_close_required');
-      assert.equal(parkEvent, undefined, `${daemonResult.reason}: no manual-close page`);
-    } finally {
-      rmSync(rootDir, { recursive: true, force: true });
-    }
+test('persistent daemon UNKNOWN retains R15 after the background retry limit and past the observer deadline', async t => {
+  const rootDir = tempRoot();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const args = baseArgs(rootDir);
+  const queue = createAmaHammerBackgroundQueue();
+  t.after(() => queue.shutdown());
+  args.reviewStateRow.posted_at = '2026-01-01T00:00:00.000Z';
+  let attempts = 0;
+  const refuse = () => assert.fail('the daemon read owns this pass');
+  const pass = () => resolveMergeAgentCoexistenceForWatcher({ ...args,
+    backgroundDaemonMerge: true, amaHammerBackgroundQueueImpl: () => queue,
+    recoverAmaAutomationImpl: refuse, recoverOrphanImpl: refuse,
+    maybeDispatchAmaClosureForImpl: options => maybeDispatchAmaClosureFor({ ...args, ...options,
+      now: () => Date.parse('2026-01-02T00:00:00.000Z'), observeClosureWaitImpl: refuse,
+      runDaemonCleanMergeAttemptImpl: async () => {
+        const first = ++attempts === 1;
+        return { disposition: first ? 'not-taken' : 'failed-closed', reason: first ? 'not-eligible' : 'gate-read-failed',
+          permanent: false, reasons: ['pr-mergeability-unknown'],
+          liveGate: { candidateHead: args.currentRevisionRef, prState: 'OPEN', labels: [],
+            mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN', requiredChecks: args.candidate.statusCheckRollup } };
+      },
+      maybeDispatchAmaCloserImpl: refuse,
+    }),
+  });
+  for (let attempt = 0; attempt <= NON_GATE_RETRY_LIMIT; attempt++) {
+    assert.equal((await pass()).amaClosureResult.backgroundMerge.state, 'started');
+    await queue.drain();
   }
+  const result = await pass();
+  assert.equal(attempts, NON_GATE_RETRY_LIMIT + 1);
+  assert.equal(result.outcome, 'ama-pending');
+  assert.equal(result.amaClosureResult.daemonCleanMerge.nonGateRetries, NON_GATE_RETRY_LIMIT);
+  assert.equal(result.amaClosureResult.nextAction.row, 'R15-daemon');
+  assert.equal(result.amaClosureResult.nextAction.deadline, null);
+  assert.equal(result.amaClosureResult.boundedWait, undefined);
+  assert.equal((await pass()).amaClosureResult.backgroundMerge.state, 'started');
+  await queue.drain();
 });
 
 test('permanent daemon failure reaches shared recovery without a manual-close page', async () => {
@@ -2686,7 +2689,7 @@ test('DAEMONCICOST-01: any non-blocking mode value is advisory and skips the rea
 test('supplied blocking CI-cost mode is enforced before and under the daemon lease', async () => {
   const authorized = { ok: true, flagged: true, authorized: true };
   const unauthorized = { ok: false, flagged: true };
-  for (const evidence of [[unauthorized], [authorized, unauthorized]]) {
+  for (const evidence of [[unauthorized, unauthorized], [authorized, unauthorized]]) {
     const { result, reads, merges } = await costModeAttempt({ mode: 'advisory',
       envOverlay: { AMA_CI_COST_MODE: 'blocking' }, evidence });
     assert.match(JSON.stringify(result), /ci-cost-unauthorized/);
@@ -4450,7 +4453,7 @@ for (const strictNonBlockingRemediation of [true, false]) {
   });
 }
 
-test('code-pr merges an advisory-only Comment-only review with the backlog queued under the real daemon executor', async t => {
+test('code-pr merges an advisory-only Comment-only review after the daemon re-samples UNKNOWN with the backlog queued', async t => {
   const { createHash } = await import('node:crypto');
   const { openReviewStateDb, ensureReviewStateSchema } = await import('../src/review-state.mjs');
   const { beginReviewerPass } = await import('../src/reviewer-pass-tokens.mjs');
@@ -4491,7 +4494,7 @@ test('code-pr merges an advisory-only Comment-only review with the backlog queue
         await delay(12);
         return { state: merges ? 'MERGED' : 'OPEN', headRefOid: headSha, headRefName: 'codex/fixture',
           checks: args.candidate.statusCheckRollup,
-          mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', labels: [] };
+          mergeable: gateReads <= 2 ? 'UNKNOWN' : 'MERGEABLE', mergeStateStatus: 'CLEAN', labels: [] };
       },
       readBuildCompletionSignalForPrImpl: () => ({ ok: true, row: {
         launch_request_id: 'lrq_fixture', worker_class: 'codex', head_sha: headSha } }),
@@ -4523,7 +4526,7 @@ test('code-pr merges an advisory-only Comment-only review with the backlog queue
   assert.equal(merges, 1);
   assert.equal(bootstrapReads, 0, 'advisories still require real CI');
   assert.equal(result.daemonCleanMerge.remoteMergedConfirmed, true);
-  assert.equal(gateReads, 3, 'pre-lease, in-lease and receipt each read live state');
+  assert.equal(gateReads, 4, 'pre-lease, two in-lease reads and merge receipt');
   assert.equal(costReads, 0, 'advisory CI cost is never read on the merge path');
 });
 

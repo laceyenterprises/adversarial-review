@@ -460,6 +460,23 @@ function closureFixture(t, overrides = {}) {
   return { args, effects, waits };
 }
 
+test('closure reports a decision-held reservation without counting an exited worker', async t => {
+  const f = closureFixture(t);
+  const epoch = { id: 'repair-fixture', ownerKey: 'repair-fixture-key', baseHead: HEAD,
+    ownerState: 'decision-held', ownerLive: false, ownerLaunch: 'lrq_fixture', reservedAt: AT };
+  mutateRepairEpochs(f.args.rootDir, identity, ledger => { ledger.repairEpochs = [epoch]; });
+
+  const result = await maybeDispatchAmaClosureFor(f.args);
+  assert.equal(result.reason, 'repair-decision-held');
+  assert.equal(result.inFlight, false);
+  assert.equal(result.ownerLive, false);
+  assert.equal(result.skipMergeAgent, true);
+  assert.equal(result.repairEpoch, epoch.id);
+  assert.equal(result.closureOwner.owner, 'operator-hold');
+  assert.deepEqual(f.effects, []);
+  assert.deepEqual(readHammerRetryCapLedger(f.args.rootDir, identity).repairEpochs, [epoch]);
+});
+
 for (const status of ['stopped', 'failed'])
 test(`REMEDIATEEXEC-01: ${status} budget from an older head cannot exhaust the current head`, async t => {
   const f = closureFixture(t);

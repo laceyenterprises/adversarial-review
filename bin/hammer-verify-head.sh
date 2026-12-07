@@ -242,10 +242,9 @@ NODE
     # Live closure gates are not terminal hammer judgements. Removing a hold or
     # leaving draft must not require an unrelated base/check change to resume.
     ham_admission_outcome=failed-without-merge
-    case "$ham_admission_reason" in
-      operator-hold|pr-is-draft) ham_admission_outcome=deferred ;;
-      head-changed) ham_admission_outcome=superseded ;;
-    esac
+    if [[ "$ham_admission_reason" = operator-hold || "$ham_admission_reason" = pr-is-draft ]]; then
+      ham_admission_outcome=deferred
+    fi
     ham_admission_audit=$(mktemp "${TMPDIR:-/tmp}/ham-admission-audit.XXXXXX") || return 1
     jq -n --arg reason "merge-lease-admission:$ham_admission_reason" \
       --arg reviewedHead "<<REVIEWED_SHA>>" --arg validatedHead "$POST_REMEDIATION_SHA" \

@@ -3608,16 +3608,18 @@ function seedSweepDirectory(rootDir) {
   return { neutral, stateful };
 }
 
-test('WATCHERLANESWEEP-01: generation reset rewrites only lanes that carry state', () => {
-  const rootDir = tempRoot();
-  try {
+for (const [field, value] of [['buildIdentity', 'synthetic-build-b'], ['configGeneration', 'synthetic-config-b']]) {
+  test(`WATCHERLANESWEEP-01: a ${field} change rewrites only lanes that carry state`, t => {
+    const rootDir = tempRoot();
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
     const { neutral, stateful } = seedSweepDirectory(rootDir);
     const bytes = id => readFileSync(noProgressLaneFilePath(rootDir, id), 'utf8');
     const neutralBefore = neutral.map(bytes);
-    assert.equal(readNoProgressLane(rootDir, neutral.at(-1)).watcherGeneration, undefined);
+    const unstamped = neutral.at(-1);
+    assert.equal(readNoProgressLane(rootDir, unstamped).watcherGeneration, undefined);
     for (const identity of neutral) assert.equal(readNoProgressLane(rootDir, identity).noProgressTicks, 0);
     for (const identity of stateful) assert.ok(readNoProgressLane(rootDir, identity).noProgressTicks > 0);
-    const next = { ...LANE_GENERATION, buildIdentity: 'synthetic-build-b' };
+    const next = { ...LANE_GENERATION, [field]: value };
     const written = [];
     const reset = noProgressLane.resetNoProgressLanesForGeneration(rootDir, next, { logger: silentLogger,
       writeLedgerImpl: (root, identity, doc) => {
@@ -3627,7 +3629,6 @@ test('WATCHERLANESWEEP-01: generation reset rewrites only lanes that carry state
     assert.equal(reset, 2);
     assert.deepEqual(written.sort(), [201, 202]);
     assert.deepEqual(neutral.map(bytes), neutralBefore, 'neutral lanes are left byte for byte');
-    const unstamped = neutral.at(-1);
     recordNoProgressLaneRun(rootDir, unstamped, { headSha: HEAD_A, fingerprint: null,
       watcherGeneration: next, now: '2026-10-27T08:00:01.000Z', logger: silentLogger });
     assert.deepEqual(readNoProgressLane(rootDir, unstamped).watcherGeneration, next);
@@ -3640,8 +3641,8 @@ test('WATCHERLANESWEEP-01: generation reset rewrites only lanes that carry state
       assert.equal(after.fingerprint, null);
     }
     assert.equal(readdirSync(join(rootDir, 'data', 'watcher-no-progress-lane')).length, 5);
-  } finally { rmSync(rootDir, { recursive: true, force: true }); }
-});
+  });
+}
 
 test('WATCHERLANESWEEP-01: an unchanged generation writes no lane file', () => {
   const rootDir = tempRoot();

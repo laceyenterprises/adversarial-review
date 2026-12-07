@@ -71,10 +71,13 @@ test('an overdue final fix-all publication releases the matching repair reservat
   } } })).reason, 'repair-in-place-owned');
   for (const [hold, reason] of [
     [{ ownerState: 'absent-unfenced' }, 'repair-absent-unfenced'],
+    [{ ownerState: 'decision-held', ownerLive: false }, 'repair-decision-held'],
+    [{ ownerState: 'decision-held', ownerLive: true }, 'repair-decision-held'],
     [{ publisherObservation: { operatorRequired: true } }, 'repair-publication-unproven'],
   ]) {
     const held = nextAction(snap({ ...options, progress: { repairEpoch: { ...repairEpoch, ...hold } } }));
     assert.deepEqual(pick(held), ['operator-hold', 'operator', reason]);
+    assert.equal(held.queue.intent, 'none');
   }
 });
 

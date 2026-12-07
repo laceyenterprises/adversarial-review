@@ -3,7 +3,6 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join, basename, isAbsolute, posix } from 'node:path';
 import { resolveAgentOsPython } from '../agent-os-python.mjs';
 import { resolveDeployRoot } from '../deploy-root.mjs';
-import { pnpmValidation } from './pnpm-validation.mjs';
 
 // HAMFOREIGNMIRROR-01: a repository that only declares its checks is run by
 // the managed runtime's mirror, exactly as the managed pre-push hook runs it.
@@ -32,8 +31,16 @@ function managedMirrorValidation(root, changedFiles, env) {
       stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   } catch (error) {
     if (error.code === 'ENOENT') throw unavailable('the managed Python runtime is not installed');
-    const reason = String(error.stderr || '').trim().split('\n').pop().slice(0, 300);
-    throw unavailable(`the CI-mirror binding did not resolve${reason ? ` (${reason})` : ''}`);
+    const stderr = String(error.stderr || '').split('\n').map(line => line.trim()).filter(Boolean).join(' ');
+    const fallback = typeof error.code === 'string' ? error.code : error.signal || `exit status ${error.status ?? 'unknown'}`;
+    const suffix = stderr && (error.code || error.signal) ? `; ${fallback}` : '';
+    const detailLimit = 300 - suffix.length;
+    const headLimit = Math.floor((detailLimit - 3) / 2);
+    const detail = stderr.length > detailLimit
+      ? `${stderr.slice(0, headLimit)} … ${stderr.slice(-(detailLimit - headLimit - 3))}`
+      : stderr;
+    const reason = `${detail}${suffix}` || fallback;
+    throw unavailable(`the CI-mirror binding did not resolve (${reason})`);
   }
   const runner = isAbsolute(bound) ? join(bound, MANAGED_RUNNER) : null;
   if (!runner || !existsSync(runner)) throw unavailable('the managed runtime has no CI-mirror runner');
@@ -50,12 +57,11 @@ export function canonicalHammerValidation(root, changedFiles, { node = process.e
     throw new TypeError('canonical validation requires repository-relative changed files');
   }
   if (existsSync(join(root, 'scripts/ci-mirror/run-ci-mirror.py'))) {
-    return { command: 'python3', args: ['scripts/ci-mirror/run-ci-mirror.py', '--', ...changedFiles] };
+    return { command: env.HQ_PYTHON3 || env.AGENT_OS_PY || 'python3',
+      args: ['scripts/ci-mirror/run-ci-mirror.py', '--', ...changedFiles] };
   }
   let pkg;
   try { pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch { /* Unsupported runner. */ }
-  const pnpm = pnpmValidation(root, pkg);
-  if (pnpm) return pnpm;
   if (pkg?.name !== 'adversarial-review') {
     return existsSync(join(root, DECLARED_MANIFEST)) ? managedMirrorValidation(root, changedFiles, env) : null;
   }

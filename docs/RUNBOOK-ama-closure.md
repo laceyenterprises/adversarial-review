@@ -893,14 +893,18 @@ with 50/100 ms synchronous backoff, within the existing read budget and any
 caller deadline. The nominal transport timeout remains eight seconds. An
 own-launch token continues to select `readHcpDispatchLookupSync` first.
 
-Failures expose only `timeout`, `spawn-failure`, `unavailable`, `denied` or
-`malformed`. A definitive not-found reply is classified as `denied` (no owner
-is authorized). The closer returns a retryable `host-identity-<class>` defer
-for the three transient classes before dispatch bookkeeping. It preserves
-the selected closure owner, lease, artifacts and anchored deadline for the
-next poll; this is not a new lease state or a terminal refusal. Definitive
-denial, not-found, malformed identity and current-user mismatch refuse.
-No merge predicate or lease transition is relaxed.
+When the synchronous reader reports `session-missing`, the closer’s async
+`readHostIdentity` attempts registration once through
+`prepareDispatchReadContext` and retries the synchronous lookup after successful
+registration. A failed registration, an exhausted budget at the registration
+check, or cancellation at that check returns `session-unavailable`.
+
+The closer returns a retryable `host-identity-<class>` defer for `timeout`,
+`spawn-failure`, `unavailable` and `session-unavailable` before dispatch
+bookkeeping. The defer preserves the selected closure owner, lease, artifacts
+and anchored deadline for the next poll. A second `session-missing` result is
+logged and refused. Definitive denial, including a not-found response,
+malformed identity and current-user mismatch also refuse.
 
 Offline synthetic fixtures cover timeout-then-success, caching, failure
 classes, retry/deadline bounds, owner mismatch and unchanged custody across
@@ -1668,6 +1672,12 @@ Retained conflict replay can recover a reservation made before the review row
 exists. Any existing review row must be open, and both live PR checks still
 apply. A retained replay's `dispatch-read-context-unavailable` reply includes
 the app, repository and project scope, including during closer lease inspection.
+For `repair-decision-held`, the repair observation reports custody and
+`ownerLive` independently. A closed worker reports `ownerLive: false`. An
+inconclusive worker read reports `null`. Both preserve the reservation and
+publication evidence. A natural continuation returns to ordinary repair
+ownership. After deployment, observe the repair ledger, next-action and TTM
+read-only for an organic decision-held repair.
 For final-fix recovery the original job remains terminal `never-spawned`.
 `--final-fix-recovery-protocol` and `--retained-repair-replay-protocol` return
 their respective `final-fix-recovery-v1` and `retained-repair-replay-v1`
@@ -2029,6 +2039,8 @@ head, checks, review, attestation, identity, mergeability and lease.
   using the next poll's candidate and base when no merge command ran. A
   deferral after the lane wait skips lease acquisition. A possible merge
   invocation follows snapshot refresh.
+  Before reusing a posted review after a same-head retarget, the daemon
+  re-proves branch protection and stacked-parent requirements on the new base.
 - **Bounded re-attempts.** `lease-contended`, pre-merge base deferrals and
   `worker-identity-unresolved` with only `worker-observation-inconclusive`
   or `identity-read-transient` details spend up to three
@@ -5820,28 +5832,12 @@ Importer paths are resolved relative to each test directory, including shared
 test helpers. Legacy command-style callers
 derive changed paths from Git; unavailable Git comparison evidence uses the same
 canonical-setup fallback below. Never synthesize pytest/PYTHONPATH.
-For repositories with `pnpm-lock.yaml`, the selector reads ungated pnpm script
-commands from local pull-request workflows and runs them in workflow order with
-the exact `packageManager` pnpm version, supplied by
-`npm exec --package=pnpm@<version>`. Only the version is enforced: an optional
-`+sha*.hex` integrity suffix is accepted but is not verified by this runner.
-That includes format, lint and test scripts referenced by those workflows.
-It does not execute workflow setup/install steps, or jobs/steps with any `if:`
-condition (GitHub expressions are not evaluated locally). Unsupported shell
-expressions, workflow environment/matrix or working-directory context, and
-absent script selections use the existing skipped-battery receipt below;
-GitHub's exact-head required checks remain authoritative for these workflows.
-Missing or floating pnpm pins fail the targeted-validation phase.
-Selected pnpm batteries default to a load-scaled 1800-second nominal budget;
-`--nominal-timeout` overrides it. The existing idle and process cleanup bounds
-still apply. The script runner writes a private scratch startup receipt before
-executing repository scripts. A failed npm launch without that receipt retries
-once within the same absolute budget; exhausted startup returns 78, which the
-close controller records as `validation-environment-failed` (a non-counted
-closer fault), never a skipped pass. Timeouts and uncertain cleanup retain their
-existing unknown outcomes. Once started, script failures remain real validation
-failures without retry; script exit 78 is normalized to 1 to reserve that code
-for environment faults. No registry or install operation runs in offline tests.
+Only checks selected for the changed paths run locally. The mirror wrapper
+omits slow-tier batteries and whole-tree OSS-readiness scans. Canonical
+validation hands off to required CI when there is no supported diff-selected
+runner, including repositories that expose only whole-workflow pnpm scripts.
+A completed conflict repair selects changes against the captured rebase base,
+so unrelated upstream changes do not expand its local battery.
 A missing repository-owned Python package can be an environment fault.
 Bounded closer validation narrows that fallback for CI mirrors: an explicit mirror exit 42 or
 any per-check receipt with `result: fail` takes precedence over import-fault
@@ -9298,7 +9294,9 @@ records it; the supervisor ends a run that keeps working after that receipt.
 An open PR without a terminal close audit is observed as failed with
 `failure: no_work_done`; the compatibility outcome remains
 `hammer-exited-without-close`. The existing bounded retry refund is unchanged.
-A confirmed no-merge audit records failure too. Unknown PR or audit evidence
+A head-move refusal without a publication records `failed-without-merge`,
+which HQ classifies as `no_work_done`. A confirmed no-merge audit records
+failure too. Unknown PR or audit evidence
 retains ownership for the existing bounded observation path. This changes no
 merge authority and never requests another review of a hammer head.
 

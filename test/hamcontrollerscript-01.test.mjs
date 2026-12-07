@@ -935,7 +935,7 @@ function conflictRebaseFixture(t, { declared = true, queue = false } = {}) {
     timeout: join(f.dir, 'timed-out') };
 }
 
-for (const mode of ['fail', 'pass', 'timeout', 'volatile-output', 'partial', 'different-exit', 'different-output', 'missing-dependency',
+for (const mode of ['fail', 'pass', 'timeout', 'volatile-output', 'partial', 'missing-check', 'different-exit', 'different-output', 'missing-dependency',
   'different-phase', 'unavailable', 'controller-timeout', 'queue-v2']) {
   test(`a failing mirror check with exact target-base result ${mode} reaches only the appropriate close phase`, async t => {
     const f = conflictRebaseFixture(t, { queue: mode === 'queue-v2' });
@@ -975,7 +975,7 @@ if mode == "volatile-output":
     print("  ...")
     print(f"# duration_ms {7.89 if candidate else 0.12}")
 else:
-    distinct = mode == "different-output" or check == "extra-failure"
+    distinct = mode == "different-output"
     print("Unrelated base failure" if distinct and not candidate else "Fixture assertion failed")
 if candidate:
     sys.exit(1)
@@ -983,6 +983,8 @@ if mode in ("timeout", "controller-timeout"):
     child_code = "import time; print('base descendant', flush=True); time.sleep(30)"
     with open(os.environ["FIXTURE_BASELINE_TRACE"], "a") as trace:
         subprocess.run([sys.executable, "-c", child_code], stdout=trace, check=True)
+if mode == "partial" and check == "extra-failure":
+    sys.exit(0)
 sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
 `);
     git('add', 'scripts/ci-mirror/run-ci-mirror.py', 'check.py', '.gitignore');
@@ -1012,37 +1014,49 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
     const result = await f.close({ PATH: `${f.bin}:${process.env.PATH}`, FIXTURE_REAL_VALIDATE: '1',
       HAM_LOCAL_VALIDATION_CI_DEDUP: '0', FIXTURE_BASELINE_TRACE: trace, FIXTURE_BASELINE_MODE: mode,
       FIXTURE_GREEN_HEAD: f.shas.head });
-    const parked = ['fail', 'volatile-output'].includes(mode);
-    assert.equal(result.status, parked ? 42 : 1, `${result.stderr}\n${result.stdout}`);
-    assert.equal(result.closeResult.outcome, parked ? 'waiting-on-main' : 'validation-failed');
-    assert.equal(f.remoteHead(), f.shas.head);
+    const matched = ['fail', 'volatile-output', 'different-exit', 'different-output', 'missing-dependency',
+      'different-phase'].includes(mode);
+    const timedOut = ['timeout', 'controller-timeout'].includes(mode);
+    const mixed = ['partial', 'missing-check'].includes(mode);
+    const publishes = matched || timedOut;
+    assert.equal(result.status, publishes ? 20 : 1, `${result.stderr}\n${result.stdout}`);
+    assert.equal(result.closeResult.outcome, publishes ? 'exact-head-review-required' : 'validation-failed');
+    assert.equal(f.remoteHead(), publishes ? candidate : f.shas.head);
     const [receipt] = result.closeResult.localValidation;
     assert.equal(receipt.head, candidate);
-    assert.equal(receipt.status, 42);
-    const matched = parked || mode === 'partial';
+    assert.equal(receipt.status, matched ? 0 : timedOut ? 124 : 42);
     assert.deepEqual(receipt.checks.map(check => check.result),
-      ['pass', matched ? 'baseline-red' : 'fail', ...(mode === 'partial' ? ['fail'] : [])]);
-    if (parked) {
+      ['pass', matched || mixed ? 'baseline-red' : timedOut ? 'inconclusive' : 'fail',
+        ...(mixed ? ['fail'] : []), ...(mode === 'different-output' ? ['baseline-red', 'baseline-red'] : [])]);
+    if (matched) {
       assert.equal(receipt.baseSha, target);
-      assert.equal(result.closeResult.postRemediationSha, f.shas.head);
-      assert.deepEqual(receipt.checks[1].base, { head: target, result: 'fail', exitStatuses: [1] });
+      assert.deepEqual(receipt.checks[1].candidate.exitStatuses, mode === 'different-phase' ? [0, 1] : [1]);
+      assert.deepEqual(receipt.checks[1].base, { head: target, result: 'fail', exitStatuses: [mode === 'different-exit' ? 2 : 1] });
     }
     assert.equal(existsSync(disclosure), false);
-    if (mode === 'controller-timeout' || mode === 'timeout') {
+    const deferred = join(f.run, `validation-deferred-${candidate}.json`);
+    if (timedOut) {
       const reason = mode === 'timeout' ? 'child-check-timeout' : 'absolute-timeout';
       assert.match(result.stderr, new RegExp(`${reason} .*cleanup=finished status=124`));
+      assert.equal(receipt.validation, 'unknown');
+      assert.match(receipt.checks[1].provisionalFailure.outputTail, /Fixture assertion failed/);
+      const handoff = JSON.parse(readFileSync(deferred, 'utf8'));
+      assert.equal(handoff.reason, reason);
+      assert.equal(handoff.publishable, true);
+      assert.equal(handoff.localFailureObserved, false);
     }
     if (mode === 'pass') assert.match(result.stderr, /comparison declined \(base-checks-passed\)/);
-    if (mode === 'missing-dependency') assert.match(result.stderr, /comparison declined \(no-matching-failure-evidence\)/);
     if (mode === 'queue-v2') assert.ok(!f.events().some(event => event.startsWith('queue-handoff')));
+    const extraChecks = mixed ? ['extra-failure']
+      : mode === 'different-output' ? ['overlay-import', 'workflow-parity'] : [];
     assert.deepEqual(readFileSync(trace, 'utf8').trim().split('\n'), ['candidate passing', 'candidate regression',
-      ...(mode === 'partial' ? ['candidate extra-failure'] : []),
+      ...extraChecks.map(check => `candidate ${check}`),
       ...(['unavailable', 'different-phase', 'queue-v2'].includes(mode) ? [] : ['base regression']),
-      ...(['timeout', 'controller-timeout'].includes(mode) ? ['base descendant'] : []),
-      ...(mode === 'partial' ? ['base extra-failure'] : [])]);
-    assert.ok(!f.events().includes(`required-ci head=${candidate}`));
+      ...(timedOut ? ['base descendant'] : []),
+      ...(mode === 'missing-check' ? [] : extraChecks.map(check => `base ${check}`))]);
+    assert.equal(f.events().includes(`required-ci head=${candidate}`), timedOut);
     assert.ok(!f.events().some(event => event.startsWith('gh pr merge')));
-    assert.equal(existsSync(join(f.run, `validation-deferred-${candidate}.json`)), !parked);
+    assert.equal(existsSync(deferred), !matched);
     assert.equal(git('status', '--porcelain'), '');
     assert.equal(git('worktree', 'list', '--porcelain').match(/^worktree /gm).length, 1);
   });

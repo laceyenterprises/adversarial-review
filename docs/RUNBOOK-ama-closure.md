@@ -15,8 +15,7 @@ The native PR-update companion `bin/remediation-scope-check.mjs` emits the
 observation as JSON for compatibility with the Agent OS publisher. Hammer lists
 each additional ordinary repair path and the reason under **Follow-ups**.
 
-If all failed local mirror checks reproduce on the exact target branch commit,
-Hammer records `waiting-on-main` on the live PR head. The watcher probes the
+For existing `waiting-on-main` receipts, the watcher probes the
 target branch every five minutes while parked, including after restart, and
 logs unavailable evidence. It pages once per head after 25 hours from the first
 observed wait, even if relaunches have recorded newer stops. The successor
@@ -5852,16 +5851,16 @@ require repair.
 When a completed mirror battery on a clean committed candidate reports failed
 checks, the closer uses its remaining validation budget to replay those checks
 once in a private scratch checkout of the exact target branch commit. A check
-qualifies as `baseline-red` when both runs have the same command exit sequence
-and complete failure output after normalizing checkout paths, scratch paths
-and recognized TAP and pytest durations. Setup and import faults cannot
-qualify. The receipt records both exit sequences and the target branch SHA.
-When all failures match, the controller stops with `waiting-on-main` before
-publication. The watcher resumes ordinary admission on target branch movement.
+qualifies as `baseline-red` when the check with the same name, working directory
+and command hash fails on both runs. The receipt records both exit sequences
+and the target branch SHA. When all failures match, publication proceeds to
+required CI and independent review on the published head.
 
-A passing base check, an unmatched failure, a timeout or unavailable comparison
-evidence preserves the candidate failure. The validator finalizes the failure
-receipt before replay. On timeout the controller confirms process drain.
+A passing base check, an unmatched failure in a completed comparison or
+unavailable comparison evidence preserves the candidate failure. A replay
+timeout, exhausted validation budget or unconfirmed replay cleanup uses the
+existing inconclusive publication path. The validator finalizes the candidate
+failure receipt before replay, and the controller owns process drain.
 Whole-battery runners without per-check evidence and queue-v2 lanes retain
 the candidate failure.
 

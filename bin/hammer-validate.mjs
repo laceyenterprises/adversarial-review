@@ -649,8 +649,18 @@ async function validate() {
         && gitOutput('rev-parse', '--verify', 'HEAD') === head && (!expectedHead || expectedHead === head)) {
         const capturedBase = (expectedHead === head && process.env.HAM_VALIDATION_TARGET_BASE) || binding?.base;
         const comparison = await compareMirrorFailures({ observed: readExactValidationReceipt(), capturedBase,
-          candidateReceipt: closeReceipt, candidateScratch: scratch, env, node: nodePin.node, deadline, execution,
-          prepareReplay: () => finishValidationReceipt(runner, runnerExit), runBounded });
+          env, node: nodePin.node, deadline, execution,
+          prepareReplay: () => finishValidationReceipt(runner, runnerExit),
+          deferReplay: (reason, status, observed) => {
+            if (!cleanAtValidatedHead() || observed.checks.some(validationCheckFailed)) return;
+            if (status === 125) validationCleanup = { cleanup: 'unconfirmed' };
+            if (validationUnknown || !writeValidationReceipt(observed)) return;
+            localTestFailure = false;
+            runnerExit = status;
+            deferValidation(reason, status);
+          },
+          runBounded });
+        if (validationUnknown) return;
         if (comparison && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head) {
           baselineComparison = comparison;
           if (comparison.canContinue) return;
@@ -715,11 +725,8 @@ async function validate() {
   } finally {
     const { canContinue, ...evidence } = baselineComparison ?? {};
     if (canContinue) {
-      process.exitCode = runnerExit;
-      const baseSha = evidence.checks.find(check => check.result === 'baseline-red').base.head;
-      evidence.outcome = 'waiting-on-main';
-      evidence.baseSha = baseSha;
-      console.error(`hammer-validate: the same validation failed on target base ${baseSha}.`);
+      process.exitCode = 0;
+      console.error(`hammer-validate: the same checks failed on target base ${evidence.baseSha}.`);
     }
     const receiptWritten = closeReceipt && finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic,
       baselineComparison ? evidence : preexisting ? { ...readValidationReceipt(),

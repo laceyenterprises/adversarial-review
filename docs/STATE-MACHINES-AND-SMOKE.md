@@ -391,15 +391,16 @@ record per hold. Offline controller, dispatch and migration fixtures exercise
 these paths. After deployment, inspect organic timeout publications, late
 failures and the startup release records.
 
-A completed mirror battery can classify matching command failures as
-`baseline-red` on the exact target branch. When all failures match, the
-controller records `waiting-on-main` on the live PR head before publication.
-The close-controller
-fixtures cover selective replay through the same controller, missing
-dependencies, reporter normalization, mixed matching and unmatched failures,
-per-check and absolute timeouts with live descendants under the controller,
-run-local disclosure reset and queue-v2 stopping on the candidate failure.
-The closing-comment fixtures verify legacy disclosure of both results.
+A completed mirror battery can classify a check as `baseline-red` when its
+name, working directory and command hash match a failure on the exact target
+branch. When all failures match, the controller permits publication. A base
+pass or an unmatched failure in a completed replay blocks publication. A base
+timeout, exhausted replay budget or unconfirmed replay cleanup follows the
+existing inconclusive path. The close-controller fixtures verify publication
+for three matching failures with different output and for a base timeout,
+plus refusal for a passing base check and queue-v2's existing behavior. After
+normal rollout, observe a natural repeat of the three-check failure or a base
+replay timeout and match the published SHA to required CI.
 
 HAMNODEPIN-01 resolves the target checkout's declared Node version before
 running its battery. Strict names are `github.org/agent-os` and

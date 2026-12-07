@@ -231,11 +231,11 @@ if sys.argv[1] == "regression":
     HAM_LOCAL_VALIDATION_CI_DEDUP: '0',
     FIXTURE_BASELINE_MODE: 'fail',
   });
-  assert.equal(result.status, 42, result.stderr);
+  assert.equal(result.status, 0, result.stderr);
   const receipt = evidence(result);
   assert.equal(receipt.head, head);
   assert.equal(receipt.baseSha, base);
-  assert.equal(receipt.outcome, 'waiting-on-main');
+  assert.equal(receipt.status, 0);
   assert.deepEqual(receipt.checks.map(({ name, result }) => [name, result]),
     [['passing', 'pass'], ['regression', 'baseline-red']]);
   assert.deepEqual(receipt.checks[1].base, { head: base, result: 'fail', exitStatuses: [1] });

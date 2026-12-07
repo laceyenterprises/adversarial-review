@@ -1742,7 +1742,7 @@ Legacy durable jobs created before `baseBranch` was persisted are hydrated from 
 
 ## MSM two-path merge authority (current)
 
-The hammer's `waiting-on-main` terminal audit binds a reproduced local failure
+An existing `waiting-on-main` terminal audit binds a reproduced local failure
 to the live PR head and tested target branch SHA. Closure probes parked heads
 at five-minute intervals and pages once per head after 25 hours from the first
 observed wait, across releases and repeated stops. An active persisted hold
@@ -2375,11 +2375,12 @@ no-CI proof.
 After confirming cleanup or controller drain, the closer discards saved
 failure verdicts supported solely by explicit ABI mismatches or missing bare
 dependencies before any test cases ran. These failures use the existing UNKNOWN
-path. A local failure stops publication. A failure from a clean exact-head validation
-records `validation-failed` on the live PR head with bounded test names and
+path. Failures that reproduce by check identity on the target base allow
+publication. Replay timeout, budget exhaustion and unconfirmed replay cleanup
+use the same UNKNOWN path. A blocking failure from a clean exact-head
+validation records `validation-failed` on the live PR head with bounded test names and
 output. The next ordinary closer starts at the live head and receives that audit context, subject to the same
-round budget and retry pacing. A reproduced base failure retains the existing
-`waiting-on-main` behavior. At startup the watcher releases each unresolved
+round budget and retry pacing. At startup the watcher releases each unresolved
 legacy hold as `discard-remediation` and preserves previously continued and
 resolved records.
 

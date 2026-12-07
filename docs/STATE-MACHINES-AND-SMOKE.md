@@ -16,6 +16,11 @@ and the merge lease. A blocking exact-head review returns to normal findings
 remediation. Archived preservation refusals use the existing bounded closer
 retry. The old audit rows remain readable.
 
+When the review-only CI wait confirms a conflicting published head with two
+minutes of unchanged base and external checks, the controller proceeds to the
+ordinary exact-head review handoff. Offline clock-controlled fixtures check
+the stalled case alongside advancing checks and unreadable or moved-head
+evidence. Existing merge gates still require current review and CI.
 
 
 A terminal repair epoch is voided when the canonical owner and retry reads

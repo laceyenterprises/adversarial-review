@@ -2365,7 +2365,10 @@ failure permits publication of the clean, committed candidate under the
 captured PR-head lease. At the write boundary the closer rechecks why the
 battery was inconclusive, checkout and cleanup evidence, and check results.
 The closer waits for required CI on the published SHA and hands a new head to
-independent review. CI authority requires a nonempty set of declared contexts.
+independent review. A confirmed conflict on that SHA with two minutes of
+unchanged base and external check evidence ends the review-only wait early.
+The ordinary handoff rechecks the live head and changes custody to review.
+CI authority requires a nonempty set of declared contexts.
 All must be green to merge, including on queue-v2 lanes that otherwise accept
 no-CI proof.
 

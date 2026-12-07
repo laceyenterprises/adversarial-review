@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.mjs';
 import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
-import { claimFindingBatches, createFindingBatchTicker, findingBatchOptions } from '../src/findings-batch.mjs';
+import { claimFindingBatches, createFindingBatchTicker } from '../src/findings-batch.mjs';
 
 const head = 'a'.repeat(40);
 const fixtureNow = Date.parse('2026-01-02T00:00:00Z');
@@ -67,26 +67,31 @@ function liveTicker(rootDir, db, env = {}) {
 }
 
 test('FINDINGSCATCHUP-02 a restarted ticker does not re-claim a repository inside its window', async t => {
-  const { rootDir, db, add, batchOf } = store(t, ['sample/alpha', 'sample/beta']);
+  const { rootDir, db, add, batchOf } = store(t, ['sample/alpha']);
   const start = Date.parse('2026-01-02T01:00:00Z');
   add('sample/alpha', 'src', 'high');
   await liveTicker(rootDir, db).tick(start);
   assert.equal(batchCount(db, 'sample/alpha'), 1);
-  // New findings arrive, then the process restarts 25 minutes later.
   const lateAlpha = add('sample/alpha', 'docs', 'high');
-  const newBeta = add('sample/beta', 'src', 'high');
-  await liveTicker(rootDir, db).tick(start + 25 * MINUTE);
-  assert.equal(batchCount(db, 'sample/alpha'), 1, 'alpha was claimed 25 minutes ago');
-  assert.ok(unbatched(db, lateAlpha));
-  assert.equal(batchCount(db, 'sample/beta'), 1, 'beta has no history and claims immediately');
-  assert.ok(batchOf(newBeta));
-  // A third process just inside the window still claims nothing for alpha.
-  await liveTicker(rootDir, db).tick(start + DAY - MINUTE);
+  const restarted = liveTicker(rootDir, db);
+  await restarted.tick(start + 23 * HOUR);
   assert.equal(batchCount(db, 'sample/alpha'), 1);
-  // The next window opens exactly one interval after the claim.
-  await liveTicker(rootDir, db).tick(start + DAY);
+  assert.ok(unbatched(db, lateAlpha));
+  await restarted.tick(start + DAY);
   assert.equal(batchCount(db, 'sample/alpha'), 2);
   assert.ok(batchOf(lateAlpha));
+});
+
+test('FINDINGSCATCHUP-02 a running ticker claims a newly active repository on its next pass', async t => {
+  const { rootDir, db, add, batchOf } = store(t, ['sample/alpha', 'sample/beta']);
+  const ticker = liveTicker(rootDir, db);
+  add('sample/alpha', 'src', 'high');
+  await ticker.tick(fixtureNow);
+  const nextAlpha = add('sample/alpha', 'docs', 'high');
+  const firstBeta = add('sample/beta', 'src', 'high');
+  await ticker.tick(fixtureNow + HOUR);
+  assert.ok(unbatched(db, nextAlpha));
+  assert.ok(batchOf(firstBeta));
 });
 
 test('FINDINGSCATCHUP-02 a run stopped after claiming does not claim again on the next tick', async t => {
@@ -167,6 +172,18 @@ test('FINDINGSCATCHUP-02 manifest claims ignore the window and never open one', 
   assert.equal(batchOf(scheduledBeta), scheduled.batch_id);
 });
 
+test('FINDINGSCATCHUP-02 an out-of-range clock falls back for manifests and rejects scheduled claims', t => {
+  const { db, add } = store(t, ['sample/alpha']);
+  const id = add('sample/alpha', 'src', 'high');
+  const now = 8.64e15 + 1;
+  assert.throws(() => claimFindingBatches(db, '2026-01-02', { now }), { message: 'invalid backlog window' });
+  const manifest = manifestFor(db, [id]);
+  const before = new Date().toISOString();
+  const [batch] = claimFindingBatches(db, '2026-01-02', { now, manifest, readConsensus: () => ({ label: 'real' }) });
+  const after = new Date().toISOString();
+  assert.ok(batch.claimed_at >= before && batch.claimed_at <= after, batch.claimed_at);
+});
+
 test('FINDINGSCATCHUP-02 a repository with no history claims immediately', t => {
   const { db, add, batchOf } = store(t, ['sample/alpha']);
   const id = add('sample/alpha', 'src', 'high');
@@ -180,9 +197,19 @@ test('FINDINGSCATCHUP-02 the migration backfills claim time without opening a wi
   const db = openReviewStateDb(rootDir);
   t.after(() => { db.close(); rmSync(rootDir, { recursive: true, force: true }); });
   db.transaction(() => ensureReviewStateSchema(db))();
-  db.prepare("INSERT INTO finding_batches(batch_id,repo,area,day,claimed_at) VALUES ('legacy','sample/alpha','src','2026-01-02',NULL)").run();
+  const futureDay = new Date(Date.now() + DAY).toISOString().slice(0, 10);
+  const insert = db.prepare("INSERT INTO finding_batches(batch_id,repo,area,day) VALUES (?,?,'src',?)");
+  insert.run('legacy', 'sample/alpha', '2026-01-02');
+  insert.run('future', 'sample/beta', futureDay);
   db.prepare("DELETE FROM schema_migrations WHERE id='20261206_findings_batch_claimed_at.sql'").run();
+  const before = new Date().toISOString();
   db.transaction(() => ensureReviewStateSchema(db))();
+  const after = new Date().toISOString();
   // A legacy row is dated to the end of its day, so it can only delay a claim.
-  assert.equal(db.prepare("SELECT claimed_at FROM finding_batches WHERE batch_id='legacy'").get().claimed_at, '2026-01-02T23:59:59.999Z');
+  const claimTime = db.prepare('SELECT claimed_at FROM finding_batches WHERE batch_id=?').pluck();
+  assert.equal(claimTime.get('legacy'), '2026-01-02T23:59:59.999Z');
+  const capped = claimTime.get('future');
+  assert.equal(new Date(capped).toISOString(), capped);
+  assert.ok(capped >= before && capped <= after, capped);
+  assert.ok(capped < `${futureDay}T23:59:59.999Z`, capped);
 });

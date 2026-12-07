@@ -894,13 +894,13 @@ test('FINDINGSBATCH-01 ticker retries failed startup and fences overlapping poll
   await retry;
   await ticker.tick(now + 90_000);
   assert.equal(transactions, 2);
-  // The daily claim cadence counts from the retry that succeeded.
-  await ticker.tick(now + 30_000 + 86400000);
+  // The next pass is one hour after the retry that succeeded.
+  await ticker.tick(now + 30_000 + 3600000);
   assert.equal(transactions, 3);
   assert.equal(launches, 1);
 });
 
-test('FINDINGSBATCH-01 hourly settlement clears mixed outcomes without claiming or dispatching', async t => {
+test('FINDINGSBATCH-01 hourly settlement clears mixed outcomes before the repository can claim again', async t => {
   const { rootDir, db, pass } = fixture(t);
   pass(1, body.replace('## Verdict', body.slice(body.indexOf('- **Explain'), body.indexOf('## Verdict'))
     .replace('Explain the result', 'Explain dropped result') + '## Verdict'));

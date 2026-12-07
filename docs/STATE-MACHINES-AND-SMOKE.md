@@ -732,10 +732,12 @@ store and cuts capped batches until all eligible open findings are assigned.
 There is no per-area active or daily ceiling. Severity and age determine priority
 inside a batch, and a claim cuts one batch per repository (FINDINGSCATCHUP-01),
 chunked only by batch size;
-HQ normal-priority admission owns worker capacity and budget. Claims run daily by
-default, at most once per repository per interval and durable across restarts
-(FINDINGSCATCHUP-02), and collection and publication run hourly; local environment settings configure cadence,
-size and the oldest-open alert bound. Applied findings require a marked result PR
+HQ normal-priority admission owns worker capacity and budget. The watcher checks
+for eligible claims, submits, collects and publishes hourly, or at the claim
+interval if it is shorter. Each repository can claim at most once per interval
+(24 hours by default), and its window survives restarts (FINDINGSCATCHUP-02).
+Local environment settings configure the claim interval, batch size and the
+oldest-open alert bound. Applied findings require a marked result PR
 that is merged or open on a head attached to the review pipeline. Drops require
 a fixed reason code and current-main justification; already-fixed drops verify
 the merged fix PR and out-of-scope drops cite a ticket. Empty outcomes fail.

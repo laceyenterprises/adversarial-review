@@ -138,8 +138,7 @@ function liveFindingBatchConcurrency(value) {
 // Scheduled claims run at most once per claim interval (default one day) for
 // each repository, measured from the repository's last scheduled claim in
 // finding_batches.claimed_at. The window is durable: restarts and stopped runs
-// never reset it. Collection, publication and stuck-batch handling keep their
-// hourly cadence.
+// never reset it.
 export const DEFAULT_CLAIM_INTERVAL_MS = 24 * 3600000;
 
 export function findingBatchOptions(env = process.env) {
@@ -175,17 +174,19 @@ export function claimFindingBatches(db, day, { batchSize = 100, manifest = null,
   if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw Error('invalid batchSize');
   // Manifest claims ignore the automatic clock, so a bad `now` only affects the
   // stored timestamp there; scheduled claims reject it below.
-  const claimedAt = new Date(Number.isFinite(now) ? now : Date.now()).toISOString();
+  const claimTime = new Date(Number.isFinite(now) ? now : NaN);
+  const validClaimTime = Number.isFinite(claimTime.getTime());
   let windowStart = null;
   let cutoff;
   if (manifest === null) {
     maxAgeMs ??= findingBacklogMaxAgeMs(env);
-    if (!Number.isFinite(now) || !Number.isSafeInteger(maxAgeMs) || maxAgeMs < 1) throw Error('invalid backlog window');
+    if (!validClaimTime || !Number.isSafeInteger(maxAgeMs) || maxAgeMs < 1) throw Error('invalid backlog window');
     cutoff = new Date(now - maxAgeMs).toISOString();
     intervalMs ??= findingBatchOptions(env).intervalMs;
     if (!Number.isSafeInteger(intervalMs) || intervalMs < 1) throw Error('invalid claim interval');
     windowStart = new Date(now - intervalMs).toISOString();
   }
+  const claimedAt = (validClaimTime ? claimTime : new Date(Date.now())).toISOString();
   const selection = manifest === null ? null : validateFindingManifest(db, manifest);
   // Validate and read consensus once, before taking the SQLite writer lock.
   const admitted = selection === null ? null : new Map([...selection].filter(([, row]) =>
@@ -1229,28 +1230,21 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
   return { completed: !stopped };
 }
 
-// Collection/publication runs at least hourly. The claim cadence (daily by
-// default) is enforced per repository by claimFindingBatches from durable
-// finding_batches.claimed_at, so `next` below is only a fast path: a fresh
-// ticker, a restart, or a run that stopped after claiming cannot claim a
-// repository twice in its window. A stopped run leaves `next` alone so the next
-// poll still submits the batches it claimed. Restarts retain the durable
-// per-batch fences.
+// Check for eligible claims on every collection pass. The database enforces
+// each repository's claim window independently. Startup failures and fleet
+// stops leave the pass due so the next watcher poll can retry.
 export function createFindingBatchTicker(options) {
-  let next = 0, nextResolution = 0;
+  let nextPass = 0;
   let running = false;
   return { async tick(now = Date.now()) {
-    if (running || (now < next && now < nextResolution)) return;
+    if (running || now < nextPass) return;
     running = true;
     try {
-      const resolutionOnly = now < next;
-      const { completed } = await runFindingBatches({ ...options, resolutionOnly, now,
+      const intervalMs = options.intervalMs ?? findingBatchOptions(options.env).intervalMs;
+      const { completed } = await runFindingBatches({ ...options, resolutionOnly: false, now, intervalMs,
         concurrency: liveFindingBatchConcurrency(options.concurrency ?? findingBatchOptions(options.env).concurrency),
         day: new Date(now).toISOString().slice(0, 10) });
-      if (completed) {
-        if (!resolutionOnly) next = now + (options.intervalMs ?? findingBatchOptions(options.env).intervalMs);
-        nextResolution = now + 3600000;
-      }
+      if (completed) nextPass = now + Math.min(3600000, intervalMs);
     } finally { running = false; }
   } };
 }

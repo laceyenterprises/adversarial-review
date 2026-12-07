@@ -23,19 +23,20 @@ immediate transaction.
 - `claimFindingBatches` and `runFindingBatches` accept `intervalMs` (default
   `findingBatchOptions(env).intervalMs`). `createFindingBatchTicker` already
   forwarded it. No new environment variable, gate, check or label.
-- The ticker keeps `next` as a fast path only. A stopped run leaves it alone so
-  the next poll still submits the batches the run claimed.
-- Unchanged: manifest claims (they ignore the window and never start one),
-  hourly collection and publication, grouping by repository, chunking by batch
-  size within one claim, and the released-finding attempt suffix. A released
-  finding waits for its repository's next window.
+- The ticker runs a full pass hourly, or at the claim interval if it is shorter.
+  Repositories with newly eligible work can claim on the next pass. Stopped
+  runs retry on the next watcher poll.
+- Manifest claims bypass the window and use the wall clock for `claimed_at`
+  when the supplied clock is invalid. A released finding waits for its
+  repository's next window and retains its attempt suffix.
 
 ## Verification
 
 Offline, synthetic store:
 
-- `node --test test/findingscatchup-02.test.mjs`: 7 pass. Against the previous
-  claim code the restart, stopped-run, aged-window and interval cases fail.
+- `npm test -- test/findingscatchup-02.test.mjs` covers durable claim windows,
+  including a running ticker after a restart, newly active repositories, the
+  migration-time cap, and invalid clock handling for manifests and scheduled claims.
 - Existing tests that re-claimed a repository at the same instant now advance the
   claim clock past the window: `test/findings-batch.test.mjs`,
   `test/findings-batch-grades.test.mjs`, `test/findingscatchup-01.test.mjs`.

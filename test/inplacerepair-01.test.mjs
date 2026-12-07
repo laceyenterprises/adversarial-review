@@ -512,7 +512,9 @@ test('only terminal launch and complete retry evidence permit a successor epoch'
 });
 
 test('an exited decision-held repair keeps its reservation, attested publication and spend', async t => {
-  const f = { ...fixture(t), now: '2026-01-01T00:00:00Z' };
+  const pages = [];
+  const observeWait = args => observeClosureWait({ ...args, pageImpl: async () => pages.push(args) });
+  const f = { ...fixture(t), now: '2026-01-01T00:00:00Z', observeWait };
   const epoch = reserveRepairEpoch(f).epoch;
   const now = Date.parse(f.now) + 60 * 60_000;
   const readImpl = async () => launchRead(epoch, 'blocked_needs_decision');
@@ -544,7 +546,17 @@ test('an exited decision-held repair keeps its reservation, attested publication
   assert.equal(unreadable.ownerState, 'decision-held');
   assert.equal(unreadable.ownerLive, null);
 
-  const resumed = await reconcileRepairOwner({ ...f, headSha: head, now: now + 2 * REPAIR_OWNER_OBSERVE_MS,
+  const absent = await reconcileRepairOwner({ ...f, headSha: head, now: now + 2 * REPAIR_OWNER_OBSERVE_MS,
+    readImpl: async () => ({ ok: true, roots: [],
+      absenceProof: { version: 1, kind: 'canonical-exact-selector-absence' } }),
+    readWorker: () => assert.fail('dispatch absence cannot identify a worker') });
+  assert.equal(absent.ownerState, 'decision-held');
+  assert.equal(absent.ownerLive, null);
+  assert.equal(absent.publicationLaunch, held.publicationLaunch);
+  assert.equal(repairReservationOwnsPr(absent, head), true);
+  assert.deepEqual(pages.map(page => page.waitClass), ['repair-decision-held']);
+
+  const resumed = await reconcileRepairOwner({ ...f, headSha: head, now: now + 3 * REPAIR_OWNER_OBSERVE_MS,
     readImpl: async () => launchRead(epoch, 'blocked_needs_decision', 'running'),
     readWorker: () => assert.fail('the active continuation owns the reservation') });
   assert.equal(resumed.id, epoch.id);
@@ -555,21 +567,36 @@ test('an exited decision-held repair keeps its reservation, attested publication
 
 test('decision custody and worker liveness use independent evidence across the retry family', async t => {
   const f = fixture(t), epoch = reserveRepairEpoch(f).epoch;
-  for (const [processStatus, complete, identity, live] of [
-    ['running', true, 'retry', true],
-    ['dead', true, 'retry', false],
-    ['exited', false, 'retry', null],
-    ['exited', true, 'foreign', null],
+  for (const [processStatus, complete, identity, match, pid, error, live] of [
+    ['running', true, 'retry', 'session', 12345, null, true],
+    ['running', true, 'retry', 'session', 12345, 'ESRCH', null],
+    ['running', true, 'retry', 'session', 12345, 'EIO', null],
+    ['running', true, 'retry', 'session', 12345, 'EPERM', null],
+    ['running', false, 'retry', 'session', 12345, null, null],
+    ['running', true, 'retry', 'session', null, null, null],
+    ['running', true, 'retry', 'launch', 12345, null, null],
+    ['running', true, 'retry', null, 12345, null, null],
+    ['running', true, 'foreign', 'session', 12345, null, null],
+    ['dead', true, 'retry', 'session', null, null, false],
+    ['exited', false, 'retry', 'session', null, null, null],
+    ['exited', true, 'foreign', 'session', null, null, null],
   ]) {
+    const probes = [];
     const observed = await observeRepairOwner({ ...f, epoch, expiry: true,
+      processKillImpl: (pid, signal) => {
+        probes.push([pid, signal]);
+        if (error) throw Object.assign(new Error('process probe fixture'), { code: error });
+      },
       readImpl: async () => launchRead(epoch, 'failed', 'blocked_needs_decision'),
       readWorker: async ({ launchRequestId }) => {
         assert.equal(launchRequestId, 'retry');
-        return { ok: true, complete, rows: [{ launch_request_id: identity, process_status: processStatus }] };
+        return { ok: true, complete, rows: [{ launch_request_id: identity, process_status: processStatus,
+          process_match: match, pid }] };
       } });
     assert.equal(observed.ownerState, 'decision-held');
     assert.equal(observed.ownerLive, live);
     assert.equal(observed.ownerStopped, false);
+    assert.deepEqual(probes, live || error ? [[12345, 0]] : []);
   }
 
   const active = await observeRepairOwner({ ...f, epoch, expiry: true,
@@ -577,6 +604,33 @@ test('decision custody and worker liveness use independent evidence across the r
     readWorker: () => assert.fail('a parked descendant prevents expiry of the family') });
   assert.equal(active.ownerState, 'live');
   assert.equal(active.ownerStopped, false);
+});
+
+test('an aged decision-held repair pages once when a running PID stops answering', async t => {
+  const f = { ...fixture(t), now: '2026-01-01T00:00:00Z' };
+  const epoch = reserveRepairEpoch(f).epoch;
+  const pages = [];
+  const aged = Date.parse(f.now) + REPAIR_ABSENCE_ESCALATE_MS;
+  let running = true;
+  const options = { ...f, readImpl: async () => launchRead(epoch, 'blocked_needs_decision'),
+    readWorker: async ({ launchRequestId }) => ({ ok: true, complete: true, rows: [{
+      launch_request_id: launchRequestId, process_status: 'running', process_match: 'session', pid: 12345,
+    }] }),
+    processKillImpl: () => {
+      if (!running) throw Object.assign(new Error('process absent'), { code: 'ESRCH' });
+    },
+    observeWait: args => observeClosureWait({ ...args, pageImpl: async () => pages.push(args.waitClass) }),
+  };
+  assert.equal((await reconcileRepairOwner({ ...options, now: aged })).ownerLive, true);
+  assert.deepEqual(pages, []);
+  running = false;
+  for (const now of [aged + REPAIR_OWNER_OBSERVE_MS, aged + 2 * REPAIR_OWNER_OBSERVE_MS]) {
+    const observed = await reconcileRepairOwner({ ...options, now });
+    assert.equal(observed.ownerLive, null);
+    assert.equal(observed.ownerState, 'decision-held');
+    assert.equal(repairReservationOwnsPr(observed, old), true);
+  }
+  assert.deepEqual(pages, ['repair-decision-held']);
 });
 
 test('cancelled owners that never started release the epoch and allow same-key redispatch', async t => {
@@ -1395,6 +1449,35 @@ test('final rescue: live negative publisher cache expires and invalidates on own
   ownerState = 'failed';
   assert.equal(await reconcileRepairOwner({ ...options, headSha: later, now: at + 183_000 }), null);
   assert.equal(publisherReads, 4, 'terminal owner must force a fresh publisher read');
+});
+
+test('decision-held negative publisher cache expires and follows the observed head and retry family', async t => {
+  const f = { ...fixture(t), now: '2026-01-01T00:00:00Z' };
+  const epoch = reserveRepairEpoch(f).epoch;
+  const at = Date.parse(f.now) + 1000;
+  let retry = null, ownerReads = 0, publisherReads = 0;
+  const options = { ...f, headSha: head,
+    readImpl: async () => { ownerReads++; return launchRead(epoch, 'blocked_needs_decision', retry); },
+    readWorker: async () => ({ ok: false }),
+    readPublisher: async () => { publisherReads++; return { ok: false, reason: 'missing-produced-head-attestation' }; },
+    observeWait: () => assert.fail('the reservation is younger than the escalation interval'),
+  };
+  await reconcileRepairOwner({ ...options, now: at });
+  await reconcileRepairOwner({ ...options, now: at + 30_000 });
+  assert.equal(ownerReads, 4);
+  assert.equal(publisherReads, 1);
+  const transient = await reconcileRepairOwner({ ...options, now: at + 40_000,
+    readImpl: async () => ({ ok: false }) });
+  assert.equal(transient.publisherObservation.observations, 1);
+  await reconcileRepairOwner({ ...options, now: at + 50_000 });
+  assert.equal(publisherReads, 1);
+  retry = 'failed';
+  await reconcileRepairOwner({ ...options, now: at + 60_000 });
+  assert.equal(publisherReads, 2);
+  await reconcileRepairOwner({ ...options, headSha: later, now: at + 90_000 });
+  assert.equal(publisherReads, 3);
+  await reconcileRepairOwner({ ...options, headSha: later, now: at + 210_000 });
+  assert.equal(publisherReads, 4);
 });
 
 test('final rescue: timestamp-only successor interleavings preserve identity fences', async t => {

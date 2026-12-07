@@ -17,6 +17,7 @@ import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 import { attemptDaemonCleanMerge } from '../src/ama/daemon-merge.mjs';
 import { ARGUS_CI_WAIT_DEFERRAL_BUDGET, CI_WAIT_RETRY_MS } from '../src/argus-dependency-evidence.mjs';
 import { isArgusJobClaimable } from '../src/argus-security-drain.mjs';
+import { classifyDaemonDecline, isPreMergeBaseDecline } from '../src/ama/daemon-decline.mjs';
 
 const HEAD = 'a'.repeat(40);
 const NEXT_HEAD = 'b'.repeat(40);
@@ -1005,3 +1006,122 @@ for (const [name, decline] of [
     assert.equal(result.completed.job.result.autoadjudication.reason, `merge-withheld-${decline.reason}`);
   }));
 }
+
+const BASE_DECLINES = ['pr-base-moved', 'live-base-unresolved'];
+
+for (const reason of BASE_DECLINES) {
+  test(`${reason} base decline is retryable, waits, then merges`, async () => withRoot(async (rootDir) => {
+    const args = baseArgs(rootDir);
+    let clockMs = Date.parse(args.now());
+    let calls = 0;
+    const attempt = () => maybeAutoAdjudicateDependencyBotArgusJob({
+      ...args,
+      now: () => new Date(clockMs).toISOString(),
+      jobRecord: findArgusJob(rootDir, { repo: REPO, prNumber: 966, headSha: HEAD }),
+      runDaemonCleanMergeAttemptImpl: async () => ++calls === 1
+        ? { disposition: 'deferred', reason, merged: false, mergeNotInvoked: true }
+        : { disposition: 'merged', reason: 'merged' },
+    });
+    const first = await attempt();
+    assert.equal(first.completed, null);
+    assert.equal(first.pending.job.status, 'pending');
+    assert.equal(first.pending.job.lastAutoadjudicationAttempt.mergeReason, reason);
+    clockMs += CI_WAIT_RETRY_MS;
+    const next = await attempt();
+    assert.equal(next.completed.job.result.verdict, 'approve');
+  }));
+
+  test(`${reason} parked result from before this fix is retried on the next pass`, async () => withRoot(async (rootDir) => {
+    const args = baseArgs(rootDir);
+    // Park it the way the old adjudicator did: completed, withheld, once marker spent.
+    const parked = completeArgusJob({
+      rootDir, jobPath: args.jobRecord.jobPath, completedAt: args.now(),
+      job: { ...args.jobRecord.job, mergeWithheldRecovery: { headSha: HEAD, reopenedAt: args.now(),
+        inputs: adjudicateDependencyBotUpdate(args).inputs } },
+      result: { verdict: 'needs_verification', autoadjudication: { decision: 'route-for-review',
+        reason: `merge-withheld-${reason}`, inputs: adjudicateDependencyBotUpdate(args).inputs,
+        mergeDisposition: 'deferred', mergeReasons: [] } },
+    });
+    let merges = 0;
+    const result = await maybeAutoAdjudicateDependencyBotArgusJob({
+      ...args, jobRecord: { ...parked, bucket: 'completed' },
+      fetchMergeRecoveryEvidenceImpl: async () => recoveryEvidence(),
+      runDaemonCleanMergeAttemptImpl: async () => { merges += 1; return { disposition: 'merged', reason: 'merged' }; },
+    });
+    assert.equal(merges, 1);
+    assert.equal(result.completed.job.result.verdict, 'approve');
+  }));
+
+  test(`${reason} parked result with a spent budget stays completed`, async () => withRoot(async (rootDir) => {
+    const args = baseArgs(rootDir);
+    const parked = completeArgusJob({
+      rootDir, jobPath: args.jobRecord.jobPath, completedAt: args.now(),
+      job: { ...args.jobRecord.job, mergeWithheldRecovery: { headSha: HEAD, reopenedAt: args.now(), inputs: {} },
+        lastAutoadjudicationAttempt: { deferrals: ARGUS_CI_WAIT_DEFERRAL_BUDGET } },
+      result: { verdict: 'needs_verification', autoadjudication: { decision: 'route-for-review',
+        reason: `merge-withheld-${reason}`, inputs: {} } },
+    });
+    const result = await maybeAutoAdjudicateDependencyBotArgusJob({
+      ...args, jobRecord: { ...parked, bucket: 'completed' },
+      fetchMergeRecoveryEvidenceImpl: async () => assert.fail('spent budget must not read'),
+      runDaemonCleanMergeAttemptImpl: async () => assert.fail('spent budget must not merge'),
+    });
+    assert.equal(result.attempted, false);
+  }));
+}
+
+test('a retried base decline exhausts the shared budget once, then stays completed', async () => withRoot(async (rootDir) => {
+  const args = await withCompletedWithheld(rootDir);
+  let clockMs = Date.parse(args.now());
+  let merges = 0;
+  const retry = () => maybeAutoAdjudicateDependencyBotArgusJob({
+    ...args,
+    now: () => new Date(clockMs).toISOString(),
+    jobRecord: findArgusJob(rootDir, { repo: REPO, prNumber: 966, headSha: HEAD }),
+    fetchMergeRecoveryEvidenceImpl: async () => recoveryEvidence(),
+    runDaemonCleanMergeAttemptImpl: async () => { merges += 1;
+      return { disposition: 'deferred', reason: 'live-base-unresolved', mergeNotInvoked: true }; },
+  });
+  let result;
+  for (let i = 0; i <= ARGUS_CI_WAIT_DEFERRAL_BUDGET; i += 1) {
+    result = await retry();
+    clockMs += CI_WAIT_RETRY_MS;
+  }
+  assert.equal(result.completed.job.result.autoadjudication.reason, 'merge-withheld-live-base-unresolved');
+  const mergesAtExhaustion = merges;
+  assert.equal((await retry()).attempted, false);
+  assert.equal(merges, mergesAtExhaustion);
+}));
+
+test('semver-major and not-eligible results stay terminal, even with the base-decline retry', async () => withRoot(async (rootDir) => {
+  const major = await maybeAutoAdjudicateDependencyBotArgusJob({
+    ...baseArgs(rootDir, { title: 'chore(deps): bump example-lib from 1.2.3 to 2.0.0' }),
+    runDaemonCleanMergeAttemptImpl: async () => assert.fail('major bump must not reach merge'),
+  });
+  assert.equal(major.routed.job.routedForReview.reason, 'semver-major');
+  assert.equal(major.completed, null);
+
+  const parked = await withCompletedWithheld(rootDir, { prNumber: 967, headSha: NEXT_HEAD });
+  const marked = completeArgusJob({
+    rootDir, jobPath: parked.jobRecord.jobPath, completedAt: parked.now(),
+    job: { ...parked.jobRecord.job, mergeWithheldRecovery: { headSha: NEXT_HEAD, reopenedAt: parked.now(), inputs: {} } },
+    result: parked.jobRecord.job.result,
+  });
+  assert.equal(parked.jobRecord.job.result.autoadjudication.reason, 'merge-withheld-not-eligible');
+  const result = await maybeAutoAdjudicateDependencyBotArgusJob({
+    ...parked, jobRecord: { ...marked, bucket: 'completed' },
+    fetchMergeRecoveryEvidenceImpl: async () => assert.fail('spent not-eligible must not recover'),
+    runDaemonCleanMergeAttemptImpl: async () => assert.fail('spent not-eligible must not merge'),
+  });
+  assert.equal(result.attempted, false);
+}));
+
+test('daemon-decline classification of base declines is unchanged', () => {
+  for (const reason of BASE_DECLINES) {
+    assert.equal(isPreMergeBaseDecline({ mergeNotInvoked: true, reason }), true);
+    assert.equal(isPreMergeBaseDecline({ reason }), false);
+    assert.equal(classifyDaemonDecline({ mergeNotInvoked: true, reason }), 'non-gate');
+    assert.equal(classifyDaemonDecline({ mergeNotInvoked: true, reason, nonGateRetries: 3 }), null);
+  }
+  assert.equal(isPreMergeBaseDecline({ mergeNotInvoked: true, reason: 'lease-contended' }), false);
+});

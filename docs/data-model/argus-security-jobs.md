@@ -160,6 +160,11 @@ erDiagram
   it persists `mergeWithheldRecovery` and seeds the pending approval from the
   original inputs; a later title edit cannot replace that evidence. The marker
   prevents a second recovery even after restart or another withheld completion.
+  One exception: a result parked on a pre-merge base decline
+  (`merge-withheld-pr-base-moved` or `merge-withheld-live-base-unresolved`)
+  reopens again under the same fresh-read rule while its shared deferral count is
+  below the budget, and keeps that count. These base declines are curable merge
+  blockers, so a live run now waits and retries them rather than parking.
 - A drain-approved dependency bot job stays in `completed/` with its security
   evidence intact. The watcher's call to
   `maybeAutoAdjudicateDependencyBotArgusJob` retries an exact-head approval
@@ -199,7 +204,7 @@ erDiagram
 - The files contain no secrets. They contain PR identity, exact head SHA,
   security trigger reasons, timestamps, and review result or failure metadata.
 
-## Artifact and cache binding (LAC-2117)
+## Artifact and cache binding
 
 `drain.cachedReview` additionally carries `baseSha`, `evidenceFingerprint`,
 `artifactBindings` and `verifiedArtifactSources`. The SHA-256 fingerprint covers

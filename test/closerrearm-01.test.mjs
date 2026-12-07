@@ -6,6 +6,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
+import { writeAmaAuditEntry } from '../src/ama/audit.mjs';
+import { hasHammerDispatchIntent } from '../src/ama/closure-next-action.mjs';
+import { REVIEW_SERVICE_REVISION } from '../src/review-service-revision.mjs';
+import './helpers/rate-limit-state-isolation.mjs';
 import { closerRevisionRearmKey, evaluateHammerRetryCap, readHammerRetryCapLedger,
   markHammerRetryCapExhausted, recordHammerRetryDispatch, rearmClosureOnCloserRevision } from '../src/ama/hammer-retry-cap.mjs';
 
@@ -133,13 +138,21 @@ test('a head change keeps its reset semantics: the grant names its head only', t
   assert.equal(fresh.closerRevisionRearmApplied, undefined);
 });
 
-test('a budget spent before charges recorded a revision re-arms once for the running revision', t => {
+test('a budget spent by charges with no recorded revision proves no change and re-arms nothing', t => {
   const rootDir = scratch(t);
   spend(rootDir, null);
   const charges = Object.values(readHammerRetryCapLedger(rootDir, identity).dispatchCharges);
   assert.deepEqual(charges.map(value => value.closerRevision), [null, null]);
-  assert.equal(grant(rootDir, REVISION_B).granted, true);
-  assert.equal(grant(rootDir, REVISION_B).granted, false);
+  assert.deepEqual(grant(rootDir, REVISION_B), { granted: false, reason: 'revision-unrecorded' });
+  // One unrecorded charge among recorded ones is equally unprovable.
+  const mixed = scratch(t);
+  charge(mixed, 'lrq_legacy', null, 1);
+  charge(mixed, 'lrq_recorded', REVISION_A, 2);
+  assert.deepEqual(grant(mixed, REVISION_B), { granted: false, reason: 'revision-unrecorded' });
+  // A ledger exhausted by its suppression stamp alone has no charge to compare.
+  const stamped = scratch(t);
+  markHammerRetryCapExhausted(stamped, identity, { jobKey: HEAD, headSha: HEAD, attemptCount: 2, now: at(3) });
+  assert.deepEqual(grant(stamped, REVISION_B), { granted: false, reason: 'revision-unrecorded' });
 });
 
 test('the receipt is permanent: suppression and later charges keep it', t => {
@@ -153,4 +166,80 @@ test('the receipt is permanent: suppression and later charges keep it', t => {
   charge(rootDir, 'lrq_later', REVISION_B, 14);
   assert.equal(readHammerRetryCapLedger(rootDir, identity).closerRevisionRearms[key].state, 'consumed');
   assert.deepEqual(grant(rootDir, REVISION_B), { granted: false, reason: 'already-rearmed' });
+});
+
+// ── Through the closure orchestration (a watcher pass and a rescue apply) ───
+const PR_HEAD = 'a'.repeat(40);
+const prIdentity = { repo: 'subject-rearm', prNumber: 5, headSha: PR_HEAD };
+const quiet = { log() {}, warn() {}, error() {} };
+const FINDING = '## Blocking issues\n- None.\n\n## Non-blocking issues\n- Synthetic finding\n\n## Verdict\nComment only';
+
+function closureFixture(t, { spentRevision }) {
+  const rootDir = scratch(t);
+  const effects = [], waits = [];
+  writeAmaAuditEntry({ hqRoot: rootDir, repo: prIdentity.repo, prNumber: 5, headSha: PR_HEAD, now: at(0),
+    attempt: { path: 'hammer', outcome: 'failed-without-merge', reason: 'targeted-validation-failed' } });
+  for (let i = 0; i < 2; i++) recordHammerRetryDispatch(rootDir, { repo: prIdentity.repo, prNumber: 5 }, {
+    jobKey: PR_HEAD, headSha: PR_HEAD, launchRequestId: `spent-validation-${i}`, closerRevision: spentRevision, now: at(1 + i) });
+  const args = { rootDir, repoPath: prIdentity.repo, prNumber: 5, currentRevisionRef: PR_HEAD, env: { HQ_ROOT: rootDir },
+    reviewStateRow: { repo: prIdentity.repo, pr_number: 5, pr_state: 'open', review_status: 'posted',
+      reviewer: 'codex', reviewer_head_sha: PR_HEAD, review_body: FINDING, posted_at: at(0) },
+    dispatchJob: { remediationStopCode: 'max-rounds-reached' }, labelNames: [],
+    candidate: { headSha: PR_HEAD, prState: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+      statusCheckRollup: [{ __typename: 'CheckRun', name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS' }] },
+    now: () => Date.parse('2026-01-01T02:00:00.000Z'), logger: quiet,
+    readHammerStopForHeadImpl: () => ({ headSha: PR_HEAD, predicate: 'targeted-validation-failed' }),
+    loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true, strictNonBlockingRemediation: true }) }),
+    fetchLatestHeadReviewBodiesImpl: async () => [FINDING],
+    fetchMergedProtectiveDependentsImpl: async () => [],
+    requestEligibleHammerWakeImpl: () => ({ requested: false }),
+    observeClosureWaitImpl: async wait => { waits.push(wait); return { exhausted: true, retryAfterMs: 30_000 }; },
+    runDaemonCleanMergeAttemptImpl: async () => ({ disposition: 'not-taken' }),
+    maybeDispatchAmaCloserImpl: async ({ sharedNextAction }) => {
+      effects.push(sharedNextAction);
+      return { dispatched: true, reason: 'dispatched', launchRequestId: 'launch-rearm' };
+    } };
+  return { rootDir, args, effects, waits };
+}
+const runtimeCap = rootDir => evaluateHammerRetryCap(readHammerRetryCapLedger(rootDir,
+  { repo: prIdentity.repo, prNumber: 5 }), { jobKey: PR_HEAD, headSha: PR_HEAD });
+
+test('a pass over a PR whose budget was spent by another revision dispatches one closer, once', { skip: !REVIEW_SERVICE_REVISION }, async t => {
+  const f = closureFixture(t, { spentRevision: REVISION_A });
+  assert.equal(runtimeCap(f.rootDir).capExhausted, true, 'fixture: exhausted at revision A');
+  const result = await maybeDispatchAmaClosureFor(f.args);
+  assert.equal(result.dispatched, true, JSON.stringify(result));
+  assert.notEqual(result.reason, 'closure-retry-exhausted');
+  assert.equal(f.effects.length, 1);
+  assert.equal(hasHammerDispatchIntent(f.effects[0], prIdentity), true, 'the selected decision is the hammer dispatch');
+  assert.equal(f.waits.some(wait => wait.waitClass === 'closure-retry-exhausted'), false);
+  const key = closerRevisionRearmKey(PR_HEAD, REVIEW_SERVICE_REVISION);
+  assert.equal(readHammerRetryCapLedger(f.rootDir, { repo: prIdentity.repo, prNumber: 5 }).closerRevisionRearms[key].state, 'pending');
+
+  // The attempt is charged at the running revision; the budget is then spent
+  // for good at this revision and the pass reports the terminal state again.
+  recordHammerRetryDispatch(f.rootDir, { repo: prIdentity.repo, prNumber: 5 },
+    { jobKey: PR_HEAD, headSha: PR_HEAD, launchRequestId: 'launch-rearm', now: at(20) });
+  const again = await maybeDispatchAmaClosureFor(f.args);
+  assert.equal(again.reason, 'closure-retry-exhausted', JSON.stringify(again));
+  assert.equal(again.needsOperator, true);
+  assert.equal(f.effects.length, 1, 'no second attempt for the same head and revision');
+});
+
+test('a pass over a budget spent by the running revision stays exhausted', { skip: !REVIEW_SERVICE_REVISION }, async t => {
+  const f = closureFixture(t, { spentRevision: REVIEW_SERVICE_REVISION });
+  const result = await maybeDispatchAmaClosureFor(f.args);
+  assert.equal(result.reason, 'closure-retry-exhausted', JSON.stringify(result));
+  assert.equal(result.needsOperator, true);
+  assert.equal(f.effects.length, 0);
+});
+
+test('rescue apply on a re-armable PR dispatches instead of refusing with a recovery wait', { skip: !REVIEW_SERVICE_REVISION }, async t => {
+  const f = closureFixture(t, { spentRevision: REVISION_A });
+  const result = await maybeDispatchAmaClosureFor({ ...f.args,
+    orphanRecovery: { closerHead: true, primaryRepair: false },
+    runDaemonCleanMergeAttemptImpl: async () => ({ disposition: 'not-taken', reason: 'rescue-dispatch-only' }) });
+  assert.equal(result.dispatched, true, JSON.stringify(result));
+  assert.equal(result.launchRequestId, 'launch-rearm');
+  assert.equal(f.effects.length, 1);
 });

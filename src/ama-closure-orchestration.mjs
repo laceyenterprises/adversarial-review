@@ -28,7 +28,8 @@ import { recordOperatorNoticeCloserOutcome } from './operator-decision-notice.mj
 import { readHammerStopForHead, readHammerStopHoldForHead, readPendingMissingCompanion,
   isInfrastructureStop, canEnrichCiInfrastructureStop, isLegacyReviewHandoffStop } from './ama/hammer-stop-hold.mjs';
 import {
-  evaluateHammerRetryCap, readHammerRetryCapLedger, rearmOperatorApprovedCloser, resetHammerSeriesForNonCloserHead,
+  evaluateHammerRetryCap, readHammerRetryCapLedger, rearmClosureOnCloserRevision, rearmOperatorApprovedCloser,
+  resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
 import { isDurableIdentityAbsence, isNonGateDecline, isPreMergeBaseDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
@@ -2039,6 +2040,19 @@ async function dispatchAmaClosureFor({
     // recorded cap; the next pass retries.
     logger?.warn?.(`[watcher] hammer retry series reset skipped for ${repoPath}#${prNumber}: ${err?.message || err}`);
   }
+  // CLOSERREARM-01: the closer code that spent this head's budget may have
+  // changed since. The grant is one attempt per (head, revision); a pass, a
+  // rescue and the closer all read it through the same cap evaluation below.
+  if (autonomousMergeExecutionEnabled && prMetadata.isOpen) {
+    try {
+      rearmClosureOnCloserRevision(rootDir, { repo: repoPath, prNumber }, {
+        jobKey: reviewState.headSha, headSha: currentPrHeadSha, now: new Date(now()).toISOString(),
+        lifetimeDispatchCeiling: cfg.hammerLifetimeDispatchCeiling,
+      });
+    } catch (error) {
+      logger?.warn?.(`[ama-closer] closer-revision re-arm deferred for ${repoPath}#${prNumber}: ${error?.message || error}`);
+    }
+  }
   const ownerCap = evaluateHammerRetryCap(readHammerRetryCapLedger(rootDir, { repo: repoPath, prNumber }), {
     jobKey: reviewState.headSha, headSha: currentPrHeadSha,
     lifetimeDispatchCeiling: cfg.hammerLifetimeDispatchCeiling,
@@ -2055,7 +2069,8 @@ async function dispatchAmaClosureFor({
     && hasInProgressCommentOnlyFinalRound(rootDir, { repo: repoPath, prNumber, reviewedHead: reviewState.headSha }));
   // A repairable audit can drive reconciliation while budget remains. At the
   // cap, projecting it as an automated stop would mask the spent-budget row.
-  const exhaustedRepairableStop = ownerCap.capExhausted && isRepairableNoMerge(recordedStop);
+  const exhaustedRepairableStop = (ownerCap.capExhausted || ownerCap.closerRevisionRearmApplied === true)
+    && isRepairableNoMerge(recordedStop);
   const closureOwnerInput = { hammerStop: recordedStop && (!recordedStop.refusal || !releasedStop)
     && !isInfrastructureStop(recordedStop) && !exhaustedRepairableStop ? recordedStop : null,
     ...(recordedTerminalReview ? { terminalReview: { validated: true,

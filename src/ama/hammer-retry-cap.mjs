@@ -1351,11 +1351,12 @@ export function rearmOperatorApprovedCloser(rootDir, identity, {
 
 // CLOSERREARM-01: a spent closer budget is a count of attempts made by one
 // version of the closer's code. When the running revision differs from the one
-// on every charge that spent it (a charge with no recorded revision predates
-// this record and counts as different), grant exactly one more attempt for the
-// head. The receipt is permanent and keyed by (head, revision), so the same
-// revision never re-arms a head twice. The lifetime ceiling still stops it, and
-// a head change keeps the existing reset rules because the key names the head.
+// on every charge that spent it, grant exactly one more attempt for the head. A
+// charge with no recorded revision predates this record, proves nothing and
+// re-arms nothing. The receipt is permanent and keyed by (head, revision), so
+// the same revision never re-arms a head twice. The lifetime ceiling still
+// stops it, and a head change keeps the existing reset rules because the key
+// names the head.
 export function rearmClosureOnCloserRevision(rootDir, identity, {
   jobKey, headSha, closerRevision = REVIEW_SERVICE_REVISION, now,
   lifetimeDispatchCeiling = HAMMER_RETRY_CAP_LIFETIME_TOTAL_DISPATCHES,
@@ -1382,6 +1383,9 @@ export function rearmClosureOnCloserRevision(rootDir, identity, {
     // from a different revision, or the running code already had its attempt.
     const spent = Object.values(ledger.dispatchCharges || {}).filter(charge =>
       !charge?.refundedBudgets?.pr && (normalizeKey(charge?.jobKey) === job || normalizeKey(charge?.headSha) === head));
+    // A charge that recorded no revision cannot show the closer's code changed
+    // (the inconclusive-retry release makes the same choice), so it re-arms nothing.
+    if (!spent.length || spent.some(charge => !normalizeKey(charge.closerRevision))) return refuse('revision-unrecorded');
     if (spent.some(charge => normalizeKey(charge.closerRevision) === revision)) return refuse('same-revision');
     const receipt = { state: 'pending', reason: CLOSER_REVISION_REARM_REASON, jobKey: job, headSha: head,
       closerRevision: revision,

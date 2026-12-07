@@ -211,6 +211,7 @@ import {
   HAMMER_TARGET_REDRIVE_CAP_EXHAUSTED_REASON,
   HAMMER_TARGET_REDRIVE_CAP_SUPPRESSION_STATE,
   evaluateHammerRetryCap,
+  rearmClosureOnCloserRevision,
   rearmOperatorApprovedCloser,
   evaluateHammerDeferralQueue,
   normalizeHammerLifetimeDispatchCeiling,
@@ -835,9 +836,14 @@ async function suppressHammerRetryCapExhaustion({
     ? 'ama_closer.hammer_target_redrive_cap_exhausted'
     : 'ama_closer.hammer_retry_cap_exhausted';
   const effectiveCap = Number.isFinite(Number(cap)) ? Number(cap) : HAMMER_RETRY_CAP_TOTAL_DISPATCHES;
-  const approval = readHammerRetryCapLedger(rootDir, identity)?.operatorApprovalRearms?.[headSha];
-  // A consumed approval is a new exhaustion episode, even in this process.
-  const approvalEpisode = approval?.state === 'consumed' ? `\0approval\0${headSha}` : '';
+  const capLedger = readHammerRetryCapLedger(rootDir, identity);
+  const approval = capLedger?.operatorApprovalRearms?.[headSha];
+  // A consumed approval or closer-revision re-arm is a new exhaustion episode,
+  // even in this process.
+  const rearmedByRevision = Object.entries(capLedger?.closerRevisionRearms || {})
+    .filter(([key, rearm]) => key.startsWith(`${headSha}@`) && rearm?.state === 'consumed').map(([key]) => key);
+  const approvalEpisode = (approval?.state === 'consumed' ? `\0approval\0${headSha}` : '')
+    + rearmedByRevision.map(key => `\0revision\0${key}`).join('');
   const alertSeriesKey = (lifetime
     ? `${repo}\0${prNumber}\0lifetime`
     : target
@@ -5262,6 +5268,16 @@ async function maybeDispatchAmaCloserAttempt({
           lifetimeDispatchCeiling: cfg?.hammerLifetimeDispatchCeiling });
     } catch (error) {
       logger?.warn?.(`[ama-closer] operator approval re-arm deferred for ${dispatchContext?.repo}#${prNumber}: ${error?.message || error}`);
+    }
+    // CLOSERREARM-01: the same grant the closure pass makes, for entry points
+    // that reach the closer without one (rescue, standalone dispatch).
+    try {
+      rearmClosureOnCloserRevision(dispatchContext?.rootDir || SUBMODULE_ROOT,
+        { repo: dispatchContext?.repo, prNumber }, { jobKey: reviewState.headSha,
+          headSha: prMetadata.headSha, now: dispatchContext?.dispatchedAt,
+          lifetimeDispatchCeiling: cfg?.hammerLifetimeDispatchCeiling });
+    } catch (error) {
+      logger?.warn?.(`[ama-closer] closer-revision re-arm deferred for ${dispatchContext?.repo}#${prNumber}: ${error?.message || error}`);
     }
     // GUARDREVERT-01: an unchanged deterministic terminal decision fences
     // every hammer route, including ownerless recovery and clean eligible

@@ -22,6 +22,7 @@ import { loadEffectiveMergeAuthorityConfig } from '../src/ama/effective-policy.m
 import { conflictPublishBinding } from '../src/ama/hammer-conflict-binding.mjs';
 import { createValidationScratch, reapValidationScratch, validationScratchEnv } from '../src/ama/hammer-validation-scratch.mjs';
 import { compareMirrorFailures } from '../src/ama/hammer-validation-baseline.mjs';
+import { classifyPreexistingFailures } from '../src/ama/hammer-preexisting-failures.mjs';
 import { isSocketPathFailure, SOCKET_PATH_HARNESS_FAULT } from '../src/harness-fault.mjs';
 import { PROCESS_INSPECTION_UNAVAILABLE, declaredRequiredContexts, declaredValidationDependencies,
   finalizedUnknownDefersToCi, processInspectionRefused, readDeferredValidationChecks, readUnknownValidationReceipt,
@@ -63,6 +64,10 @@ let deferral;
 let localTestFailure = false;
 let output = '';
 const failedTests = new Set();
+// Base replay requires complete failure attribution from the selected runner.
+const failedFiles = new Set();
+let failedTestsIncomplete = false;
+let failedFilesIncomplete = false;
 const failureDetails = () => ({ tests: [...failedTests], outputTail: output.slice(-4096),
   liveHead: process.env.HAM_CLOSE_VALIDATION_REMOTE_HEAD || process.env.HAM_TARGET_REMEDIATION_SHA || process.env.HAM_REVIEWED_SHA });
 let validationCleanup;
@@ -389,7 +394,7 @@ if (queueValidation) {
 async function validate() {
   let scratch;
   let runner, runnerExit, fallbackReason, socketPathDiagnostic;
-  let baselineComparison, canceled = false;
+  let baselineComparison, preexisting, canceled = false;
   function stopForNodePin(reason, detail, runtimeUnavailable) {
     fallbackReason = reason;
     console.error(`hammer-validate: ${reason}: ${detail}`);
@@ -490,8 +495,14 @@ async function validate() {
         const tap = line.match(/^\s*not ok \d+(?:\s*-\s*(.+))?/);
         if (tap) {
           localTestFailure = true;
-          if (tap[1] && failedTests.size < 20) failedTests.add(tap[1].slice(0, 240));
+          const name = tap[1]?.trim();
+          if (!name || name.length > 240 || (runner?.selectedTestFiles && stream !== 'stdout')) failedTestsIncomplete = true;
+          else if (failedTests.size < 20) failedTests.add(name);
+          else if (!failedTests.has(name)) failedTestsIncomplete = true;
         }
+        const failedFile = stream === 'stderr' && line.match(/^Failed test file: (\S+)(?: \(.*\))?$/);
+        if (failedFile && failedFiles.size < 50) failedFiles.add(failedFile[1]);
+        else if (failedFile && !failedFiles.has(failedFile[1])) failedFilesIncomplete = true;
         if (/^[ \t]*$/.test(line)) return;
         targetedRunnerFault ||= stream === 'stderr'
           && /^(?:Test suite wrote into the checkout|Test deadline reached|(?:[A-Za-z]+)?Error(?: \[[A-Z_]+\])?:)/.test(line)
@@ -538,7 +549,8 @@ async function validate() {
         process.exitCode = execution ? await runBounded(execution.command, execution.args,
           { env: attemptEnv,
             timeoutMs: remainingMs, idleMs: leaseValidationIdleMs(remainingMs),
-            observeOutput, stopOnTimeoutExit: canonical, reusableControllerChannel: canonical && (mirror || retryNative),
+            observeOutput, stopOnTimeoutExit: canonical,
+            reusableControllerChannel: canonical && (mirror || retryNative || Boolean(runner?.selectedTestFiles)),
             observeCleanup: result => { validationCleanup = result; },
             observeStop: (reason, status) => {
               for (const stream of ['stdout', 'stderr']) {
@@ -581,6 +593,9 @@ async function validate() {
         }
         localTestFailure = false;
         failedTests.clear();
+        failedFiles.clear();
+        failedTestsIncomplete = false;
+        failedFilesIncomplete = false;
         output = '';
         outputKind = undefined;
         if (next.budgetExpired || (next.node && Date.now() >= deadline)) {
@@ -637,6 +652,30 @@ async function validate() {
           if (comparison.canContinue) return;
         }
       }
+      // HAMBASERED-01: selected files that already fail or hang on the merge base
+      // say nothing about this PR. A failure absent on the base still fails.
+      if (canonical && !mirror && runner?.selectedTestFiles && runnerExit > 0 && runnerExit < 124 && failedFiles.size
+        && !stopReason && !targetedRunnerFault && !validationUnknown && validationCleanup?.cleanup === 'finished'
+        && startedClean && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head
+        && (!expectedHead || expectedHead === head)) {
+        const comparison = await classifyPreexistingFailures({
+          failedFiles: [...failedFiles], failedTests: [...failedTests],
+          attributionIncomplete: failedTestsIncomplete || failedFilesIncomplete,
+          checkout: gitOutput('rev-parse', '--show-toplevel'), cacheRoot: runDir,
+          targetBase: (expectedHead === head && process.env.HAM_VALIDATION_TARGET_BASE) || binding?.base,
+          env, node: nodePin.node || process.execPath, nodeVersion: nodePin.version || process.version,
+          deadline, runBounded });
+        if (comparison.declined) console.error(`hammer-validate: target-base comparison declined (${comparison.declined})`);
+        if (!comparison.declined && comparison.preexistingFailures.length && !comparison.blockingFailures.length
+          && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head) {
+          preexisting = comparison;
+          console.error(`hammer-validate: ${comparison.preexistingFailures.join(', ')} already failed on target base ${comparison.baseSha}; not blocking.`);
+          localTestFailure = false;
+          failedTests.clear();
+          failedFiles.clear();
+          process.exitCode = runnerExit = 0;
+        }
+      }
       if (inspectionUnavailable) deferValidation(PROCESS_INSPECTION_UNAVAILABLE, runnerExit);
       if (canonical && runnerExit === 125 && !stopReason?.startsWith('canceled:')) {
         deferValidation('validation-drain-unconfirmed', runnerExit);
@@ -678,7 +717,8 @@ async function validate() {
       console.error(`hammer-validate: the same validation failed on target base ${baseSha}.`);
     }
     const receiptWritten = closeReceipt && finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathDiagnostic,
-      baselineComparison ? evidence : undefined);
+      baselineComparison ? evidence : preexisting ? { ...readValidationReceipt(),
+        preexistingFailures: preexisting.preexistingFailures, baseSha: preexisting.baseSha } : undefined);
     if (canonical && !canContinue && !canceled) {
       const observed = readValidationReceipt();
       const failed = localFailureObserved(runnerExit) || (isMirrorRunner(runner) && runnerExit === 42 && !validationUnknown)

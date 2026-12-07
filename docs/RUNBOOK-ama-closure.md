@@ -5860,6 +5860,29 @@ receipt before replay. On timeout the controller confirms process drain.
 Whole-battery runners without per-check evidence and queue-v2 lanes retain
 the candidate failure.
 
+Selected Node test files (the repository's own runner) follow a file-level
+pre-existing rule. When files fail on a clean committed head, the validator
+replays just those files, one at a time, on the merge base with the target
+branch in a private scratch clone. The clone is never the PR checkout, and the
+replay shares the validation deadline. A matched base failure or a confirmed
+base hang is reported in the receipt's `preexistingFailures` (file names,
+with `baseSha`). A hang requires the full load-aware no-progress window and
+confirmed drain before the shared deadline. The shared deadline can cut
+replay short and preserve the candidate failure even when cleanup finishes.
+A passing, missing or unreplayed base file also preserves the failure. Head
+failure attribution must be complete, and completed base failures must name
+the head failures unless a replay confirmed a hang.
+
+Replay requires matching dependency inputs and a commit SHA for any explicitly
+supplied target. Invalid targets, setup faults and unconfirmed drain preserve
+the candidate failure. The validator caches base SHA and Node version results
+in `validation-base-results-<base-sha>.json` in a trusted `HAM_RUN_DIR`. The
+directory and regular cache file must belong to the validator's UID and allow
+writes only by the owner. Standalone calls without a run directory replay
+without a cache. Cache schema 2 stores the full `idleMs` for confirmed hangs
+and reuses one only when the current deadline permits a full no-progress
+window no longer than the recorded one.
+
 Timeout, load termination, uncertain cleanup and environment failures can
 leave canonical local validation inconclusive. The closer reads its run-local
 check receipt after controller teardown. With a clean, committed candidate and

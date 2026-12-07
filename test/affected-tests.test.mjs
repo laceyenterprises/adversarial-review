@@ -22,7 +22,8 @@ test('affected tests follow transitive dependencies, handle cycles and retain ch
 });
 
 test('empty and prose-only diffs select no tests without reading the graph', () => {
-  for (const changes of [[], [change('README.md'), change('docs/guide.txt', 'D')]]) {
+  for (const changes of [[], [change('README.md'), change('docs/guide.txt', 'D')],
+    [change('docs/data-model/catalog.json'), change('docs/data-model/catalog.d/EXAMPLE-01.json')]]) {
     const plan = selectAffectedTests(files, changes, () => assert.fail('graph read for prose'));
     assert.equal(plan.mode, 'none');
     assert.deepEqual(plan.files, []);
@@ -34,6 +35,7 @@ test('harness, workflow, dependency, shared fixture and deleted source changes s
     change('test/run-tests.mjs'), change('test/helpers/shared.mjs'), change('test/fixtures/input.txt'),
     change('src/node-test-concurrency.mjs'), change('package.json'), change('package-lock.json'),
     change('.github/workflows/test.yml'), change('src/core.mjs', 'D'),
+    change('docs/other/schema.json'), change('docs/data-model/catalog.d/nested/EXAMPLE-01.json'),
   ]) {
     const plan = selectAffectedTests(files, [input], () => assert.fail('graph read for full fallback'));
     assert.equal(plan.mode, 'full', input.file);

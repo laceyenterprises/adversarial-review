@@ -1,6 +1,6 @@
 // Public dispatch-file evidence only. Transport failure always retains custody.
 import { resolve } from 'node:path';
-import { dispatchReadTransport, hostObservationFailure, prepareDispatchReadContext, readWorkerObservation, readWorkerObservationSync, resolveDispatchHqRoot } from './dispatch-read-client.mjs';
+import { dispatchReadTransport, hostObservationFailure, prepareWorkerObservationSession, readWorkerObservation, readWorkerObservationSync, resolveDispatchHqRoot } from './dispatch-read-client.mjs';
 
 const unavailable = () => ({ok: false, reason: 'dispatch-files-unavailable'});
 function checked(reply) {
@@ -165,16 +165,21 @@ export function readHostIdentitySync(args = {}) {
   return {ownerUser: null, reason};
 }
 
-// One-shot processes (the rescue re-drive) have no session from an earlier async
-// read. Register one through the shared async path, once, then repeat the same
-// synchronous lookup so the cache, key and budgets stay those of the sync read.
+// The closer's one-shot identity lookup may use the existing observation
+// grant before daemon composition, with a private environment for this read.
 export async function readHostIdentity(args = {}) {
-  const first = readHostIdentitySync(args);
+  const env = args.env ?? process.env;
+  const identityEnv = env.ADVERSARIAL_WORKER_OBSERVATIONS_ENABLED === undefined
+    ? {...env, ADVERSARIAL_WORKER_OBSERVATIONS_ENABLED: '1'} : env;
+  const deadlineMs = Math.min(args.deadlineMs ?? Infinity, Date.now() + (args.timeoutMs ?? 8000));
+  const readArgs = {...args, env: identityEnv, deadlineMs};
+  const first = readHostIdentitySync(readArgs);
   if (first.reason !== 'session-missing') return first;
-  const timeoutMs = Math.min(args.deadlineMs ?? Infinity, Date.now() + (args.timeoutMs ?? 8000)) - Date.now();
+  const timeoutMs = deadlineMs - Date.now();
   if (!(timeoutMs > 0) || args.signal?.aborted) return {ownerUser: null, reason: 'session-unavailable'};
-  const ready = await prepareDispatchReadContext({...args, timeoutMs});
-  return ready.ok ? readHostIdentitySync(args) : {ownerUser: null, reason: 'session-unavailable'};
+  const ready = await prepareWorkerObservationSession({...readArgs, timeoutMs});
+  return ready.ok ? readHostIdentitySync({...readArgs, preparedObservationSession: ready.session})
+    : {ownerUser: null, reason: 'session-unavailable'};
 }
 
 export function readHostObservationSync(action, args = {}) {

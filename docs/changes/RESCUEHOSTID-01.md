@@ -14,9 +14,10 @@ with `host-identity-unavailable` and never launched.
   non-transient reason, `session-missing`, instead of `unavailable`.
 - New `readHostIdentity` (async, `src/dispatch-files-client.mjs`) runs the sync
   lookup first. Only on `session-missing` does it register a session once
-  through the existing `prepareDispatchReadContext`, then repeats the same sync
-  lookup. A process with a session already registered (the daemon) or a cached
-  identity never registers.
+  through the existing observation-session preparation, then repeats the sync
+  lookup with that session. The one-shot lookup enables observations in its
+  own environment when the switch is unset, and respects explicit disablement.
+  A process with an existing session or cached identity skips registration.
 - The closer awaits `readHostIdentity`. If registration fails or the caller
   deadline is spent, it keeps the retryable defer, with the distinct reason
   `host-identity-session-unavailable`. A `session-missing` result that survives
@@ -28,14 +29,13 @@ with `host-identity-unavailable` and never launched.
   gate, check, label or override.
 - New identity reasons `session-missing` (non-transient) and
   `session-unavailable` (retryable defer).
-- The HOSTIDCACHE-01 cache, its key and its budgets are unchanged.
+- The first read, registration and retry share the original absolute deadline.
 - Unchanged: closure budgets, `closure-retry-exhausted` semantics, merge gates,
   the merge lease, review policy and the watcher path.
 
 ## Verification
 
 Synthetic transports only, offline: `test/host-identity-cache.test.mjs`
-covers a fresh process with exactly one registration, the registered-session
-shape with no extra registration and a cache hit, registration failure and an
-expired deadline as retryable defers with no launch, and the existing
-HOSTIDCACHE-01 fixtures.
+covers the production observation gate with a synthetic SDK, existing-session
+reuse, canceled waiters sharing registration, and the original deadline across
+the first read, registration and retry.

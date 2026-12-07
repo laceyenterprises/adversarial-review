@@ -96,8 +96,14 @@ export const dispatchReadTransport = {
     if (!args.workerObservationSyncImpl) assertObservationsEnabled(args.env ?? process.env);
     // Reuse the SDK session established by async reads. Never register from a
     // synchronous accounting call or borrow a token from another endpoint.
+    const config = synchronousOptions(args);
+    const session = args.preparedObservationSession;
+    if (session) {
+      config.session_token = session.sessionToken;
+      config.endpoint_url = session.endpoint_url ?? config.endpoint_url;
+    }
     return observeSynchronousChild('node', () =>
-      (args.workerObservationSyncImpl ?? dispatchReadTransport.sdk().readWorkerObservationsSync)(selector, synchronousOptions(args)));
+      (args.workerObservationSyncImpl ?? dispatchReadTransport.sdk().readWorkerObservationsSync)(selector, config));
   },
   async hostServices(request, args = {}) {
     const deadline = Date.now() + (args.timeoutMs ?? loadAwareTimeoutMs(8_000));
@@ -193,9 +199,13 @@ async function registeredSession(args) {
 export async function prepareWorkerObservationSession(args = {}) {
   try {
     assertObservationsEnabled(args.env ?? process.env);
-    await boundedCall(() => registeredSession(args), args);
-    return {ok:true};
-  } catch (error) { cachedSession = null; return unavailable(error); }
+    const session = await boundedCall(() => registeredSession(args), args);
+    return {ok:true, session};
+  } catch (error) {
+    // A caller's deadline or abort only ends its wait. The registration
+    // promise owns cache cleanup when connecting actually fails.
+    return unavailable(error);
+  }
 }
 
 // Composition roots explicitly opt into the review app's existing read grants.

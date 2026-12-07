@@ -1343,6 +1343,23 @@ for (const [stage, alreadyPublished, status, outcome] of [
     });
     assert.equal(result.status, status, `${result.stderr}\n${result.stdout}`);
     assert.equal(result.closeResult.outcome, outcome);
+    const phaseEvents = f.events().filter(event => /^(verify-head |publish |review-handoff |validate )/.test(event));
+    const validation = phaseEvents.find(event => event.startsWith('validate --canonical -- '));
+    assert.ok(validation, phaseEvents.join('\n'));
+    if (alreadyPublished) {
+      assert.deepEqual(phaseEvents, [
+        'verify-head validated=none',
+        validation,
+        `verify-head validated=${localHead}`,
+        'publish publication-only=0 held=1 total=1 doc=not applicable',
+      ]);
+    } else {
+      assert.deepEqual(phaseEvents, [
+        validation,
+        'publish publication-only=1 held=0 total=1 doc=not applicable',
+        `review-handoff ${localHead} --exact-head`,
+      ]);
+    }
     const calls = readFileSync(argvPath, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
     assert.equal(calls.length, 1, 'the controller validates exactly once');
     const [argv] = calls;

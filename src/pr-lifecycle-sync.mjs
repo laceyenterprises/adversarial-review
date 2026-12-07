@@ -1,5 +1,5 @@
 import { observeClosureLag } from './ama/closure-lag.mjs';
-import { reconcileTerminalDaemonWaiters } from './ama/terminal-daemon-waiters.mjs';
+import { reconcileDaemonWaiters } from './ama/daemon-waiter-reconcile.mjs';
 // ── PR lifecycle sync: merge-closeout capture + fast-merge close path ─────────
 //
 // ARC-18: extracted from watcher.mjs as leaf helpers — the merged-PR closeout
@@ -310,7 +310,7 @@ export async function syncPRLifecycle(octokit, operatorSurface, primaryDomainId 
     }
     return liveByPr.get(key);
   };
-  await reconcileTerminalDaemonWaiters({
+  await reconcileDaemonWaiters({
     rootDir: ROOT,
     fetchLiveState,
   });

@@ -292,6 +292,14 @@ release reasons. Existing states, transitions and clean smoke promises remain
 unchanged; deployment acceptance stays with the read-only organic observation
 in the [lease service contract](RUNBOOK-ama-closure.md#leasefair-01-fair-merge-lease-service).
 
+Lifecycle polling also retires a daemon waiter when an authenticated read of
+the same open PR and base returns a different full head SHA. Terminal cleanup
+requires the same full head. Both use the complete waiter snapshot as the
+removal fence. The `terminal-daemon-waiters` fixtures cover no-holder FIFO
+progress, same-head and concurrent registrations, unverified reads and holder
+preservation. After ordinary rollout, use read-only queue status to observe an
+organic head change and the next eligible contender's progress.
+
 Retained final-fix verification follows the matching repair owner key from its
 recovery launch to the managed pushed-head attestation and exact-head review.
 The original failed job stays `never-spawned`.

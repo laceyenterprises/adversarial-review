@@ -112,6 +112,7 @@ function runValidator(repo, scenario, { args = ['--canonical', '--', 'example.py
         selectedCheckCount: scenario.rows.selectedCheckCount, checks: scenario.rows.checks }));
       if (scenario.output) options.observeOutput(scenario.output);
       if (scenario.stop) options.observeStop(...scenario.stop);
+      if (scenario.exitAtStop) process.exit(scenario.exit);
       if (scenario.teardownOutput) {
         writeFileSync('example.py', 'value = 3\\n');
         for (const chunk of scenario.teardownOutput) options.observeOutput(chunk);
@@ -291,6 +292,19 @@ test('a failure during teardown invalidates an owned deferral even if the check 
   const check = runValidator(repo, { exit: 0 }, { args: ['--check-deferred'] });
   assert.equal(check.status, 1, check.stderr);
   assert.equal(check.batteries, 1);
+});
+
+test('a controller stop retains TAP evidence even when the runner exits before teardown', t => {
+  const repo = fixture(t);
+  const stopped = runValidator(repo, {
+    rows: PARTIAL, output: 'not ok 1 - failure before stop\n',
+    stop: ['absolute-timeout', 124], exit: 124, exitAtStop: true,
+  }, { controlled: true });
+  assert.equal(stopped.status, 124, stopped.stderr);
+  const recorded = deferralOf(repo);
+  assert.equal(recorded.localFailureObserved, true);
+  assert.equal(recorded.publishable, false);
+  assert.deepEqual(recorded.failure.tests, ['failure before stop']);
 });
 
 test('successful runner output alone cannot create a committed validation failure', t => {

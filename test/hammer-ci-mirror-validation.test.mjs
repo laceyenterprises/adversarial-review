@@ -11,7 +11,7 @@ const diagnostics = JSON.parse(readFileSync(new URL('./fixtures/hammer-socket-di
 const contractFixture = readFileSync(new URL('./fixtures/ci-mirror-contract.py', import.meta.url), 'utf8');
 
 for (const status of ['pass', 'skipped', 'inconclusive', 'fail']) {
-  test(`mirror keeps streamed failure names only for a failed result (${status})`, t => {
+  test(`mirror classifies streamed failure names by outcome (${status})`, t => {
     const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-failure-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const script = join(dir, 'mirror.py');
@@ -33,6 +33,12 @@ for (const status of ['pass', 'skipped', 'inconclusive', 'fail']) {
         assert.match(check.failure.outputTail, /diagnostic end/);
       } else {
         assert.equal(check.failure, undefined);
+        if (status === 'inconclusive') {
+          assert.deepEqual(check.provisionalFailure.tests, ['quoted test name']);
+          assert.match(check.provisionalFailure.outputTail, /diagnostic end/);
+        } else {
+          assert.equal(check.provisionalFailure, undefined);
+        }
       }
     }
   });

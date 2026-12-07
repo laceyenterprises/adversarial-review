@@ -440,9 +440,14 @@ def main():
             row["result"] = result.status
         if result.reason and not inspection_unavailable:
             row["localReason"] = result.reason
-        # A completed check can quote failure-like output. Keep provisional
-        # evidence on interrupted checks, and use the verdict on completion.
-        if result.status != "fail":
+        # Preserve inconclusive excerpts for diagnosis without marking the
+        # check failed. Passing checks can quote failure-like output.
+        if row.get("result") == "inconclusive" and "failure" in row:
+            provisional = row.pop("failure")
+            if output:
+                provisional["outputTail"] = output[-4096:]
+            row["provisionalFailure"] = provisional
+        elif result.status != "fail":
             row.pop("failure", None)
         if (
             (result.status != "pass" or inspection_unavailable)

@@ -225,7 +225,7 @@ function writeDeferral(overwrite) {
 function deferValidation(reason, status) {
   if (validationUnknown) return;
   validationUnknown = true;
-  const localFailure = localFailureObserved();
+  const localFailure = localFailureObserved(status);
   deferral = { reason, status, publishable: false, ciAuthoritative: false, requiredContexts: requiredContexts(),
     localFailureObserved: localFailure, failure: failureDetails() };
   // HAMCIAUTH-01: CI can only judge a committed remediation at this exact head.

@@ -101,12 +101,14 @@ snapshot returned by that release through the same CAS.
 
 Lifecycle polling also scans daemon waiter files independently of open review
 rows. An authenticated terminal PR read must match the waiter's repository,
-PR, full head and base before cleanup. The canonical removal API accepts an
+PR, full head and base before cleanup. An authenticated open PR read must
+match the repository, PR and base and supply a different full head SHA. The
+canonical removal API accepts an
 optional `expectedWaiter` snapshot and compares the entire row under the same
 per-base mutation lock. A refresh or replacement during the remote read survives
 and is verified again on a later poll, even if the review mirror is already
-terminal. Live, incomplete, mismatched and unreadable evidence preserves the
-request. Ordinary CLI waiters, other daemon requests, holders, FIFO arrival,
+terminal. Open current-head requests and those with incomplete, mismatched or
+unreadable evidence stay queued. Ordinary CLI waiters, other daemon requests, holders, FIFO arrival,
 required checks and merge authority are unchanged. No durable fields or
 migration are added.
 

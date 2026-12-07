@@ -2811,12 +2811,14 @@ explicit outcomes retain their reason. If cancellation arrives after a normal re
 the clean-merge operation settles, the owner compares the returned release
 snapshot through the same CAS.
 Lifecycle reconciliation additionally scans persisted daemon reservations before
-its empty-open-row return. A terminal live read matching repo/PR/full head/base
-permits removal only if the entire waiter snapshot still matches under the
-shared mutation lock. Concurrent refreshes and uncertain evidence survive for
-the next poll independently of the review mirror. This covers external merges
-that never re-enter the posted-review evaluator; no holder or merge predicate
-changes.
+its empty-open-row return. For an open PR, an authenticated GitHub observation
+must identify the same repository, PR and base and return a different full head
+SHA. A terminal live read still requires an exact repo/PR/head/base match. Both
+paths compare the entire waiter snapshot under the shared mutation lock.
+Current-head requests, concurrent refreshes and uncertain evidence survive.
+This lets the FIFO advance after a head change or external merge even when
+the PR never reaches the posted-review reservation wrapper. Holders and
+ordinary waiters retain their custody.
 The closer releases before its first remote-CI wait, including UNKNOWN/read
 retry waits, and reacquires before merge. At that boundary and before each click,
 CLEAN and known non-strict MERGEABLE BEHIND heads retain their exact checks,

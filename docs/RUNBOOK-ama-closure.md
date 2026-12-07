@@ -7702,18 +7702,18 @@ next eligible closer acquires under the shared fence. This is separate read-only
 evidence; no queue edits, rescue-PR changes, manual merge bypass or restart are
 part of this fix.
 
-External merges can bypass that candidate evaluator. Lifecycle polling therefore
-reconciles persisted daemon waiters even when there are no open review rows.
-Waiter and open-row reconciliation share each PR's authenticated state read
-within that poll, including failed reads; the next poll revalidates it.
-It requires terminal live evidence for the exact repo/PR/head/base and removes
-only the unchanged waiter snapshot under the existing lease mutation lock.
-Concurrent updates, live PRs and unverified evidence retain their requests and
-are reconsidered next poll. No service PID test can substitute for PR evidence;
-no holder release or merge authorization is implied. After ordinary rollout,
-record an organic external merge's exact waiter disappearance, surviving FIFO
-order and next contender progress read-only. Do not force a merge, mutate a
-production queue or restart a daemon to manufacture evidence. See the
+External merges and replacement heads can bypass the candidate evaluator.
+Lifecycle polling reconciles persisted daemon waiters even when there are no
+open review rows. Waiter and open-row reconciliation share each PR's
+authenticated state read within that poll, including failed reads. The next
+poll revalidates it. An open PR must have the waiter's repository, PR number and
+base, and a different full head SHA. A terminal PR must match the exact
+repository, PR number, full head and base. Both paths remove only the unchanged
+waiter snapshot under the existing lease mutation lock. Current-head waiters,
+concurrent refreshes, ambiguous evidence and unreadable observations retain
+their requests. After ordinary rollout, record an organic head replacement or
+external merge's exact waiter disappearance, surviving FIFO order and next
+contender progress through read-only observation. See the
 [Terminal waiter cleanup evidence](https://github.com/laceyenterprises/adversarial-review/commit/a0f2dd69ace95bd937361cbde5d7c07631dc78d0).
 
 The hard clean-merge operation deadline cancels lease retries. The concrete

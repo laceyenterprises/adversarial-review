@@ -43,7 +43,12 @@ export function readMergeAuthorityDomain({ rootDir, repo, prNumber } = {}) {
     db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 1000 });
     const row = db.prepare('SELECT domain_id FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
       .get(repo, prNumber);
-    return row ? row.domain_id ?? 'code-pr' : null;
+    if (row) return row.domain_id ?? 'code-pr';
+    // Legacy rows can differ from the spelling in the job. Keep exact matches
+    // preferred and avoid guessing which domain owns ambiguous legacy rows.
+    const matches = db.prepare('SELECT domain_id FROM reviewed_prs WHERE repo = ? COLLATE NOCASE AND pr_number = ? LIMIT 2')
+      .all(repo, prNumber);
+    return matches.length === 1 ? matches[0].domain_id ?? 'code-pr' : null;
   } catch {
     return null;
   } finally {

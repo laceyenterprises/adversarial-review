@@ -1,7 +1,7 @@
 import { recordHammerPhase } from './hammer-outcome.mjs';
 import { appendAmaAuditAttempt, readAmaAuditEntry } from './audit.mjs';
 import { reportHammerProgress } from './hammer-progress.mjs';
-import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt } from './hammer-phase-outcome.mjs';
+import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt, hammerRedriveContinuation } from './hammer-phase-outcome.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../atomic-write.mjs';
@@ -16,6 +16,13 @@ export class CloserCorrectionRequired extends Error {
   constructor(reason) {
     super(`Correct the closer's ${reason} once using the canonical helper usage, then retry; no edit or merge is authorized.`);
     this.code = 'HAM_CLOSER_CORRECTION_REQUIRED';
+  }
+}
+
+export class RepairHandoffRefused extends Error {
+  constructor(reason) {
+    super(reason);
+    this.reason = reason;
   }
 }
 
@@ -91,9 +98,10 @@ export function recordHammerEarlyFailure(reason, {
     prNumber: Number(env.HAM_PR_NUMBER),
     headSha: headFor,
   };
-  const recordPhaseAndFinal = () => {
-    try { recordHammerPhase(reason, { env }); } catch { /* Diagnostic capture cannot block the original failure. */ }
-    if (final === true && !HAMMER_RETRYABLE_READ_OUTCOMES.has(reason)) reportHammerProgress('terminal-stop', { env, reason, final });
+  const rebaseRedrive = reason === 'needs-rebase-repair' ? hammerRedriveContinuation(identity) : null;
+  const recordPhaseAndFinal = (phaseReason = reason) => {
+    try { recordHammerPhase(phaseReason, { env }); } catch { /* Diagnostic capture cannot block the original failure. */ }
+    if (final === true && !HAMMER_RETRYABLE_READ_OUTCOMES.has(phaseReason)) reportHammerProgress('terminal-stop', { env, reason: phaseReason, final });
   };
   if ([HAMMER_WRITER_HOLD, 'merge-queue-pending'].includes(reason)) {
     // The phase's intent/deferral is durable. A wrapper exit cannot make an
@@ -111,7 +119,8 @@ export function recordHammerEarlyFailure(reason, {
       throw new CloserCorrectionRequired(reason);
     }
   };
-  if (!identity.hqRoot || !identity.repo || !identity.prNumber || !identity.headSha) {
+  if (!identity.hqRoot || !identity.repo || !identity.prNumber || !identity.headSha
+    || (reason === 'needs-rebase-repair' && !rebaseRedrive)) {
     requireCorrection();
     recordPhaseAndFinal();
     return null;
@@ -143,29 +152,53 @@ export function recordHammerEarlyFailure(reason, {
   // wrapper exits still preserve the phase's original failure receipt.
   const authoritativeFence = origin === 'world';
   const companionEvidenceAdded = companion && prior?.reason === reason && !prior.companionWait;
-  const validationEvidenceAdded = validationFailure && prior?.reason === reason && !prior.validationFailure;
-  if (prior && !companionEvidenceAdded && !validationEvidenceAdded && !(authoritativeFence && prior.outcome === 'deferred'
-    && HAMMER_RETRYABLE_READ_OUTCOMES.has(prior.reason))) {
+  const validationEvidence = reason === 'validation-failed' ? validationFailure : null;
+  const validationEvidenceAdded = validationEvidence && prior?.reason === reason && !prior.validationFailure;
+  const latest = existing?.attempts?.at(-1);
+  // Verify-head may record a gate cap while routing the head to local repair.
+  const repairAfterGateCap = rebaseRedrive && prior && prior === latest
+    && prior.attemptPhase === 'hammer-gate-attempt-cap' && prior.outcome === 'failed-without-merge';
+  const priorRepairHandoff = attempt => attempt?.reason === 'needs-rebase-repair'
+    && attempt.outcome === 'deferred' && attempt.launchRequestId === launchRequestId
+    && attempt.continuation?.kind === rebaseRedrive.kind
+    && attempt.continuation.owner === rebaseRedrive.owner
+    && attempt.continuation.headSha === rebaseRedrive.headSha;
+  const preservedRefusal = attempt => {
+    if (attempt && attempt.launchRequestId === launchRequestId
+      && attempt.outcome === 'failed-without-merge' && registeredHammerStopOrigin(attempt.reason) === 'world') {
+      recordPhaseAndFinal(attempt.reason);
+      throw new RepairHandoffRefused(attempt.reason);
+    }
+    return null;
+  };
+  if (prior && !companionEvidenceAdded && !validationEvidenceAdded && !repairAfterGateCap
+    && !(authoritativeFence && prior.outcome === 'deferred' && HAMMER_RETRYABLE_READ_OUTCOMES.has(prior.reason))) {
+    if (rebaseRedrive) return priorRepairHandoff(latest) ? existing : preservedRefusal(prior);
     if (final === true && prior.outcome === 'failed-without-merge') {
-      // Audit dedupe preserves the earlier observation; the run's final
-      // progress receipt must describe the actual exit.
       recordPhaseAndFinal();
     }
     return existing;
   }
-  recordPhaseAndFinal();
-  return appendAmaAuditAttempt({
+  if (!rebaseRedrive) recordPhaseAndFinal();
+  const written = appendAmaAuditAttempt({
     ...identity,
+    ...(rebaseRedrive ? { expectedLastAttemptNumber: latest?.attemptNumber ?? null } : {}),
     attempt: hammerPhaseAttempt({ outcome: 'failed-without-merge', reason, stopOrigin: origin, launchRequestId,
       ...(originalReason !== reason ? { reasonDetail: originalReason } : {}),
       ...(unregistered ? { originalReason } : {}),
       ...(companion ? { companionWait: companion } : {}),
-      ...(reason === 'validation-failed' && validationFailure ? { validationFailure } : {}),
+      ...(validationEvidence ? { validationFailure: validationEvidence } : {}),
       ...(reason === 'waiting-on-main' && /^[a-f0-9]{40}$/i.test(baseSha || '') ? { baselineFailureBase: baseSha } : {}),
       attemptPhase: 'hammer-early-exit', ...(overloadEvidence ? { overloadEvidence } : {}) },
     { headSha: identity.headSha }),
     metadata: { closureAuthority: 'ham-terminal-remediation', stopOrigin: origin },
   });
+  if (written.skipped) {
+    const current = written.doc?.attempts?.at(-1);
+    return priorRepairHandoff(current) ? written : preservedRefusal(current);
+  }
+  if (rebaseRedrive) recordPhaseAndFinal('needs-rebase-repair');
+  return written;
 }
 
 export function reportHammerEarlyFailure(reason, options) {

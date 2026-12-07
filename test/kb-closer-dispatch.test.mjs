@@ -175,6 +175,17 @@ test('KBCLOSE-01 a KB hammer dispatch is iq with the declared source agent', asy
   args.prMetadata = { ...args.prMetadata, statusCheckRollup: [], branchProtection: { requiredContexts: [] },
     noRequiredChecksProven: true };
   const deps = withCommitReads(testDeps(), [trailer('sample-writer')]);
+  for (const overrides of [
+    { noRequiredChecksProven: false },
+    { branchProtection: { requiredContexts: ['ci/test'] } },
+    { statusCheckRollup: [{ name: 'ci/test', status: 'IN_PROGRESS' }] },
+    { statusCheckRollup: [{ name: 'ci/test', conclusion: 'FAILURE' }] },
+  ]) {
+    const refused = await maybeDispatchAmaCloser({ ...args, ...deps, env,
+      prMetadata: { ...args.prMetadata, ...overrides } });
+    assert.equal(refused.dispatched, false, JSON.stringify(refused));
+    assert.equal(testCalls(deps).filter(call => call.args[0] === 'dispatch').length, 0);
+  }
   const result = await maybeDispatchAmaCloser({ ...args, ...deps, env,
     resolveOsgRemediatorRouteImpl: async () => assert.fail('KB takes no pooled code route') });
   assert.equal(result.dispatched, true, JSON.stringify(result));

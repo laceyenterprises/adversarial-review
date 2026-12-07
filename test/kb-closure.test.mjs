@@ -13,6 +13,9 @@ import { __testables__ } from '../src/ama/eligibility.mjs';
 import { KB_SOURCE_HOLD } from '../src/finding-batch-kb-source.mjs';
 import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 import { ownReviewerSizeFailure } from '../src/reviewer-size-owner.mjs';
+import { maybeDispatchCapRehead } from '../src/ama/cap-rehead.mjs';
+import { fetchMergeAgentCandidate } from '../src/merge-agent-candidate.mjs';
+import { pickMergeAgentDispatchDetail } from '../src/merge-agent-dispatch-decision.mjs';
 
 const { classifyCiGreen } = __testables__;
 
@@ -145,6 +148,69 @@ test('KB no-checks proof needs no required checks and no head checks', async t =
   assert.equal(await prove(async () => { throw new Error('offline'); }), false);
 });
 
+test('cap re-head rechecks KB proof after reading the live PR', async t => {
+  const env = checkout(t);
+  let live = false;
+  let newlyRequired = true;
+  const dispatched = [];
+  const run = () => {
+    live = false;
+    return maybeDispatchCapRehead({ rootDir: env.HQ_ROOT, repo: KB, prNumber: 7, headSha: HEAD,
+      branch: 'fixture/notes', baseBranch: 'main', title: 'Update notes',
+      wake: { outcome: 'skipped', reason: 'retry-exhausted' }, defaultBuilder: null,
+      reviewState: { verdict: 'comment-only', reviewCycleExhausted: false,
+        blockingFindingState: 'known', blockingFindingCount: 0 },
+      requiredChecks: [], mergeable: 'MERGEABLE', env, logger: {},
+      classifyUpdateModeImpl: async () => 'merge-main',
+      probeOwnershipImpl: async () => ({ owned: false, uncertain: false }),
+      readCurrentPrImpl: async () => {
+        live = true;
+        return { state: 'OPEN', isDraft: false, headSha: HEAD, baseBranch: 'main',
+          labels: [], statusCheckRollup: [], mergeable: 'MERGEABLE' };
+      },
+      execFileImpl: async (cmd, args) => {
+        if (args[0] === 'dispatch') {
+          dispatched.push(args);
+          return { stdout: JSON.stringify({ launchRequestId: 'lrq-kb-rehead' }) };
+        }
+        if (args[1].includes('/pulls/7/commits')) return commitLines([trailer('sample-writer')]);
+        return noChecksGithub({ rules: live && newlyRequired ? [{ type: 'required_status_checks' }] : [] })(cmd, args);
+      },
+    });
+  };
+  assert.equal((await run()).reason, 'checks-red');
+  assert.equal(dispatched.length, 0);
+  newlyRequired = false;
+  resetKbRepositoryMemoForTesting();
+  const result = await run();
+  assert.equal(result.dispatched, true, JSON.stringify(result));
+  assert.equal(dispatched[0][dispatched[0].indexOf('--worker-class') + 1], 'iq');
+  assert.equal(dispatched[0][dispatched[0].indexOf('--kb-source-agent') + 1], 'sample-writer');
+});
+
+test('normal merge-agent convergence uses only proven empty KB checks', async t => {
+  const env = checkout(t);
+  for (const { rollup, rules, expected } of [
+    { rollup: [], expected: 'dispatch' },
+    { rollup: [{ name: 'ci', status: 'IN_PROGRESS' }], expected: 'skip-checks-pending' },
+    { rollup: [{ name: 'ci', conclusion: 'FAILURE' }], expected: 'skip-checks-failed' },
+    { rollup: [], rules: [{ type: 'required_status_checks' }], expected: 'skip-checks-unknown' },
+    { rollup: null, expected: 'skip-checks-unknown' },
+  ]) {
+    const candidate = await fetchMergeAgentCandidate(KB, 7, { env,
+      preparedSnapshot: { headRefOid: HEAD, headRefName: 'fixture/notes', baseRefName: 'main',
+        defaultBranch: 'main', state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: rollup },
+      guardStackedBaseImpl: async () => null,
+      fetchCachedAdversarialGateBranchProtectionImpl: async () => ({ requiredContexts: [] }),
+      execFileImpl: noChecksGithub({ rules }),
+    });
+    const result = pickMergeAgentDispatchDetail({ ...candidate, lastVerdict: 'Comment only',
+      blockingFindingState: 'known', blockingFindingCount: 0, nonBlockingFindingState: 'known',
+      nonBlockingFindingCount: 1, remediationCurrentRound: 1, remediationMaxRounds: 1 });
+    assert.equal(result.decision, expected, JSON.stringify(result));
+  }
+});
+
 test('the proof only reads an unknown rollup as green', () => {
   const cfg = { requiredCheckContexts: [] };
   const rollup = (...items) => items;
@@ -165,8 +231,8 @@ test('unconfirmed committers are the distinct authors of the PR commits', async 
       if (args[1].endsWith('/pulls/7')) {
         return { stdout: JSON.stringify({ base: { sha: base }, head: { sha: HEAD }, commits: count }) };
       }
-      const path = count > 250 ? `/compare/${base}...${HEAD}` : '/pulls/7/commits';
-      assert.ok(args[1].endsWith(`${path}?per_page=100`));
+      assert.ok(args[1].endsWith(`/compare/${base}...${HEAD}?per_page=100`));
+      assert.ok(args.includes('--paginate'));
       return { stdout: rows.map(row => JSON.stringify(row)).join('\n') };
     },
   });
@@ -175,7 +241,9 @@ test('unconfirmed committers are the distinct authors of the PR commits', async 
     login: index === 1 ? null : 'sample-author', name: 'Fallback Name',
   }));
   assert.deepEqual(await read(3, authors(3)), ['Fallback Name', 'sample-author']);
-  assert.deepEqual(await read(251, authors(251)), ['Fallback Name', 'sample-author']);
+  const large = authors(251);
+  large.at(-1).login = 'sample-last-author';
+  assert.deepEqual(await read(large.length, large), ['Fallback Name', 'sample-author', 'sample-last-author']);
   await assert.rejects(read(251, authors(250)), /complete commit authors unavailable/);
   await assert.rejects(read(3, authors(4).slice(0, 3)), /complete commit authors unavailable/);
 });

@@ -14,6 +14,7 @@ export const KB_WORKER_CLASS = 'iq';
 const MEMO_TTL_MS = 60_000;
 const MEMO_MAX = 256;
 const memo = new Map();
+const isSha = sha => typeof sha === 'string' && /^[a-f0-9]{40}$/i.test(sha);
 
 function remember(key, value, now) {
   if (memo.size >= MEMO_MAX) memo.delete(memo.keys().next().value);
@@ -93,7 +94,7 @@ export function kbRouteHold(route) {
 export async function kbNoRequiredChecks({
   repo, base, head, env = process.env, execFileImpl, signal, logger, now = Date.now(), policy, fresh = false,
 } = {}) {
-  if (!base || !head || !isKbRepository(repo, env, policy)) return false;
+  if (!base || !isSha(head) || !isKbRepository(repo, env, policy)) return false;
   const key = `checks|${String(repo).toLowerCase()}|${base}|${String(head).toLowerCase()}`;
   const cached = recall(key, now);
   if (!fresh && cached !== undefined) return cached;
@@ -121,16 +122,16 @@ export async function readUnconfirmedCommitters({
     timeoutMs: 15_000, args: ['api', ...args] })).stdout;
   const pr = `repos/${repo}/pulls/${prNumber}`;
   const { base, head, commits } = JSON.parse(await read(pr));
-  const isSha = sha => typeof sha === 'string' && /^[a-f0-9]{40}$/i.test(sha);
   if (!isSha(headSha) || head?.sha !== headSha || !isSha(base?.sha)
     || !Number.isSafeInteger(commits) || commits < 1) throw new Error('commit range unavailable');
-  // GitHub caps the PR commit listing at 250. The comparison is pinned to
-  // immutable refs and must still account for every commit in the PR snapshot.
-  const endpoint = commits > 250 ? `repos/${repo}/compare/${base.sha}...${headSha}` : `${pr}/commits`;
+  // Use immutable refs throughout pagination. The PR commit list is mutable
+  // and GitHub caps it at 250 commits.
+  const endpoint = `repos/${repo}/compare/${base.sha}...${headSha}`;
   const rows = await read(`${endpoint}?per_page=100`, '--paginate', '--jq',
-    `${commits > 250 ? '.commits[]' : '.[]'} | {sha, login: .author.login, name: .commit.author.name} | @json`);
+    '.commits[] | {sha, login: .author.login, name: .commit.author.name} | @json');
   const authors = String(rows).trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
-  const names = authors.map(({ login, name }) => String(login || name || '').trim());
+  const names = authors.map(({ login, name }) =>
+    [login, name].find(value => typeof value === 'string' && value.trim())?.trim());
   if (authors.length !== commits || authors.at(-1)?.sha !== headSha
     || authors.some(author => !isSha(author.sha)) || new Set(authors.map(author => author.sha)).size !== commits
     || names.some(name => !name)) throw new Error('complete commit authors unavailable');

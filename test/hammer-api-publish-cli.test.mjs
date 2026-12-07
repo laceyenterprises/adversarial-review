@@ -16,6 +16,8 @@ import { buildHamTerminalRemediationEvidenceFromGroundTruth } from '../src/ama/d
 import { amaAuthoritativeReviewerLoginsForModel } from '../src/ama/reviewer-authority.mjs';
 import { hammerPublicationPath, withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { readRequiredScopeEvidence } from '../src/remediation-scope-ci.mjs';
+import { publishPushedHammerAttestation } from '../src/ama/hammer-pushed-attestation.mjs';
+import { formatRemediationScopeObservation } from '../src/remediation-scope-observation.mjs';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/hammer-api-publish.mjs', import.meta.url));
@@ -24,6 +26,7 @@ const progressCli = fileURLToPath(new URL('../bin/hammer-progress.mjs', import.m
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const beforeSha = 'a'.repeat(40), localSha = 'b'.repeat(40), publishedSha = 'c'.repeat(40);
 const rebasedSha = 'd'.repeat(40);
+const reducedSha = 'e'.repeat(40);
 const launchRequestId = 'lrq_publication-fixture', runId = 'wrun_publication-fixture';
 const subject = { repo: 'fixture/repo', prNumber: 1 };
 const networkClockFixture = join(repoRoot, 'test/fixtures/virtual-hammer-network-clock.mjs');
@@ -50,6 +53,7 @@ const callsFile = ${JSON.stringify(callsFile)};
 const args = process.argv.slice(2);
 if (args[0] === '--no-replace-objects') args.shift();
 const before = ${JSON.stringify(beforeSha)}, local = ${JSON.stringify(localSha)}, published = ${JSON.stringify(publishedSha)};
+const reduced = ${JSON.stringify(reducedSha)}, protectedPath = '.github/workflows/ci.yml';
 const input = args.includes('--input') ? JSON.parse(readFileSync(0, 'utf8')) : undefined;
 const key = command === 'gh' ? (args[0] === 'pr' || args[1]?.endsWith('/pulls/1') ? 'pr' : args[1] === 'graphql'
   ? (args.some(arg => arg.includes('updatePullRequestBranch')) ? 'rebase' : 'mutation')
@@ -104,7 +108,9 @@ if (command === 'gh') {
     process.exit(args[2] === local ? (scenario === 'ancestor' ? 0 : 1) : 0);
   }
   if (key === 'rev-list') { process.stdout.write(args.includes('--count') ? (scenario === 'multiple' ? '2' : '1') : (scenario === 'merge' ? 'local before other' : 'local before')); process.exit(0); }
-  if (key === 'status' || key === 'check-ref-format' || key.startsWith('fetch-') || key === 'reset') process.exit(0);
+  if (['status', 'check-ref-format', 'reset', 'read-tree', '--literal-pathspecs'].includes(key) || key.startsWith('fetch-')) process.exit(0);
+  if (key === 'write-tree') { process.stdout.write('tree'); process.exit(0); }
+  if (key === '-c' && args.includes('commit-tree')) { process.stdout.write(reduced); process.exit(0); }
   if (key === 'ls-remote') {
     const ref = args.at(-1);
     process.stdout.write((ref === 'refs/heads/worker' ? before : '0'.repeat(40)) + '\\t' + ref + '\\n');
@@ -121,19 +127,30 @@ if (command === 'gh') {
       if (onBase) process.stdout.write('100644 blob old\\t' + outsidePath);
       process.exit(0);
     }
-    process.stdout.write((scenario === 'executable' ? '100755' : '100644') + ' blob ' + (args[2] === local ? 'new' : 'old') + '\\tfile\\0');
+    process.stdout.write((scenario === 'executable' ? '100755' : '100644') + ' blob ' + ([local, reduced].includes(args[2]) ? 'new' : 'old') + '\\tfile\\0');
     if (scenario === 'out-of-scope' && args[2] === local && args[1] === '-rz') {
       process.stdout.write('100644 blob new\\t' + outsidePath + '\\0');
     }
+    if (scenario === 'workflow-out-of-scope' && args[1] === '-rz') {
+      process.stdout.write('100644 blob ' + (args[2] === local ? 'new' : 'old') + '\\t' + protectedPath + '\\0');
+    }
   }
   else if (key === 'cat-file') process.stdout.write('a');
-  else if (key === 'rev-parse') process.stdout.write(args.includes('--is-shallow-repository') ? 'false\\n' : args.at(-1).endsWith('^{tree}') ? 'tree\\n' : local + '\\n');
+  else if (key === 'rev-parse') process.stdout.write(args.includes('--is-shallow-repository') ? 'false\\n'
+    : args.at(-1).endsWith('^{tree}') ? (args.at(-1) === before + '^{tree}' ? 'previous-tree\\n' : 'tree\\n') : local + '\\n');
   else if (key === 'diff' || (key === 'log' && args.includes('--name-only'))) {
+    if (scenario === 'workflow-out-of-scope' && args.at(-1) === 'tree') {
+      if (args.includes(local)) process.stdout.write(protectedPath + '\\0');
+      else process.stdout.write('file\\0');
+      process.exit(0);
+    }
     process.stdout.write('file\\0');
     if (scenario === 'out-of-scope' && args.includes(local)) process.stdout.write(outsidePath + '\\0');
     if (scenario === 'workflow-out-of-scope' && args.includes(local)) process.stdout.write('.github/workflows/ci.yml\\0');
   }
-  else if (key === 'log') process.stdout.write('HAM\\ntrailers\\n');
+  else if (key === 'log') process.stdout.write(args.some(arg => arg.includes('%an%x00'))
+    ? ['Hammer', 'hammer@example.invalid', '2030-01-01T00:00:00Z', 'Hammer', 'hammer@example.invalid', '2030-01-01T00:00:00Z', 'HAM\\ntrailers\\n'].join('\\0')
+    : args.includes(reduced) ? 'HAM\\n\\nExcluded-Protected-Paths: ["' + protectedPath + '"]\\n' : 'HAM\\ntrailers\\n');
   else fail('unexpected git call');
 }
 `, { mode: 0o755 });
@@ -305,14 +322,44 @@ test('publication evidence warns with bounded reasons and keeps the successful p
   assert.deepEqual(warning.mock.calls.at(-1)?.arguments, ['HAM publication evidence unavailable (ELOOP)\n']);
 });
 
-test('Hammer refuses a new workflow path before API mutation or Git fallback', async t => {
-  const f = fixture(t, 'workflow-out-of-scope');
-  const result = await f.run();
-  assert.equal(result.route, 'refused');
-  assert.equal(result.code, 'remediation-protected-paths');
-  assert.match(result.reason, /Protected remediation paths.*ci\.yml/u);
-  assert.equal(f.calls().some(call => ['mutation', 'push'].includes(call.key)), false);
-});
+for (const route of ['API', 'Git']) {
+  test(`Hammer ${route} publishes the reduced tree under the original lease and reports the exclusion`, async t => {
+    const f = fixture(t, 'workflow-out-of-scope');
+    const result = await (route === 'API' ? f.run() : f.push());
+    const path = '.github/workflows/ci.yml';
+    assert.equal(result.route, 'published', result.reason);
+    assert.equal(result.head, route === 'API' ? publishedSha : reducedSha);
+    assert.deepEqual(result.excludedProtectedPaths, [path]);
+    assert.deepEqual(result.followUps, [path]);
+    const calls = f.calls();
+    const commits = calls.filter(call => call.args.includes('commit-tree'));
+    assert.equal(commits.length, 1);
+    assert.ok(commits[0].args.includes(beforeSha));
+    if (route === 'API') {
+      const { variables: { input } } = calls.find(call => call.key === 'mutation').input;
+      assert.equal(input.expectedHeadOid, beforeSha);
+      assert.deepEqual(input.fileChanges.additions.map(change => change.path), ['file']);
+      assert.match(input.message.body, /Excluded-Protected-Paths:.*ci\.yml/u);
+    } else {
+      assert.ok(calls.find(call => call.key === 'push').args.includes(`--force-with-lease=refs/heads/worker:${beforeSha}`));
+    }
+    const sidecar = JSON.parse(readFileSync(hammerPublicationPath(f.root, subject), 'utf8'));
+    assert.deepEqual(sidecar.excludedProtectedPaths, [path]);
+    assert.deepEqual(result.scopeObservation.excludedProtectedPaths, [path]);
+    assert.match(formatRemediationScopeObservation({ ...subject, rootDir: f.root, env: {}, headSha: result.head }),
+      /Protected paths excluded from publication: ".github\/workflows\/ci\.yml"/u);
+
+    let body;
+    await publishPushedHammerAttestation({ ...subject, baseHead: beforeSha, pushedHead: result.head,
+      excludedProtectedPaths: result.excludedProtectedPaths, scopeOnly: true, api: async (endpoint, input) => {
+        if (endpoint === 'graphql') return { data: { viewer: { login: 'hammer-worker' } } };
+        if (!input) return [];
+        body = input.body;
+        return { id: 1 };
+      } });
+    assert.match(body, /## Follow-ups[\s\S]+\.github\/workflows\/ci\.yml/u);
+  });
+}
 
 test('hammer observes scope on the published API commit rather than the local candidate', async t => {
   const f = fixture(t, 'out-of-scope');

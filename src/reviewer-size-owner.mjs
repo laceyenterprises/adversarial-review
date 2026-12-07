@@ -166,7 +166,7 @@ export async function ownReviewerSizeFailure({ rootDir, repo, prNumber, headSha,
     writeFileAtomic(promptPath, `${brief}\n`);
     record.dispatch = { ...record.dispatch, ...await dispatchImpl({ repo, prNumber, headSha,
       workerClass: kbRoute?.workerClass || workerClass, promptPath, dispatchKey: record.dispatch.dispatchKey,
-      env, kbRoute }), promptPath };
+      env, execFileImpl, kbRoute }), promptPath };
   } catch (error) {
     record.dispatch.error = error.message;
     logger.warn?.(`[watcher] shrink-diff dispatch unconfirmed for ${repo} PR ${prNumber}: ${error.message}`);

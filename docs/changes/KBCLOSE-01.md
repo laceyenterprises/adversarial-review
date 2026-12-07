@@ -14,7 +14,7 @@ A repository is a KB repository when `modules/worker-pool/kb-repos.json`
 declares it, read by `readFindingBatchKbPolicy`. No new configuration key,
 domain flag or label is added. Everything else is unchanged.
 
-- **Checks.** An empty or unknown rollup reads green only when live reads show
+- **Checks.** An empty rollup reads green only when live reads show
   the base branch has no required status checks (classic protection and every
   ruleset page) and the exact head has no check runs or status contexts. This
   reuses `verifyNoCiConfigured` with `scanConfigFiles: false`, so a large tree
@@ -33,8 +33,8 @@ domain flag or label is added. Everything else is unchanged.
   `unconfirmedCommitters`. An unreadable author list, a review that is not
   clean at the exact live head, or a non-KB repository still fails closed.
   Mergeability and the live head stay mandatory. The commit listing must
-  match the PR commit count and head. Large PRs use an immutable comparison
-  to avoid the 250-commit PR-list limit.
+  match the PR commit count and head. Every page comes from an immutable
+  base-to-head comparison, which also avoids the 250-commit PR-list limit.
 - **Routing.** Remediation, closer/hammer, merge-agent, cap re-head,
   safety-stop repair and reviewer size-update dispatches for a KB repository use
   worker class `iq` with `--kb-source-agent` from `findingBatchKbSource` (commit
@@ -45,7 +45,8 @@ domain flag or label is added. Everything else is unchanged.
   defers or requeues without spending a round or attempt. A KB attribution
   hold can be explicitly rearmed after source correction, refunding the
   unspawned claim. Size dispatch resolves attribution before reservation,
-  and KB rounds bypass code-builder preparation. The app-contract
+  and verified KB rounds bypass code-builder preparation and code-worker OAuth
+  checks. HQ provisions the KB worker's credentials. The app-contract
   remediation transport carries no source agent, so KB rounds use the direct
   `hq dispatch` transport.
 - **Findings.** For a KB repository `strictNonBlockingRemediation` is true where

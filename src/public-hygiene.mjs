@@ -96,6 +96,11 @@ export async function assertPublicSafeReview({
   let proseBody;
   let proseRefused;
   let ambiguousQuote = false;
+  let content;
+  const readContent = async () => {
+    if (content === undefined) content = publicContent ?? await loadPublicContent?.() ?? null;
+    return content;
+  };
   const scan = body => scanReview({ repo, reviewBody: body, execFileImpl, log });
   try {
     if (!isPublicHygieneRepo(repo, getConfigImpl)) return reviewBody;
@@ -114,15 +119,13 @@ export async function assertPublicSafeReview({
     }
     if (refused.textHit && (publicContent || loadPublicContent)) {
       const spans = findReviewPublicQuoteSpans(reviewBody, refused.line);
-      const content = spans.length ? publicContent ?? await loadPublicContent?.() : null;
-      let span = spans[0];
-      if (content && spans.length > 1) {
-        // Probe each quote on its own line in one bounded scan. A changed rule
-        // or inconclusive location cannot establish which quote to replace.
+      let span;
+      if (spans.length && await readContent()) {
+        // Even a single quote can be unrelated to the hit on the full line.
         const index = await locateHitSpan(spans.map(value => value.quote), refused, scan);
         span = spans[index];
       }
-      if (content && span) {
+      if (span) {
         const candidate = renderReviewWithoutQuotedPublicText(reviewBody, refused.line, span, content);
         ambiguousQuote = candidate === null;
         if (candidate && candidate !== reviewBody) {
@@ -151,23 +154,33 @@ export async function assertPublicSafeReview({
       const index = await locateHitSpan(spans.map(value => value.text), hit, scan);
       const span = spans[index];
       if (span) {
-        const reworded = renderReviewWithoutHostPath(body, hit.line, span);
-        const rescan = await scan(reworded);
-        if (!rescan) {
-          log.log?.(JSON.stringify({
-            event: 'reviewer.public_hygiene_reworded', repo, prNumber, headSha,
-            kind: 'reviewer-prose', line: hit.line, spans: 1,
-          }));
-          return reworded;
+        // The full rescan can flag a new quote. Check that operand against
+        // the reviewed content before replacing it with a generic description.
+        let candidate = body;
+        if (span.text !== span.path && await readContent()) {
+          candidate = renderReviewWithoutQuotedPublicText(body, hit.line,
+            { quote: span.text, text: span.path, offset: span.offset }, content);
         }
-        // Like the quote pass, an inconclusive rescan is reported as such.
-        if (!rescan.textHit) {
-          reviewBody = reworded;
-          refused = rescan;
+        if (candidate === body) candidate = renderReviewWithoutHostPath(body, hit.line, span);
+        if (candidate !== null) {
+          const rescan = await scan(candidate);
+          if (!rescan) {
+            log.log?.(JSON.stringify({
+              event: 'reviewer.public_hygiene_reworded', repo, prNumber, headSha,
+              kind: 'reviewer-prose', line: hit.line, spans: 1,
+            }));
+            return candidate;
+          }
+          // Like the quote pass, an inconclusive rescan is reported as such.
+          if (!rescan.textHit) {
+            reviewBody = candidate;
+            refused = rescan;
+          }
         }
       }
     }
-  } catch {
+  } catch (error) {
+    if (error?.failureClass === 'stale-review-head') throw error;
     refused = { ...scanLocation(null), class: 'configuration' };
   }
   const { class: scanClass, line, rule } = refused;

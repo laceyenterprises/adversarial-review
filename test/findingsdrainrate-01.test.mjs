@@ -15,7 +15,9 @@ const repo = 'sample/service', head = 'a'.repeat(40);
 const fixtureNow = Date.parse('2026-01-02T00:00:00Z');
 const KEY = 'ADVERSARIAL_FINDINGS_BATCH_CONCURRENCY';
 
-// One merged PR whose findings fall in `areas` distinct areas: one batch each.
+// One merged PR whose findings fall in `areas` distinct areas. FINDINGSCATCHUP-01 groups a
+// repository into one batch, so tests that need many batches set a batch size of one.
+const ONE_PER_BATCH = { ADVERSARIAL_FINDINGS_BATCH_SIZE: '1' };
 function fixture(t, areas = 6) {
   const rootDir = mkdtempSync(join(tmpdir(), 'findings-drain-rate-'));
   const db = openReviewStateDb(rootDir);
@@ -69,7 +71,7 @@ test('the live concurrency knob accepts 1 through 8 with a default of 2', () => 
 test('the live collector submits every claimed batch with the configured concurrency', async t => {
   for (const [value, expected] of [[undefined, 2], ['1', 1], ['4', 4]]) await t.test(`${KEY}=${value}`, async t => {
     const f = fixture(t, 6);
-    const env = { HQ_ROOT: f.rootDir, ...(value === undefined ? {} : { [KEY]: value }) };
+    const env = { HQ_ROOT: f.rootDir, ...ONE_PER_BATCH, ...(value === undefined ? {} : { [KEY]: value }) };
     await createFindingBatchTicker({ ...f.options, env }).tick(fixtureNow);
     assert.equal(f.maxInFlight(), expected);
     const batches = f.db.prepare('SELECT launch_id FROM finding_batches').all();
@@ -99,7 +101,7 @@ test('the live ticker also bounds an explicit concurrency override before claimi
 
 test('concurrent collectors still bind each batch to one launch', async t => {
   const f = fixture(t, 8);
-  const env = { HQ_ROOT: f.rootDir, [KEY]: '4' };
+  const env = { HQ_ROOT: f.rootDir, ...ONE_PER_BATCH, [KEY]: '4' };
   const other = openReviewStateDb(f.rootDir);
   t.after(() => other.close());
   // Two collectors racing one store, plus an overlapping tick on one ticker.

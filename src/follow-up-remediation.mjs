@@ -1,6 +1,7 @@
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
 import { resolveClaimedKbRemediation } from './remediation-kb-route.mjs';
+import { KB_WORKER_CLASS } from './kb-repository.mjs';
 import { readPrTenure } from './pr-tenure.mjs';
 import { prepareRemediationBuilder, readRemediationBuilderEvidence, readRemediationTaskBrief, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
 import { cleanupServiceCodexAuth } from './codex-service-home.mjs';
@@ -635,7 +636,10 @@ async function dispatchRemediationViaHq({
   const actualWorkerClass = requiresProducedAttestation
     ? String(ticket.workerClass || ticket.worker_class || '').trim()
     : hqRemediationWorkerClass(workerClass);
-  if (requiresProducedAttestation && !normalizeRemediationWorkerClass(actualWorkerClass)) {
+  const validReceiptClass = kbSourceAgent
+    ? actualWorkerClass === KB_WORKER_CLASS
+    : Boolean(normalizeRemediationWorkerClass(actualWorkerClass));
+  if (requiresProducedAttestation && !validReceiptClass) {
     throw new Error('final-fix-all HQ dispatch ticket missing valid workerClass');
   }
   const ticketWorkspaceDir = normalizeHqWorkspaceDir(ticket?.workspace_dir || ticket?.workspaceDir);
@@ -3388,16 +3392,15 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     // OAuth pre-flight runs inside the try so an expired/missing OAuth
     // session moves the already-claimed job to `failed/` via the catch
     // below, rather than exiting with a still-`in_progress` ledger row.
-    // Gemini HQ dispatch is broker-backed: the worker-pool adapter seeds
-    // OAuth at dispatch time, so the local ~/.gemini gate applies only to
-    // the direct CLI path.
+    // HQ provisions credentials for its broker-backed classes and for the
+    // verified KB source agent. Code-worker OAuth applies to the other lanes.
     // Backstop only: the selection above already skips a lane the mode refuses.
     const laneModeRefusal = remediationLaneModeRefusal(workerClass, remediationMode, { env: jobEnv });
     if (laneModeRefusal) {
       throw new Error(`account-bound remediation lane ${workerClass} requires HQ dispatch `
         + `(mode ${remediationMode}: ${laneModeRefusal})`);
     }
-    if (!(hqDispatchEnabled && ['gemini', 'remediator-claude-corp', 'remediator-grok'].includes(workerClass))) {
+    if (!(hqDispatchEnabled && (kbSourceAgent || ['gemini', 'remediator-claude-corp', 'remediator-grok'].includes(workerClass)))) {
       await assertRemediationWorkerOAuth(workerClass, { execFileImpl,
         delegatedPool: hqDispatchEnabled && remediatorRouting.pooled });
     }
@@ -3539,7 +3542,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       // (not our spawn env) carries the provenance trailer the commit-msg hook
       // stamps. Thread the resolved class through so a gemini / claude-code
       // remediation is attributed correctly instead of defaulting to codex.
-      workerTrailerClass: remediationWorkerTrailerClass(workerClass),
+      workerTrailerClass: kbSourceAgent ? KB_WORKER_CLASS : remediationWorkerTrailerClass(workerClass),
       ...(ownerReadRoute && { publicationWorkerClass: workerClass,
         requiresWorkflowPush: workflowPushPreflight.workflowTouch.touches }),
     });

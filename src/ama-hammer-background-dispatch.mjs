@@ -153,7 +153,8 @@ export function clearPendingAmaHammerDispatchForTerminalPr(rootDir, identity) {
 
 /**
  * A bounded background runner. One entry per key (PR@head), with at most one
- * running entry per PR; at most `maxConcurrent` runs overall. Eligible waiters
+ * running entry per PR and per supplied daemon lane; at most `maxConcurrent`
+ * runs overall. Eligible waiters
  * run FIFO. When a run settles its entry
  * leaves the map and its outcome is kept for `takeSettled(key, kind)`, so the next
  * tick applies it instead of dispatching again.
@@ -173,6 +174,7 @@ export function createAmaHammerBackgroundQueue({
   let running = 0;
   let stopping = false;
   const runningPrKeys = new Set();
+  const runningLaneKeys = new Set();
   repositoryObservationCache({ clear() {
     // Running dispatchers own a shared rename fence. Queued callbacks retain
     // old arguments, so let the renamed durable intent refill them next tick.
@@ -186,10 +188,11 @@ export function createAmaHammerBackgroundQueue({
   }
 
   const outcomeKey = (key, kind) => JSON.stringify([key, kind]);
+  const canLaunch = entry => !runningPrKeys.has(entry.prKey) && !runningLaneKeys.has(entry.laneKey);
 
   function launchWaiting() {
     while (!stopping && running < limit()) {
-      const nextIndex = waiting.findIndex((entry) => !runningPrKeys.has(entry.prKey));
+      const nextIndex = waiting.findIndex(canLaunch);
       if (nextIndex < 0) return;
       const [next] = waiting.splice(nextIndex, 1);
       launch(next);
@@ -235,6 +238,7 @@ export function createAmaHammerBackgroundQueue({
   function launch(entry) {
     running += 1;
     runningPrKeys.add(entry.prKey);
+    if (entry.laneKey) runningLaneKeys.add(entry.laneKey);
     entry.state = 'running';
     entry.startedAtMs = nowMs();
     const timer = entry.deadlineError && setTimeout(() => {
@@ -274,6 +278,7 @@ export function createAmaHammerBackgroundQueue({
         clearTimeout(timer);
         running -= 1;
         runningPrKeys.delete(entry.prKey);
+        if (entry.laneKey) runningLaneKeys.delete(entry.laneKey);
         entries.delete(entry.key);
         try { clearPendingDispatch(entry); }
         catch (error) { logger?.warn?.(`[watcher] pending hammer dispatch cleanup failed: ${error.message}`); }
@@ -301,7 +306,7 @@ export function createAmaHammerBackgroundQueue({
      * retains its slot until the concrete operation settles.
      */
     submit({ key, kind = 'hammer', run, onSettled = null, pendingDispatch = null,
-      timeoutMs = null, deadlineError = null, sharedNextAction = null }) {
+      timeoutMs = null, deadlineError = null, sharedNextAction = null, lane = null }) {
       if (stopping) return { state: 'stopped', key };
       discardOlderHeads(key);
       const existing = entries.get(key);
@@ -318,7 +323,9 @@ export function createAmaHammerBackgroundQueue({
           boundMs: existing.boundMs,
         };
       }
-      const entry = { key, kind, prKey: prKey(key), run, onSettled, sharedNextAction, deadlineError,
+      const laneKey = kind === 'daemon-merge' && lane
+        ? JSON.stringify([lane.repository.toLowerCase(), lane.base]) : null;
+      const entry = { key, kind, prKey: prKey(key), laneKey, run, onSettled, sharedNextAction, deadlineError,
         state: 'queued', queuedAtMs: nowMs(), promise: null, controller: new AbortController() };
       const dispatchTimeoutMs = Number(timeoutMs);
       entry.boundMs = Number.isFinite(dispatchTimeoutMs) && dispatchTimeoutMs > 0
@@ -327,7 +334,7 @@ export function createAmaHammerBackgroundQueue({
       // to save refuses submission rather than launching untracked work.
       entry.pendingDispatch = persistPendingDispatch(pendingDispatch, entry.queuedAtMs);
       entries.set(key, entry);
-      if (running < limit() && !runningPrKeys.has(entry.prKey)) {
+      if (running < limit() && canLaunch(entry)) {
         launch(entry);
         return { state: 'started', key, queuedAtMs: entry.queuedAtMs,
           startedAtMs: entry.startedAtMs, boundMs: entry.boundMs };
@@ -395,7 +402,8 @@ export function hasBackgroundDaemonMerge(identity) {
   return state === 'queued' || state === 'running' || state === 'timed-out';
 }
 
-export function amaHammerBackgroundQueue({ maxConcurrent } = {}) {
+export function amaHammerBackgroundQueue({ maxConcurrent, existingOnly = false } = {}) {
+  if (existingOnly) return processQueue;
   if (!processQueue) warnCloserFloor(maxConcurrent ?? DEFAULT_AMA_HAMMER_BACKGROUND_MAX_CONCURRENT, AMA_HAMMER_BACKGROUND_PROCESS_CEILING);
   if (!processQueue) processQueue = createAmaHammerBackgroundQueue({
     maxConcurrent, ceiling: AMA_HAMMER_BACKGROUND_PROCESS_CEILING,

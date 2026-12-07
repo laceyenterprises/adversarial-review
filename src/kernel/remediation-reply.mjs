@@ -782,6 +782,9 @@ function validateRemediationReply(reply, { expectedJob = null, publicCommentLabe
     validateStringArrayField(reply.followUps, 'followUps');
     reply.followUps.forEach((item, index) => assertPublicReplyTextQuality(item, `followUps[${index}]`, publicReplyOptions));
   }
+  if (reply.excludedProtectedPaths !== undefined) {
+    validateStringArrayField(reply.excludedProtectedPaths, 'excludedProtectedPaths');
+  }
 
   validateBlockersField(reply.blockers, publicReplyOptions);
   if (reply.operationalBlockers !== undefined) {

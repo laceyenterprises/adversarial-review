@@ -120,6 +120,7 @@ export interface RemediationReply {
   validation: readonly string[];
   /** Paths or work deferred to a separate change. */
   followUps?: readonly string[];
+  excludedProtectedPaths?: readonly string[];
   /** Optional observation only; never validated as a completion requirement. */
   simplicityNoteApplied?: boolean;
   addressed?: readonly RemediationReplyAddressed[];

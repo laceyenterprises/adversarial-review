@@ -1455,6 +1455,35 @@ if (scenario === 'clean') {
     refusedWakeTerminal: true, livePendingLeasePreserved: true, legacyLedgerSettlement: true,
     emptySameHeadVerdictRefused: true, unlaunchedPromptRemoved: true, merges: 0 };
 } else if (scenario === 'refusals') {
+  const { resolveRemediationWorkerClassWithFallback } = await import('../../src/remediation-worker-class-fallback.mjs');
+  const fallbackRoot = join(rootDir, 'subject-refused-fallbacks');
+  const fallbackReset = '2026-01-01T00:20:00.000Z';
+  const fallbackClaimAt = '2026-01-01T00:00:00.000Z';
+  const consumeSubjectRefusal = async (number, fallback) => {
+    createFollowUpJob({ rootDir: fallbackRoot, repo, prNumber: number, branch: 'fixture/remediation',
+      builderTag: 'codex', reviewerModel: 'claude', revisionRef: headSha, reviewBody: '## Verdict\nRequest changes' });
+    return consumeNextFollowUpJob({ ...drain, rootDir: fallbackRoot, now: () => fallbackClaimAt,
+      resolvePRLifecycleImpl: async () => ({ prState: 'open', headSha }),
+      ensureWorkerRegistryReadyImpl: async () => {},
+      resolveRemediationWorkerClassImpl: args => resolveRemediationWorkerClassWithFallback({
+        ...args, primary: 'remediator-grok', fallbackWorkerClasses: [fallback], reviewerModels: ['claude'],
+        modelForClass: () => 'synthetic-model',
+        execFileImpl: async () => ({ stdout: JSON.stringify({ providerStatuses: [
+          { provider: 'google', authPath: 'agy', state: 'exhausted', resetAtUtc: fallbackReset },
+        ] }) }),
+      }),
+    });
+  };
+  const fallbackHold = await consumeSubjectRefusal(61, 'gemini');
+  assert.equal(fallbackHold.job.status, 'pending');
+  assert.equal(fallbackHold.job.remediationPlan.retryAfter, fallbackReset);
+  assert.equal(fallbackHold.job.remediationPlan.currentRound, 0);
+  assert.equal(fallbackHold.job.remediationPlan.retryHistory.at(-1).retryMetadata.harness, 'gemini');
+  const subjectStop = await consumeSubjectRefusal(62, 'remediator-claude-corp');
+  assert.equal(subjectStop.job.status, 'stopped');
+  assert.equal(subjectStop.job.remediationPlan.stop.code, 'subject-refused');
+  assert.equal(subjectStop.job.remediationPlan.retryHistory?.length ?? 0, 0);
+  assert.equal(claimNextFollowUpJob({ rootDir: fallbackRoot, claimedAt: fallbackReset }).job.prNumber, 61);
   const { pendingExplicitReviewIntent, consumeExplicitReviewIntent, reconcileExplicitReviewIntents } =
     await import('../../src/explicit-review-intent.mjs');
   const intentRoot = join(rootDir, 'explicit-review-intents');
@@ -1727,7 +1756,8 @@ if (scenario === 'clean') {
   assert.equal(store.merged, false, 'required signed commits are enforced by fake GitHub');
   assert.equal(git('ls-remote', 'origin', 'refs/heads/main').split(/\s/)[0], base);
   await tick({ gateOverrides: { candidateHead: 'a'.repeat(40) } }); assert.equal(store.merged, false);
-  evidence = { ciCapacityDecisionRetired: true, ciCapacityCloserRearmed: true, ciInfrastructureRerunOnce: true, ciInfrastructureRepeatedBlockPaged: true, maxRoundsRefundRefused: true, ciInfrastructureWaitUncharged: true, ciInfrastructureStopRecovered: true, realCiFailureRetained: true, packagingPreservesRefusal: true, ownerlessRefusalFenced: true, refusalPages,
+  evidence = { subjectFallbackReclaimed: true, terminalSubjectRefusal: true,
+    ciCapacityDecisionRetired: true, ciCapacityCloserRearmed: true, ciInfrastructureRerunOnce: true, ciInfrastructureRepeatedBlockPaged: true, maxRoundsRefundRefused: true, ciInfrastructureWaitUncharged: true, ciInfrastructureStopRecovered: true, realCiFailureRetained: true, packagingPreservesRefusal: true, ownerlessRefusalFenced: true, refusalPages,
     fleetStopRefused: true, fleetStopReasons: ['fleet-stop-active', 'fleet-stop-merge-kill'], fileResumeObserved: true, staleLeaseRefused: true, pages, signedIdentityRequired: true, signedCommitPolicyRefused: true,
     exhaustedStop: result.reason, operatorLabelStop: held.reason, holdPages, holdComments, staleHeadRefused: true };
 } else throw new Error('unknown scenario');

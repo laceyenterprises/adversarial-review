@@ -22,7 +22,7 @@ import { builderClassFromTitle, KNOWN_TAGS } from '../pr-title-tagging.mjs';
 import { resolveHqBin } from '../remediation-hq-dispatch.mjs';
 import { resolveHqRoot } from '../hq-root.mjs';
 import { OPERATOR_HOLD_LABELS } from '../operator-hold-labels.mjs';
-import { kbNoRequiredChecks, resolveKbDispatchRoute } from '../kb-repository.mjs';
+import { isKbRepository, kbNoRequiredChecks, resolveKbDispatchRoute } from '../kb-repository.mjs';
 import { parseDispatchJsonOutput, readDispatchReceipt } from '../producer-contracts/dispatch-receipt.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -119,7 +119,8 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
   });
   if (reviewState.reviewCycleExhausted && !exhaustedBuilderHead) return report(false, 'cycle-exhausted');
   const workerClass = builderClassFromTitle(title) || defaultBuilder;
-  if (!KNOWN_TAGS.includes(workerClass) && workerClass !== 'codex-corp') return report(false, 'builder-unavailable');
+  const hasCodeBuilder = KNOWN_TAGS.includes(workerClass) || workerClass === 'codex-corp';
+  if (!hasCodeBuilder && !isKbRepository(repo, env)) return report(false, 'builder-unavailable');
   if (process.env.NODE_TEST_CONTEXT && execFileImpl === execFileAsync) {
     return report(false, 'offline-transport-required');
   }
@@ -186,6 +187,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     // An unresolved agent spends no attempt and never falls back to a code class.
     const kbRoute = await resolveKbDispatchRoute({ repo, prNumber, headSha, env, execFileImpl });
     if (kbRoute.kb && !kbRoute.kbSourceAgent) return report(false, kbRoute.hold || 'kb-source-read-deferred');
+    if (!kbRoute.kbSourceAgent && !hasCodeBuilder) return report(false, 'builder-unavailable');
     const dispatchClass = kbRoute.kbSourceAgent ? kbRoute.workerClass : workerClass;
     const attempt = { headSha, workerClass: dispatchClass, updateMode, status: 'reserved', recordedAt: now() };
     ledger.attempts.push(attempt);

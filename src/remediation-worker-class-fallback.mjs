@@ -154,8 +154,8 @@ function resolveHqPath(env = process.env) {
 // good probe landed after that hold was recorded (the cap cleared early). A
 // reset inside one hold window does not reroute: the class keeps the job and
 // holds until the reset ("a short hold keeps codex").
-function classCapState(workerClass, { evidence, statuses, model }) {
-  const fleet = statuses ? harnessCapFromStatuses(statuses, { harness: workerClass, model }) : null;
+function classCapState(workerClass, { evidence, statuses, model, authPath }) {
+  const fleet = statuses ? harnessCapFromStatuses(statuses, { harness: workerClass, model, authPath }) : null;
   if (fleet?.capped) {
     return { capped: true, capSource: fleet.capSource, state: fleet.state, model: fleet.model, resetAt: fleet.resetAt, available: false };
   }
@@ -170,6 +170,10 @@ function classCapState(workerClass, { evidence, statuses, model }) {
       : { capped: false, resetsWithinHoldWindow: true, state, model, resetAt: local.resetAt, available: false };
   }
   return { capped: false, state, model, resetAt: null, available: fleet ? fleet.available : null };
+}
+
+function hasQuotaHold(cap) {
+  return cap.capped || cap.resetsWithinHoldWindow === true;
 }
 
 // A capped class with nothing to take its place is held, never respawned: until
@@ -203,24 +207,25 @@ function modelUnresolvedSkip(workerClass, error) {
 // excludes Gemini from that PR's reviews (gemini-remediated-head). With no
 // alternate (or no builder to judge it by) today's refusal stands, and says why.
 // The alternate is the reviewer the watcher will route that head to: the
-// builder's domain route with Gemini excluded (gemini-remediated-head). A route
-// that cannot be resolved leaves no alternate, so the refusal stands.
-function geminiExcludedReviewerModel(job, builderClass, { env, topPath, loaderImpl }) {
-  try {
-    const route = routeSubject({ builderClass, domainId: job?.domainId || 'code-pr' },
-      { env, topPath, loaderImpl, geminiReviewerMode: 'off', excludedReviewerModels: ['gemini'] });
-    return route?.configBroken ? null : (route?.reviewerModel ?? null);
-  } catch {
-    return null;
-  }
-}
-
+// builder's domain route with Gemini excluded (gemini-remediated-head).
 function geminiNextRoundDecision({ job, capOf, routeConfig }) {
   const builderClass = String(job?.builderTag || '').trim().toLowerCase();
   if (!builderClass) return { refusal: 'reviews-next-round:gemini' };
+  let route;
+  const lookupFailure = { refusal: 'reviews-next-round:gemini;reviewer-route-unavailable', retryable: true };
+  try {
+    route = routeSubject({ builderClass, domainId: job?.domainId || 'code-pr' },
+      { ...routeConfig, geminiReviewerMode: 'off', excludedReviewerModels: ['gemini'] });
+  } catch {
+    return lookupFailure;
+  }
+  if (route?.configBroken) return lookupFailure;
   const alternate = alternateReviewerForGeminiRemediation({ builderClass, capOf,
-    reviewerModel: geminiExcludedReviewerModel(job, builderClass, routeConfig) });
-  if (!alternate.available) return { refusal: `reviews-next-round:gemini;${alternate.reason}` };
+    reviewerModel: route?.reviewerModel ?? null });
+  if (!alternate.available) return {
+    refusal: `reviews-next-round:gemini;${alternate.reason}`,
+    blockedQuota: alternate.blockedQuota,
+  };
   return { reviewerReassignment: {
     from: 'gemini', to: alternate.reviewerModel, reason: GEMINI_REMEDIATED_HEAD_REASON,
     builderClass, considered: alternate.considered,
@@ -289,7 +294,7 @@ export function remediationSubjectRefusal(job, workerClass, { env = process.env,
  *   the selection; a lane it refuses (remediationLaneModeRefusal) is never returned.
  * @returns {Promise<{ workerClass: string, fellBack: boolean, hold: boolean, reason: string,
  *   from?: string, to?: string, capSource?: string, primaryState?: string, resetAt?: string,
- *   holdUntil?: string, candidateState?: string,
+ *   holdUntil?: string, timedRetry?: boolean, candidateState?: string,
  *   skipped?: Array<{ workerClass: string, reason: string, detail?: string }>, error?: string,
  *   modeRefusals?: Array<{ workerClass: string, mode: string, reason: string }> }>}
  */
@@ -317,17 +322,21 @@ async function resolveModeRunnableWorkerClass({
   topPath,
   loaderImpl,
 } = {}) {
+  // A subject-refused primary walks the fallback chain without being re-picked
+  // by pool or account routing.
   const refusal = remediationSubjectRefusal(job, primary, { env, topPath, loaderImpl });
-  if (refusal) return { workerClass: primary, hold: true, fellBack: false, reason: refusal };
-  fallbackWorkerClasses = (Array.isArray(fallbackWorkerClasses) ? fallbackWorkerClasses : [])
-    .filter(candidate => !remediationSubjectRefusal(job, candidate, { env, topPath, loaderImpl }));
+  const subjectSkips = (Array.isArray(fallbackWorkerClasses) ? fallbackWorkerClasses : []).map(workerClass =>
+    ({ workerClass, reason: remediationSubjectRefusal(job, workerClass, { env, topPath, loaderImpl }) }));
+  const fallbacks = [...new Set(subjectSkips.filter(({ reason }) => !reason).map(({ workerClass: value }) =>
+    normalizeRemediationWorkerClass(value) || String(value || '').trim().toLowerCase())
+    .filter(Boolean))];
+  const refusedSkips = refusal ? subjectSkips.filter(({ reason }) => reason) : [];
+  if (refusal && !fallbacks.length) return { workerClass: primary, hold: true, fellBack: false, reason: refusal,
+    ...(refusedSkips.length ? { skipped: refusedSkips } : {}) };
   await ensureWorkerRegistryReadyImpl({env});
   const routeConfig = { env, topPath, loaderImpl };
   modelForClass ??= (workerClass) => remediatorModelForClass(workerClass, { job, env });
   let primaryClass = normalizeRemediationWorkerClass(primary) || String(primary || '').trim().toLowerCase();
-  const fallbacks = [...new Set((Array.isArray(fallbackWorkerClasses) ? fallbackWorkerClasses : [])
-    .map((value) => normalizeRemediationWorkerClass(value) || String(value || '').trim().toLowerCase())
-    .filter(Boolean))];
   const base = { workerClass: primaryClass, fellBack: false, hold: false };
   const lastInfrastructureRetry = job?.remediationPlan?.retryHistory?.findLast(entry =>
     entry.round === job.remediationPlan.currentRound && entry.retryMetadata?.code === 'infrastructure-refund');
@@ -335,7 +344,7 @@ async function resolveModeRunnableWorkerClass({
     && (lastInfrastructureRetry.retryMetadata.workerClass === primaryClass
       || (lastInfrastructureRetry.retryMetadata.reason === 'codex-tool-host-unavailable'
         && ['codex', 'remediator-codex'].includes(primaryClass))));
-  const pooled = await resolvePooledWorkerRouting({ primary: primaryClass, fallbackWorkerClasses: fallbacks,
+  const pooled = refusal ? null : await resolvePooledWorkerRouting({ primary: primaryClass, fallbackWorkerClasses: fallbacks,
     kind: 'remediator', env, modelForClass, reviewerModels, selectAccountImpl, preferCrossFamily,
     infrastructureReason: lastInfrastructureRetry?.retryMetadata?.reason,
     resolveUnpooledFallback: async candidate => {
@@ -367,10 +376,8 @@ async function resolveModeRunnableWorkerClass({
     } });
   if (pooled) return { ...pooled, ...(pooled.hold ? { holdUntil: holdUntilFor(null, nowMs) } : {}) };
 
-  if (!primaryClass) {
-    return { ...base, reason: 'no-fallback-configured' };
-  }
-  if (!providerForQuotaHarness(primaryClass)) {
+  if (!primaryClass) return { ...base, reason: 'no-fallback-configured' };
+  if (!refusal && !providerForQuotaHarness(primaryClass)) {
     // The routed harness has no tracked provider — we cannot authoritatively
     // ground it, so never fall back (mirrors HHR 'primary-provider-untracked').
     return { ...base, reason: 'primary-provider-untracked' };
@@ -386,13 +393,14 @@ async function resolveModeRunnableWorkerClass({
     return unresolvedModels.get(workerClass) || null;
   };
   // Model lookups only matter against fleet `models[]` rows.
-  const capOf = (workerClass) => classCapState(workerClass, {
+  const capOf = (workerClass, authPath) => classCapState(workerClass, {
     evidence,
     statuses,
     model: statuses ? modelFor(workerClass) : null,
+    authPath,
   });
 
-  const automaticCodex = isAutomaticCodexAccountPolicy(codexAccountPolicy)
+  const automaticCodex = !refusal && isAutomaticCodexAccountPolicy(codexAccountPolicy)
     && ['codex', 'remediator-codex'].includes(primaryClass);
   const personalCap = automaticCodex ? capOf('codex') : null;
   const corporateCap = automaticCodex ? capOf('remediator-codex-corp') : null;
@@ -426,25 +434,38 @@ async function resolveModeRunnableWorkerClass({
   const accountLane = (name) => {
     if (!snapshot) return null;
     const workerClass = ['claude', 'claude-code'].includes(name) ? 'remediator-claude' : name;
+    const corporate = corporateClaudeLane(workerClass);
+    if (!corporate) return null;
     const model = modelFor(name);
     const blocked = ['remediator-claude', 'remediator-claude-corp'].filter(name => capOf(name).capped);
     const select = (blockedWorkerClasses) => selectClaudeAccountLaneFromSnapshot(snapshot, {
       statuses, blockedWorkerClasses, workerClass, model,
     });
-    const lane = select(blocked);
+    let lane = select(blocked);
     // Selecting a lane the mode refuses, or holding on its unknown evidence,
     // strands the job. Re-select without it: the existing account order then
     // falls through to the next Claude account, or holds when none is ready.
-    const corporate = corporateClaudeLane(workerClass);
-    if (lane && corporate && ((lane.workerClass === corporate && !lane.hold)
+    if (lane && ((lane.workerClass === corporate && !lane.hold)
       || (lane.reason === 'claude-account-evidence-unknown' && !blocked.includes(corporate))) && refuseInMode(corporate)) {
-      return select([...blocked, corporate]);
+      lane = select([...blocked, corporate]);
+    }
+    if (refusal && lane?.hold) {
+      // Account readiness also depends on the broker and reserve floor. Use
+      // each eligible lane's quota reset only to time the next full selection.
+      const retryCaps = [
+        [corporate, 'oauth-corp'],
+        [corporate.replace(/-corp$/, ''), 'oauth'],
+      ].filter(([laneClass]) => !remediationLaneModeRefusal(laneClass, remediationMode, { env })
+        && !unresolvedModel(laneClass))
+        .map(([laneClass, authPath]) => capOf(laneClass, authPath))
+        .filter(hasQuotaHold);
+      return { ...lane, retryCaps };
     }
     return lane;
   };
-  const primaryAccount = accountLane(primaryClass);
+  const primaryAccount = refusal ? null : accountLane(primaryClass);
   if (primaryAccount?.reason === 'claude-account-evidence-unknown'
-    || (!snapshot && primaryClass === 'remediator-claude-corp' && !refuseInMode(primaryClass))) {
+    || (!refusal && !snapshot && primaryClass === 'remediator-claude-corp' && !refuseInMode(primaryClass))) {
     return { ...base, hold: true, holdUntil: holdUntilFor(null, nowMs),
       reason: primaryAccount?.reason || 'fleet-quota-status-unavailable' };
   }
@@ -456,20 +477,20 @@ async function resolveModeRunnableWorkerClass({
   // A routed or pinned primary the mode refuses, or whose model cannot be
   // resolved, is treated like a capped one: the declared fallbacks are tried,
   // and the job holds (or defers on the model fault) if none can run.
-  const primaryUnresolved = refuseInMode(primaryClass) ? null : unresolvedModel(primaryClass);
-  const primaryCap = refuseInMode(primaryClass)
-    ? { ...capOf(primaryClass), capped: true, available: false, capSource: 'remediation-lane-unrunnable-in-mode' }
-    : primaryUnresolved
-      ? { ...capOf(primaryClass), capped: true, available: false, capSource: 'model-unresolvable' }
-      : primaryAccount?.hold
-        ? { ...capOf(primaryClass), capped: true, available: false, capSource: primaryAccount.reason }
-        : capOf(primaryClass);
-  const lastRetry = job?.remediationPlan?.retryHistory?.findLast((entry) =>
-    entry.round === job.remediationPlan.currentRound && entry.retryMetadata?.code === 'infrastructure-refund');
-  const infrastructureFallback = lastRetry?.retryMetadata?.code === 'infrastructure-refund'
-    && lastRetry.retryMetadata.harnessSpecific
-    && (lastRetry.retryMetadata.workerClass === primaryClass
-      || (lastRetry.retryMetadata.reason === 'codex-tool-host-unavailable'
+  const primaryModeRefused = !refusal && refuseInMode(primaryClass);
+  const primaryUnresolved = refusal || primaryModeRefused ? null : unresolvedModel(primaryClass);
+  const primaryCap = refusal
+    ? { capped: true, available: false, capSource: refusal, resetAt: null }
+    : primaryModeRefused
+      ? { ...capOf(primaryClass), capped: true, available: false, capSource: 'remediation-lane-unrunnable-in-mode' }
+      : primaryUnresolved
+        ? { ...capOf(primaryClass), capped: true, available: false, capSource: 'model-unresolvable' }
+        : primaryAccount?.hold
+          ? { ...capOf(primaryClass), capped: true, available: false, capSource: primaryAccount.reason }
+          : capOf(primaryClass);
+  const infrastructureFallback = !refusal && lastInfrastructureRetry?.retryMetadata?.harnessSpecific
+    && (lastInfrastructureRetry.retryMetadata.workerClass === primaryClass
+      || (lastInfrastructureRetry.retryMetadata.reason === 'codex-tool-host-unavailable'
         && ['codex', 'remediator-codex-corp'].includes(primaryClass)));
   if (!primaryCap.capped && (!infrastructureFallback || primaryCap.resetsWithinHoldWindow)) {
     if (primaryCap.resetsWithinHoldWindow) {
@@ -498,45 +519,25 @@ async function resolveModeRunnableWorkerClass({
   // REMGEMINI-01: every launch walks the configured order from the top. A
   // candidate that cannot run now is skipped for this launch only; the order
   // itself is never rewritten, so a recovered candidate wins the next launch.
-  const skipped = [];
+  const skipped = [...refusedSkips];
+  let retry = null;
+  const deferFallback = (skip, { caps = [null], timedRetry = true } = {}) => {
+    skipped.push(skip);
+    if (!refusal) return;
+    for (const cap of caps) {
+      const holdUntil = holdUntilFor(cap, nowMs);
+      if (!retry || holdUntil < retry.holdUntil) {
+        retry = { workerClass: skip.workerClass, holdUntil, timedRetry,
+          model: timedRetry ? null : cap?.model || null, resetAt: cap?.resetAt || null };
+      }
+    }
+  };
   for (let candidate of fallbacks) {
     if (candidate === primaryClass) continue;
-    // Refuse the declared identity before account-family routing can turn an
-    // unrunnable corporate fallback into an undeclared personal account.
-    if (refuseInMode(candidate)) {
-      skipped.push({ workerClass: candidate, reason: `unrunnable-in-mode:${remediationMode}` });
-      continue;
-    }
-    if (unresolvedModel(candidate)) {
-      skipped.push(modelUnresolvedSkip(candidate, unresolvedModel(candidate)));
-      continue;
-    }
-    const account = accountLane(candidate);
-    if (account?.hold) {
-      skipped.push({ workerClass: candidate, reason: account.reason });
-      continue;
-    }
-    // Account selection can replace the declared identity with its corporate
-    // twin. That identity needs its own mode and model checks before launch.
-    if (account) candidate = account.workerClass;
-    // For an unchanged identity this repeats the checks above at no cost:
-    // unresolvedModel reads its cache and refuseInMode records a lane once.
-    if (refuseInMode(candidate)) {
-      skipped.push({ workerClass: candidate, reason: `unrunnable-in-mode:${remediationMode}` });
-      continue;
-    }
-    if (unresolvedModel(candidate)) {
-      skipped.push(modelUnresolvedSkip(candidate, unresolvedModel(candidate)));
-      continue;
-    }
-    if (!providerForQuotaHarness(candidate)) {
-      skipped.push({ workerClass: candidate, reason: 'provider-untracked' });
-      continue;
-    }
+    // Account lane selection stays within the candidate's reviewer family.
+    // The corporate Codex twin continues the routed writer's diversity decision.
     const ownReviewer = (Array.isArray(reviewerModels) ? reviewerModels : [])
       .find((reviewerModel) => isCrossModelReviewWaived(candidate, reviewerModel));
-    // The corporate twin continues the routed Codex writer; it inherits the
-    // primary's diversity decision rather than introducing a new writer family.
     const corporateContinuation = candidate === 'remediator-codex-corp'
       && ['codex', 'remediator-codex'].includes(primaryClass);
     let reviewerReassignment = null;
@@ -546,25 +547,59 @@ async function resolveModeRunnableWorkerClass({
           capOf: (harness) => classCapState(harness, { evidence, statuses, model: null }) })
         : { refusal: `reviews-next-round:${ownReviewer}` };
       if (decision.refusal) {
-        skipped.push({ workerClass: candidate, reason: decision.refusal });
+        const skip = { workerClass: candidate, reason: decision.refusal };
+        if (decision.retryable) deferFallback(skip);
+        else if (decision.blockedQuota) deferFallback(skip, { caps: decision.blockedQuota });
+        else skipped.push(skip);
         continue;
       }
       ({ reviewerReassignment } = decision);
     }
-    const cap = capOf(candidate);
-    if (candidate === 'remediator-codex-corp' && cap.available !== true) {
-      skipped.push({ workerClass: candidate, reason: `unavailable:${cap.state}` });
+    if (!providerForQuotaHarness(candidate)) {
+      skipped.push({ workerClass: candidate, reason: 'provider-untracked' });
       continue;
     }
-    const refusal = cap.capped
+    // Refuse the declared identity before account-family routing can turn an
+    // unrunnable corporate fallback into an undeclared personal account.
+    if (refuseInMode(candidate)) {
+      deferFallback({ workerClass: candidate, reason: `unrunnable-in-mode:${remediationMode}` });
+      continue;
+    }
+    const declaredModelError = unresolvedModel(candidate);
+    if (declaredModelError) {
+      deferFallback(modelUnresolvedSkip(candidate, declaredModelError));
+      continue;
+    }
+    const account = accountLane(candidate);
+    if (account?.hold) {
+      deferFallback({ workerClass: candidate, reason: account.reason },
+        account.retryCaps?.length ? { caps: account.retryCaps } : undefined);
+      continue;
+    }
+    // A replacement account lane needs its own mode and model checks.
+    if (account && account.workerClass !== candidate) {
+      candidate = account.workerClass;
+      if (refuseInMode(candidate)) {
+        deferFallback({ workerClass: candidate, reason: `unrunnable-in-mode:${remediationMode}` });
+        continue;
+      }
+      const accountModelError = unresolvedModel(candidate);
+      if (accountModelError) {
+        deferFallback(modelUnresolvedSkip(candidate, accountModelError));
+        continue;
+      }
+    }
+    const cap = capOf(candidate);
+    // A readable snapshot must confirm availability. The corporate Codex
+    // lane needs positive evidence even when the snapshot is unreadable.
+    const needsAvailability = statuses !== null || candidate === 'remediator-codex-corp';
+    const quotaRefusal = cap.capped
       ? `capped:${cap.capSource}`
       : cap.resetsWithinHoldWindow
         ? 'resets-within-hold-window'
-        // A readable fleet status must confirm quota; an unreadable one leaves
-        // the candidate unverified, which beats respawning a known-capped primary.
-        : statuses && !cap.available ? `unavailable:${cap.state}` : null;
-    if (refusal) {
-      skipped.push({ workerClass: candidate, reason: refusal });
+        : needsAvailability && !cap.available ? `unavailable:${cap.state}` : null;
+    if (quotaRefusal) {
+      deferFallback({ workerClass: candidate, reason: quotaRefusal }, { caps: [cap], timedRetry: !hasQuotaHold(cap) });
       continue;
     }
     return {
@@ -574,13 +609,21 @@ async function resolveModeRunnableWorkerClass({
       from: primaryClass,
       to: candidate,
       reason: infrastructureFallback ? 'infrastructure-fallback' : 'primary-grounded-fallback',
-      capSource: infrastructureFallback ? lastRetry.retryMetadata.reason : primaryCap.capSource,
+      capSource: infrastructureFallback ? lastInfrastructureRetry.retryMetadata.reason : primaryCap.capSource,
       primaryState: primaryCap.state,
       resetAt: primaryCap.resetAt,
       candidateState: statuses ? cap.state : 'unverified',
       skipped,
       ...(reviewerReassignment ? { reviewerReassignment } : {}),
     };
+  }
+
+  if (refusal) {
+    // Keep the refused primary out of retry timing and quota revalidation.
+    return retry
+      ? { ...base, ...retry, hold: true, skipped,
+        reason: modeRefusals.length ? 'remediation-lane-unrunnable-in-mode' : 'no-available-fallback' }
+      : { ...base, hold: true, reason: refusal, capSource: refusal, skipped };
   }
 
   // Infrastructure fallback is a preference. An uncapped primary may have
@@ -691,14 +734,15 @@ export async function resolveClaimedRemediatorRouting({
     topPath,
     loaderImpl,
   });
-  const subjectRefusal = remediationSubjectRefusal(job, routing?.workerClass, { env, topPath, loaderImpl });
-  if (subjectRefusal) return { ...routing, hold: true, reason: subjectRefusal };
   for (const refusal of routing?.modeRefusals || []) {
     log.warn?.(
       `[follow-up-remediation] remediation lane ${refusal.workerClass} refused in ${refusal.mode} mode ` +
         `(${refusal.reason}); selected ${routing.hold ? `hold (${routing.reason})` : routing.workerClass}`
     );
   }
+  if (routing?.hold) return routing;
+  const subjectRefusal = remediationSubjectRefusal(job, routing?.workerClass, { env, topPath, loaderImpl });
+  if (subjectRefusal) return { ...routing, hold: true, reason: subjectRefusal };
   if (routing?.fellBack && !routing.authPath) {
     log.warn?.(
       `[follow-up-remediation] remediation-worker-class cap-fallback: ` +

@@ -286,13 +286,14 @@ notes, keeping daily scans scoped to live backlog. Once a note on a given
 repository/PR/head is assigned, identical text on a duplicate pass
 cannot dispatch again. Notes join the first pending finding area for their
 source review, or the reserved `_simplicity` area when there are no pending
-findings. The existing daily, transactional per-area fences apply; a batch
+findings. The existing daily, transactional claim fences apply; a batch
 assigns at most 100 notes as well as at most 100 findings. There is no historical
 corpus body scan during migration; normal capture/backfill projects stored bodies
 without making pre-cutoff merged advice dispatchable.
 
 The batch prompt carries these notes separately and requires applying or
-declining each one. The area groups findings for dispatch. Preparation can
+declining each one. A batch spans a repository's areas; its `area` column labels it with its first
+(highest-priority, oldest) member's area. Preparation can
 include any same-repository tests, fakes, fixtures and generator outputs
 needed for the batch without a file scope decision.
 Application is allowed only when net lines or runtime cost decrease without changing behavior. The existing `outcomes.json` result gains
@@ -535,15 +536,18 @@ A preview creates nothing, not even the lock file.
 An immediate SQLite transaction assigns **all** unassigned findings from confirmed
 merged source PRs to capped batches. Severity (`critical`/P0, `high`/P1,
 `medium`/P2, `low`/P3) sorts first where supplied, then capture age and ID;
-unclassified findings sort by age. Batches retain repository/area ownership, avoid mixing severity priorities, and
-use a hash of their manifest IDs as stable identity. Combined findings and
+unclassified findings sort by age. FINDINGSCATCHUP-01: a claim makes one
+catch-up per repository. Findings group by repository only, never by area or
+severity, and are ordered by priority inside the batch; only the batch size
+chunks a repository's findings. Batches use a hash of their repository and
+manifest IDs (with the attempt number of a released finding) as stable identity. Combined findings and
 advisories never exceed the cap. Repeating a claim, including on a later day,
 finds no already-assigned IDs. Existing unfinished batches never prevent another
-batch in that area. Claimed insertion order controls submission order.
+batch in that repository. Claimed insertion order controls submission order.
 
-The watcher claims and collects hourly by default, checking deadlines after its
-ordinary poll. `ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS` and
-`ADVERSARIAL_FINDINGS_BATCH_SIZE` configure cadence and cap (defaults 3600000
+The watcher claims daily by default (one catch-up per repository per day at most)
+and collects and publishes hourly, checking deadlines after its ordinary poll. `ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS` and
+`ADVERSARIAL_FINDINGS_BATCH_SIZE` configure cadence and cap (defaults 86400000
 and 100); programmatic callers can supply `intervalMs` and `batchSize`.
 `ADVERSARIAL_FINDINGS_BATCH_CONCURRENCY` (positive integer, default 2) bounds the
 live collector's concurrent `hq dispatch` submissions. Each pass submits every
@@ -551,7 +555,8 @@ claimed batch; dispatch provisions before it returns, so this bounds the pass's
 wall-clock, not the number of batches. HQ normal-priority admission still owns
 running worker capacity, and an invalid value refuses the pass before any claim.
 There is no dedicated findings-batch slot in the shared strict CFG schema, nor a
-previous named daily key: the old cadence and cap were literals. These local
+previous named daily key: the old cadence and cap were literals (the claim
+cadence was hourly until FINDINGSCATCHUP-01). These local
 runtime settings follow the existing pipeline-health environment convention;
 this change adds no cross-repository schema key. Collection still runs at least
 hourly when the claim interval is longer. Startup failures and fleet stops retry

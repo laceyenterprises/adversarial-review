@@ -17,12 +17,18 @@ test('watcher startup discards an old source hold once', t => {
   const old = { schemaVersion: 1, repo: 'example/project', prNumber: 42, targetHead: headSha,
     sourceHead: 'b'.repeat(40), attempt: 'attempt-X', launchRequestId: 'lrq_fixture' };
   writeFileSync(path, JSON.stringify(old));
+  const continuedDir = join(directory, '..', 'c'.repeat(40));
+  mkdirSync(continuedDir);
+  const continuedPath = join(continuedDir, 'hold.json');
+  const continued = JSON.stringify({ ...old, targetHead: 'c'.repeat(40), continuedAt: '2026-12-05T00:00:00.000Z' });
+  writeFileSync(continuedPath, continued);
   const lines = [];
   const now = () => '2026-12-06T00:00:00.000Z';
   const options = { logger: { log: line => lines.push(JSON.parse(line)) }, now };
   releaseLegacyValidationHolds(root, options);
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { ...old, continuedAt: now(),
     resolution: { action: 'discard-remediation', at: now() } });
+  assert.equal(readFileSync(continuedPath, 'utf8'), continued);
   releaseLegacyValidationHolds(root, options);
   assert.equal(lines.length, 1);
   assert.equal(lines[0].action, 'discard-remediation');

@@ -205,7 +205,8 @@ function summarizeChecksConclusion(statusCheckRollup, { env = process.env, cfg =
     requiredContexts: [...resolveRequiredCheckContextsFromCfg(config), ...additionalRequiredContexts],
     excludeContexts: adversarialOwnCheckContexts(env),
   });
-  return conclusion === null && noRequiredChecksProven === true ? 'SUCCESS' : conclusion;
+  return conclusion === null && statusCheckRollup.length === 0 && noRequiredChecksProven === true
+    ? 'SUCCESS' : conclusion;
 }
 
 export { adversarialOwnCheckContexts, checkItemState, classifyCheckRollup, isAdversarialOwnStatusContext, latestCheckRollupItems, summarizeChecksConclusion };

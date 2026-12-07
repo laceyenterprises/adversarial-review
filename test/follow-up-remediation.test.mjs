@@ -13945,30 +13945,38 @@ function kbRemediationFixture(t, agents) {
   const kbRoot = mkdtempSync(path.join(tmpdir(), 'kb-remediation-policy-'));
   t.after(() => { rmSync(rootDir, { recursive: true, force: true }); rmSync(kbRoot, { recursive: true, force: true }); });
   mkdirSync(path.join(kbRoot, 'modules', 'worker-pool'), { recursive: true });
-  writeFileSync(path.join(kbRoot, 'modules', 'worker-pool', 'kb-repos.json'),
-    JSON.stringify({ repos: { 'sample-kb': {} }, sourceAgents: agents }));
-  const priorRoot = process.env.HQ_REPO_ROOT;
-  process.env.HQ_REPO_ROOT = kbRoot;
-  t.after(() => { if (priorRoot === undefined) delete process.env.HQ_REPO_ROOT; else process.env.HQ_REPO_ROOT = priorRoot; });
-  return { rootDir };
+  const writePolicy = sourceAgents => writeFileSync(path.join(kbRoot, 'modules', 'worker-pool', 'kb-repos.json'),
+    JSON.stringify({ repos: { 'sample-kb': {} }, sourceAgents }));
+  writePolicy(agents);
+  const settings = { HQ_REPO_ROOT: kbRoot, HQ_PARENT_SESSION: 'session:test', HQ_PROJECT: 'adversarial-review' };
+  for (const [key, value] of Object.entries(settings)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  return { rootDir, writePolicy };
 }
 
 async function consumeKbJob(t, { messages, agents, read }) {
-  const { rootDir } = kbRemediationFixture(t, agents);
+  const { rootDir, writePolicy } = kbRemediationFixture(t, agents);
   const { githubOwnerTokens } = await import('../src/github-owner-token.mjs');
   const { resetKbRepositoryMemoForTesting } = await import('../src/kb-repository.mjs');
   t.mock.method(githubOwnerTokens, 'routedOwner', () => null);
   resetKbRepositoryMemoForTesting();
   const created = createPendingRemediationJob(rootDir, { repo: 'sample/sample-kb', prNumber: 7,
-    revisionRef: KB_HEAD, changedFiles: ['notes/topic.md'], maxRemediationRounds: 1 });
+    revisionRef: KB_HEAD, changedFiles: ['notes/topic.md'], maxRemediationRounds: 1,
+    domainId: 'code-pr', prAuthor: 'iq', linearTicketId: null });
   const spawnCalls = [];
-  const result = await withOAuthTestEnv(rootDir, () => consumeFollowUpJobsUntilCapacity({
+  const dispatches = [];
+  const consume = (at = '2026-07-04T10:00:00.000Z') => withOAuthTestEnv(rootDir, () => consumeFollowUpJobsUntilCapacity({
     guardStackedBaseImpl: async () => null,
     rootDir,
     maxConcurrent: 1,
     promptTemplate: 'You are a remediation worker.',
-    now: () => '2026-07-04T10:00:00.000Z',
+    now: () => at,
     resolvePRLifecycleImpl: async () => null,
+    selectRemediationReadRouteImpl: async () => null,
+    credentialBrokerReadyImpl: async () => ({ ready: true }),
     log: { log() {}, warn() {}, error() {} },
     execFileImpl: async (command, args) => {
       if (command === 'gh' && args[0] === 'api' && String(args[1]).includes('/commits')) {
@@ -13976,11 +13984,22 @@ async function consumeKbJob(t, { messages, agents, read }) {
         return { stdout: messages.map((message, i) => JSON.stringify({
           sha: i === messages.length - 1 ? KB_HEAD : String(i).repeat(40), parents: [], commit: { message } })).join('\n') };
       }
+      if (command === 'gh' && args[0] === 'api' && args[1].endsWith('/pulls/7')) {
+        return { stdout: JSON.stringify({ base: { ref: 'main' },
+          head: { ref: 'fixture/remediation', repo: { full_name: 'sample/sample-kb' } } }) };
+      }
+      if (args[0] === 'dispatch' && args[1] === 'status') {
+        return { stdout: JSON.stringify({ status: 'queued', workspacePath: rootDir }) };
+      }
+      if (args[0] === 'dispatch') {
+        dispatches.push(args);
+        return { stdout: JSON.stringify({ launch_request_id: 'lrq-kb-test', dispatch_id: 'disp-kb-test' }) };
+      }
       throw new Error(`unexpected command before the KB route settles: ${command} ${args.join(' ')}`);
     },
     spawnImpl: (...args) => { spawnCalls.push(args); return { pid: 9999, unref() {} }; },
   }));
-  return { rootDir, created, result, spawnCalls };
+  return { rootDir, created, result: await consume(), spawnCalls, dispatches, consume, writePolicy };
 }
 
 const kbTrailer = agent => `Update notes\n\nKB-Source-Agent: ${agent}`;
@@ -14022,6 +14041,25 @@ test('KBCLOSE-01 a transient KB commit read requeues the job without spending a 
   assert.equal(pending.status, 'pending');
   assert.equal(pending.remediationPlan.currentRound, 0);
   assert.ok(pending.remediationPlan.retryAfter);
+});
+
+test('KBCLOSE-01 correcting source policy rearms the same untagged job and dispatches iq at the round cap', async t => {
+  const { rootDir, created, result, dispatches, consume, writePolicy } = await consumeKbJob(t, {
+    messages: [kbTrailer('sample-writer')],
+    agents: { 'sample-writer': { permittedRepos: ['elsewhere'] } },
+  });
+  const stopped = result.results[0];
+  assert.equal(stopped.reason, 'batch-kb-source-agent-unattributable');
+  assert.equal(dispatches.length, 0);
+  writePolicy({ 'sample-writer': { permittedRepos: ['sample-kb'] } });
+  const requeued = requeueFollowUpJobForNextRound({ rootDir, jobPath: stopped.jobPath,
+    requestedBy: 'operator', revisionRef: KB_HEAD });
+  assert.equal(requeued.job.remediationPlan.currentRound, 0);
+  const resumed = await consume('2026-07-04T10:01:00.000Z');
+  assert.equal(resumed.spawned, 1, JSON.stringify(resumed.results.map(entry => [entry.reason, entry.job?.failure])));
+  assert.equal(resumed.results[0].job.jobId, created.job.jobId);
+  assert.equal(dispatches[0][dispatches[0].indexOf('--worker-class') + 1], 'iq');
+  assert.equal(dispatches[0][dispatches[0].indexOf('--kb-source-agent') + 1], 'sample-writer');
 });
 
 test('KBCLOSE-01 a KB remediation round dispatches as iq with the source agent on the direct transport', async t => {

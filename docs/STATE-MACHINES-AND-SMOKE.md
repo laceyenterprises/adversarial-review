@@ -50,6 +50,29 @@ precedence over missing project scope. Repair reconciliation fixtures cover a
 failure-specific page on retirement, continued review admission after delivery
 failure, and daemon retry of an alert queued without routing.
 
+The offline closer controller fixture verifies that stopped conflict repair
+adds a same-head watcher redrive after verify-head records a gate
+cap. The terminal-audit fixture verifies that a malformed head fails the
+handoff and that retrying a written handoff appends no duplicate.
+
+### No-progress lane startup and smoke evidence
+
+Startup resets non-neutral no-progress lanes to active when their generation
+stamp is missing or their watcher build identity or effective configuration
+generation differs. The reset retains prior counters in generation history,
+the last actual walk timestamp and operator alert debounce. Matching generations
+leave ledgers unchanged.
+
+WATCHERLANESWEEP-01 skips neutral lanes at startup. These lanes are active and
+self-resolving, with zero current-series counters, no fingerprints, no first
+no-progress timestamp, no stall event, no operator reason, no selected action
+and no active hammer route. Their ledger bytes and reset history stay intact.
+During the ordinary post-deployment observation, a neutral ledger may still
+have an older generation stamp or be unstamped until a generation-aware lane
+run writes the loaded generation. The offline `watcher-poll-starvation`
+fixtures cover startup preservation and later stamping. See the
+[lane data contract](data-model/watcher-no-progress-lane.md).
+
 ### Post-fix review and advisory findings
 
 The offline fixtures verify that a settled advisory-only code PR skips
@@ -108,18 +131,26 @@ budget handoff. Verified publication uses the existing head-attribution checks.
 
 A conclusive public-hygiene text hit can trigger one citation cleanup pass
 on finding prose, followed by a full scan. A remaining conclusive hit can
-trigger one quote replacement if the quote has a unique source location in
-the reviewed-head PR content. When the flagged line has several quotes, one
-bounded scan of the isolated quotes must locate a quote under the same rule.
+trigger a quote replacement if the quote has a unique source location in
+the reviewed-head PR content. One bounded scan of the isolated quotes must
+locate a quote under the same rule, including when the line has a single quote.
 The probe can match a positive numeric rule or a named identifier of up to 64
 ASCII characters, starting with a letter and containing only letters, digits,
 hyphens or underscores. Named identifiers stay in memory for the comparison.
-The publisher preserves the other quotes. The reviewer supplies its PR content
-when the context matches the reviewed head. Caller-post delivery reads PR
-context on demand, checks the head, and fetches the diff between the recorded
-base and reviewed commit. Both paths require a clean scan of the complete
-candidate before the GitHub write. Capture and attestation use that same
-body, bound to the original reviewer and reviewed commit.
+The publisher preserves the other quotes. If a conclusive hit remains, a
+bounded probe of standalone host-path spans on the reported prose line can
+identify one span under the same rule. For a quoted path, the publisher checks
+the source on the newly reported line. It uses a unique source reference for
+reviewed evidence and holds ambiguous sources. It can describe reviewer-written
+paths and preserves the surrounding text and other operands verbatim. Mixed code
+operands and ambiguous quoted path boundaries remain subject to the hold. The reviewer supplies its
+PR content when the context matches the reviewed head. Caller-post delivery
+reads PR context on demand, checks the head, and fetches the diff between the
+recorded base and reviewed commit. A confirmed head mismatch during that read
+ends delivery as `stale-review-head` before any review write preparation,
+capture or attestation. Both paths require a clean scan of the
+complete candidate before the GitHub write. Capture and attestation use that
+same body, bound to the original reviewer and reviewed commit.
 
 A final refusal records the held body in the private generated-review record,
 with the review head and session. Conclusive text hits include the scanner
@@ -154,11 +185,15 @@ scan, restore scanner health and verify the complete rendering on the same
 head. The existing direct redelivery path can reuse a matching retained
 review. Use that path only with a confirmed matching record and binding.
 
-Offline fixtures exercise citation cleanup followed by quote replacement on
-the same delivery. They check preserved operands, a clean full scan before
-publication, and final refusal without a write. The caller-post fixtures also
-verify byte-consistent capture and attestation on the reviewed head and
-refusal when the content read reports a moved head.
+Offline fixtures exercise citation cleanup, quote replacement and host-path
+prose recovery. The exact-head publication fixture checks that the posted
+body matches the clean full scan and retains the unflagged expected value
+verbatim. The fixtures include a single unflagged quote next to a flagged bare
+path and a full rescan that reports a second quote with an ambiguous source.
+They also verify that an inconclusive full rescan prevents any write
+or attestation. The caller-post fixtures verify byte-consistent capture and
+attestation on the reviewed head and refusal when the content read reports a
+moved head.
 
 After normal deployment, record the loaded watcher and reviewer revision and
 observe a held exact-head review through the ordinary lane. Collect the original
@@ -174,15 +209,30 @@ Keep scan diagnostics and held text private. This is a live observation using
 the existing smoke commands and operator recovery controls.
 
 For clean posted-review merges, the shared PR@head queue reports
-`ama-closer-dispatch-backgrounded` while the daemon job queues or runs within its
-execution deadline. The review stays `posted` during execution. Discovery
-can resume after settlement even if the daemon receipt is still cached. It defers
-while a timed-out attempt unwinds. A pass that selects another route discards
-the prior daemon receipt. Eligible lease contention submits the next attempt on
-the consuming pass, preserving the FIFO arrival as the waiter refreshes.
+`ama-closer-dispatch-backgrounded` while the daemon route stays selected in the
+queue or the attempt runs within its execution deadline. A same-head route
+change removes a still-queued daemon attempt, including a stacked-base hold,
+a recorded Hammer hold or an exact-head review handoff. The review stays `posted` during
+execution. Discovery can resume after queued cancellation or settlement, even if
+the daemon receipt is still cached. It defers while a timed-out attempt unwinds.
+A pass that selects another route discards the prior daemon receipt. Eligible
+lease contention submits the next attempt on the consuming pass, preserving the
+FIFO arrival as the waiter refreshes.
 Non-queue callers retain their soft coexistence operation deadline.
+
+An in-lease `stacked-base-read-failed` or `stacked-base-merged` release leaves
+the refund and backoff in the exact-head attempt record and relinquishes the
+daemon turn. A daemon can register again after backoff through fresh admission.
+Offline merge-lease fixtures cover empty-lane progress with a live watcher PID,
+retry accounting, new arrival order, and a ready grant during the backoff of a
+same-head registration made after the original grant.
+After rollout, observe a natural base hold and the next eligible contender's
+grant through lease history and watcher logs.
+
 Offline fixtures cover these boundaries, a merge that outlives the caller budget,
-duplicate-pass suppression, live head movement, kind-specific receipts,
+duplicate-pass suppression, live head movement, kind-specific receipts and timeouts,
+same-head queued handoffs to operator, stacked-base and recorded Hammer holds
+and CI repair, starts during route rechecks,
 rejection accounting and confirmed merge settlement after deadline cancellation.
 After deployment, observe natural green PRs under load completing within one or
 two watcher passes without spurious `pending-required-checks` or recovery exhaustion.
@@ -272,9 +322,16 @@ and decision errors retain retry custody. Offline coverage is in
 Classified transient closer history stops record `history-read-failed` with
 the class in audit `reasonDetail`; the audit is `deferred` and enters the
 watcher's existing inconclusive retry. Permanent history stops remain counted.
-Focused offline coverage runs the audit CLI and controller fixtures in
-`test/finalclose-01.test.mjs` and `test/hamcontrollerscript-01.test.mjs`.
-Existing smoke commands are unchanged.
+Offline audit CLI and controller coverage uses `test/finalclose-01.test.mjs`
+and `test/hamcontrollerscript-01.test.mjs`. Existing smoke commands apply.
+Unfinished rebases join the same retry. Unsafe resolutions remain counted.
+Verify that heads charged only for unfinished rebases and deferred validation
+merge or get a fresh closer within two watcher passes without operator re-drive.
+
+When a spent closer budget replays audit stops, the watcher credits elapsed
+backoff time and preserves the newest retry timestamp per head up to the pass
+time. Offline fixtures cover out-of-order stops, ISO pass times, future-dated
+retry records and operator escalation when the replay time is invalid.
 
 The PR's remediation budget charges a closer launch when it publishes a
 distinct head or reaches a substantive terminal. An unpublished infrastructure
@@ -335,6 +392,16 @@ canonical head with declared required contexts. Its skipped battery claims no
 pass, retains inconclusive evidence, and controller runs require confirmed round
 drain before continuation. Merge still requires green exact-head contexts.
 Other runtime gaps retain retryable infrastructure `node-pin-unavailable`.
+HAMNODEABI-01: targeted Adversarial Review Node tests under a range pin load
+only the bindings their code chooses, inside the supervised battery. Complete
+ABI mismatch evidence for all failed cases permits trying another matching
+runtime within the same deadline. The controller confirms cleanup for each
+attempt over the same channel. A completed search with no match permits
+`node-pin-unavailable` to enter the same
+clean, committed exact-head UNKNOWN-to-CI transition with declared required
+contexts and confirmed cleanup. Deadline expiry during retry selection or
+setup follows `absolute-timeout`. Loader errors without an explicit ABI
+mismatch and other test failures preserve the blocking verdict.
 Dedicated validator exits 80/81 retain pin classification if receipt writing
 fails; the controller normalizes them to close status 78 and audits the reason.
 Battery exits with those numbers remain ordinary validation failures.
@@ -446,10 +513,15 @@ incomplete-history warning for its reviewer. Later publications recompute the
 warning from their own reads.
 Offline worker, Hammer API, and custody fixtures verify publication and path
 reporting, including missing required CI evidence and stale policy files.
-Protected CI and hook paths outside the original PR diff still stop publication.
-A durable custody refusal uses `validation-failed`. The failed transition for
-an exited worker uses a matching diff-preservation or protected-path sidecar.
-The protected-path outcome includes the refused paths for operator follow-up.
+Guarded publishers restore protected paths outside the original PR diff from
+the leased remote head. A nonempty, scope-checked candidate enters ordinary
+published-head review and required CI. Its reply and outcome comment list
+excluded paths under **Follow-ups**. A matching empty reduction or
+PR-diff-preservation refusal still fails the exited worker's round. A durable
+custody refusal uses `validation-failed`. Offline fixtures check both
+successful transports, preserved files, empty reductions and reply disclosure.
+After deployment, observe the next natural mixed candidate reach independent
+review at the reduced SHA with exclusions in the publication comment.
 A matching legacy `remediation-scope-unproven` sidecar can use the existing
 transient retry edge once worker exit is proven and a live read confirms the
 PR is open at the sidecar's expected head. The retry consumes the existing
@@ -642,9 +714,11 @@ declared in `post-merge-verify.json`; see the [RCA](https://github.com/laceyente
 
 FINDINGSBATCH-02 retains non-blocking findings in the existing SQLite review
 store and cuts capped batches until all eligible open findings are assigned.
-There is no per-area active or daily ceiling. Severity and age determine priority;
-HQ normal-priority admission owns worker capacity and budget. Claims and
-collection run hourly by default; local environment settings configure cadence,
+There is no per-area active or daily ceiling. Severity and age determine priority
+inside a batch, and a claim cuts one batch per repository (FINDINGSCATCHUP-01),
+chunked only by batch size;
+HQ normal-priority admission owns worker capacity and budget. Claims run daily by
+default and collection and publication run hourly; local environment settings configure cadence,
 size and the oldest-open alert bound. Applied findings require a marked result PR
 that is merged or open on a head attached to the review pipeline. Drops require
 a fixed reason code and current-main justification; already-fixed drops verify
@@ -825,7 +899,10 @@ fallback, while operator cancellation retains its outcome even with unconfirmed
 drain. Across launches, the watcher records these deferrals as owned inconclusive
 retries: full refunds, exponential backoff from the configured attempt threshold,
 and one notification, using the existing last-phase receipt without a final
-terminal-stop receipt.
+terminal-stop receipt. Before blocking on repeated same-head failures, the
+watcher removes attempts with launch-bound inconclusive phase evidence. After
+deploy, observe a fresh closer within two watcher passes for heads blocked only
+by such attempts, without an operator re-drive.
 
 A retained Telegram guard process-inspection refusal holds the exact target
 for operator recovery, including when a previous watcher continued the source
@@ -1255,6 +1332,37 @@ The offline adapter matrix covers seven synthetic incident families and
 combined unknown/stop evidence. Rollback uses source revision `4d06237c`.
 First live hammer observations for each earlier caller remain pending separate
 operator/SRE rollout evidence. This source change performs no live operation.
+
+Finalization lane contention (`owner-operation-in-flight`, including a lane
+wait that expires) retains daemon ownership and spends no `nonGateRetries` or
+snapshot-refresh cycles. A fresh daemon selection during discovery reconciliation
+returns to the ordinary posted-review pass even when an initial wake is recorded.
+Discovery checks overdue stored daemon decisions even on non-posted review rows.
+Posted review also runs the ownership watchdog when it observes lane contention
+past the admission deadline and the ownerless grace period. The watchdog pages
+`ownership-proof-unavailable` for an inconclusive or failed probe, and
+`finalization-lane-contended` for confirmed owner absence with settled contention.
+Discovery shares the once-per-head-and-transition receipt. After a receipt
+exists, later posted-review contention passes skip the ownership probe while
+daemon retries continue.
+Other non-gate declines use three retries before ordinary refresh, handoff or
+escalation. Each retry re-proves the live merge predicates. The shared background
+queue runs at most one daemon attempt per repository and base.
+The lane wait uses one quarter of the budget assigned on submission, and
+cancellation closes the watcher. A live base change (`pr-base-moved`) or
+unavailable base (`live-base-unresolved`) defers the daemon at the post-wait
+check or at the merge transport check. When the result proves the merge
+command never ran, the background queue retries with the next poll's candidate
+and lane within the same three-retry budget. A possible merge invocation takes
+snapshot refresh. The offline daemon lane and posted-review fixtures cover
+the transport fence, same-head retry after lane contention, the retry cap, and
+deduplicated escalation for overdue lane contention and non-posted daemon decisions.
+The contention fixture checks the page reason, repeats the probe when enqueue
+fails, and skips the probe once the receipt exists.
+After deployment, inspect two watcher passes for the affected heads and confirm
+each merges, reports a real gate, or eventually pages an overdue missing
+transition. Check for open clean daemon decisions with deadlines more than an
+hour old and inspect their watchdog receipts.
 
 CLOSERREFRESHLOOP-01 retries explicit transient declines at the same head after
 changed live gate observations supersede transient execution evidence and
@@ -2252,7 +2360,7 @@ stateDiagram-v2
     s1 --> s4: follow-up-job.14 stacked-base-merged: hold before worker spawn and request rebase/retarget
     s1 --> s0: follow-up-job.15 base evidence unreadable: budget-neutral delayed recheck
     s1 --> s4: follow-up-job.16 operator-only findings after lifecycle admission: hold without spawning
-    s1 --> s3: follow-up-job.17 exited worker has a matching diff-preservation or protected-path refusal sidecar
+    s1 --> s3: follow-up-job.17 exited worker has a matching diff-preservation or empty protected-path reduction refusal sidecar
     s0 --> s0: follow-up-job.18 branch-unresolved remediation: up to three delayed head lookups without worker or round charge
     s1 --> s1: follow-up-job.19 infrastructure-only CI without retained publication work: bounded wait; moved/terminal head clears wait under lock
     s4 --> s2: follow-up-job.20 committed-unpublished live publication proven: ordinary completion/re-review without another worker; strict final-round reply validation restores hammer ownership; preserve spent rounds
@@ -2438,3 +2546,14 @@ stateDiagram-v2
 ```
 
 <!-- smv:diagrams:end -->
+
+## Closer-revision re-arm (CLOSERREARM-01)
+
+The closer budget lifecycle gains one transition: `exhausted` to one fresh
+attempt, once per (head, closer revision), when the running closer code differs
+from the revision recorded on every charge that spent the budget. A snapshot-refresh
+bounded wait records a pending receipt that ordinary exact-head daemon admission
+resumes. The receipt settles after the executor returns. No new
+status, dispatch action or smoke step is added; the existing offline
+`closerrearm-01` tests pin the contract and post-deploy verification is the
+normal watcher restart.

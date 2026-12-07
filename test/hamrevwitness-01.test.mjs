@@ -99,8 +99,8 @@ test('ordinary and demoted advisory citations retain strict policy and valid pla
     const cited = { ...plan, reviewedHead, findingNumber: index + 1, editKind: 'author-lines',
       path: location.path, startLine: location.ranges[0].start, endLine: location.ranges[0].end };
     assert.equal(checkHammerEditPlan(review, cited, { strictNonBlockingRemediation: true }).action, 'allow');
-    assert.deepEqual(checkHammerEditPlan(review, cited, { strictNonBlockingRemediation: false }),
-      { action: 'defer', reason: 'finding-kind-not-authorizing' });
+    // FINDINGSCATCHUP-01: the closer's commit fixes advisory findings under either policy.
+    assert.equal(checkHammerEditPlan(review, cited, { strictNonBlockingRemediation: false }).action, 'allow');
     assert.equal(checkHammerEditPlan(review, { ...cited, startLine: 0 },
       { strictNonBlockingRemediation: true }).action, 'correct');
     // Demotion never creates a blocking citation under the same ordinal.

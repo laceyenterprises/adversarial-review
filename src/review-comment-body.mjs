@@ -161,6 +161,72 @@ function findReviewPublicQuoteSpans(body, hitLine) {
   });
 }
 
+// Host-specific tokens the reviewer may write itself: absolute paths with two
+// or more segments, home-directory forms and drive-letter paths.
+const HOST_PATH_RE = new RegExp([
+  String.raw`(?<![\w])[A-Za-z]:[\\/][^\s\`'"<>()]*[^\s\`'"<>().,;:!?]`,
+  String.raw`(?:%[A-Za-z]+%|\$\{?HOME\}?|~[\w.-]*)(?=[\\/]|$|[\s\`'"<>().,;:!?])(?:[\\/][\w.@+=%$~-]+)*`,
+  String.raw`(?<![\w.~:/\\-])(?:\/[\w.@+=%$~-]+){2,}\/?`,
+].join('|'), 'g');
+const TEMP_PATH_RE = /^(?:\/private)?\/(?:tmp|var\/tmp|var\/folders)(?:\/|$)|[\\/]Temp(?:[\\/]|$)/i;
+const HOME_PATH_RE = /^(?:~|\$\{?HOME\}?|%[A-Za-z]+%|\/(?:Users|home)\/|[A-Za-z]:[\\/]Users[\\/])/i;
+
+function describeHostPath(path) {
+  if (TEMP_PATH_RE.test(path)) return 'the OS temporary-directory path';
+  if (HOME_PATH_RE.test(path)) return 'a user home-directory path';
+  return 'an absolute host path';
+}
+
+function plainHostPathSpans(prose, offset) {
+  const spans = [];
+  for (const match of prose.matchAll(HOST_PATH_RE)) {
+    const token = match[0];
+    const before = prose[match.index - 1];
+    const after = prose.slice(match.index + token.length);
+    if (before && !/[ \t]/.test(before)) continue;
+    if (!/^[.,;:!?]*(?:[ \t\r]|$)/.test(after)) continue;
+    const text = token.replace(/[.,;:!?]+$/, '');
+    spans.push({ text, path: text, offset: offset + match.index });
+  }
+  return spans;
+}
+
+// Collect complete path tokens on an eligible line for a scanner probe.
+// Delimited evidence qualifies only when its entire contents are one path.
+function findReviewHostPathSpans(body, hitLine) {
+  const lines = maskReviewFences(body).split('\n');
+  const line = lines[hitLine - 1];
+  if (!line) return [];
+  const section = lines.slice(0, hitLine - 1).findLast(value => /^##[ \t]+/.test(value)) ?? '';
+  const findingProse = FINDING_PROSE_LINE_RE.test(line)
+    && /^##[ \t]+(?:Blocking|Non[- ]blocking)[ \t]+Issues?[ \t]*\r?$/i.test(section);
+  const summaryProse = /^##[ \t]+Summary[ \t]*\r?$/i.test(section)
+    && line.trim() !== '' && !/^(?:#|[ \t]*(?:```|~~~))/.test(line);
+  if (!findingProse && !summaryProse) return [];
+  if (/(?:``|\\[`"])/.test(line)) return [];
+
+  const spans = [];
+  let offset = 0;
+  for (const match of line.matchAll(QUOTED_SPAN_RE)) {
+    const prose = line.slice(offset, match.index);
+    if (/[`"“”]/.test(prose)) return [];
+    spans.push(...plainHostPathSpans(prose, offset));
+    const [text, code, ascii, curly] = match;
+    const path = code ?? ascii ?? curly;
+    const token = [...path.matchAll(HOST_PATH_RE)][0];
+    if (token?.[0] === path) spans.push({ text, path, offset: match.index });
+    offset = match.index + text.length;
+  }
+  const tail = line.slice(offset);
+  if (/[`"“”]/.test(tail)) return [];
+  spans.push(...plainHostPathSpans(tail, offset));
+  return spans;
+}
+
+function renderReviewWithoutHostPath(body, hitLine, span) {
+  return replaceReviewSpan(body, hitLine, span.offset, span.text, describeHostPath(span.path));
+}
+
 function* changedDiffLines(diff) {
   for (const { parsed, oldPath, newPath, patch } of parseDiffEntries(diff)) {
     if (!parsed) continue;
@@ -215,15 +281,21 @@ function publicQuoteReference(text, { diff, title, body }) {
     }
     if (reference) return reference;
   }
-  return null;
+  return undefined;
 }
 
 function renderReviewWithoutQuotedPublicText(body, hitLine, span, publicContent) {
   const reference = publicQuoteReference(span.text, publicContent);
+  // Ambiguous public evidence cannot be replaced by a generic description.
+  if (reference === null) return null;
   if (!reference) return body;
+  return replaceReviewSpan(body, hitLine, span.offset, span.quote, reference);
+}
+
+function replaceReviewSpan(body, hitLine, offset, text, replacement) {
   const lines = body.split('\n');
   const line = lines[hitLine - 1];
-  lines[hitLine - 1] = line.slice(0, span.offset) + reference + line.slice(span.offset + span.quote.length);
+  lines[hitLine - 1] = line.slice(0, offset) + replacement + line.slice(offset + text.length);
   return lines.join('\n');
 }
 
@@ -239,6 +311,8 @@ export {
   findReviewPublicQuoteSpans,
   insertAfterExistingReviewHeader,
   normalizeVerdictMode,
+  findReviewHostPathSpans,
+  renderReviewWithoutHostPath,
   renderReviewWithoutPrivateReferences,
   renderReviewWithoutQuotedPublicText,
   startsWithReviewCommentHeader,

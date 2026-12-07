@@ -8,7 +8,7 @@ import { hammerBootstrapInputs } from './helpers/hammer-bootstrap-inputs.mjs';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runHelperStep } from '../bin/hammer-helper-step.mjs';
@@ -204,16 +204,13 @@ case "\${path##*/}" in
       exec ${shellQuote(process.execPath)} "$path" --nominal-timeout 2 "$@"
     fi
     if [ "\${FIXTURE_REAL_VALIDATE:-0}" = 1 ]; then exec ${shellQuote(process.execPath)} "$path" "$@"; fi
-    if [ "\${FIXTURE_NORMAL_KILL:-0}" -eq 1 ] && { [ "$1" = --check-deferred ] || [ -f "$FIXTURE_TIMEOUT_ONCE" ]; }; then
-      exec ${shellQuote(process.execPath)} "$path" "$@"
-    fi
     if [ "$1" = --check-deferred ]; then
       if [ -n "\${FIXTURE_CHECK_DEFERRED_EXIT:-}" ] && ls "$HAM_RUN_DIR"/validation-deferred-*.json >/dev/null 2>&1; then
         exit "$FIXTURE_CHECK_DEFERRED_EXIT"
       fi
       exec ${shellQuote(process.execPath)} "$path" "$@"
     fi
-    if [ -n "\${FIXTURE_TIMEOUT_ONCE:-}" ] && [ -f "$FIXTURE_TIMEOUT_ONCE" ] && [ -n "\${FIXTURE_REBASE_REMOTE:-}" ]; then
+    if [ -n "\${FIXTURE_TIMEOUT_ONCE:-}" ] && [ -f "$FIXTURE_TIMEOUT_ONCE" ]; then
       exec ${shellQuote(process.execPath)} "$path" "$@"
     fi
     # MRQ-20: a validator timeout stops the whole controller round once.
@@ -233,7 +230,6 @@ case "\${path##*/}" in
           > "$HAM_RUN_DIR/validation-deferred-$head.json"
         case "\${FIXTURE_VALIDATION_EVIDENCE:-unknown}" in
           failed) jq -cn --arg head "$head" '{head:$head,checks:[{name:"fixture regression",result:"fail",failure:{tests:["fixture regression"],outputTail:"expected checksum"}}]}' ;;
-          unreadable) printf '{\\n' ;;
           *) jq -cn --arg head "$head" '{head:$head,selectedCheckCount:1,checks:[{name:"local",result:"pass"}]}' ;;
         esac > "$HAM_CLOSE_VALIDATION_RECEIPT"
         if [ "$stop_reason" = harness-fault:socket-path ]; then
@@ -252,7 +248,7 @@ case "\${path##*/}" in
       kill -TERM "$PPID"; exit 124
     fi
     if [ -n "\${FIXTURE_VALIDATION_ARGV:-}" ]; then
-      ${shellQuote(process.execPath)} -e 'require("node:fs").writeFileSync(process.env.FIXTURE_VALIDATION_ARGV, JSON.stringify(process.argv.slice(1)))' -- "$@"
+      ${shellQuote(process.execPath)} -e 'require("node:fs").appendFileSync(process.env.FIXTURE_VALIDATION_ARGV, JSON.stringify(process.argv.slice(1)) + "\\n")' -- "$@"
     fi
     if [ -n "\${FIXTURE_VALIDATION_OUTCOME:-}" ]; then
       jq -cn --arg head "$HAM_CLOSE_VALIDATION_HEAD" --arg outcome "$FIXTURE_VALIDATION_OUTCOME" \
@@ -305,11 +301,14 @@ return 0
   writeFileSync(join(run, 'hammer-publish.sh'), `${phasePrelude}
 log "publish publication-only=\${HAM_COMMIT_PUBLICATION_ONLY:-0} held=\${HAM_MERGE_LEASE_HELD:-0} total=$HAM_AUDIT_REMEDIATED_TOTAL doc=$HAM_DOC_CURRENCY"
 [ -s "$HAM_AUDIT_DETAILS_FILE" ] || return 1
-if [ "\${HAM_COMMIT_PUBLICATION_ONLY:-0}" = 1 ] && [ -n "\${FIXTURE_REBASE_REMOTE:-}" ]; then
-  [ "$HAM_CLOSE_REBASE_HEAD" = "$(git rev-parse HEAD)" ] || return 1
-  git push -q --force-with-lease="refs/heads/feature:$FIXTURE_LIVE_HEAD" "$FIXTURE_REBASE_REMOTE" \
-    "$HAM_CLOSE_REBASE_HEAD:refs/heads/feature" || return 1
-  HAM_PUSHED_HEAD="$HAM_CLOSE_REBASE_HEAD"
+if [ "\${HAM_COMMIT_PUBLICATION_ONLY:-0}" = 1 ]; then
+  published_head=$(git rev-parse HEAD) || return 1
+  if [ -n "\${FIXTURE_REBASE_REMOTE:-}" ]; then
+    [ "$HAM_CLOSE_REBASE_HEAD" = "$published_head" ] || return 1
+    git push -q --force-with-lease="refs/heads/feature:$FIXTURE_LIVE_HEAD" "$FIXTURE_REBASE_REMOTE" \
+      "$published_head:refs/heads/feature" || return 1
+  fi
+  export HAM_PUSHED_HEAD="$published_head"
   if [ "\${FIXTURE_SCOPE_DISCLOSURE_FAIL:-0}" = 1 ]; then
     HAM_PHASE_OUTCOME=pushed-attestation-unavailable
     return 1
@@ -466,18 +465,17 @@ test('MRQ-21: an unconfirmed or world-ended handoff stops without merge and rele
   assert.equal(result.closeResult.outcome, 'something-else');
 });
 
-test('a local commit the PR lacks is published before verify-head; revalidation yields the lease and runs the plan files', async t => {
+test('a local commit the PR lacks is validated once, published, and handed off for review', async t => {
   const f = hammerFixture(t, { liveHead: 'reviewed' });
   const result = await f.close({ FIXTURE_NEEDS_REVALIDATION: '1' });
-  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+  assert.equal(result.status, 20, `${result.stderr}\n${result.stdout}`);
+  assert.equal(result.closeResult.outcome, 'exact-head-review-required');
   const events = f.events();
-  const publish = events.indexOf('publish publication-only=1 held=0 total=1 doc=not applicable');
-  const firstVerify = events.indexOf('verify-head validated=none');
-  assert.ok(events.indexOf('validate --canonical -- src/example.mjs') < publish && publish < firstVerify, events.join('\n'));
-  const yielded = events.indexOf('release --yield local-validation lease=ml_fixture');
-  const validated = events.lastIndexOf('validate --canonical -- src/example.mjs');
-  const secondVerify = events.indexOf(`verify-head validated=${f.shas.head}`);
-  assert.ok(firstVerify < yielded && yielded < validated && validated < secondVerify, events.join('\n'));
+  assert.deepEqual(events.filter(event => /^(validate |publish |review-handoff |verify-head |acquire$|release )/.test(event)), [
+    'validate --canonical -- src/example.mjs',
+    'publish publication-only=1 held=0 total=1 doc=not applicable',
+    `review-handoff ${f.shas.head} --exact-head`,
+  ], events.join('\n'));
 });
 
 function gitlinkPublicationFixture(t, { mode = 'repair', inspect = false } = {}) {
@@ -630,8 +628,7 @@ test('outside-lease revalidation binds evidence to the live or pushed head witho
     const f = hammerFixture(t, { liveHead });
     const receipt = join(f.run, 'remote-head');
     const result = await f.close({ FIXTURE_NEEDS_REVALIDATION: '1', FIXTURE_UNSET_POST_SHA: '1',
-      FIXTURE_VALIDATION_REMOTE_HEAD: receipt,
-      ...(liveHead === 'reviewed' ? { HAM_PUSHED_HEAD: f.shas.head } : {}) });
+      FIXTURE_VALIDATION_REMOTE_HEAD: receipt });
     if (liveHead === 'reviewed') {
       assert.equal(result.closeResult.outcome, 'exact-head-review-required');
       assert.ok(f.events().includes(`review-handoff ${f.shas.head} --exact-head`));
@@ -639,6 +636,12 @@ test('outside-lease revalidation binds evidence to the live or pushed head witho
     } else {
       assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
       assert.equal(readFileSync(receipt, 'utf8').trim(), f.shas.head);
+      assert.deepEqual(f.events().filter(event => /^(verify-head |release --yield local-validation|validate )/.test(event)), [
+        'verify-head validated=none',
+        'release --yield local-validation lease=ml_fixture',
+        'validate --canonical -- src/example.mjs',
+        `verify-head validated=${f.shas.head}`,
+      ]);
     }
   }
 });
@@ -1070,10 +1073,29 @@ ham_pr() {
 `);
     const config = join(f.dir, 'config.yaml');
     writeFileSync(config, 'version: 1\nroles:\n  adversarial:\n    merge_authority:\n      required_check_contexts: [unit]\n');
-    if (mode === 'budget-exhausted') writeFileSync(join(f.run, 'final-gate-rebases'), '2\n');
+    if (mode === 'budget-exhausted') {
+      writeFileSync(join(f.run, 'final-gate-rebases'), '2\n');
+      // Verify-head can record a gate cap and then route the conflicting head
+      // to local repair. Use the same audit CLI and launch environment.
+      const verify = join(f.run, 'hammer-verify-head.sh');
+      const auditCli = realpathSync(join(root, 'bin', 'ama-audit.mjs'));
+      const gateCapAudit = amaAuditFilePath(f.dir, f.auditIdentity.repo, f.auditIdentity.prNumber, source);
+      writeFileSync(verify, `POST_REMEDIATION_SHA=${shellQuote(source)}
+"$HAM_NODE_BIN" ${shellQuote(auditCli)} append \\
+  --hq-root ${shellQuote(f.dir)} --repo ${shellQuote(f.auditIdentity.repo)} --pr ${f.auditIdentity.prNumber} \\
+  --head "$POST_REMEDIATION_SHA" --outcome failed-without-merge \\
+  --closure-authority ham-terminal-remediation \\
+  --attempt-json ${shellQuote(join(f.dir, 'gate-cap.json'))} || return 1
+test -f ${shellQuote(gateCapAudit)} || return 1
+HAM_PHASE_OUTCOME=rebase-conflict
+return 21
+`);
+      writeFileSync(join(f.dir, 'gate-cap.json'), JSON.stringify({
+        reason: 'max-gate-attempts', attemptPhase: 'hammer-gate-attempt-cap',
+      }));
+    }
     const startedAt = Date.now();
     const result = await f.close({ ...gitEnv, FIXTURE_LIVE_HEAD: source, FIXTURE_REBASE_REMOTE: remote,
-      ...(mode === 'budget-exhausted' ? { FIXTURE_VERIFY_EXIT: '20' } : {}),
       ...(mode === 'identity-unavailable' ? { FIXTURE_IDENTITY_EXIT: '75' } : {}),
       ...(mode === 'timeout' ? { FIXTURE_TIMEOUT_ONCE: join(f.dir, 'timeout'), FIXTURE_TIMEOUT_EXIT: '124',
         AGENT_OS_CONFIG_PATH: config } : {}),
@@ -1098,12 +1120,19 @@ ham_pr() {
     } else if (mode === 'semantic-conflict' || mode === 'budget-exhausted') {
       assert.equal(remoteHead, source);
       const audit = readAmaAuditEntry(f.dir, f.auditIdentity.repo, f.auditIdentity.prNumber, source);
-      const { continuation, reason, launchRequestId } = audit.attempts.at(-1);
-      assert.deepEqual([audit.status, reason, launchRequestId], ['deferred', 'needs-rebase-repair', 'lrq_fixture']);
-      assert.deepEqual(continuation, { kind: 'redrive', owner: 'closure-sweep', headSha: source,
+      const { continuation, reason, launchRequestId, stopOrigin } = audit.attempts.at(-1);
+      assert.deepEqual([audit.status, reason, launchRequestId, stopOrigin], ['deferred', 'needs-rebase-repair', 'lrq_fixture', 'closer']);
+      assert.deepEqual(continuation, { kind: 'redrive', owner: 'watcher', headSha: source,
         notBefore: new Date(continuation.notBefore).toISOString(), lease: 'fresh' });
+      if (mode === 'budget-exhausted') {
+        assert.equal(audit.attempts.at(-2)?.attemptPhase, 'hammer-gate-attempt-cap', result.stdout);
+        assert.equal(audit.attempts.at(-2).launchRequestId, launchRequestId);
+      }
       const notBefore = Date.parse(continuation.notBefore);
-      assert.ok(notBefore >= startedAt && notBefore <= finishedAt, `Redrive scheduled at ${continuation.notBefore} outside the close run`);
+      // The parent and audit subprocess both use wall time, which can step during the close.
+      const clockSkewMs = 1_000;
+      assert.ok(notBefore >= startedAt - clockSkewMs && notBefore <= finishedAt + clockSkewMs,
+        `Redrive scheduled at ${continuation.notBefore} outside the close run`);
       assert.equal(git('diff', '--name-only', '--diff-filter=U'), mode === 'semantic-conflict' ? 'src/example.mjs' : '');
     } else {
       assert.notEqual(remoteHead, source);
@@ -1136,7 +1165,11 @@ test('a drained validation timeout publishes the repaired rebase for exact-head 
     assert.ok(publish > events.indexOf('validation-timeout'), events.join('\n'));
     const wait = events.indexOf(`required-ci head=${f.head}`);
     assert.ok(wait > publish && events.indexOf(`review-handoff ${f.head} --exact-head`) > wait, events.join('\n'));
-    assert.equal(events.filter(event => event.startsWith('validate ')).length, 1);
+    // The fresh round calls the real validator, which reuses the receipt checked by the launcher.
+    assert.equal(events.filter(event => event.startsWith('validate --canonical ')).length, 2, events.join('\n'));
+    assert.equal(events.filter(event => event === 'validation-timeout').length, 1, events.join('\n'));
+    assert.equal([...result.stderr.matchAll(/hammer-validate: local-validation-unknown-github-required-gate-authoritative:/g)].length,
+      2, result.stderr);
     assert.ok(!events.some(event => event.startsWith('gh pr merge')));
   }
 });
@@ -1349,23 +1382,53 @@ test('the launcher resolves an unset or empty Node pin through the real inputs r
   }
 });
 
-test('fallback revalidation preserves unusual git paths as individual validator arguments', async t => {
-  const f = hammerFixture(t);
-  const paths = ['src/with space.mjs', 'src/with\ttab.mjs', 'src/with\nnewline.mjs',
-    'src/café.mjs', 'src/with"quote.mjs', 'src/with\\backslash.mjs'];
-  for (const path of paths) writeFileSync(join(f.checkout, path), 'export const fixed = true;\n');
-  execFileSync('git', ['add', '--', ...paths], { cwd: f.checkout });
-  execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-    'commit', '--no-verify', '-qm', 'Synthetic unusual paths'], { cwd: f.checkout });
-  const { validationFiles: _omitted, ...plan } = f.plan;
-  writeFileSync(join(f.run, 'close-plan.json'), JSON.stringify(plan));
-  const argvPath = join(f.dir, 'validation-argv.json');
-  const result = await f.close({ FIXTURE_NEEDS_REVALIDATION: '1', FIXTURE_VALIDATION_ARGV: argvPath });
-  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
-  const argv = JSON.parse(readFileSync(argvPath, 'utf8'));
-  assert.deepEqual(argv.slice(0, 2), ['--canonical', '--']);
-  assert.deepEqual(argv.slice(2).sort(), ['src/example.mjs', ...paths].sort());
-});
+for (const [stage, alreadyPublished, status, outcome] of [
+  ['before publication', false, 20, 'exact-head-review-required'],
+  ['during verify-head revalidation', true, 0, 'merged'],
+]) {
+  test(`fallback validation ${stage} preserves unusual git paths as individual validator arguments`, async t => {
+    const f = hammerFixture(t);
+    const paths = ['src/with space.mjs', 'src/with\ttab.mjs', 'src/with\nnewline.mjs',
+      'src/café.mjs', 'src/with"quote.mjs', 'src/with\\backslash.mjs'];
+    for (const path of paths) writeFileSync(join(f.checkout, path), 'export const fixed = true;\n');
+    execFileSync('git', ['add', '--', ...paths], { cwd: f.checkout });
+    execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit', '--no-verify', '-qm', 'Synthetic unusual paths'], { cwd: f.checkout });
+    const { validationFiles: _omitted, ...plan } = f.plan;
+    writeFileSync(join(f.run, 'close-plan.json'), JSON.stringify(plan));
+    const argvPath = join(f.dir, 'validation-argv.jsonl');
+    const localHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: f.checkout, encoding: 'utf8' }).trim();
+    const result = await f.close({
+      FIXTURE_LIVE_HEAD: alreadyPublished ? localHead : f.shas.reviewed,
+      FIXTURE_NEEDS_REVALIDATION: '1',
+      FIXTURE_VALIDATION_ARGV: argvPath,
+    });
+    assert.equal(result.status, status, `${result.stderr}\n${result.stdout}`);
+    assert.equal(result.closeResult.outcome, outcome);
+    const phaseEvents = f.events().filter(event => /^(verify-head |publish |review-handoff |validate )/.test(event));
+    const validation = phaseEvents.find(event => event.startsWith('validate --canonical -- '));
+    assert.ok(validation, phaseEvents.join('\n'));
+    if (alreadyPublished) {
+      assert.deepEqual(phaseEvents, [
+        'verify-head validated=none',
+        validation,
+        `verify-head validated=${localHead}`,
+        'publish publication-only=0 held=1 total=1 doc=not applicable',
+      ]);
+    } else {
+      assert.deepEqual(phaseEvents, [
+        validation,
+        'publish publication-only=1 held=0 total=1 doc=not applicable',
+        `review-handoff ${localHead} --exact-head`,
+      ]);
+    }
+    const calls = readFileSync(argvPath, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+    assert.equal(calls.length, 1, 'the controller validates exactly once');
+    const [argv] = calls;
+    assert.deepEqual(argv.slice(0, 2), ['--canonical', '--']);
+    assert.deepEqual(argv.slice(2).sort(), ['src/example.mjs', ...paths].sort());
+  });
+}
 
 test('a refusal at every stage stops without merge and releases a held lease', async t => {
   for (const [extra, status, outcome, stage, held] of [

@@ -176,6 +176,19 @@ ham_close_exports=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-close-plan.mjs" 
   || ham_close_finish 65 close-plan-invalid
 eval "$ham_close_exports"
 
+ham_close_stop_for_repair() {
+  local status="$1" refusal audit_status=0
+  refusal=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" needs-rebase-repair "$POST_REMEDIATION_SHA") \
+    || audit_status=$?
+  case "$audit_status" in
+    0) ham_close_finish "$status" needs-rebase-repair ;;
+    23) if [[ "$refusal" =~ ^[a-z][a-z0-9:-]*$ ]]; then
+          ham_close_finish 20 "$refusal"
+        fi ;;
+  esac
+  ham_close_finish "$audit_status" procedure-step-failed
+}
+
 ham_close_repair_conflict() {
   ham_close_conflict_count=0
   ham_close_conflict_budget="$HAM_RUN_DIR/final-gate-rebases"
@@ -184,9 +197,7 @@ ham_close_repair_conflict() {
   fi
   case "$ham_close_conflict_count" in
     0|1) ;;
-    2) "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" needs-rebase-repair "$POST_REMEDIATION_SHA" \
-         || ham_close_finish $? procedure-step-failed
-       ham_close_finish 20 needs-rebase-repair ;;
+    2) ham_close_stop_for_repair 20 ;;
     *) ham_close_finish 1 conflict-state-unwritable ;;
   esac
   printf '%s\n' "$((ham_close_conflict_count + 1))" > "$ham_close_conflict_budget" \
@@ -196,9 +207,7 @@ ham_close_repair_conflict() {
     "$HAM_RUN_DIR/inputs.sh" || ham_close_conflict_status=$?
   case "$ham_close_conflict_status" in
     0) ;;
-    22) "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" needs-rebase-repair "$POST_REMEDIATION_SHA" \
-          || ham_close_finish $? procedure-step-failed
-        ham_close_finish 21 needs-rebase-repair ;;
+    22) ham_close_stop_for_repair 21 ;;
     20) ham_close_finish 20 head-changed ;;
     65) ham_close_finish 1 public-identity-refused ;;
     75) ham_close_finish 75 public-identity-unavailable ;;

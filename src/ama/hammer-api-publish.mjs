@@ -12,6 +12,9 @@ export function hammerPublicationFailureReason(error) {
 }
 
 // Only a pre-mutation incompatibility can authorize trying another transport.
+export const isHammerApiChange = ({ oldMode, mode }) =>
+  (!oldMode || oldMode === '100644') && (!mode || mode === '100644');
+
 export async function publishHammerTree({ repo, branch, expectedHead, localTree, message, changes, api, isPublic = isPublicHygieneRepo }) {
   // The API selects both identities server-side. Use the checked Git route.
   if (isPublic(repo)) return { route: 'git-fallback' };
@@ -20,9 +23,7 @@ export async function publishHammerTree({ repo, branch, expectedHead, localTree,
   try {
     const additions = [], deletions = [];
     for (const change of changes) {
-      if ((change.oldMode && change.oldMode !== '100644') || (change.mode && change.mode !== '100644')) {
-        return { route: 'git-fallback' };
-      }
+      if (!isHammerApiChange(change)) return { route: 'git-fallback' };
       if (change.mode) additions.push({ path: change.path, contents: change.contents });
       else deletions.push({ path: change.path });
     }

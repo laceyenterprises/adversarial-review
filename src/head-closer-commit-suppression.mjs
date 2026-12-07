@@ -31,7 +31,13 @@ async function readImmutableCommitOnce(cache, checkoutDir, sha, produce) {
   if (!cache || !FULL_HEX_SHA_RE.test(sha)) return produce();
   const cacheKey = `${checkoutDir}\0${sha.toLowerCase()}`;
   const hit = cache.get(cacheKey);
-  if (hit && Date.now() - hit.at < IMMUTABLE_COMMIT_CACHE_TTL_MS) return structuredClone(hit.value);
+  if (hit) {
+    cache.delete(cacheKey);
+    if (Date.now() - hit.at < IMMUTABLE_COMMIT_CACHE_TTL_MS) {
+      cache.set(cacheKey, hit);
+      return structuredClone(hit.value);
+    }
+  }
   const value = await produce();
   // Only a successfully read commit is remembered; null/throw re-reads next poll.
   if (value) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { REPAIRABLE_CONFLICT, RepairableConflictError, CloserCorrectionRequired, recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
+import { REPAIRABLE_CONFLICT, RepairableConflictError, RepairHandoffRefused, CloserCorrectionRequired, recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 
 // --final marks the run's last command: no retry, remediation or phase follows.
 const args = process.argv.slice(2);
@@ -21,7 +21,10 @@ if (!/^[a-z][a-z0-9:-]*$/.test(reason || '')) {
     const audit = recordHammerEarlyFailure(reason, { headSha, final, companionWait });
     if (!audit && !(reason === REPAIRABLE_CONFLICT && !final)) throw new Error('missing audit identity');
   } catch (error) {
-    if (error instanceof CloserCorrectionRequired) {
+    if (error instanceof RepairHandoffRefused) {
+      process.stdout.write(`${error.reason}\n`);
+      process.exitCode = 23;
+    } else if (error instanceof CloserCorrectionRequired) {
       process.stderr.write(`HAM: ${error.message}\n`);
       process.exitCode = 21;
     } else if (error instanceof RepairableConflictError) {

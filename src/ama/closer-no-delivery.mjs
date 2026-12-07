@@ -1,29 +1,4 @@
-// CLOSERRETRY-01: a closer is not re-dispatched for a failure it already repeated.
-//
-// A closer attempt that ends with neither a merge nor a push delivered nothing,
-// yet every attempt reloads the whole repository context. The per-head dispatch
-// record and the per-PR hammer cap already allow one retry after a first failed
-// attempt. Several budgets also refund an attempt (exited without closing,
-// no-work, label-gate), so one unchanged head could still be dispatched three
-// times with the same failure.
-//
-// This ledger keys terminal no-delivery attempts on `(repo, pr, headSha,
-// failureClass)`. The closer is attempted at most twice for a key: the first
-// attempt and the one retry the series cap allows. When the retry ended in the
-// same failure class, a new closer is not dispatched for it. Eligibility returns
-// when:
-//   - the PR head changes (a new head is a new key),
-//   - the latest failure is a different class that has not yet repeated,
-//   - an operator re-drive is observed for the head (the existing operator
-//     approval allowance, or `npm run reset-pr`). A re-drive clears the head's
-//     attempts, so the re-driven attempt is bounded the same way.
-//
-// Each skipped repeat is returned to the caller, which logs it and reports the
-// existing needs-operator result; the ledger counts entry into the skipped state
-// and then at most one skip per interval. No new label.
-//
-// The file is keyed on the PR, not the head, and prunes old heads, so it stays
-// small while a hammer moves the head.
+// CLOSERRETRY-01 bounds counted no-delivery attempts by PR, head and failure class.
 
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -186,6 +161,40 @@ export function evaluateCloserNoDeliveryGate(ledger, { headSha, failureClass = n
     priorAttempts: attempts.length, lastLaunchRequestId: attempts.at(-1)?.launchRequestId || null };
 }
 
+// Recheck the attempts that would block admission, then persist proven exclusions.
+export async function reconcileCloserNoDeliveryGate(rootDir, identity, { headSha, isInconclusive, signal, logger }) {
+  const ledger = readCloserNoDeliveryLedger(rootDir, identity);
+  const gate = evaluateCloserNoDeliveryGate(ledger, { headSha });
+  if (!gate.skip || ledger.__corrupt) return gate;
+  const klass = gate.failureClass;
+  const { attempts } = ledger.heads[headSha].classes[klass];
+  if (!Array.isArray(attempts)) return gate;
+  const observed = await Promise.all(attempts.map(async attempt => {
+    const id = attempt?.launchRequestId;
+    return id && await isInconclusive(id) ? id : null;
+  }));
+  const excluded = new Set(observed.filter(Boolean));
+  signal?.throwIfAborted();
+  if (!excluded.size) return gate;
+
+  // Other writes can land while the launch evidence is being read.
+  const current = readCloserNoDeliveryLedger(rootDir, identity);
+  const entry = headEntry(current, headSha);
+  const group = entry.classes[klass];
+  const remaining = Array.isArray(group?.attempts)
+    ? group.attempts.filter(attempt => !excluded.has(attempt?.launchRequestId)) : null;
+  if (!remaining || remaining.length === group.attempts.length) {
+    return evaluateCloserNoDeliveryGate(current, { headSha });
+  }
+  entry.classes[klass] = { ...group, attempts: remaining };
+  try {
+    writeLedger(rootDir, identity, current);
+  } catch (error) {
+    logger?.warn?.(`[ama-closer] no-delivery reconciliation failed for ${identity.repo}#${identity.prNumber}: ${error.message}`);
+  }
+  return evaluateCloserNoDeliveryGate(current, { headSha });
+}
+
 /**
  * An operator re-drive resets the head's attempts once. `redriveKey` names the
  * grant (for the approval allowance, its `grantedAt`), so the same grant seen
@@ -193,11 +202,12 @@ export function evaluateCloserNoDeliveryGate(ledger, { headSha, failureClass = n
  *
  * @returns {{ reset: boolean, reason: string }}
  */
-export function applyCloserOperatorRedrive(rootDir, identity, { headSha, redriveKey, now } = {}) {
+export function applyCloserOperatorRedrive(rootDir, identity, { headSha, redriveKey, allowLedgerRepair = true, now } = {}) {
   if (!headSha || !redriveKey) return { reset: false, reason: 'no-redrive' };
   const ledger = readCloserNoDeliveryLedger(rootDir, identity);
   if (ledger.__corrupt) {
     // An operator re-drive is the explicit repair for an unreadable file.
+    if (!allowLedgerRepair) return { reset: false, reason: 'ledger-corrupt' };
     writeLedger(rootDir, identity, { ...emptyLedger(identity), heads: { [headSha]: {
       classes: {}, latestClass: null, redriveKeys: [String(redriveKey)], updatedAt: now || new Date().toISOString() } } });
     return { reset: true, reason: 'ledger-repaired' };

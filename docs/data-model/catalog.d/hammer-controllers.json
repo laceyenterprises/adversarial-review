@@ -31,7 +31,8 @@
         "checks[].localReason: includes harness-fault:socket-path when a failed mirror check becomes inconclusive on a socket stop",
         "selectionSizeReason: selection-size-unavailable records incomplete local coverage",
         "validation-deferred-<head>.json: run-local candidate outcome, stop reason, status, check receipt and cleanup owner",
-        "validation-deferred-<head>.json ciAuthoritative, coverageComplete, cleanup, requiredContexts and localFailureObserved: proof required for UNKNOWN to defer to declared exact-head contexts",
+        "validation-deferred-<head>.json publishable: source publication eligibility independently of required contexts; legacy receipts fall back to ciAuthoritative",
+        "validation-deferred-<head>.json ciAuthoritative: publication eligibility with non-empty declared requiredContexts; coverageComplete, cleanup and localFailureObserved record local evidence",
         "validation-deferred-<head>.json cleanCheckout and controllerRecord: bind the clean committed candidate to the validation round",
         "checks[].failure: failing test names and bounded diagnostic tail, including failures observed before a later timeout"
       ],

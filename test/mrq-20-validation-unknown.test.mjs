@@ -157,7 +157,7 @@ function fixture(t, { declared = true } = {}) {
 }
 
 // scenario: { stop?: [reason, status], rows?: [...], output?: string, exit: number }
-function runValidator({ root, head, config }, scenario, extraArgs = ['--canonical', '--', 'src/example.py']) {
+function runValidator({ root, head, config }, scenario, extraArgs = ['--canonical', '--', 'src/example.py'], envOverrides = {}) {
   const receipt = join(root, 'validation.json');
   const calls = join(root, 'battery-calls');
   const runner = `
@@ -189,7 +189,7 @@ function runValidator({ root, head, config }, scenario, extraArgs = ['--canonica
   for (const key of ['HQ_LAUNCH_REQUEST_ID', 'LAUNCH_REQUEST_ID', 'AGENT_OS_WORKER_LRQ_ID', 'HQ_WORKER_RUN_ID',
     'HAM_CONTROLLER_RECORD']) delete env[key];
   const result = spawnSync(process.execPath, ['--import', loader, validator, ...extraArgs], {
-    cwd: root, encoding: 'utf8', timeout: 20_000, env });
+    cwd: root, encoding: 'utf8', timeout: 20_000, env: { ...env, ...envOverrides } });
   assert.ifError(result.error);
   return { ...result, batteries: existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').length : 0 };
 }
@@ -249,6 +249,7 @@ test('hammer-validate: a timeout with missing local results continues to exact-h
   assert.deepEqual(receipt.requiredContexts, ['repo-guards']);
   const check = runValidator(repo, { exit: 0 }, ['--check-deferred']);
   assert.equal(check.status, 0, check.stderr);
+  assert.match(check.stderr, /local-validation-unknown-github-required-gate-authoritative/);
   const again = runValidator(repo, { exit: 1 });
   assert.equal(again.status, 0, again.stderr);
   assert.equal(again.batteries, 1, 'the recorded UNKNOWN is reused, not re-run');
@@ -256,11 +257,36 @@ test('hammer-validate: a timeout with missing local results continues to exact-h
 
 test('hammer-validate: without declared contexts a timeout permits publication, while the merge gate fails closed', t => {
   const repo = fixture(t, { declared: false });
-  const result = runValidator(repo, { stop: ['absolute-timeout', 124], exit: 124 });
+  const result = runValidator(repo, { stop: ['absolute-timeout', 124], exit: 124 }, undefined,
+    { HQ_LAUNCH_REQUEST_ID: 'lrq_fixture', HQ_WORKER_RUN_ID: 'wrun_fixture' });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /canonical-validation-deferred/);
-  assert.equal(deferralOf(repo).ciAuthoritative, true);
-  assert.equal(runValidator(repo, { exit: 0 }, ['--check-deferred']).status, 0);
+  assert.match(result.stderr, /candidate can publish; required GitHub check contexts are undeclared/);
+  assert.doesNotMatch(result.stderr, /github-required-gate-authoritative/);
+  const phasePath = join(repo.root, 'dispatch', 'lrq_fixture', 'hammer-progress', 'wrun_fixture', 'last-phase.json');
+  assert.equal(JSON.parse(readFileSync(phasePath, 'utf8')).reason, 'canonical-validation-deferred');
+  assert.equal(deferralOf(repo).publishable, true);
+  assert.equal(deferralOf(repo).ciAuthoritative, false);
+  const receiptPath = join(repo.root, `validation-deferred-${repo.head}.json`);
+  const receiptWithNewline = `${readFileSync(receiptPath, 'utf8')}\n`;
+  writeFileSync(receiptPath, receiptWithNewline);
+  const check = runValidator(repo, { exit: 0 }, ['--check-deferred']);
+  assert.equal(check.status, 0, check.stderr);
+  assert.match(check.stderr, /canonical-validation-deferred/);
+  assert.doesNotMatch(check.stderr, /github-required-gate-authoritative/);
+  assert.equal(readFileSync(receiptPath, 'utf8'), receiptWithNewline);
+  const again = runValidator(repo, { exit: 1 });
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(again.batteries, 1, 'the recorded UNKNOWN is reused');
+  assert.equal(readFileSync(receiptPath, 'utf8'), receiptWithNewline);
+
+  const receipt = deferralOf(repo);
+  writeFileSync(receipt.localValidationReceipt, JSON.stringify({
+    head: repo.head, selectedCheckCount: 1, checks: [{ name: 'unit', result: 'pass' }],
+  }));
+  const updated = runValidator(repo, { exit: 0 }, ['--check-deferred']);
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.equal(deferralOf(repo).coverageComplete, true);
 });
 
 test('hammer-validate: an all-local-pass selection can continue after a standalone budget stop', t => {
@@ -309,7 +335,8 @@ test('hammer-validate: the mirror budget stop and an external kill are UNKNOWN, 
   const undeclared = fixture(t, { declared: false });
   const deferred = runValidator(undeclared, { exit: 137 });
   assert.equal(deferred.status, 0);
-  assert.equal(deferralOf(undeclared).ciAuthoritative, true);
+  assert.equal(deferralOf(undeclared).publishable, true);
+  assert.equal(deferralOf(undeclared).ciAuthoritative, false);
 });
 
 // ---- the hammer's exact-head merge gate (bin/hammer-merge.sh), I/O stubbed ----

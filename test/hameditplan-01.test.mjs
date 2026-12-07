@@ -57,6 +57,7 @@ test('CLI help exposes complete plan shapes offline and the prompt routes to it'
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, EDIT_PLAN_USAGE);
+  assert.match(result.stdout, /Path and lines are optional for defer/);
   assert.match(template, /ham_read edit-plan-usage .*hammer-edit-plan\.mjs" --help/);
 });
 
@@ -90,7 +91,22 @@ test('policy and evidence refusals keep their terminal and deferral exits', () =
     assert.deepEqual(result, { action: 'stop', reason, ...(diagnostic ? { diagnostic } : {}) });
     assert.equal(editPlanExitCode(result), 1);
   }
-  assert.equal(editPlanExitCode(checkHammerEditPlan(review, advisory)), 20);
+  // FINDINGSCATCHUP-01: an advisory line edit is allowed under either policy; only an
+  // explicit, reasoned deferral reaches the backlog, and strict policy refuses it.
+  assert.equal(editPlanExitCode(checkHammerEditPlan(review, advisory)), 0);
+  const deferral = { ...advisory, editKind: 'defer', reason: 'Synthetic reason it cannot be fixed safely.' };
+  const deferred = checkHammerEditPlan(review, deferral);
+  assert.equal(deferred.action, 'defer');
+  assert.equal(editPlanExitCode(deferred), 20);
+  assert.deepEqual(checkHammerEditPlan(review, {
+    kind: 'non-blocking', findingNumber: 1, reviewedHead: review.commit_id,
+    editKind: 'defer', reason: deferral.reason,
+  }), deferred);
+  for (const invalid of [undefined, '', '  ', 'two\nlines', 'x'.repeat(301), 7]) {
+    assert.equal(checkHammerEditPlan(review, { ...deferral, reason: invalid }).reason, 'edit-kind-invalid');
+  }
+  assert.equal(checkHammerEditPlan(review, { ...deferral, kind: 'blocking' }).reason, 'edit-kind-invalid');
+  assert.equal(checkHammerEditPlan(review, deferral, { strictNonBlockingRemediation: true }).reason, 'edit-kind-invalid');
   assert.equal(editPlanExitCode(checkHammerEditPlan(review, ci)), 0);
 });
 
@@ -101,6 +117,7 @@ test('non-blocking in-place plans correct to additive without granting in-place 
   const message = 'correctable: allowed editKinds for kind=non-blocking are additive|author-lines';
   const nonBlocking = { ...examples[3], reviewedHead: review.commit_id, editKind: 'in-place' };
   for (const strictNonBlockingRemediation of [false, true]) {
+    const expected = `${message}${strictNonBlockingRemediation ? '' : '|defer'}.`;
     const dependencies = {
       rootDir, env: { HAM_REVIEWED_SHA: review.commit_id }, readReviewImpl: async () => review,
       loadPolicy: () => ({ strictNonBlockingRemediation }),
@@ -119,7 +136,8 @@ test('non-blocking in-place plans correct to additive without granting in-place 
         } else {
           assert.equal(result.action, 'correct');
           assert.equal(result.reason, 'edit-kind-invalid');
-          assert.ok(result.message.startsWith(requiredCiRepair ? 'Do not edit. Correct the plan once: use the cited repair shape' : message));
+          assert.ok(result.message.startsWith(requiredCiRepair ? 'Do not edit. Correct the plan once: use the cited repair shape' : `${expected}\n`));
+          assert.match(result.message, /Author-lines and in-place edits require path, startLine, endLine/);
           assert.equal(editPlanExitCode(result), 21);
         }
       }
@@ -143,7 +161,7 @@ test('cited CI plans retain policy refusals and backlog capture through main', a
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const planFile = join(rootDir, 'plan.json');
   for (const [fields, action] of [
-    [{ kind: 'non-blocking', findingNumber: 1, editKind: 'author-lines', requiredCiRepair: false }, 'defer'],
+    [{ kind: 'non-blocking', findingNumber: 1, editKind: 'defer', reason: 'Synthetic reason', requiredCiRepair: false }, 'defer'],
     [{ kind: 'blocking', findingNumber: 1 }, 'correct'],
     [{ kind: 'blocking' }, 'correct'],
     [{ findingNumber: 1 }, 'correct'],
@@ -343,7 +361,7 @@ test('help exits successfully and prints plan shapes without reading review, pol
     assert.equal(child.stderr, '');
     assert.equal(child.stdout, EDIT_PLAN_USAGE);
     assert.match(child.stdout, /usage: hammer-edit-plan\.mjs/);
-    for (const shape of ['Blocking reversal:', 'Uncited CI repair:', 'Additive fix:', 'Strict non-blocking fix:']) {
+    for (const shape of ['Blocking reversal:', 'Uncited CI repair:', 'Additive fix:', 'Non-blocking line edit:']) {
       assert.ok(child.stdout.includes(shape));
     }
     const shapes = [...child.stdout.matchAll(/^\{.+\}$/gm)].map(match => JSON.parse(match[0]));

@@ -81,7 +81,7 @@ export const WAITING_ON_MAIN = 'waiting-on-main';
 const FULL_SHA = /^[0-9a-f]{40}$/i;
 const mainWait = attempt => attempt.reason === WAITING_ON_MAIN && FULL_SHA.test(attempt.baselineFailureBase || '');
 const CI_REDRIVE_REASONS = new Set(['ci-not-green', 'github-gate-not-green', 'github-gate-timeout']);
-const AUTO_REDRIVE_REASONS = new Set(['validation-failed', 'targeted-validation-failed', 'ci-red', 'needs-rebase-repair', 'conflict',
+const AUTO_REDRIVE_REASONS = new Set(['validation-failed', 'targeted-validation-failed', 'ci-red', 'conflict',
   'rebase-conflict', 'conflict-markers-pending', 'conflict-repair-exhausted', ...CI_REDRIVE_REASONS]);
 
 // Old stop records can still be encountered after rollout. Re-dispatch them

@@ -14,7 +14,7 @@
         "failure.followUps: repository-relative paths surfaced in the failure comment",
         "unpublishedWork.followUps: legacy records only. New records omit this field."
       ],
-      "compatibility": "Legacy failure records can carry followUps without protectedPaths. Ordinary scope observations are recorded on the published head."
+      "compatibility": "Protected-path failures now represent empty reductions. Legacy failure records remain readable. Partial publications record exclusions on the published head."
     }
   ]
 }

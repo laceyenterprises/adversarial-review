@@ -68,7 +68,7 @@ for (const { name, output, stdout = '', socketPathFault } of diagnostics) {
   });
 }
 
-for (const status of ['pass', 'skipped', 'inconclusive', 'fail']) {
+for (const status of ['pass', 'skipped', 'inconclusive', 'fail', 'deadline']) {
   test(`a mirror check ending in ${status} settles its provisional failure evidence`, t => {
     const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-stream-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -102,18 +102,22 @@ def run_attached(command, *, cwd, env, timeout, capture):
     second = b"FAILED second failure\\n"
     capture(second)
     assert json.loads(receipt.read_text())["checks"][-1]["failure"]["tests"] == ["fixture failure", "second failure"]
+    if ${status === 'deadline' ? 'True' : 'False'}:
+        capture(b"final diagnostic" + bytes([10]))
+        raise module.CheckDeadline
     return subprocess.CompletedProcess(command, 7, (first + second + b"final diagnostic\\n").decode())
 
 module.run_attached = run_attached
 sys.exit(module.main())
 `, wrapper, plan, receipt, script], { cwd: dir, encoding: 'utf8', timeout: 5000 });
     assert.ifError(result.error);
-    assert.equal(result.status, status === 'fail' ? 42 : 0, result.stderr);
+    const deadline = status === 'deadline';
+    assert.equal(result.status, deadline ? 124 : status === 'fail' ? 42 : 0, result.stderr);
     const { checks } = JSON.parse(readFileSync(receipt, 'utf8'));
-    assert.equal(checks.length, 2);
+    assert.equal(checks.length, deadline ? 1 : 2);
     for (const row of checks) {
-      assert.equal(row.result, status);
-      if (status === 'fail') {
+      assert.equal(row.result, deadline ? 'inconclusive' : status);
+      if (status === 'fail' || deadline) {
         assert.deepEqual(row.failure.tests, ['fixture failure', 'second failure']);
         assert.match(row.failure.outputTail, /final diagnostic\n$/);
       } else {

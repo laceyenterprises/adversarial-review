@@ -4,9 +4,12 @@ Hammer and closer source publishers record ordinary paths outside the original
 PR diff on the published head for independent review. The reviewer sees paths
 that remain unexplained by final-review citations, exact-head failed required
 checks naming existing base test files, or repository-paired artifacts. Earlier
-unexplained paths remain visible across rounds and rebases. The API publisher
-rechecks [protected CI and hook paths](configuration.md) before each mutation.
-A protected-path edit outside the original diff still stops publication.
+unexplained paths remain visible across rounds and rebases. The guarded
+publishers restore [protected paths](configuration.md) outside the original diff
+from the previous remote head, then check the reduced candidate once and
+publish under the original lease. The published head goes through independent
+review and required CI. The publication record and **Follow-ups** comment list
+the excluded paths for the author lane.
 
 The native PR-update companion `bin/remediation-scope-check.mjs` emits the
 observation as JSON for compatibility with the Agent OS publisher. Hammer lists
@@ -30,9 +33,11 @@ the durable five-minute backoff. Spent
 attempt budgets escalate when no repair owner has custody. Exact-head review,
 required CI and leases continue to govern closure.
 
-For a protected-path refusal, custody records the reason before stopping with
-`validation-failed`. If the custody receipt cannot be written,
-`source-publication-refused` remains retryable.
+If dropping the protected edits leaves no candidate changes, the publisher
+reports `remediation-protected-paths`. If the reduced candidate erases the PR
+diff, it reports `remediation-empties-pr-diff`. Custody records the refusal
+before stopping with `validation-failed`. If the custody receipt cannot be
+written, `source-publication-refused` remains retryable.
 
 Automatic review defers an exact head owned by a live closer publication or
 merge lease, including rebased worker commits without closer trailers. Publication
@@ -950,16 +955,30 @@ case sensitivity. Forks under other owners are unrelated. Controller validation
 requires a valid `HAM_REPO` owner/name; a missing identity or unreadable strict
 configuration is an infrastructure stop. Standalone unrelated invocations retain
 the service-runtime default. Standalone non-canonical `--pytest` does not resolve Node pins.
-Unrelated repositories also fall back to the service runtime with a diagnostic
-when a declaration is malformed, unreadable, or has no installed match.
+On initial selection, unrelated repositories fall back to the service runtime
+with a diagnostic when a declaration is malformed, unreadable, or has no
+installed match.
 The strict repositories stop with counted `node-pin-undeclared` when a
 declaration is missing, unsupported or malformed. Runtime probes use a load-aware
 two-second nominal deadline.
+For a range pin (`engines.node` or a non-exact `.nvmrc`), runtime discovery
+checks installed versions with an empty environment. The selected Adversarial
+Review Node tests load their own bindings under the bounded validation runner.
+If every failed case reports an explicit native ABI mismatch, the validator can
+retry the same selected tests on another in-range Node within the original
+deadline. The controller confirms process cleanup after each attempt over the
+same channel. Loader errors without an explicit mismatch and mixed failures
+retain their test verdict. Exact pins and runners without this per-test
+evidence use their ordinary result.
 
-A missing installed runtime (`node-pin-unavailable`) on a canonical run may use
-the existing UNKNOWN-to-CI handoff when the checkout is clean at the exact
-committed validation head and required contexts are declared. The battery is
-skipped and its receipt records an inconclusive result; no local pass is claimed.
+A missing installed runtime or a completed search that exhausts in-range
+candidates after ABI-only failures (`node-pin-unavailable`) on a strict
+canonical run may use the existing UNKNOWN-to-CI handoff when the checkout is clean at the exact
+committed validation head and required contexts are declared. The validation
+receipt records inconclusive evidence. An installed-runtime gap skips the
+battery. An ABI stop retains the bounded attempt diagnostics. Deadline expiry
+while finding or preparing a retry follows the existing `absolute-timeout`
+validation policy.
 Controller runs retain source/evidence and require the ordinary whole-round drain
 before reusing the UNKNOWN receipt. The exact-head required GitHub contexts must
 all be green before merge. Dirty, mismatched-head or undeclared-context runs keep
@@ -1986,6 +2005,36 @@ After normal deployment, the runtime owner can observe natural clean-head closur
 and any named mismatches read-only. Synthetic fixtures prove source behavior;
 live recovery remains pending. No restart, forced dispatch or live repair is
 part of this change.
+
+## Lane-busy daemon merges retry (DAEMONLANEBUSY-01)
+
+Non-gate declines retry on the same head through the daemon, which re-proves
+head, checks, review, attestation, identity, mergeability and lease.
+
+- **Lane wait.** At most one background daemon attempt per repository and
+  base branch occupies a dispatch slot. The release-woken lane wait
+  (HAMLANEWAIT-01) uses one quarter of the execution budget assigned at
+  submission, nominally 30 of 120 seconds. Execution cancellation closes the
+  lock watcher. `owner-operation-in-flight`, including `outcome=lane-busy`
+  when the wait expires, retries on the next pass without spending retry
+  credit. Discovery reconciliation leaves fresh daemon decisions to the
+  ordinary posted-review pass, even with an already-recorded wake.
+  If that pass observes contention after the admission deadline and the
+  ownerless grace period, the ownership watchdog checks for a live successor
+  and can page a missing transition while the retry continues. Discovery also
+  checks overdue stored daemon decisions, including on non-posted review rows.
+- **Base currency.** The daemon rechecks the locked base after lane acquisition
+  and before merge transport. `pr-base-moved` and `live-base-unresolved` retry
+  using the next poll's candidate and base when no merge command ran. A
+  deferral after the lane wait skips lease acquisition. A possible merge
+  invocation follows snapshot refresh.
+- **Bounded re-attempts.** `lease-contended`, pre-merge base deferrals and
+  `worker-identity-unresolved` with only `worker-observation-inconclusive`
+  or `identity-read-transient` details spend up to three
+  `daemonExecution.nonGateRetries` in the background queue. While retries are
+  available, the decline adds no refresh debt. On exhaustion, ordinary
+  refresh, handoff or park rules apply. Inline identity and base deferrals
+  use those rules immediately. Gate refusals keep their existing routes.
 
 ## Same-head daemon decline recovery (CLOSERREFRESHLOOP-01)
 
@@ -5821,9 +5870,11 @@ leave canonical local validation inconclusive. The closer reads its run-local
 check receipt after controller teardown. With a clean, committed candidate and
 no observed local failure, it publishes under the captured PR-head lease,
 waits for required checks on the resulting SHA and hands a changed head to
-independent review. After a normal shell exit, a quiescent controller must
-confirm lease cleanup before the close launcher can reuse any eligible
-deferral, including mirror setup or socket-path faults. The merge gate requires
+independent review. After a normal shell exit, the controller confirms drain and
+lease cleanup before reusing eligible deferral evidence. The receipt records
+publication eligibility separately from CI authority. The publication writer
+rechecks the deferrable reason, checkout and cleanup evidence, and local check
+results. The merge gate requires
 a nonempty set of declared exact-head contexts for an inconclusive result.
 Configure per-repository contexts under
 `roles.adversarial.merge_authority.required_check_contexts_by_repository`.
@@ -5838,9 +5889,9 @@ and reports its result without recording it against the committed head.
 Completed mirror checks retain failure excerpts only for confirmed failures.
 Interrupted checks may still carry failure evidence observed before teardown.
 
-On first startup after deployment, the watcher releases legacy holds and logs
+On first startup after deployment, the watcher releases unresolved legacy holds and logs
 `ama_closer.legacy_validation_hold_released` with `action=discard-remediation`.
-The old audit records retain their dispositions for historical inspection.
+Previously continued or resolved holds retain their original audit records.
 
 #### Restore an unreadable retry record
 
@@ -5941,13 +5992,18 @@ classifies each open charge of the current series on its own. A charge is a
 fault when its launch is named in the owner's record, or when every stop that
 launch wrote to the AMA audit (at the charge's head or the decision head, so a
 closer that pushed a remediation head first is covered) has `closer` or
-`infrastructure` origin, for example `predicate-verdict-unavailable`. A launch
-the pipeline itself cancelled before it booted (DAEMONSUPERSEDE-01) is recorded
-and refunded at cancellation. Fault charges are refunded once each, by launch
-id, and recorded as owned retries, so the backoff above paces the re-armed
-closer; the pass reports `closure-budget-refunded` without a page
-(`needsOperator: false`). Real charges (any `world` stop, no audit, an
-unreadable audit or an unknown reason) stay spent. When no fault charge is left
+`infrastructure` origin. `needs-rebase-repair` now refunds unfinished rebase
+attempts, including historical audits. Backoff credits elapsed time since the
+audit stop and preserves any later retry timestamp for the same head, capped
+at the current pass time to correct clock skew. Replay clocks accept epoch
+milliseconds, parseable date strings, and valid `Date` values. An invalid
+replay clock leaves the charge ledger and retry records intact. The pass enters
+operator escalation and the page names `invalid replay timestamp` as the
+reason refund checks could not run.
+Each refunded launch is recorded once and the pass reports
+`closure-budget-refunded` with `needsOperator: false`. The pipeline refunds
+pre-boot supersessions at cancellation. World stops, unknown reasons and
+missing or unreadable audits keep their charges. When no fault charge is left
 and the budget is still spent, it pages once, naming the PR, the reason and the
 recommended next action, and the pass result reason is the typed terminal state
 `closure-retry-exhausted` (or `closure-lifetime-exhausted`) with
@@ -5970,6 +6026,25 @@ decision selects the R15 daemon row whenever the review posted (evidence ref
 stale review head or a daemon accountability refusal on this head keeps the
 budget executor in charge. The daemon still proves every merge predicate,
 including worker identity, under its lease.
+
+CLOSERREARM-01: a spent budget is also a count made by one revision of the
+closer's code. Each hammer retry charge and each bounded wait records the running
+`REVIEW_SERVICE_REVISION`. When the budget is exhausted for the current head and
+the running revision differs from the revision on every charge that spent it, the
+closure pass, the closer and `hq merge-agent rescue --apply` (which reaches both
+through `maybeDispatchAmaClosureFor`) grant one fresh attempt, recorded as the
+permanent `closerRevisionRearms` receipt keyed by (head, revision). The next
+action, rescue and the closer read it through the same cap evaluation, so rescue
+no longer decides `dispatch-closer` and then refuses `closure-retry-exhausted`.
+The same (head, revision) never re-arms twice, the lifetime ceiling still
+applies, and a head change keeps its reset rules. A `snapshot-refresh` wait
+spent under another revision can register one pending receipt for a clean, green,
+mergeable PR. A later pass resumes the ordinary daemon path (R15) and settles the
+receipt and prior wait together after the executor returns. A charge
+or wait with no recorded revision re-arms nothing, so a budget spent before this
+record existed still needs the existing operator re-drive. Every merge predicate,
+strict and non-strict policy, the merge lease, the queue-owner lock and the
+identity and attestation requirements are unchanged; no configuration is added.
 
 Every retry is an ordinary closer dispatch. Exact-head review, attestation,
 leases, required checks and the shared merge predicate all run again; the
@@ -6002,7 +6077,12 @@ without editing. The helper checks finding citations and plan shape. Independent
 published head judges the effect of any removed or rewritten lines.
 Exit 0 allows the planned edit; exit 20 means no edit:
 the shell prints NO EDIT and exits 20; the advisory finding was captured in the existing findings backlog with a one-line
-deferral reason. Capture failure stops remediation rather than losing the finding.
+deferral reason. FINDINGSCATCHUP-01: the closer is pushing a commit anyway, so
+every finding of the final review, advisory included, is fixed in that commit under
+either policy. Only a non-blocking finding the closer cannot fix safely is
+deferred, with a plan of `editKind` `defer` and a one-line `reason` (refused under
+strict policy). A PR that is otherwise clean and daemon-mergeable receives no
+commit for advisories; they go to the backlog at the merge boundary. Capture failure stops remediation rather than losing the finding.
 The helper runs as the existing review-state database owner when the hammer has
 a different uid. Before capture it checks ownership of the database, directory,
 sidecars and alert sink, and refuses with exit 78 on a mismatch. Its deferral
@@ -6747,9 +6827,15 @@ shared queue's ceiling.
 The daemon clean path runs before hammer capacity, including automated recovery.
 Posted review submits daemon merges to the same bounded PR@head queue as background
 hammer dispatch. Hammer and daemon receipts are consumed independently, and the
-queue still permits only one active execution per PR. Queued and running daemon
-attempts report `ama-closer-dispatch-backgrounded` as an ordinary wait. Discovery
-resumes after settlement even when posted review has changed routes.
+queue permits only one active execution per PR. Posted review rechecks the
+same-head route while a daemon attempt is queued. A pass that still selects the
+daemon reports `ama-closer-dispatch-backgrounded` and preserves the queue
+position. A pass that selects a different route removes the queued daemon and
+continues on that route. This includes stacked-base and recorded Hammer holds
+and exact-head review handoffs that return before the shared route decision.
+Started attempts retain ownership through settlement.
+Discovery resumes after cancellation of a queued attempt or settlement of a
+started one.
 
 The daemon execution deadline starts when work leaves the queue. It is nominally
 120 seconds and scales with host load independently of the posted-review deadline.
@@ -6757,6 +6843,7 @@ It signals cancellation and exposes the timeout to closure recovery while the
 queue retains the execution slot until the attempt unwinds. Settlement logs
 `AMA daemon background merge settled` with the disposition and gate reason or the
 error. A settled rejection reaches the posted-review error and no-progress path.
+Submissions of another execution kind report a queue conflict during the unwind.
 
 ### Remediation completion to closer launch
 
@@ -7473,7 +7560,15 @@ An absent closer returning later joins at the tail. A live registered invocation
 keeps its FIFO order until its own deadline. Daemon releases preserve same-head
 closer memory and its fixed expiry, just as memory on other heads is preserved.
 Restoration retains the existing release backoff; ready waiters proceed while
-it is delayed. Daemon no-merge releases continue to re-enter behind all existing arrivals with PR/head backoff. The delay
+it is delayed. Daemon no-merge releases ordinarily re-enter behind all existing
+arrivals with PR/head backoff. If the held exact head receives
+`stacked-base-read-failed` or `stacked-base-merged` at the merge boundary, the
+daemon releases its turn and preserves the refund and backoff. An acquire
+for the same head during that backoff cannot register a daemon waiter, whether
+the release came from a daemon or a closer. After backoff, fresh daemon
+admission joins in normal arrival order. A daemon reservation made during a
+daemon grant keeps its arrival and waits out the backoff under the shared lock. Existing reservations
+from before rollout still expire at their stored deadline. The delay
 doubles from one second to the existing watcher poll interval, load-scaled once.
 Consecutive chargeable failures through the existing
 attempt cap parks the head with `repeated-no-merge-release`. Only chargeable
@@ -7805,11 +7900,11 @@ published head before trying merge again. At most two final-gate replays are
 allowed per run. A changed patch or unavailable local equivalence proof requires
 independent review of the published head.
 Conflict markers or an exhausted replay budget record `needs-rebase-repair`
-for the current head. If the terminal audit for either stop fails, the
-controller exits with the audit helper's status and records
-it in `close-result.json` as `procedure-step-failed`.
-The closure sweep can reserve one continuation for that head. Closer and
-successor dispatch can repair a confirmed conflict.
+for the same-head watcher redrive. A preceding same-launch, same-head gate-cap
+audit stays in history. A preserved world refusal is returned as the closing
+outcome. Use `conflict-semantic-unsafe` for a resolution that policy forbids
+or that cannot safely reconcile the changes. Other audit failures exit with
+the helper's status and record `procedure-step-failed` in `close-result.json`.
 Draft and closed PRs are refused. UNKNOWN, null, omitted or empty mergeability
 waits for a fresh snapshot before queue preparation or closer dispatch.
 Existing closer ownership and certified deferral queues are still reconciled,
@@ -7879,11 +7974,10 @@ a human listed in `roles.adversarial.operator_logins`. An empty list authorizes 
 `operator-approved` nor terminal HAM remediation can waive this check. A failed
 or pending cost check still blocks after authorization until CI reruns green.
 Missing, stale or unreadable cost evidence also refuses merge in blocking mode.
-The daemon's clean-merge path reads live cost evidence when either its process
-environment or the supplied command environment selects blocking mode
-(DAEMONCICOST-01). It reads before taking the lease and again under it because
-labels and check runs can change on a fixed head. The shared predicate takes
-its mode from the process environment. The closer's same-head Hammer merge
+The daemon's clean-merge path reads and enforces live cost evidence when either
+its process environment or the supplied command environment selects blocking
+mode (DAEMONCICOST-01). It reads before taking the lease and again under it
+because labels and check runs can change on a fixed head. The closer's same-head Hammer merge
 path reads live cost evidence for the shared merge predicate in both modes.
 The merge-agent procedure also runs `bin/ci-cost-check.mjs` in both modes before
 its exact-head merge command. That CLI emits JSON containing both the gate result
@@ -9788,6 +9882,17 @@ which calls ordinary closure dispatch directly rather than re-entering
 coexistence. Expired safety reconciliation routes still receive missing-transition
 diagnostics; a deadline never waives their dispatch refusal.
 
+An overdue stored daemon decision still reaches the discovery watchdog when
+no background daemon attempt is active for the head. This check can page the
+missing transition while ordinary discovery continues. Posted review checks
+the same deadline on a settled lane-contention result, including when it has
+already submitted the next attempt. The watchdog pages
+`ownership-proof-unavailable` when the ownership probe is inconclusive or
+fails. With confirmed owner absence and settled lane contention it pages
+`finalization-lane-contended`. Both paths share the watchdog's transition page
+receipt. After that receipt exists, posted review skips the repeat ownership
+probe for the same contended transition while daemon retries continue.
+
 After normal deployment, the runtime owner can observe an organic expired
 route selecting its successor or producing one missing-transition page.
 No live fault injection, worker dispatch, state edit or restart is part of
@@ -10023,7 +10128,7 @@ one fixed identity, so re-observation cannot spend its retry.
 
 - **Gate.** After the hammer cap and before the prompt write, harness
   resolution and quota probe, the closer stops when the latest failure class has
-  already ended two attempts on the current head. It returns
+  already ended two counted attempts on the current head. It returns
   `closer-repeat-no-delivery-skipped` with `needsOperator: true`, the existing
   stuck signal. It adds no label.
 - **Record.** Every skipped poll logs `ama_closer.repeat_no_delivery_skipped`
@@ -10037,8 +10142,11 @@ one fixed identity, so re-observation cannot spend its retry.
   clears the head's attempts once per grant (`ama_closer.no_delivery_redrive`);
   or `npm run reset-pr -- <owner/repo> <pr>`, which moves the ledger into the
   operator reset archive and names it as `closerNoDeliveryLedger` in the receipt.
-- **Spends no key.** Infrastructure-read and lane-busy deferrals, and an
-  infrastructure death whose dispatch was refunded under CLOSERREUSE-01.
+- **Spends no key.** Inconclusive stops enter the owned retry even when the PR
+  remains open. Before blocking, the watcher removes historical attempts in
+  that class with launch-bound inconclusive phase evidence. Unreadable evidence
+  retains the attempt. Infrastructure-read and lane-busy deferrals and refunded
+  CLOSERREUSE-01 deaths also spend no key.
 - **Unreadable file.** An unreadable or corrupt ledger blocks and is never
   overwritten. A re-drive replaces it.
 

@@ -18,11 +18,16 @@ import {
   recordCloserRepeatSkipped,
 } from '../src/ama/closer-no-delivery.mjs';
 import {
+  HAM_TERMINAL_REMEDIATION_AUDIT_MARKER,
   maybeDispatchAmaCloser,
   updateAmaCloserDispatchRecord,
 } from '../src/ama/dispatch-closer.mjs';
 import { AMA_CLOSER_LEASE_STATUS, acquireAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
+import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
 import { main as resetPr } from '../src/reset-pr.mjs';
+
+import { REVIEW_SERVICE_REVISION } from '../src/review-service-revision.mjs';
+import { closerRevisionRearmKey, readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
 
 // Synthetic identities only.
 const REPO = 'acme/widgets';
@@ -170,6 +175,21 @@ test('an operator re-drive re-enables the closer once per grant', (t) => {
   assert.equal(gate(rootDir).skip, false);
 });
 
+test('a revision re-drive preserves newer failures and refuses corrupt evidence', t => {
+  const rootDir = tempRoot(t);
+  const options = { headSha: HEAD, redriveKey: 'revision:synthetic', allowLedgerRepair: false };
+  assert.equal(applyCloserOperatorRedrive(rootDir, IDENTITY, options).reset, true);
+  attempt(rootDir, 1, 'crashed');
+  attempt(rootDir, 2, 'crashed');
+  assert.equal(applyCloserOperatorRedrive(rootDir, IDENTITY, options).reason, 'redrive-already-applied');
+  assert.equal(gate(rootDir).skip, true);
+  const file = closerNoDeliveryFilePath(rootDir, IDENTITY);
+  writeFileSync(file, '{truncated');
+  assert.equal(applyCloserOperatorRedrive(rootDir, IDENTITY, { ...options, redriveKey: 'revision:new' }).reason,
+    'ledger-corrupt');
+  assert.equal(readFileSync(file, 'utf8'), '{truncated');
+});
+
 test('an unreadable ledger blocks rather than reading as no prior attempts, and a re-drive repairs it', (t) => {
   const rootDir = tempRoot(t);
   attempt(rootDir, 1, 'crashed');
@@ -271,11 +291,19 @@ function seedEndedLaunch(rootDir, { headSha = HEAD, launchRequestId = 'lrq_synth
   }));
 }
 
-async function pollCloser(rootDir) {
+function recordPhase(rootDir, launchRequestId, reason, runId = `wrun_${launchRequestId.slice(4)}`) {
+  assert.ok(recordHammerPhase(reason, { env: { HAM_HQ_ROOT: join(rootDir, 'hq-root'),
+    HQ_LAUNCH_REQUEST_ID: launchRequestId, HQ_WORKER_RUN_ID: runId } }));
+  return runId;
+}
+
+async function pollCloser(rootDir, { noMergeAudit = false, surfaceAfterAttempts, launchRuns = {} } = {}) {
+  const args = dispatchArgs(rootDir);
+  if (surfaceAfterAttempts) args.cfg.closerInconclusiveRetry = { surfaceAfterAttempts };
   const events = [];
   const execCalls = [];
   const result = await maybeDispatchAmaCloser({
-    ...dispatchArgs(rootDir),
+    ...args,
     attemptDaemonCleanMergeImpl: async () => { throw new Error('unexpected daemon merge'); },
     deliverAlertImpl: async () => {},
 
@@ -288,18 +316,59 @@ async function pollCloser(rootDir) {
       return { stdout: JSON.stringify({ ticketRef: `AMA-PR-${PR}`, dispatchId: 'dispatch_synth_retry',
         launchRequestId: 'lrq_synth_retry' }), stderr: '' };
     },
-    readLaunchRequestStatusImpl: () => ({ ok: true, row: { status: 'succeeded' } }),
+    readLaunchRequestStatusImpl: ({ launchRequestId }) => ({ ok: true,
+      row: { status: 'succeeded', run_id: launchRuns[launchRequestId] } }),
     readTemplateImpl: () => 'closer prompt <<PR_URL>> <<REVIEWED_SHA>> <<TARGET_REMEDIATION_SHA>> <<AMA_TRAILERS>>',
     writeFileImpl: () => {},
     resolveCloserDispatchHarnessImpl: async ({ workerClass }) => ({ workerClass, fellBack: false }),
     readPullRequestStateImpl: () => null,
     readBuildCompletionSignalForPrImpl: () => ({ ok: false, reason: 'missing-build-completion-signal' }),
     readBuildCompletionProducerEvidenceImpl: () => ({ ok: false, reason: 'missing-build-completion-producer-evidence' }),
-    fetchPullRequestRollupImpl: async () => ({ state: 'OPEN', comments: [] }),
+    fetchPullRequestRollupImpl: async () => ({ state: 'OPEN', comments: noMergeAudit ? [{ author: 'hammer-worker',
+      body: `${HAM_TERMINAL_REMEDIATION_AUDIT_MARKER}\nHAM-Terminal-Remediation-Head: ${HEAD}\nMerge: not performed` }] : [] }),
     logger: { log() {}, info: (m) => events.push(m), warn: (m) => events.push(m), error() {} },
   });
   return { result, events, dispatchCalls: execCalls.filter((c) => c.args[0] === 'dispatch' && c.args[1] !== 'status') };
 }
+
+test('same-head rebase repair stops with an open PR are paced by the inconclusive retry owner', async t => {
+  const rootDir = tempRoot(t);
+  for (const n of [1, 2]) {
+    const launchRequestId = `lrq_rebase-${n}`;
+    seedEndedLaunch(rootDir, { launchRequestId });
+    recordPhase(rootDir, launchRequestId, 'needs-rebase-repair');
+    const { result, events } = await pollCloser(rootDir, { noMergeAudit: true, surfaceAfterAttempts: 2 });
+    assert.ok(events.some(message => message.includes('ama_closer.hammer_ended_without_merge')));
+    assert.equal(result.dispatched, n === 1, JSON.stringify(result));
+    assert.deepEqual(readCloserNoDeliveryLedger(rootDir, IDENTITY).heads, {});
+    if (n === 2) {
+      assert.equal(result.reason, 'closer-inconclusive-retry-backoff');
+      assert.equal(result.ownedRetry.owner, 'watcher');
+      assert.equal(result.ownedRetry.attempt, 2);
+    }
+  }
+});
+
+test('historical canonical validation deferrals release a previously blocked head', async t => {
+  const rootDir = tempRoot(t);
+  const launchRuns = {};
+  for (const n of [1, 2]) {
+    const launchRequestId = `lrq_validation-${n}`;
+    const runId = recordPhase(rootDir, launchRequestId, 'canonical-validation-deferred');
+    if (n === 2) {
+      recordPhase(rootDir, launchRequestId, 'validation-failed', 'wrun_old');
+      launchRuns[launchRequestId] = runId;
+    }
+    recordCloserNoDeliveryAttempt(rootDir, IDENTITY, { headSha: HEAD, launchRequestId,
+      failureClass: 'hammer-exited-without-close' });
+  }
+  assert.equal(gate(rootDir).skip, true);
+  const { result, events, dispatchCalls } = await pollCloser(rootDir, { launchRuns });
+  assert.equal(result.dispatched, true, JSON.stringify(result));
+  assert.equal(dispatchCalls.length, 1);
+  assert.ok(events.every(message => !message.includes('ama_closer.repeat_no_delivery_skipped')));
+  assert.equal(gate(rootDir).priorAttempts, 0);
+});
 
 // Learn the class the closer assigns to the seeded failure from a first pass.
 async function observedFailureClass(t) {
@@ -313,16 +382,21 @@ async function observedFailureClass(t) {
 }
 
 test('closer: a repeated no-delivery failure on the same head is skipped before any dispatch and is recorded', async (t) => {
-  const failureClass = await observedFailureClass(t);
+  const failureClass = 'ci-red';
   const rootDir = tempRoot(t);
-  seedEndedLaunch(rootDir);
-  attempt(rootDir, 1, failureClass);
-  const { result, events, dispatchCalls } = await pollCloser(rootDir);
+  seedEndedLaunch(rootDir, { launchRequestId: 'lrq_real-current' });
+  recordPhase(rootDir, 'lrq_real-current', 'validation-failed');
+  recordPhase(rootDir, 'lrq_real-prior', 'validation-failed');
+  recordPhase(rootDir, 'lrq_stale', 'canonical-validation-deferred');
+  recordCloserNoDeliveryAttempt(rootDir, IDENTITY, { headSha: HEAD, failureClass, launchRequestId: 'lrq_stale' });
+  recordCloserNoDeliveryAttempt(rootDir, IDENTITY, { headSha: HEAD, failureClass, launchRequestId: 'lrq_real-prior' });
+  const { result, events, dispatchCalls } = await pollCloser(rootDir, { noMergeAudit: true });
   assert.equal(result.dispatched, false);
   assert.equal(result.reason, CLOSER_REPEAT_SKIPPED_REASON);
   assert.equal(result.needsOperator, true);
   assert.equal(result.skipMergeAgent, true);
   assert.equal(result.failureClass, failureClass);
+  assert.equal(result.priorAttempts, 2);
   assert.deepEqual(dispatchCalls, []);
   const ledger = readCloserNoDeliveryLedger(rootDir, IDENTITY);
   assert.equal(ledger.heads[HEAD].classes[failureClass].attempts.length, 2);
@@ -335,7 +409,7 @@ test('closer: a repeated no-delivery failure on the same head is skipped before 
   assert.equal(logged.skipPersisted, true);
   // Every later poll is skipped and logged, not silent; within the persist
   // interval it does not rewrite the ledger.
-  const again = await pollCloser(rootDir);
+  const again = await pollCloser(rootDir, { noMergeAudit: true });
   assert.equal(again.result.reason, CLOSER_REPEAT_SKIPPED_REASON);
   assert.deepEqual(again.dispatchCalls, []);
   const loggedAgain = again.events.map((m) => { try { return JSON.parse(m); } catch { return null; } })
@@ -344,6 +418,31 @@ test('closer: a repeated no-delivery failure on the same head is skipped before 
   assert.equal(loggedAgain.skipPersisted, false);
   assert.equal(loggedAgain.skippedCount, 1);
   assert.equal(readCloserNoDeliveryLedger(rootDir, IDENTITY).heads[HEAD].classes[failureClass].skippedCount, 1);
+});
+
+test('a revision grant reaches the real dispatcher through both same-head gates once', async t => {
+  const failureClass = await observedFailureClass(t);
+  const rootDir = tempRoot(t);
+  seedEndedLaunch(rootDir);
+  updateAmaCloserDispatchRecord(rootDir, { ...IDENTITY, headSha: HEAD }, record => ({ ...record,
+    retryCount: 2, dispatchReason: 'exhausted-final-hammer' }));
+  const previousRevision = `git:${'1'.repeat(40)}`;
+  for (const launchRequestId of ['lrq_prior_failure', 'lrq_synth_current']) {
+    recordHammerRetryDispatch(rootDir, IDENTITY, { jobKey: REVIEWED, headSha: HEAD,
+      launchRequestId, closerRevision: previousRevision });
+  }
+  recordCloserNoDeliveryAttempt(rootDir, IDENTITY, { headSha: HEAD, failureClass, launchRequestId: 'lrq_prior_failure' });
+  const { result, dispatchCalls } = await pollCloser(rootDir);
+  assert.equal(result.dispatched, true, JSON.stringify(result));
+  assert.equal(dispatchCalls.length, 1);
+  const retryLedger = readHammerRetryCapLedger(rootDir, IDENTITY);
+  const receipt = retryLedger.closerRevisionRearms[closerRevisionRearmKey(HEAD, REVIEW_SERVICE_REVISION)];
+  assert.equal(receipt.state, 'consumed');
+  assert.equal(retryLedger.targetAttemptCount, 3);
+  assert.equal(readCloserNoDeliveryLedger(rootDir, IDENTITY).heads[HEAD].classes[failureClass], undefined);
+  const again = await pollCloser(rootDir);
+  assert.equal(again.result.dispatched, false);
+  assert.deepEqual(again.dispatchCalls, []);
 });
 
 test('closer: the skipped-repeat stuck signal names the dispatched worker class', async (t) => {

@@ -147,6 +147,7 @@ for (const [reason, status, deferred, runnerStatus = status] of [
   ['canceled:SIGHUP', 125, false],
   ['absolute-timeout', 125, true],
   ['absolute-timeout-with-trailing-failure', 1, true, 125],
+  ['dirty-after-failure', 1, true],
   ['validation-drain-unconfirmed', 125, true],
   ['scratch-unwritable', 78, true],
   ['scratch-budget', 75, true],
@@ -175,6 +176,11 @@ for (const [reason, status, deferred, runnerStatus = status] of [
     const runner = `
       import { writeFileSync } from 'node:fs';
       export async function runBounded(_command, _args, options) {
+        if (${JSON.stringify(reason)} === 'dirty-after-failure') {
+          writeFileSync("src/synthetic_package/__init__.py", "# test output");
+          options.observeOutput("not ok 1 - dirty fixture failure" + String.fromCharCode(10));
+          return 1;
+        }
         if (${JSON.stringify(reason)} === 'inspection-and-import-fault') {
           options.observeOutput("ModuleNotFoundError: No module named 'synthetic_package'");
           writeFileSync(process.env.HAM_CLOSE_VALIDATION_RECEIPT, JSON.stringify({
@@ -231,15 +237,20 @@ for (const [reason, status, deferred, runnerStatus = status] of [
     assert.ifError(result.error);
     const retained = result.stderr.match(/scratch retained for orphan cleanup: (.+)/)?.[1];
     if (retained) t.after(() => rmSync(retained, { recursive: true, force: true }));
-    const ciAuthoritative = deferred && status !== 1;
-    assert.equal(result.status, ciAuthoritative ? 0 : status, result.stderr);
+    const canPublish = deferred && status !== 1;
+    assert.equal(result.status, canPublish ? 0 : status, result.stderr);
     assert.doesNotMatch(result.stderr, /local-battery-skipped-github-required-gate-authoritative/);
     const deferredPath = join(root, `validation-deferred-${head}.json`);
     assert.equal(existsSync(deferredPath), deferred);
     if (deferred) {
       const deferral = JSON.parse(readFileSync(deferredPath, 'utf8'));
       assert.equal(deferral.localFailureObserved, status === 1);
-      assert.equal(deferral.ciAuthoritative, ciAuthoritative);
+      assert.equal(deferral.publishable, canPublish);
+      assert.equal(deferral.ciAuthoritative, false);
+      if (reason === 'dirty-after-failure') {
+        assert.equal(deferral.cleanCheckout, false);
+        assert.deepEqual(deferral.failure.tests, ['dirty fixture failure']);
+      }
     }
     const evidence = JSON.parse(readFileSync(receipt, 'utf8'));
     assert.equal(evidence.status, reason === 'absolute-timeout-with-trailing-failure' ? 125 :
@@ -263,29 +274,54 @@ for (const [reason, status, deferred, runnerStatus = status] of [
       assert.equal(evidence.outcome, undefined);
       assert.ok(evidence.checks.every(check => check.result === 'fail'));
     }
-    assert.equal(result.stderr.includes('canonical-validation-deferred'), deferred && !reason.startsWith('mixed'));
+    assert.equal(result.stderr.includes('canonical-validation-deferred'),
+      deferred && reason !== 'dirty-after-failure' && !reason.startsWith('mixed'));
   });
 }
 
-test('source publication rechecks for a late local failure at the writer boundary', t => {
+test('source publication refuses unreadable evidence or a late local failure at the writer boundary', t => {
   const root = mkdtempSync(join(tmpdir(), 'ham-publication-validation-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const candidate = 'a'.repeat(40);
   const live = 'b'.repeat(40);
   const evidence = join(root, 'checks.json');
-  writeFileSync(evidence, JSON.stringify({ head: candidate, checks: [{ name: 'late failure', result: 'fail' }] }));
-  const deferral = join(root, `validation-deferred-${candidate}.json`);
-  const recorded = { schemaVersion: 1, head: candidate, localFailureObserved: false,
-    ciAuthoritative: true, localValidationReceipt: evidence };
-  writeFileSync(deferral, JSON.stringify(recorded));
+  const receiptPath = join(root, `validation-deferred-${candidate}.json`);
+  const receipt = { schemaVersion: 1, head: candidate, validation: 'unknown', reason: 'absolute-timeout',
+    localFailureObserved: false, cleanCheckout: true, cleanup: 'finished',
+    publishable: true, ciAuthoritative: false, requiredContexts: [], localValidationReceipt: evidence };
   const moduleUrl = new URL('../src/ama/hammer-source-publication.mjs', import.meta.url);
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { writeFileSync } from 'node:fs';
     import { assertHammerSourceValidation } from ${JSON.stringify(moduleUrl.href)};
-    assert.throws(() => assertHammerSourceValidation('${candidate}', '${live}'), { phaseOutcome: 'validation-failed' });
-    writeFileSync(${JSON.stringify(deferral)}, JSON.stringify({ ...${JSON.stringify(recorded)}, cleanCheckout: false }));
-    assert.throws(() => assertHammerSourceValidation('${candidate}', '${live}'), { phaseOutcome: 'source-publication-refused' });
+    const validate = () => assertHammerSourceValidation('${candidate}', '${live}');
+    const evidence = ${JSON.stringify(evidence)};
+    const receipt = ${JSON.stringify(receipt)};
+    const record = (overrides = {}) => writeFileSync(${JSON.stringify(receiptPath)}, JSON.stringify({ ...receipt, ...overrides }));
+    record();
+    writeFileSync(evidence, '{\\n');
+    assert.throws(validate, { phaseOutcome: 'source-publication-refused', message: 'local validation evidence is unreadable' });
+    writeFileSync(evidence, JSON.stringify({ head: '${candidate}', checks: {} }));
+    assert.throws(validate, { phaseOutcome: 'source-publication-refused', message: 'local validation evidence is unreadable' });
+    const failure = { tests: ['fixture diagnostic'] };
+    writeFileSync(evidence, JSON.stringify({ head: '${candidate}', checks: [
+      { name: 'passing TAP TODO', result: 'pass', failure },
+      { name: 'skipped check', result: 'skipped', failure },
+      { name: 'socket harness failure', result: 'fail', socketPathFault: true, failure },
+    ] }));
+    assert.doesNotThrow(validate);
+    for (const overrides of [{ cleanCheckout: false }, { cleanup: 'controller-owned' }, { publishable: false },
+      { reason: 'canceled:SIGTERM' }, { validation: 'failed' }]) {
+      record(overrides);
+      assert.throws(validate, { phaseOutcome: 'source-publication-refused', message: 'local validation evidence does not permit publication' });
+    }
+    record({ publishable: undefined, ciAuthoritative: true, requiredContexts: ['tests'] });
+    assert.doesNotThrow(validate);
+    record();
+    writeFileSync(evidence, JSON.stringify({ head: '${candidate}', checks: [{ name: 'late failure', result: 'fail' }] }));
+    assert.throws(validate, { phaseOutcome: 'validation-failed' });
+    record({ cleanCheckout: false });
+    assert.throws(validate, { phaseOutcome: 'validation-failed' });
   `], { cwd: root, env: { ...process.env, HAM_RUN_DIR: root, HAM_HQ_ROOT: root,
     HAM_REPO: 'fixture/repo', HAM_PR_NUMBER: '42', HQ_LAUNCH_REQUEST_ID: 'lrq_fixture' }, encoding: 'utf8', timeout: 10_000 });
   assert.equal(result.status, 0, result.stderr);

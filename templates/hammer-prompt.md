@@ -71,7 +71,7 @@ The close command's `close-result.json` `stage` is the phase; `status` is its ex
 | any | 0 | `HAM closing comment` with `posted` or `already-posted` completes closeout. A missing or unconfirmed delivery goes to mandate 7, even if scratch disappeared. |
 | verify-head | 20 | Stop with the printed named outcome. Preserve parked/deferred audits and retry semantics (Appendix B, mandate 0b). Report `already-merged` for operator follow-up. `ci-infrastructure` stops without HQ decision. |
 | verify-head / merge | 21 | Run **Appendix D — Resolving merge conflicts**, starting with its lease-state query/release block. Repair, commit, then rerun the close command. |
-| merge | 21 (`needs-rebase-repair`) | The automatic replay is already stopped at conflict markers. Verify lease release, then use Appendix D `--continue` after staging a safe resolution. If you cannot resolve it safely, preserve the recorded continuation and end with `needs-rebase-repair`. |
+| merge | 21 (`needs-rebase-repair`) | The automatic replay is stopped at conflict markers. Verify lease release and use Appendix D `--continue` after staging a safe resolution. Audit `conflict-semantic-unsafe` if policy forbids the required edit or you cannot safely reconcile the changes. |
 | publish | nonzero | Stop; preserve pushed-head provenance and the named failure. No merge or source re-review. |
 | local-validation | nonzero (`waiting-on-main`) | End the run with the recorded outcome. The watcher resumes closure after the tested target branch advances. |
 | local-validation | `validation-failed` | End the attempt. The next closer uses the recorded tests and output to reproduce the failure. |
@@ -110,7 +110,7 @@ setup. Exit 21 for helper usage means correct the printed input/usage once,
 then invoke the appropriate helper again; it grants no edit or merge permission.
 For a non-blocking finding, do not call the blocking-only dispute helper:
 use `hammer-edit-plan.mjs` with `kind=non-blocking` and its section position,
-then remediate or record the policy-permitted backlog deferral.
+then fix it in this commit or, if non-strict and unsafe, defer it with its reason.
 Never reinterpret a policy refusal of the plan's substance as a usage error.
 
 For controller setup or a mistakenly ended owning shell, retry setup once
@@ -309,7 +309,7 @@ Use the controller's refresh-on-request `ham_git` for remote operations and
 retryable `git-credential-refresh-failed`.
 Never read or print raw token variables.
 
-Effective strict non-blocking remediation policy: `<<STRICT_NON_BLOCKING_REMEDIATION>>`. True: required non-blocking findings may authorize cited reversions. False: preserve protected author code and record advisory conflicts. The live predicate independently resolves policy.
+Effective strict non-blocking remediation policy: `<<STRICT_NON_BLOCKING_REMEDIATION>>`. Either way, fix every non-blocking finding in this commit; only if non-strict, defer one that cannot be fixed safely (`editKind` defer, see `--help`). The live predicate independently resolves policy.
 
 Before remediation, run bounded `node <<ROOT_DIR>>/bin/guard-forbidden-paths.mjs <<REPO>> <<PR_NUMBER>> <complete-final-review-file> <<STRICT_NON_BLOCKING_REMEDIATION>>`. Follow `instructions` and add `auditDetails` to the HAM audit.
 
@@ -368,7 +368,7 @@ Additive fix:
 ```json
 {"kind":"non-blocking","findingNumber":1,"editKind":"additive"}
 ```
-Strict:
+Line edit:
 ```json
 {"kind":"non-blocking","findingNumber":1,"path":"src/example.mjs","startLine":2,"endLine":2,"editKind":"author-lines"}
 ```
@@ -507,10 +507,9 @@ Use the dispute helper for disputed findings.
    current-head no-merge audit; otherwise `hammer-exited-without-close` redispatches
    within its small retry budget.
 1. Read the FINAL adversarial review on `<<REVIEWED_SHA>>`.
-2. Remediate blocking findings and preserve the intended PR behavior. When
-   `<<STRICT_NON_BLOCKING_REMEDIATION>>` is true, remediate non-blocking findings
-   under the same rule. Otherwise record advisory deferrals for the findings
-   batch. Add no new feature scope.
+2. Remediate blocking and non-blocking findings and preserve the intended PR behavior.
+   `<<STRICT_NON_BLOCKING_REMEDIATION>>` false permits deferring only a non-blocking
+   finding that cannot be fixed safely. Add no new feature scope.
 2b. **Get required checks and changed-surface tests green.** Required checks
    and targeted tests must pass on the exact post-remediation head, including
    unrelated, pre-existing or flaky failures. Repair/re-run them legitimately;

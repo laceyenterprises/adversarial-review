@@ -301,14 +301,19 @@ def main():
                 diagnostic["unavailable"] = True
                 persist()
 
-        return log, diagnostic, capture
+        def refresh_failure_tail():
+            if tests:
+                row["failure"]["outputTail"] = tail.decode("utf-8", errors="replace")
+                persist()
+
+        return log, diagnostic, capture, refresh_failure_tail
 
     def run_shell_command(command, *, cwd, env, timeout):
         if active is None:
             return run_attached(
                 command, cwd=cwd, env=env, timeout=timeout, capture=lambda _: None
             )
-        log, diagnostic, capture = open_diagnostic(active)
+        log, diagnostic, capture, refresh_failure_tail = open_diagnostic(active)
         try:
             result = run_attached(
                 command, cwd=cwd, env=env, timeout=timeout, capture=capture
@@ -319,6 +324,9 @@ def main():
             diagnostic["exitStatus"] = result.returncode
             persist()
             return result
+        except CheckDeadline:
+            refresh_failure_tail()
+            raise
         finally:
             if log is not None:
                 with suppress(OSError):
@@ -422,7 +430,7 @@ def main():
             and not row.get("diagnostics")
             and output
         ):
-            log, _, capture = open_diagnostic(row)
+            log, _, capture, _ = open_diagnostic(row)
             if log is not None:
                 with suppress(OSError), log:
                     capture(output.encode("utf-8", errors="replace"))

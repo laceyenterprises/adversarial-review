@@ -186,6 +186,39 @@ function harness(root, lastPhase, endedStatus = 'failed') {
 
 const minutes = n => new Date(Date.parse('2026-11-01T00:00:00Z') + n * 60_000).toISOString();
 
+test('repeated unfinished rebases use the existing owned backoff and keep only the live launch charged', async t => {
+  const root = scratch(t);
+  const { state, deps, endCurrent, identity } = harness(root, null);
+  const run = minute => maybeDispatchAmaCloser({
+    ...dispatchArgs(root, minutes(minute), { prMetadata: { mergeableState: 'CONFLICTING' } }), ...deps,
+  });
+  assert.equal((await run(0)).dispatched, true);
+  for (const attempt of [1, 2, 3, 4]) {
+    const now = attempt * 20;
+    endCurrent();
+    recordHammerEarlyFailure('needs-rebase-repair', { env: {
+      HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
+      HAM_TARGET_REMEDIATION_SHA: HEAD, HQ_LAUNCH_REQUEST_ID: state.ended,
+    } });
+    const result = await run(now);
+    if (attempt < 3) {
+      assert.equal(result.dispatched, true, JSON.stringify(result));
+    } else {
+      const delay = 5 * 2 ** (attempt - 3);
+      assert.equal(result.reason, 'closer-inconclusive-retry-backoff', JSON.stringify(result));
+      assert.deepEqual(result.ownedRetry, { owner: 'watcher', reason: 'needs-rebase-repair', attempt,
+        nextAttemptAt: minutes(now + delay), deadline: minutes(now + delay) });
+      assert.equal(readHammerRetryCapLedger(root, identity).attemptCount, 0);
+      assert.equal((await run(now + delay - 1)).reason, 'closer-inconclusive-retry-backoff');
+      assert.equal(state.launches, attempt);
+      assert.equal((await run(now + delay)).dispatched, true);
+    }
+    assert.equal(readHammerRetryCapLedger(root, identity).attemptCount, 1);
+  }
+  assert.equal(state.launches, 5);
+  assert.deepEqual(readCloserNoDeliveryLedger(root, identity).heads, {});
+});
+
 test('the ended read-deferral path paces unknown stops starting at five minutes and surfaces once', async t => {
   const root = scratch(t);
   const { state, deps, endCurrent, identity } = harness(root, null, 'succeeded');

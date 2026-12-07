@@ -207,7 +207,7 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   'commit-read-failed': 'world',
   'rebase-attempt-cap-exceeded': 'world',
   'rebase-conflict': 'world',
-  'needs-rebase-repair': 'world',
+  'needs-rebase-repair': 'closer',
   'conflict-state-unwritable': 'infrastructure',
   'rebase-result-unproven': 'world',
   'rebase-target-changed': 'world',
@@ -278,6 +278,7 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   'validation-command-invalid': 'closer',
   'validation-config-failed': 'closer',
   'validation-environment-failed': 'closer',
+  'validation-preflight-failed': 'closer',
   // Older read wrappers deferred command errors. Command construction belongs to the closer.
   ...Object.fromEntries(Array.from(HAMMER_INFRASTRUCTURE_OUTCOMES, reason =>
     [reason, reason === 'hammer-command-error' ? 'closer' : 'infrastructure'])),

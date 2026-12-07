@@ -48,6 +48,7 @@ const MUTATION_LOCK_RETRY_ATTEMPTS = 50;
 const MUTATION_LOCK_RETRY_DELAY_MS = 5;
 const MUTATION_LOCK_STALE_MS = 5000;
 const FULL_SHA_RE = /^[0-9a-f]{40}$/iu;
+const DAEMON_BASE_HOLD_REASONS = new Set(['stacked-base-merged', 'stacked-base-read-failed']);
 // A missed watcher tick must not abandon a reservation, but a disappeared or
 // newly ineligible daemon must not block the lane indefinitely either.
 export function daemonMergeReservationSeconds(pollIntervalMs = WATCHER_POLL_INTERVAL_MS, loadOptions = {}) {
@@ -1041,6 +1042,10 @@ function upsertMergeLeaseWaiterWithinRepositoryState({
     const arrival = priority === 'daemon' ? null : closerArrival(attempts, pr, now);
     const retry = attempts
       .find(r => Number(r.pr) === Number(pr) && r.head === head && !attemptExpired(r, now));
+    if (priority === 'daemon' && DAEMON_BASE_HOLD_REASONS.has(retry?.noMergeReason)
+      && Date.parse(retry.nextEligibleAt) > Date.parse(now)) {
+      return { waitersPath, waiter: null, waiters: doc.waiters, retry };
+    }
     const notBefore = priority === 'daemon' ? retry?.nextEligibleAt || existing?.notBefore
       : [retry?.nextEligibleAt, arrival?.nextEligibleAt, existing?.notBefore]
         .filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1);
@@ -1323,6 +1328,9 @@ function acquireMergeLeaseWithinRepositoryState({
       acquisitionPid,
       pidAliveFn,
     });
+    if (registered.retry) {
+      return { acquired: false, leasePath, waiter, reason: 'no-merge-backoff', retry: registered.retry };
+    }
     waiter = registered.waiter;
     // Hand off the durable snapshot before holder reads or writes can fail.
     onWaiterRegistered?.(waiter);
@@ -1481,9 +1489,11 @@ function recordNoMergeRelease(rootDir, lease, at, reason, { chargeable = true, r
     attemptPrune = { removed: refund && Boolean(previous), attempts };
     return next;
   });
-  // A canceled daemon already had its served waiter removed at grant. A new
-  // registration can exist by release time and owns its own place in FIFO.
-  if (!requeueDaemonWaiter && lease.waiter?.priority === 'daemon') return { retry, attemptPrune };
+  // Grant already removed this reservation. Cancellation and a fresh base
+  // safety hold both require a new pass to earn another place in the queue.
+  // A separate registration made since grant still owns its place in FIFO.
+  if (lease.waiter?.priority === 'daemon'
+    && (!requeueDaemonWaiter || DAEMON_BASE_HOLD_REASONS.has(reason))) return { retry, attemptPrune };
   const path = mergeLeaseWaitersFilePath(rootDir, { repo, base });
   const waiters = readWaiterDoc(path).waiters.filter(w => Number(w.pr) !== lease.holderPr || w.head !== lease.holderHead);
   let requeuedWaiter;

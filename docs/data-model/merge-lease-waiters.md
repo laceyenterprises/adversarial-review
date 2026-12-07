@@ -9,8 +9,8 @@ Legacy bare arrays remain readable. Each waiter records `repo`, `base`, positive
 integer `pr`, exact `head`, `waiterId`, `arrivedAt`, `updatedAt`, numeric `attempt`,
 positive integer `holderPid`, `holderHost`, and `deadlineSeconds`.
 
-LAC-2098 adds optional positive integer `acquisitionPid` to ordinary CLI
-waiters. It identifies the acquiring CLI on `holderHost`; `holderPid` still
+Ordinary CLI waiters may record a positive integer `acquisitionPid`. It
+identifies the acquiring CLI on `holderHost`; `holderPid` still
 identifies the parent/caller that owns the resulting holder lease. Each CLI
 invocation registers a fresh UUID-based waiter ID and never adopts a request by
 matching parent, PR and head. Cleanup uses `removeMergeLeaseWaiter` with optional `expectedAcquisition:
@@ -26,6 +26,7 @@ attempts the canonical removal under the per-base
 mutation lock at most three times, separated by 250ms waits. A failed cleanup
 warns; dead-acquirer pruning recovers after an uncatchable exit or lock failure.
 Successful acquisition already removes its waiter under the holder lock.
+[#1488](https://github.com/laceyenterprises/adversarial-review/pull/1488)
 
 Early pruning requires a same-host PID probe returning exactly `false` (the
 default probe treats only ESRCH as death). Live or reused PIDs, unknown/throwing
@@ -70,8 +71,8 @@ Acquisition removes the matching waiter. Watcher eligibility exits, head moves,
 terminal outcomes and merge completion remove the PR's obsolete reservation
 immediately; only eligible lease contention retains it. An absent daemon's
 reservation still expires after the stored deadline.
-LAC-2087 extends that cleanup boundary to the posted-review candidate handler:
-an operator skip, terminal candidate, or moved head can exit before closure ever
+The cleanup boundary includes the posted-review candidate handler.
+An operator skip, terminal candidate, or moved head can exit before closure ever
 attempts another acquire. Only the nested daemon `lease-contended` result keeps
 the current reservation. A concrete coexistence promise that outlives the caller’s
 soft deadline owns its own reservation scope until settlement. Terminal and
@@ -83,6 +84,7 @@ removes only this PR's obsolete daemon requests; ordinary waiters, other PRs'
 requests and holder fences remain intact.
 Cleanup requires a resolved head; an absent head leaves existing reservations
 intact while the caller's attempt handles the unresolved candidate.
+[#1474](https://github.com/laceyenterprises/adversarial-review/pull/1474)
 
 The concrete clean-merge operation captures the persisted snapshot before
 holder acquisition can fail. An operation abort stops lease retries and
@@ -145,11 +147,15 @@ in-run acquisition retries. They re-enter admission on every retry. Final green
 exhaustion records `leaseWaitExhausted: true`, which requests the next closer
 pass without charging failure counters. This does not waive any live merge gate.
 
-Daemon no-merge releases re-enter behind all arrivals already present, with
+Daemon no-merge releases ordinarily re-enter behind all arrivals already present, with
 optional `notBefore` from the head's persistent exponential backoff. Delayed
 waiters do not block ready requests. A served holder stores its optional `waiter`
 snapshot so a fenced non-terminal release can reinsert a daemon reservation at
-its new arrival time. CLI reservations are never reinserted: the acquiring
+its new arrival time. A daemon holder released after `stacked-base-read-failed`
+or `stacked-base-merged` records the existing retry and backoff without
+reinserting the served reservation. Daemon acquisition during that backoff
+does not create a waiter. Separate registrations and their arrival times are
+preserved. CLI reservations are never reinserted: the acquiring
 process has exited. The next invocation registers a fresh identity but restores
 its PR's original closer arrival from the attempt record, including across a
 head change, if it registers before the release's `nextEligibleAt` plus one

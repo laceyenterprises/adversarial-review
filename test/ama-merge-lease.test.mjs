@@ -400,6 +400,72 @@ test('a live daemon refresh preserves its arrival behind an earlier closer acros
   assert.equal(refreshed.waiter.arrivedAt, first.waiter.arrivedAt);
 });
 
+for (const reason of ['stacked-base-read-failed', 'stacked-base-merged']) {
+  test(`daemon ${reason} releases the empty lane without reserving its next turn`, t => {
+    const rootDir = freshRoot();
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const at = seconds => new Date(Date.UTC(2026, 5, 20, 18, 0, seconds)).toISOString();
+    const identity = { rootDir, ...IDENTITY, holderPid: process.pid, holderHost: hostname() };
+    const blocked = { ...identity, holderPr: 102, holderHead: 'a'.repeat(40) };
+    const next = { ...identity, holderPr: 103, holderHead: 'b'.repeat(40) };
+    const closer = { ...identity, holderPr: 104, holderHead: 'c'.repeat(40),
+      registerWaiter: true, waiterId: 'closer' };
+    const held = acquireDaemonMergeLease({ ...blocked, now: at(0) });
+    assert.equal(held.acquired, true);
+    recordMergeLeaseGateAttempt({ rootDir, ...IDENTITY, pr: blocked.holderPr,
+      head: blocked.holderHead, now: at(0) });
+    const released = releaseMergeLease({ rootDir, ...held.lease, now: at(1), reason, yielded: true });
+    assert.equal(released.released, true);
+    assert.equal(inspectMergeLease({ ...identity, now: at(2) }).holder, null);
+    assert.doesNotThrow(() => process.kill(process.pid, 0));
+
+    const backingOff = acquireDaemonMergeLease({ ...blocked, now: at(1) });
+    assert.equal(backingOff.reason, 'no-merge-backoff');
+    // The blocked head leaves daemon admission (for example, when routed to
+    // security review). Once backoff ends it must not block a later contender.
+    const nextHeld = acquireDaemonMergeLease({ ...next, now: at(3) });
+    assert.equal(nextHeld.acquired, true, 'a live watcher PID must not reserve an abandoned turn');
+    assert.equal(released.requeuedWaiter, undefined);
+    assert.equal(released.retry.noMergeReason, reason);
+    assert.equal(released.retry.noMergeReleases, 1);
+    assert.equal(released.retry.nextEligibleAt, at(2));
+    assert.equal(released.retry.attempts, 0);
+    assert.equal(released.retry.retryable, 1);
+    assert.equal(released.retry.consecutiveNoMergeReleases, 0);
+
+    assert.equal(backingOff.waiter, null);
+    assert.deepEqual(readMergeLeaseWaiters(rootDir, IDENTITY), []);
+    const earlier = acquireMergeLease({ ...closer, now: at(4) }).waiter;
+    const later = acquireDaemonMergeLease({ ...blocked, now: at(5) }).waiter;
+    assert.equal(later.arrivedAt, at(5), 'fresh admission joins at the tail');
+    assert.deepEqual(readMergeLeaseWaiters(rootDir, IDENTITY), [earlier, later]);
+    assert.equal(releaseMergeLease({ rootDir, ...nextHeld.lease, merged: true, now: at(6) }).released, true);
+    assert.equal(acquireDaemonMergeLease({ ...blocked, now: at(6) }).acquired, false);
+    assert.equal(acquireMergeLease({ ...closer, now: at(6) }).acquired, true);
+  });
+}
+
+test('daemon base-hold release preserves a separately registered same-head waiter and its FIFO position', t => {
+  const rootDir = freshRoot();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const start = Date.parse('2026-06-20T18:00:00Z');
+  const at = seconds => new Date(start + seconds * 1000).toISOString();
+  const identity = { rootDir, ...IDENTITY, holderPid: process.pid, holderHost: hostname() };
+  const subject = { ...identity, holderPr: 102, holderHead: 'a'.repeat(40) };
+  const other = { ...identity, holderPr: 103, holderHead: 'b'.repeat(40) };
+  const held = acquireDaemonMergeLease({ ...subject, now: at(0) });
+  const fresh = acquireDaemonMergeLease({ ...subject, now: at(1) });
+  const sibling = acquireDaemonMergeLease({ ...other, now: at(2) });
+  assert.equal(held.acquired, true);
+  assert.equal(fresh.acquired, false);
+  assert.equal(sibling.acquired, false);
+  assert.equal(releaseMergeLease({ rootDir, ...held.lease, now: at(3), yielded: true,
+    reason: 'stacked-base-read-failed' }).released, true);
+  assert.deepEqual(readMergeLeaseWaiters(rootDir, IDENTITY), [fresh.waiter, sibling.waiter]);
+  assert.equal(acquireDaemonMergeLease({ ...other, now: at(4) }).acquired, false);
+  assert.equal(acquireDaemonMergeLease({ ...subject, now: at(4) }).acquired, true);
+});
+
 test('daemon no-merge holder rejoins behind waiting closer, backs off and parks repeated failures', t => {
   const rootDir = freshRoot();
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));

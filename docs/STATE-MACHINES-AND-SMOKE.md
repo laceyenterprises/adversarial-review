@@ -196,6 +196,15 @@ A pass that selects another route discards the prior daemon receipt. Eligible
 lease contention submits the next attempt on the consuming pass, preserving the
 FIFO arrival as the waiter refreshes.
 Non-queue callers retain their soft coexistence operation deadline.
+
+An in-lease `stacked-base-read-failed` or `stacked-base-merged` release leaves
+the refund and backoff in the exact-head attempt record and relinquishes the
+daemon turn. A daemon can register again after backoff through fresh admission.
+Offline merge-lease fixtures cover empty-lane progress with a live watcher PID,
+retry accounting, new arrival order and preservation of concurrent registrations.
+After rollout, observe a natural base hold and the next eligible contender's
+grant through lease history and watcher logs.
+
 Offline fixtures cover these boundaries, a merge that outlives the caller budget,
 duplicate-pass suppression, live head movement, kind-specific receipts and timeouts,
 same-head queued handoffs to operator, stacked-base and recorded Hammer holds

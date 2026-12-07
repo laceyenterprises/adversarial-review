@@ -7528,7 +7528,14 @@ An absent closer returning later joins at the tail. A live registered invocation
 keeps its FIFO order until its own deadline. Daemon releases preserve same-head
 closer memory and its fixed expiry, just as memory on other heads is preserved.
 Restoration retains the existing release backoff; ready waiters proceed while
-it is delayed. Daemon no-merge releases continue to re-enter behind all existing arrivals with PR/head backoff. The delay
+it is delayed. Daemon no-merge releases ordinarily re-enter behind all existing
+arrivals with PR/head backoff. If the held exact head receives
+`stacked-base-read-failed` or `stacked-base-merged` at the merge boundary, the
+daemon releases its turn and preserves the refund and backoff. An acquire
+during that backoff cannot register a new daemon waiter. After backoff, fresh
+daemon admission can register again in normal arrival order. A separately
+registered waiter retains its place under the shared lock. Existing reservations
+from before rollout still expire at their stored deadline. The delay
 doubles from one second to the existing watcher poll interval, load-scaled once.
 Consecutive chargeable failures through the existing
 attempt cap parks the head with `repeated-no-merge-release`. Only chargeable

@@ -10,7 +10,8 @@ import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.
 import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
 import { captureReadyFindings } from '../src/findings-backlog.mjs';
-import { claimFindingBatches, createFindingBatchTicker, findingBatchOptions } from '../src/findings-batch.mjs';
+import { claimFindingBatches, createFindingBatchTicker, findingBatchOptions, runFindingBatches,
+  settleFindingBatch } from '../src/findings-batch.mjs';
 import { isDaemonMergeReviewAllowed } from '../src/ama/daemon-merge.mjs';
 import { main } from '../bin/hammer-edit-plan.mjs';
 import { checkHammerEditPlan } from '../src/ama/hammer-edit-plan.mjs';
@@ -50,7 +51,7 @@ function store(t, repos) {
   const add = (repo, area, severity, capturedAt = '2026-01-01T00:00:00Z') => {
     const pass = passes.get(repo);
     const id = `synthetic-${seq++}`;
-    addFinding.run(id, pass.passId, ++pass.ordinal, id, JSON.stringify({ severity }), head);
+    addFinding.run(id, pass.passId, ++pass.ordinal, id, JSON.stringify({ severity, file: `${area}/fixture` }), head);
     addBacklog.run(id, repo, pass.prNumber, head, id, area, capturedAt);
     return id;
   };
@@ -58,14 +59,36 @@ function store(t, repos) {
   return { rootDir, db, add, batchOf };
 }
 
-test('FINDINGSCATCHUP-01 one repository with several areas and priorities claims one batch', t => {
-  const { db, add, batchOf } = store(t, ['sample/alpha']);
+test('FINDINGSCATCHUP-01 one batch prepares and settles findings across a repository’s areas', async t => {
+  const { rootDir, db, add, batchOf } = store(t, ['sample/alpha']);
   const ids = [add('sample/alpha', 'src', 'low'), add('sample/alpha', 'docs', 'high'),
     add('sample/alpha', 'test', 'medium'), add('sample/alpha', 'src', 'high')];
   const batches = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
   assert.equal(batches.length, 1);
-  assert.equal(batches[0].repo, 'sample/alpha');
-  assert.deepEqual(new Set(ids.map(batchOf)), new Set([batches[0].batch_id]));
+  const [batch] = batches;
+  assert.equal(batch.repo, 'sample/alpha');
+  assert.deepEqual(new Set(ids.map(batchOf)), new Set([batch.batch_id]));
+
+  const prompts = [];
+  await runFindingBatches({ rootDir, db, now: fixtureNow, day: '2026-01-02',
+    env: { HQ_ROOT: rootDir }, logger: { warn() {} },
+    execFileImpl: async (_bin, args) => {
+      assert.equal(args[0], 'dispatch');
+      prompts.push(readFileSync(args[args.indexOf('--prompt') + 1], 'utf8'));
+      return { stdout: '{"launchRequestId":"fixture-multi-area"}' };
+    },
+  });
+  assert.equal(prompts.length, 1);
+  const manifest = JSON.parse(prompts[0].split('\nManifest:\n')[1]);
+  assert.deepEqual(new Map(manifest.map(row => [row.findingId, row.finding.file])), new Map([
+    [ids[0], 'src/fixture'], [ids[1], 'docs/fixture'], [ids[2], 'test/fixture'], [ids[3], 'src/fixture'],
+  ]));
+  assert.equal(settleFindingBatch(db, batch, {
+    batchId: batch.batch_id, prNumber: 2, headSha: head,
+    findings: manifest.map(({ findingId }) => ({ findingId, outcome: 'applied', reason: 'Fixed cited file' })),
+  }, { state: 'MERGED', body: `Finding-Batch: ${batch.batch_id}` }), true);
+  const rows = db.prepare("SELECT finding_id FROM finding_backlog WHERE outcome='applied' AND result_pr=2").all();
+  assert.deepEqual(new Set(rows.map(row => row.finding_id)), new Set(ids));
 });
 
 test('FINDINGSCATCHUP-01 two repositories claim two batches, one each', t => {

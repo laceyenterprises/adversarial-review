@@ -38,7 +38,8 @@ Non-blocking line edit:
 \`\`\`
 Fix every advisory finding in this commit. Only when policy is non-strict, a non-blocking
 finding that cannot be fixed safely here may instead use editKind "defer" with a one-line
-"reason" (no path or lines); it is recorded in the findings backlog and authorizes no edit.
+"reason" of at most 300 characters. Path and lines are optional for defer, which is
+recorded in the findings backlog and authorizes no edit.
 Blocking in-place repair uses the blocking shape with editKind "in-place".
 Only exit 0 from a plan check permits an edit; help performs no plan check.
 `;

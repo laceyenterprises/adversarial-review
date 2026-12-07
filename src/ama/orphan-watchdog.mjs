@@ -33,6 +33,7 @@ export function ownerlessBoundMs(env = process.env) {
   return loadAwareTimeoutMs(Number.isFinite(value) && value > 0 ? value * 60 * 1000 : OWNERLESS_BOUND_MS, { maxMs: Infinity });
 }
 const text = value => String(value || '').slice(0, 300);
+const transitionPageKey = action => JSON.stringify([action.row, action.action, action.actor, action.reason]);
 
 // This clock is shared with ordinary ownerless recovery. Route observations
 // and fresh request timestamps cannot renew an overdue action's ownership.
@@ -312,20 +313,26 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
     try { flockSyncImpl(fd, 'exnb'); }
     catch (err) { if (['EAGAIN', 'EWOULDBLOCK'].includes(err.code)) return { outcome: 'ama-pending', amaClosureResult: { ...result, skipMergeAgent: true } }; throw err; }
     db = new DatabaseImpl(join(dir, `${key}.db`));
+    db.exec('CREATE TABLE IF NOT EXISTS transition_pages (head TEXT, transition TEXT, PRIMARY KEY(head,transition))');
+    const hasTransitionPage = db.prepare('SELECT 1 FROM transition_pages WHERE head=? AND transition=?');
+    let selected = result?.nextAction;
+    let overdue = overdueNextAction(selected, headSha, now, env);
+    const overdueDaemonLane = overdue && selected.action === 'daemon-merge' && selected.actor === 'daemon'
+      && result.daemonCleanMerge?.reason === 'owner-operation-in-flight';
+    // This call observes a settled lane attempt for escalation only. Once its
+    // page is receipted, the ordinary daemon retry owns progress on this head.
+    if (overdueDaemonLane && hasTransitionPage.get(headSha, transitionPageKey(selected))) return null;
     db.exec('CREATE TABLE IF NOT EXISTS heads (head TEXT PRIMARY KEY, ticks INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, paged INTEGER DEFAULT 0, rereview INTEGER DEFAULT 0, evidence TEXT)');
     const columns = new Set(db.prepare('PRAGMA table_info(heads)').all().map(column => column.name));
     for (const [name, type] of Object.entries({ idleSince: 'TEXT', outcomes: "TEXT DEFAULT '[]'", reserved: 'INTEGER DEFAULT 0' })) {
       if (!columns.has(name)) db.exec(`ALTER TABLE heads ADD COLUMN ${name} ${type}`);
     }
     db.exec('CREATE TABLE IF NOT EXISTS ownership (id INTEGER PRIMARY KEY CHECK (id=1), idleSince TEXT)');
-    db.exec('CREATE TABLE IF NOT EXISTS transition_pages (head TEXT, transition TEXT, PRIMARY KEY(head,transition))');
     db.exec('CREATE TABLE IF NOT EXISTS closer_reconciliation (head TEXT PRIMARY KEY, decision TEXT NOT NULL, reconciledAt TEXT NOT NULL)');
     db.prepare('INSERT OR IGNORE INTO ownership(id,idleSince) SELECT 1,MIN(idleSince) FROM heads').run();
     db.prepare('INSERT OR IGNORE INTO heads(head) VALUES (?)').run(headSha);
     const state = db.prepare('SELECT * FROM heads WHERE head=?').get(headSha);
     const storedIdleSince = db.prepare('SELECT idleSince FROM ownership WHERE id=1').get().idleSince;
-    let selected = result?.nextAction;
-    let overdue = overdueNextAction(selected, headSha, now, env);
     let recoveryExpired = overdue && isClosureRecoveryDecision(selected);
     const initiallyExpiredAction = overdue ? selected : null;
     let idleSince = overdue && (!storedIdleSince || Date.parse(selected.deadline.at) < Date.parse(storedIdleSince))
@@ -388,8 +395,8 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
     // clock, but neither spend recovery nor page an exhausted launch budget.
     if ((!overdue && isOrphanRecoveryWait(result)) || (!recoveryExpired && idleMs < ownerlessBoundMs(env))) return pending;
     const pageTransition = async missingTransition => {
-      const transition = JSON.stringify([expiredAction.row, expiredAction.action, expiredAction.actor, expiredAction.reason]);
-      if (!db.prepare('SELECT 1 FROM transition_pages WHERE head=? AND transition=?').get(headSha, transition)) {
+      const transition = transitionPageKey(expiredAction);
+      if (!hasTransitionPage.get(headSha, transition)) {
         try {
           const adjudication = expiredAction.reason === DISPUTE_REVIEW_REASON
             ? '. Inspect the completed remediation reply and arrange independent review or adjudicate the findings at this head.' : '';
@@ -428,7 +435,8 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
       }
     }
     if (overdue && (ownership?.uncertain || !canDispatch || isOrphanRecoveryWait(result))) {
-      return await pageTransition(ownership?.uncertain ? 'ownership-proof-unavailable'
+      return await pageTransition(overdueDaemonLane ? 'finalization-lane-contended'
+        : ownership?.uncertain ? 'ownership-proof-unavailable'
         : isOrphanRecoveryWait(result) ? 'recovery-wait-expired'
         : held ? 'hold-label' : selected?.queue?.deferredBy || 'selected-owner-executor-unavailable');
     }

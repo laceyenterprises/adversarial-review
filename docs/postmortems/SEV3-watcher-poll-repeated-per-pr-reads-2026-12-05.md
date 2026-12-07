@@ -27,6 +27,9 @@ is excluded. Three alternating runs of base and changed tree, mean per poll:
 
 A 6-PR variant gave 64 -> 46 child processes per poll.
 
+These measurements predate the review fixes that removed GitHub commit API
+caching and added an on-disk pause-root status read before skipping a write.
+
 `node --cpu-prof` over 12 PRs and 8 polls on the base tree (46.7% of samples
 idle): the top non-idle self-time frames were `fsync` (8.0%),
 `observeTtmReviewLane` (5.1%), child-process `spawn` (4.2%), better-sqlite3
@@ -80,8 +83,8 @@ unchanged TTM rows, and replaced pause-root files.
 
 ## Target not met, and why
 
-The goal was -75% CPU and -50% spawns. This change reaches about -24% CPU and
--29% spawns on the fixture. What remains per PR per poll is deliberately
+The goal was -75% CPU and -50% spawns. The initial patch reached about -24% CPU
+and -29% spawns on the fixture. What remains per PR per poll is deliberately
 fresh: the head-freshness and already-reviewed-head probes (declared with a
 zero TTL), the PR comment read used for closer attestations, review and label
 reads, and the CI status read. Each can change without the head SHA changing,

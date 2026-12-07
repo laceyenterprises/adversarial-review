@@ -6,16 +6,22 @@
 // a small environment, and each of them resolves config from files itself.
 const EXPORTED_TREE_PREFIX = 'AGENT_OS_CFG_';
 
-// Loader controls, not exported leaves: the module list is read by every
-// loader, and the validation event log is a Python loader control.
-const KEPT = new Set(['AGENT_OS_CFG_MODULES', 'AGENT_OS_CFG_VALIDATION_EVENT_LOG']);
+// Keep the shell loader's module selector and the Python loader's validation
+// log controls. Their contracts live in agent-os: agent-os-config-loader.sh
+// and platform/agent-os-config/src/agent_os_config/__init__.py.
+const LOADER_CONTROLS = new Set([
+  'AGENT_OS_CFG_MODULES',
+  'AGENT_OS_CFG_VALIDATION_EVENT_LOG',
+  'AGENT_OS_CFG_VALIDATION_EVENT_LOG_MAX_AGE_DAYS',
+  'AGENT_OS_CFG_VALIDATION_EVENT_LOG_MAX_BYTES',
+]);
 
 export function dropExportedConfigTree(env = process.env) {
   // Read names without a per-key native lookup (see env-keys.mjs).
   const names = env === process.env ? Object.getOwnPropertyNames(env) : Object.keys(env);
   let dropped = 0;
   for (const name of names) {
-    if (!name.startsWith(EXPORTED_TREE_PREFIX) || KEPT.has(name)) continue;
+    if (!name.startsWith(EXPORTED_TREE_PREFIX) || LOADER_CONTROLS.has(name)) continue;
     delete env[name];
     dropped += 1;
   }

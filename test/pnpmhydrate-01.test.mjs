@@ -126,21 +126,21 @@ for (const [name, text] of Object.entries({
     const env = stub(t, root, 'npm', 'echo forbidden > calls; exit 1');
     const result = spawnSync(process.execPath, [validate, '--canonical', '--', 'README.md'],
       { cwd: root, env, encoding: 'utf8', timeout: 20000 });
-    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.status, 127, result.stderr);
     assert.match(result.stderr, /pnpm-validation-unsupported/);
-    assert.match(result.stderr, /local-battery-skipped-github-required-gate-authoritative/);
+    assert.match(result.stderr, /canonical-validation-deferred: canonical-mirror-environment-unavailable/);
     assert.equal(existsSync(join(root, 'calls')), false);
   });
 }
 
 for (const run of ['echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_ENV',
   'pnpm exec playwright install', 'pnpm -r test', 'pnpm --filter x lint']) {
-  test(`unmodelled command falls back without a world failure: ${run}`, t => {
+  test(`unmodelled command is inconclusive without a committed checkout: ${run}`, t => {
     const root = fixture(t, { run });
     const result = spawnSync(process.execPath, [validate, '--canonical', '--', 'README.md'],
       { cwd: root, encoding: 'utf8', timeout: 20000 });
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stderr, /local-battery-skipped/);
+    assert.equal(result.status, 127, result.stderr);
+    assert.match(result.stderr, /canonical-validation-deferred/);
   });
 }
 
@@ -181,7 +181,7 @@ for (const code of [1, 78, 127]) {
     const env = stub(t, root, 'npm', 'shift 4; exec "$@"');
     const result = spawnSync(process.execPath, [validate, '--canonical', '--', 'README.md'],
       { cwd: root, env, encoding: 'utf8', timeout: 20000 });
-    assert.equal(result.status, code === 78 ? 1 : code, result.stderr);
+    assert.equal(result.status, 1, result.stderr);
     assert.doesNotMatch(result.stderr, /validation-environment-failed|local-battery-skipped/);
     assert.equal(readFileSync(join(root, 'calls'), 'utf8'), 'script\n');
   });

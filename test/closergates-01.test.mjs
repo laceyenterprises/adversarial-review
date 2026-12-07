@@ -353,7 +353,12 @@ test('repair handoff is idempotent and preserves a same-head world refusal', t =
   assert.equal(readAmaAuditEntry(hqRoot, REPO, PR, HEAD).attempts.length, 1);
 
   recordHammerEarlyFailure('head-changed', { env, headSha: MOVED });
-  assert.equal(repair(MOVED), null);
+  const refused = spawnSync(process.execPath,
+    [join(ROOT, 'bin', 'hammer-terminal-audit.mjs'), '--final', 'needs-rebase-repair', MOVED],
+    { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 30_000 });
+  assert.equal(refused.status, 23, refused.stderr);
+  assert.equal(refused.stdout.trim(), 'head-changed');
+  assert.equal(JSON.parse(readFileSync(terminalReceipt(hqRoot), 'utf8')).reason, 'head-changed');
   const audit = readAmaAuditEntry(hqRoot, REPO, PR, MOVED);
   assert.deepEqual(audit.attempts.map(({ reason }) => reason), ['head-changed']);
 });

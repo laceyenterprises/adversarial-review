@@ -147,6 +147,7 @@ import {
 import { fetchPullRequestHeadAndState } from './github-api.mjs';
 import {
   createHeadCloserCommitSuppressionResolver,
+  createImmutableCommitCache,
   getHeadCloserCommitSuppressionWithBoundedRetry,
 } from './head-closer-commit-suppression.mjs';
 import { checkHcpHealthz } from './hcp-health.mjs';
@@ -323,8 +324,9 @@ const reviewerModelFallbackAlertState = {
 // Process-local diagnostics only; retry the read on every enabled poll.
 // Evicted PR/head keys may warn again; retain at most 4096 recently used keys.
 const tenureRoutingWarnings = createLogChangeGate({ maxEntries: 4096 });
-// PERFARWATCH-01: closer-commit identity is immutable per SHA; read it once, not once per poll.
-const closerCommitCache = new Map(); // opaque store; see createImmutableCommitCache()
+// Reuse local Git commit objects by full SHA across polls. GitHub identity
+// and verification are read live.
+const closerCommitCache = createImmutableCommitCache();
 
 function resolvePositiveIntegerEnv(env, name, fallback) {
   const parsed = Number(env?.[name]);
@@ -811,6 +813,7 @@ async function runReviewSubjectPhases(entry, ctx) {
     activeMergeAgentPRs,
     currentRepoPRs,
     ROOT,
+    watcherGeneration,
     execFileAsync,
     WATCHER_PRIMARY_DOMAIN_ID,
     reviewerHeadDispatchLease,
@@ -1954,6 +1957,7 @@ async function runReviewSubjectPhases(entry, ctx) {
             const fingerprint = `withheld-head-review:${subject.headSha}`;
             recordNoProgressLaneRun(ROOT, identity, {
               headSha: subject.headSha, fingerprint,
+              watcherGeneration,
               progressClass: 'operator-decision-required',
               operatorReason: 'withheld-head-review-failed',
             });
@@ -3053,7 +3057,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           await parkExhaustedReview({ rootDir: ROOT, repo: repoPath, prNumber, headSha: subject.headSha,
             reason, operatorReason: reason,
             fingerprint: `${reason}:${timeoutBudget.reviewerBuildId}:${timeoutBudget.rearmAt || ''}`,
-            deliverAlertFn });
+            watcherGeneration, deliverAlertFn });
         }
         return;
       }
@@ -3142,7 +3146,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           await parkExhaustedReview({
             rootDir: ROOT, repo: repoPath, prNumber, headSha: subject.headSha,
             reason: `unknown reviewer failure attempts=${unknownFailureAttempts}/${REVIEW_UNKNOWN_FAILURE_MAX_RETRIES}`,
-            deliverAlertFn,
+            watcherGeneration, deliverAlertFn,
           });
           return;
         }
@@ -3151,7 +3155,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           await parkExhaustedReview({
             rootDir: ROOT, repo: repoPath, prNumber, headSha: subject.headSha,
             reason: `${populationRetry.failureClass} attempts=${populationRetry.attempts}/${populationRetry.maxAttempts}`,
-            deliverAlertFn,
+            watcherGeneration, deliverAlertFn,
           });
           return;
         }
@@ -3159,7 +3163,7 @@ async function runReviewSubjectPhases(entry, ctx) {
         await parkExhaustedReview({
           rootDir: ROOT, repo: repoPath, prNumber, headSha: subject.headSha,
           reason: 'failure is not infrastructure-recoverable; leaving evidence intact',
-          deliverAlertFn,
+          watcherGeneration, deliverAlertFn,
         });
         return;
       }

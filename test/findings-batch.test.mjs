@@ -318,7 +318,8 @@ test('unreadable preparation recovery defers only its batch', async t => {
 ## Verdict`));
   db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
   const day = '2026-01-02';
-  assert.equal(claimFindingBatches(db, day, { now: fixtureNow }).length, 3);
+  // One batch per repository now; a batch size of one yields the three separate batches this case needs.
+  assert.equal(claimFindingBatches(db, day, { now: fixtureNow, batchSize: 1 }).length, 3);
   const [deferred, ready, finished] = db.prepare('SELECT batch_id FROM finding_batches ORDER BY rowid')
     .all().map(row => row.batch_id);
   const { finding_id: findingId } = db.prepare('SELECT finding_id FROM finding_backlog WHERE batch_id=?').get(finished);
@@ -838,7 +839,8 @@ test('FINDINGSBATCH-01 ticker resumes claimed batches next poll after a fleet st
     const { createFindingBatchTicker } = await import('../src/findings-batch.mjs');
     let sweeps = 0;
     const keys = [];
-    const ticker = createFindingBatchTicker({ rootDir, env: { HQ_ROOT: rootDir },
+    // A batch size of one splits the repository's two findings into the two batches this case needs.
+    const ticker = createFindingBatchTicker({ rootDir, env: { HQ_ROOT: rootDir, ADVERSARIAL_FINDINGS_BATCH_SIZE: '1' },
       db: { transaction(fn) { sweeps++; return db.transaction(fn); }, prepare: (...args) => db.prepare(...args) },
       execFileImpl: async (bin, args) => {
         keys.push(args[args.indexOf('--idempotency-key') + 1]);
@@ -891,7 +893,8 @@ test('FINDINGSBATCH-01 ticker retries failed startup and fences overlapping poll
   await retry;
   await ticker.tick(now + 90_000);
   assert.equal(transactions, 2);
-  await ticker.tick(now + 86400000);
+  // The daily claim cadence counts from the retry that succeeded.
+  await ticker.tick(now + 30_000 + 86400000);
   assert.equal(transactions, 3);
   assert.equal(launches, 1);
 });
@@ -1960,9 +1963,13 @@ test('ordinary and advice-only batches hand off the prepared head without a deci
       assert.equal(publish[publish.indexOf(flag) + 1], initial[initial.indexOf(flag) + 1]);
     }
     const prompt = readFileSync(publish[publish.indexOf('--prompt') + 1], 'utf8');
-    assert.match(prompt, /hq pr open --spec-ref none/);
+    assert.match(prompt, /Reuse an existing PR\.\nOnly if no PR exists, run hq pr open --spec-ref none for the bound head\./);
     assert.ok(prompt.includes(`Finding-Batch: ${f.batch.batch_id}`));
-    assert.match(prompt, /never open a second PR/);
+    assert.match(prompt, /Do not reopen a closed PR or merge anything/);
+    assert.match(prompt, /Update only prNumber and headSha/);
+    assert.match(prompt, /leave the batch unresolved/);
+    assert.match(prompt, /already validated and pushed this exact head\. Do not re-run local test suites or re-push\./);
+    assert.match(prompt, /GitHub CI runs on the PR\./);
     assert.equal(f.db.prepare('SELECT completed_at FROM finding_batches').get().completed_at, null);
     await f.run(); // A restart/next hourly pass sees the existing publisher.
     assert.equal(f.dispatches.length, 2);
@@ -2395,7 +2402,7 @@ test('FINDINGSSHAPE-01 unreadable command or ledger evidence preserves unresolve
   });
 });
 
-test('FINDINGSBATCH-02 covers 1000 findings in capped priority batches without daily or active-area ceilings', async t => {
+test('FINDINGSBATCH-02 covers 1000 findings in capped, priority-ordered batches without daily or active-area ceilings', async t => {
   const { db, pass } = fixture(t);
   pass();
   db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
@@ -2417,16 +2424,17 @@ test('FINDINGSBATCH-02 covers 1000 findings in capped priority batches without d
   const { claimFindingBatches } = await import('../src/findings-batch.mjs');
   const batches = claimFindingBatches(db, '2026-01-02', { now: fixtureNow, batchSize: 37 });
   assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog WHERE batch_id IS NULL').get().n, 0);
-  assert.ok(batches.length > 27);
-  let previousSeverity = 'high';
+  // FINDINGSCATCHUP-01: one repository, chunked only by size; priority orders the chunks, not the grouping.
+  assert.equal(batches.length, Math.ceil(1000 / 37));
+  const rank = { high: 1, low: 3 };
+  let previousWorst = 0;
   for (const b of batches) {
     const rows = db.prepare(`SELECT f.finding_json FROM finding_backlog b JOIN review_findings f USING(finding_id)
       WHERE batch_id=?`).all(b.batch_id);
     assert.ok(rows.length > 0 && rows.length <= 37);
-    const severities = rows.map(r => JSON.parse(r.finding_json).severity);
-    assert.ok(severities.every(s => s === severities[0]));
-    if (previousSeverity === 'low') assert.equal(severities[0], 'low');
-    previousSeverity = severities[0];
+    const ranks = rows.map(r => rank[JSON.parse(r.finding_json).severity]);
+    assert.ok(Math.min(...ranks) >= previousWorst, 'a later batch never holds a higher priority than an earlier one');
+    previousWorst = Math.max(...ranks);
   }
   const first = db.prepare(`SELECT json_extract(f.finding_json,'$.severity') AS severity FROM finding_backlog b
     JOIN review_findings f USING(finding_id) WHERE batch_id=?`).all(batches[0].batch_id);

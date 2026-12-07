@@ -18,7 +18,6 @@ import { assertHammerController, createControllerGroupCensus, controllerLaunchId
   LAUNCH_POLL_MS, LAUNCH_READ_ATTEMPTS, LAUNCH_UNREADABLE_GRACE_MS, launchReadTimeoutMs,
   launchEnvironmentClock, launchEnvironmentReceiptPath, resolveLaunchEnvironment } from '../src/ama/hammer-controller.mjs';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
-import { readDeferredSourceHold } from '../src/ama/deferred-source-custody.mjs';
 import { acquireMergeLease, inspectMergeLease, releaseMergeLease, mergeLeaseFilePath } from '../src/ama/merge-lease.mjs';
 import { readLaunchRequestStatusFromLedgerAsync } from '../src/session-ledger-read-adapter.mjs';
 import { controllerGroupSnapshot, createControllerCensus, nativeControllerIdentity } from '../src/controller-process-census.mjs';
@@ -1134,14 +1133,14 @@ child.wait()
       assert.equal(existsSync(handoffPath), false, 'operator cancellation retains its own outcome');
     } else {
       const bytes = readFileSync(handoffPath, 'utf8');
-      const { coverageComplete, cleanCheckout, cleanup, ...handoff } = JSON.parse(bytes);
+      const { coverageComplete, cleanCheckout, cleanup, failure, ...handoff } = JSON.parse(bytes);
       assert.deepEqual(handoff, { schemaVersion: 1, head: checkoutHead, outcome: 'deferred',
         validation: 'unknown', reason: mode === 'inner' ? 'child-check-timeout' : 'absolute-timeout',
-        status: 124, ciAuthoritative: false, requiredContexts: [], localFailureObserved: true,
+        status: 124, publishable: false, ciAuthoritative: false, requiredContexts: [], localFailureObserved: true,
         localValidationReceipt: validationPath, cleanupOwner: 'controller',
         controllerRecord: `controller-${f.receipt().token}.json` });
-      // The controller may stop the validator after the initial receipt
-      // write. Its separate cleanup receipt is checked below in both cases.
+      assert.equal(failure.liveHead, checkoutHead);
+      // The supervisor registration below records teardown if the validator was interrupted.
       if (coverageComplete !== undefined || cleanup !== undefined) {
         assert.equal(coverageComplete, false);
         assert.equal(cleanCheckout, false);
@@ -1151,27 +1150,12 @@ child.wait()
         const retry = spawnSync(process.execPath, [join(root, 'bin/hammer-validate.mjs'), '--canonical', '--', 'check.py'],
           { cwd: checkout, env: { ...process.env, HAM_RUN_DIR: f.dir }, encoding: 'utf8', timeout: 3000 });
         assert.ifError(retry.error);
-        assert.equal(retry.status, 75, retry.stderr);
+        assert.equal(retry.status, 1, retry.stderr);
         assert.doesNotMatch(retry.stderr, /run-bounded: started/);
-        assert.equal(readFileSync(handoffPath, 'utf8'), bytes);
+        assert.equal(JSON.parse(readFileSync(handoffPath, 'utf8')).localFailureObserved, true);
       }
     }
     const owner = f.receipt();
-    const hold = readDeferredSourceHold(f.dir, { repo: 'fixture/repo', prNumber: 42, headSha: checkoutHead });
-    if (mode === 'cancel') {
-      assert.equal(hold, null);
-    } else {
-      assert.equal(hold?.sourceHead, checkoutHead, p.output());
-      const kept = JSON.parse(readFileSync(join(hold.evidenceDir, 'controller-cleanup.json'), 'utf8'));
-      // This controller-owned record is mandatory even when the validator
-      // stopped before augmenting its initial handoff receipt.
-      assert.equal(kept.schemaVersion, 1);
-      assert.equal(kept.reason, 'validation-stopped');
-      assert.equal(kept.launchRequestId, owner.launchRequestId);
-      assert.equal(kept.token, owner.token);
-      assert.equal(kept.drained, true);
-      assert.deepEqual(kept.leaseCleanup, owner.leaseCleanup);
-    }
     const validation = readReceipt();
     const [failed, unfinished] = validation.checks;
     const outcome = {
@@ -1225,8 +1209,8 @@ print("passing diagnostic")
   const result = spawnSync(process.execPath, [join(root, 'bin/hammer-validate.mjs'), '--canonical', '--', 'check.py'],
     { env, cwd: dir, encoding: 'utf8', timeout: 15000 });
   assert.ifError(result.error);
-  assert.equal(result.status, 42, result.stderr);
-  const evidencePath = result.stderr.match(/CI mirror evidence: (.+)/)?.[1];
+  assert.equal(result.status, 1, result.stderr);
+  const evidencePath = result.stderr.match(/(?:CI mirror|local validation) evidence: (.+)/)?.[1];
   assert.ok(evidencePath, result.stderr);
   const validation = JSON.parse(readFileSync(evidencePath, 'utf8'));
   assert.equal(validation.status, 42);
@@ -1263,7 +1247,7 @@ for (const callerReceipt of [false, true]) {
     const result = spawnSync(process.execPath, [join(root, 'bin/hammer-validate.mjs'), '--canonical', '--', 'check.py'],
       { cwd: dir, env, encoding: 'utf8', timeout: 5000 });
     assert.ifError(result.error);
-    assert.equal(result.status, 42, result.stderr);
+    assert.equal(result.status, 1, result.stderr);
     assert.doesNotMatch(result.stderr, /local-battery-skipped-github-required-gate-authoritative/);
     const path = env.HAM_CLOSE_VALIDATION_RECEIPT || result.stderr.match(/CI mirror evidence: (.+)/)?.[1];
     assert.ok(path, result.stderr);

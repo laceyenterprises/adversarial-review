@@ -48,6 +48,7 @@ const MUTATION_LOCK_RETRY_ATTEMPTS = 50;
 const MUTATION_LOCK_RETRY_DELAY_MS = 5;
 const MUTATION_LOCK_STALE_MS = 5000;
 const FULL_SHA_RE = /^[0-9a-f]{40}$/iu;
+const DAEMON_BASE_HOLD_REASONS = new Set(['stacked-base-merged', 'stacked-base-read-failed']);
 // A missed watcher tick must not abandon a reservation, but a disappeared or
 // newly ineligible daemon must not block the lane indefinitely either.
 export function daemonMergeReservationSeconds(pollIntervalMs = WATCHER_POLL_INTERVAL_MS, loadOptions = {}) {
@@ -113,6 +114,7 @@ async function withDaemonMergeReservationWithinRepositoryState({
     // is still running. Its reservation scope must own eventual cleanup even
     // when closure dispatch is never reached.
     const keep = reason === 'lease-contended' || reason === 'no-merge-backoff'
+      || (closure?.backgroundMerge && closure.backgroundMerge.state !== 'stopped')
       || (closure?.leaseAcquired && closure?.merged === false && !closure?.permanent
         && closure?.disposition !== 'not-taken') || isAttemptActive();
     if (signal?.aborted) onAbort();
@@ -1040,6 +1042,10 @@ function upsertMergeLeaseWaiterWithinRepositoryState({
     const arrival = priority === 'daemon' ? null : closerArrival(attempts, pr, now);
     const retry = attempts
       .find(r => Number(r.pr) === Number(pr) && r.head === head && !attemptExpired(r, now));
+    if (priority === 'daemon' && DAEMON_BASE_HOLD_REASONS.has(retry?.noMergeReason)
+      && Date.parse(retry.nextEligibleAt) > Date.parse(now)) {
+      return { waitersPath, waiter: null, waiters: doc.waiters, retry };
+    }
     const notBefore = priority === 'daemon' ? retry?.nextEligibleAt || existing?.notBefore
       : [retry?.nextEligibleAt, arrival?.nextEligibleAt, existing?.notBefore]
         .filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1);
@@ -1322,6 +1328,9 @@ function acquireMergeLeaseWithinRepositoryState({
       acquisitionPid,
       pidAliveFn,
     });
+    if (registered.retry) {
+      return { acquired: false, leasePath, waiter, reason: 'no-merge-backoff', retry: registered.retry };
+    }
     waiter = registered.waiter;
     // Hand off the durable snapshot before holder reads or writes can fail.
     onWaiterRegistered?.(waiter);
@@ -1480,11 +1489,27 @@ function recordNoMergeRelease(rootDir, lease, at, reason, { chargeable = true, r
     attemptPrune = { removed: refund && Boolean(previous), attempts };
     return next;
   });
-  // A canceled daemon already had its served waiter removed at grant. A new
-  // registration can exist by release time and owns its own place in FIFO.
-  if (!requeueDaemonWaiter && lease.waiter?.priority === 'daemon') return { retry, attemptPrune };
+  const daemonHolder = lease.waiter?.priority === 'daemon';
+  // Grant already removed the served reservation. Cancellation does not
+  // register it again.
+  if (daemonHolder && !requeueDaemonWaiter) return { retry, attemptPrune };
   const path = mergeLeaseWaitersFilePath(rootDir, { repo, base });
-  const waiters = readWaiterDoc(path).waiters.filter(w => Number(w.pr) !== lease.holderPr || w.head !== lease.holderHead);
+  const currentWaiters = readWaiterDoc(path).waiters;
+  if (daemonHolder && DAEMON_BASE_HOLD_REASONS.has(reason)) {
+    // A registration made since grant keeps its FIFO arrival and deadline,
+    // but must yield to ready contenders during this head's backoff.
+    let changed = false;
+    const delayedWaiters = currentWaiters.map(waiter => {
+      if (waiter.priority !== 'daemon' || Number(waiter.pr) !== lease.holderPr
+        || waiter.head !== lease.holderHead
+        || Date.parse(waiter.notBefore) >= Date.parse(retry.nextEligibleAt)) return waiter;
+      changed = true;
+      return { ...waiter, notBefore: retry.nextEligibleAt };
+    });
+    if (changed) writeJsonFile(path, waiterFileDoc(delayedWaiters, at));
+    return { retry, attemptPrune };
+  }
+  const waiters = currentWaiters.filter(w => Number(w.pr) !== lease.holderPr || w.head !== lease.holderHead);
   let requeuedWaiter;
   if (!retry.parkedReason && lease.waiter?.priority === 'daemon') {
     requeuedWaiter = { ...lease.waiter, arrivedAt: at, updatedAt: at, attempt: 1,

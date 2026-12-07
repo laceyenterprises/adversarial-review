@@ -113,11 +113,13 @@ for (const result of [
   const shared = observeDaemonResult(pair(), result);
   owned(shared);
   assert.notEqual(shared.decision.action, 'operator-hold');
-  if (result.reason === 'lease-contended') assert.equal(shared.decision.reason, 'snapshot-refresh');
+  // DAEMONLANEBUSY-01: lane and identity-read declines name no gate fact, so the
+  // daemon retries them instead of holding R15 until a gate fact changes.
+  if (result.reason === 'lease-contended') assert.deepEqual([shared.decision.action, shared.decision.actor], ['daemon-merge', 'daemon']);
   if (result.reason === 'merge-retry-budget-exhausted') assert.equal(shared.decision.actor, 'hammer');
   if (result.reasons?.includes('head-attestation-chain-read-failed')) assert.equal(shared.decision.reason, 'snapshot-refresh');
   if (result.reasons?.includes('build-completion-read-failed')) assert.equal(shared.decision.reason, 'snapshot-refresh');
-  if (result.reasons?.includes('identity-read-transient')) assert.equal(shared.decision.reason, 'snapshot-refresh');
+  if (result.reasons?.includes('identity-read-transient')) assert.deepEqual([shared.decision.action, shared.decision.actor], ['daemon-merge', 'daemon']);
   // FAILCLOSEDHAMMER-01: the clean green exact head is the hammer's close.
   if (result.reasons?.includes('missing-produced-head-attestation')) {
     assert.deepEqual([shared.decision.action, shared.decision.actor, shared.decision.reason],
@@ -135,7 +137,6 @@ for (const result of [
 test('identity recovery requires explicit read failures and never clears missing provenance', () => {
   for (const reasons of [undefined, [], ['worker-identity-unresolved'], ['missing-produced-head-attestation'],
     ['head-attestation-chain-read-failed', 'worker-identity-unresolved'],
-    ['identity-read-transient', 'worker-observation-inconclusive'],
     ['identity-read-transient', 'unconfirmed-pr-opener-provenance']]) {
     const execution = { headSha: HEAD, reason: 'worker-identity-unresolved', reasons };
     assert.equal(isTransientDaemonDecline(execution), false);
@@ -153,7 +154,8 @@ test('identity recovery requires explicit read failures and never clears missing
     const execution = { headSha: HEAD, reason: 'worker-identity-unresolved', reasons };
     assert.equal(isTransientDaemonDecline(execution), true);
     const held = pair({ progress: { daemonExecution: execution } });
-    assert.equal(held.decision.reason, 'snapshot-refresh');
+    // DAEMONLANEBUSY-01: a bare identity-read failure is retried, not held.
+    assert.equal(held.decision.reason, reasons.includes('identity-read-transient') ? 'clean-exact-head' : 'snapshot-refresh');
     assert.equal(observeDaemonGate(held, gate()).decision.action, 'daemon-merge');
     assert.equal(isTransientDaemonDecline({ ...execution, permanent: true }), false);
   }
@@ -184,7 +186,7 @@ test('IDENTITYREAD503-01: exhausted opener read reaches the real decline and sam
   assert.equal(result.leaseAcquired, false);
   assert.equal(isTransientDaemonDecline(result), true);
   const held = observeDaemonResult(first, result);
-  assert.equal(held.decision.reason, 'snapshot-refresh');
+  assert.equal(held.decision.reason, 'clean-exact-head', 'a non-gate identity read is retried, not held');
   const refreshed = observeDaemonGate(held, gate());
   assert.equal(refreshed.decision.action, 'daemon-merge');
   assert.equal(refreshed.decision.head, HEAD);
@@ -379,8 +381,8 @@ test('daemon intent cannot steal a contended shared merge lease', async () => {
   const { shared, effects } = await execute(pair(), { lease: false });
   assert.ok(!effects.includes('merge'));
   assert.ok(!effects.includes('release'));
-  assert.equal(shared.decision.actor, 'watcher');
-  assert.equal(shared.decision.reason, 'snapshot-refresh');
+  // DAEMONLANEBUSY-01: contention is not a gate fact; the daemon retries.
+  assert.deepEqual([shared.decision.action, shared.decision.actor], ['daemon-merge', 'daemon']);
 });
 
 test('production adapter passes the same frozen decision and returns its live replacement', async t => {

@@ -71,10 +71,10 @@ The close command's `close-result.json` `stage` is the phase; `status` is its ex
 | any | 0 | `HAM closing comment` with `posted` or `already-posted` completes closeout. A missing or unconfirmed delivery goes to mandate 7, even if scratch disappeared. |
 | verify-head | 20 | Stop with the printed named outcome. Preserve parked/deferred audits and retry semantics (Appendix B, mandate 0b). Report `already-merged` for operator follow-up. `ci-infrastructure` stops without HQ decision. |
 | verify-head / merge | 21 | Run **Appendix D — Resolving merge conflicts**, starting with its lease-state query/release block. Repair, commit, then rerun the close command. |
-| merge | 21 (`needs-rebase-repair`) | The automatic replay is already stopped at conflict markers. Verify lease release, then use Appendix D `--continue` after staging a safe resolution. If you cannot resolve it safely, preserve the recorded continuation and end with `needs-rebase-repair`. |
+| merge | 21 (`needs-rebase-repair`) | The automatic replay is stopped at conflict markers. Verify lease release and use Appendix D `--continue` after staging a safe resolution. Audit `conflict-semantic-unsafe` if policy forbids the required edit or you cannot safely reconcile the changes. |
 | publish | nonzero | Stop; preserve pushed-head provenance and the named failure. No merge or source re-review. |
 | local-validation | nonzero (`waiting-on-main`) | End the run with the recorded outcome. The watcher resumes closure after the tested target branch advances. |
-| local-validation | nonzero | Repair proven test failures. For `canonical-validation-deferred`, preserve logs and use the existing cleanup and handoff in Appendix G2. |
+| local-validation | `validation-failed` | End the attempt. The next closer uses the recorded tests and output to reproduce the failure. |
 | merge | 20 / 75 / other nonzero | Stop with the printed outcome. Preserve retryable deferrals such as `lane-busy`. Report a possibly accepted merge without a verified own-merge receipt for operator follow-up. |
 | other | nonzero | Stop with the printed reason; 75 is a retryable deferral. Release/audit via the stop conditions below. |
 
@@ -110,7 +110,7 @@ setup. Exit 21 for helper usage means correct the printed input/usage once,
 then invoke the appropriate helper again; it grants no edit or merge permission.
 For a non-blocking finding, do not call the blocking-only dispute helper:
 use `hammer-edit-plan.mjs` with `kind=non-blocking` and its section position,
-then remediate or record the policy-permitted backlog deferral.
+then fix it in this commit or, if non-strict and unsafe, defer it with its reason.
 Never reinterpret a policy refusal of the plan's substance as a usage error.
 
 For controller setup or a mistakenly ended owning shell, retry setup once
@@ -120,27 +120,13 @@ timeout 142/143) is retried by rerunning the same close command in this
 workspace; never end the run to obtain a fresh workspace for it. Resume
 with verify-head and fresh lease/head checks; never replay publication or merge.
 An unknown cleanup or live owner retains custody and forbids a second controller.
-**UNKNOWN validation defers to CI (HAMCIAUTH-01).** A timed-out or load-killed
-validation with no local failure, on a clean committed head, in a repository
-with declared required contexts prints
-`local-validation-unknown-github-required-gate-authoritative`, even with partial
-coverage. It is neither a pass nor a failure: run the close command. It
-publishes that head and merges only on green exact-head required contexts and
-every unchanged review and merge gate. A round stopped for validation is
-re-judged after drain and continues by itself. Never park such a head.
-Any other `canonical-validation-deferred` (local failure, dirty checkout,
-undeclared contexts, unconfirmed cleanup) is UNKNOWN. Keep its exact-head receipt
-`validation-deferred-<head>.json` and custody directory.
-Preserve the existing cleanup receipt and any unpublished commit.
-The shipped close command handles a completed Appendix D
-repair: after confirmed drain it can publish to the captured source branch,
-reuse qualifying validation and continue to exact-head CI, or redrive via the
-watcher on a confirmed published head. For unrecovered source invoke
-`hammer-terminal-audit.mjs canonical-validation-deferred <head>` without `--final`,
-then end the run. The watcher holds the corresponding live head for recovery.
-Do not retry
-validation, conflict repair, publication or close on that head after this stop,
-even with green required CI. This takes precedence over setup retry.
+**Local validation.** Run the shipped close command from a clean, committed
+checkout. If the battery is inconclusive and observed no local failure, the
+controller publishes under the existing PR-head lease and waits for required
+checks on the published SHA. A stopped round reuses its final evidence after
+supervisor teardown. An observed failure ends this run with `validation-failed`.
+The audit supplies the failing tests and output to the next ordinary closer.
+That closer starts from the live PR head.
 For `merge-writer-deferred`, end the run and leave the writer audit to closure
 recovery. Do not repeat close, post a terminal no-merge comment, or request
 another review. Report the recorded GitHub observation and name any unknown
@@ -323,7 +309,7 @@ Use the controller's refresh-on-request `ham_git` for remote operations and
 retryable `git-credential-refresh-failed`.
 Never read or print raw token variables.
 
-Effective strict non-blocking remediation policy: `<<STRICT_NON_BLOCKING_REMEDIATION>>`. True: required non-blocking findings may authorize cited reversions. False: preserve protected author code and record advisory conflicts. The live predicate independently resolves policy.
+Effective strict non-blocking remediation policy: `<<STRICT_NON_BLOCKING_REMEDIATION>>`. Either way, fix every non-blocking finding in this commit; only if non-strict, defer one that cannot be fixed safely (`editKind` defer, see `--help`). The live predicate independently resolves policy.
 
 Before remediation, run bounded `node <<ROOT_DIR>>/bin/guard-forbidden-paths.mjs <<REPO>> <<PR_NUMBER>> <complete-final-review-file> <<STRICT_NON_BLOCKING_REMEDIATION>>`. Follow `instructions` and add `auditDetails` to the HAM audit.
 
@@ -382,7 +368,7 @@ Additive fix:
 ```json
 {"kind":"non-blocking","findingNumber":1,"editKind":"additive"}
 ```
-Strict:
+Line edit:
 ```json
 {"kind":"non-blocking","findingNumber":1,"path":"src/example.mjs","startLine":2,"endLine":2,"editKind":"author-lines"}
 ```
@@ -497,8 +483,6 @@ Use the dispute helper for disputed findings.
    the fail-closed live-head validation below, and
    complete the merge/closing-comment sequence idempotently. Do not restart remediation.
 0b. **A run that does not merge must say so exactly once on the PR.** Release changed heads or incomplete validation for the next pass. While open, report completed work, blocker, stop point, lease release and next actor. Edit an existing audit in place.
-   For `canonical-validation-deferred`, keep source custody and use the
-   operator handoff in Appendix G2.
    Preserve App publication comments and their `HAM-Base-Head` / `HAM-Pushed-Head`
    pair in no-merge audits (CI unvalidated). Retry failed delivery with that pair.
    Only green exact-head CI permits `HAM-Validated-Head`; keep one in-lease audit.
@@ -523,10 +507,9 @@ Use the dispute helper for disputed findings.
    current-head no-merge audit; otherwise `hammer-exited-without-close` redispatches
    within its small retry budget.
 1. Read the FINAL adversarial review on `<<REVIEWED_SHA>>`.
-2. Remediate blocking findings and preserve the intended PR behavior. When
-   `<<STRICT_NON_BLOCKING_REMEDIATION>>` is true, remediate non-blocking findings
-   under the same rule. Otherwise record advisory deferrals for the findings
-   batch. Add no new feature scope.
+2. Remediate blocking and non-blocking findings and preserve the intended PR behavior.
+   `<<STRICT_NON_BLOCKING_REMEDIATION>>` false permits deferring only a non-blocking
+   finding that cannot be fixed safely. Add no new feature scope.
 2b. **Get required checks and changed-surface tests green.** Required checks
    and targeted tests must pass on the exact post-remediation head, including
    unrelated, pre-existing or flaky failures. Repair/re-run them legitimately;
@@ -889,9 +872,9 @@ For commit/validation progress receipt semantics, read Appendix G4.
 The commit helper requires `HEAD` to differ from and descend from `HAM_TARGET_REMEDIATION_SHA || HAM_REVIEWED_SHA` before recording `remediation-committed`; an already-advanced dispatch target earns no credit by itself. The bounded validation helper records `validation-passed` or `validation-failed` for completed commands (exit 0 or 1–123); timeouts remain unknown. These validation receipts are advisory liveness signals, not proof tests ran or passed. Each receipt kind earns one bounded outcome slice per run; repeating it earns no additional time.
 <!-- /hammer-reference:G4 -->
 
-For ordinary remediation, the close command publishes a new local commit (`HAM_COMMIT_PUBLICATION_ONLY=1` with `hammer-publish.sh`)
-before verifying the live head and stops on publication failure. A completed
-Appendix D rebase gets local validation first. For `head-changed` or
+The close command runs local validation before publishing a new remediation
+commit or completed Appendix D rebase (`HAM_COMMIT_PUBLICATION_ONLY=1` with
+`hammer-publish.sh`). For `head-changed` or
 `source-publication-refused`, preserve the local commits and stop this run.
 The versioned publisher selects the publication route.
 
@@ -992,13 +975,10 @@ Exit 76 is retryable. Other nonzero exits stop with the printed reason.
 
 Rerun the close command directly. It runs local canonical validation for the
 repaired head before publication. A genuine local failure stops the push.
-After confirmed cleanup, a timeout, load-related stop or denied process
-inspection still allows a push with a Git lease against the captured source.
-The controller uses `HAM_COMMIT_PUBLICATION_ONLY=1` for that push.
-The close then waits on the required CI contexts for the published head, or
-hands the attested head to the queue executor. When no required contexts
-can establish merge authority, the close records a watcher retry on the
-published head and exits deferred.
+A timeout, load-related stop or denied process inspection allows a push with
+a Git lease against the captured source when the final evidence is free of
+local failures. The close waits for required CI on the published head. The
+merge gate requires declared, green contexts for an inconclusive local result.
 
 The close command hands the published repair to independent review before merge.
 

@@ -157,6 +157,10 @@ ham_close_validation_stop() {
     "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" "$HAM_CLOSE_VALIDATION_OUTCOME" "$head" \
       || ham_close_finish $? procedure-step-failed
     ham_close_finish 78 "$HAM_CLOSE_VALIDATION_OUTCOME"
+  elif [ "$status" -eq 1 ] && jq -e '.localFailureObserved == true' \
+    "$HAM_RUN_DIR/validation-deferred-$head.json" >/dev/null 2>&1; then
+    POST_REMEDIATION_SHA="$HAM_CLOSE_VALIDATION_LIVE_HEAD"
+    ham_close_finish 1 validation-failed
   elif [ -f "$HAM_RUN_DIR/validation-deferred-$head.json" ]; then
     ham_close_finish "$status" canonical-validation-deferred
   elif [ "$status" -eq 78 ]; then
@@ -167,75 +171,22 @@ ham_close_validation_stop() {
   fi
 }
 
-if [ "${HAM_CLOSE_PLAN##*/}" = custody-redrive.json ]; then
-  HAM_CLOSE_STAGE=custody-restore
-  HAM_CLOSE_VALIDATION_FILES=()
-  ham_custody_helper="$HAM_CLOSE_ROOT/bin/hammer-custody-redrive.mjs"
-  ham_custody=$("$HAM_NODE_BIN" "$ham_custody_helper" prepare) || ham_close_finish 75 canonical-validation-deferred
-  ham_custody_head=$(jq -er '.head' <<< "$ham_custody") || ham_close_finish 75 canonical-validation-deferred
-  ham_custody_base=$(jq -er '.baseHead' <<< "$ham_custody") || ham_close_finish 75 canonical-validation-deferred
-  ham_custody_previous=$(jq -er '.previousHead' <<< "$ham_custody") || ham_close_finish 75 canonical-validation-deferred
-  # Select the PR's changes, including deletions, from its fork point.
-  ham_custody_fork=$(git merge-base "$ham_custody_base" "$ham_custody_head") || ham_close_finish 75 canonical-validation-deferred
-  HAM_CLOSE_STAGE=local-validation
-  ham_custody_validation_status=0
-  ham_close_validate "$ham_custody_head" "$ham_custody_base" "$ham_custody_previous" "$ham_custody_fork" \
-    || ham_custody_validation_status=$?
-  if [ "$ham_custody_validation_status" -ne 0 ]; then
-    if [ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = waiting-on-main ]; then
-      ham_close_validation_stop "$ham_custody_validation_status" "$ham_custody_head"
-    fi
-    if [ "${#ham_close_validation_receipts[@]}" -eq 1 ]; then
-      "$HAM_NODE_BIN" "$ham_custody_helper" validated "$ham_custody_head" "${ham_close_validation_receipts[0]}" || true
-    fi
-    ham_close_finish 75 canonical-validation-deferred
-  fi
-  [ "${#ham_close_validation_receipts[@]}" -eq 1 ] || ham_close_finish 75 canonical-validation-deferred
-  "$HAM_NODE_BIN" "$ham_custody_helper" validated "$ham_custody_head" "${ham_close_validation_receipts[0]}" \
-    || ham_close_finish 75 canonical-validation-deferred
-  # The existing owned publication helper uses the conflict replay binding
-  # for this exact, validated candidate and pushes with a PR-head lease.
-  jq -r '"source=\(.previousHead)\nhead=\(.head)\nbranch=\(.branch)\nbase=\(.baseHead)"' <<< "$ham_custody" \
-    > "$HAM_RUN_DIR/conflict-repair-publish.env" || ham_close_finish 75 publish-head-read-failed
-  HAM_CLOSE_STAGE=custody-publication
-  export HAM_CLOSE_REBASE_HEAD="$ham_custody_head"
-  ham_custody_branch=$(jq -er '.branch' <<< "$ham_custody") || ham_close_finish 75 publish-head-read-failed
-  ham_custody_push_status=0
-  ham_custody_pushed=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-helper-step.mjs" mutation custody-publish 120 720 \
-    "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-owned-publication.mjs" "$HAM_REPO" "$HAM_PR_NUMBER" \
-    head "$ham_custody_head" "$ham_custody_branch" "$ham_custody_previous") || ham_custody_push_status=$?
-  ham_custody_stop=$(jq -er 'select(.route == "refused") | .phaseOutcome' <<< "$ham_custody_pushed" 2>/dev/null) || ham_custody_stop=
-  case "$ham_custody_stop" in
-    public-identity-refused|validation-failed)
-      HAM_NO_MERGE_NOTE=$(jq -r '.reason // "Custody publication validation failed."' <<< "$ham_custody_pushed")
-      ham_close_finish 1 "$ham_custody_stop" ;;
-    head-changed|source-publication-refused|publish-head-read-failed|git-credential-refresh-failed) ham_close_finish 75 "$ham_custody_stop" ;;
-  esac
-  [ "$ham_custody_push_status" -eq 0 ] || ham_close_finish 75 publish-head-read-failed
-  jq -e --arg head "$ham_custody_head" '(.route == "published" or .route == "unchanged") and .head == $head' \
-    <<< "$ham_custody_pushed" >/dev/null || ham_close_finish 75 publish-head-read-failed
-  export POST_REMEDIATION_SHA="$ham_custody_head"
-  "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-progress.mjs" remediation-pushed "$ham_custody_head" || true
-  ham_custody_admissions=$(jq -c '.scopeAdmissions // []' <<< "$ham_custody_pushed")
-  if [ "$ham_custody_admissions" != '[]' ]; then
-    "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-helper-step.mjs" mutation scope-disclosure 90 540 \
-      "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-pushed-attestation.mjs" \
-      "$HAM_REPO" "$HAM_PR_NUMBER" "$ham_custody_previous" "$ham_custody_head" "$ham_custody_admissions" --scope-only \
-      || echo "HAM remediation scope comment delivery unconfirmed" >&2
-  fi
-  HAM_CLOSE_STAGE=custody-review-handoff
-  # Completion retries a stale PR read. If it cannot confirm the candidate,
-  # the watcher can reconcile custody once it observes that exact head.
-  "$HAM_NODE_BIN" "$ham_custody_helper" complete "$ham_custody_head" || ham_close_finish 75 review-handoff-unconfirmed
-  "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-review-handoff.mjs" \
-    "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$ham_custody_head" --exact-head "$ham_custody_previous" \
-    || ham_close_finish 75 review-handoff-unconfirmed
-  ham_close_finish 0 exact-head-review-required
-fi
-
 ham_close_exports=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-close-plan.mjs" exports "$HAM_CLOSE_PLAN") \
   || ham_close_finish 65 close-plan-invalid
 eval "$ham_close_exports"
+
+ham_close_stop_for_repair() {
+  local status="$1" refusal audit_status=0
+  refusal=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" needs-rebase-repair "$POST_REMEDIATION_SHA") \
+    || audit_status=$?
+  case "$audit_status" in
+    0) ham_close_finish "$status" needs-rebase-repair ;;
+    23) if [[ "$refusal" =~ ^[a-z][a-z0-9:-]*$ ]]; then
+          ham_close_finish 20 "$refusal"
+        fi ;;
+  esac
+  ham_close_finish "$audit_status" procedure-step-failed
+}
 
 ham_close_repair_conflict() {
   ham_close_conflict_count=0
@@ -245,8 +196,7 @@ ham_close_repair_conflict() {
   fi
   case "$ham_close_conflict_count" in
     0|1) ;;
-    2) "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" needs-rebase-repair "$POST_REMEDIATION_SHA" || ham_close_finish 1 procedure-step-failed
-       ham_close_finish 20 needs-rebase-repair ;;
+    2) ham_close_stop_for_repair 20 ;;
     *) ham_close_finish 1 conflict-state-unwritable ;;
   esac
   printf '%s\n' "$((ham_close_conflict_count + 1))" > "$ham_close_conflict_budget" \
@@ -256,12 +206,9 @@ ham_close_repair_conflict() {
     "$HAM_RUN_DIR/inputs.sh" || ham_close_conflict_status=$?
   case "$ham_close_conflict_status" in
     0) ;;
-    22) "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" needs-rebase-repair "$POST_REMEDIATION_SHA" || ham_close_finish 1 procedure-step-failed
-        ham_close_finish 21 needs-rebase-repair ;;
+    22) ham_close_stop_for_repair 21 ;;
     20) ham_close_finish 20 head-changed ;;
     65) ham_close_finish 1 public-identity-refused ;;
-    75) "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" canonical-validation-deferred "$POST_REMEDIATION_SHA" || ham_close_finish 1 procedure-step-failed
-        ham_close_finish 75 canonical-validation-deferred ;;
     76) ham_close_finish 76 git-credential-refresh-failed ;;
     *) ham_close_finish "$ham_close_conflict_status" conflict-rebase-failed ;;
   esac
@@ -329,54 +276,26 @@ if [[ "$HAM_REPO" == */[aA][gG][eE][nN][tT]-[oO][sS] && ! -f "$HAM_RUN_DIR/confl
     fi
   fi
 fi
-ham_close_rebase_state=none
 ham_close_prevalidated_head=
-if [ -f "$HAM_RUN_DIR/conflict-repair-publish.env" ]; then
-  ham_close_rebase_state=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-validate.mjs" --check-rebase-publication) \
-    || ham_close_finish 1 source-publication-refused
-  [ "$ham_close_rebase_state" != blocked ] || ham_close_finish 1 source-publication-refused
-fi
 if [ "$ham_close_local_head" != "$ham_close_live_head" ] \
   && ! { git cat-file -e "$ham_close_live_head^{commit}" 2>/dev/null \
     && git merge-base --is-ancestor "$ham_close_local_head" "$ham_close_live_head"; }; then
-  if [ "$ham_close_rebase_state" = validate ]; then
-    ham_close_validation_exit=0
-    # HAM_BASE_HEAD names the source range. Compare against the base pinned by the repair.
+  ham_close_validation_exit=0
+  if [ -f "$HAM_RUN_DIR/conflict-repair-publish.env" ]; then
+    export HAM_CLOSE_REBASE_HEAD="$ham_close_local_head"
+    # The repair captured its own base. The close uses that binding for replay.
     HAM_VALIDATION_TARGET_BASE='' ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" \
       || ham_close_validation_exit=$?
-    [ "$(git rev-parse HEAD)" = "$ham_close_local_head" ] || ham_close_finish 20 head-changed
-    ham_close_rebase_state=$("$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-validate.mjs" --check-rebase-publication) \
-      || ham_close_finish 1 source-publication-refused
-    case "$ham_close_rebase_state" in
-      draining)
-        # The supervisor owns this round's drain. Leave the outer close free
-        # to check its final registration and start one fresh round.
-        case "$ham_close_validation_exit" in
-          75|124|137|143) exit "$ham_close_validation_exit" ;;
-        esac
-        [ "$ham_close_validation_exit" -ne 0 ] || ham_close_validation_exit=75
-        ham_close_validation_stop "$ham_close_validation_exit" "$ham_close_local_head" ;;
-      ci|redrive)
-        case "$ham_close_validation_exit" in
-          0|75|124|137|143) ;;
-          *) ham_close_validation_stop "$ham_close_validation_exit" "$ham_close_local_head" ;;
-        esac ;;
-      validate)
-        [ "$ham_close_validation_exit" -eq 0 ] || ham_close_validation_stop "$ham_close_validation_exit" "$ham_close_local_head"
-        ham_close_prevalidated_head="$ham_close_local_head" ;;
-      blocked) ham_close_finish 1 source-publication-refused ;;
-      *)
-        if [ "$ham_close_validation_exit" -eq 0 ]; then ham_close_validation_exit=75; fi
-        ham_close_validation_stop "$ham_close_validation_exit" "$ham_close_local_head" ;;
-    esac
-  elif [[ "$ham_close_rebase_state" != none && "$ham_close_rebase_state" != ci && "$ham_close_rebase_state" != redrive ]]; then
-    ham_close_validation_stop 75 "$ham_close_local_head"
+  else
+    ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" \
+      || ham_close_validation_exit=$?
   fi
+  [ "$ham_close_validation_exit" -eq 0 ] || ham_close_validation_stop "$ham_close_validation_exit" "$ham_close_local_head"
+  [ "$(git rev-parse HEAD)" = "$ham_close_local_head" ] || ham_close_finish 20 head-changed
+  ham_close_prevalidated_head="$ham_close_local_head"
   export HAM_COMMIT_PUBLICATION_ONLY=1
-  if [ "$ham_close_rebase_state" != none ]; then export HAM_CLOSE_REBASE_HEAD="$ham_close_local_head"; fi
   if ! ham_close_phase hammer-publish; then
-    # A confirmed push continues through custody settlement and review even
-    # when scope disclosure or scratch synchronization fails afterward.
+    # A confirmed push still needs independent review when later bookkeeping fails.
     if [ -z "${HAM_PUSHED_HEAD:-}" ] || [ "$HAM_PUSHED_HEAD" = "$HAM_REVIEWED_SHA" ]; then
       ham_close_finish "$HAM_PHASE_STATUS" "$HAM_PHASE_OUTCOME"
     fi
@@ -384,37 +303,14 @@ if [ "$ham_close_local_head" != "$ham_close_live_head" ] \
   unset HAM_COMMIT_PUBLICATION_ONLY HAM_CLOSE_REBASE_HEAD
 fi
 
-# Settle source custody only after the exact repaired head is live.
-if [[ "$ham_close_rebase_state" = ci || "$ham_close_rebase_state" = redrive ]]; then
-  [ "${HAM_PUSHED_HEAD:-$ham_close_live_head}" = "$ham_close_local_head" ] || ham_close_finish 20 head-changed
-  ham_close_completion_status=1
-  for ham_close_completion_attempt in 1 2 3; do
-    ham_close_completion_status=0
-    "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-validate.mjs" --complete-rebase-publication "$ham_close_local_head" \
-      || ham_close_completion_status=$?
-    [ "$ham_close_completion_status" -ne 0 ] || break
-    [ "$ham_close_completion_attempt" -eq 3 ] || sleep 0.1
-  done
-  if [ "$ham_close_completion_status" -ne 0 ]; then
-    "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-review-handoff.mjs" \
-      "$HAM_CLOSE_ROOT" "$HAM_REPO" "$HAM_PR_NUMBER" "$ham_close_local_head" --exact-head "$HAM_REVIEWED_SHA" \
-      || true
-    ham_close_finish 75 canonical-validation-deferred
-  fi
-fi
-
 if [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "$HAM_REVIEWED_SHA" ]; then
+  if [ -f "$HAM_RUN_DIR/validation-deferred-$ham_close_local_head.json" ]; then
+    export POST_REMEDIATION_SHA="$HAM_PUSHED_HEAD"
+    # This read-only wait uses the actual published head, including API rewrites.
+    # Always hand off independent review even if CI fails or stays pending.
+    ham_close_phase hammer-merge --wait-ci-review || true
+  fi
   ham_close_review_head "$HAM_PUSHED_HEAD"
-fi
-
-# Without usable required checks, leave published-head continuation to the watcher.
-if [ "$ham_close_rebase_state" = redrive ]; then
-  export POST_REMEDIATION_SHA="$ham_close_local_head" HAM_PROCEDURE_STEP=local-validation
-  HAM_CLOSE_STAGE=local-validation
-  "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" canonical-validation-deferred "$POST_REMEDIATION_SHA" \
-    || ham_close_finish $? procedure-step-failed
-  HAM_NO_MERGE_NOTE="Published the conflict repair. Validation lacks complete CI-authoritative evidence and the watcher will retry $POST_REMEDIATION_SHA."
-  ham_close_finish 75 canonical-validation-deferred
 fi
 
 # 2. Verify the head under the lease; revalidate outside it when required.
@@ -434,7 +330,7 @@ while :; do
   ham_close_saved_head="$HAM_PRODUCED_HEAD"
   ham_close_saved_base="${HAM_CURRENT_BASE_SHA:-}"
   ham_release_merge_lease --yield local-validation || ham_close_finish 125 "${HAM_PHASE_OUTCOME:-controller-owner-lost}"
-  if { [ "$ham_close_rebase_state" != ci ] && [ "$ham_close_saved_head" != "$ham_close_prevalidated_head" ]; } \
+  if [ "$ham_close_saved_head" != "$ham_close_prevalidated_head" ] \
     || [ "$ham_close_saved_head" != "$ham_close_local_head" ] \
     || [ "$ham_close_saved_head" != "${HAM_PUSHED_HEAD:-$ham_close_live_head}" ]; then
     ham_close_validate "$ham_close_saved_head" "$ham_close_saved_base" "${HAM_PUSHED_HEAD:-$ham_close_live_head}" \

@@ -579,12 +579,9 @@ Green lease identities are separate from `deferralLaunches`, so they do not
 consume the ordinary queue count or start its six-hour deadline. Other deferrals
 retain their existing bounded budget; a later real failure is charged normally. Daemon recovery still applies its live eligibility predicates.
 
-`canonical-validation-deferred` retains infrastructure refund accounting, but
-dispatch also records its ended launch in the existing
-[closer inconclusive retry store](closer-inconclusive-retries.md). The watcher uses that record as a fallback when a legacy deferral has no
-readable [custody package](deferred-source-custody.md). It holds the live head for
-an operator decision. Repeated observations dedupe by launch.
-No retry-ledger fields or caps change.
+Historical `canonical-validation-deferred` outcomes retain infrastructure
+refunds and ordinary inconclusive retry pacing. A `validation-failed` attempt
+counts as an ordinary failure and follows the existing repairable-stop backoff.
 
 ## Read-only activation
 

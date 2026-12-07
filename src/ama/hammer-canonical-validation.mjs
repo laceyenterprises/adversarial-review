@@ -3,7 +3,6 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join, basename, isAbsolute, posix } from 'node:path';
 import { resolveAgentOsPython } from '../agent-os-python.mjs';
 import { resolveDeployRoot } from '../deploy-root.mjs';
-import { pnpmValidation } from './pnpm-validation.mjs';
 
 // HAMFOREIGNMIRROR-01: a repository that only declares its checks is run by
 // the managed runtime's mirror, exactly as the managed pre-push hook runs it.
@@ -50,12 +49,11 @@ export function canonicalHammerValidation(root, changedFiles, { node = process.e
     throw new TypeError('canonical validation requires repository-relative changed files');
   }
   if (existsSync(join(root, 'scripts/ci-mirror/run-ci-mirror.py'))) {
-    return { command: 'python3', args: ['scripts/ci-mirror/run-ci-mirror.py', '--', ...changedFiles] };
+    return { command: env.HQ_PYTHON3 || env.AGENT_OS_PY || 'python3',
+      args: ['scripts/ci-mirror/run-ci-mirror.py', '--', ...changedFiles] };
   }
   let pkg;
   try { pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch { /* Unsupported runner. */ }
-  const pnpm = pnpmValidation(root, pkg);
-  if (pnpm) return pnpm;
   if (pkg?.name !== 'adversarial-review') {
     return existsSync(join(root, DECLARED_MANIFEST)) ? managedMirrorValidation(root, changedFiles, env) : null;
   }

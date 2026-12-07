@@ -857,17 +857,16 @@ or added rounds; this read-only observation is declared in
 `bin/hammer-validate.mjs` enforces a deadline. Targeted revalidation runs it
 outside the shared lease. The absolute ceiling scales from 360 seconds.
 The idle ceiling scales from 120 seconds and stays below the absolute deadline.
-Either timeout returns 124 with validation unknown. A canonical deadline or an
-explicit process-inspection no-verdict hands the current head to recovery once
-and prevents another local battery on that head in the same run. After confirmed
-cleanup, the close command can publish a completed conflict repair with an
-UNKNOWN verdict and let the exact published head's required CI decide. If
-required CI authority is unavailable, the watcher retries the published head
-under a fresh lease. A validation stop that requires supervisor cleanup leaves
-one fresh close round to publish after drain. Verify-head reuses a successful
-local validation or confirmed CI deferral for the same published head. A
-genuine local failure blocks publication. If the conflict repair's publication
-evidence is blocked, the close reports `source-publication-refused`.
+A timeout records validation as UNKNOWN. A scoped mirror may continue in the
+same controller round once the controller confirms that its check processes
+exited. When supervisor cleanup is required, one fresh round reuses the
+launch-bound UNKNOWN receipt and publishes without another local battery.
+A genuine local failure blocks publication. Confirmed pushes still go to
+independent review and required CI on the published SHA. A head-move refusal
+without publication is a `no_work_done` launch failure. After deployment,
+compare unpublished outcomes and closers per merged PR with the incident
+baseline. Count final `exact-head-review-required` outcomes separately, with
+conflict-only heads and unchanged own-patch comparisons where available.
 The no-verdict line applies only to `telegram-responder-guard`; quoted output
 from other checks retains its result. UNKNOWN takes precedence over import-fault
 fallback, while operator cancellation retains its outcome even with unconfirmed

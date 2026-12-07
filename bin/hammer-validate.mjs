@@ -17,7 +17,6 @@ import { readRunClosureResume } from '../src/ama/closure-resume.mjs';
 import { ManagedMirrorUnavailableError, canonicalHammerValidation, ownPackageImportFault, repositoryPythonPackages } from '../src/ama/hammer-canonical-validation.mjs';
 import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
 import { reportHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
-import { ValidationSelectionError, UnsupportedPnpmWorkflowError } from '../src/ama/pnpm-validation.mjs';
 import { writeFileAtomic } from '../src/atomic-write.mjs';
 import { loadEffectiveMergeAuthorityConfig } from '../src/ama/effective-policy.mjs';
 import { conflictPublishBinding } from '../src/ama/hammer-conflict-binding.mjs';
@@ -96,9 +95,7 @@ function controllerDrain(recorded) {
       return 'draining';
     }
     if (controller.state === 'quiescent' && controller.drained === true
-      && (controller.reason === 'validation-stopped'
-        || (controller.reason === 'shell-exited'
-          && ['validation-killed', 'validation-budget-exceeded', NODE_PIN_UNAVAILABLE].includes(recorded.reason)))
+      && ['validation-stopped', 'shell-exited'].includes(controller.reason)
       && (controller.leaseCleanup?.released === true
         || ['already-released', 'no-acquisition-receipt'].includes(controller.leaseCleanup?.reason))) return 'finished';
     if (controller.state === 'cleanup-unconfirmed' && ['validation-stopped', 'shell-exited'].includes(controller.reason)) {
@@ -205,7 +202,7 @@ function deferValidation(reason, status) {
   deferral = { reason, status, publishable: false, ciAuthoritative: false, requiredContexts: requiredContexts(),
     localFailureObserved: localFailure, failure: failureDetails() };
   // HAMCIAUTH-01: CI can only judge a committed remediation at this exact head.
-  deferral.cleanCheckout = startedClean && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head;
+  deferral.cleanCheckout = startedClean && gitOutput('rev-parse', '--verify', 'HEAD') === head;
   if (process.env.HAM_CONTROLLER_RECORD) deferral.controllerRecord = basename(process.env.HAM_CONTROLLER_RECORD);
   ownsReceipt = writeDeferral(false);
   const existing = ownsReceipt ? null : readUnknownValidationReceipt(runDir, head);
@@ -326,14 +323,12 @@ let strictNodePin = false;
 try { strictNodePin = strictNodePinRepository(); } catch { /* The resolver reports unreadable configuration. */ }
 let canonical = strictNodePin;
 let nominalSeconds = 360;
-let explicitTimeout = false;
 let valid = true;
 while (!checkDeferred && !queueValidation && args.length && args[0] !== '--') {
   const flag = args.shift();
   if (flag === '--pytest') pytest = true;
   else if (flag === '--canonical') canonical = true;
   else if (flag === '--nominal-timeout') {
-    explicitTimeout = true;
     const raw = args.shift();
     nominalSeconds = Number(raw);
     if (!/^[1-9][0-9]*$/.test(raw || '') || !Number.isSafeInteger(nominalSeconds) || nominalSeconds > 3600) valid = false;
@@ -374,7 +369,7 @@ if (queueValidation) {
 async function validate() {
   let scratch;
   let runner, runnerExit, fallbackReason, socketPathDiagnostic;
-  let baselineComparison, canceled = false, startedPnpm = false;
+  let baselineComparison, canceled = false;
   function stopForNodePin(reason, detail, runtimeUnavailable) {
     fallbackReason = reason;
     console.error(`hammer-validate: ${reason}: ${detail}`);
@@ -451,13 +446,8 @@ async function validate() {
         runner = canonicalHammerValidation(process.cwd(), paths, { node: nodePin.node });
       }
       catch (error) {
-        if (error instanceof UnsupportedPnpmWorkflowError || error instanceof ManagedMirrorUnavailableError) {
+        if (error instanceof ManagedMirrorUnavailableError) {
           console.error(error.message);
-        } else if (error instanceof ValidationSelectionError) {
-          console.error(error.message);
-          recordHammerPhase('targeted-validation-failed');
-          process.exitCode = 1;
-          valid = false;
         } else if (error instanceof TypeError) {
           console.error(usage);
           process.exitCode = 64;
@@ -487,7 +477,7 @@ async function validate() {
         outputKind = !outputKind && stream === 'stderr' && isSocketPathFailure(line) ? 'socket-only' : 'other';
       };
       let packages = new Set();
-      try { if (canonical && !runner?.required) packages = repositoryPythonPackages(process.cwd()); }
+      try { if (canonical) packages = repositoryPythonPackages(process.cwd()); }
       catch { runner = null; }
       const observeOutput = (chunk, stream = 'stdout') => {
         output += String(chunk);
@@ -502,7 +492,6 @@ async function validate() {
           writeDeferral(true);
         }
       };
-      const startedFile = join(scratch, 'pnpm-started');
       const mirror = isMirrorRunner(runner);
       if ((canonical || mirror) && !closeReceipt) {
         // Evidence must survive removal of the validator's disposable scratch.
@@ -512,8 +501,8 @@ async function validate() {
         console.error(`hammer-validate: ${mirror ? 'CI mirror' : 'local validation'} evidence: ${closeReceipt}`);
       }
       let execution = mirror ? await withMirrorSupport(runner, scratch, env) : runner;
-      const timeoutMs = loadAwareTimeoutSeconds(explicitTimeout ? nominalSeconds
-        : runner?.nominalSeconds || nominalSeconds) * 1000;
+      if (!execution) validationCleanup = { cleanup: 'finished' };
+      const timeoutMs = loadAwareTimeoutSeconds(nominalSeconds) * 1000;
       const deadline = Date.now() + timeoutMs;
       const validationStart = performance.now();
       const rejectedNodes = new Set();
@@ -521,13 +510,13 @@ async function validate() {
       const retryNative = Boolean(nodePin.rangePin && runner?.selectedTestFiles);
       for (let attempt = 0; ; attempt++) {
         const nativeReport = retryNative ? join(scratch, `native-load-${attempt}.json`) : null;
-        const attemptEnv = runner?.startupReceipt ? { ...env, HAM_PNPM_VALIDATION_STARTED_FILE: startedFile }
-          : nativeReport ? { ...env, AR_TEST_NATIVE_ADDON_REPORT: nativeReport } : env;
+        const attemptEnv = nativeReport ? { ...env, AR_TEST_NATIVE_ADDON_REPORT: nativeReport } : env;
         const remainingMs = Math.max(1, deadline - Date.now());
         process.exitCode = execution ? await runBounded(execution.command, execution.args,
           { env: attemptEnv,
             timeoutMs: remainingMs, idleMs: leaseValidationIdleMs(remainingMs),
-            observeOutput, stopOnTimeoutExit: mirror, reusableControllerChannel: canonical && (mirror || retryNative),
+            observeOutput, stopOnTimeoutExit: canonical, reusableControllerChannel: canonical && (mirror || retryNative),
+            confirmDrainOnTimeout: canonical && mirror,
             observeCleanup: result => { validationCleanup = result; },
             observeStop: (reason, status) => {
               for (const stream of ['stdout', 'stderr']) {
@@ -541,9 +530,6 @@ async function validate() {
           observeLine(pending[stream], stream);
           pending[stream] = '';
         }
-        // A missing startup receipt distinguishes npm/tool provisioning from a repository script failure.
-        if (runner?.startupReceipt && attempt === 0 && !existsSync(startedFile) && process.exitCode > 0
-          && process.exitCode < 124 && Date.now() < deadline) continue;
         if (process.exitCode !== 1 || stopReason || targetedRunnerFault || validationCleanup?.cleanup !== 'finished') break;
         const failures = readNativeLoadFailures(nativeReport);
         if (!failures) break;
@@ -584,7 +570,6 @@ async function validate() {
       }
       runnerExit = process.exitCode;
       canceled = stopReason?.startsWith('canceled:') === true;
-      startedPnpm = runner?.startupReceipt && existsSync(startedFile);
       // Reserve the pin exits for preflight. Keep the battery's raw status in
       // its check evidence without sending the controller down a pin-stop path.
       if (runnerExit === NODE_PIN_UNAVAILABLE_EXIT || runnerExit === NODE_PIN_UNDECLARED_EXIT) {
@@ -627,8 +612,7 @@ async function validate() {
       if (canonical && mirror && runnerExit === 75 && !inspectionUnavailable && !localFailureObserved()) {
         deferValidation('validation-budget-exceeded', runnerExit);
       }
-      if (canonical && !stopReason && [137, 143].includes(runnerExit) && !localFailureObserved()
-        && !(runner?.startupReceipt && !existsSync(startedFile))) {
+      if (canonical && !stopReason && [137, 143].includes(runnerExit) && !localFailureObserved()) {
         deferValidation('validation-killed', runnerExit);
       }
       if (runner?.selectedTestFiles) {
@@ -636,24 +620,16 @@ async function validate() {
         console.error(`hammer-validate: targeted Node validation files=${runner.selectedTestFiles}`
           + ` workerLimit=${nodeTestWorkerLimit(env)} wallMs=${wallMs} budgetMs=${timeoutMs} exitStatus=${runnerExit}`);
       }
-      const startupFault = runner?.startupReceipt && !existsSync(startedFile)
-        && ![124, 125, 130, 143].includes(process.exitCode);
-      if (startupFault) {
-        console.error('hammer-validate: validation-environment-failed; pnpm runner did not start.');
-        if (canonical && !localFailureObserved()) deferValidation('validation-environment-failed', 78);
-        else recordHammerPhase('validation-environment-failed');
-        process.exitCode = 78;
-      }
       // The mirror's explicit failed-check status remains red if the receipt
       // could not be read. A later inconclusive result can also follow a red check.
       const realMirrorFailure = mirror && (runnerExit === 42
         || readValidationReceipt().checks.some(check => check.result === 'fail'));
-      const environmentFault = canonical && !validationUnknown && !runner?.required && !realMirrorFailure
+      const environmentFault = canonical && !validationUnknown && !realMirrorFailure
         && (!runner || [76, 78, 127].includes(process.exitCode)
           || (process.exitCode !== 0 && process.exitCode < 124 && packageImportFault));
       if (environmentFault) deferValidation('canonical-mirror-environment-unavailable', runnerExit);
       // Timeouts, cleanup uncertainty, signals and spawn failures are unknown.
-      if (!environmentFault && !startupFault && !validationUnknown && process.env.HQ_WORKER_RUN_ID
+      if (!environmentFault && !validationUnknown && process.env.HQ_WORKER_RUN_ID
         && process.exitCode >= 0 && process.exitCode < 124) {
         reportHammerProgress(process.exitCode === 0 ? 'validation-passed' : 'validation-failed');
       }
@@ -672,7 +648,7 @@ async function validate() {
     if (canonical && !canContinue && !canceled) {
       const observed = readValidationReceipt();
       const failed = localFailureObserved() || (isMirrorRunner(runner) && runnerExit === 42 && !validationUnknown)
-        || (!validationUnknown && !fallbackReason && runnerExit > 0 && (runnerExit < 124 || startedPnpm));
+        || (!validationUnknown && !fallbackReason && runnerExit > 0 && runnerExit < 124);
       if (failed) {
         deferral = { ...deferral, localFailureObserved: true, publishable: false, ciAuthoritative: false, failure: failureDetails() };
         if (deferredPath) writeDeferral(true);
@@ -681,8 +657,8 @@ async function validate() {
       } else if (ownsDeferral) {
         const atHead = startedClean && (!expectedHead || expectedHead === head) && cleanCheckout()
           && gitOutput('rev-parse', '--verify', 'HEAD') === head;
-        const cleanup = deferral.controllerRecord && (runnerExit === 75 || runnerExit === 137 || runnerExit === 143
-          || validationCleanup?.cleanup !== 'finished') ? 'controller-owned' : validationCleanup?.cleanup || 'unconfirmed';
+        const cleanup = validationCleanup?.cleanup === 'finished' ? 'finished'
+          : deferral.controllerRecord ? 'controller-owned' : 'unconfirmed';
         const decision = unknownDefersToCi({ reason: deferral.reason, requiredContexts: requiredContexts(),
           checks: observed.checks, cleanCheckout: atHead, forPublication: true });
         const publishable = receiptWritten && ownsReceipt && cleanup !== 'controller-owned' && decision.publishable;

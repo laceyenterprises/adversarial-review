@@ -129,9 +129,16 @@ reservation fences review and branch mutation while the dispatch owner
 establishes launch and retry evidence. A later proven owner or retirement
 supersedes the operator projection.
 
-Legacy reservations record a valid project from a proven `live` or `terminal`
-owner launch once, then use scoped exact-key reads. A missing or malformed
-project field prevents derivation without changing an otherwise proven owner
+An unresolved repair decision with no active continuation projects
+`repair-decision-held` in next-action and TTM. The repair reservation still
+fences review, replacement and expiry. Its separate `ownerLive` observation
+records a running or closed worker process, or unknown when proof is
+unavailable. A queued or running continuation restores ordinary repair
+ownership. An unavailable dispatch read retains recorded decision custody.
+
+Legacy reservations record a valid project from a proven `live`, `decision-held`
+or `terminal` owner launch once, then use scoped exact-key reads. A missing or
+malformed project field prevents derivation without changing an otherwise proven owner
 state. REPAIROWNERSCOPE-01 extracts the watcher's reservation hold predicate
 without changing its gate, states or transitions. Its source projection was
 reviewed and refreshed; the existing graph and smoke promises remain unchanged.

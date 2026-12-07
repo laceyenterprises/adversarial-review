@@ -2180,11 +2180,14 @@ async function dispatchAmaClosureFor({
       daemonQueue.abort(daemonKey);
     }
   }
-  if (shared.decision.reason === 'repair-in-place-owned') {
+  if (['repair-in-place-owned', 'repair-decision-held'].includes(shared.decision.reason)) {
+    const repairEpoch = shared.snapshot.observations.progress?.value?.repairEpoch;
+    const decisionHeld = shared.decision.reason === 'repair-decision-held';
     return bindClosureNextAction(withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-      inFlight: true, reason: shared.decision.reason, nextAction: shared.decision,
+      inFlight: !decisionHeld || repairEpoch?.ownerLive === true,
+      reason: shared.decision.reason, nextAction: shared.decision,
       closureOwner: closureOwnerFromDecision(shared.decision),
-      repairEpoch: shared.snapshot.observations.progress?.value?.repairEpoch?.id,
+      repairEpoch: repairEpoch?.id, ...(decisionHeld && { ownerLive: repairEpoch?.ownerLive ?? null }),
     }, { amaEnabled: true }), shared);
   }
   let closureOwner = closureOwnerFromDecision(shared.decision);

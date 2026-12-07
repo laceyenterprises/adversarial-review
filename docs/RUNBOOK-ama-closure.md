@@ -2001,42 +2001,29 @@ part of this change.
 
 ## Lane-busy daemon merges retry (DAEMONLANEBUSY-01)
 
-A bounded non-gate decline retries through the normal daemon merge path
-without waiting for a PR, checks or reviews change. These declines include lane
-or owner contention (`owner-operation-in-flight`, `lease-contended`) and unreadable
-or not-yet-present build identity
-(`worker-identity-unresolved` whose details are only `worker-observation-inconclusive`
-or `identity-read-transient`). Every re-attempt re-proves head, checks, review,
-attestation, identity, mergeability and lease, so a merge never happens without
-proven identity.
+Non-gate declines retry on the same head through the daemon, which re-proves
+head, checks, review, attestation, identity, mergeability and lease.
 
 - **Lane wait.** At most one background daemon attempt per repository and
   base branch occupies a dispatch slot. The release-woken lane wait
   (HAMLANEWAIT-01) uses one quarter of the execution budget assigned at
   submission, nominally 30 of 120 seconds. Execution cancellation closes the
-  lock watcher. When the wait expires with the lane still busy
-  (`outcome=lane-busy`) the decline is stored with `laneWaitExpired` and takes
-  the `snapshot-refresh` path.
-- **Base currency.** The daemon checks the live base against the locked base
-  after acquiring the lane and immediately before invoking the merge command.
-  A retarget (`pr-base-moved`) or unavailable base (`live-base-unresolved`)
-  defers the attempt. When the result proves the merge command was never
-  invoked, the background queue uses the next poll's candidate and base
-  for a bounded re-attempt, even at the same head. The daemon skips lease
-  acquisition when it detects the deferral after the wait. A deferral after
-  a possible merge invocation follows snapshot refresh.
-- **Bounded re-attempts.** A non-gate decline settled by the background queue is
-  re-submitted on the next pass for the same PR and head. Each re-attempt is
-  counted in `daemonExecution.nonGateRetries`; after 3 re-attempts the decline
-  is an ordinary one again: the identity hammer handoff or named park, the
-  `snapshot-refresh` hold and its no-progress `needsOperator` escalation all
-  apply as before. Until then the stored decline neither holds R15 nor adds a
-  refresh no-progress cycle. The inline (non-queue) path owes no re-attempt, so
-  an identity decline or base deferral there is ordinary at once.
-- **Unchanged.** A decline that fails a gate predicate (checks, review,
-  eligibility, `missing-produced-head-attestation`, permanent refusals, every
-  other reason) keeps its next action. The lock semantics, merge lease,
-  strictness and hammer paths are unchanged; there is no new setting.
+  lock watcher. `owner-operation-in-flight`, including `outcome=lane-busy`
+  when the wait expires, retries on the next pass without spending retry
+  credit. Discovery reconciliation leaves fresh daemon decisions to the
+  ordinary posted-review pass, even with an already-recorded wake.
+- **Base currency.** The daemon rechecks the locked base after lane acquisition
+  and before merge transport. `pr-base-moved` and `live-base-unresolved` retry
+  using the next poll's candidate and base when no merge command ran. A
+  deferral after the lane wait skips lease acquisition. A possible merge
+  invocation follows snapshot refresh.
+- **Bounded re-attempts.** `lease-contended`, pre-merge base deferrals and
+  `worker-identity-unresolved` with only `worker-observation-inconclusive`
+  or `identity-read-transient` details spend up to three
+  `daemonExecution.nonGateRetries` in the background queue. While retries are
+  available, the decline adds no refresh debt. On exhaustion, ordinary
+  refresh, handoff or park rules apply. Inline identity and base deferrals
+  use those rules immediately. Gate refusals keep their existing routes.
 
 ## Same-head daemon decline recovery (CLOSERREFRESHLOOP-01)
 

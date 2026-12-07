@@ -2130,7 +2130,7 @@ async function dispatchAmaClosureFor({
   shared = await reconcileRepairClosureDecision(shared, { rootDir, repo: repoPath, prNumber,
     now: now(), logger, signal, env, passSnapshot });
   const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState, cfg);
-  const canUseDaemonForCiWait = wouldUseDaemonPath
+  const canUseDaemonForCiWait = wouldUseDaemonPath && !orphanRecovery?.fromDiscovery
     && reviewState.headSha === currentPrHeadSha && String(candidate?.prState || '').toUpperCase() === 'OPEN';
   if (daemonEntry?.state === 'queued') {
     throwIfAborted(signal);
@@ -2670,6 +2670,10 @@ async function dispatchAmaClosureFor({
   };
   const daemonSelected = (shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon')
     || shared.decision.action === 'wait-for-CI';
+  // Discovery reconciles closers. The posted-review pass owns daemon admission.
+  if (daemonSelected && orphanRecovery?.fromDiscovery) {
+    return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, reason: shared.decision.reason }, { amaEnabled: true });
+  }
   // DAEMONSUPERSEDE-01: the shared decision set aside a closer that has not
   // booted. Cancel it (audited, typed reason) and confirm it ended before the
   // daemon merges; an unconfirmed cancel leaves the closer as the owner.
@@ -2750,10 +2754,10 @@ async function dispatchAmaClosureFor({
   } else if (daemonQueue) {
     if (settledDaemon && !settledDaemon.ok) throw settledDaemon.error;
     const previousResult = settledDaemon?.result;
-    // Non-gate settlements retry through the full merge path, using this
-    // pass's candidate and lane, a bounded number of times on the same head.
+    // Finalization lane contention spends no retry credit.
     const nonGateRetry = isNonGateDecline(previousResult);
-    const nonGateRetries = nonGateRetry ? (Number(previousResult.nonGateRetries) || 0) + 1 : 0;
+    const nonGateRetries = nonGateRetry ? (Number(previousResult.nonGateRetries) || 0)
+      + Number(previousResult.reason !== 'owner-operation-in-flight') : 0;
     if (settledDaemon && !nonGateRetry) {
       daemonCleanMerge = previousResult;
     } else {
@@ -3522,7 +3526,9 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
     // REMLANEACCOUNT-01: a held job is not a missing one; name the hold (lane, reason).
     ...(closureBlockerReason === 'remediation-job-missing'
       ? remediationJobMissingDetail({ rootDir, repo: repoPath, prNumber }) : {}) }));
-  if (amaClosureResult?.backgroundMerge) return { outcome: 'ama-pending', amaClosureResult };
+  if (amaClosureResult?.backgroundMerge || amaClosureResult?.reason === 'daemon-lane-busy') {
+    return { outcome: 'ama-pending', amaClosureResult };
+  }
   if (amaClosureResult?.dispatched) {
     return { outcome: 'ama-dispatched', amaClosureResult };
   }

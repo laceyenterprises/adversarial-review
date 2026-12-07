@@ -1284,14 +1284,13 @@ combined unknown/stop evidence. Rollback uses source revision `4d06237c`.
 First live hammer observations for each earlier caller remain pending separate
 operator/SRE rollout evidence. This source change performs no live operation.
 
-DAEMONLANEBUSY-01: a daemon decline that names no gate fact (lane or owner
-contention, or an unreadable or not-yet-present build identity) does not select
-snapshot-refresh or count as a refresh cycle. The same PR and head retry the full
-daemon merge path up to 3 times (`nonGateRetries`), re-proving identity each time.
-After that, or after a lane wait that expired (`laneWaitExpired`), the decline takes
-the ordinary snapshot-refresh, handoff and `needsOperator` escalation. A decline
-that fails a gate predicate follows its existing recovery path. The shared
-background queue runs at most one daemon attempt per repository and base.
+Finalization lane contention (`owner-operation-in-flight`, including a lane
+wait that expires) retains daemon ownership and spends no `nonGateRetries` or
+snapshot-refresh cycles. A fresh daemon selection during discovery reconciliation
+returns to the ordinary posted-review pass even when an initial wake is recorded.
+Other non-gate declines use three retries before ordinary refresh, handoff or
+escalation. Each retry re-proves the live merge predicates. The shared background
+queue runs at most one daemon attempt per repository and base.
 The lane wait uses one quarter of the budget assigned on submission, and
 cancellation closes the watcher. A live base change (`pr-base-moved`) or
 unavailable base (`live-base-unresolved`) defers the daemon at the post-wait
@@ -1299,7 +1298,10 @@ check or at the merge transport check. When the result proves the merge
 command never ran, the background queue retries with the next poll's candidate
 and lane within the same three-retry budget. A possible merge invocation takes
 snapshot refresh. The offline daemon lane and posted-review fixtures cover
-the transport fence, same-head recovery with the current base, and the retry cap.
+the transport fence, same-head retry after lane contention, and the retry cap.
+After deployment, inspect two watcher passes for the affected heads and confirm
+each merges or reports a real gate. Check for open clean daemon decisions with
+deadlines more than an hour old.
 
 CLOSERREFRESHLOOP-01 retries explicit transient declines at the same head after
 changed live gate observations supersede transient execution evidence and

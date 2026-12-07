@@ -38,9 +38,10 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
     anchors: { firstActionableAt: lane.firstNoProgressAt || lane.lastRunAt },
     observations: { pr: { state: 'OPEN', headSha: subject.headSha, labels: subject.labels } },
   })) : null;
-  if (!overdueNextAction(selected, subject.headSha, now, env)) return null;
+  if ((selected?.action === 'daemon-merge' && selected.actor === 'daemon')
+    || !overdueNextAction(selected, subject.headSha, now, env)) return null;
   const labels = (subject.labels || []).map(label => typeof label === 'string' ? label : label.name);
-  const dispatch = async (orphanRecovery, options = {}) => {
+  const dispatch = async orphanRecovery => {
     const candidate = await fetchCandidateImpl(repo, prNumber, { rootDir, execFileImpl });
     if (discoveryHeld(candidate?.labels)) {
       return { dispatched: false, recoveryWait: true, reason: 'recovery-candidate-held' };
@@ -53,14 +54,10 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
       labelNames: (candidate.labels || []).map(label => typeof label === 'string' ? label : label.name),
       currentRevisionRef: candidate.headSha, reviewStateRow, domainId, orphanRecovery, logger,
       operatorApprovalEvent: candidate.operatorApprovalEvent,
-      mergeAgentRequestEvent: candidate.mergeAgentRequestEvent, ...options });
+      mergeAgentRequestEvent: candidate.mergeAgentRequestEvent });
   };
   const reconcileCloser = async () => {
-    // Same dispatch-only entry as rescue. Recompute from live evidence without
-    // setting ownerProof, so normal custody, review and retry fences still run.
-    const amaClosureResult = await dispatch({ closerHead: true, fromDiscovery: true }, {
-      runDaemonCleanMergeAttemptImpl: async () => ({ disposition: 'not-taken', reason: 'rescue-dispatch-only' }),
-    }).catch(error => {
+    const amaClosureResult = await dispatch({ closerHead: true, fromDiscovery: true }).catch(error => {
       logger?.warn?.(`[watcher] CLOSERPARKOWNER-02: closer reconciliation failed: ${redactPublicSafeText(error?.message || error, 200).replace(/[\r\n]+/g, ' ')}`);
       return { reason: 'closer-reconciliation-failed' };
     });

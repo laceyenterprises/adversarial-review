@@ -33,24 +33,17 @@ export function isPreMergeBaseDecline(execution) {
     && ['pr-base-moved', 'live-base-unresolved'].includes(execution.reason);
 }
 
-// DAEMONLANEBUSY-01: lane contention, a base route deferral before any merge
-// invocation, or an unreadable or not-yet-present build identity can retry
-// without waiting for gate facts to change. The daemon re-proves every
-// predicate on each attempt using the current route. Each retry
-// is counted in `nonGateRetries`, and after NON_GATE_RETRY_LIMIT the decline
-// takes the ordinary refresh, hammer-handoff and escalation paths. A lane wait
-// that already ran out (`outcome: 'lane-busy'`) is not retried either.
+// Finalization lane contention never evaluates a gate or spends retry credit.
+// Other non-gate deferrals retry until the existing same-head limit.
 export const NON_GATE_RETRY_LIMIT = 3;
 const NON_GATE_IDENTITY_DETAILS = new Set(['worker-observation-inconclusive', 'identity-read-transient']);
 
 export function isNonGateDecline(execution) {
   if (!execution || execution.permanent === true) return false;
+  if (execution.reason === 'owner-operation-in-flight') return true;
   if ((Number(execution.nonGateRetries) || 0) >= NON_GATE_RETRY_LIMIT) return false;
   if (execution.reason === 'lease-contended') return true;
   if (isPreMergeBaseDecline(execution)) return true;
-  if (execution.reason === 'owner-operation-in-flight') {
-    return execution.outcome !== 'lane-busy' && execution.laneWaitExpired !== true;
-  }
   const details = execution.reasons;
   return execution.reason === 'worker-identity-unresolved' && Array.isArray(details)
     && details.length > 0 && details.every(reason => NON_GATE_IDENTITY_DETAILS.has(reason));

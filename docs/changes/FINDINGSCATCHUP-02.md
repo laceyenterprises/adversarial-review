@@ -40,3 +40,7 @@ Offline, synthetic store:
 - Existing tests that re-claimed a repository at the same instant now advance the
   claim clock past the window: `test/findings-batch.test.mjs`,
   `test/findings-batch-grades.test.mjs`, `test/findingscatchup-01.test.mjs`.
+- `npm test -- test/watcher-closure-latency.test.mjs` passed in the targeted
+  Node 22 run. The startup budget now includes the 37th migration and still
+  checks the probe count for each migration and the steady-state closure read
+  budget.

@@ -99,6 +99,79 @@ test('reviewer and Argus match repository identity for both deploy checkouts and
   }
 });
 
+test('a clone recorded by the repository registration is used only when its origin matches', async () => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'reviewer-registered-clone-')));
+  try {
+    const hqRoot = join(root, 'hq');
+    const repos = join(hqRoot, 'repos');
+    mkdirSync(repos, { recursive: true });
+    const rootDir = makeRepo(root, 'service');
+    // Registered clones are flat and keyed by registered name, not owner/repo.
+    const registered = makeRepo(repos, 'flat-name');
+    const register = (dir, url) => {
+      mkdirSync(join(repos, dir, '.hq'), { recursive: true });
+      writeFileSync(join(repos, dir, '.hq', 'registration.json'), JSON.stringify({ name: dir, url }));
+    };
+    register('flat-name', 'git@github.com:example/registered-target.git');
+    git(registered, 'remote', 'add', 'origin', 'https://github.com/example/registered-target.git');
+    const signals = [];
+    const lookup = (repo, extra = {}) => resolveRepoCheckoutDir({
+      repo, rootDir, onUnavailable: cause => signals.push(cause),
+      env: { ...process.env, HQ_ROOT: hqRoot, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...extra },
+    });
+
+    assert.equal(await lookup('Example/Registered-Target'), registered);
+    assert.deepEqual(signals, []);
+
+    // The registration outranks the clone root, which is only a fallback.
+    const cloneRoot = join(root, 'clones');
+    mkdirSync(join(cloneRoot, 'example'), { recursive: true });
+    const rooted = makeRepo(join(cloneRoot, 'example'), 'registered-target');
+    git(rooted, 'remote', 'add', 'origin', 'git@github.com:example/registered-target.git');
+    assert.equal(await lookup('example/registered-target', { ADVERSARIAL_REVIEWER_CLONE_ROOT: cloneRoot }), registered);
+
+    // A mismatched origin is rejected with the same cause as a bad clone-root
+    // entry, and resolution falls through to the clone root.
+    git(registered, 'remote', 'set-url', 'origin', 'git@github.com:example/private-sibling.git');
+    assert.equal(await lookup('example/registered-target', { ADVERSARIAL_REVIEWER_CLONE_ROOT: cloneRoot }), rooted);
+    assert.equal(await lookup('example/registered-target'), null);
+    assert.deepEqual(signals, ['origin-unverified']);
+
+    // A registration for a different repository is never a candidate, however
+    // the flat directory is named.
+    assert.equal(await lookup('example/other-target'), null);
+    assert.deepEqual(signals, ['origin-unverified', 'no-checkout']);
+  } finally {
+    removeFixture(root);
+  }
+});
+
+test('without a repository registration the reviewer stays diff-only with the unchanged cause', async () => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'reviewer-unregistered-')));
+  try {
+    const rootDir = makeRepo(root, 'service');
+    const signals = [];
+    const base = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+    for (const hqRoot of [undefined, join(root, 'no-such-hq'), 'relative/hq']) {
+      const env = { ...base };
+      if (hqRoot) env.HQ_ROOT = hqRoot; else delete env.HQ_ROOT;
+      assert.equal(await resolveRepoCheckoutDir({
+        repo: 'example/unregistered', rootDir, env, onUnavailable: cause => signals.push(cause),
+      }), null);
+    }
+    // An empty repos directory and a malformed record are also no registration.
+    mkdirSync(join(root, 'hq', 'repos', 'broken', '.hq'), { recursive: true });
+    writeFileSync(join(root, 'hq', 'repos', 'broken', '.hq', 'registration.json'), '{not json');
+    assert.equal(await resolveRepoCheckoutDir({
+      repo: 'example/unregistered', rootDir, env: { ...base, HQ_ROOT: join(root, 'hq') },
+      onUnavailable: cause => signals.push(cause),
+    }), null);
+    assert.deepEqual(signals, ['no-checkout', 'no-checkout', 'no-checkout', 'no-checkout']);
+  } finally {
+    removeFixture(root);
+  }
+});
+
 test('canonical origins preserve the native mixed-case clone path and withhold userinfo', async () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'reviewer-origin-')));
   try {

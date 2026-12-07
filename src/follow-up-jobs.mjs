@@ -1024,17 +1024,30 @@ function mutatePendingClaim(rootDir, jobPath, claim, action) {
   });
 }
 
+function sameFollowUpGeneration(left, right) {
+  if (!left || !right || left.jobId !== right.jobId || left.repo !== right.repo
+    || left.prNumber !== right.prNumber) return false;
+  if (left.generationId || right.generationId) {
+    return Boolean(left.generationId) && left.generationId === right.generationId;
+  }
+  // Legacy filenames were derived from timestamps, which reviews can share.
+  return left.revisionRef === right.revisionRef && left.reviewBody === right.reviewBody;
+}
+
 // Call under the queue lock before restoring or updating an active copy.
 function removeClaimWithTerminalReceipt(rootDir, jobPath, job) {
-  for (const status of ['completed', 'failed', 'stopped']) {
-    const receipt = readFollowUpJobIfPresent(join(getFollowUpJobDir(rootDir, status), basename(jobPath)));
-    if (receipt?.status === status && receipt.jobId === job.jobId
-      && receipt.repo === job.repo && receipt.prNumber === job.prNumber) {
-      rmSync(jobPath, { force: true });
-      return true;
-    }
-  }
-  return false;
+  if (!job?.jobId) return false;
+  const name = basename(jobPath);
+  const live = ['completed', 'failed', 'stopped'].map(status =>
+    [status, join(getFollowUpJobDir(rootDir, status), name)]);
+  const matches = ([status, path]) => {
+    const receipt = readFollowUpJobIfPresent(path);
+    return receipt?.status === status && sameFollowUpGeneration(receipt, job);
+  };
+  if (!live.some(matches)
+    && !listArchivedStoppedJobPathsForId(rootDir, job.jobId).some(path => matches(['stopped', path]))) return false;
+  rmSync(jobPath, { force: true });
+  return true;
 }
 
 function recoverInterruptedPendingClaim({ rootDir, jobPath, nowMs, thresholdMs }) {
@@ -1212,6 +1225,19 @@ function archiveStoppedFollowUpJobsLocked({
       job = readFollowUpJob(sourcePath);
     } catch {}
     if (stoppedAgeMs(job, st, nowMs) < ttlMs) {
+      skipped += 1;
+      continue;
+    }
+    // Keep the live receipt until the active copy is settled by its claimant
+    // or sweep. Both check terminal precedence under this same queue lock.
+    if (['pending', 'inProgress'].some(status => {
+      try {
+        return sameFollowUpGeneration(job,
+          readFollowUpJobIfPresent(join(getFollowUpJobDir(rootDir, status), name)));
+      } catch {
+        return true; // Unreadable active copies keep the stop fence in place.
+      }
+    })) {
       skipped += 1;
       continue;
     }
@@ -2436,6 +2462,7 @@ function writeNewFollowUpJob(rootDir, baseJob, jobInput) {
   const currentRound = singleReview ? Math.max(seededRound, roundBudget) : seededRound;
   const resolvedJob = {
     ...baseJob,
+    generationId: randomUUID(),
     ...(baseJob.nonBlockingOnly ? {
       nonBlockingRoundsBefore: priorNonBlockingRounds,
       nonBlockingMaxRounds,
@@ -2459,25 +2486,31 @@ function writeNewFollowUpJob(rootDir, baseJob, jobInput) {
 
   mkdirSync(queueDir, { recursive: true });
 
-  for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
-    const job = attempt === 0
-      ? resolvedJob
-      : {
-          ...resolvedJob,
-          jobId: `${resolvedJob.jobId}-${attempt + 1}`,
-        };
-    const jobPath = join(queueDir, `${job.jobId}.json`);
+  return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+    for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
+      const job = attempt === 0
+        ? resolvedJob
+        : {
+            ...resolvedJob,
+            jobId: `${resolvedJob.jobId}-${attempt + 1}`,
+          };
+      const name = `${job.jobId}.json`;
+      if (['pending', 'inProgress', 'completed', 'failed', 'stopped'].some(status =>
+        existsSync(join(getFollowUpJobDir(rootDir, status), name)))
+        || listArchivedStoppedJobPathsForId(rootDir, job.jobId).length) continue;
+      const jobPath = join(queueDir, name);
 
-    try {
-      writeFileAtomic(jobPath, `${JSON.stringify(job, null, 2)}\n`, { overwrite: false });
-      return { job, jobPath };
-    } catch (err) {
-      if (err?.code === 'EEXIST') continue;
-      throw err;
+      try {
+        writeFileAtomic(jobPath, `${JSON.stringify(job, null, 2)}\n`, { overwrite: false });
+        return { job, jobPath };
+      } catch (err) {
+        if (err?.code === 'EEXIST') continue;
+        throw err;
+      }
     }
-  }
 
-  throw new Error(`Unable to create unique follow-up job file for ${resolvedJob.jobId} after ${MAX_CREATE_ATTEMPTS} attempts`);
+    throw new Error(`Unable to create unique follow-up job file for ${resolvedJob.jobId} after ${MAX_CREATE_ATTEMPTS} attempts`);
+  });
 }
 
 function latestRetryHistoryEntry(job) {

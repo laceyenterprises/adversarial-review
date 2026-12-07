@@ -15,7 +15,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
-import { claimNextFollowUpJob, createFollowUpJob, getFollowUpJobDir, listInProgressFollowUpJobs, markFollowUpJobStopped, readFollowUpJob, stopFollowUpJob, writeFollowUpJob } from '../src/follow-up-jobs.mjs';
+import { archiveStoppedFollowUpJobs, claimNextFollowUpJob, createFollowUpJob, getFollowUpJobDir, listInProgressFollowUpJobs, markFollowUpJobStopped, readFollowUpJob, stopFollowUpJob, writeFollowUpJob } from '../src/follow-up-jobs.mjs';
 import { consumeNextFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { sweepStuckInProgressClaims } from '../src/follow-up-stuck-claim-sweep.mjs';
 import { main as retriggerRemediation } from '../src/retrigger-remediation.mjs';
@@ -584,28 +584,69 @@ test('the consumer leaves a prepared hold recoverable after bounded rename retri
 });
 
 
-test('the sweep honors a durable stop left beside an interrupted fallback hold', async t => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'fallback-stopped-'));
+for (const archived of [false, true]) {
+  test(`the sweep honors a ${archived ? 'previously archived' : 'live'} stop beside an interrupted hold`, async t => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'fallback-stopped-'));
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const heldAt = new Date(NOW).toISOString();
+    const pending = createFollowUpJob({ rootDir, repo: 'example/service', prNumber: 12,
+      branch: 'synthetic/fix', builderTag: 'codex', reviewerModel: 'claude', reviewBody: '## Verdict\nRequest changes' });
+    const claimed = claimNextFollowUpJob({ rootDir, claimedAt: heldAt });
+    holdClaimedJobForCappedRemediator({ rootDir, jobPath: claimed.jobPath, heldAt,
+      routing: { workerClass: 'gemini', holdUntil: FALLBACK_RESET, timedRetry: true }, log: { log() {} } });
+    fs.renameSync(pending.jobPath, claimed.jobPath);
+    const active = fs.readFileSync(claimed.jobPath);
+    const stopped = stopFollowUpJob({ rootDir, jobPath: claimed.jobPath, requestedAt: heldAt });
+    const receipt = fs.readFileSync(stopped.jobPath);
+    // Recreate the filesystem state after the stop receipt committed but before
+    // cancellation removed the prepared source.
+    fs.writeFileSync(claimed.jobPath, active);
+    assert.equal(archiveStoppedFollowUpJobs({ rootDir, nowMs: NOW + 48 * 60 * 60 * 1000 }).archived, 0);
+
+    let receiptPath = stopped.jobPath;
+    if (archived) {
+      // Reproduce a previous version archiving the receipt before claim recovery.
+      const archiveDir = join(getFollowUpJobDir(rootDir, 'stoppedArchived'), heldAt.slice(0, 7));
+      fs.mkdirSync(archiveDir, { recursive: true });
+      receiptPath = join(archiveDir, basename(stopped.jobPath));
+      fs.renameSync(stopped.jobPath, receiptPath);
+    }
+
+    const swept = await sweepStuckInProgressClaims({ rootDir, nowMs: NOW, thresholdMs: 60_000, log: { log() {} } });
+    assert.equal(swept.requeued, 0);
+    assert.equal(fs.existsSync(claimed.jobPath), false);
+    assert.deepEqual(fs.readFileSync(receiptPath), receipt);
+    assert.equal(claimNextFollowUpJob({ rootDir, claimedAt: FALLBACK_RESET }), null);
+  });
+}
+
+test('an interrupted write of the prepared fallback hold is retried', t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'fallback-prepare-retry-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const heldAt = new Date(NOW).toISOString();
   const pending = createFollowUpJob({ rootDir, repo: 'example/service', prNumber: 12,
     branch: 'synthetic/fix', builderTag: 'codex', reviewerModel: 'claude', reviewBody: '## Verdict\nRequest changes' });
   const claimed = claimNextFollowUpJob({ rootDir, claimedAt: heldAt });
-  holdClaimedJobForCappedRemediator({ rootDir, jobPath: claimed.jobPath, heldAt,
-    routing: { workerClass: 'gemini', holdUntil: FALLBACK_RESET, timedRetry: true }, log: { log() {} } });
-  fs.renameSync(pending.jobPath, claimed.jobPath);
-  const active = fs.readFileSync(claimed.jobPath);
-  const stopped = stopFollowUpJob({ rootDir, jobPath: claimed.jobPath, requestedAt: heldAt });
-  const receipt = fs.readFileSync(stopped.jobPath);
-  // Recreate the filesystem state after the stop receipt committed but before
-  // cancellation removed the prepared source.
-  fs.writeFileSync(claimed.jobPath, active);
-
-  const swept = await sweepStuckInProgressClaims({ rootDir, nowMs: NOW, thresholdMs: 60_000, log: { log() {} } });
-  assert.equal(swept.requeued, 0);
-  assert.equal(fs.existsSync(claimed.jobPath), false);
-  assert.deepEqual(fs.readFileSync(stopped.jobPath), receipt);
-  assert.equal(claimNextFollowUpJob({ rootDir, claimedAt: FALLBACK_RESET }), null);
+  const rename = fs.renameSync;
+  let writes = 0;
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === claimed.jobPath && ++writes === 1) {
+      throw Object.assign(new Error('interrupted prepared record write'), { code: 'EIO' });
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    const held = holdClaimedJobForCappedRemediator({ rootDir, jobPath: claimed.jobPath, heldAt,
+      routing: { workerClass: 'gemini', holdUntil: FALLBACK_RESET, timedRetry: true }, log: { log() {} } });
+    assert.equal(writes, 2);
+    assert.equal(held.jobPath, pending.jobPath);
+    assert.equal(held.job.remediationPlan.retryAfter, FALLBACK_RESET);
+    assert.equal(held.job.remediationPlan.currentRound, 0);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('the consumer defers a busy fallback hold and the sweep restores it without charging a retry', async t => {

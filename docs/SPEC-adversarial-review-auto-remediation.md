@@ -877,7 +877,10 @@ before spawn when all fallbacks are permanently excluded. If an eligible
 fallback is temporarily unavailable, the claim returns to pending without
 spending a round and retains any explicit retrigger authorization. The
 stale-claim sweep finishes a prepared hold left in progress without charging a
-retry. The earliest applicable reset bounds the hold to one hour.
+retry. A matching live or archived terminal receipt takes precedence over
+recovery. Each new follow-up has an immutable generation ID, and filename
+allocation reserves active and terminal names under the queue lock. The
+earliest applicable reset bounds the hold to one hour.
 A fresh good quota probe can release a direct quota hold backed by a confirmed
 cap or an existing reset-window hold. Missing quota evidence, mode, registry,
 account and Gemini alternate-reviewer holds retry at their deadline. Claude

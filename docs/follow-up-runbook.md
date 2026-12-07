@@ -1172,11 +1172,12 @@ round. The retry uses the earliest applicable reset across viable Claude
 lanes and accounts that could supply Gemini's alternate reviewer. The hold
 lasts at most one hour and defaults to one hour when no reset is known. A fresh
 good probe can release a direct quota hold if it still matches the pending
-record after the probe. After bounded retries on a busy queue lock, the daemon
-records a deferred hold for the matching claim file. The stale-claim sweep
-resumes these holds and interrupted moves without charging a retry. A matching
-terminal receipt takes precedence and the sweep removes the surviving active
-copy. An explicit retrigger remains valid
+record after the probe. After bounded retries on lock contention or a failed
+prepared-record write, the daemon records a deferred hold for the matching
+claim file. The sweep resumes these holds and interrupted moves without charging
+a retry. An active or archived terminal receipt of the same generation takes
+precedence. The archive leaves a stopped receipt in place while a matching
+active copy remains. An explicit retrigger remains valid
 through the hold. Missing quota evidence, mode,
 registry, account and alternate-reviewer holds wait for their deadline.
 An unreadable Gemini alternate-reviewer route retries at that deadline. A

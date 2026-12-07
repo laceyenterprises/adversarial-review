@@ -1517,12 +1517,17 @@ An alternate-reviewer lookup failure records
 The complete retry record is persisted before the claim moves to `pending`.
 The retry action retains `nextAction.operatorOverride: true` from an explicit
 retrigger. The optional `preparedFallbackRequeue: true` marks the prepared
-move. Lock contention gets bounded retries. If the lock stays busy, the
-consumer saves the complete prepared job payload in
+move. Lock contention and retryable prepared-record write errors get bounded
+retries. If preparation remains blocked, the consumer saves the complete
+prepared job payload in
 `data/follow-up-jobs/fallback-holds/<dev>_<ino>_<ctimeNs>-<job-filename>` without
 changing the claim. The sweep applies it under the queue lock only to the
-matching active file and removes stale intents. A matching terminal receipt
-wins over a prepared hold or unfinished claim. Transient rename errors get
+matching active file and removes stale intents. New records carry an immutable
+`generationId` UUID. Filename allocation checks active, terminal, and archived
+records under the queue lock. A live or archived terminal receipt of the same
+generation wins over a prepared hold or unfinished claim. The archive retains a
+stopped receipt until its matching active copy is settled. Legacy records use
+the stored review body and head to distinguish otherwise identical job IDs. Transient rename errors get
 bounded retries. If the move remains
 incomplete, the consumer defers and leaves the prepared hold for the sweep,
 which finishes the move under the queue lock and preserves the deadline and

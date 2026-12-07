@@ -59,8 +59,11 @@ selected to run.
   threshold. A fallback hold whose rename keeps failing remains available
   for sweep recovery with its original deadline and retry action. A busy queue
   lock gets bounded retries, then the prepared payload is stored separately
-  for sweep recovery against the same claim file. A matching terminal receipt
-  takes precedence over recovery or finalization.
+  for sweep recovery against the same claim file. Retryable prepared-record writes
+  use the same bounded retry policy. Follow-up creation assigns a generation ID
+  and reserves filenames across active and terminal records. A live or archived
+  terminal receipt for the same generation takes precedence over recovery or
+  finalization. Archive defers while the matching active job remains.
 
 ## Verification
 

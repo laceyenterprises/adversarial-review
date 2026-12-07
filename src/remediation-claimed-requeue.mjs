@@ -90,7 +90,8 @@ function tryFallbackHold({ rootDir, jobPath, expectedClaim, pendingJob }) {
         acquired = true;
         if (claimFileIdentity(jobPath) !== expectedClaim
           || removeClaimWithTerminalReceipt(rootDir, jobPath, pendingJob)) return null;
-        writeFollowUpJob(jobPath, pendingJob);
+        const prepareError = retryFallbackFileOperation(() => writeFollowUpJob(jobPath, pendingJob));
+        if (prepareError) return { prepareError };
         const moveError = movePreparedFallbackHold(jobPath, pendingPath);
         return { job: pendingJob, jobPath: moveError ? jobPath : pendingPath, moveError };
       });
@@ -123,7 +124,7 @@ export function retryDeferredFallbackHolds(rootDir, log) {
       if (claimFileIdentity(jobPath) === expectedClaim) {
         const pendingJob = JSON.parse(readFileSync(intentPath, 'utf8'));
         const result = tryFallbackHold({ rootDir, jobPath, expectedClaim, pendingJob });
-        if (result === undefined) {
+        if (result === undefined || result?.prepareError) {
           waiting.add(jobPath);
           continue;
         }
@@ -139,11 +140,10 @@ export function retryDeferredFallbackHolds(rootDir, log) {
   return { waiting, restored };
 }
 
-function movePreparedFallbackHold(jobPath, pendingPath) {
+function retryFallbackFileOperation(operation) {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      if (existsSync(pendingPath)) return new Error('pending destination already exists');
-      renameSync(jobPath, pendingPath);
+      operation();
       return null;
     } catch (error) {
       const delayMs = RENAME_RETRY_DELAYS_MS[attempt];
@@ -151,6 +151,13 @@ function movePreparedFallbackHold(jobPath, pendingPath) {
       Atomics.wait(renameRetryWait, 0, 0, delayMs);
     }
   }
+}
+
+function movePreparedFallbackHold(jobPath, pendingPath) {
+  return retryFallbackFileOperation(() => {
+    if (existsSync(pendingPath)) throw new Error('pending destination already exists');
+    renameSync(jobPath, pendingPath);
+  });
 }
 
 function buildPreSpawnRequeue({ currentJob, requeuedAt, error, ownerAuthHold }) {
@@ -258,13 +265,13 @@ export function holdClaimedJobForCappedRemediator({
     ],
   };
   const result = tryFallbackHold({ rootDir, jobPath, expectedClaim, pendingJob });
-  if (result === undefined) {
-    // The active record belongs to the lock holder. Store a separate intent
-    // fenced to this file instance so the next sweep can retry after a restart.
+  if (result === undefined || result?.prepareError) {
+    // Keep a separate intent fenced to this file instance for the next sweep.
     const intentPath = join(deferredFallbackHoldDir(rootDir), `${expectedClaim}-${basename(jobPath)}`);
     writeFileAtomic(intentPath, `${JSON.stringify(pendingJob, null, 2)}\n`);
-    log.warn?.(`[follow-up-remediation] Queue lock busy for fallback hold at ${jobPath}; sweep will retry`);
-    return { consumed: false, reason: 'fallback-hold-queue-busy', jobPath };
+    const reason = result?.prepareError ? 'fallback-hold-prepare-deferred' : 'fallback-hold-queue-busy';
+    log.warn?.(`[follow-up-remediation] ${reason} at ${jobPath}; sweep will retry`);
+    return { consumed: false, reason, jobPath };
   }
   if (result === null) return { consumed: false, reason: 'fallback-claim-settled' };
   const { moveError, ...requeued } = result;

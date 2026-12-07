@@ -1672,6 +1672,12 @@ Retained conflict replay can recover a reservation made before the review row
 exists. Any existing review row must be open, and both live PR checks still
 apply. A retained replay's `dispatch-read-context-unavailable` reply includes
 the app, repository and project scope, including during closer lease inspection.
+For `repair-decision-held`, the repair observation reports custody and
+`ownerLive` independently. A closed worker reports `ownerLive: false`. An
+inconclusive worker read reports `null`. Both preserve the reservation and
+publication evidence. A natural continuation returns to ordinary repair
+ownership. After deployment, observe the repair ledger, next-action and TTM
+read-only for an organic decision-held repair.
 For final-fix recovery the original job remains terminal `never-spawned`.
 `--final-fix-recovery-protocol` and `--retained-repair-replay-protocol` return
 their respective `final-fix-recovery-v1` and `retained-repair-replay-v1`

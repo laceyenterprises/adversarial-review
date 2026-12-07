@@ -24,6 +24,19 @@ const identity = { number: prNumber, repository: repository.toUpperCase(), baseB
 const env = { GH_TOKEN: 'synthetic-fixture-token', GHO_API_CALL_LOG_DISABLE: '1' };
 const result = value => ({ stdout: JSON.stringify(value), stderr: '' });
 
+test('the live PR identity read omits a null signal from child-process options', async () => {
+  const pr = await readLivePullRequestIdentity(repository, prNumber, {
+    env, timeoutMs: 10_000, signal: null,
+    execFileImpl: async (_command, _args, options) => {
+      if ('signal' in options && !(options.signal instanceof AbortSignal)) {
+        throw new TypeError('Expected an AbortSignal in child-process options');
+      }
+      return result(identity);
+    },
+  });
+  assert.deepEqual(pr, { prState: 'open', headSha: head, baseBranch: base });
+});
+
 test('a writer hold observes the current branch ref and ignores the PR snapshot base SHA', async () => {
   const stale = 'b'.repeat(40);
   const live = 'c'.repeat(40);

@@ -305,6 +305,38 @@ test('a base transport hold proves no merge invocation only on the first merge-l
   }
 });
 
+test('the daemon reads the live base and reaches merge transport with a null signal', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'daemon-base-currency-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const h = makeHarness();
+  const calls = [];
+  const result = await runDaemonCleanMergeAttempt({
+    rootDir, cfg: {}, repoPath: 'o/r', prNumber: 7, currentPrHeadSha: HEAD, signal: null,
+    env: { GH_TOKEN: 'synthetic-fixture-token', GHO_API_CALL_LOG_DISABLE: '1' },
+    candidate: { baseBranch: 'main', headSha: HEAD },
+    docsFastPath: { baseBranch: 'main', headSha: HEAD },
+    fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: HEAD, baseRefName: 'main' }),
+    guardStackedBaseImpl: async () => null,
+    execGhWithRetryImpl: ({ execFileImpl, args }) => execFileImpl('gh', args, {}),
+    execFileImpl: async (command, args, options) => {
+      assert.equal(command, 'gh');
+      if ('signal' in options && !(options.signal instanceof AbortSignal)) {
+        throw new TypeError('Expected an AbortSignal in child-process options');
+      }
+      calls.push(args.slice(0, 2));
+      if (args[0] === 'api') {
+        return { stdout: JSON.stringify({ number: 7, repository: 'o/r', state: 'open',
+          merged_at: null, headSha: HEAD, baseBranch: 'main' }), stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    },
+    attemptDaemonCleanMergeImpl: ({ runMergeImpl }) =>
+      attemptDaemonCleanMerge(baseArgs(h, { runMergeImpl })),
+  });
+  assert.equal(result.merged, true, result.reason);
+  assert.deepEqual(calls, [['api', 'repos/o/r/pulls/7'], ['pr', 'merge']]);
+});
+
 test('a retarget after a retryable merge failure returns a base deferral without no-invocation proof', async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'daemon-retry-retarget-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));

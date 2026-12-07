@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readDaemonBuildIdentity, resolveDaemonWorkerIdentityForPr} from '../src/daemon-worker-identity.mjs';
 import {dispatchReadTransport} from '../src/dispatch-read-client.mjs';
-import {isTransientDaemonDecline} from '../src/ama/daemon-decline.mjs';
+import {classifyDaemonDecline, isDurableIdentityAbsence} from '../src/ama/daemon-decline.mjs';
 
 const page = items => ({schema_version:1,observation:'provenance',status:items.length?'found':'not_found',
   complete:true,next_offset:null,scope_complete:false,mutation_authority:false,items});
@@ -92,7 +92,7 @@ for (const failure of [
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'identity-read-transient');
   assert.equal(calls, 3, 'no fresh retry budget through head-independent or branch lookup');
-  assert.equal(isTransientDaemonDecline({reason:'worker-identity-unresolved',reasons:[result.reason]}), true);
+  assert.equal(classifyDaemonDecline({reason:'worker-identity-unresolved',reasons:[result.reason]}), 'retry');
   healthy = true;
   assert.equal((await resolveDaemonWorkerIdentityForPr(args)).ok, true);
   assert.equal(calls, 4, 'a new pass resolves the same unchanged head');
@@ -120,7 +120,9 @@ for (const rows of [[], [opener, {...opener,launch_request_id:'another-launch'}]
     assert.equal(result.ok, false);
     assert.equal(result.reason, rows.length ? 'unconfirmed-pr-opener-provenance' : 'worker-observation-inconclusive');
     assert.equal(calls, 2, 'only strict and head-independent selectors, without transport retries');
-    assert.equal(isTransientDaemonDecline({reason:'worker-identity-unresolved',reasons:[result.reason]}), false);
+    const decline = {reason:'worker-identity-unresolved',reasons:[result.reason]};
+    assert.equal(classifyDaemonDecline(decline), rows.length ? null : 'non-gate');
+    assert.equal(isDurableIdentityAbsence(decline), rows.length === 0);
   });
 }
 

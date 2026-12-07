@@ -386,7 +386,7 @@ if (queueValidation) {
 } else if (!valid || args.shift() !== '--' || !args.length) {
   console.error(usage);
   process.exitCode = 64;
-} else if (canonical && (expectedHead || process.env.HAM_CONTROLLER_RECORD || cleanCheckout()) && validationDeferred()) {
+} else if (canonical && (process.env.HAM_CONTROLLER_RECORD || cleanCheckout()) && validationDeferred()) {
   // The exact head already has a handoff. Preserve its original evidence.
 } else if ((!canonical || cleanCheckout()) && (resumed = closureResumeReceipt())) {
   const receipt = resumed;

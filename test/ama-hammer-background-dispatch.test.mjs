@@ -671,7 +671,8 @@ test('queued hammer dispatch launches the closer for a CONFLICTING PR and a CLEA
     assert.equal(closerCalls, 0, 'a changed hammer decision key must be acknowledged before dispatch');
     if (live.mergeable === 'UNKNOWN') {
       const waiting = await maybeDispatchAmaClosureFor(args);
-      assert.equal(waiting.nextAction.action, 'wait-for-CI');
+      assert.equal(waiting.skipMergeAgent, true);
+      assert.equal(waiting.retryAfterMs, 30_000);
       assert.equal(waiting.reason, 'mergeability-unknown');
       continue;
     }

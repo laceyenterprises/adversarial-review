@@ -614,7 +614,9 @@ const TABLE = [
   ['a confirmed conflict goes to the hammer', { pr: { mergeable: 'CONFLICTING' } }, ['hammer', 'hammer', 'conflict-rebase']],
   ['pending checks go to the bounded observer', { checks: { conclusion: 'PENDING' } }, ['wait-for-CI', 'ci', 'checks-pending']],
   ['an empty rollup fails closed as pending', { checks: { conclusion: undefined, rollup: [] } }, ['wait-for-CI', 'ci', 'checks-pending']],
-  ['uncomputed mergeability goes to the bounded observer', { pr: { mergeable: 'UNKNOWN' } },
+  ['the daemon re-samples UNKNOWN for a clean green exact head', { pr: { mergeable: 'UNKNOWN' } },
+    ['daemon-merge', 'daemon', 'clean-exact-head']],
+  ['uncomputed mergeability otherwise goes to the bounded observer', { pr: { mergeable: 'UNKNOWN' }, reviews: { headSha: OLD } },
     ['wait-for-CI', 'ci', 'mergeability-unknown']],
   ['suppressed pushed-head stale review: a proven final push goes to the hammer, not another review',
     { reviews: { headSha: OLD }, remediation: { roundsLeft: false, finalPush: { headSha: HEAD, suppressed: true } } },
@@ -894,7 +896,8 @@ test('every combination of defects selects the first applicable row in policy or
     }
     const decision = nextAction(snap(options));
     const first = ORACLE.find(([name]) => active.includes(name));
-    const expected = !first ? 'clean-exact-head' : first[0] === 'merged' ? 'merged' : first[0] === 'hold' ? 'hold-label' : first[1];
+    const expected = !first || (first[0] === 'pending' && !active.includes('stale') && !active.includes('findings'))
+      ? 'clean-exact-head' : first[0] === 'merged' ? 'merged' : first[0] === 'hold' ? 'hold-label' : first[1];
     // Stale and findings share one review row: a stale head wins over its findings.
     assert.equal(decision.reason, expected, JSON.stringify({ active, decision: pick(decision) }));
   }

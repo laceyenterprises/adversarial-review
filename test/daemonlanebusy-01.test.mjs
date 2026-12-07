@@ -8,7 +8,7 @@ import Database from 'better-sqlite3';
 import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
 import { observeDaemonResult } from '../src/ama/closure-next-action.mjs';
 import { observeClosureRefreshLoop } from '../src/ama/closure-refresh-loop.mjs';
-import { isNonGateDecline } from '../src/ama/daemon-decline.mjs';
+import { classifyDaemonDecline } from '../src/ama/daemon-decline.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
 import { routeFinalizationWriter } from '../src/finalization/queue-routing-boundary.mjs';
@@ -69,10 +69,10 @@ test('a lane-busy decline that never waited does not hold R15 at snapshot-refres
 test('an expired lane wait keeps daemon ownership even with a legacy spent retry count', () => {
   const shared = observeDaemonResult(pair(), { ...BUSY, outcome: 'lane-busy', waitedMs: 30000 });
   assert.equal(shared.decision.action, 'daemon-merge');
-  assert.equal(isNonGateDecline(BUSY), true);
-  assert.equal(isNonGateDecline({ ...BUSY, laneWaitExpired: true, nonGateRetries: 3 }), true);
-  assert.equal(isNonGateDecline({ ...BUSY, permanent: true }), false);
-  assert.equal(isNonGateDecline(null), false);
+  assert.equal(classifyDaemonDecline(BUSY), 'non-gate');
+  assert.equal(classifyDaemonDecline({ ...BUSY, laneWaitExpired: true, nonGateRetries: 3 }), 'non-gate');
+  assert.equal(classifyDaemonDecline({ ...BUSY, permanent: true }), null);
+  assert.equal(classifyDaemonDecline(null), null);
 });
 
 for (const result of [
@@ -276,12 +276,12 @@ for (const result of NON_GATE) {
     const shared = observeDaemonResult(pair(), result);
     assert.equal(shared.decision.row, 'R15-daemon');
     assert.deepEqual([shared.decision.action, shared.decision.actor], ['daemon-merge', 'daemon']);
-    assert.equal(isNonGateDecline(shared.snapshot.observations.progress.value.daemonExecution), true);
+    assert.ok(['retry', 'non-gate'].includes(classifyDaemonDecline(shared.snapshot.observations.progress.value.daemonExecution)));
   });
   test(`after three re-attempts the decline takes the ordinary path again ${result.reason}/${result.reasons?.[0] || ''}`, () => {
     const exhausted = observeDaemonResult(pair(), { ...result, nonGateRetries: 3 });
     assert.equal(exhausted.snapshot.observations.progress.value.daemonExecution.nonGateRetries, 3);
-    assert.equal(isNonGateDecline(exhausted.snapshot.observations.progress.value.daemonExecution), false);
+    assert.ok(!['retry', 'non-gate'].includes(classifyDaemonDecline(exhausted.snapshot.observations.progress.value.daemonExecution)));
     assert.notEqual(exhausted.decision.row, 'R15-daemon');
     assert.notEqual(exhausted.decision.action, 'daemon-merge');
     // One retry short of the bound is still a daemon retry.
@@ -299,7 +299,7 @@ test('a decline that fails a gate predicate is not a non-gate decline', () => {
     { ...IDENTITY },
     { ...IDENTITY, reasons: [] },
     { ...IDENTITY, reasons: ['identity-read-transient'], permanent: true },
-  ]) assert.equal(isNonGateDecline(result), false, JSON.stringify(result));
+  ]) assert.ok(!['retry', 'non-gate'].includes(classifyDaemonDecline(result)), JSON.stringify(result));
   // Identity absence at this head keeps the hammer handoff on a clean green head.
   const absent = observeDaemonResult(pair(), { ...IDENTITY, reasons: ['missing-produced-head-attestation'] });
   assert.deepEqual([absent.decision.action, absent.decision.reason], ['hammer', 'daemon-failed-closed']);

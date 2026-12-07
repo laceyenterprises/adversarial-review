@@ -140,19 +140,24 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
     assert.equal(published.at(-1), normalReview ? 'pending' : 'success', scenario);
     assert.equal(inspectMergeLease({ rootDir, repo: repoPath, base: 'main' }).lease, null, scenario);
   }
-  for (const unsettled of ['pending-ci', 'mergeability-unknown', 'live-pending-ci']) {
+  for (const [unsettled, sampledUnderLease] of [
+    ['pending-ci', false],
+    ['mergeability-unknown', true],
+    ['live-pending-ci', true],
+  ]) {
     scenario = unsettled;
     prNumber++;
     const priorMerged = merged;
     const priorAttested = attested;
     const priorPublished = published.length;
-    assert.equal(await run(), unsettled === 'live-pending-ci' ? 'gate-read-failed' : 'not-eligible', unsettled);
-    assert.equal(daemonResults.at(-1).permanent, unsettled === 'live-pending-ci' ? false : undefined);
+    assert.equal(await run(), sampledUnderLease ? 'gate-read-failed' : 'not-eligible', unsettled);
+    assert.equal(daemonResults.at(-1).permanent, sampledUnderLease ? false : undefined, unsettled);
+    assert.equal(rollupReads > 1, sampledUnderLease, unsettled);
     assert.equal(merged, priorMerged);
     assert.equal(attested, priorAttested);
     assert.deepEqual(published.slice(priorPublished), ['success']);
     scenario = 'green';
-    leaseClockOffset = unsettled === 'live-pending-ci' ? 30_000 : 0;
+    leaseClockOffset = sampledUnderLease ? 30_000 : 0;
     assert.equal(await run(), 'terminal', unsettled);
     leaseClockOffset = 0;
     assert.equal(merged, priorMerged + 1, unsettled);

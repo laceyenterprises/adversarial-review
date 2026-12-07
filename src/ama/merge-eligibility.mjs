@@ -207,10 +207,8 @@ function prMergeable(state) {
   // historical block; only an explicit `false` (caller checked branch
   // protection and found no strict rule) lets a BEHIND head through.
   const requiresUpToDate = state?.requiresUpToDateBranch !== false;
-  if (requiresUpToDate && String(state?.mergeStateStatus ?? '').toUpperCase() === 'BEHIND') {
-    return false;
-  }
-  return true;
+  const mergeState = String(state?.mergeStateStatus ?? '').toUpperCase();
+  return mergeState !== 'DIRTY' && !(requiresUpToDate && mergeState === 'BEHIND');
 }
 
 function branchProtectionRequiresGate(state) {
@@ -277,7 +275,8 @@ export function evaluateMergeEligibility(state = {}) {
   // A closed/merged PR is a definite `pr-not-mergeable` even while GitHub still
   // reports `UNKNOWN`; only an open PR's UNKNOWN is the transient read.
   const prOpen = state?.prState == null || String(state.prState).toUpperCase() === 'OPEN';
-  if (prOpen && String(state?.mergeable ?? '').toUpperCase() === 'UNKNOWN') {
+  if (prOpen && String(state?.mergeable ?? '').toUpperCase() === 'UNKNOWN'
+    && String(state?.mergeStateStatus ?? '').toUpperCase() !== 'DIRTY') {
     reasons.push('pr-mergeability-unknown');
   } else if (!prMergeable(state)) {
     reasons.push('pr-not-mergeable');

@@ -23,7 +23,7 @@ import { isUnresolvedLaunchReference } from './launch-reference.mjs';
 import { classifyCheckRollup } from './checks-summary.mjs';
 import { hasOperatorApprovedOverride, SETTLED_SUCCESS_VERDICTS } from './ama/eligibility.mjs';
 import { isDaemonMergeReviewAllowed, isFullyCleanSettledReview } from './ama/daemon-merge.mjs';
-import { isNonGateDecline, isTransientDaemonDecline } from './ama/daemon-decline.mjs';
+import { classifyDaemonDecline } from './ama/daemon-decline.mjs';
 import { launchRequestOwned, withLiveLaunchRetry } from './ama/launch-request-status.mjs';
 import { AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS, AMA_CLOSER_PENDING_LEASE_RECLAIM_AGE_MS } from './ama/closer-lease.mjs';
 import { OPERATOR_HOLD_LABELS } from './operator-hold-labels.mjs';
@@ -359,7 +359,7 @@ function supersedeNotBootedCloser(facts, options) {
   if (!(launch.owned === true && launch.notBooted === true && !resumed) && !cancelled) return null;
   const next = selectRow({ ...facts, launch: SET_ASIDE_LAUNCH,
     lease: lease.status === 'handed-to-review' ? lease : SET_ASIDE_LEASE }, { ...options, closerSetAside: true });
-  if (next.row !== 'R15-daemon' || next.action !== 'daemon-merge' || next.reason !== 'clean-exact-head') return null;
+  if (next.row !== 'R15-daemon' || facts.pr.mergeable !== 'MERGEABLE') return null;
   return { ...next, refs: [...(next.refs || []), `${CLOSER_SUPERSEDE_REF_PREFIX}${launch.launchRef}`,
     cancelled ? 'closer-supersede:cancelled' : 'closer-supersede:not-booted'] };
 }
@@ -492,10 +492,11 @@ function selectRow(facts, options = {}) {
   // refusal: it never licenses CI, conflict or findings repair around identity.
   const cleanExactHead = review.known && review.clean && sameHead(review.reviewedHead, head)
     && !['invalid', 'unknown'].includes(review.attestation)
-    && checks.state === 'SUCCESS' && pr.mergeable === 'MERGEABLE' && pr.mergeState !== 'DIRTY';
+    && checks.state === 'SUCCESS' && pr.mergeState !== 'DIRTY';
+  const decline = classifyDaemonDecline(execution);
   const daemonFailure = Boolean(execution && HAMMER_CLOSABLE_DAEMON_FAILURES.has(execution.reason)
-    && !isTransientDaemonDecline(execution) && !isNonGateDecline(execution));
-  const identityRefusal = daemonFailure && !cleanExactHead;
+    && !decline);
+  const identityRefusal = daemonFailure && !(cleanExactHead && pr.mergeable === 'MERGEABLE');
   if ((refusal && refusal.deterministic === true) || safetyReason || identityRefusal) {
     return { row: 'R05-structural', action: 'hammer', actor: 'closure-recovery', reason: 'safety-refusal',
       deadlineKind: 'recovery', queue: 'reconcile', refs: [`refusal:${text(refusal?.reason) || safetyReason || execution?.reason || 'unnamed'}`] };
@@ -529,7 +530,7 @@ function selectRow(facts, options = {}) {
       if (review.postedMs <= recordedMs) return notFired('review-not-newer');
     }
     const next = selectRow(facts, { ...options, daemonAfterSupersededStop: true });
-    if (next.action === 'daemon-merge' && next.actor === 'daemon') {
+    if (next.action === 'daemon-merge' && next.actor === 'daemon' && pr.mergeable === 'MERGEABLE') {
       return { ...next, refs: [...(next.refs || []), ...(row.refs || []),
         `stop-reason:${row.reason}`, cleanBudgetOnly ? 'budget-superseded-by-zero-finding-review'
           : 'stop-superseded-by-exact-head-review'] };
@@ -666,7 +667,8 @@ function selectRow(facts, options = {}) {
     return { row: 'R10-conflict', action: 'hammer', actor: 'hammer', reason: 'conflict-rebase', deadlineKind: 'admission', queue: 'dispatch' };
   }
   // R11: pending checks or uncomputed mergeability go to the bounded observer.
-  if (checks.state === 'PENDING' || pr.mergeable === 'UNKNOWN') {
+  const resampleMergeability = cleanExactHead && pr.mergeable === 'UNKNOWN';
+  if (checks.state === 'PENDING' || (pr.mergeable === 'UNKNOWN' && !resampleMergeability)) {
     return { row: 'R11-pending', action: 'wait-for-CI', actor: 'ci',
       reason: checks.state === 'PENDING' ? 'checks-pending' : 'mergeability-unknown', deadlineKind: 'observer', queue: 'observe',
       extraAnchorMs: [checks.progressMs] };
@@ -732,10 +734,8 @@ function selectRow(facts, options = {}) {
         queue: 'dispatch', round: remediation.nextRound }
       : { row: 'R14-findings', action: 'hammer', actor: 'hammer', reason: 'review-findings-final', deadlineKind: 'admission', queue: 'dispatch' };
   }
-  // R15: a valid clean review on a green, mergeable
-  // head is the daemon's. Execution still re-proves every merge predicate.
-  // A non-gate decline (lane contention, identity read) is retried by the daemon.
-  if (execution && !isNonGateDecline(execution)) {
+  // R15 re-proves every merge predicate, including uncomputed mergeability.
+  if (execution && !['non-gate', 'retry'].includes(decline)) {
     if (execution.reason === 'merge-retry-budget-exhausted') {
       return { row: 'R08-retry', action: 'hammer', actor: 'hammer', reason: 'retry-no-merge',
         deadlineKind: 'admission', queue: 'dispatch' };
@@ -744,7 +744,7 @@ function selectRow(facts, options = {}) {
     // supersede transient evidence in reviseClosureNextAction before retrying.
     return refresh('snapshot-refresh', [`daemon:${text(execution.reason) || 'unknown'}`]);
   }
-  if (checks.state === 'SUCCESS' && pr.mergeable === 'MERGEABLE' && review.attestation !== 'unknown') {
+  if (resampleMergeability || (checks.state === 'SUCCESS' && pr.mergeable === 'MERGEABLE' && review.attestation !== 'unknown')) {
     return { row: 'R15-daemon', action: 'daemon-merge', actor: 'daemon', reason: 'clean-exact-head',
       deadlineKind: 'admission', queue: 'daemon' };
   }

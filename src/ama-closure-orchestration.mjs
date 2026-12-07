@@ -32,7 +32,7 @@ import {
   resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
-import { isDurableIdentityAbsence, isNonGateDecline, isPreMergeBaseDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
+import { classifyDaemonDecline, isDurableIdentityAbsence, isPreMergeBaseDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
 import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
 import { hasPendingSnapshotRefreshRearm, observeClosureWait, settleSnapshotRefreshRearm } from './ama/closure-wait.mjs';
@@ -135,7 +135,7 @@ import {
 import { execGhWithRetry, isTransientGhError } from './gh-cli.mjs';
 import { fetchPullRequestMergeability, fetchReviewBodiesForHead } from './github-api.mjs';
 import { readReviewCarryForwardRecord, reviewCarryForwardHeadProof } from './review-carry-forward.mjs';
-import {
+import { isGithubMergeConflict,
   closureGateMergeability,
   normalizeGithubMergeability,
   resolveMergeabilityWithSampling,
@@ -2811,7 +2811,8 @@ async function dispatchAmaClosureFor({
     if (settledDaemon && !settledDaemon.ok) throw settledDaemon.error;
     const previousResult = settledDaemon?.result;
     // Finalization lane contention spends no retry credit.
-    const nonGateRetry = isNonGateDecline(previousResult);
+    const decline = classifyDaemonDecline(previousResult);
+    const nonGateRetry = ['retry', 'non-gate'].includes(decline);
     const retryingLane = previousResult?.reason === 'owner-operation-in-flight';
     const nonGateRetries = nonGateRetry ? (Number(previousResult.nonGateRetries) || 0)
       + Number(!retryingLane) : 0;
@@ -2859,7 +2860,7 @@ async function dispatchAmaClosureFor({
       { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
     // The inline path keeps no retry count for identity and base deferrals.
     if ((daemonCleanMerge?.reason === 'worker-identity-unresolved' || isPreMergeBaseDecline(daemonCleanMerge))
-      && isNonGateDecline(daemonCleanMerge)) {
+      && ['retry', 'non-gate'].includes(classifyDaemonDecline(daemonCleanMerge))) {
       daemonCleanMerge = { ...daemonCleanMerge, nonGateRetries: NON_GATE_RETRY_LIMIT };
     }
   }
@@ -2876,7 +2877,7 @@ async function dispatchAmaClosureFor({
   if (closureOwnerSink) closureOwnerSink.shared = shared;
   // Only lane contention is held here: the inline path keeps no retry count, so
   // an identity decline there takes the ordinary handoff, park and escalation.
-  if (daemonSelected && !hammerOnlyRecovery && isNonGateDecline(daemonCleanMerge)
+  if (daemonSelected && !hammerOnlyRecovery && classifyDaemonDecline(daemonCleanMerge) === 'non-gate'
     && daemonCleanMerge.reason === 'owner-operation-in-flight') {
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
       reason: 'daemon-lane-busy', daemonCleanMerge, retryAfterMs: 30_000 }, { amaEnabled: true });
@@ -3279,6 +3280,12 @@ async function dispatchAmaClosureFor({
             return { dispatched: false, reason: 'background-pr-state-changed', ...changedDecision };
           }
           if (live?.isDraft) return { dispatched: false, reason: 'background-pr-draft', ...changedDecision };
+          // Daemon sampling can retry on a later pass. A background hammer
+          // needs a settled observation before it can claim this head.
+          if (closureGateMergeability(live) === 'UNKNOWN' && !isGithubMergeConflict(live)) {
+            return { dispatched: false, skipMergeAgent: true, reason: 'mergeability-unknown',
+              retryAfterMs: 30_000, ...changedDecision };
+          }
           const launchMismatch = hammerDispatchMismatch(shared, launchShared,
             { repo: repoPath, prNumber, headSha: live.headSha }, { logger });
           // CLOSURERECOVERYEXEC-01: an R04 reconciliation is not a mismatch. Like

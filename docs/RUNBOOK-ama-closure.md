@@ -1324,8 +1324,8 @@ observation records head, owner launch, owner state, retry launches, reason,
 first/last observation times and count. An invalid attestation is never treated
 as verified foreign publication or granted review admission.
 
-For a live owner, a negative missing-attestation result is cached for at most two
-minutes for the same head, owner launch/state and retry chain. Dispatch owner
+For a live or decision-held owner, a negative missing-attestation result is cached
+for at most two minutes for the same head, owner launch/state and retry chain. Dispatch owner
 reads still run at the normal cadence; a changed identity/state/head/chain or
 expiry forces a fresh publisher read. Verified publication keeps its existing
 durable proof. Successor reservation CAS ignores only `ownerObservedAt`; owner
@@ -1672,11 +1672,15 @@ exists. Any existing review row must be open, and both live PR checks still
 apply. A retained replay's `dispatch-read-context-unavailable` reply includes
 the app, repository and project scope, including during closer lease inspection.
 For `repair-decision-held`, the repair observation reports custody and
-`ownerLive` independently. A closed worker reports `ownerLive: false`. An
-inconclusive worker read reports `null`. Both preserve the reservation and
+`ownerLive` independently. Complete session-matched evidence reports `false`
+when the worker processes are recorded closed. A running row reports `true`
+only after a current PID check confirms the process exists. Incomplete or
+inconclusive evidence reports `null`. A reservation at least ten minutes old
+without a confirmed live worker raises one `repair-decision-held` operator
+alert per reservation. Unknown and absent reads preserve the reservation and
 publication evidence. A natural continuation returns to ordinary repair
-ownership. After deployment, observe the repair ledger, next-action and TTM
-read-only for an organic decision-held repair.
+ownership. After deployment, observe the repair ledger, next-action, TTM and
+any alert receipt read-only for an organic decision-held repair.
 For final-fix recovery the original job remains terminal `never-spawned`.
 `--final-fix-recovery-protocol` and `--retained-repair-replay-protocol` return
 their respective `final-fix-recovery-v1` and `retained-repair-replay-v1`
@@ -5686,7 +5690,7 @@ reasons:
 | `skip-operator-skip` | A hard-stop operator label produced `operator-skip-label`; the watcher is deliberately holding merge/hammer/merge-agent closeout for an open PR. Terminal held PRs are cleaned up instead of held. |
 | `stale-review-head` | The reviewed head doesn't match the PR's current head. |
 | `pr-not-mergeable` | The PR is closed, or GitHub's `mergeableState` is neither `MERGEABLE` nor `UNKNOWN` (usually a conflict; also strict-mode `BEHIND` or an empty/unrecognized enum). Hammer-remediable for a conflicting or behind open PR: the hammer resolves the conflict or rebases. A closed PR or an empty-state read gets no hammer fix. |
-| `pr-mergeability-unknown` | GitHub still reports `mergeableState` `UNKNOWN` after the watcher's bounded re-sampling (it recomputes after a push or base move). New closer dispatch and queue preparation wait for a known reading, including after an exhausted review cycle. The next tick re-reads mergeability and existing ownership or recovery holds can still be reconciled. On the daemon clean path an UNKNOWN-only miss inside the lease is re-sampled within the retry budget and then ends as the non-permanent `gate-read-failed`, so the head stays eligible for the daemon on the next tick (a diagnostics park record is still written, as for every non-merged daemon outcome). A pre-lease UNKNOWN decline is never counted as a closer→daemon route disagreement. |
+| `pr-mergeability-unknown` | GitHub still reports `mergeableState` `UNKNOWN` after the watcher's bounded re-sampling (it recomputes after a push or base move). New closer dispatch and queue preparation wait for a known reading, including after an exhausted review cycle. The next tick re-reads mergeability and existing ownership or recovery holds can still be reconciled. On the clean exact-head daemon path a pre-lease UNKNOWN-only miss reaches the existing bounded in-lease re-sampling. Persistent UNKNOWN ends non-permanently as `gate-read-failed` and enters snapshot refresh. Three unchanged, settled refresh cycles page once per head. The existing audit receipts cap UNKNOWN-only leased sampling at three failed attempts per head across polls and restarts. After the cap, fresh reads can still establish MERGEABLE and resume ordinary daemon admission. Blocking CI-cost and unreadable label/history refusals enter snapshot refresh and fail before the lease when present in the pre-lease read. |
 | `remediation-pending` | Adversarial-review remediation work is owed before AMA can close. |
 
 ### Independent review of hammer changes

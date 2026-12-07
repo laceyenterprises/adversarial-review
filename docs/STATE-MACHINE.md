@@ -132,9 +132,12 @@ supersedes the operator projection.
 An unresolved repair decision with no active continuation projects
 `repair-decision-held` in next-action and TTM. The repair reservation still
 fences review, replacement and expiry. Its separate `ownerLive` observation
-records a running or closed worker process, or unknown when proof is
-unavailable. A queued or running continuation restores ordinary repair
-ownership. An unavailable dispatch read retains recorded decision custody.
+requires complete session-matched evidence. A running row additionally needs
+a positive current PID probe. Closed process evidence reports `false` and
+inconclusive evidence reports `null`. An aged reservation without confirmed
+live execution raises one operator alert. A queued or running continuation
+restores ordinary repair ownership. Unknown or absent dispatch reads retain
+recorded decision custody and publication evidence.
 
 Legacy reservations record a valid project from a proven `live`, `decision-held`
 or `terminal` owner launch once, then use scoped exact-key reads. A missing or
@@ -152,8 +155,8 @@ observation records head, owner launch, owner state, retry launches, reason,
 first/last observation times and count. An invalid attestation is never treated
 as verified foreign publication or granted review admission.
 
-For a live owner, a negative missing-attestation result is cached for at most two
-minutes for the same head, owner launch/state and retry chain. Dispatch owner
+For a live or decision-held owner, a negative missing-attestation result is cached
+for at most two minutes for the same head, owner launch/state and retry chain. Dispatch owner
 reads still run at the normal cadence; a changed identity/state/head/chain or
 expiry forces a fresh publisher read. Verified publication keeps its existing
 durable proof. Successor reservation CAS ignores only `ownerObservedAt`; owner
@@ -3018,7 +3021,7 @@ contention, background dispatch, grace and proven final-round CI waits do not
 spend recovery attempts. A per-head durable recovery budget exhausts into a
 structured SEV1 event and one deduplicated page per exhaustion reason, never a
 silent operator wait.
-Background mergeability UNKNOWN is sampled in the same queue slot (three probes,
+Background hammer mergeability UNKNOWN is sampled in the same queue slot (three probes,
 2.5 seconds apart by default). Settled UNKNOWN cycles retain a separate per-head
 count and first-observation timestamp across queue/in-progress ticks and
 transient probe failures. Gate-level `closer-head-mergeability-unknown` and
@@ -4334,8 +4337,10 @@ and native launch/lease owner remain authoritative throughout.
 
 The closure resume selector gives this same positive conflict priority over a
 pending/unknown-check debt, after existing owner, safety, hold and cap decisions.
-Unknown mergeability alone still observes. CLEAN/non-strict MERGEABLE BEHIND
-heads retain their source SHA and checks across unrelated main movement.
+A clean, green exact head with unknown mergeability admits bounded daemon
+sampling, then snapshot refresh if unresolved. Other unknown mergeability
+still observes. CLEAN/non-strict MERGEABLE BEHIND heads retain their source
+SHA and checks across unrelated main movement.
 No new actor, budget, check, review pass or merge permission is introduced.
 
 Synthetic scenario: `CONFLICTBEFORECI-01/positive-conflict-absent-checks`.

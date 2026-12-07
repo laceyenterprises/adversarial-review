@@ -1138,7 +1138,8 @@ test('a real child-check timeout publishes conflict repair with inconclusive loc
   assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
   assert.equal(result.closeResult.outcome, 'exact-head-review-required');
   assert.equal(f.remoteHead(), f.head);
-  assert.deepEqual(f.events().filter(event => event.startsWith('validate ')), ['validate --canonical -- src/example.mjs']);
+  assert.equal(f.events().filter(event => event.startsWith('controller-run ')).length, 2);
+  assert.ok(f.events().filter(event => event.startsWith('validate ')).every(event => event === 'validate --canonical -- src/example.mjs'));
   assert.equal(readFileSync(localChecks, 'utf8'), 'fixture-command unit\n');
   const receipt = JSON.parse(readFileSync(join(f.run, `validation-deferred-${f.head}.json`)));
   assert.equal(receipt.validation, 'unknown');

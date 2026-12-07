@@ -857,10 +857,9 @@ or added rounds; this read-only observation is declared in
 `bin/hammer-validate.mjs` enforces a deadline. Targeted revalidation runs it
 outside the shared lease. The absolute ceiling scales from 360 seconds.
 The idle ceiling scales from 120 seconds and stays below the absolute deadline.
-A timeout records validation as UNKNOWN. A scoped mirror may continue in the
-same controller round once the controller confirms that its check processes
-exited. When supervisor cleanup is required, one fresh round reuses the
-launch-bound UNKNOWN receipt and publishes without another local battery.
+A timeout records validation as UNKNOWN. After supervisor cleanup, one fresh
+round reuses the launch-bound UNKNOWN receipt and publishes without another
+local battery.
 A genuine local failure blocks publication. Confirmed pushes still go to
 independent review and required CI on the published SHA. A head-move refusal
 without publication is a `no_work_done` launch failure. After deployment,

@@ -516,7 +516,6 @@ async function validate() {
           { env: attemptEnv,
             timeoutMs: remainingMs, idleMs: leaseValidationIdleMs(remainingMs),
             observeOutput, stopOnTimeoutExit: canonical, reusableControllerChannel: canonical && (mirror || retryNative),
-            confirmDrainOnTimeout: canonical && mirror,
             observeCleanup: result => { validationCleanup = result; },
             observeStop: (reason, status) => {
               for (const stream of ['stdout', 'stderr']) {

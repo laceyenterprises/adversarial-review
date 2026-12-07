@@ -51,6 +51,13 @@ def check_identity(check):
     )
 
 
+def locally_scoped(check):
+    return getattr(check, "tier", "fast") != "slow" and (
+        "audit-oss-readiness-hardcodes.py" not in check.command
+        or "--changed-files-base" in check.command
+    )
+
+
 def compatible_shell_runner(runner):
     """Only replace the known combined-output, keyword-only runner contract."""
     try:
@@ -149,7 +156,7 @@ def main():
         if isinstance(node, (ast.FunctionDef, ast.ClassDef))
     }
     if (
-        not {"main", "load_manifest", "run_checks", "run_check", "Check", "CheckResult"}
+        not {"main", "load_manifest", "run_check", "Check", "CheckResult"}
         <= definitions
     ):
         return 75 if comparing else 127
@@ -212,7 +219,11 @@ def main():
                 declaration = None
         except (OSError, ValueError):
             declaration = None
-        checks = original_load(path, *positional, **keywords)
+        checks = [
+            check
+            for check in original_load(path, *positional, **keywords)
+            if locally_scoped(check)
+        ]
         # A changed working file cannot lend evidence to what the loader saw.
         try:
             if (
@@ -441,18 +452,14 @@ def main():
     persist()
     mirror.load_manifest = load_manifest
     mirror.run_check = run_check
-    original_run_checks = mirror.run_checks
+    original_run_checks = getattr(mirror, "run_checks", None)
 
     def run_checks(checks, *positional, **keywords):
         selected = [
             check
             for check in checks
             if (baseline is None or check_identity(check) in baseline)
-            and getattr(check, "tier", "fast") != "slow"
-            and (
-                "audit-oss-readiness-hardcodes.py" not in check.command
-                or "--changed-files-base" in check.command
-            )
+            and locally_scoped(check)
         ]
         # Rows seen before a timeout cannot stand in for checks never reached.
         receipt["selectedCheckCount"] = receipt.get("selectedCheckCount", 0) + len(
@@ -461,7 +468,18 @@ def main():
         persist()
         return original_run_checks(selected, *positional, **keywords)
 
-    mirror.run_checks = run_checks
+    if callable(original_run_checks):
+        mirror.run_checks = run_checks
+    elif comparing:
+        return 75
+    else:
+        receipt["selectionSizeReason"] = "selection-size-unavailable"
+        persist()
+        print(
+            "hammer CI mirror: selection-size-unavailable; local coverage is incomplete",
+            file=sys.stderr,
+            flush=True,
+        )
     shell_runner = getattr(mirror, "run_shell_command", None)
     if callable(shell_runner) and compatible_shell_runner(shell_runner):
         mirror.run_shell_command = run_shell_command

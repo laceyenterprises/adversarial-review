@@ -601,15 +601,11 @@ for (const archived of [false, true]) {
     // Recreate the filesystem state after the stop receipt committed but before
     // cancellation removed the prepared source.
     fs.writeFileSync(claimed.jobPath, active);
-    assert.equal(archiveStoppedFollowUpJobs({ rootDir, nowMs: NOW + 48 * 60 * 60 * 1000 }).archived, 0);
-
     let receiptPath = stopped.jobPath;
     if (archived) {
-      // Reproduce a previous version archiving the receipt before claim recovery.
-      const archiveDir = join(getFollowUpJobDir(rootDir, 'stoppedArchived'), heldAt.slice(0, 7));
-      fs.mkdirSync(archiveDir, { recursive: true });
-      receiptPath = join(archiveDir, basename(stopped.jobPath));
-      fs.renameSync(stopped.jobPath, receiptPath);
+      const result = archiveStoppedFollowUpJobs({ rootDir, nowMs: NOW + 48 * 60 * 60 * 1000 });
+      assert.equal(result.archived, 1);
+      [receiptPath] = result.archivedPaths;
     }
 
     const swept = await sweepStuckInProgressClaims({ rootDir, nowMs: NOW, thresholdMs: 60_000, log: { log() {} } });

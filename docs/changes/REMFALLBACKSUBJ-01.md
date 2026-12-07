@@ -63,7 +63,7 @@ selected to run.
   use the same bounded retry policy. Follow-up creation assigns a generation ID
   and reserves filenames across active and terminal records. A live or archived
   terminal receipt for the same generation takes precedence over recovery or
-  finalization. Archive defers while the matching active job remains.
+  finalization, including when the archive runs before the claim sweep.
 
 ## Verification
 

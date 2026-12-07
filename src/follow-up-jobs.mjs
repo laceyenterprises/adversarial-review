@@ -1228,20 +1228,6 @@ function archiveStoppedFollowUpJobsLocked({
       skipped += 1;
       continue;
     }
-    // Keep the live receipt until the active copy is settled by its claimant
-    // or sweep. Both check terminal precedence under this same queue lock.
-    if (['pending', 'inProgress'].some(status => {
-      try {
-        return sameFollowUpGeneration(job,
-          readFollowUpJobIfPresent(join(getFollowUpJobDir(rootDir, status), name)));
-      } catch {
-        return true; // Unreadable active copies keep the stop fence in place.
-      }
-    })) {
-      skipped += 1;
-      continue;
-    }
-
     const archiveTimestamp = job?.stoppedAt || new Date(st.mtimeMs).toISOString();
     const archiveMonth = (
       typeof archiveTimestamp === 'string'

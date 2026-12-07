@@ -1176,8 +1176,7 @@ record after the probe. After bounded retries on lock contention or a failed
 prepared-record write, the daemon records a deferred hold for the matching
 claim file. The sweep resumes these holds and interrupted moves without charging
 a retry. An active or archived terminal receipt of the same generation takes
-precedence. The archive leaves a stopped receipt in place while a matching
-active copy remains. An explicit retrigger remains valid
+precedence even when archival runs before the sweep. An explicit retrigger remains valid
 through the hold. Missing quota evidence, mode,
 registry, account and alternate-reviewer holds wait for their deadline.
 An unreadable Gemini alternate-reviewer route retries at that deadline. A

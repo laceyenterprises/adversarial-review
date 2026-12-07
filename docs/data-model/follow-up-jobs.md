@@ -1525,8 +1525,8 @@ changing the claim. The sweep applies it under the queue lock only to the
 matching active file and removes stale intents. New records carry an immutable
 `generationId` UUID. Filename allocation checks active, terminal, and archived
 records under the queue lock. A live or archived terminal receipt of the same
-generation wins over a prepared hold or unfinished claim. The archive retains a
-stopped receipt until its matching active copy is settled. Legacy records use
+generation wins over a prepared hold or unfinished claim, even if archival ran
+before the sweep. Legacy records use
 the stored review body and head to distinguish otherwise identical job IDs. Transient rename errors get
 bounded retries. If the move remains
 incomplete, the consumer defers and leaves the prepared hold for the sweep,

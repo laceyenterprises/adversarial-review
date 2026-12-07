@@ -7,6 +7,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acquireDaemonMergeLease, acquireMergeLease, releaseMergeLease, withDaemonMergeReservation, readMergeLeaseWaiters, readMergeLeaseAttempts, recordMergeLeaseGateAttempt } from '../src/ama/merge-lease.mjs';
+import { isPreMergeBaseDecline } from '../src/ama/daemon-decline.mjs';
+import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 
 import {
   attemptDaemonCleanMerge,
@@ -281,6 +283,58 @@ test('terminal review holds refuse before lease acquisition and remain recoverab
     assert.equal(held.retryAfterMs, 300_000);
     assert.equal(held.mergeNotInvoked, true);
   }
+});
+
+test('a base transport hold proves no merge invocation only on the first merge-loop attempt', async () => {
+  const baseHold = {
+    exitCode: 1,
+    mergeNotInvoked: true,
+    closureHold: { reason: 'stacked-base-read-failed', needsOperator: false },
+  };
+  // The wrapper uses this hold for a base-route deferral before the subprocess.
+  const retryableFailure = { exitCode: 1, stderr: 'connection reset by peer' };
+  for (const firstAttempt of [true, false]) {
+    const mergeResults = firstAttempt ? [baseHold] : [retryableFailure, baseHold];
+    const h = makeHarness({ mergeResults });
+    const result = await attemptDaemonCleanMerge(baseArgs(h));
+    assert.equal(result.reason, baseHold.closureHold.reason);
+    assert.equal(result.merged, false);
+    assert.equal(result.mergeNotInvoked, firstAttempt ? true : undefined);
+    assert.equal(h.calls.merge, mergeResults.length);
+    assert.equal(h.calls.release, 1);
+  }
+});
+
+test('a retarget after a retryable merge failure returns a base deferral without no-invocation proof', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'daemon-retry-retarget-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const h = makeHarness();
+  let identityReads = 0;
+  let mergeCalls = 0;
+  const result = await runDaemonCleanMergeAttempt({
+    rootDir, cfg: {}, repoPath: 'o/r', prNumber: 7, currentPrHeadSha: HEAD, laneWaitMs: 10_000,
+    candidate: { baseBranch: 'main', headSha: HEAD },
+    docsFastPath: { baseBranch: 'main', headSha: HEAD },
+    fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: HEAD, baseRefName: 'main' }),
+    guardStackedBaseImpl: async () => null,
+    readLivePullRequestIdentityImpl: async () => ({
+      headSha: HEAD, baseBranch: ++identityReads === 1 ? 'main' : 'release',
+    }),
+    execGhWithRetryImpl: ({ execFileImpl, args }) => execFileImpl('gh', args, {}),
+    execFileImpl: async (_file, args) => {
+      assert.deepEqual(args.slice(0, 2), ['pr', 'merge']);
+      mergeCalls += 1;
+      throw new Error('connection reset by peer');
+    },
+    attemptDaemonCleanMergeImpl: ({ runMergeImpl }) =>
+      attemptDaemonCleanMerge(baseArgs(h, { runMergeImpl })),
+  });
+  assert.equal(identityReads, 2);
+  assert.equal(mergeCalls, 1);
+  assert.equal(result.reason, 'pr-base-moved');
+  assert.equal(result.liveBase, 'release');
+  assert.equal(Object.hasOwn(result, 'mergeNotInvoked'), false);
+  assert.equal(isPreMergeBaseDecline(result), false);
 });
 
 test('permanent issuer gaps surface operator custody before lease, at live gate and at transport', async () => {

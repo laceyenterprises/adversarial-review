@@ -695,7 +695,7 @@ test('synthetic posted-review pass pins GitHub and database read counts per step
   assert.equal(probesPerMigration, 2 * closure.runs, 'two schema initializations per PR');
   const migrationFiles = readdirSync(new URL('../migrations/', import.meta.url))
     .filter(name => name.endsWith('.sql')).sort();
-  assert.equal(migrationFiles.length, 36, 'migration startup budget after dropping the review-delta backlog migration');
+  assert.equal(migrationFiles.length, 37, 'migration startup budget including the findings batch claim timestamp');
   const schemaProbes = ['explicit_review_intents.context_json', 'review-state.bootstrap', 'repository-identity.commit-check'];
   const closureWaitProbe = 'waits_by_class.last_paged';
   assert.deepEqual(Object.keys(migrationChecks).sort(), [...migrationFiles, ...schemaProbes, closureWaitProbe].sort());

@@ -167,10 +167,13 @@ async function observeDecisionWorkerLiveness(held, readWorker, options, processK
     const result = await readWorker({ ...options, launchRequestId: id });
     if (!result?.ok || result.complete !== true || !result.rows?.length
       || result.rows.some(row => row.launch_request_id !== id || row.process_match !== 'session')) return null;
-    // A persisted running entry can survive a crash. Require a matching
-    // worker-run record and a positive current PID probe for live execution.
+    // The worker observation has a ledger registration time but no kernel
+    // birth/host identity. A PID probe can miss reuse and EPERM proves no
+    // worker identity. Neither probe result authorizes release of custody.
     if (result.rows.some(row => row.process_status === 'running'
-      && isAmaCloserPidAlive(row.pid, processKillImpl, { onProbeError: null }) === true)) return true;
+      && isAmaCloserPidAlive(row.pid, processKillImpl, {
+        onProbeError: null, onPermissionError: null,
+      }) === true)) return true;
     return result.rows.every(row => ['exited', 'dead', 'failed'].includes(row.process_status)) ? false : null;
   }));
   if (observations.includes(true)) return true;
@@ -404,7 +407,8 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
       current.publicationLaunch = publicationLaunch;
     }
     if (publisherObservation) current.publisherObservation = publisherObservation;
-    else if (publicationHead || ['live', 'decision-held'].includes(observed.ownerState)) delete current.publisherObservation;
+    else if (publicationHead || (Array.isArray(observed.retryLaunches)
+      && ['live', 'decision-held'].includes(observed.ownerState))) delete current.publisherObservation;
     return current;
   });
   if (reconciled?.terminalAt) {

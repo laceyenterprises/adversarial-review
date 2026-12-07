@@ -571,6 +571,7 @@ test('decision custody and worker liveness use independent evidence across the r
     ['running', true, 'retry', 'session', 12345, null, true],
     ['running', true, 'retry', 'session', 12345, 'ESRCH', null],
     ['running', true, 'retry', 'session', 12345, 'EIO', null],
+    ['running', true, 'retry', 'session', 12345, 'EPERM', null],
     ['running', false, 'retry', 'session', 12345, null, null],
     ['running', true, 'retry', 'session', null, null, null],
     ['running', true, 'retry', 'launch', 12345, null, null],
@@ -1464,6 +1465,11 @@ test('decision-held negative publisher cache expires and follows the observed he
   await reconcileRepairOwner({ ...options, now: at });
   await reconcileRepairOwner({ ...options, now: at + 30_000 });
   assert.equal(ownerReads, 4);
+  assert.equal(publisherReads, 1);
+  const transient = await reconcileRepairOwner({ ...options, now: at + 40_000,
+    readImpl: async () => ({ ok: false }) });
+  assert.equal(transient.publisherObservation.observations, 1);
+  await reconcileRepairOwner({ ...options, now: at + 50_000 });
   assert.equal(publisherReads, 1);
   retry = 'failed';
   await reconcileRepairOwner({ ...options, now: at + 60_000 });

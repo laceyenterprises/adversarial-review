@@ -388,16 +388,22 @@ Missing, unsupported or malformed declarations in strict repositories stop with
 counted `node-pin-undeclared`. Unrelated repositories retain the service runtime
 when a declaration or installed runtime is unavailable and log fallback faults;
 standalone non-canonical pytest does not resolve Node pins. Well-formed manifests without
-an exact version fall through to `.nvmrc` and engines. Runtime discovery checks
-`HAM_VALIDATION_NODE_BIN` first, then `HAM_NODE_BIN`, the validator's interpreter
-and `AGENT_OS_NODE_BIN`. The first candidate whose version matches the declaration
-runs the target battery. Bootstrap persists `HAM_VALIDATION_NODE_BIN` in
-`inputs.sh` when supplied, and the controller and validator use the service Node.
-A strict installed-runtime gap may defer as UNKNOWN on a clean exact committed
-canonical head with declared required contexts. Its skipped battery claims no
-pass, retains inconclusive evidence, and controller runs require confirmed round
-drain before continuation. Merge still requires green exact-head contexts.
-Other runtime gaps retain retryable infrastructure `node-pin-unavailable`.
+an exact version fall through to `.nvmrc` and engines. Adversarial Review uses
+`HAM_VALIDATION_NODE_BIN` when set and otherwise resolves the npm hydration
+runtime from absolute PATH entries. It logs the source and reports
+`adversarial-review-hydration-node-unavailable` if the selected runtime is
+missing or fails the version check. Other
+repositories check `HAM_VALIDATION_NODE_BIN`, `HAM_NODE_BIN`, the validator's
+interpreter and `AGENT_OS_NODE_BIN` in order. Bootstrap persists the
+validation input, and the controller and validator use the service Node.
+An installed-runtime gap in a strict repository or a completed battery with
+only explicit ABI mismatches or missing declared packages before any test cases
+ran may defer as UNKNOWN. This requires the clean committed exact head,
+required contexts and normal cleanup evidence. Proven environment-only
+failures rerun after confirmed cleanup or controller drain, or when a legacy
+ordinary failure receipt shows the battery already returned. Recorded failures
+with unreadable check evidence retain their blocking verdict. Merge requires
+green exact-head contexts.
 HAMNODEABI-01: targeted Adversarial Review Node tests under a range pin load
 only the bindings their code chooses, inside the supervised battery. Complete
 ABI mismatch evidence for all failed cases permits trying another matching
@@ -419,10 +425,11 @@ A failed audit propagates its status as `procedure-step-failed` and releases the
 lease. A failed PATH-setup diagnostic write preserves its classified exit.
 Offline coverage in `test/hammer-node-pin.test.mjs`, `test/hamciauth-01.test.mjs`
 and `test/hamcontrollerscript-01.test.mjs` checks these paths, including
-controller drain and exact-head CI evidence reuse. The bootstrap test in
+legacy failure replay, controller drain and exact-head CI evidence reuse. The bootstrap test in
 `test/hambootnocustody-01.test.mjs` checks restoration for child helpers. The
 [closure runbook](RUNBOOK-ama-closure.md) describes optional runtime pre-installation.
-Lifecycle states, merge gates and deployed smoke commands are unchanged.
+After rollout, observe ordinary closure of AR #2256 and 24 hours of closer
+terminal outcomes without a native ABI stop.
 
 During conflict replay, a failed terminal audit for an exhausted replay
 budget or unresolved conflict markers records
@@ -739,11 +746,14 @@ declared in `post-merge-verify.json`; see the [RCA](https://github.com/laceyente
 FINDINGSBATCH-02 retains non-blocking findings in the existing SQLite review
 store and cuts capped batches until all eligible open findings are assigned.
 There is no per-area active or daily ceiling. Severity and age determine priority
-inside a batch, and a claim cuts one batch per repository (FINDINGSCATCHUP-01),
-chunked only by batch size;
-HQ normal-priority admission owns worker capacity and budget. Claims run daily by
-default and collection and publication run hourly; local environment settings configure cadence,
-size and the oldest-open alert bound. Applied findings require a marked result PR
+inside a batch. Each claim groups findings by repository and splits groups that
+exceed the batch size (FINDINGSCATCHUP-01).
+HQ normal-priority admission owns worker capacity and budget. The watcher checks
+for eligible claims, submits, collects and publishes hourly, or at the claim
+interval if it is shorter. Each repository can claim at most once per interval
+(24 hours by default), and its window survives restarts (FINDINGSCATCHUP-02).
+Local environment settings configure the claim interval, batch size and the
+oldest-open alert bound. Applied findings require a marked result PR
 that is merged or open on a head attached to the review pipeline. Drops require
 a fixed reason code and current-main justification; already-fixed drops verify
 the merged fix PR and out-of-scope drops cite a ticket. Empty outcomes fail.
@@ -906,10 +916,22 @@ or added rounds; this read-only observation is declared in
 `bin/hammer-validate.mjs` enforces a deadline. Targeted revalidation runs it
 outside the shared lease. The absolute ceiling scales from 360 seconds.
 The idle ceiling scales from 120 seconds and stays below the absolute deadline.
-A timeout records validation as UNKNOWN. After supervisor cleanup, one fresh
-round reuses the launch-bound UNKNOWN receipt and publishes without another
-local battery.
-A genuine local failure blocks publication. Confirmed pushes still go to
+Either timeout returns 124 with validation unknown. A canonical deadline or an
+explicit process-inspection no-verdict hands the current head to recovery once
+and prevents another local battery on that head in the same run. After confirmed
+cleanup, the close command can publish a completed conflict repair with an
+UNKNOWN verdict and let the exact published head's required CI decide. If
+required CI authority is unavailable, the watcher retries the published head
+under a fresh lease. A validation stop that requires supervisor cleanup leaves
+one fresh close round to publish after drain. Verify-head reuses a successful
+local validation or confirmed CI deferral for the same published head. A
+qualifying deferral can reuse controller evidence after a drained normal shell
+exit as well as a validation stop. A genuine local failure blocks publication.
+Standalone dirty validation leaves diagnostics without an exact-head failure
+verdict. Conflict repair with unavailable public attribution configuration
+stops at exit 75 with `public-identity-unavailable`. If the conflict repair's publication
+evidence is blocked, the close reports `source-publication-refused`.
+Confirmed pushes still go to
 independent review and required CI on the published SHA. A head-move refusal
 without publication is a `no_work_done` launch failure. After deployment,
 compare unpublished outcomes and closers per merged PR with the incident
@@ -2388,7 +2410,7 @@ stateDiagram-v2
     s1 --> s0: follow-up-job.10 transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery, orchestration-mode refusal hold or retryable fallback for a subject-refused primary without round charge, including sweep recovery after queue lock contention or a failed pending rename, honoring matching terminal receipts
     s2 --> s0: follow-up-job.11 next round unless a completed final remediation owns closure
     s3 --> s0: follow-up-job.12 explicit retrigger, all-infrastructure CI stop with successful current-head replacement checks, or ended execution failure with remaining ordinary round budget and no live owner; automatic recovery preserves spent rounds and backoff
-    s4 --> s0: follow-up-job.13 allowlisted explicit retrigger or live satisfied required-label event with unchanged round cap; branch-unresolved resets lookup attempts; all-infrastructure CI stops except max-rounds recover on successful current-head replacements; ended unpublished/no-progress/execution stops automatically requeue once per head/spent round within ordinary budget, preserving retained work; explicit worker-authenticated recovery may attempt publication first; STRICTSETTLED-01 settled-clean release recovery remains once per PR head
+    s4 --> s0: follow-up-job.13 allowlisted explicit retrigger or live satisfied required-label event with unchanged round cap; branch-unresolved resets lookup attempts; all-infrastructure CI stops except max-rounds recover on successful current-head replacements; ended unpublished/no-progress/execution stops automatically requeue once per head/spent round within ordinary budget, preserving retained work; explicit worker-authenticated recovery may attempt publication first; STRICTSETTLED-01 settled-clean release recovery remains once per PR head; explicit KB source retrigger refunds the unspawned claim
     s1 --> s4: follow-up-job.14 stacked-base-merged: hold before worker spawn and request rebase/retarget
     s1 --> s0: follow-up-job.15 base evidence unreadable: budget-neutral delayed recheck
     s1 --> s4: follow-up-job.16 operator-only findings after lifecycle admission: hold without spawning
@@ -2399,6 +2421,8 @@ stateDiagram-v2
     s4 --> s4: follow-up-job.21 committed-unpublished live publication proven but ordinary round budget exhausted; clear publication debt and escalate max-rounds without another round
     s1 --> s1: follow-up-job.22 lifecycle cancellation refused, failed or pending: retain spawned execution custody, latest receipt and cancellationHold; reconcile authoritative status/reply next tick
     s1 --> s1: follow-up-job.23 exited worker has a matching legacy scope refusal and retry budget remaining, but live PR lifecycle is unavailable: reconcile next tick without charging a retry
+    s1 --> s4: follow-up-job.24 KB attribution unavailable: hold for operator before worker spawn
+    s1 --> s0: follow-up-job.25 transient KB source read: defer before spawn and refund the claim
     s2 --> [*]
     s3 --> [*]
     s4 --> [*]

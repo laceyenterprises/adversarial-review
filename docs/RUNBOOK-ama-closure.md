@@ -937,34 +937,29 @@ without attempting the rejected executable. Persisted `ham_gh`, `ham_git` and
 `ham_pr` helpers use the resolved export directly. Keep sourcing the original
 inputs in every shell; do not reconstruct lease ownership on resume.
 
-The close controller's validator selects the target checkout's Node runtime. A
-`runtime/node/manifest.json` exact version takes precedence over `.nvmrc` and
-`package.json` `engines.node`. The validator checks `HAM_VALIDATION_NODE_BIN`,
-`HAM_NODE_BIN`, its own Node executable and `AGENT_OS_NODE_BIN` in order. Each
-candidate must be an absolute path named `node` and report a version that
-matches the declaration. Bootstrap saves the launch's `HAM_VALIDATION_NODE_BIN`
-in `inputs.sh` for resumed controller runs. The validator runs
-with the review service's Node, which matches native dependencies such as
-`fs-ext`. It sets `HAM_NODE_BIN` and puts a private scratch directory containing
-only a `node` symlink first on PATH for the validation battery, including commands
-launched by the mirror. Other tools keep their prior PATH order. Each battery
-resolves the pin from the current checkout. The resolver consults
-`runtime/node/manifest.json`, then a numeric `.nvmrc`, then `package.json`
-`engines.node`; a well-formed manifest without an exact semver version falls
-through to `.nvmrc` and engines, and an unsupported `.nvmrc` falls through to
-`engines.node`.
-Strict repositories are the explicit `owner/agent-os` and
-`owner/adversarial-review` names formed from CFG `github.org`, compared without
-case sensitivity. Forks under other owners are unrelated. Controller validation
-requires a valid `HAM_REPO` owner/name; a missing identity or unreadable strict
-configuration is an infrastructure stop. Standalone unrelated invocations retain
-the service-runtime default. Standalone non-canonical `--pytest` does not resolve Node pins.
-On initial selection, unrelated repositories fall back to the service runtime
-with a diagnostic when a declaration is malformed, unreadable, or has no
-installed match.
-The strict repositories stop with counted `node-pin-undeclared` when a
-declaration is missing, unsupported or malformed. Runtime probes use a load-aware
-two-second nominal deadline.
+The controller and validator run on the service Node. For the registered
+Adversarial Review repository, the validator uses the first executable `node`
+on the worker's absolute PATH entries by default. Set
+`HAM_VALIDATION_NODE_BIN` to the absolute interpreter used by `npm ci` when
+hydration and validation have different PATHs. The validator logs the
+selection source, checks the selected runtime against the target declaration,
+and exposes it to child commands through a private PATH symlink. A missing or
+incompatible selection reports `adversarial-review-hydration-node-unavailable`.
+
+For other targets, bootstrap preserves `HAM_VALIDATION_NODE_BIN` and the
+validator checks it, `HAM_NODE_BIN`, its own executable and `AGENT_OS_NODE_BIN`
+in order. The declaration comes from an exact version in
+`runtime/node/manifest.json`, a supported numeric `.nvmrc`, or
+`package.json` `engines.node`, in that order. Candidates must be absolute
+executables named `node`. Version reads have a load-aware two-second nominal
+limit and an empty environment.
+
+The strict repositories are `owner/agent-os` and `owner/adversarial-review`
+from CFG `github.org`, compared case-insensitively. A controller needs valid
+`HAM_REPO` identity. A strict missing, malformed or unsupported declaration
+stops as `node-pin-undeclared`. Unrelated repositories can fall back to the
+service runtime, and standalone non-canonical pytest skips pin resolution.
+
 For a range pin (`engines.node` or a non-exact `.nvmrc`), runtime discovery
 checks installed versions with an empty environment. The selected Adversarial
 Review Node tests load their own bindings under the bounded validation runner.
@@ -990,6 +985,8 @@ Controller runs retain source/evidence and require the ordinary whole-round drai
 before reusing the UNKNOWN receipt. The exact-head required GitHub contexts must
 all be green before merge. Dirty, mismatched-head or undeclared-context runs keep
 the retryable infrastructure stop. Missing declarations never defer to CI.
+
+Missing declared dependencies before TAP use `validation-environment-failed`. Environment-only receipts can be retried after confirmed cleanup. Unreadable check evidence preserves the recorded failure.
 
 For an `agent-os` manifest bump, operators can pre-install the target version
 using the trusted installation procedure and expose its absolute executable via
@@ -1178,8 +1175,9 @@ with `--force-with-lease=refs/heads/<branch>:<source>`. A branch updated after
 the repair captured its source therefore refuses the push and is never
 overwritten. A failure before Git creates a rebase directory exits 1
 `conflict-rebase-failed`; correct the reported precondition and rerun without
-`--continue`. When Git leaves a rebase in progress it exits 22
-`conflict-markers-pending`. The closer resolves and stages hand-written
+`--continue`. Unavailable public attribution configuration stops with exit 75
+and the retryable `public-identity-unavailable` outcome. When Git leaves a
+rebase in progress it exits 22 `conflict-markers-pending`. The closer resolves and stages hand-written
 sources, then reruns with `--continue`. The caller verifies the worktree's
 repository against the PR and uses the installed GENCONFLICT ownership
 classifier. For an applicable registry, the shared resolver regenerates
@@ -5866,6 +5864,29 @@ receipt before replay. On timeout the controller confirms process drain.
 Whole-battery runners without per-check evidence and queue-v2 lanes retain
 the candidate failure.
 
+Selected Node test files (the repository's own runner) follow a file-level
+pre-existing rule. When files fail on a clean committed head, the validator
+replays just those files, one at a time, on the merge base with the target
+branch in a private scratch clone. The clone is never the PR checkout, and the
+replay shares the validation deadline. A matched base failure or a confirmed
+base hang is reported in the receipt's `preexistingFailures` (file names,
+with `baseSha`). A hang requires the full load-aware no-progress window and
+confirmed drain before the shared deadline. The shared deadline can cut
+replay short and preserve the candidate failure even when cleanup finishes.
+A passing, missing or unreplayed base file also preserves the failure. Head
+failure attribution must be complete, and completed base failures must name
+the head failures unless a replay confirmed a hang.
+
+Replay requires matching dependency inputs and a commit SHA for any explicitly
+supplied target. Invalid targets, setup faults and unconfirmed drain preserve
+the candidate failure. The validator caches base SHA and Node version results
+in `validation-base-results-<base-sha>.json` in a trusted `HAM_RUN_DIR`. The
+directory and regular cache file must belong to the validator's UID and allow
+writes only by the owner. Standalone calls without a run directory replay
+without a cache. Cache schema 2 stores the full `idleMs` for confirmed hangs
+and reuses one only when the current deadline permits a full no-progress
+window no longer than the recorded one.
+
 Timeout, load termination, uncertain cleanup and environment failures can
 leave canonical local validation inconclusive. The closer reads its run-local
 check receipt after controller teardown. With a clean, committed candidate and
@@ -7360,6 +7381,30 @@ is follow-up work in agent-os.
 
 HAM hardening: stale CI action reservations resume after 60 seconds using fresh workflow evidence and exclusive recovery claims. Bootstrap requires signed Ed25519 evidence in every hosting mode and empty exact-head commit-status/check-suite APIs. Empty rollups with configured workflows fall through to bounded HAM escalation. Candidate side effects require explicit clean-review and execution-switch authority; timeout handoffs cannot supply that authority. The bootstrap verifier retries GitHub reads; exit 75 permits bounded retry and exit 65 means missing evidence.
 
+### KBCLOSE-01: knowledge-base repositories
+
+A repository declared in `modules/worker-pool/kb-repos.json` has no CI and
+accepts commits only from worker class `iq` with `--kb-source-agent`. For those
+repositories only:
+
+- an empty rollup reads green when live reads show no required status checks on
+  the base (classic protection and rulesets) and no check runs or status contexts
+  on the exact head; pending, failed and required checks are honored exactly;
+- an unresolved worker identity records the KB declaration, the exact-head clean
+  review and the authors of the complete reviewed-head PR commit list as
+  unconfirmed committers (`kb-repository-declaration`);
+- every remediation, hammer, merge-agent, cap re-head, repair and size-update
+  dispatch uses `iq` with the source agent resolved by `findingBatchKbSource`;
+  an ambiguous or unresolvable agent holds with
+  `batch-kb-source-agent-unattributable` as an operator next action. After
+  correcting the source attribution, the operator can explicitly rearm a
+  stopped remediation job without spending its unspawned round;
+- non-blocking findings are remediated as if `strictNonBlockingRemediation` were
+  true.
+
+Drafts, non-KB repositories and the kill switch are unchanged. See
+[`docs/changes/KBCLOSE-01.md`](changes/KBCLOSE-01.md).
+
 ### STANDUPGATE-02: audited closure when no CI is configured
 
 The strictly zero-finding, settled-success daemon route can close an empty
@@ -7715,8 +7760,9 @@ The supported mirror runs checks sequentially, combines stderr into stdout
 checks. A concurrent mirror needs a separate receipt context before support.
 A command deadline stops the battery and requests controller
 cleanup, as do the outer validator deadlines. `cleanup=controller-owned`
-means the validator requested teardown. Use the matching controller
-registration and its final `drained` and `leaseCleanup` fields to confirm it.
+means the validator relies on controller teardown. For a qualifying UNKNOWN,
+the matching controller registration can confirm drain and lease disposition
+after either `validation-stopped` or `shell-exited`.
 Read `local-validation.*` in the private run directory even when cancellation
 prevented the controller script from writing `close-result.json`. Its per-check
 diagnostics point to private files beside the receipt. They retain command

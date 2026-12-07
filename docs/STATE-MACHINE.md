@@ -1791,9 +1791,10 @@ and CI-covered results before the normal merge gates. See the
 [closure runbook](RUNBOOK-ama-closure.md#leasefair-01-fair-merge-lease-service).
 
 A local validation socket budget refusal or a qualifying runtime socket
-diagnostic records `harness-fault:socket-path` and returns exit 75. The
-watcher treats it as a counted validation stop from the first occurrence.
-Mixed socket and test output keeps its ordinary validation outcome.
+diagnostic can hand off to exact-head CI when the run retains a qualifying
+UNKNOWN receipt. If that handoff cannot proceed, the stop remains
+`harness-fault:socket-path` at exit 75 and the watcher counts it from the first
+occurrence. Mixed socket and test output keeps its ordinary validation outcome.
 
 Durable identity absence at a merge-ready exact head retains page ownership
 with `daemon-identity-absent-parked` and no closer dispatch. The diagnostic reason
@@ -2353,9 +2354,11 @@ letting an admitted read finish before deadline refusal. Unreadable grace waits
 for that bounded gate; terminal evidence and other stop reasons remain immediate.
 HAMVALTIMEOUTFLAKE-01 requires an unreadable latest completed read for
 `launch-unreadable`; a scheduling stall alone cannot trigger that transition.
-A validator timeout records `validation-stopped` in the controller. After
-teardown the same launch can start one fresh controller round and reuse the
-exact candidate's run-local evidence. An inconclusive battery with no local
+A validator timeout records `validation-stopped` in the controller. A normal
+shell exit can also leave controller-owned validation evidence. After teardown
+the same launch can start one fresh controller round and reuse the exact
+candidate's run-local evidence if the stop qualifies for CI deferral.
+An inconclusive battery with no local
 failure permits publication of the clean, committed candidate under the
 captured PR-head lease. At the write boundary the closer rechecks why the
 battery was inconclusive, checkout and cleanup evidence, and check results.
@@ -2364,9 +2367,12 @@ independent review. CI authority requires a nonempty set of declared contexts.
 All must be green to merge, including on queue-v2 lanes that otherwise accept
 no-CI proof.
 
-A local failure stops publication. The closer records `validation-failed` on
-the live PR head with bounded test names and output. The next ordinary closer
-starts at the live head and receives that audit context, subject to the same
+After confirming cleanup or controller drain, the closer discards saved
+failure verdicts supported solely by explicit ABI mismatches or missing bare
+dependencies before any test cases ran. These failures use the existing UNKNOWN
+path. A local failure stops publication. A failure from a clean exact-head validation
+records `validation-failed` on the live PR head with bounded test names and
+output. The next ordinary closer starts at the live head and receives that audit context, subject to the same
 round budget and retry pacing. A reproduced base failure retains the existing
 `waiting-on-main` behavior. At startup the watcher releases each unresolved
 legacy hold as `discard-remediation` and preserves previously continued and
@@ -3614,6 +3620,22 @@ inner transient retries. Revoked proof or new CI fails closed without permanentl
 locking the head or requiring manual close; later ticks evaluate real CI again.
 A merged daemon result remains terminal for dispatch and never sends this clean
 head to the hammer's non-empty-remediation contract.
+
+KBCLOSE-01 gives repositories declared in `kb-repos.json` (and only those) a
+working closer. An empty rollup reads green only with live proof of no required
+checks on the base and no checks on the exact head (the STANDUPGATE-02 reads
+without the config-file scan); an unresolved worker identity records the KB
+declaration, exact-head clean review and commit authors as unconfirmed
+committers; every remediation, hammer, merge-agent, cap re-head, repair and size
+dispatch uses `iq` with the source agent, holding as
+`batch-kb-source-agent-unattributable` for an operator when it is ambiguous; and
+non-blocking findings are remediated. KB rounds resolve attribution before
+preparing a code builder. A transient source read requeues the job without
+spending a round. An operator may rearm an attribution hold after correcting
+its source, with the unspawned claim refunded. Size dispatch resolves
+attribution before reserving its per-head action. Committer accountability
+requires a complete listing for the exact reviewed head.
+See [the change note](changes/KBCLOSE-01.md).
 
 ## Deploy drain deferrals (DRAINDEFER-01)
 

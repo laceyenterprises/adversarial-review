@@ -136,7 +136,8 @@ test('FINDINGSCATCHUP-01 a retried finding keeps a fresh identity under reposito
   const [first] = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
   // Release as the batch-release path does: the finding returns to the pool with an attempt.
   db.prepare('UPDATE finding_backlog SET batch_id=NULL,batch_attempts=1 WHERE finding_id=?').run(id);
-  const [second] = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
+  // A released finding waits for the repository's next claim window.
+  const [second] = claimFindingBatches(db, '2026-01-03', { now: fixtureNow + DAY });
   assert.notEqual(second.batch_id, first.batch_id);
   assert.equal(batchOf(id), second.batch_id);
 });

@@ -17,6 +17,7 @@ import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
 import { summarizeFindingBacklog } from '../src/findings-backlog.mjs';
 
 const fixtureNow = Date.parse('2026-01-02T00:00:00Z');
+const DAY = 24 * 3600000;
 
 const repo = 'sample/service', head = 'a'.repeat(40);
 const body = `## Blocking Issues
@@ -144,17 +145,17 @@ test('advisory enrollment uses the final posted review, deduplicates, and surviv
   const oldPass = db.prepare('SELECT min(pass_id) id FROM reviewer_passes').get().id;
   persistReviewFindings(db, oldPass);
   db.prepare('UPDATE reviewer_passes SET gh_comment_id=NULL WHERE pass_id=?').run(p.pass_id);
-  assert.deepEqual(claimFindingBatches(db, '2026-01-03', { now: fixtureNow }), []);
+  assert.deepEqual(claimFindingBatches(db, '2026-01-03', { now: fixtureNow + DAY }), []);
   db.prepare("UPDATE reviewer_passes SET gh_comment_id='4' WHERE pass_id=?").run(p.pass_id);
   const other = openReviewStateDb(rootDir);
   try {
-    const [batch] = claimFindingBatches(other, '2026-01-03', { now: fixtureNow });
+    const [batch] = claimFindingBatches(other, '2026-01-03', { now: fixtureNow + DAY });
     assert.equal(batch.area, '_simplicity');
-    assert.deepEqual(claimFindingBatches(db, '2026-01-03', { now: fixtureNow }), []);
+    assert.deepEqual(claimFindingBatches(db, '2026-01-03', { now: fixtureNow + DAY }), []);
     persistReviewFindings(db, p.pass_id);
     assert.equal(db.prepare('SELECT count(*) n FROM finding_batch_notes WHERE batch_id=?').get(batch.batch_id).n, 1);
     pass(5, adviceOnly);
-    assert.deepEqual(claimFindingBatches(db, '2026-01-04', { now: fixtureNow }), []);
+    assert.deepEqual(claimFindingBatches(db, '2026-01-04', { now: fixtureNow + 2 * DAY }), []);
   } finally { other.close(); }
 });
 
@@ -698,7 +699,7 @@ test('FINDINGSBATCH-01 daily claims fence concurrent dispatch and outcomes requi
   const other = openReviewStateDb(rootDir);
   try { assert.deepEqual(claimFindingBatches(other, '2026-01-02', { now: fixtureNow }), []); }
   finally { other.close(); }
-  assert.deepEqual(claimFindingBatches(db, '2026-01-03', { now: fixtureNow }), []);
+  assert.deepEqual(claimFindingBatches(db, '2026-01-03', { now: fixtureNow + DAY }), []);
   let launches = 0;
   const env = { HQ_ROOT: rootDir, HQ_PARENT_SESSION: 'fixture-session', HQ_PROJECT: 'fixture-project' };
   const execFileImpl = async (bin, args) => {
@@ -735,19 +736,19 @@ test('FINDINGSBATCH-01 daily claims fence concurrent dispatch and outcomes requi
   const { readReviewFindings } = await import('../src/review-finding-records.mjs');
   assert.equal(readReviewFindings(db)[0].backlog_outcome, 'applied');
   assert.equal(readReviewFindings(db)[0].backlog_result_pr, 8);
-  // New findings receive another capped batch on the same day.
+  // New findings receive another capped batch once the repository's window passes.
   pass(2, body.replace('Explain the result', 'Explain another result'));
   db.prepare("UPDATE reviewed_prs SET pr_state='open'").run();
   db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
-  const [next] = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
-  assert.deepEqual(claimFindingBatches(db, '2026-01-03', { now: fixtureNow }), []);
+  const [next] = claimFindingBatches(db, '2026-01-03', { now: fixtureNow + DAY });
+  assert.deepEqual(claimFindingBatches(db, '2026-01-03', { now: fixtureNow + DAY }), []);
   const findingId = db.prepare('SELECT finding_id FROM finding_backlog WHERE batch_id=?').get(next.batch_id).finding_id;
   // FINDINGSREQUEUE-01: a blank reason returns that finding for re-verification.
   assert.equal(settleFindingBatch(db, next, { batchId: next.batch_id,
     findings: [{ findingId, outcome: 'dropped', reason: '' }] }), true);
   assert.deepEqual(db.prepare('SELECT batch_id,batch_attempts,outcome FROM finding_backlog WHERE finding_id=?').get(findingId),
     { batch_id: null, batch_attempts: 1, outcome: null });
-  const [retry] = claimFindingBatches(db, '2026-01-03', { now: fixtureNow });
+  const [retry] = claimFindingBatches(db, '2026-01-04', { now: fixtureNow + 2 * DAY });
   assert.notEqual(retry.batch_id, next.batch_id);
   settleFindingBatch(db, retry, { batchId: retry.batch_id,
     findings: [{ findingId, outcome: 'dropped', reason: 'not-reproducible: Already described on current main' }] });
@@ -893,13 +894,13 @@ test('FINDINGSBATCH-01 ticker retries failed startup and fences overlapping poll
   await retry;
   await ticker.tick(now + 90_000);
   assert.equal(transactions, 2);
-  // The daily claim cadence counts from the retry that succeeded.
-  await ticker.tick(now + 30_000 + 86400000);
+  // The next pass is one hour after the retry that succeeded.
+  await ticker.tick(now + 30_000 + 3600000);
   assert.equal(transactions, 3);
   assert.equal(launches, 1);
 });
 
-test('FINDINGSBATCH-01 hourly settlement clears mixed outcomes without claiming or dispatching', async t => {
+test('FINDINGSBATCH-01 hourly settlement clears mixed outcomes before the repository can claim again', async t => {
   const { rootDir, db, pass } = fixture(t);
   pass(1, body.replace('## Verdict', body.slice(body.indexOf('- **Explain'), body.indexOf('## Verdict'))
     .replace('Explain the result', 'Explain dropped result') + '## Verdict'));

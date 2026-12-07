@@ -5,7 +5,7 @@
 **Source of truth:** `src/reviewer-size-owner.mjs`
 **Runtime surface:** `src/reviewer-spawn-settle.mjs`, `src/reviewer-alerts.mjs`
 
-Each terminal size failure creates `<key>.json`, where `key` is the SHA-256
+A terminal size failure eligible for submission creates `<key>.json`, where `key` is the SHA-256
 of `JSON.stringify([repo, prNumber, headSha])`. An atomic exclusive write
 reserves one PR-update identity before dispatch. `<key>.md` is the
 builder's brief, passed through `hq dispatch --pr` with deferred provisioning,
@@ -18,8 +18,10 @@ allow up to three attempts with 100/200 ms backoff and the same key. A killed
 or budget-exhausted attempt, receipt refusal or non-transient error ends the pass.
 Subprocess errors include the exit code, signal, killed flag, elapsed milliseconds,
 and up to 2,048 characters from the end of each output stream.
-There is no later-pass automatic resubmission; exhausted uncertainty remains
-reserved for operator reconciliation.
+There is no later-pass automatic resubmission after reservation; exhausted
+uncertainty remains reserved for operator reconciliation. KB source attribution
+is resolved before creating a reservation. A transient read or attribution hold
+is reported in the alert without consuming a reservation.
 
 The lifetime ceiling is two reservations per `(repo, prNumber)` across all heads.
 Admission counts existing head JSON records, including legacy and unconfirmed
@@ -35,7 +37,7 @@ for an open PR; head churn does not reset this budget.
 |---|---|
 | `repo`, `prNumber`, `headSha` | Repository, PR and immutable failed head. |
 | `failureClass`, `createdAt` | Terminal size class and settlement timestamp. |
-| `nextAction.action`, `actor`, `head` | `shrink-diff`, builder class from the title prefix, and failed head. |
+| `nextAction.action`, `actor`, `head` | `shrink-diff`, builder class from the title prefix or `iq` for an attributed KB action, and failed head. |
 | `nextAction.facts` | `headSha`, total UTF-8 `diffBytes`, `promptBytes`, prompt budget `maxBytes`, chunk cap `maxChunks`, optional timeout `chunkPlan`, and `largestFiles`. Missing legacy diagnostic facts are null/empty. |
 | `largestFiles[]` | Up to ten paths sorted by decreasing `diffBytes`: their UTF-8 contribution including diff headers, not blob size. No raw file contents. Control characters become `?`; paths are truncated to 128 characters and explicitly labelled untrusted data in the brief. |
 | `dispatch` | Deterministic `dispatchKey`, `reservedAt`, `dispatched`, optional `launchRequestId`, `promptPath` and `error`. An unconfirmed result never proves that a worker was not launched. Alert payloads may also carry `persistenceError` if receipt persistence failed. |

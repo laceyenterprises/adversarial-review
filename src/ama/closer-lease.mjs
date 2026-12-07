@@ -111,7 +111,7 @@ export const AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS = 30 * 60 * 1000;
 export const AMA_CLOSER_UNKNOWN_LAUNCH_RECLAIM_AGE_MS = MAX_WORKER_EXEC_TIMEOUT_SECONDS * 1000
   + AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS;
 
-export function isAmaCloserPidAlive(pid, processKillImpl = process.kill, { onProbeError = true } = {}) {
+export function isAmaCloserPidAlive(pid, processKillImpl = process.kill, { onProbeError = true, onPermissionError = true } = {}) {
   const numericPid = Number(pid);
   if (!Number.isInteger(numericPid) || numericPid <= 0) return null;
   try {
@@ -119,7 +119,7 @@ export function isAmaCloserPidAlive(pid, processKillImpl = process.kill, { onPro
     return true;
   } catch (err) {
     if (err?.code === 'ESRCH') return false;
-    if (err?.code === 'EPERM') return true;
+    if (err?.code === 'EPERM') return onPermissionError;
     // Lease recovery treats unexpected probe failures as potentially live.
     return onProbeError;
   }

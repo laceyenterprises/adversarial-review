@@ -65,6 +65,7 @@ function buildLegacyHqRemediationDispatchArgs({
   project,
   hqRoot,
   allowConflictedBase = false,
+  kbSourceAgent = null,
 }) {
   const args = [
     'dispatch',
@@ -83,6 +84,8 @@ function buildLegacyHqRemediationDispatchArgs({
   // REMCONFLICT-01: only a CONFLICTING PR's round carries this flag, so a
   // mergeable PR's argv is byte-identical to before.
   if (allowConflictedBase) args.push('--allow-conflicted-base');
+  // KBCLOSE-01: the caller passes worker class `iq` for a KB repository.
+  if (kbSourceAgent) args.push('--kb-source-agent', kbSourceAgent);
   args.push('--root', hqRoot);
   return args;
 }

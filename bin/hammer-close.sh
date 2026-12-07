@@ -45,16 +45,19 @@ ham_close_check_validation || ham_close_deferred_status=$?
 case "$ham_close_deferred_status" in
   0) ;;
   1) printf 'HAM close result: {"status":1,"outcome":"validation-failed"}\n'; exit 1 ;;
-  *) printf 'HAM close result: {"status":75,"outcome":"canonical-validation-deferred"}\n'; exit "$ham_close_deferred_status" ;;
+  75) printf 'HAM close result: {"status":75,"outcome":"canonical-validation-deferred"}\n'; exit 75 ;;
+  *) printf 'HAM close: validation preflight exited with status %s\n' "$ham_close_deferred_status" >&2
+     exit "$ham_close_deferred_status" ;;
 esac
 "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-controller.mjs" resolve-environment || exit $?
 ham_close_round=1
 while :; do
+  ham_close_retry_status=
   rm -f "$HAM_RUN_DIR/close-result.json"
   "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-controller.mjs" run \
     "$HAM_CLOSE_ROOT/bin/hammer-close-controller.sh" "$HAM_CLOSE_PLAN"
   ham_close_status=$?
-  # MRQ-20: a validation timeout stops the whole controller round. When its
+  # MRQ-20: inconclusive validation may stop the whole controller round. If its
   # UNKNOWN receipt defers to exact-head CI, one fresh round reuses that receipt
   # (no second battery) and continues to the CI-gated predicate and merge.
   ham_close_head=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || ham_close_head=
@@ -63,7 +66,8 @@ while :; do
     case "$ham_close_status" in
       75|124|125|137|143)
         if [ ! -f "$HAM_RUN_DIR/close-result.json" ] \
-          || jq -e '.stage == "local-validation" and .outcome == "canonical-validation-deferred"' \
+          || jq -e '.stage == "local-validation" and
+            (.outcome == "canonical-validation-deferred" or .outcome == "harness-fault:socket-path")' \
             "$HAM_RUN_DIR/close-result.json" >/dev/null; then
           ham_close_retry_status=0
           HAM_CLOSE_VALIDATION_HEAD="$ham_close_head" ham_close_check_validation || ham_close_retry_status=$?
@@ -82,8 +86,10 @@ if [ -f "$HAM_RUN_DIR/close-result.json" ]; then
 else
   # Teardown can stop the controller shell before it writes close-result.json.
   ham_close_outcome=controller-shell-ended
-  ham_close_deferred_status=0
-  ham_close_check_validation || ham_close_deferred_status=$?
+  ham_close_deferred_status=${ham_close_retry_status:-0}
+  if [ -z "$ham_close_retry_status" ]; then
+    ham_close_check_validation || ham_close_deferred_status=$?
+  fi
   case "$ham_close_deferred_status" in
     1) ham_close_outcome=validation-failed; ham_close_status=1 ;;
     75) ham_close_outcome=canonical-validation-deferred ;;

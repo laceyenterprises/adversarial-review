@@ -24,3 +24,8 @@ observations continue on the normal reconciliation cadence.
 - `npm run typecheck:contracts` passed.
 - `bash demo/research-finding-walkthrough.sh` reached the terminal state with
   three byte-stable transcript deliveries.
+
+A transient dispatch read leaves a cached missing-publication observation in
+place. A permission-denied PID probe leaves worker liveness unknown. The
+worker observation does not contain host and kernel process-birth identity,
+so a successful local PID probe cannot rule out PID reuse.

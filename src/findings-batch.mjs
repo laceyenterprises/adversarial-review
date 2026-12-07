@@ -21,7 +21,7 @@ import { backlogGradeCode, recordFindingGrade } from './review-finding-grades.mj
 import { validateFindingManifest, readRemediationConsensus, enrollManifestFindings } from './finding-remediation-selection.mjs';
 
 import { findingBacklogMaxAgeMs } from './finding-backlog-window.mjs';
-import { findingBatchKbSource, readFindingBatchKbPolicy } from './finding-batch-kb-source.mjs';
+import { findingBatchKbSource, KB_SOURCE_HOLD, readFindingBatchKbPolicy } from './finding-batch-kb-source.mjs';
 
 export { normalizeDroppedReason } from './finding-drop-reason.mjs';
 
@@ -135,8 +135,10 @@ function liveFindingBatchConcurrency(value) {
   return value;
 }
 
-// Claims run once a day (one catch-up per repository per day at most).
-// Collection, publication and stuck-batch handling keep their hourly cadence.
+// Scheduled claims run at most once per claim interval (default one day) for
+// each repository, measured from the repository's last scheduled claim in
+// finding_batches.claimed_at. The window is durable: restarts and stopped runs
+// never reset it.
 export const DEFAULT_CLAIM_INTERVAL_MS = 24 * 3600000;
 
 export function findingBatchOptions(env = process.env) {
@@ -161,18 +163,29 @@ export function findingBatchOptions(env = process.env) {
 // Immediate assignment is the CAS: every open finding gets one durable owner,
 // even while an older batch in its repository is still running. Dispatch
 // admission continues to own worker capacity and budget.
-// FINDINGSCATCHUP-01: one catch-up per repository. Findings group by repository
-// only (priority orders them inside it) and chunk only by batchSize, so a day's
-// backlog becomes one PR per repository rather than one per area and priority.
+// FINDINGSCATCHUP-01: group findings by repository, order them by priority
+// within each repository and split them into batches of up to batchSize.
+// FINDINGSCATCHUP-02: a scheduled (non-manifest) claim skips a repository that
+// already has a non-manifest batch claimed within intervalMs. The check reads
+// finding_batches inside the claim transaction, so it holds across restarts.
 export function claimFindingBatches(db, day, { batchSize = 100, manifest = null, readConsensus = readRemediationConsensus,
-  now = Date.now(), env = process.env, maxAgeMs } = {}) {
+  now = Date.now(), env = process.env, maxAgeMs, intervalMs } = {}) {
   if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw Error('invalid batchSize');
+  // Manifest claims ignore the automatic clock, so a bad `now` only affects the
+  // stored timestamp there; scheduled claims reject it below.
+  const claimTime = new Date(Number.isFinite(now) ? now : NaN);
+  const validClaimTime = Number.isFinite(claimTime.getTime());
+  let windowStart = null;
   let cutoff;
   if (manifest === null) {
     maxAgeMs ??= findingBacklogMaxAgeMs(env);
-    if (!Number.isFinite(now) || !Number.isSafeInteger(maxAgeMs) || maxAgeMs < 1) throw Error('invalid backlog window');
+    if (!validClaimTime || !Number.isSafeInteger(maxAgeMs) || maxAgeMs < 1) throw Error('invalid backlog window');
     cutoff = new Date(now - maxAgeMs).toISOString();
+    intervalMs ??= findingBatchOptions(env).intervalMs;
+    if (!Number.isSafeInteger(intervalMs) || intervalMs < 1) throw Error('invalid claim interval');
+    windowStart = new Date(now - intervalMs).toISOString();
   }
+  const claimedAt = (validClaimTime ? claimTime : new Date(Date.now())).toISOString();
   const selection = manifest === null ? null : validateFindingManifest(db, manifest);
   // Validate and read consensus once, before taking the SQLite writer lock.
   const admitted = selection === null ? null : new Map([...selection].filter(([, row]) =>
@@ -193,8 +206,12 @@ export function claimFindingBatches(db, day, { batchSize = 100, manifest = null,
       JOIN reviewed_prs r ON r.repo=c.repo AND r.pr_number=c.pr_number
       WHERE julianday(r.merged_at) >= julianday(?)
       ORDER BY p.body_captured_at,c.note_id`).all(cutoff);
+    // Repositories already claimed inside the window wait for the next one.
+    const claimedRecently = windowStart === null ? new Set() : new Set(db.prepare(
+      'SELECT DISTINCT repo FROM finding_batches WHERE manifest_sha256 IS NULL AND claimed_at > ?')
+      .all(windowStart).map(row => row.repo));
     const groups = new Map();
-    for (const row of [...pending, ...notes].sort((a, b) => a.priority - b.priority
+    for (const row of [...pending, ...notes].filter(row => !claimedRecently.has(row.repo)).sort((a, b) => a.priority - b.priority
       || a.captured_at.localeCompare(b.captured_at)
       || String(a.finding_id || a.note_id).localeCompare(String(b.finding_id || b.note_id)))) {
       if (!groups.has(row.repo)) groups.set(row.repo, []);
@@ -216,8 +233,8 @@ export function claimFindingBatches(db, day, { batchSize = 100, manifest = null,
         rows.map(row => (row.finding_id && row.attempts ? `${row.finding_id}#${row.attempts}` : row.finding_id || row.note_id))]))
         .digest('hex');
       const batchId = manifest ? createHash('sha256').update(`${manifest.sha256}:${contentId}`).digest('hex') : contentId;
-      db.prepare('INSERT INTO finding_batches(batch_id,repo,area,day,manifest_sha256) VALUES (?,?,?,?,?)')
-        .run(batchId, repo, area, day, manifest?.sha256 ?? null);
+      db.prepare('INSERT INTO finding_batches(batch_id,repo,area,day,manifest_sha256,claimed_at) VALUES (?,?,?,?,?,?)')
+        .run(batchId, repo, area, day, manifest?.sha256 ?? null, claimedAt);
       for (const row of rows) {
         if (row.finding_id) db.prepare('UPDATE finding_backlog SET batch_id=?,manifest_sha256=? WHERE finding_id=? AND batch_id IS NULL')
           .run(batchId, manifest?.sha256 ?? null, row.finding_id);
@@ -419,7 +436,6 @@ export function settleFindingBatch(db, batch, result, pr = null) {
 
 const QUALIFIED_REPO = /^[^/\s]+\/[^/\s]+$/;
 const READ_SCOPE_DENIED = 'batch-dispatch-read-scope-denied';
-const KB_SOURCE_HOLD = 'batch-kb-source-agent-unattributable';
 const UNKNOWN_DISPATCH_HOLD = 'batch-dispatch-receipt-unavailable';
 const MAX_UNKNOWN_DISPATCHES = 3;
 const KB_SOURCE_REFUSALS = new Set([
@@ -914,7 +930,8 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
   readLaunchSnapshot = readLaunchRequestSnapshotFromLedgerAsync,
   batchSize = findingBatchOptions(env).batchSize, concurrency = 1, now = Date.now(),
   publishReceiptGraceMs = findingBatchOptions(env).publishReceiptGraceMs,
-  timeoutMs = findingBatchOptions(env).timeoutMs, manifest = null, readConsensus = readRemediationConsensus }) {
+  timeoutMs = findingBatchOptions(env).timeoutMs, manifest = null, readConsensus = readRemediationConsensus,
+  intervalMs = findingBatchOptions(env).intervalMs }) {
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw Error('invalid concurrency');
   if (!Number.isSafeInteger(publishReceiptGraceMs) || publishReceiptGraceMs < 1) throw Error('invalid publishReceiptGraceMs');
   // Preserve the caller's injected clock origin, but date each submission when
@@ -922,7 +939,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
   const startedAt = Date.now();
   const publicationNow = () => now + Math.max(0, Date.now() - startedAt);
   if (resolutionOnly && manifest !== null) validateFindingManifest(db, manifest);
-  if (!resolutionOnly) claimFindingBatches(db, day, { batchSize, manifest, readConsensus, now, maxAgeMs: findingBatchOptions(env).maxAgeMs });
+  if (!resolutionOnly) claimFindingBatches(db, day, { batchSize, manifest, readConsensus, now, intervalMs, maxAgeMs: findingBatchOptions(env).maxAgeMs });
   const queue = db.prepare('SELECT * FROM finding_batches WHERE completed_at IS NULL AND released_at IS NULL ORDER BY rowid').all()
     .filter(batch => manifest === null || batch.manifest_sha256 === manifest.sha256);
   let stopped = false;
@@ -1211,24 +1228,21 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
   return { completed: !stopped };
 }
 
-// Claims follow the configured cadence (daily by default); collection/publication runs at least hourly.
-// Startup failures and fleet stops retry next poll.
-// Restarts retain the durable per-batch fences.
+// Check for eligible claims on every collection pass. The database enforces
+// each repository's claim window independently. Startup failures and fleet
+// stops leave the pass due so the next watcher poll can retry.
 export function createFindingBatchTicker(options) {
-  let next = 0, nextResolution = 0;
+  let nextPass = 0;
   let running = false;
   return { async tick(now = Date.now()) {
-    if (running || (now < next && now < nextResolution)) return;
+    if (running || now < nextPass) return;
     running = true;
     try {
-      const resolutionOnly = now < next;
-      const { completed } = await runFindingBatches({ ...options, resolutionOnly, now,
+      const intervalMs = options.intervalMs ?? findingBatchOptions(options.env).intervalMs;
+      const { completed } = await runFindingBatches({ ...options, resolutionOnly: false, now, intervalMs,
         concurrency: liveFindingBatchConcurrency(options.concurrency ?? findingBatchOptions(options.env).concurrency),
         day: new Date(now).toISOString().slice(0, 10) });
-      if (completed) {
-        if (!resolutionOnly) next = now + (options.intervalMs ?? findingBatchOptions(options.env).intervalMs);
-        nextResolution = now + 3600000;
-      }
+      if (completed) nextPass = now + Math.min(3600000, intervalMs);
     } finally { running = false; }
   } };
 }

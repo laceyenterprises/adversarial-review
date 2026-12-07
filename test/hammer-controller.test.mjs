@@ -1091,10 +1091,6 @@ async function checkCanonicalStops(t, modes) {
     const git = (...args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8',
       env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
     git('init', '-q');
-    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-      'commit', '--no-verify', '--allow-empty', '-qm', 'Synthetic validation head');
-    const checkoutHead = git('rev-parse', 'HEAD');
-    const handoffPath = join(f.dir, `validation-deferred-${checkoutHead}.json`);
     writeFileSync(join(f.dir, 'load.mjs'), "import os from 'node:os'; os.loadavg = () => [0, 0, 0];\n");
     writeFileSync(join(checkout, 'scripts/ci-mirror/run-ci-mirror.py'),
       readFileSync(join(root, 'test/fixtures/ci-mirror-budget.py')));
@@ -1122,6 +1118,11 @@ temporary.replace(path)
 time.sleep(6)
 child.wait()
 `);
+    git('add', 'scripts/ci-mirror/run-ci-mirror.py', 'check.py');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit', '--no-verify', '-qm', 'Synthetic validation head');
+    const checkoutHead = git('rev-parse', 'HEAD');
+    const handoffPath = join(f.dir, `validation-deferred-${checkoutHead}.json`);
     const p = f.start();
     const check = await until(() => existsSync(ready) && JSON.parse(readFileSync(ready, 'utf8')), 7000);
     if (mode === 'cancel') {
@@ -1143,7 +1144,7 @@ child.wait()
       // The supervisor registration below records teardown if the validator was interrupted.
       if (coverageComplete !== undefined || cleanup !== undefined) {
         assert.equal(coverageComplete, false);
-        assert.equal(cleanCheckout, false);
+        assert.equal(cleanCheckout, true);
         assert.equal(cleanup, 'controller-owned');
       }
       if (mode === 'inner') {

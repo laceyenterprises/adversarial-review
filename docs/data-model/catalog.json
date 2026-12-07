@@ -370,7 +370,7 @@
       "id": "hammer-local-validation",
       "title": "Hammer local validation receipts",
       "path": "docs/data-model/hammer-controllers.md",
-      "store": "<HAM_RUN_DIR>/local-validation.*, adjacent *.check-*.log, <HAM_RUN_DIR>/close-result.json and <HAM_RUN_DIR>/validation-deferred-<head>.json; standalone <HAM_RUN_DIR or system tmp>/ham-validation-evidence-*/local-validation.json and adjacent *.check-*.log; <real /tmp or budget-checked caller tmpdir>/ar-hv-*/.validator-pid and .ar-hv-reap-<uid> beside the scratch directories",
+      "store": "<HAM_RUN_DIR>/local-validation.*, adjacent *.check-*.log, <HAM_RUN_DIR>/close-result.json and <HAM_RUN_DIR>/validation-deferred-<head>.json; standalone <HAM_RUN_DIR or system tmp>/ham-validation-evidence-*/local-validation.json and adjacent *.check-*.log; <HAM_RUN_DIR>/validation-base-results-<base-sha>.json; <real /tmp or budget-checked caller tmpdir>/ar-hv-*/.validator-pid and .ar-hv-reap-<uid> beside the scratch directories",
       "schemaSurface": "bin/hammer-validate.mjs",
       "relatedSchemaSurfaces": [
         "bin/hammer-ci-mirror-validation.py",
@@ -380,6 +380,7 @@
       "unknownDefersToCi": "HAMCIAUTH-01: publishable records whether a clean committed candidate with a deferrable reason and no observed local failure may publish. The source publisher rereads exact-head check evidence and uses ciAuthoritative when a legacy receipt omits publishable. New receipts require publication eligibility and non-empty declared requiredContexts for ciAuthoritative. Merge still requires green exact-head contexts. cleanCheckout is independent of coverageComplete; legacy receipts can qualify with coverageComplete=true and finished cleanup. Controller-owned stops are re-judged after launch-bound drain.",
       "optionalFields": [
         "close-result.localValidation: validation receipts from one closing invocation",
+        "preexistingFailures, baseSha: selected test files whose failure or confirmed full-window hang also occurred on the merge base, and that merge-base SHA; run-local cache schema 2 stores outcomes by file with idleMs for a confirmed hang",
         "checks[].jobs: GitHub Actions job names and run IDs for a ci-covered check; current step mappings additionally record optional string jobId and step",
         "selectedCheckCount, coverage: selected check count before execution and authenticated repo/PR/head/base mapping identity",
         "checks[].commandSha256, manifest, manifestSha256: command and mapping identities for retained checks",
@@ -392,7 +393,7 @@
         "validation-deferred-<head>.json: run-local candidate outcome, stop reason, status, check receipt and cleanup owner",
         "validation-deferred-<head>.json publishable: source publication eligibility independently of required contexts; legacy receipts fall back to ciAuthoritative",
         "validation-deferred-<head>.json ciAuthoritative: publication eligibility with non-empty declared requiredContexts; coverageComplete, cleanup and localFailureObserved record local evidence",
-        "validation-deferred-<head>.json cleanCheckout and controllerRecord: bind the clean committed candidate to the validation round",
+        "validation-deferred-<head>.json cleanCheckout: binds a clean committed candidate to the validation round; controllerRecord names the launch-bound controller registration on controlled deferral and failure receipts",
         "checks[].failure: failing test names and bounded diagnostic tail, including failures observed before a later timeout"
       ],
       "retention": "Passing command logs are deleted immediately. Caller retains failed/interrupted evidence through diagnosis and removes it only after confirmed drain and evidence collection. No automatic expiry or aggregate cap for evidence; 4 MiB per command. Validator removes mode-0700 scratch and mode-0600 PID file after confirmed cleanup. Exit 125, interruption or failed deletion can leave scratch for same-uid reaping after at least 24 hours, with no live PID and a clear process census. The persistent mode-0600 per-uid marker limits scan attempts to once an hour per temp parent, including failed censuses."

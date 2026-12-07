@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { KB_SOURCE_HOLD } from './finding-batch-kb-source.mjs';
 import { enqueueRemediationCloser } from './remediation-closer-queue.mjs';
 import { legacyFollowUpReviewerRole } from './follow-up-reviewer-identity.mjs';
 import { addCiRegressionFinding, captureAdvisoryCiSource } from './ci-regression-finding.mjs';
@@ -3773,7 +3774,8 @@ function requeueFollowUpJobForNextRoundLocked({
   if (isCompletedFinalRemediationJob(currentJob)) {
     throw new Error(`Cannot requeue follow-up job ${currentJob.jobId} from completed:comment-only-final-round; ownership belongs to the hammer`);
   }
-  const currentRound = Number(currentJob?.remediationPlan?.currentRound || 0);
+  const refundKbClaim = !automatic && isUnspawnedKbSourceHold(currentJob);
+  const currentRound = Number(currentJob?.remediationPlan?.currentRound || 0) - Number(refundKbClaim);
   const maxRounds = Number(currentJob?.remediationPlan?.maxRounds || DEFAULT_MAX_REMEDIATION_ROUNDS);
   // A pushed round waiting only on CI made progress without needing re-review.
   const completedWithoutProgress = currentJob.status === 'completed'
@@ -3923,6 +3925,8 @@ function requeueFollowUpJobForNextRoundLocked({
     completion: null,
     remediationPlan: {
       ...(currentJob.remediationPlan || buildRemediationRoundPlan(maxRounds)),
+      ...(refundKbClaim ? { currentRound, rounds: currentJob.remediationPlan.rounds.slice(0, -1),
+        retryAfter: null } : {}),
       stopReason: null,
       stop: null,
       ...(operatorLabelSatisfaction ? { operatorLabelSatisfactions: [
@@ -4027,9 +4031,19 @@ function stopFollowUpJobLocked({
   });
 }
 
+function isUnspawnedKbSourceHold(job) {
+  const rounds = job?.remediationPlan?.rounds;
+  const round = Array.isArray(rounds) ? rounds.at(-1) : null;
+  return job?.status === 'stopped' && job.remediationPlan?.stop?.code === KB_SOURCE_HOLD
+    && job.remediationWorker?.state === 'never-spawned' && round?.state === 'stopped'
+    && round.round > 0 && round.round === job.remediationPlan.currentRound && round.stop?.code === KB_SOURCE_HOLD
+    && !round.spawnedAt && !round.publishedHeadSha;
+}
+
 function isRetriggerableStoppedFollowUpJob(job, { operatorLabelSatisfaction = null } = {}) {
   if (job?.status !== 'stopped') return false;
   return RETRIGGERABLE_STOP_CODE_SET.has(job?.remediationPlan?.stop?.code)
+    || isUnspawnedKbSourceHold(job)
     || operatorLabelSatisfiesStop(job, operatorLabelSatisfaction);
 }
 

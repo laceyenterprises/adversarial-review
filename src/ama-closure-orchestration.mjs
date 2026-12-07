@@ -122,6 +122,7 @@ import { listFollowUpJobsInDir, resolveRoundBudgetForJob, summarizePRRemediation
 import { finalFixAllPublication, findFinalRemediationPushJob, hasInProgressCommentOnlyFinalRound } from './comment-only-final-round.mjs';
 import { readFinalRemediationIntegration } from './final-remediation-integration.mjs';
 import { classifyCheckRollup, summarizeChecksConclusion } from './checks-summary.mjs';
+import { isKbRepository, kbNoRequiredChecks } from './kb-repository.mjs';
 import { CI_BLOCKED_HAMMER_RESCUE_PREFIXES } from './reviewer-ci-admission.mjs';
 import { summarizeExternalChecks } from './remediation-ci-regression.mjs';
 import {
@@ -281,7 +282,7 @@ async function fetchCurrentPrStateForBackgroundDispatch({
     execFileImpl,
     args: [
       'pr', 'view', String(prNumber), '--repo', repo,
-      '--json', 'state,headRefOid,isDraft,mergeable,mergeStateStatus,statusCheckRollup,labels',
+      '--json', 'state,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,statusCheckRollup,labels',
     ],
     timeoutMs: loadAwareTimeoutMs(30_000),
     log: logger,
@@ -290,6 +291,7 @@ async function fetchCurrentPrStateForBackgroundDispatch({
   return {
     state: String(parsed?.state || '').trim().toUpperCase(),
     headSha: String(parsed?.headRefOid || '').trim(),
+    baseBranch: String(parsed?.baseRefName || '').trim(),
     isDraft: parsed?.isDraft === true,
     mergeable: String(parsed?.mergeable || '').trim().toUpperCase(),
     mergeStateStatus: String(parsed?.mergeStateStatus || '').trim().toUpperCase(),
@@ -1097,6 +1099,7 @@ async function dispatchAmaClosureFor({
   preReceiptIntentOptions = {},
   observeClosureWaitImpl = observeClosureWait,
   readHammerStopForHeadImpl = readHammerStopForHead,
+  kbNoRequiredChecksImpl = kbNoRequiredChecks,
   evaluateHammerStopHoldImpl = evaluateHammerStopHold,
   deliverAlertImpl = deliverAlert,
   recoverInfrastructureChecksImpl = recoverInfrastructureChecks,
@@ -1168,6 +1171,9 @@ async function dispatchAmaClosureFor({
       amaCloserMaxConcurrentLaunches: loadedConfig.get?.('watcher.ama_closer_max_concurrent_launches', 3) ?? 3,
     };
     cfg = applyRepositoryMergeOff(cfg, repoPath);
+    // KBCLOSE-01: for knowledge-base content the non-blocking findings are the
+    // substance, so they are remediated as if the domain policy were strict.
+    if (isKbRepository(repoPath, env)) cfg = { ...cfg, strictNonBlockingRemediation: true };
     orchestrationMode = resolveOrchestrationMode({
       loadedConfig,
       logger,
@@ -1897,6 +1903,14 @@ async function dispatchAmaClosureFor({
     reviewCycleKnown = true;
     reviewState.reviewCycleExhausted = true;
   }
+  // KBCLOSE-01: a knowledge-base repository with no required checks and no head
+  // checks has nothing to wait for. Only an otherwise-unknown rollup is read green.
+  const candidateRollup = candidate?.statusCheckRollup;
+  const noRequiredChecksProven = Array.isArray(candidateRollup) && candidateRollup.length === 0
+    && !candidate?.branchProtection?.requiredContexts?.length
+    && summarizeChecksConclusion(candidateRollup, { env, cfg }) === null
+    && await kbNoRequiredChecksImpl({ repo: repoPath, base: candidate?.baseBranch || candidate?.baseRefName,
+      head: candidate.headSha, env, execFileImpl: execFileAsync, signal, logger, fresh: true });
   const prMetadata = {
     prNumber,
     headSha: currentPrHeadSha,
@@ -1911,7 +1925,8 @@ async function dispatchAmaClosureFor({
     labels: Array.isArray(labelNames) ? labelNames.filter((label) =>
       label !== 'merge-agent-stuck' ||
       !(gateSnapshot.settledReview?.commentOnlyFinalRoundPush === true || closerOnlyHeadDelta)) : undefined,
-    statusCheckRollup: Array.isArray(candidate?.statusCheckRollup) ? candidate.statusCheckRollup : [],
+    statusCheckRollup: Array.isArray(candidateRollup) ? candidateRollup : [],
+    ...(noRequiredChecksProven ? { noRequiredChecksProven } : {}),
     baseSha: candidate?.baseSha || null,
     branchProtection: { requiredContexts: candidate?.branchProtection?.requiredContexts || [] },
     author: candidate?.prAuthor || null,
@@ -2093,7 +2108,7 @@ async function dispatchAmaClosureFor({
     launchRecord: amaDispatchCloser.readAmaCloserDispatchRecord(rootDir, { repo: repoPath, prNumber,
       headSha: handoffLease?.rekeyedFromHeadSha || currentPrHeadSha }),
     mergeable: closureGateMergeability(mergeabilityForGate || {}),
-    checks: summarizeChecksConclusion(candidate?.statusCheckRollup, { env, cfg }),
+    checks: summarizeChecksConclusion(candidate?.statusCheckRollup, { env, cfg, noRequiredChecksProven }),
     // Read the queue, not the dispatch projection: a clean review can leave a
     // terminal job, while the next posted finding may still await job creation.
     // Reuse the gate's PR-scoped, case-insensitive live owner. Do not scan
@@ -2416,7 +2431,7 @@ async function dispatchAmaClosureFor({
     const capRehead = await runCoexistenceOperation('cap-rehead',
       ({ signal: operationSignal }) => maybeDispatchCapReheadImpl({
       rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha,
-      branch: candidate?.branch, baseBranch: candidate?.baseBranch, title: candidate?.title, wake,
+      branch: candidate?.branch, baseBranch: candidate?.baseBranch || candidate?.baseRefName, title: candidate?.title, wake,
       reviewState: { ...reviewState, reviewCycleExhausted: reviewCycleKnown ? reviewCycleExhausted : null },
       requiredChecks: candidate?.statusCheckRollup,
       requiredCheckContexts: [...resolveRequiredCheckContextsFromCfg(cfg),
@@ -3249,9 +3264,14 @@ async function dispatchAmaClosureFor({
           // COMMENTCLOSE-01: name what blocked. A draft or an unmergeable PR is not
           // a state change; agent-os#7311 (a worker-opened draft) spent four hammer
           // attempts reported only as `background-pr-state-changed`.
+          const liveNoRequiredChecksProven = noRequiredChecksProven && live?.state === 'OPEN' && !live.isDraft
+            && live.headSha === dispatchContext.targetRemediationSha && live.statusCheckRollup?.length === 0
+            && await kbNoRequiredChecksImpl({ repo: repoPath, base: live.baseBranch, head: live.headSha,
+              env, execFileImpl: execFileAsync, signal: backgroundSignal, logger, fresh: true });
           const launchShared = revalidateClosurePr(shared, live, {
             checksConclusion: Array.isArray(live?.statusCheckRollup)
-              ? summarizeChecksConclusion(live.statusCheckRollup, { env, cfg }) : undefined,
+              ? summarizeChecksConclusion(live.statusCheckRollup, { env, cfg,
+                noRequiredChecksProven: liveNoRequiredChecksProven }) : undefined,
           });
           updateSharedNextAction(launchShared);
           const changedDecision = { nextActionShared: launchShared };

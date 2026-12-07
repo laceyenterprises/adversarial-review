@@ -163,9 +163,8 @@ export function findingBatchOptions(env = process.env) {
 // Immediate assignment is the CAS: every open finding gets one durable owner,
 // even while an older batch in its repository is still running. Dispatch
 // admission continues to own worker capacity and budget.
-// FINDINGSCATCHUP-01: one catch-up per repository. Findings group by repository
-// only (priority orders them inside it) and chunk only by batchSize, so a day's
-// backlog becomes one PR per repository rather than one per area and priority.
+// FINDINGSCATCHUP-01: group findings by repository, order them by priority
+// within each repository and split them into batches of up to batchSize.
 // FINDINGSCATCHUP-02: a scheduled (non-manifest) claim skips a repository that
 // already has a non-manifest batch claimed within intervalMs. The check reads
 // finding_batches inside the claim transaction, so it holds across restarts.

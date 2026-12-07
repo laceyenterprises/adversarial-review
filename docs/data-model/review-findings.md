@@ -543,14 +543,14 @@ A preview creates nothing, not even the lock file.
 An immediate SQLite transaction assigns **all** unassigned findings from confirmed
 merged source PRs to capped batches. Severity (`critical`/P0, `high`/P1,
 `medium`/P2, `low`/P3) sorts first where supplied, then capture age and ID;
-unclassified findings sort by age. FINDINGSCATCHUP-01: a claim makes one
-catch-up per repository. Findings group by repository only, never by area or
-severity, and are ordered by priority inside the batch; only the batch size
-chunks a repository's findings. Batches use a hash of their repository and
-manifest IDs (with the attempt number of a released finding) as stable identity. Combined findings and
-advisories never exceed the cap. Repeating a claim, including on a later day,
-finds no already-assigned IDs. Existing unfinished batches never prevent another
-batch in that repository. Claimed insertion order controls submission order.
+unclassified findings sort by age. Under FINDINGSCATCHUP-01, each claim groups
+findings and advisories by repository, orders each group by priority, and
+splits it into multiple batches when it exceeds the batch size. Batches use a
+hash of their repository and manifest IDs (with the attempt number of a
+released finding) as stable identity. Combined findings and advisories never
+exceed the cap. Repeating a claim, including on a later day, finds no
+already-assigned IDs. Existing unfinished batches never prevent another batch
+in that repository. Claimed insertion order controls submission order.
 
 After its ordinary poll, the watcher checks whether a findings batch pass is due.
 Each pass claims, submits, collects and publishes. Passes run hourly by default,

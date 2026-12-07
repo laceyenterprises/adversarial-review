@@ -737,8 +737,8 @@ declared in `post-merge-verify.json`; see the [RCA](https://github.com/laceyente
 FINDINGSBATCH-02 retains non-blocking findings in the existing SQLite review
 store and cuts capped batches until all eligible open findings are assigned.
 There is no per-area active or daily ceiling. Severity and age determine priority
-inside a batch, and a claim cuts one batch per repository (FINDINGSCATCHUP-01),
-chunked only by batch size;
+inside a batch. Each claim groups findings by repository and splits groups that
+exceed the batch size (FINDINGSCATCHUP-01).
 HQ normal-priority admission owns worker capacity and budget. The watcher checks
 for eligible claims, submits, collects and publishes hourly, or at the claim
 interval if it is shorter. Each repository can claim at most once per interval

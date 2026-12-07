@@ -6049,7 +6049,12 @@ without editing. The helper checks finding citations and plan shape. Independent
 published head judges the effect of any removed or rewritten lines.
 Exit 0 allows the planned edit; exit 20 means no edit:
 the shell prints NO EDIT and exits 20; the advisory finding was captured in the existing findings backlog with a one-line
-deferral reason. Capture failure stops remediation rather than losing the finding.
+deferral reason. FINDINGSCATCHUP-01: the closer is pushing a commit anyway, so
+every finding of the final review, advisory included, is fixed in that commit under
+either policy. Only a non-blocking finding the closer cannot fix safely is
+deferred, with a plan of `editKind` `defer` and a one-line `reason` (refused under
+strict policy). A PR that is otherwise clean and daemon-mergeable receives no
+commit for advisories; they go to the backlog at the merge boundary. Capture failure stops remediation rather than losing the finding.
 The helper runs as the existing review-state database owner when the hammer has
 a different uid. Before capture it checks ownership of the database, directory,
 sidecars and alert sink, and refuses with exit 78 on a mismatch. Its deferral

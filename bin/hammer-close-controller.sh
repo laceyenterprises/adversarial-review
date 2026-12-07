@@ -111,9 +111,7 @@ ham_close_validate() {
   rm -f "$HAM_RUN_DIR/validation-baseline-red-$head.json" || return 1
   if [ "${#files[@]}" -eq 0 ]; then
     changed_paths=$(mktemp "$HAM_RUN_DIR/validation-files.XXXXXX") || return 1
-    local -a diff_filter=(--diff-filter=d)
-    [ "$#" -lt 4 ] || diff_filter=()
-    if ! git diff -z --name-only "${diff_filter[@]}" "$diff_base" "$head" -- > "$changed_paths"; then
+    if ! git diff -z --name-only --no-renames "$diff_base" "$head" -- > "$changed_paths"; then
       rm -f "$changed_paths"
       return 1
     fi
@@ -283,8 +281,9 @@ if [ "$ham_close_local_head" != "$ham_close_live_head" ] \
   ham_close_validation_exit=0
   if [ -f "$HAM_RUN_DIR/conflict-repair-publish.env" ]; then
     export HAM_CLOSE_REBASE_HEAD="$ham_close_local_head"
-    # The repair captured its own base. The close uses that binding for replay.
-    HAM_VALIDATION_TARGET_BASE='' ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" \
+    # Use the repaired PR's diff, excluding unrelated changes from upstream.
+    ham_close_repair_base=$(sed -n 's/^base=\([0-9a-f]\{40\}\)$/\1/p' "$HAM_RUN_DIR/conflict-repair-publish.env")
+    HAM_VALIDATION_TARGET_BASE='' ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" "$ham_close_repair_base" \
       || ham_close_validation_exit=$?
   else
     ham_close_validate "$ham_close_local_head" "${HAM_BASE_HEAD:-}" "$ham_close_live_head" \

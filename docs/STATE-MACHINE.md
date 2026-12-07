@@ -1768,6 +1768,11 @@ and uses registered `history-read-failed` for an uncounted deferral and the
 watcher's inconclusive retry. A permanent history read failure produces a
 counted stop with its classified reason and ordinary stop hold. The exact-head review and CI gates govern subsequent attempts.
 
+The closer selects a conflict repair's local checks from its captured rebase
+base. A local timeout can continue to publication once controller cleanup is
+confirmed. A head-move refusal without an owned publication returns a
+failed-without-merge audit for HQ's `no_work_done` classification.
+
 During the hammer's outside-lease local validation, a selected CI-mirror
 check can reuse successful GitHub Actions job evidence from the same head
 when the repository explicitly maps the command to those jobs. The closer

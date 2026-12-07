@@ -160,7 +160,7 @@ case "\${path##*/}" in
       assert-owner) log assert-owner ;;
       resolve-environment) [ -n "\${HAM_RUN_DIR:-}" ] || { log 'resolve-before-inputs'; exit 125; }; log resolve-environment ;;
       run) shift; ctl="$1"; shift; log "controller-run \${ctl##*/}"
-        if [[ "\${FIXTURE_BASELINE_MODE:-}" = fail || "\${FIXTURE_BASELINE_MODE:-}" = timeout || "\${FIXTURE_BASELINE_MODE:-}" = controller-timeout ]]; then
+        if [[ "\${FIXTURE_REAL_CONTROLLER:-}" = 1 || "\${FIXTURE_BASELINE_MODE:-}" = fail || "\${FIXTURE_BASELINE_MODE:-}" = timeout || "\${FIXTURE_BASELINE_MODE:-}" = controller-timeout ]]; then
           exec ${shellQuote(process.execPath)} --input-type=module -e ${shellQuote(`
             import { pathToFileURL } from 'node:url';
             const [root, script, ...args] = process.argv.slice(1);
@@ -376,8 +376,8 @@ return 0
     HQ_LAUNCH_REQUEST_ID: 'lrq_fixture', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   };
   const events = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
-  const close = (extra = {}, planName = 'close-plan.json') => runDetached(join(root, 'bin/hammer-close.sh'), [join(run, planName)],
-    { ...env, ...extra }, checkout).then(result => ({ ...result,
+  const close = (extra = {}, planName = 'close-plan.json', timeoutMs) => runDetached(join(root, 'bin/hammer-close.sh'), [join(run, planName)],
+    { ...env, ...extra }, checkout, timeoutMs).then(result => ({ ...result,
     closeResult: existsSync(join(run, 'close-result.json')) ? JSON.parse(readFileSync(join(run, 'close-result.json'), 'utf8')) : null }));
   return { dir, run, checkout, shas, env, events, close, plan, bin,
     auditIdentity: { repo: values.REPO, prNumber: Number(values.PR_NUMBER) } };
@@ -860,7 +860,8 @@ function conflictRebaseFixture(t, { declared = true, queue = false } = {}) {
   git('checkout', '-qb', 'upstream', f.shas.reviewed);
   mkdirSync(join(f.checkout, 'src'), { recursive: true });
   writeFileSync(join(f.checkout, 'src/example.mjs'), 'export const upstream = true;\n');
-  git('add', 'src/example.mjs');
+  writeFileSync(join(f.checkout, 'upstream-only.txt'), 'unrelated base change\n');
+  git('add', 'src/example.mjs', 'upstream-only.txt');
   git('commit', '-qm', 'Synthetic upstream change');
   git('checkout', '-q', '--detach', f.shas.head);
   assert.throws(() => git('rebase', 'upstream'));
@@ -868,13 +869,14 @@ function conflictRebaseFixture(t, { declared = true, queue = false } = {}) {
   git('add', 'src/example.mjs');
   git('-c', 'core.editor=true', 'rebase', '--continue');
   const head = git('rev-parse', 'HEAD');
-  writeFileSync(join(f.run, 'conflict-repair-publish.env'), `source=${f.shas.head}\nhead=${head}\nbranch=feature\n`);
+  writeFileSync(join(f.run, 'conflict-repair-publish.env'),
+    `source=${f.shas.head}\nhead=${head}\nbranch=feature\nbase=${git('rev-parse', 'upstream')}\n`);
   const config = join(f.dir, 'config.yaml');
   writeFileSync(config, declared
     ? 'version: 1\nroles:\n  adversarial:\n    reviewer:\n      load_aware:\n        enabled: false\n    merge_authority:\n      required_check_contexts: [unit]\n'
     : 'version: 1\n');
-  const close = (extra = {}, planName) => f.close({ FIXTURE_REBASE_REMOTE: remote, AGENT_OS_CONFIG_PATH: config,
-    FIXTURE_DECLARED_CI: String(declared), ...extra }, planName);
+  const close = (extra = {}, planName, timeoutMs) => f.close({ FIXTURE_REBASE_REMOTE: remote, AGENT_OS_CONFIG_PATH: config,
+    FIXTURE_DECLARED_CI: String(declared), ...extra }, planName, timeoutMs);
   return { ...f, close, head, remoteHead: () => git(`--git-dir=${remote}`, 'rev-parse', 'refs/heads/feature'),
     timeout: join(f.dir, 'timed-out') };
 }
@@ -1134,6 +1136,41 @@ test('a drained validation timeout publishes the repaired rebase for exact-head 
       2, result.stderr);
     assert.ok(!events.some(event => event.startsWith('gh pr merge')));
   }
+});
+
+test('a real child-check timeout publishes conflict repair with inconclusive local evidence', async t => {
+  const f = conflictRebaseFixture(t);
+  const dir = join(f.checkout, 'scripts/ci-mirror');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'run-ci-mirror.py'), readFileSync(join(root, 'test/fixtures/ci-mirror-contract.py')));
+  writeFileSync(join(dir, 'checks.json'), JSON.stringify({ 'path-glob': { 'src/**': [
+    { name: 'slow', command: 'fixture-command full-suite', tier: 'slow' },
+    { name: 'OSS-readiness enforced gate', command: 'python3 scripts/audit-oss-readiness-hardcodes.py --strict' },
+    { name: 'unit', command: 'fixture-command unit' },
+  ] } }));
+  // Keep the synthetic validator in the checkout without expanding the PR diff.
+  writeFileSync(join(f.checkout, '.git/info/exclude'), '/scripts/ci-mirror/\n');
+  const planPath = join(f.run, 'close-plan.json');
+  const plan = JSON.parse(readFileSync(planPath));
+  delete plan.validationFiles;
+  writeFileSync(planPath, JSON.stringify(plan));
+  const localChecks = join(f.dir, 'local-checks');
+  const result = await f.close({ FIXTURE_REAL_CONTROLLER: '1', FIXTURE_REAL_VALIDATE: '1',
+    PATH: `${f.bin}:${process.env.PATH}`, FIXTURE_LOCAL_CHECKS: localChecks,
+    FIXTURE_CHILD_TIMEOUT: 'unit', HAM_LOCAL_VALIDATION_CI_DEDUP: '0' }, undefined, 60_000);
+  assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.closeResult.outcome, 'exact-head-review-required');
+  assert.equal(f.remoteHead(), f.head);
+  assert.equal(f.events().filter(event => event.startsWith('controller-run ')).length, 2);
+  assert.ok(f.events().filter(event => event.startsWith('validate ')).every(event => event === 'validate --canonical -- src/example.mjs'));
+  assert.equal(readFileSync(localChecks, 'utf8'), 'fixture-command unit\n');
+  const receipt = JSON.parse(readFileSync(join(f.run, `validation-deferred-${f.head}.json`)));
+  assert.equal(receipt.validation, 'unknown');
+  assert.equal(receipt.reason, 'child-check-timeout');
+  assert.equal(receipt.cleanup, 'finished');
+  assert.equal(receipt.publishable, true);
+  assert.ok(f.events().includes(`required-ci head=${f.head}`));
+  assert.ok(!f.events().some(event => event.startsWith('gh pr merge')));
 });
 
 test('a scope disclosure failure after publication still hands off review', async t => {

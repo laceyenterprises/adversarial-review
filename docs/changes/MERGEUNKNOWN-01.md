@@ -11,3 +11,5 @@ None.
 ## Verification
 
 Run `npm run lint`, `npm test -- --base origin/main`, `npm run typecheck:contracts` and `bash demo/research-finding-walkthrough.sh`. Deployment acceptance is recorded in [State Machines and Smoke](../STATE-MACHINES-AND-SMOKE.md).
+
+`npm test -- test/docs-fast-path.test.mjs` covers an UNKNOWN-only docs head that defers after sampling under the lease and merges after a later eligible read. The unresolved attempt neither attests nor merges.

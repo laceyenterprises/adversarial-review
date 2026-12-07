@@ -234,10 +234,10 @@ test('open PR with mergeable=UNKNOWN is the transient pr-mergeability-unknown, n
     evaluateMergeEligibility(eligibleState({ mergeable: 'UNKNOWN' })).reasons,
     ['pr-mergeability-unknown'],
   );
-  assert.deepEqual(
-    evaluateMergeEligibility(eligibleState({ mergeable: 'CONFLICTING' })).reasons,
-    ['pr-not-mergeable'],
-  );
+  for (const conflict of [{ mergeable: 'CONFLICTING' },
+    { mergeable: 'UNKNOWN', mergeStateStatus: 'DIRTY' }, { mergeStateStatus: 'DIRTY' }]) {
+    assert.deepEqual(evaluateMergeEligibility(eligibleState(conflict)).reasons, ['pr-not-mergeable']);
+  }
 });
 
 test('requiredChecks accepts a pre-derived boolean', () => {

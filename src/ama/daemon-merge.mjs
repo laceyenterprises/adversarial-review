@@ -1,3 +1,4 @@
+import { TRANSIENT_GATE_READ_REASONS } from './daemon-decline.mjs';
 import { setTimeout as sleepTimer } from 'node:timers/promises';
 import { isMergeDisabledForRepository, MERGE_DISABLED_FOR_REPOSITORY } from '../merge-disabled-repositories.mjs';
 import { isGitHubRateLimitError, rateLimitErrorObservation } from '../rate-limit-throttle.mjs';
@@ -112,20 +113,6 @@ const PERMANENT_TERMINAL_REASONS = Object.freeze([
   'gate-not-eligible',
   'permanent-merge-rejection',
   'unclassified-merge-failure',
-]);
-
-/**
- * Post-lease eligibility reasons that describe an incomplete or still-settling
- * GitHub read or authorization/CI that can change on the same head. A miss made ONLY of these
- * terminates as the non-permanent `gate-read-failed`, never `gate-not-eligible`.
- */
-export const TRANSIENT_GATE_READ_REASONS = new Set([
-  'labels-unavailable',
-  'history-read-failed',
-  'ci-cost-read-failed',
-  'ci-cost-check-failed',
-  'ci-cost-unauthorized',
-  'pr-mergeability-unknown',
 ]);
 
 function docsGateRefusal(gate, reasons) {
@@ -328,6 +315,12 @@ function priorDaemonPermanentFailure({ readAuditImpl, hqRoot, repo, prNumber, va
   // A terminal recorded explicitly non-permanent (a gate miss read alongside a
   // transient `mergeable=UNKNOWN`) never locks the head out.
   return Boolean(last && last.permanent !== false && PERMANENT_TERMINAL_REASONS.includes(String(last.reason || '')));
+}
+
+const UNKNOWN_MERGEABILITY_ATTEMPT_LIMIT = 3;
+
+function isUnknownMergeabilityOnly(reasons) {
+  return Array.isArray(reasons) && reasons.length === 1 && reasons[0] === 'pr-mergeability-unknown';
 }
 
 /**
@@ -689,7 +682,8 @@ async function attemptDaemonCleanMergeInner({
     preEligibility = evaluateGate(preLease, noCiEvidence);
   }
   if (noCiEvidence) onGateEvidenceImpl?.({ ...preLease, requiredChecks: true });
-  if (!preEligibility.eligible) {
+  const preLeaseUnknown = !preEligibility.eligible && isUnknownMergeabilityOnly(preEligibility.reasons);
+  if (!preEligibility.eligible && !preLeaseUnknown) {
     const docsReviewRequired = docsFastPath && preLease.candidateHead === validatedHead
       && docsGateRefusal(preLease, preEligibility.reasons).reviewRequired;
     return notTaken('not-eligible', { reasons: preEligibility.reasons, liveGate: preLease,
@@ -701,6 +695,25 @@ async function attemptDaemonCleanMergeInner({
   if (priorDaemonPermanentFailure({ readAuditImpl, hqRoot, repo, prNumber, validatedHead })) {
     return notTaken('prior-daemon-terminal-failure');
   }
+
+  // Count existing exact-head terminal receipts so queue consumption and
+  // watcher restarts cannot reopen the UNKNOWN sampling budget.
+  const exhaustedUnknown = () => {
+    if (!preLeaseUnknown) return false;
+    try {
+      const audit = readAuditImpl(hqRoot, repo, prNumber, validatedHead);
+      return (audit?.attempts || []).filter(attempt => attempt?.attemptPhase === 'daemon-failed'
+        && attempt.outcome === 'failed-without-merge' && attempt.reason === 'gate-read-failed'
+        && isUnknownMergeabilityOnly(attempt.eligibilityReasons)).length >= UNKNOWN_MERGEABILITY_ATTEMPT_LIMIT;
+    } catch (error) {
+      logger?.warn?.(`[daemon-merge] cannot read UNKNOWN retry budget: ${error.message}`);
+      return true;
+    }
+  };
+  const unknownBudgetRefusal = extra => notTaken('gate-read-failed', {
+    reasons: preEligibility.reasons, liveGate: preLease, ...extra,
+  });
+  if (exhaustedUnknown()) return unknownBudgetRefusal();
 
   // Durable exact-head budget, independent of queue scheduling. A restart must
   // neither reset the record budget nor append audit rows on every parked tick.
@@ -736,10 +749,14 @@ async function attemptDaemonCleanMergeInner({
 
   // Observability sees the live, head-bound eligibility decision before lease
   // contention can defer it. Observer failures never change merge authority.
-  if (typeof onEligibleImpl === 'function') {
+  let observedEligibility = false;
+  const observeEligibility = async () => {
+    if (observedEligibility || typeof onEligibleImpl !== 'function') return;
+    observedEligibility = true;
     try { await onEligibleImpl({ repo, prNumber, headSha: validatedHead }); }
     catch (error) { logger?.warn?.(`[daemon-merge] eligibility observation failed: ${error.message}`); }
-  }
+  };
+  if (preEligibility.eligible) await observeEligibility();
 
   // ── Acquire the merge lease for the head. Contention defers cleanly. ───────
   let leaseResult;
@@ -802,6 +819,7 @@ async function attemptDaemonCleanMergeInner({
 
   try {
   releaseOutcome = await (async () => {
+  if (exhaustedUnknown()) return unknownBudgetRefusal({ leaseAcquired: true });
   // A hammer can leave an unresolved intent between the local check and
   // acquisition. Recheck under this lease before starting the daemon attempt.
   const acquiredWriterHold = await checkWriterHold({ leaseAcquired: true });
@@ -957,12 +975,8 @@ async function attemptDaemonCleanMergeInner({
       elig.reasons.every((reason) =>
         reason === 'ci-not-green' || reason === 'branch-protection-missing-gate');
     if (!elig.eligible) {
-      // Unreadable labels and GitHub's `mergeable=UNKNOWN` (recomputing after a
-      // push or base move) say nothing permanent about THIS head. Re-sample an
-      // UNKNOWN within the bounded budget (alone or beside a real miss). A miss
-      // made only of transient reads exhausts as `gate-read-failed`; any miss
-      // carrying one stays NON-permanent so the next tick retries instead of
-      // Gate 3 refusing the head forever on a half-read gate.
+      // Re-sample UNKNOWN within the attempt budget. Only a fully observed
+      // gate failure can permanently refuse this head.
       const docsRefusal = docsFastPath ? docsGateRefusal(live, elig.reasons) : null;
       const isTransientRead = reason => TRANSIENT_GATE_READ_REASONS.has(reason)
         || (reason === 'ci-not-green' && docsRefusal?.checksUnsettled);
@@ -984,6 +998,7 @@ async function attemptDaemonCleanMergeInner({
 
     const selected = getNextAction();
     if (selected && (selected.action !== 'daemon-merge' || selected.actor !== 'daemon' || selected.queue?.intent !== 'daemon')) return notTaken(selected.reason, { liveGate: live });
+    if (preLeaseUnknown) await observeEligibility();
 
     const mergeCapability = evaluateMergeCapabilityEnforcement({
       enforcement: mergeCapabilityEnforcement,
@@ -1163,14 +1178,8 @@ async function attemptDaemonCleanMergeInner({
     terminal = { reason: 'merge-retry-budget-exhausted', permanent: false };
   }
 
-  // ── Finalize: append the terminal audit before the outer lease release. ────
-  // A fail-closed daemon path is by construction a FULLY-CLEAN
-  // (zero-finding) settled review that could not be landed and has NO hammer
-  // fallback (the retry path never hammers). Mark that terminal park as an
-  // operator-visible "manual close required" signal so the superproject
-  // observability layer (ARR-02) can page on it instead of it being a silent
-  // failed-without-merge. This does NOT change the merge decision.
-  // A terminal carrying a transient read is retried next tick, never paged.
+  // Write the terminal audit before lease release. Transient reads cannot
+  // mark a clean head for manual close.
   const terminalHasTransientRead = (terminal?.reasons || []).some((r) =>
     TRANSIENT_GATE_READ_REASONS.has(r));
   const cleanParkManualCloseRequired = !merged && terminal?.reason !== 'gate-read-failed' &&

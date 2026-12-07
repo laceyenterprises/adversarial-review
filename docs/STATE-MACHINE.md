@@ -3016,7 +3016,7 @@ contention, background dispatch, grace and proven final-round CI waits do not
 spend recovery attempts. A per-head durable recovery budget exhausts into a
 structured SEV1 event and one deduplicated page per exhaustion reason, never a
 silent operator wait.
-Background mergeability UNKNOWN is sampled in the same queue slot (three probes,
+Background hammer mergeability UNKNOWN is sampled in the same queue slot (three probes,
 2.5 seconds apart by default). Settled UNKNOWN cycles retain a separate per-head
 count and first-observation timestamp across queue/in-progress ticks and
 transient probe failures. Gate-level `closer-head-mergeability-unknown` and
@@ -4332,8 +4332,10 @@ and native launch/lease owner remain authoritative throughout.
 
 The closure resume selector gives this same positive conflict priority over a
 pending/unknown-check debt, after existing owner, safety, hold and cap decisions.
-Unknown mergeability alone still observes. CLEAN/non-strict MERGEABLE BEHIND
-heads retain their source SHA and checks across unrelated main movement.
+A clean, green exact head with unknown mergeability admits bounded daemon
+sampling, then snapshot refresh if unresolved. Other unknown mergeability
+still observes. CLEAN/non-strict MERGEABLE BEHIND heads retain their source
+SHA and checks across unrelated main movement.
 No new actor, budget, check, review pass or merge permission is introduced.
 
 Synthetic scenario: `CONFLICTBEFORECI-01/positive-conflict-absent-checks`.

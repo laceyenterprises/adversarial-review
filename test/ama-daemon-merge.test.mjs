@@ -643,28 +643,45 @@ test('labels unavailable inside the lease is a transient read failure without a 
   assert.equal(h.calls.merge, 0);
 });
 
-test('mergeable=UNKNOWN inside the lease is re-sampled, then a transient read failure — never a permanent manual-close park', async () => {
-  const h = makeHarness({ liveGate: greenGate({ mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }) });
-  const result = await attemptDaemonCleanMerge(baseArgs(h));
+test('UNKNOWN with unreadable labels before the lease fails fast', async () => {
+  const h = makeHarness();
+  const liveGate = greenGate({ mergeable: 'UNKNOWN', labels: undefined });
+  const result = await attemptDaemonCleanMerge(baseArgs(h, { liveGate }));
+  assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
+  assert.deepEqual(result.reasons, ['pr-mergeability-unknown', 'labels-unavailable']);
+  assert.equal(h.calls.acquire, 0);
+  assert.equal(h.calls.fetchLiveGate, 0);
+});
+
+test('persistent mergeable=UNKNOWN from the pre-lease read is re-sampled, then a transient read failure — never a permanent manual-close park', async () => {
+  const unknown = greenGate({ mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' });
+  const h = makeHarness({ liveGate: unknown });
+  const result = await attemptDaemonCleanMerge(baseArgs(h, { liveGate: unknown, retryCap: 3 }));
   assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.FAILED_CLOSED);
   assert.equal(result.reason, 'gate-read-failed');
   assert.deepEqual(result.reasons, ['pr-mergeability-unknown']);
   assert.equal(result.permanent, false);
   assert.equal(result.manualCloseRequired, false);
   assert.equal(h.calls.merge, 0);
-  assert.ok(h.calls.fetchLiveGate > 1, 'UNKNOWN is re-sampled within the retry budget');
+  assert.equal(h.calls.fetchLiveGate, 3);
   const terminal = h.calls.auditAppends.at(-1).attempt;
   assert.equal(terminal.reason, 'gate-read-failed');
   assert.equal(terminal.permanent, false);
 });
 
-test('mergeable=UNKNOWN that resolves to MERGEABLE inside the lease merges', async () => {
+test('pre-lease mergeable=UNKNOWN that resolves to MERGEABLE inside the lease merges', async () => {
+  const unknown = greenGate({ mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' });
   const h = makeHarness({
-    liveGateSequence: [greenGate({ mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }), greenGate()],
+    liveGateSequence: [unknown, greenGate()],
   });
-  const result = await attemptDaemonCleanMerge(baseArgs(h));
+  const observations = [];
+  const result = await attemptDaemonCleanMerge(baseArgs(h, { liveGate: unknown,
+    onEligibleImpl: ({ headSha }) => observations.push({ headSha, acquired: h.calls.acquire, merges: h.calls.merge }) }));
   assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
   assert.equal(h.calls.merge, 1);
+  assert.equal(h.calls.acquire, 1);
+  assert.equal(h.calls.sleeps.length, 1);
+  assert.deepEqual(observations, [{ headSha: HEAD, acquired: 1, merges: 0 }]);
 });
 
 test('mergeable=UNKNOWN alongside a real gate miss is re-sampled, then a NON-permanent gate-not-eligible', async () => {

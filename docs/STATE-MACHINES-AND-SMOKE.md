@@ -1397,10 +1397,14 @@ the transport fence, same-head retry after lane contention, the retry cap, and
 deduplicated escalation for overdue lane contention and non-posted daemon decisions.
 The contention fixture checks the page reason, repeats the probe when enqueue
 fails, and skips the probe once the receipt exists.
-After deployment, inspect two watcher passes for the affected heads and confirm
-each merges, reports a real gate, or eventually pages an overdue missing
-transition. Check for open clean daemon decisions with deadlines more than an
-hour old and inspect their watchdog receipts.
+After deployment, check two ordinary watcher passes for affected clean, green
+exact heads. Confirm the daemon merges when UNKNOWN settles or reports the
+current gate. An UNKNOWN-only pre-lease miss can enter bounded in-lease
+sampling. Three failed UNKNOWN-only audit receipts cap leased sampling for
+that head across restarts. Persistent UNKNOWN and other transient refusals,
+including CI-cost authorization, use the existing snapshot-refresh blocker
+and page once after three unchanged settled cycles. Check watchdog receipts
+for open clean daemon decisions with admission deadlines more than an hour old.
 
 CLOSERREFRESHLOOP-01 retries explicit transient declines at the same head after
 changed live gate observations supersede transient execution evidence and

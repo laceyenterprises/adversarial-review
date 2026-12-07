@@ -28,15 +28,16 @@ import { recordOperatorNoticeCloserOutcome } from './operator-decision-notice.mj
 import { readHammerStopForHead, readHammerStopHoldForHead, readPendingMissingCompanion,
   isInfrastructureStop, canEnrichCiInfrastructureStop, isLegacyReviewHandoffStop } from './ama/hammer-stop-hold.mjs';
 import {
-  evaluateHammerRetryCap, readHammerRetryCapLedger, rearmOperatorApprovedCloser, resetHammerSeriesForNonCloserHead,
+  evaluateHammerRetryCap, readHammerRetryCapLedger, rearmClosureOnCloserRevision, rearmOperatorApprovedCloser,
+  resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
 import { isDurableIdentityAbsence, isNonGateDecline, isPreMergeBaseDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
 import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
-import { observeClosureWait } from './ama/closure-wait.mjs';
+import { hasPendingSnapshotRefreshRearm, observeClosureWait, settleSnapshotRefreshRearm } from './ama/closure-wait.mjs';
 import { enforceClosureRecoveryDeadline, enforceLiveCloserHandoff } from './ama/closure-recovery.mjs';
-import { observeClosureDecisionMismatch, observeClosureRefreshLoop } from './ama/closure-refresh-loop.mjs';
+import { observeClosureDecisionMismatch, observeClosureRefreshLoop, snapshotRefreshDaemonDecision } from './ama/closure-refresh-loop.mjs';
 import { closureOwnerShadowEvidence, shadowNextActionLater } from './pr-next-action-consumer.mjs';
 import { hostname } from 'node:os';
 import { OPERATOR_HOLD_LABELS } from './operator-hold-labels.mjs';
@@ -2040,6 +2041,19 @@ async function dispatchAmaClosureFor({
     // recorded cap; the next pass retries.
     logger?.warn?.(`[watcher] hammer retry series reset skipped for ${repoPath}#${prNumber}: ${err?.message || err}`);
   }
+  // CLOSERREARM-01: the closer code that spent this head's budget may have
+  // changed since. The grant is one attempt per (head, revision); a pass, a
+  // rescue and the closer all read it through the same cap evaluation below.
+  if (autonomousMergeExecutionEnabled && prMetadata.isOpen) {
+    try {
+      rearmClosureOnCloserRevision(rootDir, { repo: repoPath, prNumber }, {
+        jobKey: reviewState.headSha, headSha: currentPrHeadSha, now: new Date(now()).toISOString(),
+        lifetimeDispatchCeiling: cfg.hammerLifetimeDispatchCeiling,
+      });
+    } catch (error) {
+      logger?.warn?.(`[ama-closer] closer-revision re-arm deferred for ${repoPath}#${prNumber}: ${error?.message || error}`);
+    }
+  }
   const ownerCap = evaluateHammerRetryCap(readHammerRetryCapLedger(rootDir, { repo: repoPath, prNumber }), {
     jobKey: reviewState.headSha, headSha: currentPrHeadSha,
     lifetimeDispatchCeiling: cfg.hammerLifetimeDispatchCeiling,
@@ -2056,7 +2070,8 @@ async function dispatchAmaClosureFor({
     && hasInProgressCommentOnlyFinalRound(rootDir, { repo: repoPath, prNumber, reviewedHead: reviewState.headSha }));
   // A repairable audit can drive reconciliation while budget remains. At the
   // cap, projecting it as an automated stop would mask the spent-budget row.
-  const exhaustedRepairableStop = ownerCap.capExhausted && isRepairableNoMerge(recordedStop);
+  const exhaustedRepairableStop = (ownerCap.capExhausted || ownerCap.closerRevisionRearmApplied === true)
+    && isRepairableNoMerge(recordedStop);
   const closureOwnerInput = { hammerStop: recordedStop && (!recordedStop.refusal || !releasedStop)
     && !isInfrastructureStop(recordedStop) && !exhaustedRepairableStop ? recordedStop : null,
     ...(recordedTerminalReview ? { terminalReview: { validated: true,
@@ -2130,6 +2145,17 @@ async function dispatchAmaClosureFor({
   }, passSnapshot);
   shared = await reconcileRepairClosureDecision(shared, { rootDir, repo: repoPath, prNumber,
     now: now(), logger, signal, env, passSnapshot });
+  const refreshIdentity = { rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha };
+  const refreshedDaemon = snapshotRefreshDaemonDecision(shared);
+  let pendingRefreshRearm = false;
+  if (autonomousMergeExecutionEnabled && shared.decision.head === currentPrHeadSha
+    && (refreshedDaemon || shared.decision.action === 'daemon-merge')) {
+    try { pendingRefreshRearm = hasPendingSnapshotRefreshRearm(refreshIdentity); }
+    catch (error) { logger?.warn?.(`[watcher] snapshot-refresh re-arm read failed: ${error.message}`); }
+  }
+  if (pendingRefreshRearm && refreshedDaemon) {
+    shared = reviseClosureNextAction(shared, { progress: refreshedDaemon.snapshot.observations.progress.value }, passSnapshot);
+  }
   const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState, cfg);
   const canUseDaemonForCiWait = wouldUseDaemonPath && !orphanRecovery?.fromDiscovery
     && reviewState.headSha === currentPrHeadSha && String(candidate?.prState || '').toUpperCase() === 'OPEN';
@@ -2709,6 +2735,9 @@ async function dispatchAmaClosureFor({
     && shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon';
   const hammerOnlyRecovery = orphanRecovery?.ownerProof && !ownerlessDaemonMerge;
   const runDaemon = async (mergeSignal, onGateSnapshot, daemonPassSnapshot, laneWaitMs) => {
+    throwIfAborted(mergeSignal);
+    const settlingRefreshRearm = pendingRefreshRearm
+      && shared.decision.action === 'daemon-merge' && shared.decision.head === currentPrHeadSha;
     const result = await runDaemonCleanMergeAttemptImpl({
       rootDir,
       ...(laneWaitMs ? { laneWaitMs } : {}),
@@ -2737,6 +2766,10 @@ async function dispatchAmaClosureFor({
         || ((finding) => emitProtectivePredecessorFindingToLog(logger, finding)),
       signal: mergeSignal,
     });
+    if (settlingRefreshRearm) {
+      try { settleSnapshotRefreshRearm(refreshIdentity); }
+      catch (error) { logger?.warn?.(`[watcher] snapshot-refresh re-arm settlement failed: ${error.message}`); }
+    }
     if (result?.disposition === DAEMON_MERGE_DISPOSITION.MERGED) {
       try { await observeLag({ rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha,
         merged: true, mergedAt: result.mergedAt, logger }); }

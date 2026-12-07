@@ -2536,3 +2536,14 @@ stateDiagram-v2
 ```
 
 <!-- smv:diagrams:end -->
+
+## Closer-revision re-arm (CLOSERREARM-01)
+
+The closer budget lifecycle gains one transition: `exhausted` to one fresh
+attempt, once per (head, closer revision), when the running closer code differs
+from the revision recorded on every charge that spent the budget. A snapshot-refresh
+bounded wait records a pending receipt that ordinary exact-head daemon admission
+resumes. The receipt settles after the executor returns. No new
+status, dispatch action or smoke step is added; the existing offline
+`closerrearm-01` tests pin the contract and post-deploy verification is the
+normal watcher restart.

@@ -2035,6 +2035,8 @@ head, checks, review, attestation, identity, mergeability and lease.
   using the next poll's candidate and base when no merge command ran. A
   deferral after the lane wait skips lease acquisition. A possible merge
   invocation follows snapshot refresh.
+  Before reusing a posted review after a same-head retarget, the daemon
+  re-proves branch protection and stacked-parent requirements on the new base.
 - **Bounded re-attempts.** `lease-contended`, pre-merge base deferrals and
   `worker-identity-unresolved` with only `worker-observation-inconclusive`
   or `identity-read-transient` details spend up to three

@@ -1375,7 +1375,10 @@ unavailable base (`live-base-unresolved`) defers the daemon at the post-wait
 check or at the merge transport check. When the result proves the merge
 command never ran, the background queue retries with the next poll's candidate
 and lane within the same three-retry budget. A possible merge invocation takes
-snapshot refresh. The offline daemon lane and posted-review fixtures cover
+snapshot refresh. The first merge-loop attempt can prove no invocation;
+base deferrals after later attempts take snapshot refresh. Same-head retargets
+reuse posted evidence only after the new base passes its live predicates.
+The offline daemon lane and posted-review fixtures cover
 the transport fence, same-head retry after lane contention, the retry cap, and
 deduplicated escalation for overdue lane contention and non-posted daemon decisions.
 The contention fixture checks the page reason, repeats the probe when enqueue

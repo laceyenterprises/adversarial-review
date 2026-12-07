@@ -70,7 +70,7 @@ export async function dispatchSafetyStopRepair({ rootDir, repo, prNumber, headSh
   }
   const workerClass = workerClassImpl({}, { env });
   // KBCLOSE-01: a KB repository takes only `iq` with its declared source agent.
-  const kbRoute = await resolveKbDispatchRoute({ repo, prNumber, headSha, env, execFileImpl });
+  const kbRoute = await resolveKbDispatchRoute({ repo, prNumber, headSha, env, execFileImpl, signal, logger });
   if (kbRoute.kb && !kbRoute.kbSourceAgent) return kbRoute.hold ? refuse(kbRoute.hold) : defer('kb-source-read-deferred');
   const promptPath = join(rootDir, 'data', 'follow-up-jobs', 'ama-automated-recovery', `${dispatchKey}.md`);
   const missing = refusal.missingEvidence;

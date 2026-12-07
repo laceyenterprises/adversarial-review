@@ -258,6 +258,23 @@ test('KBCLOSE-01 KB closure is not pending-required-checks when nothing requires
   assert.equal(pending.nextAction.reason, 'checks-pending');
 });
 
+test('KB closure needs a candidate head to prove its empty rollup', async t => {
+  const rootDir = tempRoot();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const args = kbClosureArgs(rootDir);
+  const provedHeads = [];
+  args.kbNoRequiredChecksImpl = async ({ head }) => { provedHeads.push(head); return true; };
+  await maybeDispatchAmaClosureFor({ ...args, currentRevisionRef: 'older-revision' });
+  assert.deepEqual(provedHeads, [args.candidate.headSha]);
+
+  provedHeads.length = 0;
+  const result = await maybeDispatchAmaClosureFor({ ...args, candidate: { ...args.candidate, headSha: undefined },
+    runDaemonCleanMergeAttemptImpl: async () => ({ disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN,
+      reason: 'not-eligible', reasons: ['ci-not-green'] }) });
+  assert.deepEqual(provedHeads, []);
+  assert.equal(result.nextAction.reason, 'checks-pending');
+});
+
 function lenientConfig() {
   const config = loadAmaEnabledConfig();
   return { ...config, getMergeAuthorityConfig: () => ({ ...config.getMergeAuthorityConfig(), strictNonBlockingRemediation: false }) };

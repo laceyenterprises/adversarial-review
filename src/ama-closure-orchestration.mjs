@@ -1907,10 +1907,12 @@ async function dispatchAmaClosureFor({
   // checks has nothing to wait for. Only an otherwise-unknown rollup is read green.
   const candidateRollup = candidate?.statusCheckRollup;
   const noRequiredChecksProven = Array.isArray(candidateRollup) && candidateRollup.length === 0
+    // The rollup belongs to the candidate snapshot, which must identify its head.
+    && Boolean(currentPrHeadSha) && candidate.headSha === currentPrHeadSha
     && !candidate?.branchProtection?.requiredContexts?.length
     && summarizeChecksConclusion(candidateRollup, { env, cfg }) === null
     && await kbNoRequiredChecksImpl({ repo: repoPath, base: candidate?.baseBranch || candidate?.baseRefName,
-      head: candidate.headSha, env, execFileImpl: execFileAsync, signal, logger, fresh: true });
+      head: currentPrHeadSha, env, execFileImpl: execFileAsync, signal, logger, fresh: true });
   const prMetadata = {
     prNumber,
     headSha: currentPrHeadSha,

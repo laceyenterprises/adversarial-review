@@ -7396,16 +7396,19 @@ repositories only:
 
 - an empty rollup reads green when live reads show no required status checks on
   the base (classic protection and rulesets) and no check runs or status contexts
-  on the exact head; pending, failed and required checks are honored exactly;
+  on the exact head. Closure requires the rollup's candidate snapshot to identify
+  that head. Pending, failed and required checks are honored exactly.
 - an unresolved worker identity records the KB declaration, the exact-head clean
   review and the authors of the complete reviewed-head PR commit list as
   unconfirmed committers (`kb-repository-declaration`);
 - every remediation, hammer, merge-agent, cap re-head, repair and size-update
   dispatch uses `iq` with the source agent resolved by `findingBatchKbSource`;
   an ambiguous or unresolvable agent holds with
-  `batch-kb-source-agent-unattributable` as an operator next action. After
-  correcting the source attribution, the operator can explicitly rearm a
-  stopped remediation job without spending its unspawned round;
+  `batch-kb-source-agent-unattributable` as an operator next action. Cap re-head
+  reports the attribution detail with the hold. A transient read defers the cap
+  re-head attempt, and cancellation during attribution leaves its attempt
+  budget available. After correcting the source attribution, the operator can
+  explicitly rearm a stopped remediation job without spending its unspawned round.
 - non-blocking findings are remediated as if `strictNonBlockingRemediation` were
   true.
 

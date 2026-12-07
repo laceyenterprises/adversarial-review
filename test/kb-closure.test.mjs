@@ -1,4 +1,4 @@
-import test, { mock } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,14 +13,11 @@ import { __testables__ } from '../src/ama/eligibility.mjs';
 import { KB_SOURCE_HOLD } from '../src/finding-batch-kb-source.mjs';
 import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 import { ownReviewerSizeFailure } from '../src/reviewer-size-owner.mjs';
-import { maybeDispatchCapRehead } from '../src/ama/cap-rehead.mjs';
+import { capReheadLedgerPath, maybeDispatchCapRehead } from '../src/ama/cap-rehead.mjs';
 import { fetchMergeAgentCandidate } from '../src/merge-agent-candidate.mjs';
 import { pickMergeAgentDispatchDetail } from '../src/merge-agent-dispatch-decision.mjs';
 
 const { classifyCiGreen } = __testables__;
-
-// Fixture repositories are not routed through owner-token minting.
-mock.method(githubOwnerTokens, 'routedOwner', () => null);
 
 // Synthetic fixtures only: invented repository, agent and PR names.
 const KB = 'sample/sample-kb';
@@ -28,6 +25,8 @@ const CODE = 'sample/sample-service';
 const HEAD = 'a'.repeat(40);
 
 function checkout(t, { agents = { 'sample-writer': { permittedRepos: ['sample-kb'] } } } = {}) {
+  // Fixture repositories are not routed through owner-token minting.
+  t.mock.method(githubOwnerTokens, 'routedOwner', () => null);
   const root = mkdtempSync(join(tmpdir(), 'kbclose-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'modules', 'worker-pool'), { recursive: true });
@@ -148,19 +147,21 @@ test('KB no-checks proof needs no required checks and no head checks', async t =
   assert.equal(await prove(async () => { throw new Error('offline'); }), false);
 });
 
-test('cap re-head rechecks KB proof after reading the live PR', async t => {
+test('cap re-head rechecks live KB proof and resolves attribution before reserving an attempt', async t => {
   const env = checkout(t);
+  const ledgerPath = capReheadLedgerPath(env.HQ_ROOT, KB, 7);
   let live = false;
   let newlyRequired = true;
+  let readCommits = () => commitLines([trailer('sample-writer')]);
   const dispatched = [];
-  const run = () => {
+  const run = signal => {
     live = false;
     return maybeDispatchCapRehead({ rootDir: env.HQ_ROOT, repo: KB, prNumber: 7, headSha: HEAD,
       branch: 'fixture/notes', baseBranch: 'main', title: 'Update notes',
       wake: { outcome: 'skipped', reason: 'retry-exhausted' }, defaultBuilder: null,
       reviewState: { verdict: 'comment-only', reviewCycleExhausted: false,
         blockingFindingState: 'known', blockingFindingCount: 0 },
-      requiredChecks: [], mergeable: 'MERGEABLE', env, logger: {},
+      requiredChecks: [], mergeable: 'MERGEABLE', env, signal, logger: {},
       classifyUpdateModeImpl: async () => 'merge-main',
       probeOwnershipImpl: async () => ({ owned: false, uncertain: false }),
       readCurrentPrImpl: async () => {
@@ -168,12 +169,12 @@ test('cap re-head rechecks KB proof after reading the live PR', async t => {
         return { state: 'OPEN', isDraft: false, headSha: HEAD, baseBranch: 'main',
           labels: [], statusCheckRollup: [], mergeable: 'MERGEABLE' };
       },
-      execFileImpl: async (cmd, args) => {
+      execFileImpl: async (cmd, args, options) => {
         if (args[0] === 'dispatch') {
           dispatched.push(args);
           return { stdout: JSON.stringify({ launchRequestId: 'lrq-kb-rehead' }) };
         }
-        if (args[1].includes('/pulls/7/commits')) return commitLines([trailer('sample-writer')]);
+        if (args[1].includes('/pulls/7/commits')) return readCommits(options);
         return noChecksGithub({ rules: live && newlyRequired ? [{ type: 'required_status_checks' }] : [] })(cmd, args);
       },
     });
@@ -182,6 +183,31 @@ test('cap re-head rechecks KB proof after reading the live PR', async t => {
   assert.equal(dispatched.length, 0);
   newlyRequired = false;
   resetKbRepositoryMemoForTesting();
+  readCommits = () => { throw new Error('fixture read failed'); };
+  assert.deepEqual(await run(), { dispatched: false, reason: 'kb-source-read-deferred',
+    needsOperator: false, detail: 'source PR #7 commit read unavailable or malformed' });
+  assert.equal(existsSync(ledgerPath), false);
+
+  const controller = new AbortController();
+  let commitReadSignal;
+  readCommits = ({ signal }) => {
+    commitReadSignal = signal;
+    controller.abort();
+    signal?.throwIfAborted();
+    return commitLines([trailer('sample-writer')]);
+  };
+  assert.deepEqual(await run(controller.signal), { dispatched: false, reason: 'aborted' });
+  assert.equal(commitReadSignal, controller.signal);
+  assert.equal(existsSync(ledgerPath), false);
+
+  readCommits = () => commitLines(['Update notes']);
+  assert.deepEqual(await run(), { dispatched: false, reason: KB_SOURCE_HOLD, needsOperator: true,
+    detail: 'source PR #7 has a missing or conflicting KB-Source-Agent trailer' });
+  assert.equal(existsSync(ledgerPath), false);
+  assert.equal(dispatched.length, 0);
+
+  resetKbRepositoryMemoForTesting();
+  readCommits = () => commitLines([trailer('sample-writer')]);
   const result = await run();
   assert.equal(result.dispatched, true, JSON.stringify(result));
   assert.equal(dispatched[0][dispatched[0].indexOf('--worker-class') + 1], 'iq');
@@ -226,13 +252,13 @@ test('the proof only reads an unknown rollup as green', () => {
 
 test('unconfirmed committers are the distinct authors of the PR commits', async () => {
   const base = 'b'.repeat(40);
-  const read = (count, rows) => readUnconfirmedCommitters({ repo: KB, prNumber: 7, headSha: HEAD,
+  const read = (count, rows, prHead = HEAD) => readUnconfirmedCommitters({ repo: KB, prNumber: 7, headSha: HEAD,
     execGhWithRetryImpl: async ({ args }) => {
-      if (args[1].endsWith('/pulls/7')) {
-        return { stdout: JSON.stringify({ base: { sha: base }, head: { sha: HEAD }, commits: count }) };
+      if (args[1] === `repos/${KB}/pulls/7`) {
+        return { stdout: JSON.stringify({ base: { sha: base }, head: { sha: prHead }, commits: count }) };
       }
-      assert.ok(args[1].endsWith(`/compare/${base}...${HEAD}?per_page=100`));
-      assert.ok(args.includes('--paginate'));
+      assert.deepEqual(args, ['api', `repos/${KB}/compare/${base}...${HEAD}?per_page=100`, '--paginate', '--jq',
+        '.commits[] | {sha, login: .author.login, name: .commit.author.name} | @json']);
       return { stdout: rows.map(row => JSON.stringify(row)).join('\n') };
     },
   });
@@ -244,6 +270,13 @@ test('unconfirmed committers are the distinct authors of the PR commits', async 
   const large = authors(251);
   large.at(-1).login = 'sample-last-author';
   assert.deepEqual(await read(large.length, large), ['Fallback Name', 'sample-author', 'sample-last-author']);
+  await assert.rejects(read(3, authors(3), 'c'.repeat(40)), /commit range unavailable/);
   await assert.rejects(read(251, authors(250)), /complete commit authors unavailable/);
   await assert.rejects(read(3, authors(4).slice(0, 3)), /complete commit authors unavailable/);
+  const duplicates = authors(3);
+  duplicates[1].sha = duplicates[0].sha;
+  await assert.rejects(read(3, duplicates), /complete commit authors unavailable/);
+  const blankAuthor = authors(3);
+  blankAuthor[1].name = '   ';
+  await assert.rejects(read(3, blankAuthor), /complete commit authors unavailable/);
 });

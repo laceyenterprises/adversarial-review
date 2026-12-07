@@ -49,16 +49,18 @@ export const isKbRepository = (repo, env = process.env, policy = undefined) =>
  * - `{ kb: true, deferred }`: the commit read was transient; retry next pass.
  */
 export async function resolveKbDispatchRoute({
-  repo, prNumber, headSha, env = process.env, execFileImpl, logger, policy, now = Date.now(),
+  repo, prNumber, headSha, env = process.env, execFileImpl, signal, logger, policy, now = Date.now(),
 } = {}) {
   const kbPolicy = kbPolicyForRepo(repo, env, policy);
   if (!kbPolicy) return { kb: false };
+  if (signal?.aborted) return { kb: true, deferred: 'KB source read aborted' };
   const key = `source|${kbPolicy.hash}|${String(repo).toLowerCase()}|${prNumber}|${String(headSha).toLowerCase()}`;
   const cached = recall(key, now);
   if (cached) return cached;
   const { agent, detail, deferred } = await findingBatchKbSource({
-    policy: kbPolicy, repo, sources: [{ prNumber: Number(prNumber), headSha }], env, execFileImpl, logger,
+    policy: kbPolicy, repo, sources: [{ prNumber: Number(prNumber), headSha }], env, execFileImpl, signal, logger,
   });
+  if (signal?.aborted) return { kb: true, deferred: 'KB source read aborted' };
   if (deferred) return { kb: true, deferred };
   if (agent) return remember(key, { kb: true, workerClass: KB_WORKER_CLASS, kbSourceAgent: agent }, now);
   return remember(key, { kb: true, hold: KB_SOURCE_HOLD,

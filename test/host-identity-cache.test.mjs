@@ -26,7 +26,13 @@ test.after(() => {
   rmSync(sandbox, { recursive: true, force: true });
 });
 const { dispatchReadTransport } = await import('../src/dispatch-read-client.mjs');
-const { readHostIdentitySync } = await import('../src/dispatch-files-client.mjs');
+const {dispatchReadTransport: productionReadTransport} = await import('../src/dispatch-read-client.mjs?host-identity-transport');
+function useProductionObservation(t, sdk) {
+  t.mock.method(dispatchReadTransport, 'observationSync', productionReadTransport.observationSync);
+  t.mock.method(dispatchReadTransport, 'sdk', () => sdk);
+  t.mock.method(productionReadTransport, 'sdk', () => sdk);
+}
+const { readHostIdentity, readHostIdentitySync } = await import('../src/dispatch-files-client.mjs');
 const { assertAmaAuditOwner, maybeDispatchAmaCloser } = await import('../src/ama/dispatch-closer.mjs');
 const { acquireAmaCloserLease, updateAmaCloserLease, amaCloserLeaseFilePath } = await import('../src/ama/closer-lease.mjs');
 const { readClosureNextAction, closureOwnerFromDecision } = await import('../src/ama/closure-next-action.mjs');
@@ -174,7 +180,7 @@ test('owner mismatch still refuses', t => {
   assert.throws(() => assertAmaAuditOwner({ ...read(), currentUser: 'other-fixture-user' }), /does not match/);
 });
 
-function closerFixture(t, observe) {
+function closerFixture(t, observe, connect) {
   const rootDir = mkdtempSync(join(sandbox, 'closer-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const identity = { repo: 'example-org/example-repo', prNumber: 42, headSha: 'c'.repeat(40) };
@@ -187,7 +193,7 @@ function closerFixture(t, observe) {
   const fail = () => { calls++; return observe(); };
   t.mock.method(dispatchReadTransport, 'observationSync', fail);
   const sdk = dispatchReadTransport.sdk();
-  t.mock.method(dispatchReadTransport, 'sdk', () => ({ ...sdk, readHcpDispatchLookupSync: fail }));
+  t.mock.method(dispatchReadTransport, 'sdk', () => ({ ...sdk, readHcpDispatchLookupSync: fail, ...(connect ? { connect } : {}) }));
   const deadlineMs = Date.now() + 60000;
   const args = {
     env: { AGENT_OS_CONFIG_PATH: configPath },
@@ -251,3 +257,157 @@ for (const reason of ['timeout', 'spawn-failure', 'unavailable']) {
     assert.equal(fixture.calls(), 6, 'next poll tries again; no failure was cached');
   });
 }
+
+// RESCUEHOSTID-01: a one-shot process has no session from an earlier async read.
+const missingSession = () => new Error('dispatch lookup requires an existing session_token');
+const session = { sessionToken: 'synthetic-session', endpoint_url: 'https://example.invalid' };
+// Models the SDK: a synchronous read works only after one registration.
+function oneShotTransport(t, { failRegistration = false } = {}) {
+  const state = { registrations: 0, reads: 0 };
+  const connect = async () => {
+    state.registrations++;
+    if (failRegistration) throw Object.assign(new Error('synthetic registration failure'), { code: 'ECONNREFUSED' });
+    state.registered = true;
+    return session;
+  };
+  const observe = () => { state.reads++; if (!state.registered) throw missingSession(); return found; };
+  return { state, connect, observe };
+}
+
+test('a missing session is its own non-transient reason and is read once', t => {
+  let calls = 0;
+  const read = reader(t, () => { calls++; throw missingSession(); });
+  assert.deepEqual(read(), { ownerUser: null, reason: 'session-missing' });
+  assert.equal(calls, 1);
+});
+
+test('fresh process: one registration, then the owner resolves and is cached', async t => {
+  const { state, connect, observe } = oneShotTransport(t);
+  useProductionObservation(t, {
+    connect, readWorkerObservationsSync: (_selector, options) => {
+      if (state.registered) assert.equal(options.session_token, session.sessionToken);
+      return observe();
+    },
+  });
+  const args = { hqRoot: `/fixture/${t.name}`, env: {} };
+  assert.deepEqual(await readHostIdentity(args), { ownerUser: 'fixture-owner' });
+  assert.deepEqual(await readHostIdentity(args), { ownerUser: 'fixture-owner' });
+  assert.deepEqual(args.env, {});
+  assert.equal(state.registrations, 1);
+  assert.equal(state.reads, 2, 'failed sync read, one retry; second call is a cache hit');
+});
+
+test('an identity read preserves the independent dispatch-read switch', async t => {
+  const { state, connect, observe } = oneShotTransport(t);
+  useProductionObservation(t, { connect, readWorkerObservationsSync: observe });
+  const env = { ADVERSARIAL_WORKER_OBSERVATIONS_ENABLED: '1', ADVERSARIAL_DISPATCH_READS_ENABLED: '0' };
+  assert.deepEqual(await readHostIdentity({ hqRoot: `/fixture/${t.name}`, env }), {ownerUser: 'fixture-owner'});
+  assert.equal(state.registrations, 1);
+  assert.equal(env.ADVERSARIAL_DISPATCH_READS_ENABLED, '0');
+});
+
+test('canceling one identity waiter preserves the shared registration', async t => {
+  const abort = new AbortController();
+  let finish;
+  let registrations = 0;
+  useProductionObservation(t, {
+    connect: () => {
+      registrations++;
+      return new Promise(resolve => { finish = resolve; });
+    },
+    readWorkerObservationsSync: (_selector, options) => {
+      if (!options.session_token) throw missingSession();
+      assert.equal(options.session_token, session.sessionToken);
+      return found;
+    },
+  });
+  const args = { hqRoot: `/fixture/${t.name}`, env: {} };
+  const canceled = readHostIdentity({...args, signal: abort.signal});
+  const waiting = readHostIdentity(args);
+  abort.abort();
+  assert.equal((await canceled).reason, 'session-unavailable');
+  finish(session);
+  assert.deepEqual(await waiting, {ownerUser: 'fixture-owner'});
+  assert.equal(registrations, 1);
+});
+
+test('registration and retry spend the remainder of one deadline', async t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  useProductionObservation(t, {
+    connect: async options => {
+      assert.equal(options.request_timeout_ms, 500);
+      now += 450;
+      return session;
+    },
+    readWorkerObservationsSync: (_selector, options) => {
+      if (!options.session_token) {
+        assert.equal(options.request_timeout_ms, 600);
+        now += 100;
+        throw missingSession();
+      }
+      assert.equal(options.request_timeout_ms, 50);
+      return found;
+    },
+  });
+  assert.deepEqual(await readHostIdentity({hqRoot: `/fixture/${t.name}`, env: {}, timeoutMs: 600}),
+    {ownerUser: 'fixture-owner'});
+});
+
+test('daemon shape: a registered session adds no registration and hits the cache', async t => {
+  let registrations = 0;
+  let reads = 0;
+  t.mock.method(dispatchReadTransport, 'observationSync', () => { reads++; return found; });
+  const sdk = dispatchReadTransport.sdk();
+  t.mock.method(dispatchReadTransport, 'sdk', () => ({ ...sdk, connect: async () => { registrations++; return session; } }));
+  const args = { hqRoot: `/fixture/${t.name}`, env: {} };
+  assert.deepEqual(await readHostIdentity(args), { ownerUser: 'fixture-owner' });
+  assert.deepEqual(await readHostIdentity(args), { ownerUser: 'fixture-owner' });
+  assert.equal(registrations, 0);
+  assert.equal(reads, 1);
+});
+
+test('registration failure is a retryable session-unavailable, never cached', async t => {
+  const { state, connect, observe } = oneShotTransport(t, { failRegistration: true });
+  t.mock.method(dispatchReadTransport, 'observationSync', observe);
+  const sdk = dispatchReadTransport.sdk();
+  t.mock.method(dispatchReadTransport, 'sdk', () => ({ ...sdk, connect }));
+  const args = { hqRoot: `/fixture/${t.name}`, env: {} };
+  assert.deepEqual(await readHostIdentity(args), { ownerUser: null, reason: 'session-unavailable' });
+  assert.equal(state.registrations, 1);
+  assert.equal(state.reads, 1);
+});
+
+test('a deadline spent by the failed read never starts a registration', async t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const { state, connect } = oneShotTransport(t);
+  t.mock.method(dispatchReadTransport, 'observationSync', () => { now += 600; throw missingSession(); });
+  const sdk = dispatchReadTransport.sdk();
+  t.mock.method(dispatchReadTransport, 'sdk', () => ({ ...sdk, connect }));
+  assert.deepEqual(await readHostIdentity({ hqRoot: `/fixture/${t.name}`, env: {}, deadlineMs: 1500 }),
+    { ownerUser: null, reason: 'session-unavailable' });
+  assert.equal(state.registrations, 0);
+});
+
+test('closer in a fresh process registers once and proceeds past the identity step', async t => {
+  const { state, connect, observe } = oneShotTransport(t);
+  const fixture = closerFixture(t, observe, connect);
+  fixture.args.dispatchContext.currentUser = 'other-fixture-user';
+  fixture.args.reviewState.blockingFindingCount = 1;
+  await assert.rejects(maybeDispatchAmaCloser(fixture.args), /current user 'other-fixture-user' does not match HQ ownerUser 'fixture-owner'/);
+  assert.equal(state.registrations, 1);
+  assert.equal(readFileSync(fixture.leasePath, 'utf8'), fixture.before);
+});
+
+test('closer defers retryably with a distinct reason when registration fails', async t => {
+  const { state, connect, observe } = oneShotTransport(t, { failRegistration: true });
+  const fixture = closerFixture(t, observe, connect);
+  const result = await maybeDispatchAmaCloser(fixture.args);
+  assert.equal(result.reason, 'host-identity-session-unavailable');
+  assert.equal(result.dispatched, false);
+  assert.equal(result.retryable, true);
+  assert.equal(result.recoveryWait, true);
+  assert.equal(state.registrations, 1);
+  assert.equal(readFileSync(fixture.leasePath, 'utf8'), fixture.before);
+});

@@ -6029,8 +6029,9 @@ action, rescue and the closer read it through the same cap evaluation, so rescue
 no longer decides `dispatch-closer` and then refuses `closure-retry-exhausted`.
 The same (head, revision) never re-arms twice, the lifetime ceiling still
 applies, and a head change keeps its reset rules. A `snapshot-refresh` wait
-spent under another revision is released once for a clean, green, mergeable PR:
-the daemon merge path is selected again (R15) instead of holding at R16. A charge
+spent under another revision can register one pending receipt for a clean, green,
+mergeable PR. A later pass resumes the ordinary daemon path (R15) and settles the
+receipt and prior wait together after the executor returns. A charge
 or wait with no recorded revision re-arms nothing, so a budget spent before this
 record existed still needs the existing operator re-drive. Every merge predicate,
 strict and non-strict policy, the merge lease, the queue-owner lock and the

@@ -1,3 +1,4 @@
+import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
 import { priorValidationFailureContext } from './validation-failure.mjs';
 import { readPrTenure } from '../pr-tenure.mjs';
 import { isLivePackDeferralText } from '../kernel/remediation-reply.mjs';
@@ -7580,6 +7581,7 @@ async function maybeDispatchAmaCloserAttempt({
   } else if (
     existingRecord
     && !approvalCap.operatorApprovalApplied
+    && !approvalCap.closerRevisionRearmApplied
     && Number(existingRecord.retryCount || 0) - Number(existingRecord.unexecutedRefundCount || 0)
       - dependencyWaitRefundCount(rootDir, { repo, prNumber }, existingRecord.headSha) >= AMA_CLOSER_REDISPATCH_BOUND
     && !existingRecordIsReclaimableInterruption
@@ -7816,12 +7818,12 @@ async function maybeDispatchAmaCloserAttempt({
     const noDeliveryHead = prMetadata?.headSha || targetRemediationSha;
     const redrive = approvalCap.operatorApprovalApplied
       ? { key: `approval:${readHammerRetryCapLedger(rootDir, noDeliveryIdentity)?.operatorApprovalRearms?.[noDeliveryHead]?.grantedAt || 'applied'}` }
-      : null;
+      : approvalCap.closerRevisionRearmApplied ? { key: `revision:${REVIEW_SERVICE_REVISION}`, allowLedgerRepair: false } : null;
     let redriveApplied = null;
     if (redrive && noDeliveryHead) {
       try {
         redriveApplied = applyCloserOperatorRedrive(rootDir, noDeliveryIdentity, {
-          headSha: noDeliveryHead, redriveKey: redrive.key, now: dispatchContext.dispatchedAt });
+          headSha: noDeliveryHead, redriveKey: redrive.key, allowLedgerRepair: redrive.allowLedgerRepair, now: dispatchContext.dispatchedAt });
       } catch (error) {
         logger?.warn?.(`[ama-closer] no-delivery re-drive reset failed for ${repo}#${prNumber}: ${error?.message || error}`);
       }
@@ -8345,6 +8347,7 @@ async function maybeDispatchAmaCloserAttempt({
       branchHolderBlockCount: existingBranchHolderBlockCount,
       state: 'dispatching',
       dispatchIdempotencyKey,
+      closerRevision: REVIEW_SERVICE_REVISION,
       dispatchPhase: 'prepared',
       dispatchWatcher: await captureCloserProcess(process.pid, { processExecFileImpl, env }),
       lastObservedStatus: existingRecord?.lastObservedStatus || null,

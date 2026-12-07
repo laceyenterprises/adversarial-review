@@ -1,8 +1,8 @@
-import { withRepositoryStateCycle } from '../repository-state-lock.mjs';
+import { withRepositoryStateCycle, withRepositoryStateRead } from '../repository-state-lock.mjs';
 import { canonicalRepositoryArguments } from '../repository-names.mjs';
 import { loadAwareTimeoutMs } from '../load-aware-timeout.mjs';
 import Database from 'better-sqlite3';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
@@ -21,8 +21,16 @@ function migrateWaitColumns(db) {
     const columns = db.prepare('PRAGMA table_info(waits_by_class)').all().map(column => column.name);
     if (!columns.includes('last_paged')) db.exec('ALTER TABLE waits_by_class ADD COLUMN last_paged INTEGER');
     if (!columns.includes('closer_revision')) db.exec('ALTER TABLE waits_by_class ADD COLUMN closer_revision TEXT');
-    db.exec('CREATE TABLE IF NOT EXISTS wait_rearms (head TEXT NOT NULL, class TEXT NOT NULL, revision TEXT NOT NULL, granted INTEGER NOT NULL, PRIMARY KEY(head, class, revision))');
+    db.exec('CREATE TABLE IF NOT EXISTS wait_rearms (head TEXT NOT NULL, class TEXT NOT NULL, revision TEXT NOT NULL, granted INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(head, class, revision))');
+    const rearmColumns = db.prepare('PRAGMA table_info(wait_rearms)').all();
+    if (!rearmColumns.some(column => column.name === 'settled')) {
+      db.exec('ALTER TABLE wait_rearms ADD COLUMN settled INTEGER NOT NULL DEFAULT 1');
+    }
   }).immediate();
+}
+
+function waitFile(rootDir, repo, prNumber) {
+  return join(rootDir, 'data', 'ama-closure-waits', `${createHash('sha256').update(`${repo}#${prNumber}`).digest('hex')}.db`);
 }
 
 // CLOSERREARM-01: a bounded wait spent by one revision of the closer's code gets
@@ -39,7 +47,7 @@ function rearmWithinRepositoryCycle({ rootDir, repo, prNumber, headSha, waitClas
   if (typeof closerRevision !== 'string' || !closerRevision || !headSha) return refuse('revision-or-head-unknown');
   const dir = join(rootDir, 'data', 'ama-closure-waits');
   mkdirSync(dir, { recursive: true });
-  const db = new Database(join(dir, `${createHash('sha256').update(`${repo}#${prNumber}`).digest('hex')}.db`));
+  const db = new Database(waitFile(rootDir, repo, prNumber));
   try {
     db.exec('CREATE TABLE IF NOT EXISTS waits_by_class (head TEXT, class TEXT, started INTEGER NOT NULL, reason TEXT, paged INTEGER DEFAULT 0, PRIMARY KEY(head, class))');
     migrateWaitColumns(db);
@@ -48,14 +56,49 @@ function rearmWithinRepositoryCycle({ rootDir, repo, prNumber, headSha, waitClas
       if (!row) return refuse('not-exhausted');
       if (!row.closer_revision) return refuse('revision-unrecorded');
       if (row.closer_revision === closerRevision) return refuse('same-revision');
-      if (db.prepare('INSERT OR IGNORE INTO wait_rearms(head, class, revision, granted) VALUES (?, ?, ?, ?)')
+      if (db.prepare('INSERT OR IGNORE INTO wait_rearms(head, class, revision, granted, settled) VALUES (?, ?, ?, ?, 0)')
         .run(headSha, waitClass, closerRevision, now).changes !== 1) return refuse('already-rearmed');
-      // The next observation starts a new wait under the running revision and
-      // pages again if it is spent again.
-      db.prepare('DELETE FROM waits_by_class WHERE head=? AND class=?').run(headSha, waitClass);
       return { granted: true, reason: 'closer-revision-changed', spentRevision: row.closer_revision };
     }).immediate();
   } finally { db.close(); }
+}
+
+// This read runs only for a daemon candidate. Legacy receipts were already
+// spent and carry no pending handoff; the next writer migrates their table.
+export function hasPendingSnapshotRefreshRearm(args = {}) {
+  return withRepositoryStateRead(args.rootDir, () => {
+    const { rootDir, repo, prNumber, headSha, closerRevision = REVIEW_SERVICE_REVISION } =
+      canonicalRepositoryArguments(args.rootDir, args);
+    if (!headSha || !closerRevision) return false;
+    const file = waitFile(rootDir, repo, prNumber);
+    if (!existsSync(file)) return false;
+    const db = new Database(file, { readonly: true, fileMustExist: true });
+    try {
+      return db.prepare('PRAGMA table_info(wait_rearms)').all().some(column => column.name === 'settled')
+        && Boolean(db.prepare("SELECT 1 FROM wait_rearms WHERE head=? AND class='snapshot-refresh' AND revision=? AND settled=0")
+          .get(headSha, closerRevision));
+    } finally { db.close(); }
+  });
+}
+
+export function settleSnapshotRefreshRearm(args = {}) {
+  return withRepositoryStateRead(args.rootDir, () => {
+    const { rootDir, repo, prNumber, headSha, closerRevision = REVIEW_SERVICE_REVISION } =
+      canonicalRepositoryArguments(args.rootDir, args);
+    const db = new Database(waitFile(rootDir, repo, prNumber), { fileMustExist: true });
+    try {
+      return db.transaction(() => {
+        const settled = db.prepare("UPDATE wait_rearms SET settled=1 WHERE head=? AND class='snapshot-refresh' AND revision=? AND settled=0")
+          .run(headSha, closerRevision).changes === 1;
+        if (settled) {
+          db.prepare("DELETE FROM waits_by_class WHERE head=? AND class='snapshot-refresh' AND closer_revision<>?")
+            .run(headSha, closerRevision);
+          db.prepare('DELETE FROM refresh_cycle WHERE head=?').run(headSha);
+        }
+        return settled;
+      }).immediate();
+    } finally { db.close(); }
+  });
 }
 
 // SQLite serializes observations across ticks/processes. Reserve the page before

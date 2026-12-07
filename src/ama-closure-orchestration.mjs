@@ -35,9 +35,9 @@ import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
 import { isDurableIdentityAbsence, isNonGateDecline, isPreMergeBaseDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
 import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
-import { observeClosureWait } from './ama/closure-wait.mjs';
+import { hasPendingSnapshotRefreshRearm, observeClosureWait, settleSnapshotRefreshRearm } from './ama/closure-wait.mjs';
 import { enforceClosureRecoveryDeadline, enforceLiveCloserHandoff } from './ama/closure-recovery.mjs';
-import { observeClosureDecisionMismatch, observeClosureRefreshLoop } from './ama/closure-refresh-loop.mjs';
+import { observeClosureDecisionMismatch, observeClosureRefreshLoop, snapshotRefreshDaemonDecision } from './ama/closure-refresh-loop.mjs';
 import { closureOwnerShadowEvidence, shadowNextActionLater } from './pr-next-action-consumer.mjs';
 import { hostname } from 'node:os';
 import { OPERATOR_HOLD_LABELS } from './operator-hold-labels.mjs';
@@ -2144,6 +2144,17 @@ async function dispatchAmaClosureFor({
   }, passSnapshot);
   shared = await reconcileRepairClosureDecision(shared, { rootDir, repo: repoPath, prNumber,
     now: now(), logger, signal, env, passSnapshot });
+  const refreshIdentity = { rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha };
+  const refreshedDaemon = snapshotRefreshDaemonDecision(shared);
+  let pendingRefreshRearm = false;
+  if (autonomousMergeExecutionEnabled && shared.decision.head === currentPrHeadSha
+    && (refreshedDaemon || shared.decision.action === 'daemon-merge')) {
+    try { pendingRefreshRearm = hasPendingSnapshotRefreshRearm(refreshIdentity); }
+    catch (error) { logger?.warn?.(`[watcher] snapshot-refresh re-arm read failed: ${error.message}`); }
+  }
+  if (pendingRefreshRearm && refreshedDaemon) {
+    shared = reviseClosureNextAction(shared, { progress: refreshedDaemon.snapshot.observations.progress.value }, passSnapshot);
+  }
   const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState, cfg);
   const canUseDaemonForCiWait = wouldUseDaemonPath
     && reviewState.headSha === currentPrHeadSha && String(candidate?.prState || '').toUpperCase() === 'OPEN';
@@ -2719,6 +2730,9 @@ async function dispatchAmaClosureFor({
     && shared.decision.action === 'daemon-merge' && shared.decision.actor === 'daemon';
   const hammerOnlyRecovery = orphanRecovery?.ownerProof && !ownerlessDaemonMerge;
   const runDaemon = async (mergeSignal, onGateSnapshot, daemonPassSnapshot, laneWaitMs) => {
+    throwIfAborted(mergeSignal);
+    const settlingRefreshRearm = pendingRefreshRearm
+      && shared.decision.action === 'daemon-merge' && shared.decision.head === currentPrHeadSha;
     const result = await runDaemonCleanMergeAttemptImpl({
       rootDir,
       ...(laneWaitMs ? { laneWaitMs } : {}),
@@ -2747,6 +2761,10 @@ async function dispatchAmaClosureFor({
         || ((finding) => emitProtectivePredecessorFindingToLog(logger, finding)),
       signal: mergeSignal,
     });
+    if (settlingRefreshRearm) {
+      try { settleSnapshotRefreshRearm(refreshIdentity); }
+      catch (error) { logger?.warn?.(`[watcher] snapshot-refresh re-arm settlement failed: ${error.message}`); }
+    }
     if (result?.disposition === DAEMON_MERGE_DISPOSITION.MERGED) {
       try { await observeLag({ rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha,
         merged: true, mergedAt: result.mergedAt, logger }); }

@@ -1366,10 +1366,9 @@ export function rearmClosureOnCloserRevision(rootDir, identity, {
   const job = normalizeKey(jobKey);
   if (!key || !job) return refuse('revision-or-head-unknown');
   if (normalizeHammerLifetimeDispatchCeiling(lifetimeDispatchCeiling) === 0) return refuse('lifetime-ceiling-reached');
-  // Avoid the writer lock on every poll; the check is repeated under it.
-  if (readHammerRetryCapLedger(rootDir, identity)?.closerRevisionRearms?.[key]) return refuse('already-rearmed');
-  return mutateHammerLedger(rootDir, identity, () => {
-    const ledger = readHammerRetryCapLedger(rootDir, identity);
+  const head = normalizeKey(headSha);
+  const revision = normalizeKey(closerRevision);
+  const assess = ledger => {
     if (!ledger || ledger.__corrupt || normalizeKey(ledger.jobKey) !== job) return refuse('no-series');
     if (![ledger.attemptCount, ledger.lifetimeAttemptCount ?? ledger.attemptCount,
       ledger.targetAttemptCount ?? 0].every(count => Number.isSafeInteger(count) && count >= 0)) return refuse('invalid-counters');
@@ -1377,20 +1376,24 @@ export function rearmClosureOnCloserRevision(rootDir, identity, {
     const decision = evaluateHammerRetryCap(ledger, { jobKey, headSha, lifetimeDispatchCeiling, closerRevision });
     if (decision.lifetimeCapExhausted) return refuse('lifetime-ceiling-reached');
     if (!decision.capExhausted) return refuse('cap-not-exhausted');
-    const head = normalizeKey(headSha);
-    const revision = normalizeKey(closerRevision);
-    // Every unrefunded charge that counts against this head's budgets must come
-    // from a different revision, or the running code already had its attempt.
+    // A partial refund can leave the charge active in one of the two budgets.
     const spent = Object.values(ledger.dispatchCharges || {}).filter(charge =>
-      !charge?.refundedBudgets?.pr && (normalizeKey(charge?.jobKey) === job || normalizeKey(charge?.headSha) === head));
-    // A charge that recorded no revision cannot show the closer's code changed
-    // (the inconclusive-retry release makes the same choice), so it re-arms nothing.
+      (charge?.jobKey === job && !charge.refundedBudgets?.pr)
+      || (ledger.targetRemediationSha === head && charge?.headSha === head && ledger.targetChargeEpoch
+        && charge.targetEpoch === ledger.targetChargeEpoch && !charge.refundedBudgets?.head));
     if (!spent.length || spent.some(charge => !normalizeKey(charge.closerRevision))) return refuse('revision-unrecorded');
     if (spent.some(charge => normalizeKey(charge.closerRevision) === revision)) return refuse('same-revision');
+    return { granted: true, spentRevisions: [...new Set(spent.map(charge => normalizeKey(charge.closerRevision)))] };
+  };
+  // Only grant candidates need a writer lock. Recheck against the locked read.
+  const observed = assess(readHammerRetryCapLedger(rootDir, identity));
+  if (!observed.granted) return observed;
+  return mutateHammerLedger(rootDir, identity, () => {
+    const ledger = readHammerRetryCapLedger(rootDir, identity);
+    const eligibility = assess(ledger);
+    if (!eligibility.granted) return eligibility;
     const receipt = { state: 'pending', reason: CLOSER_REVISION_REARM_REASON, jobKey: job, headSha: head,
-      closerRevision: revision,
-      spentRevisions: [...new Set(spent.map(charge => normalizeKey(charge.closerRevision)))],
-      grantedAt: now || new Date().toISOString() };
+      closerRevision: revision, spentRevisions: eligibility.spentRevisions, grantedAt: now || new Date().toISOString() };
     writeHammerRetryCapLedger(rootDir, identity, { ...ledger,
       closerRevisionRearms: { ...ledger.closerRevisionRearms, [key]: receipt } });
     return { granted: true, reason: receipt.reason };

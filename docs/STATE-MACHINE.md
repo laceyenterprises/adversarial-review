@@ -4099,7 +4099,8 @@ waits record the running revision; a locked retry-ledger receipt keyed by head
 and revision grants the attempt, the next confirmed charge consumes it and the
 pair never re-arms again. R07 `retry-exhausted` therefore no longer holds for
 that head, and a spent `snapshot-refresh` wait on a clean, green, mergeable PR
-returns to R15 once instead of holding at R16. Lifetime ceiling, merge
+can register a pending exact-head receipt at R16. Ordinary R15 admission resumes
+it and settles it after the executor returns. Lifetime ceiling, merge
 predicates, leases and the queue-owner lock are unchanged; unrecorded revisions
 re-arm nothing.
 

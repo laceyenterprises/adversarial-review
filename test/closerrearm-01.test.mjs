@@ -2,20 +2,21 @@
 // gets one bounded re-arm when a different revision runs. Synthetic only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
 import { writeAmaAuditEntry } from '../src/ama/audit.mjs';
 import { hasHammerDispatchIntent } from '../src/ama/closure-next-action.mjs';
 import { REVIEW_SERVICE_REVISION } from '../src/review-service-revision.mjs';
 import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
-import { observeClosureWait, rearmClosureWaitOnCloserRevision } from '../src/ama/closure-wait.mjs';
+import { hasPendingSnapshotRefreshRearm, observeClosureWait, rearmClosureWaitOnCloserRevision, settleSnapshotRefreshRearm } from '../src/ama/closure-wait.mjs';
 import { observeClosureRefreshLoop } from '../src/ama/closure-refresh-loop.mjs';
 import './helpers/rate-limit-state-isolation.mjs';
 import { closerRevisionRearmKey, evaluateHammerRetryCap, readHammerRetryCapLedger,
-  markHammerRetryCapExhausted, recordHammerRetryDispatch, rearmClosureOnCloserRevision } from '../src/ama/hammer-retry-cap.mjs';
+  hammerRetryCapFilePath, markHammerRetryCapExhausted, recordHammerRetryDispatch, rearmClosureOnCloserRevision,
+  updateHammerRetryCapLedger, withLockedHammerRetryCapLedger } from '../src/ama/hammer-retry-cap.mjs';
 
 const HEAD = 'c'.repeat(40);
 const OTHER_HEAD = 'd'.repeat(40);
@@ -158,6 +159,45 @@ test('a budget spent by charges with no recorded revision proves no change and r
   assert.deepEqual(grant(stamped, REVISION_B), { granted: false, reason: 'revision-unrecorded' });
 });
 
+test('a retired target epoch for a returning SHA cannot veto a new grant', t => {
+  const rootDir = scratch(t);
+  charge(rootDir, 'lrq_retired', null, 1, { jobKey: OTHER_HEAD });
+  charge(rootDir, 'lrq_moved', REVISION_A, 2, { headSha: OTHER_HEAD, jobKey: OTHER_HEAD });
+  spend(rootDir, REVISION_A);
+  assert.deepEqual(grant(rootDir, REVISION_B, { lifetimeDispatchCeiling: 6 }),
+    { granted: true, reason: 'closer-revision-changed' });
+});
+
+for (const [refunded, activeCounter] of [['pr', 'targetAttemptCount'], ['head', 'attemptCount']]) {
+  test(`a charge refunded only from ${refunded} still counts in ${activeCounter}`, t => {
+    const rootDir = scratch(t);
+    charge(rootDir, 'lrq_credit', REVISION_B, 1);
+    charge(rootDir, 'lrq_other', REVISION_A, 2);
+    updateHammerRetryCapLedger(rootDir, identity, ledger => {
+      ledger.dispatchCharges.lrq_credit.refundedBudgets[refunded] = true;
+      ledger[refunded === 'pr' ? 'attemptCount' : 'targetAttemptCount']--;
+      return ledger;
+    });
+    assert.equal(readHammerRetryCapLedger(rootDir, identity)[activeCounter], 2);
+    assert.deepEqual(grant(rootDir, REVISION_B), { granted: false, reason: 'same-revision' });
+    assert.equal(grant(rootDir, REVISION_C).granted, true);
+  });
+}
+
+test('polling missing or unspent ledgers does not need the writer lock', t => {
+  const rootDir = scratch(t);
+  assert.equal(grant(rootDir, REVISION_B).reason, 'no-series');
+  assert.equal(existsSync(dirname(hammerRetryCapFilePath(rootDir, identity))), false);
+  charge(rootDir, 'lrq_unspent', REVISION_A, 1);
+  withLockedHammerRetryCapLedger(rootDir, identity, () => {
+    assert.equal(grant(rootDir, REVISION_B).reason, 'cap-not-exhausted');
+  });
+  charge(rootDir, 'lrq_exhausted', REVISION_A, 2);
+  withLockedHammerRetryCapLedger(rootDir, identity, () => {
+    assert.throws(() => grant(rootDir, REVISION_B), { code: 'EBUSY' });
+  });
+});
+
 test('the receipt is permanent: suppression and later charges keep it', t => {
   const rootDir = scratch(t);
   spend(rootDir, REVISION_A);
@@ -290,10 +330,12 @@ test('a snapshot-refresh wait spent under revision A is released once under B fo
   assert.equal(released.boundedWait, undefined);
   assert.equal(released.needsOperator, undefined);
   assert.equal(released.closureBlocker, undefined);
-  assert.deepEqual([released.nextAction.action, released.nextAction.actor], ['daemon-merge', 'daemon'],
-    'R16 does not hold: the daemon merge path is selected again');
-  assert.equal(released.snapshotRefreshRearm.spentRevision, REVISION_A);
+  assert.deepEqual(released.snapshotRefreshRearm, { headSha: HEAD, pending: true });
   assert.equal(released.recoveryWait, true);
+  const pending = { rootDir, repo: WAIT_REPO, prNumber: 17, headSha: HEAD, closerRevision: REVISION_B };
+  assert.equal(hasPendingSnapshotRefreshRearm(pending), true);
+  assert.equal(settleSnapshotRefreshRearm(pending), true);
+  assert.equal(settleSnapshotRefreshRearm(pending), false);
 
   // The fresh attempt is bounded: spent again under B it escalates and pages again,
   // and B never re-arms this head a second time.
@@ -336,4 +378,42 @@ test('a wait that recorded no revision proves no change and is not released', as
   const result = await observe(shared, REVISION_B);
   assert.equal(result.needsOperator, true);
   assert.equal(result.snapshotRefreshRearm, undefined);
+});
+
+
+test('orchestration resumes a pending snapshot re-arm after an interrupted daemon handoff', async t => {
+  const { observe, spend, rootDir } = refreshObserver(t, { spentRevision: REVISION_A });
+  const shared = refreshPair();
+  assert.equal((await spend(shared, REVISION_A)).needsOperator, true);
+  const identity = { rootDir, repo: WAIT_REPO, prNumber: 17, headSha: HEAD };
+  assert.equal((await observe(shared, REVIEW_SERVICE_REVISION)).snapshotRefreshRearm.pending, true);
+  assert.equal(hasPendingSnapshotRefreshRearm(identity), true);
+  const { args: fixture } = closureFixture(t, { spentRevision: REVISION_A });
+  const reviewBody = '## Blocking issues\n- None.\n\n## Non-blocking issues\n- None.\n\n## Verdict\nComment only';
+  const args = { ...fixture, rootDir, repoPath: WAIT_REPO, prNumber: 17, currentRevisionRef: HEAD,
+    env: { HQ_ROOT: rootDir }, candidate: { ...fixture.candidate, headSha: HEAD },
+    resolvedNextAction: shared, dispatchJob: null,
+    reviewStateRow: { ...fixture.reviewStateRow, repo: WAIT_REPO, pr_number: 17, reviewer_head_sha: HEAD, review_body: reviewBody },
+    fetchLatestHeadReviewBodiesImpl: async () => [reviewBody], readHammerStopForHeadImpl: () => null,
+    maybeDispatchAmaCloserImpl: async () => assert.fail('unexpected hammer dispatch') };
+  let calls = 0;
+  const run = () => maybeDispatchAmaClosureFor({ ...args,
+    runDaemonCleanMergeAttemptImpl: async ({ sharedNextAction }) => {
+      if (sharedNextAction.decision.action !== 'daemon-merge') {
+        assert.equal(sharedNextAction.decision.reason, 'snapshot-refresh');
+        return { disposition: 'not-taken', reason: 'snapshot-refresh' };
+      }
+      calls++;
+      assert.equal(sharedNextAction.decision.head, HEAD);
+      assert.equal(hasPendingSnapshotRefreshRearm(identity), true);
+      if (calls === 1) throw new Error('synthetic handoff interruption');
+      return { disposition: 'deferred', reason: 'gate-read-failed' };
+    } });
+  await assert.rejects(run(), /synthetic handoff interruption/);
+  assert.equal(hasPendingSnapshotRefreshRearm(identity), true);
+  await run();
+  assert.equal(calls, 2);
+  assert.equal(hasPendingSnapshotRefreshRearm(identity), false);
+  await run();
+  assert.equal(calls, 2, 'settled grant does not re-select the executor');
 });

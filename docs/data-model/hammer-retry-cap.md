@@ -343,12 +343,14 @@ so the existing PR ledger adds optional `closerRevisionRearms`, keyed by
 `closerRevision`, `spentRevisions` and `grantedAt`; a confirmed launch adds
 `consumedAt`, `launchRequestId` and `dispatchKey`.
 
-The closure pass and the closer entry point grant it under the existing
-PR-scoped lock when all of these hold: the series or target budget is exhausted
+The closure pass and closer entry point first check eligibility with an
+unlocked read, then confirm it under the PR-scoped lock before writing: the series or target budget is exhausted
 for the head, the lifetime ceiling is not (the lifetime cap still applies and a
 pending receipt never lifts it), the running revision is known, every unrefunded
-charge against the head's series or target carries a recorded revision, and none
-equals the running one. A charge with no recorded revision proves no change, so
+charge in the current series or exact target epoch carries a recorded revision,
+and none equals the running one. The series and target use their respective
+refund flags. Receipt recovery uses the producer revision from the dispatch
+intent and records missing legacy provenance as null. A charge with no recorded revision proves no change, so
 ledgers spent before this field existed re-arm nothing. The receipt is permanent
 and survives suppression writes, head changes and fresh review series: the same
 (head, revision) never re-arms twice, and a different head or review series is

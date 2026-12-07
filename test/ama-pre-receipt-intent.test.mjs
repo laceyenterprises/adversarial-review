@@ -15,7 +15,7 @@ import { closerLaunchMatches, reconcilePreReceiptIntent, tryAcquireCloserIntentL
 import { acquireAmaCloserLease, readAmaCloserLease, updateAmaCloserLease, amaCloserLeaseFilePath, isReclaimableTerminalAmaCloserLease, deleteAmaCloserLeaseIfCurrent } from '../src/ama/closer-lease.mjs';
 import { amaCloserDispatchFilePath, readAmaCloserDispatchRecord, updateAmaCloserDispatchRecord,
   findActiveAmaCloserLaunches, reconcileAmaCloserDispatches, isActiveAmaCloserDispatchRecord, maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
-import { readHammerRetryCapLedger, recordHammerRetryDispatch, hammerRetryCapFilePath } from '../src/ama/hammer-retry-cap.mjs';
+import { readHammerRetryCapLedger, recordHammerRetryDispatch, hammerRetryCapFilePath, rearmClosureOnCloserRevision } from '../src/ama/hammer-retry-cap.mjs';
 import { main as settleLegacyIntent } from '../bin/settle-legacy-closer-intent.mjs';
 import { readLaunchRequestByIdempotencyKeyAsync, readLaunchRequestsForTicketSinceAsync } from '../src/session-ledger-read-adapter.mjs';
 import { writeAmaAuditEntry } from '../src/ama/audit.mjs';
@@ -62,6 +62,24 @@ function fixture(t, patch = {}, lease = true) {
     } finally { db.close(); } },
   };
 }
+
+test('receipt recovery uses the dispatch producer revision and preserves unknown legacy provenance', async t => {
+  const producer = `git:${'1'.repeat(40)}`;
+  const successor = `git:${'2'.repeat(40)}`;
+  for (const closerRevision of [producer, undefined]) {
+    const f = fixture(t, { closerRevision });
+    recordHammerRetryDispatch(f.rootDir, identity, { jobKey: identity.headSha,
+      headSha: identity.headSha, launchRequestId: 'lrq_before_interruption', closerRevision: producer });
+    f.insert(receipt);
+    assert.equal((await f.reconcile()).status, 'receipt-recovered');
+    const ledger = readHammerRetryCapLedger(f.rootDir, identity);
+    assert.equal(ledger.dispatchCharges[key].closerRevision, closerRevision ?? null);
+    assert.equal(ledger.attemptCount, 2);
+    const result = rearmClosureOnCloserRevision(f.rootDir, identity,
+      { jobKey: identity.headSha, headSha: identity.headSha, closerRevision: successor });
+    assert.equal(result.reason, closerRevision ? 'closer-revision-changed' : 'revision-unrecorded');
+  }
+});
 
 for (const multiplier of [1, 6]) {
   test(`intent PR read attempt and total budgets scale ${multiplier}x with fake load`, async t => {

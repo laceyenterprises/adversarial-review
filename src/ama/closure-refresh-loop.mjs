@@ -4,8 +4,8 @@ import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { observeClosureWait, rearmClosureWaitOnCloserRevision } from './closure-wait.mjs';
-import { deriveNextActionSnapshot, nextAction } from '../pr-next-action.mjs';
+import { hasPendingSnapshotRefreshRearm, observeClosureWait, rearmClosureWaitOnCloserRevision } from './closure-wait.mjs';
+import { reviseClosureNextAction } from './closure-next-action.mjs';
 import { closureGateFactsKey } from './closure-gate-facts.mjs';
 
 export const CLOSURE_REFRESH_CYCLE_LIMIT = 3;
@@ -41,18 +41,14 @@ async function observeClosureDecisionMismatchWithinRepositoryState({ rootDir, re
     needsOperator: true, skipMergeAgent: true, recoveryWait: true };
 }
 
-async function rearmSnapshotRefresh({ rootDir, repo, prNumber, headSha, snapshot, now, closerRevision, rearmWaitImpl, key }) {
+export function snapshotRefreshDaemonDecision({ snapshot, decision }) {
+  if (decision.reason !== 'snapshot-refresh') return null;
   const progress = snapshot.observations.progress?.value;
-  const released = deriveNextActionSnapshot({ base: snapshot, observations: { progress: { ...progress, daemonExecution: null } } });
-  const decision = nextAction(released);
-  if (decision.action !== 'daemon-merge' || decision.actor !== 'daemon' || decision.head !== headSha) return null;
-  const rearm = await rearmWaitImpl({ rootDir, repo, prNumber, headSha, now, waitClass: 'snapshot-refresh',
-    ...(closerRevision !== undefined ? { closerRevision } : {}) });
-  if (!rearm?.granted) return null;
-  const db = new Database(join(rootDir, 'data', 'ama-closure-waits', `${key}.db`));
-  try { db.prepare('DELETE FROM refresh_cycle').run(); } finally { db.close(); }
-  return { nextAction: decision, recoveryWait: true, retryAfterMs: 30_000,
-    snapshotRefreshRearm: { headSha, spentRevision: rearm.spentRevision, reason: rearm.reason } };
+  if (progress?.daemonExecution?.headSha !== decision.head) return null;
+  const released = reviseClosureNextAction({ snapshot, decision }, { progress: { ...progress, daemonExecution: null } });
+  const selected = released.decision;
+  return selected.action === 'daemon-merge' && selected.actor === 'daemon' && selected.head === decision.head
+    ? released : null;
 }
 
 // Count settled refresh outcomes, never queue submissions or re-observations of
@@ -99,9 +95,12 @@ async function observeClosureRefreshLoopWithinRepositoryState({ rootDir, repo, p
   // CLOSERREARM-01: the wait was spent by other closer code, and without the
   // stored decline this head is a clean, green, mergeable daemon candidate. Give
   // the daemon path one fresh bounded attempt for this (head, revision).
-  const rearmed = await rearmSnapshotRefresh({ rootDir, repo, prNumber, headSha, snapshot, now, closerRevision,
-    rearmWaitImpl, key });
-  if (rearmed) return { ...result, ...rearmed };
+  if (snapshotRefreshDaemonDecision(shared)) {
+    const identity = { rootDir, repo, prNumber, headSha, closerRevision };
+    const rearm = await rearmWaitImpl({ ...identity, now, waitClass: 'snapshot-refresh' });
+    if (rearm?.granted || hasPendingSnapshotRefreshRearm(identity)) return { ...result, recoveryWait: true,
+      retryAfterMs: 30_000, snapshotRefreshRearm: { headSha, pending: true } };
+  }
   const closureBlocker = `snapshot-refresh-no-progress: daemon:${declineReason || 'unknown'} cycles=${cycles}`;
   const boundedWait = await observeWaitImpl({ rootDir, repo, prNumber, headSha, env, now,
     reason: closureBlocker, immediate: true, waitClass: 'snapshot-refresh' });

@@ -17,8 +17,12 @@ gets exactly one fresh attempt, recorded as a permanent receipt keyed by
   revision); the ledger gains optional `closerRevisionRearms`.
 - `src/ama/closure-wait.mjs`: `waits_by_class.closer_revision`, the
   `wait_rearms` table and `rearmClosureWaitOnCloserRevision`.
-- `src/ama/closure-refresh-loop.mjs`: a spent `snapshot-refresh` wait is
-  released once per (head, revision) for a clean, green, mergeable PR.
+- `src/ama/closure-refresh-loop.mjs`: a spent `snapshot-refresh` wait records a
+  pending exact-head receipt for a clean, green, mergeable PR. Orchestration
+  resumes it through the daemon executor, then settles the wait and counter.
+- Dispatch intents preserve producer revision through receipt recovery.
+  Re-arm eligibility uses active charges per budget and takes the writer lock
+  only for grant candidates.
 - `src/ama-closure-orchestration.mjs`, `src/ama/dispatch-closer.mjs`: grant the
   re-arm before the cap is evaluated, so the next-action decision, a watcher
   pass and a rescue apply agree.

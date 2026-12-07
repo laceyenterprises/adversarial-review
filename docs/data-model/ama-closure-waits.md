@@ -43,17 +43,17 @@ daemon owns these databases. `CREATE TABLE IF NOT EXISTS` initializes
 
 ## Lifecycle and recovery
 
-CLOSERREARM-01: `wait_rearms(head, class, revision, granted)` is a permanent
-receipt table in the same database, keyed by `PRIMARY KEY(head, class, revision)`.
-When a `snapshot-refresh` wait is spent and a different closer revision runs,
-and the PR without its stored daemon decline is a clean, green, mergeable daemon
-candidate, `rearmClosureWaitOnCloserRevision` inserts the receipt and deletes
-that head's `snapshot-refresh` row in one transaction; the refresh-cycle counter
-restarts. The daemon merge path is selected again, a wait spent again under the
-new revision pages again, and the same revision never re-arms the head twice. A
-row with a null `closer_revision`, the same revision, or a PR that is not a daemon
-candidate keeps the existing escalation. The daemon still re-proves every merge
-predicate under its lease.
+CLOSERREARM-01 records permanent receipts in `wait_rearms(head, class, revision,
+granted, settled)`, keyed by `PRIMARY KEY(head, class, revision)`. A snapshot-refresh
+wait with known prior-revision provenance can insert a pending receipt (`settled=0`)
+when removing the stored same-head daemon decline selects the clean, green daemon
+route. The observer retains the old wait. A later pass re-evaluates the exact head
+and hands off through ordinary daemon admission. After the executor returns, one
+transaction marks the receipt settled and clears the prior wait and refresh cycle.
+An interrupted handoff can resume from the pending receipt. Receipts written
+before `settled` was added migrate as settled. A wait spent under the new revision
+can page again, and each (head, revision) has one receipt. Null provenance keeps
+the existing escalation. The daemon re-proves merge predicates under its lease.
 
 `waiting-on-main` uses an anchor-only observation to retain `started` from the
 first wait on the exact head. Later stop keys and branch-advance releases

@@ -24,6 +24,9 @@ import {
 import { AMA_CLOSER_LEASE_STATUS, acquireAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { main as resetPr } from '../src/reset-pr.mjs';
 
+import { REVIEW_SERVICE_REVISION } from '../src/review-service-revision.mjs';
+import { closerRevisionRearmKey, readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
+
 // Synthetic identities only.
 const REPO = 'acme/widgets';
 const PR = 4100;
@@ -168,6 +171,21 @@ test('an operator re-drive re-enables the closer once per grant', (t) => {
   assert.equal(gate(rootDir).skip, true);
   assert.equal(applyCloserOperatorRedrive(rootDir, IDENTITY, { headSha: HEAD, redriveKey: 'approval:g2' }).reset, true);
   assert.equal(gate(rootDir).skip, false);
+});
+
+test('a revision re-drive preserves newer failures and refuses corrupt evidence', t => {
+  const rootDir = tempRoot(t);
+  const options = { headSha: HEAD, redriveKey: 'revision:synthetic', allowLedgerRepair: false };
+  assert.equal(applyCloserOperatorRedrive(rootDir, IDENTITY, options).reset, true);
+  attempt(rootDir, 1, 'crashed');
+  attempt(rootDir, 2, 'crashed');
+  assert.equal(applyCloserOperatorRedrive(rootDir, IDENTITY, options).reason, 'redrive-already-applied');
+  assert.equal(gate(rootDir).skip, true);
+  const file = closerNoDeliveryFilePath(rootDir, IDENTITY);
+  writeFileSync(file, '{truncated');
+  assert.equal(applyCloserOperatorRedrive(rootDir, IDENTITY, { ...options, redriveKey: 'revision:new' }).reason,
+    'ledger-corrupt');
+  assert.equal(readFileSync(file, 'utf8'), '{truncated');
 });
 
 test('an unreadable ledger blocks rather than reading as no prior attempts, and a re-drive repairs it', (t) => {
@@ -344,6 +362,31 @@ test('closer: a repeated no-delivery failure on the same head is skipped before 
   assert.equal(loggedAgain.skipPersisted, false);
   assert.equal(loggedAgain.skippedCount, 1);
   assert.equal(readCloserNoDeliveryLedger(rootDir, IDENTITY).heads[HEAD].classes[failureClass].skippedCount, 1);
+});
+
+test('a revision grant reaches the real dispatcher through both same-head gates once', async t => {
+  const failureClass = await observedFailureClass(t);
+  const rootDir = tempRoot(t);
+  seedEndedLaunch(rootDir);
+  updateAmaCloserDispatchRecord(rootDir, { ...IDENTITY, headSha: HEAD }, record => ({ ...record,
+    retryCount: 2, dispatchReason: 'exhausted-final-hammer' }));
+  const previousRevision = `git:${'1'.repeat(40)}`;
+  for (const launchRequestId of ['lrq_prior_failure', 'lrq_synth_current']) {
+    recordHammerRetryDispatch(rootDir, IDENTITY, { jobKey: REVIEWED, headSha: HEAD,
+      launchRequestId, closerRevision: previousRevision });
+  }
+  recordCloserNoDeliveryAttempt(rootDir, IDENTITY, { headSha: HEAD, failureClass, launchRequestId: 'lrq_prior_failure' });
+  const { result, dispatchCalls } = await pollCloser(rootDir);
+  assert.equal(result.dispatched, true, JSON.stringify(result));
+  assert.equal(dispatchCalls.length, 1);
+  const retryLedger = readHammerRetryCapLedger(rootDir, IDENTITY);
+  const receipt = retryLedger.closerRevisionRearms[closerRevisionRearmKey(HEAD, REVIEW_SERVICE_REVISION)];
+  assert.equal(receipt.state, 'consumed');
+  assert.equal(retryLedger.targetAttemptCount, 3);
+  assert.equal(readCloserNoDeliveryLedger(rootDir, IDENTITY).heads[HEAD].classes[failureClass], undefined);
+  const again = await pollCloser(rootDir);
+  assert.equal(again.result.dispatched, false);
+  assert.deepEqual(again.dispatchCalls, []);
 });
 
 test('closer: the skipped-repeat stuck signal names the dispatched worker class', async (t) => {

@@ -193,11 +193,12 @@ export function evaluateCloserNoDeliveryGate(ledger, { headSha, failureClass = n
  *
  * @returns {{ reset: boolean, reason: string }}
  */
-export function applyCloserOperatorRedrive(rootDir, identity, { headSha, redriveKey, now } = {}) {
+export function applyCloserOperatorRedrive(rootDir, identity, { headSha, redriveKey, allowLedgerRepair = true, now } = {}) {
   if (!headSha || !redriveKey) return { reset: false, reason: 'no-redrive' };
   const ledger = readCloserNoDeliveryLedger(rootDir, identity);
   if (ledger.__corrupt) {
     // An operator re-drive is the explicit repair for an unreadable file.
+    if (!allowLedgerRepair) return { reset: false, reason: 'ledger-corrupt' };
     writeLedger(rootDir, identity, { ...emptyLedger(identity), heads: { [headSha]: {
       classes: {}, latestClass: null, redriveKeys: [String(redriveKey)], updatedAt: now || new Date().toISOString() } } });
     return { reset: true, reason: 'ledger-repaired' };

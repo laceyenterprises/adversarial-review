@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
 
 export const CLOSURE_WAIT_BOUND_MS = 30 * 60 * 1000;
 export const CLOSURE_WAIT_RETRY_MS = 30_000;
@@ -13,6 +14,48 @@ async function page(text, options) {
   if (process.env.NODE_TEST_CONTEXT) throw new Error('offline tests must inject pageImpl');
   const { deliverAlert } = await import('../alert-delivery.mjs');
   return deliverAlert(text, options);
+}
+
+function migrateWaitColumns(db) {
+  db.transaction(() => {
+    const columns = db.prepare('PRAGMA table_info(waits_by_class)').all().map(column => column.name);
+    if (!columns.includes('last_paged')) db.exec('ALTER TABLE waits_by_class ADD COLUMN last_paged INTEGER');
+    if (!columns.includes('closer_revision')) db.exec('ALTER TABLE waits_by_class ADD COLUMN closer_revision TEXT');
+    db.exec('CREATE TABLE IF NOT EXISTS wait_rearms (head TEXT NOT NULL, class TEXT NOT NULL, revision TEXT NOT NULL, granted INTEGER NOT NULL, PRIMARY KEY(head, class, revision))');
+  }).immediate();
+}
+
+// CLOSERREARM-01: a bounded wait spent by one revision of the closer's code gets
+// one fresh wait when a different revision runs. The receipt is permanent and
+// keyed by (head, class, revision), so one revision never re-arms a wait twice.
+// A wait that recorded no revision proves no change and re-arms nothing.
+export async function rearmClosureWaitOnCloserRevision(args = {}) {
+  return withRepositoryStateCycle(args.rootDir, () => rearmWithinRepositoryCycle(canonicalRepositoryArguments(args.rootDir, args)));
+}
+
+function rearmWithinRepositoryCycle({ rootDir, repo, prNumber, headSha, waitClass = 'bounded-wait',
+  now = Date.now(), closerRevision = REVIEW_SERVICE_REVISION }) {
+  const refuse = reason => ({ granted: false, reason });
+  if (typeof closerRevision !== 'string' || !closerRevision || !headSha) return refuse('revision-or-head-unknown');
+  const dir = join(rootDir, 'data', 'ama-closure-waits');
+  mkdirSync(dir, { recursive: true });
+  const db = new Database(join(dir, `${createHash('sha256').update(`${repo}#${prNumber}`).digest('hex')}.db`));
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS waits_by_class (head TEXT, class TEXT, started INTEGER NOT NULL, reason TEXT, paged INTEGER DEFAULT 0, PRIMARY KEY(head, class))');
+    migrateWaitColumns(db);
+    return db.transaction(() => {
+      const row = db.prepare('SELECT * FROM waits_by_class WHERE head=? AND class=?').get(headSha, waitClass);
+      if (!row) return refuse('not-exhausted');
+      if (!row.closer_revision) return refuse('revision-unrecorded');
+      if (row.closer_revision === closerRevision) return refuse('same-revision');
+      if (db.prepare('INSERT OR IGNORE INTO wait_rearms(head, class, revision, granted) VALUES (?, ?, ?, ?)')
+        .run(headSha, waitClass, closerRevision, now).changes !== 1) return refuse('already-rearmed');
+      // The next observation starts a new wait under the running revision and
+      // pages again if it is spent again.
+      db.prepare('DELETE FROM waits_by_class WHERE head=? AND class=?').run(headSha, waitClass);
+      return { granted: true, reason: 'closer-revision-changed', spentRevision: row.closer_revision };
+    }).immediate();
+  } finally { db.close(); }
 }
 
 // SQLite serializes observations across ticks/processes. Reserve the page before
@@ -24,7 +67,7 @@ export async function observeClosureWait(args = {}) {
 async function observeClosureWaitWithinRepositoryCycle({ rootDir, repo, prNumber, headSha, reason,
   now = Date.now(), env = process.env, pageImpl = page, immediate = false, waitClass = null, startedAt = null, progress = false,
   launchWait = null, launchAlive = false, anchorOnly = false, repeatAfterMs = null,
-  onAlertFailure = null }) {
+  onAlertFailure = null, closerRevision = REVIEW_SERVICE_REVISION }) {
   const reasonClass = waitClass || 'bounded-wait';
   const requested = Number(env.AMA_CLOSURE_WAIT_BOUND_MS);
   const baseMs = Number.isFinite(requested) && requested > 0 ? requested : CLOSURE_WAIT_BOUND_MS;
@@ -39,11 +82,7 @@ async function observeClosureWaitWithinRepositoryCycle({ rootDir, repo, prNumber
   const db = new Database(join(dir, `${key}.db`));
   try {
     db.exec('CREATE TABLE IF NOT EXISTS waits_by_class (head TEXT, class TEXT, started INTEGER NOT NULL, reason TEXT, paged INTEGER DEFAULT 0, PRIMARY KEY(head, class))');
-    db.transaction(() => {
-      if (!db.prepare('PRAGMA table_info(waits_by_class)').all().some(column => column.name === 'last_paged')) {
-        db.exec('ALTER TABLE waits_by_class ADD COLUMN last_paged INTEGER');
-      }
-    }).immediate();
+    migrateWaitColumns(db);
     const result = db.transaction(() => {
       if (['final-round', 'closure-lifetime-exhausted'].includes(reasonClass)) {
         // One receipt per PR: a new head is progress, not a new page budget.
@@ -55,8 +94,11 @@ async function observeClosureWaitWithinRepositoryCycle({ rootDir, repo, prNumber
             .run(headSha, reasonClass, now, reason, paged);
         }
       }
-      const firstObserved = db.prepare('INSERT OR IGNORE INTO waits_by_class(head, class, started, reason) VALUES (?, ?, ?, ?)')
-        .run(headSha, reasonClass, Number.isFinite(startedAt) ? Math.min(now, startedAt) : now, reason).changes === 1;
+      // The revision is part of the wait: the code that first spent it owns the
+      // record, and later observations by other code never rewrite it.
+      const firstObserved = db.prepare('INSERT OR IGNORE INTO waits_by_class(head, class, started, reason, closer_revision) VALUES (?, ?, ?, ?, ?)')
+        .run(headSha, reasonClass, Number.isFinite(startedAt) ? Math.min(now, startedAt) : now, reason,
+          typeof closerRevision === 'string' && closerRevision ? closerRevision : null).changes === 1;
       db.prepare(`
         UPDATE waits_by_class
         SET reason=?

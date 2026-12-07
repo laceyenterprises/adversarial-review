@@ -10,6 +10,9 @@ import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs
 import { writeAmaAuditEntry } from '../src/ama/audit.mjs';
 import { hasHammerDispatchIntent } from '../src/ama/closure-next-action.mjs';
 import { REVIEW_SERVICE_REVISION } from '../src/review-service-revision.mjs';
+import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
+import { observeClosureWait, rearmClosureWaitOnCloserRevision } from '../src/ama/closure-wait.mjs';
+import { observeClosureRefreshLoop } from '../src/ama/closure-refresh-loop.mjs';
 import './helpers/rate-limit-state-isolation.mjs';
 import { closerRevisionRearmKey, evaluateHammerRetryCap, readHammerRetryCapLedger,
   markHammerRetryCapExhausted, recordHammerRetryDispatch, rearmClosureOnCloserRevision } from '../src/ama/hammer-retry-cap.mjs';
@@ -242,4 +245,95 @@ test('rescue apply on a re-armable PR dispatches instead of refusing with a reco
   assert.equal(result.dispatched, true, JSON.stringify(result));
   assert.equal(result.launchRequestId, 'launch-rearm');
   assert.equal(f.effects.length, 1);
+});
+
+// ── The snapshot-refresh bounded wait ───────────────────────────────────────
+const WAIT_REPO = 'fixture/closer-rearm-wait';
+function refreshPair({ mergeable = 'MERGEABLE' } = {}) {
+  const snapshot = deriveNextActionSnapshot({ subjectKey: `${WAIT_REPO}#17`, head: HEAD, observations: {
+    pr: { state: 'OPEN', headSha: HEAD, mergeable, labels: [] }, checks: { conclusion: 'SUCCESS' },
+    reviews: { headSha: HEAD, verdict: 'approved', blockingFindingState: 'known', blockingFindingCount: 0,
+      nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 },
+    leases: { closer: null }, launches: { closer: null },
+    policy: { autonomousMergeExecutionEnabled: true },
+    progress: { daemonExecution: { headSha: HEAD, reason: 'gate-read-failed', reasons: ['history-read-failed'] } },
+  } });
+  const shared = { snapshot, decision: nextAction(snapshot) };
+  assert.equal(shared.decision.reason, 'snapshot-refresh');
+  return shared;
+}
+function refreshObserver(t, { spentRevision }) {
+  const rootDir = scratch(t);
+  const pages = [];
+  const pageImpl = async text => { pages.push(text); return { status: 'delivered' }; };
+  // The wait is recorded by whichever revision spends it; the loop runs as `closerRevision`.
+  const observe = (shared, closerRevision, wait = spentRevision) => observeClosureRefreshLoop({ rootDir,
+    repo: WAIT_REPO, prNumber: 17, shared, result: { dispatched: false, reason: 'snapshot-refresh' }, closerRevision,
+    observeWaitImpl: options => observeClosureWait({ ...options, pageImpl, closerRevision: wait }) });
+  const spend = async (shared, closerRevision) => {
+    let result;
+    for (let cycle = 1; cycle <= 3; cycle++) result = await observe(shared, closerRevision);
+    return result;
+  };
+  return { rootDir, pages, observe, spend };
+}
+
+test('a snapshot-refresh wait spent under revision A is released once under B for a clean, green PR', async t => {
+  const { observe, spend, pages, rootDir } = refreshObserver(t, { spentRevision: REVISION_A });
+  const shared = refreshPair();
+  const spent = await spend(shared, REVISION_A);
+  assert.equal(spent.boundedWait.exhausted, true, 'fixture: exhausted under revision A');
+  assert.equal(spent.needsOperator, true);
+  assert.equal(pages.length, 1);
+
+  const released = await observe(shared, REVISION_B);
+  assert.equal(released.boundedWait, undefined);
+  assert.equal(released.needsOperator, undefined);
+  assert.equal(released.closureBlocker, undefined);
+  assert.deepEqual([released.nextAction.action, released.nextAction.actor], ['daemon-merge', 'daemon'],
+    'R16 does not hold: the daemon merge path is selected again');
+  assert.equal(released.snapshotRefreshRearm.spentRevision, REVISION_A);
+  assert.equal(released.recoveryWait, true);
+
+  // The fresh attempt is bounded: spent again under B it escalates and pages again,
+  // and B never re-arms this head a second time.
+  const wait = REVISION_B;
+  let again;
+  for (let cycle = 1; cycle <= 3; cycle++) again = await observe(shared, REVISION_B, wait);
+  assert.equal(again.needsOperator, true);
+  assert.equal(again.snapshotRefreshRearm, undefined);
+  assert.equal(pages.length, 2);
+  const stillSpent = await observe(shared, REVISION_B, wait);
+  assert.equal(stillSpent.needsOperator, true);
+  assert.equal(stillSpent.snapshotRefreshRearm, undefined);
+  assert.deepEqual(await rearmClosureWaitOnCloserRevision({ rootDir, repo: WAIT_REPO, prNumber: 17, headSha: HEAD,
+    waitClass: 'snapshot-refresh', closerRevision: REVISION_B }), { granted: false, reason: 'same-revision' });
+});
+
+test('a snapshot-refresh wait spent under the running revision stays spent', async t => {
+  const { observe, spend } = refreshObserver(t, { spentRevision: REVISION_A });
+  const shared = refreshPair();
+  await spend(shared, REVISION_A);
+  const result = await observe(shared, REVISION_A);
+  assert.equal(result.needsOperator, true);
+  assert.equal(result.boundedWait.exhausted, true);
+  assert.equal(result.snapshotRefreshRearm, undefined);
+});
+
+test('a snapshot-refresh wait is not released unless the PR is a clean, green daemon candidate', async t => {
+  const { observe, spend } = refreshObserver(t, { spentRevision: REVISION_A });
+  const shared = refreshPair({ mergeable: null });
+  await spend(shared, REVISION_A);
+  const result = await observe(shared, REVISION_B);
+  assert.equal(result.needsOperator, true);
+  assert.equal(result.snapshotRefreshRearm, undefined);
+});
+
+test('a wait that recorded no revision proves no change and is not released', async t => {
+  const { observe, spend } = refreshObserver(t, { spentRevision: null });
+  const shared = refreshPair();
+  await spend(shared, REVISION_A);
+  const result = await observe(shared, REVISION_B);
+  assert.equal(result.needsOperator, true);
+  assert.equal(result.snapshotRefreshRearm, undefined);
 });

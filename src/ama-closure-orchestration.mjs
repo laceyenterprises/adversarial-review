@@ -134,7 +134,7 @@ import {
 import { execGhWithRetry, isTransientGhError } from './gh-cli.mjs';
 import { fetchPullRequestMergeability, fetchReviewBodiesForHead } from './github-api.mjs';
 import { readReviewCarryForwardRecord, reviewCarryForwardHeadProof } from './review-carry-forward.mjs';
-import {
+import { isGithubMergeConflict,
   closureGateMergeability,
   normalizeGithubMergeability,
   resolveMergeabilityWithSampling,
@@ -3260,6 +3260,12 @@ async function dispatchAmaClosureFor({
             return { dispatched: false, reason: 'background-pr-state-changed', ...changedDecision };
           }
           if (live?.isDraft) return { dispatched: false, reason: 'background-pr-draft', ...changedDecision };
+          // Daemon sampling can retry on a later pass. A background hammer
+          // needs a settled observation before it can claim this head.
+          if (closureGateMergeability(live) === 'UNKNOWN' && !isGithubMergeConflict(live)) {
+            return { dispatched: false, skipMergeAgent: true, reason: 'mergeability-unknown',
+              retryAfterMs: 30_000, ...changedDecision };
+          }
           const launchMismatch = hammerDispatchMismatch(shared, launchShared,
             { repo: repoPath, prNumber, headSha: live.headSha }, { logger });
           // CLOSURERECOVERYEXEC-01: an R04 reconciliation is not a mismatch. Like

@@ -22,6 +22,7 @@ import { builderClassFromTitle, KNOWN_TAGS } from '../pr-title-tagging.mjs';
 import { resolveHqBin } from '../remediation-hq-dispatch.mjs';
 import { resolveHqRoot } from '../hq-root.mjs';
 import { OPERATOR_HOLD_LABELS } from '../operator-hold-labels.mjs';
+import { isKbRepository, kbNoRequiredChecks, resolveKbDispatchRoute } from '../kb-repository.mjs';
 import { parseDispatchJsonOutput, readDispatchReceipt } from '../producer-contracts/dispatch-receipt.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -96,7 +97,13 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
   if (typeof reviewState?.reviewCycleExhausted !== 'boolean') return report(false, 'cycle-unknown');
   if (!SETTLED_SUCCESS_VERDICTS.has(reviewState.verdict)
     || reviewState.blockingFindingState !== 'known' || reviewState.blockingFindingCount !== 0) return report(false, 'blocking-findings');
-  if (classifyCheckRollup(requiredChecks, { requiredContexts: requiredCheckContexts }) !== 'SUCCESS') return report(false, 'checks-red');
+  const checksGreen = async (rollup, base, fresh = false) => {
+    const conclusion = classifyCheckRollup(rollup, { requiredContexts: requiredCheckContexts });
+    return conclusion === 'SUCCESS' || (Array.isArray(rollup) && rollup.length === 0
+      && conclusion === null && await kbNoRequiredChecks({ repo, base, head: headSha,
+        env, execFileImpl, signal, logger, fresh }));
+  };
+  if (!await checksGreen(requiredChecks, baseBranch)) return report(false, 'checks-red');
   if (!['MERGEABLE', 'CONFLICTING'].includes(mergeable)) return report(false, 'mergeability-unknown');
   if (lifetimeExhausted) return report(false, 'lifetime-cap');
   const cap = cfg.capReheadLifetimeCap ?? 2;
@@ -112,7 +119,8 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
   });
   if (reviewState.reviewCycleExhausted && !exhaustedBuilderHead) return report(false, 'cycle-exhausted');
   const workerClass = builderClassFromTitle(title) || defaultBuilder;
-  if (!KNOWN_TAGS.includes(workerClass) && workerClass !== 'codex-corp') return report(false, 'builder-unavailable');
+  const hasCodeBuilder = KNOWN_TAGS.includes(workerClass) || workerClass === 'codex-corp';
+  if (!hasCodeBuilder && !isKbRepository(repo, env)) return report(false, 'builder-unavailable');
   if (process.env.NODE_TEST_CONTEXT && execFileImpl === execFileAsync) {
     return report(false, 'offline-transport-required');
   }
@@ -169,13 +177,19 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     if (live.headSha !== headSha || live.state !== 'OPEN' || live.isDraft !== false) return report(false, 'head-changed');
     if (live.labels.some(label => [...OPERATOR_HOLD_LABELS, 'duplicate-family-hold',
       'adversarial-merge-blocked'].includes(label))) return report(false, 'operator-hold');
-    if (classifyCheckRollup(live.statusCheckRollup, { requiredContexts: requiredCheckContexts }) !== 'SUCCESS') return report(false, 'checks-red');
+    if (!await checksGreen(live.statusCheckRollup, live.baseBranch, true)) return report(false, 'checks-red');
     if (!['MERGEABLE', 'CONFLICTING'].includes(live.mergeable)) return report(false, 'mergeability-unknown');
     if (revalidateIntegration && !await revalidateIntegration(signal)) {
       return report(false, 'final-remediation-integration-changed');
     }
     if (signal?.aborted) return report(false, 'aborted');
-    const attempt = { headSha, workerClass, updateMode, status: 'reserved', recordedAt: now() };
+    // KBCLOSE-01: a KB repository takes only `iq` with its declared source agent.
+    // An unresolved agent spends no attempt and never falls back to a code class.
+    const kbRoute = await resolveKbDispatchRoute({ repo, prNumber, headSha, env, execFileImpl });
+    if (kbRoute.kb && !kbRoute.kbSourceAgent) return report(false, kbRoute.hold || 'kb-source-read-deferred');
+    if (!kbRoute.kbSourceAgent && !hasCodeBuilder) return report(false, 'builder-unavailable');
+    const dispatchClass = kbRoute.kbSourceAgent ? kbRoute.workerClass : workerClass;
+    const attempt = { headSha, workerClass: dispatchClass, updateMode, status: 'reserved', recordedAt: now() };
     ledger.attempts.push(attempt);
     const save = () => writeFileAtomic(file, JSON.stringify(ledger, null, 2) + '\n');
     save(); // fsynced before calling hq; failures/refusals spend this attempt.
@@ -183,7 +197,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     const promptPath = file.replace(/\.json$/, `-${headSha}.prompt.md`);
     writeFileAtomic(promptPath, `Verified dispatch context (retain the exact source head):\n${JSON.stringify({ repo, prNumber, oldHead: headSha, branch, updateMode })}\n\n${readFileSync(PROMPT, 'utf8')}`);
     const argv = ['dispatch', '--idempotency-key', idempotencyKey,
-      '--worker-class', workerClass, '--task-kind', 'coding',
+      '--worker-class', dispatchClass, '--task-kind', 'coding',
       '--completion-shape', 'branch-push', '--required-outcome', 'push',
       '--fleet-retry-policy', 'origin-owned',
       '--project', 'adversarial-merge-authority', '--repo', repo.split('/').at(-1),
@@ -191,6 +205,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
       '--parent-session', env.HQ_PARENT_SESSION || 'session:unknown:watcher',
       '--prompt', promptPath, '--root', resolveHqRoot(env)];
     if (live.mergeable === 'CONFLICTING') argv.push('--allow-conflicted-base');
+    if (kbRoute.kbSourceAgent) argv.push('--kb-source-agent', kbRoute.kbSourceAgent);
     let receipt;
     try {
       const { stdout } = await execFileImpl(resolveHqBin(env), argv, { env, signal, timeout: operationTimeoutMs || loadAwareTimeoutMs(8000), maxBuffer: 1024 * 1024 });
@@ -208,7 +223,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     attempt.status = 'dispatched';
     attempt.launchRequestId = receipt.launchRequestId;
     save();
-    return report(true, 'retry-exhausted', { workerClass, launchRequestId: receipt.launchRequestId });
+    return report(true, 'retry-exhausted', { workerClass: dispatchClass, launchRequestId: receipt.launchRequestId });
   } finally { closeSync(fd); }
 }
 

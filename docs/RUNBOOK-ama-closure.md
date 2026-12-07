@@ -7377,6 +7377,30 @@ is follow-up work in agent-os.
 
 HAM hardening: stale CI action reservations resume after 60 seconds using fresh workflow evidence and exclusive recovery claims. Bootstrap requires signed Ed25519 evidence in every hosting mode and empty exact-head commit-status/check-suite APIs. Empty rollups with configured workflows fall through to bounded HAM escalation. Candidate side effects require explicit clean-review and execution-switch authority; timeout handoffs cannot supply that authority. The bootstrap verifier retries GitHub reads; exit 75 permits bounded retry and exit 65 means missing evidence.
 
+### KBCLOSE-01: knowledge-base repositories
+
+A repository declared in `modules/worker-pool/kb-repos.json` has no CI and
+accepts commits only from worker class `iq` with `--kb-source-agent`. For those
+repositories only:
+
+- an empty rollup reads green when live reads show no required status checks on
+  the base (classic protection and rulesets) and no check runs or status contexts
+  on the exact head; pending, failed and required checks are honored exactly;
+- an unresolved worker identity records the KB declaration, the exact-head clean
+  review and the authors of the complete reviewed-head PR commit list as
+  unconfirmed committers (`kb-repository-declaration`);
+- every remediation, hammer, merge-agent, cap re-head, repair and size-update
+  dispatch uses `iq` with the source agent resolved by `findingBatchKbSource`;
+  an ambiguous or unresolvable agent holds with
+  `batch-kb-source-agent-unattributable` as an operator next action. After
+  correcting the source attribution, the operator can explicitly rearm a
+  stopped remediation job without spending its unspawned round;
+- non-blocking findings are remediated as if `strictNonBlockingRemediation` were
+  true.
+
+Drafts, non-KB repositories and the kill switch are unchanged. See
+[`docs/changes/KBCLOSE-01.md`](changes/KBCLOSE-01.md).
+
 ### STANDUPGATE-02: audited closure when no CI is configured
 
 The strictly zero-finding, settled-success daemon route can close an empty

@@ -2,7 +2,7 @@ import './helpers/load-aware-timeout-fixture.mjs';
 import { mockCloserLoad } from './helpers/closer-load-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { recoverAmaAutomation } from '../src/ama/automated-recovery.mjs';
@@ -351,3 +351,43 @@ test('live head changes, holds, disabled execution and fleet stops refuse PR upd
     assert.equal(readHammerRetryCapLedger(options.rootDir, options), null);
   }
 });
+
+// KBCLOSE-01: a KB repository repair takes only `iq` with the declared source agent.
+for (const [name, messages, agents, expected] of [
+  ['declared agent', ['Update notes\n\nKB-Source-Agent: sample-writer'],
+    { 'sample-writer': { permittedRepos: ['sample-kb'] } }, 'dispatched'],
+  ['unattributed commit', ['Update notes'], { 'sample-writer': { permittedRepos: ['sample-kb'] } }, 'held'],
+]) {
+  test(`KBCLOSE-01 safety-stop repair routes a KB repository: ${name}`, async t => {
+    const f = setup(t);
+    const policyRoot = mkdtempSync(join(tmpdir(), 'safety-stop-kb-'));
+    t.after(() => rmSync(policyRoot, { recursive: true, force: true }));
+    mkdirSync(join(policyRoot, 'modules', 'worker-pool'), { recursive: true });
+    writeFileSync(join(policyRoot, 'modules', 'worker-pool', 'kb-repos.json'),
+      JSON.stringify({ repos: { 'sample-kb': {} }, sourceAgents: agents }));
+    const { githubOwnerTokens } = await import('../src/github-owner-token.mjs');
+    t.mock.method(githubOwnerTokens, 'routedOwner', () => null);
+    const { resetKbRepositoryMemoForTesting } = await import('../src/kb-repository.mjs');
+    resetKbRepositoryMemoForTesting();
+    const inner = f.options.repairOptions.execFileImpl;
+    const result = await dispatchSafetyStopRepair({
+      ...f.options, ...f.options.repairOptions, repo: 'sample/sample-kb', refusal: f.refusal,
+      dispatchKey: 'kb-repair', jobKey: HEAD,
+      env: { HQ_ROOT: f.options.rootDir, HQ_REPO_ROOT: policyRoot },
+      execFileImpl: async (command, args, options) => command === 'gh' && args[0] === 'api' && String(args[1]).includes('/commits')
+        ? { stdout: messages.map(message => JSON.stringify({ sha: HEAD, parents: [], commit: { message } })).join('\n') }
+        : inner(command, args, options),
+    });
+    const launch = f.commands.find(call => call.command === 'hq');
+    if (expected === 'held') {
+      assert.equal(result.dispatched, false);
+      assert.equal(result.reason, 'batch-kb-source-agent-unattributable');
+      assert.equal(launch, undefined, 'no code worker is dispatched');
+      return;
+    }
+    assert.equal(result.dispatched, true, JSON.stringify(result));
+    const arg = flag => launch.args[launch.args.indexOf(flag) + 1];
+    assert.equal(arg('--worker-class'), 'iq');
+    assert.equal(arg('--kb-source-agent'), 'sample-writer');
+  });
+}

@@ -1,7 +1,9 @@
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
+import { prepareClaimedRemediationAttribution } from './remediation-kb-route.mjs';
+import { KB_WORKER_CLASS } from './kb-repository.mjs';
 import { readPrTenure } from './pr-tenure.mjs';
-import { prepareRemediationBuilder, readRemediationBuilderEvidence, readRemediationTaskBrief, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
+import { readRemediationBuilderEvidence, readRemediationTaskBrief, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
 import { cleanupServiceCodexAuth } from './codex-service-home.mjs';
 import { withRepositoryStateCycle } from './repository-state-lock.mjs';
 import { withFollowUpJobLock } from './follow-up-job-write.mjs';
@@ -382,6 +384,7 @@ function createRemediationRuntime({
           || request.modelResolution?.source === 'osg-remediator' ? request.modelResolution : null,
         requiresWorkflowPush: Boolean(request.requiresWorkflowPush),
         allowConflictedBase: Boolean(request.allowConflictedBase),
+        kbSourceAgent: request.kbSourceAgent || null,
         execFileImpl,
         env,
         now,
@@ -530,6 +533,7 @@ async function dispatchRemediationViaHq({
   allowConflictedBase = false,
   requiresProducedAttestation = false,
   priorLaunchRequestId = null,
+  kbSourceAgent = null,
   execFileImpl = execFileAsync,
   env = process.env,
   now = () => new Date().toISOString(),
@@ -553,7 +557,7 @@ async function dispatchRemediationViaHq({
   // The released app dispatch translator does not forward the PR alias.
   // Tenured stages use the existing native lane, retaining their role class.
   const useAppContract = !prTenure && appMode === 'agent-os' && !modelResolution && !allowConflictedBase
-    && !requiresProducedAttestation;
+    && !requiresProducedAttestation && !kbSourceAgent;
   const hqBin = resolveHqBin(env);
   const dispatchEnv = { ...env };
   dispatchEnv.HQ_ROOT = hqRoot;
@@ -561,7 +565,7 @@ async function dispatchRemediationViaHq({
     ? applyMergeAgentBrokerEnv(dispatchEnv, env, { workerClass, requiresWorkflowPush })
     : null;
   const legacyHqArgs = buildLegacyHqRemediationDispatchArgs({
-    ticketRef, workerClass, repo, prNumber, branch, promptPath, parentSession, project, hqRoot, allowConflictedBase,
+    ticketRef, workerClass, repo, prNumber, branch, promptPath, parentSession, project, hqRoot, allowConflictedBase, kbSourceAgent,
   });
   appendHqRemediationDispatchOptions(legacyHqArgs, {
     requiresProducedAttestation, requestId, priorLaunchRequestId, modelResolution,
@@ -632,7 +636,10 @@ async function dispatchRemediationViaHq({
   const actualWorkerClass = requiresProducedAttestation
     ? String(ticket.workerClass || ticket.worker_class || '').trim()
     : hqRemediationWorkerClass(workerClass);
-  if (requiresProducedAttestation && !normalizeRemediationWorkerClass(actualWorkerClass)) {
+  const validReceiptClass = kbSourceAgent
+    ? actualWorkerClass === KB_WORKER_CLASS
+    : Boolean(normalizeRemediationWorkerClass(actualWorkerClass));
+  if (requiresProducedAttestation && !validReceiptClass) {
     throw new Error('final-fix-all HQ dispatch ticket missing valid workerClass');
   }
   const ticketWorkspaceDir = normalizeHqWorkspaceDir(ticket?.workspace_dir || ticket?.workspaceDir);
@@ -3224,20 +3231,20 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     const brokerDeferral = await deferForCredentialBroker({ rootDir, claimed, env: jobEnv, now,
       delayedPendingPaths, probeImpl: credentialBrokerReadyImpl });
     if (brokerDeferral) return brokerDeferral;
-    const authorship = await prepareRemediationBuilder({ rootDir, job: claimed.job,
-      jobPath: claimed.jobPath, execFileImpl, now, log, delayedPendingPaths,
-      readEvidenceImpl: readBuilderEvidenceImpl });
-    if (!authorship.ok) return authorship.result;
-    claimed.job = authorship.job;
-    const { runtimeMode, routing } = await resolveInitialRemediatorRouting({ job: claimed.job,
+    const attribution = await prepareClaimedRemediationAttribution({ rootDir, claimed, env: jobEnv, execFileImpl,
+      now, log, delayedPendingPaths, readEvidenceImpl: readBuilderEvidenceImpl });
+    if (attribution.result) return attribution.result;
+    const { kbSourceAgent, job } = attribution;
+    claimed.job = job;
+    const { runtimeMode, routing } = kbSourceAgent ? attribution : await resolveInitialRemediatorRouting({ job: claimed.job,
       healthRouter, env: jobEnv, topPath, loaderImpl, ensureWorkerRegistryReadyImpl,
       resolveImpl: resolveRemediationWorkerClassImpl, log });
     let remediatorRouting = routing;
     workerClass = remediatorRouting.workerClass;
-    const ownBuilderStop = stopRecoveredBuilderRemediator({
+    const ownBuilderStop = kbSourceAgent ? null : stopRecoveredBuilderRemediator({
       rootDir, job: claimed.job, jobPath: claimed.jobPath, workerClass, now, log });
     if (ownBuilderStop) return ownBuilderStop;
-    const initialSubjectStop = stopClaimedJobForRefusedSubject({ rootDir, claimed, routing: remediatorRouting, env: jobEnv, topPath, loaderImpl, now, log });
+    const initialSubjectStop = kbSourceAgent ? null : stopClaimedJobForRefusedSubject({ rootDir, claimed, routing: remediatorRouting, env: jobEnv, topPath, loaderImpl, now, log });
     if (initialSubjectStop) return initialSubjectStop;
     if (!remediatorRouting.pooled) {
       jobEnv.CODEX_BROKER_PROVIDER = workerClass === 'remediator-codex-corp' ? 'codex-corp' : 'codex';
@@ -3267,7 +3274,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     }
     if (accountBoundHandoff) applyHqDispatchHandoffEnv(jobEnv, { workerClass, runtimeMode, log });
     const remediationDispatchPath = remediationMode === 'os' ? 'hq' : 'bare';
-    if (remediationMode === 'os') {
+    if (remediationMode === 'os' && !kbSourceAgent) {
       remediatorRouting = await resolveOsgRemediatorRouteImpl({ current: remediatorRouting,
         kind: 'remediator', rootDir, repo: claimed.job.repo, prNumber: claimed.job.prNumber,
         reviewerModels: nextRoundReviewerModels(claimed.job, { env: jobEnv }), env: jobEnv, log });
@@ -3276,7 +3283,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
         rootDir, job: claimed.job, jobPath: claimed.jobPath, workerClass, now, log });
       if (ownBuilderStop) return ownBuilderStop;
     }
-    const subjectStop = stopClaimedJobForRefusedSubject({ rootDir, claimed, routing: remediatorRouting, env: jobEnv, topPath, loaderImpl, now, log });
+    const subjectStop = kbSourceAgent ? null : stopClaimedJobForRefusedSubject({ rootDir, claimed, routing: remediatorRouting, env: jobEnv, topPath, loaderImpl, now, log });
     if (subjectStop) return subjectStop;
     if (remediatorRouting.pooled || !['codex', 'remediator-codex', 'remediator-codex-corp'].includes(workerClass)) {
       delete jobEnv.CODEX_BROKER_PROVIDER;
@@ -3379,16 +3386,15 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     // OAuth pre-flight runs inside the try so an expired/missing OAuth
     // session moves the already-claimed job to `failed/` via the catch
     // below, rather than exiting with a still-`in_progress` ledger row.
-    // Gemini HQ dispatch is broker-backed: the worker-pool adapter seeds
-    // OAuth at dispatch time, so the local ~/.gemini gate applies only to
-    // the direct CLI path.
+    // HQ provisions credentials for its broker-backed classes and for the
+    // verified KB source agent. Code-worker OAuth applies to the other lanes.
     // Backstop only: the selection above already skips a lane the mode refuses.
     const laneModeRefusal = remediationLaneModeRefusal(workerClass, remediationMode, { env: jobEnv });
     if (laneModeRefusal) {
       throw new Error(`account-bound remediation lane ${workerClass} requires HQ dispatch `
         + `(mode ${remediationMode}: ${laneModeRefusal})`);
     }
-    if (!(hqDispatchEnabled && ['gemini', 'remediator-claude-corp', 'remediator-grok'].includes(workerClass))) {
+    if (!(hqDispatchEnabled && (kbSourceAgent || ['gemini', 'remediator-claude-corp', 'remediator-grok'].includes(workerClass)))) {
       await assertRemediationWorkerOAuth(workerClass, { execFileImpl,
         delegatedPool: hqDispatchEnabled && remediatorRouting.pooled });
     }
@@ -3530,7 +3536,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       // (not our spawn env) carries the provenance trailer the commit-msg hook
       // stamps. Thread the resolved class through so a gemini / claude-code
       // remediation is attributed correctly instead of defaulting to codex.
-      workerTrailerClass: remediationWorkerTrailerClass(workerClass),
+      workerTrailerClass: kbSourceAgent ? KB_WORKER_CLASS : remediationWorkerTrailerClass(workerClass),
       ...(ownerReadRoute && { publicationWorkerClass: workerClass,
         requiresWorkflowPush: workflowPushPreflight.workflowTouch.touches }),
     });
@@ -3635,6 +3641,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       requiresWorkflowPush: Boolean(workflowPushPreflight?.workflowTouch?.touches),
       ownerPushRoute: workflowPushPreflight.ownerPushRoute,
       allowConflictedBase: conflictedBase?.allowConflictedBase === true,
+      kbSourceAgent,
     });
     const worker = runHandle.worker;
     log.info?.(`[follow-up-remediation] spawn-preparation jobId=${claimed.job.jobId} env_ms=${envPreparationMs} workspace_ms=${workspacePreparationMs} pre_spawn_total_ms=${runtimeStartedMs - preparationStartedMs} runtime_spawn_ms=${Date.now() - runtimeStartedMs} CODEX_HOME=${worker.codexHome || 'n/a'} config_sha256=${worker.configDigest || 'n/a'}`);

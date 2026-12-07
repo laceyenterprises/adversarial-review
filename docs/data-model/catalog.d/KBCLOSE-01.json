@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "ama-audit",
+      "kbMergeAccountability": "For an unresolved worker on a clean, exactly reviewed KB head, autonomousMergeAccountability records the KB policy hash, reviewed head, clean finding counts and distinct unconfirmed commit authors from the complete immutable commit range."
+    }
+  ]
+}

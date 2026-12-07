@@ -6,10 +6,13 @@ import { deployCheckoutFromReviewModule } from './deploy-checkout-path.mjs';
 import { execGhWithRetry } from './gh-cli.mjs';
 
 const moduleRoot = fileURLToPath(new URL('../', import.meta.url));
+
+// Existing hold reason for a KB write whose source agent cannot be attributed.
+export const KB_SOURCE_HOLD = 'batch-kb-source-agent-unattributable';
 const isCommitSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/i.test(value);
 
 // Dispatch's repo-level preflight uses the short repo slug and permittedRepos.
-function kbRepoSlug(ref) {
+export function kbRepoSlug(ref) {
   return ref.trim().toLowerCase().replace(/^(?:https:\/\/github\.com\/|git@github\.com:)/, '')
     .replace(/\.git$/, '').split('/').at(-1);
 }

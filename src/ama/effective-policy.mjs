@@ -6,6 +6,7 @@ import { loadConfigCached } from '../config-loader.mjs';
 import { loadDomainConfig } from '../domain-config.mjs';
 import { resolveMergeAuthorityConfigFromDomain } from '../domain-policy.mjs';
 import { isMergeDisabledForRepository } from '../merge-disabled-repositories.mjs';
+import { isKbRepository } from '../kb-repository.mjs';
 
 // Use the same module and domain precedence as AMA closure orchestration.
 export function loadEffectiveMergeAuthorityConfig({
@@ -21,7 +22,9 @@ export function loadEffectiveMergeAuthorityConfig({
   const domain = loadDomainConfig(rootDir, recordedDomain ?? 'code-pr');
   const policy = resolveMergeAuthorityConfigFromDomain(domain,
     loaded.getMergeAuthorityConfig(), { fallbackSources: loaded.sources || {} });
-  if (!recordedDomain || (recordedDomain !== 'code-pr' && !domain)) {
+  if (!recordedDomain || (recordedDomain !== 'code-pr' && !domain)
+    // KBCLOSE-01: knowledge-base findings are remediated, never deferred.
+    || (repo != null && isKbRepository(repo))) {
     return { ...policy, strictNonBlockingRemediation: true };
   }
   return policy;
@@ -63,7 +66,8 @@ export function resolveMergeAuthorityStrictMode({
   if (!domainId) return true;
   try {
     const policy = loadPolicyImpl({ rootDir, domainId });
-    return requiresNonBlockingRemediation(policy) || isMergeDisabledForRepository(policy, repo);
+    return requiresNonBlockingRemediation(policy) || isMergeDisabledForRepository(policy, repo)
+      || isKbRepository(repo);
   } catch {
     return true;
   }

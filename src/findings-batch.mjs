@@ -21,7 +21,7 @@ import { backlogGradeCode, recordFindingGrade } from './review-finding-grades.mj
 import { validateFindingManifest, readRemediationConsensus, enrollManifestFindings } from './finding-remediation-selection.mjs';
 
 import { findingBacklogMaxAgeMs } from './finding-backlog-window.mjs';
-import { findingBatchKbSource, readFindingBatchKbPolicy } from './finding-batch-kb-source.mjs';
+import { findingBatchKbSource, KB_SOURCE_HOLD, readFindingBatchKbPolicy } from './finding-batch-kb-source.mjs';
 
 export { normalizeDroppedReason } from './finding-drop-reason.mjs';
 
@@ -437,7 +437,6 @@ export function settleFindingBatch(db, batch, result, pr = null) {
 
 const QUALIFIED_REPO = /^[^/\s]+\/[^/\s]+$/;
 const READ_SCOPE_DENIED = 'batch-dispatch-read-scope-denied';
-const KB_SOURCE_HOLD = 'batch-kb-source-agent-unattributable';
 const UNKNOWN_DISPATCH_HOLD = 'batch-dispatch-receipt-unavailable';
 const MAX_UNKNOWN_DISPATCHES = 3;
 const KB_SOURCE_REFUSALS = new Set([

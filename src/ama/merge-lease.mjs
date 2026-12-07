@@ -1949,6 +1949,7 @@ async function reconcileMergeLeasesWithinRepositoryState({
 export const MERGE_LEASE_SCHEMA_VERSION = LEASE_SCHEMA_VERSION;
 export const MERGE_LEASE_DEFAULT_DEADLINE_SECONDS = DEFAULT_DEADLINE_SECONDS;
 export const MERGE_LEASE_DEFAULT_MAX_GATE_ATTEMPTS = DEFAULT_MAX_GATE_ATTEMPTS;
+export const mergeLeaseMaxGateAttempts = () => parseMaxGateAttempts(process.env.AMG_MAX_GATE_ATTEMPTS);
 
 export async function withDaemonMergeReservation(args = {}, ...rest) {
   return withRepositoryStateCycle(args.rootDir, () =>

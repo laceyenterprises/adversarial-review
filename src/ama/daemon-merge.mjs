@@ -1269,6 +1269,7 @@ async function attemptDaemonCleanMergeInner({
     ...(terminal.closureHold ? { needsOperator: terminal.closureHold.needsOperator,
       skipMergeAgent: true, recoveryWait: !terminal.closureHold.needsOperator, retryAfterMs: terminal.closureHold.retryAfterMs } : {}),
     ...(terminal.mergeNotInvoked ? { mergeNotInvoked: true } : {}),
+    ...(terminal.closureHold?.readError ? { readError: terminal.closureHold.readError } : {}),
     ...(terminal.historyReadError ? { historyReadError: terminal.historyReadError } : {}),
     permanent: Boolean(terminal.permanent),
     merged: false,

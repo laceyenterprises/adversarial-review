@@ -9,7 +9,7 @@ import { emitDocsFastPathAttestation } from './reviewed-attestation.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { readLivePullRequestIdentity } from './github-pr-identity.mjs';
 import { isGitHubRateLimitError, rateLimitErrorObservation } from './rate-limit-throttle.mjs';
-import { guardStackedBase } from './ama/stacked-base.mjs';
+import { classifyReadError, guardStackedBase } from './ama/stacked-base.mjs';
 import { resolveHqRoot } from './hq-root.mjs';
 import { filterGitHubBody } from './github-outbound-body.mjs';
 import { createHistoryReader } from './ama/history-reader.mjs';
@@ -551,12 +551,13 @@ async function runDaemonCleanMergeAttemptInner({
   // The production rollup always includes baseRefName. Legacy inline
   // callers with a partial rollup have no lane wait to revalidate.
   const enforceBaseCurrency = laneWaitMs > 0 || liveRollup?.baseRefName !== undefined;
-  const baseRouteHold = liveBase => {
+  const baseRouteHold = (liveBase, readError = null) => {
     if (liveBase === base) return null;
     const reason = liveBase ? 'pr-base-moved' : 'live-base-unresolved';
-    logger?.warn?.(`[watcher] AMA daemon clean-merge ${reason} for ${repoPath}#${prNumber}: locked=${base} live=${liveBase || 'unknown'}`);
+    logger?.warn?.(`[watcher] AMA daemon clean-merge ${reason} for ${repoPath}#${prNumber}: locked=${base} live=${liveBase || 'unknown'}${readError ? ` readError=${readError}` : ''}`);
     return { disposition: DAEMON_MERGE_DISPOSITION.DEFERRED, reason, merged: false,
-      recoveryWait: true, skipMergeAgent: true, lockedBase: base, liveBase: liveBase || null };
+      recoveryWait: true, skipMergeAgent: true, lockedBase: base, liveBase: liveBase || null,
+      ...(readError ? { readError } : {}) };
   };
   const preLeaseBaseHold = enforceBaseCurrency ? baseRouteHold(liveRollup?.baseRefName) : null;
   if (preLeaseBaseHold) return { ...preLeaseBaseHold, attempts: 0, mergeNotInvoked: true,
@@ -1053,16 +1054,17 @@ async function runDaemonCleanMergeAttemptInner({
           execFileImpl: async (...args) => {
             signal?.throwIfAborted();
             if (enforceBaseCurrency) {
-              let live;
+              let live, readError = null;
               try {
                 live = await readLivePullRequestIdentityImpl(repo, pr, {
                   execFileImpl, env, signal, timeoutMs: loadAwareTimeoutMs(5_000),
                 });
               } catch (error) {
                 signal?.throwIfAborted();
-                logger?.warn?.(`[watcher] AMA daemon clean-merge base read failed for ${repo}#${pr}: ${error.message}`);
+                readError = classifyReadError(error);
+                logger?.warn?.(`[watcher] AMA daemon clean-merge base read failed for ${repo}#${pr}: readError=${readError} ${error.message}`);
               }
-              clickBaseHold = baseRouteHold(live?.baseBranch);
+              clickBaseHold = baseRouteHold(live?.baseBranch, readError);
               if (clickBaseHold) {
                 // Use the merge core's existing base safety hold for audit and
                 // lease release, then expose the precise route failure below.

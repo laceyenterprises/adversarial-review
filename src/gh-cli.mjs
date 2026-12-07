@@ -211,7 +211,8 @@ async function execGhWithRetry({
   retryDelayMs = (err, attempt) => isTransientGhError(err) ? backoffMs * (2 ** attempt) : null,
   totalTimeoutMs = Infinity,
   nowMs = () => performance.now(),
-  sleep = (ms) => delay(ms, undefined, { signal }),
+  // Node rejects a null signal; callers without cancellation pass null.
+  sleep = (ms) => delay(ms, undefined, signal ? { signal } : undefined),
   refreshGhAuthImpl = defaultRefreshGhAuth,
   log = console,
 } = {}) {

@@ -16,11 +16,18 @@ async function page(text, options) {
   return deliverAlert(text, options);
 }
 
+// Every wait observation runs this, so it probes only the wait table. The
+// re-arm receipt table has its own migration, run by the re-arm writer alone.
 function migrateWaitColumns(db) {
   db.transaction(() => {
     const columns = db.prepare('PRAGMA table_info(waits_by_class)').all().map(column => column.name);
     if (!columns.includes('last_paged')) db.exec('ALTER TABLE waits_by_class ADD COLUMN last_paged INTEGER');
     if (!columns.includes('closer_revision')) db.exec('ALTER TABLE waits_by_class ADD COLUMN closer_revision TEXT');
+  }).immediate();
+}
+
+function migrateRearmReceipts(db) {
+  db.transaction(() => {
     db.exec('CREATE TABLE IF NOT EXISTS wait_rearms (head TEXT NOT NULL, class TEXT NOT NULL, revision TEXT NOT NULL, granted INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(head, class, revision))');
     const rearmColumns = db.prepare('PRAGMA table_info(wait_rearms)').all();
     if (!rearmColumns.some(column => column.name === 'settled')) {
@@ -51,6 +58,7 @@ function rearmWithinRepositoryCycle({ rootDir, repo, prNumber, headSha, waitClas
   try {
     db.exec('CREATE TABLE IF NOT EXISTS waits_by_class (head TEXT, class TEXT, started INTEGER NOT NULL, reason TEXT, paged INTEGER DEFAULT 0, PRIMARY KEY(head, class))');
     migrateWaitColumns(db);
+    migrateRearmReceipts(db);
     return db.transaction(() => {
       const row = db.prepare('SELECT * FROM waits_by_class WHERE head=? AND class=?').get(headSha, waitClass);
       if (!row) return refuse('not-exhausted');
@@ -63,8 +71,9 @@ function rearmWithinRepositoryCycle({ rootDir, repo, prNumber, headSha, waitClas
   } finally { db.close(); }
 }
 
-// This read runs only for a daemon candidate. Legacy receipts were already
-// spent and carry no pending handoff; the next writer migrates their table.
+// This read runs for every daemon candidate with a wait file, so it is one
+// statement. A legacy table without `settled`, or no table at all, carries no
+// pending handoff; the next re-arm writer migrates it.
 export function hasPendingSnapshotRefreshRearm(args = {}) {
   return withRepositoryStateRead(args.rootDir, () => {
     const { rootDir, repo, prNumber, headSha, closerRevision = REVIEW_SERVICE_REVISION } =
@@ -74,9 +83,11 @@ export function hasPendingSnapshotRefreshRearm(args = {}) {
     if (!existsSync(file)) return false;
     const db = new Database(file, { readonly: true, fileMustExist: true });
     try {
-      return db.prepare('PRAGMA table_info(wait_rearms)').all().some(column => column.name === 'settled')
-        && Boolean(db.prepare("SELECT 1 FROM wait_rearms WHERE head=? AND class='snapshot-refresh' AND revision=? AND settled=0")
-          .get(headSha, closerRevision));
+      return Boolean(db.prepare("SELECT 1 FROM wait_rearms WHERE head=? AND class='snapshot-refresh' AND revision=? AND settled=0")
+        .get(headSha, closerRevision));
+    } catch (error) {
+      if (/no such (table|column)/i.test(error?.message || '')) return false;
+      throw error;
     } finally { db.close(); }
   });
 }

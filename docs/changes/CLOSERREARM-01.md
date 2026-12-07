@@ -17,6 +17,10 @@ gets exactly one fresh attempt, recorded as a permanent receipt keyed by
   revision); the ledger gains optional `closerRevisionRearms`.
 - `src/ama/closure-wait.mjs`: `waits_by_class.closer_revision`, the
   `wait_rearms` table and `rearmClosureWaitOnCloserRevision`.
+  Wait observation probes only `waits_by_class`; the receipt table is created and
+  migrated by the re-arm writer, and the pending-receipt read is a single
+  statement, so a pass that never re-armed keeps the pinned posted-review
+  database read count.
 - `src/ama/closure-refresh-loop.mjs`: a spent `snapshot-refresh` wait records a
   pending exact-head receipt for a clean, green, mergeable PR. Orchestration
   resumes it through the daemon executor, then settles the wait and counter.

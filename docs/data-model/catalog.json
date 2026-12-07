@@ -2077,7 +2077,7 @@
       "sharedDecisionAnchor": "anchor-only observations reuse bounded-wait started without reserving or delivering a page",
       "owner": "AMA bounded closure wait and exhaustion paging",
       "waitTable": "waits_by_class",
-      "waitRearmsTable": "wait_rearms(head, class, revision, granted, settled), keyed by (head, class, revision). Legacy receipts migrate as settled. A new receipt stays pending until the exact-head daemon executor returns, then settlement clears the prior wait and refresh cycle together.",
+      "waitRearmsTable": "wait_rearms(head, class, revision, granted, settled), keyed by (head, class, revision). Created by the re-arm writer on first use, never by ordinary wait observations; legacy receipts migrate as settled. A new receipt stays pending until the exact-head daemon executor returns, then settlement clears the prior wait and refresh cycle together.",
       "deferredSourceNoticeRefresh": "Changed source/cleanup facts reset the page latch transactionally without moving the deadline; delivery keys append the reason digest and failed refresh delivery remains retryable.",
       "waitColumns": [
         "head",

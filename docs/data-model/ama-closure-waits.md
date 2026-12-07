@@ -51,7 +51,10 @@ route. The observer retains the old wait. A later pass re-evaluates the exact he
 and hands off through ordinary daemon admission. After the executor returns, one
 transaction marks the receipt settled and clears the prior wait and refresh cycle.
 An interrupted handoff can resume from the pending receipt. Receipts written
-before `settled` was added migrate as settled. A wait spent under the new revision
+before `settled` was added migrate as settled. The table is created by the
+re-arm writer on its first grant attempt, not by ordinary wait observations. The
+pending-receipt read on a daemon candidate is one statement, and a PR with no table
+has no pending handoff, so a pass that never re-armed adds no database read. A wait spent under the new revision
 can page again, and each (head, revision) has one receipt. Null provenance keeps
 the existing escalation. The daemon re-proves merge predicates under its lease.
 

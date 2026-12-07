@@ -2,7 +2,8 @@
 // gets one bounded re-arm when a different revision runs. Synthetic only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import Database from 'better-sqlite3';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -380,6 +381,28 @@ test('a wait that recorded no revision proves no change and is not released', as
   assert.equal(result.snapshotRefreshRearm, undefined);
 });
 
+
+test('wait observation leaves the receipt table to the re-arm writer and its absence reads as not pending', async t => {
+  const rootDir = scratch(t);
+  const pending = { rootDir, repo: WAIT_REPO, prNumber: 18, headSha: HEAD, closerRevision: REVISION_B };
+  await observeClosureWait({ rootDir, repo: WAIT_REPO, prNumber: 18, headSha: HEAD, reason: 'synthetic',
+    waitClass: 'snapshot-refresh', closerRevision: REVISION_A, pageImpl: async () => ({ status: 'delivered' }) });
+  const file = join(rootDir, 'data', 'ama-closure-waits', readdirSync(join(rootDir, 'data', 'ama-closure-waits'))[0]);
+  const tables = () => { const db = new Database(file, { readonly: true });
+    try { return db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name); }
+    finally { db.close(); } };
+  assert.ok(!tables().includes('wait_rearms'), 'ordinary observation does not create the receipt table');
+  assert.equal(hasPendingSnapshotRefreshRearm(pending), false);
+  // A receipt table written before `settled` existed carries no pending handoff.
+  const legacy = new Database(file);
+  legacy.exec('CREATE TABLE wait_rearms (head TEXT NOT NULL, class TEXT NOT NULL, revision TEXT NOT NULL, granted INTEGER NOT NULL, PRIMARY KEY(head, class, revision))');
+  legacy.close();
+  assert.equal(hasPendingSnapshotRefreshRearm(pending), false);
+  assert.deepEqual(await rearmClosureWaitOnCloserRevision({ rootDir, repo: WAIT_REPO, prNumber: 18, headSha: HEAD,
+    waitClass: 'snapshot-refresh', closerRevision: REVISION_B }), { granted: true, reason: 'closer-revision-changed',
+    spentRevision: REVISION_A });
+  assert.equal(hasPendingSnapshotRefreshRearm(pending), true, 'the writer migrates the legacy table');
+});
 
 test('orchestration resumes a pending snapshot re-arm after an interrupted daemon handoff', async t => {
   const { observe, spend, rootDir } = refreshObserver(t, { spentRevision: REVISION_A });

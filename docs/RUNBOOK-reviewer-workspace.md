@@ -249,11 +249,12 @@ target, and `<ADVERSARIAL_REVIEWER_CLONE_ROOT>/<owner>/<repo>`.
 
 The registered clone needs no configuration on a standard install. With an
 absolute `HQ_ROOT`, the resolver reads the same inventory `hq repo list` reads:
-each `<HQ_ROOT>/repos/<name>/.hq/registration.json`. A registration whose `url`
-names the target `owner/repo` makes `<HQ_ROOT>/repos/<name>` a candidate. The
-directory name is the flat registered name, so only the recorded `url` selects
-it. A registration for another repository is never a candidate. A missing
-`HQ_ROOT`, repos directory or unreadable record means no registered candidate.
+each `<HQ_ROOT>/repos/<name>/.hq/registration.json`. The resolver trims leading
+and trailing whitespace from the `url`. A URL naming the target `owner/repo`
+makes `<HQ_ROOT>/repos/<name>` a candidate. The directory name is the flat
+registered name, so only the recorded `url` selects the candidate. A
+registration for another repository is never a candidate. A missing `HQ_ROOT`,
+repos directory or unreadable record means no registered candidate.
 
 The order puts the code actually deployed first. A registration is a specific
 record of where the verified clone of this one repository lives, so it outranks

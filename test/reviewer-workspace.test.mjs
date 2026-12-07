@@ -112,12 +112,15 @@ test('a clone recorded by the repository registration is used only when its orig
       mkdirSync(join(repos, dir, '.hq'), { recursive: true });
       writeFileSync(join(repos, dir, '.hq', 'registration.json'), JSON.stringify({ name: dir, url }));
     };
-    register('flat-name', 'git@github.com:example/registered-target.git');
+    register('flat-name', ' \tgit@github.com:example/registered-target.git\n');
     git(registered, 'remote', 'add', 'origin', 'https://github.com/example/registered-target.git');
     const signals = [];
     const lookup = (repo, extra = {}) => resolveRepoCheckoutDir({
       repo, rootDir, onUnavailable: cause => signals.push(cause),
-      env: { ...process.env, HQ_ROOT: hqRoot, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...extra },
+      env: {
+        ...process.env, HQ_ROOT: hqRoot, ADVERSARIAL_REVIEWER_CLONE_ROOT: '',
+        GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...extra,
+      },
     });
 
     assert.equal(await lookup('Example/Registered-Target'), registered);
@@ -137,10 +140,10 @@ test('a clone recorded by the repository registration is used only when its orig
     assert.equal(await lookup('example/registered-target'), null);
     assert.deepEqual(signals, ['origin-unverified']);
 
-    // A registration for a different repository is never a candidate, however
-    // the flat directory is named.
-    assert.equal(await lookup('example/other-target'), null);
-    assert.deepEqual(signals, ['origin-unverified', 'no-checkout']);
+    // Neither the flat directory name nor the mismatched origin selects it.
+    assert.equal(await lookup('example/flat-name'), null);
+    assert.equal(await lookup('example/private-sibling'), null);
+    assert.deepEqual(signals, ['origin-unverified', 'no-checkout', 'no-checkout']);
   } finally {
     removeFixture(root);
   }
@@ -151,7 +154,9 @@ test('without a repository registration the reviewer stays diff-only with the un
   try {
     const rootDir = makeRepo(root, 'service');
     const signals = [];
-    const base = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+    const base = {
+      ...process.env, ADVERSARIAL_REVIEWER_CLONE_ROOT: '', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+    };
     for (const hqRoot of [undefined, join(root, 'no-such-hq'), 'relative/hq']) {
       const env = { ...base };
       if (hqRoot) env.HQ_ROOT = hqRoot; else delete env.HQ_ROOT;

@@ -19,7 +19,10 @@ None.
 
 ## Verification
 
-- `npm run lint` completed with zero errors and 148 existing warnings.
+The preparation run for [PR #2242](https://github.com/laceyenterprises/adversarial-review/pull/2242)
+recorded these results at head `7cbe875e0e798408b7174f03721d9efab9f69118`.
+
+- `npm run lint` completed with zero errors and 148 warnings.
 - `npm run typecheck:contracts` passed.
 - `bash demo/research-finding-walkthrough.sh` produced three byte-stable
   transcript deliveries.

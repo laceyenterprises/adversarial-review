@@ -1178,8 +1178,9 @@ with `--force-with-lease=refs/heads/<branch>:<source>`. A branch updated after
 the repair captured its source therefore refuses the push and is never
 overwritten. A failure before Git creates a rebase directory exits 1
 `conflict-rebase-failed`; correct the reported precondition and rerun without
-`--continue`. When Git leaves a rebase in progress it exits 22
-`conflict-markers-pending`. The closer resolves and stages hand-written
+`--continue`. Unavailable public attribution configuration stops with exit 75
+and the retryable `public-identity-unavailable` outcome. When Git leaves a
+rebase in progress it exits 22 `conflict-markers-pending`. The closer resolves and stages hand-written
 sources, then reruns with `--continue`. The caller verifies the worktree's
 repository against the PR and uses the installed GENCONFLICT ownership
 classifier. For an applicable registry, the shared resolver regenerates
@@ -7711,8 +7712,9 @@ The supported mirror runs checks sequentially, combines stderr into stdout
 checks. A concurrent mirror needs a separate receipt context before support.
 A command deadline stops the battery and requests controller
 cleanup, as do the outer validator deadlines. `cleanup=controller-owned`
-means the validator requested teardown. Use the matching controller
-registration and its final `drained` and `leaseCleanup` fields to confirm it.
+means the validator relies on controller teardown. For a qualifying UNKNOWN,
+the matching controller registration can confirm drain and lease disposition
+after either `validation-stopped` or `shell-exited`.
 Read `local-validation.*` in the private run directory even when cancellation
 prevented the controller script from writing `close-result.json`. Its per-check
 diagnostics point to private files beside the receipt. They retain command

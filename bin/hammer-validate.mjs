@@ -65,6 +65,8 @@ let validationCleanup;
 let startedClean = false;
 let binding;
 const cleanCheckout = () => gitOutput('status', '--porcelain', '--untracked-files=normal') === '';
+const cleanAtHead = () => Boolean(head && startedClean && (!expectedHead || expectedHead === head)
+  && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head);
 let launchRequestId;
 try { launchRequestId = controllerLaunchId(process.env); } catch { /* Standalone invocation. */ }
 
@@ -174,9 +176,9 @@ function recordFailure(evidence, failure) {
   });
 }
 
-// A failed mirror check row or a TAP `not ok` line is a genuine local failure.
-function localFailureObserved() {
-  return localTestFailure || readValidationReceipt().checks?.some(validationCheckFailed) === true;
+// TAP output can be evidence when a runner fails or stops before giving a verdict.
+function localFailureObserved(runnerExit) {
+  return (runnerExit !== 0 && localTestFailure) || readValidationReceipt().checks.some(validationCheckFailed);
 }
 
 function writeDeferral(overwrite) {
@@ -202,11 +204,11 @@ function deferValidation(reason, status) {
   deferral = { reason, status, publishable: false, ciAuthoritative: false, requiredContexts: requiredContexts(),
     localFailureObserved: localFailure, failure: failureDetails() };
   // HAMCIAUTH-01: CI can only judge a committed remediation at this exact head.
-  deferral.cleanCheckout = startedClean && gitOutput('rev-parse', '--verify', 'HEAD') === head;
+  deferral.cleanCheckout = cleanAtHead();
   if (process.env.HAM_CONTROLLER_RECORD) deferral.controllerRecord = basename(process.env.HAM_CONTROLLER_RECORD);
-  ownsReceipt = writeDeferral(false);
-  const existing = ownsReceipt ? null : readUnknownValidationReceipt(runDir, head);
-  if (existing) return;
+  ownsReceipt = deferral.cleanCheckout && writeDeferral(false);
+  process.exitCode = status || 75;
+  if (deferral.cleanCheckout && !ownsReceipt && readUnknownValidationReceipt(runDir, head)) return;
   ownsDeferral = true;
   console.error(`hammer-validate: ${deferredOutcome}: ${reason}; validation unknown. Check the existing cleanup receipt and hand off without retrying this head.`);
   // The controller can terminate this helper during teardown. Keep the
@@ -357,7 +359,7 @@ if (queueValidation) {
 } else if (!valid || args.shift() !== '--' || !args.length) {
   console.error(usage);
   process.exitCode = 64;
-} else if (canonical && validationDeferred()) {
+} else if (canonical && (expectedHead || process.env.HAM_CONTROLLER_RECORD || cleanCheckout()) && validationDeferred()) {
   // The exact head already has a handoff. Preserve its original evidence.
 } else if ((resumed = closureResumeReceipt())) {
   const receipt = resumed;
@@ -485,8 +487,9 @@ async function validate() {
         output = output.slice(-8192);
         const lines = (pending[stream] + String(chunk)).split(/\r\n?|\n/);
         pending[stream] = lines.pop().slice(0, 8192);
+        const previousFailureCount = failedTests.size;
         for (const line of lines) observeLine(line, stream);
-        if (ownsReceipt && localTestFailure) {
+        if (ownsReceipt && localTestFailure && (!deferral.localFailureObserved || failedTests.size > previousFailureCount)) {
           deferral.localFailureObserved = true;
           deferral.failure = failureDetails();
           writeDeferral(true);
@@ -646,25 +649,28 @@ async function validate() {
       baselineComparison ? evidence : undefined);
     if (canonical && !canContinue && !canceled) {
       const observed = readValidationReceipt();
-      const failed = localFailureObserved() || (isMirrorRunner(runner) && runnerExit === 42 && !validationUnknown)
+      const failed = localFailureObserved(runnerExit) || (isMirrorRunner(runner) && runnerExit === 42 && !validationUnknown)
         || (!validationUnknown && !fallbackReason && runnerExit > 0 && runnerExit < 124);
       if (failed) {
-        deferral = { ...deferral, localFailureObserved: true, publishable: false, ciAuthoritative: false, failure: failureDetails() };
-        if (deferredPath) writeDeferral(true);
-        recordFailure(observed, deferral.failure);
+        const atHead = cleanAtHead();
+        if (ownsReceipt || atHead) {
+          deferral = { ...deferral, cleanCheckout: atHead, localFailureObserved: true, publishable: false, ciAuthoritative: false,
+            failure: failureDetails() };
+          if (deferredPath) writeDeferral(true);
+          recordFailure(observed, deferral.failure);
+        }
         process.exitCode = 1;
       } else if (ownsDeferral) {
-        const atHead = startedClean && (!expectedHead || expectedHead === head) && cleanCheckout()
-          && gitOutput('rev-parse', '--verify', 'HEAD') === head;
-        const cleanup = validationCleanup?.cleanup === 'finished' ? 'finished'
-          : deferral.controllerRecord ? 'controller-owned' : 'unconfirmed';
+        const atHead = cleanAtHead();
+        const cleanup = deferral.controllerRecord && (runnerExit === 75 || runnerExit === 137 || runnerExit === 143
+          || validationCleanup?.cleanup !== 'finished') ? 'controller-owned' : validationCleanup?.cleanup || 'unconfirmed';
         const decision = unknownDefersToCi({ reason: deferral.reason, requiredContexts: requiredContexts(),
           checks: observed.checks, cleanCheckout: atHead, forPublication: true });
         const publishable = receiptWritten && ownsReceipt && cleanup !== 'controller-owned' && decision.publishable;
         deferral = { ...deferral, localFailureObserved: false, publishable,
           ciAuthoritative: publishable && decision.ciAuthoritative, cleanCheckout: atHead,
           coverageComplete: completeCoverage(observed), cleanup };
-        const canPublish = writeDeferral(true) && publishable;
+        const canPublish = ownsReceipt && writeDeferral(true) && publishable;
         process.exitCode = canPublish ? 0 : atHead ? 75 : deferral.status || 75;
         const phase = canPublish && deferral.ciAuthoritative ? (deferral.reason === 'canonical-mirror-environment-unavailable'
           ? environmentCiOutcome : ciAuthoritativeOutcome) : deferredOutcome;

@@ -5337,8 +5337,8 @@ async function maybeDispatchAmaCloserAttempt({
       return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: 'ownerless-live-pr-held-or-terminal' });
     }
     const owner = await probeOrphanOwnership({ rootDir: dispatchContext.rootDir,
-      repo: dispatchContext.repo, prNumber, headSha: prMetadata.headSha, signal, logger,
-      readStatusImpl: readLaunchRequestStatusImpl });
+      repo: dispatchContext.repo, prNumber, headSha: prMetadata.headSha, branch: prMetadata.branch,
+      reviewStateRow: prMetadata.reviewStateRow, env, signal, logger, readStatusImpl: readLaunchRequestStatusImpl });
     if (owner.owned) return noAmaDispatch({ dispatched: false, reason: 'live-run-in-flight' });
   }
 
@@ -8359,7 +8359,8 @@ async function maybeDispatchAmaCloserAttempt({
 
   if (ownerProofRecovery) {
     const owner = await probeOrphanOwnership({ rootDir, repo, prNumber, headSha: prMetadata.headSha,
-      signal, logger, readStatusImpl: readLaunchRequestStatusImpl, excludeWatcherPid: process.pid });
+      branch: prMetadata.branch, reviewStateRow: prMetadata.reviewStateRow, env, signal, logger,
+      readStatusImpl: readLaunchRequestStatusImpl, excludeWatcherPid: process.pid });
     if (owner.owned) {
       deleteAmaCloserLease(rootDir, leaseIdentity);
       return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: 'live-run-in-flight' });

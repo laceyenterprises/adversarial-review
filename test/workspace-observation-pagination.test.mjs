@@ -5,7 +5,7 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {dispatchReadTransport, readWorkerObservation, readWorkerObservationSync} from '../src/dispatch-read-client.mjs';
-import {probeCapReheadOwnership} from '../src/ama/cap-rehead.mjs';
+import {probeOrphanOwnership} from '../src/ama/orphan-watchdog.mjs';
 import {reapCloserHammerWorktrees} from '../src/ama/closer-worktree-reaper.mjs';
 import {summarizeFirstPassCiOrphans} from '../src/review-pipeline-health.mjs';
 
@@ -34,19 +34,24 @@ function transport(t, inventory=rows) {
   return calls;
 }
 const args = {repo:'example/repo',branch:'target'};
-const unowned = async () => ({owned:false,uncertain:false});
+function ownershipArgs(t) {
+  const rootDir = mkdtempSync(join(tmpdir(),'workspace-pagination-'));
+  t.after(() => rmSync(rootDir,{recursive:true,force:true}));
+  return {rootDir,...args,prNumber:1,headSha:'a'.repeat(40)};
+}
 
-test('CAPREHEAD requests its PR branch and repo and completes twelve matches among 4300 slots', async t => {
+test('Shared ownership requests its PR branch and repo and completes twelve matches among 4300 slots', async t => {
   const calls = transport(t);
   let count;
-  const result = await probeCapReheadOwnership(args, {probeImpl:unowned,
+  const result = await probeOrphanOwnership({...ownershipArgs(t),
     readWorkspacesImpl:async selector => {
       const result = await readWorkerObservation(selector);
       assert.equal(result.complete,true);
       count = result.rows.length;
       return result;
-    },readLaunchImpl:async () => ({ok:true,row:{status:'succeeded'}})});
-  assert.deepEqual(result,{owned:false,uncertain:false});
+    },readStatusImpl:async () => ({ok:true,row:{status:'succeeded'}})});
+  assert.equal(result.owned,false);
+  assert.equal(result.uncertain,false);
   assert.equal(count,12);
   assert.deepEqual(calls,[{observation:'workspaces',...args,limit:100,offset:0}]);
 });
@@ -107,11 +112,11 @@ for (const sync of [false,true]) {
   });
 }
 
-test('CAPREHEAD cannot prove target absence from truncated rows, even if a transport says ok', async () => {
+test('Shared ownership cannot prove target absence from truncated rows, even if a transport says ok', async t => {
   for (const ok of [false,true]) {
-    const result = await probeCapReheadOwnership(args,{probeImpl:unowned,
+    const result = await probeOrphanOwnership({...ownershipArgs(t),
       readWorkspacesImpl:async () => ({ok,truncated:true,complete:false,rows:rows.slice(0,1000)}),
-      readLaunchImpl:async () => assert.fail('partial inventory grants no custody absence')});
+      readStatusImpl:async () => assert.fail('partial inventory grants no custody absence')});
     assert.equal(result.uncertain,true);
   }
 });

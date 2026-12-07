@@ -47,6 +47,11 @@ deduplicated alert receipt.
 
 ### Closure recovery and repair successors
 
+After normal float, observe cap-rehead dispatch for clean, green retry-exhausted
+PRs after the shared closer probe releases terminal launch and retry custody.
+Live custody holds, and uncertain skips log the first probe reason. SRE tracks
+retry-exhausted cases that reach operator merge over 48 hours.
+
 An unreadable initial empty-close probe can release a PR to ordinary review
 admission when a fresh GitHub subject read confirms the same open, nonempty
 head. Unreadable, possibly empty and moved heads retain the next-poll wait,

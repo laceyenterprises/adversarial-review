@@ -1916,6 +1916,7 @@ async function dispatchAmaClosureFor({
   const prMetadata = {
     prNumber,
     headSha: currentPrHeadSha,
+    branch: candidate?.branch, reviewStateRow,
     isOpen: String(candidate?.prState || 'open').toLowerCase() === 'open',
     isDraft: Boolean(candidate?.isDraft),
     // DIRTYOWN-01: classify UNKNOWN exactly as the daemon's

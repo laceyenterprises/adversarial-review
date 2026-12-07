@@ -40,5 +40,6 @@ Offline, synthetic store:
 - `test/hammer-prompt-contract.test.mjs` and
   `test/ama-hammer-merge-protocol-prompt.test.mjs` pass with the prompt edits.
 
-A daemon restart resets the in-memory ticker, so a restart can claim sooner than
-24 hours after the previous claim; the durable per-finding fences are unchanged.
+The cadence was first held only in the ticker's memory, so a restart could claim
+sooner than 24 hours after the previous claim. FINDINGSCATCHUP-02 made the window
+durable and per repository; see [that note](FINDINGSCATCHUP-02.md).

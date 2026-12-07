@@ -456,6 +456,13 @@ settlement write retires a stale hold. Any held batch raises
 `review:findings_backlog_overdue`, with one `held=<batchId>:<reason>` evidence
 entry per batch (at most 10).
 
+Migration `20261206_findings_batch_claimed_at.sql` adds nullable
+`finding_batches.claimed_at`, an ISO-8601 UTC timestamp written when a batch is
+inserted (`launched_at` is set at dispatch and `day` has no time of day, so
+neither records the claim). Existing rows are backfilled with the end of their
+`day`, capped at the migration time, so legacy claims can only delay the next
+claim, never advance it. No index or state value changes.
+
 Migration `20261130_findings_batch_dispatch_recovery.sql` adds
 `finding_batches.dispatch_unknown_streak`, defaulting to zero for existing
 batches. An ambiguous initial submission with an unproven keyed receipt
@@ -545,10 +552,19 @@ advisories never exceed the cap. Repeating a claim, including on a later day,
 finds no already-assigned IDs. Existing unfinished batches never prevent another
 batch in that repository. Claimed insertion order controls submission order.
 
-The watcher claims daily by default (one catch-up per repository per day at most)
-and collects and publishes hourly, checking deadlines after its ordinary poll. `ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS` and
-`ADVERSARIAL_FINDINGS_BATCH_SIZE` configure cadence and cap (defaults 86400000
-and 100); programmatic callers can supply `intervalMs` and `batchSize`.
+After its ordinary poll, the watcher checks whether a findings batch pass is due.
+Each pass claims, submits, collects and publishes. Passes run hourly by default,
+or at the configured claim interval if it is shorter than an hour.
+FINDINGSCATCHUP-02: the claim window is persistent and per repository. A scheduled
+(non-manifest) claim skips any repository with a non-manifest batch whose
+`finding_batches.claimed_at` falls within the interval, read inside the same
+immediate transaction. A repository with eligible findings can claim on the
+first pass after its window reopens, or on the next pass if it has no earlier
+scheduled batch. The window survives restarts and fleet stops. Manifest claims
+ignore the window and never start one. `ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS`
+and `ADVERSARIAL_FINDINGS_BATCH_SIZE` configure the claim window and cap
+(defaults 86400000 and 100). Programmatic callers can supply `intervalMs` and
+`batchSize`.
 `ADVERSARIAL_FINDINGS_BATCH_CONCURRENCY` (positive integer, default 2) bounds the
 live collector's concurrent `hq dispatch` submissions. Each pass submits every
 claimed batch; dispatch provisions before it returns, so this bounds the pass's
@@ -557,10 +573,9 @@ running worker capacity, and an invalid value refuses the pass before any claim.
 There is no dedicated findings-batch slot in the shared strict CFG schema, nor a
 previous named daily key: the old cadence and cap were literals (the claim
 cadence was hourly until FINDINGSCATCHUP-01). These local
-runtime settings follow the existing pipeline-health environment convention;
-this change adds no cross-repository schema key. Collection still runs at least
-hourly when the claim interval is longer. Startup failures and fleet stops retry
-on the next poll. An in-flight ticker fences overlapping polls.
+runtime settings follow the existing pipeline-health environment convention.
+Startup failures and fleet stops retry on the next poll. An in-flight ticker
+fences overlapping polls.
 
 The sweep reuses `hq dispatch`, the configured remediation worker resolver and
 normal priority. It persists the batch before submission. If dispatch fails or

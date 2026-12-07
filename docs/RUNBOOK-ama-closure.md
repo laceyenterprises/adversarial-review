@@ -5863,6 +5863,20 @@ receipt before replay. On timeout the controller confirms process drain.
 Whole-battery runners without per-check evidence and queue-v2 lanes retain
 the candidate failure.
 
+Selected Node test files (the repository's own runner) follow a file-level
+pre-existing rule. When files fail on a clean committed head, the validator
+replays just those files, one at a time, on the merge base with the target
+branch in a private scratch clone. The clone is never the PR checkout, and the
+replay shares the validation deadline. A file that fails or hangs on the base
+is reported in the receipt's `preexistingFailures` (file names, with `baseSha`)
+and does not fail the closer. A file that passes on the base, is absent from it
+or has no base result still fails. So does any head failing test name the
+base's completed failures do not have. Each file's base result is cached for the
+run in `validation-base-results-<base-sha>.json`, per base SHA and Node version;
+a timeout is reused only for a budget no larger than the one that timed out.
+Setup faults, an exhausted budget and unconfirmed drain keep the candidate
+failure.
+
 Timeout, load termination, uncertain cleanup and environment failures can
 leave canonical local validation inconclusive. The closer reads its run-local
 check receipt after controller teardown. With a clean, committed candidate and

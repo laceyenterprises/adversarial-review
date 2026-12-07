@@ -39,7 +39,8 @@ import {
   DEFAULT_AMA_CLOSURE_OPERATION_TIMEOUT_MS,
   fetchMergedProtectiveDependentsForPr,
 } from '../src/ama-closure-orchestration.mjs';
-import { AMA_HAMMER_BACKGROUND_REASON, createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
+import { AMA_HAMMER_BACKGROUND_REASON, amaHammerBackgroundKey, createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 import { createNoProgressLaneGate } from '../src/posted-review-row.mjs';
 import { resetConfigCache } from '../src/config-loader.mjs';
@@ -2297,6 +2298,17 @@ function postedReviewDaemonFixture(t, runDaemonCleanMergeAttemptImpl, {
     prAuthor: 'codex-worker-bot', prState: 'open', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
     statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', conclusion: 'SUCCESS' }],
     branchProtection: { requiredContexts: [] }, isDraft: false, prUpdatedAt: '2026-05-07T12:05:00.000Z' };
+  const dispatch = (options = {}) => maybeDispatchAmaClosureFor({
+    rootDir, repoPath: row.repo, prNumber: row.pr_number, candidate, reviewStateRow: row,
+    currentRevisionRef: candidate.headSha, labelNames: [], logger, backgroundDaemonMerge: true,
+    amaHammerBackgroundQueueImpl: () => queue, runDaemonCleanMergeAttemptImpl,
+    fetchLatestHeadReviewBodiesImpl: async () => [reviewBody],
+    loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true,
+      eligibility: { riskClasses: ['low', 'medium', 'high', 'critical'], highRiskRequiresTwoKey: false },
+      branchProtection: { required: false } }) }),
+    ...options,
+    ...closureOverrides,
+  });
   const pass = (labelNames = []) => handlePostedReviewRow({ rootDir, repoPath: row.repo, prNumber: row.pr_number,
     existing: row, currentRevisionRef: candidate.headSha, expectedHead: candidate.headSha, logger, labelNames,
     currentReviewRowReader: () => row,
@@ -2309,18 +2321,11 @@ function postedReviewDaemonFixture(t, runDaemonCleanMergeAttemptImpl, {
       amaHammerBackgroundQueueImpl: () => queue,
       recoverAmaAutomationImpl: () => assert.fail('daemon work must not enter automated recovery'),
       recoverOrphanImpl: async () => null,
-      maybeDispatchAmaClosureForImpl: input => maybeDispatchAmaClosureFor({
-        ...input, runDaemonCleanMergeAttemptImpl,
-        fetchLatestHeadReviewBodiesImpl: async () => [reviewBody],
-        loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true,
-          eligibility: { riskClasses: ['low', 'medium', 'high', 'critical'], highRiskRequiresTwoKey: false },
-          branchProtection: { required: false } }) }),
-        ...closureOverrides,
-      }),
+      maybeDispatchAmaClosureForImpl: dispatch,
       ...coexistenceOverrides,
     }),
   });
-  return { pass, queue, candidate, messages, rootDir, row, logger };
+  return { pass, dispatch, queue, candidate, messages, rootDir, row, logger };
 }
 
 test('background queue fences both active jobs and settled receipts by kind', async () => {
@@ -2433,6 +2438,94 @@ for (const route of ['stacked-base hold', 'recorded Hammer hold']) {
     assert.equal(daemonAttempts, 0);
   });
 }
+
+for (const route of ['direct stacked-base hold', 'exact-head review handoff']) {
+  test(`closure dispatch withdraws a queued daemon for ${route}`, async t => {
+    const { dispatch, queue, rootDir, row, candidate } = postedReviewDaemonFixture(t, () => {
+      assert.fail('closure must withdraw the daemon before it starts');
+    }, { queueOptions: { maxConcurrent: 1 } });
+    const blocker = Promise.withResolvers();
+    const runDaemon = t.mock.fn();
+    const reviewedHead = 'a'.repeat(40);
+    const headSha = 'b'.repeat(40);
+    const key = amaHammerBackgroundKey({ repo: row.repo, prNumber: row.pr_number, headSha });
+    queue.submit({ key: 'earlier-pr', run: () => blocker.promise });
+    try {
+      assert.equal(queue.submit({ key, kind: 'daemon-merge', run: runDaemon }).state, 'queued');
+      candidate.headSha = headSha;
+      if (route === 'direct stacked-base hold') {
+        candidate.stackedBaseHold = { reason: 'stacked-base-hold', skipMergeAgent: true, needsOperator: true };
+        assert.equal((await dispatch({ reviewStateRow: { ...row, reviewer_head_sha: headSha } })).reason, 'stacked-base-hold');
+      } else {
+        const db = openReviewStateDb(rootDir);
+        try {
+          ensureReviewStateSchema(db);
+          db.prepare(`INSERT INTO reviewed_prs
+            (repo, pr_number, reviewed_at, reviewer, pr_state, review_status, revision_ref, reviewer_head_sha)
+            VALUES (?, ?, '2026-05-07T12:00:00Z', 'claude', 'open', 'posted', ?, ?)`)
+            .run(row.repo, row.pr_number, reviewedHead, reviewedHead);
+          const result = await dispatch({
+            env: {},
+            reviewStateDb: db,
+            reviewStateRow: { ...row, revision_ref: reviewedHead, reviewer_head_sha: reviewedHead },
+            proveCloserAuthoredStaleHeadImpl: async () => ({
+              proven: true, reason: 'hammer-app-attestation-chain', currentHeadHammerPublicationOnly: true,
+            }),
+            fetchHeadCloserVerifiedCommitImpl: async () => ({
+              sha: headSha, parentCount: 1, parentSha: reviewedHead, changedFiles: ['src/example.mjs'],
+            }),
+          });
+          assert.equal(result.reason, 'exact-head-review-queued');
+          assert.equal(result.headSha, headSha);
+          assert.deepEqual(db.prepare('SELECT review_status, revision_ref FROM reviewed_prs').get(),
+            { review_status: 'pending', revision_ref: headSha });
+        } finally {
+          db.close();
+        }
+      }
+      assert.equal(queue.get(key, 'daemon-merge'), null);
+    } finally {
+      blocker.resolve();
+      await queue.drain();
+    }
+    assert.equal(runDaemon.mock.callCount(), 0);
+  });
+}
+
+test('a daemon that starts while evaluating a recorded Hammer hold reports in-flight', async t => {
+  const blocker = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const completion = Promise.withResolvers();
+  let recordedStop = null;
+  const { pass, queue } = postedReviewDaemonFixture(t, ({ signal }) => {
+    started.resolve(signal);
+    return completion.promise;
+  }, {
+    queueOptions: { maxConcurrent: 1 },
+    closureOverrides: {
+      readHammerStopForHeadImpl: () => recordedStop,
+      evaluateHammerStopHoldImpl: async () => {
+        blocker.resolve();
+        await started.promise;
+        return { action: 'hold' };
+      },
+    },
+  });
+  queue.submit({ key: 'earlier-pr', run: () => blocker.promise });
+  try {
+    const { key, state } = (await pass()).amaClosureResult.backgroundMerge;
+    assert.equal(state, 'queued');
+    recordedStop = { baselineFailureBase: 'base-sha' };
+    const { amaClosureResult } = await pass();
+    assert.deepEqual(amaClosureResult.backgroundMerge, { key, state: 'in-flight' });
+    assert.equal(queue.get(key, 'daemon-merge').state, 'running');
+    assert.equal((await started.promise).aborted, false);
+  } finally {
+    blocker.resolve();
+    completion.resolve({ disposition: 'failed-closed', reason: 'hold-label' });
+    await queue.drain();
+  }
+});
 
 test('a queued daemon that starts during the route recheck retains execution ownership', async t => {
   const blocker = Promise.withResolvers();
@@ -2660,14 +2753,14 @@ test('a settled lane-busy daemon merge retries the same head on the next pass an
   const calls = [];
   const { pass, queue, candidate, rootDir, row } = postedReviewDaemonFixture(t, async input => {
     calls.push(input.currentPrHeadSha);
-    if (calls.length <= 2) return { ...LANE_BUSY };
+    if (calls.length <= 4) return { ...LANE_BUSY, outcome: calls.length > 1 ? 'lane-busy' : undefined };
     candidate.prState = 'merged';
     return { disposition: 'merged', reason: 'merged', merged: true, remoteMergedConfirmed: true };
   });
   const submit = t.mock.method(queue, 'submit');
   assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
   await queue.drain();
-  for (const count of [2, 3]) {
+  for (const count of [2, 3, 4, 5]) {
     const retried = (await pass()).amaClosureResult;
     assert.equal(retried.reason, AMA_HAMMER_BACKGROUND_REASON, 'the busy settlement is retried, not consumed');
     assert.equal(submit.mock.callCount(), count);
@@ -2676,7 +2769,7 @@ test('a settled lane-busy daemon merge retries the same head on the next pass an
   }
   assert.equal(submit.mock.calls[0].arguments[0].timeoutMs > 0, true);
   assert.equal((await pass()).prTerminal, true);
-  assert.deepEqual(calls, ['abc123', 'abc123', 'abc123']);
+  assert.deepEqual(calls, Array(5).fill('abc123'));
   assert.equal(refreshCycles(rootDir, row), 0);
 });
 
@@ -2748,11 +2841,11 @@ test('a head that moves while the daemon waits for the lane is never merged', as
   assert.match(messages.join('\n'), /AMA daemon background merge settled .*reason=pr-head-moved/);
 });
 
-test('a lane that outlasts the bounded wait falls back to the existing refresh path and is not retried', async t => {
+test('a settled daemon refusal for red checks refreshes the snapshot without immediately retrying', async t => {
   let attempts = 0;
   const { pass, queue, rootDir, row } = postedReviewDaemonFixture(t, async () => {
     attempts += 1;
-    return { ...LANE_BUSY, outcome: 'lane-busy', waitedMs: 30_000 };
+    return { disposition: 'not-taken', reason: 'not-eligible', reasons: ['ci-not-green'] };
   }, { recoverAmaAutomationImpl: async ({ result }) => ({ outcome: 'ama-pending', amaClosureResult: result }) });
   const submit = t.mock.method(queue, 'submit');
   assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
@@ -2762,7 +2855,7 @@ test('a lane that outlasts the bounded wait falls back to the existing refresh p
   assert.equal(consumed.daemonCleanMerge, undefined);
   assert.equal(submit.mock.callCount(), 1);
   assert.equal(attempts, 1);
-  assert.ok(refreshCycles(rootDir, row) >= 1, 'the expired wait is ordinary refresh debt');
+  assert.ok(refreshCycles(rootDir, row) >= 1, 'a real gate refusal accrues refresh debt');
 });
 
 test('non-queue daemon attempts retain the caller operation deadline', async t => {

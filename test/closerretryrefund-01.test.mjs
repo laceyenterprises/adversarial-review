@@ -10,8 +10,9 @@ import { join } from 'node:path';
 
 import { appendAmaAuditAttempt, readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { escalateClosureBudget, refundInconclusiveExhaustion } from '../src/ama/closure-budget-escalation.mjs';
-import { evaluateCloserInconclusiveRetryGate, readCloserInconclusiveRetries }
+import { evaluateCloserInconclusiveRetryGate, readCloserInconclusiveRetries, recordCloserInconclusiveRetry }
   from '../src/ama/closer-inconclusive-retry.mjs';
+import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { supersedeNotBootedCloser } from '../src/ama/closer-supersede.mjs';
 import { evaluateHammerRetryCap, readHammerRetryCapLedger, recordHammerRetryDispatch }
   from '../src/ama/hammer-retry-cap.mjs';
@@ -104,7 +105,7 @@ test('a closer that pushed a remediation head before its merge step failed is re
     stop(hqRoot, launch, 'predicate-verdict-unavailable', { headSha: PUSHED });
   }
   const result = await escalateClosureBudget({ result: { nextAction: { ...R07, head: PUSHED } },
-    rootDir, hqRoot, ...identity, now: Date.parse(at(20)), observeWaitImpl: noPage });
+    rootDir, hqRoot, ...identity, now: new Date(at(20)), observeWaitImpl: noPage });
   assert.equal(result.inconclusiveExhaustion.refunded, 3);
 });
 
@@ -123,6 +124,22 @@ test('replaying out-of-order audit stops preserves the latest same-head retry ti
   assert.equal(evaluateCloserInconclusiveRetryGate(record, { headSha: HEAD, now: at(20) }).wait, true);
 });
 
+test('audit replay caps a future-dated same-head retry at the pass time', t => {
+  const { rootDir, hqRoot } = scratch(t);
+  for (const [launchRequestId, now] of [['lrq_prior', at(18)], ['lrq_skewed', at(30)]]) {
+    recordCloserInconclusiveRetry(rootDir, identity, { headSha: HEAD, launchRequestId, reason: 'needs-rebase-repair', now });
+  }
+  charge(rootDir, ['lrq_audit']);
+  stop(hqRoot, 'lrq_audit', 'needs-rebase-repair', { minute: 19 });
+
+  const result = refundInconclusiveExhaustion({ rootDir, hqRoot, ...identity, now: Date.parse(at(20)) });
+  assert.equal(result.refunded, 1);
+  const retry = readCloserInconclusiveRetries(rootDir, identity).heads[HEAD];
+  assert.equal(retry.attempt, 3);
+  assert.equal(retry.lastAttemptAt, at(20));
+  assert.equal(retry.nextAttemptAt, at(25));
+});
+
 test('an ISO replay time records the audit stop and refunds the charge', t => {
   const { rootDir, hqRoot } = scratch(t);
   charge(rootDir, ['lrq_iso']);
@@ -135,6 +152,42 @@ test('an ISO replay time records the audit stop and refunds the charge', t => {
   assert.equal(retry?.lastAttemptAt, at(19));
   assert.equal(retry.attempt, 1);
 });
+
+for (const [label, now] of [
+  ['an unparseable string', 'invalid-clock'],
+  ['null', null],
+  ['false', false],
+  ['true', true],
+  ['an array', [at(20)]],
+  ['an object', { valueOf: () => Date.parse(at(20)) }],
+]) {
+  test(`${label} as a replay clock leaves the ledger and retries intact and pages for the spent budget`, async t => {
+    const { rootDir, hqRoot } = scratch(t);
+    const launches = ['lrq_a', 'lrq_b', 'lrq_c'];
+    charge(rootDir, launches);
+    for (const launch of launches) stop(hqRoot, launch, 'needs-rebase-repair');
+    recordCloserInconclusiveRetry(rootDir, identity,
+      { headSha: HEAD, launchRequestId: 'lrq_prior', reason: 'needs-rebase-repair', now: at(19) });
+    assert.equal(capOf(rootDir).capExhausted, true);
+    const ledger = readHammerRetryCapLedger(rootDir, identity);
+    const retries = readCloserInconclusiveRetries(rootDir, identity);
+    const options = { rootDir, hqRoot, ...identity, now };
+    const pages = [];
+    const observeWaitImpl = args => observeClosureWait({ ...args, pageImpl: async message => { pages.push(message); } });
+
+    const result = await escalateClosureBudget({ ...options, result: { nextAction: R07 }, observeWaitImpl });
+    assert.equal(result.reason, 'closure-retry-exhausted');
+    assert.equal(result.needsOperator, true);
+    assert.equal(result.closureTerminal.owner, 'operator');
+    assert.deepEqual(result.inconclusiveExhaustion, { recovered: false, reason: 'invalid-now' });
+    assert.equal(pages.length, 1);
+    assert.match(pages[0], /invalid replay timestamp/);
+    assert.ok(Number.isFinite(result.boundedWait.startedAt));
+    assert.deepEqual(refundInconclusiveExhaustion(options), result.inconclusiveExhaustion);
+    assert.deepEqual(readHammerRetryCapLedger(rootDir, identity), ledger);
+    assert.deepEqual(readCloserInconclusiveRetries(rootDir, identity), retries);
+  });
+}
 
 test('genuine PR-attributed closer failures still exhaust the budget and publish a typed terminal state', async t => {
   const { rootDir, hqRoot } = scratch(t);

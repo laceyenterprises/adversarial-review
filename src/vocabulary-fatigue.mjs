@@ -159,7 +159,13 @@ export async function computeVocabularyFatigueFindingForPR({
   const cacheKey = expectedHead && expectedBase
     ? JSON.stringify([repoPath, prNumber, expectedHead, expectedBase, cfg]) : null;
   const hit = cacheKey ? fatigueCache.get(cacheKey) : null;
-  if (hit && now() - hit.at < FATIGUE_CACHE_TTL_MS) return structuredClone(hit.value);
+  if (hit) {
+    fatigueCache.delete(cacheKey);
+    if (now() - hit.at < FATIGUE_CACHE_TTL_MS) {
+      fatigueCache.set(cacheKey, hit);
+      return structuredClone(hit.value);
+    }
+  }
   try {
     const result = await fetchCommitSubjectsImpl(repoPath, prNumber, {
       execFileImpl: execFileAsync,

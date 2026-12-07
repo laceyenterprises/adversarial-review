@@ -7,6 +7,7 @@ this fixture needs neither that checkout nor its Python dependencies.
 
 import json
 import os
+import subprocess
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -82,6 +83,19 @@ def selected_checks(checks: list[Check], files: list[str]) -> list[Check]:
     return list(selected.values())
 
 
+def run_shell_command(command, *, cwd, env, timeout):
+    return subprocess.run(
+        command,
+        cwd=cwd,
+        env=env,
+        timeout=timeout,
+        shell=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+
+
 def run_check(
     check: Check,
     repo_root: Path,
@@ -103,7 +117,11 @@ def run_check(
     with open(os.environ["FIXTURE_LOCAL_CHECKS"], "a") as log:
         print(check.command, file=log)
     if check.name == os.environ.get("FIXTURE_CHILD_TIMEOUT"):
-        raise SystemExit(124)
+        raise SystemExit(
+            run_shell_command(
+                "exit 124", cwd=repo_root, env=os.environ, timeout=1
+            ).returncode
+        )
     if check.name == os.environ.get("FIXTURE_FAILED_GUARD"):
         return CheckResult(check, "fail", 0.0, reason="synthetic guard failure")
     if check.name == os.environ.get("FIXTURE_LOCAL_FAILURE"):

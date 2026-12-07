@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, symlinkSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, symlinkSync } from 'node:fs';
 import { basename, delimiter, isAbsolute, join } from 'node:path';
 import semver from 'semver';
 import { loadAwareTimeoutSeconds } from '../load-aware-timeout.mjs';
@@ -43,8 +43,12 @@ function declaredPin(root) {
   return range && range !== '*' ? { range, exact: false } : null;
 }
 
+function nodeIdentity(node) {
+  try { return realpathSync(node); }
+  catch { return node; }
+}
+
 function matchingNode(node, range, timeout) {
-  if (!node || !isAbsolute(node) || basename(node) !== 'node') return;
   try {
     const version = semver.valid(execFileSync(node, ['--version'], { env: {}, cwd: '/', encoding: 'utf8',
       timeout, killSignal: 'SIGKILL', maxBuffer: 1024, stdio: ['ignore', 'pipe', 'ignore'] }).trim());
@@ -67,10 +71,16 @@ export function resolveValidationNode(root, env = process.env, execPath = proces
     'cannot read the target Node declaration'); }
   if (!range && !strict) return {};
   if (!range) return { reason: NODE_PIN_UNDECLARED, detail: 'the target has no supported Node declaration' };
-  const candidates = new Set([env.HAM_VALIDATION_NODE_BIN, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN]);
+  const candidates = [env.HAM_VALIDATION_NODE_BIN, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN];
+  const seen = new Set([...rejected].map(nodeIdentity));
   const timeout = loadAwareTimeoutSeconds(2) * 1000;
   for (const node of candidates) {
-    if (rejected.has(node)) continue;
+    if (typeof node !== 'string' || !isAbsolute(node) || basename(node) !== 'node') continue;
+    let identity;
+    try { identity = realpathSync(node); }
+    catch { continue; }
+    if (seen.has(identity)) continue;
+    seen.add(identity);
     const remaining = deadline - Date.now();
     if (remaining <= 0) return { budgetExpired: true };
     const match = matchingNode(node, range, Math.min(timeout, remaining));

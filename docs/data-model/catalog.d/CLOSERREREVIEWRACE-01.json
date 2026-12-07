@@ -16,7 +16,8 @@
       ],
       "owner": "hammer publication controller",
       "optionalFields": [
-        "scopeObservation: remediation-scope-observed record for a successful publication with out-of-diff paths"
+        "scopeObservation: remediation-scope-observed record for a successful publication with scope evidence",
+        "excludedProtectedPaths: paths restored before publication"
       ]
     },
     {

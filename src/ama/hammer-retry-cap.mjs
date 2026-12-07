@@ -29,6 +29,7 @@ import { randomUUID } from 'node:crypto';
 import { validNoWorkVerdict } from '../execution-verdict.mjs';
 import { join } from 'node:path';
 import { hammerHeadOwnership } from '../hammer-head-ownership.mjs';
+import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
 
 import { writeFileAtomic } from '../atomic-write.mjs';
 import { PR_ROUND_KINDS, isVoidTerminalClass, readPrRoundLedger, recordPrRound, voidPrRound } from '../pr-round-ledger.mjs';
@@ -172,7 +173,7 @@ function writeHammerRetryCapLedger(rootDir, identity, doc) {
 
 // Permanent charge/refund identities survive every head/series reset.
 function durableChargeFields(ledger) {
-  return Object.fromEntries(['repairEpochs', 'reviewHarnessRefunds', 'dispatchCharges', 'noWorkRefunds', 'pendingTransientCharge', 'targetChargeEpoch', 'operatorApprovalRearms', 'phaseInputsReplacement', 'nonCloserHeadResets', 'stopRepairReservations', 'selfErrorRefunds', 'hostRestartVoids']
+  return Object.fromEntries(['repairEpochs', 'reviewHarnessRefunds', 'dispatchCharges', 'noWorkRefunds', 'pendingTransientCharge', 'targetChargeEpoch', 'operatorApprovalRearms', 'closerRevisionRearms', 'phaseInputsReplacement', 'nonCloserHeadResets', 'stopRepairReservations', 'selfErrorRefunds', 'hostRestartVoids']
     .filter(key => ledger?.[key] !== undefined).map(key => [key, ledger[key]]));
 }
 
@@ -339,6 +340,16 @@ function lifetimeChargeTime(ledger, ceiling) {
   return count === ledger.lifetimeAttemptCount ? latest : null;
 }
 
+// CLOSERREARM-01: the closer code that spent a budget is part of the charge. A
+// re-arm is keyed by the head and the revision that may retry it, and survives
+// every head, series and review reset like the other permanent identities.
+export const CLOSER_REVISION_REARM_REASON = 'closer-revision-changed';
+export function closerRevisionRearmKey(headSha, closerRevision) {
+  const head = normalizeKey(headSha);
+  const revision = normalizeKey(closerRevision);
+  return head && revision ? `${head}@${revision}` : null;
+}
+
 /**
  * Decide, without writing anything, whether a hammer dispatch for this PR is
  * within the retry cap.
@@ -363,6 +374,7 @@ export function evaluateHammerRetryCap(ledger, {
   jobKey,
   headSha,
   lifetimeDispatchCeiling = HAMMER_RETRY_CAP_LIFETIME_TOTAL_DISPATCHES,
+  closerRevision = REVIEW_SERVICE_REVISION,
 } = {}) {
   const lifetimeCeiling = normalizeHammerLifetimeDispatchCeiling(lifetimeDispatchCeiling);
   const incomingJobKey = normalizeKey(jobKey);
@@ -434,6 +446,16 @@ export function evaluateHammerRetryCap(ledger, {
     && approval.jobKey === incomingJobKey && Number.isFinite(Date.parse(approval.grantedAt))
     && [ledger.attemptCount, ledger.lifetimeAttemptCount ?? ledger.attemptCount,
       ledger.targetAttemptCount ?? 0].every(count => Number.isSafeInteger(count) && count >= 0);
+  // CLOSERREARM-01: a pending grant for this exact (head, running revision) is
+  // one more attempt. Unlike an operator approval it never lifts the lifetime
+  // ceiling, so the PR-wide bound still holds.
+  const revisionRearm = ledger?.closerRevisionRearms?.[closerRevisionRearmKey(incomingTargetSha, closerRevision)];
+  const closerRevisionRearmApplied = !operatorApprovalApplied && !ledger?.__corrupt && lifetimeCeiling > 0
+    && !lifetimeCapExhausted && Boolean(incomingTargetSha && incomingJobKey) && !jobKeyChanged
+    && revisionRearm?.state === 'pending' && revisionRearm.reason === CLOSER_REVISION_REARM_REASON
+    && revisionRearm.jobKey === incomingJobKey && Number.isFinite(Date.parse(revisionRearm.grantedAt))
+    && [ledger.attemptCount, ledger.lifetimeAttemptCount ?? ledger.attemptCount,
+      ledger.targetAttemptCount ?? 0].every(count => Number.isSafeInteger(count) && count >= 0);
   // An exhausted lifetime budget with complete confirmed charge accounting
   // predates any later re-alert. Otherwise require the active durable alert.
   // updatedAt also changes on repeat observations and is never an anchor.
@@ -448,6 +470,7 @@ export function evaluateHammerRetryCap(ledger, {
   return {
     recordedAt,
     ...(operatorApprovalApplied ? { operatorApprovalApplied: true } : {}),
+    ...(closerRevisionRearmApplied ? { closerRevisionRearmApplied: true } : {}),
     jobKeyChanged,
     priorAttemptCount,
     nextAttemptCount,
@@ -462,7 +485,7 @@ export function evaluateHammerRetryCap(ledger, {
     targetShaChanged,
     targetAlreadySuppressed,
     targetRedriveCapExhausted,
-    capExhausted: operatorApprovalApplied ? false : capExhausted,
+    capExhausted: operatorApprovalApplied || closerRevisionRearmApplied ? false : capExhausted,
     seriesAlertAlreadyEmitted,
     lifetimeAlertAlreadyEmitted,
     targetAlertAlreadyEmitted,
@@ -487,6 +510,7 @@ function recordHammerRetryDispatchUnlocked(rootDir, identity, {
   waitBudget = null,
   preserveSuppression = false,
   lifetimeDispatchCeiling = HAMMER_RETRY_CAP_LIFETIME_TOTAL_DISPATCHES,
+  closerRevision = REVIEW_SERVICE_REVISION,
   now = null,
 } = {}) {
   const existing = readHammerRetryCapLedger(rootDir, identity);
@@ -514,7 +538,7 @@ function recordHammerRetryDispatchUnlocked(rootDir, identity, {
   // Receipt recovery may repeat after a crash between the charge and record
   // persistence. Keys survive series resets, just like lifetime charges.
   if (dispatchKey && existing?.chargedDispatchKeys?.includes(dispatchKey)) return existing;
-  const decision = evaluateHammerRetryCap(existing, { jobKey, headSha, lifetimeDispatchCeiling });
+  const decision = evaluateHammerRetryCap(existing, { jobKey, headSha, lifetimeDispatchCeiling, closerRevision });
   const incomingJobKey = normalizeKey(jobKey);
   const head = normalizeKey(headSha);
   const existingTargetSha = normalizeKey(existing?.targetRemediationSha);
@@ -585,12 +609,19 @@ function recordHammerRetryDispatchUnlocked(rootDir, identity, {
     doc.operatorApprovalRearms = { ...existing.operatorApprovalRearms, [head]: { ...approval,
       state: 'consumed', consumedAt: now || new Date().toISOString(), launchRequestId, dispatchKey } };
   }
+  const rearmKey = closerRevisionRearmKey(head, closerRevision);
+  const rearm = rearmKey ? existing?.closerRevisionRearms?.[rearmKey] : null;
+  if (rearm?.state === 'pending' && rearm.jobKey === doc.jobKey) {
+    doc.closerRevisionRearms = { ...existing.closerRevisionRearms, [rearmKey]: { ...rearm,
+      state: 'consumed', consumedAt: now || new Date().toISOString(), launchRequestId, dispatchKey } };
+  }
   if (chargeKey) {
     const pending = existing?.pendingTransientCharge;
     const transient = pending?.headSha === head && pending.jobKey === doc.jobKey ? pending : null;
     doc.dispatchCharges = { ...existing?.dispatchCharges, [chargeKey]: {
       launchRequestId: normalizeKey(launchRequestId), attempt: 1, consumerVersion: 1, waitBudget,
       targetEpoch: doc.targetChargeEpoch, refundedBudgets: {},
+      closerRevision: normalizeKey(closerRevision),
       jobKey: doc.jobKey, headSha: head, chargedAt: now || new Date().toISOString(),
       transientGrantId: transient?.id || null,
     } };
@@ -1314,6 +1345,57 @@ export function rearmOperatorApprovedCloser(rootDir, identity, {
       grantedAt: now || new Date().toISOString() };
     writeHammerRetryCapLedger(rootDir, identity, { ...ledger,
       operatorApprovalRearms: { ...ledger.operatorApprovalRearms, [headSha]: receipt } });
+    return { granted: true, reason: receipt.reason };
+  });
+}
+
+// CLOSERREARM-01: a spent closer budget is a count of attempts made by one
+// version of the closer's code. When the running revision differs from the one
+// on every charge that spent it, grant exactly one more attempt for the head. A
+// charge with no recorded revision predates this record, proves nothing and
+// re-arms nothing. The receipt is permanent and keyed by (head, revision), so
+// the same revision never re-arms a head twice. The lifetime ceiling still
+// stops it, and a head change keeps the existing reset rules because the key
+// names the head.
+export function rearmClosureOnCloserRevision(rootDir, identity, {
+  jobKey, headSha, closerRevision = REVIEW_SERVICE_REVISION, now,
+  lifetimeDispatchCeiling = HAMMER_RETRY_CAP_LIFETIME_TOTAL_DISPATCHES,
+} = {}) {
+  const refuse = reason => ({ granted: false, reason });
+  const key = closerRevisionRearmKey(headSha, closerRevision);
+  const job = normalizeKey(jobKey);
+  if (!key || !job) return refuse('revision-or-head-unknown');
+  if (normalizeHammerLifetimeDispatchCeiling(lifetimeDispatchCeiling) === 0) return refuse('lifetime-ceiling-reached');
+  const head = normalizeKey(headSha);
+  const revision = normalizeKey(closerRevision);
+  const assess = ledger => {
+    if (!ledger || ledger.__corrupt || normalizeKey(ledger.jobKey) !== job) return refuse('no-series');
+    if (![ledger.attemptCount, ledger.lifetimeAttemptCount ?? ledger.attemptCount,
+      ledger.targetAttemptCount ?? 0].every(count => Number.isSafeInteger(count) && count >= 0)) return refuse('invalid-counters');
+    if (ledger.closerRevisionRearms?.[key]) return refuse('already-rearmed');
+    const decision = evaluateHammerRetryCap(ledger, { jobKey, headSha, lifetimeDispatchCeiling, closerRevision });
+    if (decision.lifetimeCapExhausted) return refuse('lifetime-ceiling-reached');
+    if (!decision.capExhausted) return refuse('cap-not-exhausted');
+    // A partial refund can leave the charge active in one of the two budgets.
+    const spent = Object.values(ledger.dispatchCharges || {}).filter(charge =>
+      (charge?.jobKey === job && !charge.refundedBudgets?.pr)
+      || (ledger.targetRemediationSha === head && charge?.headSha === head && ledger.targetChargeEpoch
+        && charge.targetEpoch === ledger.targetChargeEpoch && !charge.refundedBudgets?.head));
+    if (!spent.length || spent.some(charge => !normalizeKey(charge.closerRevision))) return refuse('revision-unrecorded');
+    if (spent.some(charge => normalizeKey(charge.closerRevision) === revision)) return refuse('same-revision');
+    return { granted: true, spentRevisions: [...new Set(spent.map(charge => normalizeKey(charge.closerRevision)))] };
+  };
+  // Only grant candidates need a writer lock. Recheck against the locked read.
+  const observed = assess(readHammerRetryCapLedger(rootDir, identity));
+  if (!observed.granted) return observed;
+  return mutateHammerLedger(rootDir, identity, () => {
+    const ledger = readHammerRetryCapLedger(rootDir, identity);
+    const eligibility = assess(ledger);
+    if (!eligibility.granted) return eligibility;
+    const receipt = { state: 'pending', reason: CLOSER_REVISION_REARM_REASON, jobKey: job, headSha: head,
+      closerRevision: revision, spentRevisions: eligibility.spentRevisions, grantedAt: now || new Date().toISOString() };
+    writeHammerRetryCapLedger(rootDir, identity, { ...ledger,
+      closerRevisionRearms: { ...ledger.closerRevisionRearms, [key]: receipt } });
     return { granted: true, reason: receipt.reason };
   });
 }

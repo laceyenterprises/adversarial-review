@@ -1751,7 +1751,8 @@ and authorized above-cap operator replacements.
 At the legacy closer's final gate, a confirmed conflict can yield the merge
 lease for up to two local replays with validation and exact-head publication.
 A changed patch goes to independent review. An unfinished replay records
-`needs-rebase-repair` and enters the existing inconclusive retry. An unsafe
+`needs-rebase-repair` and enters the existing inconclusive retry. If verify-head
+routed a gate cap into repair, the original receipt remains in the audit. An unsafe
 resolution records `conflict-semantic-unsafe` and counts against the budget.
 The daemon and queue executor require `MERGEABLE`.
 
@@ -1766,6 +1767,11 @@ An exhausted transient history read retains its class in audit `reasonDetail`
 and uses registered `history-read-failed` for an uncounted deferral and the
 watcher's inconclusive retry. A permanent history read failure produces a
 counted stop with its classified reason and ordinary stop hold. The exact-head review and CI gates govern subsequent attempts.
+
+The closer selects a conflict repair's local checks from its captured rebase
+base. A local timeout can continue to publication once controller cleanup is
+confirmed. A head-move refusal without an owned publication returns a
+failed-without-merge audit for HQ's `no_work_done` classification.
 
 During the hammer's outside-lease local validation, a selected CI-mirror
 check can reuse successful GitHub Actions job evidence from the same head
@@ -2676,7 +2682,7 @@ guards still apply, and an already captured prompt path must remain unchanged.
 | Path | When | What happens |
 |---|---|---|
 | **Hammer (repair and fallback)** | Blocking final findings, conflicts, CI-only repair, or findings required by the domain policy; configured eligibility still applies | The watcher dispatches exactly one hammer terminal-remediation worker (`templates/hammer-prompt.md`, via `src/ama/dispatch-closer.mjs`). In the default `watcher.ama_hammer_dispatch_mode: inline` mode, the posted-review phase awaits that `hq dispatch` attempt. In `background` mode, the phase submits the same closer call to a bounded in-process queue keyed by PR@head with durable pending intent under `data/ama-hammer-background/` (recovered through normal guards on the first adoption phase after restart), returns retained ownership (`ama-pending`) with reason `ama-closer-dispatch-backgrounded`, and lets the closer's lease/dispatch-record guards prevent duplicate launches on later ticks. The hammer remediates and rebases when GitHub reports a conflict or strict/unknown BEHIND. When remediation or a required rebase publishes a new head, REVIEWCONVERGE-01 releases any held merge lease before requesting independent review of the published SHA. Once that review settles, ordinary closure applies the required checks and merge predicates to that head. An eligible, already-reviewed head can proceed under the hammer’s merge lease with `--match-head-commit`. Required checks and applicable changed-surface tests still gate merge. LEASEFAIR-01 releases the lease during the first CI wait. HAMRESUMEOWED-01 retains CLEAN and known non-strict MERGEABLE BEHIND heads, including overlapping-file base advances. |
-| **Daemon merge (clean completion)** | Settled Comment-only or Approved exact-head review with known zero blocking findings and a known non-blocking count. `code-pr` and `research-finding` queue those advisories in the FINDINGS backlog before merge. `code-pr-security` requires zero non-blocking findings. Current-head `operator-approved` also follows its existing approval rules; green required checks, a MERGEABLE PR, and a live validated head remain mandatory. Advisory-only deferred merges require real green CI; explicit no-CI bootstrap evidence applies only to zero-finding reviews (or when `strict_mode` is off) | Posted review submits to the shared PR@head background queue and returns `ama-closer-dispatch-backgrounded` while running or while a queued attempt still owns the current route. A fresh same-head decision that selects another route removes a still-queued daemon attempt, including stacked-base holds, recorded Hammer holds and exact-head review handoffs that return early. Discovery resumes after queued cancellation or execution settlement and defers through timeout unwind. Receipts and timeout errors are scoped to their execution kind, and a pass that selects another route discards the prior daemon receipt. A settled lease-contention receipt prompts an immediate retry on a daemon-selected pass. Rejections reach posted-review no-progress accounting. Non-queue callers retain the soft operation deadline. The load-scaled execution timeout signals cancellation and enters existing closure timeout recovery while the concrete attempt retains its slot until it settles. The daemon merges through a bounded `gh pr merge --match-head-commit` subprocess under the shared merge lease (`src/ama/daemon-merge.mjs`). An approval override records operator evidence and distinct closure authority in the audit. No agent is spawned. Dispositions: `merged`, `failed-closed` (conflicts, real CI failures and stale heads fall through to capped HAM; a current MERGEABLE clean head waiting on empty/no-CI evidence or cancelled recovery returns to the merge-agent path), `deferred` (lease contention; retry next tick), `not-taken` (a current MERGEABLE zero-finding settled head waiting on empty/no-CI evidence or cancelled recovery returns to the merge path; remediable failures and findings requiring remediation fall through to HAM). Protective predecessor and revoked-approval holds remain authoritative. |
+| **Daemon merge (clean completion)** | Settled Comment-only or Approved exact-head review with known zero blocking findings and a known non-blocking count. `code-pr` and `research-finding` queue those advisories in the FINDINGS backlog before merge. `code-pr-security` requires zero non-blocking findings. Current-head `operator-approved` also follows its existing approval rules; green required checks, a MERGEABLE PR, and a live validated head remain mandatory. Advisory-only deferred merges require real green CI; explicit no-CI bootstrap evidence applies only to zero-finding reviews (or when `strict_mode` is off) | Posted review submits to the shared PR@head background queue and returns `ama-closer-dispatch-backgrounded` while running or while a queued attempt still owns the current route. A fresh same-head decision that selects another route removes a still-queued daemon attempt, including stacked-base holds, recorded Hammer holds and exact-head review handoffs that return early. If a daemon starts during recorded Hammer hold evaluation, the pass reports it as `in-flight`. Discovery resumes after queued cancellation or execution settlement and defers through timeout unwind. Receipts and timeout errors are scoped to their execution kind, and a pass that selects another route discards the prior daemon receipt. A settled lease-contention receipt prompts an immediate retry on a daemon-selected pass. Rejections reach posted-review no-progress accounting. Non-queue callers retain the soft operation deadline. The load-scaled execution timeout signals cancellation and enters existing closure timeout recovery while the concrete attempt retains its slot until it settles. The daemon merges through a bounded `gh pr merge --match-head-commit` subprocess under the shared merge lease (`src/ama/daemon-merge.mjs`). An approval override records operator evidence and distinct closure authority in the audit. No agent is spawned. Dispositions: `merged`, `failed-closed` (conflicts, real CI failures and stale heads fall through to capped HAM; a current MERGEABLE clean head waiting on empty/no-CI evidence or cancelled recovery returns to the merge-agent path), `deferred` (lease contention; retry next tick), `not-taken` (a current MERGEABLE zero-finding settled head waiting on empty/no-CI evidence or cancelled recovery returns to the merge path; remediable failures and findings requiring remediation fall through to HAM). Protective predecessor and revoked-approval holds remain authoritative. |
 
 
 **Queue-v2 lanes (MRQ-21).** The two paths above are the legacy rule. On a
@@ -2729,7 +2735,12 @@ across heads for restoration before `nextEligibleAt` plus one configured watcher
 poll interval (unscaled). A later absent closer joins at the tail; a continuously
 registered waiter keeps its position through its invocation deadline. Existing
 backoff lets delayed requests yield to ready waiters. Daemon releases preserve
-closer memory with its fixed expiry while their reservations rejoin at the tail. Parking and merged/closed releases
+closer memory with its fixed expiry while their reservations ordinarily rejoin
+at the tail. A fresh `stacked-base-read-failed` or `stacked-base-merged` outcome
+for the leased head releases the daemon turn with its existing refund and
+backoff. The daemon can register after backoff through ordinary exact-head
+admission. Separate same-head daemon reservations retain their arrival and yield during
+backoff. Parking and merged/closed releases
 clear remembered arrivals across heads. Fresh closer invocations restore the
 arrival while measuring their expiry from registration. Consecutive chargeable
 failures through the existing attempt cap park that head with
@@ -4010,10 +4021,11 @@ Closure next-action row/action/reason and returned/current-head stored daemon
 declines participate in the lane fingerprint. Stored decline changes or
 clearance admit the next tick before backoff, within the existing per-head
 reset cap. A new watcher build identity or effective config generation resets
-persisted lanes to active at startup, including legacy unstamped records.
+non-neutral lanes to active at startup. Unstamped non-neutral lanes also reset.
 Prior counters remain in bounded generation history; the last actual walk
 anchor is preserved. Operator alert debounce survives generation changes.
-Neutral lanes (nothing to reset) are skipped rather than rewritten (WATCHERLANESWEEP-01).
+Startup leaves neutral lanes byte-for-byte unchanged (WATCHERLANESWEEP-01).
+A later generation-aware lane run writes the current generation stamp.
 Incomplete walks absorb local decline changes and charge the decision-reset cap
 without clearing scheduling debt; resource-limited observations leave tick debt
 unchanged. Startup identity/list/write faults warn and preserve affected backoff
@@ -4092,6 +4104,17 @@ generation. Ledger lock order consumes the next new charge regardless of
 clock precision; a consumed receipt starts one fresh cap-alert episode.
 Watcher and closer exclude the same gate status context. A pending grant
 cannot supersede the newer clean-review daemon path.
+
+CLOSERREARM-01: a closer budget spent by one revision of the closer's code gets
+one fresh attempt per head when a different revision runs. Charges and bounded
+waits record the running revision; a locked retry-ledger receipt keyed by head
+and revision grants the attempt, the next confirmed charge consumes it and the
+pair never re-arms again. R07 `retry-exhausted` therefore no longer holds for
+that head, and a spent `snapshot-refresh` wait on a clean, green, mergeable PR
+can register a pending exact-head receipt at R16. Ordinary R15 admission resumes
+it and settles it after the executor returns. Lifetime ceiling, merge
+predicates, leases and the queue-owner lock are unchanged; unrecorded revisions
+re-arm nothing.
 
 REMEDIATORLANE-01 extends the existing follow-up-job.10 requeue trigger: a
 claimed native job whose remaining declared lanes require account-bound HQ
@@ -4234,7 +4257,9 @@ A spent closure budget first refunds each closer-fault charge (closer or
 infrastructure stop origin in the AMA audit, an owned inconclusive launch, or a
 not-booted closer the pipeline superseded) and re-arms one ordinary closer
 (`closure-budget-refunded`), with backoff measured from the recorded stop or a
-later retry timestamp already recorded for that head. A zero-finding exact-head
+later retry timestamp already recorded for that head, capped at the current
+pass time. An invalid replay timestamp skips refunds and enters the named
+operator escalation with the clock error in the page. A zero-finding exact-head
 review on a green MERGEABLE head is not shadowed by the spent budget: it selects
 the daemon row. A budget still spent by real attempts selects a named operator
 escalation: `closure-retry-exhausted` or `closure-lifetime-exhausted`, published

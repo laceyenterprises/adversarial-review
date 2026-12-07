@@ -61,6 +61,10 @@ ham_append_terminal_audit() {
   HAM_NO_MERGE_NOTE="Waited ${HAM_HEAD_WAITED_SECONDS:-0}s for the published head and ${HAM_REQUIRED_CHECKS_WAITED_SECONDS:-0}s for required checks on that exact head."
   ham_audit_outcome="$1"
   ham_audit_reason="$2"
+  if [ "$ham_audit_outcome" = superseded ] \
+    && { [ -z "${HAM_PUSHED_HEAD:-}" ] || [ "$HAM_PUSHED_HEAD" = "<<REVIEWED_SHA>>" ]; }; then
+    ham_audit_outcome=failed-without-merge
+  fi
   ham_phase_reason="$ham_audit_reason"
   if [ "$1" = "succeeded" ] && [ "${HAM_OWN_MERGE_EXECUTED:-0}" != "1" ]; then
     ham_phase_reason="already-merged-by-other"

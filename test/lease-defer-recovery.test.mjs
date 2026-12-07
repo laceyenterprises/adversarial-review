@@ -107,8 +107,7 @@ for (const [reason, pr] of [
     assert.match(result.stderr, new RegExp(reason));
     assert.equal(existsSync(join(dir, 'data', 'merge-leases')), false);
     const audit = readAmaAuditEntry(dir, 'fixture/repo', 42, head);
-    const outcome = reason === 'head-changed' ? 'superseded'
-      : reason === 'pr-not-open' ? 'failed-without-merge' : 'deferred';
+    const outcome = ['head-changed', 'pr-not-open'].includes(reason) ? 'failed-without-merge' : 'deferred';
     assert.equal(audit.status, outcome);
     assert.equal(audit.attempts.at(-1).outcome, outcome);
     assert.equal(audit.attempts.at(-1).reason, `merge-lease-admission:${reason}`);

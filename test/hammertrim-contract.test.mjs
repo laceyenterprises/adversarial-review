@@ -829,7 +829,8 @@ echo "STATUS=$? HELD=$HAM_MERGE_LEASE_HELD OWN=$HAM_OWN_MERGE_EXECUTED EXIT=$HAM
         assert.equal(attempt.mergeWriter.write, 'unknown');
         assert.match(result.stdout, /STATUS=0 HELD=0 OWN=0/);
       } else if (scenario === 'moved after write error') {
-        assert.equal(attempt.outcome, 'superseded');
+        assert.equal(attempt.outcome, 'failed-without-merge');
+        assert.equal(attempt.reason, 'live-head-moved-before-merge');
         assert.equal(attempt.mergeWriter.readbackHead, 'c'.repeat(40));
       } else if (scenario === 'writer proof timeout') {
         assert.equal(attempt.reason, 'legacy-writer-timeout');

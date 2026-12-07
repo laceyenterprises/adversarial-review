@@ -1,6 +1,6 @@
 import { withTransientGitRetries } from './reviewer-git-retries.mjs';
 import { execFile } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { githubTokenForTarget } from './github-owner-token.mjs';
@@ -29,6 +29,25 @@ function githubOriginRepo(origin) {
   return path && repoPattern.test(path) ? path.toLowerCase() : null;
 }
 
+// Agent OS keeps a verified clone of every registered repository at
+// <HQ_ROOT>/repos/<registered-name>, with the registration record beside it in
+// .hq/registration.json (the same inventory `hq repo list` reads). The record's
+// url, not the flat directory name, says which GitHub repository it is. The
+// origin identity check below still gates every candidate this returns.
+function registeredCloneCandidates(target, env) {
+  const hqRoot = env.HQ_ROOT;
+  if (!hqRoot || !isAbsolute(hqRoot)) return [];
+  const reposDir = join(hqRoot, 'repos');
+  try {
+    return readdirSync(reposDir).sort().flatMap((name) => {
+      try {
+        const { url } = JSON.parse(readFileSync(join(reposDir, name, '.hq', 'registration.json'), 'utf8'));
+        return typeof url === 'string' && githubOriginRepo(url.trim()) === target ? [join(reposDir, name)] : [];
+      } catch { return []; }
+    });
+  } catch { return []; }
+}
+
 export async function resolveRepoCheckoutDir({
   repo, rootDir, env = process.env, execFileImpl = execFileAsync, onUnavailable,
 }) {
@@ -37,12 +56,17 @@ export async function resolveRepoCheckoutDir({
   const target = slugPath.toLowerCase();
   const cloneRoot = env.ADVERSARIAL_REVIEWER_CLONE_ROOT;
   const deployCandidates = [rootDir, join(rootDir, '..', '..')];
-  const cloneCandidates = [];
+  const registeredCandidates = registeredCloneCandidates(target, env);
+  const cloneCandidates = [...registeredCandidates];
   if (cloneRoot && isAbsolute(cloneRoot)) {
     cloneCandidates.push(join(cloneRoot, slugPath));
     if (slugPath !== target) cloneCandidates.push(join(cloneRoot, target));
   }
   let cause = 'no-checkout';
+  // Order: the service checkout and superproject are the code actually
+  // deployed; the registration is a recorded, per-repository statement of where
+  // the verified clone lives; the clone root is an operator-wide directory
+  // convention, so a specific record outranks it.
   for (const candidate of [...deployCandidates, ...cloneCandidates]) {
     try {
       const cwd = realpathSync.native(candidate);

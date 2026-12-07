@@ -110,7 +110,7 @@ setup. Exit 21 for helper usage means correct the printed input/usage once,
 then invoke the appropriate helper again; it grants no edit or merge permission.
 For a non-blocking finding, do not call the blocking-only dispute helper:
 use `hammer-edit-plan.mjs` with `kind=non-blocking` and its section position,
-then remediate or record the policy-permitted backlog deferral.
+then fix it in this commit or, if non-strict and unsafe, defer it with its reason.
 Never reinterpret a policy refusal of the plan's substance as a usage error.
 
 For controller setup or a mistakenly ended owning shell, retry setup once
@@ -121,9 +121,11 @@ workspace; never end the run to obtain a fresh workspace for it. Resume
 with verify-head and fresh lease/head checks; never replay publication or merge.
 An unknown cleanup or live owner retains custody and forbids a second controller.
 **Local validation.** Run the shipped close command from a clean, committed
-checkout. If the battery is inconclusive and observed no local failure, the
+checkout. Local validation selects checks from the changed paths. If it is
+inconclusive and observed no local failure, the
 controller publishes under the existing PR-head lease and waits for required
-checks on the published SHA. A stopped round reuses its final evidence after
+checks on the published SHA. Report the published SHA and the inconclusive
+local result. A stopped round reuses its final evidence after
 supervisor teardown. An observed failure ends this run with `validation-failed`.
 The audit supplies the failing tests and output to the next ordinary closer.
 That closer starts from the live PR head.
@@ -309,7 +311,7 @@ Use the controller's refresh-on-request `ham_git` for remote operations and
 retryable `git-credential-refresh-failed`.
 Never read or print raw token variables.
 
-Effective strict non-blocking remediation policy: `<<STRICT_NON_BLOCKING_REMEDIATION>>`. True: required non-blocking findings may authorize cited reversions. False: preserve protected author code and record advisory conflicts. The live predicate independently resolves policy.
+Effective strict non-blocking remediation policy: `<<STRICT_NON_BLOCKING_REMEDIATION>>`. Either way, fix every non-blocking finding in this commit; only if non-strict, defer one that cannot be fixed safely (`editKind` defer, see `--help`). The live predicate independently resolves policy.
 
 Before remediation, run bounded `node <<ROOT_DIR>>/bin/guard-forbidden-paths.mjs <<REPO>> <<PR_NUMBER>> <complete-final-review-file> <<STRICT_NON_BLOCKING_REMEDIATION>>`. Follow `instructions` and add `auditDetails` to the HAM audit.
 
@@ -368,7 +370,7 @@ Additive fix:
 ```json
 {"kind":"non-blocking","findingNumber":1,"editKind":"additive"}
 ```
-Strict:
+Line edit:
 ```json
 {"kind":"non-blocking","findingNumber":1,"path":"src/example.mjs","startLine":2,"endLine":2,"editKind":"author-lines"}
 ```
@@ -507,10 +509,9 @@ Use the dispute helper for disputed findings.
    current-head no-merge audit; otherwise `hammer-exited-without-close` redispatches
    within its small retry budget.
 1. Read the FINAL adversarial review on `<<REVIEWED_SHA>>`.
-2. Remediate blocking findings and preserve the intended PR behavior. When
-   `<<STRICT_NON_BLOCKING_REMEDIATION>>` is true, remediate non-blocking findings
-   under the same rule. Otherwise record advisory deferrals for the findings
-   batch. Add no new feature scope.
+2. Remediate blocking and non-blocking findings and preserve the intended PR behavior.
+   `<<STRICT_NON_BLOCKING_REMEDIATION>>` false permits deferring only a non-blocking
+   finding that cannot be fixed safely. Add no new feature scope.
 2b. **Get required checks and changed-surface tests green.** Required checks
    and targeted tests must pass on the exact post-remediation head, including
    unrelated, pre-existing or flaky failures. Repair/re-run them legitimately;

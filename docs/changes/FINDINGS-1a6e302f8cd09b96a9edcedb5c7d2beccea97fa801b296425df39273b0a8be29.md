@@ -19,7 +19,10 @@ None.
 
 ## Verification
 
-- `npm run lint` completed with zero errors and 148 existing warnings.
+The preparation run for [PR #2242](https://github.com/laceyenterprises/adversarial-review/pull/2242)
+recorded these results at head `7cbe875e0e798408b7174f03721d9efab9f69118`.
+
+- `npm run lint` completed with zero errors and 148 warnings.
 - `npm run typecheck:contracts` passed.
 - `bash demo/research-finding-walkthrough.sh` produced three byte-stable
   transcript deliveries.
@@ -33,9 +36,13 @@ npm test -- test/findings-batch.test.mjs test/hamciauth-01.test.mjs \
 ```
 
 The original run at `8203cc25b59c4143b94e38cc026cf9e432bcce48` reported 493
-passing tests, with zero failures or skips.
-[PR #2252](https://github.com/laceyenterprises/adversarial-review/pull/2252)
+passing tests, with zero failures or skips. This result was documented in
+[PR #2252](https://github.com/laceyenterprises/adversarial-review/pull/2252).
+The original run's Node.js version, npm version, and platform are unknown.
 
 The rerun on `origin/main` at `5c7ddc86598b2d9ff78290260b76f7af92a5140a`
 used Node.js `v26.10.0` and npm `11.19.1` on macOS arm64. All 498 tests
-passed, with zero failures or skips.
+passed, with zero failures or skips. The newer base includes five additional
+test cases across the same five files from
+[PR #2245](https://github.com/laceyenterprises/adversarial-review/pull/2245)
+and [PR #2251](https://github.com/laceyenterprises/adversarial-review/pull/2251).

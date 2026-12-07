@@ -1,5 +1,7 @@
+import { join } from 'node:path';
 import { resolveKbDispatchRoute } from './kb-repository.mjs';
 import { markFollowUpJobStopped, writeFollowUpJob } from './follow-up-jobs.mjs';
+import { withFollowUpJobLock } from './follow-up-job-write.mjs';
 import { requeueClaimedFollowUpJobBeforeSpawn } from './remediation-claimed-requeue.mjs';
 
 // KBCLOSE-01: a KB repository accepts commits only from `iq` with a source agent.
@@ -11,10 +13,13 @@ export async function resolveClaimedKbRemediation({ rootDir, claimed, env, execF
   const route = await resolveKbDispatchRoute({ repo: claimed.job.repo, prNumber: claimed.job.prNumber,
     headSha: claimed.job.revisionRef || claimed.job.headSha, env, execFileImpl, logger: log });
   if (route.deferred) {
-    const requeued = requeueClaimedFollowUpJobBeforeSpawn({ rootDir, jobPath: claimed.jobPath,
-      requeuedAt: now() });
-    requeued.job.remediationPlan.retryAfter = new Date(Date.parse(now()) + 30_000).toISOString();
-    writeFollowUpJob(requeued.jobPath, requeued.job);
+    const requeuedAt = now();
+    const requeued = withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+      const pending = requeueClaimedFollowUpJobBeforeSpawn({ rootDir, jobPath: claimed.jobPath, requeuedAt });
+      pending.job.remediationPlan.retryAfter = new Date(Date.parse(requeuedAt) + 30_000).toISOString();
+      writeFollowUpJob(pending.jobPath, pending.job);
+      return pending;
+    });
     delayedPendingPaths?.add?.(requeued.jobPath);
     return { result: { consumed: false, reason: 'kb-source-read-deferred', job: requeued.job,
       jobPath: requeued.jobPath } };

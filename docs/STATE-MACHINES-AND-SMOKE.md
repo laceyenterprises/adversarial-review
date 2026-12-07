@@ -1297,9 +1297,13 @@ cancellation closes the watcher. A live base change (`pr-base-moved`) or
 unavailable base (`live-base-unresolved`) defers the daemon at the post-wait
 check or at the merge transport check. When the result proves the merge
 command never ran, the background queue retries with the next poll's candidate
-and lane within the same three-retry budget. A possible merge invocation takes
-snapshot refresh. The offline daemon lane and posted-review fixtures cover
-the transport fence, same-head recovery with the current base, and the retry cap.
+and lane within the same three-retry budget. A posted review remains valid for
+the same head after a retarget, and the daemon can merge into the new base once
+the live merge predicates pass. At the transport fence, only the first
+merge-loop attempt can prove no invocation for this recovery. A base deferral
+on a later attempt follows snapshot refresh. The offline daemon lane,
+merge-loop and posted-review fixtures cover the transport fence, first-attempt
+proof, same-head recovery with the current base, and the retry cap.
 
 CLOSERREFRESHLOOP-01 retries explicit transient declines at the same head after
 changed live gate observations supersede transient execution evidence and

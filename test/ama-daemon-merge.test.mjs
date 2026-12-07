@@ -283,6 +283,26 @@ test('terminal review holds refuse before lease acquisition and remain recoverab
   }
 });
 
+test('a base transport hold proves no merge invocation only on the first merge-loop attempt', async () => {
+  const baseHold = {
+    exitCode: 1,
+    mergeNotInvoked: true,
+    closureHold: { reason: 'stacked-base-read-failed', needsOperator: false },
+  };
+  // The wrapper uses this hold for a base-route deferral before the subprocess.
+  const retryableFailure = { exitCode: 1, stderr: 'connection reset by peer' };
+  for (const firstAttempt of [true, false]) {
+    const mergeResults = firstAttempt ? [baseHold] : [retryableFailure, baseHold];
+    const h = makeHarness({ mergeResults });
+    const result = await attemptDaemonCleanMerge(baseArgs(h));
+    assert.equal(result.reason, baseHold.closureHold.reason);
+    assert.equal(result.merged, false);
+    assert.equal(result.mergeNotInvoked, firstAttempt ? true : undefined);
+    assert.equal(h.calls.merge, mergeResults.length);
+    assert.equal(h.calls.release, 1);
+  }
+});
+
 test('permanent issuer gaps surface operator custody before lease, at live gate and at transport', async () => {
   const proof = { ok: false, reason: 'terminal-review-issuer-unverifiable', needsOperator: true };
   for (const stage of ['pre-lease', 'live', 'transport']) {

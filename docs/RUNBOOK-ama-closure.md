@@ -2022,9 +2022,15 @@ proven identity.
   A retarget (`pr-base-moved`) or unavailable base (`live-base-unresolved`)
   defers the attempt. When the result proves the merge command was never
   invoked, the background queue uses the next poll's candidate and base
-  for a bounded re-attempt, even at the same head. The daemon skips lease
-  acquisition when it detects the deferral after the wait. A deferral after
-  a possible merge invocation follows snapshot refresh.
+  for a bounded re-attempt, even at the same head. Posted adversarial review
+  evidence is keyed to the head SHA. A same-head retarget can merge into the
+  new base using that review once the live merge predicates pass.
+  The daemon skips lease acquisition when it detects the deferral after the
+  wait. At the transport check, only a deferral on the first merge-loop
+  attempt that proves no merge subprocess ran qualifies for this recovery.
+  If the base changes after an earlier retryable merge failure, the deferral
+  follows snapshot refresh even when the later attempt was fenced before
+  its subprocess ran.
 - **Bounded re-attempts.** A non-gate decline settled by the background queue is
   re-submitted on the next pass for the same PR and head. Each re-attempt is
   counted in `daemonExecution.nonGateRetries`; after 3 re-attempts the decline

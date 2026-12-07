@@ -110,14 +110,37 @@ for (const [name, setup, detail] of [
   });
 }
 
-test('a binding that refuses to resolve is reported as unavailable', t => {
+test('a binding refusal includes the first and subsequent stderr lines in a bounded diagnostic', t => {
   const root = scratch(t);
   const runtime = managedRuntime(root);
   writeFileSync(join(runtime, 'modules/worker-pool/lib/python/cwp_dispatch/ci_mirror_binding.py'),
-    'import sys\nprint("[pre-push-ci-mirror] binding not ready: synthetic mismatch", file=sys.stderr)\nsys.exit(1)\n');
+    'import sys\nprint("synthetic mismatch\\n\\n  reinstall binding " + "x" * 400, file=sys.stderr)\nsys.exit(1)\n');
+  const dir = checkout(root);
+  const detail = 'synthetic mismatch reinstall binding '.padEnd(300, 'x');
+  assert.throws(() => canonicalHammerValidation(dir, changed, { env: runtimeEnv(root, runtime) }), {
+    message: `managed CI mirror unavailable: the CI-mirror binding did not resolve (${detail})`,
+  });
+});
+
+test('a binding interpreter spawn failure includes its code when stderr is empty', t => {
+  const root = scratch(t);
+  const runtime = managedRuntime(root);
+  const dir = checkout(root);
+  const env = runtimeEnv(root, runtime);
+  env.HQ_PYTHON3 = join(runtime, 'non-executable-python');
+  writeFileSync(env.HQ_PYTHON3, '', { mode: 0o644 });
+  assert.throws(() => canonicalHammerValidation(dir, changed, { env }),
+    error => error instanceof ManagedMirrorUnavailableError && /did not resolve \(EACCES\)$/.test(error.message));
+});
+
+test('a binding helper killed without stderr reports its signal', t => {
+  const root = scratch(t);
+  const runtime = managedRuntime(root);
+  writeFileSync(join(runtime, 'modules/worker-pool/lib/python/cwp_dispatch/ci_mirror_binding.py'),
+    'import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n');
   const dir = checkout(root);
   assert.throws(() => canonicalHammerValidation(dir, changed, { env: runtimeEnv(root, runtime) }),
-    error => error instanceof ManagedMirrorUnavailableError && /did not resolve.*synthetic mismatch/.test(error.message));
+    error => error instanceof ManagedMirrorUnavailableError && /did not resolve \(SIGKILL\)$/.test(error.message));
 });
 
 function validate(root, dir, runtime, args = changed) {

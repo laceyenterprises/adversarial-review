@@ -15,7 +15,6 @@ import { loadAwareTimeoutMs } from '../load-aware-timeout.mjs';
 import { writeFileAtomic } from '../atomic-write.mjs';
 import { classifyCheckRollup } from '../checks-summary.mjs';
 import { probeOrphanOwnership } from './orphan-watchdog.mjs';
-import { readWorkerObservation } from '../dispatch-read-client.mjs';
 import { readLaunchRequestStatusFromLedgerAsync } from '../session-ledger-read-adapter.mjs';
 import { launchRequestOwned } from './launch-request-status.mjs';
 import { builderClassFromTitle, KNOWN_TAGS } from '../pr-title-tagging.mjs';
@@ -38,42 +37,12 @@ export function capReheadLedgerPath(rootDir, repo, prNumber) {
   return join(rootDir, 'data', 'follow-up-jobs', 'cap-rehead', `${key}.json`);
 }
 
-// Closer/remediator queues plus the public workspace inventory cover builders
-// and independent PR-update launches. Unknown custody never proves absence.
-export async function probeCapReheadOwnership(args, {
-  probeImpl = probeOrphanOwnership, readWorkspacesImpl = readWorkerObservation,
-  readLaunchImpl = readLaunchRequestStatusFromLedgerAsync,
-} = {}) {
-  const owner = await probeImpl(args);
-  if (!owner || owner.owned !== false || owner.uncertain !== false) {
-    return { owned: true, uncertain: owner?.owned !== true || owner?.uncertain === true };
-  }
-  if (!args.branch) return { uncertain: true };
-  const observed = await readWorkspacesImpl({ observation: 'workspaces', repo: args.repo, branch: args.branch }, args);
-  if (!observed?.ok || observed.truncated || observed.complete === false || !Array.isArray(observed.rows)) return { uncertain: true };
-  const basename = args.repo.split('/').at(-1);
-  for (const row of observed.rows) {
-    if (row.present === false && !row.launch_request_id) continue;
-    if (typeof row.repo === 'string' && row.repo
-      && ![args.repo.toLowerCase(), basename.toLowerCase()].includes(row.repo.toLowerCase())) continue;
-    if (typeof row.branch === 'string' && row.branch && row.branch !== args.branch) continue;
-    // Old slots without manifests can remain in the inventory. Terminal
-    // launch/retry evidence releases them even when their identity is missing.
-    if (!row.launch_request_id) return { uncertain: true };
-    const launch = await readLaunchImpl({ ...args, launchRequestId: row.launch_request_id, includeRetryChain: true });
-    if (launchRequestOwned(launch) === false) continue;
-    if (!row.repo || !row.branch || row.manifest_state !== 'available') return { uncertain: true };
-    return { owned: true };
-  }
-  return { owned: false, uncertain: false };
-}
-
 export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha, branch, baseBranch, title,
   wake, reviewState, requiredChecks, requiredCheckContexts = [], mergeable,
   lifetimeExhausted = false, cfg = {}, defaultBuilder = 'codex', reviewStateRow,
   env = process.env, signal, logger = console,
   readCurrentPrImpl = null, revalidateIntegration = null,
-  probeOwnershipImpl = probeCapReheadOwnership, execFileImpl = execFileAsync,
+  probeOwnershipImpl = probeOrphanOwnership, execFileImpl = execFileAsync,
   readLaunchImpl = readLaunchRequestStatusFromLedgerAsync,
   classifyUpdateModeImpl = capReheadUpdateMode, operationTimeoutMs = null,
   owesExhaustedHeadVerdictImpl = owesExhaustedHeadVerdict,
@@ -154,11 +123,12 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     if (ledger.attempts.some(a => a.headSha === headSha)) return report(false, 'already-attempted');
     if (ledger.attempts.length >= cap) return report(false, 'lifetime-cap');
     let owner;
-    try { owner = await probeOwnershipImpl(args); }
+    try { owner = await probeOwnershipImpl({ rootDir, repo, prNumber, headSha, branch, reviewStateRow, env, signal, logger,
+      readStatusImpl: readLaunchImpl }); }
     catch { return report(false, 'live-owner'); }
-    if (!owner || owner.owned !== false || owner.uncertain !== false) {
-      return report(false, 'live-owner', { custody: owner?.owned === true && owner?.uncertain !== true });
-    }
+    if (owner?.owned === true) return report(false, 'live-owner', { custody: true });
+    if (owner?.owned !== false || owner.uncertain !== false) return report(false, 'live-owner',
+      { custody: false, detail: owner?.reasons?.[0] });
     let updateMode;
     try {
       updateMode = await classifyUpdateModeImpl({ rootDir, repo, prNumber, headSha,

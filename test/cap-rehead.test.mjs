@@ -2,10 +2,13 @@ import './helpers/rate-limit-state-isolation.mjs';
 import './helpers/load-aware-timeout-fixture.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { maybeDispatchCapRehead, capReheadLedgerPath, probeCapReheadOwnership, capReheadCounters, resetCapReheadCountersForTesting } from '../src/ama/cap-rehead.mjs';
+import { maybeDispatchCapRehead, capReheadLedgerPath, capReheadCounters, resetCapReheadCountersForTesting } from '../src/ama/cap-rehead.mjs';
+import { probeOrphanOwnership } from '../src/ama/orphan-watchdog.mjs';
+import { amaCloserDispatchFilePath } from '../src/ama/dispatch-record-read.mjs';
+import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { admitExhaustedHeadVerdict, hasUnreviewedBuilderHead, owesExhaustedHeadVerdict } from '../src/exhausted-head-verdict.mjs';
 import { evaluateHammerRetryCap } from '../src/ama/hammer-retry-cap.mjs';
 import { escalateClosureBudget } from '../src/ama/closure-budget-escalation.mjs';
@@ -71,6 +74,42 @@ test('capped clean green head reserves once, emits metrics, and uses a builder P
   assert.deepEqual(capReheadCounters(), { dispatched: 1, skipped: 1 });
 });
 
+function recordCloserLaunch({ rootDir, repo, prNumber, headSha }, launchRequestId = 'closer-launch') {
+  const dispatchFile = amaCloserDispatchFilePath(rootDir, { repo, prNumber, headSha });
+  mkdirSync(join(rootDir, 'data', 'follow-up-jobs', 'ama-closer-dispatches'), { recursive: true });
+  writeFileSync(dispatchFile, JSON.stringify({ repo, prNumber, headSha, state: 'dispatched', launchRequestId }));
+}
+
+test('conflicted clean PR with terminal launch chains and retained workspaces dispatches once', async t => {
+  const f = fixture(t, { mergeable: 'CONFLICTING' });
+  const { rootDir, repo, prNumber, branch } = f.args;
+  recordCloserLaunch(f.args, 'terminal-closer');
+  const readStatusImpl = async ({ includeRetryChain }) => {
+    assert.equal(includeRetryChain, true);
+    return { ok: true, row: { status: 'failed' }, retryChain: [{ status: 'succeeded' }] };
+  };
+  t.mock.method(dispatchReadTransport, 'lookup', async selector => {
+    assert.deepEqual(selector, { observation: 'workspaces', repo, branch, limit: 100, offset: 0 });
+    return { schema_version: 1, observation: 'workspaces', status: 'found',
+      complete: true, next_offset: null, scope_complete: false, mutation_authority: false, items: [
+        { workspace_id: 'closer-slot', present: true, repo, branch, manifest_state: 'available', launch_request_id: 'terminal-closer' },
+        { workspace_id: 'builder-slot', present: true, repo, branch, manifest_state: 'missing', launch_request_id: 'terminal-builder' },
+        { workspace_id: 'old-branch-slot', present: true, repo, branch, manifest_state: 'missing' },
+        { workspace_id: 'old-slot', present: true, manifest_state: 'missing' },
+      ] };
+  });
+  const closer = await probeOrphanOwnership({ ...f.args, readStatusImpl });
+  assert.equal(closer.owned, false);
+  assert.deepEqual(closer.reasons, []);
+  assert.equal(existsSync(capReheadLedgerPath(rootDir, repo, prNumber)), false);
+  const run = () => f.run({ probeOwnershipImpl: undefined, readLaunchImpl: readStatusImpl });
+  assert.equal((await run()).dispatched, true, JSON.stringify(f.events));
+  assert.equal((await run()).reason, 'already-attempted');
+  assert.equal(f.calls.length, 1);
+  assert.ok(f.calls[0].argv.includes('--allow-conflicted-base'));
+  assert.equal(f.events[0].event, 'ama.cap_rehead.dispatched');
+});
+
 test('counter reset clears both metrics without changing returned snapshots', async t => {
   const f = fixture(t);
   await f.run();
@@ -82,7 +121,7 @@ test('counter reset clears both metrics without changing returned snapshots', as
   assert.equal((await f.run()).reason, 'already-attempted', 'metrics reset preserves durable reservations');
 });
 
-test('LAC-2442: a stale integration proof defers cap rehead without reserving a builder attempt', async t => {
+test('a stale integration proof defers cap rehead without reserving a builder attempt', async t => {
   const f = fixture(t);
   const pending = await f.run({
     requiredChecks: [{ name: 'tests', status: 'IN_PROGRESS' }],
@@ -175,21 +214,6 @@ test('live previous CAPREHEAD launch or retry blocks a different head', async t 
     readLaunchImpl: async () => ({ ok: true, row: { status: 'succeeded' }, retryChain: [{ status: 'running' }] }) })).reason, 'live-owner');
 });
 
-test('ownership includes independent builders/PR updates, parked retries, and incomplete inventory', async () => {
-  const args = { repo: 'example/project', branch: 'feature/synthetic' };
-  const seams = { probeImpl: async () => ({ owned: false, uncertain: false }),
-    readWorkspacesImpl: async () => ({ ok: true, rows: [{ present: true, manifest_state: 'available',
-      repo: 'project', branch: args.branch, launch_request_id: 'synthetic-owner' }] }),
-    readLaunchImpl: async () => ({ ok: true, row: { status: 'running' } }) };
-  assert.equal((await probeCapReheadOwnership(args, seams)).owned, true);
-  assert.equal((await probeCapReheadOwnership(args, { ...seams,
-    readLaunchImpl: async () => ({ ok: true, row: { status: 'succeeded' } }) })).owned, false);
-  assert.equal((await probeCapReheadOwnership(args, { ...seams,
-    readWorkspacesImpl: async () => ({ ok: false }) })).uncertain, true);
-  assert.equal((await probeCapReheadOwnership(args, { ...seams,
-    readWorkspacesImpl: async () => ({ ok: true, rows: [{ present: true }] }) })).uncertain, true);
-});
-
 test('fresh fork defaults and domain/env overrides use existing config surface', t => {
   const f = fixture(t), topPath = join(f.args.rootDir, 'config.yaml');
   writeFileSync(topPath, 'version: 1\n');
@@ -252,34 +276,6 @@ test('invalid or foreign repository metadata fails closed without dispatching', 
     assert.equal((await f.run({ headSha: 'b'.repeat(40) })).reason, 'ledger-unreadable');
   }
   assert.equal(f.calls.length, 1);
-});
-
-test('unknown base ownership and provisioning workspaces retain custody', async () => {
-  const args = { repo: 'example/project', branch: 'feature/synthetic' };
-  const seams = { probeImpl: async () => ({}),
-    readWorkspacesImpl: async () => ({ ok: true, rows: [] }) };
-  assert.equal((await probeCapReheadOwnership(args, seams)).owned, true);
-  assert.equal((await probeCapReheadOwnership(args, { ...seams,
-    probeImpl: async () => ({ owned: false, uncertain: false }),
-    readWorkspacesImpl: async () => ({ ok: true, rows: [{ present: false, repo: args.repo,
-      branch: args.branch, manifest_state: 'available', launch_request_id: 'synthetic-provisioning' }] }),
-    readLaunchImpl: async () => ({ ok: true, row: { status: 'requested' } }),
-  })).owned, true);
-});
-
-test('unrelated and terminal inventory slots do not strand a PR behind obsolete manifests', async () => {
-  const args = { repo: 'example/project', branch: 'feature/synthetic' };
-  const seams = { probeImpl: async () => ({ owned: false, uncertain: false }),
-    readWorkspacesImpl: async () => ({ ok: true, rows: [
-      { present: true, repo: 'example/other' },
-      { present: true, branch: 'different/branch' },
-      { present: true, manifest_state: 'missing', launch_request_id: 'synthetic-terminal' },
-    ] }),
-    readLaunchImpl: async () => ({ ok: true, row: { status: 'succeeded' } }) };
-  assert.deepEqual(await probeCapReheadOwnership(args, seams), { owned: false, uncertain: false });
-  assert.equal((await probeCapReheadOwnership(args, { ...seams,
-    readLaunchImpl: async () => ({ ok: false }),
-  })).uncertain, true);
 });
 
 test('offline callers cannot reach the real dispatch transport', async t => {
@@ -417,11 +413,11 @@ test('CAPREHEAD-02: exhausted closer cap dispatches once, admits builder verdict
 for (const owner of ['closer', 'builder']) test(`CAPREHEAD-02: live ${owner} custody on exhausted cycle never reheads or pages`, async t => {
   const f = fixture(t);
   f.args.reviewState.reviewCycleExhausted = true;
-  f.args.probeOwnershipImpl = args => probeCapReheadOwnership(args, {
-    probeImpl: async () => owner === 'closer' ? { owned: true, uncertain: false } : { owned: false, uncertain: false },
+  if (owner === 'closer') recordCloserLaunch(f.args);
+  f.args.probeOwnershipImpl = args => probeOrphanOwnership({ ...args,
     readWorkspacesImpl: async () => ({ ok: true, rows: [{ repo: args.repo, branch: args.branch,
-      present: true, manifest_state: 'available', launch_request_id: 'synthetic-builder' }] }),
-    readLaunchImpl: async () => ({ ok: true, row: { status: 'running' } }),
+      present: false, manifest_state: 'available', launch_request_id: 'synthetic-builder' }] }),
+    readStatusImpl: async () => ({ ok: true, row: { status: 'failed' }, retryChain: [{ status: 'running' }] }),
   });
   const capRehead = await f.run();
   assert.equal(capRehead.reason, 'live-owner'); assert.equal(capRehead.custody, true);
@@ -450,13 +446,21 @@ for (const reason of ['cycle-unknown', 'lifetime-cap', 'blocking-findings', 'che
 }
 
 
-test('CAPREHEAD-02: uncertain base custody refuses rehead without suppressing escalation', async t => {
+test('unreadable closer launch status logs its reason and retains escalation', async t => {
   const f = fixture(t);
-  f.args.probeOwnershipImpl = args => probeCapReheadOwnership(args, {
-    probeImpl: async () => ({ owned: false, uncertain: true }),
+  recordCloserLaunch(f.args);
+  const lookups = [];
+  t.mock.method(dispatchReadTransport, 'lookup', async selector => {
+    if (selector.observation === 'workspaces') return { schema_version: 1, observation: 'workspaces',
+      status: 'not_found', complete: true, next_offset: null, scope_complete: false, mutation_authority: false, items: [] };
+    lookups.push(selector);
+    throw Object.assign(new Error('synthetic ledger I/O failure'), { code: 'EIO' });
   });
-  const capRehead = await f.run();
+  const capRehead = await f.run({ probeOwnershipImpl: undefined, readLaunchImpl: undefined });
+  assert.deepEqual(lookups, [{ launch_request_ids: ['closer-launch'], include_retry_chain: true }]);
   assert.equal(capRehead.reason, 'live-owner'); assert.equal(capRehead.custody, false);
+  assert.equal(f.events[0].detail, 'dispatch-read-unavailable');
+  assert.equal(f.calls.length, 0);
   const result = await escalateClosureBudget({ result: { capRehead,
     nextAction: { row: 'R07-stop', reason: 'retry-exhausted', head: f.args.headSha } },
     observeWaitImpl: async () => ({ exhausted: true }) });

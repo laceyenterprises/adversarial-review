@@ -22,6 +22,7 @@ import { remediationJobOwnership } from '../remediation-job-ownership.mjs';
 import { DISPUTE_REVIEW_REASON } from '../remediation-dispute-handoff.mjs';
 import { readQueueJobRecord } from './queue-job-record-cache.mjs';
 import { sharedProcessIdentity } from './process-identity-memo.mjs';
+import { readWorkerObservation } from '../dispatch-read-client.mjs';
 
 // Only immutable terminal ledger results are cached; bound fleet memory usage.
 const terminalLaunches = new Map();
@@ -56,11 +57,11 @@ export async function probeOrphanOwnership(args = {}) {
   return withRepositoryStateCycle(args.rootDir, () => probeOrphanOwnershipWithinRepositoryCycle(canonicalRepositoryArguments(args.rootDir, args)));
 }
 
-async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumber, headSha, reviewStateRow, labels = [],
+async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumber, headSha, branch, reviewStateRow, labels = [],
   readStatusImpl = readLaunchRequestStatusFromLedgerAsync, timeoutMs = loadAwareTimeoutMs(5000), signal = null, reservationStartedAt = null,
   now = new Date().toISOString(), processKillImpl = process.kill, logger = console, reservationRecordHead = null,
   excludeWatcherPid = null, env = process.env, includeOwnerEvidence = false, nextAction = null,
-  captureProcessImpl = sharedProcessIdentity, time = (step, run) => run() }) {
+  captureProcessImpl = sharedProcessIdentity, time = (step, run) => run(), readWorkspacesImpl = readWorkerObservation }) {
   const overdue = overdueNextAction(nextAction, headSha, now, env);
   const alive = (pid, group = false) => {
     if (!Number.isInteger(Number(pid)) || Number(pid) <= 0) return false;
@@ -123,14 +124,14 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   };
   // A lease can outlive or lose its dispatch projection. Its LRQ remains the
   // ownership authority; status=dispatched alone proves no live owner.
-  const leaseProbes = new Map();
+  const launchProbes = new Map();
   if (pendingLease?.lrqId && pendingLease.status === 'dispatched') {
     let probe;
     try {
       probe = await time('ledger-read', () => readStatusImpl({ launchRequestId: pendingLease.lrqId, rootDir, env,
         signal, includeRetryChain: true, timeoutMs: Math.max(1, deadline - Date.now()) }));
     } catch { probe = null; }
-    leaseProbes.set(pendingLease.lrqId, probe);
+    launchProbes.set(pendingLease.lrqId, probe);
     result.launchIds.push(text(pendingLease.lrqId));
     const owned = launchRequestOwned(probe);
     if (owned === null) uncertain('closer-lease-launch-unreadable');
@@ -171,13 +172,14 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
         }
         if (result.launchIds.length < 5 && !result.launchIds.includes(text(launchRequestId))) result.launchIds.push(text(launchRequestId));
         const cacheKey = JSON.stringify([rootDir, record.hqRoot || '', launchRequestId]);
-        let probe = leaseProbes.get(launchRequestId) || (includeOwnerEvidence ? null : terminalLaunches.get(cacheKey));
+        let probe = launchProbes.get(launchRequestId) || (includeOwnerEvidence ? null : terminalLaunches.get(cacheKey));
         try {
           probe ||= await time('ledger-read', () => readStatusImpl({ launchRequestId, rootDir, env, hqRoot: record.hqRoot, signal,
             includeRetryChain: true,
             // Retain the remaining SDK ownership-observation budget.
             timeoutMs: Math.max(1, deadline - Date.now()) }));
         } catch { uncertain('ledger-read-failed'); continue; }
+        launchProbes.set(launchRequestId, probe);
         if (launchRequestMeaning(record.lastObservedStatus).parked
           && (!probe?.ok || launchRequestOwned(probe) === null || probe.retryChainUnreadable)) {
           if (overdue) uncertain('parked-launch-unreadable');
@@ -212,6 +214,27 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
     if (early) return early;
   }
   if (labels.includes('merge-agent-dispatched') && !mergeRecordSeen) uncertain('missing-merge-agent-dispatch-record');
+  if (!branch || result.owned) return result;
+  const readOptions = () => ({ rootDir, env, signal, timeoutMs: Math.max(1, deadline - Date.now()) });
+  const workspaces = await readWorkspacesImpl({ observation: 'workspaces', repo, branch }, readOptions());
+  if (!workspaces?.ok || workspaces.truncated || workspaces.complete === false || !Array.isArray(workspaces.rows)) {
+    uncertain(workspaces?.reason || 'worker-observation-unavailable');
+    return result;
+  }
+  const repoName = repo.split('/').at(-1).toLowerCase();
+  for (const { repo: slotRepo, branch: slotBranch, launch_request_id: launchRequestId } of workspaces.rows) {
+    // A retained workspace supplies a launch ID, never custody by itself.
+    if (!launchRequestId || launchProbes.has(launchRequestId) || slotBranch !== branch
+      || (!sameRepo(slotRepo) && String(slotRepo).toLowerCase() !== repoName)) continue;
+    if (signal?.aborted || Date.now() >= deadline) { uncertain('ownership-probe-timeout'); break; }
+    const launch = await Promise.resolve().then(() => readStatusImpl({
+      ...readOptions(), launchRequestId, includeRetryChain: true,
+    })).catch(() => null);
+    launchProbes.set(launchRequestId, launch);
+    const owned = launchRequestOwned(launch);
+    if (owned) return { ...result, owned: true };
+    if (owned === null) uncertain(launch?.reason || 'ledger-read-failed');
+  }
   return result;
 }
 

@@ -10419,52 +10419,36 @@ Earlier withdrawal evidence still requires rebase-only proof.
 
 ### CAPREHEAD-02 — exhausted-cycle builder recovery
 
-A known exhausted cycle is eligible for capped-PR maintenance: the shared
-`owesExhaustedHeadVerdict` contract describes the promised new builder head.
-The daemon still classifies history, then selects squash for exhausted cycles,
-including builder-only histories that would otherwise select merge-main. The
-worker produces one fresh builder commit above main, without closer/hammer
-trailers, copied attestations or final-round provenance. The watcher classifies
-that actual new head before `admitExhaustedHeadVerdict` requests its one verdict
-with budgets preserved. The new head starts a separate per-head closer episode;
-the existing lifetime ceilings still apply. No new persisted field, budget,
-lease or gate is introduced. CAPREHEAD remains interim pending MLR.
-
-Unknown cycle evidence fails closed with `cycle-unknown`. A dispatch or proven
-live closer/builder/CAPREHEAD custody suppresses the R07 budget page for that
-pass. Unknown custody, failed dispatch and all other refusals retain escalation.
-
-After merge, the build manager confirms express float and watcher restart.
-Acceptance requires natural traffic: `ama.cap_rehead.dispatched`, the new head's
-`system-exhausted-head-verdict:<sha>` admission, and merge without operator
-intervention. Offline fixtures do not constitute that live receipt.
+An exhausted cycle selects `squash` after classifying history, even for a
+builder-only history. The worker produces one fresh builder commit above main,
+free of closer/hammer trailers, copied attestations and final-round provenance.
+The watcher classifies that head before `admitExhaustedHeadVerdict` requests its
+verdict under the existing budgets. The new head starts a per-head closer episode
+under the same lifetime ceilings. CAPREHEAD remains interim pending MLR.
 
 ### CAPREHEAD final recovery semantics
 
-Terminal/ineligible CAPREHEAD skips, including disabled, unknown cycles, lifetime caps,
-red checks and unreadable evidence, fall through to existing overdue R07
-recovery/escalation. A positively live canonical CAPREHEAD launch (including a
-live retry) retains custody at any head; terminal or unknown evidence cannot
-suppress the existing page. Notification reads recheck that launch before
-delivery. No skip grants merge, review, retry or lease authority.
+Cap-rehead and closer recovery share the ownership probe. A workspace supplies
+evidence through its launch ID when its repo and branch match. A terminal launch and
+retry chain release custody even while its workspace persists. A live launch,
+fresh closer heartbeat or pending closer lease retains custody. A dispatch or
+proven owner suppresses the R07 page for that pass. Uncertain `live-owner` skips
+log the first probe reason in `detail` and retain ordinary escalation, as do
+other refusals such as `cycle-unknown`. Notification delivery rechecks known
+CAPREHEAD launches, including retries, across head moves.
 
-The daemon resolves `squash` or `merge-main` with its canonical runtime root
-before reserving and binds mode/repo/PR/branch/oldHead into an owned prompt.
-A worker with a moved public head stops without publishing. It never needs a
-review-module checkout or its dependencies. The optional diagnostic CLI requires
-`--root-dir CANONICAL_RUNTIME_ROOT`; unknown provenance refuses classification.
-Submission shares the coexistence operation deadline and retains an unacknowledged
-reservation after ambiguous failure. Canonical settled verdicts are `approved`
-and `comment-only`. No additional retry budget or review waiver is introduced.
+The daemon selects `squash` or `merge-main` in its canonical runtime root and
+binds mode, repo, PR, branch and old head in the prompt. The worker stops if
+the public head moved. The diagnostic CLI takes `--root-dir CANONICAL_RUNTIME_ROOT`.
+Ambiguous submission retains its unacknowledged reservation. Settled verdicts
+are `approved` and `comment-only`.
 
-Node schema comes first. Before placing either CAPREHEAD leaf in shared YAML,
-land the matching Python/shell strict-reader companion in agent-os. Until then
-the review-service environment kill switch is
-`AGENT_OS_ROLES_ADVERSARIAL_MERGE_AUTHORITY_CAP_REHEAD_ENABLED=false`.
-After ordinary submodule deployment/restart, observe one natural active-builder
-notice suppression and a terminal skip reaching the existing overdue page.
-No synthetic production launch, settings flip or manual reservation repair is
-part of this source change.
+Shared YAML requires the Agent OS Python/shell strict readers. The review-service
+kill switch is `AGENT_OS_ROLES_ADVERSARIAL_MERGE_AUTHORITY_CAP_REHEAD_ENABLED=false`.
+After normal float and restart, observe organic `ama.cap_rehead.dispatched`,
+existing `cap_rehead` counters, current-head review and ordinary closure. For an
+exhausted cycle, check `system-exhausted-head-verdict:<sha>` admission. Observe
+live custody suppressing the budget page and a terminal skip reaching it.
 
 Rescue qualification for EXHAUSTEDHEADOWNER-01: closure consumes the exact-head
 `system-exhausted-head-verdict:<sha>` admission receipt after watcher provenance

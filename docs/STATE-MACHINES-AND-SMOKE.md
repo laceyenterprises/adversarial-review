@@ -1299,7 +1299,9 @@ check or at the merge transport check. When the result proves the merge
 command never ran, the background queue retries with the next poll's candidate
 and lane within the same three-retry budget. A posted review remains valid for
 the same head after a retarget, and the daemon can merge into the new base once
-the live merge predicates pass. At the transport fence, only the first
+the live merge predicates pass. Those predicates include the new base's
+branch protection and stacked-parent guard. The daemon reuses exact-head
+review evidence even if retargeting widens the diff. At the transport fence, only the first
 merge-loop attempt can prove no invocation for this recovery. A base deferral
 on a later attempt follows snapshot refresh. The offline daemon lane,
 merge-loop and posted-review fixtures cover the transport fence, first-attempt

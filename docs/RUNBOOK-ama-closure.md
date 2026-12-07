@@ -2025,6 +2025,9 @@ proven identity.
   for a bounded re-attempt, even at the same head. Posted adversarial review
   evidence is keyed to the head SHA. A same-head retarget can merge into the
   new base using that review once the live merge predicates pass.
+  Retargeting can widen the diff covered by the merge. The daemon checks the
+  new base's branch protection and stacked-parent status. It does not compare
+  the old and new diffs for review coverage.
   The daemon skips lease acquisition when it detects the deferral after the
   wait. At the transport check, only a deferral on the first merge-loop
   attempt that proves no merge subprocess ran qualifies for this recovery.

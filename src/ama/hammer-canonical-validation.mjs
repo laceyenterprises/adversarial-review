@@ -34,7 +34,13 @@ function managedMirrorValidation(root, changedFiles, env) {
     if (error.code === 'ENOENT') throw unavailable('the managed Python runtime is not installed');
     const stderr = String(error.stderr || '').split('\n').map(line => line.trim()).filter(Boolean).join(' ');
     const fallback = typeof error.code === 'string' ? error.code : error.signal || `exit status ${error.status ?? 'unknown'}`;
-    const reason = (stderr || fallback).slice(0, 300);
+    const suffix = stderr && (error.code || error.signal) ? `; ${fallback}` : '';
+    const detailLimit = 300 - suffix.length;
+    const headLimit = Math.floor((detailLimit - 3) / 2);
+    const detail = stderr.length > detailLimit
+      ? `${stderr.slice(0, headLimit)} … ${stderr.slice(-(detailLimit - headLimit - 3))}`
+      : stderr;
+    const reason = `${detail}${suffix}` || fallback;
     throw unavailable(`the CI-mirror binding did not resolve (${reason})`);
   }
   const runner = isAbsolute(bound) ? join(bound, MANAGED_RUNNER) : null;

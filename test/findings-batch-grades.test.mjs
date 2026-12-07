@@ -199,7 +199,8 @@ test('settlement records taxonomy grades atomically after PR verification, with 
   assert.equal(db.prepare('SELECT count(*) n FROM review_finding_grades').get().n, 7);
   assert.equal(backfillFindingGrades(db).inserted, 0);
   assert.equal(db.prepare('SELECT count(*) n FROM review_finding_grades').get().n, 7);
-  const [retry] = claimFindingBatches(db, day, { now: fixtureNow });
+  // A released finding waits for the repository's next claim window.
+  const [retry] = claimFindingBatches(db, day, { now: fixtureNow + 24 * 3600000 });
   releaseFindingBatch(db, retry, 'synthetic failure');
   assert.equal(db.prepare('SELECT count(*) n FROM review_finding_grades').get().n, 7);
   assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog WHERE finding_id=?').get(rows[0].finding_id).n, 0);

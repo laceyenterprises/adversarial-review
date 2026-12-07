@@ -256,8 +256,8 @@ test('findings-batch-release retries, drops and refuses live or unreadable custo
     assert.deepEqual(f.backlog().map(row => [row.batch_id, row.batch_attempts, row.outcome]), [[null, 1, null], [null, 1, null]]);
     assert.deepEqual(f.db.prepare('SELECT DISTINCT disposition,reason FROM finding_batch_releases').all(),
       [{ disposition: 'requeued', reason: 'operator-retry: stranded behind a hold' }]);
-    // The released findings re-batch under a fresh identity on the next claim.
-    await f.run({ day: '2026-01-03' });
+    // The released findings re-batch under a fresh identity once the repository's next claim window opens.
+    await f.run({ day: '2026-01-03', now: fixtureNow + DAY });
     assert.equal(f.dispatches.length, 2);
     const again = await release(f, ['--mode', 'retry', '--reason', 'stranded behind a hold', '--apply']);
     assert.equal(again.refused, 'batch-already-settled');

@@ -733,7 +733,8 @@ There is no per-area active or daily ceiling. Severity and age determine priorit
 inside a batch, and a claim cuts one batch per repository (FINDINGSCATCHUP-01),
 chunked only by batch size;
 HQ normal-priority admission owns worker capacity and budget. Claims run daily by
-default and collection and publication run hourly; local environment settings configure cadence,
+default, at most once per repository per interval and durable across restarts
+(FINDINGSCATCHUP-02), and collection and publication run hourly; local environment settings configure cadence,
 size and the oldest-open alert bound. Applied findings require a marked result PR
 that is merged or open on a head attached to the review pipeline. Drops require
 a fixed reason code and current-main justification; already-fixed drops verify

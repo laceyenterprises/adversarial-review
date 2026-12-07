@@ -248,8 +248,14 @@ declared contexts uses the `canonical-validation-deferred` phase.
 `coverageComplete` describes completed local evidence and can be false.
 Unknown cleanup keeps the existing controller and merge-lease fencing.
 A failed check or detected test failure records `validation-failed` with
-bounded diagnostic context against the live source. Candidate publication is
-blocked for that attempt.
+bounded diagnostic context against the live source. Failure receipts written
+under a controller include its `controllerRecord` basename. A recorded
+failure replays even when its referenced check evidence is unreadable.
+Discarding an environment-only failure requires readable referenced checks
+and confirmed cleanup or controller drain. Legacy ordinary failure receipts
+without cleanup, controller or stop metadata were written after the battery
+returned and can also be discarded. Candidate publication is blocked for a
+replayed failure.
 
 Close, queue publication and the legacy merge gate reread the referenced
 exact-head check receipt before reusing a CI-authoritative UNKNOWN. Receipts

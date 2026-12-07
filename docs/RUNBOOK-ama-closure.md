@@ -929,13 +929,13 @@ without attempting the rejected executable. Persisted `ham_gh`, `ham_git` and
 inputs in every shell; do not reconstruct lease ownership on resume.
 
 The controller and validator run on the service Node. For the registered
-Adversarial Review repository, the validator uses the worker's PATH `node`,
-the same runtime the worker's `npm ci` uses to hydrate `node_modules`. Keep
-that PATH when reinstalling locked dependencies in the workspace. The
-validator checks this runtime against the target declaration and uses it for
-the battery, including child commands via a private PATH symlink. It skips
-relative PATH entries and reports `adversarial-review-hydration-node-unavailable`
-when the absolute PATH runtime is missing or fails the version check.
+Adversarial Review repository, the validator uses the first executable `node`
+on the worker's absolute PATH entries by default. Set
+`HAM_VALIDATION_NODE_BIN` to the absolute interpreter used by `npm ci` when
+hydration and validation have different PATHs. The validator logs the
+selection source, checks the selected runtime against the target declaration,
+and exposes it to child commands through a private PATH symlink. A missing or
+incompatible selection reports `adversarial-review-hydration-node-unavailable`.
 
 For other targets, bootstrap preserves `HAM_VALIDATION_NODE_BIN` and the
 validator checks it, `HAM_NODE_BIN`, its own executable and `AGENT_OS_NODE_BIN`
@@ -952,13 +952,15 @@ stops as `node-pin-undeclared`. Unrelated repositories can fall back to the
 service runtime, and standalone non-canonical pytest skips pin resolution.
 
 A strict installed-runtime gap (`node-pin-unavailable`) or a completed battery
-with only explicit native ABI mismatches or missing bare dependencies before
-any test cases ran can use the existing UNKNOWN handoff. Loader failures use
-`validation-environment-failed` and retain inconclusive diagnostics. The
-validator discards cached environment-only failures once it confirms cleanup
-or controller drain. Missing first-party paths and non-ABI native addon
-failures retain their blocking verdict.
-Mixed and genuine failures still block and replay. UNKNOWN requires the clean
+with only explicit native ABI mismatches or missing packages declared in the
+target `package.json` before any test cases ran can use the existing UNKNOWN
+handoff. Loader failures use `validation-environment-failed` and retain
+inconclusive diagnostics. Cached environment-only failures can rerun after
+confirmed cleanup or controller drain. Legacy ordinary failure receipts with
+no stop metadata also qualify because the battery had already returned.
+Missing first-party paths, undeclared packages and non-ABI native addon
+failures retain their blocking verdict. Recorded failures replay when their
+check evidence is unreadable. UNKNOWN requires the clean
 committed validation head and normal cleanup evidence, including controller
 round drain where needed. All declared exact-head GitHub contexts must be
 green before merge. Missing declarations never defer to CI.

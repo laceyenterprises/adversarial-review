@@ -33,7 +33,7 @@
         "validation-deferred-<head>.json: run-local candidate outcome, stop reason, status, check receipt and cleanup owner",
         "validation-deferred-<head>.json publishable: source publication eligibility independently of required contexts; legacy receipts fall back to ciAuthoritative",
         "validation-deferred-<head>.json ciAuthoritative: publication eligibility with non-empty declared requiredContexts; coverageComplete, cleanup and localFailureObserved record local evidence",
-        "validation-deferred-<head>.json cleanCheckout and controllerRecord: bind the clean committed candidate to the validation round",
+        "validation-deferred-<head>.json cleanCheckout: binds a clean committed candidate to the validation round; controllerRecord names the launch-bound controller registration on controlled deferral and failure receipts",
         "checks[].failure: failing test names and bounded diagnostic tail, including failures observed before a later timeout"
       ],
       "retention": "Passing command logs are deleted immediately. Caller retains failed/interrupted evidence through diagnosis and removes it only after confirmed drain and evidence collection. No automatic expiry or aggregate cap for evidence; 4 MiB per command. Validator removes mode-0700 scratch and mode-0600 PID file after confirmed cleanup. Exit 125, interruption or failed deletion can leave scratch for same-uid reaping after at least 24 hours, with no live PID and a clear process census. The persistent mode-0600 per-uid marker limits scan attempts to once an hour per temp parent, including failed censuses."

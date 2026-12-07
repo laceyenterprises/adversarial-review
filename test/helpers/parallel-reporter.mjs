@@ -1,9 +1,10 @@
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { tap } from 'node:test/reporters';
-import { nativeAbiMismatch, startupLoaderFailure, VALIDATION_ENVIRONMENT_FAILED } from '../../src/ama/local-validation-unknown.mjs';
+import { declaredValidationDependencies, nativeAbiMismatch, startupLoaderFailure,
+  VALIDATION_ENVIRONMENT_FAILED } from '../../src/ama/local-validation-unknown.mjs';
 
-function observeNativeFailures(names) {
+function observeNativeFailures(names, dependencies) {
   const startup = new Map();
   const nativeFiles = new Set();
   const aliases = new Map();
@@ -31,7 +32,7 @@ function observeNativeFailures(names) {
       if (error?.failureType === 'subtestsFailed' && nativeFiles.has(file)) return;
       const stderr = startup.get(file) || '';
       // A top-level import can terminate the file before Node emits any case events.
-      const reason = fileExit && [1, 7].includes(error?.exitCode) && !error.signal ? startupLoaderFailure(stderr)
+      const reason = fileExit && [1, 7].includes(error?.exitCode) && !error.signal ? startupLoaderFailure(stderr, dependencies)
         : error?.cause?.code === 'ERR_DLOPEN_FAILED' && nativeAbiMismatch(error.cause.message);
       if (file && reason) {
         nativeFiles.add(file);
@@ -94,8 +95,12 @@ export default async function* parallelReporter(source) {
   const nativeFileName = trackNativeFiles(names);
   const results = new Map();
   const nativeReport = process.env.AR_TEST_NATIVE_ADDON_REPORT;
+  // The test coordinator runs from a sandbox, outside the target checkout.
+  const targetRoot = process.env.AR_TEST_NATIVE_ADDON_ROOT;
   delete process.env.AR_TEST_NATIVE_ADDON_REPORT;
-  const nativeFailures = nativeReport && observeNativeFailures(names);
+  delete process.env.AR_TEST_NATIVE_ADDON_ROOT;
+  const nativeFailures = nativeReport && observeNativeFailures(names,
+    targetRoot ? declaredValidationDependencies(targetRoot) : new Set());
   const started = performance.now();
   async function* measured() {
     for await (const event of source) {

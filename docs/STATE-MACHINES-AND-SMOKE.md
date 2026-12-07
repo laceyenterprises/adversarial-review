@@ -363,18 +363,21 @@ counted `node-pin-undeclared`. Unrelated repositories retain the service runtime
 when a declaration or installed runtime is unavailable and log fallback faults;
 standalone non-canonical pytest does not resolve Node pins. Well-formed manifests without
 an exact version fall through to `.nvmrc` and engines. Adversarial Review uses
-its worker's npm hydration runtime from absolute PATH entries for the target
-battery. It reports `adversarial-review-hydration-node-unavailable` if the
-selected runtime is missing or fails the version check. Other
+`HAM_VALIDATION_NODE_BIN` when set and otherwise resolves the npm hydration
+runtime from absolute PATH entries. It logs the source and reports
+`adversarial-review-hydration-node-unavailable` if the selected runtime is
+missing or fails the version check. Other
 repositories check `HAM_VALIDATION_NODE_BIN`, `HAM_NODE_BIN`, the validator's
 interpreter and `AGENT_OS_NODE_BIN` in order. Bootstrap persists the
 validation input, and the controller and validator use the service Node.
 An installed-runtime gap in a strict repository or a completed battery with
-only explicit ABI mismatches or missing bare dependencies before any test cases ran may defer
-as UNKNOWN. This requires the clean committed exact head, required contexts
-and normal cleanup evidence. Proven environment-only failure receipts are
-discarded after confirmed cleanup or controller drain. Genuine and mixed failures retain their blocking
-verdict. Merge requires green exact-head contexts.
+only explicit ABI mismatches or missing declared packages before any test cases
+ran may defer as UNKNOWN. This requires the clean committed exact head,
+required contexts and normal cleanup evidence. Proven environment-only
+failures rerun after confirmed cleanup or controller drain, or when a legacy
+ordinary failure receipt shows the battery already returned. Recorded failures
+with unreadable check evidence retain their blocking verdict. Merge requires
+green exact-head contexts.
 Dedicated validator exits 80/81 retain pin classification if receipt writing
 fails; the controller normalizes them to close status 78 and audits the reason.
 Battery exits with those numbers remain ordinary validation failures.
@@ -382,7 +385,7 @@ A failed audit propagates its status as `procedure-step-failed` and releases the
 lease. A failed PATH-setup diagnostic write preserves its classified exit.
 Offline coverage in `test/hammer-node-pin.test.mjs`, `test/hamciauth-01.test.mjs`
 and `test/hamcontrollerscript-01.test.mjs` checks these paths, including
-controller drain and exact-head CI evidence reuse. The bootstrap test in
+legacy failure replay, controller drain and exact-head CI evidence reuse. The bootstrap test in
 `test/hambootnocustody-01.test.mjs` checks restoration for child helpers. The
 [closure runbook](RUNBOOK-ama-closure.md) describes optional runtime pre-installation.
 After rollout, observe ordinary closure of AR #2256 and 24 hours of closer

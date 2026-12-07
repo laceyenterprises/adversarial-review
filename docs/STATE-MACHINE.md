@@ -2348,7 +2348,9 @@ independent review. CI authority requires a nonempty set of declared contexts.
 All must be green to merge, including on queue-v2 lanes that otherwise accept
 no-CI proof.
 
-A local failure stops publication. The closer records `validation-failed` on
+The closer discards saved failure verdicts supported solely by ABI mismatches or
+module-load failures before any test cases ran. These failures use the existing
+UNKNOWN path. A local test failure stops publication. The closer records `validation-failed` on
 the live PR head with bounded test names and output. The next ordinary closer
 starts at the live head and receives that audit context, subject to the same
 round budget and retry pacing. A reproduced base failure retains the existing

@@ -25,10 +25,11 @@ import { createValidationScratch, reapValidationScratch, validationScratchEnv } 
 import { compareMirrorFailures } from '../src/ama/hammer-validation-baseline.mjs';
 import { isSocketPathFailure, SOCKET_PATH_HARNESS_FAULT } from '../src/harness-fault.mjs';
 import { PROCESS_INSPECTION_UNAVAILABLE, declaredRequiredContexts, finalizedUnknownDefersToCi, processInspectionRefused, readDeferredValidationChecks, readUnknownValidationReceipt,
-  unknownDefersToCi, unknownValidationReceiptPath, validationCheckFailed } from '../src/ama/local-validation-unknown.mjs';
+  unknownDefersToCi, unknownValidationReceiptPath, validationCheckFailed, validationEnvironmentFailure,
+  VALIDATION_ENVIRONMENT_FAILED, zeroTestModuleLoadFailure } from '../src/ama/local-validation-unknown.mjs';
 import { controllerLaunchId } from '../src/ama/hammer-controller.mjs';
 import { NODE_PIN_UNAVAILABLE, NODE_PIN_UNDECLARED, NODE_PIN_UNAVAILABLE_EXIT, NODE_PIN_UNDECLARED_EXIT,
-  readNativeLoadFailures, resolveValidationNode, strictNodePinRepository,
+  readNodeEnvironmentFailures, resolveValidationNode, strictNodePinRepository,
   validationNodeEnvironment } from '../src/ama/hammer-node-pin.mjs';
 import { validationFailureEvidence } from '../src/ama/validation-failure.mjs';
 
@@ -129,7 +130,13 @@ function validationState() {
   let evidence;
   try { evidence = readDeferredValidationChecks(runDir, head, recorded); }
   catch { if (!recorded.localFailureObserved) return 'blocked'; }
-  if (recorded.localFailureObserved || evidence?.checks.some(validationCheckFailed)) {
+  const failedChecks = evidence?.checks.filter(validationCheckFailed) ?? [];
+  if (recorded.localFailureObserved && validationEnvironmentFailure(recorded.failure)
+    && failedChecks.every(check => validationEnvironmentFailure(check.failure))) {
+    try { rmSync(deferredPath, { force: true }); return 'validate'; }
+    catch { return 'blocked'; }
+  }
+  if (recorded.localFailureObserved || failedChecks.length) {
     deferral = { ...recorded, localFailureObserved: true, publishable: false, ciAuthoritative: false };
     writeDeferral(true);
     recordFailure(evidence, recorded.failure);
@@ -322,9 +329,8 @@ const checkDeferred = args.length === 1 && args[0] === '--check-deferred';
 const queueValidation = args.length === 2 && args[0] === '--queue-validation-result';
 const usage = 'usage: hammer-validate.mjs --canonical [--nominal-timeout 1..3600] -- <changed repository-relative files>';
 let pytest = false;
-let strictNodePin = false;
-try { strictNodePin = strictNodePinRepository(); } catch { /* The resolver reports unreadable configuration. */ }
-let canonical = strictNodePin;
+let canonical = false;
+try { canonical = strictNodePinRepository(); } catch { /* The resolver reports unreadable configuration. */ }
 let nominalSeconds = 360;
 let explicitTimeout = false;
 let valid = true;
@@ -398,12 +404,9 @@ async function validate() {
   if (closeReceipt) writeValidationReceipt(receipt);
   try {
     if (canonical && baselinePath) rmSync(baselinePath, { force: true });
-    let nodePin = !canonical && pytest && !process.env.HAM_CONTROLLER_RECORD ? {} : resolveValidationNode(process.cwd());
+    const nodePin = !canonical && pytest && !process.env.HAM_CONTROLLER_RECORD ? {} : resolveValidationNode(process.cwd());
     if (nodePin.warning) console.error(`hammer-validate: ${nodePin.warning}`);
-    if (nodePin.reason) {
-      stopForNodePin(nodePin.reason, nodePin.detail, nodePin.runtimeUnavailable);
-      return;
-    }
+    if (nodePin.reason) return stopForNodePin(nodePin.reason, nodePin.detail, nodePin.runtimeUnavailable);
     if (nodePin.node) console.error(`hammer-validate: target Node v${nodePin.version} (${nodePin.node})`);
     try { scratch = await createValidationScratch(); }
     catch (error) {
@@ -416,7 +419,7 @@ async function validate() {
         if (canonical) deferValidation(fallbackReason, 75);
         else recordSocketPathFault(socketPathDiagnostic);
       } else {
-        fallbackReason = 'validation-environment-failed';
+        fallbackReason = VALIDATION_ENVIRONMENT_FAILED;
         process.exitCode = 78;
         console.error(`hammer-validate: ${fallbackReason}: unable to prepare validation scratch (${error.code || 'setup failed'})`);
         if (canonical) deferValidation(fallbackReason, 78);
@@ -431,7 +434,7 @@ async function validate() {
     try { scratchEnv = validationScratchEnv(validationNodeEnvironment(process.env, nodePin.node, scratch), scratch); }
     catch (error) {
       validationCleanup = { cleanup: 'finished' };
-      fallbackReason = 'validation-environment-failed';
+      fallbackReason = VALIDATION_ENVIRONMENT_FAILED;
       process.exitCode = 78;
       console.error(`hammer-validate: ${fallbackReason}: unable to prepare target Node PATH (${error.code || 'setup failed'})`);
       if (canonical) deferValidation(fallbackReason, 78);
@@ -473,9 +476,10 @@ async function validate() {
         + '; commit the remediation first.');
     }
     if (valid) {
-      let packageImportFault = false, targetedRunnerFault = false, outputKind, stopReason;
+      let packageImportFault = false, targetedRunnerFault = false, sawTap = false, outputKind, stopReason;
       const pending = { stdout: '', stderr: '' };
       const observeLine = (line, stream) => {
+        sawTap ||= /^(?:TAP version |\s*(?:not )?ok \d+)/.test(line);
         const tap = line.match(/^\s*not ok \d+(?:\s*-\s*(.+))?/);
         if (tap) {
           localTestFailure = true;
@@ -511,23 +515,20 @@ async function validate() {
         writeValidationReceipt(receipt);
         console.error(`hammer-validate: ${mirror ? 'CI mirror' : 'local validation'} evidence: ${closeReceipt}`);
       }
-      let execution = mirror ? await withMirrorSupport(runner, scratch, env) : runner;
+      const execution = mirror ? await withMirrorSupport(runner, scratch, env) : runner;
       const timeoutMs = loadAwareTimeoutSeconds(explicitTimeout ? nominalSeconds
         : runner?.nominalSeconds || nominalSeconds) * 1000;
       const deadline = Date.now() + timeoutMs;
       const validationStart = performance.now();
-      const rejectedNodes = new Set();
-      const nativeDiagnostics = [];
-      const retryNative = Boolean(nodePin.rangePin && runner?.selectedTestFiles);
+      const nativeReport = canonical && runner?.selectedTestFiles ? join(scratch, 'native-load.json') : null;
       for (let attempt = 0; ; attempt++) {
-        const nativeReport = retryNative ? join(scratch, `native-load-${attempt}.json`) : null;
         const attemptEnv = runner?.startupReceipt ? { ...env, HAM_PNPM_VALIDATION_STARTED_FILE: startedFile }
           : nativeReport ? { ...env, AR_TEST_NATIVE_ADDON_REPORT: nativeReport } : env;
         const remainingMs = Math.max(1, deadline - Date.now());
         process.exitCode = execution ? await runBounded(execution.command, execution.args,
           { env: attemptEnv,
             timeoutMs: remainingMs, idleMs: leaseValidationIdleMs(remainingMs),
-            observeOutput, stopOnTimeoutExit: mirror, reusableControllerChannel: canonical && (mirror || retryNative),
+            observeOutput, stopOnTimeoutExit: mirror, reusableControllerChannel: canonical && mirror,
             observeCleanup: result => { validationCleanup = result; },
             observeStop: (reason, status) => {
               for (const stream of ['stdout', 'stderr']) {
@@ -544,47 +545,22 @@ async function validate() {
         // A missing startup receipt distinguishes npm/tool provisioning from a repository script failure.
         if (runner?.startupReceipt && attempt === 0 && !existsSync(startedFile) && process.exitCode > 0
           && process.exitCode < 124 && Date.now() < deadline) continue;
-        if (process.exitCode !== 1 || stopReason || targetedRunnerFault || validationCleanup?.cleanup !== 'finished') break;
-        const failures = readNativeLoadFailures(nativeReport);
-        if (!failures) break;
-        if (startedClean && (!cleanCheckout() || gitOutput('rev-parse', '--verify', 'HEAD') !== head)) break;
-
-        // Only retry completed suites whose failing cases all identify an ABI mismatch.
-        // Other runners and mixed failures keep their ordinary evidence.
-        rejectedNodes.add(nodePin.node);
-        nativeDiagnostics.push(`v${nodePin.version}: ${failures.join(', ')}`);
-        console.error(`hammer-validate: selected Node tests could not load a binding (${nativeDiagnostics.at(-1)}).`);
-        const next = resolveValidationNode(process.cwd(), process.env, process.execPath, { rejected: rejectedNodes, deadline });
-        if (!next.node && !next.budgetExpired && !(strictNodePin && next.runtimeUnavailable)) break;
-        if (next.node) {
-          try {
-            env = validationScratchEnv(validationNodeEnvironment(process.env, next.node,
-              await mkdtemp(join(scratch, 'runtime-'))), scratch);
-          } catch (error) {
-            console.error(`hammer-validate: unable to prepare fallback Node PATH (${error.code || 'setup failed'})`);
-            break;
-          }
-        }
-        localTestFailure = false;
-        failedTests.clear();
-        output = '';
-        outputKind = undefined;
-        if (next.budgetExpired || Date.now() >= deadline) {
-          process.exitCode = runnerExit = 124;
-          deferValidation('absolute-timeout', runnerExit);
-          return;
-        }
-        if (!next.node) {
-          stopForNodePin(NODE_PIN_UNAVAILABLE, nativeDiagnostics.join('; '), true);
-          return;
-        }
-        nodePin = next;
-        console.error(`hammer-validate: retrying selected Node tests with v${next.version} (${next.node}).`);
-        runner = execution = { ...runner, command: next.node };
+        break;
       }
       runnerExit = process.exitCode;
       canceled = stopReason?.startsWith('canceled:') === true;
       startedPnpm = runner?.startupReceipt && existsSync(startedFile);
+      if (canonical && runnerExit === 1 && !stopReason && validationCleanup?.cleanup === 'finished') {
+        const failures = !targetedRunnerFault && readNodeEnvironmentFailures(nativeReport);
+        const beforeTap = Boolean(runner?.selectedTestFiles && !sawTap);
+        if (failures || (!localFailureObserved() && zeroTestModuleLoadFailure(output, beforeTap))) {
+          if (failures) console.error(`hammer-validate: ${failures.join(', ')}`);
+          localTestFailure = false;
+          failedTests.clear();
+          deferValidation(VALIDATION_ENVIRONMENT_FAILED, runnerExit);
+          return;
+        }
+      }
       // Reserve the pin exits for preflight. Keep the battery's raw status in
       // its check evidence without sending the controller down a pin-stop path.
       if (runnerExit === NODE_PIN_UNAVAILABLE_EXIT || runnerExit === NODE_PIN_UNDECLARED_EXIT) {
@@ -640,8 +616,8 @@ async function validate() {
         && ![124, 125, 130, 143].includes(process.exitCode);
       if (startupFault) {
         console.error('hammer-validate: validation-environment-failed; pnpm runner did not start.');
-        if (canonical && !localFailureObserved()) deferValidation('validation-environment-failed', 78);
-        else recordHammerPhase('validation-environment-failed');
+        if (canonical && !localFailureObserved()) deferValidation(VALIDATION_ENVIRONMENT_FAILED, 78);
+        else recordHammerPhase(VALIDATION_ENVIRONMENT_FAILED);
         process.exitCode = 78;
       }
       // The mirror's explicit failed-check status remains red if the receipt

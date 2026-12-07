@@ -928,56 +928,36 @@ without attempting the rejected executable. Persisted `ham_gh`, `ham_git` and
 `ham_pr` helpers use the resolved export directly. Keep sourcing the original
 inputs in every shell; do not reconstruct lease ownership on resume.
 
-The close controller's validator selects the target checkout's Node runtime. A
-`runtime/node/manifest.json` exact version takes precedence over `.nvmrc` and
-`package.json` `engines.node`. The validator checks `HAM_VALIDATION_NODE_BIN`,
-`HAM_NODE_BIN`, its own Node executable and `AGENT_OS_NODE_BIN` in order. Each
-candidate must be an absolute path named `node` and report a version that
-matches the declaration. Bootstrap saves the launch's `HAM_VALIDATION_NODE_BIN`
-in `inputs.sh` for resumed controller runs. The validator runs
-with the review service's Node, which matches native dependencies such as
-`fs-ext`. It sets `HAM_NODE_BIN` and puts a private scratch directory containing
-only a `node` symlink first on PATH for the validation battery, including commands
-launched by the mirror. Other tools keep their prior PATH order. Each battery
-resolves the pin from the current checkout. The resolver consults
-`runtime/node/manifest.json`, then a numeric `.nvmrc`, then `package.json`
-`engines.node`; a well-formed manifest without an exact semver version falls
-through to `.nvmrc` and engines, and an unsupported `.nvmrc` falls through to
-`engines.node`.
-Strict repositories are the explicit `owner/agent-os` and
-`owner/adversarial-review` names formed from CFG `github.org`, compared without
-case sensitivity. Forks under other owners are unrelated. Controller validation
-requires a valid `HAM_REPO` owner/name; a missing identity or unreadable strict
-configuration is an infrastructure stop. Standalone unrelated invocations retain
-the service-runtime default. Standalone non-canonical `--pytest` does not resolve Node pins.
-On initial selection, unrelated repositories fall back to the service runtime
-with a diagnostic when a declaration is malformed, unreadable, or has no
-installed match.
-The strict repositories stop with counted `node-pin-undeclared` when a
-declaration is missing, unsupported or malformed. Runtime probes use a load-aware
-two-second nominal deadline.
-For a range pin (`engines.node` or a non-exact `.nvmrc`), runtime discovery
-checks installed versions with an empty environment. The selected Adversarial
-Review Node tests load their own bindings under the bounded validation runner.
-If every failed case reports an explicit native ABI mismatch, the validator can
-retry the same selected tests on another in-range Node within the original
-deadline. The controller confirms process cleanup after each attempt over the
-same channel. Loader errors without an explicit mismatch and mixed failures
-retain their test verdict. Exact pins and runners without this per-test
-evidence use their ordinary result.
+The controller and validator run on the service Node. For the registered
+Adversarial Review repository, the validator uses the worker's PATH `node`,
+the same runtime the worker's `npm ci` uses to hydrate `node_modules`. Keep
+that PATH when reinstalling locked dependencies in the workspace. The
+validator checks this runtime against the target declaration and uses it for
+the battery, including child commands via a private PATH symlink.
 
-A missing installed runtime or a completed search that exhausts in-range
-candidates after ABI-only failures (`node-pin-unavailable`) on a strict
-canonical run may use the existing UNKNOWN-to-CI handoff when the checkout is clean at the exact
-committed validation head and required contexts are declared. The validation
-receipt records inconclusive evidence. An installed-runtime gap skips the
-battery. An ABI stop retains the bounded attempt diagnostics. Deadline expiry
-while finding or preparing a retry follows the existing `absolute-timeout`
-validation policy.
-Controller runs retain source/evidence and require the ordinary whole-round drain
-before reusing the UNKNOWN receipt. The exact-head required GitHub contexts must
-all be green before merge. Dirty, mismatched-head or undeclared-context runs keep
-the retryable infrastructure stop. Missing declarations never defer to CI.
+For other targets, bootstrap preserves `HAM_VALIDATION_NODE_BIN` and the
+validator checks it, `HAM_NODE_BIN`, its own executable and `AGENT_OS_NODE_BIN`
+in order. The declaration comes from an exact version in
+`runtime/node/manifest.json`, a supported numeric `.nvmrc`, or
+`package.json` `engines.node`, in that order. Candidates must be absolute
+executables named `node`. Version reads have a load-aware two-second nominal
+limit and an empty environment.
+
+The strict repositories are `owner/agent-os` and `owner/adversarial-review`
+from CFG `github.org`, compared case-insensitively. A controller needs valid
+`HAM_REPO` identity. A strict missing, malformed or unsupported declaration
+stops as `node-pin-undeclared`. Unrelated repositories can fall back to the
+service runtime, and standalone non-canonical pytest skips pin resolution.
+
+A strict installed-runtime gap (`node-pin-unavailable`) or a completed battery
+with only native ABI mismatches or only module-load errors before any test
+cases ran can use the existing UNKNOWN handoff. The latter uses
+`validation-environment-failed`, retains inconclusive diagnostics and discards
+legacy cached failure receipts when their evidence shows only those errors.
+Mixed and genuine failures still block and replay. UNKNOWN requires the clean
+committed validation head and normal cleanup evidence, including controller
+round drain where needed. All declared exact-head GitHub contexts must be
+green before merge. Missing declarations never defer to CI.
 
 For an `agent-os` manifest bump, operators can pre-install the target version
 using the trusted installation procedure and expose its absolute executable via

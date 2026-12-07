@@ -4,6 +4,8 @@ import { basename, delimiter, isAbsolute, join } from 'node:path';
 import semver from 'semver';
 import { loadAwareTimeoutSeconds } from '../load-aware-timeout.mjs';
 import { loadConfigCached } from '../config-loader.mjs';
+import { resolveExecutableOnPath } from '../merge-agent-hq-exec.mjs';
+import { nativeLoadFailure, VALIDATION_ENVIRONMENT_FAILED } from './local-validation-unknown.mjs';
 
 export const NODE_PIN_UNAVAILABLE = 'node-pin-unavailable';
 export const NODE_PIN_UNDECLARED = 'node-pin-undeclared';
@@ -29,18 +31,18 @@ function declaredPin(root) {
   const manifest = readOptional(join(root, 'runtime/node/manifest.json'));
   if (manifest !== null) {
     const range = semver.valid(JSON.parse(manifest)?.version);
-    if (range) return { range, exact: true };
+    if (range) return range;
   }
   const nvmrc = readOptional(join(root, '.nvmrc'));
   if (nvmrc !== null) {
     const version = nvmrc.split('#', 1)[0].trim();
     const range = /^v?\d+(?:\.\d+){0,2}$/.test(version) && semver.validRange(version);
-    if (range) return { range, exact: semver.valid(version) !== null };
+    if (range) return range;
   }
   const pkg = readOptional(join(root, 'package.json'));
   if (pkg === null) return null;
   const range = semver.validRange(JSON.parse(pkg)?.engines?.node);
-  return range && range !== '*' ? { range, exact: false } : null;
+  return range && range !== '*' ? range : null;
 }
 
 function matchingNode(node, range, timeout) {
@@ -52,35 +54,33 @@ function matchingNode(node, range, timeout) {
   } catch { /* A failed version read is not an installed match. */ }
 }
 
-export function resolveValidationNode(root, env = process.env, execPath = process.execPath,
-  { rejected = new Set(), deadline = Infinity } = {}) {
-  let pin, range, strict;
+export function resolveValidationNode(root, env = process.env, execPath = process.execPath) {
+  let range, strict;
   if (env.HAM_CONTROLLER_RECORD && !/^[\w.-]+\/[\w.-]+$/.test(env.HAM_REPO || '')) {
     return { reason: NODE_PIN_UNAVAILABLE, detail: 'controller validation requires HAM_REPO owner/name' };
   }
   try { strict = strictNodePinRepository(env); }
   catch { return { reason: NODE_PIN_UNAVAILABLE, detail: 'cannot read the strict repository configuration' }; }
-  const failure = (reason, detail) => strict || rejected.size > 0 ? { reason, detail }
+  const failure = (reason, detail) => strict ? { reason, detail }
     : { warning: `${reason}: ${detail}; using the service runtime for an unrelated repository` };
-  try { pin = declaredPin(root); range = pin?.range; }
+  try { range = declaredPin(root); }
   catch (error) { return failure(error instanceof SyntaxError ? NODE_PIN_UNDECLARED : NODE_PIN_UNAVAILABLE,
     'cannot read the target Node declaration'); }
   if (!range && !strict) return {};
   if (!range) return { reason: NODE_PIN_UNDECLARED, detail: 'the target has no supported Node declaration' };
-  const candidates = new Set([env.HAM_VALIDATION_NODE_BIN, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN]);
+  // Worker npm hydration uses PATH. Use that same interpreter for this tree.
+  const candidates = strict && /\/adversarial-review$/i.test(env.HAM_REPO.trim())
+    ? [resolveExecutableOnPath('node', { env })]
+    : new Set([env.HAM_VALIDATION_NODE_BIN, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN]);
   const timeout = loadAwareTimeoutSeconds(2) * 1000;
   for (const node of candidates) {
-    if (rejected.has(node)) continue;
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return { budgetExpired: true };
-    const match = matchingNode(node, range, Math.min(timeout, remaining));
-    if (Date.now() >= deadline) return { budgetExpired: true };
-    if (match) return pin.exact ? match : { ...match, rangePin: true };
+    const match = matchingNode(node, range, timeout);
+    if (match) return match;
   }
   return { ...failure(NODE_PIN_UNAVAILABLE, `no installed Node matches ${range}`), runtimeUnavailable: true };
 }
 
-export function readNativeLoadFailures(path) {
+export function readNodeEnvironmentFailures(path) {
   if (!path) return null;
   let fd;
   try {
@@ -90,8 +90,8 @@ export function readNativeLoadFailures(path) {
     const bytes = readSync(fd, buffer);
     if (bytes === buffer.length) return null;
     const failures = JSON.parse(buffer.toString('utf8', 0, bytes));
-    return Array.isArray(failures) && failures.length && failures.every(failure => typeof failure === 'string'
-      && /^runtime ABI \d{1,5} cannot load native addon ABI \d{1,5}$/.test(failure)) ? failures : null;
+    return Array.isArray(failures) && failures.length && failures.every(failure =>
+      nativeLoadFailure(failure) || failure === VALIDATION_ENVIRONMENT_FAILED) ? failures : null;
   } catch { return null; }
   finally { if (fd !== undefined) closeSync(fd); }
 }

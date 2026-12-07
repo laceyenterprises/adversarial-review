@@ -2,6 +2,8 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { tap } from 'node:test/reporters';
 
+const VALIDATION_ENVIRONMENT_FAILED = 'validation-environment-failed';
+
 function nativeLoadFailure(message) {
   const abi = /NODE_MODULE_VERSION (\d{1,5})\. This version of Node\.js requires\s+NODE_MODULE_VERSION (\d{1,5})\./.exec(message);
   if (abi && abi[1] !== abi[2]) return `runtime ABI ${abi[2]} cannot load native addon ABI ${abi[1]}`;
@@ -18,29 +20,31 @@ function observeNativeFailures(names) {
     } catch { /* The regular suite result covers unreadable test files. */ }
   }
   const reasons = new Set();
-  let nativeOnly = true;
+  let nativeOnly = true, ranCase = false;
   return {
     observe({ type, data }) {
-      if (type !== 'test:stderr' && type !== 'test:fail') return;
+      if (!['test:stderr', 'test:pass', 'test:fail'].includes(type)) return;
       const file = names.get(data.entryFile ?? data.file) ?? aliases.get(data.file);
       if (type === 'test:stderr') {
         if (file) startup.set(file, ((startup.get(file) || '') + data.message).slice(-8192));
         return;
       }
       const error = data.details?.error;
+      const fileExit = data.name === data.file;
+      ranCase ||= !fileExit;
+      if (type === 'test:pass') return;
       // Parent failures summarize their child failures, which are observed separately.
       if (error?.failureType === 'subtestsFailed' && nativeFiles.has(file)) return;
       const stderr = startup.get(file) || '';
       // A top-level import can terminate the file before Node emits any case events.
-      const importFailed = data.name === data.file && [1, 7].includes(error?.exitCode) && !error.signal
-        && /\nError: [^\n]*\.node/.test(stderr)
-        && /\n\s*at Object\.\.node \(node:internal\/modules\/cjs\/loader:/.test(stderr)
-        && /\n  code: 'ERR_DLOPEN_FAILED'\r?\n}\s+Node\.js v[\d.]+\s*$/.test(stderr);
+      const importFailed = fileExit && [1, 7].includes(error?.exitCode) && !error.signal
+        && /^\s*code: '(?:ERR_DLOPEN_FAILED|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)'/m.test(stderr);
       const loaderError = error?.cause?.code === 'ERR_DLOPEN_FAILED';
-      const mismatch = loaderError || importFailed ? nativeLoadFailure(loaderError ? error.cause.message : stderr) : null;
-      if (file && mismatch) {
+      const reason = (loaderError || importFailed) && nativeLoadFailure(loaderError ? error.cause.message : stderr)
+        || (importFailed && VALIDATION_ENVIRONMENT_FAILED);
+      if (file && reason) {
         nativeFiles.add(file);
-        if (reasons.size < 16) reasons.add(mismatch);
+        if (reasons.size < 16 || reason === VALIDATION_ENVIRONMENT_FAILED) reasons.add(reason);
       } else {
         nativeOnly = false;
       }
@@ -48,7 +52,8 @@ function observeNativeFailures(names) {
     result(results) {
       const complete = names.size === results.size && [...results.values()].every(row =>
         row.status === 0 || (row.status === 1 && nativeFiles.has(row.file)));
-      return nativeOnly && complete && reasons.size ? [...reasons] : null;
+      return nativeOnly && complete && reasons.size && !(ranCase && reasons.has(VALIDATION_ENVIRONMENT_FAILED))
+        ? [...reasons] : null;
     },
   };
 }
@@ -121,7 +126,7 @@ export default async function* parallelReporter(source) {
     const failures = nativeFailures && nativeFailures.result(results);
     if (failures) {
       try { writeFileSync(nativeReport, JSON.stringify(failures), { flag: 'wx', mode: 0o600 }); }
-      catch { /* Missing retry evidence leaves the suite result authoritative. */ }
+      catch { /* Missing environment evidence leaves the suite result authoritative. */ }
     }
   }
   const output = tap(measured());

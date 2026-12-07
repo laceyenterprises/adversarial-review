@@ -57,6 +57,7 @@ test('CLI help exposes complete plan shapes offline and the prompt routes to it'
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, EDIT_PLAN_USAGE);
+  assert.match(result.stdout, /Path and lines are optional for defer/);
   assert.match(template, /ham_read edit-plan-usage .*hammer-edit-plan\.mjs" --help/);
 });
 
@@ -97,6 +98,10 @@ test('policy and evidence refusals keep their terminal and deferral exits', () =
   const deferred = checkHammerEditPlan(review, deferral);
   assert.equal(deferred.action, 'defer');
   assert.equal(editPlanExitCode(deferred), 20);
+  assert.deepEqual(checkHammerEditPlan(review, {
+    kind: 'non-blocking', findingNumber: 1, reviewedHead: review.commit_id,
+    editKind: 'defer', reason: deferral.reason,
+  }), deferred);
   for (const invalid of [undefined, '', '  ', 'two\nlines', 'x'.repeat(301), 7]) {
     assert.equal(checkHammerEditPlan(review, { ...deferral, reason: invalid }).reason, 'edit-kind-invalid');
   }
@@ -112,6 +117,7 @@ test('non-blocking in-place plans correct to additive without granting in-place 
   const message = 'correctable: allowed editKinds for kind=non-blocking are additive|author-lines';
   const nonBlocking = { ...examples[3], reviewedHead: review.commit_id, editKind: 'in-place' };
   for (const strictNonBlockingRemediation of [false, true]) {
+    const expected = `${message}${strictNonBlockingRemediation ? '' : '|defer'}.`;
     const dependencies = {
       rootDir, env: { HAM_REVIEWED_SHA: review.commit_id }, readReviewImpl: async () => review,
       loadPolicy: () => ({ strictNonBlockingRemediation }),
@@ -130,7 +136,8 @@ test('non-blocking in-place plans correct to additive without granting in-place 
         } else {
           assert.equal(result.action, 'correct');
           assert.equal(result.reason, 'edit-kind-invalid');
-          assert.ok(result.message.startsWith(requiredCiRepair ? 'Do not edit. Correct the plan once: use the cited repair shape' : message));
+          assert.ok(result.message.startsWith(requiredCiRepair ? 'Do not edit. Correct the plan once: use the cited repair shape' : `${expected}\n`));
+          assert.match(result.message, /Author-lines and in-place edits require path, startLine, endLine/);
           assert.equal(editPlanExitCode(result), 21);
         }
       }

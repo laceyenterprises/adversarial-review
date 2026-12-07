@@ -9845,8 +9845,12 @@ An overdue stored daemon decision still reaches the discovery watchdog when
 no background daemon attempt is active for the head. This check can page the
 missing transition while ordinary discovery continues. Posted review checks
 the same deadline on a settled lane-contention result, including when it has
-already submitted the next attempt. Both paths share the watchdog's transition
-page receipt.
+already submitted the next attempt. The watchdog pages
+`ownership-proof-unavailable` when the ownership probe is inconclusive or
+fails. With confirmed owner absence and settled lane contention it pages
+`finalization-lane-contended`. Both paths share the watchdog's transition page
+receipt. After that receipt exists, posted review skips the repeat ownership
+probe for the same contended transition while daemon retries continue.
 
 After normal deployment, the runtime owner can observe an organic expired
 route selecting its successor or producing one missing-transition page.

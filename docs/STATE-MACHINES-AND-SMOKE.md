@@ -1314,9 +1314,12 @@ snapshot-refresh cycles. A fresh daemon selection during discovery reconciliatio
 returns to the ordinary posted-review pass even when an initial wake is recorded.
 Discovery checks overdue stored daemon decisions even on non-posted review rows.
 Posted review also runs the ownership watchdog when it observes lane contention
-past the admission deadline and the ownerless grace period. The watchdog can
-page a missing transition once per head and transition while daemon retries
-continue.
+past the admission deadline and the ownerless grace period. The watchdog pages
+`ownership-proof-unavailable` for an inconclusive or failed probe, and
+`finalization-lane-contended` for confirmed owner absence with settled contention.
+Discovery shares the once-per-head-and-transition receipt. After a receipt
+exists, later posted-review contention passes skip the ownership probe while
+daemon retries continue.
 Other non-gate declines use three retries before ordinary refresh, handoff or
 escalation. Each retry re-proves the live merge predicates. The shared background
 queue runs at most one daemon attempt per repository and base.
@@ -1329,6 +1332,8 @@ and lane within the same three-retry budget. A possible merge invocation takes
 snapshot refresh. The offline daemon lane and posted-review fixtures cover
 the transport fence, same-head retry after lane contention, the retry cap, and
 deduplicated escalation for overdue lane contention and non-posted daemon decisions.
+The contention fixture checks the page reason, repeats the probe when enqueue
+fails, and skips the probe once the receipt exists.
 After deployment, inspect two watcher passes for the affected heads and confirm
 each merges, reports a real gate, or eventually pages an overdue missing
 transition. Check for open clean daemon decisions with deadlines more than an

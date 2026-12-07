@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { resolveKbDispatchRoute } from './kb-repository.mjs';
+import { prepareRemediationBuilder } from './remediation-builder-authorship.mjs';
 import { markFollowUpJobStopped, writeFollowUpJob } from './follow-up-jobs.mjs';
 import { withFollowUpJobLock } from './follow-up-job-write.mjs';
 import { requeueClaimedFollowUpJobBeforeSpawn } from './remediation-claimed-requeue.mjs';
@@ -35,4 +36,15 @@ export async function resolveClaimedKbRemediation({ rootDir, claimed, env, execF
   }
   return route.kbSourceAgent ? { kbSourceAgent: route.kbSourceAgent, runtimeMode: 'os',
     routing: { workerClass: route.workerClass, pooled: false } } : {};
+}
+
+export async function prepareClaimedRemediationAttribution({ rootDir, claimed, env, execFileImpl,
+  now, log, delayedPendingPaths, readEvidenceImpl }) {
+  const kb = await resolveClaimedKbRemediation({ rootDir, claimed, env, execFileImpl, now, log,
+    delayedPendingPaths });
+  if (kb.result) return kb;
+  if (kb.kbSourceAgent) return { ...kb, job: claimed.job };
+  const authorship = await prepareRemediationBuilder({ rootDir, job: claimed.job,
+    jobPath: claimed.jobPath, execFileImpl, now, log, delayedPendingPaths, readEvidenceImpl });
+  return authorship.ok ? { job: authorship.job, kbSourceAgent: null } : { result: authorship.result };
 }

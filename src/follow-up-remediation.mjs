@@ -1,9 +1,9 @@
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
-import { resolveClaimedKbRemediation } from './remediation-kb-route.mjs';
+import { prepareClaimedRemediationAttribution } from './remediation-kb-route.mjs';
 import { KB_WORKER_CLASS } from './kb-repository.mjs';
 import { readPrTenure } from './pr-tenure.mjs';
-import { prepareRemediationBuilder, readRemediationBuilderEvidence, readRemediationTaskBrief, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
+import { readRemediationBuilderEvidence, readRemediationTaskBrief, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
 import { cleanupServiceCodexAuth } from './codex-service-home.mjs';
 import { withRepositoryStateCycle } from './repository-state-lock.mjs';
 import { withFollowUpJobLock } from './follow-up-job-write.mjs';
@@ -3231,18 +3231,12 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     const brokerDeferral = await deferForCredentialBroker({ rootDir, claimed, env: jobEnv, now,
       delayedPendingPaths, probeImpl: credentialBrokerReadyImpl });
     if (brokerDeferral) return brokerDeferral;
-    const kb = await resolveClaimedKbRemediation({ rootDir, claimed, env: jobEnv, execFileImpl, now, log,
-      delayedPendingPaths });
-    if (kb.result) return kb.result;
-    const kbSourceAgent = kb.kbSourceAgent || null;
-    if (!kbSourceAgent) {
-      const authorship = await prepareRemediationBuilder({ rootDir, job: claimed.job,
-        jobPath: claimed.jobPath, execFileImpl, now, log, delayedPendingPaths,
-        readEvidenceImpl: readBuilderEvidenceImpl });
-      if (!authorship.ok) return authorship.result;
-      claimed.job = authorship.job;
-    }
-    const { runtimeMode, routing } = kbSourceAgent ? kb : await resolveInitialRemediatorRouting({ job: claimed.job,
+    const attribution = await prepareClaimedRemediationAttribution({ rootDir, claimed, env: jobEnv, execFileImpl,
+      now, log, delayedPendingPaths, readEvidenceImpl: readBuilderEvidenceImpl });
+    if (attribution.result) return attribution.result;
+    const { kbSourceAgent, job } = attribution;
+    claimed.job = job;
+    const { runtimeMode, routing } = kbSourceAgent ? attribution : await resolveInitialRemediatorRouting({ job: claimed.job,
       healthRouter, env: jobEnv, topPath, loaderImpl, ensureWorkerRegistryReadyImpl,
       resolveImpl: resolveRemediationWorkerClassImpl, log });
     let remediatorRouting = routing;

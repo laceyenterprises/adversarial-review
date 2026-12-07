@@ -123,7 +123,7 @@ desktop configuration. The service adds tool settings for the launch purpose.
 Each home trusts only its job workspace. No interactive config or project-trust
 history is imported.
 
-LAC-2131: `CODEX_AUTH_PATH` selects the AR credential source; the deployed Codex
+`CODEX_AUTH_PATH` selects the AR credential source; the deployed Codex
 CLI does not consume that variable. Before replacing the incoming `CODEX_HOME`,
 the shared service-home helper selects explicit `CODEX_AUTH_PATH`, otherwise
 `auth.json` in incoming `CODEX_HOME`, otherwise `~/.codex` under incoming `HOME`.
@@ -239,17 +239,33 @@ bytes; and organic successful authenticated remediation followed by re-review.
 Do not re-login, rotate shared tokens, alter provider routing, cancel healthy
 rescue/closer workers or bypass gates to obtain those proofs. This change
 requires no config flip or new smoke command. See the
-[SEV2 RCA](postmortems/SEV2-LAC-2131-codex-service-home-auth-2026-10-30.md).
+SEV2 RCA for the Codex service-home auth incident under `docs/postmortems/`.
 
 Each one-shot `reviewer.mjs` process archives the reviewed commit SHA from a
 local worktree whose GitHub `origin` matches the full target repository name.
-It checks the service checkout, the superproject two levels up, and
-`<ADVERSARIAL_REVIEWER_CLONE_ROOT>/<owner>/<repo>` in that order. Set
-`ADVERSARIAL_REVIEWER_CLONE_ROOT` to an absolute path to make additional
+It checks four sources in this order: the service checkout, the superproject
+two levels up, the clone Agent OS's repository registration records for the
+target, and `<ADVERSARIAL_REVIEWER_CLONE_ROOT>/<owner>/<repo>`.
+
+The registered clone needs no configuration on a standard install. With an
+absolute `HQ_ROOT`, the resolver reads the same inventory `hq repo list` reads:
+each `<HQ_ROOT>/repos/<name>/.hq/registration.json`. A registration whose `url`
+names the target `owner/repo` makes `<HQ_ROOT>/repos/<name>` a candidate. The
+directory name is the flat registered name, so only the recorded `url` selects
+it. A registration for another repository is never a candidate. A missing
+`HQ_ROOT`, repos directory or unreadable record means no registered candidate.
+
+The order puts the code actually deployed first. A registration is a specific
+record of where the verified clone of this one repository lives, so it outranks
+the clone root, which is a directory convention an operator populates by hand.
+A registered clone with a mismatched origin is classified `origin-unverified`,
+like a clone-root entry, and the search continues to the clone root.
+
+Set `ADVERSARIAL_REVIEWER_CLONE_ROOT` to an absolute path to make additional
 checkouts available. An entry can point to a clone or an initialized submodule.
 Argus uses the same checkout resolver for local dependency evidence.
-Use the repository's original owner and name spelling on case-sensitive
-filesystems. The resolver also tries the legacy lower-case clone path. It
+Use the repository's original owner and name spelling for clone-root entries on
+case-sensitive filesystems. The resolver also tries the legacy lower-case clone path. It
 canonicalizes the candidate and the Git-reported root with native realpaths
 and compares the repository name case-insensitively.
 
@@ -287,7 +303,7 @@ and historical PR scope prose cannot prove PR-head absence. Reviewers must
 verify absence and app validator contracts at the exact reviewed head before
 reporting them, while retaining independently actionable findings. The offline
 fixture and separate deployment acceptance procedure are recorded in
-[`changes/LAC-2215.md`](changes/LAC-2215.md).
+the matching change note under `docs/changes/`.
 
 `prepareReviewerSnapshot` rejects a symbolic link that resolves outside the
 snapshot and discards the build. For a PR-head workspace, the reviewer recovers

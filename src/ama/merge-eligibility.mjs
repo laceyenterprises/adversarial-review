@@ -132,6 +132,7 @@ export const MERGE_ELIGIBILITY_REASONS = Object.freeze([
  * @property {string=}  candidateHead   The live PR head SHA being considered.
  * @property {string=}  reviewedHead    SHA of the posted verdict for a code PR.
  * @property {Object=}  ciCost          Exact-head CI-cost evidence.
+ * @property {'blocking'|'advisory'=} ciCostMode Mode selected by the caller.
  * @property {string=}  validatedHead   The head SHA that was validated (reviewed /
  *                                      post-remediation). Mismatch → `stale-head`.
  * @property {boolean=} leaseHeld       True iff the caller holds the `(repo, base)`
@@ -263,7 +264,7 @@ export function evaluateMergeEligibility(state = {}) {
 
   const ciGreen = requiredChecksGreen(state.requiredChecks, state.requiredCheckContexts);
   if (ciGreen || Object.hasOwn(state, 'ciCost')) {
-    const cost = checkCiCost(state.ciCost, state.candidateHead);
+    const cost = checkCiCost(state.ciCost, state.candidateHead, { mode: state.ciCostMode });
     if (!cost.ok) reasons.push(cost.reason);
   }
   const docsAuthority = state.verdict === 'docs-fast-path'

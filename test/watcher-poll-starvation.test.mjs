@@ -3627,6 +3627,10 @@ test('WATCHERLANESWEEP-01: generation reset rewrites only lanes that carry state
     assert.equal(reset, 2);
     assert.deepEqual(written.sort(), [201, 202]);
     assert.deepEqual(neutral.map(bytes), neutralBefore, 'neutral lanes are left byte for byte');
+    const unstamped = neutral.at(-1);
+    recordNoProgressLaneRun(rootDir, unstamped, { headSha: HEAD_A, fingerprint: null,
+      watcherGeneration: next, now: '2026-10-27T08:00:01.000Z', logger: silentLogger });
+    assert.deepEqual(readNoProgressLane(rootDir, unstamped).watcherGeneration, next);
     for (const identity of stateful) {
       const after = readNoProgressLane(rootDir, identity);
       assert.deepEqual(after.watcherGeneration, next);
@@ -3674,6 +3678,68 @@ test('WATCHERLANESWEEP-01: a skipped neutral lane starts a fresh series under th
     assert.equal(noProgressLane.resetNoProgressLanesForGeneration(rootDir,
       { ...next, buildIdentity: 'synthetic-build-c' }, { logger: silentLogger }), 1);
   } finally { rmSync(rootDir, { recursive: true, force: true }); }
+});
+
+test('a skipped neutral lane records the current generation with new scheduling evidence', () => {
+  const rootDir = tempRoot();
+  try {
+    const { neutral } = seedSweepDirectory(rootDir);
+    const next = { ...LANE_GENERATION, configGeneration: 'synthetic-config-b' };
+    assert.equal(noProgressLane.resetNoProgressLanesForGeneration(rootDir, next), 2);
+    const options = { headSha: HEAD_A, watcherGeneration: next, logger: silentLogger };
+    noProgressLane.recordNoProgressLaneDecisionObservation(rootDir, neutral[0], {
+      ...options, decisionFingerprint: 'new-decline',
+    });
+    recordNoProgressLaneSkip(rootDir, neutral[1], options);
+    recordNoProgressLaneRun(rootDir, neutral[2], { ...options, fingerprint: 'drained',
+      nextAction: { head: HEAD_A, action: 'hammer', actor: 'hammer', queue: { deferredBy: 'drain' } },
+    });
+
+    assert.equal(readNoProgressLane(rootDir, neutral[0]).decisionResets, 1);
+    assert.equal(readNoProgressLane(rootDir, neutral[1]).skippedTicks, 1);
+    assert.equal(readNoProgressLane(rootDir, neutral[2]).nextAction.queue.deferredBy, 'drain');
+    assert.equal(noProgressLane.resetNoProgressLanesForGeneration(rootDir, LANE_GENERATION), neutral.length);
+    for (const identity of neutral) {
+      const after = readNoProgressLane(rootDir, identity);
+      assert.deepEqual(after.generationHistory.at(-1).watcherGeneration, next);
+      assert.equal(after.decisionResets, 0);
+      assert.equal(after.skippedTicks, 0);
+      assert.equal(after.nextAction, undefined);
+    }
+  } finally { rmSync(rootDir, { recursive: true, force: true }); }
+});
+
+test('lane writes leave a failed startup generation reset eligible for retry', t => {
+  const rootDir = tempRoot();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const next = { ...LANE_GENERATION, configGeneration: 'synthetic-config-b' };
+  const identities = [201, 202, 203, 204].map(prNumber => ({ repo: RESET_IDENTITY.repo, prNumber }));
+  const options = { headSha: HEAD_A, watcherGeneration: LANE_GENERATION, fingerprint: 'same-review-row',
+    logger: silentLogger };
+  for (const identity of identities) {
+    for (let tick = 0; tick < 5; tick += 1) recordNoProgressLaneRun(rootDir, identity, options);
+  }
+  assert.equal(noProgressLane.resetNoProgressLanesForGeneration(rootDir, next, {
+    logger: silentLogger, writeLedgerImpl: () => { throw new Error('transient write fault'); },
+  }), 0);
+  const updated = { ...options, watcherGeneration: next };
+  recordNoProgressLaneSkip(rootDir, identities[0], updated);
+  noProgressLane.recordNoProgressLaneDecisionObservation(rootDir, identities[1], { ...updated, decisionFingerprint: 'parked' });
+  recordNoProgressLaneRun(rootDir, identities[2], { ...updated,
+    nextAction: { head: HEAD_A, action: 'hammer', actor: 'hammer', queue: { deferredBy: 'drain' } } });
+  recordNoProgressLaneRun(rootDir, identities[3], updated);
+  for (const identity of identities) {
+    const ledger = readNoProgressLane(rootDir, identity);
+    assert.deepEqual(ledger.watcherGeneration, LANE_GENERATION);
+    assert.ok(ledger.noProgressTicks > 0);
+  }
+  assert.equal(noProgressLane.resetNoProgressLanesForGeneration(rootDir, next), identities.length);
+  for (const identity of identities) {
+    const ledger = readNoProgressLane(rootDir, identity);
+    assert.deepEqual(ledger.watcherGeneration, next);
+    assert.equal(ledger.noProgressTicks, 0);
+    assert.equal(ledger.lane, LANE_ACTIVE);
+  }
 });
 
 test('WATCHERLANESWEEP-01: operator-blocked, slow, hammer-routed and legacy lanes are not neutral', () => {

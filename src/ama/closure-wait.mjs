@@ -23,7 +23,7 @@ export async function observeClosureWait(args = {}) {
 
 async function observeClosureWaitWithinRepositoryCycle({ rootDir, repo, prNumber, headSha, reason,
   now = Date.now(), env = process.env, pageImpl = page, immediate = false, waitClass = null, startedAt = null, progress = false,
-  launchWait = null, launchAlive = false, anchorOnly = false, repeatAfterMs = null, refreshOnReasonChange = false,
+  launchWait = null, launchAlive = false, anchorOnly = false, repeatAfterMs = null,
   onAlertFailure = null }) {
   const reasonClass = waitClass || 'bounded-wait';
   const requested = Number(env.AMA_CLOSURE_WAIT_BOUND_MS);
@@ -59,9 +59,9 @@ async function observeClosureWaitWithinRepositoryCycle({ rootDir, repo, prNumber
         .run(headSha, reasonClass, Number.isFinite(startedAt) ? Math.min(now, startedAt) : now, reason).changes === 1;
       db.prepare(`
         UPDATE waits_by_class
-        SET paged=CASE WHEN ? AND reason IS NOT ? THEN 0 ELSE paged END, reason=?
+        SET reason=?
         WHERE head=? AND class=?
-      `).run(Number(refreshOnReasonChange), reason, reason, headSha, reasonClass);
+      `).run(reason, headSha, reasonClass);
       // Retained launches carry durable progress timestamps. Apply them to an
       // existing final-round wait too. Ignore future timestamps here so clock
       // skew cannot turn each poll into fresh progress.
@@ -97,7 +97,6 @@ async function observeClosureWaitWithinRepositoryCycle({ rootDir, repo, prNumber
         const delivery = await pageImpl(`HAMCLOSE-01 ${notice}: ${repo} PR ${prNumber}@${headSha}: ${reason}`, {
           ...(reasonClass === 'repair-epoch-cap' && { env, event: 'ama.repair_epoch_cap', payload: { repo, prNumber } }),
           source: 'hamclose-closure-wait', severity: 'SEV1', dedupKey: `hamclose:${repo}:${prNumber}:${headSha}:${reasonClass}`
-            + (refreshOnReasonChange ? `:${createHash('sha256').update(reason).digest('hex')}` : '')
             + (Number.isFinite(repeatAfterMs) && repeatAfterMs > 0 ? `:${now}` : ''),
         });
         if (delivery?.status === 'queued' && delivery.reason === 'alert-routing-unconfigured') {

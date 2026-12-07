@@ -173,7 +173,7 @@ function writeRecord(rootDir, identity, doc) {
  */
 export function recordCloserInconclusiveRetry(rootDir, identity, {
   headSha, launchRequestId, reason, now = new Date().toISOString(), policy = CLOSER_INCONCLUSIVE_RETRY_DEFAULTS,
-  reviewServiceRevision = REVIEW_SERVICE_REVISION, sourcePublished = false, custodyRequired = false,
+  reviewServiceRevision = REVIEW_SERVICE_REVISION, sourcePublished = false,
 } = {}) {
   if (!headSha || !launchRequestId) return { recorded: false, reason: 'identity-missing', entry: null };
   const current = readCloserInconclusiveRetries(rootDir, identity);
@@ -193,7 +193,7 @@ export function recordCloserInconclusiveRetry(rootDir, identity, {
     surfaceAfterAttempts: policy.surfaceAfterAttempts,
     surfacedAt: prior?.surfacedAt || null,
     reviewServiceRevision: reviewServiceRevision || null,
-    launches: [...launches, { launchRequestId, reason, at: now, ...(sourcePublished && { sourcePublished }), ...(custodyRequired && { custodyRequired }) }].slice(-MAX_LAUNCHES),
+    launches: [...launches, { launchRequestId, reason, at: now, ...(sourcePublished && { sourcePublished }) }].slice(-MAX_LAUNCHES),
   };
   writeRecord(rootDir, identity, { ...doc, heads: { ...doc.heads, [headSha]: entry } });
   return { recorded: true, entry };

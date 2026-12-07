@@ -5,6 +5,7 @@
       "id": "ama-audit",
       "unregisteredStopCode": "attempts[].reason=unregistered-stop-code with stopOrigin=infrastructure: an unregistered runtime stop code, original preserved in originalReason and reasonDetail; owned backoff begins after the first ended attempt",
       "missingCompanion": "attempts[].reason=companion-submodule-pr-missing with stopOrigin=world and optional companionWait {repo, branch?, prNumber?, submodulePath?, baseGitlinkSha?}",
+      "validationFailure": "attempts[].validationFailure.testNames and outputTail carry bounded, redacted evidence from a validation-failed attempt to the next ordinary closer for the live head",
       "attemptContinuation": "attempts[].continuation: optional durable continuation of a retryable hammer deferral; kind=redrive (owner, headSha equal to the attempt head, notBefore ISO time, lease=fresh) or kind=park (owner, operatorAction)"
     }
   ]

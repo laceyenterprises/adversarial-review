@@ -377,12 +377,23 @@
         "src/ama/hammer-validation-scratch.mjs"
       ],
       "owner": "Versioned closer controller or standalone caller for receipts; validator and same-uid orphan reaper for scratch",
-      "unknownDefersToCi": "HAMCIAUTH-01: validation-deferred receipts record cleanCheckout independently of coverageComplete. CI continuation requires cleanup=finished, localFailureObserved=false, no failed row or process-inspection refusal in the final exact-head check receipt, an eligible reason, declared contexts and cleanCheckout=true. Legacy receipts can qualify with coverageComplete=true. Controller-owned stops are re-judged after launch-bound drain.",
+      "unknownDefersToCi": "HAMCIAUTH-01: publishable records whether a clean committed candidate with a deferrable reason and no observed local failure may publish. The source publisher rereads exact-head check evidence and uses ciAuthoritative when a legacy receipt omits publishable. New receipts require publication eligibility and non-empty declared requiredContexts for ciAuthoritative. Merge still requires green exact-head contexts. cleanCheckout is independent of coverageComplete; legacy receipts can qualify with coverageComplete=true and finished cleanup. Controller-owned stops are re-judged after launch-bound drain.",
       "optionalFields": [
-        "outcome: harness-fault:socket-path routes a matching-head status 75 to the counted socket stop",
+        "close-result.localValidation: validation receipts from one closing invocation",
+        "checks[].jobs: GitHub Actions job names and run IDs for a ci-covered check; current step mappings additionally record optional string jobId and step",
+        "selectedCheckCount, coverage: selected check count before execution and authenticated repo/PR/head/base mapping identity",
+        "checks[].commandSha256, manifest, manifestSha256: command and mapping identities for retained checks",
+        "checks[].diagnostics: private per-command output path, byte cap, exit status and truncation or unavailability evidence",
+        "outcome: harness-fault:socket-path routes matching-head status 75 to the counted socket stop; node-pin-unavailable and node-pin-undeclared identify runtime UNKNOWN. Hard validator statuses 80/81 preserve pin classification without a receipt and normalize to close status 78",
         "socketPathDiagnostic: setup temp root and byte budget, or runtime validation scratch path",
         "checks[].socketPathFault: true when a mirror check's single failed command emits only a supported socket diagnostic",
-        "checks[].localReason: includes harness-fault:socket-path when a failed mirror check becomes inconclusive on a socket stop"
+        "checks[].localReason: includes harness-fault:socket-path when a failed mirror check becomes inconclusive on a socket stop",
+        "selectionSizeReason: selection-size-unavailable records incomplete local coverage",
+        "validation-deferred-<head>.json: run-local candidate outcome, stop reason, status, check receipt and cleanup owner",
+        "validation-deferred-<head>.json publishable: source publication eligibility independently of required contexts; legacy receipts fall back to ciAuthoritative",
+        "validation-deferred-<head>.json ciAuthoritative: publication eligibility with non-empty declared requiredContexts; coverageComplete, cleanup and localFailureObserved record local evidence",
+        "validation-deferred-<head>.json cleanCheckout and controllerRecord: bind the clean committed candidate to the validation round",
+        "checks[].failure: failing test names and bounded diagnostic tail, including failures observed before a later timeout"
       ],
       "retention": "Passing command logs are deleted immediately. Caller retains failed/interrupted evidence through diagnosis and removes it only after confirmed drain and evidence collection. No automatic expiry or aggregate cap for evidence; 4 MiB per command. Validator removes mode-0700 scratch and mode-0600 PID file after confirmed cleanup. Exit 125, interruption or failed deletion can leave scratch for same-uid reaping after at least 24 hours, with no live PID and a clear process census. The persistent mode-0600 per-uid marker limits scan attempts to once an hour per temp parent, including failed censuses."
     },
@@ -2587,32 +2598,6 @@
         "repairEpochs[].dispatchProjectRef: also recorded once by the reconciler for a legacy reservation, from the resolved owner launch's own project_ref",
         "repairEpochs[].dispatchProjectDerivedAt: ISO time of that one-time derivation; absent when the scope was supplied at reservation"
       ]
-    },
-    {
-      "id": "deferred-source-custody",
-      "title": "Deferred closer source custody",
-      "path": "docs/data-model/deferred-source-custody.md",
-      "store": "<HQ_ROOT>/dispatch/audit/deferred-source-custody/<owner>/<repo>/pr-<number>/<target-head>/",
-      "schemaSurface": "src/ama/deferred-source-custody.mjs",
-      "owner": "Hammer validation and the watcher",
-      "optionalFields": [
-        "source.json redrive.surfaceAfterAttempts, surfacedByCap, surfacedAt and surfacedReservationId: applied cap and surfacing evidence bound to the current reservation when available; existing decisions prevent source backfills"
-      ],
-      "semantics": "An active exact-target hold prevents successor retries after UNKNOWN. Clean matching-target setup faults with finalized non-failing evidence and confirmed cleanup resume paced retry. Watcher continuation records continuedAt and resolution. HQ decisions are bound to launch and attempt, and HQ derives settlement from the hold resolution. Invalid answers and unreadable custody retain operator ownership. Teardown reads all PR target markers for the ending launch and retains incomplete source. Locked writers normalize concatenated legacy snapshots; ordinary reads leave the bytes intact.",
-      "legacyControllerCleanup": "For pre-upgrade controller timeouts, the watcher verifies the original launch-bound drain, lease disposition and final exact-head checks under the custody lock before recording finalized proof. Unverifiable original evidence keeps custody active.",
-      "publishedCiContinuation": "HAMCIAUTH-01: under the custody lock, a clean source matching the live PR head can gain publishedHead when the launch-bound cleanup is confirmed, finalized exact-source evidence records an eligible timeout or load stop without local failure or inspection refusal, and required contexts are declared. Controller cleanup records controller and validationFinalized after copying the post-drain check receipt."
-    },
-    {
-      "id": "deferred-source-decisions",
-      "title": "Deferred closer source custody decisions",
-      "path": "docs/data-model/deferred-source-custody.md",
-      "store": "<HQ_ROOT>/dispatch/audit/deferred-source-decisions/<launch>/<attempt>/",
-      "schemaSurface": "src/ama/deferred-source-decision.mjs",
-      "owner": "The watcher writes decision.json; HQ writes answer.json",
-      "optionalFields": [
-        "decision.json redrive.surfaceAfterAttempts, surfacedByCap, surfacedAt and surfacedReservationId: matching source evidence at creation; decisions remain write-once without evidence backfills"
-      ],
-      "semantics": "Both schema-version-1 records match the hold identity exactly, including lowercase repo and numeric prNumber. The watcher creates an exact-attempt decision for unsafe custody or overdue CI-eligible release. An overdue saved discard gets a deduplicated notice. HQ projects settlement from the hold resolution."
     },
     {
       "id": "hammer-remediation-scope-evidence",

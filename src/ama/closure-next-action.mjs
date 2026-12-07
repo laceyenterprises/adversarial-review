@@ -223,7 +223,9 @@ export function observeDaemonResult(shared, result, passSnapshot = null) {
       ...(result.merged ? { mergeReceipt: { merged: true, headSha: shared.decision.head, path: 'daemon-merge' } }
         : { daemonExecution: { headSha: shared.decision.head, reason: result.reason,
           reasons: result.reasons || [], disposition: result.disposition,
-          permanent: result.permanent, attempts: result.attempts || 0 } }),
+          permanent: result.permanent, attempts: result.attempts || 0,
+          ...(result.mergeNotInvoked === true ? { mergeNotInvoked: true } : {}),
+          ...(result.nonGateRetries ? { nonGateRetries: result.nonGateRetries } : {}) } }),
     },
   }, passSnapshot);
 }

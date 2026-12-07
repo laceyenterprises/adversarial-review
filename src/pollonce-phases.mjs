@@ -813,6 +813,7 @@ async function runReviewSubjectPhases(entry, ctx) {
     activeMergeAgentPRs,
     currentRepoPRs,
     ROOT,
+    watcherGeneration,
     execFileAsync,
     WATCHER_PRIMARY_DOMAIN_ID,
     reviewerHeadDispatchLease,
@@ -1956,6 +1957,7 @@ async function runReviewSubjectPhases(entry, ctx) {
             const fingerprint = `withheld-head-review:${subject.headSha}`;
             recordNoProgressLaneRun(ROOT, identity, {
               headSha: subject.headSha, fingerprint,
+              watcherGeneration,
               progressClass: 'operator-decision-required',
               operatorReason: 'withheld-head-review-failed',
             });
@@ -3055,7 +3057,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           await parkExhaustedReview({ rootDir: ROOT, repo: repoPath, prNumber, headSha: subject.headSha,
             reason, operatorReason: reason,
             fingerprint: `${reason}:${timeoutBudget.reviewerBuildId}:${timeoutBudget.rearmAt || ''}`,
-            deliverAlertFn });
+            watcherGeneration, deliverAlertFn });
         }
         return;
       }
@@ -3144,7 +3146,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           await parkExhaustedReview({
             rootDir: ROOT, repo: repoPath, prNumber, headSha: subject.headSha,
             reason: `unknown reviewer failure attempts=${unknownFailureAttempts}/${REVIEW_UNKNOWN_FAILURE_MAX_RETRIES}`,
-            deliverAlertFn,
+            watcherGeneration, deliverAlertFn,
           });
           return;
         }
@@ -3153,7 +3155,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           await parkExhaustedReview({
             rootDir: ROOT, repo: repoPath, prNumber, headSha: subject.headSha,
             reason: `${populationRetry.failureClass} attempts=${populationRetry.attempts}/${populationRetry.maxAttempts}`,
-            deliverAlertFn,
+            watcherGeneration, deliverAlertFn,
           });
           return;
         }
@@ -3161,7 +3163,7 @@ async function runReviewSubjectPhases(entry, ctx) {
         await parkExhaustedReview({
           rootDir: ROOT, repo: repoPath, prNumber, headSha: subject.headSha,
           reason: 'failure is not infrastructure-recoverable; leaving evidence intact',
-          deliverAlertFn,
+          watcherGeneration, deliverAlertFn,
         });
         return;
       }

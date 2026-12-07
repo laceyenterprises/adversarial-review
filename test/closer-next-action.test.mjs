@@ -18,8 +18,6 @@ import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { launchSource } from '../src/pr-next-action-consumer.mjs';
 import { closureOwnerFromDecision, hasHammerDispatchIntent, observeClosureResult, observeClosureOwnership,
   reconcileRepairClosureDecision, resolveClosureNextAction, revalidateClosurePr, reviseClosureNextAction, readClosureNextAction, observeDaemonGate } from '../src/ama/closure-next-action.mjs';
-import { DEFERRED_SOURCE_HOLD, readDeferredSourceHold, readDeferredSourceRedrive, retainDeferredValidation,
-  startDeferredSourceCustody } from '../src/ama/deferred-source-custody.mjs';
 import { maybeDispatchAmaClosureFor, resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
 import { reviewCeilingOwner } from '../src/review-ceiling-owner.mjs';
 import { ensureReviewStateSchema } from '../src/review-state.mjs';
@@ -714,28 +712,6 @@ function cleanClosureFixture(t) {
   return f;
 }
 
-function addClosureCustody(f, targetHead, controller) {
-  const { rootDir, prNumber } = f.args;
-  const repo = 'synthetic/repo';
-  f.args.repoPath = f.args.reviewStateRow.repo = repo;
-  f.args.passSnapshot = null;
-  f.args.env = { HQ_ROOT: rootDir };
-  const launchRequestId = 'lrq_custody';
-  const dir = startDeferredSourceCustody({ env: { HAM_HQ_ROOT: rootDir, HAM_REPO: repo,
-    HAM_PR_NUMBER: String(prNumber), HAM_TARGET_REMEDIATION_SHA: targetHead, HAM_CONTROLLER_RECORD: controller },
-  launchRequestId, sourceHead: OTHER, clean: true });
-  writeFileSync(join(dir, 'source.bundle'), 'synthetic bundle marker');
-  writeFileSync(join(dir, 'source.json'), JSON.stringify({ status: 'bundled', bundle: 'source.bundle',
-    ref: `refs/hammer/deferred/${launchRequestId}/${OTHER}` }));
-  if (controller) {
-    writeFileSync(join(dir, 'controller-cleanup.json'), JSON.stringify({ launchRequestId, controller,
-      finishedAt: AT, state: 'quiescent', drained: true, leaseCleanup: { reason: 'acquisition-not-owned' } }));
-  } else {
-    writeFileSync(join(dir, 'bounded-cleanup.json'), JSON.stringify({ launchRequestId, head: OTHER, cleanup: 'finished' }));
-  }
-  return () => readDeferredSourceRedrive(rootDir, { repo, prNumber, headSha: targetHead });
-}
-
 test('watcher closure accepts a synthesized decision without evidence references', async t => {
   const f = cleanClosureFixture(t);
   const shared = pair(base({ progress: { hammerResume: null, repairEpoch: null } }));
@@ -745,123 +721,6 @@ test('watcher closure accepts a synthesized decision without evidence references
   const result = await maybeDispatchAmaClosureFor(f.args);
   assert.ok(f.effects.some(([kind]) => kind === 'daemon'), JSON.stringify(result));
 });
-
-test('watcher expiry honors the deferred-source refusal deadline before re-driving held custody', async t => {
-  const f = cleanClosureFixture(t);
-  addClosureCustody(f, HEAD, 'controller-fixture.json');
-  const { rootDir, repoPath: repo, prNumber } = f.args;
-  const subject = { repo, prNumber, headSha: HEAD };
-  f.args.maybeDispatchAmaCloserImpl = async ({ sharedNextAction }) => ({
-    dispatched: hasHammerDispatchIntent(sharedNextAction, subject),
-    reason: sharedNextAction.decision.reason,
-  });
-  const launchId = 'lrq_custody';
-  const lookup = t.mock.method(dispatchReadTransport, 'lookup', async selector => {
-    assert.deepEqual(selector.launch_request_ids, [launchId]);
-    assert.equal(selector.include_retry_chain, true);
-    return { schema_version: 1, status: 'found', complete: true, roots: [launchId],
-      items: [{ launch_request_id: launchId, status: 'succeeded' }], retry_edges: [] };
-  });
-  const pass = (observedAt, labels = []) => {
-    f.args.now = () => Date.parse(observedAt);
-    f.args.labelNames = labels;
-    f.args.passSnapshot = deriveNextActionSnapshot({
-      base: { ...base({ controls: { safetyRefusal: { deterministic: true, reason: DEFERRED_SOURCE_HOLD } } }),
-        subjectKey: `${repo}#${prNumber}`, observedAt },
-      anchors: { firstActionableAt: '2026-01-01T01:50:00Z' },
-    });
-    return maybeDispatchAmaClosureFor(f.args);
-  };
-  const held = await pass('2026-01-01T02:00:00Z');
-  assert.equal(held.dispatched, false, JSON.stringify(held));
-  assert.equal(held.nextAction.row, 'R05-structural');
-  assert.ok(held.nextAction.evidenceRefs.includes(`refusal:${DEFERRED_SOURCE_HOLD}`));
-  const operatorHeld = await pass('2026-01-01T02:06:00Z', ['no-merge-hold']);
-  assert.equal(operatorHeld.dispatched, false);
-  assert.equal(operatorHeld.nextAction.row, 'R02-hold');
-  assert.equal(operatorHeld.nextAction.reason, 'hold-label');
-  assert.ok(!operatorHeld.nextAction.evidenceRefs.includes(`refusal:${DEFERRED_SOURCE_HOLD}`));
-  assert.equal(lookup.mock.callCount(), 0);
-  assert.equal(readDeferredSourceHold(rootDir, subject).ownerExpiry, undefined);
-
-  const recovered = await pass('2026-01-01T02:06:00Z');
-  assert.equal(recovered.dispatched, true);
-  assert.equal(recovered.nextAction.reason, 'custody-redrive');
-  assert.equal(lookup.mock.callCount(), 1);
-  const { ownerExpiry } = readDeferredSourceHold(rootDir, subject);
-  assert.equal(ownerExpiry.reason, 'owner-expired');
-  assert.equal(ownerExpiry.deadline, '2026-01-01T01:55:00.000Z');
-});
-
-for (const unsafeDispatchHold of [false, true]) test(
-  `watcher ${unsafeDispatchHold ? 'preserves a dispatch-head custody refusal' : 'clears a resolved custody refusal'}`, async t => {
-  const f = cleanClosureFixture(t);
-  const { rootDir, prNumber } = f.args;
-  const repo = 'synthetic/repo';
-  f.args.repoPath = f.args.reviewStateRow.repo = repo;
-  const subject = { repo, prNumber, headSha: HEAD };
-  const launchRequestId = 'lrq_fixture-custody';
-  f.args.env = { HQ_ROOT: rootDir };
-  f.args.maybeDispatchAmaCloserImpl = async ({ sharedNextAction }) => {
-    const dispatched = hasHammerDispatchIntent(sharedNextAction, subject);
-    if (dispatched) f.effects.push(['closer']);
-    return { dispatched, reason: sharedNextAction.decision.reason };
-  };
-  f.args.loadConfigImpl = () => ({ getMergeAuthorityConfig: () => ({ enabled: true, requiredCheckContexts: ['unit'] }) });
-  f.args.passSnapshot = deriveNextActionSnapshot({
-    base: { ...base({ controls: { safetyRefusal: { deterministic: true, reason: DEFERRED_SOURCE_HOLD } } }),
-      subjectKey: `${repo}#${prNumber}` },
-  });
-  if (unsafeDispatchHold) {
-    startDeferredSourceCustody({ env: { HAM_HQ_ROOT: rootDir, HAM_REPO: repo,
-      HAM_PR_NUMBER: String(prNumber), HAM_TARGET_REMEDIATION_SHA: OLD },
-    launchRequestId, sourceHead: OTHER, clean: false });
-  }
-  const dir = startDeferredSourceCustody({ env: { HAM_HQ_ROOT: rootDir, HAM_REPO: repo,
-    HAM_PR_NUMBER: String(prNumber), HAM_TARGET_REMEDIATION_SHA: OLD, HAM_CLOSE_VALIDATION_REMOTE_HEAD: HEAD },
-  launchRequestId, sourceHead: HEAD, clean: true });
-  const hold = readDeferredSourceHold(rootDir, subject);
-  const raw = JSON.parse(fs.readFileSync(hold.path));
-  writeFileSync(hold.path, JSON.stringify({ ...raw, ownerExpiry: { reason: 'owner-expired', launchRequestId } }));
-  retainDeferredValidation(dir, { head: HEAD, validation: 'unknown', reason: 'absolute-timeout',
-    cleanCheckout: true, localFailureObserved: false }, { head: HEAD, checks: [{ result: 'pass' }] });
-  writeFileSync(join(dir, 'bounded-cleanup.json'), JSON.stringify({ launchRequestId, head: HEAD, cleanup: 'finished' }));
-
-  const result = await maybeDispatchAmaClosureFor(f.args);
-  assert.equal(readDeferredSourceHold(rootDir, subject, { includeContinued: true }).resolution.action, 'continue-to-ci');
-  assert.equal(result.needsOperator, undefined, JSON.stringify(result));
-  assert.equal(result.nextAction.evidenceRefs.includes(`refusal:${DEFERRED_SOURCE_HOLD}`), unsafeDispatchHold);
-  assert.equal(f.effects.some(([kind]) => kind === 'daemon' || kind === 'closer'), !unsafeDispatchHold);
-});
-
-for (const route of ['closer', 'daemon']) test(`a historical custody bundle permits ${route} on an unrelated head`, async t => {
-  const f = route === 'closer' ? redCiFixture(t, { findings: false }) : cleanClosureFixture(t);
-  const readBundle = addClosureCustody(f, OLD);
-  assert.ok(readBundle(), 'the historical bundle is eligible on its own head');
-  if (route === 'daemon') f.args.runDaemonCleanMergeAttemptImpl = async () => {
-    f.effects.push(['daemon']);
-    return { disposition: 'merged', reason: 'daemon-merged', merged: true, remoteMergedConfirmed: true };
-  };
-  const result = await maybeDispatchAmaClosureFor(f.args);
-  assert.equal(route === 'closer' ? result.dispatched : result.nextAction.action === 'done', true, JSON.stringify(result));
-  assert.ok(f.effects.some(([kind]) => kind === route));
-  assert.ok(readBundle(), 'closure on another head preserves the bundle');
-  assert.ok(!f.waits.some(wait => wait.waitClass === 'canonical-validation-operator-decision'));
-});
-
-for (const cfg of [{ hammerLifetimeDispatchCeiling: 0 }, { disabledRepositories: ['synthetic/repo'] }]) {
-  test(`exact-head custody surfaces an operator decision with ${Object.keys(cfg)[0]}`, async t => {
-    const f = cleanClosureFixture(t);
-    addClosureCustody(f, HEAD);
-    f.args.loadConfigImpl = () => ({ getMergeAuthorityConfig: () => ({ enabled: true, ...cfg }) });
-    const result = await maybeDispatchAmaClosureFor(f.args);
-    assert.equal(result.reason, 'canonical-validation-operator-decision', JSON.stringify(result));
-    assert.equal(result.needsOperator, true);
-    assert.ok(f.waits.some(wait => wait.waitClass === 'canonical-validation-operator-decision'
-      && /recovery is disabled/.test(wait.reason)));
-    assert.deepEqual(f.effects, []);
-  });
-}
 
 test('existing no-CI proof updates the shared generation before a daemon merge', async t => {
   const f = cleanClosureFixture(t);

@@ -8,15 +8,17 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { appendAmaAuditAttempt } from '../src/ama/audit.mjs';
+import { appendAmaAuditAttempt, readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { escalateClosureBudget, refundInconclusiveExhaustion } from '../src/ama/closure-budget-escalation.mjs';
-import { evaluateCloserInconclusiveRetryGate, readCloserInconclusiveRetries }
+import { evaluateCloserInconclusiveRetryGate, readCloserInconclusiveRetries, recordCloserInconclusiveRetry }
   from '../src/ama/closer-inconclusive-retry.mjs';
+import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { supersedeNotBootedCloser } from '../src/ama/closer-supersede.mjs';
 import { evaluateHammerRetryCap, readHammerRetryCapLedger, recordHammerRetryDispatch }
   from '../src/ama/hammer-retry-cap.mjs';
 import { hammerPhaseAttempt } from '../src/ama/hammer-phase-outcome.mjs';
 import { HAMMER_RETRYABLE_READ_OUTCOMES } from '../src/ama/hammer-phase-outcome.mjs';
+import { recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 import { nextAction } from '../src/pr-next-action.mjs';
 
 const REPO = 'fixture/closer-refund';
@@ -58,7 +60,7 @@ test('three predicate-verdict-unavailable closers, then a revision change: the b
   const { rootDir, hqRoot } = scratch(t);
   const launches = ['lrq_fault_1', 'lrq_fault_2', 'lrq_fault_3'];
   charge(rootDir, launches);
-  launches.forEach((launch, index) => stop(hqRoot, launch, 'predicate-verdict-unavailable', { minute: 10 + index }));
+  launches.forEach((launch, index) => stop(hqRoot, launch, 'predicate-verdict-unavailable', { minute: 18 + index }));
   assert.equal(capOf(rootDir).capExhausted, true, 'fixture: the budget reads exhausted before the executor runs');
 
   const result = await escalateClosureBudget({ result: { reason: 'closure-decision-mismatch', nextAction: R07 },
@@ -103,9 +105,89 @@ test('a closer that pushed a remediation head before its merge step failed is re
     stop(hqRoot, launch, 'predicate-verdict-unavailable', { headSha: PUSHED });
   }
   const result = await escalateClosureBudget({ result: { nextAction: { ...R07, head: PUSHED } },
-    rootDir, hqRoot, ...identity, now: Date.parse(at(20)), observeWaitImpl: noPage });
+    rootDir, hqRoot, ...identity, now: new Date(at(20)), observeWaitImpl: noPage });
   assert.equal(result.inconclusiveExhaustion.refunded, 3);
 });
+
+test('replaying out-of-order audit stops preserves the latest same-head retry time', t => {
+  const { rootDir, hqRoot } = scratch(t);
+  const launches = ['lrq_first', 'lrq_second', 'lrq_third'];
+  charge(rootDir, launches);
+  launches.forEach((launch, index) => stop(hqRoot, launch, 'needs-rebase-repair', { minute: [19, 10, 12][index] }));
+
+  const result = refundInconclusiveExhaustion({ rootDir, hqRoot, ...identity, now: Date.parse(at(20)) });
+  assert.equal(result.refunded, 3);
+  const record = readCloserInconclusiveRetries(rootDir, identity);
+  assert.equal(record.heads[HEAD].attempt, 3);
+  assert.equal(record.heads[HEAD].lastAttemptAt, at(19));
+  assert.equal(record.heads[HEAD].nextAttemptAt, at(24));
+  assert.equal(evaluateCloserInconclusiveRetryGate(record, { headSha: HEAD, now: at(20) }).wait, true);
+});
+
+test('audit replay caps a future-dated same-head retry at the pass time', t => {
+  const { rootDir, hqRoot } = scratch(t);
+  for (const [launchRequestId, now] of [['lrq_prior', at(18)], ['lrq_skewed', at(30)]]) {
+    recordCloserInconclusiveRetry(rootDir, identity, { headSha: HEAD, launchRequestId, reason: 'needs-rebase-repair', now });
+  }
+  charge(rootDir, ['lrq_audit']);
+  stop(hqRoot, 'lrq_audit', 'needs-rebase-repair', { minute: 19 });
+
+  const result = refundInconclusiveExhaustion({ rootDir, hqRoot, ...identity, now: Date.parse(at(20)) });
+  assert.equal(result.refunded, 1);
+  const retry = readCloserInconclusiveRetries(rootDir, identity).heads[HEAD];
+  assert.equal(retry.attempt, 3);
+  assert.equal(retry.lastAttemptAt, at(20));
+  assert.equal(retry.nextAttemptAt, at(25));
+});
+
+test('an ISO replay time records the audit stop and refunds the charge', t => {
+  const { rootDir, hqRoot } = scratch(t);
+  charge(rootDir, ['lrq_iso']);
+  stop(hqRoot, 'lrq_iso', 'needs-rebase-repair', { minute: 19 });
+
+  const result = refundInconclusiveExhaustion({ rootDir, hqRoot, ...identity, now: at(20) });
+  assert.equal(result.refunded, 1);
+  assert.equal(readHammerRetryCapLedger(rootDir, identity).updatedAt, at(20));
+  const retry = readCloserInconclusiveRetries(rootDir, identity).heads[HEAD];
+  assert.equal(retry?.lastAttemptAt, at(19));
+  assert.equal(retry.attempt, 1);
+});
+
+for (const [label, now] of [
+  ['an unparseable string', 'invalid-clock'],
+  ['null', null],
+  ['false', false],
+  ['true', true],
+  ['an array', [at(20)]],
+  ['an object', { valueOf: () => Date.parse(at(20)) }],
+]) {
+  test(`${label} as a replay clock leaves the ledger and retries intact and pages for the spent budget`, async t => {
+    const { rootDir, hqRoot } = scratch(t);
+    const launches = ['lrq_a', 'lrq_b', 'lrq_c'];
+    charge(rootDir, launches);
+    for (const launch of launches) stop(hqRoot, launch, 'needs-rebase-repair');
+    recordCloserInconclusiveRetry(rootDir, identity,
+      { headSha: HEAD, launchRequestId: 'lrq_prior', reason: 'needs-rebase-repair', now: at(19) });
+    assert.equal(capOf(rootDir).capExhausted, true);
+    const ledger = readHammerRetryCapLedger(rootDir, identity);
+    const retries = readCloserInconclusiveRetries(rootDir, identity);
+    const options = { rootDir, hqRoot, ...identity, now };
+    const pages = [];
+    const observeWaitImpl = args => observeClosureWait({ ...args, pageImpl: async message => { pages.push(message); } });
+
+    const result = await escalateClosureBudget({ ...options, result: { nextAction: R07 }, observeWaitImpl });
+    assert.equal(result.reason, 'closure-retry-exhausted');
+    assert.equal(result.needsOperator, true);
+    assert.equal(result.closureTerminal.owner, 'operator');
+    assert.deepEqual(result.inconclusiveExhaustion, { recovered: false, reason: 'invalid-now' });
+    assert.equal(pages.length, 1);
+    assert.match(pages[0], /invalid replay timestamp/);
+    assert.ok(Number.isFinite(result.boundedWait.startedAt));
+    assert.deepEqual(refundInconclusiveExhaustion(options), result.inconclusiveExhaustion);
+    assert.deepEqual(readHammerRetryCapLedger(rootDir, identity), ledger);
+    assert.deepEqual(readCloserInconclusiveRetries(rootDir, identity), retries);
+  });
+}
 
 test('genuine PR-attributed closer failures still exhaust the budget and publish a typed terminal state', async t => {
   const { rootDir, hqRoot } = scratch(t);
@@ -113,8 +195,15 @@ test('genuine PR-attributed closer failures still exhaust the budget and publish
   stop(hqRoot, 'lrq_real_1', 'merge-refused');
   stop(hqRoot, 'lrq_real_2', 'predicate-not-eligible');
   // A world refusal anywhere in a launch makes the whole launch an adjudication.
-  stop(hqRoot, 'lrq_mixed', 'predicate-verdict-unavailable', { minute: 11 });
-  stop(hqRoot, 'lrq_mixed', 'findings-unresolved', { minute: 12 });
+  const env = { HAM_HQ_ROOT: hqRoot, HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
+    HAM_TARGET_REMEDIATION_SHA: HEAD, HQ_LAUNCH_REQUEST_ID: 'lrq_mixed' };
+  recordHammerEarlyFailure('needs-rebase-repair', { env });
+  // The closer determines that safe resolution requires a prohibited edit.
+  recordHammerEarlyFailure('conflict-semantic-unsafe', { env, final: true });
+  const audit = readAmaAuditEntry(hqRoot, REPO, PR, HEAD);
+  assert.equal(audit.status, 'failed-without-merge');
+  assert.equal(audit.attempts.at(-1).reason, 'conflict-semantic-unsafe');
+  assert.equal(audit.attempts.at(-1).stopOrigin, 'world');
   const pages = [];
   for (let tick = 0; tick < 3; tick++) {
     const result = await escalateClosureBudget({ result: { reason: 'closure-decision-mismatch', nextAction: R07 },
@@ -216,15 +305,21 @@ test('an exhausted budget still holds a review with any finding, an unknown coun
   }
 });
 
-test('a daemon that refused this head for accountability is not reselected: the budget executor owns it', () => {
-  const decision = nextAction(snapshot({ hammerCap: { headSha: HEAD, retryExhausted: true, recordedAt: at(30) },
-    execution: { headSha: HEAD, reason: 'worker-identity-unresolved', reasons: ['worker-observation-inconclusive'] } }));
+test('a daemon that refused this head for accountability is not reselected once its bounded retries are spent: the budget executor owns it', () => {
+  const execution = { headSha: HEAD, reason: 'worker-identity-unresolved', reasons: ['worker-observation-inconclusive'] };
+  const capped = { hammerCap: { headSha: HEAD, retryExhausted: true, recordedAt: at(30) } };
+  // DAEMONLANEBUSY-01: the first identity decline is a daemon retry...
+  const retried = nextAction(snapshot({ ...capped, execution }));
+  assert.deepEqual([retried.row, retried.actor, retried.reason], ['R15-daemon', 'daemon', 'clean-exact-head']);
+  // ...and a repeated one still fails closed to the budget stop.
+  const decision = nextAction(snapshot({ ...capped, execution: { ...execution, nonGateRetries: 3 } }));
   assert.deepEqual([decision.row, decision.actor, decision.reason], ['R07-stop', 'closure-recovery', 'retry-exhausted']);
 });
 
 
 // ── End to end through the closure orchestration ────────────────────────────
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
+import { hasHammerDispatchIntent } from '../src/ama/closure-next-action.mjs';
 import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { resolveGateStatusContext } from '../src/adversarial-gate-context.mjs';
 
@@ -292,4 +387,51 @@ test('end to end: the same exhausted budget with one non-blocking finding stays 
   assert.equal(result.nextAction?.reason, 'retry-exhausted');
   assert.equal(result.reason, 'closure-retry-exhausted');
   assert.equal(result.closureTerminal?.owner, 'operator');
+});
+
+test('a stranded conflicting head refunds the #12095 audit shape and dispatches one ordinary closer on the next pass', async t => {
+  const { rootDir, hqRoot } = scratch(t);
+  const launches = ['lrq_0cc5ede2', 'lrq_a8c65fa0', 'lrq_7d625c84'];
+  const reasons = ['needs-rebase-repair', 'canonical-validation-deferred', 'needs-rebase-repair'];
+  charge(rootDir, launches);
+  for (const [index, reason] of reasons.entries()) {
+    const rebase = reason === 'needs-rebase-repair';
+    const now = at(10 + index);
+    appendAmaAuditAttempt({ hqRoot, ...identity, headSha: HEAD, now,
+      metadata: { closureAuthority: 'ham-terminal-remediation' },
+      attempt: { reason, launchRequestId: launches[index], outcome: 'deferred', attemptPhase: 'hammer-early-exit',
+        stopOrigin: rebase ? 'world' : 'infrastructure',
+        continuation: { kind: 'redrive', owner: rebase ? 'closure-sweep' : 'watcher',
+          headSha: HEAD, notBefore: now, lease: 'fresh' } } });
+  }
+  assert.equal(capOf(rootDir).capExhausted, true);
+  const calls = { daemon: [], hammer: [] };
+  const options = closure(t, rootDir, { body: FINDING_BODY, calls });
+  Object.assign(options.candidate, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' });
+  options.env = { HQ_ROOT: hqRoot };
+  options.observeClosureWaitImpl = noPage;
+  options.now = () => Date.parse(at(600));
+  options.maybeDispatchAmaCloserImpl = async ({ sharedNextAction }) => {
+    if (!hasHammerDispatchIntent(sharedNextAction, { ...identity, headSha: HEAD })) {
+      return { dispatched: false, reason: 'closure-decision-mismatch' };
+    }
+    calls.hammer.push('dispatch');
+    return { dispatched: true, launchRequestId: 'lrq_rearmed' };
+  };
+
+  const first = await maybeDispatchAmaClosureFor(options);
+  assert.equal(first.reason, 'closure-budget-refunded');
+  assert.equal(first.needsOperator, false);
+  assert.equal(first.inconclusiveExhaustion.refunded, 3);
+  assert.deepEqual(calls.hammer, []);
+  const retries = readCloserInconclusiveRetries(rootDir, identity);
+  assert.equal(retries.heads[HEAD].attempt, 3);
+  assert.equal(evaluateCloserInconclusiveRetryGate(retries, { headSha: HEAD, now: at(601) }).wait, false);
+
+  options.now = () => Date.parse(at(601));
+  const second = await maybeDispatchAmaClosureFor(options);
+  assert.equal(second.nextAction?.action, 'hammer');
+  assert.equal(second.dispatched, true);
+  assert.deepEqual(calls.hammer, ['dispatch']);
+  assert.deepEqual(calls.daemon, []);
 });

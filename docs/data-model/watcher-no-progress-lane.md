@@ -134,16 +134,24 @@ Optional `stalledEvent` field:
   `generationHistory`; `lastRunAt` remains the actual last walk. The same build
   and config leave ledger bytes and backoff unchanged. A neutral lane (active,
   zero counters, null fingerprints and `firstNoProgressAt`, no stall event,
-  operator reason or selected action, self-resolving, not hammer-routed) stays
-  byte-for-byte unchanged. It can retain an older stamp or remain unstamped
-  until a generation-aware walk writes `watcherGeneration`. Removal
-  would also drop the alert debounce and the `lastRunAt` anchor ownership recovery
-  reads. Identity hashing runs inside guarded startup, follows symlinked files
+  operator reason or selected action, self-resolving, not hammer-routed) has
+  nothing to reset. Startup leaves its ledger bytes, alert debounce and
+  `lastRunAt` anchor in place. An older generation stamp stays in place,
+  and an unstamped record stays unstamped. The next write of scheduling state stamps the
+  current generation, including retry-exhaustion or withheld-head parking,
+  skips, decision-only observations and drain-deferred walks. A rollback
+  clears any state recorded under the intervening generation. Legacy records
+  with state migrate once. Identity hashing runs inside guarded startup, follows symlinked files
   and directories with cycle detection, and skips absent optional `bin`,
   `domains` and `prompts` roots. Unreadable source/manifests or symlink cycles
   log a startup warning and skip generation reset. Directory-list faults log
   and skip the reset; individual write faults log and leave that ledger's old
-  backoff while other ledgers continue. The watcher still starts.
+  backoff while other ledgers continue. The watcher still starts. Writes that
+  carry the old scheduling state keep its generation so a restart can retry
+  the reset. A same-head walk from a non-neutral ledger can clear its tick
+  counts while retaining the previous generation and same-head decision state.
+  The next startup reset can clear its fingerprints and require a fresh
+  baseline walk.
   No new config keys or backoff constants are introduced.
 - A successful generation reset deliberately clears fingerprints. Formerly slow,
   unchanged self-resolving PRs therefore receive a new baseline walk plus up to

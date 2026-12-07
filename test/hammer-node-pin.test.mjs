@@ -381,6 +381,8 @@ for (const [kind, source, diagnostic] of [
   ['undeclared bare import', `import 'undeclared-fixture-dependency';`, /ERR_MODULE_NOT_FOUND/],
   ['undeclared CommonJS import', `import { createRequire } from 'node:module';
     createRequire(import.meta.url)('undeclared-fixture-dependency');`, /MODULE_NOT_FOUND/],
+  ['missing subpath of a declared CommonJS package', `import { createRequire } from 'node:module';
+    createRequire(import.meta.url)('@fixture/missing/not-a-file');`, /MODULE_NOT_FOUND/],
   ['earlier loader code followed by a different crash', `console.error("  code: 'MODULE_NOT_FOUND'");
     throw new Error('regression');`, /regression/],
 ]) test(`a top-level ${kind} retains its failure on a clean exact head`, t => {

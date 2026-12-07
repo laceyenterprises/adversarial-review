@@ -5,7 +5,8 @@ validation classifies explicit ABI mismatches and missing declared packages
 before any test cases run as UNKNOWN. A cached environment-only failure can
 rerun after confirmed cleanup or controller drain, including recovery of
 legacy ordinary failures recorded after the battery returned. Missing
-first-party imports, undeclared packages and corrupt addons block validation.
+first-party imports, undeclared packages, missing CommonJS package subpaths
+and corrupt addons block validation.
 
 ## Interface changes
 

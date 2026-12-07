@@ -2,7 +2,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { tap } from 'node:test/reporters';
 import { declaredValidationDependencies, nativeAbiMismatch, startupLoaderFailure,
-  VALIDATION_ENVIRONMENT_FAILED } from '../../src/ama/local-validation-unknown.mjs';
+  VALIDATION_ENVIRONMENT_FAILED } from '../../src/ama/validation-loader-failure.mjs';
 
 function observeNativeFailures(names, dependencies) {
   const startup = new Map();

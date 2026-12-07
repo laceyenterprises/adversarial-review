@@ -958,7 +958,8 @@ handoff. Loader failures use `validation-environment-failed` and retain
 inconclusive diagnostics. Cached environment-only failures can rerun after
 confirmed cleanup or controller drain. Legacy ordinary failure receipts with
 no stop metadata also qualify because the battery had already returned.
-Missing first-party paths, undeclared packages and non-ABI native addon
+Missing first-party paths, undeclared packages, missing CommonJS package
+subpaths and non-ABI native addon
 failures retain their blocking verdict. Recorded failures replay when their
 check evidence is unreadable. UNKNOWN requires the clean
 committed validation head and normal cleanup evidence, including controller

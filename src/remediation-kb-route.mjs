@@ -20,7 +20,7 @@ export async function resolveClaimedKbRemediation({ rootDir, claimed, env, execF
       jobPath: requeued.jobPath } };
   }
   if (route.hold) {
-    // The failure is an operator-needed stop; no round is spent and no worker starts.
+    // Explicit retrigger refunds this unspawned claim and rechecks source policy.
     const stopped = markFollowUpJobStopped({ rootDir, jobPath: claimed.jobPath, stoppedAt: now(),
       stopCode: route.hold, stopReason: route.detail, sourceStatus: 'in_progress',
       commentDeliveryExemption: 'no-remediation-started',

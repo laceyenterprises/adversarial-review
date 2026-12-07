@@ -2259,7 +2259,7 @@ stateDiagram-v2
     s1 --> s0: follow-up-job.10 transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery or orchestration-mode refusal hold without round charge
     s2 --> s0: follow-up-job.11 next round unless a completed final remediation owns closure
     s3 --> s0: follow-up-job.12 explicit retrigger, all-infrastructure CI stop with successful current-head replacement checks, or ended execution failure with remaining ordinary round budget and no live owner; automatic recovery preserves spent rounds and backoff
-    s4 --> s0: follow-up-job.13 allowlisted explicit retrigger or live satisfied required-label event with unchanged round cap; branch-unresolved resets lookup attempts; all-infrastructure CI stops except max-rounds recover on successful current-head replacements; ended unpublished/no-progress/execution stops automatically requeue once per head/spent round within ordinary budget, preserving retained work; explicit worker-authenticated recovery may attempt publication first; STRICTSETTLED-01 settled-clean release recovery remains once per PR head
+    s4 --> s0: follow-up-job.13 allowlisted explicit retrigger or live satisfied required-label event with unchanged round cap; branch-unresolved resets lookup attempts; all-infrastructure CI stops except max-rounds recover on successful current-head replacements; ended unpublished/no-progress/execution stops automatically requeue once per head/spent round within ordinary budget, preserving retained work; explicit worker-authenticated recovery may attempt publication first; STRICTSETTLED-01 settled-clean release recovery remains once per PR head; explicit KB source retrigger refunds the unspawned claim
     s1 --> s4: follow-up-job.14 stacked-base-merged: hold before worker spawn and request rebase/retarget
     s1 --> s0: follow-up-job.15 base evidence unreadable: budget-neutral delayed recheck
     s1 --> s4: follow-up-job.16 operator-only findings after lifecycle admission: hold without spawning
@@ -2270,6 +2270,8 @@ stateDiagram-v2
     s4 --> s4: follow-up-job.21 committed-unpublished live publication proven but ordinary round budget exhausted; clear publication debt and escalate max-rounds without another round
     s1 --> s1: follow-up-job.22 lifecycle cancellation refused, failed or pending: retain spawned execution custody, latest receipt and cancellationHold; reconcile authoritative status/reply next tick
     s1 --> s1: follow-up-job.23 exited worker has a matching legacy scope refusal and retry budget remaining, but live PR lifecycle is unavailable: reconcile next tick without charging a retry
+    s1 --> s4: follow-up-job.24 KB attribution unavailable: hold for operator before worker spawn
+    s1 --> s0: follow-up-job.25 transient KB source read: defer before spawn and refund the claim
     s2 --> [*]
     s3 --> [*]
     s4 --> [*]

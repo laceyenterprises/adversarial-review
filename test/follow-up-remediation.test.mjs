@@ -314,6 +314,7 @@ import {
   markFollowUpJobSpawned,
   markFollowUpJobStopped,
   readFollowUpJob,
+  requeueFollowUpJobForNextRound,
   summarizePRRemediationLedger,
   writeFollowUpJob,
 } from '../src/follow-up-jobs.mjs';
@@ -13959,7 +13960,7 @@ async function consumeKbJob(t, { messages, agents, read }) {
   t.mock.method(githubOwnerTokens, 'routedOwner', () => null);
   resetKbRepositoryMemoForTesting();
   const created = createPendingRemediationJob(rootDir, { repo: 'sample/sample-kb', prNumber: 7,
-    revisionRef: KB_HEAD, changedFiles: ['notes/topic.md'] });
+    revisionRef: KB_HEAD, changedFiles: ['notes/topic.md'], maxRemediationRounds: 1 });
   const spawnCalls = [];
   const result = await withOAuthTestEnv(rootDir, () => consumeFollowUpJobsUntilCapacity({
     guardStackedBaseImpl: async () => null,
@@ -14000,6 +14001,12 @@ test('KBCLOSE-01 an ambiguous KB source agent stops the claimed remediation for 
     { code: 'batch-kb-source-agent-unattributable', needsOperator: true });
   assert.match(readFileSync(path.join(stoppedDir, file), 'utf8'), /trailers disagree across source commits/);
   assert.equal(stopped.remediationWorker.state, 'never-spawned');
+  assert.equal(stopped.remediationPlan.currentRound, 1);
+  const requeued = requeueFollowUpJobForNextRound({ rootDir, jobPath: path.join(stoppedDir, file),
+    requestedBy: 'operator', revisionRef: KB_HEAD });
+  assert.equal(requeued.job.status, 'pending');
+  assert.equal(requeued.job.remediationPlan.currentRound, 0);
+  assert.deepEqual(requeued.job.remediationPlan.rounds, []);
 });
 
 test('KBCLOSE-01 a transient KB commit read requeues the job without spending a round', async t => {

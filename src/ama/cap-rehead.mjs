@@ -22,7 +22,7 @@ import { builderClassFromTitle, KNOWN_TAGS } from '../pr-title-tagging.mjs';
 import { resolveHqBin } from '../remediation-hq-dispatch.mjs';
 import { resolveHqRoot } from '../hq-root.mjs';
 import { OPERATOR_HOLD_LABELS } from '../operator-hold-labels.mjs';
-import { resolveKbDispatchRoute } from '../kb-repository.mjs';
+import { kbNoRequiredChecks, resolveKbDispatchRoute } from '../kb-repository.mjs';
 import { parseDispatchJsonOutput, readDispatchReceipt } from '../producer-contracts/dispatch-receipt.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -97,7 +97,13 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
   if (typeof reviewState?.reviewCycleExhausted !== 'boolean') return report(false, 'cycle-unknown');
   if (!SETTLED_SUCCESS_VERDICTS.has(reviewState.verdict)
     || reviewState.blockingFindingState !== 'known' || reviewState.blockingFindingCount !== 0) return report(false, 'blocking-findings');
-  if (classifyCheckRollup(requiredChecks, { requiredContexts: requiredCheckContexts }) !== 'SUCCESS') return report(false, 'checks-red');
+  const checksGreen = async (rollup, base, fresh = false) => {
+    const conclusion = classifyCheckRollup(rollup, { requiredContexts: requiredCheckContexts });
+    return conclusion === 'SUCCESS' || (Array.isArray(rollup) && rollup.length === 0
+      && conclusion === null && await kbNoRequiredChecks({ repo, base, head: headSha,
+        env, execFileImpl, signal, logger, fresh }));
+  };
+  if (!await checksGreen(requiredChecks, baseBranch)) return report(false, 'checks-red');
   if (!['MERGEABLE', 'CONFLICTING'].includes(mergeable)) return report(false, 'mergeability-unknown');
   if (lifetimeExhausted) return report(false, 'lifetime-cap');
   const cap = cfg.capReheadLifetimeCap ?? 2;
@@ -170,7 +176,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     if (live.headSha !== headSha || live.state !== 'OPEN' || live.isDraft !== false) return report(false, 'head-changed');
     if (live.labels.some(label => [...OPERATOR_HOLD_LABELS, 'duplicate-family-hold',
       'adversarial-merge-blocked'].includes(label))) return report(false, 'operator-hold');
-    if (classifyCheckRollup(live.statusCheckRollup, { requiredContexts: requiredCheckContexts }) !== 'SUCCESS') return report(false, 'checks-red');
+    if (!await checksGreen(live.statusCheckRollup, live.baseBranch, true)) return report(false, 'checks-red');
     if (!['MERGEABLE', 'CONFLICTING'].includes(live.mergeable)) return report(false, 'mergeability-unknown');
     if (revalidateIntegration && !await revalidateIntegration(signal)) {
       return report(false, 'final-remediation-integration-changed');

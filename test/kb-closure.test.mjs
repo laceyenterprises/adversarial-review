@@ -1,6 +1,6 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -12,6 +12,7 @@ import { summarizeChecksConclusion } from '../src/checks-summary.mjs';
 import { __testables__ } from '../src/ama/eligibility.mjs';
 import { KB_SOURCE_HOLD } from '../src/finding-batch-kb-source.mjs';
 import { githubOwnerTokens } from '../src/github-owner-token.mjs';
+import { ownReviewerSizeFailure } from '../src/reviewer-size-owner.mjs';
 
 const { classifyCiGreen } = __testables__;
 
@@ -87,6 +88,35 @@ test('a transient KB commit read defers instead of holding', async t => {
   assert.equal(kbRouteHold(route).recoveryWait, true);
 });
 
+test('a transient KB size route can retry without consuming the reservation', async t => {
+  const env = checkout(t);
+  const rootDir = mkdtempSync(join(tmpdir(), 'kb-size-action-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  let available = false;
+  const dispatched = [];
+  const settle = () => ownReviewerSizeFailure({ rootDir, repo: KB, prNumber: 7, headSha: HEAD,
+    result: { error: 'size failure' }, failureClass: 'reviewer-chunk-budget-exceeded',
+    failureAt: '2026-07-04T10:00:00.000Z', env,
+    execFileImpl: async () => {
+      if (!available) throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      return commitLines([trailer('sample-writer')]);
+    },
+    dispatchImpl: async request => {
+      dispatched.push(request);
+      return { dispatched: true, launchRequestId: 'lrq-kb-size' };
+    },
+    alertImpl: async () => {},
+  });
+  assert.equal((await settle()).dispatch.error, 'kb-source-read-deferred');
+  assert.equal(existsSync(join(rootDir, 'data', 'review-size-actions')), false);
+  available = true;
+  assert.equal((await settle()).dispatch.dispatched, true);
+  assert.equal(dispatched[0].workerClass, 'iq');
+  assert.equal(dispatched[0].kbRoute.kbSourceAgent, 'sample-writer');
+  await settle();
+  assert.equal(dispatched.length, 1);
+});
+
 function noChecksGithub({ protectedBranch = false, rules = [], runs = 0, statuses = 0, requiredChecks = null } = {}) {
   return async (_bin, args) => {
     const path = args[1];
@@ -129,10 +159,23 @@ test('the proof only reads an unknown rollup as green', () => {
 });
 
 test('unconfirmed committers are the distinct authors of the PR commits', async () => {
-  const lines = [{ login: 'sample-author', name: 'Sample' }, { login: null, name: 'Fallback Name' },
-    { login: 'sample-author', name: 'Sample' }].map(line => JSON.stringify(line)).join('\n');
-  const execFileImpl = async () => ({ stdout: lines });
-  assert.deepEqual(await readUnconfirmedCommitters({ repo: KB, prNumber: 7, execFileImpl }),
-    ['Fallback Name', 'sample-author']);
-  await assert.rejects(readUnconfirmedCommitters({ repo: KB, prNumber: 7, execFileImpl: async () => ({ stdout: '' }) }));
+  const base = 'b'.repeat(40);
+  const read = (count, rows) => readUnconfirmedCommitters({ repo: KB, prNumber: 7, headSha: HEAD,
+    execGhWithRetryImpl: async ({ args }) => {
+      if (args[1].endsWith('/pulls/7')) {
+        return { stdout: JSON.stringify({ base: { sha: base }, head: { sha: HEAD }, commits: count }) };
+      }
+      const path = count > 250 ? `/compare/${base}...${HEAD}` : '/pulls/7/commits';
+      assert.ok(args[1].endsWith(`${path}?per_page=100`));
+      return { stdout: rows.map(row => JSON.stringify(row)).join('\n') };
+    },
+  });
+  const authors = count => Array.from({ length: count }, (_, index) => ({
+    sha: index === count - 1 ? HEAD : index.toString(16).padStart(40, '0'),
+    login: index === 1 ? null : 'sample-author', name: 'Fallback Name',
+  }));
+  assert.deepEqual(await read(3, authors(3)), ['Fallback Name', 'sample-author']);
+  assert.deepEqual(await read(251, authors(251)), ['Fallback Name', 'sample-author']);
+  await assert.rejects(read(251, authors(250)), /complete commit authors unavailable/);
+  await assert.rejects(read(3, authors(4).slice(0, 3)), /complete commit authors unavailable/);
 });

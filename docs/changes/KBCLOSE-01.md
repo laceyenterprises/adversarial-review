@@ -23,14 +23,18 @@ domain flag or label is added. Everything else is unchanged.
   non-KB repository with no checks keeps waiting. The proof reaches the closer
   (`summarizeChecksConclusion`, `noRequiredChecksProven`), the hammer
   eligibility predicate and the daemon, which treats the repository as a
-  declared no-CI repository and no longer pages `repo has no CI`.
+  declared no-CI repository and no longer pages `repo has no CI`. Hammer repair
+  admission accepts this proof even without a protected-branch gate context;
+  merge-agent and cap re-head admission consume the proof as well.
 - **Unconfirmed committers.** When no worker identity resolves, a KB merge is
   recorded through the existing autonomous-merge-accountability shape:
   label `kb-repository-declaration`, the KB policy hash, the exact reviewed
   head, the clean review counts and the distinct commit authors as
   `unconfirmedCommitters`. An unreadable author list, a review that is not
   clean at the exact live head, or a non-KB repository still fails closed.
-  Mergeability and the live head stay mandatory.
+  Mergeability and the live head stay mandatory. The commit listing must
+  match the PR commit count and head. Large PRs use an immutable comparison
+  to avoid the 250-commit PR-list limit.
 - **Routing.** Remediation, closer/hammer, merge-agent, cap re-head,
   safety-stop repair and reviewer size-update dispatches for a KB repository use
   worker class `iq` with `--kb-source-agent` from `findingBatchKbSource` (commit
@@ -38,7 +42,10 @@ domain flag or label is added. Everything else is unchanged.
   unresolvable agent holds with `batch-kb-source-agent-unattributable` as an
   operator next action (`needsOperator`, or a stopped job whose failure is
   `needsOperator`) and never falls back to a code class. A transient commit read
-  defers or requeues without spending a round or attempt. The app-contract
+  defers or requeues without spending a round or attempt. A KB attribution
+  hold can be explicitly rearmed after source correction, refunding the
+  unspawned claim. Size dispatch resolves attribution before reservation,
+  and KB rounds bypass code-builder preparation. The app-contract
   remediation transport carries no source agent, so KB rounds use the direct
   `hq dispatch` transport.
 - **Findings.** For a KB repository `strictNonBlockingRemediation` is true where

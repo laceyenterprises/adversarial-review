@@ -413,7 +413,8 @@ function presentHardStopLabels(reviewState, prMetadata, recoveryEvidence, advers
 function classifyCiGreen(prMetadata, env) {
   const conclusion = summarizeChecksConclusion(
     prMetadata?.statusCheckRollup,
-    { env, noRequiredChecksProven: prMetadata?.noRequiredChecksProven === true },
+    { env, noRequiredChecksProven: prMetadata?.noRequiredChecksProven === true
+      && !prMetadata?.branchProtection?.requiredContexts?.length },
   );
   return {
     // `null` is unknown/fail-closed here: the classifier returns it for
@@ -1369,7 +1370,10 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
     repairAdmission: { ok: amaEnabled && mergeability.isOpen && !mergeability.isDraft
       && mergeability.mergeableState !== 'UNKNOWN'
       && (riskPermitted || (reviewCycleExhausted && riskClassFinalHammerWaivable))
-      && protectionOk && blockingLabels.length === 0 && !fastMerge.active },
+      && (protectionOk || (prMetadata?.noRequiredChecksProven === true && ci.green
+        && Array.isArray(prMetadata?.statusCheckRollup) && prMetadata.statusCheckRollup.length === 0
+        && !prMetadata?.branchProtection?.requiredContexts?.length))
+      && blockingLabels.length === 0 && !fastMerge.active },
     trace,
   };
 }

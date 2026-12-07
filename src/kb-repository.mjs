@@ -91,12 +91,12 @@ export function kbRouteHold(route) {
  * or unknown evidence is false, so "no checks yet" right after a push still waits.
  */
 export async function kbNoRequiredChecks({
-  repo, base, head, env = process.env, execFileImpl, signal, logger, policy, now = Date.now(),
+  repo, base, head, env = process.env, execFileImpl, signal, logger, now = Date.now(), policy, fresh = false,
 } = {}) {
   if (!base || !head || !isKbRepository(repo, env, policy)) return false;
   const key = `checks|${String(repo).toLowerCase()}|${base}|${String(head).toLowerCase()}`;
   const cached = recall(key, now);
-  if (cached !== undefined) return cached;
+  if (!fresh && cached !== undefined) return cached;
   const proof = await verifyNoCiConfigured({
     repo, base, head, logger, scanConfigFiles: false,
     get: async (path, { paginate = false } = {}) => {
@@ -115,14 +115,25 @@ export async function kbNoRequiredChecks({
  * no build-completion identity resolves. An unreadable list throws.
  */
 export async function readUnconfirmedCommitters({
-  repo, prNumber, env = process.env, execFileImpl, execGhWithRetryImpl = execGhWithRetry, signal,
+  repo, prNumber, headSha, env = process.env, execFileImpl, execGhWithRetryImpl = execGhWithRetry, signal,
 } = {}) {
-  const { stdout } = await execGhWithRetryImpl({ execFileImpl, env, signal, timeoutMs: 15_000,
-    args: ['api', `repos/${repo}/pulls/${prNumber}/commits?per_page=100`, '--paginate', '--jq',
-      '.[] | {login: .author.login, name: .commit.author.name} | @json'] });
-  const authors = String(stdout).trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+  const read = async (...args) => (await execGhWithRetryImpl({ execFileImpl, env, signal,
+    timeoutMs: 15_000, args: ['api', ...args] })).stdout;
+  const pr = `repos/${repo}/pulls/${prNumber}`;
+  const { base, head, commits } = JSON.parse(await read(pr));
+  const isSha = sha => typeof sha === 'string' && /^[a-f0-9]{40}$/i.test(sha);
+  if (!isSha(headSha) || head?.sha !== headSha || !isSha(base?.sha)
+    || !Number.isSafeInteger(commits) || commits < 1) throw new Error('commit range unavailable');
+  // GitHub caps the PR commit listing at 250. The comparison is pinned to
+  // immutable refs and must still account for every commit in the PR snapshot.
+  const endpoint = commits > 250 ? `repos/${repo}/compare/${base.sha}...${headSha}` : `${pr}/commits`;
+  const rows = await read(`${endpoint}?per_page=100`, '--paginate', '--jq',
+    `${commits > 250 ? '.commits[]' : '.[]'} | {sha, login: .author.login, name: .commit.author.name} | @json`);
+  const authors = String(rows).trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
   const names = authors.map(({ login, name }) => String(login || name || '').trim());
-  if (!authors.length || names.some(name => !name)) throw new Error('commit authors unavailable');
+  if (authors.length !== commits || authors.at(-1)?.sha !== headSha
+    || authors.some(author => !isSha(author.sha)) || new Set(authors.map(author => author.sha)).size !== commits
+    || names.some(name => !name)) throw new Error('complete commit authors unavailable');
   return [...new Set(names)].sort();
 }
 

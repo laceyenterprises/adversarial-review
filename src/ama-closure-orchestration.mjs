@@ -281,7 +281,7 @@ async function fetchCurrentPrStateForBackgroundDispatch({
     execFileImpl,
     args: [
       'pr', 'view', String(prNumber), '--repo', repo,
-      '--json', 'state,headRefOid,isDraft,mergeable,mergeStateStatus,statusCheckRollup,labels',
+      '--json', 'state,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,statusCheckRollup,labels',
     ],
     timeoutMs: loadAwareTimeoutMs(30_000),
     log: logger,
@@ -290,6 +290,7 @@ async function fetchCurrentPrStateForBackgroundDispatch({
   return {
     state: String(parsed?.state || '').trim().toUpperCase(),
     headSha: String(parsed?.headRefOid || '').trim(),
+    baseBranch: String(parsed?.baseRefName || '').trim(),
     isDraft: parsed?.isDraft === true,
     mergeable: String(parsed?.mergeable || '').trim().toUpperCase(),
     mergeStateStatus: String(parsed?.mergeStateStatus || '').trim().toUpperCase(),
@@ -1883,7 +1884,9 @@ async function dispatchAmaClosureFor({
   // KBCLOSE-01: a knowledge-base repository with no required checks and no head
   // checks has nothing to wait for. Only an otherwise-unknown rollup is read green.
   const candidateRollup = Array.isArray(candidate?.statusCheckRollup) ? candidate.statusCheckRollup : [];
-  const noRequiredChecksProven = summarizeChecksConclusion(candidateRollup, { env, cfg }) === null
+  const noRequiredChecksProven = candidateRollup.length === 0
+    && !candidate?.branchProtection?.requiredContexts?.length
+    && summarizeChecksConclusion(candidateRollup, { env, cfg }) === null
     && await kbNoRequiredChecksImpl({ repo: repoPath, base: candidate?.baseBranch || candidate?.baseRefName,
       head: currentPrHeadSha, env, execFileImpl: execFileAsync, signal, logger });
   const prMetadata = {
@@ -3174,9 +3177,14 @@ async function dispatchAmaClosureFor({
           // COMMENTCLOSE-01: name what blocked. A draft or an unmergeable PR is not
           // a state change; agent-os#7311 (a worker-opened draft) spent four hammer
           // attempts reported only as `background-pr-state-changed`.
+          const liveNoRequiredChecksProven = noRequiredChecksProven && live?.state === 'OPEN' && !live.isDraft
+            && live.headSha === dispatchContext.targetRemediationSha && live.statusCheckRollup?.length === 0
+            && await kbNoRequiredChecksImpl({ repo: repoPath, base: live.baseBranch, head: live.headSha,
+              env, execFileImpl: execFileAsync, signal: backgroundSignal, logger, fresh: true });
           const launchShared = revalidateClosurePr(shared, live, {
             checksConclusion: Array.isArray(live?.statusCheckRollup)
-              ? summarizeChecksConclusion(live.statusCheckRollup, { env, cfg, noRequiredChecksProven }) : undefined,
+              ? summarizeChecksConclusion(live.statusCheckRollup, { env, cfg,
+                noRequiredChecksProven: liveNoRequiredChecksProven }) : undefined,
           });
           updateSharedNextAction(launchShared);
           const changedDecision = { nextActionShared: launchShared };

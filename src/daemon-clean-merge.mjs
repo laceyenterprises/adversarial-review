@@ -595,7 +595,7 @@ async function runDaemonCleanMergeAttemptInner({
       || settledVerdict !== 'settled-success' || reviewedHead !== liveHead) return null;
     let committers;
     try {
-      committers = await readUnconfirmedCommitters({ repo: repoPath, prNumber, env, execFileImpl,
+      committers = await readUnconfirmedCommitters({ repo: repoPath, prNumber, headSha: liveHead, env, execFileImpl,
         execGhWithRetryImpl, signal });
     } catch (error) {
       signal?.throwIfAborted();

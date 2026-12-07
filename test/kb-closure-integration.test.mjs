@@ -158,7 +158,15 @@ function kbEnv(rootDir) {
   return { HQ_ROOT: rootDir, HQ_REPO_ROOT: rootDir, AGENT_OS_ROOT: rootDir };
 }
 
-const kbAuthors = lines => async () => ({ stdout: lines.map(line => JSON.stringify(line)).join('\n') });
+const kbAuthors = lines => async ({ args }) => {
+  const head = 'c'.repeat(40);
+  if (/\/pulls\/\d+$/.test(args[1])) return { stdout: JSON.stringify({
+    base: { sha: 'b'.repeat(40) }, head: { sha: head }, commits: lines.length,
+  }) };
+  return { stdout: lines.map((line, i) => JSON.stringify({ ...line,
+    sha: i === lines.length - 1 ? head : String(i).repeat(40),
+  })).join('\n') };
+};
 
 for (const [name, repoPath, expectMerge] of [['KB repository', KB_REPO, true], ['non-KB repository', 'acme/repo', false]]) {
   test(`KBCLOSE-01 unresolved worker identity on a clean review: ${name}`, async t => {

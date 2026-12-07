@@ -3227,15 +3227,17 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     const brokerDeferral = await deferForCredentialBroker({ rootDir, claimed, env: jobEnv, now,
       delayedPendingPaths, probeImpl: credentialBrokerReadyImpl });
     if (brokerDeferral) return brokerDeferral;
-    const authorship = await prepareRemediationBuilder({ rootDir, job: claimed.job,
-      jobPath: claimed.jobPath, execFileImpl, now, log, delayedPendingPaths,
-      readEvidenceImpl: readBuilderEvidenceImpl });
-    if (!authorship.ok) return authorship.result;
-    claimed.job = authorship.job;
     const kb = await resolveClaimedKbRemediation({ rootDir, claimed, env: jobEnv, execFileImpl, now, log,
       delayedPendingPaths });
     if (kb.result) return kb.result;
     const kbSourceAgent = kb.kbSourceAgent || null;
+    if (!kbSourceAgent) {
+      const authorship = await prepareRemediationBuilder({ rootDir, job: claimed.job,
+        jobPath: claimed.jobPath, execFileImpl, now, log, delayedPendingPaths,
+        readEvidenceImpl: readBuilderEvidenceImpl });
+      if (!authorship.ok) return authorship.result;
+      claimed.job = authorship.job;
+    }
     const { runtimeMode, routing } = kbSourceAgent ? kb : await resolveInitialRemediatorRouting({ job: claimed.job,
       healthRouter, env: jobEnv, topPath, loaderImpl, ensureWorkerRegistryReadyImpl,
       resolveImpl: resolveRemediationWorkerClassImpl, log });

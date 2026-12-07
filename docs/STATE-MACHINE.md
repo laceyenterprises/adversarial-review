@@ -3598,7 +3598,12 @@ declaration, exact-head clean review and commit authors as unconfirmed
 committers; every remediation, hammer, merge-agent, cap re-head, repair and size
 dispatch uses `iq` with the source agent, holding as
 `batch-kb-source-agent-unattributable` for an operator when it is ambiguous; and
-non-blocking findings are remediated. No lifecycle state or transition is added.
+non-blocking findings are remediated. KB rounds resolve attribution before
+preparing a code builder. A transient source read requeues the job without
+spending a round. An operator may rearm an attribution hold after correcting
+its source, with the unspawned claim refunded. Size dispatch resolves
+attribution before reserving its per-head action. Committer accountability
+requires a complete listing for the exact reviewed head.
 See [the change note](changes/KBCLOSE-01.md).
 
 ## Deploy drain deferrals (DRAINDEFER-01)

@@ -172,6 +172,8 @@ test('KBCLOSE-01 a KB hammer dispatch is iq with the declared source agent', asy
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const env = kbCheckout(t);
   const args = findingsRemediationArgs(rootDir);
+  args.prMetadata = { ...args.prMetadata, statusCheckRollup: [], branchProtection: { requiredContexts: [] },
+    noRequiredChecksProven: true };
   const deps = withCommitReads(testDeps(), [trailer('sample-writer')]);
   const result = await maybeDispatchAmaCloser({ ...args, ...deps, env,
     resolveOsgRemediatorRouteImpl: async () => assert.fail('KB takes no pooled code route') });

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -47,12 +47,12 @@ export function readSizeFacts(result, headSha) {
 }
 
 export async function dispatchReviewerSizeUpdate({ repo, prNumber, headSha, workerClass, promptPath, dispatchKey,
-  env = process.env, execFileImpl = execute, sleepImpl = delay }) {
+  env = process.env, execFileImpl = execute, sleepImpl = delay, kbRoute = null }) {
   if (process.env.NODE_TEST_CONTEXT && execFileImpl === execute) {
     throw new Error('offline tests must inject size update transport');
   }
   // KBCLOSE-01: a KB repository takes only `iq` with its declared source agent.
-  const kbRoute = await resolveKbDispatchRoute({ repo, prNumber, headSha, env, execFileImpl });
+  kbRoute ??= await resolveKbDispatchRoute({ repo, prNumber, headSha, env, execFileImpl });
   if (kbRoute.kb && !kbRoute.kbSourceAgent) throw new Error(kbRoute.hold || 'kb-source-read-deferred');
   const args = applyKbDispatchRoute(buildLegacyHqRemediationDispatchArgs({ ticketRef: `SHRINK-DIFF-PR-${prNumber}`,
     workerClass, repo, prNumber, promptPath, hqRoot: resolveHqRoot(env),
@@ -109,7 +109,7 @@ export async function reportReviewerSizeFailure({ facts, repo, prNumber, reason,
 // Reserve before submission. Lost acknowledgements retain the head's identity.
 export async function ownReviewerSizeFailure({ rootDir, repo, prNumber, headSha, builderTag,
   result, failureClass, failureAt, env = process.env, logger = console,
-  dispatchImpl = dispatchReviewerSizeUpdate, alertImpl = alertClioOversizedAgyFailure }) {
+  dispatchImpl = dispatchReviewerSizeUpdate, alertImpl = alertClioOversizedAgyFailure, execFileImpl }) {
   if (!headSha) return { posted: false, reason: 'size-failure-missing-head' };
   const key = createHash('sha256').update(JSON.stringify([repo, prNumber, headSha])).digest('hex');
   const recordPath = join(rootDir, 'data', 'review-size-actions', `${key}.json`);
@@ -121,6 +121,17 @@ export async function ownReviewerSizeFailure({ rootDir, repo, prNumber, headSha,
     dispatch: { dispatchKey: `shrink-diff-${key}`, dispatched: false, reservedAt: failureAt } };
   const alert = () => alertImpl({ repo, prNumber, headSha, promptBytes: facts.promptBytes, maxBytes: facts.maxBytes,
     reason: result.error || failureClass, failureClass, nextAction, dispatch: record.dispatch });
+  let kbRoute;
+  if (!existsSync(recordPath)) {
+    kbRoute = await resolveKbDispatchRoute({ repo, prNumber, headSha, env, execFileImpl });
+    if (kbRoute.kb && !kbRoute.kbSourceAgent) {
+      record.dispatch.error = kbRoute.hold || 'kb-source-read-deferred';
+      delete record.dispatch.reservedAt;
+      await alert();
+      return { posted: false, nextAction, dispatch: record.dispatch };
+    }
+    if (kbRoute.kbSourceAgent) nextAction.actor = 'iq';
+  }
   try {
     writeFileAtomic(recordPath, `${JSON.stringify(record, null, 2)}\n`, { overwrite: false });
   } catch (error) {
@@ -142,7 +153,7 @@ export async function ownReviewerSizeFailure({ rootDir, repo, prNumber, headSha,
   }
   try {
     if (!withinLifetimeCeiling(rootDir, repo, prNumber)) throw new Error(CEILING_ERROR);
-    if (!workerClass) throw new Error('size update requires a recognized builder title prefix');
+    if (!workerClass && !kbRoute?.kbSourceAgent) throw new Error('size update requires a recognized builder title prefix');
     const brief = [
       `Shrink the diff for ${repo} PR ${prNumber}. Expected head: ${headSha}.`,
       'This head is too large to review. Shrink the diff below the prompt budget without changing behaviour.',
@@ -154,7 +165,8 @@ export async function ownReviewerSizeFailure({ rootDir, repo, prNumber, headSha,
     ].join('\n');
     writeFileAtomic(promptPath, `${brief}\n`);
     record.dispatch = { ...record.dispatch, ...await dispatchImpl({ repo, prNumber, headSha,
-      workerClass, promptPath, dispatchKey: record.dispatch.dispatchKey, env }), promptPath };
+      workerClass: kbRoute?.workerClass || workerClass, promptPath, dispatchKey: record.dispatch.dispatchKey,
+      env, kbRoute }), promptPath };
   } catch (error) {
     record.dispatch.error = error.message;
     logger.warn?.(`[watcher] shrink-diff dispatch unconfirmed for ${repo} PR ${prNumber}: ${error.message}`);

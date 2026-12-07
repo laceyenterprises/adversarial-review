@@ -358,13 +358,21 @@ A closer validates the committed candidate before publication. Inconclusive
 validation with no observed local failure permits publication under the
 PR-head lease and requires green GitHub checks on the actual published SHA.
 The controller reads the final check evidence after teardown before reusing
-an interrupted result. A late test failure blocks publication. A new head
+an interrupted result. A quiescent controller's normal shell exit can resume
+any eligible deferral once lease cleanup is confirmed. A late test failure
+blocks publication. Completed passing or inconclusive mirror checks discard
+provisional failure text. A new head
 returns to independent review, and queue-v2 preserves the CI requirement.
 Unconfirmed validation cleanup can retain scratch and controller lock custody
 while a clean committed candidate with no observed local failure proceeds to CI.
 A `validation-failed` attempt records bounded test names and output on the
-live head. The next closer gets those diagnostics through ordinary paced
-retry and spends an ordinary remediation round.
+live head for a clean, committed candidate. Direct validation of uncommitted
+edits keeps its result local. The next closer gets the committed candidate's
+diagnostics through ordinary paced retry and spends an ordinary remediation
+round.
+If a battery starts from a clean committed head and leaves worktree artifacts,
+its failure diagnostics still belong to that head. An inconclusive stop without
+a head-bound receipt ends the close round as `canonical-validation-deferred`.
 On watcher startup, legacy holds receive one `discard-remediation` audit
 record per hold. Offline controller, dispatch and migration fixtures exercise
 these paths. After deployment, inspect organic timeout publications, late

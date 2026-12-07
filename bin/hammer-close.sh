@@ -47,6 +47,7 @@ case "$ham_close_deferred_status" in
   1) printf 'HAM close result: {"status":1,"outcome":"validation-failed"}\n'; exit 1 ;;
   75) printf 'HAM close result: {"status":75,"outcome":"canonical-validation-deferred"}\n'; exit 75 ;;
   *) printf 'HAM close: validation preflight exited with status %s\n' "$ham_close_deferred_status" >&2
+     printf 'HAM close result: {"status":%s,"outcome":"validation-preflight-failed"}\n' "$ham_close_deferred_status"
      exit "$ham_close_deferred_status" ;;
 esac
 "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-controller.mjs" resolve-environment || exit $?
@@ -86,11 +87,11 @@ if [ -f "$HAM_RUN_DIR/close-result.json" ]; then
 else
   # Teardown can stop the controller shell before it writes close-result.json.
   ham_close_outcome=controller-shell-ended
-  ham_close_deferred_status=${ham_close_retry_status:-0}
   if [ -z "$ham_close_retry_status" ]; then
-    ham_close_check_validation || ham_close_deferred_status=$?
+    ham_close_retry_status=0
+    ham_close_check_validation || ham_close_retry_status=$?
   fi
-  case "$ham_close_deferred_status" in
+  case "$ham_close_retry_status" in
     1) ham_close_outcome=validation-failed; ham_close_status=1 ;;
     75) ham_close_outcome=canonical-validation-deferred ;;
   esac

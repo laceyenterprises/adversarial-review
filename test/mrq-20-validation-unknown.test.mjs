@@ -167,6 +167,7 @@ function runValidator({ root, head, config }, scenario, extraArgs = ['--canonica
       const scenario = ${JSON.stringify(scenario)};
       if (scenario.rows) writeFileSync(process.env.HAM_CLOSE_VALIDATION_RECEIPT, JSON.stringify({ head: process.env.HAM_CLOSE_VALIDATION_HEAD, selectedCheckCount: scenario.rows.length, checks: scenario.rows }));
       if (scenario.output) options.observeOutput(scenario.output);
+      if (scenario.createArtifact) writeFileSync(${JSON.stringify(join(root, 'validation-artifact'))}, 'output');
       if (scenario.concurrentReceipt) writeFileSync(${JSON.stringify(join(root, `validation-deferred-${head}.json`))},
         JSON.stringify(scenario.concurrentReceipt));
       if (scenario.stop) options.observeStop(...scenario.stop);
@@ -198,6 +199,60 @@ const deferralOf = ({ root, head }) => {
   const path = join(root, `validation-deferred-${head}.json`);
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
 };
+
+test('dirty canonical failures leave the committed head available for validation', t => {
+  const repo = fixture(t);
+  const source = join(repo.root, 'source.txt');
+  const git = (...args) => execFileSync('git', args, { cwd: repo.root, encoding: 'utf8' }).trim();
+  writeFileSync(source, 'committed\n');
+  git('add', '-f', 'source.txt');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--no-verify', '-qm', 'Track a validation input');
+  repo.head = git('rev-parse', 'HEAD');
+  writeFileSync(source, 'dirty\n');
+  const failed = runValidator(repo, { output: 'not ok 1 - dirty failure\n', exit: 42 });
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.equal(deferralOf(repo), null);
+  const timedOut = runValidator(repo, { output: 'not ok 1 - interrupted dirty failure\n',
+    stop: ['absolute-timeout', 124], exit: 124 });
+  assert.equal(timedOut.status, 1, timedOut.stderr);
+  assert.equal(deferralOf(repo), null);
+  git('restore', 'source.txt');
+  const passed = runValidator(repo, { exit: 0 });
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.equal(passed.batteries, 3);
+
+  assert.equal(runValidator(repo, { exit: 42 }).status, 1);
+  const original = deferralOf(repo);
+  assert.equal(original.localFailureObserved, true);
+  writeFileSync(source, 'another dirty iteration\n');
+  const local = runValidator(repo, { exit: 0 });
+  assert.equal(local.status, 0, local.stderr);
+  assert.equal(local.batteries, 5);
+  assert.deepEqual(deferralOf(repo), original);
+});
+
+test('successful canonical validation ignores TAP failure text', t => {
+  const repo = fixture(t);
+  const result = runValidator(repo, { output: 'not ok 1 - fixture text\nnot ok 2 - expected # TODO known\n', exit: 0 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(deferralOf(repo), null);
+});
+
+test('a failing battery that dirties a clean checkout retains committed failure evidence', t => {
+  const repo = fixture(t);
+  writeFileSync(join(repo.root, '.git/info/exclude'), '/*\n!/validation-artifact\n');
+  const result = runValidator(repo, { createArtifact: true, output: 'not ok 1 - fixture regression\n', exit: 42 });
+  assert.equal(result.status, 1, result.stderr);
+  const receipt = deferralOf(repo);
+  assert.equal(receipt.cleanCheckout, false);
+  assert.equal(receipt.localFailureObserved, true);
+  assert.equal(receipt.publishable, false);
+  assert.deepEqual(receipt.failure.tests, ['fixture regression']);
+  const preflight = runValidator(repo, { exit: 0 }, ['--check-deferred']);
+  assert.equal(preflight.status, 1, preflight.stderr);
+  assert.equal(preflight.batteries, 1);
+});
 
 test('hammer-validate: a timeout with missing local results continues to exact-head CI', t => {
   const repo = fixture(t);

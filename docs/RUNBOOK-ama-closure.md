@@ -1175,9 +1175,10 @@ with `--force-with-lease=refs/heads/<branch>:<source>`. A branch updated after
 the repair captured its source therefore refuses the push and is never
 overwritten. A failure before Git creates a rebase directory exits 1
 `conflict-rebase-failed`; correct the reported precondition and rerun without
-`--continue`. Unavailable public attribution configuration stops with exit 75
-and the retryable `public-identity-unavailable` outcome. When Git leaves a
-rebase in progress it exits 22 `conflict-markers-pending`. The closer resolves and stages hand-written
+`--continue`. Unavailable public identity configuration exits 75 and the close
+receipt records the retryable `public-identity-unavailable` outcome. When Git
+leaves a rebase in progress it exits 22
+`conflict-markers-pending`. The closer resolves and stages hand-written
 sources, then reruns with `--continue`. The caller verifies the worktree's
 repository against the PR and uses the installed GENCONFLICT ownership
 classifier. For an applicable registry, the shared resolver regenerates
@@ -5892,9 +5893,11 @@ leave canonical local validation inconclusive. The closer reads its run-local
 check receipt after controller teardown. With a clean, committed candidate and
 no observed local failure, it publishes under the captured PR-head lease,
 waits for required checks on the resulting SHA and hands a changed head to
-independent review. The receipt records publication eligibility separately
-from CI authority. The publication writer rechecks the deferrable reason,
-checkout and cleanup evidence, and local check results. The merge gate requires
+independent review. After a normal shell exit, the controller confirms drain and
+lease cleanup before reusing eligible deferral evidence. The receipt records
+publication eligibility separately from CI authority. The publication writer
+rechecks the deferrable reason, checkout and cleanup evidence, and local check
+results. The merge gate requires
 a nonempty set of declared exact-head contexts for an inconclusive result.
 Configure per-repository contexts under
 `roles.adversarial.merge_authority.required_check_contexts_by_repository`.
@@ -5904,6 +5907,10 @@ AMA audit carries test names and an output tail into the next closer's prompt.
 The replacement starts at the live PR head after the existing retry pacing,
 subject to the existing round budget. An unreadable or mismatched validation
 receipt blocks publication until a subsequent ordinary attempt.
+Direct canonical validation of uncommitted changes runs the local battery
+and reports its result without recording it against the committed head.
+Completed mirror checks retain failure excerpts only for confirmed failures.
+Interrupted checks may still carry failure evidence observed before teardown.
 
 On first startup after deployment, the watcher releases unresolved legacy holds and logs
 `ama_closer.legacy_validation_hold_released` with `action=discard-remediation`.

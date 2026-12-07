@@ -283,19 +283,22 @@ def main():
                 tail = (tail + chunk)[-4096:]
                 lines = (pending + chunk).split(b"\n")
                 pending = lines.pop()[-4096:]
-                previous_test_count = len(tests)
+                previous_count = len(tests)
                 for line in lines:
                     match = re.match(rb"\s*(?:not ok \d+\s*-\s*|FAILED\s+)(.+)", line)
+                    if match and line.lstrip().startswith(b"not ok ") and re.search(
+                        rb"\s+#\s*(?:TODO|SKIP)\b", line, re.IGNORECASE
+                    ):
+                        continue
                     if match and len(tests) < 20:
                         name = match[1][:240].decode("utf-8", errors="replace").strip()
                         if name not in tests:
                             tests.append(name)
-                if tests:
+                if len(tests) > previous_count:
                     row["failure"] = {
                         "tests": tests,
                         "outputTail": tail.decode("utf-8", errors="replace"),
                     }
-                if len(tests) > previous_test_count:
                     persist()
             if log is None or diagnostic.get("unavailable"):
                 return
@@ -311,14 +314,19 @@ def main():
                 diagnostic["unavailable"] = True
                 persist()
 
-        return log, diagnostic, capture
+        def refresh_failure_tail():
+            if tests:
+                row["failure"]["outputTail"] = tail.decode("utf-8", errors="replace")
+                persist()
+
+        return log, diagnostic, capture, refresh_failure_tail
 
     def run_shell_command(command, *, cwd, env, timeout):
         if active is None:
             return run_attached(
                 command, cwd=cwd, env=env, timeout=timeout, capture=lambda _: None
             )
-        log, diagnostic, capture = open_diagnostic(active)
+        log, diagnostic, capture, refresh_failure_tail = open_diagnostic(active)
         try:
             result = run_attached(
                 command, cwd=cwd, env=env, timeout=timeout, capture=capture
@@ -331,6 +339,9 @@ def main():
             if result.returncode == 124:
                 raise CheckDeadline
             return result
+        except CheckDeadline:
+            refresh_failure_tail()
+            raise
         finally:
             if log is not None:
                 with suppress(OSError):
@@ -415,10 +426,13 @@ def main():
             )
         elif result.status in {"fail", "inconclusive"}:
             row.update(status="failed", result=result.status)
-            if result.status == "fail" and not row.get("failure"):
-                row["failure"] = {"tests": [], "outputTail": output[-4096:]}
+            if result.status == "fail":
+                failure = row.setdefault("failure", {"tests": []})
+                if output:
+                    failure["outputTail"] = output[-4096:]
+                else:
+                    failure.setdefault("outputTail", "")
             if result.status == "fail" and command_socket_faults == [True]:
-                row.pop("failure", None)
                 row["socketPathFault"] = True
         elif result.status == "skipped":
             row.update(status="not-run", result=result.status)
@@ -426,19 +440,26 @@ def main():
             row["result"] = result.status
         if result.reason and not inspection_unavailable:
             row["localReason"] = result.reason
-        # A completed check can quote failure-like output. Keep provisional
-        # evidence on interrupted checks, and use the verdict on completion.
-        if result.status != "fail":
+        # Preserve inconclusive excerpts for diagnosis without marking the
+        # check failed. Passing checks can quote failure-like output.
+        if row.get("result") == "inconclusive" and "failure" in row:
+            provisional = row.pop("failure")
+            if output:
+                provisional["outputTail"] = output[-4096:]
+            row["provisionalFailure"] = provisional
+        elif result.status != "fail":
             row.pop("failure", None)
         if (
             (result.status != "pass" or inspection_unavailable)
             and not row.get("diagnostics")
             and output
         ):
-            log, _, capture = open_diagnostic(row, capture_failures=result.status == "fail")
+            log, _, capture, _ = open_diagnostic(row, capture_failures=result.status == "fail")
             if log is not None:
                 with suppress(OSError), log:
                     capture(output.encode("utf-8", errors="replace"))
+        if row.get("result") != "fail" or row.get("socketPathFault"):
+            row.pop("failure", None)
         logs = (
             row.pop("diagnostics", [])
             if result.status == "pass" and not inspection_unavailable

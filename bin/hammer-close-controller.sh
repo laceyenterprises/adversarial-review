@@ -25,15 +25,22 @@ ham_close_finish() {
   if [ "${HAM_MERGE_LEASE_HELD:-0}" -eq 1 ] && declare -F ham_release_merge_lease >/dev/null; then
     ham_release_merge_lease || true
   fi
-  local validation
+  local validation result
   validation=$(jq -sc '.' "${ham_close_validation_receipts[@]}" </dev/null 2>/dev/null) || validation='[]'
-  printf '%s\n' "$validation" | jq --argjson status "$status" --arg outcome "$outcome" --arg stage "$HAM_CLOSE_STAGE" \
-    --arg head "${POST_REMEDIATION_SHA:-}" --arg leaseHeld "${HAM_MERGE_LEASE_HELD:-0}" \
-    --arg note "${HAM_NO_MERGE_NOTE:-}" \
-    '{schemaVersion: 1, status: $status, outcome: $outcome, stage: $stage,
-      postRemediationSha: $head, leaseHeld: ($leaseHeld == "1"), noMergeNote: $note,
-      localValidation: .}' \
-    > "$HAM_RUN_DIR/close-result.json" 2>/dev/null || true
+  result=$(mktemp "$HAM_RUN_DIR/close-result.XXXXXX") || result=''
+  if [ -n "$result" ]; then
+    if printf '%s\n' "$validation" | jq --argjson status "$status" --arg outcome "$outcome" --arg stage "$HAM_CLOSE_STAGE" \
+      --arg head "${POST_REMEDIATION_SHA:-}" --arg leaseHeld "${HAM_MERGE_LEASE_HELD:-0}" \
+      --arg note "${HAM_NO_MERGE_NOTE:-}" \
+      '{schemaVersion: 1, status: $status, outcome: $outcome, stage: $stage,
+        postRemediationSha: $head, leaseHeld: ($leaseHeld == "1"), noMergeNote: $note,
+        localValidation: .}' \
+      > "$result" 2>/dev/null; then
+      mv -f "$result" "$HAM_RUN_DIR/close-result.json" || rm -f "$result"
+    else
+      rm -f "$result"
+    fi
+  fi
   printf '\nHAM close: stage=%s status=%s outcome=%s\n' "$HAM_CLOSE_STAGE" "$status" "$outcome" >&2
   exit "$status"
 }
@@ -149,7 +156,8 @@ ham_close_validation_stop() {
     POST_REMEDIATION_SHA="$HAM_CLOSE_VALIDATION_LIVE_HEAD"
     HAM_NO_MERGE_NOTE="Validation reproduced on the target branch. Closure will resume after the base advances."
     ham_close_finish "$status" waiting-on-main
-  elif [ "$status" -eq 75 ] && [ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = harness-fault:socket-path ]; then
+  elif [ "$status" -eq 75 ] && [ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = harness-fault:socket-path ] \
+    && [ ! -f "$HAM_RUN_DIR/validation-deferred-$head.json" ]; then
     ham_close_finish 75 harness-fault:socket-path
   elif [ "$status" -eq 78 ] && [[ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = node-pin-unavailable || "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = node-pin-undeclared ]]; then
     "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-terminal-audit.mjs" "$HAM_CLOSE_VALIDATION_OUTCOME" "$head" \
@@ -163,6 +171,8 @@ ham_close_validation_stop() {
     ham_close_finish "$status" canonical-validation-deferred
   elif [ "$status" -eq 78 ]; then
     ham_close_finish 78 validation-environment-failed
+  elif [[ "$status" = 75 || "$status" = 124 || "$status" = 125 || "$status" = 137 || "$status" = 143 ]]; then
+    ham_close_finish "$status" canonical-validation-deferred
   else
     POST_REMEDIATION_SHA="$HAM_CLOSE_VALIDATION_LIVE_HEAD"
     ham_close_finish "$status" targeted-validation-failed

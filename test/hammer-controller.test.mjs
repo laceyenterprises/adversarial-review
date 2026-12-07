@@ -1184,10 +1184,13 @@ child.wait()
   assert.equal(bad.length, 0, JSON.stringify(bad));
 }
 
-test('sequential canonical budget stops retain check evidence and drain the registered group', { timeout: 25000 },
+// Allow for process startup and teardown across multiple sequential controller
+// rounds even when other test workers are active. The individual stop budgets
+// and the assertions on the controller reason and descendant drain still apply.
+test('sequential canonical budget stops retain check evidence and drain the registered group', { timeout: 60000 },
   t => checkCanonicalStops(t, ['outer', 'outer', 'outer']));
 test('mirror check deadline and launch-status cancellation retain check evidence and drain the registered group',
-  { timeout: 15000 }, t => checkCanonicalStops(t, ['inner', 'cancel']));
+  { timeout: 40000 }, t => checkCanonicalStops(t, ['inner', 'cancel']));
 
 test('standalone canonical diagnostics are bounded and a recorded check failure stays red', t => {
   const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-output-'));

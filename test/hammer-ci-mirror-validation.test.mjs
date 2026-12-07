@@ -11,7 +11,7 @@ const diagnostics = JSON.parse(readFileSync(new URL('./fixtures/hammer-socket-di
 const contractFixture = readFileSync(new URL('./fixtures/ci-mirror-contract.py', import.meta.url), 'utf8');
 
 for (const status of ['pass', 'skipped', 'inconclusive', 'fail']) {
-  test(`mirror keeps streamed failure names only for a failed result (${status})`, t => {
+  test(`mirror classifies streamed failure names by outcome (${status})`, t => {
     const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-failure-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const script = join(dir, 'mirror.py');
@@ -33,6 +33,12 @@ for (const status of ['pass', 'skipped', 'inconclusive', 'fail']) {
         assert.match(check.failure.outputTail, /diagnostic end/);
       } else {
         assert.equal(check.failure, undefined);
+        if (status === 'inconclusive') {
+          assert.deepEqual(check.provisionalFailure.tests, ['quoted test name']);
+          assert.match(check.provisionalFailure.outputTail, /diagnostic end/);
+        } else {
+          assert.equal(check.provisionalFailure, undefined);
+        }
       }
     }
   });
@@ -93,6 +99,65 @@ for (const { name, output, stdout = '', socketPathFault } of diagnostics) {
     assert.ok(checks.length > 0);
     assert.ok(checks.every(check => check.result === 'fail'
       && check.socketPathFault === (socketPathFault ? true : undefined)));
+  });
+}
+
+for (const status of ['pass', 'skipped', 'inconclusive', 'fail', 'deadline']) {
+  test(`a mirror check ending in ${status} settles its provisional failure evidence`, t => {
+    const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-stream-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const script = join(dir, 'mirror.py');
+    const plan = join(dir, 'plan.json');
+    const receipt = join(dir, 'receipt.json');
+    writeFileSync(plan, '{"manifests":{},"reason":"fixture"}');
+    writeFileSync(script, fixture.replace('"fail" if result.returncode else "pass"', JSON.stringify(status)));
+    const result = spawnSync('python3', ['-B', '-c', `
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+wrapper = sys.argv.pop(1)
+spec = importlib.util.spec_from_file_location("wrapper", wrapper)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+receipt = Path(sys.argv[2])
+
+def run_attached(command, *, cwd, env, timeout, capture):
+    first = b"not ok 1 - fixture failure\\n"
+    capture(first)
+    assert json.loads(receipt.read_text())["checks"][-1]["failure"]["tests"] == ["fixture failure"]
+    inode = receipt.stat().st_ino
+    capture(first)
+    assert receipt.stat().st_ino == inode
+    capture(b"more output\\n")
+    assert receipt.stat().st_ino == inode
+    second = b"FAILED second failure\\n"
+    capture(second)
+    assert json.loads(receipt.read_text())["checks"][-1]["failure"]["tests"] == ["fixture failure", "second failure"]
+    if ${status === 'deadline' ? 'True' : 'False'}:
+        capture(b"final diagnostic" + bytes([10]))
+        raise module.CheckDeadline
+    return subprocess.CompletedProcess(command, 7, (first + second + b"final diagnostic\\n").decode())
+
+module.run_attached = run_attached
+sys.exit(module.main())
+`, wrapper, plan, receipt, script], { cwd: dir, encoding: 'utf8', timeout: 5000 });
+    assert.ifError(result.error);
+    const deadline = status === 'deadline';
+    assert.equal(result.status, deadline ? 124 : status === 'fail' ? 42 : 0, result.stderr);
+    const { checks } = JSON.parse(readFileSync(receipt, 'utf8'));
+    assert.equal(checks.length, deadline ? 1 : 2);
+    for (const row of checks) {
+      assert.equal(row.result, deadline ? 'inconclusive' : status);
+      if (status === 'fail' || deadline) {
+        assert.deepEqual(row.failure.tests, ['fixture failure', 'second failure']);
+        assert.match(row.failure.outputTail, /final diagnostic\n$/);
+      } else {
+        assert.equal(row.failure, undefined);
+      }
+    }
   });
 }
 

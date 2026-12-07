@@ -1765,6 +1765,8 @@ A changed patch goes to independent review. An unfinished replay records
 routed a gate cap into repair, the original receipt remains in the audit. An unsafe
 resolution records `conflict-semantic-unsafe` and counts against the budget.
 The daemon and queue executor require `MERGEABLE`.
+Unavailable public identity configuration during replay reports
+`public-identity-unavailable` as a retryable infrastructure stop.
 
 Completed remediation publishes a priority event for the same posted-review
 closure handler used by the regular poll. The watcher refreshes the subject

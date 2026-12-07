@@ -357,7 +357,8 @@ test('hammer-validate: the mirror budget stop and an external kill are UNKNOWN, 
 
 // ---- the hammer's exact-head merge gate (bin/hammer-merge.sh), I/O stubbed ----
 
-function runGate(t, { checks, contexts, unknown, validationChecks, reviewWait = false, liveHead = HEAD, previousHead = '', receipt = {
+function runGate(t, { checks, contexts, unknown, validationChecks, reviewWait = false, liveHead = HEAD, previousHead = '',
+  mergeable = 'MERGEABLE', baseRefOid = 'c'.repeat(40), receipt = {
   schemaVersion: 1, head: HEAD, validation: 'unknown', reason: 'absolute-timeout', ciAuthoritative: true,
   cleanup: 'finished', coverageComplete: true, localFailureObserved: false,
 } }) {
@@ -372,11 +373,13 @@ function runGate(t, { checks, contexts, unknown, validationChecks, reviewWait = 
   const href = path => JSON.stringify(new URL(path, root).href);
   const code = `
 import { evaluateMergeEligibility } from ${href('src/ama/merge-eligibility.mjs')};
-import { adversarialOwnCheckContexts, classifyCheckRollup, latestCheckRollupItems } from ${href('src/checks-summary.mjs')};
+import { adversarialOwnCheckContexts, classifyCheckRollup, isAdversarialOwnStatusContext, latestCheckRollupItems } from ${href('src/checks-summary.mjs')};
+import { createHash } from 'node:crypto';
 import { tenureHeadNeedsReview } from ${href('src/pr-tenure.mjs')};
 import { resolveRequiredCheckContextsFromCfg } from ${href('src/ama/required-check-contexts.mjs')};
 import { finalizedUnknownDefersToCi, readUnknownValidationReceipt, unknownValidationCiGate } from ${href('src/ama/local-validation-unknown.mjs')};
-const fetchHammerPr = async () => ({ headSha: ${JSON.stringify(liveHead)}, state: 'OPEN', mergeable: 'MERGEABLE',
+const fetchHammerPr = async () => ({ headSha: ${JSON.stringify(liveHead)}, state: 'OPEN', mergeable: ${JSON.stringify(mergeable)},
+  baseRefName: 'main', baseRefOid: ${JSON.stringify(baseRefOid)},
   mergeStateStatus: 'CLEAN', labels: [], checks: ${JSON.stringify(checks)} });
 const loadEffectiveMergeAuthorityConfig = () => ({ requiredCheckContexts: [],
   requiredCheckContextsByRepository: ${JSON.stringify(contexts.length ? [{ repository: REPO, contexts }] : [])} });
@@ -498,4 +501,78 @@ test('publication observes required checks on the published SHA before review ha
   assert.equal(runGate(t, { ...options, checks: green, liveHead: sourceHead }).headMatches, false);
   assert.deepEqual(runGate(t, { ...options, checks: green, liveHead: sourceHead, previousHead: sourceHead }),
     { headMatches: false, previousHead: true, open: true, conclusion: 'PENDING' });
+});
+
+test('conflicting publication progress reflects exact-head external checks and current base', t => {
+  const queued = { __typename: 'CheckRun', name: 'repo-guards', status: 'QUEUED', createdAt: '2026-12-01T00:00:00Z' };
+  const running = { ...queued, status: 'IN_PROGRESS', startedAt: '2026-12-01T00:01:00Z' };
+  const source = 'b'.repeat(40);
+  const options = { contexts: ['repo-guards'], reviewWait: true, previousHead: source,
+    mergeable: 'CONFLICTING', checks: [queued, run('lint')] };
+  const baseline = runGate(t, options);
+  assert.equal(baseline.conclusion, 'PENDING');
+  assert.match(baseline.conflictProgress, /^[a-f0-9]{64}$/);
+  const own = { __typename: 'StatusContext', context: 'agent-os/adversarial-gate', state: 'SUCCESS' };
+  assert.equal(runGate(t, { ...options, checks: [run('lint'), own, queued] }).conflictProgress, baseline.conflictProgress);
+  assert.notEqual(runGate(t, { ...options, checks: [running, run('lint')] }).conflictProgress, baseline.conflictProgress);
+  assert.notEqual(runGate(t, { ...options, baseRefOid: 'd'.repeat(40) }).conflictProgress, baseline.conflictProgress);
+  for (const changes of [
+    { liveHead: 'e'.repeat(40) }, { liveHead: source }, { previousHead: '' }, { previousHead: HEAD }, { baseRefOid: '' },
+    { mergeable: 'UNKNOWN' }, { mergeable: 'MERGEABLE' }, { checks: green },
+  ]) {
+    assert.equal(runGate(t, { ...options, ...changes }).conflictProgress, undefined);
+  }
+});
+
+test('review wait yields a stalled conflicting publication while advancing checks settle normally', t => {
+  const body = readFileSync(new URL('../bin/hammer-merge.sh', import.meta.url), 'utf8');
+  const wait = body.split('HAM_CI_WAIT_HEAD="$POST_REMEDIATION_SHA"\n')[1].split('\nwhile :; do')[0];
+  const dir = mkdtempSync(join(tmpdir(), 'mrq20-review-wait-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const gate = join(dir, 'gate.json');
+  const script = `
+scenario=$1
+HAM_GATE_JSON=$2
+HAM_REMOTE_CI_DEADLINE=480
+POST_REMEDIATION_SHA=${HEAD}
+ham_review_wait=1
+polls=0
+date() { echo "$((polls * 30))"; }
+ham_wait_for_check_poll() { :; }
+ham_refresh_github_gate_once() {
+  polls=$((polls + 1))
+  local head_matches=true previous_head=false conclusion=PENDING
+  local conflict_progress="${'c'.repeat(64)}"
+  case "$scenario" in
+    advancing)
+      if [ "$polls" -ge 8 ]; then conclusion=SUCCESS
+      elif [ "$polls" -ge 4 ]; then conflict_progress="${'d'.repeat(64)}"; fi ;;
+    unreadable) if [ "$polls" -eq 4 ]; then return 1; fi ;;
+    previous) head_matches=false; previous_head=true ;;
+    foreign) head_matches=false ;;
+    mergeable) conflict_progress="" ;;
+  esac
+  printf '{"headMatches":%s,"previousHead":%s,"open":true,"conclusion":"%s","conflictProgress":"%s"}\\n' \\
+    "$head_matches" "$previous_head" "$conclusion" "$conflict_progress" > "$HAM_GATE_JSON"
+}
+run_wait() {
+${wait}
+}
+run_wait
+status=$?
+printf '%s %s %s\\n' "$HAM_PHASE_OUTCOME" "$polls" "$status"
+`;
+  for (const [scenario, expected] of [
+    ['stalled', 'required-checks-pending 5 1'],
+    ['advancing', 'ci-settled 8 0'],
+    ['unreadable', 'required-checks-pending 9 1'],
+    ['previous', 'required-checks-pending 16 1'],
+    ['foreign', 'head-changed 1 1'],
+    ['mergeable', 'required-checks-pending 16 1'],
+  ]) {
+    const result = spawnSync('/bin/bash', ['-s', '--', scenario, gate], { input: script, encoding: 'utf8', timeout: 15_000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), expected, scenario);
+    assert.equal(result.stderr.includes('made no check progress'), ['stalled', 'unreadable'].includes(scenario), scenario);
+  }
 });

@@ -374,7 +374,8 @@ import { fetchCiCost } from '<<ROOT_DIR>>/src/ama/ci-cost.mjs';
 import { loadEffectiveMergeAuthorityConfig } from '<<ROOT_DIR>>/src/ama/effective-policy.mjs';
 import { execGhWithRetry } from '<<ROOT_DIR>>/src/gh-cli.mjs';
 import { evaluateMergeEligibility } from '<<ROOT_DIR>>/src/ama/merge-eligibility.mjs';
-import { adversarialOwnCheckContexts, classifyCheckRollup, latestCheckRollupItems } from '<<ROOT_DIR>>/src/checks-summary.mjs';
+import { adversarialOwnCheckContexts, classifyCheckRollup, isAdversarialOwnStatusContext, latestCheckRollupItems } from '<<ROOT_DIR>>/src/checks-summary.mjs';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { closerReviewProof } from '<<ROOT_DIR>>/src/ama/closer-review-proof.mjs';
 import { tenureHeadNeedsReview } from '<<ROOT_DIR>>/src/pr-tenure.mjs';
@@ -402,12 +403,26 @@ if (process.env.HAM_CI_REVIEW_WAIT === '1') {
   const liveHead = rollup.headSha || rollup.headRefOid;
   const headMatches = liveHead === expectedHead;
   const open = rollup.state === 'OPEN';
-  const previousHead = !headMatches && Boolean(liveHead && liveHead === process.env.HAM_CI_PREVIOUS_HEAD);
-  console.log(JSON.stringify({ headMatches, previousHead, open,
-    conclusion: !requiredContexts.length ? null : !headMatches ? 'PENDING' : classifyCheckRollup(checks, {
-      requiredContexts, excludeContexts: adversarialOwnCheckContexts(),
-    }),
-  }));
+  const sourceHead = process.env.HAM_CI_PREVIOUS_HEAD;
+  const previousHead = !headMatches && Boolean(liveHead && liveHead === sourceHead);
+  const excludeContexts = adversarialOwnCheckContexts();
+  const conclusion = !requiredContexts.length ? null : !headMatches ? 'PENDING'
+    : classifyCheckRollup(checks, { requiredContexts, excludeContexts });
+  let conflictProgress;
+  if (headMatches && /^[a-f0-9]{40}$/.test(sourceHead || '') && sourceHead !== expectedHead
+      && open && conclusion === 'PENDING' && rollup.mergeable === 'CONFLICTING'
+      && /^[a-f0-9]{40}$/.test(rollup.baseRefOid || '')) {
+    // Only changes in the current external rollup or base restart the window.
+    // Sort the observations so check pagination order cannot count as progress.
+    const progress = latestCheckRollupItems(checks.filter(check => !isAdversarialOwnStatusContext(check, excludeContexts)))
+      .map(check => JSON.stringify([check.__typename, check.context, check.name, check.status,
+        check.state, check.conclusion, check.createdAt, check.startedAt, check.updatedAt, check.completedAt]))
+      .sort();
+    conflictProgress = createHash('sha256').update(JSON.stringify(
+      [rollup.baseRefName, rollup.baseRefOid, [...requiredContexts].sort(), progress],
+    )).digest('hex');
+  }
+  console.log(JSON.stringify({ headMatches, previousHead, open, conclusion, conflictProgress }));
 } else {
 // Keep diagnostics and the shell's red/pending decision on the same classifier
 // used by evaluateMergeEligibility's required-checks gate (CIDEDUPE-01).
@@ -698,6 +713,8 @@ HAM_REMOTE_CI_DEADLINE=$(( HAM_REMOTE_CI_STARTED_AT + HAM_REMOTE_CI_EFFECTIVE_WA
 fi
 HAM_CI_WAIT_HEAD="$POST_REMEDIATION_SHA"
 if [ "$ham_review_wait" -eq 1 ]; then
+  local ham_conflict_progress="" ham_conflict_since=0 ham_next_conflict_progress ham_review_now
+  local ham_conflict_idle_seconds=120
   HAM_PHASE_OUTCOME=required-checks-pending
   echo "HAM remote CI: waiting for required checks on ${POST_REMEDIATION_SHA}" >&2
   while [ "$(date +%s)" -lt "$HAM_REMOTE_CI_DEADLINE" ]; do
@@ -708,10 +725,24 @@ if [ "$ham_review_wait" -eq 1 ]; then
       fi
       case "$(jq -r '.conclusion' "$HAM_GATE_JSON")" in
         SUCCESS) HAM_PHASE_OUTCOME=ci-settled; break ;;
-        PENDING) ;;
+        PENDING)
+          ham_next_conflict_progress=$(jq -r '
+            select(.headMatches == true and .open == true)
+            | .conflictProgress | strings | select(test("^[a-f0-9]{64}$"))' "$HAM_GATE_JSON")
+          ham_review_now=$(date +%s)
+          if [ "$ham_next_conflict_progress" != "$ham_conflict_progress" ]; then
+            ham_conflict_progress="$ham_next_conflict_progress"
+            ham_conflict_since="$ham_review_now"
+          elif [ -n "$ham_conflict_progress" ] \
+            && [ "$((ham_review_now - ham_conflict_since))" -ge "$ham_conflict_idle_seconds" ]; then
+            echo 'HAM remote CI: conflicting published head made no check progress; proceeding to exact-head review handoff' >&2
+            break
+          fi ;;
         null) echo 'HAM remote CI: no required contexts declared for this repository' >&2; break ;;
         *) HAM_PHASE_OUTCOME=github-gate-red; break ;;
       esac
+    else
+      ham_conflict_progress=""
     fi
     ham_wait_for_check_poll "$HAM_REMOTE_CI_DEADLINE" || break
     # The next gate read performs the actual poll using this cadence.

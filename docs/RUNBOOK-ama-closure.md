@@ -5893,7 +5893,11 @@ leave canonical local validation inconclusive. The closer reads its run-local
 check receipt after controller teardown. With a clean, committed candidate and
 no observed local failure, it publishes under the captured PR-head lease,
 waits for required checks on the resulting SHA and hands a changed head to
-independent review. After a normal shell exit, the controller confirms drain and
+independent review. If the published head is confirmed conflicting and the
+current base and external checks show no movement for two minutes of readable
+polls, the closer ends the review-only wait and takes the same handoff.
+Changed check or base evidence restarts the idle window. The wait retains its
+existing absolute CI deadline. After a normal shell exit, the controller confirms drain and
 lease cleanup before reusing eligible deferral evidence. The receipt records
 publication eligibility separately from CI authority. The publication writer
 rechecks the deferrable reason, checkout and cleanup evidence, and local check

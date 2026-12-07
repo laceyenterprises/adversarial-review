@@ -363,15 +363,17 @@ counted `node-pin-undeclared`. Unrelated repositories retain the service runtime
 when a declaration or installed runtime is unavailable and log fallback faults;
 standalone non-canonical pytest does not resolve Node pins. Well-formed manifests without
 an exact version fall through to `.nvmrc` and engines. Adversarial Review uses
-its worker's npm hydration runtime from PATH for the target battery. Other
+its worker's npm hydration runtime from absolute PATH entries for the target
+battery. It reports `adversarial-review-hydration-node-unavailable` if the
+selected runtime is missing or fails the version check. Other
 repositories check `HAM_VALIDATION_NODE_BIN`, `HAM_NODE_BIN`, the validator's
 interpreter and `AGENT_OS_NODE_BIN` in order. Bootstrap persists the
 validation input, and the controller and validator use the service Node.
 An installed-runtime gap in a strict repository or a completed battery with
-only ABI mismatches or module-load errors before any test cases ran may defer
+only explicit ABI mismatches or missing bare dependencies before any test cases ran may defer
 as UNKNOWN. This requires the clean committed exact head, required contexts
 and normal cleanup evidence. Proven environment-only failure receipts are
-discarded before reuse. Genuine and mixed failures retain their blocking
+discarded after confirmed cleanup or controller drain. Genuine and mixed failures retain their blocking
 verdict. Merge requires green exact-head contexts.
 Dedicated validator exits 80/81 retain pin classification if receipt writing
 fails; the controller normalizes them to close status 78 and audits the reason.

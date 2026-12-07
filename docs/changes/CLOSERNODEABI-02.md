@@ -1,8 +1,10 @@
 ## Summary
 
 Adversarial Review closes with the worker's npm hydration Node. Canonical
-validation classifies ABI-only or zero-case module-load failures as UNKNOWN
-and reruns when a legacy receipt cached only that environment failure.
+validation classifies explicit ABI mismatches and missing bare dependencies
+before any test cases run as UNKNOWN. A cached environment-only failure can
+rerun after confirmed cleanup or controller drain. Missing first-party
+imports and corrupt addons still block validation.
 
 ## Interface changes
 

@@ -69,15 +69,19 @@ export function resolveValidationNode(root, env = process.env, execPath = proces
   if (!range && !strict) return {};
   if (!range) return { reason: NODE_PIN_UNDECLARED, detail: 'the target has no supported Node declaration' };
   // Worker npm hydration uses PATH. Use that same interpreter for this tree.
-  const candidates = strict && /\/adversarial-review$/i.test(env.HAM_REPO.trim())
-    ? [resolveExecutableOnPath('node', { env })]
+  const hydrationRuntime = strict && /\/adversarial-review$/i.test(env.HAM_REPO.trim());
+  const absolutePath = (env.PATH || '').split(delimiter).filter(isAbsolute).join(delimiter);
+  const candidates = hydrationRuntime
+    ? [resolveExecutableOnPath('node', { env: { PATH: absolutePath } })]
     : new Set([env.HAM_VALIDATION_NODE_BIN, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN]);
   const timeout = loadAwareTimeoutSeconds(2) * 1000;
   for (const node of candidates) {
     const match = matchingNode(node, range, timeout);
     if (match) return match;
   }
-  return { ...failure(NODE_PIN_UNAVAILABLE, `no installed Node matches ${range}`), runtimeUnavailable: true };
+  const detail = hydrationRuntime ? `adversarial-review-hydration-node-unavailable: no usable PATH Node matches ${range}`
+    : `no installed Node matches ${range}`;
+  return { ...failure(NODE_PIN_UNAVAILABLE, detail), runtimeUnavailable: true };
 }
 
 export function readNodeEnvironmentFailures(path) {

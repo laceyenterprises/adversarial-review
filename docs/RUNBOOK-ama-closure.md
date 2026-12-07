@@ -933,7 +933,9 @@ Adversarial Review repository, the validator uses the worker's PATH `node`,
 the same runtime the worker's `npm ci` uses to hydrate `node_modules`. Keep
 that PATH when reinstalling locked dependencies in the workspace. The
 validator checks this runtime against the target declaration and uses it for
-the battery, including child commands via a private PATH symlink.
+the battery, including child commands via a private PATH symlink. It skips
+relative PATH entries and reports `adversarial-review-hydration-node-unavailable`
+when the absolute PATH runtime is missing or fails the version check.
 
 For other targets, bootstrap preserves `HAM_VALIDATION_NODE_BIN` and the
 validator checks it, `HAM_NODE_BIN`, its own executable and `AGENT_OS_NODE_BIN`
@@ -950,10 +952,12 @@ stops as `node-pin-undeclared`. Unrelated repositories can fall back to the
 service runtime, and standalone non-canonical pytest skips pin resolution.
 
 A strict installed-runtime gap (`node-pin-unavailable`) or a completed battery
-with only native ABI mismatches or only module-load errors before any test
-cases ran can use the existing UNKNOWN handoff. The latter uses
-`validation-environment-failed`, retains inconclusive diagnostics and discards
-legacy cached failure receipts when their evidence shows only those errors.
+with only explicit native ABI mismatches or missing bare dependencies before
+any test cases ran can use the existing UNKNOWN handoff. Loader failures use
+`validation-environment-failed` and retain inconclusive diagnostics. The
+validator discards cached environment-only failures once it confirms cleanup
+or controller drain. Missing first-party paths and non-ABI native addon
+failures retain their blocking verdict.
 Mixed and genuine failures still block and replay. UNKNOWN requires the clean
 committed validation head and normal cleanup evidence, including controller
 round drain where needed. All declared exact-head GitHub contexts must be

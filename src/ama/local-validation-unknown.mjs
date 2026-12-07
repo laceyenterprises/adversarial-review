@@ -13,9 +13,37 @@ import { resolveRequiredCheckContextsFromCfg } from './required-check-contexts.m
 export const VALIDATION_ENVIRONMENT_FAILED = 'validation-environment-failed';
 export const nativeLoadFailure = failure => typeof failure === 'string'
   && /^runtime ABI \d{1,5} cannot load native addon ABI \d{1,5}$/.test(failure);
-export const zeroTestModuleLoadFailure = (output, beforeTap = false) => typeof output === 'string'
-  && (beforeTap || /^# tests 0\r?$/m.test(output))
-  && /^\s*code: '(?:ERR_DLOPEN_FAILED|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)'/m.test(output);
+export function nativeAbiMismatch(message) {
+  const abi = /NODE_MODULE_VERSION (\d{1,5})\. This version of Node\.js requires\s+NODE_MODULE_VERSION (\d{1,5})\./.exec(message);
+  if (abi && abi[1] !== abi[2]) return `runtime ABI ${abi[2]} cannot load native addon ABI ${abi[1]}`;
+}
+
+export function missingDependencyError(line) {
+  const esm = /^Error \[ERR_MODULE_NOT_FOUND\]: Cannot find package '([^']+)' imported from /.exec(line);
+  const cjs = /^Error: Cannot find module '([^']+)'$/.exec(line);
+  const specifier = (esm || cjs)?.[1];
+  const barePackage = /^(?:@[\w-][\w.-]*\/)?[\w-][\w.-]*(?:\/[\w-][\w.-]*)*$/;
+  if (barePackage.test(specifier ?? '')) return esm ? 'ERR_MODULE_NOT_FOUND' : 'MODULE_NOT_FOUND';
+}
+
+export function startupLoaderFailure(stderr) {
+  // Use the terminal uncaught Node diagnostic, not a code printed earlier.
+  const crash = /^(Error[^\r\n]*)(?:\r?\n(?!Error\b)[^\r\n]*)*?\r?\n[ \t]+code: '([A-Z_]+)'(?:,\r?\n[ \t]+requireStack: \[[\s\S]*?\])?\r?\n}(?:\r?\n){1,2}Node\.js v[\d.]+[ \t\r\n]*(?![\s\S])/m.exec(stderr);
+  if (!crash) return;
+  const [, header, code] = crash;
+  if (code === 'ERR_DLOPEN_FAILED') return nativeAbiMismatch(crash[0]);
+  if (missingDependencyError(header) === code) return VALIDATION_ENVIRONMENT_FAILED;
+}
+
+export function zeroTestModuleLoadFailure(output, beforeTap = false) {
+  if (typeof output !== 'string') return false;
+  if (beforeTap) return Boolean(startupLoaderFailure(output));
+  if (!/^# tests 0\r?$/m.test(output)) return false;
+  const crashes = [...output.matchAll(/^(?:# ?)(?:Error[^\r\n]*)(?:\r?\n#(?: |$)[^\r\n]*)*?\r?\n# Node\.js v[\d.]+\r?$/gm)];
+  const failed = Number(/^# fail (\d+)\r?$/m.exec(output)?.[1]);
+  return failed > 0 && crashes.length === failed
+    && crashes.every(([crash]) => startupLoaderFailure(crash.replace(/^# ?/gm, '')));
+}
 
 // Older receipts retain names and a bounded TAP tail. Require complete coverage
 // of the reported failures before discarding that verdict.

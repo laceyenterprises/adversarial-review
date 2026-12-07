@@ -26,7 +26,7 @@ import { compareMirrorFailures } from '../src/ama/hammer-validation-baseline.mjs
 import { isSocketPathFailure, SOCKET_PATH_HARNESS_FAULT } from '../src/harness-fault.mjs';
 import { PROCESS_INSPECTION_UNAVAILABLE, declaredRequiredContexts, finalizedUnknownDefersToCi, processInspectionRefused, readDeferredValidationChecks, readUnknownValidationReceipt,
   unknownDefersToCi, unknownValidationReceiptPath, validationCheckFailed, validationEnvironmentFailure,
-  VALIDATION_ENVIRONMENT_FAILED, zeroTestModuleLoadFailure } from '../src/ama/local-validation-unknown.mjs';
+  missingDependencyError, VALIDATION_ENVIRONMENT_FAILED, zeroTestModuleLoadFailure } from '../src/ama/local-validation-unknown.mjs';
 import { controllerLaunchId } from '../src/ama/hammer-controller.mjs';
 import { NODE_PIN_UNAVAILABLE, NODE_PIN_UNDECLARED, NODE_PIN_UNAVAILABLE_EXIT, NODE_PIN_UNDECLARED_EXIT,
   readNodeEnvironmentFailures, resolveValidationNode, strictNodePinRepository,
@@ -129,10 +129,13 @@ function validationState() {
   if (recorded.unreadable || (expectedHead && expectedHead !== head)) return 'blocked';
   let evidence;
   try { evidence = readDeferredValidationChecks(runDir, head, recorded); }
-  catch { if (!recorded.localFailureObserved) return 'blocked'; }
+  catch { return 'blocked'; }
   const failedChecks = evidence?.checks.filter(validationCheckFailed) ?? [];
-  if (recorded.localFailureObserved && validationEnvironmentFailure(recorded.failure)
+  if (recorded.localFailureObserved && (!recorded.localValidationReceipt || evidence)
+    && validationEnvironmentFailure(recorded.failure)
     && failedChecks.every(check => validationEnvironmentFailure(check.failure))) {
+    const cleanup = recorded.cleanup === 'finished' ? 'finished' : controllerDrain(recorded);
+    if (cleanup !== 'finished') return cleanup === 'draining' ? 'draining' : 'blocked';
     try { rmSync(deferredPath, { force: true }); return 'validate'; }
     catch { return 'blocked'; }
   }
@@ -487,7 +490,8 @@ async function validate() {
         }
         if (/^[ \t]*$/.test(line)) return;
         targetedRunnerFault ||= stream === 'stderr'
-          && /^(?:Test suite wrote into the checkout|Test deadline reached|(?:[A-Za-z]+)?Error:)/.test(line);
+          && /^(?:Test suite wrote into the checkout|Test deadline reached|(?:[A-Za-z]+)?Error(?: \[[A-Z_]+\])?:)/.test(line)
+          && !missingDependencyError(line);
         outputKind = !outputKind && stream === 'stderr' && isSocketPathFailure(line) ? 'socket-only' : 'other';
       };
       let packages = new Set();
@@ -553,7 +557,8 @@ async function validate() {
       if (canonical && runnerExit === 1 && !stopReason && validationCleanup?.cleanup === 'finished') {
         const failures = !targetedRunnerFault && readNodeEnvironmentFailures(nativeReport);
         const beforeTap = Boolean(runner?.selectedTestFiles && !sawTap);
-        if (failures || (!localFailureObserved() && zeroTestModuleLoadFailure(output, beforeTap))) {
+        if (failures || (beforeTap && !targetedRunnerFault && !localFailureObserved()
+          && zeroTestModuleLoadFailure(output, true))) {
           if (failures) console.error(`hammer-validate: ${failures.join(', ')}`);
           localTestFailure = false;
           failedTests.clear();
@@ -650,7 +655,8 @@ async function validate() {
       const failed = localFailureObserved() || (isMirrorRunner(runner) && runnerExit === 42 && !validationUnknown)
         || (!validationUnknown && !fallbackReason && runnerExit > 0 && (runnerExit < 124 || startedPnpm));
       if (failed) {
-        deferral = { ...deferral, localFailureObserved: true, publishable: false, ciAuthoritative: false, failure: failureDetails() };
+        deferral = { ...deferral, localFailureObserved: true, publishable: false, ciAuthoritative: false,
+          cleanup: validationCleanup?.cleanup || 'unconfirmed', failure: failureDetails() };
         if (deferredPath) writeDeferral(true);
         recordFailure(observed, deferral.failure);
         process.exitCode = 1;

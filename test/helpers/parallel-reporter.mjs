@@ -1,13 +1,7 @@
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { tap } from 'node:test/reporters';
-
-const VALIDATION_ENVIRONMENT_FAILED = 'validation-environment-failed';
-
-function nativeLoadFailure(message) {
-  const abi = /NODE_MODULE_VERSION (\d{1,5})\. This version of Node\.js requires\s+NODE_MODULE_VERSION (\d{1,5})\./.exec(message);
-  if (abi && abi[1] !== abi[2]) return `runtime ABI ${abi[2]} cannot load native addon ABI ${abi[1]}`;
-}
+import { nativeAbiMismatch, startupLoaderFailure, VALIDATION_ENVIRONMENT_FAILED } from '../../src/ama/local-validation-unknown.mjs';
 
 function observeNativeFailures(names) {
   const startup = new Map();
@@ -37,11 +31,8 @@ function observeNativeFailures(names) {
       if (error?.failureType === 'subtestsFailed' && nativeFiles.has(file)) return;
       const stderr = startup.get(file) || '';
       // A top-level import can terminate the file before Node emits any case events.
-      const importFailed = fileExit && [1, 7].includes(error?.exitCode) && !error.signal
-        && /^\s*code: '(?:ERR_DLOPEN_FAILED|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)'/m.test(stderr);
-      const loaderError = error?.cause?.code === 'ERR_DLOPEN_FAILED';
-      const reason = (loaderError || importFailed) && nativeLoadFailure(loaderError ? error.cause.message : stderr)
-        || (importFailed && VALIDATION_ENVIRONMENT_FAILED);
+      const reason = fileExit && [1, 7].includes(error?.exitCode) && !error.signal ? startupLoaderFailure(stderr)
+        : error?.cause?.code === 'ERR_DLOPEN_FAILED' && nativeAbiMismatch(error.cause.message);
       if (file && reason) {
         nativeFiles.add(file);
         if (reasons.size < 16 || reason === VALIDATION_ENVIRONMENT_FAILED) reasons.add(reason);

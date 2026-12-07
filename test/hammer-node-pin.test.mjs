@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { resolveValidationNode, validationNodeEnvironment } from '../src/ama/hammer-node-pin.mjs';
 import { classifyCloserOutcome } from '../src/ama/closer-inconclusive-retry.mjs';
 import { HAMMER_INFRASTRUCTURE_OUTCOMES, registeredHammerStopOrigin } from '../src/ama/hammer-stop-origin.mjs';
+import { runHammerController } from '../src/ama/hammer-controller.mjs';
 
 const root = join(import.meta.dirname, '..');
 const pinnedVersion = process.versions.node === '22.22.3' ? '22.22.4' : '22.22.3';
@@ -188,6 +189,16 @@ test('strict repositories use configured owner/name with case normalization and 
   }
 });
 
+test('hydration runtime selection skips relative PATH entries and diagnoses a missing absolute Node', t => {
+  const fx = abiFixture(t);
+  const relativeWorker = relative(process.cwd(), dirname(fx.workerNode));
+  assert.equal(resolveValidationNode(fx.cwd, {
+    ...fx.env, PATH: `${relativeWorker}:${dirname(fx.pinnedNode)}`,
+  }).node, fx.pinnedNode);
+  assert.match(resolveValidationNode(fx.cwd, { ...fx.env, PATH: relativeWorker }).detail,
+    /^adversarial-review-hydration-node-unavailable:/);
+});
+
 test('receipt write failure preserves a dedicated pin-stop status', t => {
   const { env, validate, receipt } = fixture(t);
   env.HAM_REPO = 'fixture/agent-os';
@@ -345,17 +356,21 @@ test('Python-only mirror does not execute unused addons or walk its dependency i
   assert.throws(() => readFileSync(fx.log), { code: 'ENOENT' });
 });
 
-test('an invalid checkout-owned addon retains its failure on a clean exact head', t => {
+for (const [kind, source, diagnostic] of [
+  ['invalid checkout-owned addon', `import { createRequire } from 'node:module';
+    createRequire(import.meta.url)('../invalid.node');`, /ERR_DLOPEN_FAILED/],
+  ['missing relative import', `import '../missing-fixture.mjs';`, /ERR_MODULE_NOT_FOUND/],
+  ['earlier loader code followed by a different crash', `console.error("  code: 'MODULE_NOT_FOUND'");
+    throw new Error('regression');`, /regression/],
+]) test(`a top-level ${kind} retains its failure on a clean exact head`, t => {
   const fx = abiFixture(t);
   installTargetedRunner(fx);
   fx.writeTarget('invalid.node', 'not a native library');
-  fx.writeTarget('test/bindings.test.mjs', `import { createRequire } from 'node:module';
-    import { test } from 'node:test';
-    test('invalid checkout addon', () => createRequire(import.meta.url)('../invalid.node'));`);
+  fx.writeTarget('test/bindings.test.mjs', source);
   const deferral = commitCandidate(fx);
   const result = fx.validate([], ['test/bindings.test.mjs']);
   assert.equal(result.status, 1, result.stderr + result.stdout);
-  assert.match(result.stdout, /ERR_DLOPEN_FAILED/);
+  assert.match(result.stdout, diagnostic);
   assert.doesNotMatch(result.stderr, /retrying selected Node tests|node-pin-unavailable/);
   const evidence = JSON.parse(readFileSync(fx.receipt, 'utf8'));
   assert.equal(evidence.status, 1);
@@ -416,7 +431,15 @@ for (const [kind, failure] of [
 # tests 1
 # fail 1
 ` }],
-  ['module load with zero tests', { tests: [], outputTail: "Error: missing package\n  code: 'ERR_MODULE_NOT_FOUND'\n# tests 0\n" }],
+  ['module load with zero tests', { tests: [], outputTail: `# Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'fixture-dep' imported from /test.mjs
+#     at packageResolve (node:internal/modules/esm/resolve:1:1) {
+#   code: 'ERR_MODULE_NOT_FOUND'
+# }
+#
+# Node.js v26.10.0
+# tests 0
+# fail 1
+` }],
 ]) test(`a saved ${kind} failure runs fresh`, t => {
   const fx = abiFixture(t);
   installTargetedRunner(fx);
@@ -424,17 +447,34 @@ for (const [kind, failure] of [
     test('fresh battery', () => {});`);
   const deferral = commitCandidate(fx);
   writeFileSync(deferral, JSON.stringify({ schemaVersion: 1, head: fx.env.HAM_CLOSE_VALIDATION_HEAD,
-    validation: 'unknown', localFailureObserved: true, failure }));
+    validation: 'unknown', localFailureObserved: true, cleanup: 'finished', failure }));
   const result = fx.validate([], ['test/bindings.test.mjs']);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.match(result.stdout, /ok .*fresh battery/);
   assert.throws(() => readFileSync(deferral), { code: 'ENOENT' });
 });
 
+test('a cached ABI failure with unconfirmed cleanup cannot start a new battery', t => {
+  const fx = abiFixture(t);
+  installTargetedRunner(fx);
+  fx.writeTarget('test/bindings.test.mjs', `throw new Error('test must not run');`);
+  const deferral = commitCandidate(fx);
+  const receipt = JSON.stringify({ schemaVersion: 1, head: fx.env.HAM_CLOSE_VALIDATION_HEAD,
+    validation: 'unknown', localFailureObserved: true, cleanup: 'unconfirmed',
+    failure: { tests: ['runtime ABI 127 cannot load native addon ABI 147'] } });
+  writeFileSync(deferral, receipt);
+  const result = fx.validate([], ['test/bindings.test.mjs']);
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readFileSync(deferral, 'utf8'), receipt);
+  assert.throws(() => readFileSync(fx.log), { code: 'ENOENT' });
+});
+
 for (const [kind, source, error] of [
   ['native ABI', `import { test } from 'node:test'; test('required binding', () => { ${mismatch(99)} });`,
     /runtime ABI 147 cannot load native addon ABI 99/],
   ['module load with zero cases', `import 'missing-fixture-dependency';`, /ERR_MODULE_NOT_FOUND/],
+  ['CommonJS module load with zero cases', `import { createRequire } from 'node:module';
+    createRequire(import.meta.url)('missing-fixture-dependency');`, /MODULE_NOT_FOUND/],
 ]) test(`a fresh ${kind} failure is inconclusive`, t => {
   const fx = abiFixture(t);
   installTargetedRunner(fx);
@@ -463,4 +503,43 @@ test('a missing dependency in the test coordinator defers before TAP starts', t 
   const evidence = JSON.parse(readFileSync(deferral, 'utf8'));
   assert.equal(evidence.reason, 'validation-environment-failed');
   assert.equal(evidence.localFailureObserved, false);
+});
+
+test('a missing relative import in the coordinator blocks before TAP starts', t => {
+  const fx = abiFixture(t);
+  installTargetedRunner(fx);
+  fx.writeTarget('test/run-tests.mjs', `import './missing-fixture.mjs';`);
+  fx.writeTarget('test/bindings.test.mjs', 'throw new Error("test must not run");');
+  const deferral = commitCandidate(fx);
+  const result = fx.validate([], ['test/bindings.test.mjs']);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.equal(JSON.parse(readFileSync(deferral, 'utf8')).localFailureObserved, true);
+});
+
+test('the controller confirms cleanup for a fresh ABI-only deferral', async t => {
+  const fx = abiFixture(t);
+  installTargetedRunner(fx);
+  fx.writeTarget('test/bindings.test.mjs', `import { test } from 'node:test';
+    test('required binding', () => { ${mismatch(99)} });`);
+  const deferral = commitCandidate(fx);
+  const script = join(fx.env.HAM_RUN_DIR, 'close.sh');
+  const diagnostics = join(fx.env.HAM_RUN_DIR, 'validator.log');
+  writeFileSync(script, `cd "$FIXTURE_TARGET" || exit 1
+"$FIXTURE_NODE" "$FIXTURE_VALIDATOR" --canonical -- test/bindings.test.mjs > "$FIXTURE_LOG" 2>&1
+`);
+  const launchRequestId = 'lrq_node-pin-fixture';
+  const status = await runHammerController(script, [], {
+    env: { ...fx.env, HAM_ROOT_DIR: root, HAM_HQ_ROOT: fx.env.HAM_RUN_DIR, HAM_PR_NUMBER: '42',
+      HQ_LAUNCH_REQUEST_ID: launchRequestId, HAM_CLOSE_VALIDATION_RECEIPT: fx.receipt,
+      FIXTURE_TARGET: fx.cwd, FIXTURE_NODE: process.execPath, FIXTURE_LOG: diagnostics,
+      FIXTURE_VALIDATOR: join(root, 'bin/hammer-validate.mjs') },
+    timeoutMs: 15_000, pollMs: 25,
+    readLaunchImpl: async () => ({ ok: true, row: { launch_request_id: launchRequestId, status: 'running' } }),
+    readDispatchFilesImpl: () => ({ ok: true, metadata: { launchRequestId, launchEnvironment: { dispatchReadsEnabled: false } } }),
+  });
+  assert.equal(status, 0, readFileSync(diagnostics, 'utf8'));
+  const evidence = JSON.parse(readFileSync(deferral, 'utf8'));
+  assert.equal(evidence.reason, 'validation-environment-failed');
+  assert.equal(evidence.cleanup, 'finished');
+  assert.match(evidence.controllerRecord, /^controller-[a-f0-9-]{36}\.json$/);
 });

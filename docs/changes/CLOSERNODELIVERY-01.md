@@ -4,7 +4,11 @@ The watcher classifies open-PR closer stops with the shared outcome classifier a
 
 ## Interface changes
 
-None.
+- `closer-no-delivery.mjs` exports `reconcileCloserNoDeliveryGate` for
+  evidence-based reconciliation of counted attempts.
+- `hammerNoMergeDetails` accepts optional `inferSingleRun` and returns
+  `ambiguousRun: true` when multiple run directories require launch-ledger
+  evidence to select the run.
 
 ## Verification
 

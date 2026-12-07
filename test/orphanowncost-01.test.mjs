@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { acquireAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { probeOrphanOwnership, recoverOrphan } from '../src/ama/orphan-watchdog.mjs';
 import { createProcessIdentityMemo } from '../src/ama/process-identity-memo.mjs';
-import { readQueueJobRecord, _resetQueueJobRecordCacheForTests } from '../src/ama/queue-job-record-cache.mjs';
+import { pruneQueueJobRecords, readQueueJobRecord, _resetQueueJobRecordCacheForTests } from '../src/ama/queue-job-record-cache.mjs';
 
 mock.method(os, 'loadavg', () => [0, 0, 0]);
 
@@ -41,9 +41,9 @@ test('ORPHANOWNCOST-01: concurrent proofs parse each queue job file once and dec
     status: 'in_progress', lastHeartbeatAt: NOW, headSha: 'h' });
   const reads = [];
   const real = fs.readFileSync;
-  mock.method(fs, 'readFileSync', (path, ...rest) => { reads.push(String(path)); return real(path, ...rest); });
+  t.mock.method(fs, 'readFileSync', (path, ...rest) => { reads.push(String(path)); return real(path, ...rest); });
   syncBuiltinESMExports();
-  t.after(() => { mock.restoreAll(); syncBuiltinESMExports(); });
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const probe = prNumber => probeOrphanOwnership({ rootDir, repo: 'example/repo', prNumber, headSha: 'h',
     now: NOW, includeOwnerEvidence: true, processKillImpl: () => {},
     readStatusImpl: async () => ({ ok: true, row: { status: 'failed' } }) });
@@ -73,6 +73,34 @@ test('ORPHANOWNCOST-01: a rewritten or racy queue job is never served from the c
   assert.equal(readQueueJobRecord(path, { nowMs: now }).v, 3, 'racy entries are not cached');
   rmSync(path);
   assert.throws(() => readQueueJobRecord(path, { nowMs: now }), { code: 'ENOENT' });
+});
+
+test('queue memo prunes departed paths and evicts the least recently read job', () => {
+  _resetQueueJobRecordCacheForTests();
+  const reads = [];
+  const fsImpl = {
+    statSync: () => ({ ino: 1n, size: 2n, mtimeNs: 1n }),
+    readFileSync: path => { reads.push(path); return '{}'; },
+  };
+  const read = path => readQueueJobRecord(path, { fsImpl, nowMs: 3_000 });
+  const active = '/fixture/pending/active.json';
+  const departed = '/fixture/pending/departed.json';
+  const inProgress = '/fixture/in-progress/handoff.json';
+  read(active);
+  read(departed);
+  read(inProgress);
+  pruneQueueJobRecords('/fixture/pending', ['active.json']);
+  read(active);
+  read(inProgress);
+  read(departed);
+  assert.deepEqual(reads, [active, departed, inProgress, departed]);
+
+  for (let index = 0; index < 3_997; index += 1) read(`/fixture/pending/job-${index}.json`);
+  read(active);
+  read('/fixture/pending/new.json');
+  read(active);
+  read(inProgress);
+  assert.deepEqual(reads.slice(-2), ['/fixture/pending/new.json', inProgress]);
 });
 
 test('ORPHANOWNCOST-01: unreadable queue records still make the proof uncertain', async t => {
@@ -116,6 +144,15 @@ test('ORPHANOWNCOST-01: the process-identity memo expires, and never keeps an un
   assert.equal(calls, 2, 'expired window re-captures');
   memo(7);
   assert.equal(calls, 3, 'an unreadable capture is retried, not reused');
+});
+
+test('an explicit process capture override bypasses the memo without replacing default evidence', () => {
+  const memo = createProcessIdentityMemo((pid, options) => ({
+    pid, startedAt: options?.startedAt ?? WATCHER_STARTED,
+  }), { now: () => 1_000 });
+  assert.equal(memo(7).startedAt, WATCHER_STARTED);
+  assert.equal(memo(7, { startedAt: NOW }).startedAt, NOW);
+  assert.equal(memo(7).startedAt, WATCHER_STARTED);
 });
 
 test('ORPHANOWNCOST-01: ownership sub-phase timings are emitted under orphan-ownership/*', async t => {

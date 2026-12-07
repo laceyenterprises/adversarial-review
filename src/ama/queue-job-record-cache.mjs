@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 // Parsed queue job files, shared by every ownership proof in this process.
 //
@@ -15,8 +16,18 @@ import { readFileSync, statSync } from 'node:fs';
 const SETTLE_MS = 2_000;
 const MAX_ENTRIES = 4_000;
 const entries = new Map();
+const pathsByDir = new Map();
 
 const defaultFs = { readFileSync: (...args) => readFileSync(...args), statSync: (...args) => statSync(...args) };
+
+function deleteEntry(path) {
+  const entry = entries.get(path);
+  if (!entry) return;
+  entries.delete(path);
+  const paths = pathsByDir.get(entry.dir);
+  paths.delete(path);
+  if (!paths.size) pathsByDir.delete(entry.dir);
+}
 
 // Returns the parsed record. Rejects exactly as readFileSync/JSON.parse would;
 // callers keep their own ENOENT / unreadable handling. The record is shared
@@ -24,20 +35,36 @@ const defaultFs = { readFileSync: (...args) => readFileSync(...args), statSync: 
 export function readQueueJobRecord(path, { fsImpl = defaultFs, nowMs = Date.now() } = {}) {
   let stat;
   try { stat = fsImpl.statSync(path, { bigint: true }); }
-  catch (error) { entries.delete(path); throw error; }
+  catch (error) { deleteEntry(path); throw error; }
   const cached = entries.get(path);
   if (cached && cached.ino === stat.ino && cached.size === stat.size && cached.mtimeNs === stat.mtimeNs) {
+    entries.delete(path);
+    entries.set(path, cached);
     return cached.record;
   }
-  entries.delete(path);
+  deleteEntry(path);
   const record = JSON.parse(fsImpl.readFileSync(path, 'utf8'));
   if (nowMs - Number(stat.mtimeNs / 1_000_000n) >= SETTLE_MS) {
-    entries.set(path, { ino: stat.ino, size: stat.size, mtimeNs: stat.mtimeNs, record });
-    if (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value);
+    const dir = dirname(path);
+    entries.set(path, { ino: stat.ino, size: stat.size, mtimeNs: stat.mtimeNs, record, dir });
+    if (!pathsByDir.has(dir)) pathsByDir.set(dir, new Set());
+    pathsByDir.get(dir).add(path);
+    if (entries.size > MAX_ENTRIES) deleteEntry(entries.keys().next().value);
   }
   return record;
 }
 
+// Run on a fresh bucket listing, before reading any jobs from that listing.
+export function pruneQueueJobRecords(dir, names) {
+  const paths = pathsByDir.get(dir);
+  if (!paths) return;
+  const livePaths = new Set(names.map(name => join(dir, name)));
+  for (const path of paths) {
+    if (!livePaths.has(path)) deleteEntry(path);
+  }
+}
+
 export function _resetQueueJobRecordCacheForTests() {
   entries.clear();
+  pathsByDir.clear();
 }

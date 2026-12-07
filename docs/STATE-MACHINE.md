@@ -1732,6 +1732,13 @@ Legacy durable jobs created before `baseBranch` was persisted are hydrated from 
 
 ## MSM two-path merge authority (current)
 
+On an audited open hammer exit, the closer uses the terminal receipt or the
+launch's audit reason for retry classification. A diagnostic last phase can
+classify an unaudited exit. Same-head stops eligible for watcher-owned
+inconclusive retry bypass the repeat counter. The repeat gate preserves a hold
+when historical evidence is unconfirmed and checks retained evidence again
+after 15 minutes or when a new attempt is recorded.
+
 The hammer's `waiting-on-main` terminal audit binds a reproduced local failure
 to the live PR head and tested target branch SHA. Closure probes parked heads
 at five-minute intervals and pages once per head after 25 hours from the first

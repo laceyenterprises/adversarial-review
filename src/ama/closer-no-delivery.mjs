@@ -109,7 +109,8 @@ export function closerNoDeliveryAttemptKey(record) {
  * @returns {{ recorded: boolean, reason?: string, failureClass?: string }}
  */
 export function recordCloserNoDeliveryAttempt(rootDir, identity, {
-  headSha, failureClass, launchRequestId = null, attemptKey = null, workerClass = null, now,
+  headSha, failureClass, launchRequestId = null, attemptKey = null, workerClass = null,
+  countedInconclusive = false, now,
 } = {}) {
   if (!headSha) return { recorded: false, reason: 'no-head' };
   const ledger = readCloserNoDeliveryLedger(rootDir, identity);
@@ -125,11 +126,12 @@ export function recordCloserNoDeliveryAttempt(rootDir, identity, {
     || (launch && attempt.launchRequestId === launch))) {
     return { recorded: false, reason: 'already-recorded', failureClass: klass };
   }
-  const attempts = [...current.attempts, { launchRequestId: launch, attemptKey: key, workerClass, observedAt }]
+  const attempts = [...current.attempts, { launchRequestId: launch, attemptKey: key, workerClass, observedAt,
+    ...(countedInconclusive ? { countedInconclusive: true } : {}) }]
     .slice(-MAX_ATTEMPTS_PER_CLASS);
   writeLedger(rootDir, identity, { ...ledger, heads: { ...ledger.heads, [headSha]: {
     ...entry, latestClass: klass, updatedAt: observedAt,
-    classes: { ...entry.classes, [klass]: { ...current, attempts } },
+    classes: { ...entry.classes, [klass]: { ...current, attempts, lastReconciledAt: null } },
   } } });
   return { recorded: true, failureClass: klass };
 }
@@ -162,31 +164,32 @@ export function evaluateCloserNoDeliveryGate(ledger, { headSha, failureClass = n
 }
 
 // Recheck the attempts that would block admission, then persist proven exclusions.
-export async function reconcileCloserNoDeliveryGate(rootDir, identity, { headSha, isInconclusive, signal, logger }) {
+export async function reconcileCloserNoDeliveryGate(rootDir, identity, {
+  headSha, isInconclusive, signal, logger, now = Date.now(),
+}) {
   const ledger = readCloserNoDeliveryLedger(rootDir, identity);
   const gate = evaluateCloserNoDeliveryGate(ledger, { headSha });
   if (!gate.skip || ledger.__corrupt) return gate;
   const klass = gate.failureClass;
-  const { attempts } = ledger.heads[headSha].classes[klass];
+  const { attempts, lastReconciledAt } = ledger.heads[headSha].classes[klass];
   if (!Array.isArray(attempts)) return gate;
+  const elapsed = now - lastReconciledAt;
+  if (Number.isFinite(lastReconciledAt) && elapsed >= 0 && elapsed < CLOSER_REPEAT_SKIP_PERSIST_INTERVAL_MS) return gate;
   const observed = await Promise.all(attempts.map(async attempt => {
     const id = attempt?.launchRequestId;
-    return id && await isInconclusive(id) ? id : null;
+    return id && !attempt.countedInconclusive && await isInconclusive(id, klass) ? id : null;
   }));
   const excluded = new Set(observed.filter(Boolean));
   signal?.throwIfAborted();
-  if (!excluded.size) return gate;
 
   // Other writes can land while the launch evidence is being read.
   const current = readCloserNoDeliveryLedger(rootDir, identity);
   const entry = headEntry(current, headSha);
   const group = entry.classes[klass];
-  const remaining = Array.isArray(group?.attempts)
-    ? group.attempts.filter(attempt => !excluded.has(attempt?.launchRequestId)) : null;
-  if (!remaining || remaining.length === group.attempts.length) {
-    return evaluateCloserNoDeliveryGate(current, { headSha });
-  }
-  entry.classes[klass] = { ...group, attempts: remaining };
+  // If a concurrent write changed the attempts, leave them for a fresh pass.
+  if (JSON.stringify(group?.attempts) !== JSON.stringify(attempts)) return evaluateCloserNoDeliveryGate(current, { headSha });
+  const remaining = group.attempts.filter(attempt => !excluded.has(attempt?.launchRequestId));
+  entry.classes[klass] = { ...group, attempts: remaining, lastReconciledAt: now };
   try {
     writeLedger(rootDir, identity, current);
   } catch (error) {

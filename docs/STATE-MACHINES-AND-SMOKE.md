@@ -33,6 +33,12 @@ launch IDs reports unproven absence and leaves the reservation in place.
 
 ### Closure recovery and repair successors
 
+Offline closer fixtures verify that a diagnostic phase cannot refund an
+audited open exit. They exercise retention of unconfirmed historical stops,
+the interval for rechecking held attempts, and continued accounting for exits
+outside watcher-owned retry. Budget fixtures verify the stored wait time for
+ISO and `Date` replay clocks and page details when refund checks fail.
+
 An unreadable initial empty-close probe can release a PR to ordinary review
 admission when a fresh GitHub subject read confirms the same open, nonempty
 head. Unreadable, possibly empty and moved heads retain the next-poll wait,

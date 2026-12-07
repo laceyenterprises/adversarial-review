@@ -13,12 +13,13 @@ export function createProcessIdentityMemo(capture = captureCloserProcessSync,
   { windowMs = PROCESS_IDENTITY_WINDOW_MS, now = Date.now } = {}) {
   const seen = new Map();
   return function captureMemoized(pid, options) {
+    if (options !== undefined) return capture(pid, options);
     const key = Number(pid);
     const at = now();
     const hit = seen.get(key);
     if (hit && at >= hit.at && at - hit.at < windowMs) return hit.identity;
     seen.delete(key);
-    const identity = capture(pid, options);
+    const identity = capture(pid);
     if (identity?.startedAt) {
       seen.set(key, { at, identity });
       if (seen.size > MAX_PIDS) seen.delete(seen.keys().next().value);

@@ -5983,10 +5983,12 @@ closer that pushed a remediation head first is covered) has `closer` or
 attempts, including historical audits. Backoff credits elapsed time since the
 audit stop and preserves any later retry timestamp for the same head, capped
 at the current pass time to correct clock skew. Replay clocks accept epoch
-milliseconds, parseable date strings, and valid `Date` values. An invalid
+milliseconds, parseable date strings, and valid `Date` values. The wait store
+receives epoch milliseconds for those same inputs. An invalid
 replay clock leaves the charge ledger and retry records intact. The pass enters
 operator escalation and the page names `invalid replay timestamp` as the
-reason refund checks could not run.
+reason refund checks could not run. If the refund ledger is unavailable or
+the refund check throws, the page names that failure.
 Each refunded launch is recorded once and the pass reports
 `closure-budget-refunded` with `needsOperator: false`. The pipeline refunds
 pre-boot supersessions at cancellation. World stops, unknown reasons and
@@ -10097,11 +10099,15 @@ one fixed identity, so re-observation cannot spend its retry.
   clears the head's attempts once per grant (`ama_closer.no_delivery_redrive`);
   or `npm run reset-pr -- <owner/repo> <pr>`, which moves the ledger into the
   operator reset archive and names it as `closerNoDeliveryLedger` in the receipt.
-- **Spends no key.** Inconclusive stops enter the owned retry even when the PR
-  remains open. Before blocking, the watcher removes historical attempts in
-  that class with launch-bound inconclusive phase evidence. Unreadable evidence
-  retains the attempt. Infrastructure-read and lane-busy deferrals and refunded
-  CLOSERREUSE-01 deaths also spend no key.
+- **Spends no key.** Same-head hammer stops eligible for the inconclusive
+  retry enter that owner's retry path even when the PR remains open. For an
+  audited open exit, use the terminal receipt or same-launch audit reason.
+  An unaudited exit can use its diagnostic last phase. Before blocking, the
+  watcher removes historical attempts in that class with launch-bound
+  inconclusive evidence. Missing or unconfirmed evidence retains the attempt.
+  Retained attempts are rechecked at most every 15 minutes while the class is
+  held. A new attempt in that class triggers a fresh check. Infrastructure-read
+  and lane-busy deferrals and refunded CLOSERREUSE-01 deaths also spend no key.
 - **Unreadable file.** An unreadable or corrupt ledger blocks and is never
   overwritten. A re-drive replaces it.
 

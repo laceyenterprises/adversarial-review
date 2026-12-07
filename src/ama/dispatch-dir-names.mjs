@@ -17,7 +17,7 @@ const listings = new Map();
 
 const defaultFs = { readdirSync, statSync };
 
-export function listSettledJsonNames(dir, { fsImpl = defaultFs, nowMs = Date.now() } = {}) {
+export function listSettledJsonNames(dir, { fsImpl = defaultFs, nowMs = Date.now(), onRefresh } = {}) {
   let stat;
   try {
     stat = fsImpl.statSync(dir, { bigint: true });
@@ -37,6 +37,7 @@ export function listSettledJsonNames(dir, { fsImpl = defaultFs, nowMs = Date.now
     listings.delete(dir);
     return [];
   }
+  onRefresh?.(names);
   listings.delete(dir);
   const mtimeMs = Number(stat.mtimeNs / 1_000_000n);
   if (nowMs - mtimeMs >= SETTLE_MS) {

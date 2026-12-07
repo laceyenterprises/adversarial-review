@@ -153,6 +153,38 @@ test('an ISO replay time records the audit stop and refunds the charge', t => {
   assert.equal(retry.attempt, 1);
 });
 
+test('ISO and Date replay clocks reach the real wait store as epoch milliseconds', async t => {
+  const { rootDir, hqRoot } = scratch(t);
+  const launches = ['lrq_real-a', 'lrq_real-b', 'lrq_real-c'];
+  charge(rootDir, launches);
+  for (const launch of launches) stop(hqRoot, launch, 'merge-refused');
+  const pages = [];
+  const observeWaitImpl = args => observeClosureWait({ ...args, pageImpl: async message => { pages.push(message); } });
+  for (const now of [at(20), new Date(at(21))]) {
+    const result = await escalateClosureBudget({ result: { nextAction: R07 },
+      rootDir, hqRoot, ...identity, now, observeWaitImpl });
+    assert.equal(result.inconclusiveExhaustion.realAttempts, 3);
+    assert.equal(result.boundedWait.startedAt, Date.parse(at(20)));
+  }
+  assert.equal(pages.length, 1);
+  assert.match(pages[0], /real closer attempts spent the budget/);
+});
+
+test('the page distinguishes an unreadable charge ledger and a thrown refund check', async t => {
+  const { rootDir, hqRoot } = scratch(t);
+  for (const [refundInconclusiveImpl, reason] of [
+    [undefined, 'ledger-unavailable'],
+    [() => { throw new Error('fixture refund failure'); }, 'refund-check-failed:fixture refund failure'],
+  ]) {
+    const pages = [];
+    const result = await escalateClosureBudget({ result: { nextAction: R07 },
+      rootDir, hqRoot, ...identity, now: at(20), refundInconclusiveImpl,
+      observeWaitImpl: async options => { pages.push(options.reason); return {}; } });
+    assert.equal(result.inconclusiveExhaustion.reason, reason);
+    assert.ok(pages[0]?.includes(`refund check could not confirm the spent budget (${reason})`), pages[0]);
+  }
+});
+
 for (const [label, now] of [
   ['an unparseable string', 'invalid-clock'],
   ['null', null],

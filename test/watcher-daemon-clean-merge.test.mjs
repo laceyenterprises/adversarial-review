@@ -75,6 +75,11 @@ test('advisory test registration runs options-first bodies and rejects done call
       done();
     });
     assert.equal(ran, true, 'node:test skipped the callback body');
+    await register({ skip: true }, (_t, done) => {
+      ran = false;
+      done();
+    });
+    assert.equal(ran, true, 'node:test skipped the options-first callback body');
     assert.throws(() => register('done callback', (_t, done) => done()), /requires a synchronous or promise-based test body/);
   });
 });

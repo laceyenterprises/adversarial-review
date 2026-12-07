@@ -20,7 +20,7 @@ import { listSettledJsonNames } from './dispatch-dir-names.mjs';
 import { requestBoundedOrphanReview } from './orphan-review-request.mjs';
 import { remediationJobOwnership } from '../remediation-job-ownership.mjs';
 import { DISPUTE_REVIEW_REASON } from '../remediation-dispute-handoff.mjs';
-import { readQueueJobRecord } from './queue-job-record-cache.mjs';
+import { pruneQueueJobRecords, readQueueJobRecord } from './queue-job-record-cache.mjs';
 import { sharedProcessIdentity } from './process-identity-memo.mjs';
 
 // Only immutable terminal ledger results are cached; bound fleet memory usage.
@@ -101,13 +101,15 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   const deadline = Date.now() + (Number(timeoutMs) > 0 ? Number(timeoutMs) : loadAwareTimeoutMs(5000));
   const result = { owned: false, uncertain: false, reservationDispatched: false, reasons: [], launchIds: [] };
   const uncertain = reason => { result.uncertain = true; if (result.reasons.length < 5) result.reasons.push(text(reason)); };
-  const namesFor = dir => {
+  const namesFor = (dir, queue) => {
     let error;
     const names = listSettledJsonNames(dir, { fsImpl: {
       statSync: (...args) => { try { return statSync(...args); } catch (err) { error = err; throw err; } },
       readdirSync: (...args) => { try { return readdirSync(...args); } catch (err) { error = err; throw err; } },
-    } });
-    if (error && error.code !== 'ENOENT') uncertain('dispatch-directory-unreadable');
+    }, onRefresh: queue ? fresh => pruneQueueJobRecords(dir, fresh) : undefined });
+    if (error?.code === 'ENOENT') {
+      if (queue) pruneQueueJobRecords(dir, []);
+    } else if (error) uncertain('dispatch-directory-unreadable');
     return names;
   };
   const sameRepo = value => String(value || '').toLowerCase() === String(repo).toLowerCase();
@@ -144,7 +146,7 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
     const dir = join(rootDir, 'data', 'follow-up-jobs', bucket);
     const queue = ['pending', 'in-progress'].includes(bucket);
     const early = await time(`dispatch-records/${bucket}`, async () => {
-      for (const name of namesFor(dir).filter(name => queue || matchesName(name))) {
+      for (const name of namesFor(dir, queue).filter(name => queue || matchesName(name))) {
         if (signal?.aborted || Date.now() >= deadline) { uncertain('ownership-probe-timeout'); return result; }
         const record = readRecord(join(dir, name), !queue || matchesName(name), queue);
         if (!record || !sameRepo(record.repo) || Number(record.prNumber) !== Number(prNumber)) continue;

@@ -3995,15 +3995,14 @@ function amaAuditTerminalOutcome(audit) {
   return AMA_CLOSER_AUDIT_TERMINAL_OUTCOMES.has(status) ? status : null;
 }
 
-// HAMBG-02: the hammer's terminal no-merge audit for `headSha`, in either form
-// (see src/ama/hammer-outcome-truth.mjs). Returns null when the PR's comments
-// cannot be read: a hammer that reported its no-merge honestly must not be
-// recorded as having exited without closing, nor spend the series' refund.
-async function hasNoMergeAuditForCurrentHead({
+// HAMBG-02: a terminal audit can be local or a PR comment. Only a local
+// attempt bound to this launch supplies a reason. Null means unreadable.
+async function readNoMergeAuditForCurrentHead({
   hqRoot,
   repo,
   prNumber,
   headSha,
+  launchRequestId,
   fetchPullRequestRollupImpl,
   execFileImpl,
 }) {
@@ -4012,18 +4011,23 @@ async function hasNoMergeAuditForCurrentHead({
   const attempt = audit?.attempts?.at(-1);
   if (HAMMER_RETRYABLE_READ_OUTCOMES.has(attempt?.reason)
     && retryableAmaCloserDeferralOutcome(attempt)) return false;
-  if (readAmaAuditTerminalOutcome(hqRoot, { repo, prNumber, headSha }) === 'failed-without-merge') {
-    return true;
+  if (amaAuditTerminalOutcome(audit) === 'failed-without-merge') {
+    return { reason: launchRequestId && attempt?.launchRequestId === launchRequestId ? attempt.reason : null };
   }
   try {
     const rollup = await fetchPullRequestRollupImpl(repo, prNumber, { execFileImpl });
     return hasHamNoMergeAuditCommentForHead(rollup?.comments, {
       marker: HAM_TERMINAL_REMEDIATION_AUDIT_MARKER,
       headSha,
-    });
+    }) ? {} : false;
   } catch {
     return null;
   }
+}
+
+async function hasNoMergeAuditForCurrentHead(args) {
+  const audit = await readNoMergeAuditForCurrentHead(args);
+  return audit === null ? null : Boolean(audit);
 }
 
 function refundExitedHammerDispatchBestEffort({ rootDir, repo, prNumber, jobKey, record, now, logger }) {
@@ -6532,16 +6536,18 @@ async function maybeDispatchAmaCloserAttempt({
         const concurrentWriter = /force-with-lease|stale info|fetch first|concurrent.writer/i.test(
           String(statusProbe?.error || ''),
         );
-        const noMergeAuditForCurrentHead = terminalLivePr?.state === 'OPEN' && !concurrentWriter
-          ? await hasNoMergeAuditForCurrentHead({
+        const noMergeAudit = terminalLivePr?.state === 'OPEN' && !concurrentWriter
+          ? await readNoMergeAuditForCurrentHead({
             hqRoot,
             repo,
             prNumber,
             headSha: terminalLivePr.headRefOid || targetRemediationSha,
+            launchRequestId: existingRecord.launchRequestId,
             fetchPullRequestRollupImpl,
             execFileImpl,
           })
           : false;
+        const noMergeAuditForCurrentHead = noMergeAudit === null ? null : Boolean(noMergeAudit);
         const terminalAgeMs = terminalLaunchAgeMs(prefetchedLaunchRequestProbe?.row, dispatchContext.dispatchedAt);
         if (terminalLivePr?.state === 'OPEN' && !auditTerminalOutcome
           && noMergeAuditForCurrentHead !== true
@@ -6610,7 +6616,7 @@ async function maybeDispatchAmaCloserAttempt({
             lastError: noMergeOutcome,
             outcome: noMergeOutcome,
           }));
-          openHammerExit = { hammerOutcome, liveHead: terminalLivePr.headRefOid || null, reportedNoWork };
+          openHammerExit = { hammerOutcome, liveHead: terminalLivePr.headRefOid || null, reportedNoWork, noMergeAudit };
         }
       }
       if (
@@ -7390,9 +7396,10 @@ async function maybeDispatchAmaCloserAttempt({
       const noMergeDetails = status === 'failed' ? hammerNoMergeDetails({ hqRoot,
         launchRequestId: existingRecord.launchRequestId,
         runId: launchRequestProbe?.row?.run_id || existingRecord.workerRunId,
-        raw: openHammerExit?.hammerOutcome.reason || openHammerExit?.hammerOutcome.outcome, inferSingleRun: true }) : null;
+        raw: openHammerExit?.hammerOutcome.reason || openHammerExit?.hammerOutcome.outcome, inferSingleRun: true,
+        noMergeAudit: openHammerExit?.noMergeAudit }) : null;
       existingCloserOutcome = noMergeDetails && classifyCloserOutcome({ reason: noMergeDetails.lastPhase,
-        failureClass: launchRequestProbe?.row?.failure_class });
+        failureClass: openHammerExit?.noMergeAudit ? null : launchRequestProbe?.row?.failure_class });
       const sameHead = !existingDispatchHeadAdvanced
         && (openHammerExit?.liveHead || targetRemediationSha) === existingRecord.headSha;
       const hammerWorker = isHammerWorkerClass(existingRecord.workerClass || workerClass);
@@ -7428,7 +7435,7 @@ async function maybeDispatchAmaCloserAttempt({
         }, { level: 'warn' });
       }
       if (status === 'failed' && !existingDispatchHeadAdvanced && existingRecord.headSha
-        && !laneBusyPark && !infrastructureReadPark && !inconclusiveOutcome
+        && !laneBusyPark && !infrastructureReadPark && !ownedInconclusive
         && !hammerStopRelease?.hammerStop?.baselineFailureBase
         && deadHammerRearmOutcome?.rearmed !== true && !hostRestartVoided) {
         try {
@@ -7440,6 +7447,7 @@ async function maybeDispatchAmaCloserAttempt({
             // A launch without an LRQ id is still one attempt across polls.
             attemptKey: closerNoDeliveryAttemptKey(existingRecord),
             workerClass: existingRecord.dispatchWorkerClass || existingRecord.workerClass || workerClass,
+            countedInconclusive: Boolean(inconclusiveOutcome),
             now: dispatchContext.dispatchedAt,
           });
         } catch (error) {
@@ -7765,17 +7773,23 @@ async function maybeDispatchAmaCloserAttempt({
       logAmaCloserDispatchEvent(logger, 'ama_closer.no_delivery_redrive', {
         repo, prNumber, headSha: noDeliveryHead, reason: redriveApplied.reason }, { level: 'info' });
     }
+    let noDeliveryAudit;
     const noDeliveryGate = !redriveApplied?.reset && await reconcileCloserNoDeliveryGate(rootDir, noDeliveryIdentity, {
-      headSha: noDeliveryHead, signal, logger,
-      isInconclusive: async launchRequestId => {
+      headSha: noDeliveryHead, signal, logger, now: Date.parse(dispatchContext.dispatchedAt),
+      isInconclusive: async (launchRequestId, failureClass) => {
         if (launchRequestId === existingRecord?.launchRequestId && existingCloserOutcome) {
           return existingCloserOutcome.kind === 'inconclusive';
         }
-        let details = hammerNoMergeDetails({ hqRoot, launchRequestId, inferSingleRun: true });
+        noDeliveryAudit ??= readAmaAuditEntry(hqRoot, repo, prNumber, noDeliveryHead) || {};
+        const auditedStop = noDeliveryAudit.attempts?.findLast(attempt => attempt.launchRequestId === launchRequestId
+          && attempt.outcome === 'failed-without-merge');
+        const noMergeAudit = auditedStop || (failureClass === 'failed-without-merge' ? {} : null);
+        let details = hammerNoMergeDetails({ hqRoot, launchRequestId, inferSingleRun: true, noMergeAudit });
         if (details.ambiguousRun) {
           const probe = await probeRecordedLaunch(launchRequestId);
-          if (!probe.ok || !isTerminalLaunchRequestStatus(probe.row)) return false;
-          details = hammerNoMergeDetails({ hqRoot, launchRequestId, runId: probe.row.run_id });
+          if (!probe.ok || probe.retryChainUnreadable || probe.liveRetryLaunchRequestId
+            || !isTerminalLaunchRequestStatus(probe.row)) return false;
+          details = hammerNoMergeDetails({ hqRoot, launchRequestId, runId: probe.row.run_id, noMergeAudit });
         }
         return classifyCloserOutcome({ reason: details.lastPhase }).kind === 'inconclusive';
       },

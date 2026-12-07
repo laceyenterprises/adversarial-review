@@ -23,7 +23,7 @@ export function cachedStackedBaseDefaultBranch(repo, execFileImpl = execFileAsyn
   return entry && Date.now() - entry.observedAt < DEFAULT_BRANCH_CACHE_TTL_MS ? entry.branch : undefined;
 }
 
-function classifyReadError(error) {
+export function classifyReadError(error) {
   if (error instanceof SyntaxError || error?.readError === 'parse') return 'parse';
   if (error?.authOutage) return 'auth';
   const detail = String(error?.stderr || error?.message || '');

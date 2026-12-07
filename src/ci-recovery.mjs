@@ -14,7 +14,9 @@ import { promisify } from 'node:util';
 import { execGhWithRetry } from './gh-cli.mjs';
 import { maybeFireOperatorDecisionRequiredAlert } from './watcher-no-progress-lane.mjs';
 import { deliverAlert } from './alert-delivery.mjs';
-import { checkItemState, latestCheckRollupItems } from './checks-summary.mjs';
+import { adversarialOwnCheckContexts, checkItemState, isAdversarialOwnStatusContext, latestCheckRollupItems } from './checks-summary.mjs';
+import { AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS } from './ama/closer-lease.mjs';
+import { CLOSURE_RECOVERY_DEADLINE_MS } from './ama/closure-owner-expiry.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -54,8 +56,7 @@ function migrateLegacyReservation(rootDir, name, path) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
-// Exclusive creation makes recovery budgets durable across ticks and processes.
-function reserve(rootDir, identity, record) {
+function reservationPath(rootDir, identity) {
   const dir = ciRecoveryStateDir(rootDir);
   mkdirSync(dir, { recursive: true });
   const name = `${createHash('sha256').update(identity).digest('hex')}.json`;
@@ -64,7 +65,7 @@ function reserve(rootDir, identity, record) {
   // Early versions stored only the digest, so their identity cannot be
   // reconstructed during bulk migration. Resolve the exact historical key
   // on access before spending another CI recovery budget.
-  const repo = /^(?:page|rerun|workflow-rerun):([^:]+):/.exec(identity)?.[1];
+  const repo = /^(?:page|rerun|workflow-rerun|missing-ci):([^:]+):/.exec(identity)?.[1];
   if (repo && !existsSync(path)) {
     for (const alias of repositoryNames(rootDir, repo)) {
       if (alias.toLowerCase() === repo.toLowerCase()) continue;
@@ -87,6 +88,22 @@ function reserve(rootDir, identity, record) {
       break;
     }
   }
+  return path;
+}
+
+function readReservation(path) {
+  try { return JSON.parse(readFileSync(path, 'utf8')); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    if (!(error instanceof SyntaxError)) throw error;
+    try { return { state: 'reserved', reservedAt: statSync(path).mtime.toISOString() }; }
+    catch (statError) { if (statError.code === 'ENOENT') return null; throw statError; }
+  }
+}
+
+// Exclusive creation makes recovery budgets durable across ticks and processes.
+function reserve(rootDir, identity, record) {
+  const path = reservationPath(rootDir, identity);
   const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
   const stamped = { ...record, identity, reservedAt: new Date().toISOString() };
   try {
@@ -104,13 +121,19 @@ function reserve(rootDir, identity, record) {
   } finally { unlinkSync(temporaryPath); }
 }
 
+const RESERVATION_GRACE_MS = 60_000;
+
+function reservationWaitMs(record) {
+  const remaining = Date.parse(record.reservedAt || '') + RESERVATION_GRACE_MS - Date.now();
+  return Number.isFinite(remaining) ? Math.max(0, remaining) : 0;
+}
+
 // A stale action is retried only after fresh remote evidence allows it. Each
 // minute has an exclusive recovery claim, including after another process crash.
 function resumeReservation(rootDir, identity, claim) {
   if (claim.created || claim.record.state !== 'reserved') return claim;
-  const age = Date.now() - Date.parse(claim.record.reservedAt || 0);
-  if (Number.isFinite(age) && age < 60_000) return claim;
-  const retry = reserve(rootDir, `${identity}:resume:${Math.floor(Date.now() / 60_000)}`, claim.record);
+  if (reservationWaitMs(claim.record) > 0) return claim;
+  const retry = reserve(rootDir, `${identity}:resume:${Math.floor(Date.now() / RESERVATION_GRACE_MS)}`, claim.record);
   if (retry.created) {
     const temporaryPath = `${claim.path}.${randomUUID()}.reserved`;
     writeFileSync(temporaryPath, JSON.stringify(retry.record), { flag: 'wx', mode: 0o600 });
@@ -255,6 +278,172 @@ async function recoverFailedChecks({ rootDir, repo, prNumber, headSha,
   return true;
 }
 
+// CINOTRIGGER-01: GitHub can fail to deliver a head's `pull_request` trigger, so
+// a head sits with zero check runs, statuses and workflow runs while every
+// consumer correctly reads `checks-pending`. After the observer bound (the
+// next-action `observer` deadline) from first observation of the eligible head,
+// it gets one recovery. Only a pull_request `reopened` event can be re-emitted without a
+// new head SHA: a push, update-branch or empty commit changes the head, and
+// workflow_dispatch would run arbitrary repository workflows. So the recovery
+// closes and immediately reopens the PR, then records the episode. A head that
+// still has no CI after the existing recovery window pages once. Nothing here
+// marks checks passing, merges, or touches review policy.
+const MISSING_CI_BOUND_MS = AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS;
+const SKIP_CI_MARKER = /\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]|skip-checks:\s*true/i;
+// Process-local negative verdicts keep CI-less repositories and young heads from
+// costing GitHub reads every tick; the durable record owns the once-per-head budget.
+const missingCiVerdicts = new Map();
+
+const missingCiFirstSeen = new Map();
+
+async function readZeroCiEvidence({ repo, headSha, env, signal, execFileImpl }) {
+  const api = async path => JSON.parse((await execGhWithRetry({ execFileImpl, args: ['api', path], env, signal })).stdout);
+  const own = adversarialOwnCheckContexts(env);
+  const checkRuns = await api(`repos/${repo}/commits/${headSha}/check-runs?per_page=1`);
+  const statuses = await api(`repos/${repo}/commits/${headSha}/status?per_page=100`);
+  const runs = await api(`repos/${repo}/actions/runs?head_sha=${headSha}&per_page=1`);
+  const external = Array.isArray(statuses.statuses)
+    ? statuses.statuses.filter(item => !own.has(String(item?.context || '').trim().toLowerCase())) : null;
+  return checkRuns.total_count === 0 && Array.isArray(checkRuns.check_runs) && !checkRuns.check_runs.length
+    && external !== null && !external.length && statuses.statuses.length === (statuses.total_count ?? statuses.statuses.length)
+    && runs.total_count === 0 && Array.isArray(runs.workflow_runs) && !runs.workflow_runs.length;
+}
+
+async function reopenForCiTrigger({ claim, repo, prNumber, headSha, rootDir, execFileImpl, env, signal, deliverAlertImpl, nowMs }) {
+  const { stdout } = await execGhWithRetry({ execFileImpl, env, signal, timeoutMs: 5_000, totalTimeoutMs: 17_000,
+    args: ['pr', 'view', String(prNumber), '--repo', repo, '--json', 'state,headRefOid,isDraft,mergeable,mergeStateStatus'] });
+  const pr = JSON.parse(stdout);
+  const ownsClose = Number.isFinite(Date.parse(claim.record.closedAt));
+  const patch = state => ['api', '--method', 'PATCH', `repos/${repo}/pulls/${prNumber}`, '-f', `state=${state}`];
+  const savePosted = () => writeFileAtomic(claim.path, JSON.stringify({
+    ...claim.record, state: 'posted', triggeredAt: new Date(nowMs).toISOString(),
+  }), { mode: 0o600 });
+
+  if (pr.headRefOid !== headSha || !['OPEN', 'CLOSED'].includes(pr.state)
+    || (!ownsClose && (pr.state !== 'OPEN' || pr.isDraft !== false
+      || pr.mergeable !== 'MERGEABLE' || ['DIRTY', 'UNKNOWN'].includes(pr.mergeStateStatus)))) {
+    if (!ownsClose) unlinkSync(claim.path);
+    return { action: 'none', reason: 'pr-moved' };
+  }
+  if (ownsClose && pr.state === 'OPEN') {
+    savePosted();
+    return { action: 'none', reason: 'already-reopened' };
+  }
+
+  let closeReceiptError;
+  if (!ownsClose) {
+    try {
+      await meteredExecFile(execFileImpl, 'gh', patch('closed'), { env, signal, timeout: 8_000 });
+    } catch (error) {
+      if (error?.budgetDeferred) {
+        unlinkSync(claim.path);
+        throw error;
+      }
+      // An unacknowledged close does not prove who closed the PR.
+      writeFileAtomic(claim.path, JSON.stringify({ ...claim.record, state: 'close-unconfirmed' }), { mode: 0o600 });
+      const reported = await pageCiOnce({ rootDir, repo, prNumber, headSha, env, deliverAlertImpl,
+        dedupeKey: 'missing-ci-close-unconfirmed', reason: 'CI trigger recovery could not confirm the close. Check the PR state before retrying.' });
+      return { action: reported ? 'reported' : 'none', reason: 'close-unconfirmed' };
+    }
+    claim.record.closedAt = new Date().toISOString();
+    try { writeFileAtomic(claim.path, JSON.stringify(claim.record), { mode: 0o600 }); }
+    catch (error) { closeReceiptError = error; }
+  }
+
+  try {
+    // A confirmed close needs bounded compensation even if the pass is canceled.
+    await execGhWithRetry({ execFileImpl, env, args: patch('open'), timeoutMs: 8_000, totalTimeoutMs: 27_000 });
+  } catch (error) {
+    const reported = await pageCiOnce({ rootDir, repo, prNumber, headSha, dedupeKey: 'missing-ci-reopen-failed', env, deliverAlertImpl,
+      reason: `CI trigger recovery closed the PR but could not reopen it. Verify the head and reopen if it should remain open. GitHub error: ${String(error?.message || error).slice(0, 200)}` });
+    if (closeReceiptError) throw closeReceiptError;
+    return { action: reported ? 'reported' : 'none', reason: 'reopen-failed' };
+  }
+  savePosted();
+  return { action: 'triggered', reason: 'zero-ci-past-bound' };
+}
+
+async function recoverMissingCiWithinRepositoryState({ rootDir, repo, prNumber, headSha, rollup,
+  isDraft = null, mergeable = null, mergeStateStatus = null, execFileImpl = execFileAsync,
+  env = process.env, signal, nowMs = Date.now(), deliverAlertImpl }) {
+  const none = reason => ({ action: 'none', reason });
+  if (!rootDir || !Number.isInteger(prNumber) || !/^[0-9a-f]{40}$/.test(headSha || '')) return none('not-applicable');
+  const verdictKey = `${rootDir}:${repo.toLowerCase()}#${prNumber}@${headSha}`;
+  const defer = (ms, reason) => {
+    if (missingCiVerdicts.size > 500) missingCiVerdicts.clear();
+    missingCiVerdicts.set(verdictKey, nowMs + ms);
+    return none(reason);
+  };
+  const own = adversarialOwnCheckContexts(env);
+  const ciPresent = Array.isArray(rollup) && rollup.some(item => !isAdversarialOwnStatusContext(item, own));
+  if (isDraft === true || ciPresent) {
+    missingCiFirstSeen.delete(verdictKey);
+    missingCiVerdicts.delete(verdictKey);
+  }
+  if ((missingCiVerdicts.get(verdictKey) ?? 0) > nowMs) return none('deferred');
+
+  const identity = `missing-ci:${repo.toLowerCase()}:${headSha}`;
+  const prior = readReservation(reservationPath(rootDir, identity));
+  if (prior?.state === 'close-unconfirmed') return none('close-unconfirmed');
+  const recover = async () => {
+    const reservation = reserve(rootDir, identity, { prNumber, state: 'reserved' });
+    if (reservation.record.prNumber !== prNumber) return defer(RESERVATION_GRACE_MS, 'already-recovered');
+    const claim = resumeReservation(rootDir, identity, reservation);
+    if (!claim.created) return defer(RESERVATION_GRACE_MS, 'already-recovered');
+    const result = await reopenForCiTrigger({ claim, repo, prNumber, headSha, rootDir, execFileImpl, env, signal, deliverAlertImpl, nowMs });
+    if (result.reason === 'reopen-failed' || result.reason === 'pr-moved') {
+      defer(RESERVATION_GRACE_MS, result.reason);
+    }
+    return result;
+  };
+  if (prior?.state === 'reserved') {
+    const waitMs = reservationWaitMs(prior);
+    if (waitMs) return defer(waitMs, 'already-recovered');
+    if (prior.prNumber !== prNumber) return defer(RESERVATION_GRACE_MS, 'already-recovered');
+    if (Number.isFinite(Date.parse(prior.closedAt))) return recover();
+  }
+
+  if (!Array.isArray(rollup) || isDraft === true) return none('not-applicable');
+  if (ciPresent) return none('ci-evidence-present');
+  if (mergeable === 'CONFLICTING' || mergeStateStatus === 'DIRTY') return none('conflicting');
+  if (mergeable !== 'MERGEABLE' || mergeStateStatus === 'UNKNOWN') return defer(RESERVATION_GRACE_MS, 'mergeability-unresolved');
+
+  const pageIdentity = `page:${repo.toLowerCase()}:${prNumber}:${headSha}:missing-ci-after-recovery`;
+  const page = readReservation(reservationPath(rootDir, pageIdentity));
+  if (page?.state === 'posted') return none('reported');
+  if (prior?.state === 'posted') {
+    const waitUntil = Date.parse(prior.triggeredAt || prior.reservedAt || '') + CLOSURE_RECOVERY_DEADLINE_MS;
+    if (!Number.isFinite(waitUntil) || nowMs < waitUntil) return defer(Number.isFinite(waitUntil) ? waitUntil - nowMs : CLOSURE_RECOVERY_DEADLINE_MS, 'recovery-window-open');
+    const pageWait = page?.state === 'reserved' ? reservationWaitMs(page) : 0;
+    if (pageWait) return defer(pageWait, 'page-in-flight');
+    if (!await readZeroCiEvidence({ repo, headSha, env, signal, execFileImpl })) return defer(CLOSURE_RECOVERY_DEADLINE_MS, 'ci-started');
+    const reported = await pageCiOnce({ rootDir, repo, prNumber, headSha, env, signal, deliverAlertImpl,
+      dedupeKey: 'missing-ci-after-recovery', reason: 'head still has no CI after one trigger recovery' });
+    return reported ? { action: 'reported', reason: 'still-no-ci' } : defer(RESERVATION_GRACE_MS, 'still-no-ci');
+  }
+
+  if (!prior && !missingCiFirstSeen.has(verdictKey)) {
+    if (missingCiFirstSeen.size >= 500) missingCiFirstSeen.delete(missingCiFirstSeen.keys().next().value);
+    missingCiFirstSeen.set(verdictKey, nowMs);
+  }
+  const firstSeen = missingCiFirstSeen.get(verdictKey);
+  if (firstSeen !== undefined && nowMs < firstSeen + MISSING_CI_BOUND_MS) {
+    return defer(firstSeen + MISSING_CI_BOUND_MS - nowMs, 'within-bound');
+  }
+  const api = async path => JSON.parse((await execGhWithRetry({ execFileImpl, args: ['api', path], env, signal })).stdout);
+  const commit = await api(`repos/${repo}/commits/${headSha}`);
+  if (SKIP_CI_MARKER.test(String(commit?.commit?.message || ''))) return defer(Infinity, 'skip-ci-marker');
+  const committedMs = Date.parse(commit?.commit?.committer?.date || commit?.commit?.author?.date || '');
+  if (!Number.isFinite(committedMs)) return defer(RESERVATION_GRACE_MS, 'commit-time-unknown');
+  if (nowMs < committedMs + MISSING_CI_BOUND_MS) return defer(committedMs + MISSING_CI_BOUND_MS - nowMs, 'within-bound');
+  const workflows = await api(`repos/${repo}/actions/workflows?per_page=100`);
+  if (!Array.isArray(workflows.workflows) || !workflows.workflows.some(workflow => workflow?.state === 'active')) {
+    return defer(CLOSURE_RECOVERY_DEADLINE_MS, 'active-workflow-not-observed');
+  }
+  if (!await readZeroCiEvidence({ repo, headSha, env, signal, execFileImpl })) return defer(CLOSURE_RECOVERY_DEADLINE_MS, 'ci-evidence-present');
+  return recover();
+}
+
 // Empty rollups alone never authorize bootstrap. Inspect repository workflows
 // and BOTH classic branch protection and effective ruleset rules on the base.
 export async function confirmNoCi({ repo, headSha, baseBranch, execFileImpl = execFileAsync, env = process.env, signal }) {
@@ -362,4 +551,9 @@ export async function recoverInfrastructureChecks(args = {}, ...rest) {
 export async function recoverCancelledChecks(args = {}, ...rest) {
   return withRepositoryStateCycle(args.rootDir, () =>
     recoverCancelledChecksWithinRepositoryState(canonicalRepositoryArguments(args.rootDir, args), ...rest));
+}
+
+export async function recoverMissingCi(args = {}, ...rest) {
+  return withRepositoryStateCycle(args.rootDir, () =>
+    recoverMissingCiWithinRepositoryState(canonicalRepositoryArguments(args.rootDir, args), ...rest));
 }

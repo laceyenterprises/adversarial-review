@@ -1194,6 +1194,20 @@ test('closure infrastructure observer invokes the shared rerun owner', async t =
 });
 
 
+test('CINOTRIGGER-01 closure offers a zero-CI head to the recovery owner and keeps waiting', async t => {
+  const f = closureFixture(t);
+  f.args.candidate.statusCheckRollup = [];
+  const seen = [];
+  f.args.recoverMissingCiImpl = async args => { seen.push(args); return { action: 'triggered', reason: 'zero-ci-past-bound' }; };
+  const result = await maybeDispatchAmaClosureFor(f.args);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].headSha, HEAD);
+  assert.deepEqual(seen[0].rollup, []);
+  assert.equal(result.nextAction.action, 'wait-for-CI', 'recovery never decides the next action');
+  assert.ok(!f.effects.some(([kind]) => kind === 'closer' || kind === 'daemon'));
+});
+
+
 test('CLOSERSTOPTRANSIENT-01 transient stops never project a permanent automated stop', async () => {
   const hammerStop = { headSha: HEAD, predicate: 'unclassified-merge-failure', deterministic: false };
   const shared = await resolveClosureNextAction({ input: { currentHead: HEAD, reviewState: clean,

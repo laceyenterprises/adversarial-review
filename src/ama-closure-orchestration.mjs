@@ -11,7 +11,7 @@ import { reconcileHammerResumes, settleHammerResume } from './ama/hammer-resume.
 import { hammerHeadOwnership } from './hammer-head-ownership.mjs';
 import { reviewCeilingOwner } from './review-ceiling-owner.mjs';
 import { infrastructureOnlyFailures } from './ci-infrastructure.mjs';
-import { recoverInfrastructureChecks } from './ci-recovery.mjs';
+import { recoverInfrastructureChecks, recoverMissingCi } from './ci-recovery.mjs';
 import { recoverInfrastructureCiStops } from './remediation-ci-infrastructure.mjs';
 import { remediationBudgetHandoffAllowed } from './remediation-round-recovery.mjs';
 import { remediationJobMissingDetail } from './remediation-hold-cause.mjs';
@@ -1103,6 +1103,7 @@ async function dispatchAmaClosureFor({
   evaluateHammerStopHoldImpl = evaluateHammerStopHold,
   deliverAlertImpl = deliverAlert,
   recoverInfrastructureChecksImpl = recoverInfrastructureChecks,
+  recoverMissingCiImpl = recoverMissingCi,
   recreateMissingRemediationJobImpl = recoverEndedRemediationRound,
   fetchPullRequestMergeabilityImpl = fetchPullRequestMergeability,
   mergeabilitySampleDelayMs = MERGEABILITY_SAMPLE_DELAY_MS,
@@ -1232,6 +1233,15 @@ async function dispatchAmaClosureFor({
         await recoverInfrastructureChecksImpl({ rootDir, repo: repoPath, prNumber, headSha: candidate.headSha,
           failedChecks: summary.failedChecks, pendingChecks: summary.pendingChecks, env, signal, execFileImpl: execFileAsync });
       } catch (error) { logger?.warn?.(`[watcher] Infrastructure CI recovery unavailable: ${error.message}`); }
+    }
+    // CINOTRIGGER-01: a head whose CI never started gets one trigger recovery.
+    if (cfg.autonomousMergeExecutionEnabled !== false && candidate.checksConclusion !== 'SUCCESS' && !candidate.ciBootstrap?.noCi) {
+      try {
+        const recovery = await recoverMissingCiImpl({ rootDir, repo: repoPath, prNumber, headSha: candidate.headSha,
+          rollup: candidate.statusCheckRollup, isDraft: candidate.isDraft, mergeable: candidate.mergeable,
+          mergeStateStatus: candidate.mergeStateStatus, env, signal, nowMs: now(), execFileImpl: execFileAsync, deliverAlertImpl });
+        if (recovery?.action && recovery.action !== 'none') logger?.warn?.(`[watcher] Missing-CI recovery ${recovery.action} for ${repoPath}#${prNumber}: ${recovery.reason}`);
+      } catch (error) { logger?.warn?.(`[watcher] Missing-CI recovery unavailable: ${error.message}`); }
     }
     await recoverInfrastructureCiStops({ rootDir, repo: repoPath, prNumber, headSha: candidate.headSha,
       ciGate: { ...summary, rollup: candidate.statusCheckRollup, headSha: candidate.headSha,

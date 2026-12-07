@@ -9,11 +9,32 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { classifyCheckRollup } from '../checks-summary.mjs';
 import { resolveRequiredCheckContextsFromCfg } from './required-check-contexts.mjs';
 
-// Stop reasons that mean "no local verdict" rather than "a check failed".
+import { VALIDATION_ENVIRONMENT_FAILED, nativeLoadFailure, zeroTestModuleLoadFailure } from './validation-loader-failure.mjs';
+
+export { VALIDATION_ENVIRONMENT_FAILED, declaredValidationDependencies, missingDependencyError,
+  nativeLoadFailure, zeroTestModuleLoadFailure } from './validation-loader-failure.mjs';
+
+// Older receipts retain names and a bounded TAP tail. Require complete coverage
+// of the reported failures before discarding that verdict.
+function legacyNativeTapFailure(tests, output) {
+  if (typeof output !== 'string') return false;
+  const failures = [...output.matchAll(/^[ \t]*not ok \d+ - ([^\r\n]+)\r?\n([\s\S]*?)^[ \t]*\.\.\.\r?$/gm)];
+  return failures.length === Number(/^# fail (\d+)\r?$/m.exec(output)?.[1])
+    && tests.every(test => failures.some(([, name]) => name === test))
+    && failures.every(([, name, diagnostic]) => tests.includes(name)
+      && /^[ \t]*code: 'ERR_DLOPEN_FAILED'\r?$/m.test(diagnostic)
+      && /NODE_MODULE_VERSION (\d{1,5})\. This version of Node\.js requires\s+NODE_MODULE_VERSION (?!\1\.)\d{1,5}\./.test(diagnostic));
+}
+
+export const validationEnvironmentFailure = (failure, dependencies) => Array.isArray(failure?.tests) && (failure.tests.length
+  ? failure.tests.every(nativeLoadFailure) || legacyNativeTapFailure(failure.tests, failure.outputTail)
+  : zeroTestModuleLoadFailure(failure.outputTail, dependencies));
+
 export const PROCESS_INSPECTION_UNAVAILABLE = 'process-inspection-unavailable';
 export const processInspectionRefused = checks => checks?.some(
   check => check?.result === 'inconclusive' && check.localReason === PROCESS_INSPECTION_UNAVAILABLE,
 ) === true;
+// Stop reasons that mean "no local verdict" rather than "a check failed".
 const CI_AUTHORITATIVE_UNKNOWN_REASONS = Object.freeze([
   'absolute-timeout',
   'no-progress-timeout',
@@ -25,7 +46,7 @@ const CI_AUTHORITATIVE_UNKNOWN_REASONS = Object.freeze([
   'validation-drain-unconfirmed',
   'process-inspection-unavailable',
   'canonical-mirror-environment-unavailable',
-  'validation-environment-failed',
+  VALIDATION_ENVIRONMENT_FAILED,
   'harness-fault:socket-path',
 ]);
 

@@ -4,6 +4,8 @@ import { basename, delimiter, isAbsolute, join } from 'node:path';
 import semver from 'semver';
 import { loadAwareTimeoutSeconds } from '../load-aware-timeout.mjs';
 import { loadConfigCached } from '../config-loader.mjs';
+import { resolveExecutableOnPath } from '../merge-agent-hq-exec.mjs';
+import { nativeLoadFailure, VALIDATION_ENVIRONMENT_FAILED } from './local-validation-unknown.mjs';
 
 export const NODE_PIN_UNAVAILABLE = 'node-pin-unavailable';
 export const NODE_PIN_UNDECLARED = 'node-pin-undeclared';
@@ -71,7 +73,17 @@ export function resolveValidationNode(root, env = process.env, execPath = proces
     'cannot read the target Node declaration'); }
   if (!range && !strict) return {};
   if (!range) return { reason: NODE_PIN_UNDECLARED, detail: 'the target has no supported Node declaration' };
-  const candidates = [env.HAM_VALIDATION_NODE_BIN, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN];
+  // Use the worker's installation runtime first for Adversarial Review.
+  const hydrationRuntime = strict && /\/adversarial-review$/i.test(env.HAM_REPO.trim());
+  const initialHydration = hydrationRuntime && rejected.size === 0;
+  const explicit = env.HAM_VALIDATION_NODE_BIN;
+  const hydrationSource = explicit ? 'HAM_VALIDATION_NODE_BIN' : 'PATH';
+  const absolutePath = (env.PATH || '').split(delimiter).filter(isAbsolute).join(delimiter);
+  const installedNode = initialHydration
+    ? explicit || resolveExecutableOnPath('node', { env: { PATH: absolutePath } })
+    : null;
+  const candidates = initialHydration ? [installedNode]
+    : [explicit, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN];
   const seen = new Set([...rejected].map(nodeIdentity));
   const timeout = loadAwareTimeoutSeconds(2) * 1000;
   for (const node of candidates) {
@@ -85,12 +97,16 @@ export function resolveValidationNode(root, env = process.env, execPath = proces
     if (remaining <= 0) return { budgetExpired: true };
     const match = matchingNode(node, range, Math.min(timeout, remaining));
     if (Date.now() >= deadline) return { budgetExpired: true };
-    if (match) return pin.exact ? match : { ...match, rangePin: true };
+    if (match) return { ...match, ...(!pin.exact && { rangePin: true }),
+      ...(initialHydration && { source: hydrationSource }) };
   }
-  return { ...failure(NODE_PIN_UNAVAILABLE, `no installed Node matches ${range}`), runtimeUnavailable: true };
+  const detail = initialHydration
+    ? `adversarial-review-hydration-node-unavailable: no usable ${hydrationSource} Node matches ${range}`
+    : `no installed Node matches ${range}`;
+  return { ...failure(NODE_PIN_UNAVAILABLE, detail), runtimeUnavailable: true };
 }
 
-export function readNativeLoadFailures(path) {
+export function readNodeEnvironmentFailures(path) {
   if (!path) return null;
   let fd;
   try {
@@ -100,8 +116,8 @@ export function readNativeLoadFailures(path) {
     const bytes = readSync(fd, buffer);
     if (bytes === buffer.length) return null;
     const failures = JSON.parse(buffer.toString('utf8', 0, bytes));
-    return Array.isArray(failures) && failures.length && failures.every(failure => typeof failure === 'string'
-      && /^runtime ABI \d{1,5} cannot load native addon ABI \d{1,5}$/.test(failure)) ? failures : null;
+    return Array.isArray(failures) && failures.length && failures.every(failure =>
+      nativeLoadFailure(failure) || failure === VALIDATION_ENVIRONMENT_FAILED) ? failures : null;
   } catch { return null; }
   finally { if (fd !== undefined) closeSync(fd); }
 }

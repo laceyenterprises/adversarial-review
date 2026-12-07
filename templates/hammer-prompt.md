@@ -538,6 +538,10 @@ Use the dispute helper for disputed findings.
    dirty state. **If a check fails on a missing dependency, extension, or tool,
    resolve it only through a repo-controlled, reproducible dependency path and
    re-run the check before classifying it as a sandbox/pre-existing limitation.**
+   For Adversarial Review, use the worker PATH for npm hydration and repair.
+   Canonical validation uses that same Node by default. If hydration and
+   validation have different PATHs, use the provisioned `HAM_VALIDATION_NODE_BIN`
+   for hydration so the test battery uses the same interpreter.
    Prefer an existing repository-pinned install/provisioning script (e.g.
    `platform/session-ledger/scripts/install-pgvector.sh` for the `vector` Postgres
    extension). If no pinned path exists, use an in-scope, permitted

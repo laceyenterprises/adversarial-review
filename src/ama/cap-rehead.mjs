@@ -185,8 +185,13 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     if (signal?.aborted) return report(false, 'aborted');
     // KBCLOSE-01: a KB repository takes only `iq` with its declared source agent.
     // An unresolved agent spends no attempt and never falls back to a code class.
-    const kbRoute = await resolveKbDispatchRoute({ repo, prNumber, headSha, env, execFileImpl });
-    if (kbRoute.kb && !kbRoute.kbSourceAgent) return report(false, kbRoute.hold || 'kb-source-read-deferred');
+    const kbRoute = await resolveKbDispatchRoute({ repo, prNumber, headSha, env, execFileImpl, signal, logger });
+    if (signal?.aborted) return report(false, 'aborted');
+    if (kbRoute.kb && !kbRoute.kbSourceAgent) {
+      return report(false, kbRoute.hold || 'kb-source-read-deferred', {
+        needsOperator: Boolean(kbRoute.hold), detail: kbRoute.detail || kbRoute.deferred,
+      });
+    }
     if (!kbRoute.kbSourceAgent && !hasCodeBuilder) return report(false, 'builder-unavailable');
     const dispatchClass = kbRoute.kbSourceAgent ? kbRoute.workerClass : workerClass;
     const attempt = { headSha, workerClass: dispatchClass, updateMode, status: 'reserved', recordedAt: now() };

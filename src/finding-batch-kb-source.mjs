@@ -91,11 +91,11 @@ async function readPrCommits(read, repo, prNumber, heads) {
   return expanded;
 }
 
-export async function findingBatchKbSource({ policy, repo, sources, env, execFileImpl, logger }) {
+export async function findingBatchKbSource({ policy, repo, sources, env, execFileImpl, signal, logger }) {
   const slug = kbRepoSlug(repo);
   if (!policy?.repos.has(slug)) return {};
   const read = async (...args) => (await execGhWithRetry({
-    execFileImpl, env, log: logger, timeoutMs: 15_000, args: ['api', ...args],
+    execFileImpl, env, signal, log: logger, timeoutMs: 15_000, args: ['api', ...args],
   })).stdout;
   const heads = new Map();
   for (const { prNumber, headSha } of sources) {

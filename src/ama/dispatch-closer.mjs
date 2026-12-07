@@ -7856,7 +7856,7 @@ async function maybeDispatchAmaCloserAttempt({
   // source agent. An unresolved agent holds for an operator; it never takes a
   // code worker class.
   const kbRoute = await resolveKbDispatchRoute({ repo, prNumber,
-    headSha: prMetadata?.headSha || targetRemediationSha, env, execFileImpl, logger });
+    headSha: prMetadata?.headSha || targetRemediationSha, env, execFileImpl, signal, logger });
   if (kbRoute.kb && !kbRoute.kbSourceAgent) {
     updateDispatchRecord(rootDir, targetDispatchIdentity, current => current ? {
       ...current, state: kbRoute.hold ? 'no-dispatch' : 'dispatch-deferred-transient',

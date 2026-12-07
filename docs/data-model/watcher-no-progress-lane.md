@@ -137,14 +137,15 @@ Optional `stalledEvent` field:
   operator reason or selected action, self-resolving, not hammer-routed) has
   nothing to reset. Startup leaves its ledger bytes, alert debounce and
   `lastRunAt` anchor in place. An older generation stamp stays in place,
-  and an unstamped record stays unstamped. The next write of scheduling state stamps the
-  current generation, including retry-exhaustion or withheld-head parking,
-  skips, decision-only observations and drain-deferred walks. A rollback
-  clears any state recorded under the intervening generation. Legacy records
-  with state migrate once. Identity hashing runs inside guarded startup, follows symlinked files
-  and directories with cycle detection, and skips absent optional `bin`,
-  `domains` and `prompts` roots. Unreadable source/manifests or symlink cycles
-  log a startup warning and skip generation reset. Directory-list faults log
+  and an unstamped record stays unstamped. The next write of scheduling state
+  stamps the current generation, including retry-exhaustion or withheld-head
+  parking, skips, decision-only observations and drain-deferred walks.
+  A rollback clears any state recorded under the intervening generation.
+  Legacy records with state migrate once. Identity hashing runs inside guarded
+  startup, follows symlinked files and directories with cycle detection, and
+  skips absent optional `bin`, `domains` and `prompts` roots.
+  Unreadable source/manifests or symlink cycles log a startup warning and skip
+  generation reset. Directory-list faults log
   and skip the reset; individual write faults log and leave that ledger's old
   backoff while other ledgers continue. The watcher still starts. Writes that
   carry the old scheduling state keep its generation so a restart can retry

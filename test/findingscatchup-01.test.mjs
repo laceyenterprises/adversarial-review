@@ -148,6 +148,7 @@ test('FINDINGSCATCHUP-01 the claim cadence defaults to 24 hours and the env over
 });
 
 async function ticksAt(t, env, offsets) {
+  assert.equal(offsets[0], 0, 'expected the initial tick at offset 0');
   const { rootDir, db, add, batchOf } = store(t, ['sample/alpha']);
   const statusPolls = [];
   const execFileImpl = async (_bin, args) => {
@@ -173,6 +174,7 @@ async function ticksAt(t, env, offsets) {
     if (offset === 0) {
       // The collector checks preparation status once provisional outcomes exist.
       const batchId = batchOf(findingId);
+      assert.ok(batchId, 'expected batch claim at offset 0');
       const outputPath = join(rootDir, 'data', 'finding-batches', batchId, 'outcomes.json');
       writeFileSync(outputPath, JSON.stringify({
         batchId,
@@ -186,16 +188,18 @@ async function ticksAt(t, env, offsets) {
 }
 
 test('FINDINGSCATCHUP-01 the ticker claims at most daily by default while resolution stays hourly', async t => {
-  // Poll at 0, +1h, +23h (resolution passes only), then +24h (the next claim).
+  // Claim at 0. Poll status at +1h, +23h and alongside the next claim at +24h.
   const ticks = await ticksAt(t, {}, [0, HOUR, 23 * HOUR, DAY]);
   assert.deepEqual(ticks.map(tick => tick.batchCount), [1, 1, 1, 2]);
-  assert.deepEqual(ticks[1].statusPolls, ['fixture-launch'], 'resolution poll at +1h');
-  assert.deepEqual(ticks[2].statusPolls, ['fixture-launch'], 'resolution poll at +23h');
+  assert.deepEqual(ticks.map(tick => tick.statusPolls), [
+    [], ['fixture-launch'], ['fixture-launch'], ['fixture-launch'],
+  ]);
 });
 
 test('FINDINGSCATCHUP-01 the interval override moves the claim cadence', async t => {
   const ticks = await ticksAt(t, { ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS: String(HOUR) }, [0, HOUR / 2, HOUR]);
   assert.deepEqual(ticks.map(tick => tick.batchCount), [1, 1, 2]);
+  assert.deepEqual(ticks.map(tick => tick.statusPolls), [[], [], ['fixture-launch']]);
 });
 
 // --- Closer: fix on the ticket ------------------------------------------------

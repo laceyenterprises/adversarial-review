@@ -152,9 +152,11 @@ test('an unavailable Node pin permits publication on a clean exact head and requ
     assert.equal(result.status, canPublish ? 0 : 75, result.stderr);
     assert.equal(result.batteries, 0);
     const recorded = deferralOf(repo);
-    assert.equal(recorded.publishable, canPublish);
-    assert.equal(recorded.ciAuthoritative, canPublish && contexts.length > 0);
-    if (canPublish) {
+    if (!canPublish) {
+      assert.equal(recorded, null, 'an unbound run leaves no exact-head deferral');
+    } else {
+      assert.equal(recorded.publishable, true);
+      assert.equal(recorded.ciAuthoritative, contexts.length > 0);
       assert.equal(recorded.reason, 'node-pin-unavailable');
       assert.deepEqual(recorded.requiredContexts, contexts);
       assert.equal(recorded.coverageComplete, false);

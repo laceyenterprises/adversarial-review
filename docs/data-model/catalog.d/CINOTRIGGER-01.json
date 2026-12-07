@@ -11,7 +11,7 @@
       "optionalFields": [
         "missing-ci:<repo>:<headSha> records prNumber, state, reservedAt, optional closedAt for an acknowledged close and triggeredAt for a completed recovery"
       ],
-      "compatibility": "Additive identity and receipt field. Older posted records retain their budget. A reserved record without closedAt cannot reopen a closed PR."
+      "compatibility": "Additive identity, receipt field and close-unconfirmed state. Older posted records retain their budget. A reserved record without closedAt cannot reopen a closed PR. A close-unconfirmed record holds the head budget and stops automatic recovery."
     }
   ]
 }

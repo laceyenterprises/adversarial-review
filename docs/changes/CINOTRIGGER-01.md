@@ -25,6 +25,9 @@ CI once.
   acknowledged close, retries transient reopen errors and pages if reopening
   still fails. Older aliases and interrupted page reservations preserve the
   same recovery budget.
+- If GitHub does not acknowledge a close, recovery records `close-unconfirmed`
+  before paging for operator inspection. Later passes keep that head's budget
+  held without querying GitHub or retrying the close.
 - Nothing marks checks passing, merges, or changes review policy.
 
 ## Verification

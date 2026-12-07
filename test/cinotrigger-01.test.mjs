@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -22,7 +22,7 @@ function fixture(t) {
 
 // Synthetic GitHub: a head with no CI unless `ci` says otherwise.
 function github({ headSha, message = 'Add feature', workflows = ['active'], ci = {}, state = 'OPEN',
-  closeResponseLost = false, reopenErrors = [], viewedHead = headSha, viewedDraft = false, viewedMergeable = 'MERGEABLE' } = {}) {
+  closeError, closeResponseLost = false, reopenErrors = [], viewedHead = headSha, viewedDraft = false, viewedMergeable = 'MERGEABLE' } = {}) {
   const calls = [];
   const patches = [];
   const own = { context: 'agent-os/adversarial-gate', state: 'success' };
@@ -36,6 +36,7 @@ function github({ headSha, message = 'Add feature', workflows = ['active'], ci =
     if (patch >= 0) {
       const next = args.at(-1).replace('state=', '');
       if (next === 'open' && reopenErrors.length) throw new Error(reopenErrors.shift());
+      if (next === 'closed' && closeError) throw new Error(closeError);
       patches.push(next);
       state = next.toUpperCase();
       if (next === 'closed' && closeResponseLost) throw new Error('connection reset');
@@ -201,20 +202,66 @@ test('a stale reservation without a close receipt cannot reopen an externally cl
   assert.equal(existsSync(recordPath(rootDir, identity)), false);
 });
 
-test('a lost close response pages for inspection and does not grant reopen ownership', async t => {
+test('an unconfirmed close holds the budget whether the PR is open or closed', async t => {
+  for (const options of [{ closeError: 'HTTP 403' }, { closeResponseLost: true }]) {
+    const rootDir = fixture(t);
+    const headSha = nextHead();
+    const gh = github({ headSha, ...options });
+    const { run, alerts } = pass(rootDir, gh, headSha);
+    assert.deepEqual(await run(), { action: 'reported', reason: 'close-unconfirmed' });
+    assert.match(alerts[0][0], /could not confirm the close/);
+    const identity = `missing-ci:${repo}:${headSha}`;
+    const path = recordPath(rootDir, identity);
+    const record = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(record.state, 'close-unconfirmed');
+    assert.equal(record.closedAt, undefined);
+    seedReservation(rootDir, identity, { ...record, reservedAt: stale() });
+    const held = readFileSync(path, 'utf8');
+    const before = records(rootDir);
+    const callCount = gh.calls.length;
+    const later = pushedMs + BOUND + 62_000;
+    assert.deepEqual(await run({ nowMs: later }), { action: 'none', reason: 'close-unconfirmed' });
+    assert.equal(gh.calls.length, callCount, 'the hold performs no GitHub calls');
+    assert.equal(gh.calls.filter(args => args.at(-1) === 'state=closed').length, 1);
+    assert.deepEqual(gh.patches, options.closeResponseLost ? ['closed'] : []);
+    assert.equal(alerts.length, 1);
+    assert.deepEqual(records(rootDir), before, 'the hold creates no resume claims');
+    assert.equal(readFileSync(path, 'utf8'), held, 'the head budget stays held');
+  }
+});
+
+test('a corrupt trigger reservation defers without GitHub reads or PR mutations', async t => {
   const rootDir = fixture(t);
   const headSha = nextHead();
-  const gh = github({ headSha, closeResponseLost: true });
-  const { run, alerts } = pass(rootDir, gh, headSha);
-  assert.deepEqual(await run(), { action: 'reported', reason: 'close-unconfirmed' });
-  assert.match(alerts[0][0], /could not confirm the close/);
   const identity = `missing-ci:${repo}:${headSha}`;
-  const record = JSON.parse(readFileSync(recordPath(rootDir, identity), 'utf8'));
-  assert.equal(record.state, 'reserved');
-  assert.equal(record.closedAt, undefined);
-  seedReservation(rootDir, identity, { ...record, reservedAt: stale() });
-  assert.equal((await run({ nowMs: pushedMs + BOUND + 62_000 })).reason, 'pr-moved');
-  assert.deepEqual(gh.patches, ['closed']);
+  const path = seedReservation(rootDir, identity, {});
+  writeFileSync(path, '{');
+  const gh = github({ headSha });
+  const { observe } = pass(rootDir, gh, headSha);
+  assert.equal((await observe()).reason, 'already-recovered');
+  const older = new Date(stale());
+  utimesSync(path, older, older);
+  assert.equal((await observe({ nowMs: pushedMs + BOUND + 62_000 })).reason, 'already-recovered');
+  assert.deepEqual(gh.calls, []);
+  assert.equal(readFileSync(path, 'utf8'), '{');
+});
+
+test('a corrupt post-recovery page resumes after its mtime grace period', async t => {
+  const rootDir = fixture(t);
+  const headSha = nextHead();
+  seedReservation(rootDir, `missing-ci:${repo}:${headSha}`, { state: 'posted', triggeredAt: pushedAt });
+  const path = seedReservation(rootDir, `page:${repo}:41:${headSha}:missing-ci-after-recovery`, {});
+  writeFileSync(path, '{');
+  const gh = github({ headSha });
+  const { observe, alerts } = pass(rootDir, gh, headSha);
+  assert.equal((await observe()).reason, 'page-in-flight');
+  assert.deepEqual(gh.calls, []);
+  const older = new Date(stale());
+  utimesSync(path, older, older);
+  assert.deepEqual(await observe({ nowMs: pushedMs + BOUND + 62_000 }), { action: 'reported', reason: 'still-no-ci' });
+  assert.equal(alerts.length, 1);
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).state, 'posted');
+  assert.deepEqual(gh.patches, []);
 });
 
 test('a transient reopen failure is retried without a second close or an alert', async t => {

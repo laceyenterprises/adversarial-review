@@ -47,6 +47,12 @@ deduplicated alert receipt.
 
 ### Closure recovery and repair successors
 
+CINOTRIGGER-01 moves a missing-CI reservation from `reserved` to
+`close-unconfirmed` when GitHub does not acknowledge the close. Recovery keeps
+the head budget held and pages for operator inspection. Later passes perform
+no GitHub reads or PR mutations for that episode. Offline fixtures cover PRs
+that remain open and PRs that close despite a lost response.
+
 After normal float, observe cap-rehead dispatch for clean, green retry-exhausted
 PRs after the shared closer probe releases terminal launch and retry custody.
 Live custody holds, and uncertain skips log the first probe reason. SRE tracks

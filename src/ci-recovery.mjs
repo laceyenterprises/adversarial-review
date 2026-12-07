@@ -94,8 +94,10 @@ function reservationPath(rootDir, identity) {
 function readReservation(path) {
   try { return JSON.parse(readFileSync(path, 'utf8')); }
   catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    return null;
+    if (error.code === 'ENOENT') return null;
+    if (!(error instanceof SyntaxError)) throw error;
+    try { return { state: 'reserved', reservedAt: statSync(path).mtime.toISOString() }; }
+    catch (statError) { if (statError.code === 'ENOENT') return null; throw statError; }
   }
 }
 
@@ -338,6 +340,7 @@ async function reopenForCiTrigger({ claim, repo, prNumber, headSha, rootDir, exe
         throw error;
       }
       // An unacknowledged close does not prove who closed the PR.
+      writeFileAtomic(claim.path, JSON.stringify({ ...claim.record, state: 'close-unconfirmed' }), { mode: 0o600 });
       const reported = await pageCiOnce({ rootDir, repo, prNumber, headSha, env, deliverAlertImpl,
         dedupeKey: 'missing-ci-close-unconfirmed', reason: 'CI trigger recovery could not confirm the close. Check the PR state before retrying.' });
       return { action: reported ? 'reported' : 'none', reason: 'close-unconfirmed' };
@@ -381,13 +384,14 @@ async function recoverMissingCiWithinRepositoryState({ rootDir, repo, prNumber, 
 
   const identity = `missing-ci:${repo.toLowerCase()}:${headSha}`;
   const prior = readReservation(reservationPath(rootDir, identity));
+  if (prior?.state === 'close-unconfirmed') return none('close-unconfirmed');
   const recover = async () => {
     const reservation = reserve(rootDir, identity, { prNumber, state: 'reserved' });
     if (reservation.record.prNumber !== prNumber) return defer(RESERVATION_GRACE_MS, 'already-recovered');
     const claim = resumeReservation(rootDir, identity, reservation);
     if (!claim.created) return defer(RESERVATION_GRACE_MS, 'already-recovered');
     const result = await reopenForCiTrigger({ claim, repo, prNumber, headSha, rootDir, execFileImpl, env, signal, deliverAlertImpl, nowMs });
-    if (result.reason === 'reopen-failed' || result.reason === 'close-unconfirmed' || result.reason === 'pr-moved') {
+    if (result.reason === 'reopen-failed' || result.reason === 'pr-moved') {
       defer(RESERVATION_GRACE_MS, result.reason);
     }
     return result;

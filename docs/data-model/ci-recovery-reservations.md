@@ -25,7 +25,7 @@ evidence refuses recovery instead of combining the two repositories. See
 | `rerun:<lowercase repo>:<headSha>:<runId>:<trimmed lowercase check>` | `runId`, `attempt`, `headSha`, `check`, `requestedAt` | Records the first observed cancelled or infrastructure-failed run/attempt for a check/head. This observation alone does not consume the POST budget. |
 | `workflow-rerun:<lowercase repo>:<headSha>:<runId>` | `runId`, `attempt`, `state`, `reservedAt` | Deduplicates cancelled and infrastructure-failed checks in one workflow. `reserved` holds an in-flight request; `posted` means the POST succeeded. |
 | `page:<lowercase repo>:<prNumber>:<headSha>:<dedupeKey>` | `reason`, `state`, `reservedAt` | `reserved` holds delivery; `posted` means the shared operator-decision alert path accepted delivery. |
-| `missing-ci:<lowercase repo>:<headSha>` | `prNumber`, `state`, `reservedAt`, optional `closedAt` and `triggeredAt` | `reserved` holds the attempt. `closedAt` records an acknowledged close of this PR by recovery. `posted` and `triggeredAt` record a completed recovery. Older posted records still count against the head budget. |
+| `missing-ci:<lowercase repo>:<headSha>` | `prNumber`, `state`, `reservedAt`, optional `closedAt` and `triggeredAt` | `reserved` holds the attempt. `closedAt` records an acknowledged close of this PR by recovery. `close-unconfirmed` holds the head budget after an ambiguous close. `posted` and `triggeredAt` record a completed recovery. Older posted records still count against the head budget. |
 
 `recoverInfrastructureChecks` admits only all-zero-step failed Actions checks,
 with no pending/missing contexts. It re-reads the latest jobs page and requires
@@ -53,8 +53,10 @@ Reserved actions older than 60 seconds are resumable. A workflow retry requires
 fresh exact-head evidence that the original attempt remains cancelled or infrastructure-failed. Queued
 or higher attempts never receive a duplicate POST. Page retries use the shared
 durable, debounced alert path. Exclusive minute-scoped resume claims serialize
-concurrent ticks, including after interrupted recovery. Invalid legacy records
-use their file modification time as the grace-period origin.
+concurrent ticks, including after interrupted recovery. Invalid JSON records
+use their file modification time as the grace-period origin. A corrupt page
+can resume after the grace period. A corrupt trigger reservation continues to
+defer because it cannot prove the PR number or close ownership.
 
 ## Missing-CI trigger recovery
 
@@ -75,8 +77,11 @@ The closure pass calls recovery beside infrastructure recovery, under the same
 `autonomous_merge_execution_enabled` switch. A fresh attempt revalidates an
 open, non-draft, mergeable PR at the exact head and closes it once. It records
 `closedAt` only after GitHub acknowledges the close. An unacknowledged close
-raises `missing-ci-close-unconfirmed` for operator inspection. A fresh or
-unproven reservation cannot reopen a closed PR. A resumed attempt with a close
+atomically records `close-unconfirmed` before attempting to page with
+`missing-ci-close-unconfirmed` for operator inspection. Later passes retain the
+head budget and skip GitHub reads and recovery actions for that episode,
+including after a manual reopen. A fresh or unproven reservation cannot reopen
+a closed PR. A resumed attempt with a close
 receipt may reopen that same PR and head, or settle the episode if the PR
 is already open. Skipped fresh attempts release the reservation.
 

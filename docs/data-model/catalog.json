@@ -738,7 +738,8 @@
         "prNumber",
         "closedAt",
         "triggeredAt"
-      ]
+      ],
+      "missingCiReservationStates": ["reserved", "close-unconfirmed", "posted"]
     },
     {
       "id": "automation-merge-actions",

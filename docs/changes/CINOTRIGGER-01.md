@@ -5,8 +5,9 @@
 A head with zero check runs, zero external statuses and zero workflow runs used to
 wait forever: every consumer correctly read `checks-pending`, and the expired
 next-action deadline was only logged. `src/ci-recovery.mjs` now gives such a head
-one trigger recovery after the observer bound from the head's push, and reports
-a head that still has no CI once.
+one trigger recovery after the observer bound from the later of the head commit
+date and the first eligible observation, and reports a head that still has no
+CI once.
 
 ## Interface changes
 
@@ -19,8 +20,11 @@ a head that still has no CI once.
 - The trigger is a close and immediate reopen of the PR, which re-emits the
   `reopened` pull_request event without changing the head SHA. This briefly
   changes the open state; it is unavoidable because every other trigger either
-  changes the head SHA or runs arbitrary workflows. Drafts, conflicting heads,
-  skip-CI markers and repositories without workflows are skipped.
+  changes the head SHA or runs arbitrary workflows. Recovery requires a live
+  open, non-draft, mergeable PR and an active workflow. It records an
+  acknowledged close, retries transient reopen errors and pages if reopening
+  still fails. Older aliases and interrupted page reservations preserve the
+  same recovery budget.
 - Nothing marks checks passing, merges, or changes review policy.
 
 ## Verification

@@ -734,7 +734,10 @@
         "reservedAt",
         "state",
         "runId",
-        "attempt"
+        "attempt",
+        "prNumber",
+        "closedAt",
+        "triggeredAt"
       ]
     },
     {

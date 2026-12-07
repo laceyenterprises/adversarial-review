@@ -9,9 +9,9 @@
       "schemaSurface": "src/ci-recovery.mjs",
       "owner": "adversarial-review watcher CI recovery",
       "optionalFields": [
-        "missing-ci:<repo>:<headSha> records prNumber, state and triggeredAt for the one trigger recovery of a head with no CI"
+        "missing-ci:<repo>:<headSha> records prNumber, state, reservedAt, optional closedAt for an acknowledged close and triggeredAt for a completed recovery"
       ],
-      "compatibility": "Additive identity; existing reservation records are unchanged."
+      "compatibility": "Additive identity and receipt field. Older posted records retain their budget. A reserved record without closedAt cannot reopen a closed PR."
     }
   ]
 }

@@ -38,6 +38,7 @@ try {
   const result = await publishRemediation({ baseBranch: values['base-branch'], previousHead,
     repo: values.repo, prNumber: values.pr, branch: values.branch, expectedRemoteSha,
     expectedCandidate: values['expected-candidate'] || localCommit,
+    onCandidate: candidate => { localCommit = candidate; },
     pushCommand: values['push-command'], workerClass: values['worker-class'], reviewerModel: values['reviewer-model'],
     reviewerRole: values['reviewer-role'],
     readFindingPaths: () => readRemediationJobFindingPaths({
@@ -48,12 +49,19 @@ try {
   if (values['failure-path']) {
     try { unlinkSync(values['failure-path']); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (result.scopeAdmissions?.length && values['failure-path'].endsWith('.publication-failure.json')) {
+    if (values['failure-path'].endsWith('.publication-failure.json')) {
       const report = values['failure-path'].replace(/\.publication-failure\.json$/u, '.scope-admissions.json');
       try {
-        writeFileAtomic(report, JSON.stringify({ jobId: values['job-id'], repo: values.repo, prNumber: Number(values.pr),
-          previousHead: result.previousHead, headSha: result.headSha, scopeAdmissions: result.scopeAdmissions }), { mode: 0o600 });
-      } catch { process.stderr.write('Unable to retain the remediation scope disclosure.\n'); }
+        if (result.scopeAdmissions?.length || result.excludedProtectedPaths?.length) {
+          writeFileAtomic(report, JSON.stringify({ jobId: values['job-id'], repo: values.repo, prNumber: Number(values.pr),
+            previousHead: result.previousHead, headSha: result.headSha, scopeAdmissions: result.scopeAdmissions,
+            excludedProtectedPaths: result.excludedProtectedPaths }), { mode: 0o600 });
+        } else {
+          unlinkSync(report);
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') process.stderr.write('Unable to update the remediation scope disclosure.\n');
+      }
     }
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);
@@ -70,6 +78,7 @@ try {
     jobId: values['job-id'], repo: values.repo, prNumber: Number(values.pr) || undefined,
     previousHead, expectedRemoteSha, refusedAt: new Date().toISOString(),
     ...(error.protectedPaths && { protectedPaths: error.protectedPaths }),
+    ...(error.reducedCandidateEmpty && { reducedCandidateEmpty: true }),
     ...(error.code === OWNER_AUTH_HOLD && { owner: error.owner, capability: error.capability, reason: error.reason }) };
   if (values['failure-path']) writeFileAtomic(values['failure-path'], JSON.stringify(failure));
   process.stderr.write(`${failure.code}: ${failure.message}\n`);

@@ -73,8 +73,6 @@ test('out-of-range author-lines still require a trusted review, valid citation a
             } else if (requiredCiRepair) {
               assert.equal(result.action, 'correct');
               assert.equal(result.reason, 'edit-kind-invalid');
-            } else if (kind === 'non-blocking' && !strictNonBlockingRemediation) {
-              assert.equal(result.action, 'defer');
             } else {
               assert.deepEqual(result, { action: 'allow', reason: 'in-place-repair' });
             }

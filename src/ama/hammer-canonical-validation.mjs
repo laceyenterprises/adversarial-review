@@ -1,9 +1,49 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join, basename, posix } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { join, basename, isAbsolute, posix } from 'node:path';
+import { resolveAgentOsPython } from '../agent-os-python.mjs';
+import { resolveDeployRoot } from '../deploy-root.mjs';
 import { pnpmValidation } from './pnpm-validation.mjs';
 
+// HAMFOREIGNMIRROR-01: a repository that only declares its checks is run by
+// the managed runtime's mirror, exactly as the managed pre-push hook runs it.
+const DECLARED_MANIFEST = 'scripts/ci-mirror/checks.json';
+const BINDING_FILE = '.git-hooks/ci-mirror-binding.json';
+const BINDING_HELPER = 'modules/worker-pool/lib/python/cwp_dispatch/ci_mirror_binding.py';
+const MANAGED_RUNNER = 'scripts/ci-mirror/run-ci-mirror.py';
+const BINDING_TIMEOUT_MS = 15_000;
+
+// The declaration exists but the managed runtime or binding cannot run it.
+export class ManagedMirrorUnavailableError extends Error {}
+
+function managedMirrorValidation(root, changedFiles, env) {
+  const unavailable = what => new ManagedMirrorUnavailableError(`managed CI mirror unavailable: ${what}`);
+  const runtime = resolveDeployRoot(env);
+  if (!runtime || !isAbsolute(runtime)) throw unavailable('the managed runtime root is not configured');
+  if (!existsSync(join(runtime, BINDING_HELPER))) throw unavailable('the managed runtime has no CI-mirror binding helper');
+  if (!existsSync(join(root, BINDING_FILE))) throw unavailable(`the checkout has no ${BINDING_FILE}`);
+  const { python, env: pythonEnv } = resolveAgentOsPython({ env, root: runtime });
+  // Read-only counterpart of the hook's binding refresh: it names the runtime
+  // root the checkout is bound to, or refuses a changed runner or manifest.
+  let bound;
+  try {
+    bound = execFileSync(python, ['-P', '-m', 'cwp_dispatch.ci_mirror_binding', 'resolve', realpathSync(root), runtime], {
+      env: pythonEnv, cwd: runtime, encoding: 'utf8', timeout: BINDING_TIMEOUT_MS, killSignal: 'SIGKILL',
+      stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  } catch (error) {
+    if (error.code === 'ENOENT') throw unavailable('the managed Python runtime is not installed');
+    const reason = String(error.stderr || '').trim().split('\n').pop().slice(0, 300);
+    throw unavailable(`the CI-mirror binding did not resolve${reason ? ` (${reason})` : ''}`);
+  }
+  const runner = isAbsolute(bound) ? join(bound, MANAGED_RUNNER) : null;
+  if (!runner || !existsSync(runner)) throw unavailable('the managed runtime has no CI-mirror runner');
+  // No --repo-root: the runner resolves the checkout from its working
+  // directory, so a baseline replay in a clone uses that clone.
+  return { command: python, args: [runner, '--', ...changedFiles], mirror: true };
+}
+
 // Resolve repository-owned runners, never synthesize pytest or PYTHONPATH.
-export function canonicalHammerValidation(root, changedFiles, { node = process.execPath } = {}) {
+export function canonicalHammerValidation(root, changedFiles, { node = process.execPath, env = process.env } = {}) {
   if (!changedFiles.length) return null;
   if (changedFiles.some(file => typeof file !== 'string'
     || file.startsWith('-') || file.startsWith('/') || file.split('/').includes('..'))) {
@@ -16,7 +56,9 @@ export function canonicalHammerValidation(root, changedFiles, { node = process.e
   try { pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch { /* Unsupported runner. */ }
   const pnpm = pnpmValidation(root, pkg);
   if (pnpm) return pnpm;
-  if (pkg?.name !== 'adversarial-review') return null;
+  if (pkg?.name !== 'adversarial-review') {
+    return existsSync(join(root, DECLARED_MANIFEST)) ? managedMirrorValidation(root, changedFiles, env) : null;
+  }
   const tests = ['test', 'test/adapters'].flatMap(dir => existsSync(join(root, dir))
     ? readdirSync(join(root, dir)).filter(file => file.endsWith('.test.mjs')).map(file => `${dir}/${file}`) : []);
   const selected = tests.filter(file => {

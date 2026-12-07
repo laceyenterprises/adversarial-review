@@ -66,11 +66,11 @@ test('a lane-busy decline that never waited does not hold R15 at snapshot-refres
   assert.equal(shared.decision.actor, 'daemon');
 });
 
-test('a decline whose bounded lane wait expired keeps today\'s refresh path', () => {
+test('an expired lane wait keeps daemon ownership even with a legacy spent retry count', () => {
   const shared = observeDaemonResult(pair(), { ...BUSY, outcome: 'lane-busy', waitedMs: 30000 });
-  assert.equal(shared.decision.reason, 'snapshot-refresh');
+  assert.equal(shared.decision.action, 'daemon-merge');
   assert.equal(isNonGateDecline(BUSY), true);
-  assert.equal(isNonGateDecline({ ...BUSY, outcome: 'lane-busy' }), false);
+  assert.equal(isNonGateDecline({ ...BUSY, laneWaitExpired: true, nonGateRetries: 3 }), true);
   assert.equal(isNonGateDecline({ ...BUSY, permanent: true }), false);
   assert.equal(isNonGateDecline(null), false);
 });
@@ -91,7 +91,7 @@ for (const result of [
   });
 }
 
-test('an unwaited lane-busy decline records no refresh no-progress cycle; an expired one still does', async t => {
+test('lane contention records no refresh debt whether or not the wait expired', async t => {
   const rootDir = rootFixture(t);
   const pages = [];
   const observe = (shared, repo) => observeClosureRefreshLoop({ rootDir, repo, prNumber: 17, shared,
@@ -101,13 +101,11 @@ test('an unwaited lane-busy decline records no refresh no-progress cycle; an exp
     const result = await observe(observeDaemonResult(pair(), BUSY), 'example/review');
     assert.equal(result.closureBlocker, undefined, `cycle ${cycle}`);
   }
-  assert.deepEqual(pages, []);
   for (let cycle = 1; cycle <= 3; cycle++) {
-    const result = await observe(observeDaemonResult(pair(), { ...BUSY, outcome: 'lane-busy' }), 'example/other');
-    if (cycle < 3) assert.equal(result.closureBlocker, undefined);
-    else assert.match(result.closureBlocker, /snapshot-refresh-no-progress: daemon:owner-operation-in-flight cycles=3/);
+    const result = await observe(observeDaemonResult(pair(), { ...BUSY, outcome: 'lane-busy' }), 'example/review');
+    assert.equal(result.closureBlocker, undefined);
   }
-  assert.equal(pages.length, 1);
+  assert.deepEqual(pages, []);
   const db = new Database(join(rootDir, 'data', 'ama-closure-waits',
     (await import('node:crypto')).createHash('sha256').update('example/review#17').digest('hex') + '.db'), { readonly: true });
   try { assert.equal(db.prepare('SELECT count(*) AS n FROM refresh_cycle').get().n, 0); } finally { db.close(); }
@@ -163,7 +161,7 @@ test('a lane that stays busy past the bound declines lane-busy and never runs th
   assert.equal(result.outcome, 'lane-busy');
   assert.ok(Date.now() - started >= 50);
   const settled = observeDaemonResult(pair(), result);
-  assert.equal(settled.decision.reason, 'snapshot-refresh');
+  assert.equal(settled.decision.action, 'daemon-merge');
 });
 
 test('a same-head retarget while waiting for the lane cannot acquire the old lease', async t => {
@@ -188,31 +186,45 @@ test('a same-head retarget while waiting for the lane cannot acquire the old lea
   assert.deepEqual([result.disposition, result.reason, result.lockedBase, result.liveBase],
     ['deferred', 'pr-base-moved', 'main', 'release']);
   assert.equal(result.leaseAcquired, false);
+  assert.equal(result.mergeNotInvoked, true);
+  assert.equal(observeDaemonResult(pair(), result).decision.action, 'daemon-merge');
 });
 
-test('a same-head retarget after preflight fences the merge transport', async t => {
-  const rootDir = rootFixture(t);
-  const result = await runDaemonCleanMergeAttempt({
-    rootDir, cfg: {}, repoPath: lane.repository, prNumber: 17, currentPrHeadSha: HEAD, laneWaitMs: 10_000,
-    candidate: { baseBranch: lane.base, headSha: HEAD },
-    docsFastPath: { baseBranch: lane.base, headSha: HEAD },
-    fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: HEAD, baseRefName: lane.base }),
-    guardStackedBaseImpl: async () => null,
-    readLivePullRequestIdentityImpl: async () => ({ headSha: HEAD, baseBranch: 'release' }),
-    execGhWithRetryImpl: ({ execFileImpl, args }) => execFileImpl('gh', args, {}),
-    execFileImpl: () => assert.fail('retargeted PR must not reach the merge subprocess'),
-    attemptDaemonCleanMergeImpl: async ({ base, runMergeImpl }) => {
-      assert.equal(base, lane.base);
-      const merge = await runMergeImpl({ repo: lane.repository, prNumber: 17, head: HEAD, body: 'Merge review' });
-      assert.equal(merge.mergeNotInvoked, true);
-      assert.equal(merge.exitCode, 1);
-      return { reason: merge.closureHold.reason, attempts: 1, mergeNotInvoked: merge.mergeNotInvoked };
-    },
+for (const reason of ['pr-base-moved', 'live-base-unresolved']) {
+  test(`${reason} after preflight fences the merge transport and allows a retry`, async t => {
+    const rootDir = rootFixture(t);
+    const result = await runDaemonCleanMergeAttempt({
+      rootDir, cfg: {}, repoPath: lane.repository, prNumber: 17, currentPrHeadSha: HEAD, laneWaitMs: 10_000,
+      candidate: { baseBranch: lane.base, headSha: HEAD },
+      docsFastPath: { baseBranch: lane.base, headSha: HEAD },
+      fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: HEAD, baseRefName: lane.base }),
+      guardStackedBaseImpl: async () => null,
+      readLivePullRequestIdentityImpl: async () => {
+        if (reason === 'live-base-unresolved') throw new Error('synthetic identity read failure');
+        return { headSha: HEAD, baseBranch: 'release' };
+      },
+      execGhWithRetryImpl: ({ execFileImpl, args }) => execFileImpl('gh', args, {}),
+      execFileImpl: () => assert.fail('retargeted PR must not reach the merge subprocess'),
+      attemptDaemonCleanMergeImpl: async ({ base, runMergeImpl }) => {
+        assert.equal(base, lane.base);
+        const merge = await runMergeImpl({ repo: lane.repository, prNumber: 17, head: HEAD, body: 'Merge review' });
+        assert.equal(merge.mergeNotInvoked, true);
+        assert.equal(merge.exitCode, 1);
+        return { reason: merge.closureHold.reason, attempts: 1, mergeNotInvoked: merge.mergeNotInvoked };
+      },
+    });
+    assert.deepEqual([result.disposition, result.reason, result.lockedBase, result.liveBase],
+      ['deferred', reason, 'main', reason === 'pr-base-moved' ? 'release' : null]);
+    assert.equal(observeDaemonResult(pair(), result).decision.action, 'daemon-merge');
+    for (const refusal of [
+      { ...result, mergeNotInvoked: false },
+      { ...result, nonGateRetries: 3 },
+      { ...result, permanent: true },
+    ]) {
+      assert.equal(observeDaemonResult(pair(), refusal).decision.reason, 'snapshot-refresh');
+    }
   });
-  assert.deepEqual([result.disposition, result.reason, result.lockedBase, result.liveBase],
-    ['deferred', 'pr-base-moved', 'main', 'release']);
-  assert.equal(result.mergeNotInvoked, true);
-});
+}
 
 test('one held lane uses one background slot and cancellation closes its watcher before the next waiter starts', async t => {
   const rootDir = rootFixture(t);

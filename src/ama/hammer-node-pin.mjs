@@ -76,7 +76,9 @@ export function resolveValidationNode(root, env = process.env, execPath = proces
   const timeout = loadAwareTimeoutSeconds(2) * 1000;
   for (const node of candidates) {
     if (typeof node !== 'string' || !isAbsolute(node) || basename(node) !== 'node') continue;
-    const identity = nodeIdentity(node);
+    let identity;
+    try { identity = realpathSync(node); }
+    catch { continue; }
     if (seen.has(identity)) continue;
     seen.add(identity);
     const remaining = deadline - Date.now();

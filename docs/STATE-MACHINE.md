@@ -2729,7 +2729,12 @@ across heads for restoration before `nextEligibleAt` plus one configured watcher
 poll interval (unscaled). A later absent closer joins at the tail; a continuously
 registered waiter keeps its position through its invocation deadline. Existing
 backoff lets delayed requests yield to ready waiters. Daemon releases preserve
-closer memory with its fixed expiry while their reservations rejoin at the tail. Parking and merged/closed releases
+closer memory with its fixed expiry while their reservations ordinarily rejoin
+at the tail. A fresh `stacked-base-read-failed` or `stacked-base-merged` outcome
+for the leased head releases the daemon turn with its existing refund and
+backoff. The daemon can register after backoff through ordinary exact-head
+admission. Separate same-head daemon reservations retain their arrival and yield during
+backoff. Parking and merged/closed releases
 clear remembered arrivals across heads. Fresh closer invocations restore the
 arrival while measuring their expiry from registration. Consecutive chargeable
 failures through the existing attempt cap park that head with
@@ -4010,10 +4015,11 @@ Closure next-action row/action/reason and returned/current-head stored daemon
 declines participate in the lane fingerprint. Stored decline changes or
 clearance admit the next tick before backoff, within the existing per-head
 reset cap. A new watcher build identity or effective config generation resets
-persisted lanes to active at startup, including legacy unstamped records.
+non-neutral lanes to active at startup. Unstamped non-neutral lanes also reset.
 Prior counters remain in bounded generation history; the last actual walk
 anchor is preserved. Operator alert debounce survives generation changes.
-Neutral lanes (nothing to reset) are skipped rather than rewritten (WATCHERLANESWEEP-01).
+Startup leaves neutral lanes byte-for-byte unchanged (WATCHERLANESWEEP-01).
+A later generation-aware lane run writes the current generation stamp.
 Incomplete walks absorb local decline changes and charge the decision-reset cap
 without clearing scheduling debt; resource-limited observations leave tick debt
 unchanged. Startup identity/list/write faults warn and preserve affected backoff
@@ -4092,6 +4098,17 @@ generation. Ledger lock order consumes the next new charge regardless of
 clock precision; a consumed receipt starts one fresh cap-alert episode.
 Watcher and closer exclude the same gate status context. A pending grant
 cannot supersede the newer clean-review daemon path.
+
+CLOSERREARM-01: a closer budget spent by one revision of the closer's code gets
+one fresh attempt per head when a different revision runs. Charges and bounded
+waits record the running revision; a locked retry-ledger receipt keyed by head
+and revision grants the attempt, the next confirmed charge consumes it and the
+pair never re-arms again. R07 `retry-exhausted` therefore no longer holds for
+that head, and a spent `snapshot-refresh` wait on a clean, green, mergeable PR
+can register a pending exact-head receipt at R16. Ordinary R15 admission resumes
+it and settles it after the executor returns. Lifetime ceiling, merge
+predicates, leases and the queue-owner lock are unchanged; unrecorded revisions
+re-arm nothing.
 
 REMEDIATORLANE-01 extends the existing follow-up-job.10 requeue trigger: a
 claimed native job whose remaining declared lanes require account-bound HQ
@@ -4234,7 +4251,9 @@ A spent closure budget first refunds each closer-fault charge (closer or
 infrastructure stop origin in the AMA audit, an owned inconclusive launch, or a
 not-booted closer the pipeline superseded) and re-arms one ordinary closer
 (`closure-budget-refunded`), with backoff measured from the recorded stop or a
-later retry timestamp already recorded for that head. A zero-finding exact-head
+later retry timestamp already recorded for that head, capped at the current
+pass time. An invalid replay timestamp skips refunds and enters the named
+operator escalation with the clock error in the page. A zero-finding exact-head
 review on a green MERGEABLE head is not shadowed by the spent budget: it selects
 the daemon row. A budget still spent by real attempts selects a named operator
 escalation: `closure-retry-exhausted` or `closure-lifetime-exhausted`, published

@@ -2586,6 +2586,44 @@ test('a queued daemon sizes its lane wait from the execution bound assigned at s
   }
 });
 
+for (const [reason, nextBase] of [['pr-base-moved', 'release'], ['live-base-unresolved', 'main']]) {
+  test(`posted review retries ${reason} on the next poll using the current base`, async t => {
+    const attempts = [];
+    const { pass, queue, candidate } = postedReviewDaemonFixture(t, async ({ candidate }) => {
+      attempts.push({ head: candidate.headSha, base: candidate.baseBranch });
+      if (attempts.length === 1) {
+        return { disposition: 'deferred', reason, mergeNotInvoked: true };
+      }
+      return { disposition: 'merged', reason: 'merged', merged: true, remoteMergedConfirmed: true };
+    });
+    const first = (await pass()).amaClosureResult.backgroundMerge;
+    await queue.drain();
+    candidate.baseBranch = nextBase;
+    const retry = (await pass()).amaClosureResult;
+    assert.equal(retry.backgroundMerge?.key, first.key);
+    assert.equal(retry.backgroundMerge?.state, 'started');
+    assert.equal(retry.daemonCleanMerge?.reason, reason);
+    await queue.drain();
+    assert.deepEqual(attempts, [{ head: candidate.headSha, base: 'main' }, { head: candidate.headSha, base: nextBase }]);
+    assert.equal((await pass()).prTerminal, true);
+  });
+}
+
+test('posted review stops resubmitting a base deferral after three re-attempts', async t => {
+  const { pass, queue } = postedReviewDaemonFixture(t, async () => ({
+    disposition: 'deferred', reason: 'live-base-unresolved', mergeNotInvoked: true,
+  }));
+  const submit = t.mock.method(queue, 'submit');
+  for (let attempt = 0; attempt < 4; attempt++) {
+    assert.equal((await pass()).amaClosureResult.backgroundMerge?.state, 'started');
+    await queue.drain();
+  }
+  const { amaClosureResult } = await pass();
+  assert.equal(submit.mock.callCount(), 4);
+  assert.equal(amaClosureResult.daemonCleanMerge?.nonGateRetries, 3);
+  assert.equal(amaClosureResult.nextAction?.reason, 'snapshot-refresh');
+});
+
 test('posted review releases a slow daemon merge and reuses the in-flight entry', async t => {
   const clock = new FakeClock(t, { wall: Date.now() });
   let merges = 0;
@@ -2715,14 +2753,14 @@ test('a settled lane-busy daemon merge retries the same head on the next pass an
   const calls = [];
   const { pass, queue, candidate, rootDir, row } = postedReviewDaemonFixture(t, async input => {
     calls.push(input.currentPrHeadSha);
-    if (calls.length <= 2) return { ...LANE_BUSY };
+    if (calls.length <= 4) return { ...LANE_BUSY, outcome: calls.length > 1 ? 'lane-busy' : undefined };
     candidate.prState = 'merged';
     return { disposition: 'merged', reason: 'merged', merged: true, remoteMergedConfirmed: true };
   });
   const submit = t.mock.method(queue, 'submit');
   assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
   await queue.drain();
-  for (const count of [2, 3]) {
+  for (const count of [2, 3, 4, 5]) {
     const retried = (await pass()).amaClosureResult;
     assert.equal(retried.reason, AMA_HAMMER_BACKGROUND_REASON, 'the busy settlement is retried, not consumed');
     assert.equal(submit.mock.callCount(), count);
@@ -2731,7 +2769,7 @@ test('a settled lane-busy daemon merge retries the same head on the next pass an
   }
   assert.equal(submit.mock.calls[0].arguments[0].timeoutMs > 0, true);
   assert.equal((await pass()).prTerminal, true);
-  assert.deepEqual(calls, ['abc123', 'abc123', 'abc123']);
+  assert.deepEqual(calls, Array(5).fill('abc123'));
   assert.equal(refreshCycles(rootDir, row), 0);
 });
 
@@ -2803,11 +2841,11 @@ test('a head that moves while the daemon waits for the lane is never merged', as
   assert.match(messages.join('\n'), /AMA daemon background merge settled .*reason=pr-head-moved/);
 });
 
-test('a lane that outlasts the bounded wait falls back to the existing refresh path and is not retried', async t => {
+test('a settled daemon refusal for red checks refreshes the snapshot without immediately retrying', async t => {
   let attempts = 0;
   const { pass, queue, rootDir, row } = postedReviewDaemonFixture(t, async () => {
     attempts += 1;
-    return { ...LANE_BUSY, outcome: 'lane-busy', waitedMs: 30_000 };
+    return { disposition: 'not-taken', reason: 'not-eligible', reasons: ['ci-not-green'] };
   }, { recoverAmaAutomationImpl: async ({ result }) => ({ outcome: 'ama-pending', amaClosureResult: result }) });
   const submit = t.mock.method(queue, 'submit');
   assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
@@ -2817,7 +2855,7 @@ test('a lane that outlasts the bounded wait falls back to the existing refresh p
   assert.equal(consumed.daemonCleanMerge, undefined);
   assert.equal(submit.mock.callCount(), 1);
   assert.equal(attempts, 1);
-  assert.ok(refreshCycles(rootDir, row) >= 1, 'the expired wait is ordinary refresh debt');
+  assert.ok(refreshCycles(rootDir, row) >= 1, 'a real gate refusal accrues refresh debt');
 });
 
 test('non-queue daemon attempts retain the caller operation deadline', async t => {

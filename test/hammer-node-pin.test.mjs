@@ -155,7 +155,7 @@ test('an expired candidate search ignores missing, malformed and rejected runtim
   const { cwd, env, workerNode, writeTarget } = fixture(t);
   writeTarget('package.json', '{"engines":{"node":"26.x"}}');
   const result = resolveValidationNode(cwd, {
-    ...env, HAM_VALIDATION_NODE_BIN: undefined, HAM_NODE_BIN: 'relative/node', AGENT_OS_NODE_BIN: '/invalid/not-node',
+    ...env, HAM_VALIDATION_NODE_BIN: undefined, HAM_NODE_BIN: 'relative/node', AGENT_OS_NODE_BIN: join(cwd, 'missing', 'node'),
   }, workerNode, { rejected: new Set([workerNode]), deadline: 0 });
   assert.equal(result.runtimeUnavailable, true);
   assert.equal(result.reason, 'node-pin-unavailable');
@@ -339,6 +339,36 @@ test('range validation skips an alias of a rejected Node before retrying a disti
     test('required binding', () => { ${mismatch()} });`);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.doesNotMatch(result.stderr, /retrying selected Node tests with v20\.1\.0/);
+  assert.match(result.stderr, /retrying selected Node tests with v20\.2\.0/);
+  assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\ntest/run-tests.mjs\n');
+});
+
+test('range validation retries when a top-level native load fails before tests register', t => {
+  const fx = abiFixture(t);
+  fx.writeTarget('binding.node', 'fixture handled by process.dlopen stub');
+  const result = runSelected(fx, `import { createRequire } from 'node:module';
+    import { test } from 'node:test';
+    // Keep the real .node extension loader and uncaught exception reporting.
+    const dlopen = process.dlopen;
+    process.dlopen = (_module, filename) => {
+      if (+process.env.FIXTURE_ABI === 147) return;
+      const message = "The module '" + filename + "'\\n"
+        + 'was compiled against a different Node.js version using\\n'
+        + 'NODE_MODULE_VERSION 147. This version of Node.js requires\\n'
+        + 'NODE_MODULE_VERSION ' + process.env.FIXTURE_ABI + '. Please try re-compiling or re-installing\\n'
+        + 'the module (for instance, using \`npm rebuild\` or \`npm install\`).';
+      throw Object.assign(new Error(message), { code: 'ERR_DLOPEN_FAILED' });
+    };
+    try {
+      createRequire(import.meta.url)('../binding.node');
+    } finally {
+      process.dlopen = dlopen;
+    }
+    test('binding loaded after retry', () => {});`);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /ERR_DLOPEN_FAILED/);
+  assert.match(result.stdout, /ok \d+ - binding loaded after retry/);
+  assert.match(result.stderr, /runtime ABI 127 cannot load native addon ABI 147/);
   assert.match(result.stderr, /retrying selected Node tests with v20\.2\.0/);
   assert.equal(readFileSync(fx.log, 'utf8'), 'test/run-tests.mjs\ntest/run-tests.mjs\n');
 });

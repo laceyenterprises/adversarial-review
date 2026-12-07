@@ -39,8 +39,21 @@ daemon owns these databases. `CREATE TABLE IF NOT EXISTS` initializes
 | `reason` | `TEXT` | Latest wait reason, refreshed on every observation. |
 | `paged` | `INTEGER DEFAULT 0` | Exhaustion page reservation: 0 available, 1 reserved/sent. |
 | `last_paged` | `INTEGER` | Nullable epoch milliseconds of the latest page reservation. Added transactionally to existing stores; used for opt-in periodic reminders. |
+| `closer_revision` | `TEXT` | Nullable closer code revision (`REVIEW_SERVICE_REVISION`) that first inserted the row. Later observations never rewrite it. Added transactionally to existing stores; rows written before it existed are null. CLOSERREARM-01. |
 
 ## Lifecycle and recovery
+
+CLOSERREARM-01: `wait_rearms(head, class, revision, granted)` is a permanent
+receipt table in the same database, keyed by `PRIMARY KEY(head, class, revision)`.
+When a `snapshot-refresh` wait is spent and a different closer revision runs,
+and the PR without its stored daemon decline is a clean, green, mergeable daemon
+candidate, `rearmClosureWaitOnCloserRevision` inserts the receipt and deletes
+that head's `snapshot-refresh` row in one transaction; the refresh-cycle counter
+restarts. The daemon merge path is selected again, a wait spent again under the
+new revision pages again, and the same revision never re-arms the head twice. A
+row with a null `closer_revision`, the same revision, or a PR that is not a daemon
+candidate keeps the existing escalation. The daemon still re-proves every merge
+predicate under its lease.
 
 `waiting-on-main` uses an anchor-only observation to retain `started` from the
 first wait on the exact head. Later stop keys and branch-advance releases

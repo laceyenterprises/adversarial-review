@@ -6018,6 +6018,24 @@ stale review head or a daemon accountability refusal on this head keeps the
 budget executor in charge. The daemon still proves every merge predicate,
 including worker identity, under its lease.
 
+CLOSERREARM-01: a spent budget is also a count made by one revision of the
+closer's code. Each hammer retry charge and each bounded wait records the running
+`REVIEW_SERVICE_REVISION`. When the budget is exhausted for the current head and
+the running revision differs from the revision on every charge that spent it, the
+closure pass, the closer and `hq merge-agent rescue --apply` (which reaches both
+through `maybeDispatchAmaClosureFor`) grant one fresh attempt, recorded as the
+permanent `closerRevisionRearms` receipt keyed by (head, revision). The next
+action, rescue and the closer read it through the same cap evaluation, so rescue
+no longer decides `dispatch-closer` and then refuses `closure-retry-exhausted`.
+The same (head, revision) never re-arms twice, the lifetime ceiling still
+applies, and a head change keeps its reset rules. A `snapshot-refresh` wait
+spent under another revision is released once for a clean, green, mergeable PR:
+the daemon merge path is selected again (R15) instead of holding at R16. A charge
+or wait with no recorded revision re-arms nothing, so a budget spent before this
+record existed still needs the existing operator re-drive. Every merge predicate,
+strict and non-strict policy, the merge lease, the queue-owner lock and the
+identity and attestation requirements are unchanged; no configuration is added.
+
 Every retry is an ordinary closer dispatch. Exact-head review, attestation,
 leases, required checks and the shared merge predicate all run again; the
 record grants nothing.

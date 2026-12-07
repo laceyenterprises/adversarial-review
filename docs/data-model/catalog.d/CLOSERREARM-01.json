@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "hammer-retry-cap-closer-revision-rearms",
+      "title": "Hammer retry cap closer-revision re-arms",
+      "path": "docs/data-model/hammer-retry-cap.md",
+      "store": "data/follow-up-jobs/hammer-retry-cap/*.json",
+      "schemaSurface": "src/ama/hammer-retry-cap.mjs",
+      "relatedSchemaSurfaces": [
+        "src/ama-closure-orchestration.mjs",
+        "src/ama/dispatch-closer.mjs"
+      ],
+      "owner": "watcher AMA closer",
+      "optionalField": "closerRevisionRearms: { [headSha@closerRevision]: { state, reason, jobKey, headSha, closerRevision, spentRevisions, grantedAt, consumedAt, launchRequestId, dispatchKey } }; dispatchCharges[key].closerRevision: string|null",
+      "compatibility": "Additive. Ledgers without the fields have no re-arm, and charges without a revision re-arm nothing."
+    },
+    {
+      "id": "ama-closure-waits-closer-revision",
+      "title": "AMA closure waits closer-revision re-arm",
+      "path": "docs/data-model/ama-closure-waits.md",
+      "store": "data/ama-closure-waits/*.db",
+      "schemaSurface": "src/ama/closure-wait.mjs",
+      "relatedSchemaSurfaces": [
+        "src/ama/closure-refresh-loop.mjs"
+      ],
+      "owner": "watcher AMA closer",
+      "optionalField": "waits_by_class.closer_revision TEXT; wait_rearms(head, class, revision, granted)",
+      "compatibility": "Additive. Columns and the table are created transactionally on first use; null revisions re-arm nothing."
+    }
+  ]
+}

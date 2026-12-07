@@ -847,16 +847,17 @@ dispatcher can spawn. The follow-up daemon validates the override during
 startup and exits before claiming work if the value is invalid. Consume-time
 worker selection also runs inside the claimed-job failure handler so
 direct/helper callers cannot strand a job in `in-progress/` on a bad override.
-On each follow-up claim, not only at job creation, the routed worker remains
-primary unless it is capped. It is capped when HQ fleet quota status
+On each follow-up claim, the consumer re-evaluates the routed worker and its
+fallbacks. The primary's quota is capped when HQ fleet quota status
 hard-grounds its provider (exhausted or suspended), when it reports the routed
 model exhausted (the provider's `models[]` row for that model, or the
 `model_only_exhaustion` signature), or when AFH-02 soft-grounds the provider.
 It is also capped when the job's own quota hold recorded a provider reset more
 than one quota hold window (60 minutes) away; that evidence needs no fleet read.
-When capped, the consumer tries the ordered `roles.remediator_fallback` classes
-and selects the first that is not capped itself and, when fleet status is
-readable, has confirmed available quota. The spawned worker records
+The consumer also walks the ordered `roles.remediator_fallback` classes when
+subject policy refuses the primary. It selects the first subject- and
+reviewer-eligible class that can run and, when fleet status is readable, has
+confirmed available quota. The spawned worker records
 `remediationWorker.fallbackFrom`, `fallbackReason` and `fallbackResolution`. The list is
 declared config (REMFALLBACK-01): it is registered in the Node, Python and
 shell loaders, its default (`[claude-code, codex]`) lives in the schema and in
@@ -869,9 +870,21 @@ reviewer's own work. Those models are the reviewer of the round being
 remediated, plus the route reviewer selection gives the builder with and without
 its primary reviewer capped (the gemini fallback layer). The check is the same
 `isCrossModelReviewWaived` rule that keeps a builder from reviewing its own
-work. The routed primary (builder-tag route or operator pin) is not
-second-guessed. If no candidate survives for a capped primary, the claim holds
-as described below.
+work. The reviewer check precedes temporary mode, registry and account
+availability checks for fallbacks. If no candidate survives for a capped
+primary, the claim holds as described below. A subject-refused primary stops
+before spawn when all fallbacks are permanently excluded. If an eligible
+fallback is temporarily unavailable, the claim returns to pending without
+spending a round and retains any explicit retrigger authorization. The
+stale-claim sweep finishes a prepared hold left in progress without charging a
+retry. A matching live or archived terminal receipt takes precedence over
+recovery. Each new follow-up has an immutable generation ID, and filename
+allocation reserves active and terminal names under the queue lock. The
+earliest applicable reset bounds the hold to one hour.
+A fresh good quota probe can release a direct quota hold backed by a confirmed
+cap or an existing reset-window hold. Missing quota evidence, mode, registry,
+account and Gemini alternate-reviewer holds retry at their deadline. Claude
+account holds consider the resets of both lanes that can run in the current mode.
 GEMINIREMEDIATE-01: `gemini` is the exception to that skip. Gemini is the
 always-on reviewer, so skipping it whenever it reviews the next round meant it
 could never remediate. The rule it protects (no model reviews a head it

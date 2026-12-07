@@ -42,7 +42,7 @@ function registeredCloneCandidates(target, env) {
     return readdirSync(reposDir).sort().flatMap((name) => {
       try {
         const { url } = JSON.parse(readFileSync(join(reposDir, name, '.hq', 'registration.json'), 'utf8'));
-        return typeof url === 'string' && githubOriginRepo(url) === target ? [join(reposDir, name)] : [];
+        return typeof url === 'string' && githubOriginRepo(url.trim()) === target ? [join(reposDir, name)] : [];
       } catch { return []; }
     });
   } catch { return []; }

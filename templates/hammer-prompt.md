@@ -121,9 +121,11 @@ workspace; never end the run to obtain a fresh workspace for it. Resume
 with verify-head and fresh lease/head checks; never replay publication or merge.
 An unknown cleanup or live owner retains custody and forbids a second controller.
 **Local validation.** Run the shipped close command from a clean, committed
-checkout. If the battery is inconclusive and observed no local failure, the
+checkout. Local validation selects checks from the changed paths. If it is
+inconclusive and observed no local failure, the
 controller publishes under the existing PR-head lease and waits for required
-checks on the published SHA. A stopped round reuses its final evidence after
+checks on the published SHA. Report the published SHA and the inconclusive
+local result. A stopped round reuses its final evidence after
 supervisor teardown. An observed failure ends this run with `validation-failed`.
 The audit supplies the failing tests and output to the next ordinary closer.
 That closer starts from the live PR head.

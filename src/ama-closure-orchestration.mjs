@@ -1034,6 +1034,7 @@ function discardInactiveDaemonForRouteChange(queue, key) {
   const entry = queue?.get?.(key, 'daemon-merge');
   if (entry?.state === 'queued') queue.abort(key);
   if (entry?.state === 'settled') queue.takeSettled(key, 'daemon-merge');
+  return entry;
 }
 
 async function dispatchAmaClosureFor({
@@ -1205,9 +1206,8 @@ async function dispatchAmaClosureFor({
   };
   const daemonEntry = readDaemonEntry();
   if (daemonEntry?.state === 'running') return daemonWait('in-flight');
-  const releaseQueuedDaemonOnEarlyExit = () => {
-    if (daemonEntry?.state === 'queued') discardInactiveDaemonForRouteChange(daemonQueue, daemonKey);
-  };
+  const releaseQueuedDaemonOnEarlyExit = () => daemonEntry?.state === 'queued'
+    ? discardInactiveDaemonForRouteChange(daemonQueue, daemonKey) : null;
   // A receipt is useful on this evaluation only. If another route owns this
   // pass, its live gate evidence must not influence a later same-head pass.
   let settledDaemon = daemonEntry?.state === 'settled'
@@ -1539,6 +1539,7 @@ async function dispatchAmaClosureFor({
         if (commit?.sha === settledReviewHeadSha && commit.parentCount === 1
           && commit.parentSha === originalReviewedHead && commit.changedFiles?.length
           && !findLiveAmaCloserLease(rootDir, { repo: repoPath, prNumber, strict: true })) {
+          if (readDaemonEntry()?.state === 'running') return daemonWait('in-flight');
           const db = reviewStateDb || openReviewStateDb(rootDir);
           try {
             const result = queueTenureReview({ db, repo: repoPath, prNumber, previousHead: originalReviewedHead,
@@ -1558,6 +1559,7 @@ async function dispatchAmaClosureFor({
         }
       } catch (error) {
         throwIfAborted(signal);
+        readDaemonEntry();
         logger?.warn?.(`Closer publication review handoff unavailable: ${error.message || error}`);
       }
     }
@@ -1982,7 +1984,9 @@ async function dispatchAmaClosureFor({
       headSha: currentPrHeadSha, reviewedSha: reviewState.headSha, prMetadata,
       logger, deliverAlertImpl, now: new Date(now()).toISOString() });
     if (wait.action === 'hold') {
-      releaseQueuedDaemonOnEarlyExit();
+      const entry = releaseQueuedDaemonOnEarlyExit();
+      if (entry?.state === 'timed-out') throw entry.error;
+      if (entry?.state === 'running') return daemonWait('in-flight');
       return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
         recoveryWait: true,
         reason: recordedStop?.baselineFailureBase ? WAITING_ON_MAIN

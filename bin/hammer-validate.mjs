@@ -17,7 +17,6 @@ import { readRunClosureResume } from '../src/ama/closure-resume.mjs';
 import { ManagedMirrorUnavailableError, canonicalHammerValidation, ownPackageImportFault, repositoryPythonPackages } from '../src/ama/hammer-canonical-validation.mjs';
 import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
 import { reportHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
-import { ValidationSelectionError, UnsupportedPnpmWorkflowError } from '../src/ama/pnpm-validation.mjs';
 import { writeFileAtomic } from '../src/atomic-write.mjs';
 import { loadEffectiveMergeAuthorityConfig } from '../src/ama/effective-policy.mjs';
 import { conflictPublishBinding } from '../src/ama/hammer-conflict-binding.mjs';
@@ -329,14 +328,12 @@ let strictNodePin = false;
 try { strictNodePin = strictNodePinRepository(); } catch { /* The resolver reports unreadable configuration. */ }
 let canonical = strictNodePin;
 let nominalSeconds = 360;
-let explicitTimeout = false;
 let valid = true;
 while (!checkDeferred && !queueValidation && args.length && args[0] !== '--') {
   const flag = args.shift();
   if (flag === '--pytest') pytest = true;
   else if (flag === '--canonical') canonical = true;
   else if (flag === '--nominal-timeout') {
-    explicitTimeout = true;
     const raw = args.shift();
     nominalSeconds = Number(raw);
     if (!/^[1-9][0-9]*$/.test(raw || '') || !Number.isSafeInteger(nominalSeconds) || nominalSeconds > 3600) valid = false;
@@ -377,14 +374,14 @@ if (queueValidation) {
 async function validate() {
   let scratch;
   let runner, runnerExit, fallbackReason, socketPathDiagnostic;
-  let baselineComparison, canceled = false, startedPnpm = false;
+  let baselineComparison, canceled = false;
   function stopForNodePin(reason, detail, runtimeUnavailable) {
     fallbackReason = reason;
     console.error(`hammer-validate: ${reason}: ${detail}`);
     if (reason === NODE_PIN_UNAVAILABLE && runtimeUnavailable && canonical && head) {
       runnerExit = 75;
       deferValidation(reason, runnerExit);
-      validationCleanup = { cleanup: 'finished' };
+      if (!deferral.controllerRecord) validationCleanup = { cleanup: 'finished' };
       return;
     }
     validationUnknown = true;
@@ -454,13 +451,8 @@ async function validate() {
         runner = canonicalHammerValidation(process.cwd(), paths, { node: nodePin.node });
       }
       catch (error) {
-        if (error instanceof UnsupportedPnpmWorkflowError || error instanceof ManagedMirrorUnavailableError) {
+        if (error instanceof ManagedMirrorUnavailableError) {
           console.error(error.message);
-        } else if (error instanceof ValidationSelectionError) {
-          console.error(error.message);
-          recordHammerPhase('targeted-validation-failed');
-          process.exitCode = 1;
-          valid = false;
         } else if (error instanceof TypeError) {
           console.error(usage);
           process.exitCode = 64;
@@ -490,7 +482,7 @@ async function validate() {
         outputKind = !outputKind && stream === 'stderr' && isSocketPathFailure(line) ? 'socket-only' : 'other';
       };
       let packages = new Set();
-      try { if (canonical && !runner?.required) packages = repositoryPythonPackages(process.cwd()); }
+      try { if (canonical) packages = repositoryPythonPackages(process.cwd()); }
       catch { runner = null; }
       const observeOutput = (chunk, stream = 'stdout') => {
         output += String(chunk);
@@ -505,7 +497,6 @@ async function validate() {
           writeDeferral(true);
         }
       };
-      const startedFile = join(scratch, 'pnpm-started');
       const mirror = isMirrorRunner(runner);
       if ((canonical || mirror) && !closeReceipt) {
         // Evidence must survive removal of the validator's disposable scratch.
@@ -515,8 +506,8 @@ async function validate() {
         console.error(`hammer-validate: ${mirror ? 'CI mirror' : 'local validation'} evidence: ${closeReceipt}`);
       }
       let execution = mirror ? await withMirrorSupport(runner, scratch, env) : runner;
-      const timeoutMs = loadAwareTimeoutSeconds(explicitTimeout ? nominalSeconds
-        : runner?.nominalSeconds || nominalSeconds) * 1000;
+      if (!execution) validationCleanup = { cleanup: 'finished' };
+      const timeoutMs = loadAwareTimeoutSeconds(nominalSeconds) * 1000;
       const deadline = Date.now() + timeoutMs;
       const validationStart = performance.now();
       const rejectedNodes = new Set();
@@ -524,13 +515,12 @@ async function validate() {
       const retryNative = Boolean(nodePin.rangePin && runner?.selectedTestFiles);
       for (let attempt = 0; ; attempt++) {
         const nativeReport = retryNative ? join(scratch, `native-load-${attempt}.json`) : null;
-        const attemptEnv = runner?.startupReceipt ? { ...env, HAM_PNPM_VALIDATION_STARTED_FILE: startedFile }
-          : nativeReport ? { ...env, AR_TEST_NATIVE_ADDON_REPORT: nativeReport } : env;
+        const attemptEnv = nativeReport ? { ...env, AR_TEST_NATIVE_ADDON_REPORT: nativeReport } : env;
         const remainingMs = Math.max(1, deadline - Date.now());
         process.exitCode = execution ? await runBounded(execution.command, execution.args,
           { env: attemptEnv,
             timeoutMs: remainingMs, idleMs: leaseValidationIdleMs(remainingMs),
-            observeOutput, stopOnTimeoutExit: mirror, reusableControllerChannel: canonical && (mirror || retryNative),
+            observeOutput, stopOnTimeoutExit: canonical, reusableControllerChannel: canonical && (mirror || retryNative),
             observeCleanup: result => { validationCleanup = result; },
             observeStop: (reason, status) => {
               for (const stream of ['stdout', 'stderr']) {
@@ -544,9 +534,6 @@ async function validate() {
           observeLine(pending[stream], stream);
           pending[stream] = '';
         }
-        // A missing startup receipt distinguishes npm/tool provisioning from a repository script failure.
-        if (runner?.startupReceipt && attempt === 0 && !existsSync(startedFile) && process.exitCode > 0
-          && process.exitCode < 124 && Date.now() < deadline) continue;
         if (process.exitCode !== 1 || stopReason || targetedRunnerFault || validationCleanup?.cleanup !== 'finished') break;
         const failures = readNativeLoadFailures(nativeReport);
         if (!failures) break;
@@ -572,7 +559,7 @@ async function validate() {
         failedTests.clear();
         output = '';
         outputKind = undefined;
-        if (next.budgetExpired || Date.now() >= deadline) {
+        if (next.budgetExpired || (next.node && Date.now() >= deadline)) {
           process.exitCode = runnerExit = 124;
           deferValidation('absolute-timeout', runnerExit);
           return;
@@ -587,7 +574,6 @@ async function validate() {
       }
       runnerExit = process.exitCode;
       canceled = stopReason?.startsWith('canceled:') === true;
-      startedPnpm = runner?.startupReceipt && existsSync(startedFile);
       // Reserve the pin exits for preflight. Keep the battery's raw status in
       // its check evidence without sending the controller down a pin-stop path.
       if (runnerExit === NODE_PIN_UNAVAILABLE_EXIT || runnerExit === NODE_PIN_UNDECLARED_EXIT) {
@@ -651,7 +637,7 @@ async function validate() {
       // could not be read. A later inconclusive result can also follow a red check.
       const realMirrorFailure = mirror && (runnerExit === 42
         || readValidationReceipt().checks.some(check => check.result === 'fail'));
-      const environmentFault = canonical && !validationUnknown && !runner?.required && !realMirrorFailure
+      const environmentFault = canonical && !validationUnknown && !realMirrorFailure
         && (!runner || [76, 78, 127].includes(process.exitCode)
           || (process.exitCode !== 0 && process.exitCode < 124 && packageImportFault));
       if (environmentFault) deferValidation('canonical-mirror-environment-unavailable', runnerExit);

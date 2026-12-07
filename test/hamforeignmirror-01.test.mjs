@@ -17,14 +17,13 @@ function scratch(t) {
 
 // A synthetic managed runtime: binding helper plus a stub mirror runner that
 // records how it was invoked and exits with the requested status.
-function managedRuntime(root, { exit = 0, binding = true } = {}) {
+function managedRuntime(root) {
   const runtime = join(root, 'runtime');
   const python = join(runtime, 'modules/worker-pool/lib/python/cwp_dispatch');
   mkdirSync(python, { recursive: true });
   mkdirSync(join(runtime, 'scripts/ci-mirror'), { recursive: true });
   writeFileSync(join(python, '__init__.py'), '');
-  if (binding) {
-    writeFileSync(join(python, 'ci_mirror_binding.py'), `import sys
+  writeFileSync(join(python, 'ci_mirror_binding.py'), `import sys
 action, workspace, root = sys.argv[1:4]
 if action != "resolve":
     sys.exit(2)
@@ -32,18 +31,22 @@ with open(root + "/binding-call.txt", "w") as handle:
     handle.write(workspace)
 print(root)
 `);
-  }
-  writeFileSync(join(runtime, 'scripts/ci-mirror/run-ci-mirror.py'), `import json, os, sys
-with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "call.json"), "w") as handle:
-    json.dump({"argv": sys.argv[1:], "cwd": os.getcwd()}, handle)
-print("synthetic mirror run")
-sys.exit(${exit})
+  writeFileSync(join(runtime, 'scripts/ci-mirror/run-ci-mirror.py'), `from pathlib import Path
+Path("unscoped-runner-executed").touch()
 `);
   return runtime;
 }
 
-const git = (dir, ...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8',
-  stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const fixtureEnv = {
+  PATH: process.env.PATH,
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  ...(process.env.NETGUARD_LOG ? { NETGUARD_LOG: process.env.NETGUARD_LOG } : {}),
+};
+
+const git = (dir, ...args) => execFileSync('git', args, {
+  cwd: dir, env: fixtureEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+}).trim();
 
 function commit(dir, message) {
   git(dir, 'add', '.');
@@ -59,15 +62,14 @@ function checkout(root, { declared = true, binding = true } = {}) {
   if (declared) writeFileSync(join(dir, 'scripts/ci-mirror/checks.json'), '{"checks": []}\n');
   if (binding) writeFileSync(join(dir, '.git-hooks/ci-mirror-binding.json'), '{}\n');
   writeFileSync(join(dir, 'README.md'), 'synthetic\n');
-  git(dir, 'init', '-q');
+  git(dir, 'init', '-q', '--template=');
   commit(dir, 'Synthetic');
   return dir;
 }
 
-const runtimeEnv = (root, runtime) => ({ PATH: process.env.PATH, HOME: root, TMPDIR: root, HQ_ROOT: root,
+const runtimeEnv = (root, runtime) => ({ ...fixtureEnv, HOME: root, TMPDIR: root, HQ_ROOT: root,
   HAM_HQ_ROOT: root, HAM_RUN_DIR: root, HAM_REPO: 'synthetic/example', HQ_PYTHON3: 'python3', AGENT_OS_PY: '',
-  AGENT_OS_DEPLOY_CHECKOUT: runtime,
-  ...(process.env.NETGUARD_LOG ? { NETGUARD_LOG: process.env.NETGUARD_LOG } : {}) });
+  AGENT_OS_DEPLOY_CHECKOUT: runtime });
 
 test('a declared manifest with no in-repository runner selects the managed mirror runner as a mirror run', t => {
   const root = scratch(t);
@@ -93,8 +95,8 @@ test('an in-repository runner still wins over the declared manifest', t => {
   const runtime = managedRuntime(root);
   const dir = checkout(root);
   writeFileSync(join(dir, 'scripts/ci-mirror/run-ci-mirror.py'), '');
-  assert.deepEqual(canonicalHammerValidation(dir, changed, { env: runtimeEnv(root, runtime) }),
-    { command: 'python3', args: ['scripts/ci-mirror/run-ci-mirror.py', '--', ...changed] });
+  assert.deepEqual(canonicalHammerValidation(dir, changed, { env: { HQ_PYTHON3: '/fixture/python3' } }),
+    { command: '/fixture/python3', args: ['scripts/ci-mirror/run-ci-mirror.py', '--', ...changed] });
 });
 
 for (const [name, setup, detail] of [
@@ -137,29 +139,15 @@ function validate(root, dir, runtime, env = {}) {
 const evidence = result => JSON.parse(readFileSync(
   /local validation evidence: (\S+)/.exec(result.stderr)[1], 'utf8'));
 
-test('hammer-validate passes when the managed mirror runner exits 0', t => {
+test('hammer-validate defers a managed mirror without a scoped selection seam', t => {
   const root = scratch(t);
-  const runtime = managedRuntime(root, { exit: 0 });
+  const runtime = managedRuntime(root);
   const dir = checkout(root);
   const result = validate(root, dir, runtime);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(evidence(result).checks[0].name, 'CI mirror');
-  assert.equal(evidence(result).checks[0].status, 'run');
-  const call = JSON.parse(readFileSync(join(runtime, 'scripts/ci-mirror/call.json'), 'utf8'));
-  assert.deepEqual(call.argv, ['--', ...changed]);
-  assert.equal(call.cwd, git(dir, 'rev-parse', '--show-toplevel'));
-});
-
-test('hammer-validate fails red when the managed mirror runner exits 42', t => {
-  const root = scratch(t);
-  const runtime = managedRuntime(root, { exit: 42 });
-  const dir = checkout(root);
-  const result = validate(root, dir, runtime);
-  assert.equal(result.status, 1, result.stderr);
-  assert.doesNotMatch(result.stderr, /canonical-validation-deferred/);
-  assert.doesNotMatch(result.stderr, /local-battery-skipped/);
-  assert.deepEqual([evidence(result).checks[0].name, evidence(result).checks[0].status, evidence(result).checks[0].exitStatus],
-    ['CI mirror', 'failed', 42]);
+  assert.equal(evidence(result).validation, 'unknown');
+  assert.equal(existsSync(join(dir, 'unscoped-runner-executed')), false);
 });
 
 test('hammer-validate replays the failure on the target base with the managed mirror runner', t => {

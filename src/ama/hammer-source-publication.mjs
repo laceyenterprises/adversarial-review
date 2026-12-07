@@ -1,4 +1,5 @@
-import { readDeferredValidationChecks, readUnknownValidationReceipt, validationCheckFailed } from './local-validation-unknown.mjs';
+import { hasUnknownValidationCheckoutEvidence, readDeferredValidationChecks, readUnknownValidationReceipt,
+  unknownDefersToCi, validationCheckFailed } from './local-validation-unknown.mjs';
 import { reportHammerEarlyFailure } from './hammer-terminal-audit.mjs';
 import { validationFailureEvidence } from './validation-failure.mjs';
 import { conflictPublishBinding } from './hammer-conflict-binding.mjs';
@@ -6,7 +7,7 @@ import { hammerGhCall, hammerLocalGit, hammerNetworkCall } from './hammer-api-ne
 import { hammerTokenSession } from '../hammer-token.mjs';
 import { proveRebaseResult } from './rebase-result.mjs';
 import { latestAuthoritativeReviewInAncestry } from './reviewer-authority.mjs';
-import { latestReviewerFindingPaths, observeRemediationScope } from '../remediation-scope.mjs';
+import { latestReviewerFindingPaths, observeRemediationScope, scopePublicationCandidate } from '../remediation-scope.mjs';
 import { readRemediationScopeBaseline, recordRemediationScopeObservation } from '../remediation-scope-observation.mjs';
 import { readRequiredScopeEvidence, scopeEvidencePages } from '../remediation-scope-ci.mjs';
 import { withGitHubBudgetScope } from '../rate-limit-throttle.mjs';
@@ -57,7 +58,9 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
     catch { await hammerNetworkCall('git', ['fetch', '--no-write-fetch-head', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin', base]); }
   }
   const scopeBaseline = readRemediationScopeBaseline({ repo, prNumber, headSha: originalHead, rootDir: process.env.HAM_ROOT_DIR });
-  return observeRemediationScope({ git: args => hammerLocalGit(['--no-replace-objects', ...args]).toString(),
+  const localGit = (args, overlay) => hammerLocalGit(['--no-replace-objects', ...args],
+    { env: { ...process.env, ...overlay } }).toString();
+  const observe = candidate => observeRemediationScope({ git: localGit,
     base, originalHead, previous: previousHead, candidate, ...scopeBaseline,
     readFindingPaths: async () => {
       const pages = JSON.parse(await hammerGhCall(['api', '--paginate', '--slurp',
@@ -80,6 +83,7 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
       }));
     },
   });
+  return scopePublicationCandidate({ git: localGit, base, previous: previousHead, candidate, observe });
 }
 
 // Re-read the local evidence at the write boundary. A stopped runner can
@@ -98,6 +102,10 @@ export function assertHammerSourceValidation(localHead, previousHead) {
     throw refusal('local validation failed', 'validation-failed');
   }
   if (validation.unreadable || !evidence) throw refusal('local validation evidence is unreadable');
+  const decision = unknownDefersToCi({ ...validation, checks: evidence.checks,
+    cleanCheckout: hasUnknownValidationCheckoutEvidence(validation), forPublication: true });
+  if (validation.validation !== 'unknown' || (validation.publishable ?? validation.ciAuthoritative) !== true
+    || !decision.publishable) throw refusal('local validation evidence does not permit publication');
 }
 
 export async function inspectHammerSource({ branch, previousHead, baseRef, localHead }) {

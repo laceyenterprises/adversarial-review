@@ -30,11 +30,54 @@ import { hasOperatorApprovedOverride } from '../src/ama/eligibility.mjs';
 // the daemon clean-merge attempt runs BEFORE the AMA closer dispatch, and any
 // disposition other than `not-taken` short-circuits (no closer/hammer spawn).
 
-// Run each test in default advisory mode, restoring the caller's mode on
-// exit. Cost-mode cases opt in explicitly with a nested withCiCostMode call.
-function test(name, run) {
-  return nodeTest(name, t => withCiCostMode(undefined, () => run(t)));
+// Saving and restoring the CI cost mode relies on node:test's default serial
+// execution of top-level tests in this file. Scope the override to test bodies.
+function advisoryTest(register) {
+  return (name, options, run) => {
+    if (typeof name === 'function') {
+      run = name;
+      name = undefined;
+    } else if (name !== null && typeof name === 'object') {
+      run = options;
+      options = name;
+      name = undefined;
+    } else if (typeof options === 'function') {
+      run = options;
+      options = undefined;
+    }
+    if (typeof run !== 'function' || options?.skip) return register(name, options, run);
+    if (run.length === 2) throw new TypeError('CI cost mode fixture requires a synchronous or promise-based test body');
+    return register(name ?? run.name, options, t => withCiCostMode(undefined, () => run(t)));
+  };
 }
+
+const test = Object.assign(advisoryTest(nodeTest), nodeTest, {
+  only: advisoryTest(nodeTest.only),
+  todo: advisoryTest(nodeTest.todo),
+});
+
+test.skip('skip registration accepts a done callback without running its body', (_t, done) => {
+  done(new Error('skipped body ran'));
+});
+
+test('advisory test registration runs options-first bodies and rejects done callbacks', async t => {
+  const register = advisoryTest(t.test.bind(t));
+  await withCiCostMode('blocking', async () => {
+    let ran = false;
+    await register({ timeout: 1000 }, async function optionsFirst() {
+      ran = true;
+      assert.equal(process.env.AMA_CI_COST_MODE, undefined);
+    });
+    assert.equal(ran, true, 'node:test ran the options-first body');
+    assert.equal(process.env.AMA_CI_COST_MODE, 'blocking');
+    await register('skipped done callback', { skip: true }, (_t, done) => {
+      ran = false;
+      done();
+    });
+    assert.equal(ran, true, 'node:test skipped the callback body');
+    assert.throws(() => register('done callback', (_t, done) => done()), /requires a synchronous or promise-based test body/);
+  });
+});
 
 function tempRoot() {
   return mkdtempSync(join(tmpdir(), 'watcher-daemon-clean-merge-'));
@@ -2614,7 +2657,7 @@ async function costModeAttempt({ mode, envOverlay, evidence }) {
       env: { ...helpers.env, ...envOverlay },
       fetchCiCostImpl: async ({ headSha }) => {
         reads.push(headSha);
-        return { headSha, ...evidence };
+        return { headSha, ...(Array.isArray(evidence) ? evidence[reads.length - 1] : evidence) };
       },
       fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: 'cost-head', labels: [],
         checks: [{ name: 'tests', conclusion: 'SUCCESS' }], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }),
@@ -2638,6 +2681,18 @@ test('DAEMONCICOST-01: any non-blocking mode value is advisory and skips the rea
   const { result, reads } = await costModeAttempt({ mode: 'advisory', evidence: { ok: true } });
   assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
   assert.deepEqual(reads, []);
+});
+
+test('supplied blocking CI-cost mode is enforced before and under the daemon lease', async () => {
+  const authorized = { ok: true, flagged: true, authorized: true };
+  const unauthorized = { ok: false, flagged: true };
+  for (const evidence of [[unauthorized], [authorized, unauthorized]]) {
+    const { result, reads, merges } = await costModeAttempt({ mode: 'advisory',
+      envOverlay: { AMA_CI_COST_MODE: 'blocking' }, evidence });
+    assert.match(JSON.stringify(result), /ci-cost-unauthorized/);
+    assert.equal(merges, 0);
+    assert.deepEqual(reads, evidence.map(() => 'cost-head'));
+  }
 });
 
 for (const [name, evidence, reason] of [

@@ -95,7 +95,7 @@ function persistTicketPipelinePauseRootStatus(rootDir = DEFAULT_ROOT, {
   const age = Date.parse(recordedAt) - Date.parse(current?.recordedAt);
   if (age >= 0 && age < PAUSE_ROOT_STATUS_REFRESH_MS
     && isDeepStrictEqual(current, { ...record, recordedAt: current.recordedAt })) {
-    return { filePath, record };
+    return { filePath, record: current };
   }
   try {
     writeFileAtomic(filePath, `${JSON.stringify(record, null, 2)}\n`);

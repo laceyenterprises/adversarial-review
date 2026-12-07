@@ -28,6 +28,12 @@ export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha 
   hqRoot = null, readLedgerImpl = readHammerRetryCapLedger,
   refundImpl = refundCloserSelfError, readRetriesImpl = readCloserInconclusiveRetries,
   readAuditImpl = readAmaAuditEntry, recordRetryImpl = recordCloserInconclusiveRetry } = {}) {
+  if (typeof now !== 'number' && typeof now !== 'string' && !(now instanceof Date)) {
+    return { recovered: false, reason: 'invalid-now' };
+  }
+  const replayTime = new Date(now);
+  const replayMs = replayTime.getTime();
+  if (!Number.isFinite(replayMs)) return { recovered: false, reason: 'invalid-now' };
   const identity = { repo, prNumber };
   const ledger = readLedgerImpl(rootDir, identity);
   if (!ledger || ledger.__corrupt) return { recovered: false, reason: 'ledger-unavailable' };
@@ -36,6 +42,7 @@ export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha 
   if (!charges.length) return { recovered: false, reason: 'no-open-charge', realAttempts: 0 };
   const retries = readRetriesImpl(rootDir, identity);
   const inconclusive = closerInconclusiveLaunchIds(retries);
+  const lastAttemptByHead = new Map();
   const audits = new Map();
   const auditAttempts = head => {
     if (!hqRoot || !head) return [];
@@ -56,12 +63,18 @@ export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha 
     const heads = [...new Set([charge.headSha, headSha].filter(Boolean))];
     const stop = auditFaultStop(heads.flatMap(auditAttempts), charge.launchRequestId);
     if (!stop) { real.push(charge); continue; }
-    // Credit elapsed backoff on audit replay while preserving newer owner evidence.
-    const lastAttempt = Date.parse(retries?.heads?.[charge.headSha]?.lastAttemptAt) || 0;
-    const stoppedAt = Date.parse(stop.startedAt) || now;
+    // Preserve the latest same-head retry time, capped at the pass time
+    // so clock skew cannot extend the backoff.
+    const lastAttempt = lastAttemptByHead.get(charge.headSha)
+      ?? Date.parse(retries?.heads?.[charge.headSha]?.lastAttemptAt);
+    const stoppedAt = Date.parse(stop.startedAt);
+    const anchor = Number.isFinite(stoppedAt) ? stoppedAt : replayMs;
+    const retryAt = Math.min(replayMs, Number.isFinite(lastAttempt) ? Math.max(lastAttempt, anchor) : anchor);
     try {
-      recordRetryImpl(rootDir, identity, { headSha: charge.headSha, launchRequestId: charge.launchRequestId,
-        reason: stop.reason, now: new Date(Math.min(now, Math.max(stoppedAt, lastAttempt))).toISOString() });
+      const record = recordRetryImpl(rootDir, identity, { headSha: charge.headSha, launchRequestId: charge.launchRequestId,
+        reason: stop.reason, now: new Date(retryAt).toISOString() });
+      const recordedAt = Date.parse(record?.entry?.lastAttemptAt);
+      if (Number.isFinite(recordedAt)) lastAttemptByHead.set(charge.headSha, recordedAt);
     } catch { /* Pacing is best effort; the refund below is still owed. */ }
     faults.push({ charge, source: 'audit', reason: stop.reason });
   }
@@ -69,7 +82,7 @@ export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha 
   const refunds = faults.map(({ charge }) => {
     try {
       return refundImpl(rootDir, identity, { jobKey: charge.jobKey, headSha: charge.headSha,
-        launchRequestId: charge.launchRequestId, now: new Date(now).toISOString() });
+        launchRequestId: charge.launchRequestId, now: replayTime.toISOString() });
     } catch (error) { return { refunded: false, reason: error?.code || 'refund-failed' }; }
   });
   const refunded = refunds.filter(refund => refund.refunded).length;
@@ -110,9 +123,11 @@ export async function escalateClosureBudget({ result, rootDir, repo, prNumber,
       ownedRetry: { ...owned, reason: 'closure-budget-inconclusive-only', deadline: new Date(now).toISOString() },
       inconclusiveExhaustion: inconclusive };
   }
+  const invalidReplayTime = inconclusive.reason === 'invalid-now';
+  const diagnosis = invalidReplayTime ? 'invalid replay timestamp prevented refund checks' : 'real closer attempts spent the budget';
   const escalation = await observeWaitImpl({ rootDir, repo, prNumber,
-    headSha: decision.head, waitClass: reason, immediate: true, now, env,
-    reason: `${reason}; real closer attempts spent the budget; owner ${owned.owner}; `
+    headSha: decision.head, waitClass: reason, immediate: true, now: invalidReplayTime ? Date.now() : now, env,
+    reason: `${reason}; ${diagnosis}; owner ${owned.owner}; `
       + `recommended next action: ${owned.recommendedAction}` });
   return { ...result, reason, priorReason: result.reason ?? null,
     needsOperator: true, operatorReason: reason, boundedWait: escalation,

@@ -160,7 +160,8 @@ export async function compareMirrorFailures({ observed, candidateReceipt, candid
     phase = 'replay-base-checks';
     replayStarted = true;
     const status = await runBounded(execution.command,
-      [execution.args[0], '--baseline', plan, receipt, mirrorScript, ...execution.args.slice(4)],
+      [execution.args[0], '--baseline', plan, receipt, execution.mirror ? execution.args[3] : mirrorScript,
+        ...execution.args.slice(4)],
       { cwd: checkout, env: baseEnv, timeoutMs: remainingMs, idleMs: leaseValidationIdleMs(remainingMs),
         stopOnTimeoutExit: true, reusableControllerChannel: true, confirmDrainOnTimeout: true,
         observeCleanup: result => { cleanup = result; } });

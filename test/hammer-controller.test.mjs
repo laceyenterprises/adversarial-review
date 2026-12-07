@@ -1136,7 +1136,7 @@ child.wait()
       const { coverageComplete, cleanCheckout, cleanup, failure, ...handoff } = JSON.parse(bytes);
       assert.deepEqual(handoff, { schemaVersion: 1, head: checkoutHead, outcome: 'deferred',
         validation: 'unknown', reason: mode === 'inner' ? 'child-check-timeout' : 'absolute-timeout',
-        status: 124, ciAuthoritative: false, requiredContexts: [], localFailureObserved: true,
+        status: 124, publishable: false, ciAuthoritative: false, requiredContexts: [], localFailureObserved: true,
         localValidationReceipt: validationPath, cleanupOwner: 'controller',
         controllerRecord: `controller-${f.receipt().token}.json` });
       assert.equal(failure.liveHead, checkoutHead);

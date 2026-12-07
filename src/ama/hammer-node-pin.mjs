@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, symlinkSync } from 'node:fs';
 import { basename, delimiter, isAbsolute, join } from 'node:path';
 import semver from 'semver';
 import { loadAwareTimeoutSeconds } from '../load-aware-timeout.mjs';
@@ -29,54 +29,81 @@ function declaredPin(root) {
   const manifest = readOptional(join(root, 'runtime/node/manifest.json'));
   if (manifest !== null) {
     const range = semver.valid(JSON.parse(manifest)?.version);
-    if (range) return range;
+    if (range) return { range, exact: true };
   }
   const nvmrc = readOptional(join(root, '.nvmrc'));
   if (nvmrc !== null) {
     const version = nvmrc.split('#', 1)[0].trim();
     const range = /^v?\d+(?:\.\d+){0,2}$/.test(version) && semver.validRange(version);
-    if (range) return range;
+    if (range) return { range, exact: semver.valid(version) !== null };
   }
   const pkg = readOptional(join(root, 'package.json'));
   if (pkg === null) return null;
   const range = semver.validRange(JSON.parse(pkg)?.engines?.node);
-  return range && range !== '*' ? range : null;
+  return range && range !== '*' ? { range, exact: false } : null;
 }
 
-function probe(command, args, env) {
+function nodeIdentity(node) {
+  try { return realpathSync(node); }
+  catch { return node; }
+}
+
+function matchingNode(node, range, timeout) {
   try {
-    return execFileSync(command, args, { env, cwd: '/', encoding: 'utf8',
-      timeout: loadAwareTimeoutSeconds(2) * 1000,
-      stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch { return ''; }
+    const version = semver.valid(execFileSync(node, ['--version'], { env: {}, cwd: '/', encoding: 'utf8',
+      timeout, killSignal: 'SIGKILL', maxBuffer: 1024, stdio: ['ignore', 'pipe', 'ignore'] }).trim());
+    if (version && semver.satisfies(version, range)) return { node, version };
+  } catch { /* A failed version read is not an installed match. */ }
 }
 
-function matchingNode(node, range, env) {
-  if (!node || !isAbsolute(node) || basename(node) !== 'node') return;
-  const version = semver.valid(probe(node, ['--version'], env));
-  if (version && semver.satisfies(version, range)) return { node, version };
-}
-
-export function resolveValidationNode(root, env = process.env, execPath = process.execPath) {
-  let range, strict;
+export function resolveValidationNode(root, env = process.env, execPath = process.execPath,
+  { rejected = new Set(), deadline = Infinity } = {}) {
+  let pin, range, strict;
   if (env.HAM_CONTROLLER_RECORD && !/^[\w.-]+\/[\w.-]+$/.test(env.HAM_REPO || '')) {
     return { reason: NODE_PIN_UNAVAILABLE, detail: 'controller validation requires HAM_REPO owner/name' };
   }
   try { strict = strictNodePinRepository(env); }
   catch { return { reason: NODE_PIN_UNAVAILABLE, detail: 'cannot read the strict repository configuration' }; }
-  const failure = (reason, detail) => strict ? { reason, detail }
+  const failure = (reason, detail) => strict || rejected.size > 0 ? { reason, detail }
     : { warning: `${reason}: ${detail}; using the service runtime for an unrelated repository` };
-  try { range = declaredPin(root); }
+  try { pin = declaredPin(root); range = pin?.range; }
   catch (error) { return failure(error instanceof SyntaxError ? NODE_PIN_UNDECLARED : NODE_PIN_UNAVAILABLE,
     'cannot read the target Node declaration'); }
   if (!range && !strict) return {};
   if (!range) return { reason: NODE_PIN_UNDECLARED, detail: 'the target has no supported Node declaration' };
-  const candidates = new Set([env.HAM_VALIDATION_NODE_BIN, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN]);
+  const candidates = [env.HAM_VALIDATION_NODE_BIN, env.HAM_NODE_BIN, execPath, env.AGENT_OS_NODE_BIN];
+  const seen = new Set([...rejected].map(nodeIdentity));
+  const timeout = loadAwareTimeoutSeconds(2) * 1000;
   for (const node of candidates) {
-    const match = matchingNode(node, range, env);
-    if (match) return match;
+    if (typeof node !== 'string' || !isAbsolute(node) || basename(node) !== 'node') continue;
+    let identity;
+    try { identity = realpathSync(node); }
+    catch { continue; }
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return { budgetExpired: true };
+    const match = matchingNode(node, range, Math.min(timeout, remaining));
+    if (Date.now() >= deadline) return { budgetExpired: true };
+    if (match) return pin.exact ? match : { ...match, rangePin: true };
   }
   return { ...failure(NODE_PIN_UNAVAILABLE, `no installed Node matches ${range}`), runtimeUnavailable: true };
+}
+
+export function readNativeLoadFailures(path) {
+  if (!path) return null;
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return null;
+    const buffer = Buffer.alloc(4097);
+    const bytes = readSync(fd, buffer);
+    if (bytes === buffer.length) return null;
+    const failures = JSON.parse(buffer.toString('utf8', 0, bytes));
+    return Array.isArray(failures) && failures.length && failures.every(failure => typeof failure === 'string'
+      && /^runtime ABI \d{1,5} cannot load native addon ABI \d{1,5}$/.test(failure)) ? failures : null;
+  } catch { return null; }
+  finally { if (fd !== undefined) closeSync(fd); }
 }
 
 export function validationNodeEnvironment(env, node, scratch) {

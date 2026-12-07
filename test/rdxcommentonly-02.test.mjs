@@ -58,7 +58,7 @@ function setup(t, repo, extra = {}, loadPolicyImpl = policy, recordedDomain = 'c
   try {
     ensureReviewStateSchema(db);
     db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,revision_ref,domain_id)
-      VALUES (?,?,?,'codex','open',?,?)`).run(repo, 9, AT, HEAD, recordedDomain);
+      VALUES (?,?,?,'codex','open',?,?)`).run(repo.toLowerCase(), 9, AT, HEAD, recordedDomain);
   } finally {
     db.close();
   }
@@ -194,6 +194,11 @@ for (const state of ['unknown', 'error']) {
     assert.equal(closeoutRereview(shared).requested, false);
     assert.equal(shared.snapshot.observations.policy.state, 'complete');
     assert.deepEqual(shared.snapshot.observations.policy.value, { mergeDisabledForRepository: true });
+    assert.deepEqual(shared.snapshot.observations.policy.provenance, {
+      sourceRef: 'repository-merge-disabled-lookup', previousState: state,
+      previousProvenance: { sourceRef: 'fixture-policy' },
+    });
+    assert.ok(shared.decision.evidenceRefs.includes('policy:complete:repository-merge-disabled-lookup'));
   });
 }
 
@@ -214,10 +219,32 @@ test('single-review closeout honors explicit snapshot policy without loading rep
   assert.deepEqual(shared.snapshot.observations.policy, snapshot.observations.policy);
 });
 
+test('single-review lookup preserves sibling fields from a complete policy observation', t => {
+  const { rootDir } = setup(t, DISABLED_REPO, { reviewBody: BLOCKING_BODY, maxRemediationRounds: 2 });
+  const { job } = claim(rootDir);
+  const snapshot = deriveNextActionSnapshot({ head: PUSHED, observations: {
+    policy: { state: 'complete', value: { autonomousMergeExecutionEnabled: false },
+      provenance: { sourceRef: 'fixture-policy' } },
+  } });
+  const shared = remediationCloseout({ rootDir, job, completedAt: CLAIM_AT, headSha: PUSHED,
+    workerPushedHeadSha: PUSHED, ciGate: { state: 'green', headSha: PUSHED }, snapshot, loadPolicyImpl: policy });
+  assert.deepEqual(shared.snapshot.observations.policy.value, {
+    autonomousMergeExecutionEnabled: false, mergeDisabledForRepository: true,
+  });
+  assert.deepEqual(shared.snapshot.observations.policy.provenance.previousProvenance, { sourceRef: 'fixture-policy' });
+});
+
 test('repository name case does not change the result', t => {
-  const { rootDir, job } = setup(t, DISABLED_REPO.toUpperCase());
+  const disabledRepo = DISABLED_REPO.toUpperCase();
+  const { rootDir, job } = setup(t, disabledRepo);
   assert.equal(job.remediationPlan.currentRound, 0);
   assert.equal(claim(rootDir).job.remediationPlan.currentRound, 1);
+
+  const loadDisabledPolicy = t.mock.fn(policy);
+  assert.equal(isMergeDisabledForJobRepository({
+    rootDir, repo: disabledRepo, prNumber: job.prNumber, domainId: 'code-pr', loadPolicyImpl: loadDisabledPolicy,
+  }), true);
+  assert.equal(loadDisabledPolicy.mock.callCount(), 1);
 
   const mergeRepo = 'Example-Org/MERGE-repo';
   const { rootDir: mergeRootDir, job: mergeJob } = setup(t, mergeRepo);

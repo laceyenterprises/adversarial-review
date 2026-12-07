@@ -35,7 +35,12 @@ test('the rule: partial coverage with no failure on a clean head defers to decla
   assert.equal(unknownDefersToCi({ ...base, localFailureObserved: true }).reason, 'local-failure-observed');
   assert.equal(unknownDefersToCi({ ...base, checks: [...PARTIAL.checks, { name: 'third', result: 'fail' }] }).reason,
     'local-failure-observed');
+  assert.equal(unknownDefersToCi({ ...base, checks: [{ name: 'interrupted check', failure: { tests: ['fixture'] } }] }).reason,
+    'local-failure-observed');
   assert.equal(unknownDefersToCi({ ...base, requiredContexts: [] }).ciAuthoritative, false);
+  assert.deepEqual(unknownDefersToCi({ ...base, forPublication: true, requiredContexts: [] }),
+    { ciAuthoritative: false, publishable: true, requiredContexts: [] });
+  assert.equal(unknownDefersToCi({ ...base, forPublication: true, requiredContexts: [], cleanCheckout: false }).publishable, false);
   assert.equal(unknownDefersToCi({ ...base, cleanCheckout: false }).reason, 'checkout-not-clean-at-head');
   for (const reason of ['canceled:SIGTERM', 'node-pin-undeclared']) {
     assert.equal(unknownDefersToCi({ ...base, reason }).ciAuthoritative, false, reason);
@@ -43,6 +48,7 @@ test('the rule: partial coverage with no failure on a clean head defers to decla
   const receipt = { validation: 'unknown', reason: 'absolute-timeout', ciAuthoritative: true, cleanup: 'finished',
     coverageComplete: false, cleanCheckout: true, localFailureObserved: false };
   assert.equal(hasCompletedUnknownValidationEvidence(receipt), true);
+  assert.equal(hasCompletedUnknownValidationEvidence({ ...receipt, requiredContexts: [] }), false);
   assert.equal(recordedUnknownDefersToCi(receipt, CONTEXTS), true);
   assert.equal(recordedUnknownDefersToCi({ ...receipt, cleanCheckout: undefined }, CONTEXTS), false);
   assert.equal(recordedUnknownDefersToCi({ ...receipt, cleanup: 'controller-owned' }, CONTEXTS), false);
@@ -162,7 +168,8 @@ test('an unavailable Node pin permits publication on a clean exact head and requ
     if (!canPublish) {
       assert.equal(recorded, null, 'an unbound run leaves no exact-head deferral');
     } else {
-      assert.equal(recorded.ciAuthoritative, true);
+      assert.equal(recorded.publishable, true);
+      assert.equal(recorded.ciAuthoritative, contexts.length > 0);
       assert.equal(recorded.reason, 'node-pin-unavailable');
       assert.deepEqual(recorded.requiredContexts, contexts);
       assert.equal(recorded.coverageComplete, false);
@@ -358,33 +365,65 @@ for (const exit of [75, 137]) {
       await drainController(repo, { drained, reason: 'shell-exited' });
       const resumed = check();
       assert.equal(resumed.status, 0, resumed.stderr);
-      assert.equal(resumed.batteries, 1);
+      assert.equal(resumed.batteries, stopped.batteries, 'the deferred check starts no battery');
       assert.equal(deferralOf(repo).cleanup, cleanup);
     });
   }
 }
 
-for (const [reason, scenario, batteries] of [
-  ['harness-fault:socket-path', { rows: { checks: [{ name: 'socket', result: 'fail', socketPathFault: true }] },
-    exit: 42, cleanup: 'controller-owned' }, 1],
-  ['canonical-mirror-environment-unavailable', { runnerUnavailable: true }, 0],
-]) {
-  test(`a drained shell exit can reuse controller-owned evidence for ${reason}`, async t => {
-    const repo = fixture(t);
-    const stopped = runValidator(repo, scenario, { controlled: true });
-    assert.equal(stopped.status, 75, stopped.stderr);
-    assert.equal(deferralOf(repo).reason, reason);
-    assert.equal(deferralOf(repo).cleanup, 'controller-owned');
-    const check = () => runValidator(repo, { exit: 1 }, { args: ['--check-deferred'] });
-    await drainController(repo, { reason: 'shell-exited', leaseCleanup: { released: false, reason: 'lease-cleanup-failed' } });
-    assert.equal(check().status, 75);
-    await drainController(repo, { reason: 'shell-exited' });
-    const resumed = check();
-    assert.equal(resumed.status, 0, resumed.stderr);
-    assert.equal(resumed.batteries, batteries);
-    assert.equal(deferralOf(repo).cleanup, 'finished');
-  });
-}
+test('a drained shell exit can reuse controller-owned evidence for a socket-path fault', async t => {
+  const repo = fixture(t);
+  const stopped = runValidator(repo, {
+    rows: { checks: [{ name: 'socket', result: 'fail', socketPathFault: true }] },
+    exit: 42,
+    cleanup: 'controller-owned',
+  }, { controlled: true });
+  assert.equal(stopped.status, 75, stopped.stderr);
+  assert.equal(deferralOf(repo).reason, 'harness-fault:socket-path');
+  assert.equal(deferralOf(repo).cleanup, 'controller-owned');
+  const check = () => runValidator(repo, { exit: 1 }, { args: ['--check-deferred'] });
+  await drainController(repo, { reason: 'shell-exited', leaseCleanup: { released: false, reason: 'lease-cleanup-failed' } });
+  assert.equal(check().status, 75);
+  await drainController(repo, { reason: 'shell-exited' });
+  const resumed = check();
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(resumed.batteries, 1);
+  assert.equal(deferralOf(repo).cleanup, 'finished');
+});
+
+test('a missing runner leaves a finished deferral without launching a battery', t => {
+  const repo = fixture(t);
+  const result = runValidator(repo, { runnerUnavailable: true }, { controlled: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.batteries, 0);
+  assert.equal(deferralOf(repo).reason, 'canonical-mirror-environment-unavailable');
+  assert.equal(deferralOf(repo).cleanup, 'finished');
+});
+
+test('controller: unreadable final validation evidence keeps a drained receipt deferred', async t => {
+  const repo = fixture(t);
+  const stopped = runValidator(repo, { rows: PARTIAL, stop: ['absolute-timeout', 124], exit: 124, cleanup: 'controller-owned' },
+    { controlled: true });
+  assert.equal(stopped.status, 75, stopped.stderr);
+  const recorded = deferralOf(repo);
+  assert.equal(recorded.cleanup, 'controller-owned');
+
+  await drainController(repo);
+  const validEvidence = readFileSync(recorded.localValidationReceipt);
+  const checkDeferred = () => runValidator(repo, { exit: 1 }, { args: ['--check-deferred'] });
+  writeFileSync(recorded.localValidationReceipt, '{\n');
+  const resumed = checkDeferred();
+  assert.equal(resumed.status, 75, resumed.stderr);
+  assert.equal(resumed.batteries, stopped.batteries, 'the deferred check starts no battery');
+  assert.deepEqual(deferralOf(repo), recorded, 'the unreadable evidence leaves the receipt unpromoted');
+
+  writeFileSync(recorded.localValidationReceipt, validEvidence);
+  const restored = checkDeferred();
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.equal(restored.batteries, stopped.batteries, 'restored evidence is reused without a battery');
+  assert.equal(deferralOf(repo).cleanup, 'finished');
+  assert.equal(deferralOf(repo).ciAuthoritative, true);
+});
 
 test('close, queue and merge evidence require the final exact-head check receipt for a new UNKNOWN', async t => {
   const repo = fixture(t);

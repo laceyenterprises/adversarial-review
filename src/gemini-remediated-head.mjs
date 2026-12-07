@@ -132,6 +132,7 @@ export function geminiRemediatedReviewerExclusions({
  * unverified remediator candidate is.
  *
  * @returns {{ available: boolean, reviewerModel: string|null, reason: string|null,
+ *   blockedQuota?: Array<{ harness: string, resetAt?: string }>,
  *   considered: Array<{ reviewerModel: string, selected: boolean, reason: string }> }}
  */
 export function alternateReviewerForGeminiRemediation({
@@ -166,5 +167,8 @@ export function alternateReviewerForGeminiRemediation({
     return { available: true, reviewerModel, reason: null, considered };
   }
   const blocked = caps.find((cap) => cap.capped) || caps[caps.length - 1];
-  return refuse(blocked.capped ? `capped:${blocked.capSource}` : `unavailable:${blocked.state || 'unknown'}`);
+  return {
+    ...refuse(blocked.capped ? `capped:${blocked.capSource}` : `unavailable:${blocked.state || 'unknown'}`),
+    blockedQuota: caps,
+  };
 }

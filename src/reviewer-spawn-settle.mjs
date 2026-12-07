@@ -1,6 +1,6 @@
 import { formatPrimaryReversalReviewContext } from './ama/primary-reversal-review.mjs';
 import { parseReviewerBudgetDeferral, REVIEWER_GITHUB_BUDGET_DEFERRED } from './reviewer-github-budget.mjs';
-import { PUBLIC_HYGIENE_HOLD_FAILURE_CLASS, PUBLIC_HYGIENE_HOLD_MESSAGE } from './reviewer-outcomes.mjs';
+import { assertReviewHeadCurrent, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS, PUBLIC_HYGIENE_HOLD_MESSAGE } from './reviewer-outcomes.mjs';
 import { createGeneratedReviewDelivery } from './reviewer-generated-review-delivery.mjs';
 import { formatTenureReviewRange, readTenureReviewRange } from './pr-tenure.mjs';
 import { withRepositoryStateCycle } from './repository-state-lock.mjs';
@@ -390,20 +390,24 @@ async function defaultPostGitHubReviewWithCapture(args) {
 async function readCallerPostPublicContent({ repo, prNumber, headSha, execGhImpl }) {
   if (!/^[0-9a-f]{40}$/i.test(headSha)) return null;
   const read = args => execGhImpl({ args, totalTimeoutMs: 15_000 });
+  let pr;
   try {
     const { stdout } = await read(['api', `repos/${repo}/pulls/${prNumber}`]);
-    const pr = JSON.parse(stdout);
-    if (pr.head?.sha !== headSha) return null;
-    const content = { title: pr.title, body: pr.body };
-    if (!/^[0-9a-f]{40}$/i.test(pr.base?.sha ?? '')) return content;
-    const result = await read([
-      'api', '-H', 'Accept: application/vnd.github.diff', `repos/${repo}/compare/${pr.base.sha}...${headSha}`,
-    ]).catch(() => null);
-    return { ...content, diff: result?.stdout };
+    pr = JSON.parse(stdout);
   } catch {
     // Optional recovery evidence. The scanner's original refusal still owns custody.
     return null;
   }
+  const currentHeadSha = pr?.head?.sha;
+  if (typeof currentHeadSha !== 'string' || !/^[0-9a-f]{40}$/i.test(currentHeadSha)) return null;
+  assertReviewHeadCurrent({ repo, prNumber,
+    normalizedHeadSha: headSha.toLowerCase(), normalizedCurrentHeadSha: currentHeadSha.toLowerCase() });
+  const content = { title: pr.title, body: pr.body };
+  if (!/^[0-9a-f]{40}$/i.test(pr.base?.sha ?? '')) return content;
+  const result = await read([
+    'api', '-H', 'Accept: application/vnd.github.diff', `repos/${repo}/compare/${pr.base.sha}...${headSha}`,
+  ]).catch(() => null);
+  return { ...content, diff: result?.stdout };
 }
 
 function shouldPostAdapterReviewBody(result) {
@@ -445,7 +449,8 @@ function resultWithGitHubPostFailure(result, err) {
   return {
     ...result,
     ok: false,
-    failureClass: err?.code === 'PUBLIC_HYGIENE_HOLD' ? PUBLIC_HYGIENE_HOLD_FAILURE_CLASS : 'review-post',
+    failureClass: err?.code === 'PUBLIC_HYGIENE_HOLD' ? PUBLIC_HYGIENE_HOLD_FAILURE_CLASS
+      : err?.failureClass === 'stale-review-head' ? err.failureClass : 'review-post',
     stderrTail: previewLogText([result?.stderrTail, detail].filter(Boolean).join('\n')),
     stdoutTail: result?.stdoutTail || null,
     error: detail || err?.message || String(err),

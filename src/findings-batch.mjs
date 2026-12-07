@@ -135,6 +135,10 @@ function liveFindingBatchConcurrency(value) {
   return value;
 }
 
+// Claims run once a day (one catch-up per repository per day at most).
+// Collection, publication and stuck-batch handling keep their hourly cadence.
+export const DEFAULT_CLAIM_INTERVAL_MS = 24 * 3600000;
+
 export function findingBatchOptions(env = process.env) {
   const positive = (key, fallback) => {
     const value = Number(env[key] ?? fallback);
@@ -143,7 +147,7 @@ export function findingBatchOptions(env = process.env) {
   };
   return {
     batchSize: positive('ADVERSARIAL_FINDINGS_BATCH_SIZE', 100),
-    intervalMs: positive('ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS', 3600000),
+    intervalMs: positive('ADVERSARIAL_FINDINGS_BATCH_INTERVAL_MS', DEFAULT_CLAIM_INTERVAL_MS),
     maxAgeMs: findingBacklogMaxAgeMs(env),
     timeoutMs: positive('ADVERSARIAL_FINDINGS_BATCH_TIMEOUT_MS', 24 * 3600000),
     publishReceiptGraceMs: positive('ADVERSARIAL_FINDINGS_BATCH_PUBLISH_RECEIPT_GRACE_MS', 10 * 60000),
@@ -155,8 +159,11 @@ export function findingBatchOptions(env = process.env) {
 }
 
 // Immediate assignment is the CAS: every open finding gets one durable owner,
-// even while an older batch in its area is still running. Dispatch admission
-// continues to own worker capacity and budget.
+// even while an older batch in its repository is still running. Dispatch
+// admission continues to own worker capacity and budget.
+// FINDINGSCATCHUP-01: one catch-up per repository. Findings group by repository
+// only (priority orders them inside it) and chunk only by batchSize, so a day's
+// backlog becomes one PR per repository rather than one per area and priority.
 export function claimFindingBatches(db, day, { batchSize = 100, manifest = null, readConsensus = readRemediationConsensus,
   now = Date.now(), env = process.env, maxAgeMs } = {}) {
   if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw Error('invalid batchSize');
@@ -190,9 +197,8 @@ export function claimFindingBatches(db, day, { batchSize = 100, manifest = null,
     for (const row of [...pending, ...notes].sort((a, b) => a.priority - b.priority
       || a.captured_at.localeCompare(b.captured_at)
       || String(a.finding_id || a.note_id).localeCompare(String(b.finding_id || b.note_id)))) {
-      const key = JSON.stringify([row.repo, row.area, row.priority]);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(row);
+      if (!groups.has(row.repo)) groups.set(row.repo, []);
+      groups.get(row.repo).push(row);
     }
     const batches = [];
     const chunks = [...groups.values()].flatMap(rows => {
@@ -201,10 +207,12 @@ export function claimFindingBatches(db, day, { batchSize = 100, manifest = null,
       return result;
     }).sort((a, b) => a[0].priority - b[0].priority || a[0].captured_at.localeCompare(b[0].captured_at));
     for (const rows of chunks) {
+      // The first row is the highest-priority, oldest member: its area labels
+      // the batch for logs and reports; the batch itself spans areas.
       const { repo, area } = rows[0];
       // A released finding is re-batched under its attempt number, so a retry
       // never collides with the released batch's identity, key or artifacts.
-      const contentId = createHash('sha256').update(JSON.stringify([repo, area,
+      const contentId = createHash('sha256').update(JSON.stringify([repo,
         rows.map(row => (row.finding_id && row.attempts ? `${row.finding_id}#${row.attempts}` : row.finding_id || row.note_id))]))
         .digest('hex');
       const batchId = manifest ? createHash('sha256').update(`${manifest.sha256}:${contentId}`).digest('hex') : contentId;
@@ -517,15 +525,16 @@ async function fetchFindingBatchPublication(repo, branch, options) {
 export function findingBatchPublishPrompt(batch, outputPath, branch) {
   return `Publish the prepared findings batch ${batch.batch_id} in ${batch.repo} from branch ${JSON.stringify(branch)}.
 Do not prepare a fresh branch or reapply findings. Read the provisional outcomes at ${JSON.stringify(outputPath)}.
-Use normal review through hq pr open --spec-ref none for exactly one PR carrying this exact body marker:
+Use normal review for exactly one PR carrying this exact body marker:
 Finding-Batch: ${batch.batch_id}
-First look for an existing PR on this branch, including closed and merged PRs. Reuse it; never open a second PR.
+First look for an existing PR on this branch, including closed and merged PRs. Reuse an existing PR.
+Only if no PR exists, run hq pr open --spec-ref none for the bound head.
 Do not reopen a closed PR or merge anything. Preserve every finding/advisory outcome and reason.
 Update only prNumber and headSha to the published PR number and head in ${batch.repo}. Write the complete JSON to a
 temporary file in the same directory, chmod it to 0664, and rename it over the outcomes file before ending.
 Do not commit the artifact. If publication fails, leave the batch unresolved.
-The prepare launch already validated and pushed this exact head. Do not re-run local test suites; run hq pr open for the
-bound head. GitHub CI runs on the PR.
+The prepare launch already validated and pushed this exact head. Do not re-run local test suites or re-push.
+GitHub CI runs on the PR.
 `;
 }
 
@@ -1202,7 +1211,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
   return { completed: !stopped };
 }
 
-// Claims follow the configured cadence; collection/publication runs at least hourly.
+// Claims follow the configured cadence (daily by default); collection/publication runs at least hourly.
 // Startup failures and fleet stops retry next poll.
 // Restarts retain the durable per-batch fences.
 export function createFindingBatchTicker(options) {

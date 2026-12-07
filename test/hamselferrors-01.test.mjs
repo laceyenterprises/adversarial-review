@@ -232,8 +232,10 @@ test('canonical runner replaces ad-hoc validation and holds mirror setup faults 
   mkdirSync(join(root, 'scripts/ci-mirror'), { recursive: true });
   mkdirSync(join(root, 'modules/example/src/synthetic_package'), { recursive: true });
   writeFileSync(join(root, 'modules/example/src/synthetic_package/__init__.py'), '');
-  writeFileSync(join(root, 'scripts/ci-mirror/run-ci-mirror.py'), `import sys\nprint("ModuleNotFoundError: No module named 'synthetic_package'", flush=True)\nprint('synthetic later output ' * 10000, flush=True)\nsys.exit(1)\n`);
-  assert.deepEqual(canonicalHammerValidation(root, ['modules/example/src/example.py']), {
+  const mirror = readFileSync(new URL('./fixtures/ci-mirror-baseline.py', import.meta.url), 'utf8');
+  writeFileSync(join(root, 'scripts/ci-mirror/run-ci-mirror.py'),
+    `${mirror}\nprint("ModuleNotFoundError: No module named 'synthetic_package'", flush=True)\nprint('synthetic later output ' * 10000, flush=True)\nsys.exit(1)\n`);
+  assert.deepEqual(canonicalHammerValidation(root, ['modules/example/src/example.py'], { env: {} }), {
     command: 'python3', args: ['scripts/ci-mirror/run-ci-mirror.py', '--', 'modules/example/src/example.py'] });
   assert.equal(ownPackageImportFault("ModuleNotFoundError: No module named 'third_party'", new Set(['synthetic_package'])), false);
   const fixtureEnv = strictFixtureEnv(root, 'agent-os');
@@ -261,7 +263,7 @@ test('canonical runner replaces ad-hoc validation and holds mirror setup faults 
     '--', 'arbitrary-ad-hoc-test.py'], { cwd: root, env: validationEnv, encoding: 'utf8', timeout: 20000 });
   assert.equal(noGit.status, 127, noGit.stderr);
   assert.match(noGit.stderr, /canonical-validation-deferred: canonical-mirror-environment-unavailable/);
-  writeFileSync(join(root, 'scripts/ci-mirror/run-ci-mirror.py'), 'import sys\nprint("FAILED synthetic assertion")\nsys.exit(1)\n');
+  writeFileSync(join(root, 'scripts/ci-mirror/run-ci-mirror.py'), `${mirror}\nprint("FAILED synthetic assertion")\nsys.exit(1)\n`);
   const failure = spawnSync(process.execPath, [new URL('../bin/hammer-validate.mjs', import.meta.url).pathname,
     '--canonical', '--', 'modules/example/src/example.py'], { cwd: root, env: isolatedEnv(root), encoding: 'utf8', timeout: 20000 });
   assert.equal(failure.status, 1, failure.stderr);
@@ -300,6 +302,7 @@ test('review-service canonical selection runs touched and importer tests through
   assert.equal(runner.command, process.execPath);
   assert.deepEqual(runner.args, ['test/run-tests.mjs', 'test/example.test.mjs', 'test/adapters/adapter.test.mjs']);
   assert.equal(runner.selectedTestFiles, 2);
+  assert.equal(canonicalHammerValidation(root, ['docs/unrelated.md']), null);
   assert.throws(() => canonicalHammerValidation(root, ['../foreign']), /repository-relative/);
 
   for (const status of [0, 124]) {
@@ -312,7 +315,16 @@ test('review-service canonical selection runs touched and importer tests through
   }
 });
 
-test('legacy canonical validation defers Git discovery failures on the committed head to GitHub CI', t => {
+test('a pnpm workflow without a diff-selected runner defers its whole-suite scripts to CI', t => {
+  const root = scratch(t);
+  mkdirSync(join(root, '.github/workflows'), { recursive: true });
+  writeFileSync(join(root, '.github/workflows/ci.yml'), 'on: pull_request\njobs: {test: {steps: [{run: pnpm test}]}}\n');
+  writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  writeFileSync(join(root, 'package.json'), '{"packageManager":"pnpm@10.11.0","scripts":{"test":"vitest run"}}');
+  assert.equal(canonicalHammerValidation(root, ['src/example.ts']), null);
+});
+
+test('legacy canonical validation grants CI authority for Git discovery failures only with declared contexts', t => {
   const root = scratch(t);
   writeFileSync(join(root, '.nvmrc'), `${process.version}\n`);
   const env = { ...strictFixtureEnv(root, 'adversarial-review'),
@@ -326,20 +338,37 @@ test('legacy canonical validation defers Git discovery failures on the committed
     assert.equal(result.status, 0, result.stderr);
   }
   writeFileSync(join(root, '.git/info/exclude'), '/*\n');
-  for (const reviewedSha of [undefined, 'missing-reviewed-sha']) {
+  const progress = join(root, 'dispatch', env.HQ_LAUNCH_REQUEST_ID, 'hammer-progress', env.HQ_WORKER_RUN_ID);
+  const cases = [
+    { reviewedSha: undefined, phase: 'canonical-validation-deferred', message: 'candidate can publish' },
+    { reviewedSha: 'missing-reviewed-sha', phase: 'canonical-validation-deferred', message: 'candidate can publish' },
+    { reviewedSha: 'missing-reviewed-sha', phase: 'local-battery-skipped-github-required-gate-authoritative',
+      message: 'wait for exact-head GitHub checks', contexts: true },
+  ];
+  for (const { reviewedSha, phase, message, contexts } of cases) {
+    if (contexts) {
+      writeFileSync(env.AGENT_OS_CONFIG_PATH, `version: 1
+github:
+  org: synthetic
+roles:
+  adversarial:
+    merge_authority:
+      required_check_contexts_by_repository:
+        - repository: ${env.HAM_REPO}
+          contexts: [repo-guards]
+`);
+    }
     const result = spawnSync(process.execPath, [new URL('../bin/hammer-validate.mjs', import.meta.url).pathname,
       '--', process.execPath, '-e', 'throw new Error("legacy command must not execute")'],
     { cwd: root, env: { ...env, ...(reviewedSha ? { HAM_REVIEWED_SHA: reviewedSha } : {}) },
       encoding: 'utf8', timeout: 20000 });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stderr, /local-battery-skipped-github-required-gate-authoritative/);
+    assert.ok(result.stderr.includes(`${phase}; ${message}`), result.stderr);
     assert.doesNotMatch(result.stderr, /Command failed|Error:|scratch retained/);
-  }
-  const progress = join(root, 'dispatch', env.HQ_LAUNCH_REQUEST_ID, 'hammer-progress', env.HQ_WORKER_RUN_ID);
-  assert.equal(JSON.parse(readFileSync(join(progress, 'last-phase.json'))).reason,
-    'local-battery-skipped-github-required-gate-authoritative');
-  for (const receipt of ['validation-passed', 'validation-failed', 'terminal-stop']) {
-    assert.equal(existsSync(join(progress, `${receipt}.json`)), false, receipt);
+    assert.equal(JSON.parse(readFileSync(join(progress, 'last-phase.json'))).reason, phase);
+    for (const receipt of ['validation-passed', 'validation-failed', 'terminal-stop']) {
+      assert.equal(existsSync(join(progress, `${receipt}.json`)), false, receipt);
+    }
   }
 });
 

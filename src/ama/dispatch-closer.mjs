@@ -1,3 +1,4 @@
+import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
 import { priorValidationFailureContext } from './validation-failure.mjs';
 import { readPrTenure } from '../pr-tenure.mjs';
 import { isLivePackDeferralText } from '../kernel/remediation-reply.mjs';
@@ -24,7 +25,7 @@ import { CLOSER_INCONCLUSIVE_BACKOFF_REASON, CLOSER_INCONCLUSIVE_WAIT_CLASS, cla
 import { repositoryObservationCache } from '../repository-state-cache.mjs';
 import { withRepositoryStateCycle } from '../repository-state-lock.mjs';
 import { infrastructureOnlyFailures, recordedCiFailures } from '../ci-infrastructure.mjs';
-import { readWorkerDispatchFiles, readHostIdentitySync } from '../dispatch-files-client.mjs';
+import { readWorkerDispatchFiles, readHostIdentity } from '../dispatch-files-client.mjs';
 import { readWorkerObservation } from '../dispatch-read-client.mjs';
 import { loadAppSdkSync } from '../app-sdk-loader.mjs';
 import { prepareQueueCloserDispatch, queueAdmissionCallback } from '../finalization/queue-closer.mjs';
@@ -211,6 +212,7 @@ import {
   HAMMER_TARGET_REDRIVE_CAP_EXHAUSTED_REASON,
   HAMMER_TARGET_REDRIVE_CAP_SUPPRESSION_STATE,
   evaluateHammerRetryCap,
+  rearmClosureOnCloserRevision,
   rearmOperatorApprovedCloser,
   evaluateHammerDeferralQueue,
   normalizeHammerLifetimeDispatchCeiling,
@@ -245,8 +247,7 @@ import {
   CLOSER_REPEAT_SKIPPED_REASON,
   applyCloserOperatorRedrive,
   closerNoDeliveryAttemptKey,
-  evaluateCloserNoDeliveryGate,
-  readCloserNoDeliveryLedger,
+  reconcileCloserNoDeliveryGate,
   recordCloserNoDeliveryAttempt,
   recordCloserRepeatSkipped,
 } from './closer-no-delivery.mjs';
@@ -835,9 +836,14 @@ async function suppressHammerRetryCapExhaustion({
     ? 'ama_closer.hammer_target_redrive_cap_exhausted'
     : 'ama_closer.hammer_retry_cap_exhausted';
   const effectiveCap = Number.isFinite(Number(cap)) ? Number(cap) : HAMMER_RETRY_CAP_TOTAL_DISPATCHES;
-  const approval = readHammerRetryCapLedger(rootDir, identity)?.operatorApprovalRearms?.[headSha];
-  // A consumed approval is a new exhaustion episode, even in this process.
-  const approvalEpisode = approval?.state === 'consumed' ? `\0approval\0${headSha}` : '';
+  const capLedger = readHammerRetryCapLedger(rootDir, identity);
+  const approval = capLedger?.operatorApprovalRearms?.[headSha];
+  // A consumed approval or closer-revision re-arm is a new exhaustion episode,
+  // even in this process.
+  const rearmedByRevision = Object.entries(capLedger?.closerRevisionRearms || {})
+    .filter(([key, rearm]) => key.startsWith(`${headSha}@`) && rearm?.state === 'consumed').map(([key]) => key);
+  const approvalEpisode = (approval?.state === 'consumed' ? `\0approval\0${headSha}` : '')
+    + rearmedByRevision.map(key => `\0revision\0${key}`).join('');
   const alertSeriesKey = (lifetime
     ? `${repo}\0${prNumber}\0lifetime`
     : target
@@ -5263,6 +5269,16 @@ async function maybeDispatchAmaCloserAttempt({
     } catch (error) {
       logger?.warn?.(`[ama-closer] operator approval re-arm deferred for ${dispatchContext?.repo}#${prNumber}: ${error?.message || error}`);
     }
+    // CLOSERREARM-01: the same grant the closure pass makes, for entry points
+    // that reach the closer without one (rescue, standalone dispatch).
+    try {
+      rearmClosureOnCloserRevision(dispatchContext?.rootDir || SUBMODULE_ROOT,
+        { repo: dispatchContext?.repo, prNumber }, { jobKey: reviewState.headSha,
+          headSha: prMetadata.headSha, now: dispatchContext?.dispatchedAt,
+          lifetimeDispatchCeiling: cfg?.hammerLifetimeDispatchCeiling });
+    } catch (error) {
+      logger?.warn?.(`[ama-closer] closer-revision re-arm deferred for ${dispatchContext?.repo}#${prNumber}: ${error?.message || error}`);
+    }
     // GUARDREVERT-01: an unchanged deterministic terminal decision fences
     // every hammer route, including ownerless recovery and clean eligible
     // closures. Legacy transient evidence stops keep their recovery probes.
@@ -5587,15 +5603,16 @@ async function maybeDispatchAmaCloserAttempt({
     : [];
   const promptDir = dispatchContext.promptDir || amaCloserPromptDir(rootDir);
   const hostIdentity = dispatchContext.hqOwnerUser ? {ownerUser: dispatchContext.hqOwnerUser}
-    : readHostIdentitySync({hqRoot, env, signal, deadlineMs: dispatchContext.deadlineMs});
+    : await readHostIdentity({hqRoot, env, signal, deadlineMs: dispatchContext.deadlineMs});
   const ownerUser = hostIdentity.ownerUser;
-  if (!ownerUser && ['timeout', 'spawn-failure', 'unavailable'].includes(hostIdentity.reason)) {
+  if (!ownerUser && ['timeout', 'spawn-failure', 'unavailable', 'session-unavailable'].includes(hostIdentity.reason)) {
     const reason = `host-identity-${hostIdentity.reason}`;
     logger.log?.(`[ama-closer] deferred ${repo}#${prNumber}: ${reason}`);
     return noAmaDispatch({dispatched: false, skipMergeAgent: true, recoveryWait: true,
       retryable: true, preservePredecessorArtifacts: true, reason});
   }
   if (!ownerUser) {
+    if (hostIdentity.reason === 'session-missing') logger.log?.(`[ama-closer] refused ${repo}#${prNumber}: host-identity-session-missing`);
     throw new Error(`AMA audit bootstrap refused: HQ ownerUser is unavailable for ${hqRoot} (host-identity-${hostIdentity.reason})`);
   }
   const auditPath = amaAuditFilePath(hqRoot, repo, prNumber, reviewedSha);
@@ -6314,16 +6331,13 @@ async function maybeDispatchAmaCloserAttempt({
     }));
   }
   let existingDispatchStatus = null;
+  let existingCloserOutcome = null;
   if (existingRecord?.launchRequestId) {
     let releaseUnprovenTerminalHold = false;
     let releaseUnprovenTerminalHoldError = null;
     let releaseUnprovenTerminalHoldMerged = false;
     let advancedTerminalDispatchSuperseded = false;
-    let hammerEndedWithoutMerge = false;
-    // CLOSERRETRY-01: failure class of a hammer that ended with the PR still open.
-    let hammerNoDeliveryClass = null;
-    // INCONCLUSIVERETRY-01b: an ended launch that could not conclude.
-    let inconclusiveOutcome = null;
+    let openHammerExit = null;
     throwIfAborted(signal);
     const statusProbe = await probeAmaCloserDispatchStatus({
       hqPath,
@@ -6589,7 +6603,6 @@ async function maybeDispatchAmaCloserAttempt({
           // even when its remediation commit advanced the head. Treating that
           // head advance as supersession hid the failed closure attempt and
           // bypassed the bounded hammer retry/alert path (HAMSYNC-01).
-          hammerEndedWithoutMerge = true;
           const noMergeOutcome = hammerOutcome.outcome;
           const exitedWithoutClose = noMergeOutcome === HAMMER_EXITED_WITHOUT_CLOSE;
           finalHammerRetryReason = noMergeOutcome;
@@ -6615,64 +6628,11 @@ async function maybeDispatchAmaCloserAttempt({
             lastError: noMergeOutcome,
             outcome: noMergeOutcome,
           }));
-          const noMergeDetails = hammerNoMergeDetails({ hqRoot, launchRequestId: existingRecord.launchRequestId,
-            runId: existingRecord.workerRunId, raw: hammerOutcome.reason || noMergeOutcome });
-          // INCONCLUSIVERETRY-01b: the closer's own terminal-stop/last-phase
-          // receipt or the launch failure decides. An unmoved head that could
-          // not conclude is refunded in full; a real or unknown stop keeps the
-          // bounded exit refund below and stays counted.
-          const outcomeClass = exitedWithoutClose && !existingDispatchHeadAdvanced
-            && (terminalLivePr.headRefOid || targetRemediationSha) === existingRecord.headSha
-            ? classifyCloserOutcome({ reason: noMergeDetails.lastPhase,
-              failureClass: prefetchedLaunchRequestProbe?.row?.failure_class }) : null;
-          let inconclusiveRefund = null;
-          if (outcomeClass?.kind === 'inconclusive' && isHammerWorkerClass(existingRecord.workerClass || workerClass)) {
-            inconclusiveOutcome = outcomeClass;
-            inconclusiveRefund = refundInconclusiveCloserLaunch({ rootDir, repo, prNumber, jobKey: reviewedSha,
-              record: existingRecord, dispatchIdentity: existingDispatchIdentity, updateRecord: updateDispatchRecord,
-              now: dispatchContext.dispatchedAt, logger });
-          }
-          // An exit without a close never ran its close, so its re-arm is
-          // refunded (bounded) instead of spending the series' real retry.
-          const releasedCompanion = hammerStopRelease?.hammerStop;
-          const dependencyRearmed = releasedCompanion?.predicate === COMPANION_PR_MISSING
-            && releasedCompanion.launchRequestId === existingRecord.launchRequestId;
-          const retryRefund = exitedWithoutClose && !dependencyRearmed
-            && !(inconclusiveRefund?.refunded || inconclusiveRefund?.reason === 'already-refunded')
-            && existingRecord.dispatchReason !== 'exhausted-final-hammer'
-            && dispatchContext.dispatchReason !== 'exhausted-final-hammer'
-            && isHammerWorkerClass(existingRecord.workerClass || workerClass)
-            ? refundExitedHammerDispatchBestEffort({
-              rootDir,
-              repo,
-              prNumber,
-              jobKey: reviewedSha,
-              record: existingRecord,
-              now: dispatchContext.dispatchedAt,
-              logger,
-            })
-            : null;
-          hammerNoDeliveryClass = noMergeDetails.phaseOutcome !== 'unclassified'
-            ? noMergeDetails.phaseOutcome : noMergeOutcome;
-          logAmaCloserDispatchEvent(logger, exitedWithoutClose
-            ? 'ama_closer.hammer_exited_without_close'
-            : 'ama_closer.hammer_ended_without_merge', {
-            repo,
-            prNumber,
-            headSha: existingRecordLeaseIdentity.headSha,
-            currentHeadSha: terminalLivePr.headRefOid || null,
-            launchRequestId: existingRecord.launchRequestId,
-            dispatchId: existingRecord.dispatchId || null,
-            observedWorkerStatus: reportedNoWork ? 'failed' : 'succeeded',
-            classification: exitedWithoutClose ? HAMMER_EXITED_WITHOUT_CLOSE : 'hammer-ended-without-merge',
-            ...noMergeDetails,
-            ...(retryRefund ? { retryRefund } : {}),
-            ...(inconclusiveOutcome ? { inconclusive: inconclusiveOutcome } : {}),
-          }, { level: 'warn' });
+          openHammerExit = { hammerOutcome, liveHead: terminalLivePr.headRefOid || null, reportedNoWork };
         }
       }
       if (
-        !hammerEndedWithoutMerge &&
+        !openHammerExit &&
         !certifiedPark &&
         existingDispatchHeadAdvanced &&
         AMA_CLOSER_TERMINAL_HOLD_STATUSES.has(status)
@@ -7040,7 +7000,7 @@ async function maybeDispatchAmaCloserAttempt({
         });
       }
       if (
-        !hammerEndedWithoutMerge
+        !openHammerExit
         &&
         !advancedTerminalDispatchSuperseded
         && !existingDispatchHeadAdvanced
@@ -7057,7 +7017,7 @@ async function maybeDispatchAmaCloserAttempt({
         return retainExistingAmaCloserDispatch(existingRecord, workerClass, status);
       }
       if (
-        !hammerEndedWithoutMerge
+        !openHammerExit
         &&
         !advancedTerminalDispatchSuperseded
         && !existingDispatchHeadAdvanced
@@ -7078,7 +7038,7 @@ async function maybeDispatchAmaCloserAttempt({
         return retainExistingAmaCloserDispatch(existingRecord, workerClass, status);
       }
       if (
-        !hammerEndedWithoutMerge
+        !openHammerExit
         && !advancedTerminalDispatchSuperseded
         && auditTerminalOutcome === 'succeeded'
       ) {
@@ -7096,7 +7056,7 @@ async function maybeDispatchAmaCloserAttempt({
           prNumber,
         });
       } else if (
-        !hammerEndedWithoutMerge
+        !openHammerExit
         &&
         !advancedTerminalDispatchSuperseded
         && !mergedSignalUnknown
@@ -7116,7 +7076,7 @@ async function maybeDispatchAmaCloserAttempt({
           prNumber,
         });
       } else if (
-        !hammerEndedWithoutMerge
+        !openHammerExit
         &&
         !advancedTerminalDispatchSuperseded
         &&
@@ -7138,7 +7098,7 @@ async function maybeDispatchAmaCloserAttempt({
           prNumber,
         });
       } else if (
-        !hammerEndedWithoutMerge
+        !openHammerExit
         && !advancedTerminalDispatchSuperseded
         && AMA_CLOSER_TERMINAL_HOLD_STATUSES.has(status)
       ) {
@@ -7156,7 +7116,7 @@ async function maybeDispatchAmaCloserAttempt({
           repo,
           prNumber,
         });
-      } else if (!advancedTerminalDispatchSuperseded && !hammerEndedWithoutMerge) {
+      } else if (!advancedTerminalDispatchSuperseded && !openHammerExit) {
         updateDispatchRecord(rootDir, existingDispatchIdentity, (current) => ({
           ...(current || existingRecord),
           lastObservedStatus: status,
@@ -7334,7 +7294,7 @@ async function maybeDispatchAmaCloserAttempt({
         leaseIdentity: existingRecordLeaseIdentity,
         terminalOutcome: infrastructureReadPark ? `retryable-${parkReason}`
           : laneBusyPark ? 'deferred' : terminalLaunchLeaseOutcome({ status,
-          headAdvanced: existingDispatchHeadAdvanced && !hammerEndedWithoutMerge }),
+          headAdvanced: existingDispatchHeadAdvanced && !openHammerExit }),
         launchRequestId: existingRecord.launchRequestId,
         now: dispatchContext.dispatchedAt,
         logger,
@@ -7372,7 +7332,7 @@ async function maybeDispatchAmaCloserAttempt({
         logger,
       });
       let hostRestartVoided = false;
-      if (status === 'failed' && !hammerEndedWithoutMerge && existingRecord.launchRequestId
+      if (status === 'failed' && !openHammerExit && existingRecord.launchRequestId
         && isHammerWorkerClass(existingRecord.workerClass || workerClass)) {
         const hostRestart = await voidHostRestartLostCloser({ rootDir, hqRoot, repo, prNumber,
           record: existingRecord, dispatchIdentity: existingDispatchIdentity, updateRecord: updateDispatchRecord,
@@ -7388,7 +7348,7 @@ async function maybeDispatchAmaCloserAttempt({
       // pushed nothing gets its dispatch refunded, so the retry cap below
       // re-arms it within the series' budget (see dead-hammer-rearm.mjs).
       let deadHammerRearmOutcome = null;
-      if (status === 'failed' && !hammerEndedWithoutMerge && !existingDispatchHeadAdvanced && !hostRestartVoided) {
+      if (status === 'failed' && !openHammerExit && !existingDispatchHeadAdvanced && !hostRestartVoided) {
         const deadHammerRearm = await maybeRearmInfraDeadHammer({
           rootDir,
           hqRoot,
@@ -7445,31 +7405,46 @@ async function maybeDispatchAmaCloserAttempt({
           ));
         }
       }
-      // INCONCLUSIVERETRY-01b: a launch that failed before any closer helper
-      // could conclude (never started, checkout/provision/bootstrap failure)
-      // and pushed nothing is refunded in full and owned, not counted.
-      if (status === 'failed' && !chargedWriterRefusal && !hammerEndedWithoutMerge && !existingDispatchHeadAdvanced
-        && deadHammerRearmOutcome?.rearmed !== true && !hostRestartVoided && existingRecord.launchRequestId
-        && existingRecord.headSha === targetRemediationSha
-        && isHammerWorkerClass(existingRecord.workerClass || workerClass)) {
-        const launchClass = classifyCloserOutcome({
-          reason: hammerNoMergeDetails({ hqRoot, launchRequestId: existingRecord.launchRequestId,
-            runId: existingRecord.workerRunId, raw: null }).lastPhase,
-          failureClass: launchRequestProbe?.row?.failure_class });
-        if (launchClass.kind === 'inconclusive') {
-          inconclusiveOutcome = launchClass;
-          refundInconclusiveCloserLaunch({ rootDir, repo, prNumber, jobKey: reviewedSha,
-            record: existingRecord, dispatchIdentity: existingDispatchIdentity, updateRecord: updateDispatchRecord,
-              now: dispatchContext.dispatchedAt, logger });
-        }
+      const noMergeDetails = status === 'failed' ? hammerNoMergeDetails({ hqRoot,
+        launchRequestId: existingRecord.launchRequestId,
+        runId: launchRequestProbe?.row?.run_id || existingRecord.workerRunId,
+        raw: openHammerExit?.hammerOutcome.reason || openHammerExit?.hammerOutcome.outcome, inferSingleRun: true }) : null;
+      existingCloserOutcome = noMergeDetails && classifyCloserOutcome({ reason: noMergeDetails.lastPhase,
+        failureClass: launchRequestProbe?.row?.failure_class });
+      const sameHead = !existingDispatchHeadAdvanced
+        && (openHammerExit?.liveHead || targetRemediationSha) === existingRecord.headSha;
+      const hammerWorker = isHammerWorkerClass(existingRecord.workerClass || workerClass);
+      const inconclusiveOutcome = existingCloserOutcome?.kind === 'inconclusive' ? existingCloserOutcome : null;
+      const ownedInconclusive = inconclusiveOutcome && sameHead && hammerWorker
+        && !chargedWriterRefusal && !hostRestartVoided && deadHammerRearmOutcome?.rearmed !== true;
+      const inconclusiveRefund = ownedInconclusive ? refundInconclusiveCloserLaunch({ rootDir, repo, prNumber,
+        jobKey: reviewedSha, record: existingRecord, dispatchIdentity: existingDispatchIdentity,
+        updateRecord: updateDispatchRecord, now: dispatchContext.dispatchedAt, logger }) : null;
+      let hammerNoDeliveryClass = null;
+      if (openHammerExit) {
+        const { hammerOutcome, liveHead, reportedNoWork } = openHammerExit;
+        const exitedWithoutClose = hammerOutcome.outcome === HAMMER_EXITED_WITHOUT_CLOSE;
+        const dependencyRearmed = hammerStopRelease?.hammerStop?.predicate === COMPANION_PR_MISSING
+          && hammerStopRelease.hammerStop.launchRequestId === existingRecord.launchRequestId;
+        const retryRefund = exitedWithoutClose && !dependencyRearmed && hammerWorker
+          && !(inconclusiveRefund?.refunded || inconclusiveRefund?.reason === 'already-refunded')
+          && existingRecord.dispatchReason !== 'exhausted-final-hammer'
+          && dispatchContext.dispatchReason !== 'exhausted-final-hammer'
+          ? refundExitedHammerDispatchBestEffort({ rootDir, repo, prNumber, jobKey: reviewedSha,
+            record: existingRecord, now: dispatchContext.dispatchedAt, logger }) : null;
+        hammerNoDeliveryClass = noMergeDetails.phaseOutcome !== 'unclassified'
+          ? noMergeDetails.phaseOutcome : hammerOutcome.outcome;
+        logAmaCloserDispatchEvent(logger, exitedWithoutClose
+          ? 'ama_closer.hammer_exited_without_close' : 'ama_closer.hammer_ended_without_merge', {
+          repo, prNumber, headSha: existingRecordLeaseIdentity.headSha, currentHeadSha: liveHead,
+          launchRequestId: existingRecord.launchRequestId, dispatchId: existingRecord.dispatchId || null,
+          observedWorkerStatus: reportedNoWork ? 'failed' : 'succeeded',
+          classification: exitedWithoutClose ? HAMMER_EXITED_WITHOUT_CLOSE : 'hammer-ended-without-merge',
+          ...noMergeDetails,
+          ...(retryRefund ? { retryRefund } : {}),
+          ...(inconclusiveOutcome ? { inconclusive: inconclusiveOutcome } : {}),
+        }, { level: 'warn' });
       }
-      // CLOSERRETRY-01: a launch that ended with the PR open and the head
-      // unmoved delivered neither a merge nor a push. Key it on (PR, head,
-      // failure class) so the gate before the prompt load can refuse a repeat.
-      // An infrastructure death that was just refunded never ran its close and
-      // keeps its own one-per-series re-arm instead of spending the key.
-      // A deferral for infrastructure reads or a busy lane is an observation, not
-      // an attempt to close: it spends no key.
       if (status === 'failed' && !existingDispatchHeadAdvanced && existingRecord.headSha
         && !laneBusyPark && !infrastructureReadPark && !inconclusiveOutcome
         && !hammerStopRelease?.hammerStop?.baselineFailureBase
@@ -7490,7 +7465,7 @@ async function maybeDispatchAmaCloserAttempt({
           logger?.warn?.(`[ama-closer] no-delivery attempt record failed for ${repo}#${prNumber}: ${error?.message || error}`);
         }
       }
-      if (inconclusiveOutcome) {
+      if (ownedInconclusive) {
         const backoff = await ownInconclusiveCloserRetry({ rootDir, repo, prNumber,
           headSha: existingRecord.headSha, launchRequestId: existingRecord.launchRequestId,
           ...(inconclusiveOutcome.reason === 'canonical-validation-deferred' ? { currentHeadSha: queuedHead } : {}),
@@ -7564,6 +7539,7 @@ async function maybeDispatchAmaCloserAttempt({
   } else if (
     existingRecord
     && !approvalCap.operatorApprovalApplied
+    && !approvalCap.closerRevisionRearmApplied
     && Number(existingRecord.retryCount || 0) - Number(existingRecord.unexecutedRefundCount || 0)
       - dependencyWaitRefundCount(rootDir, { repo, prNumber }, existingRecord.headSha) >= AMA_CLOSER_REDISPATCH_BOUND
     && !existingRecordIsReclaimableInterruption
@@ -7788,37 +7764,42 @@ async function maybeDispatchAmaCloserAttempt({
       ...(hammerDispatchMismatch(selectedNextAction, sharedNextAction, decisionIdentity, { logger }) || { reason: sharedNextAction.decision.reason }), nextActionShared: sharedNextAction });
   }
 
-  // CLOSERRETRY-01: a closer that already ended twice on this exact head without
-  // a merge or a push, in the same failure class, is not dispatched a third time.
-  // Each attempt reloads the whole repository context. A new head, a different
-  // failure class, or an operator re-drive (the APPROVALREARM-01 allowance, or
-  // `npm run reset-pr`, which removes the ledger) makes the PR eligible. Placed
-  // before the prompt write,
-  // harness resolution and quota probe, so a skipped repeat costs none of them.
+  // Stop repeated counted failures before loading the prompt or probing quota.
   {
     const noDeliveryIdentity = { repo, prNumber };
     const noDeliveryHead = prMetadata?.headSha || targetRemediationSha;
     const redrive = approvalCap.operatorApprovalApplied
       ? { key: `approval:${readHammerRetryCapLedger(rootDir, noDeliveryIdentity)?.operatorApprovalRearms?.[noDeliveryHead]?.grantedAt || 'applied'}` }
-      : null;
+      : approvalCap.closerRevisionRearmApplied ? { key: `revision:${REVIEW_SERVICE_REVISION}`, allowLedgerRepair: false } : null;
     let redriveApplied = null;
     if (redrive && noDeliveryHead) {
       try {
         redriveApplied = applyCloserOperatorRedrive(rootDir, noDeliveryIdentity, {
-          headSha: noDeliveryHead, redriveKey: redrive.key, now: dispatchContext.dispatchedAt });
+          headSha: noDeliveryHead, redriveKey: redrive.key, allowLedgerRepair: redrive.allowLedgerRepair, now: dispatchContext.dispatchedAt });
       } catch (error) {
         logger?.warn?.(`[ama-closer] no-delivery re-drive reset failed for ${repo}#${prNumber}: ${error?.message || error}`);
       }
     }
-    const noDeliveryGate = redrive && redriveApplied?.reset === true
-      ? { skip: false, reason: 'operator-redrive' }
-      : evaluateCloserNoDeliveryGate(readCloserNoDeliveryLedger(rootDir, noDeliveryIdentity),
-        { headSha: noDeliveryHead });
     if (redriveApplied?.reset) {
       logAmaCloserDispatchEvent(logger, 'ama_closer.no_delivery_redrive', {
         repo, prNumber, headSha: noDeliveryHead, reason: redriveApplied.reason }, { level: 'info' });
     }
-    if (noDeliveryGate.skip) {
+    const noDeliveryGate = !redriveApplied?.reset && await reconcileCloserNoDeliveryGate(rootDir, noDeliveryIdentity, {
+      headSha: noDeliveryHead, signal, logger,
+      isInconclusive: async launchRequestId => {
+        if (launchRequestId === existingRecord?.launchRequestId && existingCloserOutcome) {
+          return existingCloserOutcome.kind === 'inconclusive';
+        }
+        let details = hammerNoMergeDetails({ hqRoot, launchRequestId, inferSingleRun: true });
+        if (details.ambiguousRun) {
+          const probe = await probeRecordedLaunch(launchRequestId);
+          if (!probe.ok || !isTerminalLaunchRequestStatus(probe.row)) return false;
+          details = hammerNoMergeDetails({ hqRoot, launchRequestId, runId: probe.row.run_id });
+        }
+        return classifyCloserOutcome({ reason: details.lastPhase }).kind === 'inconclusive';
+      },
+    });
+    if (noDeliveryGate?.skip) {
       let skipped = { skippedCount: null, persisted: false };
       try {
         skipped = recordCloserRepeatSkipped(rootDir, noDeliveryIdentity, {
@@ -8329,6 +8310,7 @@ async function maybeDispatchAmaCloserAttempt({
       branchHolderBlockCount: existingBranchHolderBlockCount,
       state: 'dispatching',
       dispatchIdempotencyKey,
+      closerRevision: REVIEW_SERVICE_REVISION,
       dispatchPhase: 'prepared',
       dispatchWatcher: await captureCloserProcess(process.pid, { processExecFileImpl, env }),
       lastObservedStatus: existingRecord?.lastObservedStatus || null,

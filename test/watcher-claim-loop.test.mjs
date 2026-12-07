@@ -4321,7 +4321,8 @@ for (const stranded of [false, true, 'shared-rule']) test(`HAMCLOSE-04/HAMATTEST
     const leaseSource = `export * from ${JSON.stringify(leaseUrl + '?actual')};
       import { readAmaCloserLease as read } from ${JSON.stringify(leaseUrl + '?actual')};
       export function readAmaCloserLease(_root, identity) { return read(${JSON.stringify(tmp)}, identity); }`;
-    const waitSource = `import { observeClosureWait as observe } from ${JSON.stringify(waitUrl + '?actual')};
+    const waitSource = `export * from ${JSON.stringify(waitUrl + '?actual')};
+      import { observeClosureWait as observe } from ${JSON.stringify(waitUrl + '?actual')};
       export function observeClosureWait(args) { return observe({ ...args, rootDir: ${JSON.stringify(tmp)}, pageImpl: async () => {} }); }`;
     loader = loader.replace('export async function load(url, context, nextLoad) {',
       `export async function load(url, context, nextLoad) {\nif (url === 'fixture:handoff-lease') return { format: 'module', shortCircuit: true, source: ${JSON.stringify(leaseSource)} };\nif (url === 'fixture:handoff-wait') return { format: 'module', shortCircuit: true, source: ${JSON.stringify(waitSource)} };`);

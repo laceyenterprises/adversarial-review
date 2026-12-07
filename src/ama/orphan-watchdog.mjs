@@ -20,6 +20,8 @@ import { listSettledJsonNames } from './dispatch-dir-names.mjs';
 import { requestBoundedOrphanReview } from './orphan-review-request.mjs';
 import { remediationJobOwnership } from '../remediation-job-ownership.mjs';
 import { DISPUTE_REVIEW_REASON } from '../remediation-dispute-handoff.mjs';
+import { readQueueJobRecord } from './queue-job-record-cache.mjs';
+import { sharedProcessIdentity } from './process-identity-memo.mjs';
 
 // Only immutable terminal ledger results are cached; bound fleet memory usage.
 const terminalLaunches = new Map();
@@ -31,6 +33,7 @@ export function ownerlessBoundMs(env = process.env) {
   return loadAwareTimeoutMs(Number.isFinite(value) && value > 0 ? value * 60 * 1000 : OWNERLESS_BOUND_MS, { maxMs: Infinity });
 }
 const text = value => String(value || '').slice(0, 300);
+const transitionPageKey = action => JSON.stringify([action.row, action.action, action.actor, action.reason]);
 
 // This clock is shared with ordinary ownerless recovery. Route observations
 // and fresh request timestamps cannot renew an overdue action's ownership.
@@ -57,7 +60,7 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   readStatusImpl = readLaunchRequestStatusFromLedgerAsync, timeoutMs = loadAwareTimeoutMs(5000), signal = null, reservationStartedAt = null,
   now = new Date().toISOString(), processKillImpl = process.kill, logger = console, reservationRecordHead = null,
   excludeWatcherPid = null, env = process.env, includeOwnerEvidence = false, nextAction = null,
-  captureProcessImpl }) {
+  captureProcessImpl = sharedProcessIdentity, time = (step, run) => run() }) {
   const overdue = overdueNextAction(nextAction, headSha, now, env);
   const alive = (pid, group = false) => {
     if (!Number.isInteger(Number(pid)) || Number(pid) <= 0) return false;
@@ -77,7 +80,8 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   if (pendingLease?.status === 'pending'
     && (!pendingLease.holderHost || pendingLease.holderHost === hostname())
     && alive(pendingLease.watcherPid)
-    && !abandonedAmaCloserLeaseOutcome(pendingLease, { now, isProcessAlive: alive, captureProcessImpl })
+    && !await time('lease-process-identity', () => abandonedAmaCloserLeaseOutcome(pendingLease,
+      { now, isProcessAlive: alive, captureProcessImpl }))
     && Number(pendingLease.watcherPid) !== Number(excludeWatcherPid)
     && Number.isFinite(pendingAge) && pendingAge >= 0
     && pendingAge < amaCloserPendingLeaseExpiryMs(pendingLease.dispatchTimeoutMs)) {
@@ -108,8 +112,8 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
     return names;
   };
   const sameRepo = value => String(value || '').toLowerCase() === String(repo).toLowerCase();
-  const readRecord = (path, relevant = true) => {
-    try { return JSON.parse(readFileSync(path, 'utf8')); }
+  const readRecord = (path, relevant = true, shared = false) => {
+    try { return shared ? readQueueJobRecord(path) : JSON.parse(readFileSync(path, 'utf8')); }
     catch (err) {
       if (err.code === 'ENOENT') return null;
       if (relevant) uncertain('dispatch-record-unreadable');
@@ -123,8 +127,8 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   if (pendingLease?.lrqId && pendingLease.status === 'dispatched') {
     let probe;
     try {
-      probe = await readStatusImpl({ launchRequestId: pendingLease.lrqId, rootDir, env,
-        signal, includeRetryChain: true, timeoutMs: Math.max(1, deadline - Date.now()) });
+      probe = await time('ledger-read', () => readStatusImpl({ launchRequestId: pendingLease.lrqId, rootDir, env,
+        signal, includeRetryChain: true, timeoutMs: Math.max(1, deadline - Date.now()) }));
     } catch { probe = null; }
     leaseProbes.set(pendingLease.lrqId, probe);
     result.launchIds.push(text(pendingLease.lrqId));
@@ -140,69 +144,72 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   for (const bucket of ['pending', 'in-progress', 'ama-closer-dispatches', 'merge-agent-dispatches']) {
     const dir = join(rootDir, 'data', 'follow-up-jobs', bucket);
     const queue = ['pending', 'in-progress'].includes(bucket);
-    for (const name of namesFor(dir).filter(name => queue || matchesName(name))) {
-      if (signal?.aborted || Date.now() >= deadline) { uncertain('ownership-probe-timeout'); return result; }
-      const record = readRecord(join(dir, name), !queue || matchesName(name));
-      if (!record || !sameRepo(record.repo) || Number(record.prNumber) !== Number(prNumber)) continue;
-      // A same-PR remediation worker owns the branch even after its input head
-      // moved. Only closer/merge receipts are scoped to this recovery head.
-      if (overdue && !queue && ![record.targetRemediationSha, record.headSha, record.reviewedSha].includes(headSha)) continue;
-      if (bucket === 'merge-agent-dispatches') mergeRecordSeen = true;
-      if (queue) {
-        const owner = remediationJobOwnership(record, { now });
-        if (owner.live) return { ...result, owned: true, proof: 'live-remediator',
-          ...(includeOwnerEvidence ? { actor: 'remediator' } : {}) };
-        logger.log?.(`[ama-closer] owning lane=closer for ${repo}#${prNumber}: stale-remediation-job-reclaimed reason=${owner.reason} job=${record.jobId || 'unknown'}`);
-        continue;
+    const early = await time(`dispatch-records/${bucket}`, async () => {
+      for (const name of namesFor(dir).filter(name => queue || matchesName(name))) {
+        if (signal?.aborted || Date.now() >= deadline) { uncertain('ownership-probe-timeout'); return result; }
+        const record = readRecord(join(dir, name), !queue || matchesName(name), queue);
+        if (!record || !sameRepo(record.repo) || Number(record.prNumber) !== Number(prNumber)) continue;
+        // A same-PR remediation worker owns the branch even after its input head
+        // moved. Only closer/merge receipts are scoped to this recovery head.
+        if (overdue && !queue && ![record.targetRemediationSha, record.headSha, record.reviewedSha].includes(headSha)) continue;
+        if (bucket === 'merge-agent-dispatches') mergeRecordSeen = true;
+        if (queue) {
+          const owner = remediationJobOwnership(record, { now });
+          if (owner.live) return { ...result, owned: true, proof: 'live-remediator',
+            ...(includeOwnerEvidence ? { actor: 'remediator' } : {}) };
+          logger.log?.(`[ama-closer] owning lane=closer for ${repo}#${prNumber}: stale-remediation-job-reclaimed reason=${owner.reason} job=${record.jobId || 'unknown'}`);
+          continue;
+        }
+        const launchRequestId = record.remediationWorker?.launchRequestId || record.launchRequestId || record.dispatchId;
+        if (isPreReceiptIntent(record) && !launchRequestId) {
+          uncertain('dispatching-without-launch-id');
+          continue;
+        }
+        if (!launchRequestId) {
+          if (record.state === 'dispatched') uncertain('missing-launch-request-id');
+          continue;
+        }
+        if (result.launchIds.length < 5 && !result.launchIds.includes(text(launchRequestId))) result.launchIds.push(text(launchRequestId));
+        const cacheKey = JSON.stringify([rootDir, record.hqRoot || '', launchRequestId]);
+        let probe = leaseProbes.get(launchRequestId) || (includeOwnerEvidence ? null : terminalLaunches.get(cacheKey));
+        try {
+          probe ||= await time('ledger-read', () => readStatusImpl({ launchRequestId, rootDir, env, hqRoot: record.hqRoot, signal,
+            includeRetryChain: true,
+            // Retain the remaining SDK ownership-observation budget.
+            timeoutMs: Math.max(1, deadline - Date.now()) }));
+        } catch { uncertain('ledger-read-failed'); continue; }
+        if (launchRequestMeaning(record.lastObservedStatus).parked
+          && (!probe?.ok || launchRequestOwned(probe) === null || probe.retryChainUnreadable)) {
+          if (overdue) uncertain('parked-launch-unreadable');
+          else result.owned = true;
+          continue;
+        }
+        if (!probe?.ok) {
+          uncertain(probe?.reason || 'ledger-read-failed'); continue;
+        }
+        const inFlight = launchRequestOwned(probe);
+        if (inFlight === false && !includeOwnerEvidence) {
+          if (terminalLaunches.size >= 1000) terminalLaunches.delete(terminalLaunches.keys().next().value);
+          terminalLaunches.set(cacheKey, probe);
+        }
+        // Closer receipts truncate milliseconds and later no-dispatch writes can
+        // retain their launch id/timestamps. Either receipt stamp proves launch.
+        if (reservationStartedAt && (record.headSha === headSha || (reservationRecordHead && [record.headSha, record.targetRemediationSha, record.reviewedSha].includes(reservationRecordHead)))
+          && [record.dispatchedAt, record.lastAttemptedAt].some(stamp =>
+            Date.parse(stamp) >= Math.floor(Date.parse(reservationStartedAt) / 1000) * 1000)) {
+          result.reservationDispatched = true;
+        }
+        if (inFlight === null) uncertain('missing-launch-status');
+        else if (inFlight) {
+          result.owned = true;
+          if (includeOwnerEvidence) Object.assign(result, {
+            actor: queue ? 'remediator' : bucket === 'ama-closer-dispatches' ? 'hammer' : null,
+            launchProbe: probe, launchRequestId,
+          });
+        }
       }
-      const launchRequestId = record.remediationWorker?.launchRequestId || record.launchRequestId || record.dispatchId;
-      if (isPreReceiptIntent(record) && !launchRequestId) {
-        uncertain('dispatching-without-launch-id');
-        continue;
-      }
-      if (!launchRequestId) {
-        if (record.state === 'dispatched') uncertain('missing-launch-request-id');
-        continue;
-      }
-      if (result.launchIds.length < 5 && !result.launchIds.includes(text(launchRequestId))) result.launchIds.push(text(launchRequestId));
-      const cacheKey = JSON.stringify([rootDir, record.hqRoot || '', launchRequestId]);
-      let probe = leaseProbes.get(launchRequestId) || (includeOwnerEvidence ? null : terminalLaunches.get(cacheKey));
-      try {
-        probe ||= await readStatusImpl({ launchRequestId, rootDir, env, hqRoot: record.hqRoot, signal,
-          includeRetryChain: true,
-          // Retain the remaining SDK ownership-observation budget.
-          timeoutMs: Math.max(1, deadline - Date.now()) });
-      } catch { uncertain('ledger-read-failed'); continue; }
-      if (launchRequestMeaning(record.lastObservedStatus).parked
-        && (!probe?.ok || launchRequestOwned(probe) === null || probe.retryChainUnreadable)) {
-        if (overdue) uncertain('parked-launch-unreadable');
-        else result.owned = true;
-        continue;
-      }
-      if (!probe?.ok) {
-        uncertain(probe?.reason || 'ledger-read-failed'); continue;
-      }
-      const inFlight = launchRequestOwned(probe);
-      if (inFlight === false && !includeOwnerEvidence) {
-        if (terminalLaunches.size >= 1000) terminalLaunches.delete(terminalLaunches.keys().next().value);
-        terminalLaunches.set(cacheKey, probe);
-      }
-      // Closer receipts truncate milliseconds and later no-dispatch writes can
-      // retain their launch id/timestamps. Either receipt stamp proves launch.
-      if (reservationStartedAt && (record.headSha === headSha || (reservationRecordHead && [record.headSha, record.targetRemediationSha, record.reviewedSha].includes(reservationRecordHead)))
-        && [record.dispatchedAt, record.lastAttemptedAt].some(stamp =>
-          Date.parse(stamp) >= Math.floor(Date.parse(reservationStartedAt) / 1000) * 1000)) {
-        result.reservationDispatched = true;
-      }
-      if (inFlight === null) uncertain('missing-launch-status');
-      else if (inFlight) {
-        result.owned = true;
-        if (includeOwnerEvidence) Object.assign(result, {
-          actor: queue ? 'remediator' : bucket === 'ama-closer-dispatches' ? 'hammer' : null,
-          launchProbe: probe, launchRequestId,
-        });
-      }
-    }
+    });
+    if (early) return early;
   }
   if (labels.includes('merge-agent-dispatched') && !mergeRecordSeen) uncertain('missing-merge-agent-dispatch-record');
   return result;
@@ -291,7 +298,7 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
   dispatchRemediation = null, reconcileCloser = null,
   hasOwnerImpl = probeOrphanOwnership, pageImpl = defaultPage, requestRereviewImpl = defaultRereview,
   ownershipOperation = fn => fn({}), ownershipTimeoutMs = loadAwareTimeoutMs(5000),
-  onOwnershipObserved = null,
+  onOwnershipObserved = null, ownershipTime = undefined,
   logger = console, signal = null, now = new Date().toISOString(), env = process.env,
   fsImpl = { existsSync, mkdirSync, openSync, closeSync }, DatabaseImpl = Database, flockSyncImpl = fsExt.flockSync }) {
   const held = isOperatorHeld(labels);
@@ -306,20 +313,26 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
     try { flockSyncImpl(fd, 'exnb'); }
     catch (err) { if (['EAGAIN', 'EWOULDBLOCK'].includes(err.code)) return { outcome: 'ama-pending', amaClosureResult: { ...result, skipMergeAgent: true } }; throw err; }
     db = new DatabaseImpl(join(dir, `${key}.db`));
+    db.exec('CREATE TABLE IF NOT EXISTS transition_pages (head TEXT, transition TEXT, PRIMARY KEY(head,transition))');
+    const hasTransitionPage = db.prepare('SELECT 1 FROM transition_pages WHERE head=? AND transition=?');
+    let selected = result?.nextAction;
+    let overdue = overdueNextAction(selected, headSha, now, env);
+    const overdueDaemonLane = overdue && selected.action === 'daemon-merge' && selected.actor === 'daemon'
+      && result.daemonCleanMerge?.reason === 'owner-operation-in-flight';
+    // This call observes a settled lane attempt for escalation only. Once its
+    // page is receipted, the ordinary daemon retry owns progress on this head.
+    if (overdueDaemonLane && hasTransitionPage.get(headSha, transitionPageKey(selected))) return null;
     db.exec('CREATE TABLE IF NOT EXISTS heads (head TEXT PRIMARY KEY, ticks INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, paged INTEGER DEFAULT 0, rereview INTEGER DEFAULT 0, evidence TEXT)');
     const columns = new Set(db.prepare('PRAGMA table_info(heads)').all().map(column => column.name));
     for (const [name, type] of Object.entries({ idleSince: 'TEXT', outcomes: "TEXT DEFAULT '[]'", reserved: 'INTEGER DEFAULT 0' })) {
       if (!columns.has(name)) db.exec(`ALTER TABLE heads ADD COLUMN ${name} ${type}`);
     }
     db.exec('CREATE TABLE IF NOT EXISTS ownership (id INTEGER PRIMARY KEY CHECK (id=1), idleSince TEXT)');
-    db.exec('CREATE TABLE IF NOT EXISTS transition_pages (head TEXT, transition TEXT, PRIMARY KEY(head,transition))');
     db.exec('CREATE TABLE IF NOT EXISTS closer_reconciliation (head TEXT PRIMARY KEY, decision TEXT NOT NULL, reconciledAt TEXT NOT NULL)');
     db.prepare('INSERT OR IGNORE INTO ownership(id,idleSince) SELECT 1,MIN(idleSince) FROM heads').run();
     db.prepare('INSERT OR IGNORE INTO heads(head) VALUES (?)').run(headSha);
     const state = db.prepare('SELECT * FROM heads WHERE head=?').get(headSha);
     const storedIdleSince = db.prepare('SELECT idleSince FROM ownership WHERE id=1').get().idleSince;
-    let selected = result?.nextAction;
-    let overdue = overdueNextAction(selected, headSha, now, env);
     let recoveryExpired = overdue && isClosureRecoveryDecision(selected);
     const initiallyExpiredAction = overdue ? selected : null;
     let idleSince = overdue && (!storedIdleSince || Date.parse(selected.deadline.at) < Date.parse(storedIdleSince))
@@ -333,7 +346,8 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
     } else {
       try {
         const probe = await ownershipOperation(({ signal: childSignal }) => hasOwnerImpl({ rootDir, repo, prNumber,
-          headSha, reviewStateRow, labels, now, env, nextAction: selected, includeOwnerEvidence: Boolean(onOwnershipObserved), signal: childSignal || signal, timeoutMs: ownershipTimeoutMs, logger }));
+          headSha, reviewStateRow, labels, now, env, nextAction: selected, includeOwnerEvidence: Boolean(onOwnershipObserved), signal: childSignal || signal, timeoutMs: ownershipTimeoutMs, logger,
+          ...(ownershipTime ? { time: ownershipTime } : {}) }));
         ownership = typeof probe === 'boolean' ? { owned: probe } : probe;
       } catch { ownership = { uncertain: true }; }
     }
@@ -381,8 +395,8 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
     // clock, but neither spend recovery nor page an exhausted launch budget.
     if ((!overdue && isOrphanRecoveryWait(result)) || (!recoveryExpired && idleMs < ownerlessBoundMs(env))) return pending;
     const pageTransition = async missingTransition => {
-      const transition = JSON.stringify([expiredAction.row, expiredAction.action, expiredAction.actor, expiredAction.reason]);
-      if (!db.prepare('SELECT 1 FROM transition_pages WHERE head=? AND transition=?').get(headSha, transition)) {
+      const transition = transitionPageKey(expiredAction);
+      if (!hasTransitionPage.get(headSha, transition)) {
         try {
           const adjudication = expiredAction.reason === DISPUTE_REVIEW_REASON
             ? '. Inspect the completed remediation reply and arrange independent review or adjudicate the findings at this head.' : '';
@@ -422,6 +436,7 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
     }
     if (overdue && (ownership?.uncertain || !canDispatch || isOrphanRecoveryWait(result))) {
       return await pageTransition(ownership?.uncertain ? 'ownership-proof-unavailable'
+        : overdueDaemonLane ? 'finalization-lane-contended'
         : isOrphanRecoveryWait(result) ? 'recovery-wait-expired'
         : held ? 'hold-label' : selected?.queue?.deferredBy || 'selected-owner-executor-unavailable');
     }

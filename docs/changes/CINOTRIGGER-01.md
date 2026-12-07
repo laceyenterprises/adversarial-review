@@ -1,0 +1,29 @@
+# Recover a PR head whose CI never started
+
+## Summary
+
+A head with zero check runs, zero external statuses and zero workflow runs used to
+wait forever: every consumer correctly read `checks-pending`, and the expired
+next-action deadline was only logged. `src/ci-recovery.mjs` now gives such a head
+one trigger recovery after the observer bound from the head's push, and reports
+a head that still has no CI once.
+
+## Interface changes
+
+- New export `recoverMissingCi` in `src/ci-recovery.mjs`, called from the closure
+  pass beside infrastructure recovery under the same kill switch.
+- New `missing-ci:` reservation identity in `data/ci-recovery/` and a
+  `missing-ci-after-recovery` operator-decision page. No new knob, check, gate or label.
+- The bound reuses `AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS`; the post-recovery
+  window reuses `CLOSURE_RECOVERY_DEADLINE_MS`.
+- The trigger is a close and immediate reopen of the PR, which re-emits the
+  `reopened` pull_request event without changing the head SHA. This briefly
+  changes the open state; it is unavoidable because every other trigger either
+  changes the head SHA or runs arbitrary workflows. Drafts, conflicting heads,
+  skip-CI markers and repositories without workflows are skipped.
+- Nothing marks checks passing, merges, or changes review policy.
+
+## Verification
+
+- `npm test -- test/cinotrigger-01.test.mjs test/closer-next-action.test.mjs test/ci-recovery.test.mjs test/ci-recovery-state-root.test.mjs test/ci-recovery-regressions.test.mjs test/pr-next-action.test.mjs` passed.
+- `npm run lint` reported zero errors.

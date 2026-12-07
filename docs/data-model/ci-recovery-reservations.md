@@ -25,6 +25,7 @@ evidence refuses recovery instead of combining the two repositories. See
 | `rerun:<lowercase repo>:<headSha>:<runId>:<trimmed lowercase check>` | `runId`, `attempt`, `headSha`, `check`, `requestedAt` | Records the first observed cancelled or infrastructure-failed run/attempt for a check/head. This observation alone does not consume the POST budget. |
 | `workflow-rerun:<lowercase repo>:<headSha>:<runId>` | `runId`, `attempt`, `state`, `reservedAt` | Deduplicates cancelled and infrastructure-failed checks in one workflow. `reserved` holds an in-flight request; `posted` means the POST succeeded. |
 | `page:<lowercase repo>:<prNumber>:<headSha>:<dedupeKey>` | `reason`, `state`, `reservedAt` | `reserved` holds delivery; `posted` means the shared operator-decision alert path accepted delivery. |
+| `missing-ci:<lowercase repo>:<headSha>` | `prNumber`, `state`, `triggeredAt`, `reservedAt` | One trigger recovery for a head that never started CI. `reserved` holds the in-flight close/reopen; `posted` means it ran. |
 
 `recoverInfrastructureChecks` admits only all-zero-step failed Actions checks,
 with no pending/missing contexts. It re-reads the latest jobs page and requires
@@ -54,6 +55,26 @@ or higher attempts never receive a duplicate POST. Page retries use the shared
 durable, debounced alert path. Exclusive minute-scoped resume claims serialize
 concurrent ticks, including after interrupted recovery. Invalid legacy records
 use their file modification time as the grace-period origin.
+
+## Missing-CI trigger recovery
+
+GitHub can fail to deliver a head's `pull_request` trigger. When a head has zero
+check runs, zero external commit statuses and zero workflow runs, the pipeline's
+own gate context aside, `recoverMissingCi` waits the next-action `observer`
+bound (`AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS`) from the head commit's
+committer date, then re-reads all three. Only a `reopened` pull_request event can
+be re-emitted without changing the head SHA (a push, update-branch or empty
+commit would, and `workflow_dispatch` would run arbitrary workflows), so the
+single recovery closes and immediately reopens the PR. It is skipped for drafts,
+conflicting heads, `[skip ci]` style markers, and repositories with no workflows.
+The closure pass calls it beside infrastructure recovery, under the same
+`autonomous_merge_execution_enabled` switch. A reopen that fails pages once
+(`missing-ci-reopen-failed`) and the budget stays consumed.
+
+After the existing five-minute recovery window, a head that still has no CI pages
+once through the shared operator-decision alert (`missing-ci-after-recovery`). If CI
+started, nothing is reported. The recovery never writes a check, merges, or changes
+review policy; `checks-pending` remains the answer while any run exists.
 
 ## Legacy store migration
 

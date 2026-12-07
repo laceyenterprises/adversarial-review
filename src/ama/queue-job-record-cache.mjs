@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 // Parsed queue job files, shared by every ownership proof in this process.
 //
@@ -27,6 +28,8 @@ export function readQueueJobRecord(path, { fsImpl = defaultFs, nowMs = Date.now(
   catch (error) { entries.delete(path); throw error; }
   const cached = entries.get(path);
   if (cached && cached.ino === stat.ino && cached.size === stat.size && cached.mtimeNs === stat.mtimeNs) {
+    entries.delete(path);
+    entries.set(path, cached);
     return cached.record;
   }
   entries.delete(path);
@@ -36,6 +39,14 @@ export function readQueueJobRecord(path, { fsImpl = defaultFs, nowMs = Date.now(
     if (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value);
   }
   return record;
+}
+
+// Reconcile only on a fresh directory listing, never on each cached scan.
+export function pruneQueueJobRecords(dir, names) {
+  const present = new Set(names.map(name => join(dir, name)));
+  for (const path of entries.keys()) {
+    if (dirname(path) === dir && !present.has(path)) entries.delete(path);
+  }
 }
 
 export function _resetQueueJobRecordCacheForTests() {

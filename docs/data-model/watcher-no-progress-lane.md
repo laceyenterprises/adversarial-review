@@ -145,9 +145,8 @@ Optional `stalledEvent` field:
   startup, follows symlinked files and directories with cycle detection, and
   skips absent optional `bin`, `domains` and `prompts` roots.
   Unreadable source/manifests or symlink cycles log a startup warning and skip
-  generation reset. Directory-list faults log
-  and skip the reset; individual write faults log and leave that ledger's old
-  backoff while other ledgers continue. The watcher still starts. Writes that
+  generation reset. Directory-list faults log and skip the reset. Individual
+  write faults log and leave that ledger's old backoff while other ledgers continue. The watcher still starts. Writes that
   carry the old scheduling state keep its generation so a restart can retry
   the reset. A same-head walk from a non-neutral ledger can clear its tick
   counts while retaining the previous generation and same-head decision state.

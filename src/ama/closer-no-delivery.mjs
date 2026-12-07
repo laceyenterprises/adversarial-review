@@ -109,7 +109,7 @@ export function closerNoDeliveryAttemptKey(record) {
  * @returns {{ recorded: boolean, reason?: string, failureClass?: string }}
  */
 export function recordCloserNoDeliveryAttempt(rootDir, identity, {
-  headSha, failureClass, launchRequestId = null, attemptKey = null, workerClass = null, now,
+  headSha, failureClass, launchRequestId = null, attemptKey = null, workerClass = null, now, reconciled = false,
 } = {}) {
   if (!headSha) return { recorded: false, reason: 'no-head' };
   const ledger = readCloserNoDeliveryLedger(rootDir, identity);
@@ -125,7 +125,8 @@ export function recordCloserNoDeliveryAttempt(rootDir, identity, {
     || (launch && attempt.launchRequestId === launch))) {
     return { recorded: false, reason: 'already-recorded', failureClass: klass };
   }
-  const attempts = [...current.attempts, { launchRequestId: launch, attemptKey: key, workerClass, observedAt }]
+  const attempts = [...current.attempts, { launchRequestId: launch, attemptKey: key, workerClass, observedAt,
+    ...(reconciled && { reconciled: true }) }]
     .slice(-MAX_ATTEMPTS_PER_CLASS);
   writeLedger(rootDir, identity, { ...ledger, heads: { ...ledger.heads, [headSha]: {
     ...entry, latestClass: klass, updatedAt: observedAt,
@@ -169,21 +170,26 @@ export async function reconcileCloserNoDeliveryGate(rootDir, identity, { headSha
   const klass = gate.failureClass;
   const { attempts } = ledger.heads[headSha].classes[klass];
   if (!Array.isArray(attempts)) return gate;
-  const observed = await Promise.all(attempts.map(async attempt => {
-    const id = attempt?.launchRequestId;
-    return id && await isInconclusive(id) ? id : null;
-  }));
-  const excluded = new Set(observed.filter(Boolean));
+  // Only immutable terminal evidence can establish permanent retention.
+  const observed = new Map(await Promise.all(attempts.flatMap(attempt =>
+    attempt?.launchRequestId && !attempt.reconciled
+      ? [Promise.resolve(isInconclusive(attempt.launchRequestId)).then(result => [attempt.launchRequestId, result])]
+      : [])));
   signal?.throwIfAborted();
-  if (!excluded.size) return gate;
+  if (![...observed.values()].some(Boolean)) return gate;
 
   // Other writes can land while the launch evidence is being read.
   const current = readCloserNoDeliveryLedger(rootDir, identity);
   const entry = headEntry(current, headSha);
   const group = entry.classes[klass];
   const remaining = Array.isArray(group?.attempts)
-    ? group.attempts.filter(attempt => !excluded.has(attempt?.launchRequestId)) : null;
-  if (!remaining || remaining.length === group.attempts.length) {
+    ? group.attempts.flatMap(attempt => {
+      const evidence = attempt?.reconciled ? false : observed.get(attempt?.launchRequestId);
+      if (evidence === true) return [];
+      return [evidence === 'retain' ? { ...attempt, reconciled: true } : attempt];
+    }) : null;
+  if (!remaining || (remaining.length === group.attempts.length
+    && remaining.every((attempt, index) => attempt === group.attempts[index]))) {
     return evaluateCloserNoDeliveryGate(current, { headSha });
   }
   entry.classes[klass] = { ...group, attempts: remaining };

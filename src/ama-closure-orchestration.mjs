@@ -2788,7 +2788,7 @@ async function dispatchAmaClosureFor({
         || ((finding) => emitProtectivePredecessorFindingToLog(logger, finding)),
       signal: mergeSignal,
     });
-    if (settlingRefreshRearm) {
+    if (settlingRefreshRearm && result?.disposition && result.disposition !== DAEMON_MERGE_DISPOSITION.NOT_TAKEN) {
       try { settleSnapshotRefreshRearm(refreshIdentity); }
       catch (error) { logger?.warn?.(`[watcher] snapshot-refresh re-arm settlement failed: ${error.message}`); }
     }

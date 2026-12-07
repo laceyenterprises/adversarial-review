@@ -269,13 +269,14 @@ test('closer round accounting uses launch-bound publication and substantive term
     'retryable-canonical-validation-deferred', 'retryable-controller-shell-ended',
     'retryable-pending-attestation-unavailable', 'deferred', 'superseded-head-moved',
     'failed-without-merge', 'succeeded', 'operator_triage_required', 'retryable-unknown-future-code',
-    'failed-without-merge',
+    'failed-without-merge', 'failed-without-merge', 'failed-without-merge',
   ];
   for (const [index, outcome] of entries.entries()) {
     const launchRequestId = `lrq_synthetic-round-${index}`;
     recordHammerRetryDispatch(rootDir, identity, { ...identity, jobKey: identity.headSha, launchRequestId, now: started });
-    if (index === entries.length - 1) writeAmaAuditEntry({ hqRoot: rootDir, ...identity, now: ended,
-      attempt: { outcome, launchRequestId, reason: 'findings-unresolved', stopOrigin: 'world' } });
+    const reason = ['findings-unresolved', 'live-head-moved-before-merge', 'merge-lease-admission:head-changed'][index - 9];
+    if (reason) writeAmaAuditEntry({ hqRoot: rootDir, ...identity, now: ended,
+      attempt: { outcome, launchRequestId, reason, stopOrigin: 'world' } });
     const operatorTerminal = outcome === 'operator_triage_required';
     assert.equal(appendCloserOutcome(rootDir, operatorTerminal
       ? { ...identity, state: 'launch-terminal', terminalLaunchStatus: outcome, launchRequestId, reconciledAt: ended }
@@ -292,7 +293,7 @@ test('closer round accounting uses launch-bound publication and substantive term
   pushProgress('lrq_synthetic-round-1', identity.headSha);
   pushProgress('lrq_synthetic-unrelated', HEAD(3));
   const summary = summarizePrRoundLedger(rootDir, identity, { budget: 2 });
-  assert.equal(summary.unpublishedCloserTerminals, 6);
+  assert.equal(summary.unpublishedCloserTerminals, 8);
   assert.equal(summary.remediationRoundsUsed, 4);
   assert.deepEqual(summary.remediationRoundTimestamps.map(row => row.recordedAt), [published, ended, ended, ended]);
 });

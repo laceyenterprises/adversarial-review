@@ -136,8 +136,10 @@ requires complete session-matched evidence. A running row additionally needs
 a positive current PID probe. Closed process evidence reports `false` and
 inconclusive evidence reports `null`. An aged reservation without confirmed
 live execution raises one operator alert. A queued or running continuation
-restores ordinary repair ownership. Unknown or absent dispatch reads retain
-recorded decision custody and publication evidence.
+restores ordinary repair ownership. Unknown reads retain decision custody.
+Two canonical absence observations can move an unpublished scoped hold to
+`absent-unfenced` for fenced operator recovery. Published and unscoped holds
+retain their decision fence.
 
 Legacy reservations record a valid project from a proven `live`, `decision-held`
 or `terminal` owner launch once, then use scoped exact-key reads. A missing or

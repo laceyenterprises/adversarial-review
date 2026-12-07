@@ -33,8 +33,9 @@ owner is unchanged, as are the 40 s timeout, merge authority and every gate.
 `hammer-head-ownership/*`: `orphan-ownership/lease-process-identity`,
 `orphan-ownership/ledger-read` and
 `orphan-ownership/dispatch-records/<bucket>` for `pending`, `in-progress`,
-`ama-closer-dispatches` and `merge-agent-dispatches`. These are timings only,
-not gates.
+`ama-closer-dispatches` and `merge-agent-dispatches`. Each invocation logs a separate wall-time event. The dispatch-record bucket
+spans include their nested `ledger-read` events. Use the bucket times for
+elapsed time and the individual reads to locate ledger latency.
 
 ## Interface changes
 

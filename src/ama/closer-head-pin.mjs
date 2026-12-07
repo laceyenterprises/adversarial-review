@@ -77,7 +77,10 @@ export function readLaunchWorldRefusal(hqRoot, { repo, prNumber }, launchRequest
     for (const attempt of Array.isArray(doc?.attempts) ? doc.attempts : []) {
       if (attempt?.launchRequestId !== launchRequestId || attempt.outcome !== 'failed-without-merge'
         || !worldOrigin(attempt)) continue;
-      if (!latest || String(attempt.startedAt || '') >= String(latest.startedAt || '')) {
+      const terminal = worldRefusalLeaseOutcome(attempt);
+      const previousTerminal = worldRefusalLeaseOutcome(latest);
+      if (!latest || (terminal === 'failed-without-merge' && previousTerminal === SUPERSEDED_HEAD_MOVED)
+        || (terminal === previousTerminal && String(attempt.startedAt || '') >= String(latest.startedAt || ''))) {
         latest = { ...attempt, headSha };
       }
     }
@@ -98,6 +101,7 @@ export function readLaunchWorldRefusal(hqRoot, { repo, prNumber }, launchRequest
 /** The closer-lease terminal outcome for a launch's own world refusal. */
 export function worldRefusalLeaseOutcome(refusal) {
   if (!refusal) return null;
-  return String(refusal.reason || '').split(':')[0] === 'head-changed'
+  return ['head-changed', 'live-head-moved-before-merge'].includes(String(refusal.reason || '').split(':')[0])
+    || refusal.reason === 'merge-lease-admission:head-changed'
     ? SUPERSEDED_HEAD_MOVED : 'failed-without-merge';
 }

@@ -687,7 +687,8 @@ async function validate() {
       // MRQ-20: the mirror's own budget stop, and a battery killed by a signal
       // this validator did not send, are no verdict rather than failed checks.
       if (canonical && mirror && runnerExit === 75 && !inspectionUnavailable && !localFailureObserved(runnerExit)) {
-        deferValidation('validation-budget-exceeded', runnerExit);
+        const selectionEmpty = readValidationReceipt().selectionSizeReason === 'selection-empty-after-scoping';
+        deferValidation(selectionEmpty ? 'selection-empty-after-scoping' : 'validation-budget-exceeded', runnerExit);
       }
       if (canonical && !stopReason && [137, 143].includes(runnerExit) && !localFailureObserved(runnerExit)) {
         deferValidation('validation-killed', runnerExit);

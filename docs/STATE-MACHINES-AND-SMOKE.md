@@ -926,7 +926,9 @@ outside the shared lease. The absolute ceiling scales from 360 seconds.
 The idle ceiling scales from 120 seconds and stays below the absolute deadline.
 Either timeout returns 124 with validation unknown. A canonical deadline or an
 explicit process-inspection no-verdict hands the current head to recovery once
-and prevents another local battery on that head in the same run. After confirmed
+and prevents another local battery on that head in the same run. Empty scoped
+mirror selection also yields UNKNOWN. The mirror classifies a check's own exit
+124 normally. After confirmed
 cleanup, the close command can publish a completed conflict repair with an
 UNKNOWN verdict and let the exact published head's required CI decide. If
 required CI authority is unavailable, the watcher retries the published head
@@ -941,7 +943,9 @@ stops at exit 75 with `public-identity-unavailable`. If the conflict repair's pu
 evidence is blocked, the close reports `source-publication-refused`.
 Confirmed pushes still go to
 independent review and required CI on the published SHA. A head-move refusal
-without publication is a `no_work_done` launch failure. After deployment,
+without publication is a `no_work_done` launch failure and spends no PR
+remediation round unless the same launch separately made a substantive refusal.
+After deployment,
 compare unpublished outcomes and closers per merged PR with the incident
 baseline. Count final `exact-head-review-required` outcomes separately, with
 conflict-only heads and unchanged own-patch comparisons where available.
@@ -2621,7 +2625,7 @@ The closer budget lifecycle gains one transition: `exhausted` to one fresh
 attempt, once per (head, closer revision), when the running closer code differs
 from the revision recorded on every charge that spent the budget. A snapshot-refresh
 bounded wait records a pending receipt that ordinary exact-head daemon admission
-resumes. The receipt settles after the executor returns. No new
-status, dispatch action or smoke step is added; the existing offline
+resumes. It settles when the daemon returns an execution disposition. A
+`not-taken` result leaves the receipt pending. The existing offline
 `closerrearm-01` tests pin the contract and post-deploy verification is the
 normal watcher restart.

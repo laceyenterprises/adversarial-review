@@ -50,6 +50,7 @@ export function projectHammerStopAudit(doc) {
     const facts = [attempt.reasons, attempt.eligibilityTrace?.reasons, attempt.githubGate?.reasons];
     const sameLaunchRefusal = doc.attempts.some(other => other !== attempt
       && other.launchRequestId === attempt.launchRequestId && other.outcome === 'failed-without-merge'
+      && other.reason !== 'merge-lease-admission:head-changed'
       && [null, 'world'].includes(registeredHammerStopOrigin(other.reason)));
     if (!hammer || sameLaunchRefusal || facts.some(value => value != null && (!Array.isArray(value) || value.length))
       || !closerReason

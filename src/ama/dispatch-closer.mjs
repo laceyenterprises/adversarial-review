@@ -842,7 +842,7 @@ async function suppressHammerRetryCapExhaustion({
   // A consumed approval or closer-revision re-arm is a new exhaustion episode,
   // even in this process.
   const rearmedByRevision = Object.entries(capLedger?.closerRevisionRearms || {})
-    .filter(([key, rearm]) => key.startsWith(`${headSha}@`) && rearm?.state === 'consumed').map(([key]) => key);
+    .filter(([key, rearm]) => key.startsWith(`${headSha}@`) && rearm?.state === 'consumed').map(([key]) => key).sort();
   const approvalEpisode = (approval?.state === 'consumed' ? `\0approval\0${headSha}` : '')
     + rearmedByRevision.map(key => `\0revision\0${key}`).join('');
   const alertSeriesKey = (lifetime
@@ -4012,6 +4012,7 @@ async function hasNoMergeAuditForCurrentHead({
   repo,
   prNumber,
   headSha,
+  launchRequestId,
   fetchPullRequestRollupImpl,
   execFileImpl,
 }) {
@@ -4020,8 +4021,8 @@ async function hasNoMergeAuditForCurrentHead({
   const attempt = audit?.attempts?.at(-1);
   if (HAMMER_RETRYABLE_READ_OUTCOMES.has(attempt?.reason)
     && retryableAmaCloserDeferralOutcome(attempt)) return false;
-  if (readAmaAuditTerminalOutcome(hqRoot, { repo, prNumber, headSha }) === 'failed-without-merge') {
-    return true;
+  if (amaAuditTerminalOutcome(audit) === 'failed-without-merge') {
+    return { reason: attempt?.launchRequestId === launchRequestId ? attempt.reason : null };
   }
   try {
     const rollup = await fetchPullRequestRollupImpl(repo, prNumber, { execFileImpl });
@@ -6551,16 +6552,18 @@ async function maybeDispatchAmaCloserAttempt({
         const concurrentWriter = /force-with-lease|stale info|fetch first|concurrent.writer/i.test(
           String(statusProbe?.error || ''),
         );
-        const noMergeAuditForCurrentHead = terminalLivePr?.state === 'OPEN' && !concurrentWriter
+        const noMergeAudit = terminalLivePr?.state === 'OPEN' && !concurrentWriter
           ? await hasNoMergeAuditForCurrentHead({
             hqRoot,
             repo,
             prNumber,
             headSha: terminalLivePr.headRefOid || targetRemediationSha,
+            launchRequestId: existingRecord.launchRequestId,
             fetchPullRequestRollupImpl,
             execFileImpl,
           })
           : false;
+        const noMergeAuditForCurrentHead = noMergeAudit === null ? null : Boolean(noMergeAudit);
         const terminalAgeMs = terminalLaunchAgeMs(prefetchedLaunchRequestProbe?.row, dispatchContext.dispatchedAt);
         if (terminalLivePr?.state === 'OPEN' && !auditTerminalOutcome
           && noMergeAuditForCurrentHead !== true
@@ -6629,7 +6632,7 @@ async function maybeDispatchAmaCloserAttempt({
             lastError: noMergeOutcome,
             outcome: noMergeOutcome,
           }));
-          openHammerExit = { hammerOutcome, liveHead: terminalLivePr.headRefOid || null, reportedNoWork };
+          openHammerExit = { hammerOutcome, liveHead: terminalLivePr.headRefOid || null, reportedNoWork, noMergeAudit };
         }
       }
       if (
@@ -7409,7 +7412,9 @@ async function maybeDispatchAmaCloserAttempt({
       const noMergeDetails = status === 'failed' ? hammerNoMergeDetails({ hqRoot,
         launchRequestId: existingRecord.launchRequestId,
         runId: launchRequestProbe?.row?.run_id || existingRecord.workerRunId,
-        raw: openHammerExit?.hammerOutcome.reason || openHammerExit?.hammerOutcome.outcome, inferSingleRun: true }) : null;
+        raw: openHammerExit?.hammerOutcome.reason || openHammerExit?.hammerOutcome.outcome,
+        auditReason: openHammerExit?.noMergeAudit?.reason,
+        allowLastPhase: !openHammerExit?.noMergeAudit, inferSingleRun: true }) : null;
       existingCloserOutcome = noMergeDetails && classifyCloserOutcome({ reason: noMergeDetails.lastPhase,
         failureClass: launchRequestProbe?.row?.failure_class });
       const sameHead = !existingDispatchHeadAdvanced
@@ -7458,6 +7463,7 @@ async function maybeDispatchAmaCloserAttempt({
             launchRequestId: existingRecord.launchRequestId,
             // A launch without an LRQ id is still one attempt across polls.
             attemptKey: closerNoDeliveryAttemptKey(existingRecord),
+            reconciled: Boolean(openHammerExit?.noMergeAudit),
             workerClass: existingRecord.dispatchWorkerClass || existingRecord.workerClass || workerClass,
             now: dispatchContext.dispatchedAt,
           });
@@ -7794,10 +7800,12 @@ async function maybeDispatchAmaCloserAttempt({
         let details = hammerNoMergeDetails({ hqRoot, launchRequestId, inferSingleRun: true });
         if (details.ambiguousRun) {
           const probe = await probeRecordedLaunch(launchRequestId);
-          if (!probe.ok || !isTerminalLaunchRequestStatus(probe.row)) return false;
+          if (!probe.ok || probe.retryChainUnreadable || probe.liveRetryLaunchRequestId
+            || !isTerminalLaunchRequestStatus(probe.row)) return false;
           details = hammerNoMergeDetails({ hqRoot, launchRequestId, runId: probe.row.run_id });
         }
-        return classifyCloserOutcome({ reason: details.lastPhase }).kind === 'inconclusive';
+        if (classifyCloserOutcome({ reason: details.lastPhase }).kind === 'inconclusive') return true;
+        return details.terminalReason ? 'retain' : false;
       },
     });
     if (noDeliveryGate?.skip) {

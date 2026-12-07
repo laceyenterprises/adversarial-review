@@ -291,6 +291,7 @@ const STOP_CODE = /^[a-z][a-z0-9-]*$/;
 /** The registered origin, or null for an unregistered or malformed reason. No side effects. */
 export function registeredHammerStopOrigin(reason) {
   if (reason === SOCKET_PATH_HARNESS_FAULT) return HAMMER_STOP_ORIGINS[reason];
+  if (reason === 'merge-lease-admission:head-changed') return 'world';
   const [code, diagnostic] = String(reason || '').split(':');
   if (code === 'history-read-failed' && diagnostic === 'permanent') return 'world';
   if (code === 'review-evidence-invalid'

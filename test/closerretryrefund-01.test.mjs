@@ -220,6 +220,33 @@ test('genuine PR-attributed closer failures still exhaust the budget and publish
   assert.ok(pages.every(page => page.waitClass === 'closure-retry-exhausted' && page.immediate === true));
 });
 
+test('ISO and Date clocks enter the real wait store as epoch milliseconds', async t => {
+  const { rootDir, hqRoot } = scratch(t);
+  charge(rootDir, ['lrq_real']);
+  const pages = [];
+  for (const now of [at(20), new Date(at(21))]) {
+    const result = await escalateClosureBudget({ result: { nextAction: R07 }, rootDir, hqRoot, ...identity, now,
+      observeWaitImpl: args => observeClosureWait({ ...args, pageImpl: async text => { pages.push(text); } }) });
+    assert.equal(result.boundedWait.startedAt, Date.parse(at(20)));
+  }
+  assert.equal(pages.length, 1);
+  assert.match(pages[0], /real closer attempts spent the budget/);
+});
+
+for (const [reason, refundInconclusiveImpl] of [
+  ['ledger-unavailable', () => ({ recovered: false, reason: 'ledger-unavailable' })],
+  ['refund-check-failed:read failed', () => { throw new Error('read failed'); }],
+]) {
+  test(`budget escalation names ${reason} in its page`, async t => {
+    const { rootDir, hqRoot } = scratch(t);
+    await escalateClosureBudget({ result: { nextAction: R07 }, rootDir, hqRoot, ...identity,
+      refundInconclusiveImpl, observeWaitImpl: async ({ reason: message }) => {
+        assert.ok(message.includes(reason));
+        assert.doesNotMatch(message, /real closer attempts/);
+      } });
+  });
+}
+
 test('one fault among real charges is refunded on its own, leaving the real budget accounting intact', t => {
   const { rootDir, hqRoot } = scratch(t);
   charge(rootDir, ['lrq_real', 'lrq_fault']);

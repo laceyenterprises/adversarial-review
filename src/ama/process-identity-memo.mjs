@@ -13,6 +13,7 @@ export function createProcessIdentityMemo(capture = captureCloserProcessSync,
   { windowMs = PROCESS_IDENTITY_WINDOW_MS, now = Date.now } = {}) {
   const seen = new Map();
   return function captureMemoized(pid, options) {
+    if (options !== undefined) return capture(pid, options);
     const key = Number(pid);
     const at = now();
     const hit = seen.get(key);

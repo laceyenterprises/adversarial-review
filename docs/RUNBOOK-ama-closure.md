@@ -1677,8 +1677,10 @@ when the worker processes are recorded closed. A running row reports `true`
 only after a current PID check confirms the process exists. Incomplete or
 inconclusive evidence reports `null`. A reservation at least ten minutes old
 without a confirmed live worker raises one `repair-decision-held` operator
-alert per reservation. Unknown and absent reads preserve the reservation and
-publication evidence. A natural continuation returns to ordinary repair
+alert per reservation. Unknown reads preserve decision custody. An unpublished
+scoped hold can enter `absent-unfenced` after two canonical absence observations
+for the existing operator recovery process. Published and unscoped reservations
+retain their decision fence. A natural continuation returns to ordinary repair
 ownership. After deployment, observe the repair ledger, next-action, TTM and
 any alert receipt read-only for an organic decision-held repair.
 For final-fix recovery the original job remains terminal `never-spawned`.
@@ -10196,8 +10198,10 @@ one fixed identity, so re-observation cannot spend its retry.
 - **Spends no key.** Inconclusive stops enter the owned retry even when the PR
   remains open. Before blocking, the watcher removes historical attempts in
   that class with launch-bound inconclusive phase evidence. Unreadable evidence
-  retains the attempt. Infrastructure-read and lane-busy deferrals and refunded
-  CLOSERREUSE-01 deaths also spend no key.
+  retains the attempt. An audited exit uses a terminal-stop receipt or the
+  reason from a matching launch audit. Counted exits with this evidence are
+  retained without repeated receipt lookups. Infrastructure-read and lane-busy
+  deferrals and refunded CLOSERREUSE-01 deaths also spend no key.
 - **Unreadable file.** An unreadable or corrupt ledger blocks and is never
   overwritten. A re-drive replaces it.
 

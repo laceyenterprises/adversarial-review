@@ -12,7 +12,8 @@ import { runHammerController } from '../src/ama/hammer-controller.mjs';
 const root = join(import.meta.dirname, '..');
 const pinnedVersion = process.versions.node === '22.22.3' ? '22.22.4' : '22.22.3';
 const mirrorContract = readFileSync(new URL('./fixtures/ci-mirror-baseline.py', import.meta.url), 'utf8');
-const mirrorScript = body => `${mirrorContract}\n${body}`;
+const mirrorScript = body => `${mirrorContract}\ndef main(_args):\n${body.trimEnd().split('\n')
+  .map(line => `    ${line}`).join('\n')}\n`;
 
 function fixture(t) {
   const scratch = mkdtempSync(join(tmpdir(), 'ham-pin-'));
@@ -45,28 +46,30 @@ function fixture(t) {
 }
 
 test('the canonical mirror uses the explicit runtime matching the exact manifest version', t => {
-  const { cwd, env, pinnedNode, validate, writeTarget } = fixture(t);
+  const { cwd, env, pinnedNode, validate, receipt, writeTarget } = fixture(t);
   env.HAM_REPO = 'fixture/agent-os';
   delete env.AGENT_OS_NODE_BIN;
   env.HAM_VALIDATION_NODE_BIN = pinnedNode;
   writeTarget('runtime/node/manifest.json', JSON.stringify({ version: pinnedVersion }));
   writeTarget('.nvmrc', '26\n');
   assert.deepEqual(resolveValidationNode(cwd, env, process.execPath), { node: pinnedNode, version: pinnedVersion });
-  writeTarget('scripts/ci-mirror/run-ci-mirror.py', mirrorScript(`import os
+  env.FIXTURE_BASELINE_MODE = 'all';
+  env.FIXTURE_PINNED_NODE = pinnedNode;
+  env.FIXTURE_PINNED_VERSION = `v${pinnedVersion}`;
+  writeTarget('check.py', `import os
 import shutil
 import subprocess
-print(os.environ["HAM_NODE_BIN"], flush=True)
-print(shutil.which("node"), flush=True)
-subprocess.run(["node", "--version"], check=True)
-raise SystemExit(0)
-`));
+assert os.environ["HAM_NODE_BIN"] == os.environ["FIXTURE_PINNED_NODE"]
+assert shutil.which("node").endswith("/node-bin/node")
+assert subprocess.check_output(["node", "--version"], text=True).strip() == os.environ["FIXTURE_PINNED_VERSION"]
+`);
+  writeTarget('scripts/ci-mirror/run-ci-mirror.py', mirrorContract);
   const validation = validate();
   assert.equal(validation.status, 0, validation.stderr);
   assert.ok(validation.stderr.includes(`target Node v${pinnedVersion}`));
-  const [selected, pathNode, version] = validation.stdout.trim().split('\n');
-  assert.equal(selected, pinnedNode);
-  assert.match(pathNode, /\/node-bin\/node$/);
-  assert.equal(version, `v${pinnedVersion}`);
+  const evidence = JSON.parse(readFileSync(receipt, 'utf8'));
+  assert.equal(evidence.selectedCheckCount, 2);
+  assert.deepEqual(evidence.checks.map(check => [check.name, check.result]), [['passing', 'pass'], ['regression', 'pass']]);
 });
 
 test('the validation-only runtime takes precedence and a version mismatch falls through', t => {
@@ -132,7 +135,7 @@ test('validation uses explicit runtimes and ignores PATH-only runtimes and resol
 test('the battery cannot return a reserved Node-pin stop status', t => {
   const { validate, receipt, writeTarget } = fixture(t);
   for (const status of [80, 81]) {
-    writeTarget('scripts/ci-mirror/run-ci-mirror.py', mirrorScript(`raise SystemExit(${status})\n`));
+    writeTarget('scripts/ci-mirror/run-ci-mirror.py', mirrorScript(`return ${status}\n`));
     const result = validate();
     assert.equal(result.status, 1, result.stderr);
     const evidence = JSON.parse(readFileSync(receipt, 'utf8'));
@@ -181,7 +184,7 @@ test('unrelated repositories retain the service runtime for malformed or unavail
     const result = resolveValidationNode(cwd, env);
     assert.equal(result.reason, undefined);
     assert.match(result.warning, /using the service runtime/);
-    writeTarget('scripts/ci-mirror/run-ci-mirror.py', mirrorScript('print("python validated")\nraise SystemExit(0)\n'));
+    writeTarget('scripts/ci-mirror/run-ci-mirror.py', mirrorScript('print("python validated")\nreturn 0\n'));
     const validation = validate();
     assert.equal(validation.status, 0, validation.stderr);
     assert.match(validation.stdout, /python validated/);
@@ -465,7 +468,7 @@ test('the controller confirms cleanup on both attempts and preserves the retry v
 test('Python-only mirror does not execute unused addons or walk its dependency inventory', t => {
   const fx = abiFixture(t);
   fx.writeTarget('node_modules/unused/build/Release/addon.node', 'fixture');
-  fx.writeTarget('scripts/ci-mirror/run-ci-mirror.py', mirrorScript('print("python validated")\nraise SystemExit(0)\n'));
+  fx.writeTarget('scripts/ci-mirror/run-ci-mirror.py', mirrorScript('print("python validated")\nreturn 0\n'));
   fx.writeTarget('deny-addon-scan.mjs', `import fs from 'node:fs';
     import { syncBuiltinESMExports } from 'node:module';
     const read = fs.readdirSync;

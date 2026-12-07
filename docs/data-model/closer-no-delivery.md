@@ -47,6 +47,10 @@ evidence. See the
   dispatch record's `dispatchId`, intent key or attempt time, else the fixed
   `unidentified`. A repeated poll of the same attempt is never recorded twice.
   Attempts written before `attemptKey` existed deduplicate on `launchRequestId`.
+- **Retained terminal evidence.** Optional `reconciled: true` records a counted
+  audited exit or a historical attempt with an immutable terminal-stop receipt.
+  Later passes retain that attempt without repeating its evidence lookup.
+  Missing or ambiguous evidence keeps the attempt eligible for rechecking.
 - **Skip counters.** The first skip on a key is persisted; later skips are
   persisted at most once per 15 minutes per key, so `skippedCount` counts
   persisted skips. Every skipped poll is still logged.

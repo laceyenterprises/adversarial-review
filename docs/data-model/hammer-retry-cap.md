@@ -66,13 +66,19 @@ prior spend, refunds and cap history.
 
 An exact launch family with unresolved decision custody and no active
 continuation records `decision-held`. Its optional `ownerLive` field is `true`
-for a running process observation, `false` for complete matched worker evidence
-of closed processes, and `null` when evidence is inconclusive. Older epochs
+for a complete matched running process observation with a live PID, `false`
+for complete matched worker evidence of closed processes, and `null` when
+evidence is inconclusive. Older epochs
 acquire these fields on observation. An unavailable launch read clears the
 liveness observation and retains recorded decision custody. A live or queued
 continuation restores ordinary repair ownership. A decision hold fences
 review and replacement, including after verified publication. Expiry retains
 the reservation, publication proof and spend while decision custody persists.
+The observer can page once per epoch after the owner grace period when no
+worker is confirmed live. An unpublished scoped decision hold can enter
+`absent-unfenced` after two canonical absence observations, retaining the
+operator recovery fence. Missing publication attestations are cached for a
+short period while the head and owner family remain the same.
 Complete terminal launch/retry evidence at the reservation base head retires
 custody with `terminalAt`, `terminalLaunch` and `terminalReason: owner-terminal-at-base`.
 At terminal retirement, the ledger also records `voidReason: owner-never-started`

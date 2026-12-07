@@ -126,6 +126,11 @@ test('a clone recorded by the repository registration is used only when its orig
     assert.equal(await lookup('Example/Registered-Target'), registered);
     assert.deepEqual(signals, []);
 
+    register('flat-name', ' \tgit@github.com:example/registered- target.git\n');
+    assert.equal(await lookup('example/registered-target'), null);
+    assert.deepEqual(signals.splice(0), ['no-checkout']);
+    register('flat-name', ' \tgit@github.com:example/registered-target.git\n');
+
     // The registration outranks the clone root, which is only a fallback.
     const cloneRoot = join(root, 'clones');
     mkdirSync(join(cloneRoot, 'example'), { recursive: true });

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { acquireAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { probeOrphanOwnership, recoverOrphan } from '../src/ama/orphan-watchdog.mjs';
 import { createProcessIdentityMemo } from '../src/ama/process-identity-memo.mjs';
-import { readQueueJobRecord, _resetQueueJobRecordCacheForTests } from '../src/ama/queue-job-record-cache.mjs';
+import { pruneQueueJobRecords, readQueueJobRecord, _resetQueueJobRecordCacheForTests } from '../src/ama/queue-job-record-cache.mjs';
 
 mock.method(os, 'loadavg', () => [0, 0, 0]);
 
@@ -41,9 +41,9 @@ test('ORPHANOWNCOST-01: concurrent proofs parse each queue job file once and dec
     status: 'in_progress', lastHeartbeatAt: NOW, headSha: 'h' });
   const reads = [];
   const real = fs.readFileSync;
-  mock.method(fs, 'readFileSync', (path, ...rest) => { reads.push(String(path)); return real(path, ...rest); });
+  t.mock.method(fs, 'readFileSync', (path, ...rest) => { reads.push(String(path)); return real(path, ...rest); });
   syncBuiltinESMExports();
-  t.after(() => { mock.restoreAll(); syncBuiltinESMExports(); });
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const probe = prNumber => probeOrphanOwnership({ rootDir, repo: 'example/repo', prNumber, headSha: 'h',
     now: NOW, includeOwnerEvidence: true, processKillImpl: () => {},
     readStatusImpl: async () => ({ ok: true, row: { status: 'failed' } }) });
@@ -104,6 +104,30 @@ test('ORPHANOWNCOST-01: PRs leased to one watcher share one process-identity pro
     readStatusImpl: async () => { throw new Error('a live pending lease needs no ledger read'); } })));
   assert.deepEqual(results.map(r => r.proof), Array(3).fill('pending-closer-lease'));
   assert.deepEqual(spawned, [watcherPid]);
+});
+
+test('a fresh queue listing prunes departed entries without evicting active records', () => {
+  _resetQueueJobRecordCacheForTests();
+  let reads = 0;
+  const dir = '/fixture/pending';
+  const options = { nowMs: 5_000, fsImpl: {
+    statSync: () => ({ ino: 1n, size: 20n, mtimeNs: 0n }),
+    readFileSync: () => JSON.stringify({ read: ++reads }),
+  } };
+  const active = join(dir, 'active.json');
+  const departed = join(dir, 'departed.json');
+  assert.equal(readQueueJobRecord(active, options).read, 1);
+  assert.equal(readQueueJobRecord(departed, options).read, 2);
+  pruneQueueJobRecords(dir, ['active.json']);
+  assert.equal(readQueueJobRecord(active, options).read, 1);
+  assert.equal(readQueueJobRecord(departed, options).read, 3);
+});
+
+test('explicit process-capture options neither reuse nor replace the default memo', () => {
+  const capture = createProcessIdentityMemo((pid, options) => ({ pid, startedAt: options?.startedAt ?? WATCHER_STARTED }));
+  assert.equal(capture(123).startedAt, WATCHER_STARTED);
+  assert.equal(capture(123, { startedAt: 'fixture override' }).startedAt, 'fixture override');
+  assert.equal(capture(123).startedAt, WATCHER_STARTED);
 });
 
 test('ORPHANOWNCOST-01: the process-identity memo expires, and never keeps an unreadable capture', () => {

@@ -208,6 +208,28 @@ test('hammer-validate defers a managed mirror without a scoped selection seam', 
   assert.equal(evidence(result).checks[0].name, 'CI mirror');
   assert.equal(evidence(result).validation, 'unknown');
   assert.equal(existsSync(join(dir, 'unscoped-runner-executed')), false);
+  assert.equal(evidence(result).selectionSizeReason, 'selection-interface-unavailable');
+});
+
+test('hammer-validate reports empty scoped selection as UNKNOWN', t => {
+  const root = scratch(t);
+  const runtime = managedRuntime(root);
+  const dir = checkout(root);
+  writeFileSync(join(runtime, 'scripts/ci-mirror/run-ci-mirror.py'),
+    readFileSync(new URL('./fixtures/ci-mirror-contract.py', import.meta.url), 'utf8')
+      .replace('assert argv == ["--", "src/example.mjs"]', `assert argv == ${JSON.stringify(['--', ...changed])}`));
+  writeFileSync(join(dir, 'scripts/ci-mirror/checks.json'), JSON.stringify({
+    'path-glob': { 'src/**': [{ name: 'slow', command: 'unused', tier: 'slow' }] },
+  }));
+  commit(dir, 'Declare slow-only local checks');
+  const result = validate(root, dir, runtime, { FIXTURE_LOCAL_CHECKS: join(dir, 'local-checks') });
+  assert.equal(result.status, 0, result.stderr);
+  const receipt = evidence(result);
+  assert.equal(receipt.validation, 'unknown');
+  assert.equal(receipt.selectedCheckCount, 0);
+  assert.equal(receipt.selectionSizeReason, 'selection-empty-after-scoping');
+  assert.equal(receipt.checks[0]?.result, 'inconclusive');
+  assert.equal(existsSync(join(dir, 'local-checks')), false);
 });
 
 test('hammer-validate replays the failure on the target base with the managed mirror runner', t => {

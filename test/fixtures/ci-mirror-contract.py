@@ -117,11 +117,8 @@ def run_check(
     with open(os.environ["FIXTURE_LOCAL_CHECKS"], "a") as log:
         print(check.command, file=log)
     if check.name == os.environ.get("FIXTURE_CHILD_TIMEOUT"):
-        raise SystemExit(
-            run_shell_command(
-                "exit 124", cwd=repo_root, env=os.environ, timeout=1
-            ).returncode
-        )
+        run_shell_command("exec sleep 5", cwd=repo_root, env=os.environ, timeout=0.1)
+        raise AssertionError("fixture check did not time out")
     if check.name == os.environ.get("FIXTURE_FAILED_GUARD"):
         return CheckResult(check, "fail", 0.0, reason="synthetic guard failure")
     if check.name == os.environ.get("FIXTURE_LOCAL_FAILURE"):

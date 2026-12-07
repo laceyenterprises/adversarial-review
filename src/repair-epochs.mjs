@@ -214,7 +214,16 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
   if (!result.ok) return unknown;
   if (result.roots?.length === 0 && result.absenceProof?.version === 1
     && result.absenceProof.kind === 'canonical-exact-selector-absence') {
-    if (epoch.ownerState === 'decision-held') return unknown;
+    if (epoch.ownerState === 'decision-held') {
+      // Recover an unpublished, scoped hold only after repeated exact-key
+      // absence. The normal operator supersession or retirement must still fence it.
+      if (!validProject(epoch.dispatchProjectRef) || epoch.publicationHead || epoch.publicationLaunch) return unknown;
+      const absentObservations = (epoch.absentObservations || 0) + 1;
+      if (absentObservations >= 2 && now - Date.parse(epoch.reservedAt) >= REPAIR_ABSENCE_ESCALATE_MS) {
+        return { ...snapshot, ownerState: 'absent', ownerLaunch: null, absentObservations };
+      }
+      return { ...unknown, absentObservations };
+    }
     if (unscopedCwp) {
       const clear = canObserveCwpAbsence(rootDir, { repo, prNumber }, epoch, now, logger, closerIntentToken);
       // Returning the original snapshot signals a deferred observation.
@@ -391,6 +400,9 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
       current.absentObservations = observed.absentObservations;
       if (now - Date.parse(current.reservedAt) >= REPAIR_ABSENCE_ESCALATE_MS
         && current.absentObservations >= 2) current.ownerState = 'absent-unfenced';
+    } else if (current.ownerState === 'decision-held' && observed.ownerLive === null
+      && observed.absentObservations > (epoch.absentObservations || 0)) {
+      current.absentObservations = observed.absentObservations;
     } else if (current.ownerState !== 'absent-unfenced') {
       delete current.absentObservations;
     }
@@ -407,7 +419,8 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
       current.publicationLaunch = publicationLaunch;
     }
     if (publisherObservation) current.publisherObservation = publisherObservation;
-    else if (publicationHead || (Array.isArray(observed.retryLaunches)
+    else if (publicationHead || (epoch.ownerState === 'decision-held' && observed.ownerState === 'absent')
+      || (Array.isArray(observed.retryLaunches)
       && ['live', 'decision-held'].includes(observed.ownerState))) delete current.publisherObservation;
     return current;
   });

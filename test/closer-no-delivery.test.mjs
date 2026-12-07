@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
+import { recordHammerProgress } from '../src/ama/hammer-progress.mjs';
 
 import {
   CLOSER_NO_DELIVERY_ATTEMPTS_PER_KEY,
@@ -14,6 +15,7 @@ import {
   closerNoDeliveryFilePath,
   evaluateCloserNoDeliveryGate,
   readCloserNoDeliveryLedger,
+  reconcileCloserNoDeliveryGate,
   recordCloserNoDeliveryAttempt,
   recordCloserRepeatSkipped,
 } from '../src/ama/closer-no-delivery.mjs';
@@ -50,6 +52,64 @@ const gate = (rootDir, headSha = HEAD, failureClass = null) =>
   evaluateCloserNoDeliveryGate(readCloserNoDeliveryLedger(rootDir, IDENTITY), { headSha, failureClass });
 
 // ── ledger ────────────────────────────────────────────────────────────────
+
+test('reconciliation retains unreadable and unidentified attempts, and remembers terminal evidence', async t => {
+  const rootDir = tempRoot(t);
+  const failureClass = 'ci-red';
+  const unreadable = 'lrq_unreadable';
+  const terminal = 'lrq_terminal';
+  for (const launchRequestId of [null, unreadable, terminal]) {
+    recordCloserNoDeliveryAttempt(rootDir, IDENTITY, { headSha: HEAD, failureClass, launchRequestId });
+  }
+  const probed = [];
+  const reconcile = () => reconcileCloserNoDeliveryGate(rootDir, IDENTITY, { headSha: HEAD,
+    isInconclusive: async id => { probed.push(id); return id === terminal ? 'retain' : false; } });
+  assert.equal((await reconcile()).priorAttempts, 3);
+  assert.equal((await reconcile()).priorAttempts, 3);
+  assert.deepEqual(probed, [unreadable, terminal, unreadable]);
+});
+
+test('reconciliation preserves ledger updates that land during evidence reads', async t => {
+  const rootDir = tempRoot(t);
+  attempt(rootDir, 1, 'ci-red');
+  attempt(rootDir, 2, 'ci-red');
+  const result = await reconcileCloserNoDeliveryGate(rootDir, IDENTITY, { headSha: HEAD,
+    isInconclusive: async id => {
+      if (!id.endsWith('_1')) return false;
+      await Promise.resolve();
+      attempt(rootDir, 3, 'ci-red');
+      return true;
+    } });
+  assert.equal(result.priorAttempts, 2);
+  const { attempts } = readCloserNoDeliveryLedger(rootDir, IDENTITY).heads[HEAD].classes['ci-red'];
+  assert.deepEqual(attempts.map(row => row.launchRequestId), ['lrq_synth_ci-red_2', 'lrq_synth_ci-red_3']);
+});
+
+test('failed persistence still returns the gate based on observed evidence', async t => {
+  const rootDir = tempRoot(t);
+  attempt(rootDir, 1, 'ci-red');
+  attempt(rootDir, 2, 'ci-red');
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const rename = fs.renameSync;
+  const target = closerNoDeliveryFilePath(rootDir, IDENTITY);
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === target) throw new Error('synthetic write failure');
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  const warnings = [];
+  try {
+    const result = await reconcileCloserNoDeliveryGate(rootDir, IDENTITY, { headSha: HEAD,
+      isInconclusive: id => id.endsWith('_1'), logger: { warn: message => warnings.push(message) } });
+    assert.equal(result.skip, false);
+    assert.equal(gate(rootDir).skip, true);
+    assert.match(warnings[0], /synthetic write failure/);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
 
 test('the first failed attempt on a head keeps its one bounded retry', (t) => {
   const rootDir = tempRoot(t);
@@ -297,7 +357,13 @@ function recordPhase(rootDir, launchRequestId, reason, runId = `wrun_${launchReq
   return runId;
 }
 
-async function pollCloser(rootDir, { noMergeAudit = false, surfaceAfterAttempts, launchRuns = {} } = {}) {
+function recordTerminalStop(rootDir, launchRequestId, reason) {
+  const runId = recordPhase(rootDir, launchRequestId, reason);
+  recordHammerProgress('terminal-stop', { reason, final: true, env: { HAM_HQ_ROOT: join(rootDir, 'hq-root'),
+    HQ_LAUNCH_REQUEST_ID: launchRequestId, HQ_WORKER_RUN_ID: runId } });
+}
+
+async function pollCloser(rootDir, { noMergeAudit = false, surfaceAfterAttempts, launchRuns = {}, launchProbe } = {}) {
   const args = dispatchArgs(rootDir);
   if (surfaceAfterAttempts) args.cfg.closerInconclusiveRetry = { surfaceAfterAttempts };
   const events = [];
@@ -316,8 +382,8 @@ async function pollCloser(rootDir, { noMergeAudit = false, surfaceAfterAttempts,
       return { stdout: JSON.stringify({ ticketRef: `AMA-PR-${PR}`, dispatchId: 'dispatch_synth_retry',
         launchRequestId: 'lrq_synth_retry' }), stderr: '' };
     },
-    readLaunchRequestStatusImpl: ({ launchRequestId }) => ({ ok: true,
-      row: { status: 'succeeded', run_id: launchRuns[launchRequestId] } }),
+    readLaunchRequestStatusImpl: launchProbe ?? (({ launchRequestId }) => ({ ok: true,
+      row: { status: 'succeeded', run_id: launchRuns[launchRequestId] } })),
     readTemplateImpl: () => 'closer prompt <<PR_URL>> <<REVIEWED_SHA>> <<TARGET_REMEDIATION_SHA>> <<AMA_TRAILERS>>',
     writeFileImpl: () => {},
     resolveCloserDispatchHarnessImpl: async ({ workerClass }) => ({ workerClass, fellBack: false }),
@@ -336,7 +402,7 @@ test('same-head rebase repair stops with an open PR are paced by the inconclusiv
   for (const n of [1, 2]) {
     const launchRequestId = `lrq_rebase-${n}`;
     seedEndedLaunch(rootDir, { launchRequestId });
-    recordPhase(rootDir, launchRequestId, 'needs-rebase-repair');
+    recordTerminalStop(rootDir, launchRequestId, 'needs-rebase-repair');
     const { result, events } = await pollCloser(rootDir, { noMergeAudit: true, surfaceAfterAttempts: 2 });
     assert.ok(events.some(message => message.includes('ama_closer.hammer_ended_without_merge')));
     assert.equal(result.dispatched, n === 1, JSON.stringify(result));
@@ -348,6 +414,39 @@ test('same-head rebase repair stops with an open PR are paced by the inconclusiv
     }
   }
 });
+
+test('an audit comment with a stale diagnostic phase remains a counted exit', async t => {
+  const rootDir = tempRoot(t);
+  const launchRequestId = 'lrq_audited';
+  seedEndedLaunch(rootDir, { launchRequestId });
+  recordPhase(rootDir, launchRequestId, 'canonical-validation-deferred');
+  const { result } = await pollCloser(rootDir, { noMergeAudit: true });
+  assert.equal(result.dispatched, true, JSON.stringify(result));
+  assert.equal(gate(rootDir).priorAttempts, 1);
+});
+
+for (const [name, probe] of [
+  ['unreadable', { ok: false }],
+  ['non-terminal', { ok: true, row: { status: 'running', run_id: 'wrun_old' } }],
+  ['active retry', { ok: true, liveRetryLaunchRequestId: 'lrq_retry', row: { status: 'failed', run_id: 'wrun_old' } }],
+]) {
+  test(`missing and ambiguous ${name} launch evidence retains the no-delivery hold`, async t => {
+    const rootDir = tempRoot(t);
+    const failureClass = 'ci-red';
+    const ambiguous = 'lrq_ambiguous';
+    recordPhase(rootDir, ambiguous, 'canonical-validation-deferred', 'wrun_old');
+    recordPhase(rootDir, ambiguous, 'validation-failed', 'wrun_new');
+    for (const launchRequestId of [ambiguous, 'lrq_missing']) {
+      recordCloserNoDeliveryAttempt(rootDir, IDENTITY, { headSha: HEAD, launchRequestId, failureClass });
+    }
+    const { result } = await pollCloser(rootDir, { launchProbe: ({ launchRequestId }) => {
+      assert.equal(launchRequestId, ambiguous);
+      return probe;
+    } });
+    assert.equal(result.reason, CLOSER_REPEAT_SKIPPED_REASON);
+    assert.equal(result.priorAttempts, 2);
+  });
+}
 
 test('historical canonical validation deferrals release a previously blocked head', async t => {
   const rootDir = tempRoot(t);
@@ -385,7 +484,7 @@ test('closer: a repeated no-delivery failure on the same head is skipped before 
   const failureClass = 'ci-red';
   const rootDir = tempRoot(t);
   seedEndedLaunch(rootDir, { launchRequestId: 'lrq_real-current' });
-  recordPhase(rootDir, 'lrq_real-current', 'validation-failed');
+  recordTerminalStop(rootDir, 'lrq_real-current', 'validation-failed');
   recordPhase(rootDir, 'lrq_real-prior', 'validation-failed');
   recordPhase(rootDir, 'lrq_stale', 'canonical-validation-deferred');
   recordCloserNoDeliveryAttempt(rootDir, IDENTITY, { headSha: HEAD, failureClass, launchRequestId: 'lrq_stale' });

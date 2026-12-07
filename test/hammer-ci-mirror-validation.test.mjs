@@ -199,3 +199,70 @@ for (const [name, signature, extraCall, compatible] of [
     }
   });
 }
+
+test('a check process exit 124 remains a local failure and later checks run', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-exit-124-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, 'mirror.py');
+  const receipt = join(dir, 'receipt.json');
+  const plan = join(dir, 'plan.json');
+  writeFileSync(plan, '{"manifests":{},"reason":"fixture"}');
+  writeFileSync(script, readFileSync(new URL('./fixtures/ci-mirror-baseline.py', import.meta.url), 'utf8'));
+  writeFileSync(join(dir, 'check.py'), 'import sys\nsys.exit(124 if sys.argv[1] == "passing" else 0)\n');
+  const result = spawnSync('python3', [wrapper, plan, receipt, script], {
+    cwd: dir, encoding: 'utf8', timeout: 5000, env: { ...process.env, FIXTURE_BASELINE_MODE: 'all' },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 42, result.stderr);
+  const { checks } = JSON.parse(readFileSync(receipt, 'utf8'));
+  assert.deepEqual(checks.map(check => [check.result, check.diagnostics?.[0]?.exitStatus]), [['fail', 124], ['pass', undefined]]);
+});
+
+test('the failure tail reaches the receipt before the check returns', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-active-tail-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, 'mirror.py');
+  const receipt = join(dir, 'receipt.json');
+  const plan = join(dir, 'plan.json');
+  writeFileSync(plan, '{"manifests":{},"reason":"fixture"}');
+  writeFileSync(script, fixture);
+  writeFileSync(join(dir, 'check.py'), `import json
+import sys
+import time
+from pathlib import Path
+
+if sys.argv[1] == "wait":
+    sys.exit(0)
+print("not ok 1 - synthetic test", flush=True)
+time.sleep(1.2)
+print("synthetic trailing assertion detail", flush=True)
+for attempt in range(40):
+    checks = json.loads(Path("receipt.json").read_text())["checks"]
+    if "synthetic trailing assertion detail" in checks[0].get("failure", {}).get("outputTail", ""):
+        Path("tail-observed").touch()
+        break
+    time.sleep(0.05)
+sys.exit(1)
+`);
+  const result = spawnSync('python3', [wrapper, plan, receipt, script], { cwd: dir, encoding: 'utf8', timeout: 8000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 42, result.stderr);
+  assert.equal(readFileSync(join(dir, 'tail-observed'), 'utf8'), '');
+});
+
+test('a scoped manifest with no checks yields UNKNOWN without a run_checks hook', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-empty-manifest-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, 'mirror.py');
+  const receipt = join(dir, 'receipt.json');
+  const plan = join(dir, 'plan.json');
+  writeFileSync(plan, '{"manifests":{},"reason":"fixture"}');
+  writeFileSync(script, fixture.replace(/def load_manifest.*?(?=def run_shell_command)/s,
+    'def load_manifest(path):\n    return []\n\n\n'));
+  const result = spawnSync('python3', [wrapper, plan, receipt, script], { cwd: dir, encoding: 'utf8', timeout: 5000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 75, result.stderr);
+  const evidence = JSON.parse(readFileSync(receipt, 'utf8'));
+  assert.equal(evidence.selectionSizeReason, 'selection-empty-after-scoping');
+  assert.deepEqual(evidence.checks, []);
+});

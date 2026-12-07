@@ -174,6 +174,11 @@ test('historical explicit hammer faults project to deferrals without rewriting f
   assert.equal(projected.status, 'deferred');
   assert.equal(projected.attempts[0].recordedOutcome, 'failed-without-merge');
   assert.equal(original.attempts[0].outcome, 'failed-without-merge');
+  const admission = { ...attempt, reason: 'merge-lease-admission:head-changed', attemptPhase: 'hammer-lease-admission' };
+  const moved = projectHammerStopAudit({ ...original, attempts: [attempt, admission] });
+  assert.equal(moved.status, 'failed-without-merge');
+  assert.equal(moved.attempts[0].outcome, 'deferred');
+  assert.deepEqual(moved.attempts[1], admission);
   const oldPlan = structuredClone(original);
   oldPlan.attempts[0].reason = 'review-evidence-invalid:plan-invalid';
   assert.equal(projectHammerStopAudit(oldPlan).attempts[0].reason, 'plan-invalid');

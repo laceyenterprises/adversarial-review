@@ -1817,7 +1817,8 @@
         "src/ama/dispatch-closer.mjs",
         "src/reset-pr.mjs"
       ],
-      "owner": "AMA closer repeat no-delivery suppression (CLOSERRETRY-01)"
+      "owner": "AMA closer repeat no-delivery suppression (CLOSERRETRY-01)",
+      "optionalFields": ["heads[].classes[].attempts[].reconciled: retained terminal evidence skips repeat lookup"]
     },
     {
       "id": "closer-authored-stale",

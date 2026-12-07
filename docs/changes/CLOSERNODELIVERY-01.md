@@ -4,7 +4,9 @@ The watcher classifies open-PR closer stops with the shared outcome classifier a
 
 ## Interface changes
 
-None.
+The internal `reconcileCloserNoDeliveryGate` export validates historical
+attempts before the gate blocks. `hammerNoMergeDetails` accepts optional
+`inferSingleRun` and can return `ambiguousRun` when multiple runs are present.
 
 ## Verification
 

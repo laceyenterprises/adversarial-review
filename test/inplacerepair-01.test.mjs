@@ -565,6 +565,26 @@ test('an exited decision-held repair keeps its reservation, attested publication
   assert.equal(resumed.publicationHead, head);
 });
 
+test('repeated exact scoped absence moves an unpublished decision hold to operator recovery', async t => {
+  const f = { ...fixture(t), now: '2026-01-01T00:00:00Z', dispatchProjectRef: 'fixture-project' };
+  const epoch = reserveRepairEpoch(f).epoch;
+  const now = Date.parse(f.now) + REPAIR_ABSENCE_ESCALATE_MS;
+  const pages = [];
+  const args = { ...f, observeWait: async wait => { pages.push(wait.waitClass); }, readWorker: async () => ({ ok: false }) };
+  const observed = await reconcileRepairOwner({ ...args, now, readImpl: async () => launchRead(epoch, 'blocked_needs_decision') });
+  assert.equal(observed.ownerState, 'decision-held');
+  const absent = async () => ({ ok: true, roots: [], absenceProof: { version: 1, kind: 'canonical-exact-selector-absence' } });
+  const first = await reconcileRepairOwner({ ...args, now: now + REPAIR_OWNER_OBSERVE_MS, readImpl: absent });
+  assert.equal(first.ownerState, 'decision-held');
+  assert.equal(first.ownerLaunch, 'fixture-launch');
+  const second = await reconcileRepairOwner({ ...args, now: now + 2 * REPAIR_OWNER_OBSERVE_MS, readImpl: absent });
+  assert.equal(second.ownerState, 'absent-unfenced');
+  assert.equal(second.ownerLaunch, null);
+  assert.equal(second.absentObservations, 2);
+  assert.equal(reserveRepairEpoch({ ...f, ownerKey: 'successor' }).reason, 'repair-owned');
+  assert.ok(pages.includes('repair-absent-unfenced'));
+});
+
 test('decision custody and worker liveness use independent evidence across the retry family', async t => {
   const f = fixture(t), epoch = reserveRepairEpoch(f).epoch;
   for (const [processStatus, complete, identity, match, pid, error, live] of [

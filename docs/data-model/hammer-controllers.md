@@ -211,7 +211,7 @@ to `controller-shell-ended`.
 | `head` | Full commit SHA captured before the local validation stage |
 | `status` | Runner exit code for UNKNOWN, otherwise the validator exit code |
 | `selectedCheckCount` | Optional, the complete mirror selection size recorded before the first check |
-| `selectionSizeReason` | `selection-size-unavailable` when the mirror lacks a hook exposing the full selection before execution. Local coverage is incomplete. |
+| `selectionSizeReason` | `selection-size-unavailable` for a mirror that cannot report its complete selection, `selection-empty-after-scoping` for a zero-check selection, or `selection-interface-unavailable` / `selection-interface-incompatible` when the wrapper cannot install scoped validation. |
 | `coverage` | Optional authenticated mapping identity with repository, PR, head and base |
 | `outcome` | `harness-fault:socket-path` identifies a counted socket stop at exit 75. `node-pin-unavailable` / `node-pin-undeclared` identify Node-pin UNKNOWN results. Hard pin stops use validator status 80/81; the controller also decodes those statuses without a receipt, normalizes close status to 78 and audits the reason. |
 | `socketPathDiagnostic` | Present with the socket outcome. Records the over-budget temp root and byte budget for setup refusals, or the allocated scratch path for runtime failures. |
@@ -270,6 +270,10 @@ A failed check or detected test failure on a clean committed candidate records
 and blocks publication for that attempt. A standalone validation of uncommitted
 edits reports its own result without creating a verdict for the commit.
 Failure-like TAP text alone does not override a successful runner exit.
+A scoped mirror with an empty selection records `selection-empty-after-scoping`
+and defers the local verdict. A check command that exits 124 itself is passed
+to the mirror's normal result classifier. A deadline enforced by the wrapper
+requests group cleanup and yields UNKNOWN.
 A failed check during teardown invalidates the exact-head deferral created by
 that run, even when the check leaves uncommitted edits.
 

@@ -4093,6 +4093,16 @@ clock precision; a consumed receipt starts one fresh cap-alert episode.
 Watcher and closer exclude the same gate status context. A pending grant
 cannot supersede the newer clean-review daemon path.
 
+CLOSERREARM-01: a closer budget spent by one revision of the closer's code gets
+one fresh attempt per head when a different revision runs. Charges and bounded
+waits record the running revision; a locked retry-ledger receipt keyed by head
+and revision grants the attempt, the next confirmed charge consumes it and the
+pair never re-arms again. R07 `retry-exhausted` therefore no longer holds for
+that head, and a spent `snapshot-refresh` wait on a clean, green, mergeable PR
+returns to R15 once instead of holding at R16. Lifetime ceiling, merge
+predicates, leases and the queue-owner lock are unchanged; unrecorded revisions
+re-arm nothing.
+
 REMEDIATORLANE-01 extends the existing follow-up-job.10 requeue trigger: a
 claimed native job whose remaining declared lanes require account-bound HQ
 dispatch returns from in_progress to pending before launch, with reason

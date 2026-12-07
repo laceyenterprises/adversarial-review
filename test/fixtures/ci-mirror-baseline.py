@@ -6,6 +6,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+WARNINGS = ("advisory-one", "advisory-two")
+
 
 @dataclass(frozen=True)
 class Check:
@@ -25,7 +27,8 @@ class CheckResult:
 def load_manifest(_path):
     mode = os.environ["FIXTURE_BASELINE_MODE"]
     extra = {
-        "partial": ("extra-failure",),
+        "warnings": tuple(f"passing-{i}" for i in range(1, 29)) + WARNINGS,
+        "partial": ("extra-failure", *WARNINGS),
         "different-output": ("overlay-import", "workflow-parity"),
     }.get(mode, ())
     if mode == "missing-check" and Path("candidate").exists():
@@ -66,6 +69,8 @@ def run_check(check):
     result = run_shell_command(
         check.command, cwd=Path.cwd(), env=os.environ.copy(), timeout=timeout
     )
+    if check.name in WARNINGS:
+        return CheckResult("warn", result.stdout, "advisory-only")
     return CheckResult("fail" if result.returncode else "pass", result.stdout)
 
 

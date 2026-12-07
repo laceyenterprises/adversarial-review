@@ -396,15 +396,16 @@ name, working directory and command hash match a failure on the exact target
 branch, both runs fail in the same command phases, and the failure diagnostics
 exclude recognized setup faults. When all failures match, the controller
 permits publication and hands the new head directly to independent review.
-The exact-head audit retains the waived checks for the closing comment. A base
-pass, setup fault, unmatched failure or exhausted budget before replay preserves
-the candidate failure. A base replay timeout or unconfirmed replay cleanup
-follows the existing inconclusive path, with a required-CI wait after
-publication. Offline fixtures verify these dispositions and queue-v2's
-existing behavior. After normal rollout, observe a natural matched publication
-and verify the waived checks in the exact-head handoff audit. For a natural
-base replay timeout publication, match the controller's required-CI wait to
-the published SHA.
+Advisory `warn` checks allow this transition and remain visible in the local
+validation receipt. The exact-head audit retains the waived checks for the
+closing comment. A base pass, setup fault, unmatched failure or exhausted
+budget before replay preserves the candidate failure. A base replay timeout or
+unconfirmed replay cleanup follows the existing inconclusive path, with a
+required-CI wait after publication. Offline fixtures verify these dispositions,
+publication with advisory warnings, and queue-v2's existing behavior. After
+normal rollout, observe a matched publication and verify the waived checks in
+the exact-head handoff audit. For a natural base replay timeout publication,
+match the controller's required-CI wait to the published SHA.
 
 HAMNODEPIN-01 resolves the target checkout's declared Node version before
 running its battery. Strict names are `github.org/agent-os` and

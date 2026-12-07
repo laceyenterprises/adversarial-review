@@ -55,7 +55,7 @@ test('HAMPROMPT-01: rendered operating core directs execution, observable state 
   assert.ok(core.includes('| verify-head | 20 |'));
   assert.match(core, /verify-head \/ merge \| 21 \| Run \*\*Appendix D — Resolving merge conflicts\*\*.*rerun the close command/);
   assert.match(core, /publish \| nonzero/);
-  assert.match(core, /local-validation \| nonzero/);
+  assert.match(core, /local-validation \| 1 \(`validation-failed`\) \| End the attempt/);
   assert.match(core, /merge \| 20 \/ 75 \/ other nonzero/);
   assert.match(core, /other \| nonzero/);
   assert.match(prompt, /\/bin\/bash "\/fixture\/deployed\/bin\/hammer-close\.sh" "\/fixture\/run\/close-plan\.json"/);

@@ -2,9 +2,25 @@
 // Exact-head review owns the next decision whenever the hammer publishes a new head.
 import { findLiveAmaCloserLease, readAmaCloserLease, rekeyAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { pathToFileURL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { collectPrimaryReversalReview } from '../src/ama/primary-reversal-review.mjs';
 import { readMergeAuthorityDomain } from '../src/ama/effective-policy.mjs';
 import { postFixReviewReason } from '../src/pr-tenure.mjs';
+
+function baselineValidationEvidence(runDir, headSha) {
+  if (!runDir) return {};
+  // The publish path can bypass the merge phase and its terminal audit.
+  try {
+    const { head, checks } = JSON.parse(readFileSync(join(runDir, `validation-baseline-red-${headSha}.json`), 'utf8'));
+    if (head === headSha && Array.isArray(checks) && checks.length) {
+      return { validatedHead: headSha, localCiStatus: 'baseline-red', baselineRedChecks: checks };
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') process.stderr.write('Exact-head review handoff could not read baseline-red evidence\n');
+  }
+  return {};
+}
 
 async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead,
   fetchPr, cwd = process.cwd(), env = process.env }) {
@@ -53,7 +69,8 @@ async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead
     }
   }
   appendAmaAuditAttempt({ ...identity, hqRoot: env.HAM_HQ_ROOT || env.HQ_ROOT,
-    attempt: { outcome: 'superseded', reason: 'exact-head-review-required', launchRequestId: lrq },
+    attempt: { outcome: 'superseded', reason: 'exact-head-review-required', launchRequestId: lrq,
+      ...baselineValidationEvidence(env.HAM_RUN_DIR, headSha) },
     metadata: { closureAuthority: 'ham-terminal-remediation' } });
   return { outcome: 'exact-head-review-required', headSha };
 }

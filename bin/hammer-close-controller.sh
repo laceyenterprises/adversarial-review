@@ -152,11 +152,7 @@ ham_close_validate() {
 ham_close_validation_stop() {
   local status="$1" head="$2"
   HAM_CLOSE_STAGE=local-validation
-  if [ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = waiting-on-main ]; then
-    POST_REMEDIATION_SHA="$HAM_CLOSE_VALIDATION_LIVE_HEAD"
-    HAM_NO_MERGE_NOTE="Validation reproduced on the target branch. Closure will resume after the base advances."
-    ham_close_finish "$status" waiting-on-main
-  elif [ "$status" -eq 75 ] && [ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = harness-fault:socket-path ] \
+  if [ "$status" -eq 75 ] && [ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = harness-fault:socket-path ] \
     && [ ! -f "$HAM_RUN_DIR/validation-deferred-$head.json" ]; then
     ham_close_finish 75 harness-fault:socket-path
   elif [ "$status" -eq 78 ] && [[ "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = node-pin-unavailable || "${HAM_CLOSE_VALIDATION_OUTCOME:-}" = node-pin-undeclared ]]; then

@@ -7,7 +7,8 @@ charged launch is refunded and owned by the watcher with backoff
 without spending PR adjudication budget. Canonical validation selects checks
 from changed paths. When the scoped runner is unavailable or inconclusive,
 the closer can publish a clean candidate after cleanup and let required
-CI evaluate the published head. An observed local failure blocks publication.
+CI evaluate the published head. Matching failures on the target base allow
+publication. A candidate failure that passes on the base blocks publication.
 Review, head, CI, policy and GitHub facts retain stop authority;
 strict mode, attestation, reversal checks, leases and merge predicates remain
 mandatory. See the [closure runbook](RUNBOOK-ama-closure.md).

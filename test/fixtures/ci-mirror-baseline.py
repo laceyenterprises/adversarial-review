@@ -23,7 +23,13 @@ class CheckResult:
 
 
 def load_manifest(_path):
-    extra = ("extra-failure",) if os.environ["FIXTURE_BASELINE_MODE"] == "partial" else ()
+    mode = os.environ["FIXTURE_BASELINE_MODE"]
+    extra = {
+        "partial": ("extra-failure",),
+        "different-output": ("overlay-import", "workflow-parity"),
+    }.get(mode, ())
+    if mode == "missing-check" and Path("candidate").exists():
+        extra = ("extra-failure",)
     return [
         Check(name, f'exec "{sys.executable}" check.py {name}')
         for name in ("passing", "regression", *extra)
@@ -44,7 +50,10 @@ def run_shell_command(command, *, cwd, env, timeout):
 
 
 def run_check(check):
-    if os.environ["FIXTURE_BASELINE_MODE"] == "different-phase" and check.name == "regression":
+    if (
+        os.environ["FIXTURE_BASELINE_MODE"] == "different-phase"
+        and check.name == "regression"
+    ):
         setup = run_shell_command(
             "test -e candidate || (echo 'Fixture assertion failed'; exit 1)",
             cwd=Path.cwd(),

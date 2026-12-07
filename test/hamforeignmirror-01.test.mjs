@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { ManagedMirrorUnavailableError, canonicalHammerValidation } from '../src/ama/hammer-canonical-validation.mjs';
+import { compareMirrorFailures } from '../src/ama/hammer-validation-baseline.mjs';
 
 const validator = new URL('../bin/hammer-validate.mjs', import.meta.url).pathname;
 const changed = ['src/example.py', 'docs/guide.md'];
@@ -231,14 +232,30 @@ if sys.argv[1] == "regression":
     HAM_LOCAL_VALIDATION_CI_DEDUP: '0',
     FIXTURE_BASELINE_MODE: 'fail',
   });
-  assert.equal(result.status, 42, result.stderr);
+  assert.equal(result.status, 0, result.stderr);
   const receipt = evidence(result);
   assert.equal(receipt.head, head);
   assert.equal(receipt.baseSha, base);
-  assert.equal(receipt.outcome, 'waiting-on-main');
+  assert.equal(receipt.status, 0);
   assert.deepEqual(receipt.checks.map(({ name, result }) => [name, result]),
     [['passing', 'pass'], ['regression', 'baseline-red']]);
   assert.deepEqual(receipt.checks[1].base, { head: base, result: 'fail', exitStatuses: [1] });
+});
+
+test('an exhausted budget before replay keeps a completed candidate failure', async t => {
+  const root = scratch(t);
+  const path = join(root, 'candidate.check.log');
+  writeFileSync(path, 'Fixture assertion failed\n');
+  const check = { name: 'regression', result: 'fail', diagnostics: [{ path, exitStatus: 1 }] };
+  const comparison = await compareMirrorFailures({
+    observed: { perCheck: true, checks: [check] },
+    candidateReceipt: join(root, 'candidate.json'),
+    deadline: Date.now() - 1,
+    prepareReplay: () => assert.fail('the replay must not start'),
+    deferReplay: () => assert.fail('the completed failure must not be deferred'),
+  });
+  assert.equal(comparison, null);
+  assert.equal(check.result, 'fail');
 });
 
 // Today's exit status for a null runner in the same committed fixture.

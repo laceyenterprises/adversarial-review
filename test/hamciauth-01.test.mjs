@@ -93,7 +93,7 @@ function baseEnv({ root, head, config, remoteHead = REMOTE }) {
   return env;
 }
 
-// scenario: { rows?, stop?: [reason, status], exit, cleanup? }
+// scenario: { rows?, output?, stop?: [reason, status], exit, cleanup?, runnerUnavailable? }
 function runValidator(repo, scenario, { args = ['--canonical', '--', 'example.py'], controlled = false, extraEnv = {} } = {}) {
   const env = { ...baseEnv(repo), ...extraEnv };
   if (controlled) {
@@ -110,7 +110,12 @@ function runValidator(repo, scenario, { args = ['--canonical', '--', 'example.py
       const receipt = _args[2];
       if (scenario.rows) writeFileSync(receipt, JSON.stringify({ head: ${JSON.stringify(repo.head)},
         selectedCheckCount: scenario.rows.selectedCheckCount, checks: scenario.rows.checks }));
+      if (scenario.output) options.observeOutput(scenario.output);
       if (scenario.stop) options.observeStop(...scenario.stop);
+      if (scenario.teardownOutput) {
+        writeFileSync('example.py', 'value = 3\\n');
+        for (const chunk of scenario.teardownOutput) options.observeOutput(chunk);
+      }
       options.observeCleanup?.({ cleanup: scenario.cleanup || 'finished' });
       return scenario.exit;
     }`;
@@ -118,7 +123,15 @@ function runValidator(repo, scenario, { args = ['--canonical', '--', 'example.py
   writeFileSync(loader, `
     import { registerHooks } from 'node:module';
     registerHooks({ resolve(specifier, context, next) {
-      if (context.parentURL === ${JSON.stringify(validatorHref)} && specifier === '../src/ama/bounded-command.mjs') {
+      if (context.parentURL !== ${JSON.stringify(validatorHref)}) return next(specifier, context);
+      if (${Boolean(scenario.runnerUnavailable)} && specifier === '../src/ama/hammer-canonical-validation.mjs') {
+        const source = ${JSON.stringify(
+          `export * from ${JSON.stringify(new URL('../src/ama/hammer-canonical-validation.mjs', import.meta.url).href)};
+          export const canonicalHammerValidation = () => null;`,
+        )};
+        return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) };
+      }
+      if (specifier === '../src/ama/bounded-command.mjs') {
         return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(${JSON.stringify(runner)}) };
       }
       return next(specifier, context);
@@ -168,6 +181,12 @@ test('an unavailable Node pin permits publication on a clean exact head and requ
       const queue = runValidator(repo, { exit: 1 }, { args: ['--queue-validation-result', repo.head], extraEnv });
       assert.equal(queue.status, contexts.length ? 0 : 75, queue.stderr);
       assert.equal(queue.batteries, 0);
+
+      writeFileSync(join(repo.root, 'example.py'), 'value = 2\n');
+      const dirty = runValidator(repo, { exit: 0 }, { extraEnv: { ...extraEnv, HAM_CLOSE_VALIDATION_HEAD: '' } });
+      assert.equal(dirty.status, 75, dirty.stderr);
+      assert.equal(dirty.batteries, 0);
+      assert.deepEqual(deferralOf(repo), recorded);
     }
   }
 });
@@ -186,7 +205,7 @@ test('controller runtime gap retains UNKNOWN until its round drains, then reuses
   assert.equal(stopped.batteries, 0);
   assert.equal(deferralOf(repo).ciAuthoritative, false);
   assert.equal(deferralOf(repo).cleanup, 'controller-owned');
-  await drainController(repo, { reason: 'shell-exited', extraEnv });
+  await drainController(repo, { reason: 'shell-exited' });
   const resumed = runValidator(repo, { exit: 1 }, { args: ['--check-deferred'], extraEnv });
   assert.equal(resumed.status, 0, resumed.stderr);
   assert.equal(resumed.batteries, 0);
@@ -209,11 +228,79 @@ test('non-canonical pytest skips an unrelated tooling Node declaration', t => {
 
 // The owning controller stops the round, drains its group, then retains the
 // source commit and final check receipt, as hammer-controller.mjs does.
-async function drainController(repo, { drained = true, reason = 'validation-stopped', extraEnv = {} } = {}) {
+async function drainController(repo, { drained = true, reason = 'validation-stopped',
+  leaseCleanup = { released: false, reason: 'no-acquisition-receipt' } } = {}) {
   const record = { schemaVersion: 1, launchRequestId: LAUNCH, state: drained ? 'quiescent' : 'cleanup-unconfirmed',
-    reason, drained, leaseCleanup: { released: false, reason: 'no-acquisition-receipt' } };
+    reason, drained, leaseCleanup };
   writeFileSync(repo.controllerRecord, JSON.stringify(record));
 }
+
+test('standalone edits neither create nor reuse committed validation failures', t => {
+  const repo = fixture(t, { clean: false });
+  const extraEnv = { HAM_CLOSE_VALIDATION_HEAD: '' };
+  const dirtyFailure = runValidator(repo, { exit: 42 }, { extraEnv });
+  assert.equal(dirtyFailure.status, 1, dirtyFailure.stderr);
+  assert.equal(deferralOf(repo), null);
+  assert.equal(existsSync(join(repo.root, 'early-failure')), false);
+
+  const file = join(repo.root, 'example.py');
+  writeFileSync(file, 'value = 1\n');
+  const cleanPass = runValidator(repo, { exit: 0 }, { extraEnv });
+  assert.equal(cleanPass.status, 0, cleanPass.stderr);
+  assert.equal(cleanPass.batteries, 2, 'reverting the edits reruns validation at the same head');
+  assert.equal(runValidator(repo, { exit: 42 }, { extraEnv }).status, 1);
+  const committedFailure = deferralOf(repo);
+  assert.equal(committedFailure.localFailureObserved, true);
+
+  writeFileSync(file, 'value = 3\n');
+  const dirtyPass = runValidator(repo, { exit: 0 }, { extraEnv });
+  assert.equal(dirtyPass.status, 0, dirtyPass.stderr);
+  assert.equal(dirtyPass.batteries, 4, 'uncommitted changes run their own validation');
+  assert.deepEqual(deferralOf(repo), committedFailure);
+});
+
+test('a dirty standalone socket deferral returns 75 and preserves the committed receipt', t => {
+  const repo = fixture(t);
+  const extraEnv = { HAM_CLOSE_VALIDATION_HEAD: '' };
+  const socket = { rows: { checks: [{ name: 'socket', result: 'fail', socketPathFault: true }] }, exit: 42 };
+  const first = runValidator(repo, socket, { extraEnv });
+  assert.equal(first.status, 0, first.stderr);
+  const committed = deferralOf(repo);
+  assert.equal(committed.ciAuthoritative, true);
+
+  writeFileSync(join(repo.root, 'example.py'), 'value = 2\n');
+  const dirty = runValidator(repo, socket, { extraEnv });
+  assert.equal(dirty.status, 75, dirty.stderr);
+  assert.equal(dirty.batteries, 2);
+  assert.deepEqual(deferralOf(repo), committed);
+});
+
+test('a failure during teardown invalidates an owned deferral even if the check dirties the checkout', t => {
+  const repo = fixture(t);
+  const stopped = runValidator(repo, { rows: PARTIAL, stop: ['absolute-timeout', 124], exit: 124,
+    teardownOutput: ['not ok 1 - teardown failure\n', 'trailing assertion details\n'] });
+  assert.equal(stopped.status, 1, stopped.stderr);
+  const recorded = deferralOf(repo);
+  assert.equal(recorded.cleanCheckout, false);
+  assert.equal(recorded.localFailureObserved, true);
+  assert.equal(recorded.ciAuthoritative, false);
+  assert.deepEqual(recorded.failure.tests, ['teardown failure']);
+  assert.match(recorded.failure.outputTail, /trailing assertion details/);
+
+  writeFileSync(join(repo.root, 'example.py'), 'value = 1\n');
+  const check = runValidator(repo, { exit: 0 }, { args: ['--check-deferred'] });
+  assert.equal(check.status, 1, check.stderr);
+  assert.equal(check.batteries, 1);
+});
+
+test('successful runner output alone cannot create a committed validation failure', t => {
+  const repo = fixture(t);
+  const output = 'not ok 1 - expected failure # TODO\n';
+  const pass = runValidator(repo, { output, rows: PARTIAL, exit: 0 });
+  assert.equal(pass.status, 0, pass.stderr);
+  assert.equal(deferralOf(repo), null);
+  assert.equal(existsSync(join(repo.root, 'early-failure')), false);
+});
 
 test('controller + absolute timeout after 2 of 5 passing checks => re-judged after drain, publishes to exact-head CI', async t => {
   const repo = fixture(t);
@@ -283,6 +370,35 @@ for (const exit of [75, 137]) {
     });
   }
 }
+
+test('a drained shell exit can reuse controller-owned evidence for a socket-path fault', async t => {
+  const repo = fixture(t);
+  const stopped = runValidator(repo, {
+    rows: { checks: [{ name: 'socket', result: 'fail', socketPathFault: true }] },
+    exit: 42,
+    cleanup: 'controller-owned',
+  }, { controlled: true });
+  assert.equal(stopped.status, 75, stopped.stderr);
+  assert.equal(deferralOf(repo).reason, 'harness-fault:socket-path');
+  assert.equal(deferralOf(repo).cleanup, 'controller-owned');
+  const check = () => runValidator(repo, { exit: 1 }, { args: ['--check-deferred'] });
+  await drainController(repo, { reason: 'shell-exited', leaseCleanup: { released: false, reason: 'lease-cleanup-failed' } });
+  assert.equal(check().status, 75);
+  await drainController(repo, { reason: 'shell-exited' });
+  const resumed = check();
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(resumed.batteries, 1);
+  assert.equal(deferralOf(repo).cleanup, 'finished');
+});
+
+test('a missing runner leaves a finished deferral without launching a battery', t => {
+  const repo = fixture(t);
+  const result = runValidator(repo, { runnerUnavailable: true }, { controlled: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.batteries, 0);
+  assert.equal(deferralOf(repo).reason, 'canonical-mirror-environment-unavailable');
+  assert.equal(deferralOf(repo).cleanup, 'finished');
+});
 
 test('controller: unreadable final validation evidence keeps a drained receipt deferred', async t => {
   const repo = fixture(t);

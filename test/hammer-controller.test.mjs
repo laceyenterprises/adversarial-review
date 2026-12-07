@@ -1118,7 +1118,7 @@ temporary.replace(path)
 time.sleep(6)
 child.wait()
 `);
-    git('add', 'check.py', 'scripts/ci-mirror/run-ci-mirror.py');
+    git('add', 'scripts/ci-mirror/run-ci-mirror.py', 'check.py');
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
       'commit', '--no-verify', '-qm', 'Synthetic validation head');
     const checkoutHead = git('rev-parse', 'HEAD');

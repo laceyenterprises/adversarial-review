@@ -256,7 +256,7 @@ def main():
     command_socket_faults = []
     compared = set()
 
-    def open_diagnostic(row):
+    def open_diagnostic(row, *, capture_failures=True):
         log = None
         diagnostic = {"limitBytes": LOG_LIMIT}
         try:
@@ -279,26 +279,27 @@ def main():
 
         def capture(chunk):
             nonlocal stored, tail, pending
-            tail = (tail + chunk)[-4096:]
-            lines = (pending + chunk).split(b"\n")
-            pending = lines.pop()[-4096:]
-            previous_count = len(tests)
-            for line in lines:
-                match = re.match(rb"\s*(?:not ok \d+\s*-\s*|FAILED\s+)(.+)", line)
-                if match and line.lstrip().startswith(b"not ok ") and re.search(
-                    rb"\s+#\s*(?:TODO|SKIP)\b", line, re.IGNORECASE
-                ):
-                    continue
-                if match and len(tests) < 20:
-                    name = match[1][:240].decode("utf-8", errors="replace").strip()
-                    if name not in tests:
-                        tests.append(name)
-            if len(tests) > previous_count:
-                row["failure"] = {
-                    "tests": tests,
-                    "outputTail": tail.decode("utf-8", errors="replace"),
-                }
-                persist()
+            if capture_failures:
+                tail = (tail + chunk)[-4096:]
+                lines = (pending + chunk).split(b"\n")
+                pending = lines.pop()[-4096:]
+                previous_count = len(tests)
+                for line in lines:
+                    match = re.match(rb"\s*(?:not ok \d+\s*-\s*|FAILED\s+)(.+)", line)
+                    if match and line.lstrip().startswith(b"not ok ") and re.search(
+                        rb"\s+#\s*(?:TODO|SKIP)\b", line, re.IGNORECASE
+                    ):
+                        continue
+                    if match and len(tests) < 20:
+                        name = match[1][:240].decode("utf-8", errors="replace").strip()
+                        if name not in tests:
+                            tests.append(name)
+                if len(tests) > previous_count:
+                    row["failure"] = {
+                        "tests": tests,
+                        "outputTail": tail.decode("utf-8", errors="replace"),
+                    }
+                    persist()
             if log is None or diagnostic.get("unavailable"):
                 return
             try:
@@ -439,12 +440,16 @@ def main():
             row["result"] = result.status
         if result.reason and not inspection_unavailable:
             row["localReason"] = result.reason
+        # A completed check can quote failure-like output. Keep provisional
+        # evidence on interrupted checks, and use the verdict on completion.
+        if result.status != "fail":
+            row.pop("failure", None)
         if (
             (result.status != "pass" or inspection_unavailable)
             and not row.get("diagnostics")
             and output
         ):
-            log, _, capture, _ = open_diagnostic(row)
+            log, _, capture, _ = open_diagnostic(row, capture_failures=result.status == "fail")
             if log is not None:
                 with suppress(OSError), log:
                     capture(output.encode("utf-8", errors="replace"))

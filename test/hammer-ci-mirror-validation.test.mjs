@@ -10,6 +10,34 @@ const fixture = readFileSync(new URL('./fixtures/ci-mirror-budget.py', import.me
 const diagnostics = JSON.parse(readFileSync(new URL('./fixtures/hammer-socket-diagnostics.json', import.meta.url)));
 const contractFixture = readFileSync(new URL('./fixtures/ci-mirror-contract.py', import.meta.url), 'utf8');
 
+for (const status of ['pass', 'skipped', 'inconclusive', 'fail']) {
+  test(`mirror keeps streamed failure names only for a failed result (${status})`, t => {
+    const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-failure-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const script = join(dir, 'mirror.py');
+    const receipt = join(dir, 'receipt.json');
+    writeFileSync(join(dir, 'check.py'),
+      'print("not ok 1 - quoted test name")\nprint("ordinary output " * 10000)\nprint("diagnostic end")\n');
+    writeFileSync(join(dir, 'plan.json'), '{"manifests":{},"reason":"fixture"}');
+    writeFileSync(script, fixture.replace('CheckResult("fail" if result.returncode else "pass",',
+      `CheckResult("${status}",`));
+    const result = spawnSync('python3', [wrapper, join(dir, 'plan.json'), receipt, script],
+      { cwd: dir, encoding: 'utf8', timeout: 5000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, status === 'fail' ? 42 : 0, result.stderr);
+    const { checks } = JSON.parse(readFileSync(receipt, 'utf8'));
+    for (const check of checks) {
+      assert.equal(check.result, status);
+      if (status === 'fail') {
+        assert.deepEqual(check.failure.tests, ['quoted test name']);
+        assert.match(check.failure.outputTail, /diagnostic end/);
+      } else {
+        assert.equal(check.failure, undefined);
+      }
+    }
+  });
+}
+
 for (const [name, lane, status, exact] of [
   ['telegram-responder-guard', 'python', 'pass', true],
   ['Telegram responder guard', 'node', 'inconclusive', true],

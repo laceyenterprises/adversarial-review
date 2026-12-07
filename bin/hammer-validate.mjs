@@ -362,7 +362,7 @@ if (queueValidation) {
 } else if (!valid || args.shift() !== '--' || !args.length) {
   console.error(usage);
   process.exitCode = 64;
-} else if (canonical && (process.env.HAM_CONTROLLER_RECORD || cleanCheckout()) && validationDeferred()) {
+} else if (canonical && (expectedHead || process.env.HAM_CONTROLLER_RECORD || cleanCheckout()) && validationDeferred()) {
   // The exact head already has a handoff. Preserve its original evidence.
 } else if ((!canonical || cleanCheckout()) && (resumed = closureResumeReceipt())) {
   const receipt = resumed;
@@ -490,8 +490,9 @@ async function validate() {
         output = output.slice(-8192);
         const lines = (pending[stream] + String(chunk)).split(/\r\n?|\n/);
         pending[stream] = lines.pop().slice(0, 8192);
+        const previousFailureCount = failedTests.size;
         for (const line of lines) observeLine(line, stream);
-        if (ownsReceipt && localTestFailure) {
+        if (ownsReceipt && localTestFailure && (!deferral.localFailureObserved || failedTests.size > previousFailureCount)) {
           deferral.localFailureObserved = true;
           deferral.failure = failureDetails();
           writeDeferral(true);
@@ -616,22 +617,13 @@ async function validate() {
       if (canonical && mirror && runnerExit === 75 && !inspectionUnavailable && !localFailureObserved(runnerExit)) {
         deferValidation('validation-budget-exceeded', runnerExit);
       }
-      if (canonical && !stopReason && [137, 143].includes(runnerExit) && !localFailureObserved(runnerExit)
-        && !(runner?.startupReceipt && !existsSync(startedFile))) {
+      if (canonical && !stopReason && [137, 143].includes(runnerExit) && !localFailureObserved(runnerExit)) {
         deferValidation('validation-killed', runnerExit);
       }
       if (runner?.selectedTestFiles) {
         const wallMs = Math.round(performance.now() - validationStart);
         console.error(`hammer-validate: targeted Node validation files=${runner.selectedTestFiles}`
           + ` workerLimit=${nodeTestWorkerLimit(env)} wallMs=${wallMs} budgetMs=${timeoutMs} exitStatus=${runnerExit}`);
-      }
-      const startupFault = runner?.startupReceipt && !existsSync(startedFile)
-        && ![124, 125, 130, 143].includes(process.exitCode);
-      if (startupFault) {
-        console.error('hammer-validate: validation-environment-failed; pnpm runner did not start.');
-        if (canonical && !localFailureObserved(runnerExit)) deferValidation('validation-environment-failed', 78);
-        else recordHammerPhase('validation-environment-failed');
-        process.exitCode = 78;
       }
       // The mirror's explicit failed-check status remains red if the receipt
       // could not be read. A later inconclusive result can also follow a red check.
@@ -642,7 +634,7 @@ async function validate() {
           || (process.exitCode !== 0 && process.exitCode < 124 && packageImportFault));
       if (environmentFault) deferValidation('canonical-mirror-environment-unavailable', runnerExit);
       // Timeouts, cleanup uncertainty, signals and spawn failures are unknown.
-      if (!environmentFault && !startupFault && !validationUnknown && process.env.HQ_WORKER_RUN_ID
+      if (!environmentFault && !validationUnknown && process.env.HQ_WORKER_RUN_ID
         && (process.exitCode === 0 || !canonical || cleanAtValidatedHead())
         && process.exitCode >= 0 && process.exitCode < 124) {
         reportHammerProgress(process.exitCode === 0 ? 'validation-passed' : 'validation-failed');
@@ -662,7 +654,7 @@ async function validate() {
     if (canonical && !canContinue && !canceled) {
       const observed = readValidationReceipt();
       const failed = localFailureObserved(runnerExit) || (isMirrorRunner(runner) && runnerExit === 42 && !validationUnknown)
-        || (!validationUnknown && !fallbackReason && runnerExit > 0 && (runnerExit < 124 || startedPnpm));
+        || (!validationUnknown && !fallbackReason && runnerExit > 0 && runnerExit < 124);
       const atHead = Boolean(cleanAtValidatedHead());
       if (ownsReceipt && !atHead && deferredPath) {
         // The check evidence may now include changes outside the recorded head.
@@ -687,7 +679,7 @@ async function validate() {
         deferral = { ...deferral, localFailureObserved: false, publishable,
           ciAuthoritative: publishable && decision.ciAuthoritative, cleanCheckout: atHead,
           coverageComplete: completeCoverage(observed), cleanup };
-        const canPublish = writeDeferral(true) && publishable;
+        const canPublish = ownsReceipt && writeDeferral(true) && publishable;
         process.exitCode = canPublish ? 0 : 75;
         const phase = canPublish && deferral.ciAuthoritative ? (deferral.reason === 'canonical-mirror-environment-unavailable'
           ? environmentCiOutcome : ciAuthoritativeOutcome) : deferredOutcome;

@@ -140,19 +140,19 @@ for (const group of ['normal', 'zombie', 'live']) {
   });
 }
 
-for (const [reason, status, deferred, runnerStatus = status] of [
+for (const [reason, receiptStatus, deferred, runnerStatus = receiptStatus] of [
   ['inspection-and-import-fault', 75, true],
   ['canceled:SIGTERM', 125, false],
   ['canceled:SIGINT', 125, false],
   ['canceled:SIGHUP', 125, false],
   ['absolute-timeout', 125, true],
-  ['absolute-timeout-with-trailing-failure', 1, true, 125],
+  ['absolute-timeout-with-trailing-failure', 125, true],
   ['dirty-after-failure', 1, true],
   ['validation-drain-unconfirmed', 125, true],
   ['scratch-unwritable', 78, true],
   ['scratch-budget', 75, true],
   ['socket-path', 75, true, 42],
-  ['mixed-socket-and-product-failures', 1, true, 42],
+  ['mixed-socket-and-product-failures', 42, true],
 ]) {
   test(`canonical validator preserves ${reason} evidence with runner status ${runnerStatus}`, t => {
     const root = mkdtempSync(join(tmpdir(), 'ham-validation-deferral-'));
@@ -237,14 +237,15 @@ for (const [reason, status, deferred, runnerStatus = status] of [
     assert.ifError(result.error);
     const retained = result.stderr.match(/scratch retained for orphan cleanup: (.+)/)?.[1];
     if (retained) t.after(() => rmSync(retained, { recursive: true, force: true }));
-    const canPublish = deferred && status !== 1;
-    assert.equal(result.status, canPublish ? 0 : status, result.stderr);
+    const failed = reason === 'absolute-timeout-with-trailing-failure' || reason === 'dirty-after-failure' || reason.startsWith('mixed');
+    const canPublish = deferred && !failed;
+    assert.equal(result.status, failed ? 1 : deferred ? 0 : runnerStatus, result.stderr);
     assert.doesNotMatch(result.stderr, /local-battery-skipped-github-required-gate-authoritative/);
     const deferredPath = join(root, `validation-deferred-${head}.json`);
     assert.equal(existsSync(deferredPath), deferred);
     if (deferred) {
       const deferral = JSON.parse(readFileSync(deferredPath, 'utf8'));
-      assert.equal(deferral.localFailureObserved, status === 1);
+      assert.equal(deferral.localFailureObserved, failed);
       assert.equal(deferral.publishable, canPublish);
       assert.equal(deferral.ciAuthoritative, false);
       if (reason === 'dirty-after-failure') {
@@ -253,8 +254,7 @@ for (const [reason, status, deferred, runnerStatus = status] of [
       }
     }
     const evidence = JSON.parse(readFileSync(receipt, 'utf8'));
-    assert.equal(evidence.status, reason === 'absolute-timeout-with-trailing-failure' ? 125 :
-      reason === 'mixed-socket-and-product-failures' ? 42 : status);
+    assert.equal(evidence.status, receiptStatus);
     if (reason === 'scratch-unwritable') {
       assert.match(result.stderr, /validation-environment-failed: .*ENOSPC/);
       assert.equal(evidence.outcome, undefined);

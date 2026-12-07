@@ -26,6 +26,7 @@
         "repairEpochs[].capSuccessor: epoch admitted for its reservation head after two counted epochs",
         "repairEpochs[].ownerFailure: terminal failure class or status for the cap successor, used for the page on the retirement pass",
         "repairEpochs[].ownerFailurePagedAt: timestamp of successful alert handoff or durable enqueue for terminal successor failure",
+        "repairEpochs[].ownerLive: nullable process liveness observation for a decision-held launch family",
         "repairEpochs[].absentObservations: consecutive canonical exact-key absence proofs before operator escalation",
         "repairEpochs[].supersededBy: operator-repair kind, successor dispatch idempotency key (launch), and terminal timestamp (at)",
         "repairEpochs[].supersedesEpochId: predecessor epoch ID on a head-bound operator replacement after the automatic remediation budget is exhausted",

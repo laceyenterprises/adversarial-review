@@ -8,6 +8,7 @@ import { ARGUS_CI_WAIT_DEFERRAL_BUDGET, CI_WAIT_RETRY_MS } from './argus-depende
 import { classifyCheckRollup, summarizeChecksConclusion } from './checks-summary.mjs';
 import { resolveRequiredCheckContextsFromCfg } from './ama/required-check-contexts.mjs';
 import { execGhWithRetry } from './gh-cli.mjs';
+import { PRE_MERGE_BASE_DECLINE_REASONS } from './ama/daemon-decline.mjs';
 
 export const DEPENDENCY_BOT_AUTOADJUDICATION_EVENT = 'argus.dependency_bot_autoadjudication';
 
@@ -165,6 +166,7 @@ const RETRYABLE_DEFERRED_REASONS = new Set([
   'lease-acquire-error',
   'lease-contended',
   'audit-init-failed',
+  ...PRE_MERGE_BASE_DECLINE_REASONS,
 ]);
 const RETRYABLE_DECLINE_REASONS = new Set([
   'protective-predecessor-open',
@@ -396,6 +398,16 @@ async function mergeArgusDrainApprovedDependencyBump({
   };
 }
 
+// A result parked on a base decline before base declines were retryable carries
+// a spent once marker but never used its wait budget. It stays eligible until
+// the shared budget is spent, so a persistent decline still ends the retries.
+function isParkedBaseDeclineWithBudget(job) {
+  const reason = String(job?.result?.autoadjudication?.reason || '');
+  return job?.mergeWithheldRecovery?.headSha === job?.headSha
+    && PRE_MERGE_BASE_DECLINE_REASONS.has(reason.replace(/^merge-withheld-/u, ''))
+    && (job.lastAutoadjudicationAttempt?.deferrals || 0) < ARGUS_CI_WAIT_DEFERRAL_BUDGET;
+}
+
 function isCompletedMergeWithheldJob(jobRecord, currentPrHeadSha) {
   const job = jobRecord?.job;
   return jobRecord?.bucket === 'completed'
@@ -403,7 +415,7 @@ function isCompletedMergeWithheldJob(jobRecord, currentPrHeadSha) {
     && Boolean(currentPrHeadSha)
     && job?.status === 'completed'
     && job.headSha === currentPrHeadSha
-    && !job.mergeWithheldRecovery
+    && (!job.mergeWithheldRecovery || isParkedBaseDeclineWithBudget(job))
     && job.result?.verdict === ARGUS_VERDICTS.NEEDS_VERIFICATION
     && job.result?.autoadjudication?.decision === 'route-for-review'
     && String(job.result.autoadjudication.reason || '').startsWith('merge-withheld-');
@@ -525,7 +537,8 @@ export async function maybeAutoAdjudicateDependencyBotArgusJob({
       job: jobRecord.job,
       patch: {
         // Persist before the move/merge attempt, including across restarts. A
-        // second withheld result on this job can never start another recovery.
+        // second withheld result starts another recovery only for a parked base
+        // decline that still has wait budget.
         mergeWithheldRecovery: {
           headSha: jobRecord.job.headSha,
           reopenedAt,
@@ -539,7 +552,9 @@ export async function maybeAutoAdjudicateDependencyBotArgusJob({
           reason: 'non-major-dependency-bump',
           inputs: jobRecord.job.result.autoadjudication.inputs,
           attemptedAt: reopenedAt,
-          deferrals: 0,
+          // A marker already spent keeps its count; the budget is never refilled.
+          deferrals: jobRecord.job.mergeWithheldRecovery
+            ? (jobRecord.job.lastAutoadjudicationAttempt?.deferrals || 0) : 0,
         },
       },
     });

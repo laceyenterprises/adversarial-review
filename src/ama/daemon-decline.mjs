@@ -13,9 +13,13 @@ const IDENTITY_READ_FAILURES = new Set([
 ]);
 export const NON_GATE_RETRY_LIMIT = 3;
 
+// The one list of base declines that happen before merge is invoked. The
+// dependency-bot adjudicator imports it so both modules retry the same set.
+export const PRE_MERGE_BASE_DECLINE_REASONS = new Set(['pr-base-moved', 'live-base-unresolved']);
+
 export function isPreMergeBaseDecline(execution) {
   return execution?.mergeNotInvoked === true
-    && ['pr-base-moved', 'live-base-unresolved'].includes(execution.reason);
+    && PRE_MERGE_BASE_DECLINE_REASONS.has(execution.reason);
 }
 
 export function classifyDaemonDecline(execution) {

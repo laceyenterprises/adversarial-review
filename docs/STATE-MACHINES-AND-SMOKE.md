@@ -50,6 +50,24 @@ precedence over missing project scope. Repair reconciliation fixtures cover a
 failure-specific page on retirement, continued review admission after delivery
 failure, and daemon retry of an alert queued without routing.
 
+### No-progress lane startup and smoke evidence
+
+Startup resets non-neutral no-progress lanes to active when their generation
+stamp is missing or their watcher build identity or effective configuration
+generation differs. The reset retains prior counters in generation history,
+the last actual walk timestamp and operator alert debounce. Matching generations
+leave ledgers unchanged.
+
+WATCHERLANESWEEP-01 skips neutral lanes at startup. These lanes are active and
+self-resolving, with zero current-series counters, no fingerprints, no first
+no-progress timestamp, no stall event, no operator reason, no selected action
+and no active hammer route. Their ledger bytes and reset history stay intact.
+During the ordinary post-deployment observation, a neutral ledger may still
+have an older generation stamp or be unstamped until a generation-aware lane
+run writes the loaded generation. The offline `watcher-poll-starvation`
+fixtures cover startup preservation and later stamping. See the
+[lane data contract](data-model/watcher-no-progress-lane.md).
+
 ### Post-fix review and advisory findings
 
 The offline fixtures verify that a settled advisory-only code PR skips

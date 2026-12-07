@@ -4010,10 +4010,11 @@ Closure next-action row/action/reason and returned/current-head stored daemon
 declines participate in the lane fingerprint. Stored decline changes or
 clearance admit the next tick before backoff, within the existing per-head
 reset cap. A new watcher build identity or effective config generation resets
-persisted lanes to active at startup, including legacy unstamped records.
+non-neutral lanes to active at startup. Unstamped non-neutral lanes also reset.
 Prior counters remain in bounded generation history; the last actual walk
 anchor is preserved. Operator alert debounce survives generation changes.
-Neutral lanes (nothing to reset) are skipped rather than rewritten (WATCHERLANESWEEP-01).
+Startup leaves neutral lanes byte-for-byte unchanged (WATCHERLANESWEEP-01).
+A later generation-aware lane run writes the current generation stamp.
 Incomplete walks absorb local decline changes and charge the decision-reset cap
 without clearing scheduling debt; resource-limited observations leave tick debt
 unchanged. Startup identity/list/write faults warn and preserve affected backoff

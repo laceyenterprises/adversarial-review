@@ -105,7 +105,16 @@ jobs:
           AR_TEST_FULL_SHARD: ${{ github.event_name != 'pull_request' && matrix.shard || '' }}
           AR_TEST_TIMINGS: ${{ runner.temp }}/ar-tests-${{ matrix.node }}-${{ matrix.shard }}-timings.json
           AR_TEST_CHECKPOINT: ${{ runner.temp }}/ar-tests-${{ matrix.node }}-${{ matrix.shard }}-progress.jsonl
-        run: npm test
+        run: |
+          # Catalog-only changes are excluded from affected-test selection.
+          if [[ -n "$AR_TEST_PR_BASE" && "$AR_TEST_PR_SHARD" == 0 ]]; then
+            catalog_changes=$(git diff --name-only --no-ext-diff --no-renames "$AR_TEST_PR_BASE" HEAD -- \
+              docs/data-model/catalog.json ':(glob)docs/data-model/catalog.d/*.json')
+            if [[ -n "$catalog_changes" ]]; then
+              node scripts/validate-data-model-catalog.mjs
+            fi
+          fi
+          npm test
 
       - name: Upload test timings and completion checkpoint
         if: always()

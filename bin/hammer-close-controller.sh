@@ -25,15 +25,22 @@ ham_close_finish() {
   if [ "${HAM_MERGE_LEASE_HELD:-0}" -eq 1 ] && declare -F ham_release_merge_lease >/dev/null; then
     ham_release_merge_lease || true
   fi
-  local validation
+  local validation result
   validation=$(jq -sc '.' "${ham_close_validation_receipts[@]}" </dev/null 2>/dev/null) || validation='[]'
-  printf '%s\n' "$validation" | jq --argjson status "$status" --arg outcome "$outcome" --arg stage "$HAM_CLOSE_STAGE" \
-    --arg head "${POST_REMEDIATION_SHA:-}" --arg leaseHeld "${HAM_MERGE_LEASE_HELD:-0}" \
-    --arg note "${HAM_NO_MERGE_NOTE:-}" \
-    '{schemaVersion: 1, status: $status, outcome: $outcome, stage: $stage,
-      postRemediationSha: $head, leaseHeld: ($leaseHeld == "1"), noMergeNote: $note,
-      localValidation: .}' \
-    > "$HAM_RUN_DIR/close-result.json" 2>/dev/null || true
+  result=$(mktemp "$HAM_RUN_DIR/close-result.XXXXXX") || result=''
+  if [ -n "$result" ]; then
+    if printf '%s\n' "$validation" | jq --argjson status "$status" --arg outcome "$outcome" --arg stage "$HAM_CLOSE_STAGE" \
+      --arg head "${POST_REMEDIATION_SHA:-}" --arg leaseHeld "${HAM_MERGE_LEASE_HELD:-0}" \
+      --arg note "${HAM_NO_MERGE_NOTE:-}" \
+      '{schemaVersion: 1, status: $status, outcome: $outcome, stage: $stage,
+        postRemediationSha: $head, leaseHeld: ($leaseHeld == "1"), noMergeNote: $note,
+        localValidation: .}' \
+      > "$result" 2>/dev/null; then
+      mv -f "$result" "$HAM_RUN_DIR/close-result.json" || rm -f "$result"
+    else
+      rm -f "$result"
+    fi
+  fi
   printf '\nHAM close: stage=%s status=%s outcome=%s\n' "$HAM_CLOSE_STAGE" "$status" "$outcome" >&2
   exit "$status"
 }

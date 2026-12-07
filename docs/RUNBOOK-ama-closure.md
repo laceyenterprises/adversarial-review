@@ -966,7 +966,8 @@ checks installed versions with an empty environment. The selected Adversarial
 Review Node tests load their own bindings under the bounded validation runner.
 If every failed case reports an explicit native ABI mismatch, the validator can
 retry the same selected tests on another in-range Node within the original
-deadline. The controller confirms process cleanup after each attempt over the
+deadline. Candidate paths that resolve to the same binary count as one runtime.
+The controller confirms process cleanup after each attempt over the
 same channel. Loader errors without an explicit mismatch and mixed failures
 retain their test verdict. Exact pins and runners without this per-test
 evidence use their ordinary result.
@@ -976,9 +977,11 @@ candidates after ABI-only failures (`node-pin-unavailable`) on a strict
 canonical run may use the existing UNKNOWN-to-CI handoff when the checkout is clean at the exact
 committed validation head and required contexts are declared. The validation
 receipt records inconclusive evidence. An installed-runtime gap skips the
-battery. An ABI stop retains the bounded attempt diagnostics. Deadline expiry
-while finding or preparing a retry follows the existing `absolute-timeout`
-validation policy.
+battery. An ABI stop retains the bounded attempt diagnostics. An unrelated
+repository retains its local failure after exhaustion. Missing path entries,
+invalid candidate names and previously tried binaries are skipped before the
+deadline check. Deadline expiry while finding or preparing an untried runtime
+follows the existing `absolute-timeout` validation policy.
 Controller runs retain source/evidence and require the ordinary whole-round drain
 before reusing the UNKNOWN receipt. The exact-head required GitHub contexts must
 all be green before merge. Dirty, mismatched-head or undeclared-context runs keep
@@ -6825,7 +6828,8 @@ daemon reports `ama-closer-dispatch-backgrounded` and preserves the queue
 position. A pass that selects a different route removes the queued daemon and
 continues on that route. This includes stacked-base and recorded Hammer holds
 and exact-head review handoffs that return before the shared route decision.
-Started attempts retain ownership through settlement.
+Started attempts retain ownership through settlement. If a daemon starts during
+the recorded Hammer hold evaluation, the pass reports the daemon as `in-flight`.
 Discovery resumes after cancellation of a queued attempt or settlement of a
 started one.
 

@@ -107,6 +107,17 @@ test('a quote of the PR diff is reworded to a pointer and published with finding
   assert.ok(!logs.join('').includes(TOKEN));
 });
 
+test('a single uniquely sourced quote without a scanner rule is held as written', async () => {
+  const body = review(`The note says \`${TOKEN}\` which is wrong.`);
+  const { published, held, holds, scans } = await run(body, [TOKEN], publicContent, null);
+  assert.equal(published, undefined);
+  assert.equal(held?.code, 'PUBLIC_HYGIENE_HOLD');
+  assert.equal(held.hold.recoveryReason, 'safe-rendering-unproven');
+  assert.equal(held.hold.rule, 0);
+  assert.equal(holds[0].reviewBody, body);
+  assert.deepEqual(scans, [body]);
+});
+
 test('double-quoted and curly-quoted spans from the PR body are reworded', async () => {
   const content = { ...publicContent, body: `Mentions ${TOKEN} here.` };
   for (const quote of [`"${TOKEN}"`, `“${TOKEN}”`]) {

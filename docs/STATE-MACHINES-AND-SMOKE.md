@@ -189,7 +189,8 @@ Offline fixtures exercise citation cleanup, quote replacement and host-path
 prose recovery. The exact-head publication fixture checks that the posted
 body matches the clean full scan and retains the unflagged expected value
 verbatim. The fixtures include a single unflagged quote next to a flagged bare
-path and a full rescan that reports a second quote with an ambiguous source.
+path, a single uniquely sourced quote held when the scanner rule is missing,
+and a full rescan that reports a second quote with an ambiguous source.
 They also verify that an inconclusive full rescan prevents any write
 or attestation. The caller-post fixtures verify byte-consistent capture and
 attestation on the reviewed head and refusal when the content read reports a
@@ -212,8 +213,9 @@ For clean posted-review merges, the shared PR@head queue reports
 `ama-closer-dispatch-backgrounded` while the daemon route stays selected in the
 queue or the attempt runs within its execution deadline. A same-head route
 change removes a still-queued daemon attempt, including a stacked-base hold,
-a recorded Hammer hold or an exact-head review handoff. The review stays `posted` during
-execution. Discovery can resume after queued cancellation or settlement, even if
+a recorded Hammer hold or an exact-head review handoff. A daemon that starts
+during the recorded Hammer hold evaluation is reported as `in-flight`. The review
+stays `posted` during execution. Discovery can resume after queued cancellation or settlement, even if
 the daemon receipt is still cached. It defers while a timed-out attempt unwinds.
 A pass that selects another route discards the prior daemon receipt. Eligible
 lease contention submits the next attempt on the consuming pass, preserving the
@@ -231,8 +233,8 @@ grant through lease history and watcher logs.
 
 Offline fixtures cover these boundaries, a merge that outlives the caller budget,
 duplicate-pass suppression, live head movement, kind-specific receipts and timeouts,
-same-head queued handoffs to operator, stacked-base and recorded Hammer holds
-and CI repair, starts during route rechecks,
+same-head queued handoffs to operator, stacked-base and recorded Hammer holds,
+exact-head review and CI repair, and starts during route rechecks and Hammer hold evaluation,
 rejection accounting and confirmed merge settlement after deadline cancellation.
 After deployment, observe natural green PRs under load completing within one or
 two watcher passes without spurious `pending-required-checks` or recovery exhaustion.
@@ -390,12 +392,16 @@ Other runtime gaps retain retryable infrastructure `node-pin-unavailable`.
 HAMNODEABI-01: targeted Adversarial Review Node tests under a range pin load
 only the bindings their code chooses, inside the supervised battery. Complete
 ABI mismatch evidence for all failed cases permits trying another matching
-runtime within the same deadline. The controller confirms cleanup for each
+runtime within the same deadline. Paths that resolve to the same binary count
+as one runtime. The controller confirms cleanup for each
 attempt over the same channel. A completed search with no match permits
 `node-pin-unavailable` to enter the same
 clean, committed exact-head UNKNOWN-to-CI transition with declared required
-contexts and confirmed cleanup. Deadline expiry during retry selection or
-setup follows `absolute-timeout`. Loader errors without an explicit ABI
+contexts and confirmed cleanup. Unrelated repositories retain their local
+failure after exhaustion. The offline fixtures cover exhaustion at the deadline,
+duplicate symlink paths and expiry with an untried runtime. Deadline expiry
+during retry selection or setup for an untried runtime follows `absolute-timeout`.
+Loader errors without an explicit ABI
 mismatch and other test failures preserve the blocking verdict.
 Dedicated validator exits 80/81 retain pin classification if receipt writing
 fails; the controller normalizes them to close status 78 and audits the reason.

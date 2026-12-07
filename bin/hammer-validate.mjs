@@ -569,7 +569,7 @@ async function validate() {
         failedTests.clear();
         output = '';
         outputKind = undefined;
-        if (next.budgetExpired || Date.now() >= deadline) {
+        if (next.budgetExpired || (next.node && Date.now() >= deadline)) {
           process.exitCode = runnerExit = 124;
           deferValidation('absolute-timeout', runnerExit);
           return;

@@ -10,6 +10,10 @@ confirmed process drain within the shared deadline. Incomplete head failure
 attribution, replay setup faults, changed dependency inputs and failures
 absent on the base keep validation red.
 
+When replay stops at a confirmed hang, later files still need cache evidence
+valid for the current run. An unreplayed file whose cached result was rejected
+keeps validation red.
+
 ## Root cause evidence
 
 `test/hammertrim-contract.test.mjs`, `test/follow-up-remediation.test.mjs` and
@@ -40,4 +44,5 @@ the host being idle.
 
 - `node test/run-tests.mjs test/hambasered-01.test.mjs` covers matching and
   new failures, incomplete attribution, deadline-clipped replay, cache
-  isolation and ownership, and dependency and setup faults.
+  isolation and ownership, stale cache results after an early replay stop,
+  and dependency and setup faults.

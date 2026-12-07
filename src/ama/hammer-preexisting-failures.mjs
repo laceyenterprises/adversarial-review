@@ -103,7 +103,12 @@ export async function classifyPreexistingFailures({ failedFiles, failedTests, at
     const cachePath = trustedCachePath(cacheRoot, baseSha);
     const files = readCache(cachePath, baseSha, nodeVersion);
     const idleMs = leaseValidationIdleMs(Infinity);
-    const pending = failedFiles.filter(file => !reusable(files[file], deadline - now(), idleMs));
+    const resolved = new Map();
+    const pending = [];
+    for (const file of failedFiles) {
+      if (reusable(files[file], deadline - now(), idleMs)) resolved.set(file, files[file]);
+      else pending.push(file);
+    }
     if (pending.length) {
       scratch = await createValidationScratch();
       const baseCheckout = join(scratch, 'base');
@@ -122,7 +127,10 @@ export async function classifyPreexistingFailures({ failedFiles, failedTests, at
         symlinkSync(join(checkout, 'node_modules'), join(baseCheckout, 'node_modules'));
       }
       for (const file of pending) {
-        if (!existsSync(join(baseCheckout, file))) { files[file] = { outcome: 'missing' }; continue; }
+        if (!existsSync(join(baseCheckout, file))) {
+          resolved.set(file, { outcome: 'missing' });
+          continue;
+        }
         const remainingMs = deadline - now();
         if (remainingMs <= 0) return blocking('validation-budget-exhausted', baseSha);
         const names = new Set();
@@ -161,26 +169,28 @@ export async function classifyPreexistingFailures({ failedFiles, failedTests, at
         }
         for (const stream of ['stdout', 'stderr']) observeLine(partial[stream], stream, !truncated[stream]);
         if (setupFault) return blocking('replay-setup-fault', baseSha);
-        if (status === 0) files[file] = { outcome: 'pass' };
+        if (status === 0) resolved.set(file, { outcome: 'pass' });
         else if (status === 124 && cleanup.reason === 'no-progress-timeout') {
-          files[file] = { outcome: 'timeout', idleMs };
+          resolved.set(file, { outcome: 'timeout', idleMs });
           break;
         } else if (status > 0 && status < 124) {
-          files[file] = { outcome: 'fail', failedTests: [...names] };
+          resolved.set(file, { outcome: 'fail', failedTests: [...names] });
         } else return blocking('replay-inconclusive', baseSha);
       }
       try {
-        if (cachePath) writeFileAtomic(cachePath, JSON.stringify({ schemaVersion: CACHE_VERSION, base: baseSha, node: nodeVersion, files }),
-          { mode: 0o600, overwrite: true });
+        if (cachePath) writeFileAtomic(cachePath, JSON.stringify({
+          schemaVersion: CACHE_VERSION, base: baseSha, node: nodeVersion,
+          files: { ...files, ...Object.fromEntries(resolved) },
+        }), { mode: 0o600, overwrite: true });
       } catch { /* An uncached result is recomputed. */ }
     }
     if (!cleanupFinished) return blocking('replay-cleanup-unconfirmed', baseSha);
     if (now() >= deadline) return blocking('validation-budget-exhausted', baseSha);
-    const red = failedFiles.filter(file => ['fail', 'timeout'].includes(files[file]?.outcome));
+    const red = failedFiles.filter(file => ['fail', 'timeout'].includes(resolved.get(file)?.outcome));
     // A head failure the base's completed failures do not name is new. A base
     // file that hung cannot name its failures, so it absorbs the remainder.
-    const baseNames = new Set(failedFiles.flatMap(file => files[file]?.failedTests ?? []));
-    const hung = failedFiles.some(file => files[file]?.outcome === 'timeout');
+    const baseNames = new Set(failedFiles.flatMap(file => resolved.get(file)?.failedTests ?? []));
+    const hung = red.some(file => resolved.get(file).outcome === 'timeout');
     if (!hung && failedTests.some(name => !baseNames.has(name))) return blocking('failure-absent-on-base', baseSha);
     return { preexistingFailures: red, blockingFailures: failedFiles.filter(file => !red.includes(file)), baseSha };
   } catch {

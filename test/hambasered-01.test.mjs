@@ -206,6 +206,23 @@ test('a full no-progress timeout is reported and reused only with a sufficient b
   assert.equal(shorter.declined, 'validation-budget-exhausted');
 });
 
+test('a timeout leaves unreplayed files with rejected cache entries blocking', async t => {
+  const hungFile = 'test/a.test.mjs';
+  const regressedFile = 'test/b.test.mjs';
+  const f = fixture(t, { base: { [hungFile]: PASSING, [regressedFile]: PASSING },
+    head: { [hungFile]: failing('hung on base'), [regressedFile]: failing('regressed') } });
+  writeFileSync(baseResultsPath(f.state, f.baseSha), JSON.stringify({
+    schemaVersion: 2, base: f.baseSha, node: 'v-fixture',
+    files: { [regressedFile]: { outcome: 'timeout', idleMs: 1 } },
+  }));
+  const { calls, classify } = replayHarness(f, { [hungFile]: 124 });
+  const result = await classify({ targetBase: f.baseSha, failedFiles: [hungFile, regressedFile],
+    failedTests: ['hung on base', 'regressed'] });
+  assert.deepEqual(calls, [hungFile]);
+  assert.deepEqual(result.preexistingFailures, [hungFile]);
+  assert.deepEqual(result.blockingFailures, [regressedFile]);
+});
+
 test('shared-deadline timeouts keep a passing base file blocking and are never cached', async t => {
   const file = 'test/known-red.test.mjs';
   const f = fixture(t, { base: { [file]: PASSING }, head: { [file]: failing('known red') } });

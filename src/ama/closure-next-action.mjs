@@ -225,7 +225,6 @@ export function observeDaemonResult(shared, result, passSnapshot = null) {
           reasons: result.reasons || [], disposition: result.disposition,
           permanent: result.permanent, attempts: result.attempts || 0,
           ...(result.mergeNotInvoked === true ? { mergeNotInvoked: true } : {}),
-          ...(result.outcome === 'lane-busy' ? { laneWaitExpired: true } : {}),
           ...(result.nonGateRetries ? { nonGateRetries: result.nonGateRetries } : {}) } }),
     },
   }, passSnapshot);

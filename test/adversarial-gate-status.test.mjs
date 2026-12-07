@@ -2660,14 +2660,14 @@ test('a settled lane-busy daemon merge retries the same head on the next pass an
   const calls = [];
   const { pass, queue, candidate, rootDir, row } = postedReviewDaemonFixture(t, async input => {
     calls.push(input.currentPrHeadSha);
-    if (calls.length <= 2) return { ...LANE_BUSY };
+    if (calls.length <= 4) return { ...LANE_BUSY, outcome: calls.length > 1 ? 'lane-busy' : undefined };
     candidate.prState = 'merged';
     return { disposition: 'merged', reason: 'merged', merged: true, remoteMergedConfirmed: true };
   });
   const submit = t.mock.method(queue, 'submit');
   assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
   await queue.drain();
-  for (const count of [2, 3]) {
+  for (const count of [2, 3, 4, 5]) {
     const retried = (await pass()).amaClosureResult;
     assert.equal(retried.reason, AMA_HAMMER_BACKGROUND_REASON, 'the busy settlement is retried, not consumed');
     assert.equal(submit.mock.callCount(), count);
@@ -2676,7 +2676,7 @@ test('a settled lane-busy daemon merge retries the same head on the next pass an
   }
   assert.equal(submit.mock.calls[0].arguments[0].timeoutMs > 0, true);
   assert.equal((await pass()).prTerminal, true);
-  assert.deepEqual(calls, ['abc123', 'abc123', 'abc123']);
+  assert.deepEqual(calls, Array(5).fill('abc123'));
   assert.equal(refreshCycles(rootDir, row), 0);
 });
 
@@ -2748,11 +2748,11 @@ test('a head that moves while the daemon waits for the lane is never merged', as
   assert.match(messages.join('\n'), /AMA daemon background merge settled .*reason=pr-head-moved/);
 });
 
-test('a lane that outlasts the bounded wait falls back to the existing refresh path and is not retried', async t => {
+test('a settled daemon refusal for red checks refreshes the snapshot without immediately retrying', async t => {
   let attempts = 0;
   const { pass, queue, rootDir, row } = postedReviewDaemonFixture(t, async () => {
     attempts += 1;
-    return { ...LANE_BUSY, outcome: 'lane-busy', waitedMs: 30_000 };
+    return { disposition: 'not-taken', reason: 'not-eligible', reasons: ['ci-not-green'] };
   }, { recoverAmaAutomationImpl: async ({ result }) => ({ outcome: 'ama-pending', amaClosureResult: result }) });
   const submit = t.mock.method(queue, 'submit');
   assert.equal((await pass()).amaClosureResult.reason, AMA_HAMMER_BACKGROUND_REASON);
@@ -2762,7 +2762,7 @@ test('a lane that outlasts the bounded wait falls back to the existing refresh p
   assert.equal(consumed.daemonCleanMerge, undefined);
   assert.equal(submit.mock.callCount(), 1);
   assert.equal(attempts, 1);
-  assert.ok(refreshCycles(rootDir, row) >= 1, 'the expired wait is ordinary refresh debt');
+  assert.ok(refreshCycles(rootDir, row) >= 1, 'a real gate refusal accrues refresh debt');
 });
 
 test('non-queue daemon attempts retain the caller operation deadline', async t => {

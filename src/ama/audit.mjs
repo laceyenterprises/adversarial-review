@@ -462,7 +462,7 @@ export function writeAmaAuditEntry({
  * @param {string} args.headSha
  * @param {object} args.attempt
  * @param {object=} args.metadata Top-level provenance for a newly created record.
- * @param {number=} args.expectedLastAttemptNumber Append only if this attempt is still latest.
+ * @param {(number|null)=} args.expectedLastAttemptNumber Append only if this attempt is still latest, or no attempt exists for null.
  * @param {string=} args.now
  * @returns {{ filePath: string, doc: object }}
  */
@@ -481,7 +481,7 @@ export function appendAmaAuditAttempt({
   return withAuditLock(filePath, () => {
     const existing = readExisting(filePath);
     if (expectedLastAttemptNumber !== undefined
-      && normalizedAttempts(existing).at(-1)?.attemptNumber !== expectedLastAttemptNumber) {
+      && (normalizedAttempts(existing).at(-1)?.attemptNumber ?? null) !== expectedLastAttemptNumber) {
       return { filePath, doc: existing, skipped: true };
     }
     if (!existing) {

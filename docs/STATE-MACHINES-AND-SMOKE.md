@@ -50,6 +50,11 @@ precedence over missing project scope. Repair reconciliation fixtures cover a
 failure-specific page on retirement, continued review admission after delivery
 failure, and daemon retry of an alert queued without routing.
 
+The offline closer controller fixture verifies that stopped conflict repair
+adds a same-head watcher redrive after verify-head records a gate
+cap. The terminal-audit fixture verifies that a malformed head fails the
+handoff and that retrying a written handoff appends no duplicate.
+
 ### No-progress lane startup and smoke evidence
 
 Startup resets non-neutral no-progress lanes to active when their generation

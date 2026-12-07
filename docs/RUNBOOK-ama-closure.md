@@ -7892,10 +7892,11 @@ published head before trying merge again. At most two final-gate replays are
 allowed per run. A changed patch or unavailable local equivalence proof requires
 independent review of the published head.
 Conflict markers or an exhausted replay budget record `needs-rebase-repair`
-for the same-head inconclusive retry. Use `conflict-semantic-unsafe` for a
-resolution that policy forbids or that cannot safely reconcile the changes.
-An audit failure exits with the helper's status and records
-`procedure-step-failed` in `close-result.json`.
+for the same-head watcher redrive. A preceding same-launch, same-head gate-cap
+audit stays in history. A preserved world refusal is returned as the closing
+outcome. Use `conflict-semantic-unsafe` for a resolution that policy forbids
+or that cannot safely reconcile the changes. Other audit failures exit with
+the helper's status and record `procedure-step-failed` in `close-result.json`.
 Draft and closed PRs are refused. UNKNOWN, null, omitted or empty mergeability
 waits for a fresh snapshot before queue preparation or closer dispatch.
 Existing closer ownership and certified deferral queues are still reconciled,

@@ -1751,7 +1751,8 @@ and authorized above-cap operator replacements.
 At the legacy closer's final gate, a confirmed conflict can yield the merge
 lease for up to two local replays with validation and exact-head publication.
 A changed patch goes to independent review. An unfinished replay records
-`needs-rebase-repair` and enters the existing inconclusive retry. An unsafe
+`needs-rebase-repair` and enters the existing inconclusive retry. If verify-head
+routed a gate cap into repair, the original receipt remains in the audit. An unsafe
 resolution records `conflict-semantic-unsafe` and counts against the budget.
 The daemon and queue executor require `MERGEABLE`.
 

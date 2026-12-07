@@ -1,7 +1,7 @@
 import './helpers/rate-limit-state-isolation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildFollowUpJob, claimNextFollowUpJob, readFollowUpJob, requeueFollowUpJobForNextRound, writeFollowUpJob } from '../src/follow-up-jobs.mjs';
@@ -22,6 +22,7 @@ import { parseBlockingFindingsSection } from '../src/kernel/review-findings.mjs'
 import { extractReviewVerdict } from '../src/kernel/verdict.mjs';
 import { REREVIEW_CI_BLOCKED_STATUS } from '../src/review-statuses.mjs';
 import { inspectRemediationCiRegression } from '../src/remediation-ci-regression.mjs';
+import { kbNoRequiredChecks, resetKbRepositoryMemoForTesting } from '../src/kb-repository.mjs';
 
 function silentLog() {
   return {
@@ -301,6 +302,101 @@ test('guardRereviewCiBeforeReviewer defers an empty external rollup as unknown',
   assert.equal(result.proceed, false);
   assert.equal(result.reason, 'ci-settlement-unknown');
   assert.equal(result.ciGate.totalExternalChecks, 0);
+});
+
+// KBREREVIEWCI-01: synthetic KB declaration and a gh transport that serves the
+// PR rollup plus the protection/check-run evidence kbNoRequiredChecks reads.
+function kbAdmission(t, { rollup = [], protected: isProtected = false, checkRuns = 0, repo = 'example/sample-kb',
+  headSha = 'c'.repeat(40), reviewerHeadSha = headSha, kb = true } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'kb-rereview-ci-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'modules', 'worker-pool'), { recursive: true });
+  writeFileSync(join(root, 'modules', 'worker-pool', 'kb-repos.json'),
+    JSON.stringify({ repos: kb ? { 'sample-kb': {} } : {}, sourceAgents: {} }));
+  resetKbRepositoryMemoForTesting();
+  t.after(() => resetKbRepositoryMemoForTesting());
+  const env = { HQ_REPO_ROOT: root };
+  const calls = [];
+  const execFileImpl = async (cmd, args) => {
+    calls.push(args.join(' '));
+    if (args[0] === 'pr') return { stdout: JSON.stringify({ headRefOid: headSha, statusCheckRollup: rollup }) };
+    const path = String(args[1]);
+    const ok = value => ({ stdout: JSON.stringify(value) });
+    if (/\/check-suites/.test(path)) {
+      const suites = Array.from({ length: checkRuns }, () => ({ latest_check_runs_count: 1, conclusion: 'success', status: 'completed' }));
+      return ok({ total_count: checkRuns, check_suites: suites });
+    }
+    if (/\/status/.test(path)) return ok({ total_count: 0, statuses: [] });
+    if (/rules\/branches/.test(path)) return ok([isProtected ? [{ type: 'required_status_checks' }] : []]);
+    if (/\/protection/.test(path)) return ok({ url: 'https://example.invalid/protection', required_status_checks: null });
+    if (/\/branches\//.test(path)) return ok({ protected: false, commit: { sha: 'e'.repeat(40) } });
+    throw new Error(`unexpected read: ${path}`);
+  };
+  const run = overrides => guardRereviewCiBeforeReviewer({
+    repo, prNumber: 77, passKind: 'rereview', baseBranch: 'main', reviewerHeadSha, env, execFileImpl,
+    log: silentLog(),
+    inspectCiImpl: args => inspectRemediationCiRegression({ ...args, env: {}, execFileImpl }),
+    ...overrides,
+  });
+  return { run, calls, headSha };
+}
+
+test('KBREREVIEWCI-01: a KB repo with no protection and no checks proceeds to re-review', async t => {
+  const { run, calls } = kbAdmission(t);
+  const result = await run();
+  assert.equal(result.proceed, true);
+  assert.equal(result.reason, 'kb-no-required-checks');
+  assert.ok(calls.some(call => /check-suites/.test(call)), 'the shared helper read the head checks');
+});
+
+test('KBREREVIEWCI-01: the KB rule calls the shared helper with the closer arguments', async t => {
+  const { run, headSha } = kbAdmission(t);
+  let seen;
+  const result = await run({ kbNoRequiredChecksImpl: async args => { seen = args; return kbNoRequiredChecks(args); } });
+  assert.equal(result.proceed, true);
+  assert.equal(seen.repo, 'example/sample-kb');
+  assert.equal(seen.base, 'main');
+  assert.equal(seen.head, headSha);
+  assert.equal(seen.fresh, true);
+});
+
+test('KBREREVIEWCI-01: a KB repo with required protection is not waived', async t => {
+  const { run } = kbAdmission(t, { protected: true });
+  const result = await run();
+  assert.equal(result.proceed, false);
+  assert.equal(result.reason, 'ci-settlement-unknown');
+});
+
+test('KBREREVIEWCI-01: a KB repo with head checks still on the empty rollup is not waived', async t => {
+  const { run } = kbAdmission(t, { checkRuns: 1 });
+  const result = await run();
+  assert.equal(result.proceed, false);
+  assert.equal(result.reason, 'ci-settlement-unknown');
+});
+
+test('KBREREVIEWCI-01: a KB repo with failing checks behaves as before', async t => {
+  const { run } = kbAdmission(t, { rollup: [{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }] });
+  const result = await run({
+    kbNoRequiredChecksImpl: async () => assert.fail('a non-empty rollup never reaches the KB rule'),
+    latestJobFinder: () => ({ jobPath: '/unused/job.json', job: { status: 'in_progress' } }),
+  });
+  assert.equal(result.proceed, false);
+  assert.equal(result.reason, 'ci-regression-remediation-active');
+  assert.equal(result.ciGate.state, 'failed');
+});
+
+test('KBREREVIEWCI-01: a non-KB repo with no checks keeps ci-settlement-unknown', async t => {
+  const { run } = kbAdmission(t, { kb: false });
+  const result = await run();
+  assert.equal(result.proceed, false);
+  assert.equal(result.reason, 'ci-settlement-unknown');
+});
+
+test('KBREREVIEWCI-01: a moved head is refused ahead of the KB rule', async t => {
+  const { run } = kbAdmission(t, { reviewerHeadSha: 'd'.repeat(40) });
+  const result = await run({ kbNoRequiredChecksImpl: async () => assert.fail('head-moved must come first') });
+  assert.equal(result.proceed, false);
+  assert.equal(result.reason, 'ci-head-moved');
 });
 
 test('Adversarial Review diagnoses a missing PR workflow with a green manual run once per PR head', async () => {

@@ -63,6 +63,7 @@ coalesces repeated observations in a bounded in-memory cache.
 | `ci-pr-workflow-unsuccessful` | GitHub lists a completed unsuccessful PR run. Inspect the logged run for its conclusion and annotations. |
 | `ci-pr-checks-not-reported` | The PR workflow reports success, while the two PR checks are absent from the rollup. |
 | `ci-settlement-unknown` | The rollup or workflow evidence is unavailable or inconclusive. A failed, truncated or unassociated Actions read cannot establish absence. |
+| `kb-no-required-checks` | Re-review proceeds. The repository is a declared KB repository, and the shared `kbNoRequiredChecks` proof found no required checks on the base and no checks on the exact head. Declared repositories with any check, and all other repositories, keep the rows above. |
 
 Use the PR checks view and the [workflow runs endpoint](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
 with `head_sha` to compare job names, events and PR association. A missing run

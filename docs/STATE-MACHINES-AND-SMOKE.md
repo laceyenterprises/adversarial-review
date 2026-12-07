@@ -503,10 +503,15 @@ incomplete-history warning for its reviewer. Later publications recompute the
 warning from their own reads.
 Offline worker, Hammer API, and custody fixtures verify publication and path
 reporting, including missing required CI evidence and stale policy files.
-Protected CI and hook paths outside the original PR diff still stop publication.
-A durable custody refusal uses `validation-failed`. The failed transition for
-an exited worker uses a matching diff-preservation or protected-path sidecar.
-The protected-path outcome includes the refused paths for operator follow-up.
+Guarded publishers restore protected paths outside the original PR diff from
+the leased remote head. A nonempty, scope-checked candidate enters ordinary
+published-head review and required CI. Its reply and outcome comment list
+excluded paths under **Follow-ups**. A matching empty reduction or
+PR-diff-preservation refusal still fails the exited worker's round. A durable
+custody refusal uses `validation-failed`. Offline fixtures check both
+successful transports, preserved files, empty reductions and reply disclosure.
+After deployment, observe the next natural mixed candidate reach independent
+review at the reduced SHA with exclusions in the publication comment.
 A matching legacy `remediation-scope-unproven` sidecar can use the existing
 transient retry edge once worker exit is proven and a live read confirms the
 PR is open at the sidecar's expected head. The retry consumes the existing
@@ -2345,7 +2350,7 @@ stateDiagram-v2
     s1 --> s4: follow-up-job.14 stacked-base-merged: hold before worker spawn and request rebase/retarget
     s1 --> s0: follow-up-job.15 base evidence unreadable: budget-neutral delayed recheck
     s1 --> s4: follow-up-job.16 operator-only findings after lifecycle admission: hold without spawning
-    s1 --> s3: follow-up-job.17 exited worker has a matching diff-preservation or protected-path refusal sidecar
+    s1 --> s3: follow-up-job.17 exited worker has a matching diff-preservation or empty protected-path reduction refusal sidecar
     s0 --> s0: follow-up-job.18 branch-unresolved remediation: up to three delayed head lookups without worker or round charge
     s1 --> s1: follow-up-job.19 infrastructure-only CI without retained publication work: bounded wait; moved/terminal head clears wait under lock
     s4 --> s2: follow-up-job.20 committed-unpublished live publication proven: ordinary completion/re-review without another worker; strict final-round reply validation restores hammer ownership; preserve spent rounds

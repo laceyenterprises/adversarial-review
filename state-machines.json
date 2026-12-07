@@ -1113,7 +1113,7 @@
           "id": "follow-up-job.17",
           "from": "in_progress",
           "to": "failed",
-          "trigger": "exited worker has a matching diff-preservation or protected-path refusal sidecar",
+          "trigger": "exited worker has a matching diff-preservation or empty protected-path reduction refusal sidecar",
           "codeSource": "src/remediation-publication-refusal.mjs"
         },
         {

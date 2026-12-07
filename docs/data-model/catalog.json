@@ -2608,9 +2608,11 @@
       "owner": "Hammer publisher",
       "optionalFields": [
         "head: exact published commit",
-        "admissions: repository paths, evidence sources, and check names and citation types when applicable"
+        "admissions: repository paths, evidence sources, and check names and citation types when applicable",
+        "excludedProtectedPaths: paths restored before publication",
+        "reducedFrom: source candidate SHA when the Git publisher built a reduced tree"
       ],
-      "compatibility": "Legacy worker-written validation scope receipts are ignored and no longer produced. Runs without admissions need no disclosure file."
+      "compatibility": "Legacy worker-written validation scope receipts are ignored. Admissions-only publication receipts remain readable."
     },
     {
       "id": "follow-up-remediation-scope-admissions",
@@ -2623,7 +2625,8 @@
       ],
       "owner": "Follow-up remediation publisher",
       "optionalFields": [
-        "scopeAdmissions: admitted paths and reasons on the observed published head"
+        "scopeAdmissions: admitted paths and reasons on the observed published head",
+        "excludedProtectedPaths: paths carried into the matching remediation reply as follow-ups"
       ],
       "compatibility": "The worker-writable sidecar is only a notification; daemon recomputes disclosure from published paths, captured review and required CI. Older publications need no sidecar."
     }

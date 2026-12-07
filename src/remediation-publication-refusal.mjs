@@ -151,7 +151,10 @@ export async function observePublicationRefusal({
     }
     currentPublicationFailure = matchesPublicationFailureAttempt(publicationFailure, job, worker, handoffAt);
     const preservesDiff = publicationFailure?.code === 'remediation-empties-pr-diff';
-    const protectsPaths = publicationFailure?.code === REMEDIATION_PROTECTED_PATHS;
+    // New publishers write a protected-path failure only after an empty
+    // reduction. Older sidecars have no reduction marker.
+    const protectsPaths = publicationFailure?.code === REMEDIATION_PROTECTED_PATHS
+      && (publicationFailure.reducedCandidateEmpty ?? true);
     const legacyScopeRetry = publicationFailure?.code === REMEDIATION_SCOPE_UNPROVEN;
     if (currentPublicationFailure && (legacyScopeRetry || publicationFailure.code === 'remediation-scope-exceeded')) {
       log?.warn?.(JSON.stringify({ event: 'retired-publication-refusal', jobId: job.jobId,

@@ -31,6 +31,15 @@ Offline fixtures also verify that a missing project blocks a fresh same-key
 reservation before closer observation. A retained replay seeing only voided
 launch IDs reports unproven absence and leaves the reservation in place.
 
+Decision-held repair fixtures verify that only complete session-matched
+evidence and a current PID probe can confirm execution. They exercise retained
+custody and publication on unknown or absent dispatch reads, one operator alert
+per aged reservation without confirmed execution, and the two-minute negative
+publisher cache keyed by head, launch, custody state and retry family. After
+rollout, observe an organic held repair read-only. Compare the ledger's
+`ownerLive` value with process evidence and check next-action, TTM and the
+deduplicated alert receipt.
+
 ### Closure recovery and repair successors
 
 An unreadable initial empty-close probe can release a PR to ordinary review

@@ -1325,8 +1325,8 @@ observation records head, owner launch, owner state, retry launches, reason,
 first/last observation times and count. An invalid attestation is never treated
 as verified foreign publication or granted review admission.
 
-For a live owner, a negative missing-attestation result is cached for at most two
-minutes for the same head, owner launch/state and retry chain. Dispatch owner
+For a live or decision-held owner, a negative missing-attestation result is cached
+for at most two minutes for the same head, owner launch/state and retry chain. Dispatch owner
 reads still run at the normal cadence; a changed identity/state/head/chain or
 expiry forces a fresh publisher read. Verified publication keeps its existing
 durable proof. Successor reservation CAS ignores only `ownerObservedAt`; owner
@@ -1673,11 +1673,15 @@ exists. Any existing review row must be open, and both live PR checks still
 apply. A retained replay's `dispatch-read-context-unavailable` reply includes
 the app, repository and project scope, including during closer lease inspection.
 For `repair-decision-held`, the repair observation reports custody and
-`ownerLive` independently. A closed worker reports `ownerLive: false`. An
-inconclusive worker read reports `null`. Both preserve the reservation and
+`ownerLive` independently. Complete session-matched evidence reports `false`
+when the worker processes are recorded closed. A running row reports `true`
+only after a current PID check confirms the process exists. Incomplete or
+inconclusive evidence reports `null`. A reservation at least ten minutes old
+without a confirmed live worker raises one `repair-decision-held` operator
+alert per reservation. Unknown and absent reads preserve the reservation and
 publication evidence. A natural continuation returns to ordinary repair
-ownership. After deployment, observe the repair ledger, next-action and TTM
-read-only for an organic decision-held repair.
+ownership. After deployment, observe the repair ledger, next-action, TTM and
+any alert receipt read-only for an organic decision-held repair.
 For final-fix recovery the original job remains terminal `never-spawned`.
 `--final-fix-recovery-protocol` and `--retained-repair-replay-protocol` return
 their respective `final-fix-recovery-v1` and `retained-repair-replay-v1`

@@ -5,7 +5,7 @@ import { mutateRepairEpochs, readHammerRetryCapLedger, evaluateHammerRetryCap } 
 import { observeClosureWait } from './ama/closure-wait.mjs';
 import { readDispatchLaunches, launchProbe } from './dispatch-read-client.mjs';
 import { closureOwnerOverdue, closureOwnerStopped } from './ama/closure-owner-expiry.mjs';
-import { AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS } from './ama/closer-lease.mjs';
+import { AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS, isAmaCloserPidAlive } from './ama/closer-lease.mjs';
 import { launchRequestMeaning, launchRequestOwned, launchRequestQuotaResumePending } from './ama/launch-request-status.mjs';
 import { readLatestWorkerRunStatusFromLedgerAsync } from './session-ledger-read-adapter.mjs';
 import { readHeadAttestationChainForPr, resolveDaemonWorkerIdentityFromHeadAttestation } from './daemon-worker-identity.mjs';
@@ -161,17 +161,17 @@ function decisionHeldLaunches(probe) {
   }) ? held : [];
 }
 
-async function observeDecisionWorkerLiveness(held, readWorker, options) {
+async function observeDecisionWorkerLiveness(held, readWorker, options, processKillImpl) {
   const observations = await Promise.all(held.map(async launch => {
     const id = launch.launch_request_id;
     const result = await readWorker({ ...options, launchRequestId: id });
-    if (!result?.ok || !result.rows?.length
-      || result.rows.some(row => row.launch_request_id !== id || row.process_match === 'launch')) return null;
-    // Match the recorded process to its worker run. A saved PID can be reused
-    // and a launch-level process fallback may belong to an earlier session.
-    if (result.rows.some(row => row.process_status === 'running')) return true;
-    return result.complete === true
-      && result.rows.every(row => ['exited', 'dead', 'failed'].includes(row.process_status)) ? false : null;
+    if (!result?.ok || result.complete !== true || !result.rows?.length
+      || result.rows.some(row => row.launch_request_id !== id || row.process_match !== 'session')) return null;
+    // A persisted running entry can survive a crash. Require a matching
+    // worker-run record and a positive current PID probe for live execution.
+    if (result.rows.some(row => row.process_status === 'running'
+      && isAmaCloserPidAlive(row.pid, processKillImpl, { onProbeError: null }) === true)) return true;
+    return result.rows.every(row => ['exited', 'dead', 'failed'].includes(row.process_status)) ? false : null;
   }));
   if (observations.includes(true)) return true;
   return observations.every(value => value === false) ? false : null;
@@ -242,7 +242,8 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
   }
   const owned = Array.isArray(probe.retryChain) ? launchRequestOwned(probe) : null;
   const held = decisionHeldLaunches(probe);
-  const ownerLive = held.length ? await observeDecisionWorkerLiveness(held, readWorker, readArgs) : null;
+  if (!held.length && owned === null && epoch.ownerState === 'decision-held') return { ...unknown, ownerLaunch };
+  const ownerLive = held.length ? await observeDecisionWorkerLiveness(held, readWorker, readArgs, expiryOptions.processKillImpl) : null;
   const ownerStopped = expiry && !held.length
     && await closureOwnerStopped(probe, { rootDir, readWorker, ...expiryOptions });
   // The owner launch's own record is durable evidence of its dispatch scope.
@@ -259,7 +260,7 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
   }
   return { ...snapshot, ownerState: held.length ? 'decision-held'
     : owned === false ? 'terminal' : owned ? 'live' : unknown.ownerState,
-    ...(held.length || owned === null && epoch.ownerState === 'decision-held' ? { ownerLive } : {}),
+    ...(held.length ? { ownerLive } : {}),
     ...(ownerFailure && { ownerFailure }),
     ownerLaunch, retryLaunches: probe.retryChain?.map(row => row.launch_request_id) ?? [],
     ...(neverStarted && { neverStartedEvidence: {
@@ -286,7 +287,7 @@ export function repairEpochMatchesFinalPublication(epoch, publication, headSha) 
 // complete retry chain can retire custody. A moved head binds with publication
 // proof, or retires after a successful negative read and terminal owner proof.
 export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, now = Date.now(),
-  readImpl = readDispatchLaunches, readWorker, includeReviewedHead = false,
+  readImpl = readDispatchLaunches, readWorker, processKillImpl, includeReviewedHead = false,
   hqRoot = resolveHqRoot(), execFileImpl, readPublisher = readRepairPublisher,
   observeWait = observeClosureWait, logger = console }) {
   const ledger = readHammerRetryCapLedger(rootDir, { repo, prNumber });
@@ -323,20 +324,21 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
   const atPublication = sameIdentity(epoch.publicationHead, headSha);
   if ((atPublication && epoch.ownerState !== 'decision-held')
     || (age >= 0 && age < REPAIR_OWNER_OBSERVE_MS)) return epoch;
-  const observed = await observeRepairOwner({ rootDir, repo, prNumber, epoch, now, readImpl, readWorker, logger });
+  const observed = await observeRepairOwner({ rootDir, repo, prNumber, epoch, now, readImpl, readWorker, processKillImpl, logger });
   if (observed === epoch) return epoch;
   let publicationHead, publicationLaunch, publisherObservation, foreignHead = false;
   if (!atBase && !atPublication && typeof headSha === 'string' && SHA.test(headSha)
-    && observed.ownerState !== 'unknown' && observed.retryLaunches) {
+    && observed.ownerState !== 'unknown' && Array.isArray(observed.retryLaunches)) {
     const previous = epoch.publisherObservation;
     const samePublisher = sameIdentity(previous?.headSha, headSha)
       && previous.ownerLaunch === observed.ownerLaunch
       && previous.ownerState === observed.ownerState
       && isDeepStrictEqual(previous.retryLaunches, observed.retryLaunches);
     const cacheAge = now - Date.parse(previous?.observedAt);
-    // Ownership is always read above. Missing publication is only cached for
-    // a live unchanged owner/head/retry chain, and expires even if it stays live.
-    const cachedMissing = samePublisher && observed.ownerState === 'live'
+    // Ownership is always read above. Cache a missing attestation briefly
+    // for the same head, owner, custody state, and retry family.
+    const cacheableOwner = ['live', 'decision-held'].includes(observed.ownerState);
+    const cachedMissing = samePublisher && cacheableOwner
       && previous.reason === 'missing-produced-head-attestation'
       && cacheAge >= 0 && cacheAge < PUBLISHER_MISSING_CACHE_MS;
     const publisher = cachedMissing ? { ok: false, reason: previous.reason }
@@ -349,7 +351,7 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
     foreignHead = !publicationHead && (publisher?.ok === true
       || publisher?.reason === 'missing-produced-head-attestation');
     if ((!publicationHead && !foreignHead) || cachedMissing
-      || observed.ownerState === 'live' && publisher?.reason === 'missing-produced-head-attestation') {
+      || cacheableOwner && publisher?.reason === 'missing-produced-head-attestation') {
       publisherObservation = cachedMissing ? previous : {
         headSha: headSha.toLowerCase(), ownerLaunch: observed.ownerLaunch,
         ownerState: observed.ownerState, retryLaunches: observed.retryLaunches,
@@ -416,6 +418,12 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
     await observeWait({ rootDir, repo, prNumber, headSha: `${reconciled.baseHead}:${reconciled.id}`,
       waitClass: 'repair-absent-unfenced', immediate: true, now,
       reason: `Repair reservation ${reconciled.id} has repeated dispatch absence without an enqueue fence. ${action}` });
+  }
+  if (reconciled?.ownerState === 'decision-held' && reconciled.ownerLive !== true
+    && now - Date.parse(reconciled.reservedAt) >= REPAIR_ABSENCE_ESCALATE_MS) {
+    await observeWait({ rootDir, repo, prNumber, headSha: `${reconciled.baseHead}:${reconciled.id}`,
+      waitClass: 'repair-decision-held', immediate: true, now,
+      reason: `Repair reservation ${reconciled.id} needs an operator decision. Verify the original launch and its retained evidence before releasing custody.` });
   }
   if (reconciled?.publisherObservation?.operatorRequired) {
     await observeWait({ rootDir, repo, prNumber,

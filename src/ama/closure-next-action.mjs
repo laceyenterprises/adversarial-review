@@ -262,12 +262,6 @@ export function observeClosureOwnership(shared, owner, passSnapshot = null) {
 export function observeClosureResult(shared, result, passSnapshot = null) {
   if (!shared || !result) return shared;
   const policy = shared.snapshot.observations.policy?.value || {};
-  if (['hammer-retry-cap-exhausted', 'hammer-lifetime-cap-exhausted'].includes(result.reason)) {
-    return reviseClosureNextAction(shared, { policy: { ...policy, hammerCap: {
-      ...policy.hammerCap, headSha: shared.decision.head,
-      ...(result.reason === 'hammer-lifetime-cap-exhausted' ? { lifetimeExhausted: true } : { retryExhausted: true }),
-    } } }, passSnapshot);
-  }
   if (result.reason === 'deferred-by-drain') return reviseClosureNextAction(shared, {
     policy: { ...policy, drain: { active: true, epoch: result.drainEpoch } },
   }, passSnapshot);

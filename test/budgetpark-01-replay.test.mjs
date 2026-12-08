@@ -16,7 +16,7 @@ import path from 'node:path';
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
 import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
 import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
-import { evaluateHammerRetryCap, readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
+import { evaluateHammerRetryCap, markHammerRetryCapExhausted, readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
 
 const REPO = 'laceyenterprises/agent-os';
 const PR = 12262;
@@ -87,3 +87,35 @@ test('replay #12262 214efb9c: the background launch gate re-derives R07-stop and
     ['R07-stop', 'closure-recovery', 'hammer', 'retry-exhausted']);
   assert.equal(f.execCalls.length, 0, 'no hammer launches');
 });
+
+// The closer's one-shot suppression has already run: the spent budget is a
+// named terminal state, not a decision the launch gate is asked to launch.
+for (const lifetime of [false, true]) {
+  test(`replay #12262: an already-suppressed ${lifetime ? 'lifetime' : 'retry'} budget parks once and never reaches the launch gate`, async t => {
+    const f = incident(t);
+    markHammerRetryCapExhausted(f.rootDir, identity, { jobKey: HEAD, headSha: HEAD, attemptCount: 3, alertEmitted: true,
+      lifetime, now: '2026-12-08T00:10:00.000Z' });
+    const ledger = evaluateHammerRetryCap(readHammerRetryCapLedger(f.rootDir, identity), { jobKey: HEAD, headSha: HEAD });
+    assert.equal(lifetime ? ledger.lifetimeAlreadySuppressed : ledger.alreadySuppressed, true);
+    const pages = [];
+    f.args.observeClosureWaitImpl = async options => { pages.push(options); return { paged: pages.length === 1 }; };
+
+    const results = [];
+    for (let pass = 0; pass < 3; pass++) results.push(await maybeDispatchAmaClosureFor(f.args));
+    await f.queue.drain();
+
+    for (const result of results) {
+      assert.equal(result.reason, lifetime ? 'closure-lifetime-exhausted' : 'closure-retry-exhausted');
+      assert.equal(result.needsOperator, true);
+      assert.equal(result.nextAction.row, 'R07-stop');
+      assert.equal(result.dispatched, false);
+    }
+    assert.equal(f.logs.some(line => /closure-decision-mismatch|background dispatch settled/.test(line)), false,
+      'the background hammer queue is never asked to launch the R07 decision');
+    assert.equal(f.queue.snapshot().running, 0);
+    assert.equal(f.closerResults.length, 0);
+    assert.equal(f.execCalls.length, 0);
+    assert.ok(pages.length >= 1 && pages.every(page => page.waitClass === results[0].reason && page.immediate === true && page.headSha === HEAD),
+      'escalateClosureBudget still reports the spent budget on the exhausted head');
+  });
+}

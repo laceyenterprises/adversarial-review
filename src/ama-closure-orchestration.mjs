@@ -2471,7 +2471,7 @@ async function dispatchAmaClosureFor({
     );
   }
 
-  if (isRepairableNoMerge(recordedStop) && ['retry-exhausted', 'lifetime-exhausted'].includes(shared.decision.reason)) {
+  if ((isRepairableNoMerge(recordedStop) || ownerCap.alreadySuppressed || ownerCap.lifetimeAlreadySuppressed) && ['retry-exhausted', 'lifetime-exhausted'].includes(shared.decision.reason)) {
     // The outer closure observer escalates the spent budget unless a real
     // repair owner or cap-rehead executor has already taken custody.
     return bindClosureNextAction(withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,

@@ -128,7 +128,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     catch { return report(false, 'live-owner'); }
     if (owner?.owned === true) return report(false, 'live-owner', { custody: true });
     if (owner?.owned !== false || owner.uncertain !== false) return report(false, 'live-owner',
-      { custody: false, detail: owner?.reasons?.[0] });
+      { custody: false, detail: owner?.reasons?.[0], readDetail: owner?.detail });
     let updateMode;
     try {
       updateMode = await classifyUpdateModeImpl({ rootDir, repo, prNumber, headSha,

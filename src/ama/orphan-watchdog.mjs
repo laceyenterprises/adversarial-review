@@ -102,7 +102,8 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   const matchesName = followUpJobFileFilter({ rootDir, repo, prNumber, caseInsensitiveRepo: true });
   const deadline = Date.now() + (Number(timeoutMs) > 0 ? Number(timeoutMs) : loadAwareTimeoutMs(5000));
   const result = { owned: false, uncertain: false, reservationDispatched: false, reasons: [], launchIds: [] };
-  const uncertain = reason => { result.uncertain = true; if (result.reasons.length < 5) result.reasons.push(text(reason)); };
+  const uncertain = (reason, detail) => { result.uncertain = true; if (!result.reasons.length && detail) result.detail = text(detail);
+    if (result.reasons.length < 5) result.reasons.push(text(reason)); };
   const namesFor = dir => {
     let error;
     const names = listSettledJsonNames(dir, { fsImpl: {
@@ -187,7 +188,7 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
           continue;
         }
         if (!probe?.ok) {
-          uncertain(probe?.reason || 'ledger-read-failed'); continue;
+          uncertain(probe?.reason || 'ledger-read-failed', probe?.detail); continue;
         }
         const inFlight = launchRequestOwned(probe);
         if (inFlight === false && !includeOwnerEvidence) {
@@ -217,10 +218,8 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   if (!branch || result.owned) return result;
   const readOptions = () => ({ rootDir, env, signal, timeoutMs: Math.max(1, deadline - Date.now()) });
   const workspaces = await readWorkspacesImpl({ observation: 'workspaces', repo, branch }, readOptions());
-  if (!workspaces?.ok || workspaces.truncated || workspaces.complete === false || !Array.isArray(workspaces.rows)) {
-    uncertain(workspaces?.reason || 'worker-observation-unavailable');
-    return result;
-  }
+  // CAPREHEADOWN-02: the ledger judged every LRQ above; this read only adds launch IDs, so a failed or partial one is no owner.
+  if (!workspaces?.ok || workspaces.truncated || workspaces.complete === false || !Array.isArray(workspaces.rows)) return result;
   const repoName = repo.split('/').at(-1).toLowerCase();
   for (const { repo: slotRepo, branch: slotBranch, launch_request_id: launchRequestId } of workspaces.rows) {
     // A retained workspace supplies a launch ID, never custody by itself.
@@ -233,7 +232,7 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
     launchProbes.set(launchRequestId, launch);
     const owned = launchRequestOwned(launch);
     if (owned) return { ...result, owned: true };
-    if (owned === null) uncertain(launch?.reason || 'ledger-read-failed');
+    if (owned === null) uncertain(launch?.reason || 'ledger-read-failed', launch?.detail);
   }
   return result;
 }

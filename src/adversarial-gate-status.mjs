@@ -1252,7 +1252,7 @@ async function buildAdversarialGateSnapshot(rootDir, {
   if (settledReview && hasActiveSamePrRemediation) {
     Object.assign(settledReview, { verdict: '', remediationPending: true, ...UNKNOWN_BLOCKERS });
   }
-  const reviewedHeadSha = resolveProvenReviewedHead(settledReview);
+  let reviewedHeadSha = resolveProvenReviewedHead(settledReview);
   // HAMFINAL-01: the hammer's final `withdrawn-by-hammer` adjudications.
   let hammerWithdrawals = hammerWithdrawalsOverride ?? readHammerWithdrawals({ rootDir, repo, prNumber });
   let reviewCurrency = null;
@@ -1331,6 +1331,17 @@ async function buildAdversarialGateSnapshot(rootDir, {
     if (capturedMs !== null && capturedMs > reReviewRequestedMs(latestJob)) {
       postedReReview = { body: pass.body_md, headSha: pass.head_sha };
     }
+  }
+  // ADVISORYSETTLE-02: the gate settled on this re-review, so the settled-review
+  // evidence the closer and daemon act on (head, version, verdict, blockers) is
+  // this same capture, not the job body or the head the resolver fell back to.
+  // A live-review reconcile stays authoritative (and fails closed) when it ran.
+  if (settledReview && postedReReview && !hasActiveSamePrRemediation && liveHeadReview === undefined) {
+    const verdict = String(normalizeEffectiveReviewVerdict(postedReReview.body) || '').toLowerCase();
+    settledReview = { verdict, remediationPending: false, reviewedHeadSha: postedReReview.headSha,
+      evidenceVersion: createHash('sha256').update(String(postedReReview.body || '')).digest('hex'),
+      ...classifyBlockersFromBody(postedReReview.body, verdict) };
+    reviewedHeadSha = resolveProvenReviewedHead(settledReview);
   }
   return {
     reviewRow: resolvedRow ? { ...resolvedRow, operator_decision_id: operatorDecisionId } : resolvedRow,

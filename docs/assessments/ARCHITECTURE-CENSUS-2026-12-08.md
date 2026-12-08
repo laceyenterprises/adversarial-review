@@ -1,7 +1,7 @@
 # Architecture census — adversarial-review closure stack (2026-12-08)
 
-Status: report-only. No code, config or ledger changed. Sections are committed
-as they are measured; the three proposed passes are in section 3.
+Status: report-only. No code, config or ledger changed. Sections 1 (vocabulary),
+2 (executors) and 3 (three proposed passes) are complete.
 
 ## 0. Scope, method and caveats
 
@@ -362,6 +362,196 @@ the supersession reasons were `review-not-daemon-eligible` 2,784 (44 PR-heads),
 `stop-time-unknown` 1,089 (25), `review-head-mismatch` 243 (4), `R10-conflict`
 254 (4), `review-not-newer` 51 (3). `budget-superseded-by-zero-finding-review`,
 the success ref, appeared in **0** wake lines.
+
+## 3. Three proposed passes
+
+Ranking is deleted non-test lines × events removed per seven days, as the
+census brief asks. Non-test LOC means `src/`, `bin/` and `templates/`; tests,
+docs and JSON declarations are listed separately because they must move with
+the code but are not counted. Deleted lines are exact ranges at `aea55c009`.
+**Added lines are drafted, not compiled**: nothing in this document was applied
+to the tree, so every net figure is deletions minus the additions described in
+the pass, and each brief begins by re-measuring with `git diff --numstat`.
+
+The incident is two failures (section 2.3) plus a third that is only a symptom:
+a spent budget parks the PR, but (a) the parked decision is re-offered to a
+launch gate that cannot accept it (pass 3), (b) a clean head is held back by a
+timestamp the cap ledger often cannot supply (pass 3), and (c) a dedicated
+executor exists for the conflicting-head case that has never launched (pass 1).
+Pass 1 is first by the stated metric; passes 2 and 3 are the ones that end the
+#12262 loop.
+
+| rank | pass | deleted non-test LOC | net LOC | events removed / 7d | LOC × events |
+|---:|---|---:|---:|---:|---:|
+| 1 | cap-rehead deleted | 363 | −363 | 3,360 | 1,219,680 |
+| 2 | budget stop never time-compares | 36 | −30 | 1,140 | 41,040 |
+| 3 | exhausted PR parks once | 7 | −3 | 4,214 | 29,498 |
+
+The metric ranks pass 3 last because it deletes the least, although it removes the
+most events and is the one that stops the mismatch loop; the ordering paragraph at
+the end of this section says what to dispatch first.
+
+### Pass 1 — Delete cap-rehead (the executor that has never launched)
+
+**Surviving owner:** the selector's `R07-stop` row with `escalateClosureBudget`
+(`ama/closure-budget-escalation.mjs:104`) as the single page, unchanged.
+Capped-and-conflicting PRs go to that page instead of a builder that never ran.
+
+**Exact deletion list** (non-test, 363 lines):
+
+| path | lines | LOC |
+|---|---|---:|
+| `src/ama/cap-rehead.mjs` | whole file | 257 |
+| `src/ama/cap-rehead-update.mjs` | whole file | 23 |
+| `bin/cap-rehead-update-mode.mjs` | whole file | 11 |
+| `templates/cap-rehead-prompt.md` | whole file | 44 |
+| `src/ama-closure-orchestration.mjs` | `:5` (import), `:1086` (impl param), `:2444-2462` (call + `cap-rehead-*` result), `:3636` (`ama-pending`) | 22 |
+| `src/ama/closure-budget-escalation.mjs` | `:107-109` (custody stand-down) | 3 |
+| `src/ama/review-cycle-cap-route.mjs` | `:85` | 1 |
+| `src/ama/operator-notice-route.mjs` | `:1`, `:52` (`capReheadInFlight`) | 2 |
+
+Edits that delete no line: `ama-closure-orchestration.mjs:178` (drop the
+`cap_rehead:` telemetry field), `:2473-2475` (reword the comment).
+Added: 0. **Net: −363.**
+
+Also change, uncounted: delete `test/cap-rehead.test.mjs`,
+`test/cap-rehead-update.test.mjs`; drop the cap-rehead cases in
+`test/closure-recovery-exec.test.mjs` and `test/kb-closure.test.mjs`; delete
+`docs/data-model/cap-rehead.md` and `docs/data-model/catalog.d/CAPREHEADOWN-03.json`;
+remove the `capReheadRecovery` entries (`state-machines.json:43`,
+`post-merge-verify.json:35`) and the matching section of
+`docs/STATE-MACHINES-AND-SMOKE.md` (stale state/smoke docs block review).
+**Leave** the `cap_rehead_enabled` / `cap_rehead_lifetime_cap` config keys
+(`src/config-class.mjs:120-121`, `src/domain-policy.mjs:122-123,162-163`) as
+inert: config has three strict-schema loaders and removing the key from one
+would reject existing config files; retire it in a sister agent-os change.
+
+**Events removed (7d):** 3,360 `ama.cap_rehead.skipped` evaluations, each of which
+ran `prepareLegacyActor`, a launch-ledger read and a flock/probe. On #12262:
+187 evaluations, 186 `live-owner`. It also removes three places that stand down
+or relabel the page when cap-rehead reports `custody`.
+
+**Guarantees kept:** cap-rehead grants no merge authority (its own header,
+`cap-rehead.mjs:3`), so exact-head review, required CI, and daemon/hammer merge
+authority are untouched. Capability removed: an automatic branch update for a
+capped clean PR. It launched 0 builders in every retained log, and the deployed
+ledger directory holds two attempt files total.
+
+**Verify first:** `git log -S'ama.cap_rehead.dispatched' --oneline` and the
+four rotated logs to re-confirm zero dispatches; `npm test -- --base origin/main`
+after deleting the tests above; `watcher.mjs`/`reviewer.mjs` line ratchets are
+not touched.
+
+### Pass 2 — A budget stop never time-compares a clean exact-head review
+
+**Surviving owner:** the selector's `stopped()` supersession
+(`pr-next-action.mjs:518-540`), reduced to "same head, clean review, daemon row
+reselected". A spent budget is a count of attempts, not a judgement about the
+head (`pr-next-action.mjs:515-517`): once the review covers the exact head, no
+timestamp can make it stale.
+
+**Exact deletion list** (non-test, 36 lines):
+
+| path | what | LOC |
+|---|---|---:|
+| `src/ama/hammer-retry-cap.mjs:321-341` | `lifetimeChargeTime` | 21 |
+| `src/ama/hammer-retry-cap.mjs:462-471` | `capTimes` / `recordedAt` computation (and the field in the return) | ~10 |
+| `src/pr-next-action.mjs:564` | `timeMs(cap.recordedAt)` argument | 1 |
+| `src/pr-next-action-consumer.mjs:168` | `recordedAt: input.hammerCapRecordedAt ?? null` | 1 |
+| `src/ama-closure-orchestration.mjs:2118` | `hammerCapRecordedAt` | 1 |
+| `src/ama/dispatch-closer.mjs:5446`, `:7710` | `hammerCapRecordedAt` / `recordedAt` | 2 |
+
+`recordedAt` has exactly one reader (`pr-next-action.mjs:564`), so the whole
+chain goes. **Added** (~6): in `stopped()` (`:526-531`, an edit that removes no
+line because the time checks stay for ordinary stops), `cleanBudgetOnly` becomes
+`budgetOnly && review.clean && !review.currentHeadVerdictAbsent`; and, because
+the daemon refuses any non-blocking finding in strict mode
+(`ama/daemon-merge.mjs:190`, `requiresNonBlockingRemediation`), pass the budget
+stop to that predicate so it is waived only when the cause is a spent budget.
+**Net: ≈ −30.**
+
+**Events removed (7d):** 1,140 exhausted-budget wakes (`stop-time-unknown` 1,089
+across 25 PR-heads, `review-not-newer` 51 across 3), including all 159 wakes on
+#12262's `4356c3b5`, and the `closure-lifetime-exhausted` blockers that follow.
+
+**Guarantees kept:** the review must be of the exact head and clean; the selector
+still re-runs every row above the daemon (`daemonAfterSupersededStop`), so
+holds, safety refusal, live owners, CI rows and conflicts still win;
+`runDaemonCleanMergeAttempt` still re-proves required CI, mergeability, exact-head
+attestation and merge authority. **This pass is policy-bearing:** it lets an
+APPROVED head with advisory findings merge when the hammer budget is spent. The
+authority is operator directive `dir-review-cycle-end-action@1` (at end of round
+budget the merge agent completes work and merges by default). A reviewer who
+does not accept that reading should reject only the ~6 added lines.
+
+**Verify first:** run the change through the real `runDaemonCleanMergeAttempt`,
+stubbing only the final merge call; a stubbed daemon stays green while the real
+one returns `non-blocking-findings-present`. Replay `4356c3b5`'s review state
+(`settled-advisory-review`) through the selector and confirm
+`supersession-not-fired:stop-time-unknown` becomes `clean-exact-head`.
+`214efb9c` (clean review, conflicting PR) must still end at a page, not a merge.
+
+### Pass 3 — A budget-exhausted PR parks once and never reaches the background hammer gate
+
+**Surviving owner:** the selector's `R07-stop` decision, executed by the
+existing early return at `ama-closure-orchestration.mjs:2473-2479`
+(`closure-<reason>`), and paged once by `escalateClosureBudget`. The background
+hammer queue stops being asked to launch a decision it can only reject.
+
+**Change.** Today that early return requires `isRepairableNoMerge(recordedStop)`.
+A budget stop whose audit is not "repairable" falls through to
+`backgroundQueue.submit` (`:3224`), the launch gate accepts only
+`hasHammerDispatchIntent` or the R04-pinned `hasClosureRecoveryIntent`
+(`:3307-3308`), and returns `closure-decision-mismatch` every 30 s. Widen the
+condition to `(isRepairableNoMerge(recordedStop) || ownerCap.alreadySuppressed
+|| ownerCap.lifetimeAlreadySuppressed)`: both fields are already on `ownerCap`
+(`ama/hammer-retry-cap.mjs:482-483`), and requiring *already suppressed* keeps
+the closer's one-shot suppression and its operator alert
+(`suppressHammerRetryCapExhaustion`, `dispatch-closer.mjs:802`) on the first pass.
+
+**Exact deletion list** (non-test, 7 lines):
+`src/ama/closure-next-action.mjs:261-267`, the `hammer-retry-cap-exhausted` /
+`hammer-lifetime-cap-exhausted` write-back in `observeClosureResult`.
+`hammer-lifetime-cap-exhausted` has no producer anywhere in `src/` (its only
+occurrences are those lines), and `hammer-retry-cap-exhausted` appeared in 3
+lines in the window; with the cap already in the owner snapshot
+(`ama-closure-orchestration.mjs:2089-2118`), the write-back only repeats it.
+**Added:** one condition (edit, 0 net) plus attaching `decisionMismatch` detail
+to the branch at `:3310`, which today logs no payload (+4). **Net: −3.** The
+value of this pass is events, not lines.
+
+**Events removed (7d):** the 44 PRs that had both an exhausted-budget wake and a
+mismatch: 4,214 `closure-decision-mismatch` lines, the matching background
+launches (#12262: 181), 688 of the 770 `closure-decision-mismatch-no-progress` blockers
+(29 of 38 PRs), and their `no-progress lane` flip resets (the
+decision no longer flips between `closure-recovery` and a launch refusal).
+
+**Guarantees kept:** no merge predicate changes; the closer still runs its
+admission, cap suppression and alert once; `escalateClosureBudget` still pages
+once per head; selection still happens in the selector.
+
+**Open link, close it first.** The log carries no `decisionMismatch` payload, so
+"the launch gate re-derived `R07-stop`" is code-read plus count correlation
+(181 launches, 173 mismatches). The first commit adds the payload to the log
+and replays #12262's `214efb9c` shape through `maybeDispatchAmaClosureFor`
+(real closer, incident round, per the repo's replay rule) before widening the
+condition. If the payload names something other than R07-stop, stop and report.
+
+### Ordering and what is not measured
+
+Pass 1 can land alone. Passes 2 and 3 are independent and together end both
+#12262 failures. Dispatch pass 3 before pass 2: it removes the most events and
+needs no policy decision, while pass 2 changes which heads may merge. After all three the exhaustion vocabulary is still thirteen strings
+(section 1.1); collapsing the re-spellings (`pr-next-action-consumer.mjs:30-31`,
+`review-cycle-cap-route.mjs:69,89`, `repair-epochs.mjs:148-151,448-452`,
+`merge-agent-rescue-classifier.mjs:42-43`, `finalization/shadow-pattern.mjs`) was
+considered and left out: it removes lines but no measured events.
+
+Not measured: per-pass test-suite change; wake-skip (`hammer-wake.mjs`) and the
+no-progress lane are downstream of these decisions and were not proposed for
+deletion because their state is shared with live watcher scheduling. The
+timeline for #12262 ends at the last watcher log line (2026-12-08T15:26Z);
+the manual merge is not recorded in the watcher log.
 
 ## Appendix A — literals that did not fire in the window
 

@@ -112,12 +112,12 @@ for (const sync of [false,true]) {
   });
 }
 
-test('Shared ownership cannot prove target absence from truncated rows, even if a transport says ok', async t => {
+test('Shared ownership scans no partial inventory and lets the ledger decide, even if a transport says ok', async t => {
   for (const ok of [false,true]) {
     const result = await probeOrphanOwnership({...ownershipArgs(t),
       readWorkspacesImpl:async () => ({ok,truncated:true,complete:false,rows:rows.slice(0,1000)}),
-      readStatusImpl:async () => assert.fail('partial inventory grants no custody absence')});
-    assert.equal(result.uncertain,true);
+      readStatusImpl:async () => assert.fail('partial inventory grants no custody')});
+    assert.deepEqual([result.owned,result.uncertain],[false,false]);
   }
 });
 

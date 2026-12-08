@@ -460,9 +460,44 @@ test('unreadable closer launch status logs its reason and retains escalation', a
   assert.deepEqual(lookups, [{ launch_request_ids: ['closer-launch'], include_retry_chain: true }]);
   assert.equal(capRehead.reason, 'live-owner'); assert.equal(capRehead.custody, false);
   assert.equal(f.events[0].detail, 'dispatch-read-unavailable');
+  assert.equal(f.events[0].readDetail, 'dispatch lookup failed');
   assert.equal(f.calls.length, 0);
   const result = await escalateClosureBudget({ result: { capRehead,
     nextAction: { row: 'R07-stop', reason: 'retry-exhausted', head: f.args.headSha } },
     observeWaitImpl: async () => ({ exhausted: true }) });
   assert.equal(result.needsOperator, true);
+});
+
+// CAPREHEADOWN-02: #12262 shape. Every LRQ is terminal; the branch-scoped workspace
+// read times out. The ledger is the owner authority, so custody is not uncertain.
+test('terminal-owned conflicted PR dispatches once when the workspace read is unavailable', async t => {
+  const f = fixture(t, { mergeable: 'CONFLICTING' });
+  recordCloserLaunch(f.args, 'terminal-closer');
+  const readStatusImpl = async () => ({ ok: true, row: { status: 'failed' }, retryChain: [{ status: 'succeeded' }] });
+  t.mock.method(dispatchReadTransport, 'lookup', async () => {
+    throw Object.assign(new Error('dispatch lookup timed out'), { code: 'ETIMEDOUT' });
+  });
+  assert.deepEqual(await probeOrphanOwnership({ ...f.args, readStatusImpl }),
+    { owned: false, uncertain: false, reservationDispatched: false, reasons: [], launchIds: ['terminal-closer'] });
+  assert.equal((await f.run({ probeOwnershipImpl: undefined, readLaunchImpl: readStatusImpl })).dispatched, true, JSON.stringify(f.events));
+  assert.equal(f.calls.length, 1);
+  assert.ok(f.calls[0].argv.includes('--allow-conflicted-base'));
+});
+
+test('a live closer LRQ with a failed workspace read keeps custody', async t => {
+  const f = fixture(t, { mergeable: 'CONFLICTING' });
+  recordCloserLaunch(f.args, 'live-closer');
+  const readStatusImpl = async () => ({ ok: true, row: { status: 'running' }, retryChain: [] });
+  t.mock.method(dispatchReadTransport, 'lookup', async () => { throw Object.assign(new Error('x'), { code: 'ETIMEDOUT' }); });
+  const result = await f.run({ probeOwnershipImpl: undefined, readLaunchImpl: readStatusImpl });
+  assert.equal(result.reason, 'live-owner'); assert.equal(result.custody, true);
+  assert.equal(f.calls.length, 0);
+});
+
+test('an unreadable ledger launch still reports its fixed detail on the skip line', async t => {
+  const f = fixture(t);
+  const skipped = await f.run({ probeOwnershipImpl: async () => ({ owned: false, uncertain: true,
+    reasons: ['dispatch-read-unavailable'], detail: 'transient dispatch lookup failure' }) });
+  assert.equal(skipped.custody, false);
+  assert.equal(f.events[0].readDetail, 'transient dispatch lookup failure');
 });

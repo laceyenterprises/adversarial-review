@@ -732,13 +732,12 @@ if (scenario === 'clean') {
     closerArgs.dispatchContext.livePrProbeImpl = () => __testables__.defaultAmaLivePrProbe({
       repo, prNumber, retryDelaysMs: [],
       execFileImpl: async (command, args) => {
-        if (command === 'gh') return { stdout: JSON.stringify({ state: 'OPEN',
+        assert.equal(command, 'gh');
+        if (args[0] !== 'api') return { stdout: JSON.stringify({ state: 'OPEN',
           headRefName: 'synthetic', headRefOid: headSha, headRepository: null, isCrossRepository: false }) };
-        assert.equal(command, 'git');
-        assert.deepEqual(args, ['ls-remote', '--exit-code', '--heads',
-          'https://github.com/fixture/repo.git', 'refs/heads/synthetic']);
+        assert.deepEqual(args, ['api', 'repos/fixture/repo/git/matching-refs/heads/synthetic?per_page=100']);
         if (!branchReadable) throw Object.assign(new Error('synthetic transport failure'), { code: 128 });
-        return { stdout: `${headSha}\trefs/heads/synthetic\n` };
+        return { stdout: JSON.stringify([{ ref: 'refs/heads/synthetic', object: { sha: headSha } }]) };
       },
     });
     const unknown = await maybeDispatchAmaCloser(closerArgs);

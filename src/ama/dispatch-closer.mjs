@@ -343,7 +343,13 @@ const CLOSER_VALIDATE_AND_CLICK_DISPATCH_PRIORITY = 'critical';
 const CLOSER_FINDINGS_REMEDIATION_DISPATCH_PRIORITY = 'normal';
 const AMA_LIVE_PR_PROBE_TIMEOUT_MS = 30_000;
 const AMA_LIVE_PR_PROBE_TRANSIENT_RETRY_DELAYS_MS = [250, 1_000];
+// Bounds BOTH an unresolved fork head repository and a same-repo head branch
+// whose existence cannot be read (CLOSERBRANCHPROBE-01).
 const AMA_UNRESOLVED_FORK_HEAD_WINDOW_MS = 6 * 60 * 60 * 1000;
+const AMA_UNRESOLVED_HEAD_TERMINAL_REASONS = new Set([
+  'live-head-fork-unresolved',
+  'live-head-branch-unresolved',
+]);
 export const HARNESS_FALLBACK_ALERT_DEBOUNCE_MS = 60 * 60 * 1000;
 const HARNESS_FALLBACK_ALERT_STATE_DIRNAME = 'ama-harness-fallback-alerts';
 const HARNESS_FALLBACK_ALERT_STATE_DIR_MODE = 0o2775;
@@ -635,6 +641,21 @@ function githubHeadRepositoryHttpUrl(headRepository) {
   return null;
 }
 
+// Exact-ref lookup path for the authenticated `gh api` branch read. The
+// matching-refs endpoint is prefix-based, so callers filter for the exact ref.
+function githubMatchingHeadRefsApiPath(repoUrl, headRefName) {
+  let url;
+  try {
+    url = new URL(repoUrl);
+  } catch {
+    return null;
+  }
+  const slug = url.pathname.replace(/^\/+|\/+$/gu, '').replace(/\.git$/u, '');
+  if (!/^[^/]+\/[^/]+$/u.test(slug)) return null;
+  const branch = String(headRefName).split('/').map(encodeURIComponent).join('/');
+  return { hostname: url.hostname, path: `repos/${slug}/git/matching-refs/heads/${branch}?per_page=100` };
+}
+
 async function execAmaLivePrProbeCommandWithTransientRetry(
   execFileImpl,
   cmd,
@@ -700,15 +721,19 @@ async function defaultAmaLivePrProbe({
     || ((!hasHeadRepository || payload?.headRepository === null) && payload?.isCrossRepository !== true
       ? githubRepoHttpUrl(repo) : null);
   if (state === 'OPEN' && headRefName && repoUrl) {
+    // CLOSERBRANCHPROBE-01: read the ref through the same authenticated `gh`
+    // path as the PR read above. A separate `git ls-remote` used the process's
+    // ambient git credential, which can lack access the owner-routed credential
+    // has, and parked repairable PRs behind an unreadable branch forever.
     try {
-      const probe = await execAmaLivePrProbeCommandWithTransientRetry(execFileImpl, 'git', [
-        'ls-remote',
-        '--exit-code',
-        '--heads',
-        repoUrl,
-        `refs/heads/${headRefName}`,
+      const refsPath = githubMatchingHeadRefsApiPath(repoUrl, headRefName);
+      if (!refsPath) throw new Error(`cannot derive a GitHub API path for head repository ${repoUrl}`);
+      const probe = await execAmaLivePrProbeCommandWithTransientRetry(execFileImpl, 'gh', [
+        'api',
+        ...(refsPath.hostname !== 'github.com' ? ['--hostname', refsPath.hostname] : []),
+        refsPath.path,
       ], {
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        env: process.env,
         timeout: loadAwareTimeoutMs(AMA_LIVE_PR_PROBE_TIMEOUT_MS),
         maxBuffer: 1024 * 1024,
         ...(signal ? { signal } : {}),
@@ -718,19 +743,21 @@ async function defaultAmaLivePrProbe({
         signal,
       });
       throwIfAborted(signal);
-      if (String(probe?.stdout || '').trim()) {
+      const refs = JSON.parse(String(probe?.stdout || '').trim() || 'null');
+      if (!Array.isArray(refs)) {
+        headBranchProbeError = 'GitHub matching-refs read returned a non-list payload';
+      } else if (refs.some(entry => entry?.ref === `refs/heads/${headRefName}`)) {
         headBranchExists = true;
       } else {
-        headBranchProbeError = 'git ls-remote returned empty output without exit code 2';
+        // matching-refs answers 200 with a list that lacks the exact ref only
+        // when the repository is readable and the branch is absent. An
+        // inaccessible repository errors instead and stays unknown below.
+        headBranchExists = false;
       }
     } catch (err) {
       throwIfAborted(signal);
-      if (Number(err?.code) === 2) {
-        headBranchExists = false;
-      } else {
-        headBranchExists = null;
-        headBranchProbeError = String(err?.message || err);
-      }
+      headBranchExists = null;
+      headBranchProbeError = String(err?.stderr || '').trim() || String(err?.message || err);
     }
   }
   return normalizeAmaLivePrProbeResult({
@@ -6270,12 +6297,13 @@ async function maybeDispatchAmaCloserAttempt({
     });
   }
   const mergedSignalUnknown = isUnknownMergedSignal(mergedSignal);
-  // A persistently unidentified fork needs operator inspection, not a claim
+  // A persistently unresolved head (unidentified fork, or a branch the
+  // authenticated read cannot resolve) needs operator inspection, not a claim
   // that its branch was deleted. A new head (or explicit record reset) re-arms it.
   if (targetRecord?.state === 'no-dispatch'
-    && targetRecord.reason === 'live-head-fork-unresolved') {
+    && AMA_UNRESOLVED_HEAD_TERMINAL_REASONS.has(targetRecord.reason)) {
     return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
-      needsOperator: true, reason: 'live-head-fork-unresolved' });
+      needsOperator: true, reason: targetRecord.reason });
   }
   const existingRecordIsStaleLaunchOnlyDispatch = hasInterruptedInFlightAmaCloserDispatchShape(existingRecord)
     && isStaleDispatchingAmaCloserRecord(existingRecord, { now: dispatchContext.dispatchedAt })
@@ -8501,26 +8529,35 @@ async function maybeDispatchAmaCloserAttempt({
 
   if (livePrProbe?.state === 'OPEN' && livePrProbe.headBranchExists === null) {
     const now = dispatchContext.dispatchedAt || new Date().toISOString();
-    const unresolvedForkHeadSince = livePrProbe.unresolvedForkHead
-      ? (targetRecord?.unresolvedForkHeadSince || now) : null;
-    const forkWindowExpired = unresolvedForkHeadSince !== null
-      && Date.parse(now) - Date.parse(unresolvedForkHeadSince) >= AMA_UNRESOLVED_FORK_HEAD_WINDOW_MS;
-    const reason = forkWindowExpired ? 'live-head-fork-unresolved' : 'live-head-branch-unknown';
+    // One clock for both unresolved shapes (fork repository unresolved, or a
+    // same-repo branch the authenticated read cannot resolve). Never loop
+    // "unknown" without end: past the window the PR goes to the operator.
+    const unresolvedForkHeadSince = targetRecord?.unresolvedForkHeadSince || now;
+    const windowExpired = Date.parse(now) - Date.parse(unresolvedForkHeadSince)
+      >= AMA_UNRESOLVED_FORK_HEAD_WINDOW_MS;
+    const reason = windowExpired
+      ? (livePrProbe.unresolvedForkHead ? 'live-head-fork-unresolved' : 'live-head-branch-unresolved')
+      : 'live-head-branch-unknown';
+    const probeError = livePrProbe.headBranchProbeError || 'head branch existence is unknown';
+    // Log the probe's actual error once per PR and head, not on every poll.
+    if (!targetRecord?.unresolvedForkHeadSince) {
+      logger.warn?.(`[ama-closer] ${repo}#${prNumber}: head branch ${livePrProbe.headRefName || '(unknown)'} existence unresolved: ${probeError}`);
+    }
     updateDispatchRecord(rootDir, targetDispatchIdentity, current => current ? {
       ...current,
-      state: forkWindowExpired ? 'no-dispatch' : 'dispatch-deferred-transient',
+      state: windowExpired ? 'no-dispatch' : 'dispatch-deferred-transient',
       reason,
       unresolvedForkHeadSince,
       prState: livePrProbe.state,
       headBranchExists: null,
       headRefName: livePrProbe.headRefName || null,
       retryCount: priorRetryCount,
-      lastFailureTransient: !forkWindowExpired,
-      lastError: livePrProbe.headBranchProbeError || 'head branch existence is unknown',
+      lastFailureTransient: !windowExpired,
+      lastError: probeError,
     } : null);
     deleteAmaCloserLease(rootDir, leaseIdentity);
-    if (forkWindowExpired) {
-      logger.warn?.(`[ama-closer] ${repo}#${prNumber}: fork head repository unresolved since ${unresolvedForkHeadSince}; retries stopped, operator inspection required`);
+    if (windowExpired) {
+      logger.warn?.(`[ama-closer] ${repo}#${prNumber}: head ${livePrProbe.unresolvedForkHead ? 'fork repository' : 'branch'} unresolved since ${unresolvedForkHeadSince} (${probeError}); retries stopped, operator inspection required`);
       return noAmaDispatch({ dispatched: false, skipMergeAgent: true, needsOperator: true, reason });
     }
     logger.log?.(`[ama-closer] deferred ${repo}#${prNumber}: head branch existence is unknown; retrying next poll`);

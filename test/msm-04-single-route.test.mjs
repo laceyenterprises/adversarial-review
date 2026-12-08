@@ -236,7 +236,16 @@ test('DCR-02: stale branch-missing no-dispatch record revalidates before retry c
   assert.equal(record.retryCount, 1);
 });
 
-test('DCR-02: default live probe treats git ls-remote exit 2 as pruned branch', async (t) => {
+// CLOSERBRANCHPROBE-01: branch existence is read through authenticated
+// `gh api .../git/matching-refs/heads/<branch>`, not ambient-credential git.
+const isRefsRead = (cmd, args) => cmd === 'gh' && args[0] === 'api';
+const refsBody = (branch, present = true) => ({
+  stdout: JSON.stringify(present ? [{ ref: `refs/heads/${branch}`, object: { sha: HEAD } },
+    { ref: `refs/heads/${branch}-sibling`, object: { sha: HEAD } }] : [{ ref: `refs/heads/${branch}-sibling` }]),
+  stderr: '',
+});
+
+test('DCR-02: default live probe treats an absent exact ref as pruned branch', async (t) => {
   const rootDir = mkdtempSync(join(tmpdir(), 'dcr-02-default-pruned-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const calls = [];
@@ -250,11 +259,9 @@ test('DCR-02: default live probe treats git ls-remote exit 2 as pruned branch', 
     ...testDeps(),
     execFileImpl: async (cmd, args) => {
       calls.push({ cmd, args });
+      if (isRefsRead(cmd, args)) return refsBody('codex/pruned', false);
       if (cmd === 'gh') {
         return { stdout: JSON.stringify({ state: 'OPEN', headRefName: 'codex/pruned', headRefOid: HEAD }), stderr: '' };
-      }
-      if (cmd === 'git') {
-        throw Object.assign(new Error('no matching remote ref'), { code: 2, stderr: '' });
       }
       assert.fail(`unexpected dispatch command: ${cmd}`);
     },
@@ -262,7 +269,8 @@ test('DCR-02: default live probe treats git ls-remote exit 2 as pruned branch', 
 
   assert.equal(result.dispatched, false);
   assert.equal(result.reason, 'live-head-branch-missing');
-  assert.deepEqual(calls.map((call) => call.cmd), ['gh', 'git']);
+  assert.deepEqual(calls.map((call) => call.cmd), ['gh', 'gh']);
+  assert.ok(!calls.some((call) => call.cmd === 'git'), 'no ambient-credential git read');
 });
 
 test('DCR-02: default live probe checks fork head repository branches', async () => {
@@ -275,6 +283,7 @@ test('DCR-02: default live probe checks fork head repository branches', async ()
     sleepImpl: async () => {},
     execFileImpl: async (cmd, args) => {
       calls.push({ cmd, args });
+      if (isRefsRead(cmd, args)) return refsBody('codex/live');
       if (cmd === 'gh') {
         return {
           stdout: JSON.stringify({
@@ -287,24 +296,18 @@ test('DCR-02: default live probe checks fork head repository branches', async ()
           stderr: '',
         };
       }
-      if (cmd === 'git') {
-        return { stdout: `${HEAD}\trefs/heads/codex/live\n`, stderr: '' };
-      }
       assert.fail(`unexpected command: ${cmd}`);
     },
   });
 
   assert.equal(result.state, 'OPEN');
   assert.equal(result.headBranchExists, true);
-  assert.deepEqual(calls.map((call) => call.cmd), ['gh', 'git']);
+  assert.deepEqual(calls.map((call) => call.cmd), ['gh', 'gh']);
   assert.ok(calls[0].args.includes('state,headRefName,headRefOid,headRepository,isCrossRepository,autoMergeRequest'));
   assert.deepEqual(result.autoMergeRequest, { enabledAt: '2026-07-20T12:00:00Z' });
   assert.deepEqual(calls[1].args, [
-    'ls-remote',
-    '--exit-code',
-    '--heads',
-    'https://github.com/contributor/repo.git',
-    'refs/heads/codex/live',
+    'api',
+    'repos/contributor/repo/git/matching-refs/heads/codex/live?per_page=100',
   ]);
 });
 
@@ -320,26 +323,26 @@ for (const outcome of ['exists', 'missing', 'failed', 'timeout', 'empty']) {
       ...deps,
       execFileImpl: async (cmd, args, options) => {
         calls.push({ cmd, args, options });
+        assert.notEqual(cmd, 'git', 'branch existence must not use the ambient git credential');
+        if (isRefsRead(cmd, args)) {
+          assert.deepEqual(args, ['api', 'repos/acme/repo/git/matching-refs/heads/synthetic/topic?per_page=100']);
+          assert.ok(options.timeout > 0 && options.timeout <= 30_000);
+          if (confirmation === 'missing') return refsBody('synthetic/topic', false);
+          if (confirmation === 'failed') throw Object.assign(new Error('Command failed: gh api'),
+            { code: 1, stderr: 'authentication failed' });
+          if (confirmation === 'timeout') throw Object.assign(new Error('TLS handshake timeout'), { code: 'ETIMEDOUT' });
+          return confirmation === 'empty' ? { stdout: '', stderr: '' } : refsBody('synthetic/topic');
+        }
         if (cmd === 'gh') return { stdout: JSON.stringify({
           state: 'OPEN', headRefName: 'synthetic/topic', headRefOid: HEAD, headRepository: null, isCrossRepository: false,
         }), stderr: '' };
-        if (cmd === 'git') {
-          assert.deepEqual(args, ['ls-remote', '--exit-code', '--heads',
-            'https://github.com/acme/repo.git', 'refs/heads/synthetic/topic']);
-          assert.equal(options.env.GIT_TERMINAL_PROMPT, '0');
-          assert.ok(options.timeout > 0 && options.timeout <= 30_000);
-          if (confirmation === 'missing') throw Object.assign(new Error('no matching remote ref'), { code: 2 });
-          if (confirmation === 'failed') throw Object.assign(new Error('authentication failed'), { code: 128 });
-          if (confirmation === 'timeout') throw Object.assign(new Error('TLS handshake timeout'), { code: 'ETIMEDOUT' });
-          return { stdout: confirmation === 'empty' ? '' : `${HEAD}\trefs/heads/synthetic/topic\n`, stderr: '' };
-        }
         return deps.execFileImpl(cmd, args);
       },
     };
     const identity = { repo: 'acme/repo', prNumber: 404, headSha: HEAD };
     const result = await maybeDispatchAmaCloser(args);
     const record = readAmaCloserDispatchRecord(rootDir, identity);
-    assert.deepEqual(calls.slice(0, 2).map(call => call.cmd), ['gh', 'git']);
+    assert.deepEqual(calls.slice(0, 2).map(call => call.cmd), ['gh', 'gh']);
     if (outcome === 'exists') {
       assert.equal(result.dispatched, true);
       assert.equal(record.state, 'dispatched');
@@ -369,8 +372,8 @@ for (const outcome of ['exists', 'missing', 'failed', 'timeout', 'empty']) {
       assert.equal(deps.calls.length, 0);
       assert.equal(readAmaCloserLease(rootDir, identity), null, 'release the pending lease for the next poll');
       assert.match(record.lastError, outcome === 'failed' ? /authentication failed/
-        : outcome === 'timeout' ? /timeout/ : /empty output/);
-      assert.equal(calls.filter(call => call.cmd === 'git').length, outcome === 'timeout' ? 3 : 1);
+        : outcome === 'timeout' ? /timeout/ : /non-list payload/);
+      assert.equal(calls.filter(call => isRefsRead(call.cmd, call.args)).length, outcome === 'timeout' ? 3 : 1);
       // Repeated unknown reads must not strand the PR at the redispatch cap.
       if (outcome === 'failed') {
         for (let i = 0; i <= AMA_CLOSER_REDISPATCH_BOUND; i++) {
@@ -418,15 +421,15 @@ for (const recover of [false, true]) {
       ...mechanicalHammerArgs(rootDir, { dispatchContext: { livePrProbeImpl: null } }),
       ...deps,
       execFileImpl: async (cmd, commandArgs) => {
+        if (isRefsRead(cmd, commandArgs)) {
+          assert.equal(resolved, true, 'never probe the base repository for an unidentified fork');
+          assert.ok(commandArgs[1].startsWith('repos/contributor/repo/'));
+          return refsBody('synthetic/topic');
+        }
         if (cmd === 'gh') {
           probes++;
           return { stdout: JSON.stringify({ state: 'OPEN', headRefName: 'synthetic/topic', headRefOid: HEAD,
             isCrossRepository: true, headRepository: resolved ? { nameWithOwner: 'contributor/repo' } : null }) };
-        }
-        if (cmd === 'git') {
-          assert.equal(resolved, true, 'never probe the base repository for an unidentified fork');
-          assert.ok(commandArgs.includes('https://github.com/contributor/repo.git'));
-          return { stdout: `${HEAD}\trefs/heads/synthetic/topic\n` };
         }
         // A separate transient launch failure must not retain a recovered fork's clock.
         if (recover) throw Object.assign(new Error('synthetic broker throttle'), { code: 1, status: 429 });
@@ -478,7 +481,123 @@ for (const recover of [false, true]) {
   });
 }
 
-test('DCR-02: default live probe retries transient gh and git failures', async () => {
+test('CLOSERBRANCHPROBE-01: branch existence resolves through the authenticated read when ambient git would fail', async () => {
+  const calls = [];
+  const result = await __testables__.defaultAmaLivePrProbe({
+    repo: 'acme/repo', prNumber: 404, retryDelaysMs: [], sleepImpl: async () => {},
+    execFileImpl: async (cmd, args, options) => {
+      calls.push({ cmd, args, options });
+      // The ambient git credential cannot read this org; the owner-routed gh one can.
+      if (cmd === 'git') throw Object.assign(new Error('could not read Username'), { code: 128 });
+      if (isRefsRead(cmd, args)) return refsBody('synthetic/topic');
+      return { stdout: JSON.stringify({ state: 'OPEN', headRefName: 'synthetic/topic', headRefOid: HEAD,
+        headRepository: { nameWithOwner: 'acme/repo' }, isCrossRepository: false }), stderr: '' };
+    },
+  });
+  assert.equal(result.headBranchExists, true);
+  assert.equal(result.headBranchProbeError, undefined);
+  assert.ok(!calls.some(call => call.cmd === 'git'));
+  // Same env as the PR read, so the same owner-routed credential applies.
+  assert.equal(calls[1].options.env.GH_TOKEN, calls[0].options.env.GH_TOKEN);
+  assert.equal(calls[1].options.env.GITHUB_TOKEN, calls[0].options.env.GITHUB_TOKEN);
+});
+
+test('CLOSERBRANCHPROBE-01: an inaccessible head repository reads as unknown, not missing', async () => {
+  const result = await __testables__.defaultAmaLivePrProbe({
+    repo: 'acme/repo', prNumber: 404, retryDelaysMs: [], sleepImpl: async () => {},
+    execFileImpl: async (cmd, args) => {
+      if (isRefsRead(cmd, args)) throw Object.assign(new Error('Command failed: gh api'),
+        { code: 1, stderr: 'gh: Not Found (HTTP 404)' });
+      return { stdout: JSON.stringify({ state: 'OPEN', headRefName: 'synthetic', headRefOid: HEAD,
+        headRepository: { nameWithOwner: 'contributor/repo' }, isCrossRepository: true }), stderr: '' };
+    },
+  });
+  assert.equal(result.headBranchExists, null);
+  assert.match(result.headBranchProbeError, /HTTP 404/);
+});
+
+test('CLOSERBRANCHPROBE-01: a persistently unresolvable same-repo branch goes to the owner path after the window', async (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'closerbranchprobe-window-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const identity = { repo: 'acme/repo', prNumber: 404, headSha: HEAD };
+  const deps = testDeps();
+  const warnings = [];
+  let refReads = 0;
+  let readable = false;
+  const args = {
+    ...mechanicalHammerArgs(rootDir, { dispatchContext: { livePrProbeImpl: null } }),
+    ...deps,
+    logger: { log() {}, warn: message => warnings.push(message) },
+    execFileImpl: async (cmd, commandArgs) => {
+      assert.notEqual(cmd, 'git');
+      if (isRefsRead(cmd, commandArgs)) {
+        refReads++;
+        if (!readable) throw Object.assign(new Error('Command failed: gh api'),
+          { code: 1, stderr: 'synthetic: Resource not accessible by integration (HTTP 403)' });
+        return refsBody('synthetic/topic');
+      }
+      if (cmd === 'gh') return { stdout: JSON.stringify({ state: 'OPEN', headRefName: 'synthetic/topic',
+        headRefOid: HEAD, headRepository: { nameWithOwner: 'acme/repo' }, isCrossRepository: false }) };
+      return deps.execFileImpl(cmd, commandArgs);
+    },
+  };
+  const run = at => {
+    args.dispatchContext.dispatchedAt = at;
+    return maybeDispatchAmaCloser(args);
+  };
+  const probeWarnings = () => warnings.filter(message => /existence unresolved/.test(message));
+  assert.equal((await run('2026-07-06T12:00:00Z')).reason, 'live-head-branch-unknown');
+  assert.equal((await run('2026-07-06T17:59:59Z')).reason, 'live-head-branch-unknown');
+  assert.equal(probeWarnings().length, 1, 'probe error is logged once per PR and head, not every poll');
+  assert.match(probeWarnings()[0], /HTTP 403/);
+  const expired = await run('2026-07-06T18:00:00Z');
+  assert.equal(expired.reason, 'live-head-branch-unresolved');
+  assert.equal(expired.needsOperator, true);
+  assert.equal(expired.skipMergeAgent, true);
+  assert.notEqual(expired.recoveryWait, true);
+  const record = readAmaCloserDispatchRecord(rootDir, identity);
+  assert.equal(record.state, 'no-dispatch');
+  assert.equal(record.reason, 'live-head-branch-unresolved');
+  assert.notEqual(record.status, 'abandoned-pr-closed');
+  assert.equal(record.retryCount, 0);
+  assert.match(record.lastError, /HTTP 403/);
+  assert.equal(readAmaCloserLease(rootDir, identity), null);
+  assert.ok(warnings.some(message => /operator inspection required/.test(message) && /HTTP 403/.test(message)));
+  const readsAtExpiry = refReads;
+  assert.equal((await run('2026-07-07T12:00:00Z')).needsOperator, true);
+  assert.equal(refReads, readsAtExpiry, 'terminal head must not keep querying GitHub');
+  assert.equal(deps.calls.length, 0, 'no hammer is launched or charged');
+});
+
+test('CLOSERBRANCHPROBE-01: a same-repo branch read that recovers clears the window', async (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'closerbranchprobe-recover-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const identity = { repo: 'acme/repo', prNumber: 404, headSha: HEAD };
+  const deps = testDeps();
+  let readable = false;
+  const args = {
+    ...mechanicalHammerArgs(rootDir, { dispatchContext: { livePrProbeImpl: null } }),
+    ...deps,
+    execFileImpl: async (cmd, commandArgs) => {
+      if (isRefsRead(cmd, commandArgs)) {
+        if (!readable) throw Object.assign(new Error('synthetic transport failure'), { code: 1 });
+        return refsBody('synthetic/topic');
+      }
+      if (cmd === 'gh') return { stdout: JSON.stringify({ state: 'OPEN', headRefName: 'synthetic/topic',
+        headRefOid: HEAD, headRepository: null, isCrossRepository: false }) };
+      return deps.execFileImpl(cmd, commandArgs);
+    },
+  };
+  args.dispatchContext.dispatchedAt = '2026-07-06T12:00:00Z';
+  assert.equal((await maybeDispatchAmaCloser(args)).reason, 'live-head-branch-unknown');
+  assert.equal(readAmaCloserDispatchRecord(rootDir, identity).unresolvedForkHeadSince, '2026-07-06T12:00:00Z');
+  readable = true;
+  args.dispatchContext.dispatchedAt = '2026-07-06T13:00:00Z';
+  assert.equal((await maybeDispatchAmaCloser(args)).dispatched, true);
+  assert.equal(readAmaCloserDispatchRecord(rootDir, identity).unresolvedForkHeadSince, null);
+});
+
+test('DCR-02: default live probe retries transient gh failures on both reads', async () => {
   const calls = [];
   const sleeps = [];
 
@@ -491,44 +610,42 @@ test('DCR-02: default live probe retries transient gh and git failures', async (
     },
     execFileImpl: async (cmd, args, options) => {
       calls.push({ cmd, args, options });
-      if (cmd === 'gh' && calls.filter(call => call.cmd === 'gh').length === 1) {
+      assert.equal(cmd, 'gh');
+      const refs = isRefsRead(cmd, args);
+      if (!refs && calls.filter(call => !isRefsRead(call.cmd, call.args)).length === 1) {
         throw Object.assign(new Error('TLS handshake timeout'), { code: 'ETIMEDOUT' });
       }
-      if (cmd === 'gh') {
+      if (!refs) {
         return { stdout: JSON.stringify({ state: 'OPEN', headRefName: 'codex/live', headRefOid: HEAD }), stderr: '' };
       }
-      if (cmd === 'git' && calls.filter(call => call.cmd === 'git').length === 1) {
+      if (calls.filter(call => isRefsRead(call.cmd, call.args)).length === 1) {
         throw Object.assign(new Error('resource temporarily unavailable'), { code: 'EIO' });
       }
-      if (cmd === 'git') {
-        return { stdout: `${HEAD}\trefs/heads/codex/live\n`, stderr: '' };
-      }
-      assert.fail(`unexpected command: ${cmd}`);
+      return refsBody('codex/live');
     },
   });
 
   assert.equal(result.state, 'OPEN');
   assert.equal(result.headBranchExists, true);
-  assert.deepEqual(calls.map(call => call.cmd), ['gh', 'gh', 'git', 'git']);
-  assert.equal(calls.find(call => call.cmd === 'git')?.options?.env?.GIT_TERMINAL_PROMPT, '0');
+  assert.deepEqual(calls.map(call => call.args[0] === 'api' ? 'refs' : 'pr'), ['pr', 'pr', 'refs', 'refs']);
   assert.deepEqual(sleeps, [1, 1]);
 });
 
 test('DCR-02: default live probe preserves PR state when branch probe cannot recover', async () => {
-  let gitAttempts = 0;
+  let refsAttempts = 0;
 
   const result = await __testables__.defaultAmaLivePrProbe({
     repo: 'acme/repo',
     prNumber: 404,
     retryDelaysMs: [1, 2],
     sleepImpl: async () => {},
-    execFileImpl: async (cmd) => {
+    execFileImpl: async (cmd, args) => {
+      if (isRefsRead(cmd, args)) {
+        refsAttempts += 1;
+        throw Object.assign(new Error('TLS handshake timeout'), { code: 'ETIMEDOUT' });
+      }
       if (cmd === 'gh') {
         return { stdout: JSON.stringify({ state: 'OPEN', headRefName: 'codex/live', headRefOid: HEAD }), stderr: '' };
-      }
-      if (cmd === 'git') {
-        gitAttempts += 1;
-        throw Object.assign(new Error('TLS handshake timeout'), { code: 'ETIMEDOUT' });
       }
       assert.fail(`unexpected command: ${cmd}`);
     },
@@ -537,7 +654,7 @@ test('DCR-02: default live probe preserves PR state when branch probe cannot rec
   assert.equal(result.state, 'OPEN');
   assert.equal(result.headBranchExists, null);
   assert.equal(result.headBranchProbeError, 'TLS handshake timeout');
-  assert.equal(gitAttempts, 3);
+  assert.equal(refsAttempts, 3);
 });
 
 test('MSM-04: no source path still uses the standalone closer prompt for dispatch', () => {

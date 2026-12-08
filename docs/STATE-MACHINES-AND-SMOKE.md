@@ -1284,8 +1284,10 @@ branch-missing abandonment. Failed confirmation reuses the transient dispatch
 state, releases the unlaunched pending lease and preserves retry budget for the
 next poll (30-second hint). The handoff smoke verifies confirmation and recovery;
 after deployment, existing branches must never receive `live-head-branch-missing`.
-Unidentified forks retain a per-head six-hour window, then stop in `no-dispatch`
-with `live-head-fork-unresolved` and require operator inspection. The smoke also
+Unresolved heads retain a per-head six-hour window, then stop in `no-dispatch`
+with `live-head-fork-unresolved` (unidentified fork) or
+`live-head-branch-unresolved` (same-repo branch unreadable through the
+authenticated read, CLOSERBRANCHPROBE-01) and require operator inspection. The smoke also
 verifies expiry preserves launch budget and prevents further same-head probes.
 
 MERGESIGNAL-01: after head advancement, only a merged completion signal for the

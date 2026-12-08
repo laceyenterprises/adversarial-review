@@ -2535,17 +2535,22 @@ An exhausted fallback set retains the same deferred reason. If the snapshot
 is unusable and the primary provider is tracked, the attempt defers as
 `harness-hold:harness-fallback-resolver-error`.
 
-BRANCHPROBE-01: before hammer launch, null head-repository metadata requires
-Git confirmation of the exact head ref, using the base repository URL only
-when the PR is not identified as cross-repository. Only `ls-remote` exit 2 permits branch-missing
-abandonment. Unknown branch reads take `dispatching` →
+BRANCHPROBE-01 / CLOSERBRANCHPROBE-01: before hammer launch, null head-repository metadata requires
+confirmation of the exact head ref, using the base repository URL only
+when the PR is not identified as cross-repository. The read is an
+authenticated `gh api` matching-refs call on the same credential path as the
+live PR read, never ambient-credential `git ls-remote`. Only a readable
+repository whose list lacks the exact ref permits branch-missing
+abandonment; an error (including an inaccessible repository) stays unknown. Unknown branch reads take `dispatching` →
 `dispatch-deferred-transient` → `dispatching` on a later poll, release the
 unlaunched pending lease and preserve retry budget. The record's reason is
 `live-head-branch-unknown`; the return requests a 30-second retry. Confirmed
-merged/closed PRs retain their existing terminal handling. Unidentified forks
+merged/closed PRs retain their existing terminal handling. Unresolved heads
 retain `unresolvedForkHeadSince` across polls; after six hours still unknown,
-`dispatching` → `no-dispatch` with `live-head-fork-unresolved` requires operator
-inspection and stops further probes for that head. Metadata recovery before
+`dispatching` → `no-dispatch` requires operator inspection and stops further
+probes for that head. The reason is `live-head-fork-unresolved` for an
+unidentified fork and `live-head-branch-unresolved` for a same-repo branch
+whose existence cannot be read. The probe error is logged once per head. Metadata recovery before
 expiry clears the window; a new reviewed head or operator record reset re-arms
 confirmation. This never asserts branch deletion or spends launch budget.
 

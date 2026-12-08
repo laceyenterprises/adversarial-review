@@ -1004,3 +1004,20 @@ test('HAMMERNOCI-01: rendered hammer policy declines CI work and records follow-
     assert.match(prompt, /Name requested dedicated-ticket or follow-up work in the HAM audit comment; do not implement it here/);
   }
 });
+
+test('Appendix B keeps the live-pack prohibition and adds the non-live spec rebind rule', () => {
+  const appendix = HAMMER_TEMPLATE.slice(HAMMER_TEMPLATE.indexOf('## Appendix B'));
+  const text = appendix.slice(0, appendix.indexOf('## Operator-label gates')).replace(/\s+/g, ' ');
+  // Live-pack prohibition: unchanged.
+  assert.ok(text.includes(
+    "Never edit a live build pack's `projects/<slug>/plan.json`, `SPEC.md`, `SPEC.meta.json` or `prompts/**`, "
+    + "even this PR's own; the guard helper's instructions keep those findings operator-owned. "
+    + 'If the helper fails, treat every such path as live.'));
+  // Non-live rebind rule (CLOSERSPECREBIND-01).
+  assert.match(text, /edits `SPEC\.md` or `SPEC\.meta\.json` of a pack the guard reports as not live/);
+  assert.match(text, /in the same commit: set the plan's `specRef` \(`<slug>@<hash>`\) and every prompt pin of the old identity/);
+  assert.match(text, /identity the repository's truth gate reports for the edited spec, or its documented lock-identity command prints/);
+  assert.match(text, /Change nothing else in those files, then re-run canonical validation/);
+  assert.match(text, /truth-gate failure caused by your own spec edit is yours to fix, not an operator item/);
+  assert.equal(HAMMER_TEMPLATE.split('specRef').length - 1, 1, 'the rule is stated once in the template');
+});

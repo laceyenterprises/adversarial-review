@@ -119,7 +119,7 @@ def run_check(
     if check.name == os.environ.get("FIXTURE_CHILD_TIMEOUT"):
         raise SystemExit(
             run_shell_command(
-                "exit 124", cwd=repo_root, env=os.environ, timeout=1
+                "exec sleep 30", cwd=repo_root, env=os.environ, timeout=0.2
             ).returncode
         )
     if check.name == os.environ.get("FIXTURE_FAILED_GUARD"):

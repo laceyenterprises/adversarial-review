@@ -79,6 +79,8 @@ def run_checks(checks):
 
 
 def main(_args):
-    return (
-        42 if any(row.status == "fail" for row in run_checks(load_manifest(""))) else 0
-    )
+    results = run_checks(load_manifest(""))
+    if os.environ["FIXTURE_BASELINE_MODE"] == "volatile-output":
+        for result in results:
+            print(result.output, flush=True)
+    return 42 if any(row.status == "fail" for row in results) else 0

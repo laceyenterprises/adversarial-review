@@ -297,6 +297,20 @@ test('closer round accounting uses launch-bound publication and substantive term
   assert.deepEqual(summary.remediationRoundTimestamps.map(row => row.recordedAt), [published, ended, ended, ended]);
 });
 
+test('head movement before merge spends no closer round without publication', () => {
+  const rootDir = tmpRoot();
+  const identity = { repo: REPO, prNumber: PR, headSha: HEAD(1) };
+  const launchRequestId = 'lrq_synthetic_moved';
+  recordHammerRetryDispatch(rootDir, identity, { ...identity, jobKey: identity.headSha, launchRequestId });
+  writeAmaAuditEntry({ hqRoot: rootDir, ...identity, attempt: { launchRequestId,
+    outcome: 'failed-without-merge', reason: 'live-head-moved-before-merge', stopOrigin: 'world' } });
+  assert.equal(appendCloserOutcome(rootDir, { ...identity, lrqId: launchRequestId,
+    status: 'terminal', terminalOutcome: 'failed-without-merge', updatedAt: new Date().toISOString() }, 'lease-terminal'), true);
+  const summary = summarizePrRoundLedger(rootDir, identity);
+  assert.equal(summary.remediationRoundsUsed, 0);
+  assert.equal(summary.unpublishedCloserTerminals, 1);
+});
+
 test('an HQ PR-update and an operator retrigger are recorded and counted; the retrigger is operator-charged', () => {
   const rootDir = tmpRoot();
   const out = capture();

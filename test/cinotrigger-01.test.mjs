@@ -230,6 +230,19 @@ test('an unconfirmed close holds the budget whether the PR is open or closed', a
   }
 });
 
+test('an unconfirmed close retries an unposted page without GitHub calls', async t => {
+  const rootDir = fixture(t);
+  const headSha = nextHead();
+  const gh = github({ headSha, closeError: 'HTTP 403' });
+  const { run, alerts } = pass(rootDir, gh, headSha);
+  await assert.rejects(run({ deliverAlertImpl: async () => false }), /delivery declined/);
+  const calls = gh.calls.length;
+  assert.deepEqual(await run(), { action: 'reported', reason: 'close-unconfirmed' });
+  assert.deepEqual(await run(), { action: 'none', reason: 'close-unconfirmed' });
+  assert.equal(gh.calls.length, calls);
+  assert.equal(alerts.length, 1);
+});
+
 test('a corrupt trigger reservation defers without GitHub reads or PR mutations', async t => {
   const rootDir = fixture(t);
   const headSha = nextHead();

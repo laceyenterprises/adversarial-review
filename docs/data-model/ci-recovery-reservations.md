@@ -80,7 +80,8 @@ open, non-draft, mergeable PR at the exact head and closes it once. It records
 atomically records `close-unconfirmed` before attempting to page with
 `missing-ci-close-unconfirmed` for operator inspection. Later passes retain the
 head budget and skip GitHub reads and recovery actions for that episode,
-including after a manual reopen. A fresh or unproven reservation cannot reopen
+including after a manual reopen. They retry operator alert enqueue when its
+reservation allows another attempt, until an accepted page is recorded. A fresh or unproven reservation cannot reopen
 a closed PR. A resumed attempt with a close
 receipt may reopen that same PR and head, or settle the episode if the PR
 is already open. Skipped fresh attempts release the reservation.

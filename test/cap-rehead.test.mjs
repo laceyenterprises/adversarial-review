@@ -83,6 +83,36 @@ function recordCloserLaunch({ rootDir, repo, prNumber, headSha }, launchRequestI
   writeFileSync(dispatchFile, JSON.stringify({ repo, prNumber, headSha, state: 'dispatched', launchRequestId }));
 }
 
+test('branch inventory probes an identity-less slot and preserves uncertainty for its live launch', async t => {
+  const f = fixture(t);
+  t.mock.method(dispatchReadTransport, 'lookup', async () => ({
+    schema_version: 1, observation: 'workspaces', status: 'found', complete: true, next_offset: null,
+    scope_complete: false, mutation_authority: false, items: [
+      { workspace_id: 'partial-slot', present: true, manifest_state: 'missing', launch_request_id: 'builder' },
+    ],
+  }));
+  const run = status => f.run({ probeOwnershipImpl: undefined, readLaunchImpl: async ({ launchRequestId }) => {
+    assert.equal(launchRequestId, 'builder');
+    return { ok: true, row: { status } };
+  } });
+  const held = await run('running');
+  assert.equal(held.custody, false);
+  assert.equal(held.detail, 'workspace-identity-missing');
+  assert.equal((await run('succeeded')).dispatched, true);
+});
+
+test('a matched workspace includes launch evidence on an ownership proof', async t => {
+  const { args } = fixture(t);
+  const launchProbe = { ok: true, row: { status: 'running' } };
+  const result = await probeOrphanOwnership({ ...args, includeOwnerEvidence: true,
+    readWorkspacesImpl: async () => ({ ok: true, complete: true, rows: [
+      { repo: args.repo, branch: args.branch, launch_request_id: 'builder' },
+    ] }), readStatusImpl: async () => launchProbe });
+  assert.equal(result.proof, 'live-workspace-launch');
+  assert.equal(result.launchRequestId, 'builder');
+  assert.deepEqual(result.launchProbe, launchProbe);
+});
+
 test('conflicted clean PR with terminal launch chains and retained workspaces dispatches once', async t => {
   const f = fixture(t, { mergeable: 'CONFLICTING' });
   const { rootDir, repo, prNumber, branch } = f.args;

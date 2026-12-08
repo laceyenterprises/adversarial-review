@@ -226,6 +226,33 @@ for (const reason of ['pr-base-moved', 'live-base-unresolved']) {
   });
 }
 
+test('a wrapper retarget after a prior transport invocation keeps the snapshot-refresh route', async t => {
+  const rootDir = rootFixture(t);
+  let reads = 0;
+  let invocations = 0;
+  const result = await runDaemonCleanMergeAttempt({
+    rootDir, cfg: {}, repoPath: lane.repository, prNumber: 17, currentPrHeadSha: HEAD,
+    candidate: { baseBranch: lane.base, headSha: HEAD }, docsFastPath: { baseBranch: lane.base, headSha: HEAD },
+    fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: HEAD, baseRefName: lane.base }),
+    guardStackedBaseImpl: async () => null,
+    readLivePullRequestIdentityImpl: async () => ({ headSha: HEAD, baseBranch: ++reads === 1 ? lane.base : 'release' }),
+    execGhWithRetryImpl: ({ execFileImpl, args }) => execFileImpl('gh', args, {}),
+    execFileImpl: () => { invocations++; throw new Error('synthetic retryable transport failure'); },
+    attemptDaemonCleanMergeImpl: async ({ runMergeImpl }) => {
+      const mergeArgs = { repo: lane.repository, prNumber: 17, head: HEAD, body: 'Merge review' };
+      const first = await runMergeImpl(mergeArgs);
+      assert.equal(first.exitCode, 1);
+      const second = await runMergeImpl(mergeArgs);
+      assert.equal(second.mergeNotInvoked, true, 'only the second attempt bypassed the transport');
+      return { reason: second.closureHold.reason, attempts: 2 };
+    },
+  });
+  assert.equal(invocations, 1);
+  assert.equal(result.reason, 'pr-base-moved');
+  assert.equal(result.mergeNotInvoked, undefined);
+  assert.equal(observeDaemonResult(pair(), result).decision.reason, 'snapshot-refresh');
+});
+
 test('one held lane uses one background slot and cancellation closes its watcher before the next waiter starts', async t => {
   const rootDir = rootFixture(t);
   const free = holdLane(t, rootDir);

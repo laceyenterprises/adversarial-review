@@ -33,8 +33,9 @@ owner is unchanged, as are the 40 s timeout, merge authority and every gate.
 `hammer-head-ownership/*`: `orphan-ownership/lease-process-identity`,
 `orphan-ownership/ledger-read` and
 `orphan-ownership/dispatch-records/<bucket>` for `pending`, `in-progress`,
-`ama-closer-dispatches` and `merge-agent-dispatches`. These are timings only,
-not gates.
+`ama-closer-dispatches` and `merge-agent-dispatches`. Each observation emits an
+independent event. A dispatch-record bucket's elapsed time includes its nested
+ledger reads, so aggregations should avoid summing parent and child times.
 
 ## Interface changes
 

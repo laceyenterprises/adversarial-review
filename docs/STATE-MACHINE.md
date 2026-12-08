@@ -2375,9 +2375,11 @@ no-CI proof.
 After confirming cleanup or controller drain, the closer discards saved
 failure verdicts supported solely by explicit ABI mismatches or missing bare
 dependencies before any test cases ran. These failures use the existing UNKNOWN
-path. Failures that reproduce by check identity on the target base allow
-publication. Replay timeout, budget exhaustion and unconfirmed replay cleanup
-use the same UNKNOWN path. A blocking failure from a clean exact-head
+path. Publication can proceed when failures reproduce on the target base with
+matching check identities and failing command phases, with readable diagnostics
+free of recognized setup faults. Replay timeouts and unconfirmed replay
+cleanup can yield UNKNOWN. Budget exhaustion before replay preserves the
+candidate failure. A blocking failure from a clean exact-head
 validation records `validation-failed` on the live PR head with bounded test names and
 output. The next ordinary closer starts at the live head and receives that audit context, subject to the same
 round budget and retry pacing. At startup the watcher releases each unresolved

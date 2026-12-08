@@ -1125,7 +1125,7 @@ async function attemptDaemonCleanMergeInner({
     }
     // A live safety hold prevented the transport from clicking merge. Keep
     // its reason and re-walkability; it is not a permanent merge rejection.
-    if (['stacked-base-merged', 'stacked-base-read-failed', 'review-changed-since-validation',
+    if (['stacked-base-merged', 'stacked-base-read-failed', 'pr-base-moved', 'review-changed-since-validation',
       'operator-review-changes-requested', 'terminal-review-evidence-unavailable', 'terminal-review-issuer-unverifiable',
       'live-head-moved-before-merge'].includes(mergeRes?.closureHold?.reason)
       || mergeRes?.closureHold?.reason?.startsWith('fleet-stop-')) {
@@ -1214,6 +1214,7 @@ async function attemptDaemonCleanMergeInner({
           attemptPhase: terminal.closureHold ? 'daemon-deferred' : 'daemon-failed',
           reason: terminal.reason,
           ...(terminal.historyReadError ? { historyReadError: terminal.historyReadError } : {}),
+          ...(terminal.closureHold?.readError ? { readError: terminal.closureHold.readError } : {}),
           permanent: Boolean(terminal.permanent),
           ...(terminal.reasons ? { preMergeReasons: terminal.reasons } : {}),
           eligibilityReasons: terminal.reasons || [],

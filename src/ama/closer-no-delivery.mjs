@@ -13,6 +13,8 @@ export const CLOSER_REPEAT_SKIPPED_REASON = 'closer-repeat-no-delivery-skipped';
 export const CLOSER_REPEAT_SKIPPED_EVENT = 'ama_closer.repeat_no_delivery_skipped';
 const MAX_HEADS_RETAINED = 8;
 const MAX_ATTEMPTS_PER_CLASS = 16;
+const MAX_RECONCILED_KEYS = 512;
+const retainedEvidence = new Map();
 // A PR held in the skipped state is re-gated on every poll. Its skip is
 // persisted when it enters that state, then at most once per interval per key,
 // so a stuck PR does not rewrite the ledger every tick. Every skip is logged.
@@ -169,9 +171,24 @@ export async function reconcileCloserNoDeliveryGate(rootDir, identity, { headSha
   const klass = gate.failureClass;
   const { attempts } = ledger.heads[headSha].classes[klass];
   if (!Array.isArray(attempts)) return gate;
+  const scope = closerNoDeliveryFilePath(rootDir, identity);
+  const now = Date.now();
+  signal?.throwIfAborted();
   const observed = await Promise.all(attempts.map(async attempt => {
     const id = attempt?.launchRequestId;
-    return id && await isInconclusive(id) ? id : null;
+    if (!id) return null;
+    // Only definitive negative evidence is cached. Refresh it periodically
+    // because a retry chain may have gained a later run since the last proof.
+    const key = JSON.stringify([scope, headSha, klass, id, attempt.observedAt]);
+    const retainedAt = retainedEvidence.get(key);
+    if (now >= retainedAt && now - retainedAt < CLOSER_REPEAT_SKIP_PERSIST_INTERVAL_MS) return null;
+    const inconclusive = await isInconclusive(id);
+    if (inconclusive === false && !signal?.aborted) {
+      retainedEvidence.delete(key);
+      retainedEvidence.set(key, now);
+      if (retainedEvidence.size > MAX_RECONCILED_KEYS) retainedEvidence.delete(retainedEvidence.keys().next().value);
+    }
+    return inconclusive === true ? id : null;
   }));
   const excluded = new Set(observed.filter(Boolean));
   signal?.throwIfAborted();

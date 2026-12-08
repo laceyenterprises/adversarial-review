@@ -41,9 +41,9 @@ test('ORPHANOWNCOST-01: concurrent proofs parse each queue job file once and dec
     status: 'in_progress', lastHeartbeatAt: NOW, headSha: 'h' });
   const reads = [];
   const real = fs.readFileSync;
-  mock.method(fs, 'readFileSync', (path, ...rest) => { reads.push(String(path)); return real(path, ...rest); });
+  const read = mock.method(fs, 'readFileSync', (path, ...rest) => { reads.push(String(path)); return real(path, ...rest); });
   syncBuiltinESMExports();
-  t.after(() => { mock.restoreAll(); syncBuiltinESMExports(); });
+  t.after(() => { read.mock.restore(); syncBuiltinESMExports(); });
   const probe = prNumber => probeOrphanOwnership({ rootDir, repo: 'example/repo', prNumber, headSha: 'h',
     now: NOW, includeOwnerEvidence: true, processKillImpl: () => {},
     readStatusImpl: async () => ({ ok: true, row: { status: 'failed' } }) });
@@ -111,11 +111,13 @@ test('ORPHANOWNCOST-01: the process-identity memo expires, and never keeps an un
   const memo = createProcessIdentityMemo(pid => { calls++; return { pid, startedAt }; }, { windowMs: 1_000, now: () => clock });
   memo(7); memo(7);
   assert.equal(calls, 1);
+  assert.equal(memo(7, { fixture: true }).startedAt, WATCHER_STARTED);
+  assert.equal(calls, 2, 'explicit capture options bypass cached defaults');
   clock = 1_000; startedAt = null;
   assert.equal(memo(7).startedAt, null);
-  assert.equal(calls, 2, 'expired window re-captures');
+  assert.equal(calls, 3, 'expired window re-captures');
   memo(7);
-  assert.equal(calls, 3, 'an unreadable capture is retried, not reused');
+  assert.equal(calls, 4, 'an unreadable capture is retried, not reused');
 });
 
 test('ORPHANOWNCOST-01: ownership sub-phase timings are emitted under orphan-ownership/*', async t => {

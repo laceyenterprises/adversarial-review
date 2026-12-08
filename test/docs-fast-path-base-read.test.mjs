@@ -12,12 +12,17 @@ const head = 'd'.repeat(40), base = 'e'.repeat(40);
 const evidence = { headSha: head, baseSha: base, baseBranch: 'main' };
 const repoPath = 'example/docs-service';
 const prNumber = 2;
-const quiet = { log() {}, warn() {} };
 
 // The real stacked-base guard, identity reader and merge transport run against
 // one stubbed gh transport, as in production; only the rollup is synthetic.
 function harness(t, { baseReads = () => ({ stdout: JSON.stringify({ base: { ref: 'main', repo: { default_branch: 'main' } } }) }),
-  ciStatus = { status: 'COMPLETED', conclusion: 'SUCCESS' }, readAttemptsImpl } = {}) {
+  rollupBase = 'main', ciStatus = { status: 'COMPLETED', conclusion: 'SUCCESS' }, readAttemptsImpl } = {}) {
+  const priorThreshold = process.env.AMG_MAX_GATE_ATTEMPTS;
+  process.env.AMG_MAX_GATE_ATTEMPTS = '5';
+  t.after(() => {
+    if (priorThreshold === undefined) delete process.env.AMG_MAX_GATE_ATTEMPTS;
+    else process.env.AMG_MAX_GATE_ATTEMPTS = priorThreshold;
+  });
   const rootDir = mkdtempSync(join(tmpdir(), 'docs-base-read-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const state = { merged: 0, baseReads: 0, daemonRuns: 0, statuses: [], logs: [], clockOffset: 0 };
@@ -51,7 +56,7 @@ function harness(t, { baseReads = () => ({ stdout: JSON.stringify({ base: { ref:
       return runDaemonCleanMergeAttempt({ ...args, env: { HQ_ROOT: rootDir, GITHUB_TOKEN: 'fixture' }, logger,
         acquireMergeLeaseImpl: options => acquireMergeLease({ ...options,
           now: new Date(Date.parse(options.now) + state.clockOffset).toISOString() }),
-        fetchRollupImpl: async () => ({ headSha: head, baseRefName: 'main', title: 'Document the service', body: '',
+        fetchRollupImpl: async () => ({ headSha: head, baseRefName: rollupBase, title: 'Document the service', body: '',
           state: state.merged ? 'MERGED' : 'OPEN', labels: [], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
           checks: [{ name: 'ci', ...ciStatus }, { context: 'agent-os/adversarial-gate', state: 'SUCCESS' }] }),
         fetchCiCostImpl: async ({ headSha }) => ({ headSha, ok: true }),
@@ -98,6 +103,13 @@ test('DOCSFASTBASE-01 repeated base read failures withdraw the waiver and releas
   const daemonRuns = state.daemonRuns;
   assert.equal(await run(), null, 'ordinary review owns the head afterwards');
   assert.equal(state.daemonRuns, daemonRuns, 'no further fast-path merge attempt');
+});
+
+test('a missing base before lease admission hands a docs waiver back to ordinary review', async t => {
+  const { state, run } = harness(t, { rollupBase: null });
+  assert.equal(await run(), null);
+  assert.equal(state.merged, 0);
+  assert.equal(state.statuses.at(-1).reason, DOCS_WITHDRAWAL_REASON);
 });
 
 test('DOCSFASTBASE-01 unsettled CI never withdraws the waiver', async t => {

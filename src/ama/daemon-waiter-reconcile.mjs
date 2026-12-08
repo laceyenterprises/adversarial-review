@@ -2,7 +2,7 @@ import { classifyTerminalTransition } from '../pr-terminal-reconcile.mjs';
 import { readDaemonMergeLeaseWaiters, removeMergeLeaseWaiter } from './merge-lease.mjs';
 
 function waiterIsObsolete(waiter, live) {
-  if (!live || live.baseRefName !== waiter.base) return false;
+  if (live?.prIdentityVerified !== true || live.baseRefName !== waiter.base) return false;
   if (classifyTerminalTransition(live)) return live.headRefOid === waiter.head;
   const currentHead = live.headRefOid;
   return live.state === 'OPEN' && live.openHeadVerified === true

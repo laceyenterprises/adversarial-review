@@ -338,7 +338,7 @@ function kbAdmission(t, { rollup = [], protected: isProtected = false, checkRuns
     inspectCiImpl: args => inspectRemediationCiRegression({ ...args, env: {}, execFileImpl }),
     ...overrides,
   });
-  return { run, calls, headSha };
+  return { run, calls, headSha, execFileImpl };
 }
 
 test('KBREREVIEWCI-01: a KB repo with no protection and no checks proceeds to re-review', async t => {
@@ -358,6 +358,23 @@ test('KBREREVIEWCI-01: the KB rule calls the shared helper with the closer argum
   assert.equal(seen.base, 'main');
   assert.equal(seen.head, headSha);
   assert.equal(seen.fresh, true);
+});
+
+test('KBREREVIEWCI-01: an unreadable rollup cannot trigger an empty-CI proof', async t => {
+  const { run, calls } = kbAdmission(t, { rollup: null });
+  const result = await run({ kbNoRequiredChecksImpl: async () => assert.fail('no known rollup') });
+  assert.equal(result.reason, 'ci-settlement-unknown');
+  assert.ok(!calls.some(call => /check-suites/.test(call)));
+});
+
+test('KBREREVIEWCI-01: a failed KB evidence read retains the CI hold', async t => {
+  const { run, execFileImpl } = kbAdmission(t);
+  const result = await run({ execFileImpl: (cmd, args, options) => {
+    if (String(args[1]).includes('/check-suites')) throw new Error('synthetic timeout');
+    return execFileImpl(cmd, args, options);
+  } });
+  assert.equal(result.proceed, false);
+  assert.equal(result.reason, 'ci-settlement-unknown');
 });
 
 test('KBREREVIEWCI-01: a KB repo with required protection is not waived', async t => {

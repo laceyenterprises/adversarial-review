@@ -214,7 +214,6 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
   if (!result.ok) return unknown;
   if (result.roots?.length === 0 && result.absenceProof?.version === 1
     && result.absenceProof.kind === 'canonical-exact-selector-absence') {
-    if (epoch.ownerState === 'decision-held') return unknown;
     if (unscopedCwp) {
       const clear = canObserveCwpAbsence(rootDir, { repo, prNumber }, epoch, now, logger, closerIntentToken);
       // Returning the original snapshot signals a deferred observation.
@@ -373,10 +372,10 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
     if (!current) return null;
     if (!isDeepStrictEqual(current, epoch)) return current;
     current.ownerObservedAt = new Date(now).toISOString();
-    current.ownerState = !isUnscopedCwp(current)
-      && current.ownerState === 'absent-unfenced' && observed.ownerState === 'unknown'
-      ? 'absent-unfenced' : observed.ownerState;
-    if (current.ownerState === 'decision-held') current.ownerLive = observed.ownerLive;
+    const preserveDecisionHold = current.ownerState === 'decision-held' && observed.ownerState === 'absent';
+    if (!preserveDecisionHold && (isUnscopedCwp(current) || current.ownerState !== 'absent-unfenced'
+      || observed.ownerState !== 'unknown')) current.ownerState = observed.ownerState;
+    if (current.ownerState === 'decision-held') current.ownerLive = observed.ownerLive ?? null;
     else delete current.ownerLive;
     current.ownerLaunch = observed.ownerLaunch || null;
     // REPAIROWNERSCOPE-01: a legacy reservation has no dispatch scope. Once its
@@ -390,7 +389,10 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
     if (observed.ownerState === 'absent') {
       current.absentObservations = observed.absentObservations;
       if (now - Date.parse(current.reservedAt) >= REPAIR_ABSENCE_ESCALATE_MS
-        && current.absentObservations >= 2) current.ownerState = 'absent-unfenced';
+        && current.absentObservations >= 2) {
+        current.ownerState = 'absent-unfenced';
+        delete current.ownerLive;
+      }
     } else if (current.ownerState !== 'absent-unfenced') {
       delete current.absentObservations;
     }

@@ -49,13 +49,16 @@ deduplicated alert receipt.
 
 CINOTRIGGER-01 moves a missing-CI reservation from `reserved` to
 `close-unconfirmed` when GitHub does not acknowledge the close. Recovery keeps
-the head budget held and pages for operator inspection. Later passes perform
-no GitHub reads or PR mutations for that episode. Offline fixtures cover PRs
-that remain open and PRs that close despite a lost response.
+the head budget held and pages for operator inspection. Later passes retry a
+page without an accepted delivery receipt. The hold issues no GitHub reads or
+PR mutations. Offline fixtures cover a lost close response and a failed page
+that succeeds on a later pass.
 
 After normal float, observe cap-rehead dispatch for clean, green retry-exhausted
 PRs after the shared closer probe releases terminal launch and retry custody.
-Live custody holds, and uncertain skips log the first probe reason. SRE tracks
+Live custody holds, including a matched builder workspace that appears during
+closer admission. A live launch with incomplete workspace identity defers
+admission, and uncertain skips log the first probe reason. SRE tracks
 retry-exhausted cases that reach operator merge over 48 hours.
 
 Under CAPREHEADOWN-03, a current-head reservation with an inconclusive
@@ -418,8 +421,10 @@ Advisory `warn` checks allow this transition and remain visible in the local
 validation receipt. The exact-head audit retains the waived checks for the
 closing comment. A base pass, setup fault, unmatched failure or exhausted
 budget before replay preserves the candidate failure. A base replay timeout or
-unconfirmed replay cleanup follows the existing inconclusive path, with a
-required-CI wait after publication. Offline fixtures verify these dispositions,
+unconfirmed replay cleanup can yield an inconclusive result with a required-CI
+wait after publication. A qualifying base check that already passed, warned or
+skipped preserves the candidate failure. Cancellation does not rewrite the
+candidate's failure receipt. Offline fixtures verify these dispositions,
 publication with advisory warnings, and queue-v2's existing behavior. After
 normal rollout, observe a matched publication and verify the waived checks in
 the exact-head handoff audit. For a natural base replay timeout publication,
@@ -936,7 +941,10 @@ of green checks, without reviewer/closer and with recorded attestations, plus a
 non-docs change receiving review. See the
 [closure runbook](RUNBOOK-ama-closure.md#docs-only-daemon-merge-docsfastpath-01).
 
-Docs fast-path record failures release the merge lease and remain deferred.
+A missing live base before lease acquisition withdraws the docs waiver and
+returns to ordinary review. A click-time retarget is recorded separately from
+an unreadable base. Docs fast-path record failures release the merge lease and
+remain deferred.
 The watcher preserves child stdin and observes subprocess rejection without
 changing process handlers. Missing/invalid stdin fails promptly if the child
 cannot be terminated; late rejection remains observed. Audit diagnostics include
@@ -1445,7 +1453,8 @@ command never ran, the background queue retries with the next poll's candidate
 and lane within the same three-retry budget. A possible merge invocation takes
 snapshot refresh. The first merge-loop attempt can prove no invocation;
 base deferrals after later attempts take snapshot refresh. Same-head retargets
-reuse posted evidence only after the new base passes its live predicates.
+reuse posted evidence only after the new base passes its live predicates. Those
+predicates do not compare the previously reviewed diff to the retargeted diff.
 The offline daemon lane and posted-review fixtures cover
 the transport fence, same-head retry after lane contention, the retry cap, and
 deduplicated escalation for overdue lane contention and non-posted daemon decisions.

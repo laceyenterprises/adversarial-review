@@ -211,7 +211,7 @@ to `controller-shell-ended`.
 | `head` | Full commit SHA captured before the local validation stage |
 | `status` | Runner exit code for UNKNOWN, otherwise the validator exit code |
 | `selectedCheckCount` | Optional, the complete mirror selection size recorded before the first check |
-| `selectionSizeReason` | `selection-size-unavailable` when the mirror lacks a hook exposing the full selection before execution. Local coverage is incomplete. |
+| `selectionSizeReason` | `selection-size-unavailable` when the mirror cannot expose the full selection, `selection-empty-after-scoping` for a successful mirror exit with no selected local checks, or `canonical-mirror-selection-seam-unavailable` when the adapter cannot hook the mirror. The latter two stop local validation without a verdict. |
 | `coverage` | Optional authenticated mapping identity with repository, PR, head and base |
 | `outcome` | `harness-fault:socket-path` identifies a counted socket stop at exit 75. `node-pin-unavailable` / `node-pin-undeclared` identify Node-pin UNKNOWN results. Hard pin stops use validator status 80/81; the controller also decodes those statuses without a receipt, normalizes close status to 78 and audits the reason. |
 | `socketPathDiagnostic` | Present with the socket outcome. Records the over-budget temp root and byte budget for setup refusals, or the allocated scratch path for runtime failures. |

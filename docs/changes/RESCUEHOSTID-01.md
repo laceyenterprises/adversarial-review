@@ -37,5 +37,7 @@ with `host-identity-unavailable` and never launched.
 
 Synthetic transports only, offline: `test/host-identity-cache.test.mjs`
 covers the production observation gate with a synthetic SDK, existing-session
-reuse, canceled waiters sharing registration, and the original deadline across
-the first read, registration and retry.
+reuse and cancellation of a waiter sharing registration. A helper fixture
+checks that the first read, registration and retry share a single deadline.
+A closer fixture checks retryable deferral and dispatch suppression when
+session registration fails.

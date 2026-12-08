@@ -199,3 +199,33 @@ for (const [name, signature, extraCall, compatible] of [
     }
   });
 }
+
+
+for (const [name, makeMirror, command, status, reason] of [
+  ['plain exit 124 remains a check failure', source => source, 'exit 124', 42],
+  ['empty scoped selection has no verdict', source => source.replace('class Check:', 'class Check:\n    tier = "slow"'),
+    'exit 0', 75, 'selection-empty-after-scoping'],
+  ['unsupported selection seam is disclosed', () => 'raise SystemExit(0)\n', 'exit 0', 127,
+    'canonical-mirror-selection-seam-unavailable'],
+]) test(name, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-scoped-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, 'mirror.py');
+  const receipt = join(dir, 'receipt.json');
+  writeFileSync(join(dir, 'check.py'), `raise SystemExit(${command.split(' ')[1]})\n`);
+  writeFileSync(join(dir, 'plan.json'), '{"manifests":{},"reason":"fixture"}');
+  writeFileSync(script, makeMirror(fixture));
+  const run = spawnSync('python3', [wrapper, join(dir, 'plan.json'), receipt, script],
+    { cwd: dir, encoding: 'utf8', timeout: 5000 });
+  assert.ifError(run.error);
+  assert.equal(run.status, status, run.stderr);
+  const evidence = JSON.parse(readFileSync(receipt, 'utf8'));
+  if (reason) {
+    assert.equal(evidence.selectionSizeReason, reason);
+    assert.deepEqual(evidence.checks, []);
+  } else {
+    assert.ok(evidence.checks.length > 1, 'the next check still ran');
+    assert.equal(evidence.checks[0].result, 'fail');
+    assert.equal(evidence.checks[0].diagnostics[0].exitStatus, 124);
+  }
+});

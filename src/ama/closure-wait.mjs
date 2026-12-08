@@ -104,7 +104,9 @@ export function settleSnapshotRefreshRearm(args = {}) {
         if (settled) {
           db.prepare("DELETE FROM waits_by_class WHERE head=? AND class='snapshot-refresh' AND closer_revision<>?")
             .run(headSha, closerRevision);
-          db.prepare('DELETE FROM refresh_cycle WHERE head=?').run(headSha);
+          if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='refresh_cycle'").get()) {
+            db.prepare('DELETE FROM refresh_cycle WHERE head=?').run(headSha);
+          }
         }
         return settled;
       }).immediate();

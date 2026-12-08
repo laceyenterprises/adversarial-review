@@ -20,7 +20,7 @@ import { listSettledJsonNames } from './dispatch-dir-names.mjs';
 import { requestBoundedOrphanReview } from './orphan-review-request.mjs';
 import { remediationJobOwnership } from '../remediation-job-ownership.mjs';
 import { DISPUTE_REVIEW_REASON } from '../remediation-dispute-handoff.mjs';
-import { readQueueJobRecord } from './queue-job-record-cache.mjs';
+import { pruneQueueJobRecords, readQueueJobRecord } from './queue-job-record-cache.mjs';
 import { sharedProcessIdentity } from './process-identity-memo.mjs';
 import { readWorkerObservation } from '../dispatch-read-client.mjs';
 
@@ -104,11 +104,17 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   const result = { owned: false, uncertain: false, reservationDispatched: false, reasons: [], launchIds: [] };
   const uncertain = (reason, detail) => { result.uncertain = true; if (!result.reasons.length && detail) result.detail = text(detail);
     if (result.reasons.length < 5) result.reasons.push(text(reason)); };
-  const namesFor = dir => {
+  const namesFor = (dir, queue) => {
     let error;
     const names = listSettledJsonNames(dir, { fsImpl: {
       statSync: (...args) => { try { return statSync(...args); } catch (err) { error = err; throw err; } },
-      readdirSync: (...args) => { try { return readdirSync(...args); } catch (err) { error = err; throw err; } },
+      readdirSync: (...args) => {
+        try {
+          const entries = readdirSync(...args);
+          if (queue) pruneQueueJobRecords(dir, entries);
+          return entries;
+        } catch (err) { error = err; throw err; }
+      },
     } });
     if (error && error.code !== 'ENOENT') uncertain('dispatch-directory-unreadable');
     return names;
@@ -147,7 +153,7 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
     const dir = join(rootDir, 'data', 'follow-up-jobs', bucket);
     const queue = ['pending', 'in-progress'].includes(bucket);
     const early = await time(`dispatch-records/${bucket}`, async () => {
-      for (const name of namesFor(dir).filter(name => queue || matchesName(name))) {
+      for (const name of namesFor(dir, queue).filter(name => queue || matchesName(name))) {
         if (signal?.aborted || Date.now() >= deadline) { uncertain('ownership-probe-timeout'); return result; }
         const record = readRecord(join(dir, name), !queue || matchesName(name), queue);
         if (!record || !sameRepo(record.repo) || Number(record.prNumber) !== Number(prNumber)) continue;
@@ -223,15 +229,17 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   const repoName = repo.split('/').at(-1).toLowerCase();
   for (const { repo: slotRepo, branch: slotBranch, launch_request_id: launchRequestId } of workspaces.rows) {
     // A retained workspace supplies a launch ID, never custody by itself.
-    if (!launchRequestId || launchProbes.has(launchRequestId) || slotBranch !== branch
-      || (!sameRepo(slotRepo) && String(slotRepo).toLowerCase() !== repoName)) continue;
+    if (!launchRequestId || launchProbes.has(launchRequestId) || (slotBranch && slotBranch !== branch)
+      || (slotRepo && !sameRepo(slotRepo) && String(slotRepo).toLowerCase() !== repoName)) continue;
     if (signal?.aborted || Date.now() >= deadline) { uncertain('ownership-probe-timeout'); break; }
     const launch = await Promise.resolve().then(() => readStatusImpl({
       ...readOptions(), launchRequestId, includeRetryChain: true,
     })).catch(() => null);
     launchProbes.set(launchRequestId, launch);
     const owned = launchRequestOwned(launch);
-    if (owned) return { ...result, owned: true };
+    if (owned && slotRepo && slotBranch) return { ...result, owned: true, proof: 'live-workspace-launch',
+      ...(includeOwnerEvidence ? { launchRequestId, launchProbe: launch } : {}) };
+    if (owned) uncertain('workspace-identity-missing');
     if (owned === null) uncertain(launch?.reason || 'ledger-read-failed', launch?.detail);
   }
   return result;

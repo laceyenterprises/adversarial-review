@@ -844,7 +844,7 @@ async function suppressHammerRetryCapExhaustion({
   const rearmedByRevision = Object.entries(capLedger?.closerRevisionRearms || {})
     .filter(([key, rearm]) => key.startsWith(`${headSha}@`) && rearm?.state === 'consumed').map(([key]) => key);
   const approvalEpisode = (approval?.state === 'consumed' ? `\0approval\0${headSha}` : '')
-    + rearmedByRevision.map(key => `\0revision\0${key}`).join('');
+    + rearmedByRevision.sort().map(key => `\0revision\0${key}`).join('');
   const alertSeriesKey = (lifetime
     ? `${repo}\0${prNumber}\0lifetime`
     : target
@@ -5339,7 +5339,9 @@ async function maybeDispatchAmaCloserAttempt({
     const owner = await probeOrphanOwnership({ rootDir: dispatchContext.rootDir,
       repo: dispatchContext.repo, prNumber, headSha: prMetadata.headSha, branch: prMetadata.branch,
       reviewStateRow: prMetadata.reviewStateRow, env, signal, logger, readStatusImpl: readLaunchRequestStatusImpl });
-    if (owner.owned) return noAmaDispatch({ dispatched: false, reason: 'live-run-in-flight' });
+    if (owner.owned || owner.reasons?.includes('workspace-identity-missing')) {
+      return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: 'live-run-in-flight' });
+    }
   }
 
   // HAMCLOSE-07: historical launch records cannot pin a new hammer to an old
@@ -7406,8 +7408,14 @@ async function maybeDispatchAmaCloserAttempt({
           ));
         }
       }
+      const auditedExit = openHammerExit && openHammerExit.hammerOutcome.outcome !== HAMMER_EXITED_WITHOUT_CLOSE;
+      const auditedReason = auditedExit && readAmaAuditEntry(hqRoot, repo, prNumber,
+        openHammerExit.liveHead || existingRecord.headSha)?.attempts?.findLast(attempt =>
+        attempt.launchRequestId === existingRecord.launchRequestId
+        && ['failed-without-merge', 'deferred'].includes(attempt.outcome))?.reason;
       const noMergeDetails = status === 'failed' ? hammerNoMergeDetails({ hqRoot,
         launchRequestId: existingRecord.launchRequestId,
+        auditReason: auditedExit ? auditedReason || openHammerExit.hammerOutcome.outcome : null,
         runId: launchRequestProbe?.row?.run_id || existingRecord.workerRunId,
         raw: openHammerExit?.hammerOutcome.reason || openHammerExit?.hammerOutcome.outcome, inferSingleRun: true }) : null;
       existingCloserOutcome = noMergeDetails && classifyCloserOutcome({ reason: noMergeDetails.lastPhase,
@@ -7789,15 +7797,16 @@ async function maybeDispatchAmaCloserAttempt({
       headSha: noDeliveryHead, signal, logger,
       isInconclusive: async launchRequestId => {
         if (launchRequestId === existingRecord?.launchRequestId && existingCloserOutcome) {
-          return existingCloserOutcome.kind === 'inconclusive';
+          return existingCloserOutcome.kind === 'inconclusive' || undefined;
         }
         let details = hammerNoMergeDetails({ hqRoot, launchRequestId, inferSingleRun: true });
         if (details.ambiguousRun) {
           const probe = await probeRecordedLaunch(launchRequestId);
-          if (!probe.ok || !isTerminalLaunchRequestStatus(probe.row)) return false;
+          if (!probe.ok || !isTerminalLaunchRequestStatus(probe.row)) return undefined;
           details = hammerNoMergeDetails({ hqRoot, launchRequestId, runId: probe.row.run_id });
         }
-        return classifyCloserOutcome({ reason: details.lastPhase }).kind === 'inconclusive';
+        if (classifyCloserOutcome({ reason: details.lastPhase }).kind === 'inconclusive') return true;
+        return details.terminalReason ? false : undefined;
       },
     });
     if (noDeliveryGate?.skip) {
@@ -7857,6 +7866,7 @@ async function maybeDispatchAmaCloserAttempt({
   // code worker class.
   const kbRoute = await resolveKbDispatchRoute({ repo, prNumber,
     headSha: prMetadata?.headSha || targetRemediationSha, env, execFileImpl, signal, logger });
+  throwIfAborted(signal);
   if (kbRoute.kb && !kbRoute.kbSourceAgent) {
     updateDispatchRecord(rootDir, targetDispatchIdentity, current => current ? {
       ...current, state: kbRoute.hold ? 'no-dispatch' : 'dispatch-deferred-transient',
@@ -8361,7 +8371,11 @@ async function maybeDispatchAmaCloserAttempt({
     const owner = await probeOrphanOwnership({ rootDir, repo, prNumber, headSha: prMetadata.headSha,
       branch: prMetadata.branch, reviewStateRow: prMetadata.reviewStateRow, env, signal, logger,
       readStatusImpl: readLaunchRequestStatusImpl, excludeWatcherPid: process.pid });
-    if (owner.owned) {
+    if (owner.owned || owner.reasons?.includes('workspace-identity-missing')) {
+      updateDispatchRecord(rootDir, targetDispatchIdentity, current => {
+        if (!isPreReceiptIntent(current) || current.dispatchIdempotencyKey !== dispatchIdempotencyKey) return current;
+        return { ...current, state: 'no-dispatch', reason: 'live-run-in-flight', retryCount: priorRetryCount };
+      });
       deleteAmaCloserLease(rootDir, leaseIdentity);
       return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: 'live-run-in-flight' });
     }

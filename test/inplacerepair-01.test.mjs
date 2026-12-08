@@ -552,6 +552,7 @@ test('an exited decision-held repair keeps its reservation, attested publication
     readWorker: () => assert.fail('dispatch absence cannot identify a worker') });
   assert.equal(absent.ownerState, 'decision-held');
   assert.equal(absent.ownerLive, null);
+  assert.equal(absent.absentObservations, 1);
   assert.equal(absent.publicationLaunch, held.publicationLaunch);
   assert.equal(repairReservationOwnsPr(absent, head), true);
   assert.deepEqual(pages.map(page => page.waitClass), ['repair-decision-held']);
@@ -604,6 +605,27 @@ test('decision custody and worker liveness use independent evidence across the r
     readWorker: () => assert.fail('a parked descendant prevents expiry of the family') });
   assert.equal(active.ownerState, 'live');
   assert.equal(active.ownerStopped, false);
+});
+
+test('repeated exact-key absence moves an exited decision hold to the existing operator retirement route', async t => {
+  const pages = [];
+  const f = { ...fixture(t), now: '2026-01-01T00:00:00Z', observeWait: async page => pages.push(page.waitClass) };
+  const epoch = reserveRepairEpoch(f).epoch;
+  const now = Date.parse(f.now) + 60 * 60_000;
+  const options = { ...f, headSha: epoch.baseHead };
+  const held = await reconcileRepairOwner({ ...options, now,
+    readImpl: async () => launchRead(epoch, 'blocked_needs_decision'),
+    readWorker: async () => ({ ok: false }) });
+  assert.equal(held.ownerState, 'decision-held');
+  const readImpl = async () => ({ ok: true, roots: [],
+    absenceProof: { version: 1, kind: 'canonical-exact-selector-absence' } });
+  const first = await reconcileRepairOwner({ ...options, now: now + REPAIR_OWNER_OBSERVE_MS, readImpl });
+  assert.equal(first.ownerState, 'decision-held');
+  const second = await reconcileRepairOwner({ ...options, now: now + 2 * REPAIR_OWNER_OBSERVE_MS, readImpl });
+  assert.equal(second.ownerState, 'absent-unfenced');
+  assert.equal(second.ownerLive, undefined);
+  assert.equal(repairReservationOwnsPr(second, epoch.baseHead), true);
+  assert.equal(pages.at(-1), 'repair-absent-unfenced');
 });
 
 test('an aged decision-held repair pages once when a running PID stops answering', async t => {

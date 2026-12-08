@@ -17,7 +17,7 @@ import { reconcileTerminalPrState } from '../src/pr-terminal-reconcile.mjs';
 
 const head = '1402fdffb8d4d9bdd12ce3701eba60dbeecb78e3';
 const otherHead = 'b'.repeat(40);
-const live = { state: 'MERGED', headRefOid: head, baseRefName: 'main',
+const live = { prIdentityVerified: true, state: 'MERGED', headRefOid: head, baseRefName: 'main',
   mergedAt: '2026-11-14T07:05:30Z' };
 
 function fixture(t, { holder = false } = {}) {
@@ -129,6 +129,9 @@ test('supersession needs an identity-bound open PR, a full distinct SHA, and the
     ['missing PR identity', 200, pr => { delete pr.number; }],
     ['contradictory open/closed state', 200, pr => { pr.closed_at = live.mergedAt; }],
     ['closed at a different head', 200, pr => { pr.state = 'closed'; }],
+    ['terminal wrong repository', 200, pr => { pr.state = 'closed'; pr.head.sha = head; pr.base.repo.full_name = 'other/repo'; }],
+    ['terminal wrong PR', 200, pr => { pr.state = 'closed'; pr.head.sha = head; pr.number += 1; }],
+    ['terminal non-successful response', 404, pr => { pr.state = 'closed'; pr.head.sha = head; }],
     ['non-successful response', 404, () => {}],
   ]) {
     const octokit = { rest: { pulls: { get: async params => {
@@ -180,8 +183,7 @@ test('external merge leaves a dormant reservation in the old no-closer path; rec
     assert.equal(params.owner, 'fixture');
     assert.equal(params.repo, 'repo');
     assert.equal(params.pull_number, 10793);
-    return { status: 200, headers: {}, data: { state: 'closed',
-      merged_at: live.mergedAt, head: { sha: head }, base: { ref: 'main' } } };
+    return { status: 200, headers: {}, data: { ...openPr(params, head), state: 'closed', merged_at: live.mergedAt } };
   } } } };
   const result = await reconcileDaemonWaiters({ ...lane,
     fetchLiveState: async (repo, pr) => pr === 10793

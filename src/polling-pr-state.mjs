@@ -14,16 +14,16 @@ export async function fetchPollingPrState(octokit, rootDir, repo, prNumber) {
     throw new Error(`Incomplete polling state for ${repo}#${prNumber}`);
   }
   const baseRepo = pr.base?.repo?.full_name;
-  const openHeadVerified = (status === 200 || (status === 304 && fromConditionalCache === true))
+  const prIdentityVerified = (status === 200 || (status === 304 && fromConditionalCache === true))
     && pr.number === prNumber
-    && typeof baseRepo === 'string' && baseRepo.toLowerCase() === repo.toLowerCase()
-    && pr.state === 'open' && pr.merged !== true && !pr.merged_at && !pr.closed_at;
+    && typeof baseRepo === 'string' && baseRepo.toLowerCase() === repo.toLowerCase();
+  const openHeadVerified = prIdentityVerified && pr.state === 'open' && pr.merged !== true && !pr.merged_at && !pr.closed_at;
   return {
     state: pr.merged_at ? 'MERGED' : pr.state.toUpperCase(),
     headRefOid: pr.head.sha, mergedAt: pr.merged_at || null,
     baseRefName: pr.base?.ref || null,
     closedAt: pr.closed_at || null, author: pr.user?.login ? { login: pr.user.login } : null,
     labels: pr.labels,
-    openHeadVerified,
+    prIdentityVerified, openHeadVerified,
   };
 }

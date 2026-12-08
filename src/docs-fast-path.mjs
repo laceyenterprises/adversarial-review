@@ -86,7 +86,9 @@ export async function maybeRunDocsFastPath({ subject, reviewRow, cfg, loadCfg = 
       return 'terminal';
     }
     // Settled CI failures and definite mergeability refusals take ordinary review.
-    if (result?.docsReviewRequired) return withdrawWaiver(evidence.headSha, DOCS_WITHDRAWAL_REASON);
+    if (result?.docsReviewRequired || (reason === 'live-base-unresolved' && result.leaseAcquired === false)) {
+      return withdrawWaiver(evidence.headSha, DOCS_WITHDRAWAL_REASON);
+    }
     // A head the lease keeps releasing for an unreadable base is not waiting on
     // anything this path can settle. The existing no-merge record sets the limit.
     if (baseReadHoldExhausted({ rootDir, repoPath, prNumber, evidence, readAttemptsImpl, logger })) {

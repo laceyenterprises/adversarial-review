@@ -1686,8 +1686,10 @@ when the worker processes are recorded closed. A running row reports `true`
 only after a current PID check confirms the process exists. Incomplete or
 inconclusive evidence reports `null`. A reservation at least ten minutes old
 without a confirmed live worker raises one `repair-decision-held` operator
-alert per reservation. Unknown and absent reads preserve the reservation and
-publication evidence. A natural continuation returns to ordinary repair
+alert per reservation. Unknown reads and one authoritative absence preserve
+custody and publication evidence. Two consecutive canonical absences after the
+age bound move the reservation to `absent-unfenced` for operator retirement.
+A natural continuation returns to ordinary repair
 ownership. After deployment, observe the repair ledger, next-action, TTM and
 any alert receipt read-only for an organic decision-held repair.
 For final-fix recovery the original job remains terminal `never-spawned`.
@@ -2053,6 +2055,8 @@ head, checks, review, attestation, identity, mergeability and lease.
   invocation follows snapshot refresh.
   Before reusing a posted review after a same-head retarget, the daemon
   re-proves branch protection and stacked-parent requirements on the new base.
+  These predicates do not compare the old and new PR diffs. A same-head
+  retarget can include commits outside the originally reviewed diff.
 - **Bounded re-attempts.** `lease-contended`, pre-merge base deferrals and
   `worker-identity-unresolved` with only `worker-observation-inconclusive`
   or `identity-read-transient` details spend up to three
@@ -10217,7 +10221,10 @@ one fixed identity, so re-observation cannot spend its retry.
 - **Spends no key.** Inconclusive stops enter the owned retry even when the PR
   remains open. Before blocking, the watcher removes historical attempts in
   that class with launch-bound inconclusive phase evidence. Unreadable evidence
-  retains the attempt. Infrastructure-read and lane-busy deferrals and refunded
+  retains the attempt. Definitive terminal negatives are reused for up to
+  15 minutes. For an audited open exit, the watcher uses the terminal stop or
+  the launch-bound audit reason before diagnostics. Infrastructure-read and
+  lane-busy deferrals and refunded
   CLOSERREUSE-01 deaths also spend no key.
 - **Unreadable file.** An unreadable or corrupt ledger blocks and is never
   overwritten. A re-drive replaces it.
@@ -10439,8 +10446,9 @@ under the same lifetime ceilings. CAPREHEAD remains interim pending MLR.
 ### CAPREHEAD final recovery semantics
 
 Cap-rehead and closer recovery share the ownership probe. A workspace supplies
-evidence through its launch ID when its repo and branch match. A terminal launch and
-retry chain release custody even while its workspace persists. A live launch,
+evidence through its launch ID when its repo and branch match. In a branch-scoped
+read, a live launch with missing workspace identity defers admission as uncertain.
+A terminal launch and retry chain release custody even while its workspace persists. A live launch,
 fresh closer heartbeat or pending closer lease retains custody. A dispatch or
 proven owner suppresses the R07 page for that pass. Uncertain `live-owner` skips
 log the first probe reason in `detail` and retain ordinary escalation, as do

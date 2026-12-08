@@ -80,3 +80,14 @@ test('an unknown spawner option still throws', () => {
   assert.throws(() => spawnCapturedProcessGroup(process.execPath, ['-e', ''], { notAnOption: true }),
     /Unsupported spawnCapturedProcessGroup options: notAnOption/);
 });
+
+
+test('metered subprocesses omit nullish signals and preserve supplied signal values', () => {
+  const execute = options => meteredExecFile((_command, _args, forwarded) => forwarded, 'fixture', [], options);
+  assert.deepEqual(execute({ signal: null }), {});
+  assert.deepEqual(execute({ signal: undefined }), {});
+  const signal = new AbortController().signal;
+  assert.equal(execute({ signal }).signal, signal);
+  const malformed = new AbortController();
+  assert.equal(execute({ signal: malformed }).signal, malformed, 'the subprocess validates supplied signals');
+});

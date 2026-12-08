@@ -48,7 +48,7 @@ const MUTATION_LOCK_RETRY_ATTEMPTS = 50;
 const MUTATION_LOCK_RETRY_DELAY_MS = 5;
 const MUTATION_LOCK_STALE_MS = 5000;
 const FULL_SHA_RE = /^[0-9a-f]{40}$/iu;
-const DAEMON_BASE_HOLD_REASONS = new Set(['stacked-base-merged', 'stacked-base-read-failed']);
+const DAEMON_BASE_HOLD_REASONS = new Set(['stacked-base-merged', 'stacked-base-read-failed', 'pr-base-moved']);
 // A missed watcher tick must not abandon a reservation, but a disappeared or
 // newly ineligible daemon must not block the lane indefinitely either.
 export function daemonMergeReservationSeconds(pollIntervalMs = WATCHER_POLL_INTERVAL_MS, loadOptions = {}) {

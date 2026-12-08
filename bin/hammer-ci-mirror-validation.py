@@ -148,47 +148,12 @@ def main():
         }
         if not baseline:
             return 75
-    # A mirror without the selection seam cannot run as a scoped validator.
-    tree = ast.parse(script_path.read_bytes(), filename=script)
-    definitions = {
-        node.name
-        for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef))
-    }
-    if (
-        not {"main", "load_manifest", "run_check", "Check", "CheckResult"}
-        <= definitions
-    ):
-        return 75 if comparing else 127
-
-    mirror = ModuleType("_hammer_ci_mirror")
-    mirror.__file__ = str(script_path)
-    sys.modules[mirror.__name__] = mirror
-    exec(compile(tree, script, "exec"), vars(mirror))
-    if not {"name", "command", "cwd", "skip_reason"} <= set(
-        getattr(mirror.Check, "__dataclass_fields__", {})
-    ):
-        return 75 if comparing else 127
-
     receipt_file = Path(receipt_path)
     receipt = {"schemaVersion": 1, "checks": []}
     with suppress(OSError, ValueError):
         receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
     if plan.get("source"):
         receipt["coverage"] = plan["source"]
-    original_load = mirror.load_manifest
-    original_run = mirror.run_check
-    checkout = Path.cwd()
-    check_fields = [field.name for field in fields(mirror.Check) if field.init]
-    # Selection uses dataclasses.replace when combining matching globs. Carry
-    # the manifest's evidence through that copy without setting skip_reason.
-    mapped_check = make_dataclass(
-        "MappedCheck",
-        [("ci_evidence", dict)],
-        bases=(mirror.Check,),
-        frozen=mirror.Check.__dataclass_params__.frozen,
-        kw_only=True,
-    )
 
     def persist():
         temporary = None
@@ -207,7 +172,52 @@ def main():
                     temporary.unlink(missing_ok=True)
         return True
 
+    def selection_unavailable(reason, status):
+        receipt["selectionSizeReason"] = reason
+        persist()
+        print(f"hammer CI mirror: {reason}", file=sys.stderr, flush=True)
+        return status
+
+    # A mirror without the selection seam cannot run as a scoped validator.
+    tree = ast.parse(script_path.read_bytes(), filename=script)
+    definitions = {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+    }
+    if (
+        not {"main", "load_manifest", "run_check", "Check", "CheckResult"}
+        <= definitions
+    ):
+        return selection_unavailable("canonical-mirror-selection-seam-unavailable", 75 if comparing else 127)
+
+    mirror = ModuleType("_hammer_ci_mirror")
+    mirror.__file__ = str(script_path)
+    sys.modules[mirror.__name__] = mirror
+    exec(compile(tree, script, "exec"), vars(mirror))
+    if not {"name", "command", "cwd", "skip_reason"} <= set(
+        getattr(mirror.Check, "__dataclass_fields__", {})
+    ):
+        return selection_unavailable("canonical-mirror-selection-seam-unavailable", 75 if comparing else 127)
+
+    original_load = mirror.load_manifest
+    original_run = mirror.run_check
+    checkout = Path.cwd()
+    check_fields = [field.name for field in fields(mirror.Check) if field.init]
+    # Selection uses dataclasses.replace when combining matching globs. Carry
+    # the manifest's evidence through that copy without setting skip_reason.
+    mapped_check = make_dataclass(
+        "MappedCheck",
+        [("ci_evidence", dict)],
+        bases=(mirror.Check,),
+        frozen=mirror.Check.__dataclass_params__.frozen,
+        kw_only=True,
+    )
+
+    scoped_out = False
+
     def load_manifest(path, *positional, **keywords):
+        nonlocal scoped_out
         try:
             relative = Path(path).resolve().relative_to(checkout).as_posix()
             declaration = plan["manifests"].get(relative)
@@ -219,11 +229,9 @@ def main():
                 declaration = None
         except (OSError, ValueError):
             declaration = None
-        checks = [
-            check
-            for check in original_load(path, *positional, **keywords)
-            if locally_scoped(check)
-        ]
+        raw_checks = list(original_load(path, *positional, **keywords))
+        checks = [check for check in raw_checks if locally_scoped(check)]
+        scoped_out |= len(checks) < len(raw_checks)
         # A changed working file cannot lend evidence to what the loader saw.
         try:
             if (
@@ -336,8 +344,6 @@ def main():
             )
             diagnostic["exitStatus"] = result.returncode
             persist()
-            if result.returncode == 124:
-                raise CheckDeadline
             return result
         except CheckDeadline:
             refresh_failure_tail()
@@ -520,7 +526,12 @@ def main():
             flush=True,
         )
     try:
-        return mirror.main(args)
+        status = mirror.main(args)
+        if status == 0 and not receipt["checks"] and (
+            scoped_out or receipt.get("selectedCheckCount") == 0
+        ):
+            return selection_unavailable("selection-empty-after-scoping", 75)
+        return status
     except CheckDeadline:
         print(
             "hammer CI mirror: check deadline expired; requesting group cleanup",

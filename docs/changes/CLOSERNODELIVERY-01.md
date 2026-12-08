@@ -4,7 +4,8 @@ The watcher classifies open-PR closer stops with the shared outcome classifier a
 
 ## Interface changes
 
-None.
+`reconcileCloserNoDeliveryGate` rechecks the counted ledger against launch evidence.
+`hammerNoMergeDetails` accepts optional `inferSingleRun` and `auditReason` and reports `ambiguousRun` when run identity cannot be inferred and `terminalReason` when a terminal stop is recorded.
 
 ## Verification
 

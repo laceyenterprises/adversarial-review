@@ -134,8 +134,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     const hasCodeBuilder = KNOWN_TAGS.includes(workerClass) || workerClass === 'codex-corp';
     if (!hasCodeBuilder && !isKbRepository(repo, env)) return report(false, 'builder-unavailable');
     let owner;
-    try { owner = await probeOwnershipImpl({ rootDir, repo, prNumber, headSha, branch, reviewStateRow, env, signal, logger,
-      readStatusImpl: readLaunchImpl }); }
+    try { owner = await probeOwnershipImpl({ ...args, logger, readStatusImpl: readLaunchImpl }); }
     catch { return report(false, 'live-owner'); }
     if (owner?.owned === true) return report(false, 'live-owner', { custody: true });
     if (owner?.owned !== false || owner.uncertain !== false) return report(false, 'live-owner',

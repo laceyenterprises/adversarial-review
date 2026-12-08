@@ -77,6 +77,11 @@ test('advisory test registration runs options-first bodies and rejects done call
       done();
     });
     assert.equal(ran, true, 'node:test skipped the callback body');
+    await register({ skip: true }, (_t, done) => {
+      ran = false;
+      done();
+    });
+    assert.equal(ran, true, 'node:test skipped the options-first callback body');
     assert.throws(() => register('done callback', (_t, done) => done()), /requires a synchronous or promise-based test body/);
   });
 });
@@ -4464,7 +4469,7 @@ for (const strictNonBlockingRemediation of [true, false]) {
       cfg: { ...args.cfg, strictNonBlockingRemediation },
       docsFastPath: { headSha: head, baseBranch: 'main', baseSha: 'base' },
       reviewState: { ...args.reviewState, headSha: 'old-reviewed-head', nonBlockingFindingCount: 1 },
-      fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: head, labels: [],
+      fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: head, baseRefName: 'main', labels: [],
         checks: [{ name: 'unit', conclusion: 'SUCCESS' }], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }),
       attemptDaemonCleanMergeImpl: async input => {
         attempts++;

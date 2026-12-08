@@ -46,6 +46,8 @@ const CI_AUTHORITATIVE_UNKNOWN_REASONS = Object.freeze([
   'validation-drain-unconfirmed',
   'process-inspection-unavailable',
   'canonical-mirror-environment-unavailable',
+  'canonical-mirror-selection-seam-unavailable',
+  'selection-empty-after-scoping',
   VALIDATION_ENVIRONMENT_FAILED,
   'harness-fault:socket-path',
 ]);

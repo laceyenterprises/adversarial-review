@@ -98,6 +98,8 @@ export function readLaunchWorldRefusal(hqRoot, { repo, prNumber }, launchRequest
 /** The closer-lease terminal outcome for a launch's own world refusal. */
 export function worldRefusalLeaseOutcome(refusal) {
   if (!refusal) return null;
-  return String(refusal.reason || '').split(':')[0] === 'head-changed'
-    ? SUPERSEDED_HEAD_MOVED : 'failed-without-merge';
+  const [code, detail] = String(refusal.reason || '').split(':');
+  const moved = code === 'head-changed' || code === 'live-head-moved-before-merge'
+    || (code === 'merge-lease-admission' && detail === 'head-changed');
+  return moved ? SUPERSEDED_HEAD_MOVED : 'failed-without-merge';
 }

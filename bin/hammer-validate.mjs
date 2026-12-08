@@ -671,6 +671,7 @@ async function validate() {
               .map(({ name, candidate, base }) => ({ name, candidate, base }));
             try {
               writeFileAtomic(baselinePath, JSON.stringify({ head, checks }), { mode: 0o600 });
+              if (deferredPath) rmSync(deferredPath, { force: true });
               baselineComparison = comparison;
             } catch {
               console.error('hammer-validate: baseline-red disclosure unavailable');
@@ -678,7 +679,10 @@ async function validate() {
           } else {
             baselineComparison = comparison;
           }
-          if (baselineComparison?.canContinue) return;
+          if (baselineComparison?.canContinue) {
+            localTestFailure = false;
+            return;
+          }
         }
       }
       // HAMBASERED-01: selected files that already fail or hang on the merge base
@@ -712,7 +716,9 @@ async function validate() {
       // MRQ-20: the mirror's own budget stop, and a battery killed by a signal
       // this validator did not send, are no verdict rather than failed checks.
       if (canonical && mirror && runnerExit === 75 && !inspectionUnavailable && !localFailureObserved(runnerExit)) {
-        deferValidation('validation-budget-exceeded', runnerExit);
+        const reason = readValidationReceipt().selectionSizeReason === 'selection-empty-after-scoping'
+          ? 'selection-empty-after-scoping' : 'validation-budget-exceeded';
+        deferValidation(reason, runnerExit);
       }
       if (canonical && !stopReason && [137, 143].includes(runnerExit) && !localFailureObserved(runnerExit)) {
         deferValidation('validation-killed', runnerExit);
@@ -729,7 +735,11 @@ async function validate() {
       const environmentFault = canonical && !validationUnknown && !realMirrorFailure
         && (!runner || [76, 78, 127].includes(process.exitCode)
           || (process.exitCode !== 0 && process.exitCode < 124 && packageImportFault));
-      if (environmentFault) deferValidation('canonical-mirror-environment-unavailable', runnerExit);
+      if (environmentFault) {
+        const reason = readValidationReceipt().selectionSizeReason === 'canonical-mirror-selection-seam-unavailable'
+          ? 'canonical-mirror-selection-seam-unavailable' : 'canonical-mirror-environment-unavailable';
+        deferValidation(reason, runnerExit);
+      }
       // Timeouts, cleanup uncertainty, signals and spawn failures are unknown.
       if (!environmentFault && !validationUnknown && process.env.HQ_WORKER_RUN_ID
         && (process.exitCode === 0 || !canonical || cleanAtValidatedHead())

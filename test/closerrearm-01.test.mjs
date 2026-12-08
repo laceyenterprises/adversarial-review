@@ -319,6 +319,17 @@ function refreshObserver(t, { spentRevision }) {
   return { rootDir, pages, observe, spend };
 }
 
+test('a wait-only database can settle a snapshot refresh re-arm', async t => {
+  const { rootDir } = refreshObserver(t, { spentRevision: REVISION_A });
+  const identity = { rootDir, repo: WAIT_REPO, prNumber: 17, headSha: HEAD, waitClass: 'snapshot-refresh' };
+  await observeClosureWait({ ...identity, closerRevision: REVISION_A, immediate: true, pageImpl: async () => {} });
+  const current = { ...identity, closerRevision: REVISION_B };
+  rearmClosureWaitOnCloserRevision(current);
+  assert.equal(hasPendingSnapshotRefreshRearm(current), true);
+  assert.equal(settleSnapshotRefreshRearm(current), true);
+  assert.equal(hasPendingSnapshotRefreshRearm(current), false);
+});
+
 test('a snapshot-refresh wait spent under revision A is released once under B for a clean, green PR', async t => {
   const { observe, spend, pages, rootDir } = refreshObserver(t, { spentRevision: REVISION_A });
   const shared = refreshPair();
@@ -430,13 +441,17 @@ test('orchestration resumes a pending snapshot re-arm after an interrupted daemo
       assert.equal(sharedNextAction.decision.head, HEAD);
       assert.equal(hasPendingSnapshotRefreshRearm(identity), true);
       if (calls === 1) throw new Error('synthetic handoff interruption');
+      if (calls === 2) return { disposition: 'not-taken', reason: 'rescue-dispatch-only' };
       return { disposition: 'deferred', reason: 'gate-read-failed' };
     } });
   await assert.rejects(run(), /synthetic handoff interruption/);
   assert.equal(hasPendingSnapshotRefreshRearm(identity), true);
   await run();
   assert.equal(calls, 2);
+  assert.equal(hasPendingSnapshotRefreshRearm(identity), true, 'a non-executing return leaves the grant pending');
+  await run();
+  assert.equal(calls, 3);
   assert.equal(hasPendingSnapshotRefreshRearm(identity), false);
   await run();
-  assert.equal(calls, 2, 'settled grant does not re-select the executor');
+  assert.equal(calls, 3, 'settled grant does not re-select the executor');
 });

@@ -12,10 +12,9 @@ import './helpers/load-aware-timeout-fixture.mjs';
 import { maybeDispatchCapRehead } from '../src/ama/cap-rehead.mjs';
 import { recordHammerRetryDispatch, markHammerRetryCapExhausted } from '../src/ama/hammer-retry-cap.mjs';
 import { requestEligibleHammerWake } from '../src/hammer-wake.mjs';
-import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { proveCloserAuthoredStaleHead } from '../src/closer-authored-stale.mjs';
 import { acquireAmaCloserLease, readAmaCloserLease, updateAmaCloserLease, deleteAmaCloserLease } from '../src/ama/closer-lease.mjs';
-import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
+import { maybeDispatchAmaCloser, readAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
 import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
 import { maybeDispatchAmaClosureFor, resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
 import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
@@ -26,6 +25,7 @@ import { hasClosureRecoveryIntent, hasHammerDispatchIntent, reviseClosureNextAct
 import { createNoProgressLaneGate } from '../src/posted-review-row.mjs';
 import { recoverOverdueOwnership } from '../src/ownerproof-review-recovery.mjs';
 import { recoverOrphan } from '../src/ama/orphan-watchdog.mjs';
+import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { handlerDecisionFingerprint, noProgressLaneFilePath } from '../src/watcher-no-progress-lane.mjs';
 import { observeCloserBacklog } from '../src/ama/closure-lag.mjs';
 import { collectReviewPipelineHealth, readExpiredNextActions } from '../src/review-pipeline-health.mjs';
@@ -501,6 +501,27 @@ function recoveryDispatchFixture(t, { status = 'failed', pending = false,
   return { rootDir, shared, args, launches: () => launches, events };
 }
 
+test('a builder observed after the closer writes its launch intent leaves no live intent', async t => {
+  const f = recoveryDispatchFixture(t);
+  const branch = 'synthetic/branch';
+  let scans = 0;
+  t.mock.method(dispatchReadTransport, 'lookup', async selector => {
+    assert.equal(selector.branch, branch);
+    return { schema_version: 1, observation: 'workspaces', status: 'found', complete: true, next_offset: null,
+      scope_complete: false, mutation_authority: false, items: ++scans === 1 ? [] : [
+        { workspace_id: 'live-builder', branch, repo: REPO, present: true, launch_request_id: 'builder-launch' },
+      ] };
+  });
+  const result = await maybeDispatchAmaCloser({ ...f.args,
+    prMetadata: { ...f.args.prMetadata, branch }, dispatchContext: { ...f.args.dispatchContext,
+      orphanRecovery: { ownerProof: true, headSha: HEAD } } });
+  assert.equal(result.reason, 'live-run-in-flight');
+  assert.equal(scans, 2);
+  assert.equal(f.launches(), 0);
+  assert.equal(readAmaCloserLease(f.rootDir, IDENTITY), null);
+  assert.equal(readAmaCloserDispatchRecord(f.rootDir, IDENTITY).state, 'no-dispatch');
+});
+
 test('RECOVERYSTALL-01: a pre-deadline snapshot advances its observation clock before terminal recovery', async t => {
   const observedAt = new Date(POSTED_MS).toISOString();
   const f = recoveryDispatchFixture(t, { observedAt });
@@ -692,6 +713,22 @@ test('CLOSERSCANREAD-01: a timeout is named and a fresh terminal read resolves c
   assert.equal(recovered.closureRecovery.lastEvidence.reason, 'custody-resolved');
   assert.equal((await maybeDispatchAmaCloser(f.args)).dispatched, true);
 
+});
+
+test('a cap re-head KB attribution hold reaches the operator closure result', async t => {
+  const reason = 'batch-kb-source-agent-unattributable';
+  const args = closerHeadArgs(t, {
+    requestEligibleHammerWakeImpl: () => ({ outcome: 'skipped', reason: 'retry-exhausted' }),
+    maybeDispatchCapReheadImpl: async () => ({ dispatched: false, reason,
+      needsOperator: true, detail: 'fixture source trailer missing' }),
+    maybeDispatchAmaCloserImpl: () => assert.fail('the attribution hold owns this pass'),
+  });
+  const result = await maybeDispatchAmaClosureFor(args);
+  assert.equal(result.needsOperator, true);
+  assert.equal(result.skipMergeAgent, true);
+  assert.equal(result.reason, reason);
+  assert.equal(result.operatorReason, reason);
+  assert.equal(result.detail, 'fixture source trailer missing');
 });
 
 test('CAPREHEAD capped wake returns bounded recovery and bypasses closer dispatch', async t => {

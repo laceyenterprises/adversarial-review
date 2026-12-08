@@ -24,16 +24,18 @@ function auditFaultStop(attempts, launchRequestId) {
   return classes.length && classes.every(value => value.kind === 'inconclusive') ? classes.at(-1) : null;
 }
 
+function replayTimeMs(now) {
+  return typeof now === 'number' || typeof now === 'string' || now instanceof Date
+    ? new Date(now).getTime() : NaN;
+}
+
 export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha = null, now = Date.now(),
   hqRoot = null, readLedgerImpl = readHammerRetryCapLedger,
   refundImpl = refundCloserSelfError, readRetriesImpl = readCloserInconclusiveRetries,
   readAuditImpl = readAmaAuditEntry, recordRetryImpl = recordCloserInconclusiveRetry } = {}) {
-  if (typeof now !== 'number' && typeof now !== 'string' && !(now instanceof Date)) {
-    return { recovered: false, reason: 'invalid-now' };
-  }
-  const replayTime = new Date(now);
-  const replayMs = replayTime.getTime();
+  const replayMs = replayTimeMs(now);
   if (!Number.isFinite(replayMs)) return { recovered: false, reason: 'invalid-now' };
+  const replayTime = new Date(replayMs);
   const identity = { repo, prNumber };
   const ledger = readLedgerImpl(rootDir, identity);
   if (!ledger || ledger.__corrupt) return { recovered: false, reason: 'ledger-unavailable' };
@@ -112,21 +114,28 @@ export async function escalateClosureBudget({ result, rootDir, repo, prNumber,
     || !['retry-exhausted', 'lifetime-exhausted'].includes(decision.reason)) return result;
   const reason = `closure-${decision.reason}`;
   const owned = { owner: CLOSER_INCONCLUSIVE_RETRY_OWNER, reason, recommendedAction: CLOSURE_BUDGET_NEXT_ACTION };
-  let inconclusive;
-  try { inconclusive = refundInconclusiveImpl({ rootDir, repo, prNumber, headSha: decision.head || null, now, hqRoot }); }
+  const nowMs = replayTimeMs(now);
+  let inconclusive = { recovered: false, reason: 'invalid-now' };
+  try {
+    if (Number.isFinite(nowMs)) inconclusive = refundInconclusiveImpl({
+      rootDir, repo, prNumber, headSha: decision.head || null, now: nowMs, hqRoot,
+    });
+  }
   catch (error) { inconclusive = { recovered: false, reason: `refund-check-failed:${error?.message || error}` }; }
   // Fault charges were never spent: the owner re-arms the ordinary closer,
   // with every merge check, on the next pass.
   if (inconclusive.recovered || inconclusive.reason === 'refund-incomplete') {
     return { ...result, reason: CLOSURE_BUDGET_REFUNDED_REASON, priorReason: result.reason ?? null,
       needsOperator: false, recoveryWait: true,
-      ownedRetry: { ...owned, reason: 'closure-budget-inconclusive-only', deadline: new Date(now).toISOString() },
+      ownedRetry: { ...owned, reason: 'closure-budget-inconclusive-only', deadline: new Date(nowMs).toISOString() },
       inconclusiveExhaustion: inconclusive };
   }
-  const invalidReplayTime = inconclusive.reason === 'invalid-now';
-  const diagnosis = invalidReplayTime ? 'invalid replay timestamp prevented refund checks' : 'real closer attempts spent the budget';
+  const diagnosis = ['real-attempts-spent-budget', 'no-open-charge'].includes(inconclusive.reason)
+    ? 'real closer attempts spent the budget'
+    : inconclusive.reason === 'invalid-now' ? 'invalid replay timestamp prevented refund checks'
+      : `refund check could not establish exhaustion (${inconclusive.reason})`;
   const escalation = await observeWaitImpl({ rootDir, repo, prNumber,
-    headSha: decision.head, waitClass: reason, immediate: true, now: invalidReplayTime ? Date.now() : now, env,
+    headSha: decision.head, waitClass: reason, immediate: true, now: Number.isFinite(nowMs) ? nowMs : Date.now(), env,
     reason: `${reason}; ${diagnosis}; owner ${owned.owner}; `
       + `recommended next action: ${owned.recommendedAction}` });
   return { ...result, reason, priorReason: result.reason ?? null,

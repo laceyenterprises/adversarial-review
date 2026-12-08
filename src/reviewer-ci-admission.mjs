@@ -401,7 +401,7 @@ async function guardRereviewCiBeforeReviewer({
 
   // KBREREVIEWCI-01: a declared KB repository with no required checks and no head
   // checks has nothing to settle. Same proof and arguments as the closer paths.
-  if (state === 'unknown' && Array.isArray(ciGate?.rollup) && ciGate.rollup.length === 0
+  if (state === 'unknown' && ciGate?.rollupKnown === true && Array.isArray(ciGate.rollup) && ciGate.rollup.length === 0
     && ciGate.conclusion == null && !ciGate.missingRequiredContexts?.length
     && reviewerHeadSha && ciGate.headSha === reviewerHeadSha
     && await kbNoRequiredChecksImpl({ repo, base: baseBranch, head: reviewerHeadSha,

@@ -171,9 +171,12 @@ async function pageCiOnceWithinRepositoryState({ rootDir, repo, prNumber, headSh
   return postReservation(claim, () => maybeFireOperatorDecisionRequiredAlert({
     rootDir, identity: { repo, prNumber }, headSha, fingerprint: `ci:${dedupeKey}`,
     noProgressTicks: 1, thresholdTicks: 1,
-    deliverAlertFn: (_text, metadata) => deliverAlertImpl(
-      `${repo}#${prNumber}@${headSha}: ${reason}`, { ...metadata, env,
-        payload: { ...metadata.payload, reason } }),
+    deliverAlertFn: async (_text, metadata) => {
+      const result = await deliverAlertImpl(`${repo}#${prNumber}@${headSha}: ${reason}`, {
+        ...metadata, env, payload: { ...metadata.payload, reason },
+      });
+      if (result === false) throw new Error('CI recovery alert delivery declined');
+    },
   }));
 }
 
@@ -309,6 +312,11 @@ async function readZeroCiEvidence({ repo, headSha, env, signal, execFileImpl }) 
     && runs.total_count === 0 && Array.isArray(runs.workflow_runs) && !runs.workflow_runs.length;
 }
 
+function reportUnconfirmedCiClose(options) {
+  return pageCiOnce({ ...options, dedupeKey: 'missing-ci-close-unconfirmed',
+    reason: 'CI trigger recovery could not confirm the close. Check the PR state before retrying.' });
+}
+
 async function reopenForCiTrigger({ claim, repo, prNumber, headSha, rootDir, execFileImpl, env, signal, deliverAlertImpl, nowMs }) {
   const { stdout } = await execGhWithRetry({ execFileImpl, env, signal, timeoutMs: 5_000, totalTimeoutMs: 17_000,
     args: ['pr', 'view', String(prNumber), '--repo', repo, '--json', 'state,headRefOid,isDraft,mergeable,mergeStateStatus'] });
@@ -341,8 +349,7 @@ async function reopenForCiTrigger({ claim, repo, prNumber, headSha, rootDir, exe
       }
       // An unacknowledged close does not prove who closed the PR.
       writeFileAtomic(claim.path, JSON.stringify({ ...claim.record, state: 'close-unconfirmed' }), { mode: 0o600 });
-      const reported = await pageCiOnce({ rootDir, repo, prNumber, headSha, env, deliverAlertImpl,
-        dedupeKey: 'missing-ci-close-unconfirmed', reason: 'CI trigger recovery could not confirm the close. Check the PR state before retrying.' });
+      const reported = await reportUnconfirmedCiClose({ rootDir, repo, prNumber, headSha, env, deliverAlertImpl });
       return { action: reported ? 'reported' : 'none', reason: 'close-unconfirmed' };
     }
     claim.record.closedAt = new Date().toISOString();
@@ -384,7 +391,12 @@ async function recoverMissingCiWithinRepositoryState({ rootDir, repo, prNumber, 
 
   const identity = `missing-ci:${repo.toLowerCase()}:${headSha}`;
   const prior = readReservation(reservationPath(rootDir, identity));
-  if (prior?.state === 'close-unconfirmed') return none('close-unconfirmed');
+  if (prior?.state === 'close-unconfirmed') {
+    const reported = prior.prNumber === prNumber && await reportUnconfirmedCiClose({
+      rootDir, repo, prNumber, headSha, env, signal, deliverAlertImpl,
+    });
+    return reported ? { action: 'reported', reason: 'close-unconfirmed' } : none('close-unconfirmed');
+  }
   const recover = async () => {
     const reservation = reserve(rootDir, identity, { prNumber, state: 'reserved' });
     if (reservation.record.prNumber !== prNumber) return defer(RESERVATION_GRACE_MS, 'already-recovered');

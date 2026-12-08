@@ -229,8 +229,10 @@ test('KBCLOSE-01 a KB merge still needs a clean exact-head review and readable c
 
 function kbClosureArgs(rootDir, { repoPath = KB_REPO, rollup = [], proven = true } = {}) {
   const args = baseArgs(rootDir);
-  return { ...args, repoPath, env: { ...process.env, ...kbEnv(rootDir) },
-    candidate: { ...args.candidate, statusCheckRollup: rollup, branchProtection: { requiredContexts: [] } },
+  const head = 'b'.repeat(40);
+  return { ...args, repoPath, env: { ...process.env, ...kbEnv(rootDir) }, currentRevisionRef: head,
+    reviewStateRow: { ...args.reviewStateRow, reviewer_head_sha: head },
+    candidate: { ...args.candidate, headSha: head, statusCheckRollup: rollup, branchProtection: { requiredContexts: [] } },
     mergeabilityForGate: { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' },
     kbNoRequiredChecksImpl: async ({ repo }) => proven && repo === KB_REPO,
     // The real daemon refuses an unproven empty rollup with ci-not-green.
@@ -273,6 +275,8 @@ test('KB closure needs a candidate head to prove its empty rollup', async t => {
       reason: 'not-eligible', reasons: ['ci-not-green'] }) });
   assert.deepEqual(provedHeads, []);
   assert.equal(result.nextAction.reason, 'checks-pending');
+  await maybeDispatchAmaClosureFor({ ...args, candidate: { ...args.candidate, headSha: 'invalid' } });
+  assert.deepEqual(provedHeads, [], 'invalid candidate identities never reach the proof');
 });
 
 function lenientConfig() {

@@ -69,8 +69,9 @@ function liveTicker(rootDir, db, env = {}) {
 test('FINDINGSCATCHUP-02 a restarted ticker does not re-claim a repository inside its window', async t => {
   const { rootDir, db, add, batchOf } = store(t, ['sample/alpha']);
   const start = Date.parse('2026-01-02T01:00:00Z');
-  add('sample/alpha', 'src', 'high');
+  const initialAlpha = add('sample/alpha', 'src', 'high');
   await liveTicker(rootDir, db).tick(start);
+  const initialBatch = batchOf(initialAlpha);
   assert.equal(batchCount(db, 'sample/alpha'), 1);
   const lateAlpha = add('sample/alpha', 'docs', 'high');
   const restarted = liveTicker(rootDir, db);
@@ -80,6 +81,7 @@ test('FINDINGSCATCHUP-02 a restarted ticker does not re-claim a repository insid
   await restarted.tick(start + DAY);
   assert.equal(batchCount(db, 'sample/alpha'), 2);
   assert.ok(batchOf(lateAlpha));
+  assert.equal(batchOf(initialAlpha), initialBatch, 'restarts retain existing assignments');
 });
 
 test('FINDINGSCATCHUP-02 a running ticker claims a newly active repository on its next pass', async t => {

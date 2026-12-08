@@ -550,7 +550,7 @@ async function runDaemonCleanMergeAttemptInner({
   }
   // The production rollup always includes baseRefName. Legacy inline
   // callers with a partial rollup have no lane wait to revalidate.
-  const enforceBaseCurrency = laneWaitMs > 0 || liveRollup?.baseRefName !== undefined;
+  const enforceBaseCurrency = Boolean(docsFastPath) || laneWaitMs > 0 || liveRollup?.baseRefName !== undefined;
   const baseRouteHold = (liveBase, readError = null) => {
     if (liveBase === base) return null;
     const reason = liveBase ? 'pr-base-moved' : 'live-base-unresolved';
@@ -1068,7 +1068,8 @@ async function runDaemonCleanMergeAttemptInner({
               if (clickBaseHold) {
                 // Use the merge core's existing base safety hold for audit and
                 // lease release, then expose the precise route failure below.
-                transportHold = { reason: 'stacked-base-read-failed', needsOperator: false };
+                transportHold = { reason: clickBaseHold.reason === 'pr-base-moved' ? 'pr-base-moved' : 'stacked-base-read-failed',
+                  needsOperator: false, ...(clickBaseHold.readError ? { readError: clickBaseHold.readError } : {}) };
                 throw new Error(transportHold.reason);
               }
             }
@@ -1101,7 +1102,7 @@ async function runDaemonCleanMergeAttemptInner({
   if (daemonResult?.reason?.startsWith('fleet-stop-')) {
     return { ...daemonResult, disposition: DAEMON_MERGE_DISPOSITION.DEFERRED };
   }
-  if (clickBaseHold && daemonResult?.reason === 'stacked-base-read-failed') {
+  if (clickBaseHold && ['stacked-base-read-failed', 'pr-base-moved'].includes(daemonResult?.reason)) {
     return { ...daemonResult, ...clickBaseHold,
       ...(daemonResult.mergeNotInvoked ? { manualCloseRequired: false } : {}) };
   }

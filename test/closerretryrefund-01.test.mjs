@@ -189,6 +189,35 @@ for (const [label, now] of [
   });
 }
 
+test('a real spent budget records an ISO replay clock as milliseconds', async t => {
+  const { rootDir, hqRoot } = scratch(t);
+  charge(rootDir, ['lrq_real']);
+  stop(hqRoot, 'lrq_real', 'merge-refused');
+  const result = await escalateClosureBudget({ rootDir, hqRoot, ...identity,
+    result: { nextAction: R07 }, now: at(20), observeWaitImpl: args => observeClosureWait({
+      ...args, pageImpl: async () => {},
+    }) });
+  assert.equal(result.closureTerminal.realAttempts, 1);
+  assert.equal(result.boundedWait.startedAt, Date.parse(at(20)));
+});
+
+test('refund-check faults are named in the operator page', async t => {
+  const { rootDir, hqRoot } = scratch(t);
+  for (const [refundInconclusiveImpl, diagnostic] of [
+    [() => ({ recovered: false, reason: 'ledger-unavailable' }), /ledger-unavailable/],
+    [() => { throw new Error('fixture read failure'); }, /refund-check-failed:fixture read failure/],
+  ]) {
+    const result = await escalateClosureBudget({ rootDir, hqRoot, ...identity,
+      result: { nextAction: R07 }, now: new Date(at(20)), refundInconclusiveImpl,
+      observeWaitImpl: async ({ now, reason }) => {
+        assert.equal(now, Date.parse(at(20)));
+        assert.match(reason, diagnostic);
+        return { paged: true };
+      } });
+    assert.equal(result.needsOperator, true);
+  }
+});
+
 test('genuine PR-attributed closer failures still exhaust the budget and publish a typed terminal state', async t => {
   const { rootDir, hqRoot } = scratch(t);
   charge(rootDir, ['lrq_real_1', 'lrq_real_2', 'lrq_mixed']);

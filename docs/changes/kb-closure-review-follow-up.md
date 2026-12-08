@@ -4,7 +4,7 @@
 
 Cap re-head identifies a permanent source-attribution hold as requiring operator
 action and reports its detail. Closure only asks for empty-CI proof when the check
-snapshot identifies the same head as the closure decision. Cap re-head, closer,
+snapshot supplies a full head SHA. The candidate head also supplies the closure decision head. Cap re-head, closer,
 and safety-stop repair pass their cancellation signal to the GitHub attribution
 read.
 

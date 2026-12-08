@@ -1332,17 +1332,28 @@ async function buildAdversarialGateSnapshot(rootDir, {
       postedReReview = { body: pass.body_md, headSha: pass.head_sha };
     }
   }
-  // ADVISORYSETTLE-02: the gate settled on this re-review, so the settled-review
-  // evidence the closer and daemon act on (head, version, verdict, blockers) is
-  // this same capture, not the job body or the head the resolver fell back to.
-  // A live-review reconcile stays authoritative (and fails closed) when it ran.
-  if (settledReview && postedReReview && !hasActiveSamePrRemediation
-    && liveHeadReview === undefined && reviewCurrency === null) {
-    const verdict = String(normalizeEffectiveReviewVerdict(postedReReview.body) || '').toLowerCase();
-    settledReview = { verdict, remediationPending: false, reviewedHeadSha: postedReReview.headSha,
-      evidenceVersion: createHash('sha256').update(String(postedReReview.body || '')).digest('hex'),
-      ...classifyBlockersFromBody(postedReReview.body, verdict) };
-    reviewedHeadSha = resolveProvenReviewedHead(settledReview);
+  // ADVISORYSETTLE-02/03: the gate settled on this re-review, so the settled-review
+  // evidence identity the closer and daemon act on (head and version) is this same
+  // capture, never the job body, the resolver's fallback head, or the sha256 of a
+  // live body that differs from the capture only by GitHub's line-ending rewrite.
+  // Without a live review the verdict and blockers come from the capture too. With
+  // one, they stay the live body's (the fail-open guard's purpose) and the identity
+  // is replaced only when that live body is the capture's own body: an unresolved
+  // lookup, a missing verdict, or any other live body (a newer review, an edit)
+  // leaves the live-derived evidence, which `captureReadyFindings` then refuses.
+  // A cross-head live reconcile (`reviewCurrency`) stays authoritative.
+  if (settledReview && postedReReview && !hasActiveSamePrRemediation && reviewCurrency === null) {
+    const live = liveHeadReview === undefined ? null : liveReviewVerdict(liveHeadReview);
+    const lineEndings = text => String(text ?? '').replace(/\r\n/g, '\n');
+    if (liveHeadReview === undefined || (live?.verdict && lineEndings(live.body) === lineEndings(postedReReview.body))) {
+      const body = live ? live.body : postedReReview.body;
+      const verdict = live ? live.verdict : String(normalizeEffectiveReviewVerdict(body) || '').toLowerCase();
+      settledReview = { ...(live ? settledReview : {}), verdict, remediationPending: false,
+        reviewedHeadSha: postedReReview.headSha,
+        evidenceVersion: createHash('sha256').update(String(postedReReview.body || '')).digest('hex'),
+        ...classifyBlockersFromBody(body, verdict) };
+      reviewedHeadSha = resolveProvenReviewedHead(settledReview);
+    }
   }
   return {
     reviewRow: resolvedRow ? { ...resolvedRow, operator_decision_id: operatorDecisionId } : resolvedRow,

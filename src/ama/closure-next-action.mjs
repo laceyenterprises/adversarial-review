@@ -73,12 +73,16 @@ export function hammerDispatchMismatch(selected, fresh, identity, { logger = con
   }
   return { dispatched: false, skipMergeAgent: true, recoveryWait: true,
     reason: 'closure-decision-mismatch', nextActionShared: fresh,
-    decisionMismatch: {
-      selectedKey: selected.decision.decisionKey, selectedGeneration: selected.snapshot.generation,
-      resolvedKey: fresh.decision.decisionKey, resolvedGeneration: fresh.snapshot.generation,
-      resolvedAction: fresh.decision.action, resolvedReason: fresh.decision.reason,
-    } };
+    decisionMismatch: closureDecisionMismatchDetail(selected, fresh) };
 }
+
+// BUDGETPARK-01: the launch gate's refusal names the decision it re-derived.
+export const closureDecisionMismatchDetail = (selected, fresh) => ({
+  selectedKey: selected.decision.decisionKey, selectedGeneration: selected.snapshot.generation,
+  resolvedKey: fresh.decision.decisionKey, resolvedGeneration: fresh.snapshot.generation,
+  resolvedAction: fresh.decision.action, resolvedReason: fresh.decision.reason,
+  resolvedRow: fresh.decision.row, resolvedActor: fresh.decision.actor,
+});
 
 export async function resolveClosureNextAction({ input, passSnapshot = null, readLaunches, ...options }) {
   const staleBuilderHead = hasUnreviewedBuilderHead(input);

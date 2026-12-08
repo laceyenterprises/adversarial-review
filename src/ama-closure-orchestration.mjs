@@ -33,7 +33,7 @@ import {
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
 import { classifyDaemonDecline, isDurableIdentityAbsence, isPreMergeBaseDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
-import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
+import { closureDecisionMismatchDetail, hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
 import { hasPendingSnapshotRefreshRearm, observeClosureWait, settleSnapshotRefreshRearm } from './ama/closure-wait.mjs';
 import { enforceClosureRecoveryDeadline, enforceLiveCloserHandoff } from './ama/closure-recovery.mjs';
@@ -701,7 +701,8 @@ const DAEMON_LANE_WAIT_MS = 30_000;
 // DIRTYOWN-02: a bare `reason=not-eligible` does not say which eligibility
 // reasons parked the PR, so the background log lines carry the array too.
 function formatAmaResultReasons(result) {
-  return Array.isArray(result?.reasons) ? ` reasons=[${result.reasons.join(',')}]` : '';
+  return (Array.isArray(result?.reasons) ? ` reasons=[${result.reasons.join(',')}]` : '')
+    + (result?.decisionMismatch ? ` decisionMismatch=${JSON.stringify(result.decisionMismatch)}` : '');
 }
 
 // FAILCLOSEDHAMMER-01 (SEV1): the hammer refused a daemon fail-closed hand-off
@@ -3307,7 +3308,8 @@ async function dispatchAmaClosureFor({
           if (launchMismatch || !(hasHammerDispatchIntent(launchShared, { repo: repoPath, prNumber, headSha: live.headSha })
             || hasClosureRecoveryIntent(launchShared, { repo: repoPath, prNumber, headSha: live.headSha }))) {
             return { ...(launchMismatch
-              || { dispatched: false, reason: 'closure-decision-mismatch', ...changedDecision }), retryAfterMs: 30_000 };
+              || { dispatched: false, reason: 'closure-decision-mismatch', ...changedDecision,
+                decisionMismatch: closureDecisionMismatchDetail(shared, launchShared) }), retryAfterMs: 30_000 };
           }
           if (revalidateIntegration && !await revalidateIntegration(backgroundSignal)) return integrationChanged;
           const launched = await maybeDispatchAmaCloserImpl({ ...closerArgs, sharedNextAction: launchShared, signal: backgroundSignal,

@@ -1,0 +1,89 @@
+// BUDGETPARK-01 replay (2026-12-08, agent-os#12262 head 214efb9c): a clean,
+// zero-finding review on a CONFLICTING head whose hammer budget is spent.
+//
+// The selector reads R07-stop (`closure-recovery`, intent `reconcile`). The
+// background hammer launch gate accepts only a hammer dispatch or the R04
+// reconciliation, so every 30 s pass logged `closure-decision-mismatch` with no
+// payload. These tests drive the REAL orchestration and the REAL closer (only
+// gh/exec are stubbed) through that incident round and read the payload the
+// launch gate now logs.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
+import path from 'node:path';
+
+import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
+import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
+import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
+import { evaluateHammerRetryCap, readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
+
+const REPO = 'laceyenterprises/agent-os';
+const PR = 12262;
+const HEAD = '214efb9c'.padEnd(40, '0');
+const CLEAN_BODY = '## Summary\nLooks fine.\n\n## Verdict\nApproved\n\n## Blocking Issues\n\n- None.\n\n## Non-blocking Issues\n\n- None.';
+const identity = { repo: REPO, prNumber: PR };
+
+function incident(t) {
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'budgetpark-01-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  for (let i = 0; i < 3; i++) {
+    recordHammerRetryDispatch(rootDir, identity, { jobKey: HEAD, headSha: HEAD,
+      launchRequestId: `lrq_spent_${i}`, now: new Date(Date.UTC(2026, 11, 8, 0, i)).toISOString() });
+  }
+  const queue = createAmaHammerBackgroundQueue({ maxConcurrent: 1 });
+  const logs = [];
+  const execCalls = [];
+  const closerResults = [];
+  const args = {
+    rootDir, repoPath: REPO, prNumber: PR, currentRevisionRef: HEAD,
+    reviewStateRow: { repo: REPO, pr_number: PR, pr_state: 'open', review_status: 'posted',
+      last_verdict: 'Approved', risk_class: 'medium', remediation_pending: 0, reviewer: 'claude',
+      reviewer_login: 'claude-reviewer-lacey', reviewer_head_sha: HEAD, revision_ref: HEAD,
+      posted_at: '2026-12-07T23:50:00.000Z', review_body: CLEAN_BODY },
+    dispatchJob: {},
+    candidate: { headSha: HEAD, riskClass: 'medium', prAuthor: 'claude-code-worker', prState: 'open',
+      mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', isDraft: false,
+      statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+      branchProtection: { requiredContexts: [] } },
+    labelNames: [], operatorApprovalEvent: null, adversarialMergeRequestedEvent: null,
+    logger: { log: line => logs.push(line), info: line => logs.push(line), warn: line => logs.push(line) },
+    fetchLatestHeadReviewBodiesImpl: async () => [CLEAN_BODY],
+    fetchCurrentPrStateImpl: async () => ({ state: 'OPEN', headSha: HEAD, isDraft: false, mergeable: 'CONFLICTING' }),
+    loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({ enabled: true, workerClass: 'hammer', mergeMethod: 'squash',
+      eligibility: { riskClasses: ['low', 'medium'], highRiskRequiresTwoKey: false }, branchProtection: { required: false } }),
+      get: (_key, fallback) => fallback }),
+    resolveAmaHammerDispatchModeImpl: () => 'background', amaHammerBackgroundQueueImpl: () => queue,
+    runDaemonCleanMergeAttemptImpl: async () => ({ disposition: 'not-taken', reason: 'not-eligible' }),
+    requestEligibleHammerWakeImpl: () => ({ requested: false }),
+    mergeabilitySampleDelayMs: 0,
+    maybeDispatchAmaCloserImpl: async payload => {
+      const result = await maybeDispatchAmaCloser({ ...payload,
+        dispatchContext: { ...payload.dispatchContext, rootDir, hqRoot: path.join(rootDir, 'hq-root'),
+          hqOwnerUser: userInfo().username, currentUser: userInfo().username },
+        execFileImpl: async (cmd, argv) => { execCalls.push({ cmd, argv }); return { stdout: '{}', stderr: '' }; },
+        readTemplateImpl: () => 'hammer prompt', writeFileImpl: () => {}, logger: { log() {}, warn() {}, info() {} } });
+      closerResults.push(result);
+      return result;
+    },
+  };
+  return { rootDir, queue, logs, execCalls, closerResults, args };
+}
+
+test('replay #12262 214efb9c: the background launch gate re-derives R07-stop and logs it', async t => {
+  const f = incident(t);
+  assert.equal(evaluateHammerRetryCap(readHammerRetryCapLedger(f.rootDir, identity), { jobKey: HEAD, headSha: HEAD }).capExhausted, true);
+  await maybeDispatchAmaClosureFor(f.args);
+  await f.queue.drain();
+  const result = await maybeDispatchAmaClosureFor(f.args);
+
+  assert.equal(result.nextAction.row, 'R07-stop');
+  assert.ok(result.nextAction.evidenceRefs.includes('supersession-not-fired:reselected:R10-conflict:conflict-rebase'),
+    'the incident round: a clean review on a conflicting head re-selects the spent hammer row');
+  const [settled] = f.logs.filter(line => /background dispatch settled/.test(line));
+  assert.match(settled, /reason=closure-decision-mismatch/);
+  const detail = JSON.parse(/decisionMismatch=(\{.*?\}) elapsed_ms/.exec(settled)[1]);
+  assert.deepEqual([detail.resolvedRow, detail.resolvedActor, detail.resolvedAction, detail.resolvedReason],
+    ['R07-stop', 'closure-recovery', 'hammer', 'retry-exhausted']);
+  assert.equal(f.execCalls.length, 0, 'no hammer launches');
+});

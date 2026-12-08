@@ -138,8 +138,10 @@ test('replay: the closer hands the daemon the captured re-review identity, so th
   assert.ok(reads.includes(H2), 'the live review is read on the settled head');
   assert.equal(reviewState.verdict, 'comment-only');
   assert.equal(reviewState.headSha, H2);
-  assert.equal(reviewState.refusalReviewVersion, sha256(REREVIEW_BODY));
-  assert.equal(gateSnapshot.settledReview.evidenceVersion, sha256(REREVIEW_BODY));
+  // ADVISORYSETTLE-04: the capture resolves its identity from the captured pass, so the review-state
+  // version is the digest of the live body the verdict came from (CRLF as served), not a capture digest.
+  assert.equal(reviewState.refusalReviewVersion, sha256(GITHUB_REREVIEW_BODY));
+  assert.equal(gateSnapshot.settledReview.evidenceVersion, sha256(GITHUB_REREVIEW_BODY));
   assert.equal(reviewState.nonBlockingFindingCount, 2);
   assert.deepEqual(warnings.filter(message => /findings-capture/.test(message)), []);
   assert.notEqual(daemon.results[0].reason, 'findings-capture-pending');
@@ -211,7 +213,9 @@ test('the gate snapshot keeps the live verdict and blockers while taking the cap
   const { settledReview } = snapshot;
   assert.equal(snapshot.reviewedHeadSha, H2);
   assert.equal(settledReview.reviewedHeadSha, H2);
-  assert.equal(settledReview.evidenceVersion, sha256(REREVIEW_BODY));
+  // ADVISORYSETTLE-04: the digest of the live body the verdict came from; the capture's identity is
+  // resolved from the captured pass at capture time.
+  assert.equal(settledReview.evidenceVersion, sha256(GITHUB_REREVIEW_BODY));
   assert.equal(settledReview.verdict, 'comment-only');
   assert.equal(settledReview.remediationPending, false);
   assert.equal(settledReview.nonBlockingFindingCount, 2);

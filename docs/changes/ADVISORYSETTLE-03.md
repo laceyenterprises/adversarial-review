@@ -66,3 +66,12 @@ closed; an uncaptured re-review defers; a live clean body that is not the
 capture defers; the gate snapshot's identity/verdict split). Run with
 `test/advisorysettle-01.test.mjs`, `test/advisorysettle-02.test.mjs` and the
 closure and daemon-merge suites that touch the gate snapshot.
+
+## Superseded by ADVISORYSETTLE-04
+
+The capture no longer reads `settledReview.evidenceVersion`; it resolves its head
+and version from the captured pass on the reviewed head. The identity
+substitution described under Change is gone: `evidenceVersion` is the digest of
+the body the verdict came from (the live body when one was read). The two
+assertions in `test/advisorysettle-03.test.mjs` that expected the capture's digest
+there now expect the live body's digest.

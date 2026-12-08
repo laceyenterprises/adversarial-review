@@ -2,6 +2,45 @@ import { createHash } from 'node:crypto';
 import { openReviewStateDb } from './review-state.mjs';
 import { findingBacklogMaxAgeMs } from './finding-backlog-window.mjs';
 import { persistReviewFindings } from './review-finding-records.mjs';
+import { readCapturedPassForHead, readLatestCapturedPass } from './captured-reviewer-pass.mjs';
+
+const short = value => (String(value ?? '').trim().slice(0, 8) || 'none');
+const sha256 = text => createHash('sha256').update(String(text ?? '')).digest('hex');
+const lineEndings = text => String(text ?? '').replace(/\r\n/g, '\n');
+
+// Every refusal names the predicate that failed and the 8-character prefixes of what was expected and
+// found, so the daemon's one log line is diagnosable. Same error class and fail-closed behaviour.
+function capturePredicateError(predicate, expected, found) {
+  return Error(`findings-capture-not-current: ${predicate} (expected head ${short(expected.headSha)} version ${short(expected.version)}; `
+    + `found head ${short(found.headSha)} version ${short(found.version)})`);
+}
+
+// A PR with captured passes only on other heads is a head mismatch; one with none at all has no captured pass.
+function noPassOnHeadError(db, { repo, prNumber, headSha, version }) {
+  const latest = readLatestCapturedPass(db, { repo, prNumber });
+  return capturePredicateError(latest ? 'head-mismatch' : 'no-captured-pass', { headSha, version },
+    { headSha: latest?.head_sha, version: latest ? sha256(latest.body_md) : null });
+}
+
+// The findings capture's identity, derived once: the captured pass on `headSha` (the same reader the gate
+// settles from), accepted only when it is the body the gate verified its verdict and blockers from.
+// `verifiedBody` is that body (the live review's, or the capture's when no live review was read); the
+// capture stores GitHub's rewrite of it, so the two match up to CRLF to LF line endings. Anything else
+// (a newer review, an edit, no verdict-bearing body) is not the captured pass and refuses.
+export function resolveFindingsCaptureIdentity({ rootDir, repo, prNumber, headSha, verifiedBody }) {
+  const db = openReviewStateDb(rootDir);
+  try {
+    const verifiedVersion = String(verifiedBody ?? '').trim() ? sha256(verifiedBody) : null;
+    const pass = readCapturedPassForHead(db, { repo, prNumber, headSha });
+    if (!pass) throw noPassOnHeadError(db, { repo, prNumber, headSha, version: verifiedVersion });
+    const capturedVersion = sha256(pass.body_md);
+    const expected = { headSha, version: verifiedVersion };
+    const found = { headSha: pass.head_sha, version: capturedVersion };
+    if (!verifiedVersion) throw capturePredicateError('missing-version', expected, found);
+    if (lineEndings(verifiedBody) !== lineEndings(pass.body_md)) throw capturePredicateError('version-mismatch', expected, found);
+    return { headSha: pass.head_sha, version: capturedVersion };
+  } finally { db.close(); }
+}
 
 // Called at the merge command boundary. Missing/stale capture defers the merge,
 // rather than spending a hammer or silently losing the findings.
@@ -9,14 +48,15 @@ export function captureReadyFindings({ rootDir, repo, prNumber, headSha, version
   const db = openReviewStateDb(rootDir);
   try {
     return db.transaction(() => {
-      const pass = db.prepare(`SELECT * FROM reviewer_passes WHERE repo=? AND pr_number=?
-        AND pass_kind IN ('first-pass','rereview') AND gh_comment_id IS NOT NULL AND trim(cast(gh_comment_id AS TEXT))<>''
-        AND body_captured_at IS NOT NULL AND trim(body_captured_at)<>'' AND trim(body_md)<>''
-        ORDER BY body_captured_at DESC, ended_at DESC, started_at DESC, pass_id DESC LIMIT 1`).get(repo, prNumber);
-      if (!pass || pass.head_sha !== headSha || !version
-        || createHash('sha256').update(pass.body_md || '').digest('hex') !== version) {
-        throw Error('findings-capture-not-current');
-      }
+      // The backlog's candidates are the PR's newest captured pass (the final posted review replaces
+      // earlier passes, including earlier heads), so that is the pass whose findings are persisted: it
+      // must be the one on `headSha`, or the capture would return success having stored nothing.
+      const pass = readLatestCapturedPass(db, { repo, prNumber });
+      if (!pass) throw noPassOnHeadError(db, { repo, prNumber, headSha, version });
+      const foundVersion = sha256(pass.body_md);
+      if (pass.head_sha !== headSha) throw capturePredicateError('head-mismatch', { headSha, version }, { headSha: pass.head_sha, version: foundVersion });
+      if (!version) throw capturePredicateError('missing-version', { headSha, version }, { headSha: pass.head_sha, version: foundVersion });
+      if (foundVersion !== version) throw capturePredicateError('version-mismatch', { headSha, version }, { headSha: pass.head_sha, version: foundVersion });
       persistReviewFindings(db, pass.pass_id);
       const actual = db.prepare('SELECT count(*) n FROM review_findings WHERE pass_id=? AND current_body=1 AND blocking=0')
         .get(pass.pass_id).n;

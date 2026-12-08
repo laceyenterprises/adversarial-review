@@ -1,7 +1,7 @@
 import { readPrTenure } from './pr-tenure.mjs';
 import { queueAdmissionCallback } from './finalization/queue-closer.mjs';
 import { routeFinalizationWriter } from './finalization/queue-routing-boundary.mjs';
-import { captureReadyFindings } from './findings-backlog.mjs';
+import { captureReadyFindings, resolveFindingsCaptureIdentity } from './findings-backlog.mjs';
 import { requiresNonBlockingRemediation } from './ama/effective-policy.mjs';
 import { observeDaemonGate, observeDaemonResult } from './ama/closure-next-action.mjs';
 import { readDocsFastPath } from './docs-only.mjs';
@@ -792,9 +792,12 @@ async function runDaemonCleanMergeAttemptInner({
   if ((!strictMode || !strictFindings) && reviewState?.nonBlockingFindingCount > 0
     && (!docsFastPath || reviewState?.headSha === liveHead)) {
     try {
-      captureReadyFindings({ rootDir, repo: repoPath, prNumber, headSha: reviewState.headSha,
-        version: reviewState.refusalReviewVersion || gateSnapshot?.settledReview?.evidenceVersion,
-        count: reviewState.nonBlockingFindingCount });
+      // ADVISORYSETTLE-04: the capture's head and version are the captured pass on the reviewed head,
+      // derived once and only now, after the gate verified the verdict and blockers from the review
+      // body it carries (`settledReview.reviewBody`), never from the review-state evidence fields.
+      captureReadyFindings({ rootDir, repo: repoPath, prNumber, count: reviewState.nonBlockingFindingCount,
+        ...resolveFindingsCaptureIdentity({ rootDir, repo: repoPath, prNumber, headSha: reviewState.headSha,
+          verifiedBody: gateSnapshot?.settledReview?.reviewBody }) });
     } catch (error) {
       logger?.warn?.(`[findings-backlog] capture deferred: ${error.message}`);
       return { disposition: DAEMON_MERGE_DISPOSITION.DEFERRED, reason: 'findings-capture-pending',

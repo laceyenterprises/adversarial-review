@@ -203,7 +203,8 @@ for (const [name, signature, extraCall, compatible] of [
 
 for (const [name, makeMirror, command, status, reason] of [
   ['plain exit 124 remains a check failure', source => source, 'exit 124', 42],
-  ['empty scoped selection has no verdict', source => source.replace('class Check:', 'class Check:\n    tier = "slow"'),
+  ['empty scoped selection has no verdict', source => source.replace('class Check:', 'class Check:\n    tier = "slow"')
+    .replace('return 42 if any(result.status == "fail" for result in results) else 0', 'return None'),
     'exit 0', 75, 'selection-empty-after-scoping'],
   ['unsupported selection seam is disclosed', () => 'raise SystemExit(0)\n', 'exit 0', 127,
     'canonical-mirror-selection-seam-unavailable'],

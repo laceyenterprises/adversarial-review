@@ -527,7 +527,7 @@ def main():
         )
     try:
         status = mirror.main(args)
-        if status == 0 and not receipt["checks"] and (
+        if status in (None, 0) and not receipt["checks"] and (
             scoped_out or receipt.get("selectedCheckCount") == 0
         ):
             return selection_unavailable("selection-empty-after-scoping", 75)

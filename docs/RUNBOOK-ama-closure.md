@@ -5784,6 +5784,22 @@ refund. Each retryable hammer deferral names its continuation:
 `attempts[].continuation = {kind: "redrive", owner: "watcher", headSha,
 notBefore, lease: "fresh"}`, a re-drive on the same head. In-run retries and
 world refusals name none.
+CLOSERPROTECTED-01: a closer that ends on red required checks it cannot repair
+(`required-checks-failed`), or on a protected-path-only repair
+(`remediation-protected-paths`), records a registered `world` stop, so no same-head
+closer re-drive is named. The stop is a deterministic refusal with a recorded
+repair (`next`, optional `missingEvidence`); the closure pass selects
+`R05-structural` / `safety-refusal`, and the existing automated-recovery
+scoped PR update (`hq dispatch --pr <n>` through `safety-stop-repair`) hands it to
+the PR's builder, who repairs the failure in the PR's own change set. The
+PR then returns to normal review. A closer still never edits a protected path
+outside the PR diff (`REMEDIATION_PROTECTED_PATHS` is unchanged). Pass the closer's
+paraphrase as the optional third argument to
+`hammer-terminal-audit.mjs --final <code> <head-sha> '{"failedChecks":[...],"protectedPaths":[...],"summary":"..."}'`.
+Supply protected paths only when the failure requires a protected-path repair.
+The audit drops invalid and credential-shaped path entries. A
+`required-checks-failed` notice without an accepted path reports red checks
+without attributing them to a protected path.
 Helper usage errors request correction with exit 21 and printed canonical usage.
 The dispute helper checks required arguments before inspecting database ownership;
 valid invocations still require the canonical owner before opening SQLite.

@@ -5,9 +5,10 @@ import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt, hammerRedriveContin
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../atomic-write.mjs';
-import { COMPANION_PR_MISSING, UNREGISTERED_STOP_CODE, closerFaultRecovery, hammerStopOrigin, registeredHammerStopOrigin,
+import { BUILDER_OWNED_STOP_CODES, COMPANION_PR_MISSING, UNREGISTERED_STOP_CODE, closerFaultRecovery, hammerStopOrigin, registeredHammerStopOrigin,
 } from './hammer-stop-origin.mjs';
 import { missingCompanionReference } from './companion-stop-wait.mjs';
+import { builderHandoffEvidence, builderOwnedStopRecord } from './builder-owned-stop.mjs';
 import { readLaunchWorldRefusal } from './closer-head-pin.mjs';
 import { SOCKET_PATH_HARNESS_FAULT } from '../harness-fault.mjs';
 import { HAMMER_WRITER_HOLD } from './hammer-writer-hold.mjs';
@@ -62,7 +63,7 @@ export class RepairableConflictError extends Error {
 // The terminal-stop progress receipt is written only when the caller declares
 // the run's final exit; helper failures the closer may still retry write none.
 export function recordHammerEarlyFailure(reason, {
-  env = process.env, headSha, baseSha, final = false, overloadEvidence, companionWait, validationFailure,
+  env = process.env, headSha, baseSha, final = false, overloadEvidence, companionWait, validationFailure, builderHandoff,
 } = {}) {
   if (!/^[a-z][a-z0-9:-]*$/.test(reason || '')) throw new TypeError('invalid hammer failure reason');
   // A later controller step must not terminalize with its previous phase's
@@ -92,6 +93,10 @@ export function recordHammerEarlyFailure(reason, {
   if (reason !== SOCKET_PATH_HARNESS_FAULT && (parts[0] !== 'history-read-failed' || parts[1] === 'transient')) {
     reason = origin === 'closer' && parts[0] === 'review-evidence-invalid' ? parts[1] : parts[0];
   }
+  // CLOSERPROTECTED-01: a builder-owned stop records the repair it needs.
+  const builderOwnedStop = BUILDER_OWNED_STOP_CODES.includes(reason);
+  const builderEvidence = builderOwnedStop ? builderHandoffEvidence(builderHandoff) : null;
+  const builderRecord = builderOwnedStop ? builderOwnedStopRecord(reason, builderEvidence) : null;
   const identity = {
     hqRoot: env.HAM_HQ_ROOT || env.HQ_ROOT,
     repo: env.HAM_REPO,
@@ -154,6 +159,7 @@ export function recordHammerEarlyFailure(reason, {
   const companionEvidenceAdded = companion && prior?.reason === reason && !prior.companionWait;
   const validationEvidence = reason === 'validation-failed' ? validationFailure : null;
   const validationEvidenceAdded = validationEvidence && prior?.reason === reason && !prior.validationFailure;
+  const builderEvidenceAdded = builderEvidence && BUILDER_OWNED_STOP_CODES.includes(prior?.reason) && !prior.missingEvidence;
   const latest = existing?.attempts?.at(-1);
   // Verify-head may record a gate cap while routing the head to local repair.
   const repairAfterGateCap = rebaseRedrive && prior && prior === latest
@@ -171,7 +177,7 @@ export function recordHammerEarlyFailure(reason, {
     }
     return null;
   };
-  if (prior && !companionEvidenceAdded && !validationEvidenceAdded && !repairAfterGateCap
+  if (prior && !companionEvidenceAdded && !validationEvidenceAdded && !builderEvidenceAdded && !repairAfterGateCap
     && !(authoritativeFence && prior.outcome === 'deferred' && HAMMER_RETRYABLE_READ_OUTCOMES.has(prior.reason))) {
     if (rebaseRedrive) return priorRepairHandoff(latest) ? existing : preservedRefusal(prior);
     if (final === true && prior.outcome === 'failed-without-merge') {
@@ -188,6 +194,7 @@ export function recordHammerEarlyFailure(reason, {
       ...(unregistered ? { originalReason } : {}),
       ...(companion ? { companionWait: companion } : {}),
       ...(validationEvidence ? { validationFailure: validationEvidence } : {}),
+      ...(builderRecord ? builderRecord : {}),
       ...(reason === 'waiting-on-main' && /^[a-f0-9]{40}$/i.test(baseSha || '') ? { baselineFailureBase: baseSha } : {}),
       attemptPhase: 'hammer-early-exit', ...(overloadEvidence ? { overloadEvidence } : {}) },
     { headSha: identity.headSha }),

@@ -39,3 +39,6 @@ changes still takes `blocking-review`), the merge-agent reviewer-timeout gate
 `test/advisorysettle-01.test.mjs` covers the exact-head advisory replay, the
 daemon's findings capture, carried and rebased heads, mismatched capture heads,
 older same-head captures, and waiver classification during status publishing.
+`test/hammer-controller.test.mjs` checks that an external SIGTERM ends the
+controller round without a publishable deferral. Its fixture marks validation
+as ready to continue only after a successful validator exit.

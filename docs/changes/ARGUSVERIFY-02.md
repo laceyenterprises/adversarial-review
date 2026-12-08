@@ -19,8 +19,9 @@ mergeable and green. Results parked before this change by a recovered attempt
 carry a spent marker and were skipped. Selection now also reopens a result with
 a spent marker whose reason is one of these base declines while its recorded
 `lastAutoadjudicationAttempt.deferrals` is below the budget, and keeps that
-count. The reopened job then retries through the normal path on the next pass.
-There is no separate sweeper.
+count. The reopened job attempts the merge through the normal pending path in
+the same pass. If that attempt is deferred again within the budget, `notBefore`
+schedules the next retry. There is no separate sweeper.
 
 Unchanged: semver-major `route-for-review`, `merge-withheld-not-eligible`,
 Argus rubric verdicts, and every merge-path rule.

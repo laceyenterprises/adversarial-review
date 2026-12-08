@@ -1070,6 +1070,37 @@ for (const reason of BASE_DECLINES) {
   }));
 }
 
+test('a spent marker preserves the remaining deferral, then the next decline parks the job', async () => withRoot(async (rootDir) => {
+  const args = baseArgs(rootDir);
+  const inputs = adjudicateDependencyBotUpdate(args).inputs;
+  completeArgusJob({
+    rootDir, jobPath: args.jobRecord.jobPath, completedAt: args.now(),
+    job: { ...args.jobRecord.job, mergeWithheldRecovery: { headSha: HEAD, reopenedAt: args.now(), inputs },
+      lastAutoadjudicationAttempt: { deferrals: ARGUS_CI_WAIT_DEFERRAL_BUDGET - 1 } },
+    result: { verdict: 'needs_verification', autoadjudication: { decision: 'route-for-review',
+      reason: 'merge-withheld-pr-base-moved', inputs, mergeDisposition: 'deferred', mergeReasons: [] } },
+  });
+  let clockMs = Date.parse(args.now());
+  let merges = 0;
+  const retry = () => maybeAutoAdjudicateDependencyBotArgusJob({
+    ...args,
+    now: () => new Date(clockMs).toISOString(),
+    jobRecord: findArgusJob(rootDir, { repo: REPO, prNumber: 966, headSha: HEAD }),
+    fetchMergeRecoveryEvidenceImpl: async () => recoveryEvidence(),
+    runDaemonCleanMergeAttemptImpl: async () => {
+      merges += 1;
+      return { disposition: 'deferred', reason: 'pr-base-moved', mergeNotInvoked: true };
+    },
+  });
+  const first = await retry();
+  assert.equal(first.pending.job.lastAutoadjudicationAttempt.deferrals, ARGUS_CI_WAIT_DEFERRAL_BUDGET);
+  assert.equal((await retry()).reason, 'merge-retry-wait');
+  clockMs += CI_WAIT_RETRY_MS;
+  assert.equal((await retry()).completed.job.result.autoadjudication.reason, 'merge-withheld-pr-base-moved');
+  assert.equal((await retry()).attempted, false);
+  assert.equal(merges, 2);
+}));
+
 test('a retried base decline exhausts the shared budget once, then stays completed', async () => withRoot(async (rootDir) => {
   const args = await withCompletedWithheld(rootDir);
   let clockMs = Date.parse(args.now());

@@ -991,9 +991,14 @@ drain of the round's process group, instead of asking it to end the round, so
 the validator survives to write its result. A confirmed drain records
 `cleanup: finished`; the existing `unknownDefersToCi` policy then publishes a clean,
 committed head with no local failure, and the closer waits for exact-head GitHub
-checks. An unconfirmed drain, any observed local failure, a dirty checkout and an
-external signal to the validator keep the controller-owned deferral. The absolute
-and no-progress budgets are unchanged.
+checks. With a confirmed drain, a prior local failure leaves the deferral
+unpublishable and the validator exits with status 1. A dirty checkout without
+a local failure also leaves the deferral unpublishable and retains the
+timeout's exit status 124. An unconfirmed drain or external signal asks the
+controller to end the round and leaves the deferral unpublishable. An
+unconfirmed drain may record `cleanup: unconfirmed` if the validator finishes
+before termination. The same whole-round stop applies to the absolute and
+no-progress budgets.
 
 Missing declared dependencies before TAP use `validation-environment-failed`. Environment-only receipts can be retried after confirmed cleanup. Unreadable check evidence preserves the recorded failure.
 

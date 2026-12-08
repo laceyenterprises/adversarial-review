@@ -112,13 +112,36 @@ for (const sync of [false,true]) {
   });
 }
 
-test('Shared ownership scans no partial inventory and lets the ledger decide, even if a transport says ok', async t => {
+test('Shared ownership verifies matching launches from partial inventory', async t => {
   for (const ok of [false,true]) {
     const result = await probeOrphanOwnership({...ownershipArgs(t),
-      readWorkspacesImpl:async () => ({ok,truncated:true,complete:false,rows:rows.slice(0,1000)}),
-      readStatusImpl:async () => assert.fail('partial inventory grants no custody')});
-    assert.deepEqual([result.owned,result.uncertain],[false,false]);
+      readWorkspacesImpl:async () => ({ok,truncated:true,complete:false,rows:[rows[0], rows.at(-1)]}),
+      readStatusImpl:async ({launchRequestId,includeRetryChain}) => {
+        assert.equal(launchRequestId,rows.at(-1).launch_request_id);
+        assert.equal(includeRetryChain,true);
+        return {ok:true,row:{status:'running'}};
+      }});
+    assert.deepEqual([result.owned,result.uncertain],[true,false]);
   }
+});
+
+test('Shared ownership keeps the first workspace page when the second page times out', async t => {
+  const calls = [];
+  t.mock.method(dispatchReadTransport,'lookup',async (selector, options) => {
+    calls.push(selector.offset);
+    assert.ok(options.timeoutMs <= 2500);
+    if (selector.offset) throw Object.assign(new Error('synthetic timeout'), {code:'ETIMEDOUT'});
+    return {...producer(selector,[rows.at(-1)]),complete:false,next_offset:1};
+  });
+  const result = await probeOrphanOwnership({...ownershipArgs(t), timeoutMs:8000,
+    readStatusImpl:async ({launchRequestId,timeoutMs}) => {
+      assert.equal(launchRequestId,rows.at(-1).launch_request_id);
+      assert.ok(timeoutMs > 2500, 'ledger has a separate share of the deadline');
+      return {ok:true,row:{status:'running'}};
+    }});
+  assert.deepEqual(calls,[0,1]);
+  assert.equal(result.owned,true);
+  assert.equal(result.uncertain,false);
 });
 
 

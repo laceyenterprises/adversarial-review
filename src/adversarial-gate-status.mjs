@@ -30,6 +30,7 @@ import {
   openReviewStateDb,
 } from './review-state.mjs';
 import { withSqliteBusyRetrySync } from './sqlite-busy-retry.mjs';
+import { readCapturedPassForHead } from './captured-reviewer-pass.mjs';
 import { reviewerFailureClassFromStoredRow } from './reviewer-failure-classification.mjs';
 import { PUBLIC_HYGIENE_HOLD_FAILURE_CLASS } from './reviewer-outcomes.mjs';
 import { REREVIEW_CI_BLOCKED_STATUS } from './review-statuses.mjs';
@@ -241,32 +242,7 @@ function findCapturedReviewerPassForHead(rootDir, { repo, prNumber, headSha } = 
     return withSqliteBusyRetrySync(
       () => {
         ensureReviewStateSchema(db);
-        return db.prepare(
-          `SELECT body_md,
-                  verdict,
-                  head_sha,
-                  body_captured_at,
-                  ended_at,
-                  started_at,
-                  status,
-                  gh_comment_id
-             FROM reviewer_passes
-            WHERE repo = ?
-              AND pr_number = ?
-              AND pass_kind IN ('first-pass', 'rereview')
-              AND head_sha = ?
-              AND body_md IS NOT NULL
-              AND TRIM(body_md) <> ''
-              AND gh_comment_id IS NOT NULL
-              AND TRIM(CAST(gh_comment_id AS TEXT)) <> ''
-              AND body_captured_at IS NOT NULL
-              AND TRIM(body_captured_at) <> ''
-            ORDER BY body_captured_at DESC,
-                     ended_at DESC,
-                     started_at DESC,
-                     pass_id DESC
-            LIMIT 1`
-        ).get(repo, prNumber, normalizedHeadSha) || null;
+        return readCapturedPassForHead(db, { repo, prNumber, headSha: normalizedHeadSha });
       },
       { label: 'captured-reviewer-pass-for-head' },
     );
@@ -760,6 +736,7 @@ function pickAdversarialGateStatus({
   reviewCarryForward = null,
   closerProducedHead = null,
   postedReReview = null,
+  capturedReview = null,
 } = {}) {
   const context = resolveGateStatusContext(env);
   let operatorLabelGates = [];
@@ -1106,7 +1083,11 @@ function pickAdversarialGateStatus({
   }
 
   if (!latestJob) {
-    const reviewBody = extractReviewBodyFromRow(reviewRow);
+    // ADVISORYSETTLE-04: the row stores no body, so a first pass with no follow-up job settles from the
+    // captured pass on the reviewed head, the source `resolveSettledReviewVerdict` already settles from.
+    const rowBody = extractReviewBodyFromRow(reviewRow);
+    const reviewBody = typeof rowBody === 'string' && rowBody.trim() ? rowBody
+      : String(capturedReview?.headSha ?? '').trim() === String(effectiveReviewedHead ?? '').trim() ? capturedReview?.body : null;
     if (typeof reviewBody === 'string' && reviewBody.trim()) {
       const normalizedVerdict = normalizeEffectiveReviewVerdict(reviewBody);
       if (normalizedVerdict === 'comment-only' || normalizedVerdict === 'approved') {
@@ -1332,16 +1313,16 @@ async function buildAdversarialGateSnapshot(rootDir, {
       postedReReview = { body: pass.body_md, headSha: pass.head_sha };
     }
   }
-  // ADVISORYSETTLE-02/03: the gate settled on this re-review, so the settled-review
-  // evidence identity the closer and daemon act on (head and version) is this same
-  // capture, never the job body, the resolver's fallback head, or the sha256 of a
-  // live body that differs from the capture only by GitHub's line-ending rewrite.
-  // Without a live review the verdict and blockers come from the capture too. With
-  // one, they stay the live body's (the fail-open guard's purpose) and the identity
-  // is replaced only when that live body is the capture's own body: an unresolved
-  // lookup, a missing verdict, or any other live body (a newer review, an edit)
-  // leaves the live-derived evidence, which `captureReadyFindings` then refuses.
-  // A cross-head live reconcile (`reviewCurrency`) stays authoritative.
+  // ADVISORYSETTLE-02/03/04: the gate settled on this re-review, so the settled-review head is the
+  // capture's own head, never the job body or the resolver's fallback head. Without a live review the
+  // verdict and blockers come from the capture too. With one, they stay the live body's (the fail-open
+  // guard's purpose) and the head is replaced only when that live body is the capture's own body, up to
+  // GitHub's CRLF line-ending rewrite: an unresolved lookup, a missing verdict, or any other live body (a
+  // newer review, an edit) leaves the live-derived evidence. The findings capture does not read an
+  // identity from here (ADVISORYSETTLE-04): it resolves the captured pass on this head from the verified
+  // `reviewBody` after the gate. `evidenceVersion` stays the digest of the body the verdict came from,
+  // which the hammer-stop inputs use to see a same-head review edit. A cross-head live reconcile
+  // (`reviewCurrency`) stays authoritative.
   if (settledReview && postedReReview && !hasActiveSamePrRemediation && reviewCurrency === null) {
     const live = liveHeadReview === undefined ? null : liveReviewVerdict(liveHeadReview);
     const lineEndings = text => String(text ?? '').replace(/\r\n/g, '\n');
@@ -1350,15 +1331,21 @@ async function buildAdversarialGateSnapshot(rootDir, {
       const verdict = live ? live.verdict : String(normalizeEffectiveReviewVerdict(body) || '').toLowerCase();
       settledReview = { ...(live ? settledReview : {}), verdict, remediationPending: false,
         reviewedHeadSha: postedReReview.headSha,
-        evidenceVersion: createHash('sha256').update(String(postedReReview.body || '')).digest('hex'),
+        evidenceVersion: createHash('sha256').update(String(body || '')).digest('hex'),
         ...classifyBlockersFromBody(body, verdict) };
       reviewedHeadSha = resolveProvenReviewedHead(settledReview);
     }
+  }
+  let capturedReview = null;
+  if (!latestJob && !String(extractReviewBodyFromRow(resolvedRow) ?? '').trim() && reviewRowStatus(resolvedRow) === 'posted') {
+    const pass = findCapturedReviewerPassForHead(rootDir, { repo, prNumber, headSha: effectiveReviewedHead });
+    if (pass) capturedReview = { body: pass.body_md, headSha: pass.head_sha };
   }
   return {
     reviewRow: resolvedRow ? { ...resolvedRow, operator_decision_id: operatorDecisionId } : resolvedRow,
     latestJob,
     postedReReview,
+    capturedReview,
     reviewCarryForward,
     hasActiveSamePrRemediation,
     activeFollowUpJob,

@@ -9063,7 +9063,13 @@ green required checks on the same head can merge under the shared merge
 lease. Pending advisory-only remediation stops before spending a round. The
 daemon captures the exact review body and queues its advisories in the existing
 FINDINGS backlog before merging. The existing batch consumer takes ownership
-after authoritative merge. Capture failure retries as `findings-capture-pending`.
+after authoritative merge. Capture failure retries as `findings-capture-pending`,
+and the daemon logs `findings-capture-not-current: <predicate> (expected head H
+version V; found head H version V)` with 8-character prefixes. The predicate is
+`no-captured-pass`, `head-mismatch`, `missing-version` or `version-mismatch`.
+The capture's head and version are the captured pass on the reviewed head,
+accepted only when it is the body the gate verified the verdict from (equal up
+to CRLF line endings).
 The `code-pr-security` domain still requires advisory remediation.
 
 The watcher performs one successful asynchronous sweep per UTC day. A failed

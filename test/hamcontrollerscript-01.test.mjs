@@ -1249,7 +1249,7 @@ test('a drained validation timeout publishes the repaired rebase for exact-head 
   }
 });
 
-test('a real child-check timeout publishes conflict repair with inconclusive local evidence', async t => {
+test('a real child-check timeout publishes conflict repair after the controller confirms the drain', async t => {
   const f = conflictRebaseFixture(t);
   const dir = join(f.checkout, 'scripts/ci-mirror');
   mkdirSync(dir, { recursive: true });
@@ -1272,16 +1272,23 @@ test('a real child-check timeout publishes conflict repair with inconclusive loc
   assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
   assert.equal(result.closeResult.outcome, 'exact-head-review-required');
   assert.equal(f.remoteHead(), f.head);
-  assert.equal(f.events().filter(event => event.startsWith('controller-run ')).length, 2);
+  // The validator survives its check's deadline, so one controller round validates,
+  // publishes and waits for exact-head CI without a second round.
+  assert.equal(f.events().filter(event => event.startsWith('controller-run ')).length, 1);
+  assert.equal(f.events().filter(event => event.startsWith('validate ')).length, 1);
   assert.ok(f.events().filter(event => event.startsWith('validate ')).every(event => event === 'validate --canonical -- src/example.mjs'));
+  assert.match(result.stderr, /child-check-timeout .*cleanup=finished status=124/);
   assert.equal(readFileSync(localChecks, 'utf8'), 'fixture-command unit\n');
   const receipt = JSON.parse(readFileSync(join(f.run, `validation-deferred-${f.head}.json`)));
   assert.equal(receipt.validation, 'unknown');
   assert.equal(receipt.reason, 'child-check-timeout');
   assert.equal(receipt.cleanup, 'finished');
   assert.equal(receipt.publishable, true);
-  assert.ok(f.events().includes(`required-ci head=${f.head}`));
-  assert.ok(!f.events().some(event => event.startsWith('gh pr merge')));
+  assert.equal(receipt.localFailureObserved, false);
+  const events = f.events();
+  const wait = events.indexOf(`required-ci head=${f.head}`);
+  assert.ok(events.findIndex(event => event.startsWith('publish ')) > -1 && wait > events.findIndex(event => event.startsWith('publish ')), events.join('\n'));
+  assert.ok(!events.some(event => event.startsWith('gh pr merge')));
 });
 
 test('a scope disclosure failure after publication still hands off review', async t => {

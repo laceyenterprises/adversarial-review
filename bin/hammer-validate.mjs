@@ -554,6 +554,10 @@ async function validate() {
           { env: attemptEnv,
             timeoutMs: remainingMs, idleMs: leaseValidationIdleMs(remainingMs),
             observeOutput, stopOnTimeoutExit: canonical,
+            // A check that exits on its own deadline has already ended. Ask the
+            // controller to confirm the drain and keep this validator alive to
+            // record the result, instead of ending the whole group with it.
+            confirmDrainOnTimeout: canonical ? ['child-check-timeout'] : false,
             reusableControllerChannel: canonical && (mirror || retryNative || Boolean(runner?.selectedTestFiles)),
             observeCleanup: result => { validationCleanup = result; },
             observeStop: (reason, status) => {

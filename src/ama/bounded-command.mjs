@@ -152,8 +152,12 @@ export async function runBounded(command, args, {
       }, 1000);
       signalGroup('SIGKILL');
     }
-    const canConfirmTimeoutDrain = () => confirmDrainOnTimeout && exitCode === 124
-      && ['absolute-timeout', 'no-progress-timeout', 'child-check-timeout'].includes(outcome);
+    // `true` confirms every timeout outcome; a list confirms only those outcomes,
+    // so every other stop still asks the controller to end the whole group.
+    const drainOutcomes = Array.isArray(confirmDrainOnTimeout) ? confirmDrainOnTimeout
+      : ['absolute-timeout', 'no-progress-timeout', 'child-check-timeout'];
+    const canConfirmTimeoutDrain = () => Boolean(confirmDrainOnTimeout) && exitCode === 124
+      && drainOutcomes.includes(outcome);
     let comparisonDrain;
     async function drainTimedOutComparison() {
       // The candidate already passed a controller census, and the close shell

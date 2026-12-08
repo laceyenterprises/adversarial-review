@@ -985,6 +985,16 @@ before reusing the UNKNOWN receipt. The exact-head required GitHub contexts must
 all be green before merge. Dirty, mismatched-head or undeclared-context runs keep
 the retryable infrastructure stop. Missing declarations never defer to CI.
 
+A mirror check that exits on its own per-check deadline (`child-check-timeout`)
+has already ended. Under the controller the validator asks it to confirm the
+drain of the round's process group, instead of asking it to end the round, so
+the validator survives to write its result. A confirmed drain records
+`cleanup: finished`; the existing `unknownDefersToCi` policy then publishes a clean,
+committed head with no local failure, and the closer waits for exact-head GitHub
+checks. An unconfirmed drain, any observed local failure, a dirty checkout and an
+external signal to the validator keep the controller-owned deferral. The absolute
+and no-progress budgets are unchanged.
+
 Missing declared dependencies before TAP use `validation-environment-failed`. Environment-only receipts can be retried after confirmed cleanup. Unreadable check evidence preserves the recorded failure.
 
 For an `agent-os` manifest bump, operators can pre-install the target version

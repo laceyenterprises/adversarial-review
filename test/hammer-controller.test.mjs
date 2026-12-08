@@ -114,8 +114,8 @@ function fixture(t, script, { realCensus = false, timeoutMs = 10000, launchGateC
   const driver = join(dir, 'driver.mjs');
   writeFileSync(driver, `
     import {spawn} from 'node:child_process';
-    import {readFileSync,writeFileSync,renameSync} from 'node:fs';
-    import {runHammerController,launchReadBackoffMs,LAUNCH_READ_ATTEMPTS} from ${JSON.stringify(new URL('../src/ama/hammer-controller.mjs', import.meta.url).href)};
+    import {readFileSync,writeFileSync,renameSync,readdirSync} from 'node:fs';
+    import {runHammerController,createControllerGroupCensus,launchReadBackoffMs,LAUNCH_READ_ATTEMPTS} from ${JSON.stringify(new URL('../src/ama/hammer-controller.mjs', import.meta.url).href)};
     let elapsedMs = 0;
     const launchGateClock = ${launchGateClock};
     const launchPollMs = 20, readTimeoutMs = 50;
@@ -172,6 +172,17 @@ function fixture(t, script, { realCensus = false, timeoutMs = 10000, launchGateC
       }} : {}),
       // The test owns these exact births. Inject the OS census so this offline
       // regression also runs in workers whose sandbox forbids ps.
+      // A real census may carry one extra member while a deferral exists, so
+      // a test can make the controller refuse to confirm a validator's drain.
+      ...(${realCensus} ? {groupCensusImpl:({env})=>{
+        const real=createControllerGroupCensus({env});
+        return {...real,snapshot:async pgid=>{
+          const members=await real.snapshot(pgid);
+          const blocked=readdirSync(process.env.HAM_RUN_DIR).some(name=>name==='phantom-member')
+            && readdirSync(process.env.HAM_RUN_DIR).some(name=>/^validation-deferred-/.test(name));
+          return members.length&&blocked?[...members,{pid:2147483000,birth:'phantom'}]:members;
+        }};
+      }} : {}),
       ...(${realCensus} ? {} : {snapshotImpl:pgid=>{
         try {readFileSync(process.env.HAM_RUN_DIR+'/probe-denied');throw Object.assign(new Error('fixture census denied'),{code:'EPERM'})} catch(e) {if(e.code!=='ENOENT')throw e}
         let ready={}; try {ready=JSON.parse(readFileSync(process.env.HAM_RUN_DIR+'/test-ready','utf8'))} catch {}
@@ -1145,7 +1156,9 @@ child.wait()
       if (coverageComplete !== undefined || cleanup !== undefined) {
         assert.equal(coverageComplete, false);
         assert.equal(cleanCheckout, true);
-        assert.equal(cleanup, 'controller-owned');
+        // A check deadline is confirmed by the controller, which leaves the validator
+        // to record a finished cleanup; the other stops end the round.
+        assert.equal(cleanup, mode === 'inner' ? 'finished' : 'controller-owned');
       }
       if (mode === 'inner') {
         const retry = spawnSync(process.execPath, [join(root, 'bin/hammer-validate.mjs'), '--canonical', '--', 'check.py'],
@@ -1174,15 +1187,135 @@ child.wait()
     if (outcome.survivors.length) await until(() => controllerGroupSnapshot(check.pgid).length === 0, 8000);
     results.push(outcome);
   }
-  const bad = results.filter(result => result.status !== 143
-    || result.reason !== (result.mode === 'cancel' ? 'launch-ended' : 'validation-stopped')
-    || !result.drained || !result.killed || !result.released
+  // A mirror check deadline does not end the round: the validator survives, records
+  // the failure and exits 1 for the close shell. The other stops are group cleanup.
+  const bad = results.filter(result => result.status !== (result.mode === 'inner' ? 1 : 143)
+    || result.reason !== (result.mode === 'cancel' ? 'launch-ended'
+      : result.mode === 'inner' ? 'shell-exited' : 'validation-stopped')
+    || !result.drained || result.killed !== (result.mode !== 'inner') || !result.released
     || !result.attached || result.survivors.length || !result.failureLog || !result.unfinishedLog
     || !result.logsOutsideScratch || result.checks[0]?.result !== 'fail'
     || result.checks[0]?.diagnostics?.[0]?.exitStatus !== 7
     || (result.mode === 'inner' && result.checks[1]?.localReason !== 'check-timeout') || result.audit);
   assert.equal(bad.length, 0, JSON.stringify(bad));
 }
+
+// A mirror check that exits on its own deadline has already ended. The validator
+// asks the controller to confirm the drain, and keeps running to record the
+// result, rather than asking it to end the round (which also ended the validator).
+async function checkChildTimeoutDrain(t, mode) {
+  const f = fixture(t, `
+    cd "$HAM_RUN_DIR/checkout"
+    export HAM_CLOSE_VALIDATION_HEAD="$(git rev-parse HEAD)" HAM_CLOSE_VALIDATION_RECEIPT="$HAM_RUN_DIR/validation.json"
+    export HAM_CLOSE_VALIDATION_REMOTE_HEAD="$HAM_CLOSE_VALIDATION_HEAD"
+    export HAM_LOCAL_VALIDATION_CI_DEDUP=0 TMPDIR="$HAM_RUN_DIR/scratch"
+    export FIXTURE_CHECK_TIMEOUT=${mode === 'external-sigterm' ? 8 : 1}
+    status=0
+    "${process.execPath}" --import "$HAM_RUN_DIR/load.mjs" "${root}/bin/hammer-validate.mjs" --canonical --nominal-timeout 10 -- check.py &
+    printf '%s' "$!" > "$HAM_RUN_DIR/validator-pid"
+    wait "$!" || status=$?
+    printf '%s' "$status" > "$HAM_RUN_DIR/validator-status"
+    printf survived > "$HAM_RUN_DIR/survived"
+  `, { realCensus: true, timeoutMs: 12000 });
+  const checkout = join(f.dir, 'checkout');
+  mkdirSync(join(checkout, 'scripts/ci-mirror'), { recursive: true });
+  mkdirSync(join(f.dir, 'scratch'));
+  const git = (...args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8',
+    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
+  git('init', '-q');
+  writeFileSync(join(f.dir, 'load.mjs'), "import os from 'node:os'; os.loadavg = () => [0, 0, 0];\n");
+  // The first synthetic check passes (or fails for the local-failure mode); the second hangs.
+  writeFileSync(join(checkout, 'scripts/ci-mirror/run-ci-mirror.py'),
+    readFileSync(join(root, 'test/fixtures/ci-mirror-budget.py'), 'utf8')
+      .replace('check.py fail', `check.py ${mode === 'local-failure' ? 'fail' : 'ok'}`));
+  writeFileSync(join(checkout, 'check.py'), `
+import json, os, signal, subprocess, sys, time
+from pathlib import Path
+if sys.argv[1] == "ok":
+    print("synthetic pass")
+    sys.exit(0)
+if sys.argv[1] == "fail":
+    print("synthetic failure")
+    sys.exit(7)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen([sys.executable, "-c",
+    "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(6)"],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+path = Path(os.environ["HAM_RUN_DIR"]) / "check-ready"
+temporary = path.with_suffix(".tmp")
+temporary.write_text(json.dumps({"pid": os.getpid(), "pgid": os.getpgrp(), "child": child.pid}))
+temporary.replace(path)
+time.sleep(6)
+child.wait()
+`);
+  git('add', 'scripts/ci-mirror/run-ci-mirror.py', 'check.py');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--no-verify', '-qm', 'Synthetic validation head');
+  const checkoutHead = git('rev-parse', 'HEAD');
+  if (mode === 'unconfirmed') writeFileSync(join(f.dir, 'phantom-member'), '');
+  const p = f.start();
+  const check = await until(() => existsSync(join(f.dir, 'check-ready'))
+    && JSON.parse(readFileSync(join(f.dir, 'check-ready'), 'utf8')), 9000);
+  // Only the validator is signalled; the controller and the mirror are left alone.
+  if (mode === 'external-sigterm') process.kill(Number(readFileSync(join(f.dir, 'validator-pid'), 'utf8')), 'SIGTERM');
+  const [status] = await p.closed;
+  const owner = f.receipt();
+  const deferredPath = join(f.dir, `validation-deferred-${checkoutHead}.json`);
+  const deferral = existsSync(deferredPath) ? JSON.parse(readFileSync(deferredPath, 'utf8')) : null;
+  const survivors = controllerGroupSnapshot(check.pgid).filter(member => [check.pid, check.child].includes(member.pid));
+  if (survivors.length) await until(() => controllerGroupSnapshot(check.pgid).length === 0, 8000);
+  return { f, status, owner, deferral, survivors, output: p.output(), checkoutHead,
+    survived: existsSync(join(f.dir, 'survived')),
+    validatorStatus: existsSync(join(f.dir, 'validator-status')) ? readFileSync(join(f.dir, 'validator-status'), 'utf8') : null };
+}
+
+test('child-check timeout with a confirmed drain and a clean head publishes from the surviving validator',
+  { timeout: 30000 }, async t => {
+    const r = await checkChildTimeoutDrain(t, 'confirmed');
+    assert.equal(r.status, 0, r.output);
+    assert.equal(r.survived, true, 'the validator ends on its own and the close shell continues');
+    assert.equal(r.validatorStatus, '0', r.output);
+    assert.equal(r.owner.reason, 'shell-exited');
+    assert.equal(r.owner.killSent, false, 'no group cleanup was requested of the controller');
+    assert.equal(r.owner.drained, true);
+    assert.deepEqual(r.survivors, []);
+    assert.equal(r.deferral.reason, 'child-check-timeout');
+    assert.equal(r.deferral.cleanup, 'finished');
+    assert.equal(r.deferral.cleanCheckout, true);
+    assert.equal(r.deferral.localFailureObserved, false);
+    assert.equal(r.deferral.publishable, true);
+    assert.match(r.output, /candidate can publish|wait for exact-head GitHub checks/);
+  });
+
+test('child-check timeout whose drain the controller cannot confirm stays deferred', { timeout: 30000 }, async t => {
+  const r = await checkChildTimeoutDrain(t, 'unconfirmed');
+  assert.equal(r.status, 143, r.output);
+  assert.equal(r.survived, false, 'the controller ended the round');
+  assert.equal(r.owner.reason, 'validation-descendants-or-probe-unconfirmed');
+  assert.equal(r.deferral.reason, 'child-check-timeout');
+  assert.equal(r.deferral.publishable, false);
+  assert.equal(r.deferral.ciAuthoritative, false);
+  assert.notEqual(r.deferral.cleanup, 'finished');
+  assert.deepEqual(r.survivors, []);
+});
+
+test('child-check timeout after a local failure stays blocked even with a confirmed drain', { timeout: 30000 }, async t => {
+  const r = await checkChildTimeoutDrain(t, 'local-failure');
+  assert.equal(r.validatorStatus, '1', r.output);
+  assert.equal(r.deferral.localFailureObserved, true);
+  assert.equal(r.deferral.publishable, false);
+  assert.equal(r.deferral.ciAuthoritative, false);
+});
+
+test('an external SIGTERM to the validator still ends the round and records no publishable deferral',
+  { timeout: 30000 }, async t => {
+    const r = await checkChildTimeoutDrain(t, 'external-sigterm');
+    assert.equal(r.status, 143, r.output);
+    assert.equal(r.survived, false);
+    assert.equal(r.owner.reason, 'validation-stopped');
+    assert.notEqual(r.deferral?.publishable, true);
+    assert.deepEqual(r.survivors, []);
+  });
 
 // Allow for process startup and teardown across multiple sequential controller
 // rounds even when other test workers are active. The individual stop budgets

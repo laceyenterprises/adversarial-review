@@ -253,6 +253,116 @@ producers of a *repeat* are `merge-disabled-for-repository` 1,785,
 | `stale-head` | `ama/daemon-merge.mjs:929`, `ama/merge-eligibility.mjs:285` | `ama/daemon-merge.mjs:112`, `ama/daemon-merge.mjs:925`, `ama/merge-eligibility.mjs:66` (+3) | 1 |
 | `stale-review-head` | `ama/eligibility.mjs:954`, `ama/merge-eligibility.mjs:272` | `bin/ama-rebase-authority.mjs:79`, `adapters/reviewer-runtime/cli-direct/classification.mjs:245`, `adversarial-gate-status.mjs:521` (+45) | 1 |
 
+## 2. The executors: who decides "what happens next to this PR"
+
+There is one *nominal* decision owner, the pure selector `nextAction`
+(`src/pr-next-action.mjs:808`, rows chosen by `selectRow` at `:367`). It does
+no I/O. Everything that acts on its answer is a separate executor, and each
+executor can rewrite the snapshot and re-select. Counting only code that
+**chooses or changes the next action** (not code that merely reports it):
+
+| # | executor | entry (path:line) | what it decides |
+|---|---|---|---|
+| E1 | selector | `src/pr-next-action.mjs:808` | row/action/actor/reason/deadline from a frozen snapshot |
+| E2 | closure pass | `src/ama-closure-orchestration.mjs:826` (`maybeDispatchAmaClosureForInner`) | runs the dispatch, then seven post-processors in sequence (E4, E7, E8, E9, plus below) |
+| E3 | hammer admission | `src/ama/dispatch-closer.mjs:7683-7730` | re-reads the cap, **rewrites the snapshot** (`:7709`), refuses with `hammer-retry-cap-exhausted` (`suppressHammerRetryCapExhaustion`, `:802`) |
+| E4 | background-launch gate | `src/ama-closure-orchestration.mjs:3302-3312` | re-reads the live PR, re-derives the decision, refuses with `closure-decision-mismatch` |
+| E5 | hammer wake | `src/hammer-wake.mjs` (`requestEligibleHammerWake`, called at `ama-closure-orchestration.mjs:2429`) | requests or skips a closer wake from the decision; dedupe and expiry-cap rules (`:276`, `:433`) |
+| E6 | cap-rehead | `src/ama/cap-rehead.mjs:43` (called at `ama-closure-orchestration.mjs:2445`) | dispatches a branch-maintenance builder when a wake was skipped for `retry-exhausted` |
+| E7 | budget escalation | `src/ama/closure-budget-escalation.mjs:104` (`escalateClosureBudget`) | refunds fault charges (`refundInconclusiveExhaustion`, `:27`) or pages `closure-<reason>` |
+| E8 | closure-recovery deadline | `src/ama/closure-recovery.mjs:128` | enforces the R04 ownership deadline |
+| E9 | mismatch + refresh counters | `src/ama/closure-refresh-loop.mjs` (`observeClosureDecisionMismatch`, `observeClosureRefreshLoop`) | two SQLite counters per PR (`decision_mismatch_cycle`, `refresh_cycle`); escalate to an operator page |
+| E10 | daemon clean-merge | `src/daemon-clean-merge.mjs:351`, called at `ama-closure-orchestration.mjs:2776` | merges a clean exact-head PR; its live gate is folded back into the snapshot (`observeDaemonGate`/`observeDaemonResult`, `closure-next-action.mjs:180,208`) |
+| E11 | no-progress lane | `src/watcher-no-progress-lane.mjs` (`:1002`) | demotes a PR's polling cadence when the handler decision flips; resets its series on a flip, parks at a reset cap of 5 |
+| E12 | repair epochs | `src/repair-epochs.mjs:448` (`repairCause`) | names the repair cause from a third cap read (default lifetime ceiling) |
+| E13 | operator rescue | `src/merge-agent-rescue-classifier.mjs:42` | decides whether an exhausted-budget PR is "repairable" |
+
+Report-only readers (do not select): `src/next-action-deadline.mjs:22` (the
+`next-action deadline expired … route=` log line), consumed by
+`posted-review-row.mjs:87` and `review-pipeline-health.mjs:63`;
+`ama/review-cycle-cap-route.mjs:84` (projection to `hammer-cap-exhausted`);
+`ama/operator-notice-route.mjs`.
+
+### 2.1 What each does when another disagrees
+
+| when… | …the executor does |
+|---|---|
+| E3 reads a spent cap but E1 selected a hammer dispatch | E3 returns `hammer-retry-cap-exhausted`; `observeClosureResult` (`closure-next-action.mjs:259-267`) writes `hammerCap.retryExhausted` into the snapshot; the next selection is `R07-stop`. Selected ≠ fresh. |
+| E4 re-derives a decision that is not a hammer dispatch and not R04 | returns `closure-decision-mismatch` with `retryAfterMs: 30_000` (`:3310`). **No `decisionMismatch` detail is attached on this branch**, so the log cannot say what the decision was. |
+| E2 sees `closure-decision-mismatch` | re-resolves exactly once (`:857-873`); if the new decision is daemon-merge or hammer dispatch it dispatches again, otherwise it takes the new decision's reason and waits 30s. |
+| E9 counts the second mismatch on the same head | returns `closure-decision-mismatch-escalated`, `needsOperator`, `skipMergeAgent: true`, and pages once per PR/head. The count saturates at 2 and is never reset on progress, so every later pass returns the escalated reason again. `skipMergeAgent: true` also withholds the legacy merge-agent fallback. |
+| E1 selects `R07-stop` `retry-exhausted`/`lifetime-exhausted` | E2 returns `closure-<reason>` without dispatching (`ama-closure-orchestration.mjs:2473-2479`); E5 records `skipped`; E6 may take custody; E7 then pages once. |
+| E6 finds a live/unacknowledged owner | returns `live-owner`; when `custody === true`, E2 (`:2458`, and `:3636` for the watcher outcome), E7 (`closure-budget-escalation.mjs:109`) and the final-outcome projection (`review-cycle-cap-route.mjs:85`) all **stand down**, so the page is suppressed while the cap-rehead owner exists. When `custody` is false/unknown they continue. |
+| E1 selects `R07-stop` but a clean exact-head review exists | the selector's `stopped()` (`pr-next-action.mjs:518-540`) re-selects with `daemonAfterSupersededStop` and returns daemon-merge only if the review is clean, same head, mergeable and either zero-finding or **newer than the stop timestamp**; otherwise it appends `supersession-not-fired:<why>` and keeps the stop. |
+| E10 declines (`daemon-failed-closed`, `merge-retry-budget-exhausted`) | recorded in `progress.daemonExecution`; selector reroutes to `R15-daemon-failed-closed` (hammer) or `R08-retry`; the refresh counter (E9) counts `snapshot-refresh` repeats and pages at 3 (`snapshot-refresh-no-progress`, 106 blockers). |
+| a decision flips between ticks | E11 resets its series (`handler decision changed`, 1,896 lines) and, at the cap of 5, holds the PR on the slow lane (531 lines) — so flip-flopping itself throttles the retries that would resolve it. |
+
+### 2.2 Cap-rehead has never dispatched
+
+`ama.cap_rehead.dispatched` appears **0** times in every retained watcher log
+(four rotated files ending 2026-11-13, 11-24, 11-30 and 12-06, plus the
+current file); `ama.cap_rehead.skipped` appears 3,360 times in the window and
+about 9,500 more in the rotated logs. The window's reasons: `blocking-findings`
+1,737, `live-owner` 1,220, `checks-red` 402, `dispatch-refused` 1. The
+deployed ledger directory (`data/follow-up-jobs/cap-rehead/`) holds exactly two
+attempt files, one of which is agent-os#12262 with status `unacknowledged`.
+The executor exists, is wired into the closure pass and three projections, and
+has had three fixes this week (#2290, #2296, #2297), but it has not launched
+one builder.
+
+### 2.3 Worked example: agent-os#12262 and `closure-decision-mismatch`
+
+Reconstructed from the watcher log (`hammer_wake`, `ama.cap_rehead.*`,
+`ama.closure_blocker` and the closer-settle lines for `laceyenterprises/agent-os#12262`):
+
+| time (UTC) | event | evidence |
+|---|---|---|
+| 12-07 22:37 → 23:57 | four heads: `2d037850` → `5fe6f80b` (hammer `review-findings-final`) → `88ab588f` (hammer `conflict-rebase`) → `214efb9c` (hammer `conflict-rebase`) | `hammer_wake` outcomes `requested` |
+| 12-08 00:08 → 07:15 | four `retry-no-merge` hammer requests on `214efb9c` | `hammer_wake` `requested`/`retry-no-merge` |
+| 00:17 → 07:10 | **187** `skipped / retry-exhausted` wakes on `214efb9c`, every one carrying `supersession-not-fired:reselected:R10-conflict:conflict-rebase`: the review was clean but the PR was conflicting, so the supersession re-selected a hammer row the spent budget cannot run | `hammer_wake.nextAction.evidenceRefs` |
+| same span | cap-rehead evaluated 187 times: `live-owner` 186 (custody false 71, unknown 115), `dispatch-refused` 1; it never dispatched | `ama.cap_rehead.skipped` |
+| same span | 111 `next-action deadline expired … reason=retry-exhausted` (route `closure-retry-exhausted`); 66 `closure-decision-mismatch-no-progress … cycles=2` blockers on `214efb9c`; 61 `closure-retry-exhausted` blockers | `ama.closure_blocker` |
+| 07:15 | hammer produces `4356c3b5` | `requested / retry-no-merge`, 07:15:12 |
+| 07:44 → 15:26 (last line in the log) | **159** `skipped / lifetime-exhausted` wakes on `4356c3b5`, all `supersession-not-fired:stop-time-unknown`; 41 `closure-lifetime-exhausted` and 45 `closure-decision-mismatch-no-progress` blockers | `hammer_wake`, `ama.closure_blocker` |
+| whole span | 173 `closure-decision-mismatch` outcomes; 181 background hammer launches started; 243 `adversarial gate … success (review-settled)`; **0** `clean-exact-head` wakes | log lines |
+
+Two different failures sit under one reason string:
+
+1. **`214efb9c` — a clean review on a conflicting PR.** The only useful action
+   was a rebase. The selector's supersession correctly refused to merge a
+   conflicting head and re-selected `R10-conflict` → hammer, but the hammer's
+   per-PR budget was spent, so the row could never run. That is the
+   `closure-recovery` (`R07-stop`) ↔ `hammer` disagreement.
+2. **`4356c3b5` — `stop-time-unknown`.** The hammer-authored head was reviewed
+   as `settled-advisory-review` (advisory findings, so `zeroFindings` is false
+   and `cleanBudgetOnly` at `pr-next-action.mjs:526` is false). The supersession
+   then needs the cap's `recordedAt` to compare against the review's `postedAt`,
+   and `recordedAt` is `null` when lifetime-charge accounting is incomplete and
+   no durable alert exists (`ama/hammer-retry-cap.mjs:468-471`). No timestamp, no
+   supersession, forever.
+
+How the mismatch string is produced (code read; the payload is not logged):
+the selector's `R07-stop` decision is `action: 'hammer', actor: 'closure-recovery',
+queue.intent: 'reconcile'`. The background hammer launch gate accepts exactly two
+decision shapes: `hasHammerDispatchIntent` (actor `hammer`, intent `dispatch`) and
+`hasClosureRecoveryIntent`, which is pinned to `row === 'R04-ownership'`
+(`closure-next-action.mjs:27-45`, `ama-closure-orchestration.mjs:3306-3312`). An
+`R07-stop` decision is neither, so it falls through to
+`reason: 'closure-decision-mismatch'` at `:3310`. `ama/closure-recovery.mjs:2-8`
+records that the same fall-through was already fixed once, for R04.
+The log supports it: 181 background launches started, 173 settled as
+`closure-decision-mismatch`. The unproven link is whether `R07-stop` is what the
+launch gate re-derived each time, because no `decisionMismatch` detail reaches
+the log; the brief for pass 1 starts by logging it.
+
+Fleet-wide the pattern is not specific to #12262: 44 of the 69 PRs with a
+`closure-decision-mismatch` outcome also had `retry-exhausted`/`lifetime-exhausted`
+wakes (4,214 of 4,570 mismatch lines). Of the 4,421 exhausted-budget wakes,
+the supersession reasons were `review-not-daemon-eligible` 2,784 (44 PR-heads),
+`stop-time-unknown` 1,089 (25), `review-head-mismatch` 243 (4), `R10-conflict`
+254 (4), `review-not-newer` 51 (3). `budget-superseded-by-zero-finding-review`,
+the success ref, appeared in **0** wake lines.
+
 ## Appendix A — literals that did not fire in the window
 
 500 lexical literals (producer only; consumers listed when another `src/` file names the string).

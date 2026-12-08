@@ -11,7 +11,7 @@ import { readLatestHoldRelease } from '../operator-hold-release.mjs';
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
 import { companionOnlyStop, evaluateCompanionWait, COMPANION_FLOAT_WAIT_MS,
   WAITING_ON_COMPANION, refundDependencyWaits } from './companion-stop-wait.mjs';
-import { COMPANION_PR_MISSING } from './hammer-stop-origin.mjs';
+import { BUILDER_OWNED_STOP_CODES, COMPANION_PR_MISSING } from './hammer-stop-origin.mjs';
 import { observeClosureWait } from './closure-wait.mjs';
 // CLOSERSTOPTRANSIENT-01: the historical input-change rule below applies only
 // to explicitly listed deterministic refusals. Other no-merge stops use a
@@ -163,6 +163,8 @@ const DETERMINISTIC_STOP_REASONS = new Set([
   'blocking-findings-present', 'blocking-findings-unknown',
   'non-blocking-findings-present', 'non-blocking-findings-unknown',
   'review-currency-unproven',
+  // CLOSERPROTECTED-01: the builder's update, not another closer, changes this.
+  ...BUILDER_OWNED_STOP_CODES,
   // Auth, predecessor state, CI and opaque merge failures can recover on the
   // same head. In particular permanent-merge-rejection includes HTTP 403 and
   // required checks; its name is not evidence of a deterministic refusal.

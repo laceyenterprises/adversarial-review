@@ -26,6 +26,15 @@ A retryable hammer deferral carries optional `attempts[].continuation`
 when available, numeric `prNumber`, `submodulePath` and `baseGitlinkSha`. The
 last field records the submodule pointer at the observed superproject base.
 
+`required-checks-failed` and `remediation-protected-paths` are world stops: red
+required checks whose repair lies in a protected path outside the PR diff, which a
+closer may never edit. They name no `continuation`. Their attempt records `next`
+(the builder-update notice) and, when the closer supplied them, `missingEvidence`
+with `summary`, `failedChecks` (check names), `protectedPaths` (repo-relative) and
+`closerSummary` (one bounded line; links and token-like runs removed). The watcher
+reads them as a deterministic, repairable refusal for the existing scoped PR-update
+route.
+
 HAMWRITERREFUND-01 adds optional `attempts[].mergeWriter` on
 `hammer-gh-pr-merge` attempts. `merge-writer-intent` records the exact
 `validatedHead`, `baseRef`, `baseSha` and the initial `phase: review-proof`

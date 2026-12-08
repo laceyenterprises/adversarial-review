@@ -9,6 +9,16 @@ import { SOCKET_PATH_HARNESS_FAULT } from '../harness-fault.mjs';
 
 export const COMPANION_PR_MISSING = 'companion-submodule-pr-missing';
 
+// CLOSERPROTECTED-01: red required checks whose repair lies in a protected
+// path outside the PR's diff. A closer may never edit that path, so another
+// closer on the same head cannot succeed; the PR's builder owns the update.
+// The second code is the guarded publisher's refusal code
+// (REMEDIATION_PROTECTED_PATHS); it is spelled out here so this registry stays
+// a leaf module.
+export const REQUIRED_CHECKS_FAILED = 'required-checks-failed';
+export const PROTECTED_PATH_REPAIR = 'remediation-protected-paths';
+export const BUILDER_OWNED_STOP_CODES = Object.freeze([REQUIRED_CHECKS_FAILED, PROTECTED_PATH_REPAIR]);
+
 export const HAMMER_INFRASTRUCTURE_OUTCOMES = new Set([
   'overload-deferred',
   'hammer-command-error',
@@ -124,6 +134,9 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   'builder-token-merge-refused': 'world',
   'live-head-moved-before-merge': 'world',
   'required-checks-pending': 'world',
+  // CLOSERPROTECTED-01: a world fact about this head, owned by the builder.
+  [REQUIRED_CHECKS_FAILED]: 'world',
+  [PROTECTED_PATH_REPAIR]: 'world',
   'retry-base-not-contained': 'world',
   'stacked-base-merged': 'world',
   'lane-busy': 'world',

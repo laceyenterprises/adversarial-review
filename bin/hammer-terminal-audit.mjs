@@ -1,25 +1,36 @@
 #!/usr/bin/env node
+import { BUILDER_OWNED_STOP_CODES } from '../src/ama/hammer-stop-origin.mjs';
+import { builderHandoffEvidence } from '../src/ama/builder-owned-stop.mjs';
 import { REPAIRABLE_CONFLICT, RepairableConflictError, RepairHandoffRefused, CloserCorrectionRequired, recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 
 // --final marks the run's last command: no retry, remediation or phase follows.
 const args = process.argv.slice(2);
 const final = args[0] === '--final';
-const [reason, headSha, companionJson] = final ? args.slice(1) : args;
+const [reason, headSha, detailsJson] = final ? args.slice(1) : args;
 if (!/^[a-z][a-z0-9:-]*$/.test(reason || '')) {
-  process.stderr.write('usage: hammer-terminal-audit [--final] <reason-code> [head-sha [companion-wait-json]]\n');
+  process.stderr.write('usage: hammer-terminal-audit [--final] <reason-code> [head-sha [details-json]]\n');
   process.exitCode = 64;
 } else {
-  let companionWait;
-  if (companionJson !== undefined) {
+  // The details are the companion wait for a missing-companion stop, and the
+  // closer's paraphrased failing checks, protected paths and summary for a
+  // builder-owned stop (CLOSERPROTECTED-01). Other codes ignore them.
+  let details;
+  if (detailsJson !== undefined) {
     try {
-      companionWait = JSON.parse(companionJson);
+      details = JSON.parse(detailsJson);
     } catch {
-      process.stderr.write('HAM: invalid companion wait JSON. Recording the stop without companion metadata.\n');
+      process.stderr.write('HAM: invalid companion wait JSON. Recording the stop without stop details.\n');
     }
   }
   try {
-    const audit = recordHammerEarlyFailure(reason, { headSha, final, companionWait });
+    const audit = recordHammerEarlyFailure(reason, { headSha, final, companionWait: details, builderHandoff: details });
     if (!audit && !(reason === REPAIRABLE_CONFLICT && !final)) throw new Error('missing audit identity');
+    // The builder's brief is only as specific as this account of the stop.
+    if (BUILDER_OWNED_STOP_CODES.includes(reason.split(':')[0]) && !builderHandoffEvidence(details)) {
+      process.stderr.write('HAM: the builder is told only that a protected-path repair is needed. Repeat this command with '
+        + 'a details JSON argument {"failedChecks":["<check name>"],"protectedPaths":["<repo path>"],'
+        + '"summary":"<your own one-sentence paraphrase, no raw output>"} to name them.\n');
+    }
   } catch (error) {
     if (error instanceof RepairHandoffRefused) {
       process.stdout.write(`${error.reason}\n`);

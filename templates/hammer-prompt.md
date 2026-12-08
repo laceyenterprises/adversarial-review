@@ -321,6 +321,7 @@ Scope rules take precedence over all-findings and CI-repair mandates:
 - Never edit `.github/workflows/` or add CI checks, CI suites, ci-mirror manifest entries, required checks, gates, ratchets, guards or override labels. Record "declined: CI changes are operator-only" in the HAM audit comment; make no change.
 - Name requested dedicated-ticket or follow-up work in the HAM audit comment; do not implement it here.
 - Never edit a live build pack's `projects/<slug>/plan.json`, `SPEC.md`, `SPEC.meta.json` or `prompts/**`, even this PR's own; the guard helper's instructions keep those findings operator-owned. If the helper fails, treat every such path as live.
+- When a remediation edits `SPEC.md` or `SPEC.meta.json` of a pack the guard reports as not live, rebind that pack's spec identity in the same commit: set the plan's `specRef` (`<slug>@<hash>`) and every prompt pin of the old identity to the identity the repository's truth gate reports for the edited spec, or its documented lock-identity command prints. Change nothing else in those files, then re-run canonical validation. A truth-gate failure caused by your own spec edit is yours to fix, not an operator item.
 
 ## Operator-label gates (LABELGATE-01)
 

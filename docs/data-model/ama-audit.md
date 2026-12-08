@@ -26,12 +26,15 @@ A retryable hammer deferral carries optional `attempts[].continuation`
 when available, numeric `prNumber`, `submodulePath` and `baseGitlinkSha`. The
 last field records the submodule pointer at the observed superproject base.
 
-`required-checks-failed` and `remediation-protected-paths` are world stops: red
-required checks whose repair lies in a protected path outside the PR diff, which a
-closer may never edit. They name no `continuation`. Their attempt records `next`
+`required-checks-failed` (red required checks the closer cannot repair) and
+`remediation-protected-paths` (repair requires a protected path outside the PR
+diff) are world stops. They name no `continuation`. Their attempt records `next`
 (the builder-update notice) and, when the closer supplied them, `missingEvidence`
-with `summary`, `failedChecks` (check names), `protectedPaths` (repo-relative) and
-`closerSummary` (one bounded line; links and token-like runs removed). The watcher
+with `summary`, `failedChecks` (bounded check names), `protectedPaths` (validated
+repo-relative paths) and `closerSummary` (one bounded line). Check names and the
+closer summary redact credential patterns and links. Invalid or credential-shaped
+paths are dropped. A later builder-owned stop from the same launch and head can
+append details if the prior builder-owned attempt had no `missingEvidence`. The watcher
 reads them as a deterministic, repairable refusal for the existing scoped PR-update
 route.
 

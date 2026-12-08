@@ -5,28 +5,43 @@
 // This module grants no edit, lease or merge authority and widens no scope: a
 // closer still never edits a protected path outside the PR's diff.
 
+import { PROTECTED_PATH_REPAIR } from './hammer-stop-origin.mjs';
+
 const MAX_CHECKS = 8;
 const MAX_PATHS = 16;
 const CHECK_LIMIT = 120;
 const PATH_LIMIT = 200;
 const SUMMARY_LIMIT = 400;
 
-// The closer supplies a paraphrase. Whatever else arrives is reduced to one
-// bounded line with links and token-like runs removed, so raw transport or
-// log output cannot ride into the durable record or the builder's brief.
+function redactHandoffSecrets(value) {
+  return value
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{8,})/gu, '[redacted]')
+    .replace(/\b(?:authorization\s*:\s*(?:basic|token)|bearer)\s+[^\s'"]+/giu, '[redacted]')
+    .replace(/\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,}]+)/giu, '[redacted]')
+    // Reserve the fallback for opaque runs such as hex or mixed Base64-like
+    // values. Length alone is common in check names and file names.
+    .replace(/[A-Za-z0-9+]{32,}={0,2}/gu, run => {
+      const opaque = /^[a-f0-9]+$/iu.test(run) || /^(.)\1+$/u.test(run) || /[+=]/u.test(run)
+        || (/[A-Z]/u.test(run) && /[a-z]/u.test(run) && /\d/u.test(run));
+      return opaque ? '[redacted]' : run;
+    });
+}
+
+// The closer supplies a paraphrase. Redact before truncating so the length
+// limit cannot cut a credential in half and leave part of it visible.
 function boundedLine(value, limit) {
   if (typeof value !== 'string') return '';
-  const text = value
+  const text = redactHandoffSecrets(value
     .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
-    .replace(/\bhttps?:\/\/\S+/giu, '[link]')
-    .replace(/[A-Za-z0-9+/_=-]{32,}/gu, '[redacted]')
+    .replace(/\bhttps?:\/\/\S+/giu, '[link]'))
     .replace(/\s+/gu, ' ').trim();
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }
 
 function repoRelativePath(value) {
-  if (typeof value !== 'string' || !value || value.length > PATH_LIMIT || /[\p{Cc}\p{Cf}\\]/u.test(value)) return null;
-  if (value.startsWith('/') || value.split('/').some(part => part === '..' || part === '')) return null;
+  if (typeof value !== 'string' || !value || value.length > PATH_LIMIT || /[^A-Za-z0-9._/-]/u.test(value)) return null;
+  if (value.split('/').some(part => !part || part === '.' || part === '..')) return null;
+  if (redactHandoffSecrets(value) !== value) return null;
   return value;
 }
 
@@ -48,17 +63,20 @@ export function builderHandoffEvidence(details) {
 const list = items => items.map(item => `"${item}"`).join(', ');
 
 /** The refusal's `next` text and `missingEvidence` for a builder-owned stop. */
-export function builderOwnedStopRecord(evidence) {
+export function builderOwnedStopRecord(reason, evidence) {
   const checks = evidence?.failedChecks?.length ? `required check(s) ${list(evidence.failedChecks)} are red`
     : 'required checks are red';
   const paths = evidence?.protectedPaths?.length ? `protected path(s) ${list(evidence.protectedPaths)}`
     : 'a protected path';
-  const next = `Update this PR's own change set: ${checks}, and the repair lies in ${paths} outside the PR diff, `
-    + 'which a closer may never edit. As the PR builder, change what the PR needs in its own change set, '
+  const protectedRepair = Boolean(evidence?.protectedPaths?.length) || reason === PROTECTED_PATH_REPAIR;
+  const cause = protectedRepair ? `${checks}, and the repair lies in ${paths} outside the PR diff, which a closer may never edit`
+    : `${checks} and the closer cannot repair them`;
+  const summary = `${checks[0].toUpperCase()}${checks.slice(1)}${protectedRepair ? `; repair lies in ${paths}` : ''}.`;
+  const next = `Update this PR's own change set: ${cause}. As the PR builder, change what the PR needs in its own change set, `
     + 'push the update and let the PR return to normal review.'
     + (evidence?.closerSummary ? ` Closer summary: ${evidence.closerSummary}` : '');
   if (!evidence) return { next };
-  return { next, missingEvidence: { summary: `${checks[0].toUpperCase()}${checks.slice(1)}; repair lies in ${paths}.`,
+  return { next, missingEvidence: { summary,
     ...(evidence.failedChecks.length && { failedChecks: evidence.failedChecks }),
     ...(evidence.protectedPaths.length && { protectedPaths: evidence.protectedPaths }),
     ...(evidence.closerSummary && { closerSummary: evidence.closerSummary }) } };

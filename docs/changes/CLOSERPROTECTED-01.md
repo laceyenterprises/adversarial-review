@@ -31,12 +31,15 @@ closure pass selects `R09-ci-red` / hammer and launches a closer on the same hea
 - `src/ama/hammer-stop-hold.mjs`: both codes join the deterministic refusals, so the
   hold lasts until an input (head, checks, review) changes. No same-head re-drive.
 - `src/ama/builder-owned-stop.mjs` (new): bounds and sanitizes the closer's account
-  (failing checks, protected paths, a one-line summary: links and token-like runs
-  removed, controls stripped) and builds the notice.
+  and builds the notice. Long check names and paths retain ordinary separators.
+  Credential patterns are redacted in text, and unsafe or credential-shaped
+  protected paths are dropped. Red checks alone do not imply a protected-path repair.
 - `src/ama/hammer-terminal-audit.mjs`, `bin/hammer-terminal-audit.mjs`: the attempt
   records `next` and optional `missingEvidence`; the third CLI argument is now
   "details JSON" (companion wait for the companion stop, builder details for these
-  codes). Without details the helper prints a stderr hint; the prompt is unchanged.
+  codes). Either builder-owned code can append details after an earlier
+  builder-owned attempt without evidence from the same launch and head. Without
+  details the helper prints a stderr hint.
 
 ## Route chosen: the existing builder-update route
 

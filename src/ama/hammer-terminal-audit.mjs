@@ -94,8 +94,9 @@ export function recordHammerEarlyFailure(reason, {
     reason = origin === 'closer' && parts[0] === 'review-evidence-invalid' ? parts[1] : parts[0];
   }
   // CLOSERPROTECTED-01: a builder-owned stop records the repair it needs.
-  const builderEvidence = BUILDER_OWNED_STOP_CODES.includes(reason) ? builderHandoffEvidence(builderHandoff) : null;
-  const builderRecord = BUILDER_OWNED_STOP_CODES.includes(reason) ? builderOwnedStopRecord(builderEvidence) : null;
+  const builderOwnedStop = BUILDER_OWNED_STOP_CODES.includes(reason);
+  const builderEvidence = builderOwnedStop ? builderHandoffEvidence(builderHandoff) : null;
+  const builderRecord = builderOwnedStop ? builderOwnedStopRecord(reason, builderEvidence) : null;
   const identity = {
     hqRoot: env.HAM_HQ_ROOT || env.HQ_ROOT,
     repo: env.HAM_REPO,
@@ -158,7 +159,7 @@ export function recordHammerEarlyFailure(reason, {
   const companionEvidenceAdded = companion && prior?.reason === reason && !prior.companionWait;
   const validationEvidence = reason === 'validation-failed' ? validationFailure : null;
   const validationEvidenceAdded = validationEvidence && prior?.reason === reason && !prior.validationFailure;
-  const builderEvidenceAdded = builderEvidence && prior?.reason === reason && !prior.missingEvidence;
+  const builderEvidenceAdded = builderEvidence && BUILDER_OWNED_STOP_CODES.includes(prior?.reason) && !prior.missingEvidence;
   const latest = existing?.attempts?.at(-1);
   // Verify-head may record a gate cap while routing the head to local repair.
   const repairAfterGateCap = rebaseRedrive && prior && prior === latest

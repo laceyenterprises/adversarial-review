@@ -30,9 +30,9 @@ const HEAD = 'a'.repeat(40);
 const LRQ = 'lrq_synthetic-closerprotected-01';
 const AT = '2026-01-01T00:00:00.000Z';
 const quiet = { log() {}, warn() {}, error() {} };
-const CHECK = 'unit-suite';
-const PATHS = ['scripts/pinned-commands.test.mjs'];
-const SUMMARY = 'The manifest in this PR renamed two commands; a pinned test outside the diff still expects the old names.';
+const CHECK = 'ci/check-state-machine-projections';
+const PATHS = ['scripts/check-state-machine-projections.test.mjs'];
+const SUMMARY = 'Check fails in src/ama/closer-inconclusive-retry.mjs after the manifest rename.';
 const HANDOFF = { failedChecks: [CHECK], protectedPaths: PATHS, summary: SUMMARY };
 
 function scratch(t) {
@@ -195,22 +195,70 @@ test('an unrelated unregistered code still becomes the retried infrastructure st
 
 test('builder handoff evidence is bounded, single-line and carries no raw transport output', t => {
   const root = scratch(t);
-  const raw = `first line\nsecond\tline https://synthetic.invalid/run/1 token ${'x'.repeat(60)} ${'y'.repeat(900)}`;
-  closerEnds(root, 'required-checks-failed', { failedChecks: [CHECK, 7, ''], protectedPaths: [...PATHS, '../escape', 'a\nb'],
-    summary: raw });
+  const githubToken = `ghp_${'a'.repeat(36)}`;
+  const bearer = 'synthetic/value.with-separators';
+  const longCheck = 'checkstatemachinedocumentationprojections';
+  const invalidPaths = ['../escape', './scripts/example.mjs', 'scripts/./example.mjs', 'a\nb', 'a"b',
+    'arbitrary words', `Authorization: Bearer ${bearer}`, githubToken, `scripts/${githubToken}.log`, 'x'.repeat(60)];
+  const raw = `first line\nsecond\tline https://synthetic.invalid/run/1 Authorization: Bearer ${bearer} ${'x'.repeat(60)} ${'y'.repeat(900)}`;
+  closerEnds(root, 'required-checks-failed', { failedChecks: [CHECK, longCheck, githubToken, 7, ''],
+    protectedPaths: [...PATHS, ...invalidPaths], summary: raw });
   const { missingEvidence, next } = lastAttempt(root);
-  assert.deepEqual(missingEvidence.failedChecks, [CHECK]);
+  assert.equal(missingEvidence.failedChecks[0], CHECK);
+  assert.equal(missingEvidence.failedChecks[1], longCheck);
+  assert.match(missingEvidence.failedChecks[2], /redacted/i);
   assert.deepEqual(missingEvidence.protectedPaths, PATHS);
   assert.ok(missingEvidence.closerSummary.length <= 400);
   assert.doesNotMatch(missingEvidence.closerSummary, /[\n\t]|https?:|x{32}/);
+  const serialized = JSON.stringify({ missingEvidence, next });
+  assert.ok(!serialized.includes(githubToken));
+  assert.ok(!serialized.includes(bearer));
   assert.match(next, /protected path/);
+});
+
+for (const [prior, reason] of [
+  [REMEDIATION_PROTECTED_PATHS, 'required-checks-failed'],
+  ['required-checks-failed', REMEDIATION_PROTECTED_PATHS],
+]) {
+  test(`${reason} can add builder details after ${prior} in the same launch`, t => {
+    const root = scratch(t);
+    const env = auditEnv(root);
+    recordHammerEarlyFailure(prior, { env, headSha: HEAD });
+    recordHammerEarlyFailure(reason, { env, headSha: HEAD, final: true, builderHandoff: HANDOFF });
+    const attempt = lastAttempt(root);
+    assert.equal(attempt.reason, reason);
+    assert.deepEqual(attempt.missingEvidence.protectedPaths, PATHS);
+    assert.deepEqual(readHammerStopForHead({ hqRoot: root, repo: REPO, prNumber: PR, headSha: HEAD })
+      .refusal.missingEvidence.failedChecks, [CHECK]);
+  });
+}
+
+test('red required checks without protected paths make no protected-path claim', t => {
+  const root = scratch(t);
+  const summary = 'Schema mismatch inside the PR diff';
+  closerEnds(root, 'required-checks-failed', { failedChecks: [CHECK], summary });
+  const { next, missingEvidence } = lastAttempt(root);
+  assert.match(next, /closer cannot repair them/);
+  assert.doesNotMatch(next, /protected path|outside the PR diff/);
+  assert.doesNotMatch(missingEvidence.summary, /protected path/);
+  assert.equal(missingEvidence.closerSummary, summary);
+  assert.equal(missingEvidence.protectedPaths, undefined);
+});
+
+test('a protected-path stop without a named path still explains the scope restriction', t => {
+  const root = scratch(t);
+  closerEnds(root, REMEDIATION_PROTECTED_PATHS, { failedChecks: [CHECK] });
+  const { next, missingEvidence } = lastAttempt(root);
+  assert.match(next, /a protected path outside the PR diff/);
+  assert.match(missingEvidence.summary, /a protected path/);
 });
 
 test('a stop with no supplied details still records a builder-owned refusal', t => {
   const root = scratch(t);
-  closerEnds(root, 'required-checks-failed', undefined);
+  closerEnds(root, 'required-checks-failed', null);
   const attempt = lastAttempt(root);
   assert.equal(attempt.outcome, 'failed-without-merge');
+  assert.equal(attempt.missingEvidence, undefined);
   const stop = readHammerStopForHead({ hqRoot: root, repo: REPO, prNumber: PR, headSha: HEAD });
   assert.equal(stop.deterministic, true);
   assert.equal(stop.refusal.repairable, true);
@@ -232,7 +280,13 @@ test('the terminal-audit command records the closer\'s details, and hints at the
   const bare = scratch(t);
   const second = run(bare, '--final', 'required-checks-failed', HEAD);
   assert.equal(second.status, 0, second.stderr);
-  assert.match(second.stderr, /builder is told only that a protected-path repair is needed/);
+  assert.match(second.stderr, /builder is told only the stop reason/);
   assert.equal(lastAttempt(bare).missingEvidence, undefined);
   assert.equal(lastAttempt(bare).outcome, 'failed-without-merge');
+
+  const invalid = scratch(t);
+  const third = run(invalid, '--final', 'required-checks-failed', HEAD, '{invalid');
+  assert.equal(third.status, 0, third.stderr);
+  assert.match(third.stderr, /invalid stop details JSON/);
+  assert.equal(lastAttempt(invalid).missingEvidence, undefined);
 });

@@ -17,11 +17,13 @@ import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
 import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.mjs';
 import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
+import { writeReviewCarryForwardRecord } from '../src/review-carry-forward.mjs';
 
 const repo = 'sample/service';
 const prNumber = 41;
 const H1 = 'a'.repeat(40);
 const H2 = 'b'.repeat(40);
+const H3 = 'c'.repeat(40);
 const REQUESTED_AT = '2026-01-01T00:05:00.000Z';
 const POSTED_AT = '2026-01-01T00:10:00.000Z';
 
@@ -42,6 +44,7 @@ const OLD_REQUEST_CHANGES = BLOCKING_BODY.replace('Broken guard', 'Original defe
 
 function fixture(t, {
   rowHead = H2, rowStatus = 'posted', postedAt = POSTED_AT, passBody = ADVISORY_BODY,
+  capturedAt = '2026-01-01T00:10:05.000Z',
   jobOverrides = {},
 } = {}) {
   const rootDir = mkdtempSync(join(tmpdir(), 'advisorysettle-01-'));
@@ -54,7 +57,7 @@ function fixture(t, {
     const key = { repo, prNumber, attemptNumber: 1, passKind: 'rereview' };
     const pass = beginReviewerPass(rootDir, { ...key, reviewerClass: 'codex', headSha: rowHead });
     updateReviewerPassBodyCapture(rootDir, { ...key, bodyMd: passBody, verdict: 'comment-only' });
-    db.prepare("UPDATE reviewer_passes SET gh_comment_id='1', body_captured_at='2026-01-01T00:10:05.000Z' WHERE pass_id=?").run(pass.pass_id);
+    db.prepare("UPDATE reviewer_passes SET gh_comment_id='1', body_captured_at=? WHERE pass_id=?").run(capturedAt, pass.pass_id);
   }
   // Job J: the Request-changes review on H1 was remediated; the re-review it asked for is the request.
   const completedDir = join(rootDir, 'data', 'follow-up-jobs', 'completed');
@@ -96,6 +99,57 @@ test('replay: the gate settles without the settled-review resolver (status-publi
   const fx = fixture(t);
   const { decision } = await gateFor(fx, { includeSettledReview: false });
   assert.equal(decision.reason, 'review-settled');
+});
+
+test('regression: the gate uses a posted advisory carried forward from the reviewed head', async t => {
+  const fx = fixture(t);
+  const { written } = writeReviewCarryForwardRecord(fx.rootDir, {
+    repo, prNumber, proof: { proven: true, reviewedHead: H2, currentHead: H3 },
+    settledReview: { verdict: 'comment-only', blockingFindingCount: 0 },
+  });
+  assert.equal(written, true);
+  const { snapshot, decision } = await gateFor(fx, { headSha: H3, includeSettledReview: false });
+  assert.deepEqual(snapshot.postedReReview, { body: ADVISORY_BODY, headSha: H2 });
+  assert.equal(decision.reason, 'review-settled');
+});
+
+test('regression: only verified rebase currency carries the posted advisory to a newer head', async t => {
+  const { snapshot } = await gateFor(fixture(t));
+  const decide = proof => pickAdversarialGateStatus({
+    ...snapshot, env: {}, headSha: H3,
+    reviewCurrency: { reviewedHead: H2, currentHead: H3, current: true, proof },
+  });
+  assert.equal(decide('reviewed-rebase-replay').reason, 'review-settled');
+  assert.equal(decide('ancestor').reason, 'stale-review-head');
+});
+
+test('regression: a body from a different head cannot fulfill the request', async t => {
+  const { snapshot } = await gateFor(fixture(t, { passBody: null }), { includeSettledReview: false });
+  const inputs = { ...snapshot, env: {}, postedReReview: { body: ADVISORY_BODY, headSha: H1 } };
+  assert.equal(pickAdversarialGateStatus(inputs).reason, 'rereview-queued');
+  const reviewRow = { ...inputs.reviewRow, review_body: BLOCKING_BODY };
+  assert.equal(pickAdversarialGateStatus({ ...inputs, reviewRow }).reason, 'blocking-review');
+});
+
+test('regression: a posted row cannot reuse a capture that predates the request', async t => {
+  const fx = fixture(t, { capturedAt: '2026-01-01T00:04:00.000Z' });
+  beginReviewerPass(fx.rootDir, {
+    repo, prNumber, attemptNumber: 2, passKind: 'rereview', reviewerClass: 'codex', headSha: H2,
+  });
+  const { snapshot, decision } = await gateFor(fx, { includeSettledReview: false });
+  assert.equal(snapshot.postedReReview, null);
+  assert.equal(decision.reason, 'rereview-queued');
+});
+
+test('regression: status publishing classifies waiver findings from the posted re-review', async t => {
+  const fx = fixture(t, { passBody: BLOCKING_BODY.replace('Broken guard', '[ci-cost-guard] Waiver required') });
+  const { decision } = await gateFor(fx, { includeSettledReview: false });
+  assert.equal(decision.state, 'failure');
+  assert.equal(decision.reason, 'operator-label-required:ci-cost-approved');
+  assert.equal(decision.operatorDecisionRequired, true);
+  assert.deepEqual(decision.operatorLabelGates, [{
+    check: 'ci-cost-guard', label: 'ci-cost-approved', reason: 'operator-label-required:ci-cost-approved',
+  }]);
 });
 
 // Composition check: the daemon is handed the real post-change snapshot. (The daemon

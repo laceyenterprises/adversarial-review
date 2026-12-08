@@ -3294,10 +3294,13 @@ are required. See [stacked-base holds](data-model/stacked-base-holds.md).
 ## Live head branch confirmation (BRANCHPROBE-01)
 
 The closer's pre-launch PR read treats `headRepository: null` as unknown and
-confirms the exact head ref with bounded, noninteractive `git ls-remote
---exit-code --heads`, falling back to the base repository URL. An identified
+confirms the exact head ref with a bounded `gh api
+repos/<owner>/<repo>/git/matching-refs/heads/<branch>` read (CLOSERBRANCHPROBE-01:
+the same authenticated, owner-routed credential path as the PR read, not the
+ambient git credential), falling back to the base repository URL. An identified
 fork uses its own repository URL. A fork identified by `isCrossRepository`
-without a head repository stays unknown and retries without a base probe. Only exit code 2 authorizes
+without a head repository stays unknown and retries without a base probe. Only a
+successful read whose list lacks the exact ref authorizes
 `no-dispatch / abandoned-pr-closed / live-head-branch-missing`.
 
 A failed, timed-out or empty successful confirmation leaves branch existence
@@ -3308,12 +3311,15 @@ poll. No merge-agent fallback runs during that wait. After deployment, verify
 that existing branches never receive `live-head-branch-missing`, and that
 unknown reads resume normal dispatch after confirmation recovers.
 
-Unidentified forks have a separate six-hour window, recorded per head in
-`unresolvedForkHeadSince`. Repeated unknown fork reads preserve that timestamp
-and launch budget. Confirmed repository metadata clears the window. If the fork
-is still unidentified at the deadline, the closer writes `no-dispatch` with
-reason `live-head-fork-unresolved`, logs a warning, releases the pending lease,
-and returns `needsOperator: true`. It does not claim that the branch was deleted
+Unresolved heads have a six-hour window, recorded per head in
+`unresolvedForkHeadSince`. It covers an unidentified fork and, since
+CLOSERBRANCHPROBE-01, a same-repo branch whose existence stays unreadable.
+Repeated unknown reads preserve that timestamp and launch budget, and the
+probe's actual error is logged once when the window opens. Confirmed branch
+metadata clears the window. If the head is still unresolved at the deadline, the
+closer writes `no-dispatch` with reason `live-head-fork-unresolved` (fork) or
+`live-head-branch-unresolved` (same-repo branch), logs a warning with the error,
+releases the pending lease, and returns `needsOperator: true`. It does not claim that the branch was deleted
 or fall back to a merge agent. Further closer calls for that head stop before
 the live PR probe. Inspect whether the fork was deleted or GitHub metadata is
 unavailable; after resolving the cause, an operator may clear that head's

@@ -2526,7 +2526,7 @@ Reason mapping:
 | `review-not-posted` | `pending` | No durable adversarial review row has posted yet. |
 | `review-queued` | `pending` | The watcher has queued the adversarial review. |
 | `review-in-progress` | `pending` | The reviewer subprocess is currently in flight. |
-| `rereview-queued` | `pending` | A completed remediation round requested a fresh adversarial review that has not posted yet. |
+| `rereview-queued` | `pending` | A completed remediation round requested a fresh adversarial review. A row posted after `reReview.requestedAt` (or the job's `completedAt`) can answer the request on the current head or on a reviewed head that an existing carry-forward record or verified rebase currency proves still covers it. The gate uses the posted row's body or a same-reviewed-head capture dated after the request to decide the verdict and classify operator waivers. Without usable body evidence, the posted row leaves the request queued. |
 | `review-retry-pending` | `pending` | A reviewer failure is retryable, but no more specific transient class is known. |
 | `reviewer-timeout-retry-pending` | `pending` | The reviewer timed out and is waiting for retry/backoff. |
 | `reviewer-bootstrap-retry-pending` | `pending` | The Claude launchctl/bootstrap path failed and is waiting for retry/backoff. |

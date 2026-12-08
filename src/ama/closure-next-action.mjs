@@ -73,12 +73,16 @@ export function hammerDispatchMismatch(selected, fresh, identity, { logger = con
   }
   return { dispatched: false, skipMergeAgent: true, recoveryWait: true,
     reason: 'closure-decision-mismatch', nextActionShared: fresh,
-    decisionMismatch: {
-      selectedKey: selected.decision.decisionKey, selectedGeneration: selected.snapshot.generation,
-      resolvedKey: fresh.decision.decisionKey, resolvedGeneration: fresh.snapshot.generation,
-      resolvedAction: fresh.decision.action, resolvedReason: fresh.decision.reason,
-    } };
+    decisionMismatch: closureDecisionMismatchDetail(selected, fresh) };
 }
+
+// BUDGETPARK-01: the launch gate's refusal names the decision it re-derived.
+export const closureDecisionMismatchDetail = (selected, fresh) => ({
+  selectedKey: selected.decision.decisionKey, selectedGeneration: selected.snapshot.generation,
+  resolvedKey: fresh.decision.decisionKey, resolvedGeneration: fresh.snapshot.generation,
+  resolvedAction: fresh.decision.action, resolvedReason: fresh.decision.reason,
+  resolvedRow: fresh.decision.row, resolvedActor: fresh.decision.actor,
+});
 
 export async function resolveClosureNextAction({ input, passSnapshot = null, readLaunches, ...options }) {
   const staleBuilderHead = hasUnreviewedBuilderHead(input);
@@ -258,12 +262,6 @@ export function observeClosureOwnership(shared, owner, passSnapshot = null) {
 export function observeClosureResult(shared, result, passSnapshot = null) {
   if (!shared || !result) return shared;
   const policy = shared.snapshot.observations.policy?.value || {};
-  if (['hammer-retry-cap-exhausted', 'hammer-lifetime-cap-exhausted'].includes(result.reason)) {
-    return reviseClosureNextAction(shared, { policy: { ...policy, hammerCap: {
-      ...policy.hammerCap, headSha: shared.decision.head,
-      ...(result.reason === 'hammer-lifetime-cap-exhausted' ? { lifetimeExhausted: true } : { retryExhausted: true }),
-    } } }, passSnapshot);
-  }
   if (result.reason === 'deferred-by-drain') return reviseClosureNextAction(shared, {
     policy: { ...policy, drain: { active: true, epoch: result.drainEpoch } },
   }, passSnapshot);

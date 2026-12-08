@@ -6081,6 +6081,15 @@ is: inspect the closer audit, then fix the refused condition on a new head or
 grant an operator re-drive. `hq merge-agent rescue --apply` runs this same
 executor, so it refunds fault charges or reports the typed state.
 
+BUDGETPARK-01: once the closer has suppressed the spent budget (the retry-cap
+ledger reads `suppressed` or `lifetimeSuppressed`), closure returns the typed
+`closure-retry-exhausted` / `closure-lifetime-exhausted` state itself, as it does
+for a repairable audit stop. The background hammer queue is not asked to launch
+the `R07-stop` decision, which its launch gate can only refuse. Its refusal,
+when it still happens, logs `decisionMismatch` with the re-derived `resolvedRow`,
+`resolvedActor`, `resolvedAction` and `resolvedReason`. A spent budget that the
+closer has not yet suppressed still takes the background route.
+
 A new review-service revision (`REVIEW_SERVICE_REVISION`, stamped on each owned
 retry entry) releases that head's backoff once: the first closer after the
 fixing deploy runs at once, and the next inconclusive launch paces again under

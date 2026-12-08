@@ -821,8 +821,8 @@ test('an exhausted wait report alone cannot replace the selected actor', async t
 
 
 test('final hammer cap pages report the selected recovery workflow', async t => {
-  const selected = observeClosureResult(pair(base({ reviews: withFinding })),
-    { reason: 'hammer-retry-cap-exhausted' }).decision;
+  const selected = pair(base({ reviews: withFinding, policy: { autonomousMergeExecutionEnabled: true,
+    hammerCap: { headSha: HEAD, retryExhausted: true } } })).decision;
   const pages = [];
   const result = await routeToHammerOwner({ route: 'ci-blocked', rootDir: root(t), repoPath: identity.repo,
     prNumber: identity.prNumber, currentRevisionRef: HEAD, reviewedHeadSha: HEAD, logger: quiet,

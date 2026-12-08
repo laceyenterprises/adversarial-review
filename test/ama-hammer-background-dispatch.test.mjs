@@ -742,7 +742,10 @@ test('background mode: a terminal closer rejection reaches the caller on the nex
   assert.equal(calls, 1);
   const withoutGeneration = result => ({ ...result, nextAction: { ...result.nextAction, generation: null } });
   assert.deepEqual(withoutGeneration(second), withoutGeneration(inline), 'the same refusal retains the same recovery workflow');
-  assert.equal(second.closureOwner.actor, 'closure-recovery');
+  // BUDGETPARK-01: the refusal is not written back into this pass's decision.
+  // The closer's suppression reaches the next pass through the retry-cap ledger
+  // (test/budgetpark-01-replay.test.mjs), so the selected owner stays the hammer.
+  assert.equal(second.closureOwner.actor, 'hammer');
   assert.notEqual(second.skipMergeAgent, true, 'the merge-agent fallback is reachable again');
 });
 

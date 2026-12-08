@@ -2526,7 +2526,7 @@ Reason mapping:
 | `review-not-posted` | `pending` | No durable adversarial review row has posted yet. |
 | `review-queued` | `pending` | The watcher has queued the adversarial review. |
 | `review-in-progress` | `pending` | The reviewer subprocess is currently in flight. |
-| `rereview-queued` | `pending` | A completed remediation round requested a fresh adversarial review that has not posted yet. |
+| `rereview-queued` | `pending` | A completed remediation round requested a fresh adversarial review that has not posted on the current head yet. Once the review row is posted on that head after `reReview.requestedAt` (`posted_at`), the request is fulfilled and the posted review's body decides the verdict (`review-settled` for Comment only, `blocking-review` for Request changes); a missing body keeps this state. |
 | `review-retry-pending` | `pending` | A reviewer failure is retryable, but no more specific transient class is known. |
 | `reviewer-timeout-retry-pending` | `pending` | The reviewer timed out and is waiting for retry/backoff. |
 | `reviewer-bootstrap-retry-pending` | `pending` | The Claude launchctl/bootstrap path failed and is waiting for retry/backoff. |

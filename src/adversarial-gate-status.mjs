@@ -297,6 +297,22 @@ function capturedPassAnswersReReview(job, capturedPass) {
   return true;
 }
 
+// ADVISORYSETTLE-01: a completed job's `reReview.requested` is a REQUEST. It is
+// fulfilled once the review row is posted on the current head after the request
+// was made; from then on that posted review, not the job's older body, is the
+// gate's source of truth for the head. A settled advisory re-review writes no
+// follow-up job (`createFollowUpJob({ skipSettledAdvisories })`), so without
+// this the stale job stayed the latest record and the gate read `rereview-queued`
+// for a review that had already posted.
+function postedRowAnswersReReview(job, reviewRow, headSha) {
+  if (normalizeFollowUpJobStatus(job?.status) !== 'completed' || job?.reReview?.requested !== true) return false;
+  if (reviewRowStatus(reviewRow) !== 'posted' || !headSha) return false;
+  if (String(reviewRowReviewerHeadSha(reviewRow) ?? '').trim() !== String(headSha).trim()) return false;
+  const requestedMs = parseTimestampMs(job.reReview.requestedAt ?? job.completedAt);
+  const postedMs = parseTimestampMs(reviewRow?.posted_at ?? reviewRow?.postedAt);
+  return requestedMs !== null && postedMs !== null && postedMs > requestedMs;
+}
+
 /**
  * Resolve a PR's settled review verdict + remediation-pending state from the
  * SAME canonical source `pickAdversarialGateStatus()` uses: the latest
@@ -736,6 +752,7 @@ function pickAdversarialGateStatus({
   reviewCurrency = null,
   reviewCarryForward = null,
   closerProducedHead = null,
+  postedReReview = null,
 } = {}) {
   const context = resolveGateStatusContext(env);
   let operatorLabelGates = [];
@@ -1107,7 +1124,12 @@ function pickAdversarialGateStatus({
   if (latestJobStatus === 'in-progress') {
     return decide('pending', 'Remediation is in progress.', 'remediation-in-progress');
   }
-  const normalizedVerdict = normalizeEffectiveReviewVerdict(latestJob.reviewBody);
+  // ADVISORYSETTLE-01: once the requested re-review is posted on this head, its
+  // body (not the job's older one) is the verdict. No body, no fulfilment.
+  const postedReReviewBody = postedRowAnswersReReview(latestJob, reviewRow, headSha)
+    ? (postedReReview?.body ?? extractReviewBodyFromRow(reviewRow)) : null;
+  const reReviewFulfilled = typeof postedReReviewBody === 'string' && postedReReviewBody.trim() !== '';
+  const normalizedVerdict = normalizeEffectiveReviewVerdict(reReviewFulfilled ? postedReReviewBody : latestJob.reviewBody);
   if (normalizedVerdict === 'comment-only' || normalizedVerdict === 'approved') {
     return decide('success', 'Non-blocking adversarial review is settled.', 'review-settled');
   }
@@ -1146,7 +1168,7 @@ function pickAdversarialGateStatus({
       { operatorDecisionRequired: true }
     );
   }
-  if (latestJobStatus === 'completed' && latestJob?.reReview?.requested === true) {
+  if (latestJobStatus === 'completed' && latestJob?.reReview?.requested === true && !reReviewFulfilled) {
     return decide('pending', 'Queued re-review has not posted yet.', 'rereview-queued');
   }
 
@@ -1219,6 +1241,12 @@ async function buildAdversarialGateSnapshot(rootDir, {
     Object.assign(settledReview, { verdict: '', remediationPending: true, ...UNKNOWN_BLOCKERS });
   }
   const reviewedHeadSha = resolveProvenReviewedHead(settledReview);
+  // ADVISORYSETTLE-01: the row stores no review text, so a fulfilled re-review
+  // request reads its body from the captured reviewer pass for this head.
+  const postedReReviewPass = postedRowAnswersReReview(latestJob, resolvedRow, headSha)
+    ? findCapturedReviewerPassForHead(rootDir, { repo, prNumber, headSha }) : null;
+  const postedReReview = postedReReviewPass?.body_md
+    ? { body: postedReReviewPass.body_md, headSha: postedReReviewPass.head_sha || headSha } : null;
   // HAMFINAL-01: the hammer's final `withdrawn-by-hammer` adjudications.
   let hammerWithdrawals = hammerWithdrawalsOverride ?? readHammerWithdrawals({ rootDir, repo, prNumber });
   let reviewCurrency = null;
@@ -1290,6 +1318,7 @@ async function buildAdversarialGateSnapshot(rootDir, {
   return {
     reviewRow: resolvedRow ? { ...resolvedRow, operator_decision_id: operatorDecisionId } : resolvedRow,
     latestJob,
+    postedReReview,
     reviewCarryForward,
     hasActiveSamePrRemediation,
     activeFollowUpJob,

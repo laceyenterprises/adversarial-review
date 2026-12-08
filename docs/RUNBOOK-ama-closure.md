@@ -9140,7 +9140,9 @@ A new head is classified independently.
 Under the lease, each attempt revalidates live classification, review requests,
 exact head, required checks and merge eligibility before signing/recording.
 A base tip advance is accepted after classifying the new immutable base/head
-range; a changed base branch invalidates the base-scoped lease. It records kind
+range. A changed base branch invalidates the base-scoped lease. If the live
+rollup does not identify a base before lease acquisition, the watcher withdraws
+the waiver and hands the head to ordinary review. The daemon records kind
 `docs-fast-path` as the existing `ama-daemon` merge authority immediately before
 the merge transport attempt, with
 `policy=DOCSFASTPATH-01`

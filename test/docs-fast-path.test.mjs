@@ -68,6 +68,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
       now: new Date(Date.parse(options.now) + leaseClockOffset).toISOString() }),
     fetchRollupImpl: async () => { rollupReads++; return {
       headSha: scenario === 'moved' && rollupReads > 1 ? 'f'.repeat(40) : head,
+      baseRefName: 'main',
       title: 'Document the service', body: '', state: merged > mergedBeforeAttempt ? 'MERGED' : 'OPEN', labels: [],
       mergeable: scenario === 'mergeability-unknown' ? 'UNKNOWN'
         : scenario === 'conflict' || (scenario === 'live-conflict' && rollupReads > 1)

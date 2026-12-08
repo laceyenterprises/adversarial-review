@@ -28,6 +28,7 @@ import { readWorkerObservation } from '../dispatch-read-client.mjs';
 const terminalLaunches = new Map();
 
 export const OWNERLESS_BOUND_MS = 15 * 60 * 1000;
+const WORKSPACE_DISCOVERY_MAX_MS = 2500;
 const CLOSER_RECONCILIATION_INTERVAL_MS = 5 * 60 * 1000;
 export function ownerlessBoundMs(env = process.env) {
   const value = Number(env.OWNERPROOF_IDLE_MINUTES);
@@ -102,8 +103,11 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   const matchesName = followUpJobFileFilter({ rootDir, repo, prNumber, caseInsensitiveRepo: true });
   const deadline = Date.now() + (Number(timeoutMs) > 0 ? Number(timeoutMs) : loadAwareTimeoutMs(5000));
   const result = { owned: false, uncertain: false, reservationDispatched: false, reasons: [], launchIds: [] };
-  const uncertain = (reason, detail) => { result.uncertain = true; if (!result.reasons.length && detail) result.detail = text(detail);
-    if (result.reasons.length < 5) result.reasons.push(text(reason)); };
+  const uncertain = (reason, detail) => {
+    result.uncertain = true;
+    if (!result.detail && detail) result.detail = text(detail);
+    if (result.reasons.length < 5) result.reasons.push(text(reason));
+  };
   const namesFor = dir => {
     let error;
     const names = listSettledJsonNames(dir, { fsImpl: {
@@ -135,7 +139,7 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
     launchProbes.set(pendingLease.lrqId, probe);
     result.launchIds.push(text(pendingLease.lrqId));
     const owned = launchRequestOwned(probe);
-    if (owned === null) uncertain('closer-lease-launch-unreadable');
+    if (owned === null) uncertain('closer-lease-launch-unreadable', probe?.detail);
     else if (owned) {
       result.owned = true;
       if (includeOwnerEvidence) Object.assign(result, { actor: 'hammer',
@@ -183,7 +187,7 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
         launchProbes.set(launchRequestId, probe);
         if (launchRequestMeaning(record.lastObservedStatus).parked
           && (!probe?.ok || launchRequestOwned(probe) === null || probe.retryChainUnreadable)) {
-          if (overdue) uncertain('parked-launch-unreadable');
+          if (overdue) uncertain('parked-launch-unreadable', probe?.detail);
           else result.owned = true;
           continue;
         }
@@ -202,7 +206,7 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
             Date.parse(stamp) >= Math.floor(Date.parse(reservationStartedAt) / 1000) * 1000)) {
           result.reservationDispatched = true;
         }
-        if (inFlight === null) uncertain('missing-launch-status');
+        if (inFlight === null) uncertain('missing-launch-status', probe?.detail);
         else if (inFlight) {
           result.owned = true;
           if (includeOwnerEvidence) Object.assign(result, {
@@ -217,9 +221,22 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   if (labels.includes('merge-agent-dispatched') && !mergeRecordSeen) uncertain('missing-merge-agent-dispatch-record');
   if (!branch || result.owned) return result;
   const readOptions = () => ({ rootDir, env, signal, timeoutMs: Math.max(1, deadline - Date.now()) });
-  const workspaces = await readWorkspacesImpl({ observation: 'workspaces', repo, branch }, readOptions());
-  // CAPREHEADOWN-02: the ledger judged every LRQ above; this read only adds launch IDs, so a failed or partial one is no owner.
-  if (!workspaces?.ok || workspaces.truncated || workspaces.complete === false || !Array.isArray(workspaces.rows)) return result;
+  const remaining = deadline - Date.now();
+  if (signal?.aborted || remaining <= 0) {
+    uncertain('ownership-probe-timeout');
+    return result;
+  }
+  // Reserve time to verify discovered launch IDs in the ledger.
+  const workspaces = await readWorkspacesImpl({ observation: 'workspaces', repo, branch }, {
+    ...readOptions(), timeoutMs: Math.min(WORKSPACE_DISCOVERY_MAX_MS, Math.max(1, Math.floor(remaining / 2))),
+    includePartialWorkspaceRows: true,
+  });
+  if (signal?.aborted) {
+    uncertain('ownership-probe-timeout');
+    return result;
+  }
+  // Validated rows supply launch IDs even when the inventory was incomplete.
+  if ((!workspaces?.ok && !workspaces?.truncated) || !Array.isArray(workspaces.rows)) return result;
   const repoName = repo.split('/').at(-1).toLowerCase();
   for (const { repo: slotRepo, branch: slotBranch, launch_request_id: launchRequestId } of workspaces.rows) {
     // A retained workspace supplies a launch ID, never custody by itself.

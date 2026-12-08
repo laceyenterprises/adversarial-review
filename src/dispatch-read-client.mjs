@@ -409,28 +409,33 @@ function observationPaging(selector) {
     : scoped ? Math.ceil(10001 / limit) : selector.observation === 'workspaces' ? Math.ceil(1000 / limit) : 10;
   return {limit, maxPages};
 }
-function truncatedObservation(rows, observation, nextOffset) {
+function truncatedObservation(rows, observation, nextOffset, failure = {
+  reason:'worker-observation-truncated', detail:'observation page limit reached',
+}) {
   const result = observationRows(rows, observation);
   if (!result.ok) return result;
   // Partial rows remain inspectable, but existing custody/accounting callers
   // must explicitly opt in instead of treating ok as a complete inventory.
-  return {...result, ok:false, complete:false, truncated:true,
-    reason:'worker-observation-truncated', detail:'observation page limit reached', nextOffset};
+  return {...result, ...failure, ok:false, complete:false, truncated:true, nextOffset};
 }
 
 export async function readWorkerObservation(selector, args = {}) {
+  const rows = [];
+  let offset = 0;
+  const incomplete = failure => args.includePartialWorkspaceRows === true
+    && selector.observation === 'workspaces' && rows.length
+    ? truncatedObservation(rows, selector.observation, offset, failure)
+    : failure;
   try {
-    const rows = [];
     const {limit, maxPages} = observationPaging(selector);
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) return {ok:false,reason:'worker-observation-unavailable'};
-    let offset = 0;
     const deadline = Date.now() + (args.timeoutMs ?? loadAwareTimeoutMs(8_000));
     for (let page = 0; page < maxPages; page++) {
       const remaining = deadline - Date.now();
-      if (remaining <= 0) return {ok:false,reason:'worker-observation-unavailable'};
+      if (remaining <= 0) return incomplete({ok:false,reason:'worker-observation-unavailable'});
       const reply = await boundedLookup({...selector, limit, offset}, {...args,timeoutMs:remaining});
       const evidence = checkedObservation(reply, selector, offset);
-      if (!evidence.ok) return evidence;
+      if (!evidence.ok) return incomplete(evidence);
       if (evidence.notLive) return {...observationRows([], selector.observation),outcome:'not-live'};
       rows.push(...evidence.rows);
       if (reply.complete) return {...observationRows(rows, selector.observation),complete:true,truncated:false};
@@ -441,7 +446,7 @@ export async function readWorkerObservation(selector, args = {}) {
     if (!(args.preserveSessionOnTimeout === true && hostObservationFailure(error).reason === 'timeout')) {
       cachedSession = null;
     }
-    return observationFailure(error);
+    return incomplete(observationFailure(error));
   }
 }
 export function readWorkerObservationSync(selector, args = {}) {

@@ -4,11 +4,12 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { maybeDispatchCapRehead, capReheadLedgerPath, capReheadCounters, resetCapReheadCountersForTesting } from '../src/ama/cap-rehead.mjs';
 import { resolveAmaDispatchTimeoutMs } from '../src/ama/dispatch-closer.mjs';
 import { probeOrphanOwnership } from '../src/ama/orphan-watchdog.mjs';
 import { amaCloserDispatchFilePath } from '../src/ama/dispatch-record-read.mjs';
+import { amaCloserLeaseFilePath } from '../src/ama/closer-lease.mjs';
 import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { admitExhaustedHeadVerdict, hasUnreviewedBuilderHead, owesExhaustedHeadVerdict } from '../src/exhausted-head-verdict.mjs';
 import { evaluateHammerRetryCap } from '../src/ama/hammer-retry-cap.mjs';
@@ -77,10 +78,10 @@ test('capped clean green head reserves once, emits metrics, and uses a builder P
   assert.deepEqual(capReheadCounters(), { dispatched: 1, skipped: 1 });
 });
 
-function recordCloserLaunch({ rootDir, repo, prNumber, headSha }, launchRequestId = 'closer-launch') {
+function recordCloserLaunch({ rootDir, repo, prNumber, headSha }, launchRequestId = 'closer-launch', fields = {}) {
   const dispatchFile = amaCloserDispatchFilePath(rootDir, { repo, prNumber, headSha });
   mkdirSync(join(rootDir, 'data', 'follow-up-jobs', 'ama-closer-dispatches'), { recursive: true });
-  writeFileSync(dispatchFile, JSON.stringify({ repo, prNumber, headSha, state: 'dispatched', launchRequestId }));
+  writeFileSync(dispatchFile, JSON.stringify({ repo, prNumber, headSha, state: 'dispatched', launchRequestId, ...fields }));
 }
 
 test('conflicted clean PR with terminal launch chains and retained workspaces dispatches once', async t => {
@@ -569,7 +570,7 @@ for (const owner of ['closer', 'builder']) test(`CAPREHEAD-02: live ${owner} cus
   f.args.reviewState.reviewCycleExhausted = true;
   if (owner === 'closer') recordCloserLaunch(f.args);
   f.args.probeOwnershipImpl = args => probeOrphanOwnership({ ...args,
-    readWorkspacesImpl: async () => ({ ok: true, rows: [{ repo: args.repo, branch: args.branch,
+    readWorkspacesImpl: async () => ({ ok: false, truncated: true, complete: false, rows: [{ repo: args.repo, branch: args.branch,
       present: false, manifest_state: 'available', launch_request_id: 'synthetic-builder' }] }),
     readStatusImpl: async () => ({ ok: true, row: { status: 'failed' }, retryChain: [{ status: 'running' }] }),
   });
@@ -648,10 +649,36 @@ test('a live closer LRQ with a failed workspace read keeps custody', async t => 
   assert.equal(f.calls.length, 0);
 });
 
-test('an unreadable ledger launch still reports its fixed detail on the skip line', async t => {
+test('an unreadable dispatched closer lease reports its fixed detail on the skip line', async t => {
   const f = fixture(t);
-  const skipped = await f.run({ probeOwnershipImpl: async () => ({ owned: false, uncertain: true,
-    reasons: ['dispatch-read-unavailable'], detail: 'transient dispatch lookup failure' }) });
+  const leasePath = amaCloserLeaseFilePath(f.args.rootDir, f.args);
+  mkdirSync(dirname(leasePath), { recursive: true });
+  writeFileSync(leasePath, JSON.stringify({ status: 'dispatched', lrqId: 'lease-launch',
+    heartbeatAt: '2026-12-01T00:00:00Z' }));
+  t.mock.method(dispatchReadTransport, 'lookup', async () => {
+    throw Object.assign(new Error('synthetic timeout'), { code: 'ETIMEDOUT' });
+  });
+  const skipped = await f.run({ probeOwnershipImpl: undefined, readLaunchImpl: undefined });
   assert.equal(skipped.custody, false);
+  assert.equal(f.events[0].detail, 'closer-lease-launch-unreadable');
   assert.equal(f.events[0].readDetail, 'transient dispatch lookup failure');
+});
+
+test('an overdue parked launch supplies ledger detail after an earlier detail-less reason', async t => {
+  const { args } = fixture(t);
+  const leasePath = amaCloserLeaseFilePath(args.rootDir, args);
+  mkdirSync(dirname(leasePath), { recursive: true });
+  writeFileSync(leasePath, JSON.stringify({ status: 'dispatched', lrqId: 'lease-launch',
+    heartbeatAt: '2026-12-01T00:00:00Z' }));
+  recordCloserLaunch(args, 'parked-launch', { lastObservedStatus: 'blocked_needs_decision' });
+  const result = await probeOrphanOwnership({
+    ...args, now: args.now(), nextAction: { head: args.headSha, deadline: { at: '2026-12-01T00:00:00Z' } },
+    readStatusImpl: async ({ launchRequestId }) => launchRequestId === 'lease-launch'
+      ? { ok: false }
+      : { ok: false, reason: 'dispatch-read-unavailable', detail: 'transient dispatch lookup failure' },
+    readWorkspacesImpl: async () => ({ ok: true, rows: [] }),
+  });
+  assert.equal(result.uncertain, true);
+  assert.deepEqual(result.reasons, ['closer-lease-launch-unreadable', 'parked-launch-unreadable']);
+  assert.equal(result.detail, 'transient dispatch lookup failure');
 });

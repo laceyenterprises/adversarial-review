@@ -1006,8 +1006,12 @@ test('HAMMERNOCI-01: rendered hammer policy declines CI work and records follow-
 });
 
 test('Appendix B keeps the live-pack prohibition and adds the non-live spec rebind rule', () => {
-  const appendix = HAMMER_TEMPLATE.slice(HAMMER_TEMPLATE.indexOf('## Appendix B'));
-  const text = appendix.slice(0, appendix.indexOf('## Operator-label gates')).replace(/\s+/g, ' ');
+  const appendixStart = HAMMER_TEMPLATE.indexOf('## Appendix B');
+  const appendixEnd = HAMMER_TEMPLATE.indexOf('## Operator-label gates');
+  assert.ok(appendixStart >= 0, 'Appendix B heading exists');
+  assert.ok(appendixEnd > appendixStart, 'Operator-label gates follows Appendix B');
+  const text = HAMMER_TEMPLATE.slice(appendixStart, appendixEnd).replace(/\s+/g, ' ');
+  assert.match(HAMMER_TEMPLATE, /For Appendix B's non-live pack rebind, use this uncited CI repair shape for\s+each author-introduced `plan\.json` or `prompts\/\*\*` pin range/);
   // Live-pack prohibition: unchanged.
   assert.ok(text.includes(
     "Never edit a live build pack's `projects/<slug>/plan.json`, `SPEC.md`, `SPEC.meta.json` or `prompts/**`, "

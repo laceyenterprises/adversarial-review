@@ -366,6 +366,11 @@ CI repair:
 ```json
 {"path":"test/example.test.mjs","startLine":2,"endLine":2,"editKind":"in-place","requiredCiRepair":true}
 ```
+For Appendix B's non-live pack rebind, use this uncited CI repair shape for
+each author-introduced `plan.json` or `prompts/**` pin range the truth gate
+requires updating. Use the reviewed coordinates and omit `kind` and
+`findingNumber` for those ranges. Cite the finding for the spec edit itself.
+
 Additive fix:
 ```json
 {"kind":"non-blocking","findingNumber":1,"editKind":"additive"}
@@ -375,7 +380,7 @@ Line edit:
 {"kind":"non-blocking","findingNumber":1,"path":"src/example.mjs","startLine":2,"endLine":2,"editKind":"author-lines"}
 ```
 `reviewedHead`: pin by default; cross-head: review's `commit_id`.
-One object/invocation; invoke once/finding.
+One object/invocation; for cited repairs, invoke once/finding.
 Blocking in-place: `editKind: "in-place"`. Run B1 owner setup through `fi`:
 
 ```bash

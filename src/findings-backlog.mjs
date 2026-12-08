@@ -8,6 +8,39 @@ const short = value => (String(value ?? '').trim().slice(0, 8) || 'none');
 const sha256 = text => createHash('sha256').update(String(text ?? '')).digest('hex');
 const lineEndings = text => String(text ?? '').replace(/\r\n/g, '\n');
 
+// The GitHub adapter replaces every secret-shaped span it emits with this literal marker, so a live
+// review body can reach the gate redacted while the capture holds the original text.
+const REDACTION_MARKER = '[REDACTED]';
+
+// True when `verified` is `captured` up to CRLF/LF line endings, with each `[REDACTED]` in `verified`
+// standing for exactly one non-empty, whitespace-free span of `captured`. Anchored and in order; every
+// other character is exact. The capture offsets reachable after each literal segment are carried
+// forward in ascending order, so an ambiguous split is decided without backtracking and each marker
+// sweeps the capture once.
+function verifiedBodyIsCapture(verified, captured) {
+  const [head, ...segments] = lineEndings(verified).split(REDACTION_MARKER);
+  const body = lineEndings(captured);
+  if (!body.startsWith(head)) return false;
+  let offsets = [head.length];
+  for (const segment of segments) {
+    const next = [];
+    // `runEnd` is where the whitespace-free run holding the previous start ends; starts in one run share it.
+    let runEnd = -1;
+    for (const start of offsets) {
+      const from = Math.max(start, runEnd) + 1;
+      if (start >= runEnd) for (runEnd = start; runEnd < body.length && !/\s/u.test(body[runEnd]);) runEnd += 1;
+      // The span is body[start, at): non-empty (at >= from > start) and inside the run (at <= runEnd).
+      // `indexOf` clamps a start past the end to the end, so `at >= scan` also ends the sweep there.
+      for (let scan = from, at = body.indexOf(segment, scan); at >= scan && at <= runEnd; scan = at + 1, at = body.indexOf(segment, scan)) {
+        next.push(at + segment.length);
+      }
+    }
+    if (!next.length) return false;
+    offsets = next;
+  }
+  return offsets.at(-1) === body.length;
+}
+
 // Every refusal names the predicate that failed and the 8-character prefixes of what was expected and
 // found, so the daemon's one log line is diagnosable. Same error class and fail-closed behaviour.
 function capturePredicateError(predicate, expected, found) {
@@ -25,8 +58,11 @@ function noPassOnHeadError(db, { repo, prNumber, headSha, version }) {
 // The findings capture's identity, derived once: the captured pass on `headSha` (the same reader the gate
 // settles from), accepted only when it is the body the gate verified its verdict and blockers from.
 // `verifiedBody` is that body (the live review's, or the capture's when no live review was read); the
-// capture stores GitHub's rewrite of it, so the two match up to CRLF to LF line endings. Anything else
-// (a newer review, an edit, no verdict-bearing body) is not the captured pass and refuses.
+// capture stores GitHub's rewrite of it, so the two match up to CRLF to LF line endings, and the live
+// read may carry the GitHub adapter's `[REDACTED]` marker in place of a secret-shaped span
+// (ADVISORYSETTLE-05; see `verifiedBodyIsCapture`). Anything else (a newer review, an edit, a marker
+// standing for whitespace or nothing, no verdict-bearing body) is not the captured pass and refuses.
+// The identity is always the capture's own head and digest, never the redacted body's.
 export function resolveFindingsCaptureIdentity({ rootDir, repo, prNumber, headSha, verifiedBody }) {
   const db = openReviewStateDb(rootDir);
   try {
@@ -37,7 +73,7 @@ export function resolveFindingsCaptureIdentity({ rootDir, repo, prNumber, headSh
     const expected = { headSha, version: verifiedVersion };
     const found = { headSha: pass.head_sha, version: capturedVersion };
     if (!verifiedVersion) throw capturePredicateError('missing-version', expected, found);
-    if (lineEndings(verifiedBody) !== lineEndings(pass.body_md)) throw capturePredicateError('version-mismatch', expected, found);
+    if (!verifiedBodyIsCapture(verifiedBody, pass.body_md)) throw capturePredicateError('version-mismatch', expected, found);
     return { headSha: pass.head_sha, version: capturedVersion };
   } finally { db.close(); }
 }

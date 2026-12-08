@@ -9078,7 +9078,9 @@ version V; found head H version V)` with 8-character prefixes. The predicate is
 `no-captured-pass`, `head-mismatch`, `missing-version` or `version-mismatch`.
 The capture's head and version are the captured pass on the reviewed head,
 accepted only when it is the body the gate verified the verdict from (equal up
-to CRLF line endings).
+to CRLF line endings, where each `[REDACTED]` the GitHub adapter wrote into the
+live body stands for exactly one non-empty, whitespace-free span of the
+capture). The identity is still the capture's head and digest.
 The `code-pr-security` domain still requires advisory remediation.
 
 The watcher performs one successful asynchronous sweep per UTC day. A failed

@@ -1215,6 +1215,9 @@ async function checkChildTimeoutDrain(t, mode) {
     printf '%s' "$!" > "$HAM_RUN_DIR/validator-pid"
     wait "$!" || status=$?
     printf '%s' "$status" > "$HAM_RUN_DIR/validator-status"
+    # A failed validator can return before the controller signals the shell.
+    # Only a successful validator lets the close path continue.
+    [ "$status" -eq 0 ] || exit "$status"
     printf survived > "$HAM_RUN_DIR/survived"
   `, { realCensus: true, timeoutMs: 12000 });
   const checkout = join(f.dir, 'checkout');
@@ -1273,7 +1276,7 @@ test('child-check timeout with a confirmed drain and a clean head publishes from
   { timeout: 30000 }, async t => {
     const r = await checkChildTimeoutDrain(t, 'confirmed');
     assert.equal(r.status, 0, r.output);
-    assert.equal(r.survived, true, 'the validator ends on its own and the close shell continues');
+    assert.equal(r.survived, true, 'successful validation lets the close shell continue');
     assert.equal(r.validatorStatus, '0', r.output);
     assert.equal(r.owner.reason, 'shell-exited');
     assert.equal(r.owner.killSent, false, 'no group cleanup was requested of the controller');
@@ -1311,7 +1314,7 @@ test('an external SIGTERM to the validator still ends the round and records no p
   { timeout: 30000 }, async t => {
     const r = await checkChildTimeoutDrain(t, 'external-sigterm');
     assert.equal(r.status, 143, r.output);
-    assert.equal(r.survived, false);
+    assert.equal(r.survived, false, r.output);
     assert.equal(r.owner.reason, 'validation-stopped');
     assert.notEqual(r.deferral?.publishable, true);
     assert.deepEqual(r.survivors, []);

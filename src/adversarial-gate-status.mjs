@@ -297,6 +297,29 @@ function capturedPassAnswersReReview(job, capturedPass) {
   return true;
 }
 
+function effectiveGateReviewedHead(reviewedHead, headSha, reviewCarryForward, reviewCurrency) {
+  if (!reviewedHead || !headSha) return headSha;
+  const carriedForward = reviewCarryForward?.reviewedHead === reviewedHead
+    && reviewCarryForward?.currentHead === headSha;
+  return carriedForward || rebaseCurrencyCovers(reviewCurrency, reviewedHead, headSha) ? reviewedHead : headSha;
+}
+
+function reReviewRequestedMs(job) {
+  return parseTimestampMs(job.reReview.requestedAt ?? job.completedAt);
+}
+
+// A settled advisory re-review writes no follow-up job. Use the posted row
+// to identify the answer to the completed job's request, including when an
+// existing carry-forward or rebase proof covers the live head.
+function postedRowAnswersReReview(job, reviewRow, headSha) {
+  if (normalizeFollowUpJobStatus(job?.status) !== 'completed' || job?.reReview?.requested !== true) return false;
+  if (reviewRowStatus(reviewRow) !== 'posted' || !headSha) return false;
+  if (String(reviewRowReviewerHeadSha(reviewRow) ?? '').trim() !== String(headSha).trim()) return false;
+  const requestedMs = reReviewRequestedMs(job);
+  const postedMs = parseTimestampMs(reviewRow?.posted_at ?? reviewRow?.postedAt);
+  return requestedMs !== null && postedMs !== null && postedMs > requestedMs;
+}
+
 /**
  * Resolve a PR's settled review verdict + remediation-pending state from the
  * SAME canonical source `pickAdversarialGateStatus()` uses: the latest
@@ -736,6 +759,7 @@ function pickAdversarialGateStatus({
   reviewCurrency = null,
   reviewCarryForward = null,
   closerProducedHead = null,
+  postedReReview = null,
 } = {}) {
   const context = resolveGateStatusContext(env);
   let operatorLabelGates = [];
@@ -835,11 +859,25 @@ function pickAdversarialGateStatus({
   }
 
   const latestJobStatus = normalizeFollowUpJobStatus(latestJob?.status);
+  const reviewedHead = reviewRowReviewerHeadSha(reviewRow);
+  const effectiveReviewedHead = effectiveGateReviewedHead(reviewedHead, headSha, reviewCarryForward, reviewCurrency);
+  const postedRowAnswersRequest = postedRowAnswersReReview(latestJob, reviewRow, effectiveReviewedHead);
+  const capturedBody = String(postedReReview?.headSha ?? '').trim() === String(effectiveReviewedHead ?? '').trim()
+    ? postedReReview?.body : null;
+  const postedReReviewBody = postedRowAnswersRequest
+    ? (typeof capturedBody === 'string' && capturedBody.trim() ? capturedBody : extractReviewBodyFromRow(reviewRow))
+    : null;
+  const reReviewFulfilled = typeof postedReReviewBody === 'string' && postedReReviewBody.trim() !== '';
+
   // Registered waivers remain visible during active remediation.
-  const labelFindings = reviewStatus === 'posted' && headSha && reviewRowReviewerHeadSha(reviewRow) === headSha
-    ? (settledReview?.reviewedHeadSha === headSha && settledReview?.operatorLabelFindings
+  let labelFindings = null;
+  if (reReviewFulfilled) {
+    labelFindings = classifyOperatorGatedFindings(postedReReviewBody);
+  } else if (!postedRowAnswersRequest && reviewStatus === 'posted' && headSha && reviewedHead === headSha) {
+    labelFindings = (settledReview?.reviewedHeadSha === headSha && settledReview?.operatorLabelFindings)
       || classifyOperatorGatedFindings((latestJob?.revisionRef === headSha && latestJob.reviewBody)
-        || extractReviewBodyFromRow(reviewRow))) : null;
+        || extractReviewBodyFromRow(reviewRow));
+  }
   operatorLabelGates = labelFindings?.gated.map(({ check, label, reason }) => ({ check, label, reason })) || [];
   if (hasActiveSamePrRemediation) {
     return decide('pending', 'Remediation is in progress for this PR.', 'remediation-in-progress');
@@ -961,7 +999,6 @@ function pickAdversarialGateStatus({
   // didn't supply a live head to compare, and a null `reviewer_head_sha` means a
   // legacy row predating that column. Operator override (`operator-approved`,
   // handled above) already pins to the current head, so it is unaffected.
-  const reviewedHead = reviewRow.reviewer_head_sha || null;
   const publicHygieneHeld = reviewStatus === 'failed'
     && reviewerFailureClass(reviewRow) === PUBLIC_HYGIENE_HOLD_FAILURE_CLASS;
   const primaryReviewerQuotaCapped = primaryReviewerQuotaCappedForRow(reviewRow);
@@ -999,10 +1036,7 @@ function pickAdversarialGateStatus({
     return decide('pending', 'Adversarial review (primary quota-capped) is awaiting fallback verdict.', 'awaiting-fallback');
   }
 
-  const carriedForward = Boolean(reviewCarryForward && reviewCarryForward.reviewedHead === reviewedHead
-    && reviewCarryForward.currentHead === headSha);
-  if (primaryRowIsStale && (publicHygieneHeld
-    || (!rebaseCurrencyCovers(reviewCurrency, reviewedHead, headSha) && !carriedForward))) {
+  if (primaryRowIsStale && (publicHygieneHeld || effectiveReviewedHead !== reviewedHead)) {
     // REBASETRAILER-01: the classifier that suppressed the review refresh for
     // this head also tells the gate. Under MSM a closer-produced head is the
     // closer's to validate and needs no re-review, so the gate does not claim
@@ -1107,7 +1141,7 @@ function pickAdversarialGateStatus({
   if (latestJobStatus === 'in-progress') {
     return decide('pending', 'Remediation is in progress.', 'remediation-in-progress');
   }
-  const normalizedVerdict = normalizeEffectiveReviewVerdict(latestJob.reviewBody);
+  const normalizedVerdict = normalizeEffectiveReviewVerdict(postedRowAnswersRequest ? postedReReviewBody : latestJob.reviewBody);
   if (normalizedVerdict === 'comment-only' || normalizedVerdict === 'approved') {
     return decide('success', 'Non-blocking adversarial review is settled.', 'review-settled');
   }
@@ -1146,7 +1180,7 @@ function pickAdversarialGateStatus({
       { operatorDecisionRequired: true }
     );
   }
-  if (latestJobStatus === 'completed' && latestJob?.reReview?.requested === true) {
+  if (latestJobStatus === 'completed' && latestJob?.reReview?.requested === true && !reReviewFulfilled) {
     return decide('pending', 'Queued re-review has not posted yet.', 'rereview-queued');
   }
 
@@ -1283,13 +1317,25 @@ async function buildAdversarialGateSnapshot(rootDir, {
     && decisionUpdatedMs >= latestFailureMs ? failureDecision?.id : undefined;
 
   // REVIEWCARRY-01: the recorded generated-only carry-forward for this exact pair.
-  const rowReviewedHead = resolvedRow?.reviewer_head_sha || null;
+  const rowReviewedHead = reviewRowReviewerHeadSha(resolvedRow);
   const reviewCarryForward = headSha && rowReviewedHead && rowReviewedHead !== headSha
     ? readReviewCarryForwardRecord(rootDir, { repo, prNumber, reviewedHead: rowReviewedHead, currentHead: headSha })
     : null;
+  const effectiveReviewedHead = effectiveGateReviewedHead(rowReviewedHead, headSha, reviewCarryForward, reviewCurrency);
+  // The row stores no body. Its posting timestamp and the capture's timestamp
+  // must both follow the request, since a prior pass can share the same head.
+  let postedReReview = null;
+  if (postedRowAnswersReReview(latestJob, resolvedRow, effectiveReviewedHead)) {
+    const pass = findCapturedReviewerPassForHead(rootDir, { repo, prNumber, headSha: effectiveReviewedHead });
+    const capturedMs = parseTimestampMs(pass?.body_captured_at);
+    if (capturedMs !== null && capturedMs > reReviewRequestedMs(latestJob)) {
+      postedReReview = { body: pass.body_md, headSha: pass.head_sha };
+    }
+  }
   return {
     reviewRow: resolvedRow ? { ...resolvedRow, operator_decision_id: operatorDecisionId } : resolvedRow,
     latestJob,
+    postedReReview,
     reviewCarryForward,
     hasActiveSamePrRemediation,
     activeFollowUpJob,

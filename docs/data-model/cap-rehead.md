@@ -12,14 +12,21 @@ changes cannot reset head reservations or lifetime charges.
 Each attempt has `headSha`, `workerClass`, `recordedAt` and `status`:
 `reserved` precedes the external dispatch, `dispatched` adds `launchRequestId`,
 and `unacknowledged` retains a failed/refused/unknown command outcome, preserving
-its launch ID when a refused receipt supplies one.
+its launch ID when a refused receipt supplies one. A terminal refusal also sets
+`refused: true` (optional; absent on older records).
 Atomic writes fsync the file and attempt a directory fsync before dispatch. Malformed records
 fail closed. There is no automatic deletion, expiry, reset or head refund.
 
 Every attempt counts toward the configured PR lifetime cap, including failed
 calls. A prior head remains attempted forever. Previous acknowledged launches
-must have terminal launch/retry evidence before another head can dispatch;
-Attempts without a launch ID retain uncertain custody indefinitely.
+must have terminal launch/retry evidence before another head can dispatch.
+An attempt for the current head with no launch ID and no `refused` mark is
+unresolved, not owned: each later pass re-invokes `hq dispatch` with that head's
+identical idempotency key and saved attempt (no second attempt or charge). A
+receipt with a launch ID records it; a terminal refusal is spent; a timeout or
+other failure stays `unacknowledged`. The call waits as long as the closer's
+`hq dispatch` (`resolveAmaDispatchTimeoutMs`). Unresolved attempts for earlier
+heads hold no custody; their head charge and the lifetime cap remain.
 No receipt is evidence of a merge or review approval. `hq` receives a stable
 PR/head idempotency key. Normal review and closer eligibility own the new head.
 

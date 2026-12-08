@@ -2451,9 +2451,9 @@ async function dispatchAmaClosureFor({
         ...(candidate?.branchProtection?.requiredContexts || [])],
       mergeable: closureGateMergeability(mergeabilityForGate || {}),
       lifetimeExhausted: ownerCap.lifetimeCapExhausted, cfg, defaultBuilder: cfg.defaultBuilder,
-      reviewStateRow, env, signal: operationSignal, operationTimeoutMs, logger, readCurrentPrImpl: fetchCurrentPrStateImpl,
+      reviewStateRow, env, signal: operationSignal, logger, readCurrentPrImpl: fetchCurrentPrStateImpl,
       revalidateIntegration,
-    }), { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber });
+    }), { timeoutMs: amaDispatchCloser.resolveAmaDispatchTimeoutMs(cfg), parentSignal: signal, operationTracker, logger, repoPath, prNumber });
     if (capRehead?.reason === integrationChanged.reason) return withAmaDispatchMetadata(integrationChanged, { amaEnabled: true });
     if (capRehead?.dispatched || capRehead?.custody === true) return withAmaDispatchMetadata({ dispatched: false,
       skipMergeAgent: true, recoveryWait: true, capRehead,

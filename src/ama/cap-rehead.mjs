@@ -12,6 +12,7 @@ import { owesExhaustedHeadVerdict } from '../exhausted-head-verdict.mjs';
 import { capReheadUpdateMode } from './cap-rehead-update.mjs';
 import { createHistoryReader } from './history-reader.mjs';
 import { loadAwareTimeoutMs } from '../load-aware-timeout.mjs';
+import { resolveAmaDispatchTimeoutMs } from './dispatch-closer.mjs';
 import { writeFileAtomic } from '../atomic-write.mjs';
 import { classifyCheckRollup } from '../checks-summary.mjs';
 import { probeOrphanOwnership } from './orphan-watchdog.mjs';
@@ -44,7 +45,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
   readCurrentPrImpl = null, revalidateIntegration = null,
   probeOwnershipImpl = probeOrphanOwnership, execFileImpl = execFileAsync,
   readLaunchImpl = readLaunchRequestStatusFromLedgerAsync,
-  classifyUpdateModeImpl = capReheadUpdateMode, operationTimeoutMs = null,
+  classifyUpdateModeImpl = capReheadUpdateMode,
   owesExhaustedHeadVerdictImpl = owesExhaustedHeadVerdict,
   now = () => new Date().toISOString(),
 } = {}) {
@@ -113,15 +114,15 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
         || typeof a.workerClass !== 'string' || !Number.isFinite(Date.parse(a.recordedAt))
         || (a.status === 'dispatched' && (typeof a.launchRequestId !== 'string' || !a.launchRequestId)))) return report(false, 'ledger-unreadable');
     const args = { rootDir, repo, prNumber, headSha, branch, reviewStateRow, env, signal, timeoutMs: 8000 };
-    // A previous dispatch owns the PR across head moves. A crash before its
-    // acknowledgement stays uncertain; do not infer that no worker launched.
+    // No launch ID for this head is unresolved, not owned: a lost response may still have launched; the same key resolves it.
+    const pending = ledger.attempts.find(a => a.headSha === headSha && !a.launchRequestId && !a.refused);
     for (const attempt of ledger.attempts) {
-      if (!attempt.launchRequestId) return report(false, 'live-owner');
+      if (!attempt.launchRequestId) continue;
       const launch = await readLaunchImpl({ ...args, launchRequestId: attempt.launchRequestId, includeRetryChain: true });
       if (launchRequestOwned(launch) !== false) return report(false, 'live-owner', { custody: launchRequestOwned(launch) === true });
     }
-    if (ledger.attempts.some(a => a.headSha === headSha)) return report(false, 'already-attempted');
-    if (ledger.attempts.length >= cap) return report(false, 'lifetime-cap');
+    if (!pending && ledger.attempts.some(a => a.headSha === headSha)) return report(false, 'already-attempted');
+    if (!pending && ledger.attempts.length >= cap) return report(false, 'lifetime-cap');
     let owner;
     try { owner = await probeOwnershipImpl({ rootDir, repo, prNumber, headSha, branch, reviewStateRow, env, signal, logger,
       readStatusImpl: readLaunchImpl }); }
@@ -164,13 +165,12 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     }
     if (!kbRoute.kbSourceAgent && !hasCodeBuilder) return report(false, 'builder-unavailable');
     const dispatchClass = kbRoute.kbSourceAgent ? kbRoute.workerClass : workerClass;
-    const attempt = { headSha, workerClass: dispatchClass, updateMode, status: 'reserved', recordedAt: now() };
-    ledger.attempts.push(attempt);
+    const attempt = pending || { headSha, workerClass: dispatchClass, updateMode, status: 'reserved', recordedAt: now() };
     const save = () => writeFileAtomic(file, JSON.stringify(ledger, null, 2) + '\n');
-    save(); // fsynced before calling hq; failures/refusals spend this attempt.
+    if (!pending) { ledger.attempts.push(attempt); save(); } // fsynced before calling hq; spends this attempt.
     const idempotencyKey = `cap-rehead:${createHash('sha256').update(JSON.stringify([repo, prNumber, headSha])).digest('hex')}`;
     const promptPath = file.replace(/\.json$/, `-${headSha}.prompt.md`);
-    writeFileAtomic(promptPath, `Verified dispatch context (retain the exact source head):\n${JSON.stringify({ repo, prNumber, oldHead: headSha, branch, updateMode })}\n\n${readFileSync(PROMPT, 'utf8')}`);
+    writeFileAtomic(promptPath, `Verified dispatch context (retain the exact source head):\n${JSON.stringify({ repo, prNumber, oldHead: headSha, branch, updateMode: attempt.updateMode ?? updateMode })}\n\n${readFileSync(PROMPT, 'utf8')}`);
     const argv = ['dispatch', '--idempotency-key', idempotencyKey,
       '--worker-class', dispatchClass, '--task-kind', 'coding',
       '--completion-shape', 'branch-push', '--required-outcome', 'push',
@@ -181,19 +181,18 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
       '--prompt', promptPath, '--root', resolveHqRoot(env)];
     if (live.mergeable === 'CONFLICTING') argv.push('--allow-conflicted-base');
     if (kbRoute.kbSourceAgent) argv.push('--kb-source-agent', kbRoute.kbSourceAgent);
-    let receipt;
+    let receipt, refused;
     try {
-      const { stdout } = await execFileImpl(resolveHqBin(env), argv, { env, signal, timeout: operationTimeoutMs || loadAwareTimeoutMs(8000), maxBuffer: 1024 * 1024 });
+      const { stdout } = await execFileImpl(resolveHqBin(env), argv, { env, signal, timeout: resolveAmaDispatchTimeoutMs(cfg), maxBuffer: 1024 * 1024 });
       receipt = readDispatchReceipt(parseDispatchJsonOutput(stdout));
-      if (receipt.status.terminal && !receipt.status.succeeded) throw new Error('dispatch refused');
-      if (!receipt.launchRequestId) throw new Error('missing dispatch acknowledgement');
-    } catch {
-      // A failed command may have launched before losing its response. Preserve
-      // uncertain custody across heads as well as the permanent head charge.
+      refused = receipt.status.terminal && !receipt.status.succeeded;
+      if (refused || !receipt.launchRequestId) throw new Error('dispatch not acknowledged');
+    } catch (error) {
       attempt.status = 'unacknowledged';
       if (receipt?.launchRequestId) attempt.launchRequestId = receipt.launchRequestId;
+      if (refused) attempt.refused = true;
       save();
-      return report(false, 'dispatch-refused');
+      return report(false, 'dispatch-refused', { detail: refused ? 'refused' : receipt ? 'no-acknowledgement' : error?.killed ? 'timeout' : 'transport-failure' });
     }
     attempt.status = 'dispatched';
     attempt.launchRequestId = receipt.launchRequestId;

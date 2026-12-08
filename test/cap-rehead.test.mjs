@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { maybeDispatchCapRehead, capReheadLedgerPath, capReheadCounters, resetCapReheadCountersForTesting } from '../src/ama/cap-rehead.mjs';
+import { resolveAmaDispatchTimeoutMs } from '../src/ama/dispatch-closer.mjs';
 import { probeOrphanOwnership } from '../src/ama/orphan-watchdog.mjs';
 import { amaCloserDispatchFilePath } from '../src/ama/dispatch-record-read.mjs';
 import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
@@ -188,16 +189,88 @@ for (const [storedRepo, callerRepo] of [
   assert.equal(f.calls.length, 2);
 });
 
-test('refused dispatch is durably charged, never retried, and unknown receipt retains custody across heads', async t => {
+// A fake `hq dispatch`: one launch per idempotency key, whatever the transport did.
+function fakeHq(f, outcomes) {
+  const launches = new Map();
+  f.args.execFileImpl = async (_bin, argv) => {
+    const key = argv[argv.indexOf('--idempotency-key') + 1];
+    f.calls.push({ key, prompt: argv[argv.indexOf('--prompt') + 1] });
+    if (!launches.has(key)) launches.set(key, `lrq-${launches.size + 1}`);
+    const outcome = outcomes.shift() || 'ack';
+    if (outcome === 'timeout') throw Object.assign(new Error('synthetic timeout'), { killed: true, signal: 'SIGTERM' });
+    return { stdout: JSON.stringify({ launchRequestId: launches.get(key), status: 'running' }) };
+  };
+  return launches;
+}
+const readLedger = f => JSON.parse(readFileSync(capReheadLedgerPath(f.args.rootDir, f.args.repo, 17)));
+
+test('CAPREHEADOWN-03: an unacknowledged dispatch is retried with the same key and counts once', async t => {
   const f = fixture(t);
-  f.args.execFileImpl = async () => { f.calls.push('refused'); throw new Error('synthetic refusal'); };
+  const launches = fakeHq(f, ['timeout', 'timeout']);
+  const lifetime = { cfg: { capReheadLifetimeCap: 1 } };
+  for (let pass = 0; pass < 2; pass++) {
+    assert.equal((await f.run(lifetime)).reason, 'dispatch-refused');
+    assert.equal(readLedger(f).attempts[0].status, 'unacknowledged');
+  }
+  assert.deepEqual(f.events.filter(e => e.event === 'ama.cap_rehead.skipped').map(e => e.detail), ['timeout', 'timeout']);
+  const result = await f.run(lifetime);
+  assert.equal(result.dispatched, true);
+  assert.equal(result.launchRequestId, 'lrq-1');
+  assert.equal(f.calls.length, 3);
+  assert.equal(new Set(f.calls.map(call => call.key)).size, 1);
+  assert.equal(new Set(f.calls.map(call => call.prompt)).size, 1);
+  assert.equal(launches.size, 1);
+  const { attempts } = readLedger(f);
+  assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].status, 'dispatched');
+  assert.equal(attempts[0].launchRequestId, 'lrq-1');
+  assert.equal(capReheadCounters().dispatched, 1);
+  assert.equal((await f.run(lifetime)).reason, 'already-attempted');
+  assert.equal(f.calls.length, 3);
+});
+
+test('CAPREHEADOWN-03: a timeout after the worker launched resolves to the existing launch', async t => {
+  const f = fixture(t);
+  const launches = fakeHq(f, ['timeout', 'ack']);
   assert.equal((await f.run()).reason, 'dispatch-refused');
-  assert.equal((await f.run()).reason, 'live-owner');
-  assert.equal((await f.run({ headSha: 'b'.repeat(40) })).reason, 'live-owner');
+  assert.equal(launches.size, 1, 'the first call launched before losing its response');
+  assert.equal((await f.run()).launchRequestId, 'lrq-1');
+  assert.equal(launches.size, 1);
+  assert.equal(readLedger(f).attempts[0].launchRequestId, 'lrq-1');
+});
+
+test('CAPREHEADOWN-03: a terminal refusal is spent and never retried', async t => {
+  const f = fixture(t);
+  f.args.execFileImpl = async () => { f.calls.push('refused'); return { stdout: JSON.stringify({ status: 'failed' }) }; };
+  assert.equal((await f.run()).reason, 'dispatch-refused');
+  assert.equal(f.events.at(-1).detail, 'refused');
+  assert.equal((await f.run()).reason, 'already-attempted');
+  assert.equal((await f.run({ headSha: 'b'.repeat(40) })).reason, 'dispatch-refused');
+  assert.equal(f.calls.length, 2, 'only the new head dispatches');
+  assert.equal(readLedger(f).attempts.length, 2);
+});
+
+test('CAPREHEADOWN-03: the unacknowledged ledger shape seen on agent-os#12262 is reconciled on the first pass', async t => {
+  const f = fixture(t);
+  fakeHq(f, []);
+  const file = capReheadLedgerPath(f.args.rootDir, f.args.repo, 17);
+  mkdirSync(join(f.args.rootDir, 'data', 'follow-up-jobs', 'cap-rehead'), { recursive: true });
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, repo: f.args.repo, prNumber: 17, attempts: [{
+    headSha: f.args.headSha, workerClass: 'codex', updateMode: 'squash', status: 'unacknowledged',
+    recordedAt: '2026-12-08T03:08:00.000Z' }] }));
+  const result = await f.run();
+  assert.equal(result.dispatched, true);
   assert.equal(f.calls.length, 1);
-  const ledger = JSON.parse(readFileSync(capReheadLedgerPath(f.args.rootDir, f.args.repo, 17)));
-  assert.equal(ledger.attempts.length, 1);
-  assert.equal(ledger.attempts[0].status, 'unacknowledged');
+  assert.equal(readLedger(f).attempts.length, 1);
+  assert.equal(readLedger(f).attempts[0].launchRequestId, 'lrq-1');
+});
+
+test('CAPREHEADOWN-03: an unresolved attempt does not block a later head', async t => {
+  const f = fixture(t);
+  fakeHq(f, ['timeout']);
+  assert.equal((await f.run()).reason, 'dispatch-refused');
+  assert.equal((await f.run({ headSha: 'b'.repeat(40) })).dispatched, true);
+  assert.equal(readLedger(f).attempts.length, 2);
 });
 
 test('simultaneous ticks cannot reserve or dispatch twice', async t => {
@@ -308,13 +381,17 @@ test('unreadable history does not reserve or dispatch a maintenance attempt', as
   assert.throws(() => readFileSync(capReheadLedgerPath(f.args.rootDir, f.args.repo, 17)), { code: 'ENOENT' });
 });
 
-test('dispatch uses the coexistence budget and preserves uncertain receipt custody', async t => {
-  const f = fixture(t, { operationTimeoutMs: 37, execFileImpl: async (_bin, _argv, options) => {
-    assert.equal(options.timeout, 37); throw new Error('synthetic transport timeout');
+test('dispatch waits as long as the closer does for hq dispatch, not the 8s read budget', async t => {
+  const cfg = { dispatchTimeoutMs: 37_000 };
+  const f = fixture(t, { cfg, execFileImpl: async (_bin, _argv, options) => {
+    seen.push(options.timeout); throw new Error('synthetic transport failure');
   } });
+  const seen = [];
   assert.equal((await f.run()).reason, 'dispatch-refused');
-  const ledger = JSON.parse(readFileSync(capReheadLedgerPath(f.args.rootDir, f.args.repo, 17)));
-  assert.equal(ledger.attempts[0].status, 'unacknowledged');
+  assert.deepEqual(seen, [resolveAmaDispatchTimeoutMs(cfg)]);
+  assert.ok(seen[0] > 8000);
+  assert.equal(f.events.at(-1).detail, 'transport-failure');
+  assert.equal(readLedger(f).attempts[0].status, 'unacknowledged');
 });
 
 

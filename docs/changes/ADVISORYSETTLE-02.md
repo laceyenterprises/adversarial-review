@@ -46,8 +46,9 @@ pinned by the same tests as a regression.
 - A re-review that has not posted yet, or that posted and was captured before
   the request, is not answered, so `postedReReview` stays null, the gate reads
   `rereview-queued`, and no evidence is replaced.
-- A live-review reconcile (`liveHeadReview`) stays authoritative and fails
-  closed when it ran; the replacement applies only when none was supplied.
+- Both caller-supplied `liveHeadReview` and the live review reconciliation for
+  cross-head hammer withdrawals retain authority over the settled evidence.
+  Failed reconciliation leaves closure blocked.
 - No new knob, label, check or job state.
 
 ## Verification
@@ -56,4 +57,7 @@ pinned by the same tests as a regression.
 reaching its merge decision on the exact-head shape, the not-yet-posted and
 posted-before-request cases, a same-head edit of the posted review changing
 `evidenceVersion` and forcing re-capture, and a posted Request-changes
-re-review keeping its own evidence. Run with `test/advisorysettle-01.test.mjs`.
+re-review keeping its own evidence. The suite also covers caller-supplied
+live review evidence and cross-head withdrawal reconciliation with a blocking
+live review or a missing authoritative review. Run with
+`test/advisorysettle-01.test.mjs`.

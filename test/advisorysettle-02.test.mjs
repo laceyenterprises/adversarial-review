@@ -38,6 +38,7 @@ const review = (verdict, blocking, nonBlocking) => [
 const FIRST_PASS_BODY = review('Request changes', finding('Original defect', 'src/a.mjs'), '- None.');
 const ADVISORY_BODY = review('Comment only', '- None.', finding('Rename helper', 'src/a.mjs') + finding('Add a doc line', 'docs/b.md'));
 const EDITED_BODY = review('Comment only', '- None.', finding('Rename helper', 'src/a.mjs'));
+const LIVE_BLOCKING_BODY = review('Request changes', finding('Live blocker', 'src/a.mjs'), '- None.');
 const sha256 = text => createHash('sha256').update(text).digest('hex');
 
 function capturePass(db, rootDir, { headSha, passKind, attemptNumber, body, capturedAt }) {
@@ -73,8 +74,10 @@ function fixture(t, {
   return { rootDir, db, row: db.prepare('SELECT * FROM reviewed_prs WHERE repo=? AND pr_number=?').get(repo, prNumber) };
 }
 
-async function gateFor({ rootDir, row }, { headSha = H2 } = {}) {
-  const snapshot = await buildAdversarialGateSnapshot(rootDir, { repo, prNumber, headSha, reviewRow: row, includeSettledReview: true });
+async function gateFor({ rootDir, row }, options = {}) {
+  const snapshot = await buildAdversarialGateSnapshot(rootDir, {
+    repo, prNumber, headSha: H2, reviewRow: row, includeSettledReview: true, ...options,
+  });
   return { snapshot, decision: pickAdversarialGateStatus({ ...snapshot, env: {} }) };
 }
 
@@ -204,3 +207,60 @@ test('regression: a posted Request-changes re-review keeps the blocking path wit
   assert.equal(snapshot.settledReview.verdict, 'request-changes');
   assert.equal(snapshot.settledReview.evidenceVersion, sha256(blocking));
 });
+
+test('an unresolved caller-supplied live review leaves settled evidence unknown', async t => {
+  const { snapshot } = await gateFor(fixture(t), { liveHeadReview: null });
+  assert.equal(snapshot.postedReReview.body, ADVISORY_BODY);
+  assert.equal(snapshot.settledReview.verdict, '');
+  assert.equal(snapshot.settledReview.evidenceVersion, undefined);
+  assert.equal(snapshot.settledReview.blockingFindingState, 'unknown');
+});
+
+test('a caller-supplied live review keeps its blocking verdict and version', async t => {
+  const { snapshot } = await gateFor(fixture(t), {
+    liveHeadReview: { resolved: true, bodies: [LIVE_BLOCKING_BODY] },
+  });
+  assert.equal(snapshot.postedReReview.body, ADVISORY_BODY);
+  assert.equal(snapshot.settledReview.verdict, 'request-changes');
+  assert.equal(snapshot.settledReview.evidenceVersion, sha256(LIVE_BLOCKING_BODY));
+  assert.equal(snapshot.settledReview.blockingFindingCount, 1);
+});
+
+for (const liveReviewFound of [true, false]) {
+  test(`cross-head withdrawal reconciliation preserves ${liveReviewFound ? 'the live blocking review' : 'missing-review evidence'}`, async t => {
+    const fx = fixture(t);
+    carryForward(fx);
+    const responses = new Map([
+      [`repos/${repo}/compare/${H2}...${H3}`, { status: 'ahead' }],
+      [`repos/${repo}/pulls/${prNumber}/reviews?per_page=100`, liveReviewFound ? [{
+        id: 2, commit_id: H2, state: 'CHANGES_REQUESTED', body: LIVE_BLOCKING_BODY,
+        user: { login: 'lacey-codex-reviewer[bot]' },
+      }] : []],
+      [`repos/${repo}/issues/${prNumber}/comments?per_page=100`, []],
+    ]);
+    const { snapshot, decision } = await gateFor(fx, {
+      headSha: H3,
+      hammerWithdrawals: [{ headSha: H2 }],
+      execFileImpl: async (file, [command, path]) => {
+        assert.equal(file, 'gh');
+        assert.equal(command, 'api');
+        assert.ok(responses.has(path), path);
+        return { stdout: JSON.stringify(responses.get(path)) };
+      },
+    });
+    assert.equal(snapshot.postedReReview.body, ADVISORY_BODY);
+    assert.equal(snapshot.reviewedHeadSha, H2);
+    assert.equal(snapshot.reviewCurrency.current, liveReviewFound);
+    const { settledReview } = snapshot;
+    if (liveReviewFound) {
+      assert.equal(settledReview.verdict, 'request-changes');
+      assert.equal(settledReview.evidenceVersion, sha256(LIVE_BLOCKING_BODY));
+      assert.equal(settledReview.blockingFindingCount, 1);
+    } else {
+      assert.equal(decision.reason, 'review-currency-unproven');
+      assert.equal(settledReview.verdict, '');
+      assert.equal(settledReview.evidenceVersion, undefined);
+      assert.equal(settledReview.blockingFindingState, 'unknown');
+    }
+  });
+}

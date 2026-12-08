@@ -1336,7 +1336,8 @@ async function buildAdversarialGateSnapshot(rootDir, {
   // evidence the closer and daemon act on (head, version, verdict, blockers) is
   // this same capture, not the job body or the head the resolver fell back to.
   // A live-review reconcile stays authoritative (and fails closed) when it ran.
-  if (settledReview && postedReReview && !hasActiveSamePrRemediation && liveHeadReview === undefined) {
+  if (settledReview && postedReReview && !hasActiveSamePrRemediation
+    && liveHeadReview === undefined && reviewCurrency === null) {
     const verdict = String(normalizeEffectiveReviewVerdict(postedReReview.body) || '').toLowerCase();
     settledReview = { verdict, remediationPending: false, reviewedHeadSha: postedReReview.headSha,
       evidenceVersion: createHash('sha256').update(String(postedReReview.body || '')).digest('hex'),

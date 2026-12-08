@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "cap-rehead",
+      "compatibility": "Additive version 1 store. Repository validation and path identity are case-insensitive while stored spelling is preserved. Attempt-level refused, retryCount and nextRetryAt are optional. Unresolved current-head dispatches have at most three replays without expiring or refunding the head attempt."
+    }
+  ]
+}

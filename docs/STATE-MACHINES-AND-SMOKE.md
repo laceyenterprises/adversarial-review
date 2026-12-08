@@ -58,6 +58,13 @@ PRs after the shared closer probe releases terminal launch and retry custody.
 Live custody holds, and uncertain skips log the first probe reason. SRE tracks
 retry-exhausted cases that reach operator merge over 48 hours.
 
+Under CAPREHEADOWN-03, a current-head reservation with an inconclusive
+dispatch can replay the same key at most three times, after one, two and four
+minutes. The reservation spends one per-head charge throughout. A terminal
+refusal spends the reservation even when `hq dispatch` exits non-zero.
+`dispatch-retry-backoff` and `dispatch-retry-exhausted` grant no live custody
+and follow ordinary escalation.
+
 An unreadable initial empty-close probe can release a PR to ordinary review
 admission when a fresh GitHub subject read confirms the same open, nonempty
 head. Unreadable, possibly empty and moved heads retain the next-poll wait,

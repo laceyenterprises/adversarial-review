@@ -2876,7 +2876,7 @@ function formatHqDispatchError(errOrText) {
   return parts.join('\n') || String(errOrText || 'unknown hq dispatch error');
 }
 
-function resolveAmaDispatchTimeoutMs(cfg, options = {}) {
+export function resolveAmaDispatchTimeoutMs(cfg, options = {}) {
   const configured = Number(cfg?.dispatchTimeoutMs);
   return progressingOperationTimeoutMs(Number.isFinite(configured) && configured > 0 ? configured : 600_000, options);
 }

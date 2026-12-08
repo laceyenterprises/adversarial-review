@@ -11,15 +11,28 @@ consistent with the lowercase path key. Stored spelling is preserved; casing
 changes cannot reset head reservations or lifetime charges.
 Each attempt has `headSha`, `workerClass`, `recordedAt` and `status`:
 `reserved` precedes the external dispatch, `dispatched` adds `launchRequestId`,
-and `unacknowledged` retains a failed/refused/unknown command outcome, preserving
-its launch ID when a refused receipt supplies one.
+and `unacknowledged` retains a failed, refused or unknown command outcome. The
+receipt is read on both zero and non-zero exits, and any launch ID is retained.
+A terminal failure receipt or recognized CLI refusal sets `refused: true`.
+Optional `retryCount` counts replays started after the original call.
+Optional `nextRetryAt` is the earliest replay time, in UTC ISO 8601 format.
 Atomic writes fsync the file and attempt a directory fsync before dispatch. Malformed records
 fail closed. There is no automatic deletion, expiry, reset or head refund.
 
 Every attempt counts toward the configured PR lifetime cap, including failed
 calls. A prior head remains attempted forever. Previous acknowledged launches
-must have terminal launch/retry evidence before another head can dispatch;
-Attempts without a launch ID retain uncertain custody indefinitely.
+must have terminal launch/retry evidence before another head can dispatch.
+An attempt for the current head with no launch ID and no `refused` mark is
+unresolved. At most three replays use the same idempotency key and saved worker
+class without charging a second head attempt. The delays after inconclusive
+results are one, two and four minutes. The ledger charges replays before
+invocation and schedules for the dispatch timeout plus backoff if interrupted
+before recording a result. Older unresolved entries without retry metadata
+are immediately eligible for their first replay. Deferred and exhausted
+replays skip dispatch preflight and leave the prompt and ledger untouched.
+Each call uses the closer's `hq dispatch` timeout (`resolveAmaDispatchTimeoutMs`).
+Unresolved attempts for earlier heads hold no custody. Their head charge and
+the lifetime cap remain.
 No receipt is evidence of a merge or review approval. `hq` receives a stable
 PR/head idempotency key. Normal review and closer eligibility own the new head.
 

@@ -24,9 +24,11 @@ import { resolveHqRoot } from '../hq-root.mjs';
 import { OPERATOR_HOLD_LABELS } from '../operator-hold-labels.mjs';
 import { isKbRepository, kbNoRequiredChecks, resolveKbDispatchRoute } from '../kb-repository.mjs';
 import { parseDispatchJsonOutput, readDispatchReceipt } from '../producer-contracts/dispatch-receipt.mjs';
+import { dispatchConfigurationRefusal } from './dispatch-configuration-refusal.mjs';
 
 const execFileAsync = promisify(execFile);
 const PROMPT = fileURLToPath(new URL('../../templates/cap-rehead-prompt.md', import.meta.url));
+const RETRY_DELAYS_MS = [60_000, 120_000, 240_000];
 const counts = { dispatched: 0, skipped: 0 };
 export function capReheadCounters() { return { ...counts }; }
 export function resetCapReheadCountersForTesting() {
@@ -73,7 +75,8 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
       && conclusion === null && await kbNoRequiredChecks({ repo, base, head: headSha,
         env, execFileImpl, signal, logger, fresh }));
   };
-  if (!await checksGreen(requiredChecks, baseBranch)) return report(false, 'checks-red');
+  const kbCheckProofNeeded = Array.isArray(requiredChecks) && requiredChecks.length === 0;
+  if (!kbCheckProofNeeded && !await checksGreen(requiredChecks, baseBranch)) return report(false, 'checks-red');
   if (!['MERGEABLE', 'CONFLICTING'].includes(mergeable)) return report(false, 'mergeability-unknown');
   if (lifetimeExhausted) return report(false, 'lifetime-cap');
   const cap = cfg.capReheadLifetimeCap ?? 2;
@@ -88,9 +91,6 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     closerAuthored: false, deliveredReviews: 0,
   });
   if (reviewState.reviewCycleExhausted && !exhaustedBuilderHead) return report(false, 'cycle-exhausted');
-  const workerClass = builderClassFromTitle(title) || defaultBuilder;
-  const hasCodeBuilder = KNOWN_TAGS.includes(workerClass) || workerClass === 'codex-corp';
-  if (!hasCodeBuilder && !isKbRepository(repo, env)) return report(false, 'builder-unavailable');
   if (process.env.NODE_TEST_CONTEXT && execFileImpl === execFileAsync) {
     return report(false, 'offline-transport-required');
   }
@@ -112,6 +112,8 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
       || !Array.isArray(ledger.attempts) || ledger.attempts.some(a => typeof a?.headSha !== 'string' || !a.headSha
         || !['reserved', 'dispatched', 'unacknowledged'].includes(a.status)
         || typeof a.workerClass !== 'string' || !Number.isFinite(Date.parse(a.recordedAt))
+        || (a.retryCount !== undefined && (!Number.isInteger(a.retryCount) || a.retryCount < 0))
+        || (a.nextRetryAt !== undefined && (typeof a.nextRetryAt !== 'string' || !Number.isFinite(Date.parse(a.nextRetryAt))))
         || (a.status === 'dispatched' && (typeof a.launchRequestId !== 'string' || !a.launchRequestId)))) return report(false, 'ledger-unreadable');
     const args = { rootDir, repo, prNumber, headSha, branch, reviewStateRow, env, signal, timeoutMs: 8000 };
     // No launch ID for this head is unresolved, not owned: a lost response may still have launched; the same key resolves it.
@@ -121,8 +123,16 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
       const launch = await readLaunchImpl({ ...args, launchRequestId: attempt.launchRequestId, includeRetryChain: true });
       if (launchRequestOwned(launch) !== false) return report(false, 'live-owner', { custody: launchRequestOwned(launch) === true });
     }
+    if (pending?.retryCount >= RETRY_DELAYS_MS.length) return report(false, 'dispatch-retry-exhausted');
+    if (pending?.nextRetryAt && Date.parse(now()) < Date.parse(pending.nextRetryAt)) {
+      return report(false, 'dispatch-retry-backoff', { nextRetryAt: pending.nextRetryAt });
+    }
     if (!pending && ledger.attempts.some(a => a.headSha === headSha)) return report(false, 'already-attempted');
     if (!pending && ledger.attempts.length >= cap) return report(false, 'lifetime-cap');
+    if (kbCheckProofNeeded && !await checksGreen(requiredChecks, baseBranch)) return report(false, 'checks-red');
+    const workerClass = pending?.workerClass || builderClassFromTitle(title) || defaultBuilder;
+    const hasCodeBuilder = KNOWN_TAGS.includes(workerClass) || workerClass === 'codex-corp';
+    if (!hasCodeBuilder && !isKbRepository(repo, env)) return report(false, 'builder-unavailable');
     let owner;
     try { owner = await probeOwnershipImpl({ rootDir, repo, prNumber, headSha, branch, reviewStateRow, env, signal, logger,
       readStatusImpl: readLaunchImpl }); }
@@ -130,14 +140,14 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     if (owner?.owned === true) return report(false, 'live-owner', { custody: true });
     if (owner?.owned !== false || owner.uncertain !== false) return report(false, 'live-owner',
       { custody: false, detail: owner?.reasons?.[0], readDetail: owner?.detail });
-    let updateMode;
+    let updateMode = pending?.updateMode;
     try {
-      updateMode = await classifyUpdateModeImpl({ rootDir, repo, prNumber, headSha,
+      updateMode ??= await classifyUpdateModeImpl({ rootDir, repo, prNumber, headSha,
         get: createHistoryReader({ env, signal }) });
       if (!['squash', 'merge-main'].includes(updateMode)) throw new Error('invalid update mode');
       // An exhausted cycle needs a distinct builder commit even if main already
       // contains the change. Squash removes inherited closer/final-round history.
-      if (exhaustedBuilderHead) updateMode = 'squash';
+      if (exhaustedBuilderHead && !pending?.updateMode) updateMode = 'squash';
     } catch { return report(false, 'history-unavailable'); }
     // Ownership reads can yield while a builder pushes or an operator holds
     // the PR. Reserve only against a fresh, still eligible current head.
@@ -164,13 +174,12 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
       });
     }
     if (!kbRoute.kbSourceAgent && !hasCodeBuilder) return report(false, 'builder-unavailable');
-    const dispatchClass = kbRoute.kbSourceAgent ? kbRoute.workerClass : workerClass;
+    const dispatchClass = pending?.workerClass || (kbRoute.kbSourceAgent ? kbRoute.workerClass : workerClass);
     const attempt = pending || { headSha, workerClass: dispatchClass, updateMode, status: 'reserved', recordedAt: now() };
     const save = () => writeFileAtomic(file, JSON.stringify(ledger, null, 2) + '\n');
-    if (!pending) { ledger.attempts.push(attempt); save(); } // fsynced before calling hq; spends this attempt.
     const idempotencyKey = `cap-rehead:${createHash('sha256').update(JSON.stringify([repo, prNumber, headSha])).digest('hex')}`;
     const promptPath = file.replace(/\.json$/, `-${headSha}.prompt.md`);
-    writeFileAtomic(promptPath, `Verified dispatch context (retain the exact source head):\n${JSON.stringify({ repo, prNumber, oldHead: headSha, branch, updateMode: attempt.updateMode ?? updateMode })}\n\n${readFileSync(PROMPT, 'utf8')}`);
+    writeFileAtomic(promptPath, `Verified dispatch context (retain the exact source head):\n${JSON.stringify({ repo, prNumber, oldHead: headSha, branch, updateMode })}\n\n${readFileSync(PROMPT, 'utf8')}`);
     const argv = ['dispatch', '--idempotency-key', idempotencyKey,
       '--worker-class', dispatchClass, '--task-kind', 'coding',
       '--completion-shape', 'branch-push', '--required-outcome', 'push',
@@ -181,23 +190,49 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
       '--prompt', promptPath, '--root', resolveHqRoot(env)];
     if (live.mergeable === 'CONFLICTING') argv.push('--allow-conflicted-base');
     if (kbRoute.kbSourceAgent) argv.push('--kb-source-agent', kbRoute.kbSourceAgent);
-    let receipt, refused;
-    try {
-      const { stdout } = await execFileImpl(resolveHqBin(env), argv, { env, signal, timeout: resolveAmaDispatchTimeoutMs(cfg), maxBuffer: 1024 * 1024 });
-      receipt = readDispatchReceipt(parseDispatchJsonOutput(stdout));
-      refused = receipt.status.terminal && !receipt.status.succeeded;
-      if (refused || !receipt.launchRequestId) throw new Error('dispatch not acknowledged');
-    } catch (error) {
-      attempt.status = 'unacknowledged';
-      if (receipt?.launchRequestId) attempt.launchRequestId = receipt.launchRequestId;
-      if (refused) attempt.refused = true;
-      save();
-      return report(false, 'dispatch-refused', { detail: refused ? 'refused' : receipt ? 'no-acknowledgement' : error?.killed ? 'timeout' : 'transport-failure' });
-    }
-    attempt.status = 'dispatched';
-    attempt.launchRequestId = receipt.launchRequestId;
+    const timeout = resolveAmaDispatchTimeoutMs(cfg);
+    if (!pending) ledger.attempts.push(attempt);
+    attempt.retryCount = pending ? (pending.retryCount ?? 0) + 1 : 0;
+    const delay = RETRY_DELAYS_MS[attempt.retryCount];
+    const retryAt = (extraMs = 0) => new Date(Date.parse(now()) + delay + extraMs).toISOString();
+    // Charge before invocation. A process lost during dispatch leaves a conservative deadline.
+    if (delay) attempt.nextRetryAt = retryAt(timeout);
+    else delete attempt.nextRetryAt;
     save();
-    return report(true, 'retry-exhausted', { workerClass: dispatchClass, launchRequestId: receipt.launchRequestId });
+
+    let stdout, dispatchError;
+    try {
+      ({ stdout } = await execFileImpl(resolveHqBin(env), argv, { env, signal, timeout, maxBuffer: 1024 * 1024 }));
+    } catch (error) {
+      dispatchError = error;
+      stdout = error?.stdout;
+    }
+    let receipt;
+    try { receipt = readDispatchReceipt(parseDispatchJsonOutput(stdout)); }
+    catch { /* Empty or malformed stdout supplies no receipt evidence. */ }
+    const launchRequestId = receipt?.launchRequestId;
+    const invalidArguments = dispatchError?.code === 2
+      && /^(?:hq dispatch|hq): error: (?:unrecognized arguments:|argument .+?:)/m.test(dispatchError.stderr);
+    const refused = (receipt?.status.terminal && !receipt.status.succeeded)
+      || (!launchRequestId && (invalidArguments || dispatchConfigurationRefusal(dispatchError)));
+    const acknowledged = launchRequestId && !refused;
+    const status = acknowledged ? 'dispatched' : 'unacknowledged';
+    const nextRetryAt = !refused && !launchRequestId && delay ? retryAt() : undefined;
+    if (status !== attempt.status || launchRequestId || refused || nextRetryAt !== attempt.nextRetryAt) {
+      attempt.status = status;
+      if (launchRequestId) attempt.launchRequestId = launchRequestId;
+      if (refused) attempt.refused = true;
+      if (nextRetryAt) attempt.nextRetryAt = nextRetryAt;
+      else delete attempt.nextRetryAt;
+      save();
+    }
+    if (!acknowledged) {
+      const timedOut = dispatchError?.killed || dispatchError?.code === 'ABORT_ERR'
+        || dispatchError?.name === 'AbortError' || signal?.aborted;
+      const detail = refused ? 'refused' : timedOut ? 'timeout' : receipt ? 'no-acknowledgement' : 'transport-failure';
+      return report(false, 'dispatch-refused', { detail });
+    }
+    return report(true, 'retry-exhausted', { workerClass: dispatchClass, launchRequestId });
   } finally { closeSync(fd); }
 }
 

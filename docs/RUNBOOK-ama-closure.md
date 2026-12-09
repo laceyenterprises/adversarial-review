@@ -6081,14 +6081,16 @@ is: inspect the closer audit, then fix the refused condition on a new head or
 grant an operator re-drive. `hq merge-agent rescue --apply` runs this same
 executor, so it refunds fault charges or reports the typed state.
 
-BUDGETPARK-01: once the closer has suppressed the spent budget (the retry-cap
-ledger reads `suppressed` or `lifetimeSuppressed`), closure returns the typed
-`closure-retry-exhausted` / `closure-lifetime-exhausted` state itself, as it does
-for a repairable audit stop. The background hammer queue is not asked to launch
-the `R07-stop` decision, which its launch gate can only refuse. Its refusal,
-when it still happens, logs `decisionMismatch` with the re-derived `resolvedRow`,
-`resolvedActor`, `resolvedAction` and `resolvedReason`. A spent budget that the
-closer has not yet suppressed still takes the background route.
+BUDGETPARK-01/-03: when the selector's decision is `R07-stop` with reason
+`retry-exhausted` or `lifetime-exhausted`, closure returns the typed
+`closure-retry-exhausted` / `closure-lifetime-exhausted` state itself on the first
+pass, whatever the stop record or the retry-cap ledger's `suppressed` flags say
+(only the closer writes those, and it never runs for this decision). The
+background hammer queue is not asked to launch it, and `escalateClosureBudget`
+pages once per head. Every row above R07 (holds, live owners, CI, conflicts, the
+daemon) still wins because the selector picks it first. A launch-gate refusal, when
+one still happens, logs `decisionMismatch` with the re-derived `resolvedRow`,
+`resolvedActor`, `resolvedAction` and `resolvedReason`.
 
 A new review-service revision (`REVIEW_SERVICE_REVISION`, stamped on each owned
 retry entry) releases that head's backoff once: the first closer after the

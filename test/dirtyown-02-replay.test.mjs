@@ -17,7 +17,7 @@
 // provider cap, the hammer pushed 30df2aa (Closed-By: hammer), and main moved
 // under it. The closer already routes it to a hammer. Its live ledger already
 // holds two hammer launches on the reviewed head, so the retry cap is what
-// stops it, and that stop is unchanged.
+// parks it in closure on the selector's R07-stop (BUDGETPARK-03).
 //
 // Fixtures (test/fixtures/dirtyown-02/) come from gh reads only.
 import test from 'node:test';
@@ -316,8 +316,10 @@ test('replay #7330 with its live ledger: two hammer launches on the reviewed hea
     recordHammerRetryDispatch(rootDir, identity, { jobKey: R7330, headSha: R7330, now });
   }
   const run = await replay(rootDir, input);
-  assert.equal(run.closerResults[0].dispatched, false);
-  assert.equal(run.closerResults[0].reason, 'hammer-retry-cap-exhausted');
+  // BUDGETPARK-03: the selector's R07-stop parks in closure before the closer.
+  assert.equal(run.closerResults.length, 0);
+  assert.equal(run.outcome.outcome, 'recovery-exhausted');
+  assert.equal(run.outcome.amaClosureResult.reason, 'closure-retry-exhausted');
   assert.equal(run.hammerDispatches.length, 0);
 });
 

@@ -24,10 +24,10 @@ const HEAD = '214efb9c'.padEnd(40, '0');
 const CLEAN_BODY = '## Summary\nLooks fine.\n\n## Verdict\nApproved\n\n## Blocking Issues\n\n- None.\n\n## Non-blocking Issues\n\n- None.';
 const identity = { repo: REPO, prNumber: PR };
 
-function incident(t) {
+function incident(t, spent = 3) {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'budgetpark-01-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < spent; i++) {
     recordHammerRetryDispatch(rootDir, identity, { jobKey: HEAD, headSha: HEAD,
       launchRequestId: `lrq_spent_${i}`, now: new Date(Date.UTC(2026, 11, 8, 0, i)).toISOString() });
   }
@@ -70,22 +70,39 @@ function incident(t) {
   return { rootDir, queue, logs, execCalls, closerResults, args };
 }
 
-test('replay #12262 214efb9c: the background launch gate re-derives R07-stop and logs it', async t => {
+// BUDGETPARK-03: the ledger is NOT suppressed (only the closer writes that, and
+// it never runs for an R07-stop). The selector's own R07-stop decision parks.
+test('replay #12262 214efb9c: an unsuppressed spent budget parks on the first pass, pages once, never reaches the queue', async t => {
   const f = incident(t);
-  assert.equal(evaluateHammerRetryCap(readHammerRetryCapLedger(f.rootDir, identity), { jobKey: HEAD, headSha: HEAD }).capExhausted, true);
-  await maybeDispatchAmaClosureFor(f.args);
-  await f.queue.drain();
+  const ledger = evaluateHammerRetryCap(readHammerRetryCapLedger(f.rootDir, identity), { jobKey: HEAD, headSha: HEAD });
+  assert.deepEqual([ledger.capExhausted, ledger.alreadySuppressed, ledger.lifetimeAlreadySuppressed], [true, false, false]);
+  const pages = [];
+  f.args.observeClosureWaitImpl = async options => { pages.push(options); return { paged: pages.length === 1 }; };
+
   const result = await maybeDispatchAmaClosureFor(f.args);
+  await f.queue.drain();
 
   assert.equal(result.nextAction.row, 'R07-stop');
   assert.ok(result.nextAction.evidenceRefs.includes('supersession-not-fired:reselected:R10-conflict:conflict-rebase'),
     'the incident round: a clean review on a conflicting head re-selects the spent hammer row');
-  const [settled] = f.logs.filter(line => /background dispatch settled/.test(line));
-  assert.match(settled, /reason=closure-decision-mismatch/);
-  const detail = JSON.parse(/decisionMismatch=(\{.*?\}) elapsed_ms/.exec(settled)[1]);
-  assert.deepEqual([detail.resolvedRow, detail.resolvedActor, detail.resolvedAction, detail.resolvedReason],
-    ['R07-stop', 'closure-recovery', 'hammer', 'retry-exhausted']);
+  assert.equal(result.reason, 'closure-retry-exhausted');
+  assert.equal(result.needsOperator, true);
+  assert.equal(result.dispatched, false);
+  assert.equal(f.logs.some(line => /closure-decision-mismatch|background dispatch settled/.test(line)), false);
+  assert.equal(f.queue.snapshot().running, 0);
+  assert.equal(f.closerResults.length, 0);
   assert.equal(f.execCalls.length, 0, 'no hammer launches');
+  assert.equal(pages.length, 1, 'escalateClosureBudget pages once for the exhausted head');
+  assert.deepEqual([pages[0].waitClass, pages[0].immediate, pages[0].headSha], ['closure-retry-exhausted', true, HEAD]);
+});
+
+// A non-R07 decision still goes to the background hammer queue.
+test('a conflicting head with budget left still reaches the background hammer queue', async t => {
+  const f = incident(t, 0);
+  const result = await maybeDispatchAmaClosureFor(f.args);
+  await f.queue.drain();
+  assert.notEqual(result.nextAction?.row, 'R07-stop');
+  assert.ok(f.logs.some(line => /background dispatch settled/.test(line)), 'the queue was asked');
 });
 
 // The closer's one-shot suppression has already run: the spent budget is a

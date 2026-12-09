@@ -272,6 +272,8 @@ export function findingBacklogAlert(backlog, maxAgeMs = 48 * 3600000) {
     ['batch-dispatch-read-scope-denied', 'Grant the review app the named (project, repository) dispatch read.'],
     ['batch-kb-source-agent-unattributable', 'Inspect the KB hold detail. Restore GitHub commit reads if unavailable, or correct the source trailer or repository policy identified by the hold.'],
     ['batch-dispatch-receipt-unavailable', 'Restore keyed dispatch receipt reads and let the collector recover the launch or prove absence.'],
+    ['batch-dispatch-prerequisite-missing', "Declare the repository's CI mirror checks or supply the named provision prerequisite, then release the batch."],
+    ['batch-dispatch-repo-unregistered', 'Register the repository with HQ, then release the batch.'],
   ]);
   const guidance = [...new Set(held.map(({ reason }) => holdActions.get(reason.split(':', 1)[0])
     ?? 'Preview bin/findings-batch-release.mjs with --mode retry or drop and a --reason, then add --apply.'))];

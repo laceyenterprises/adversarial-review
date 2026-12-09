@@ -441,6 +441,10 @@ const MAX_UNKNOWN_DISPATCHES = 3;
 const KB_SOURCE_REFUSALS = new Set([
   'kb_write_source_agent_unattributable', 'kb_write_source_agent_unknown', 'kb_write_cross_agent_boundary',
 ]);
+// Refusals no retry can clear: they hold for an operator, never re-dispatch.
+const PREREQUISITE_HOLD = 'batch-dispatch-prerequisite-missing';
+const REPO_UNREGISTERED_HOLD = 'batch-dispatch-repo-unregistered';
+const DURABLE_DISPATCH_HOLDS = [PREREQUISITE_HOLD, REPO_UNREGISTERED_HOLD];
 
 // The review app's dispatch reads are granted per exact (project, owner/repo)
 // pair. Name that pair on every keyed read, so a repository under an owner
@@ -496,9 +500,25 @@ async function recoverFindingBatchDispatch(batch, options, { publish = false } =
   return { launchId: row.launch_request_id };
 }
 
+function clearableRefusal(lines) {
+  for (const line of lines) {
+    const payload = /HQ_CLEARABLE_REFUSAL:\s*(\{.*\})$/.exec(line)?.[1];
+    if (!payload) continue;
+    try {
+      const { cause, code, artifact } = JSON.parse(payload);
+      const named = [cause, code, artifact].map(value => typeof value === 'string' ? value.trim() : '');
+      // The detail names cause, code and artifact; callers redact the path.
+      if (named[0] && named[1]) return { cause: named[0], code: named[1], detail: named.filter(Boolean).join(': ') };
+    } catch { /* Keep looking for a usable provision diagnostic. */ }
+  }
+  return null;
+}
+
 function dispatchRefusal(error) {
   if (error.killed || error.timedOut || error.signal || error.code === 'ETIMEDOUT') return null;
   const lines = `${error.stderr || ''}\n${error.stdout || ''}`.split(/\r?\n/).map(line => line.trim());
+  const clearable = clearableRefusal(lines);
+  if (clearable) return clearable;
   for (const line of lines) {
     const payload = /^hq dispatch: error:\s*(\{.*\})$/.exec(line)?.[1];
     if (!payload) continue;
@@ -511,6 +531,23 @@ function dispatchRefusal(error) {
   }
   const detail = lines.find(line => /^\[hq\] error:\s*\S/.test(line));
   return detail ? { detail, code: /^\[hq\] error:\s*([\w-]+)(?=[:\s]|$)/.exec(detail)?.[1] } : null;
+}
+
+function durableDispatchHold(refusal) {
+  if (refusal?.cause === 'provision-prerequisite-missing') return PREREQUISITE_HOLD;
+  return refusal?.code === 'repo_unregistered' ? REPO_UNREGISTERED_HOLD : null;
+}
+
+// Python prints `file:line: SomeWarning: text` and then the indented source
+// line it came from. Neither explains a failure; choose the last other line.
+function meaningfulStderrLine(stderr) {
+  let detail = null, warning = false;
+  for (const line of stderr.split(/\r?\n/)) {
+    const echoed = warning && /^\s/.test(line);
+    warning = /^\S/.test(line) && /:\d+: \w*Warning: /.test(line);
+    if (!warning && !echoed && line.trim()) detail = line.trim();
+  }
+  return detail;
 }
 
 export function findingBatchDispatchArgs({ batch, workerClass, promptPath, env, branch = null,
@@ -838,8 +875,7 @@ function legacyDispatchError(batch) {
 function preparationDispatchHold(batch) {
   if (batch.launch_id) return null;
   if (batch.dispatch_unknown_streak >= MAX_UNKNOWN_DISPATCHES) return UNKNOWN_DISPATCH_HOLD;
-  if ((batch.error || '').startsWith(`${KB_SOURCE_HOLD}:`)) return KB_SOURCE_HOLD;
-  return null;
+  return [KB_SOURCE_HOLD, ...DURABLE_DISPATCH_HOLDS].find(hold => (batch.error || '').startsWith(`${hold}:`)) ?? null;
 }
 
 // Release only on terminal/absent ledger custody. The dispatch-failure cap may
@@ -954,16 +990,17 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
       WHERE batch_id=? AND launch_id IS NULL AND completed_at IS NULL AND released_at IS NULL`)
       .run(launchId, new Date(now).toISOString(), batch.batch_id);
   };
-  const holdKbBatch = (batch, detail, kbKey) => {
+  const holdDispatchBatch = (batch, hold, detail, kbKey = null) => {
     const updated = db.transaction(() => {
       const result = db.prepare(`UPDATE finding_batches SET error=?
         WHERE batch_id=? AND launch_id IS NULL AND completed_at IS NULL AND released_at IS NULL`)
-        .run(`${KB_SOURCE_HOLD}: ${redactPublicSafeText(detail, 300).replace(/\s+/g, ' ')}`.slice(0, 300), batch.batch_id);
-      if (result.changes) recordFindingBatchHold(db, batch.batch_id, KB_SOURCE_HOLD, now, kbKey);
+        .run(`${hold}: ${redactPublicSafeText(detail, 300).replace(/\s+/g, ' ')}`.slice(0, 300), batch.batch_id);
+      if (result.changes) recordFindingBatchHold(db, batch.batch_id, hold, now, kbKey);
       return result.changes;
     }).immediate();
-    if (updated) reportHold(batch, KB_SOURCE_HOLD);
+    if (updated) reportHold(batch, hold);
   };
+  const holdKbBatch = (batch, detail, kbKey) => holdDispatchBatch(batch, KB_SOURCE_HOLD, detail, kbKey);
   const trackKbRead = (batch, previousHold, detail) => {
     const hold = { ...previousHold };
     if (detail) {
@@ -1075,6 +1112,8 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
         }
         settleFindingBatch(db, batch, result, pr);
       } else if (!resolutionOnly && !batch.launch_id && (manifest !== null || batch.manifest_sha256 === null)) {
+        // A durable refusal needs an operator; keep reporting, never re-dispatch.
+        if (DURABLE_DISPATCH_HOLDS.includes(preparationDispatchHold(batch))) { await release(batch, false); return; }
         const recover = () => recoverFindingBatchDispatch(batch, { env, rootDir, readLaunches,
           timeoutMs: dispatchProbeTimeoutMs() });
         if (batch.dispatch_unknown_streak >= MAX_UNKNOWN_DISPATCHES) {
@@ -1155,6 +1194,13 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
             holdKbBatch(batch, refusal.detail);
             return;
           }
+          const durableHold = durableDispatchHold(refusal);
+          if (durableHold) {
+            holdDispatchBatch(batch, durableHold, refusal.detail);
+            const stderr = String(error.stderr || '');
+            if (stderr) logger.warn?.(`[findings-batch] ${batch.repo}/${batch.area}: ${durableHold}\nstderr:\n${redactPublicSafeText(stderr, Infinity)}`);
+            return;
+          }
           const output = `${returnedOutput || error.stdout || ''}\n${error.stderr || ''}`.trim();
           if (recovery.unknown && !refusal && (!output || isTransientGhError(error)
             || error.killed || error.timedOut || error.signal || error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')) {
@@ -1174,7 +1220,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
       // Redact before truncation so a long credential is never cut into a leak.
       const stderr = String(error.stderr || '');
       const cause = error.probeFailureDetail || refusal?.detail || stderr.split(/\r?\n/).find(line => line.includes('[hq] error:'))
-        || stderr.trim() || error.message;
+        || meaningfulStderrLine(stderr) || stderr.trim() || error.message;
       const detail = redactPublicSafeText(String(cause), 300).replace(/\s+/g, ' ').trim();
       const diagnostic = stderr ? `\nstderr:\n${redactPublicSafeText(stderr, Infinity)}` : '';
       if (error instanceof PublicationReadError) {

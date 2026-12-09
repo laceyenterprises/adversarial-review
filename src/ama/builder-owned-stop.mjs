@@ -65,19 +65,20 @@ const list = items => items.map(item => `"${item}"`).join(', ');
 /** The refusal's `next` text and `missingEvidence` for a builder-owned stop. */
 export function builderOwnedStopRecord(reason, evidence) {
   const checks = evidence?.failedChecks?.length ? `required check(s) ${list(evidence.failedChecks)} are red`
-    : 'required checks are red';
+    : reason === PROTECTED_PATH_REPAIR ? '' : 'required checks are red';
   const paths = evidence?.protectedPaths?.length ? `protected path(s) ${list(evidence.protectedPaths)}`
     : 'a protected path';
   const protectedRepair = Boolean(evidence?.protectedPaths?.length) || reason === PROTECTED_PATH_REPAIR;
-  const cause = protectedRepair ? `${checks}, and the repair lies in ${paths} outside the PR diff, which a closer may never edit`
+  const repair = `the repair lies in ${paths}`;
+  const cause = protectedRepair ? `${checks ? `${checks}, and ` : ''}${repair} outside the PR diff, which a closer may never edit`
     : `${checks} and the closer cannot repair them`;
-  const summary = `${checks[0].toUpperCase()}${checks.slice(1)}${protectedRepair ? `; repair lies in ${paths}` : ''}.`;
+  const summary = [checks, protectedRepair ? repair : ''].filter(Boolean).join('; ');
   const next = `Update this PR's own change set: ${cause}. As the PR builder, change what the PR needs in its own change set, `
     + 'push the update and let the PR return to normal review.'
     + (evidence?.closerSummary ? ` Closer summary: ${evidence.closerSummary}` : '');
   if (!evidence) return { next };
-  return { next, missingEvidence: { summary,
-    ...(evidence.failedChecks.length && { failedChecks: evidence.failedChecks }),
-    ...(evidence.protectedPaths.length && { protectedPaths: evidence.protectedPaths }),
+  return { next, missingEvidence: { summary: `${summary[0].toUpperCase()}${summary.slice(1)}.`,
+    ...(evidence.failedChecks?.length && { failedChecks: evidence.failedChecks }),
+    ...(evidence.protectedPaths?.length && { protectedPaths: evidence.protectedPaths }),
     ...(evidence.closerSummary && { closerSummary: evidence.closerSummary }) } };
 }

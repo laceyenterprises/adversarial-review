@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.mjs';
 import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
-import { runFindingBatches } from '../src/findings-batch.mjs';
+import { claimFindingBatches, runFindingBatches } from '../src/findings-batch.mjs';
+import { operatorReleaseFindingBatch } from '../src/findings-batch-release.mjs';
 import { findingBacklogAlert, summarizeFindingBacklog } from '../src/findings-backlog.mjs';
 
 // Durable dispatch refusals (a provision-time prerequisite refusal and an
@@ -61,7 +62,7 @@ function fixture(t) {
 // Every pass proves keyed absence, so only the dispatch diagnostic decides.
 function runner(t, failure) {
   const { rootDir, db } = fixture(t);
-  const state = { dispatches: 0, logs: [], dbHandle: db };
+  const state = { dispatches: 0, logs: [], dbHandle: db, rootDir };
   state.run = (now = fixtureNow) => runFindingBatches({ rootDir, db, now, day: '2026-01-02',
     env: { HQ_ROOT: rootDir, AGENT_OS_ROOT: rootDir },
     logger: { warn: line => state.logs.push(line), info() {} },
@@ -102,7 +103,7 @@ test('a provision prerequisite refusal is held once with its code and artifact, 
     assert.equal(JSON.parse(batch.hold_json).heldAt, heldAt);
   }
   const alert = findingBacklogAlert(summarizeFindingBacklog(state.dbHandle, fixtureNow + 3 * DAY));
-  assert.match(alert.recommendedAction, /Declare the repository's CI mirror checks/);
+  assert.match(alert.recommendedAction, /Declare the repository's CI mirror checks.*bin\/findings-batch-release\.mjs/);
 });
 
 for (const [name, stderr] of [
@@ -120,7 +121,36 @@ for (const [name, stderr] of [
     assert.equal(batch.released_at, null);
     assert.deepEqual(state.held().map(({ reason }) => reason), ['batch-dispatch-repo-unregistered']);
     assert.match(findingBacklogAlert(summarizeFindingBacklog(state.dbHandle, fixtureNow)).recommendedAction,
-      /Register the repository/);
+      /Register the repository.*bin\/findings-batch-release\.mjs/);
+  });
+}
+
+for (const [reason, stdout] of [
+  ['batch-dispatch-prerequisite-missing', PROVISION_REFUSAL],
+  ['batch-dispatch-repo-unregistered', '[hq] error: repo_unregistered: sample/service is not registered'],
+]) {
+  test(`stdout-only ${reason} is logged and an operator retry requeues its finding`, async t => {
+    const state = runner(t, { stdout: `${WARNING.join('\n')}\n${stdout}` });
+    await state.run();
+    const batch = state.batch();
+    assert.equal(JSON.parse(batch.hold_json).reason, reason);
+    const record = state.logs.find(line => line.includes(`${reason}\nstdout:`));
+    assert.match(record, /FutureWarning[\s\S]*(?:HQ_CLEARABLE_REFUSAL|repo_unregistered)/);
+    assert.doesNotMatch(record, /sample-trees/);
+
+    const db = state.dbHandle;
+    const finding = db.prepare('SELECT finding_id FROM finding_backlog WHERE batch_id=?').get(batch.batch_id);
+    const release = await operatorReleaseFindingBatch({ db, rootDir: state.rootDir, batchId: batch.batch_id,
+      mode: 'retry', reason: 'Prerequisite repaired', apply: true, env: { HQ_ROOT: state.rootDir },
+      readLaunches: async ({ idempotencyKey }) => ({ ok: true, rows: [], idempotencyKey }) });
+    assert.equal(release.applied, true);
+    assert.ok(state.batch().released_at);
+    const pending = db.prepare('SELECT batch_id, outcome, batch_attempts FROM finding_backlog WHERE finding_id=?').get(finding.finding_id);
+    assert.deepEqual(pending, { batch_id: null, outcome: null, batch_attempts: 1 });
+    const [claimed] = claimFindingBatches(db, '2026-01-03', { now: fixtureNow + DAY });
+    assert.ok(claimed.batch_id && claimed.batch_id !== batch.batch_id);
+    assert.equal(db.prepare('SELECT batch_id FROM finding_backlog WHERE finding_id=?').get(finding.finding_id).batch_id,
+      claimed.batch_id);
   });
 }
 

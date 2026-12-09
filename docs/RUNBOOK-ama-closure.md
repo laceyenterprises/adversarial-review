@@ -6097,8 +6097,14 @@ BUDGETPARK-01/-03: when the selector's decision is `R07-stop` with reason
 pass, whatever the stop record or the retry-cap ledger's `suppressed` flags say
 (only the closer writes those, and it never runs for this decision). The
 background hammer queue is not asked to launch it, and `escalateClosureBudget`
-pages once per head. Every row above R07 (holds, live owners, CI, conflicts, the
-daemon) still wins because the selector picks it first. A launch-gate refusal, when
+pages once per head for retry exhaustion and once per PR for lifetime exhaustion.
+Closure still checks a stale reviewed head for validated terminal HAM remediation
+before parking. A validated repair can dismiss a strictly superseded blocking
+verdict. Daemon selection still requires independent review of the current head.
+Operator holds, live owners and CI infrastructure cases
+that the selector checks before budget exhaustion still take priority. Ordinary
+CI, conflict repair and daemon closeout are selected later. A green, mergeable
+head with a qualifying zero-finding exact-head review can still reselect the daemon. A launch-gate refusal, when
 one still happens, logs `decisionMismatch` with the re-derived `resolvedRow`,
 `resolvedActor`, `resolvedAction` and `resolvedReason`.
 

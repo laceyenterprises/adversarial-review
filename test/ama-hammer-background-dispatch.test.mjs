@@ -24,7 +24,8 @@ import {
   resolveAmaHammerDispatchMode,
 } from '../src/ama-hammer-background-dispatch.mjs';
 import { maybeDispatchAmaClosureFor, resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
-import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
+import { buildHamTerminalRemediationEvidenceFromGroundTruth, maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
+import { recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
 import { recoverStrandedCloserHead } from '../src/ama/closer-head-recovery.mjs';
 import { hammerWakeAuditPath, readHammerWakeAudit, requestEligibleHammerWake } from '../src/hammer-wake.mjs';
 import { closerAuthoredStaleAuditPath } from '../src/closer-authored-stale.mjs';
@@ -742,7 +743,7 @@ test('background mode: a terminal closer rejection reaches the caller on the nex
   const second = await maybeDispatchAmaClosureFor(args);
   assert.equal(calls, 1);
   const withoutGeneration = result => ({ ...result, nextAction: { ...result.nextAction, generation: null } });
-  assert.deepEqual(withoutGeneration(second), withoutGeneration(inline), 'the same refusal retains the same recovery workflow');
+  assert.deepEqual(withoutGeneration(second), withoutGeneration(inline), 'inline and background cap refusals preserve the selected actor');
   // BUDGETPARK-01: the refusal is not written back into this pass's decision.
   // The closer's suppression reaches the next pass through the retry-cap ledger
   // (test/budgetpark-01-replay.test.mjs), so the selected owner stays the hammer.
@@ -1004,6 +1005,49 @@ function closerResumeFixture(scenario, { reviewedHead = HEAD, liveHead = 'H1', r
   }) });
   return { args, wakes, payloads, liveHeads };
 }
+
+test('a lifetime-capped stale head validates terminal remediation before parking', async t => {
+  const reviewedHead = 'a'.repeat(40);
+  const liveHead = 'b'.repeat(40);
+  const { args, payloads } = closerResumeFixture('blocking', { reviewedHead, liveHead });
+  t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
+  const body = '## Blocking Issues\n- **Fixture defect** in src/fixture.mjs.\n\n## Non-blocking Issues\n- None.\n\n## Verdict\nRequest changes';
+  args.reviewStateRow = { ...args.reviewStateRow, review_body: body, last_verdict: 'Request changes' };
+  args.fetchLatestHeadReviewBodiesImpl = async (_repo, _pr, head) => head === reviewedHead ? [body] : [];
+  args.dispatchJob = { blockingFindingCount: 1, blockingFindingState: 'known' };
+  const priorConfig = args.loadConfigImpl().getMergeAuthorityConfig();
+  args.loadConfigImpl = () => ({ getMergeAuthorityConfig: () => ({ ...priorConfig,
+    hammerLifetimeDispatchCeiling: 1 }) });
+  recordHammerRetryDispatch(args.rootDir, { repo: args.repoPath, prNumber: args.prNumber }, {
+    jobKey: reviewedHead, headSha: reviewedHead, launchRequestId: 'fixture-terminal-ham',
+  });
+  args.resolveHeadCloserCommitSuppressionImpl = async () => ({ suppressed: true, reason: 'hammer-validated-head' });
+  const commit = { sha: liveHead, parentSha: reviewedHead, author: 'hammer-worker', changedFiles: ['src/fixture.mjs'],
+    trailers: { 'Worker-Class': 'hammer', 'Worker-Ticket': 'HAM', 'Reviewed-Head': reviewedHead,
+      'Closed-By': 'hammer (adversarial-pipe-mode)', 'Remediated-Findings': '1 addressed (1 blocking, 0 non-blocking)' } };
+  const auditComment = { author: 'hammer-worker', createdAt: '2026-06-13T12:30:00Z', id: 'fixture-audit', body: [
+    'Findings addressed:', '- **Fixture defect** (blocking): corrected src/fixture.mjs.',
+    '', 'Doc-currency: not applicable for changed files src/fixture.mjs.',
+    `HAM-Base-Head: ${reviewedHead}`, `HAM-Validated-Head: ${liveHead}`,
+  ].join('\n') };
+  args.resolveHamTerminalRemediationEvidenceImpl = async () => ({
+    hamTerminalRemediation: buildHamTerminalRemediationEvidenceFromGroundTruth({ reviewedHead,
+      verifiedCommit: commit, verifiedAuditComment: auditComment }),
+    hamTerminalRemediationGroundTruth: { commit, auditComment,
+      range: { verified: true, reviewedHead, currentHead: liveHead, baseSha: reviewedHead, commits: [liveHead] } },
+  });
+  const dismissals = [];
+  args.dismissSupersededBlockingVerdictAtRemediatedHeadImpl = async options => { dismissals.push(options); };
+  args.observeClosureWaitImpl = async () => ({ paged: true });
+  args.runDaemonCleanMergeAttemptImpl = async () => assert.fail('a certificate does not replace independent review');
+
+  const result = await maybeDispatchAmaClosureFor(args);
+  assert.equal(result.reason, 'closure-lifetime-exhausted');
+  assert.equal(dismissals.length, 1);
+  assert.equal(dismissals[0].currentHeadSha, liveHead);
+  assert.equal(dismissals[0].hamTerminalRemediationValidated, true);
+  assert.equal(payloads.length, 0);
+});
 
 test('LEASEDEFER-01 HAM rebase still needs independent review of the validated head', async () => {
   const { args, payloads } = closerResumeFixture('green');
@@ -1762,7 +1806,9 @@ test('CLOSURESPLIT-01: background disagreement returns keys and reselects daemon
   let dispatches = 0;
   let daemonAttempts = 0;
   let mismatch;
+  const messages = [];
   const args = closureArgs({
+    logger: { log: message => messages.push(message), info: message => messages.push(message), warn() {} },
     resolveAmaHammerDispatchModeImpl: () => 'background', amaHammerBackgroundQueueImpl: () => queue,
     runDaemonCleanMergeAttemptImpl: async () => {
       daemonAttempts++;
@@ -1791,6 +1837,11 @@ test('CLOSURESPLIT-01: background disagreement returns keys and reselects daemon
   await maybeDispatchAmaClosureFor(args);
   await queue.drain();
   const result = await maybeDispatchAmaClosureFor(args);
+  const logged = messages.find(message => message.includes('background dispatch settled') && message.includes('decisionMismatch='));
+  assert.ok(logged, 'the background settlement logs the decision mismatch');
+  const detail = JSON.parse(logged.match(/decisionMismatch=(.*) elapsed_ms=/)[1]);
+  assert.deepEqual([detail.resolvedRow, detail.resolvedActor, detail.resolvedAction, detail.resolvedReason],
+    ['R15-daemon', 'daemon', 'daemon-merge', 'clean-exact-head']);
   assert.equal(result.decisionReresolutions, 1);
   assert.deepEqual(result.decisionMismatch, mismatch.decisionMismatch);
   assert.equal(result.nextAction.action, 'daemon-merge');

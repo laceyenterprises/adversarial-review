@@ -432,6 +432,27 @@ for (const saved of ['unlaunched', 'released']) {
   });
 }
 
+test('a reserved repair without a launch retains existing failure and paging evidence', async t => {
+  const f = setup(t);
+  f.options.maxAttempts = 2;
+  const key = createHash('sha256').update(`subject-07#7@${HEAD}`).digest('hex');
+  const dir = join(f.options.rootDir, 'data', 'follow-up-jobs', 'ama-automated-recovery');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${key}.json`);
+  const reason = `safety-refusal:${f.refusal.key}`;
+  const event = { reason, detail: 'repair-dispatch-failed', attempts: 1 };
+  const repair = { reservedAt: f.options.now(), dispatchKey: `safety-repair-${key}-${f.refusal.key}` };
+  writeFileSync(file, JSON.stringify({ repo: 'subject-07', pr: 7, head: HEAD, attempts: 1,
+    event, paged: true, pagedReasons: [reason], repairs: { [f.refusal.key]: repair } }));
+
+  const result = await recoverAmaAutomation(f.options);
+  assert.equal(result.outcome, 'recovery-exhausted');
+  assert.deepEqual(result.recovery.event, event);
+  assert.deepEqual(result.recovery.pagedReasons, [reason]);
+  assert.equal(f.pages.length, 0);
+  assert.equal(f.commands.length, 0);
+});
+
 test('partial closure snapshots fall back to exact-head hammer refusal without crashing', async t => {
   for (const shared of [null, {}, { snapshot: {} }, { snapshot: { observations: {} } }]) {
     const f = setup(t);

@@ -2471,14 +2471,6 @@ async function dispatchAmaClosureFor({
     );
   }
 
-  if (shared.decision.row === 'R07-stop' && ['retry-exhausted', 'lifetime-exhausted'].includes(shared.decision.reason)) {
-    // BUDGETPARK-03: the selector ran every row above R07; the outer observer
-    // pages the spent budget unless an owner or cap-rehead took custody.
-    return bindClosureNextAction(withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-      recoveryWait: true, reason: `closure-${shared.decision.reason}`,
-      nextAction: shared.decision }, { amaEnabled: true }), shared);
-  }
-
   // The closeout's final-push evidence must not turn a pending-check decision
   // into a ceiling-repair dispatch. Reuse the shared decision and ordinary
   // bounded observer; an overdue report never consumes another round or refuses
@@ -2689,6 +2681,14 @@ async function dispatchAmaClosureFor({
     } }, passSnapshot);
     if (closureOwnerSink) closureOwnerSink.shared = shared;
   }
+  if (shared.decision.row === 'R07-stop' && ['retry-exhausted', 'lifetime-exhausted'].includes(shared.decision.reason)) {
+    // BUDGETPARK-03: preserve any validated terminal remediation and stale
+    // verdict dismissal before parking. The outer observer pages the spent budget.
+    return bindClosureNextAction(withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+      recoveryWait: true, reason: `closure-${shared.decision.reason}`,
+      nextAction: shared.decision }, { amaEnabled: true }), shared);
+  }
+
   closureOwner = closureOwnerFromDecision(shared.decision);
   if (closureOwnerSink) closureOwnerSink.value = closureOwner;
   if (closureOwnerSink) closureOwnerSink.shadowInput = { input: { ...closureOwnerInput, attested: hamTerminalRemediationValidated },

@@ -69,8 +69,11 @@ unsettled gate would have left two verdicts for one head.
 
 ### Derivations deleted and kept
 
-- Deleted: the daemon's capture inputs `reviewState.headSha` and
-  `reviewState.refusalReviewVersion || settledReview.evidenceVersion`, and the
+- Replaced: the daemon's capture version fallback
+  `reviewState.refusalReviewVersion || settledReview.evidenceVersion`. The
+  daemon passes `reviewState.headSha` and `gateSnapshot?.settledReview?.reviewBody`
+  to `resolveFindingsCaptureIdentity` to derive the capture identity.
+- Deleted: the
   ADVISORYSETTLE-03 substitution of the capture's digest into
   `settledReview.evidenceVersion` (it existed only to feed the capture).
 - Kept: `settledReview.evidenceVersion` / `refusalReviewVersion` now always

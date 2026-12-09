@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import './helpers/load-aware-timeout-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -481,7 +482,15 @@ for (const recover of [false, true]) {
   });
 }
 
-test('CLOSERBRANCHPROBE-01: branch existence resolves through the authenticated read when ambient git would fail', async () => {
+test('CLOSERBRANCHPROBE-01: branch existence resolves through the authenticated read when ambient git would fail', async t => {
+  for (const key of ['GH_TOKEN', 'GITHUB_TOKEN']) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = `fixture-${key}`;
+  }
   const calls = [];
   const result = await __testables__.defaultAmaLivePrProbe({
     repo: 'acme/repo', prNumber: 404, retryDelaysMs: [], sleepImpl: async () => {},
@@ -498,8 +507,12 @@ test('CLOSERBRANCHPROBE-01: branch existence resolves through the authenticated 
   assert.equal(result.headBranchProbeError, undefined);
   assert.ok(!calls.some(call => call.cmd === 'git'));
   // Same env as the PR read, so the same owner-routed credential applies.
-  assert.equal(calls[1].options.env.GH_TOKEN, calls[0].options.env.GH_TOKEN);
-  assert.equal(calls[1].options.env.GITHUB_TOKEN, calls[0].options.env.GITHUB_TOKEN);
+  assert.equal(calls.length, 2);
+  assert.ok(isDeepStrictEqual(calls[1].options.env, calls[0].options.env), 'both reads use equivalent environments');
+  for (const { options: { env } } of calls) {
+    assert.ok(env.GH_TOKEN === 'fixture-GH_TOKEN', 'the read receives the GH_TOKEN fixture');
+    assert.ok(env.GITHUB_TOKEN === 'fixture-GITHUB_TOKEN', 'the read receives the GITHUB_TOKEN fixture');
+  }
 });
 
 test('CLOSERBRANCHPROBE-01: an inaccessible head repository reads as unknown, not missing', async () => {

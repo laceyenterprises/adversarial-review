@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { openReviewStateDb } from './review-state.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from './review-state.mjs';
+import { withSqliteBusyRetrySync } from './sqlite-busy-retry.mjs';
 import { findingBacklogMaxAgeMs } from './finding-backlog-window.mjs';
 import { persistReviewFindings } from './review-finding-records.mjs';
 import { readCapturedPassForHead, readLatestCapturedPass } from './captured-reviewer-pass.mjs';
@@ -31,8 +32,9 @@ function verifiedBodyIsCapture(verified, captured) {
     // `lineEnd` is the line break (or body end) that closes the line holding the previous swept start.
     let lineEnd = -1;
     for (const start of offsets) {
-      if (start < lineEnd) continue;
+      if (start <= lineEnd) continue;
       for (lineEnd = start; lineEnd < body.length && !isLineBreak(body[lineEnd]);) lineEnd += 1;
+      if (start === lineEnd) continue;
       // The span is body[start, at): non-empty (at >= scan > start) and on one line (at <= lineEnd).
       // `indexOf` clamps a start past the end to the end, so `at >= scan` also ends the sweep there.
       for (let scan = start + 1, at = body.indexOf(segment, scan); at >= scan && at <= lineEnd; scan = at + 1, at = body.indexOf(segment, scan)) {
@@ -71,8 +73,14 @@ export function resolveFindingsCaptureIdentity({ rootDir, repo, prNumber, headSh
   const db = openReviewStateDb(rootDir);
   try {
     const verifiedVersion = String(verifiedBody ?? '').trim() ? sha256(verifiedBody) : null;
-    const pass = readCapturedPassForHead(db, { repo, prNumber, headSha });
-    if (!pass) throw noPassOnHeadError(db, { repo, prNumber, headSha, version: verifiedVersion });
+    const pass = withSqliteBusyRetrySync(() => {
+      ensureReviewStateSchema(db);
+      return db.transaction(() => {
+        const captured = readCapturedPassForHead(db, { repo, prNumber, headSha });
+        if (!captured) throw noPassOnHeadError(db, { repo, prNumber, headSha, version: verifiedVersion });
+        return captured;
+      })();
+    }, { label: 'resolve-findings-capture-identity' });
     const capturedVersion = sha256(pass.body_md);
     const expected = { headSha, version: verifiedVersion };
     const found = { headSha: pass.head_sha, version: capturedVersion };
@@ -92,7 +100,7 @@ export function captureReadyFindings({ rootDir, repo, prNumber, headSha, version
       // earlier passes, including earlier heads), so that is the pass whose findings are persisted: it
       // must be the one on `headSha`, or the capture would return success having stored nothing.
       const pass = readLatestCapturedPass(db, { repo, prNumber });
-      if (!pass) throw noPassOnHeadError(db, { repo, prNumber, headSha, version });
+      if (!pass) throw capturePredicateError('no-captured-pass', { headSha, version }, { headSha: null, version: null });
       const foundVersion = sha256(pass.body_md);
       if (pass.head_sha !== headSha) throw capturePredicateError('head-mismatch', { headSha, version }, { headSha: pass.head_sha, version: foundVersion });
       if (!version) throw capturePredicateError('missing-version', { headSha, version }, { headSha: pass.head_sha, version: foundVersion });
@@ -272,8 +280,8 @@ export function findingBacklogAlert(backlog, maxAgeMs = 48 * 3600000) {
     ['batch-dispatch-read-scope-denied', 'Grant the review app the named (project, repository) dispatch read.'],
     ['batch-kb-source-agent-unattributable', 'Inspect the KB hold detail. Restore GitHub commit reads if unavailable, or correct the source trailer or repository policy identified by the hold.'],
     ['batch-dispatch-receipt-unavailable', 'Restore keyed dispatch receipt reads and let the collector recover the launch or prove absence.'],
-    ['batch-dispatch-prerequisite-missing', "Declare the repository's CI mirror checks or supply the named provision prerequisite, then release the batch."],
-    ['batch-dispatch-repo-unregistered', 'Register the repository with HQ, then release the batch.'],
+    ['batch-dispatch-prerequisite-missing', "Declare the repository's CI mirror checks or supply the named provision prerequisite, then release the batch with bin/findings-batch-release.mjs."],
+    ['batch-dispatch-repo-unregistered', 'Register the repository with HQ, then release the batch with bin/findings-batch-release.mjs.'],
   ]);
   const guidance = [...new Set(held.map(({ reason }) => holdActions.get(reason.split(':', 1)[0])
     ?? 'Preview bin/findings-batch-release.mjs with --mode retry or drop and a --reason, then add --apply.'))];

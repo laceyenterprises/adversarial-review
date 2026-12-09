@@ -737,6 +737,7 @@ function pickAdversarialGateStatus({
   closerProducedHead = null,
   postedReReview = null,
   capturedReview = null,
+  liveHeadReview = undefined,
 } = {}) {
   const context = resolveGateStatusContext(env);
   let operatorLabelGates = [];
@@ -1086,8 +1087,13 @@ function pickAdversarialGateStatus({
     // ADVISORYSETTLE-04: the row stores no body, so a first pass with no follow-up job settles from the
     // captured pass on the reviewed head, the source `resolveSettledReviewVerdict` already settles from.
     const rowBody = extractReviewBodyFromRow(reviewRow);
-    const reviewBody = typeof rowBody === 'string' && rowBody.trim() ? rowBody
-      : String(capturedReview?.headSha ?? '').trim() === String(effectiveReviewedHead ?? '').trim() ? capturedReview?.body : null;
+    const reviewed = String(effectiveReviewedHead ?? '').trim();
+    const captureMatches = reviewed && String(capturedReview?.headSha ?? '').trim() === reviewed;
+    // A live lookup answers for the current head. A proven cross-head carry
+    // still uses its own reviewed head and adjudication evidence.
+    const reviewBody = liveHeadReview !== undefined && reviewed && reviewed === headSha
+      ? liveReviewVerdict(liveHeadReview)?.body
+      : (typeof rowBody === 'string' && rowBody.trim() ? rowBody : captureMatches ? capturedReview?.body : null);
     if (typeof reviewBody === 'string' && reviewBody.trim()) {
       const normalizedVerdict = normalizeEffectiveReviewVerdict(reviewBody);
       if (normalizedVerdict === 'comment-only' || normalizedVerdict === 'approved') {
@@ -1337,7 +1343,9 @@ async function buildAdversarialGateSnapshot(rootDir, {
     }
   }
   let capturedReview = null;
-  if (!latestJob && !String(extractReviewBodyFromRow(resolvedRow) ?? '').trim() && reviewRowStatus(resolvedRow) === 'posted') {
+  const liveLookupCoversReviewedHead = liveHeadReview !== undefined && effectiveReviewedHead === headSha;
+  if (!liveLookupCoversReviewedHead && !latestJob && !String(extractReviewBodyFromRow(resolvedRow) ?? '').trim()
+    && reviewRowStatus(resolvedRow) === 'posted') {
     const pass = findCapturedReviewerPassForHead(rootDir, { repo, prNumber, headSha: effectiveReviewedHead });
     if (pass) capturedReview = { body: pass.body_md, headSha: pass.head_sha };
   }
@@ -1346,6 +1354,7 @@ async function buildAdversarialGateSnapshot(rootDir, {
     latestJob,
     postedReReview,
     capturedReview,
+    liveHeadReview,
     reviewCarryForward,
     hasActiveSamePrRemediation,
     activeFollowUpJob,

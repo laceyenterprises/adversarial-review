@@ -372,6 +372,30 @@ receipt also identifies a fresh cap-alert episode. No config, label or gate is
 added; every merge predicate, the merge lease and the queue-owner lock are
 unchanged.
 
+### Lifetime re-arm (CLOSERREARM-02)
+
+The lifetime ceiling is also a count of attempts made by closer code, so the
+same table holds one receipt per (PR, revision) keyed `lifetime:<closerRevision>`
+with `scope: lifetime`, `reason: closer-revision-changed`, `headSha` (the head the
+grant was made on), `jobKey`, `closerRevision`, `spentRevisions` and `grantedAt`;
+the confirmed launch that spends it adds `consumedAt`, `consumedHeadSha`,
+`launchRequestId` and `dispatchKey`. The two key shapes cannot collide because a
+head key always contains `@`.
+
+A grant is written, under the PR-scoped lock, only when the lifetime ceiling is
+spent, the running revision is known, no receipt exists for (PR, running
+revision), the unrefunded-lifetime charges in `dispatchCharges` are exactly as
+many as `lifetimeAttemptCount` and every one records a revision that differs from
+the running one, and no earlier lifetime receipt names the current head as its
+`headSha` or `consumedHeadSha`. A charge with no recorded revision, a counted
+charge with no record, or a ledger that predates revisions re-arms nothing. While
+the receipt is `pending`, `evaluateHammerRetryCap` reports
+`closerRevisionLifetimeRearmApplied` (and `closerRevisionRearmApplied`) and not
+exhausted for the running revision and any head; the charge that spends it is
+recorded under the running revision and moves the counters like any other, so the
+ceiling binds again at once. `HAMMER_RETRY_CAP_LIFETIME_TOTAL_DISPATCHES` is not
+changed and no counter is decremented.
+
 ## Companion and target-branch wait credits
 
 `src/ama/companion-stop-wait.mjs` credits only exactly matched dispatch charges
@@ -480,7 +504,7 @@ Directory: `data/follow-up-jobs/hammer-retry-cap/`
 | `dispatchCharges` | map of native attempt key to charge | Permanent launch, attempt (1), optional `closerRevision` (running closer code revision, CLOSERREARM-01), reviewed series, target SHA/epoch, ISO-8601 `chargedAt` (defaults to the current time when `now` is omitted/null), consumer version, effective wait snapshot, optional consumed transient grant identity and per-budget partial-credit flags. Written atomically with counters. Duplicate native keys/LRQs do not charge again. |
 | `noWorkRefunds` | map of charge key to receipt | Permanent verdict ID, launch/attempt, series/head, refund time and actual refunded budget flags. Stored with counter decrements; never a recent-history ring. |
 | `hostRestartVoids` | map of charge key to receipt, optional | HOSTRESTARTROUNDVOID-01. Permanent receipt for a charged launch whose launch row carries the non-charging terminal class `worker_lost_to_host_restart`: `terminalClass`, launch, series/head, refund time and the budget flags actually credited. Written atomically with the counter decrements, the `dispatchCharges` credit flags and `unexecutedLaunchRequestIds`. Survives series/head resets. Absent on ledgers with no such launch. A charge with either this receipt or a `noWorkRefunds` receipt is never credited again by either path. |
-| `closerRevisionRearms` | map of `<head>@<closerRevision>` to receipt, optional | CLOSERREARM-01. Permanent one-attempt re-arm for an exhausted budget when a different closer code revision runs. `state` is `pending` until a confirmed launch consumes it. Never reset by a head or series change; ledgers without it have no re-arm. |
+| `closerRevisionRearms` | map of `<head>@<closerRevision>` or `lifetime:<closerRevision>` to receipt, optional | CLOSERREARM-01 / -02. Permanent one-attempt re-arm for an exhausted budget when a different closer code revision runs; the `lifetime:` key is per PR and carries `scope: lifetime`. `state` is `pending` until a confirmed launch consumes it. Never reset by a head or series change; ledgers without it have no re-arm. |
 | `targetChargeEpoch` | string | New identity when the target changes, including changes stamped by suppression. Returning to an old SHA cannot make its old verdict debit the new epoch. |
 | `pendingTransientCharge` | object or null | Grant UUID, head and series awaiting its next confirmed dispatch. Only that dispatch consumes/binds the grant. |
 | `dispatchHeads` | string array | Unique dispatched head SHAs observed in the current reviewed-head series. Resets on a fresh-review job-key change. |

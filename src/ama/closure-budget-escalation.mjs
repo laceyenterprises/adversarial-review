@@ -8,6 +8,14 @@ import { resolveHqRoot } from '../hq-root.mjs';
 export const CLOSURE_BUDGET_NEXT_ACTION = 'inspect the latest closer audit for this head, then push a fix '
   + 'for the refused condition (a reviewed new head re-arms the budget) or grant an operator re-drive';
 
+// CLOSERREARM-02: the lifetime ceiling is not lifted by a head change or by
+// `reset-pr`, which never touches the retry-cap ledger. Name only what executes:
+// the next closer revision's one-per-PR re-arm, which a head that already had one
+// can use only after the head changes.
+export const CLOSURE_LIFETIME_NEXT_ACTION = 'inspect the latest closer audit for this head, then ship the closer '
+  + 'fix: the next closer revision grants this PR one fresh attempt on its first pass; a head that already had '
+  + 'that attempt needs a new reviewed head before a later closer revision grants another';
+
 // CLOSERRETRYREFUND-01: the rule is per charge, not all-or-nothing. A charge is
 // a fault, never an adjudication, when its own launch is named by the owner's
 // inconclusive record (including a launch the pipeline itself superseded) or
@@ -111,7 +119,8 @@ export async function escalateClosureBudget({ result, rootDir, repo, prNumber,
   if (decision?.row !== 'R07-stop'
     || !['retry-exhausted', 'lifetime-exhausted'].includes(decision.reason)) return result;
   const reason = `closure-${decision.reason}`;
-  const owned = { owner: CLOSER_INCONCLUSIVE_RETRY_OWNER, reason, recommendedAction: CLOSURE_BUDGET_NEXT_ACTION };
+  const owned = { owner: CLOSER_INCONCLUSIVE_RETRY_OWNER, reason,
+    recommendedAction: decision.reason === 'lifetime-exhausted' ? CLOSURE_LIFETIME_NEXT_ACTION : CLOSURE_BUDGET_NEXT_ACTION };
   let inconclusive;
   try { inconclusive = refundInconclusiveImpl({ rootDir, repo, prNumber, headSha: decision.head || null, now, hqRoot }); }
   catch (error) { inconclusive = { recovered: false, reason: `refund-check-failed:${error?.message || error}` }; }

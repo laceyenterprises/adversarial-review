@@ -213,7 +213,7 @@ import {
   HAMMER_TARGET_REDRIVE_CAP_EXHAUSTED_REASON,
   HAMMER_TARGET_REDRIVE_CAP_SUPPRESSION_STATE,
   evaluateHammerRetryCap,
-  rearmClosureOnCloserRevision,
+  rearmCloserRevisionBudgets,
   rearmOperatorApprovedCloser,
   evaluateHammerDeferralQueue,
   normalizeHammerLifetimeDispatchCeiling,
@@ -5312,10 +5312,10 @@ async function maybeDispatchAmaCloserAttempt({
     } catch (error) {
       logger?.warn?.(`[ama-closer] operator approval re-arm deferred for ${dispatchContext?.repo}#${prNumber}: ${error?.message || error}`);
     }
-    // CLOSERREARM-01: the same grant the closure pass makes, for entry points
+    // CLOSERREARM-01/-02: the same grant the closure pass makes, for entry points
     // that reach the closer without one (rescue, standalone dispatch).
     try {
-      rearmClosureOnCloserRevision(dispatchContext?.rootDir || SUBMODULE_ROOT,
+      rearmCloserRevisionBudgets(dispatchContext?.rootDir || SUBMODULE_ROOT,
         { repo: dispatchContext?.repo, prNumber }, { jobKey: reviewState.headSha,
           headSha: prMetadata.headSha, now: dispatchContext?.dispatchedAt,
           lifetimeDispatchCeiling: cfg?.hammerLifetimeDispatchCeiling });

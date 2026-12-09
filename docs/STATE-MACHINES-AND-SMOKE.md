@@ -2701,3 +2701,9 @@ resumes. The receipt settles after the executor returns. No new
 status, dispatch action or smoke step is added; the existing offline
 `closerrearm-01` tests pin the contract and post-deploy verification is the
 normal watcher restart.
+
+CLOSERREARM-02 adds no state or smoke step: the `exhausted` transition above also
+fires for the lifetime ceiling, at most once per (PR, closer revision) and never
+twice on a head that already carried a lifetime re-arm. The offline
+`closerrearm-02` tests pin it and post-deploy verification is the same watcher
+restart.

@@ -1686,7 +1686,12 @@ hammer budgets before submission; missing, permanently unavailable or exhausted
 repair pages through closure recovery with the refusal key. Proven pre-submission
 holds, disabled execution, fleet stops, occupied/uncertain ownership and transient
 GitHub reads defer without spending budget or paging; the next poll rechecks
-admission. Ambiguous submission errors retain the one-shot reservation. Holds,
+admission. Thrown dispatch errors that recorded no launch request release the
+reservation and retain the recovery attempt charge. While attempts remain,
+recovery waits for the next poll and reuses the dispatch key and any charged
+hammer slot. Legacy premature exhaustion evidence is cleared for that refusal
+so a later terminal result can page once. Explicit non-deferred refusals and
+recorded launches retain their reservation. Holds,
 merge predicates, safety core and leases remain in force. Later immutable review snapshots can
 prove a finding-cited original reversal on the finding's reviewed parent;
 uncited and wrong-region reversals remain refused. See the

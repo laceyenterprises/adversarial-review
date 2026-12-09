@@ -3216,15 +3216,16 @@ async function dispatchAmaClosureFor({
         reason: backgroundSettled.result.reasons?.join(', ') || backgroundSettled.result.reason, env });
       backgroundSettled = null;
     }
-    // A scoped request must observe the closer's gates before taking ownership.
-    // Skipping a fresh run here would erase a consumed safety refusal on the
-    // next tick, letting the same label bypass risk policy or a dispatch cap.
+    // An observed R05 refusal goes directly to its recovery owner.
     if (!backgroundSettled && hasSafetyRefusalIntent(shared, { repo: repoPath, prNumber,
       headSha: dispatchContext.targetRemediationSha })) {
       return bindClosureNextAction(withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
         recoveryWait: true, reason: shared.decision.reason, nextAction: shared.decision,
         closureOwner: closureOwnerFromDecision(shared.decision), retryAfterMs: 30_000 }, { amaEnabled: true }), shared);
     }
+    // A scoped request must observe the closer's gates before taking ownership.
+    // Skipping a fresh run here would erase a consumed safety refusal on the
+    // next tick, letting the same label bypass risk policy or a dispatch cap.
     if (!backgroundSettled) {
       let mergeabilitySamples = 0;
       let mergeabilityElapsedMs = 0;

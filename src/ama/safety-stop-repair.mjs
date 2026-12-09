@@ -30,8 +30,8 @@ export async function dispatchSafetyStopRepair({ rootDir, repo, prNumber, headSh
     throw new Error('offline tests must inject safety-stop repair transport');
   }
   const refuse = reason => ({ dispatched: false, reason });
-  // Only proven pre-submission waits may release the caller's reservation.
-  // Once HQ submission starts, errors remain ambiguous and stay charged.
+  // Proven pre-submission waits refund the recovery attempt. A thrown HQ
+  // submission error releases the reservation but reuses the key and ledger charge.
   const defer = reason => ({ dispatched: false, deferred: true, reason });
   if (refusal?.repairable !== true || !String(refusal.next || '').trim()) return refuse('no-recorded-repair');
   if (cfg.enabled !== true || cfg.autonomousMergeExecutionEnabled !== true) return defer('execution-disabled');

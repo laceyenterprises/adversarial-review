@@ -286,10 +286,13 @@ export function observeClosureResult(shared, result, passSnapshot = null) {
   if (result.capacity) return reviseClosureNextAction(shared, {
     policy: { ...policy, capacity: { ...policy.capacity, hammer: result.capacity } },
   }, passSnapshot);
-  // A bare flag never replaces a refusal that recorded its repair evidence.
-  if (result.safetyRefusal && !result.hammerStop?.refusal && !shared.snapshot.observations.controls?.value?.safetyRefusal?.refusal) return reviseClosureNextAction(shared, {
-    controls: { ...shared.snapshot.observations.controls?.value,
-      safetyRefusal: { deterministic: true, reason: result.operatorReason || result.reason } },
+  const controls = shared.snapshot.observations.controls?.value;
+  const refusal = controls?.safetyRefusal;
+  // Preserve recorded repair evidence for the current decision's head.
+  if (result.safetyRefusal && !result.hammerStop?.refusal
+    && !(refusal?.refusal && refusal.headSha === shared.decision.head)) return reviseClosureNextAction(shared, {
+    controls: { ...controls,
+      safetyRefusal: { deterministic: true, reason: result.operatorReason || result.reason, headSha: shared.decision.head } },
   }, passSnapshot);
   if (result.hammerStop) return reviseClosureNextAction(shared, {
     controls: { ...shared.snapshot.observations.controls?.value,

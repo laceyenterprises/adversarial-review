@@ -152,11 +152,20 @@ async function recoverAmaAutomationLocked({
       return exhausted(refusalKey, 'no-recorded-repair');
     }
     state.repairs ||= {};
-    // RECOVERYREARM-01: a throw before any launch request existed never used the
-    // one-shot (legacy state kept the reservation); `attempts` still bounds it.
-    const unlaunched = state.repairs[refusal.key];
-    if (unlaunched?.reason && !unlaunched.launchRequestId && unlaunched.dispatched !== false) delete state.repairs[refusal.key];
+    // Legacy throws could leave a reservation, a premature exhaustion receipt, or both.
+    const savedRepair = state.repairs[refusal.key];
+    const rearmLegacy = Boolean(savedRepair?.reason) && !savedRepair.launchRequestId && savedRepair.dispatched !== false;
+    if (rearmLegacy) delete state.repairs[refusal.key];
     const prior = state.repairs[refusal.key];
+    const pageReason = `safety-refusal:${refusal.key}`;
+    const matchingEvent = state.event?.reason === pageReason;
+    const prematureDispatchEvent = matchingEvent && state.event.detail === 'repair-dispatch-failed'
+      && (state.event.attempts < maxAttempts || Boolean(prior?.launchRequestId));
+    if (rearmLegacy || prematureDispatchEvent) {
+      if (matchingEvent) delete state.event;
+      state.pagedReasons = state.pagedReasons.filter(reason => reason !== pageReason);
+      save();
+    }
     if (prior) {
       if (prior.launchRequestId && now() - prior.reservedAt < stuckDeadlineMs) {
         try {
@@ -171,28 +180,29 @@ async function recoverAmaAutomationLocked({
     const dispatchKey = `safety-repair-${key}-${refusal.key}`;
     state.repairs[refusal.key] = { reservedAt: now(), dispatchKey };
     charge();
+    let receipt;
     try {
-      const receipt = await dispatchRepairImpl({ ...repairOptions, rootDir, repo, prNumber, headSha,
+      receipt = await dispatchRepairImpl({ ...repairOptions, rootDir, repo, prNumber, headSha,
         refusal, dispatchKey, jobKey: reviewStateRow?.head_sha || reviewStateRow?.revision_ref,
         signal, logger });
-      if (receipt?.dispatched === false && receipt.deferred === true) {
-        delete state.repairs[refusal.key];
-        state.attempts -= 1;
-        save();
-        return waiting('repair-deferred');
-      }
-      Object.assign(state.repairs[refusal.key], receipt);
-      save();
-      if (receipt?.dispatched === true && receipt.launchRequestId) return waiting('scoped-repair');
-      return exhausted(refusal.key, receipt?.reason || 'repair-dispatch-refused');
     } catch (error) {
       delete state.repairs[refusal.key];
-      state.lastRepairError = String(error.message || error);
+      state.lastRepairError = String(error?.message || error);
       save();
       if (signal?.aborted || ['AbortError', 'AmaCoexistenceAbortError'].includes(error?.name)
         || ['ABORT_ERR', 'AMA_COEXISTENCE_ABORTED', 'AMA_COEXISTENCE_OPERATION_TIMEOUT'].includes(error?.code)) throw error;
-      return exhausted(refusal.key, 'repair-dispatch-failed');
+      return state.attempts >= maxAttempts ? exhausted(refusal.key, 'repair-dispatch-failed') : waiting('repair-retry');
     }
+    if (receipt?.dispatched === false && receipt.deferred === true) {
+      delete state.repairs[refusal.key];
+      state.attempts -= 1;
+      save();
+      return waiting('repair-deferred');
+    }
+    Object.assign(state.repairs[refusal.key], receipt);
+    save();
+    if (receipt?.dispatched === true && receipt.launchRequestId) return waiting('scoped-repair');
+    return exhausted(refusal.key, receipt?.reason || 'repair-dispatch-refused');
   }
   const checks = readClosureNextAction(result)?.snapshot?.observations?.checks?.value;
   const rollup = Array.isArray(checks?.rollup) ? checks.rollup

@@ -14,23 +14,31 @@ the pass now returns it directly instead of queueing a launch that can only be r
 
 A second defect hid behind it: `observeClosureResult` replaced a recorded refusal (with its
 `refusal` repair evidence) by a bare `safetyRefusal: true` flag, so `repairableHammerStop` read null
-on those passes. A bare flag no longer replaces a recorded refusal.
+on those passes. A bare flag preserves recorded repair evidence for the current head.
 
-**Item 1.** A reservation whose dispatch threw before any `launchRequestId` existed is released
-(attempts stay charged; `maxAttempts` bounds the retries). Existing state with a recorded failure
+**Item 1.** A reservation whose dispatch threw before recording a `launchRequestId` is released.
+The attempt stays charged and returns `ama-pending` with `repair-retry` while attempts remain.
+Existing state with a recorded failure
 reason, no `launchRequestId` and no `dispatched: false` receipt is re-armed by the same rule, with no
-migration. The retry reuses the HQ idempotency key and the hammer-ledger charge it already holds, so
+manual migration. Recovery removes the affected refusal's premature exhaustion event and page
+receipt, allowing a later terminal attempt to log and page once. The retry reuses the HQ
+idempotency key and the hammer-ledger charge it already holds, so
 HQ dedupes a launch the failed attempt did create and the ledger is not charged twice. A reservation
 that launched keeps the one-shot.
 
 ## Interface changes
 
 `hasSafetyRefusalIntent` (`src/ama/closure-next-action.mjs`). `dispatchSafetyStopRepair` accepts a
-re-submit of an already-charged `dispatchKey`. No config, state shape or migration.
+re-submit of an already-charged `dispatchKey`. The retry wait is return-only. Reviewed the closure
+owner's existing lifecycle states and transitions. No configuration, durable state shape or
+automated smoke command changes.
 
 ## Verification
 
-- `node --test test/safety-stop-repair.test.mjs test/ama-hammer-background-dispatch.test.mjs`: pass.
+- `npm test -- test/safety-stop-repair.test.mjs test/ama-hammer-background-dispatch.test.mjs`: pass.
+- Remediation fixtures verify no page on a retryable throw or successful retry, durable cleanup
+  of legacy early pages, one page on terminal failure or the attempt cap, and exact-head
+  preservation of recorded repair evidence.
 - New tests: a throw before launch leaves no reservation and the next pass dispatches once; two
   throws stop at `maxAttempts`; legacy `repair-dispatch-failed` state is re-armed; a launched
   reservation still blocks a second dispatch; a recorded refusal gives the same row/actor/key at

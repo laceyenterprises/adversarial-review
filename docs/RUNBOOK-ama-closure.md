@@ -2105,9 +2105,11 @@ It must prove the expected open head before editing and before pushing. It canno
 review state. The existing remediator route and HCP admission execute the update.
 
 The head/refusal reservation survives restarts once a launch request is
-recorded; a dispatch that threw or failed before any launch request existed
-releases it (RECOVERYREARM-01), and `state.attempts`/`maxAttempts` bound the
-retries. A reservation with no recorded outcome (a crash mid-submission) stays
+recorded. A dispatch that throws before recording a launch request releases it
+(RECOVERYREARM-01). While `state.attempts` is below `maxAttempts`, recovery
+waits for the next poll without logging exhaustion or paging. An explicit
+non-deferred `dispatched: false` receipt retains the reservation. A reservation
+with no recorded outcome (a crash mid-submission) stays
 reserved. The retry reuses the same HQ idempotency key and hammer-ledger charge. It
 spends existing recovery and hammer series/target/lifetime budgets; no override,
 config or manual state migration is needed. A live launch retains ownership for
@@ -2121,8 +2123,9 @@ occupied/uncertain ownership and transient GitHub inspection errors) remove only
 that refusal reservation and refund its recovery charge under the head flock.
 They spend no hammer budget and do not page. The next ordinary poll rechecks all
 admission gates; no local retry loop is added. A permanent read failure or ambiguous HQ submission
-error that recorded no launch request releases the reservation too, but keeps its
-recovery charge. Partial closure
+error that recorded no launch request releases the reservation and keeps its
+recovery charge. Recovery clears a legacy premature exhaustion event and its
+page receipt for that refusal so a later terminal failure can page. Partial closure
 snapshots safely fall back to the exact-head hammer refusal; missing recorded
 repair evidence still fails closed.
 

@@ -124,3 +124,75 @@ test('watcher broker auth refuses an empty service token before any HTTP request
     error => error.authOutage === true && error.code === 'service-token-unavailable');
   assert.equal(watcherServiceTokenForRequest({ WATCHER_GH_AUTH_VIA_BROKER: 'true', GITHUB_TOKEN: 'held-fixture' }), 'held-fixture');
 });
+
+const WORKER_FIXTURE_ROLES = ['merge-agent', 'claude', 'codex', 'gemini', 'grok-agent'];
+const grokCfg = (flags, { enabled = true } = {}) => ({ get: (key, dflt) => ({
+  'grok.enabled': enabled,
+  'grok.reviewer.enabled': flags.reviewer ?? false,
+  'grok.remediator.enabled': flags.remediator ?? false,
+  'grok.hammer.enabled': flags.hammer ?? false,
+}[key] ?? dflt) });
+
+async function bootWithGrokAppMissing({ loaderImpl, failing = ['grok-agent'] }) {
+  const pages = [];
+  const requested = [];
+  const ok = await checkReviewServiceIdentityAtBoot('follow-up', {
+    env: { GHA_ADAPTER_BIN: bin, MERGE_AGENT_AUTH_VIA_BROKER: 'true' }, log: quiet, sleepImpl: async () => {},
+    workerLaneLoaderImpl: loaderImpl,
+    deliverAlertImpl: async (message, page) => pages.push({ message, page }),
+    execFileImpl: async (_command, args) => {
+      const roles = args.filter((_, index) => args[index - 1] === '--role');
+      requested.push(...roles);
+      const checks = roles.map(role => failing.includes(role)
+        ? { role, owner: 'fixture-org', ok: false, code: 'github-app-id-not-configured' }
+        : { role, owner: 'fixture-org', ok: true, code: 'ok' });
+      const stdout = JSON.stringify({ ok: checks.every(check => check.ok), checks });
+      if (failing.some(role => roles.includes(role))) throw Object.assign(new Error('exit 1'), { stdout });
+      return { stdout };
+    },
+  });
+  return { ok, pages, requested };
+}
+
+test('all Grok lanes off: grok-agent is not checked and no page is sent', async () => {
+  const { ok, pages, requested } = await bootWithGrokAppMissing({ loaderImpl: () => grokCfg({ reviewer: false }) });
+  assert.equal(ok, true);
+  assert.deepEqual(pages, []);
+  assert.deepEqual(new Set(requested), new Set(WORKER_FIXTURE_ROLES.filter(role => role !== 'grok-agent')));
+});
+
+test('an enabled Grok remediator lane still proves grok-agent and pages on failure', async () => {
+  const { ok, pages, requested } = await bootWithGrokAppMissing({ loaderImpl: () => grokCfg({ remediator: true }) });
+  assert.equal(ok, false);
+  assert.ok(requested.includes('grok-agent'));
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].message,
+    '[adversarial-follow-up] boot GitHub identity check failed role=grok-agent owner=fixture-org code=github-app-id-not-configured');
+  assert.deepEqual([pages[0].page.event, pages[0].page.payload], [
+    'adversarial_review.github_identity_boot_failed',
+    { service: 'follow-up', role: 'grok-agent', owner: 'fixture-org', code: 'github-app-id-not-configured' },
+  ]);
+});
+
+test('the Grok master switch off disables grok-agent even with the remediator flag set', async () => {
+  const { pages, requested } = await bootWithGrokAppMissing({
+    loaderImpl: () => grokCfg({ remediator: true }, { enabled: false }) });
+  assert.deepEqual(pages, []);
+  assert.ok(!requested.includes('grok-agent'));
+});
+
+test('non-Grok worker roles are still checked and page on failure with Grok lanes off', async () => {
+  const { ok, pages, requested } = await bootWithGrokAppMissing({
+    loaderImpl: () => grokCfg({}), failing: ['claude', 'grok-agent'] });
+  assert.equal(ok, false);
+  assert.ok(!requested.includes('grok-agent'));
+  assert.deepEqual(pages.map(({ page }) => page.payload.role), ['claude']);
+});
+
+test('unreadable CFG treats the Grok remediator lane as off, matching grok-reviewer', async () => {
+  const { ok, pages, requested } = await bootWithGrokAppMissing({
+    loaderImpl: () => { throw new Error('synthetic CFG failure'); } });
+  assert.equal(ok, true);
+  assert.deepEqual(pages, []);
+  assert.ok(!requested.includes('grok-agent'));
+});

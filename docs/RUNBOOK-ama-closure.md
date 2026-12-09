@@ -2104,7 +2104,11 @@ exact missing-evidence summary, protected regions and complete recorded evidence
 It must prove the expected open head before editing and before pushing. It cannot merge or change gates, labels, leases or
 review state. The existing remediator route and HCP admission execute the update.
 
-The head/refusal reservation survives restarts and ambiguous submissions. It
+The head/refusal reservation survives restarts once a launch request is
+recorded; a dispatch that threw or failed before any launch request existed
+releases it (RECOVERYREARM-01), and `state.attempts`/`maxAttempts` bound the
+retries. A reservation with no recorded outcome (a crash mid-submission) stays
+reserved. The retry reuses the same HQ idempotency key and hammer-ledger charge. It
 spends existing recovery and hammer series/target/lifetime budgets; no override,
 config or manual state migration is needed. A live launch retains ownership for
 the existing bounded recovery wait. Missing repair, failed/unreadable/expired
@@ -2116,8 +2120,9 @@ Proven pre-submission deferrals (operator holds, disabled execution, fleet stops
 occupied/uncertain ownership and transient GitHub inspection errors) remove only
 that refusal reservation and refund its recovery charge under the head flock.
 They spend no hammer budget and do not page. The next ordinary poll rechecks all
-admission gates; no local retry loop is added. Permanent read failures and
-ambiguous HQ submission errors retain the one-shot reservation. Partial closure
+admission gates; no local retry loop is added. A permanent read failure or ambiguous HQ submission
+error that recorded no launch request releases the reservation too, but keeps its
+recovery charge. Partial closure
 snapshots safely fall back to the exact-head hammer refusal; missing recorded
 repair evidence still fails closed.
 

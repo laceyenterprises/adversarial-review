@@ -152,6 +152,10 @@ async function recoverAmaAutomationLocked({
       return exhausted(refusalKey, 'no-recorded-repair');
     }
     state.repairs ||= {};
+    // RECOVERYREARM-01: a throw before any launch request existed never used the
+    // one-shot (legacy state kept the reservation); `attempts` still bounds it.
+    const unlaunched = state.repairs[refusal.key];
+    if (unlaunched?.reason && !unlaunched.launchRequestId && unlaunched.dispatched !== false) delete state.repairs[refusal.key];
     const prior = state.repairs[refusal.key];
     if (prior) {
       if (prior.launchRequestId && now() - prior.reservedAt < stuckDeadlineMs) {
@@ -182,7 +186,8 @@ async function recoverAmaAutomationLocked({
       if (receipt?.dispatched === true && receipt.launchRequestId) return waiting('scoped-repair');
       return exhausted(refusal.key, receipt?.reason || 'repair-dispatch-refused');
     } catch (error) {
-      state.repairs[refusal.key].reason = String(error.message || error);
+      delete state.repairs[refusal.key];
+      state.lastRepairError = String(error.message || error);
       save();
       if (signal?.aborted || ['AbortError', 'AmaCoexistenceAbortError'].includes(error?.name)
         || ['ABORT_ERR', 'AMA_COEXISTENCE_ABORTED', 'AMA_COEXISTENCE_OPERATION_TIMEOUT'].includes(error?.code)) throw error;

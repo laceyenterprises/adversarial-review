@@ -87,8 +87,9 @@ export async function dispatchSafetyStopRepair({ rootDir, repo, prNumber, headSh
     'edit leases or review state, dispatch another worker, or open another PR. This is the single repair attempt.',
   ].join('\n');
   writeFileAtomic(promptPath, `${brief}\n`);
-  if (!reserveHammerRepairDispatch(rootDir, { repo, prNumber }, { jobKey, headSha, dispatchKey,
-    lifetimeDispatchCeiling: cfg.hammerLifetimeDispatchCeiling, refusal })) return refuse('hammer-budget-exhausted');
+  // A re-armed submit (RECOVERYREARM-01) already holds this charge; HQ dedupes on the same key.
+  if (!ledger?.chargedDispatchKeys?.includes(dispatchKey) && !reserveHammerRepairDispatch(rootDir, { repo, prNumber },
+    { jobKey, headSha, dispatchKey, lifetimeDispatchCeiling: cfg.hammerLifetimeDispatchCeiling, refusal })) return refuse('hammer-budget-exhausted');
   const args = applyKbDispatchRoute(buildLegacyHqRemediationDispatchArgs({ ticketRef: `AMA-REPAIR-PR-${prNumber}`,
     workerClass, repo, prNumber, branch: pr.headRefName, promptPath,
     parentSession: env.HQ_PARENT_SESSION || 'session:unknown:closure-recovery',

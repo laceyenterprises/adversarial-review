@@ -3,7 +3,7 @@ import { readAmaAuditEntry, writeAmaAuditEntry, appendAmaAuditAttempt } from '..
 import './helpers/load-aware-timeout-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acquireDaemonMergeLease, acquireMergeLease, releaseMergeLease, withDaemonMergeReservation, readMergeLeaseWaiters, readMergeLeaseAttempts, recordMergeLeaseGateAttempt } from '../src/ama/merge-lease.mjs';
@@ -1958,3 +1958,16 @@ for (const [state, observedHead] of [['merged', HEAD], ['closed', HEAD], ['open'
     assert.equal(h.calls.merge, 0, 'a definitive terminal or moved target must not get a duplicate merge');
   });
 }
+
+// DAEMONSIGNAL-02: child_process/fetch reject `signal: null`; a missing signal is undefined.
+test('no src module defaults a signal to null or hands signal: null to a child process or fetch', () => {
+  const root = new URL('../src/', import.meta.url);
+  const offenders = [];
+  for (const entry of readdirSync(root, { recursive: true })) {
+    if (!/\.m?js$/.test(entry)) continue;
+    const text = readFileSync(new URL(entry, root), 'utf8');
+    if (/\bsignal\s*=\s*null\b/.test(text)
+      || /\b(?:execFile\w*|spawn(?:Sync)?|fetch)\s*\([^;]*?\bsignal\s*:\s*null\b/s.test(text)) offenders.push(entry);
+  }
+  assert.deepEqual(offenders, []);
+});

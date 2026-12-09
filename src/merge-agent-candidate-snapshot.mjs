@@ -10,7 +10,7 @@ const execFileAsync = promisify(execFile);
 // Read-only seam for posted-review scheduling. Guard actions remain in the
 // normal candidate evaluation, after the handler's review/scope checks.
 export async function fetchMergeAgentCandidateSnapshot(repo, prNumber, {
-  execFileImpl = execFileAsync, signal = null, env = process.env, currentHeadSha = null,
+  execFileImpl = execFileAsync, signal, env = process.env, currentHeadSha = null,
 } = {}) {
   signal?.throwIfAborted();
   return readPostedReviewResource('candidate-pr', repo, prNumber,
@@ -66,7 +66,7 @@ export function createMergeAgentSnapshotPass({ now = Date.now, passId = randomUU
   let generation = 0;
   let open = true;
   const invalidate = subjectKey => { subjects.delete(subjectKey); };
-  const collect = ({ subjectKey, head = null, sources = {}, anchors = {}, signal = null }) => {
+  const collect = ({ subjectKey, head = null, sources = {}, anchors = {}, signal }) => {
     signal?.throwIfAborted();
     const previous = subjects.get(subjectKey);
     if (open && previous && previous.head === head && previous.signal === signal) return previous.promise;

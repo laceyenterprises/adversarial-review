@@ -59,7 +59,7 @@ function result({
   stderrTail = null,
   stdoutTail = null,
   exitCode = null,
-  signal = null,
+  signal,
   pgid = null,
   spawnedAt,
   reattachToken = null,
@@ -725,7 +725,7 @@ function createAgentOsHqReviewerRuntimeAdapter({
     return result({
       ok: false,
       failureClass: 'bug',
-      stderrTail: 'agent-os-hq remediator runtime is not implemented for LAC-566',
+      stderrTail: 'agent-os-hq remediator runtime is not implemented',
       spawnedAt: now(),
       reattachToken: req.sessionUuid || null,
     });

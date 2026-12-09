@@ -236,7 +236,7 @@ export async function fetchLatestHeadReviewBodiesWithRetry({
   fetchLatestHeadReviewBodiesImpl,
   retryDelaysMs = AMA_LIVE_REVIEW_LOOKUP_RETRY_DELAYS_MS,
   logger,
-  signal = null,
+  signal,
 }) {
   const throwIfAborted = () => {
     if (!signal?.aborted) return;
@@ -417,7 +417,7 @@ async function runDaemonCleanMergeAttemptInner({
   resolveOperatorMergeAccountabilityImpl = resolveOperatorMergeAccountability,
   autonomousMergeAccountability = null,
   env = process.env,
-  signal = null,
+  signal,
   onWaiterRegistered,
   authoritativeReviewerLogins = [],
   dismissStaleRequestChangesOnResolved = true,

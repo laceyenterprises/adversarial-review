@@ -298,7 +298,7 @@ export function parseReviewerQuotaExhaustion({
  * @returns {{fallbackToPrimary: boolean, skipReviewerUntil: string|null, reason: string}}
  */
 export function quotaFallbackDecision({
-  signal = null,
+  signal,
   primaryReviewerAvailable = true,
 } = {}) {
   if (!signal?.exhausted) {

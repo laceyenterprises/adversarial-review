@@ -318,7 +318,7 @@ export async function timePostedReviewStep(
       })
     : null;
   const work = Promise.resolve()
-    .then(() => fn({ signal: controller?.signal || null }))
+    .then(() => fn({ signal: controller?.signal }))
     .catch((err) => {
       if (timedOut) {
         const detail = `${label} stopped with ${err?.message || err}`;

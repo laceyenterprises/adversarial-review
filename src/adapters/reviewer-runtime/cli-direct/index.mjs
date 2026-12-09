@@ -152,7 +152,7 @@ function emptyResult({
   stderrTail = null,
   stdoutTail = null,
   exitCode = null,
-  signal = null,
+  signal,
   pgid = null,
   reattachToken = null,
   tokenUsage = null,

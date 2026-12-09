@@ -5,20 +5,22 @@ import { deliverAlert } from './alert-delivery.mjs';
 import { buildBrokerAdapterEnv, resolveGitHubAdapterBin } from './github-adapter-client.mjs';
 import { BROKER_REVIEWER_ROLES, brokerTokenTimeoutMs } from './reviewer-broker-refresh.mjs';
 import { WORKER_ROLES } from './remediation-owner-auth.mjs';
-import { grokReviewerLaneEnabled } from './grok-reviewer-lane.mjs';
+import { grokRemediatorLaneEnabled, grokReviewerLaneEnabled } from './grok-reviewer-lane.mjs';
 
 const exec = promisify(execFile);
 
 export async function checkReviewServiceIdentityAtBoot(service, {
   env = process.env, execFileImpl = exec, deliverAlertImpl = deliverAlert,
-  laneEnabled = grokReviewerLaneEnabled, log = console, sleepImpl = sleep,
+  laneEnabled = grokReviewerLaneEnabled, workerLaneLoaderImpl, log = console, sleepImpl = sleep,
 } = {}) {
   const serviceFlag = service === 'follow-up' ? 'FOLLOW_UP_GH_AUTH_VIA_BROKER' : 'WATCHER_GH_AUTH_VIA_BROKER';
   const roles = [...(env[serviceFlag] === 'true' ? ['merge-agent'] : []), ...BROKER_REVIEWER_ROLES
     .filter(({ role, flag }) => env[flag] === 'true' && (role !== 'grok-reviewer' || laneEnabled({ env })))
     .map(({ role }) => role)];
   if (service === 'follow-up' && env.MERGE_AGENT_AUTH_VIA_BROKER === 'true') {
-    roles.push(...new Set(['merge-agent', ...Object.values(WORKER_ROLES)].filter(role => !roles.includes(role))));
+    const workerRoles = ['merge-agent', ...Object.values(WORKER_ROLES)].filter(role => role !== 'grok-agent'
+      || grokRemediatorLaneEnabled({ env, ...(workerLaneLoaderImpl && { loaderImpl: workerLaneLoaderImpl }) }));
+    roles.push(...new Set(workerRoles.filter(role => !roles.includes(role))));
   }
   if (roles.length === 0) return true;
   let result;

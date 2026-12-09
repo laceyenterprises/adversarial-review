@@ -365,7 +365,13 @@ continuation launch. The collector follows `continuedAs` through the keyed
 launch reader (`idempotencyKey`, which must be `token-ceiling.<source launch>`),
 up to `MAX_CONTINUATION_HOPS`, and evaluates the terminal launch's status as the
 preparation. A running or decision-blocked continuation neither publishes nor
-releases. A continuation that ended without success, or a chain with a missing
+releases. A running continuation clears the previous batch error. Once the
+batch is past its ordinary timeout, a decision-blocked continuation records
+`batch-decision-custody-retained` in `hold_json` even with an outcomes artifact
+and no batch error. Unreadable source or continuation reads retry without
+charging a finding attempt. A succeeded continuation takes precedence over a
+bare `batch-preparation-failed` error during release. A continuation that ended
+without success, or a chain with a missing
 id, a cycle, a branch other than the batch branch, a foreign key or too many
 hops, releases with `batch-preparation-failed: continuation …`. The outcomes
 artifact stays the single batch-scoped `outcomes.json`; every manifest, push
@@ -378,7 +384,8 @@ keys is terminal in the launch ledger and either:
 
 - settlement failed with an error that cannot clear after the launch ended:
   `batch-push-evidence-missing`, `batch-push-evidence-mismatch`,
-  `batch-preparation-failed` (optionally `: continuation …`, see below),
+  `batch-preparation-failed` (optionally `: continuation …`, see
+  [token-ceiling continuations](#token-ceiling-continuations-findingscontinue-01)),
   `batch-branch-missing`,
   `batch-publish-ended-without-pr: <status>`, `batch-publish-receipt-mismatch`,
   `batch-launch-evidence-mismatch`, `batch-publish-reused-decision-launch`,
@@ -399,7 +406,10 @@ distinct from a missing pushed head.
 When a launched batch's keyed receipt is empty or omits its recorded launch,
 timeout release additionally reads that exact `launch_id` from the public ledger,
 including retry descendants. The recorded launch must be present and every
-observed launch must be terminal. A direct snapshot cannot certify absence. Unknown status, incomplete reads, unproven absence, mismatched
+observed launch must be terminal. The release check follows any continuation
+handoff projected on the snapshot's source row. It uses the preparation branch
+when already read and otherwise checks branch consistency across handoff hops.
+A direct snapshot cannot certify absence. Unknown status, incomplete reads, unproven absence, mismatched
 identity and live launches retain custody. Unreadable evidence after the timeout
 emits `needs-operator` with the batch ID and a named probe reason; it never becomes
 an absence certificate.

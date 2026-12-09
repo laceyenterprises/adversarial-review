@@ -165,7 +165,7 @@ test('a refused read grant holds needs-operator at once, is surfaced with batch 
   assert.ok(logs.some(line => line.includes(`needs-operator ${held.batch_id}: ${reason}`)));
   const backlog = summarizeFindingBacklog(f.db, fixtureNow, { maxAgeMs: 30 * DAY });
   assert.deepEqual(backlog.heldBatches.map(row => [row.batchId, row.reason, row.openFindings, row.error]),
-    [[held.batch_id, reason, 2, 'batch-preparation-failed']]);
+    [[held.batch_id, reason, 2, reason]]);
   assert.equal(backlog.heldFindingCount, 2);
   const alert = findingBacklogAlert(backlog);
   assert.ok(alert.evidence.includes(`held=${held.batch_id}:${reason}`));
@@ -177,6 +177,7 @@ test('a refused read grant holds needs-operator at once, is surfaced with batch 
   grantSecond(f);
   await f.run({ resolutionOnly: true, now: fixtureNow + 7200000 });
   assert.ok(f.batch().released_at);
+  assert.equal(f.batch().release_reason, 'batch-preparation-failed');
   assert.deepEqual(summarizeFindingBacklog(f.db, fixtureNow, { maxAgeMs: 30 * DAY }).heldBatches, []);
 });
 

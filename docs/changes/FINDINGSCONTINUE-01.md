@@ -13,14 +13,19 @@ The collector now follows the handoff chain to its terminal launch:
 
 - terminal launch succeeded: its `hq dispatch status` is the preparation the
   existing publish/settle path evaluates, with every existing check unchanged;
-- continuation running or blocked on a decision: no publish and no release (the
-  stale-release path also leaves it alone);
+- a running continuation retains the batch and clears stale errors. A
+  decision-blocked continuation retains the batch and records
+  `batch-decision-custody-retained` once overdue, including when an outcomes
+  artifact exists and the batch has no error;
 - continuation ended without success, or the chain is malformed (missing id,
   cycle, branch other than the batch branch, idempotency key not
   `token-ceiling.<source launch>`, or more than `MAX_CONTINUATION_HOPS`): the
   batch releases as before, with `batch-preparation-failed: continuation …`
   naming the outcome;
-- unreadable continuation read: retried, never released.
+- unreadable source or continuation reads preserve finding attempts and retry.
+  The source lookup uses the preparation key. Release checks a handoff from
+  either keyed receipts or the exact-launch snapshot and retains succeeded
+  continuations when the stored error is bare `batch-preparation-failed`.
 
 A failed source with no handoff record is unchanged (`batch-preparation-failed`).
 
@@ -55,3 +60,6 @@ requeued.
   key, missing id, cycle, two-hop chain, hop bound, unreadable read, unchanged
   source handoffs) and the sibling findings-batch suites: all pass.
 - `npm run lint`: 0 errors.
+- Remediation regressions cover non-timeout source-read failures, a succeeded
+  continuation found at release, overdue decision holds and recovery, snapshot
+  handoffs, and branch validation on a running target.

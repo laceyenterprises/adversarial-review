@@ -826,6 +826,14 @@ Unreadable evidence and live launches hold custody; any publisher receipt fences
 resubmission. A second absence retains the existing stale release/requeue path.
 Existing failed publishers stay visible for same-launch repair. A single validated
 marked branch PR recovers a missing artifact PR number/head after publication.
+FINDINGSCONTINUE-01 retains batch custody on unreadable source or continuation
+lookups and while a continuation is running. A succeeded continuation retains
+custody over a bare `batch-preparation-failed` error. Release checks handoffs
+projected in keyed receipts or the exact recorded-launch snapshot. An overdue
+decision-blocked continuation retains its claim and records
+`batch-decision-custody-retained` in the existing health hold, even with
+`outcomes.json` present and no settlement error. The findings-batch fixtures
+exercise these edges with the existing batch states and smoke commands.
 Numbered outcomes ordinarily skip further preparation status reads. A launched
 batch with a recognized historical V8 settlement JSON error first verifies terminal preparation,
 then clears the legacy error once numbered outcomes are valid. Numbered legacy

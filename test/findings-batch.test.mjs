@@ -2699,7 +2699,7 @@ async function continuationFixture(t, hops = 1) {
     return status ? Promise.resolve({ stdout: JSON.stringify(status) }) : f.options.execFileImpl(bin, args, options);
   };
   const get = () => f.db.prepare('SELECT completed_at,released_at,release_reason,error FROM finding_batches').get();
-  return { ...f, chain, handover, statuses, get, last: chain.at(-1),
+  return { ...f, chain, handover, statuses, get, readLaunches, last: chain.at(-1),
     go: overrides => f.run({ readLaunches, execFileImpl, ...overrides }) };
 }
 
@@ -2730,15 +2730,48 @@ test('FINDINGSCONTINUE-01 push evidence and outcome checks still apply to the co
   assert.equal(f.dispatches.length, 1);
 });
 
-test('FINDINGSCONTINUE-01 a running continuation leaves the batch unreleased and unpublished', async t => {
+test('FINDINGSCONTINUE-01 an overdue blocked continuation holds for an operator until it resumes', async t => {
+  const f = await continuationFixture(t);
+  const logs = [];
+  const logger = { warn: message => logs.push(message) };
+  const hold = () => JSON.parse(f.db.prepare('SELECT hold_json FROM finding_batches').get().hold_json);
+  f.last.status = 'blocked_needs_decision';
+  await f.go({ logger });
+  assert.equal(hold(), null);
+  const now = fixtureNow + 2 * DAY;
+  const reason = 'batch-decision-custody-retained';
+  await f.go({ logger, now });
+  assert.ok(logs.includes(`[findings-batch] needs-operator ${f.batch.batch_id}: ${reason}`));
+  assert.deepEqual(hold(), { reason, error: null, heldAt: new Date(now).toISOString() });
+  await f.go({ logger, now: now + 1 });
+  assert.equal(hold().heldAt, new Date(now).toISOString());
+  assert.deepEqual(f.get(), { completed_at: null, released_at: null, release_reason: null, error: null });
+  assert.equal(f.dispatches.length, 1);
+
+  f.db.prepare("UPDATE finding_batches SET error='batch-preparation-failed'").run();
+  f.last.status = 'running';
+  await f.go({ logger, now });
+  assert.deepEqual(f.get(), { completed_at: null, released_at: null, release_reason: null, error: null });
+  assert.equal(hold(), null);
+  assert.equal(f.dispatches.length, 1);
+});
+
+test('FINDINGSCONTINUE-01 release follows a continuation from the exact launch snapshot', async t => {
   for (const status of ['running', 'blocked_needs_decision']) await t.test(status, async t => {
     const f = await continuationFixture(t);
     f.last.status = status;
-    f.statuses.get(f.last.launch_request_id).terminal = false;
-    // Even past the timeout, live continuation custody is not an ended launch.
-    await f.go({ now: fixtureNow + 2 * DAY });
-    assert.deepEqual(f.get(), { completed_at: null, released_at: null, release_reason: null, error: null });
-    assert.equal(f.dispatches.length, 1);
+    rmSync(f.outputPath);
+    await f.go({ now: fixtureNow + 2 * DAY,
+      readLaunches: args => args.idempotencyKey === f.chain[0].idempotency_key
+        ? { ok: true, rows: [] } : f.readLaunches(args),
+      readLaunchSnapshot: async ({ launchRequestIds }) => {
+        assert.deepEqual(launchRequestIds, [f.batch.launch_id]);
+        return { ok: true, rows: [f.chain[0]] };
+      } });
+    assert.equal(f.get().released_at, null);
+    const { hold_json } = f.db.prepare('SELECT hold_json FROM finding_batches').get();
+    assert.equal(JSON.parse(hold_json)?.reason ?? null,
+      status === 'blocked_needs_decision' ? 'batch-decision-custody-retained' : null);
   });
 });
 
@@ -2758,6 +2791,10 @@ test('FINDINGSCONTINUE-01 a continuation that ended without success releases nam
 test('FINDINGSCONTINUE-01 a malformed chain releases', async t => {
   const cases = {
     'branch mismatch': f => f.handover(f.chain[0], f.last.launch_request_id, { branch: 'fixture/other' }),
+    'branch mismatch with a running target': f => {
+      f.handover(f.chain[0], f.last.launch_request_id, { branch: 'fixture/other' });
+      f.last.status = 'running';
+    },
     'foreign key': f => f.handover(f.chain[0], f.last.launch_request_id, { idempotencyKey: 'token-ceiling.other' }),
     'missing id': f => f.handover(f.chain[0], '', { idempotencyKey: `token-ceiling.${f.chain[0].launch_request_id}` }),
     'cycle': f => {
@@ -2814,6 +2851,60 @@ test('FINDINGSCONTINUE-01 an unreadable continuation read retries and never rele
   } });
   assert.deepEqual(f.get(), { completed_at: null, released_at: null, release_reason: null, error: f.get().error });
   assert.equal(f.dispatches.length, 1);
+});
+
+test('FINDINGSCONTINUE-01 a failed source ledger read retries without consuming findings', async t => {
+  for (const probe of [{ ok: false, error: 'db busy' }, { ok: true }, { ok: false, mismatch: true }]) {
+    await t.test(JSON.stringify(probe), async t => {
+      const f = await continuationFixture(t);
+      let sourceReads = 0;
+      await f.go({ now: fixtureNow + 2 * DAY, readLaunches: args => {
+        if (args.idempotencyKey === f.chain[0].idempotency_key && ++sourceReads === 1) return probe;
+        return f.readLaunches(args);
+      } });
+      assert.equal(sourceReads, 1);
+      assert.deepEqual(f.get(), { completed_at: null, released_at: null, release_reason: null, error: null });
+      assert.equal(f.db.prepare('SELECT batch_attempts FROM finding_backlog').get().batch_attempts, 0);
+      assert.equal(f.dispatches.length, 1);
+      await f.go({ now: fixtureNow + 2 * DAY });
+      assert.equal(f.dispatches.length, 2);
+      assert.equal(f.get().released_at, null);
+    });
+  }
+});
+
+test('FINDINGSCONTINUE-01 release retains a succeeded continuation that appeared after collection', async t => {
+  const f = await continuationFixture(t);
+  let sourceReads = 0;
+  await f.go({ readLaunches: args => {
+    if (args.idempotencyKey === f.chain[0].idempotency_key && ++sourceReads === 1) return { ok: true, rows: [] };
+    return f.readLaunches(args);
+  } });
+  assert.equal(sourceReads, 2);
+  assert.equal(f.get().error, 'batch-preparation-failed');
+  assert.equal(f.get().released_at, null);
+  await f.go();
+  assert.equal(f.dispatches.length, 2);
+  assert.equal(f.get().error, null);
+});
+
+test('FINDINGSCONTINUE-01 restored read access lets a succeeded continuation retry publication', async t => {
+  const f = await continuationFixture(t);
+  const now = fixtureNow + 2 * DAY;
+  let sourceReads = 0;
+  await f.go({ now, readLaunches: args => {
+    if (args.idempotencyKey === f.chain[0].idempotency_key && ++sourceReads === 1) {
+      return { ok: false, selectorRefused: true };
+    }
+    return f.readLaunches(args);
+  } });
+  assert.equal(sourceReads, 2);
+  assert.match(f.get().error, /^batch-dispatch-read-scope-denied:/);
+  assert.equal(f.get().released_at, null);
+  assert.equal(f.dispatches.length, 1);
+  await f.go({ now });
+  assert.equal(f.dispatches.length, 2);
+  assert.equal(f.get().error, null);
 });
 
 test('FINDINGSCONTINUE-01 handoffs without a continuation record are unchanged', async t => {

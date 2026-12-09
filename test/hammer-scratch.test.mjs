@@ -1121,3 +1121,117 @@ test('SCRATCHLEAK-01: unreadable lease defers disk cleanup without failing termi
   assert.equal(next.state, 'launch-terminal');
   assert.equal(existsSync(scratchDir), true);
 });
+
+// HAMSCRATCHRO-01: a target-repo test can leave a directory without owner
+// write permission; scratch cleanup must still remove the tree safely.
+const canTestReadOnly = process.getuid?.() !== 0;
+function readOnlyScratch(root) {
+  const scratchDir = createHammerScratchDir(root);
+  const outside = join(root, 'outside-target');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'kept.txt'), 'synthetic outside content');
+  const readonly = join(scratchDir, 'tmp-tests', 'tree', 'readonly');
+  mkdirSync(readonly, { recursive: true });
+  writeFileSync(join(readonly, 'file'), 'synthetic');
+  symlinkSync(outside, join(readonly, 'link'));
+  fs.chmodSync(readonly, 0o500);
+  return { scratchDir, outside, readonly };
+}
+function restoreReadOnly(path) { try { fs.chmodSync(path, 0o700); } catch {} }
+// Teardown must reopen read-only directories a failed run leaves behind.
+function roFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hammer-scratch-test-'));
+  t.after(() => {
+    const reopen = path => {
+      let entries = [];
+      try { fs.chmodSync(path, 0o700); entries = readdirSync(path, { withFileTypes: true }); } catch { return; }
+      for (const entry of entries) if (entry.isDirectory()) reopen(join(path, entry.name));
+    };
+    reopen(root);
+    rmSync(root, { recursive: true, force: true });
+  });
+  return root;
+}
+
+test('HAMSCRATCHRO-01: cleanup removes a scratch tree holding a read-only directory', { skip: !canTestReadOnly }, t => {
+  const root = roFixture(t);
+  const { scratchDir, outside } = readOnlyScratch(root);
+  t.after(() => restoreReadOnly(join(scratchDir, 'tmp-tests', 'tree', 'readonly')));
+  const outsideMode = statSync(outside).mode;
+  const messages = [];
+  assert.equal(cleanupHammerScratchDir({ scratchDir, promptDir: root }, { warn: m => messages.push(m) }), true);
+  assert.equal(existsSync(scratchDir), false);
+  assert.deepEqual(messages, []);
+  // Neither the link target's contents nor its mode may change.
+  assert.equal(readFileSync(join(outside, 'kept.txt'), 'utf8'), 'synthetic outside content');
+  assert.equal(statSync(outside).mode, outsideMode);
+});
+
+test('HAMSCRATCHRO-01: an outside read-only directory behind a link keeps its mode', { skip: !canTestReadOnly }, t => {
+  const root = roFixture(t);
+  const { scratchDir, outside } = readOnlyScratch(root);
+  fs.chmodSync(outside, 0o500);
+  t.after(() => restoreReadOnly(outside));
+  assert.equal(cleanupHammerScratchDir({ scratchDir, promptDir: root }, logger), true);
+  assert.equal(existsSync(scratchDir), false);
+  assert.equal(statSync(outside).mode & 0o777, 0o500);
+  assert.equal(readFileSync(join(outside, 'kept.txt'), 'utf8'), 'synthetic outside content');
+});
+
+test('HAMSCRATCHRO-01: a live recorded pid keeps a read-only scratch tree', { skip: !canTestReadOnly }, t => {
+  const root = roFixture(t);
+  const { scratchDir, readonly } = readOnlyScratch(root);
+  t.after(() => restoreReadOnly(readonly));
+  assert.equal(cleanupHammerScratchDir({ scratchDir, promptDir: root, pid: process.pid }, logger), false);
+  assert.equal(existsSync(join(readonly, 'file')), true);
+  assert.equal(statSync(readonly).mode & 0o777, 0o500, 'a kept tree is not touched');
+});
+
+test('HAMSCRATCHRO-01: a held lease keeps a read-only scratch tree', { skip: !canTestReadOnly }, t => {
+  const root = roFixture(t);
+  const { scratchDir, readonly } = readOnlyScratch(root);
+  t.after(() => restoreReadOnly(readonly));
+  const identity = { repo: 'fixture/repo', prNumber: 42, headSha: head };
+  acquireAmaCloserLease({ rootDir: root, ...identity, now: '2026-10-01T00:00:00Z', host: 'synthetic-host', watcherPid: 123 });
+  assert.equal(cleanupHammerScratchDir({ scratchDir, promptDir: root, ...identity }, logger, { rootDir: root }), false);
+  assert.equal(existsSync(join(readonly, 'file')), true);
+  assert.equal(statSync(readonly).mode & 0o777, 0o500);
+});
+
+test('HAMSCRATCHRO-01: a path outside the hammer-scratch namespace is still refused', { skip: !canTestReadOnly }, t => {
+  const root = roFixture(t);
+  const foreign = join(root, 'other-dir');
+  mkdirSync(join(foreign, 'readonly'), { recursive: true });
+  writeFileSync(join(foreign, 'readonly', 'file'), 'synthetic');
+  fs.chmodSync(join(foreign, 'readonly'), 0o500);
+  t.after(() => restoreReadOnly(join(foreign, 'readonly')));
+  assert.equal(cleanupHammerScratchDir({ scratchDir: foreign, promptDir: root }, logger), false);
+  assert.equal(cleanupHammerScratchDir({ scratchDir: join(root, 'hammer-scratch-x', '..', 'other-dir'), promptDir: root }, logger), false);
+  assert.equal(existsSync(join(foreign, 'readonly', 'file')), true);
+  assert.equal(statSync(join(foreign, 'readonly')).mode & 0o777, 0o500);
+});
+
+test('HAMSCRATCHRO-01: a removal error other than a permission failure still logs and retains the tree', t => {
+  const root = roFixture(t);
+  const scratchDir = createHammerScratchDir(root);
+  const sub = join(scratchDir, 'sub');
+  mkdirSync(sub);
+  if (canTestReadOnly) fs.chmodSync(sub, 0o500);
+  t.after(() => restoreReadOnly(sub));
+  const messages = [];
+  const originalRm = fs.rmSync;
+  t.mock.method(fs, 'rmSync', (path, options) => {
+    if (path === scratchDir) throw Object.assign(new Error('synthetic I/O failure'), { code: 'EIO' });
+    return originalRm(path, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(cleanupHammerScratchDir({ scratchDir, promptDir: root }, { warn: m => messages.push(m) }), false);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(messages, ['hammer scratch cleanup failed: synthetic I/O failure']);
+  assert.equal(existsSync(sub), true);
+  if (canTestReadOnly) assert.equal(statSync(sub).mode & 0o777, 0o500, 'other errors do not trigger permission repair');
+});

@@ -4,7 +4,7 @@ import { launchRetryFixture } from './helpers/launch-retry-fixture.mjs';
 import { readLaunchRequestStatusFromLedgerAsync } from '../src/session-ledger-read-adapter.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lutimesSync, mkdirSync, statSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { amaCloserDispatchFilePath, createHammerScratchDir } from '../src/ama/dispatch-closer.mjs';
@@ -1218,4 +1218,27 @@ test('SCRATCHLEAK-01: terminal tree accounting cannot exhaust the deletion budge
   assert.equal(removed.length, 1);
   assert.equal(removed[0].bytesFreedIsLowerBound, true);
   assert.equal(existsSync(scratch), false);
+});
+
+test('HAMSCRATCHRO-01: sweep removes terminal scratch holding a read-only directory without touching a link target', { skip: process.getuid?.() === 0 }, async t => {
+  const f = fixture(t);
+  const path = f.scratch();
+  const outside = join(f.root, 'outside-target');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'kept.txt'), 'synthetic outside content');
+  const readonly = join(path, 'tmp-tests', 'tree', 'readonly');
+  mkdirSync(readonly, { recursive: true });
+  writeFileSync(join(readonly, 'file'), 'synthetic');
+  symlinkSync(outside, join(readonly, 'link'));
+  chmodSync(readonly, 0o500);
+  t.after(() => { try { chmodSync(readonly, 0o700); } catch {} });
+  utimesSync(path, old, old);
+  f.record(path);
+  const outsideMode = statSync(outside).mode;
+  const removed = await sweepHammerScratchDirs(f.root, f.options);
+  assert.equal(removed.length, 1);
+  assert.equal(existsSync(path), false);
+  assert.equal(readFileSync(join(outside, 'kept.txt'), 'utf8'), 'synthetic outside content');
+  assert.equal(statSync(outside).mode, outsideMode);
+  assert.equal(f.logs.some(line => line.includes('cleanup failed')), false);
 });

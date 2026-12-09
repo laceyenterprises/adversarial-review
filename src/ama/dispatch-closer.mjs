@@ -108,6 +108,7 @@ import { hostname, userInfo } from 'node:os';
 import { resolveHomePath } from '../account-home.mjs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { makeTreeWritable } from '../make-tree-writable.mjs';
 import { promisify } from 'node:util';
 
 import { writeFileAtomic } from '../atomic-write.mjs';
@@ -1060,6 +1061,20 @@ export function hammerScratchLeaseHeld(rootDir, record, _options = {}) {
   return lease.status === AMA_CLOSER_LEASE_STATUS.DISPATCHED;
 }
 
+// A target-repo test can leave a directory without owner write permission in
+// its temp tree, which a recursive remove cannot empty (EACCES/EPERM, or
+// ENOTEMPTY on newer Node). Restore directory permission inside the scratch
+// tree only, never following a link or touching a file inode, then retry once.
+const HAMMER_SCRATCH_PERMISSION_CODES = new Set(['EACCES', 'EPERM', 'ENOTEMPTY']);
+function removeHammerScratchTree(scratchDir) {
+  try { rmSync(scratchDir, { recursive: true, force: true }); }
+  catch (err) {
+    if (!HAMMER_SCRATCH_PERMISSION_CODES.has(err?.code)) throw err;
+    makeTreeWritable(scratchDir, { includeFiles: false });
+    rmSync(scratchDir, { recursive: true, force: true });
+  }
+}
+
 export function cleanupHammerScratchDir(record, logger = console, options = {}) {
   const scratchDir = record?.scratchDir;
   // Records from before HAMTMP-01 have no directory. Restrict removal to the
@@ -1073,7 +1088,7 @@ export function cleanupHammerScratchDir(record, logger = console, options = {}) 
   if (pid != null && isPidAlive(pid, options.processKillImpl) !== false) return false;
   try {
     if (hammerScratchLeaseHeld(options.rootDir, record, options)) return false;
-    rmSync(scratchDir, { recursive: true, force: true });
+    removeHammerScratchTree(scratchDir);
     return true;
   }
   catch (err) {

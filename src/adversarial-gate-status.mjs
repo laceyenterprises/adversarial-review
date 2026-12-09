@@ -736,6 +736,7 @@ function pickAdversarialGateStatus({
   reviewCarryForward = null,
   closerProducedHead = null,
   postedReReview = null,
+  liveReReviewBody = undefined,
   capturedReview = null,
 } = {}) {
   const context = resolveGateStatusContext(env);
@@ -842,7 +843,8 @@ function pickAdversarialGateStatus({
   const capturedBody = String(postedReReview?.headSha ?? '').trim() === String(effectiveReviewedHead ?? '').trim()
     ? postedReReview?.body : null;
   const postedReReviewBody = postedRowAnswersRequest
-    ? (typeof capturedBody === 'string' && capturedBody.trim() ? capturedBody : extractReviewBodyFromRow(reviewRow))
+    ? (liveReReviewBody !== undefined ? liveReReviewBody
+      : typeof capturedBody === 'string' && capturedBody.trim() ? capturedBody : extractReviewBodyFromRow(reviewRow))
     : null;
   const reReviewFulfilled = typeof postedReReviewBody === 'string' && postedReReviewBody.trim() !== '';
 
@@ -1237,6 +1239,7 @@ async function buildAdversarialGateSnapshot(rootDir, {
   // HAMFINAL-01: the hammer's final `withdrawn-by-hammer` adjudications.
   let hammerWithdrawals = hammerWithdrawalsOverride ?? readHammerWithdrawals({ rootDir, repo, prNumber });
   let reviewCurrency = null;
+  let liveReReviewBody;
   if (reviewedHeadSha && headSha && hammerWithdrawals.some(entry => entry.headSha !== headSha)) {
     const get = async path => JSON.parse((await meteredExecFile(execFileImpl, 'gh', ['api', path],
       { timeout: 15000, maxBuffer: 16 * 1024 * 1024 })).stdout);
@@ -1255,6 +1258,7 @@ async function buildAdversarialGateSnapshot(rootDir, {
       } else {
         reviewCurrency = await currency(reviewedHeadSha, headSha, { review });
         if (reviewCurrency.current && shouldIncludeSettledReview && !hasActiveSamePrRemediation) {
+          liveReReviewBody = review.body ?? null;
           const verdict = normalizeEffectiveReviewVerdict(review.body);
           settledReview = { verdict, remediationPending: false, reviewedHeadSha,
             evidenceVersion: createHash('sha256').update(String(review.body || '')).digest('hex'),
@@ -1306,8 +1310,8 @@ async function buildAdversarialGateSnapshot(rootDir, {
   // The row stores no body. Its posting timestamp and the capture's timestamp
   // must both follow the request, since a prior pass can share the same head.
   let postedReReview = null;
-  if (postedRowAnswersReReview(latestJob, resolvedRow, effectiveReviewedHead)) {
-    const pass = findCapturedReviewerPassForHead(rootDir, { repo, prNumber, headSha: effectiveReviewedHead });
+  if (postedRowAnswersReReview(latestJob, resolvedRow, rowReviewedHead)) {
+    const pass = findCapturedReviewerPassForHead(rootDir, { repo, prNumber, headSha: rowReviewedHead });
     const capturedMs = parseTimestampMs(pass?.body_captured_at);
     if (capturedMs !== null && capturedMs > reReviewRequestedMs(latestJob)) {
       postedReReview = { body: pass.body_md, headSha: pass.head_sha };
@@ -1323,8 +1327,10 @@ async function buildAdversarialGateSnapshot(rootDir, {
   // `reviewBody` after the gate. `evidenceVersion` stays the digest of the body the verdict came from,
   // which the hammer-stop inputs use to see a same-head review edit. A cross-head live reconcile
   // (`reviewCurrency`) stays authoritative.
-  if (settledReview && postedReReview && !hasActiveSamePrRemediation && reviewCurrency === null) {
+  if (settledReview && postedReReview && postedReReview.headSha === effectiveReviewedHead
+    && !hasActiveSamePrRemediation && reviewCurrency === null) {
     const live = liveHeadReview === undefined ? null : liveReviewVerdict(liveHeadReview);
+    if (liveHeadReview !== undefined) liveReReviewBody = live?.verdict ? live.body : null;
     const lineEndings = text => String(text ?? '').replace(/\r\n/g, '\n');
     if (liveHeadReview === undefined || (live?.verdict && lineEndings(live.body) === lineEndings(postedReReview.body))) {
       const body = live ? live.body : postedReReview.body;
@@ -1332,7 +1338,7 @@ async function buildAdversarialGateSnapshot(rootDir, {
       settledReview = { ...(live ? settledReview : {}), verdict, remediationPending: false,
         reviewedHeadSha: postedReReview.headSha,
         evidenceVersion: createHash('sha256').update(String(body || '')).digest('hex'),
-        ...classifyBlockersFromBody(body, verdict) };
+        ...classifyBlockersFromBody(lineEndings(body), verdict) };
       reviewedHeadSha = resolveProvenReviewedHead(settledReview);
     }
   }
@@ -1345,6 +1351,7 @@ async function buildAdversarialGateSnapshot(rootDir, {
     reviewRow: resolvedRow ? { ...resolvedRow, operator_decision_id: operatorDecisionId } : resolvedRow,
     latestJob,
     postedReReview,
+    liveReReviewBody,
     capturedReview,
     reviewCarryForward,
     hasActiveSamePrRemediation,

@@ -122,7 +122,7 @@ import { listFollowUpJobsInDir, resolveRoundBudgetForJob, summarizePRRemediation
 import { finalFixAllPublication, findFinalRemediationPushJob, hasInProgressCommentOnlyFinalRound } from './comment-only-final-round.mjs';
 import { readFinalRemediationIntegration } from './final-remediation-integration.mjs';
 import { classifyCheckRollup, summarizeChecksConclusion } from './checks-summary.mjs';
-import { isKbRepository, kbNoRequiredChecks } from './kb-repository.mjs';
+import { isKbRepository, kbNoRequiredChecks, kbRouteHold } from './kb-repository.mjs';
 import { CI_BLOCKED_HAMMER_RESCUE_PREFIXES } from './reviewer-ci-admission.mjs';
 import { summarizeExternalChecks } from './remediation-ci-regression.mjs';
 import {
@@ -2456,6 +2456,8 @@ async function dispatchAmaClosureFor({
       revalidateIntegration,
     }), { timeoutMs: amaDispatchCloser.resolveAmaDispatchTimeoutMs(cfg), parentSignal: signal, operationTracker, logger, repoPath, prNumber });
     if (capRehead?.reason === integrationChanged.reason) return withAmaDispatchMetadata(integrationChanged, { amaEnabled: true });
+    if (capRehead?.needsOperator) return withAmaDispatchMetadata(
+      kbRouteHold({ hold: capRehead.reason, detail: capRehead.detail }), { amaEnabled: true });
     if (capRehead?.dispatched || capRehead?.custody === true) return withAmaDispatchMetadata({ dispatched: false,
       skipMergeAgent: true, recoveryWait: true, capRehead,
       reason: `cap-rehead-${capRehead.dispatched ? 'dispatched' : capRehead.reason}`,
@@ -2802,7 +2804,7 @@ async function dispatchAmaClosureFor({
         || ((finding) => emitProtectivePredecessorFindingToLog(logger, finding)),
       signal: mergeSignal,
     });
-    if (settlingRefreshRearm) {
+    if (settlingRefreshRearm && result?.disposition && result.disposition !== DAEMON_MERGE_DISPOSITION.NOT_TAKEN) {
       try { settleSnapshotRefreshRearm(refreshIdentity); }
       catch (error) { logger?.warn?.(`[watcher] snapshot-refresh re-arm settlement failed: ${error.message}`); }
     }

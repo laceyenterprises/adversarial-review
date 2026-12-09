@@ -306,6 +306,7 @@ export function registeredHammerStopOrigin(reason) {
   if (reason === SOCKET_PATH_HARNESS_FAULT) return HAMMER_STOP_ORIGINS[reason];
   const [code, diagnostic] = String(reason || '').split(':');
   if (code === 'history-read-failed' && diagnostic === 'permanent') return 'world';
+  if (code === 'merge-lease-admission' && diagnostic === 'head-changed') return 'world';
   if (code === 'review-evidence-invalid'
     && HAMMER_EDIT_PLAN_ERROR_ORIGINS[diagnostic] === 'plan') return 'closer';
   return Object.hasOwn(HAMMER_STOP_ORIGINS, code) ? HAMMER_STOP_ORIGINS[code] : null;

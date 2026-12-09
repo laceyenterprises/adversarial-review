@@ -130,6 +130,7 @@ test('mid-run head move: the reconciler records superseded-head-moved, never ret
 
 test('a non-head world refusal maps to failed-without-merge; no refusal maps to nothing', () => {
   assert.equal(worldRefusalLeaseOutcome({ reason: 'head-changed' }), SUPERSEDED_HEAD_MOVED);
+  assert.equal(worldRefusalLeaseOutcome({ reason: 'live-head-moved-before-merge' }), SUPERSEDED_HEAD_MOVED);
   assert.equal(worldRefusalLeaseOutcome({ reason: 'ci-not-green' }), 'failed-without-merge');
   assert.equal(worldRefusalLeaseOutcome(null), null);
 });

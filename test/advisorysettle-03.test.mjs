@@ -144,7 +144,7 @@ test('replay: the closer hands the daemon the captured re-review identity, so th
   assert.equal(gateSnapshot.settledReview.evidenceVersion, sha256(GITHUB_REREVIEW_BODY));
   assert.equal(reviewState.nonBlockingFindingCount, 2);
   assert.deepEqual(warnings.filter(message => /findings-capture/.test(message)), []);
-  assert.notEqual(daemon.results[0].reason, 'findings-capture-pending');
+  assert.equal(daemon.results[0].disposition, DAEMON_MERGE_DISPOSITION.MERGED);
   assert.equal(pendingFindings(fx), 2);
 });
 

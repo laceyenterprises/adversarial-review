@@ -8,6 +8,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { ManagedMirrorUnavailableError, canonicalHammerValidation } from '../src/ama/hammer-canonical-validation.mjs';
 import { compareMirrorFailures } from '../src/ama/hammer-validation-baseline.mjs';
 
+const originalExecFile = execFileSync;
 const validator = new URL('../bin/hammer-validate.mjs', import.meta.url).pathname;
 const changed = ['src/example.py', 'docs/guide.md'];
 
@@ -257,6 +258,49 @@ test('an exhausted budget before replay keeps a completed candidate failure', as
   assert.equal(comparison, null);
   assert.equal(check.result, 'fail');
 });
+
+for (const [reason, status, baseResult] of [
+  ['canceled:SIGTERM', 125, null],
+  ['child-check-timeout', 124, 'warn'],
+  ['child-check-timeout', 124, 'skipped'],
+]) {
+  test(`a replay stop ${reason} preserves candidate failure with base result ${baseResult}`, async t => {
+    const root = scratch(t);
+    const dir = checkout(root);
+    const base = git(dir, 'rev-parse', 'HEAD');
+    writeFileSync(join(dir, 'README.md'), 'candidate\n');
+    const head = commit(dir, 'Candidate');
+    const path = join(root, 'candidate.check.log');
+    writeFileSync(path, 'Fixture assertion failed\n');
+    const check = { name: 'regression', cwd: '.', commandSha256: 'a'.repeat(64), result: 'fail',
+      diagnostics: [{ path, exitStatus: 1 }] };
+    t.mock.method(childProcess, 'execFileSync', (command, args, options) =>
+      originalExecFile(command, args, { cwd: dir, ...options }));
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    let compared = false;
+    const result = await compareMirrorFailures({ observed: { head, perCheck: true, checks: [check] },
+      candidateReceipt: join(root, 'candidate.json'), capturedBase: base, env: fixtureEnv,
+      node: process.execPath, deadline: Date.now() + 20_000,
+      execution: { command: 'python3', args: ['mirror-wrapper.py'] },
+      prepareReplay: () => true,
+      deferReplay: () => assert.fail('candidate failure must survive the replay stop'),
+      runBounded: async (_command, args, options) => {
+        compared = true;
+        if (baseResult) {
+          writeFileSync(args[3], JSON.stringify({ head: base, perCheck: true,
+            checks: [{ ...check, result: baseResult }] }));
+        }
+        options.observeStop(reason, status);
+        options.observeCleanup({ cleanup: status === 125 ? 'unconfirmed' : 'finished', reason });
+        return status;
+      },
+    });
+    assert.equal(compared, true);
+    assert.equal(result, null);
+    assert.equal(check.result, 'fail');
+  });
+}
 
 // Today's exit status for a null runner in the same committed fixture.
 function undeclared(t) {

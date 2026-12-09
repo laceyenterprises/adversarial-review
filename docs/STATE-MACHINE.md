@@ -2375,9 +2375,11 @@ no-CI proof.
 After confirming cleanup or controller drain, the closer discards saved
 failure verdicts supported solely by explicit ABI mismatches or missing bare
 dependencies before any test cases ran. These failures use the existing UNKNOWN
-path. Failures that reproduce by check identity on the target base allow
-publication. Replay timeout, budget exhaustion and unconfirmed replay cleanup
-use the same UNKNOWN path. A blocking failure from a clean exact-head
+path. Publication can proceed when failures reproduce on the target base with
+matching check identities and failing command phases, supported by readable
+diagnostics free of recognized setup faults. Replay timeout and unconfirmed
+replay cleanup use the same UNKNOWN path. Budget exhaustion before replay
+preserves the candidate failure. A blocking failure from a clean exact-head
 validation records `validation-failed` on the live PR head with bounded test names and
 output. The next ordinary closer starts at the live head and receives that audit context, subject to the same
 round budget and retry pacing. At startup the watcher releases each unresolved
@@ -2549,9 +2551,9 @@ merged/closed PRs retain their existing terminal handling. Unresolved heads
 retain `unresolvedForkHeadSince` across polls; after six hours still unknown,
 `dispatching` → `no-dispatch` requires operator inspection and stops further
 probes for that head. The reason is `live-head-fork-unresolved` for an
-unidentified fork and `live-head-branch-unresolved` for a same-repo branch
-whose existence cannot be read. The probe error is logged once per head. Metadata recovery before
-expiry clears the window; a new reviewed head or operator record reset re-arms
+unidentified fork and `live-head-branch-unresolved` when the closer cannot read
+branch existence in the same repository or an identified fork. The probe error
+is logged once per head. Metadata recovery before expiry clears the window; a new reviewed head or operator record reset re-arms
 confirmation. This never asserts branch deletion or spends launch budget.
 
 > **Status: current.** This is the live closure model on AMA-enabled hosts

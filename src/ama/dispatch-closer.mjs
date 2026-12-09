@@ -869,7 +869,8 @@ async function suppressHammerRetryCapExhaustion({
   // A consumed approval or closer-revision re-arm is a new exhaustion episode,
   // even in this process.
   const rearmedByRevision = Object.entries(capLedger?.closerRevisionRearms || {})
-    .filter(([key, rearm]) => key.startsWith(`${headSha}@`) && rearm?.state === 'consumed').map(([key]) => key);
+    .filter(([key, rearm]) => key.startsWith(`${headSha}@`) && rearm?.state === 'consumed')
+    .map(([key]) => key).sort();
   const approvalEpisode = (approval?.state === 'consumed' ? `\0approval\0${headSha}` : '')
     + rearmedByRevision.map(key => `\0revision\0${key}`).join('');
   const alertSeriesKey = (lifetime
@@ -7885,6 +7886,10 @@ async function maybeDispatchAmaCloserAttempt({
   // code worker class.
   const kbRoute = await resolveKbDispatchRoute({ repo, prNumber,
     headSha: prMetadata?.headSha || targetRemediationSha, env, execFileImpl, signal, logger });
+  if (signal?.aborted) {
+    deleteAmaCloserLease(rootDir, leaseIdentity);
+    throwIfAborted(signal);
+  }
   if (kbRoute.kb && !kbRoute.kbSourceAgent) {
     updateDispatchRecord(rootDir, targetDispatchIdentity, current => current ? {
       ...current, state: kbRoute.hold ? 'no-dispatch' : 'dispatch-deferred-transient',

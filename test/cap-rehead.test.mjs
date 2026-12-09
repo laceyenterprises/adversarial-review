@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { maybeDispatchCapRehead, capReheadLedgerPath, capReheadCounters, resetCapReheadCountersForTesting } from '../src/ama/cap-rehead.mjs';
 import { resolveAmaDispatchTimeoutMs } from '../src/ama/dispatch-closer.mjs';
-import { probeOrphanOwnership } from '../src/ama/orphan-watchdog.mjs';
+import { hasOrphanOwner, probeOrphanOwnership } from '../src/ama/orphan-watchdog.mjs';
 import { amaCloserDispatchFilePath } from '../src/ama/dispatch-record-read.mjs';
 import { amaCloserLeaseFilePath } from '../src/ama/closer-lease.mjs';
 import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
@@ -624,13 +624,13 @@ test('unreadable closer launch status logs its reason and retains escalation', a
 });
 
 // CAPREHEADOWN-02: #12262 shape. Every LRQ is terminal; the branch-scoped workspace
-// read times out. The ledger is the owner authority, so custody is not uncertain.
+// read fails without timing out. The verified launch ledger still decides custody.
 test('terminal-owned conflicted PR dispatches once when the workspace read is unavailable', async t => {
   const f = fixture(t, { mergeable: 'CONFLICTING' });
   recordCloserLaunch(f.args, 'terminal-closer');
   const readStatusImpl = async () => ({ ok: true, row: { status: 'failed' }, retryChain: [{ status: 'succeeded' }] });
   t.mock.method(dispatchReadTransport, 'lookup', async () => {
-    throw Object.assign(new Error('dispatch lookup timed out'), { code: 'ETIMEDOUT' });
+    throw Object.assign(new Error('workspace transport unavailable'), { code: 'ECONNRESET' });
   });
   assert.deepEqual(await probeOrphanOwnership({ ...f.args, readStatusImpl }),
     { owned: false, uncertain: false, reservationDispatched: false, reasons: [], launchIds: ['terminal-closer'] });
@@ -681,4 +681,34 @@ test('an overdue parked launch supplies ledger detail after an earlier detail-le
   assert.equal(result.uncertain, true);
   assert.deepEqual(result.reasons, ['closer-lease-launch-unreadable', 'parked-launch-unreadable']);
   assert.equal(result.detail, 'transient dispatch lookup failure');
+});
+
+test('the branch probe checks identity-incomplete launch rows and attributes verified workspace owners', async t => {
+  const { args } = fixture(t);
+  const readStatusImpl = async ({ launchRequestId }) => ({ ok: true,
+    row: { status: launchRequestId === 'retired' ? 'succeeded' : 'running' }, retryChain: [] });
+  const probe = rows => probeOrphanOwnership({ ...args, readStatusImpl, includeOwnerEvidence: true,
+    readWorkspacesImpl: async () => ({ ok: true, rows }) });
+  const unknown = await probe([{ launch_request_id: 'running' }]);
+  assert.equal(unknown.owned, false);
+  assert.deepEqual(unknown.reasons, ['workspace-identity-missing']);
+  assert.equal((await probe([{ launch_request_id: 'retired' }])).uncertain, false);
+  const owned = await probe([{ launch_request_id: 'running', repo: args.repo, branch: args.branch }]);
+  assert.equal(owned.proof, 'live-workspace-launch');
+  assert.equal(owned.launchRequestId, 'running');
+  assert.equal(owned.launchProbe.row.status, 'running');
+});
+
+test('a timed-out workspace lookup leaves ownership uncertain', async t => {
+  const { args } = fixture(t);
+  const options = { ...args, timeoutMs: 8000, readWorkspacesImpl: async (_selector, { timeoutMs }) => {
+    assert.ok(timeoutMs > 0 && timeoutMs <= 4000);
+    return { ok: false, timedOut: true };
+  } };
+  assert.deepEqual((await probeOrphanOwnership(options)).reasons, ['ownership-probe-timeout']);
+  assert.equal(await hasOrphanOwner(options), true);
+  const controller = new AbortController();
+  controller.abort();
+  assert.equal(await hasOrphanOwner({ ...options, signal: controller.signal,
+    readWorkspacesImpl: () => assert.fail('no discovery after cancellation') }), true);
 });

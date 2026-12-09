@@ -145,7 +145,8 @@ export async function compareMirrorFailures({ observed, candidateReceipt, captur
       return [];
     };
     const deferUnlessBasePassed = (reason, status) => {
-      if (readReplay().some(check => check.result === 'pass' && baselineChecks.some(row => identity(check) === identity(row)))) {
+      if (readReplay().some(check => ['pass', 'warn', 'skipped'].includes(check.result)
+        && baselineChecks.some(row => identity(check) === identity(row)))) {
         return decline('base-checks-passed');
       }
       return inconclusive(reason, status);
@@ -159,7 +160,8 @@ export async function compareMirrorFailures({ observed, candidateReceipt, captur
         stopOnTimeoutExit: true, reusableControllerChannel: true, confirmDrainOnTimeout: true,
         // Record the deferral before the controller can stop this validator.
         observeStop: (reason, status) => {
-          if (status === 125 || ['absolute-timeout', 'no-progress-timeout', 'child-check-timeout'].includes(reason)) {
+          if (!reason?.startsWith('canceled:')
+            && (status === 125 || ['absolute-timeout', 'no-progress-timeout', 'child-check-timeout'].includes(reason))) {
             deferUnlessBasePassed(reason, status);
           }
         },

@@ -1542,3 +1542,23 @@ test('operator supersession ignores only monotonic absence growth and observatio
     }
   }
 });
+
+test('a decision-held repair with repeated canonical absence can reach operator recovery', async t => {
+  const f = { ...fixture(t), now: '2026-01-01T00:00:00Z' };
+  const epoch = reserveRepairEpoch(f).epoch;
+  const now = Date.parse(f.now) + 60 * 60_000;
+  const pages = [];
+  const options = { ...f, headSha: epoch.baseHead,
+    observeWait: async ({ waitClass }) => pages.push(waitClass),
+    readWorker: async () => ({ ok: false }) };
+  await reconcileRepairOwner({ ...options, now, readImpl: async () => launchRead(epoch, 'blocked_needs_decision') });
+  const readImpl = async () => ({ ok: true, roots: [],
+    absenceProof: { version: 1, kind: 'canonical-exact-selector-absence' } });
+  const first = await reconcileRepairOwner({ ...options, now: now + REPAIR_OWNER_OBSERVE_MS, readImpl });
+  assert.equal(first.ownerState, 'decision-held');
+  const second = await reconcileRepairOwner({ ...options, now: now + 2 * REPAIR_OWNER_OBSERVE_MS, readImpl });
+  assert.equal(second.ownerState, 'absent-unfenced');
+  assert.equal(second.ownerLaunch, first.ownerLaunch);
+  assert.equal(repairReservationOwnsPr(second, epoch.baseHead), true);
+  assert.equal(pages.at(-1), 'repair-absent-unfenced');
+});

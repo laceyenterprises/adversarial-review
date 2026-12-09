@@ -546,3 +546,16 @@ printf '%s\n' '${JSON.stringify({ ok: true, access_token: 'synthetic-fresh',
   assert.equal(calls, 2);
   assert.equal(env.GITHUB_REVIEWER_TOKEN_ENV, 'GH_GEMINI_REVIEWER_TOKEN');
 });
+
+test('metered subprocesses omit nullish signals and pass supplied signals through', async () => {
+  const { meteredExecFile } = await import('../src/metered-gh.mjs');
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const run = (signal, exec) => meteredExecFile(exec, process.execPath, ['--version'], { signal });
+  for (const signal of [null, undefined]) {
+    await run(signal, async (_command, _args, options) => assert.equal(Object.hasOwn(options, 'signal'), false));
+  }
+  const controller = new AbortController();
+  await run(controller.signal, async (_command, _args, options) => assert.equal(options.signal, controller.signal));
+  await assert.rejects(async () => run(controller, promisify(execFile)), { code: 'ERR_INVALID_ARG_TYPE' });
+});

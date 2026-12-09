@@ -244,7 +244,7 @@ async function finish(result, { failed = false, resource = 'core', credential = 
 }
 
 function meteredExecFile(execFileImpl = execFileAsync, command, args, { repoCredentialResolved = false, ...options } = {}) {
-  if (!(options.signal instanceof AbortSignal)) delete options.signal;
+  if (options.signal == null) delete options.signal;
   if (command !== 'gh') {
     if (command === 'git' && options.hammerToken) {
       return withHammerGit(active => execFileImpl(command, args, active), options);

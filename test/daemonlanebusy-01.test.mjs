@@ -8,7 +8,7 @@ import Database from 'better-sqlite3';
 import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
 import { observeDaemonResult } from '../src/ama/closure-next-action.mjs';
 import { observeClosureRefreshLoop } from '../src/ama/closure-refresh-loop.mjs';
-import { classifyDaemonDecline } from '../src/ama/daemon-decline.mjs';
+import { classifyDaemonDecline, isPreMergeBaseDecline } from '../src/ama/daemon-decline.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
 import { routeFinalizationWriter } from '../src/finalization/queue-routing-boundary.mjs';
@@ -324,4 +324,31 @@ test('a repeated identity decline records refresh debt and escalates once the re
     else assert.match(result.closureBlocker, /snapshot-refresh-no-progress: daemon:worker-identity-unresolved cycles=3/);
   }
   assert.equal(pages.length, 1);
+});
+
+test('a base move on the second transport call does not restore first-attempt retry proof', async t => {
+  const rootDir = rootFixture(t);
+  let reads = 0, calls = 0;
+  const result = await runDaemonCleanMergeAttempt({
+    rootDir, cfg: {}, repoPath: lane.repository, prNumber: 17, currentPrHeadSha: HEAD, laneWaitMs: 10_000,
+    candidate: { baseBranch: lane.base, headSha: HEAD }, docsFastPath: { baseBranch: lane.base, headSha: HEAD },
+    fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: HEAD, baseRefName: lane.base }),
+    guardStackedBaseImpl: async () => null,
+    readLivePullRequestIdentityImpl: async () => ({ headSha: HEAD, baseBranch: ++reads === 1 ? lane.base : 'release' }),
+    execGhWithRetryImpl: async ({ execFileImpl, args }) => {
+      await assert.rejects(execFileImpl('gh', args, {}), /synthetic transient failure/);
+      return execFileImpl('gh', args, {});
+    },
+    execFileImpl: async () => { calls++; throw new Error('synthetic transient failure'); },
+    attemptDaemonCleanMergeImpl: async ({ runMergeImpl }) => {
+      const merge = await runMergeImpl({ repo: lane.repository, prNumber: 17, head: HEAD, body: 'Merge review' });
+      assert.equal(merge.closureHold.reason, 'pr-base-moved');
+      assert.equal(Object.hasOwn(merge, 'mergeNotInvoked'), false);
+      return { reason: merge.closureHold.reason, attempts: 1 };
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.reason, 'pr-base-moved');
+  assert.equal(Object.hasOwn(result, 'mergeNotInvoked'), false);
+  assert.equal(isPreMergeBaseDecline(result), false);
 });

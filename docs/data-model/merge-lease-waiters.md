@@ -153,8 +153,9 @@ Daemon no-merge releases ordinarily re-enter behind all arrivals already present
 optional `notBefore` from the head's persistent exponential backoff. Delayed
 waiters do not block ready requests. A served holder stores its optional `waiter`
 snapshot so a fenced non-terminal release can reinsert a daemon reservation at
-its new arrival time. A daemon holder released after `stacked-base-read-failed`
-or `stacked-base-merged` records the existing retry and backoff without
+its new arrival time. A daemon holder released after `stacked-base-read-failed`,
+`stacked-base-merged`, `pr-base-moved` or `live-base-unresolved` records the
+existing retry and backoff without
 reinserting the served reservation. A separate daemon registration for the
 same exact head retains its arrival and deadline and waits out the backoff.
 A base hold recorded by either holder role prevents new daemon registration

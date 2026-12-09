@@ -28,6 +28,10 @@ Uncited CI repair:
 \`\`\`json
 {"path":"test/example.test.mjs","startLine":2,"endLine":2,"editKind":"in-place","requiredCiRepair":true}
 \`\`\`
+Non-live pack spec-pin rebind:
+\`\`\`json
+{"kind":"spec-rebind","path":"projects/example/plan.json","startLine":2,"endLine":2,"editKind":"in-place"}
+\`\`\`
 Additive fix:
 \`\`\`json
 {"kind":"non-blocking","findingNumber":1,"editKind":"additive"}

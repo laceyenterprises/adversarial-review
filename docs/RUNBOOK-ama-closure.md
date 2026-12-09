@@ -2058,6 +2058,9 @@ head, checks, review, attestation, identity, mergeability and lease.
   invocation follows snapshot refresh.
   Before reusing a posted review after a same-head retarget, the daemon
   re-proves branch protection and stacked-parent requirements on the new base.
+  Review currency is keyed to the unchanged head SHA. A retarget can widen the
+  PR diff, and neither live predicate proves that the review saw those additional
+  commits.
 - **Bounded re-attempts.** `lease-contended`, pre-merge base deferrals and
   `worker-identity-unresolved` with only `worker-observation-inconclusive`
   or `identity-read-transient` details spend up to three
@@ -3313,8 +3316,8 @@ without a head repository stays unknown and retries without a base probe. Only a
 successful read whose list lacks the exact ref authorizes
 `no-dispatch / abandoned-pr-closed / live-head-branch-missing`.
 
-A failed, timed-out or empty successful confirmation leaves branch existence
-unknown. The existing `dispatch-deferred-transient` state records
+A failed or timed-out read, empty stdout, or a non-list payload leaves branch
+existence unknown. The existing `dispatch-deferred-transient` state records
 `live-head-branch-unknown` and the error, releases the unlaunched pending lease,
 preserves launch budget and returns a 30-second retry hint for the next normal
 poll. No merge-agent fallback runs during that wait. After deployment, verify
@@ -3323,12 +3326,12 @@ unknown reads resume normal dispatch after confirmation recovers.
 
 Unresolved heads have a six-hour window, recorded per head in
 `unresolvedForkHeadSince`. It covers an unidentified fork and, since
-CLOSERBRANCHPROBE-01, a same-repo branch whose existence stays unreadable.
+CLOSERBRANCHPROBE-01, a branch in the same repository or an identified fork whose existence stays unreadable.
 Repeated unknown reads preserve that timestamp and launch budget, and the
 probe's actual error is logged once when the window opens. Confirmed branch
 metadata clears the window. If the head is still unresolved at the deadline, the
 closer writes `no-dispatch` with reason `live-head-fork-unresolved` (fork) or
-`live-head-branch-unresolved` (same-repo branch), logs a warning with the error,
+`live-head-branch-unresolved` (branch in the same repository or an identified fork), logs a warning with the error,
 releases the pending lease, and returns `needsOperator: true`. It does not claim that the branch was deleted
 or fall back to a merge agent. Further closer calls for that head stop before
 the live PR probe. Inspect whether the fork was deleted or GitHub metadata is
@@ -9189,7 +9192,10 @@ queued or running review status replaces the withdrawal reason. Nullish reviewer
 fields and assignment followed by a routing reset therefore keep ordinary review
 admission on that head. Legacy pending withdrawal reasons remain readable.
 See the [gate record contract](data-model/adversarial-gate-status.md).
-A new head is classified independently.
+A new head is classified independently. An unresolved base in the pre-lease
+rollup withdraws the waiver immediately. Click-time retargets are recorded
+separately from unreadable bases, which can still withdraw the waiver after
+repeated lease releases.
 Under the lease, each attempt revalidates live classification, review requests,
 exact head, required checks and merge eligibility before signing/recording.
 A base tip advance is accepted after classifying the new immutable base/head
@@ -9406,7 +9412,8 @@ An open PR without a terminal close audit is observed as failed with
 `failure: no_work_done`; the compatibility outcome remains
 `hammer-exited-without-close`. The existing bounded retry refund is unchanged.
 A head-move refusal without a publication records `failed-without-merge`,
-which HQ classifies as `no_work_done`. A confirmed no-merge audit records
+which HQ classifies as `no_work_done`. Closer round accounting maps the refusal
+to `superseded-head-moved` without charging a round. A confirmed no-merge audit records
 failure too. Unknown PR or audit evidence
 retains ownership for the existing bounded observation path. This changes no
 merge authority and never requests another review of a hammer head.

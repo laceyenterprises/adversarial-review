@@ -715,6 +715,21 @@ test('CAPREHEAD capped wake returns bounded recovery and bypasses closer dispatc
   assert.equal(result.reason, 'cap-rehead-dispatched');
 });
 
+test('cap re-head surfaces an attribution hold through closure', async t => {
+  const reason = 'batch-kb-source-agent-unattributable';
+  const detail = 'fixture source attribution unavailable';
+  const args = closerHeadArgs(t, {
+    requestEligibleHammerWakeImpl: () => ({ outcome: 'skipped', reason: 'retry-exhausted' }),
+    maybeDispatchCapReheadImpl: async () => ({ dispatched: false, reason, detail, needsOperator: true }),
+    maybeDispatchAmaCloserImpl: () => assert.fail('an attribution hold cannot launch a closer'),
+  });
+  const result = await maybeDispatchAmaClosureFor(args);
+  assert.equal(result.needsOperator, true);
+  assert.equal(result.skipMergeAgent, true);
+  assert.equal(result.operatorReason, reason);
+  assert.equal(result.detail, detail);
+});
+
 for (const reason of ['cycle-unknown', 'disabled', 'lifetime-cap', 'ledger-unreadable', 'checks-red']) {
   test(`CAPREHEAD terminal skip ${reason} preserves overdue recovery escalation`, async t => {
     let recoveries = 0;

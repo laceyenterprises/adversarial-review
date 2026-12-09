@@ -199,3 +199,41 @@ for (const [name, signature, extraCall, compatible] of [
     }
   });
 }
+
+test('a check command that exits 124 is classified as an ordinary failure', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-exit-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, 'mirror.py');
+  const receipt = join(dir, 'receipt.json');
+  const plan = join(dir, 'plan.json');
+  writeFileSync(join(dir, 'check.py'), 'raise SystemExit(124)\n');
+  writeFileSync(plan, '{"manifests":{},"reason":"fixture"}');
+  writeFileSync(script, fixture);
+  const result = spawnSync('python3', [wrapper, plan, receipt, script],
+    { cwd: dir, encoding: 'utf8', timeout: 5000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 42, result.stderr);
+  const { checks } = JSON.parse(readFileSync(receipt, 'utf8'));
+  assert.deepEqual(checks.map(check => [check.result, check.diagnostics[0].exitStatus]), [['fail', 124], ['fail', 124]]);
+});
+
+test('an entirely screened-out manifest yields no local verdict', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-empty-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'scripts/ci-mirror'), { recursive: true });
+  writeFileSync(join(dir, 'scripts/ci-mirror/checks.json'), JSON.stringify({
+    'path-glob': { 'src/**': [{ name: 'slow-check', command: 'fake slow-check', tier: 'slow' }] },
+  }));
+  const script = join(dir, 'mirror.py');
+  const receipt = join(dir, 'receipt.json');
+  const plan = join(dir, 'plan.json');
+  writeFileSync(plan, '{"manifests":{},"reason":"fixture"}');
+  writeFileSync(script, contractFixture);
+  const result = spawnSync('python3', [wrapper, plan, receipt, script, '--', 'src/example.mjs'],
+    { cwd: dir, encoding: 'utf8', timeout: 5000, env: { ...process.env, FIXTURE_LOCAL_CHECKS: join(dir, 'local-checks') } });
+  assert.ifError(result.error);
+  assert.equal(result.status, 75, result.stderr);
+  const { checks, selectionSizeReason } = JSON.parse(readFileSync(receipt, 'utf8'));
+  assert.deepEqual(checks, []);
+  assert.equal(selectionSizeReason, 'selection-empty-after-scoping');
+});

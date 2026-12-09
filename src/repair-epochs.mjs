@@ -214,14 +214,15 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
   if (!result.ok) return unknown;
   if (result.roots?.length === 0 && result.absenceProof?.version === 1
     && result.absenceProof.kind === 'canonical-exact-selector-absence') {
-    if (epoch.ownerState === 'decision-held') return unknown;
+    if (epoch.ownerState === 'decision-held' && epoch.publicationHead) return unknown;
     if (unscopedCwp) {
       const clear = canObserveCwpAbsence(rootDir, { repo, prNumber }, epoch, now, logger, closerIntentToken);
       // Returning the original snapshot signals a deferred observation.
       if (clear === null) return epoch;
       if (!clear) return unknown;
     }
-    return { ...epoch, ownerState: 'absent', absentObservations: (epoch.absentObservations || 0) + 1 };
+    return { ...(epoch.ownerState === 'decision-held' ? unknown : { ...epoch, ownerState: 'absent' }),
+      canonicalAbsence: true, absentObservations: (epoch.absentObservations || 0) + 1 };
   }
   // The canonical key lookup can return retired launches alongside a new
   // owner. A reply containing only old launches supplies no absence proof.
@@ -387,10 +388,12 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
       current.dispatchProjectRef = observed.ownerProjectRef;
       current.dispatchProjectDerivedAt = current.ownerObservedAt;
     }
-    if (observed.ownerState === 'absent') {
+    if (observed.canonicalAbsence) {
       current.absentObservations = observed.absentObservations;
-      if (now - Date.parse(current.reservedAt) >= REPAIR_ABSENCE_ESCALATE_MS
-        && current.absentObservations >= 2) current.ownerState = 'absent-unfenced';
+      if (now - Date.parse(current.reservedAt) >= REPAIR_ABSENCE_ESCALATE_MS && current.absentObservations >= 2) {
+        current.ownerState = 'absent-unfenced';
+        delete current.ownerLive;
+      }
     } else if (current.ownerState !== 'absent-unfenced') {
       delete current.absentObservations;
     }

@@ -3,8 +3,9 @@
 ## Summary
 
 Cap re-head identifies a permanent source-attribution hold as requiring operator
-action and reports its detail. Closure only asks for empty-CI proof when the check
-snapshot identifies the same head as the closure decision. Cap re-head, closer,
+action and reports its detail. The closure guard requires the candidate's check
+snapshot to identify its own head before invoking the empty-CI proof. The fixture
+confirms that a fallback revision alone does not invoke the helper. Cap re-head, closer,
 and safety-stop repair pass their cancellation signal to the GitHub attribution
 read.
 

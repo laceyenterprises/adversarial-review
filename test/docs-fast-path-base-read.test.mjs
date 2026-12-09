@@ -6,18 +6,17 @@ import { join } from 'node:path';
 import { DOCS_WITHDRAWAL_REASON } from '../src/docs-only.mjs';
 import { maybeRunDocsFastPath } from '../src/docs-fast-path.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
-import { acquireMergeLease } from '../src/ama/merge-lease.mjs';
+import { acquireMergeLease, mergeLeaseMaxGateAttempts } from '../src/ama/merge-lease.mjs';
 
 const head = 'd'.repeat(40), base = 'e'.repeat(40);
 const evidence = { headSha: head, baseSha: base, baseBranch: 'main' };
 const repoPath = 'example/docs-service';
 const prNumber = 2;
-const quiet = { log() {}, warn() {} };
 
 // The real stacked-base guard, identity reader and merge transport run against
 // one stubbed gh transport, as in production; only the rollup is synthetic.
 function harness(t, { baseReads = () => ({ stdout: JSON.stringify({ base: { ref: 'main', repo: { default_branch: 'main' } } }) }),
-  ciStatus = { status: 'COMPLETED', conclusion: 'SUCCESS' }, readAttemptsImpl } = {}) {
+  ciStatus = { status: 'COMPLETED', conclusion: 'SUCCESS' }, readAttemptsImpl, rollupBase = 'main' } = {}) {
   const rootDir = mkdtempSync(join(tmpdir(), 'docs-base-read-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const state = { merged: 0, baseReads: 0, daemonRuns: 0, statuses: [], logs: [], clockOffset: 0 };
@@ -51,7 +50,7 @@ function harness(t, { baseReads = () => ({ stdout: JSON.stringify({ base: { ref:
       return runDaemonCleanMergeAttempt({ ...args, env: { HQ_ROOT: rootDir, GITHUB_TOKEN: 'fixture' }, logger,
         acquireMergeLeaseImpl: options => acquireMergeLease({ ...options,
           now: new Date(Date.parse(options.now) + state.clockOffset).toISOString() }),
-        fetchRollupImpl: async () => ({ headSha: head, baseRefName: 'main', title: 'Document the service', body: '',
+        fetchRollupImpl: async () => ({ headSha: head, baseRefName: rollupBase, title: 'Document the service', body: '',
           state: state.merged ? 'MERGED' : 'OPEN', labels: [], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
           checks: [{ name: 'ci', ...ciStatus }, { context: 'agent-os/adversarial-gate', state: 'SUCCESS' }] }),
         fetchCiCostImpl: async ({ headSha }) => ({ headSha, ok: true }),
@@ -88,9 +87,9 @@ test('DOCSFASTBASE-01 repeated base read failures withdraw the waiver and releas
     passes++;
     state.clockOffset += 3_600_000; // step past the per-head backoff between ticks
     outcome = await run();
-  } while (outcome !== null && passes < 20);
+  } while (outcome !== null && passes < mergeLeaseMaxGateAttempts());
   assert.equal(outcome, null, 'the fast path stops owning the wait');
-  assert.equal(passes, 5, 'the limit is the existing retry record, not a new knob');
+  assert.equal(passes, mergeLeaseMaxGateAttempts(), 'the limit is the existing retry record, not a new knob');
   assert.equal(state.merged, 0);
   assert.deepEqual(state.statuses.at(-1), { state: 'pending', reason: DOCS_WITHDRAWAL_REASON,
     description: 'Adversarial review pending; docs waiver withdrawn.' });
@@ -111,9 +110,11 @@ test('DOCSFASTBASE-01 unsettled CI never withdraws the waiver', async t => {
 });
 
 test('DOCSFASTBASE-01 only repeated base read holds count toward withdrawal', async t => {
+  const limit = mergeLeaseMaxGateAttempts();
   for (const [noMergeReason, noMergeReleases, withdrawn] of [
-    ['stacked-base-read-failed', 4, false], ['stacked-base-read-failed', 5, true],
-    ['live-base-unresolved', 5, true], ['gate-read-failed', 50, false], [null, 50, false],
+    ['stacked-base-read-failed', limit - 1, false], ['stacked-base-read-failed', limit, true],
+    ['live-base-unresolved', limit, true], ['pr-base-moved', limit, false],
+    ['gate-read-failed', limit, false], [null, limit, false],
   ]) {
     const { state, run } = harness(t, { readAttemptsImpl: () => [
       { pr: 99, head, noMergeReason: 'stacked-base-read-failed', noMergeReleases: 50 },
@@ -126,4 +127,12 @@ test('DOCSFASTBASE-01 only repeated base read holds count toward withdrawal', as
   // Unreadable retry evidence keeps the wait and never fails the pass.
   const { run } = harness(t, { readAttemptsImpl: () => { throw new Error('synthetic record outage'); } });
   assert.equal(await run({ runDaemonImpl: async () => ({ reason: 'stacked-base-read-failed' }) }), 'stacked-base-read-failed');
+});
+
+test('an unresolved rollup base withdraws the waiver before a lease can be used', async t => {
+  const { state, run } = harness(t, { rollupBase: null });
+  assert.equal(await run(), null);
+  assert.equal(state.statuses.at(-1).reason, DOCS_WITHDRAWAL_REASON);
+  assert.equal(state.baseReads, 0);
+  assert.equal(state.merged, 0);
 });

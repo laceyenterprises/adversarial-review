@@ -366,10 +366,12 @@ CI repair:
 ```json
 {"path":"test/example.test.mjs","startLine":2,"endLine":2,"editKind":"in-place","requiredCiRepair":true}
 ```
-For Appendix B's non-live pack rebind, use this uncited CI repair shape for
-each author-introduced `plan.json` or `prompts/**` pin range the truth gate
-requires updating. Use the reviewed coordinates and omit `kind` and
-`findingNumber` for those ranges. Cite the finding for the spec edit itself.
+For Appendix B's non-live pack rebind, check each pin range the truth gate
+requires updating, including pins inherited from the base. Locate each range
+in the reviewed HEAD checkout. Cite the finding for the spec edit itself.
+```json
+{"kind":"spec-rebind","path":"projects/example/plan.json","startLine":2,"endLine":2,"editKind":"in-place"}
+```
 
 Additive fix:
 ```json

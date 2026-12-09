@@ -1069,9 +1069,8 @@ async function runDaemonCleanMergeAttemptInner({
               }
               clickBaseHold = baseRouteHold(live?.baseBranch, readError);
               if (clickBaseHold) {
-                // Use the merge core's existing base safety hold for audit and
-                // lease release, then expose the precise route failure below.
-                transportHold = { reason: 'stacked-base-read-failed', needsOperator: false };
+                transportHold = { reason: clickBaseHold.reason, needsOperator: false,
+                  ...(readError && { readError }) };
                 throw new Error(transportHold.reason);
               }
             }
@@ -1104,7 +1103,7 @@ async function runDaemonCleanMergeAttemptInner({
   if (daemonResult?.reason?.startsWith('fleet-stop-')) {
     return { ...daemonResult, disposition: DAEMON_MERGE_DISPOSITION.DEFERRED };
   }
-  if (clickBaseHold && daemonResult?.reason === 'stacked-base-read-failed') {
+  if (clickBaseHold && daemonResult?.reason === clickBaseHold.reason) {
     return { ...daemonResult, ...clickBaseHold,
       ...(daemonResult.mergeNotInvoked ? { manualCloseRequired: false } : {}) };
   }

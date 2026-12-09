@@ -670,7 +670,9 @@ async function validate() {
             const checks = comparison.checks.filter(check => check.result === 'baseline-red')
               .map(({ name, candidate, base }) => ({ name, candidate, base }));
             try {
+              if (deferredPath) rmSync(deferredPath, { force: true });
               writeFileAtomic(baselinePath, JSON.stringify({ head, checks }), { mode: 0o600 });
+              localTestFailure = false;
               baselineComparison = comparison;
             } catch {
               console.error('hammer-validate: baseline-red disclosure unavailable');

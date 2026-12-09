@@ -209,7 +209,8 @@ test('regression: a posted Request-changes re-review keeps the blocking path wit
 });
 
 test('an unresolved caller-supplied live review leaves settled evidence unknown', async t => {
-  const { snapshot } = await gateFor(fixture(t), { liveHeadReview: null });
+  const { snapshot, decision } = await gateFor(fixture(t), { liveHeadReview: null });
+  assert.notEqual(decision.state, 'success');
   assert.equal(snapshot.postedReReview.body, ADVISORY_BODY);
   assert.equal(snapshot.settledReview.verdict, '');
   assert.equal(snapshot.settledReview.evidenceVersion, undefined);
@@ -217,9 +218,10 @@ test('an unresolved caller-supplied live review leaves settled evidence unknown'
 });
 
 test('a caller-supplied live review keeps its blocking verdict and version', async t => {
-  const { snapshot } = await gateFor(fixture(t), {
+  const { snapshot, decision } = await gateFor(fixture(t), {
     liveHeadReview: { resolved: true, bodies: [LIVE_BLOCKING_BODY] },
   });
+  assert.equal(decision.reason, 'blocking-review');
   assert.equal(snapshot.postedReReview.body, ADVISORY_BODY);
   assert.equal(snapshot.settledReview.verdict, 'request-changes');
   assert.equal(snapshot.settledReview.evidenceVersion, sha256(LIVE_BLOCKING_BODY));
@@ -253,6 +255,7 @@ for (const liveReviewFound of [true, false]) {
     assert.equal(snapshot.reviewCurrency.current, liveReviewFound);
     const { settledReview } = snapshot;
     if (liveReviewFound) {
+      assert.equal(decision.reason, 'blocking-review');
       assert.equal(settledReview.verdict, 'request-changes');
       assert.equal(settledReview.evidenceVersion, sha256(LIVE_BLOCKING_BODY));
       assert.equal(settledReview.blockingFindingCount, 1);

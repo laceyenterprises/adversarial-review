@@ -17,7 +17,7 @@ import { reconcileTerminalPrState } from '../src/pr-terminal-reconcile.mjs';
 
 const head = '1402fdffb8d4d9bdd12ce3701eba60dbeecb78e3';
 const otherHead = 'b'.repeat(40);
-const live = { state: 'MERGED', headRefOid: head, baseRefName: 'main',
+const live = { state: 'MERGED', prIdentityVerified: true, headRefOid: head, baseRefName: 'main',
   mergedAt: '2026-11-14T07:05:30Z' };
 
 function fixture(t, { holder = false } = {}) {
@@ -144,6 +144,25 @@ test('supersession needs an identity-bound open PR, a full distinct SHA, and the
   }
 });
 
+test('matching terminal heads with mismatched REST identity cannot withdraw a daemon waiter', async t => {
+  const { lane, original } = fixture(t);
+  const before = readMergeLeaseWaiters(lane.rootDir, lane);
+  for (const [status, identity] of [[200, { number: original.pr + 1 }], [200, { repository: 'other/repo' }], [404, {}]]) {
+    const octokit = { rest: { pulls: { get: async params => {
+      const pr = openPr(params, head);
+      pr.state = 'closed';
+      pr.closed_at = live.mergedAt;
+      if (identity.number) pr.number = identity.number;
+      if (identity.repository) pr.base.repo.full_name = identity.repository;
+      return { status, headers: {}, data: pr };
+    } } } };
+    const result = await reconcileDaemonWaiters({ ...lane,
+      fetchLiveState: (repo, pr) => pr === original.pr ? fetchPollingPrState(octokit, lane.rootDir, repo, pr) : null });
+    assert.equal(result.removed, 0);
+  }
+  assert.deepEqual(readMergeLeaseWaiters(lane.rootDir, lane), before);
+});
+
 test('cached moved-head evidence needs successful revalidation before withdrawal', async t => {
   const { lane, original } = fixture(t);
   const before = readMergeLeaseWaiters(lane.rootDir, lane);
@@ -180,8 +199,7 @@ test('external merge leaves a dormant reservation in the old no-closer path; rec
     assert.equal(params.owner, 'fixture');
     assert.equal(params.repo, 'repo');
     assert.equal(params.pull_number, 10793);
-    return { status: 200, headers: {}, data: { state: 'closed',
-      merged_at: live.mergedAt, head: { sha: head }, base: { ref: 'main' } } };
+    return { status: 200, headers: {}, data: { ...openPr(params, head), state: 'closed', merged_at: live.mergedAt } };
   } } } };
   const result = await reconcileDaemonWaiters({ ...lane,
     fetchLiveState: async (repo, pr) => pr === 10793
@@ -215,6 +233,7 @@ for (const [name, state] of [
   ['open', { ...live, state: 'OPEN', mergedAt: null }],
   ['unknown', null],
   ['wrong head', { ...live, headRefOid: otherHead }],
+  ['unverified PR identity', { ...live, prIdentityVerified: false }],
   ['wrong base', { ...live, baseRefName: 'release' }],
   ['missing base', { ...live, baseRefName: null }],
   ['read failure', new Error('offline unavailable')],

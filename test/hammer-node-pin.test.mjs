@@ -12,7 +12,7 @@ import { runHammerController } from '../src/ama/hammer-controller.mjs';
 const root = join(import.meta.dirname, '..');
 const pinnedVersion = process.versions.node === '22.22.3' ? '22.22.4' : '22.22.3';
 const mirrorContract = readFileSync(new URL('./fixtures/ci-mirror-baseline.py', import.meta.url), 'utf8');
-const mirrorScript = body => `${mirrorContract}\n${body}`;
+const mirrorScript = body => `${mirrorContract}\ndef main(_args):\n${body.trimEnd().split('\n').map(line => `    ${line}`).join('\n')}\n`;
 
 function fixture(t) {
   const scratch = mkdtempSync(join(tmpdir(), 'ham-pin-'));

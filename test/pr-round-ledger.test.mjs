@@ -274,6 +274,8 @@ test('closer round accounting uses launch-bound publication and substantive term
   for (const [index, outcome] of entries.entries()) {
     const launchRequestId = `lrq_synthetic-round-${index}`;
     recordHammerRetryDispatch(rootDir, identity, { ...identity, jobKey: identity.headSha, launchRequestId, now: started });
+    if (index === 5) writeAmaAuditEntry({ hqRoot: rootDir, ...identity, now: ended,
+      attempt: { outcome, launchRequestId, reason: 'live-head-moved-before-merge', stopOrigin: 'world' } });
     if (index === entries.length - 1) writeAmaAuditEntry({ hqRoot: rootDir, ...identity, now: ended,
       attempt: { outcome, launchRequestId, reason: 'findings-unresolved', stopOrigin: 'world' } });
     const operatorTerminal = outcome === 'operator_triage_required';

@@ -336,8 +336,6 @@ def main():
             )
             diagnostic["exitStatus"] = result.returncode
             persist()
-            if result.returncode == 124:
-                raise CheckDeadline
             return result
         except CheckDeadline:
             refresh_failure_tail()
@@ -520,7 +518,13 @@ def main():
             flush=True,
         )
     try:
-        return mirror.main(args)
+        status = mirror.main(args)
+        if status == 0 and receipt.get("selectedCheckCount") == 0 and not receipt["checks"]:
+            receipt["selectionSizeReason"] = "selection-empty-after-scoping"
+            persist()
+            print("hammer CI mirror: selection-empty-after-scoping", file=sys.stderr, flush=True)
+            return 75
+        return status
     except CheckDeadline:
         print(
             "hammer CI mirror: check deadline expired; requesting group cleanup",

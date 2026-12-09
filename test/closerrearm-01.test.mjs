@@ -402,6 +402,8 @@ test('wait observation leaves the receipt table to the re-arm writer and its abs
     waitClass: 'snapshot-refresh', closerRevision: REVISION_B }), { granted: true, reason: 'closer-revision-changed',
     spentRevision: REVISION_A });
   assert.equal(hasPendingSnapshotRefreshRearm(pending), true, 'the writer migrates the legacy table');
+  assert.equal(settleSnapshotRefreshRearm(pending), true, 'a wait-only database can settle');
+  assert.equal(hasPendingSnapshotRefreshRearm(pending), false);
 });
 
 test('orchestration resumes a pending snapshot re-arm after an interrupted daemon handoff', async t => {
@@ -430,13 +432,16 @@ test('orchestration resumes a pending snapshot re-arm after an interrupted daemo
       assert.equal(sharedNextAction.decision.head, HEAD);
       assert.equal(hasPendingSnapshotRefreshRearm(identity), true);
       if (calls === 1) throw new Error('synthetic handoff interruption');
+      if (calls === 2) return { disposition: 'not-taken', reason: 'rescue-dispatch-only' };
       return { disposition: 'deferred', reason: 'gate-read-failed' };
     } });
   await assert.rejects(run(), /synthetic handoff interruption/);
   assert.equal(hasPendingSnapshotRefreshRearm(identity), true);
   await run();
-  assert.equal(calls, 2);
+  assert.equal(hasPendingSnapshotRefreshRearm(identity), true, 'non-execution leaves the grant pending');
+  await run();
+  assert.equal(calls, 3);
   assert.equal(hasPendingSnapshotRefreshRearm(identity), false);
   await run();
-  assert.equal(calls, 2, 'settled grant does not re-select the executor');
+  assert.equal(calls, 3, 'settled grant does not re-select the executor');
 });

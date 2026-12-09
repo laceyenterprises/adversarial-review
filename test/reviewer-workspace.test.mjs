@@ -144,6 +144,11 @@ test('a clone recorded by the repository registration is used only when its orig
     assert.equal(await lookup('example/flat-name'), null);
     assert.equal(await lookup('example/private-sibling'), null);
     assert.deepEqual(signals, ['origin-unverified', 'no-checkout', 'no-checkout']);
+
+    git(registered, 'remote', 'set-url', 'origin', 'git@github.com:example/registered-target.git');
+    register('flat-name', 'git@github.com:example/registered- target.git');
+    assert.equal(await lookup('example/registered-target'), null);
+    assert.equal(signals.at(-1), 'no-checkout');
   } finally {
     removeFixture(root);
   }

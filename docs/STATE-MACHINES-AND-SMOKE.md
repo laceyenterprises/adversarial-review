@@ -38,7 +38,10 @@ launch IDs reports unproven absence and leaves the reservation in place.
 
 Decision-held repair fixtures verify that only complete session-matched
 evidence and a current PID probe can confirm execution. They exercise retained
-custody and publication on unknown or absent dispatch reads, one operator alert
+custody and attested publication on unknown or absent dispatch reads. Without
+attested publication, a second canonical exact-selector absence after the age
+threshold routes the hold to operator recovery as `absent-unfenced`. The fixtures
+verify one operator alert
 per aged reservation without confirmed execution, and the two-minute negative
 publisher cache keyed by head, launch, custody state and retry family. After
 rollout, observe an organic held repair read-only. Compare the ledger's
@@ -50,15 +53,19 @@ deduplicated alert receipt.
 CINOTRIGGER-01 moves a missing-CI reservation from `reserved` to
 `close-unconfirmed` when GitHub does not acknowledge the close. Recovery keeps
 the head budget held and pages for operator inspection. Later passes perform
-no GitHub reads or PR mutations for that episode. Offline fixtures cover PRs
-that remain open and PRs that close despite a lost response.
+no GitHub reads or PR mutations for that episode. They retry an unsettled
+alert reservation. Offline fixtures cover PRs that remain open, PRs that close
+despite a lost response, and recovery after the alert is initially rejected.
 
 After normal float, observe cap-rehead dispatch for clean, green retry-exhausted
 PRs after the shared closer probe releases terminal launch and retry custody.
 Live custody holds, and uncertain skips log the first probe reason and the first
-available ledger read detail. Branch workspace discovery gets at most 2.5
-seconds and at most half the remaining probe time. Matching launch IDs from
-validated pages still go to the ledger if subsequent pages fail or time out.
+available ledger read detail. Branch workspace discovery gets a nominal 2.5
+seconds scaled for load, within half the remaining probe time. Matching launch
+IDs from validated pages still go to the ledger if subsequent pages fail or
+time out. An identity-incomplete row with a live launch and a discovery timeout
+before any usable rows both leave custody uncertain. The orphan watchdog treats
+an uncertain ownership probe as a hold and retries on a later observation.
 Offline fixtures cover a live launch discovered this way and a workspace outage
 after known launch custody has ended. Workspace reads with no usable rows add
 no launch IDs. SRE tracks retry-exhausted cases that
@@ -1294,7 +1301,7 @@ next poll (30-second hint). The handoff smoke verifies confirmation and recovery
 after deployment, existing branches must never receive `live-head-branch-missing`.
 Unresolved heads retain a per-head six-hour window, then stop in `no-dispatch`
 with `live-head-fork-unresolved` (unidentified fork) or
-`live-head-branch-unresolved` (same-repo branch unreadable through the
+`live-head-branch-unresolved` (a branch in the same repository or an identified fork unreadable through the
 authenticated read, CLOSERBRANCHPROBE-01) and require operator inspection. The smoke also
 verifies expiry preserves launch budget and prevents further same-head probes.
 
@@ -1462,6 +1469,8 @@ and lane within the same three-retry budget. A possible merge invocation takes
 snapshot refresh. The first merge-loop attempt can prove no invocation;
 base deferrals after later attempts take snapshot refresh. Same-head retargets
 reuse posted evidence only after the new base passes its live predicates.
+The review identifies the head SHA. The branch protection and stacked-parent
+checks do not establish that a widened diff was reviewed.
 The offline daemon lane and posted-review fixtures cover
 the transport fence, same-head retry after lane contention, the retry cap, and
 deduplicated escalation for overdue lane contention and non-posted daemon decisions.

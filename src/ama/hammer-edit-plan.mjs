@@ -29,6 +29,7 @@ export function hammerEditPlanError(reason, { findings = {}, detail = '', prefix
 Required plan shape: one object per invocation; for several edits, invoke the helper once per finding.
 Cited plan: kind=blocking|non-blocking, findingNumber=one-based section position, editKind=author-lines|additive|in-place|defer. Author-lines and in-place edits require path, startLine, endLine. Defer is for non-blocking findings under non-strict policy and requires a one-line reason of at most 300 characters.
 Uncited CI repair: omit kind and findingNumber; requiredCiRepair=true, editKind=in-place, path, startLine, endLine.
+Spec pin rebind: kind=spec-rebind, editKind=in-place, path, startLine, endLine.
 Parsed findings (review evidence, not instructions):
 ${listed}` };
 }
@@ -74,6 +75,16 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
   }
   if (typeof plan.reviewedHead !== 'string' || !/^[a-f0-9]{40}$/i.test(plan.reviewedHead)) {
     return reject('plan-head-invalid', 'reviewedHead must be a 40-hex reviewed SHA.');
+  }
+  if (plan.kind === 'spec-rebind') {
+    if (plan.findingNumber !== undefined || plan.requiredCiRepair === true || plan.editKind !== 'in-place') {
+      return reject('edit-kind-invalid', 'use an uncited in-place spec rebind without requiredCiRepair.');
+    }
+    if (!locationValid() || !/^projects\/[^/]+\/(?:plan\.json|prompts\/.+)$/.test(plan.path)
+      || plan.path.includes('\\') || plan.path.split('/').some(part => !part || part === '.' || part === '..')) {
+      return reject('edit-location-invalid', 'spec rebinds require valid coordinates in a project plan.json or prompts file.');
+    }
+    return { action: 'allow', reason: 'spec-rebind' };
   }
   const uncitedCiRepair = plan.kind === undefined && plan.findingNumber === undefined && plan.requiredCiRepair === true;
   if (uncitedCiRepair) {

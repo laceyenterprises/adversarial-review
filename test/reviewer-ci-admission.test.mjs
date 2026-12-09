@@ -307,7 +307,7 @@ test('guardRereviewCiBeforeReviewer defers an empty external rollup as unknown',
 // KBREREVIEWCI-01: synthetic KB declaration and a gh transport that serves the
 // PR rollup plus the protection/check-run evidence kbNoRequiredChecks reads.
 function kbAdmission(t, { rollup = [], protected: isProtected = false, checkRuns = 0, repo = 'example/sample-kb',
-  headSha = 'c'.repeat(40), reviewerHeadSha = headSha, kb = true } = {}) {
+  headSha = 'c'.repeat(40), reviewerHeadSha = headSha, kb = true, failedProof = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'kb-rereview-ci-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'modules', 'worker-pool'), { recursive: true });
@@ -323,6 +323,7 @@ function kbAdmission(t, { rollup = [], protected: isProtected = false, checkRuns
     const path = String(args[1]);
     const ok = value => ({ stdout: JSON.stringify(value) });
     if (/\/check-suites/.test(path)) {
+      if (failedProof) throw Object.assign(new Error('fixture proof timeout'), { code: 'ETIMEDOUT' });
       const suites = Array.from({ length: checkRuns }, () => ({ latest_check_runs_count: 1, conclusion: 'success', status: 'completed' }));
       return ok({ total_count: checkRuns, check_suites: suites });
     }
@@ -358,6 +359,24 @@ test('KBREREVIEWCI-01: the KB rule calls the shared helper with the closer argum
   assert.equal(seen.base, 'main');
   assert.equal(seen.head, headSha);
   assert.equal(seen.fresh, true);
+});
+
+test('an unknown rollup does not authorize the KB proof even if its items are empty', async t => {
+  const { run, headSha } = kbAdmission(t);
+  const result = await run({
+    inspectCiImpl: async () => ({ state: 'unknown', rollupKnown: false, rollup: [], headSha }),
+    kbNoRequiredChecksImpl: async () => assert.fail('incomplete rollup reached the proof'),
+  });
+  assert.equal(result.proceed, false);
+  assert.equal(result.reason, 'ci-settlement-unknown');
+});
+
+test('a KB proof transport timeout leaves re-review deferred', async t => {
+  const { run, calls } = kbAdmission(t, { failedProof: true });
+  const result = await run();
+  assert.ok(calls.some(call => /check-suites/.test(call)));
+  assert.equal(result.proceed, false);
+  assert.equal(result.reason, 'ci-settlement-unknown');
 });
 
 test('KBREREVIEWCI-01: a KB repo with required protection is not waived', async t => {

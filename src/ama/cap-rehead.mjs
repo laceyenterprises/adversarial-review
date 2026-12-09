@@ -135,7 +135,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     if (!hasCodeBuilder && !isKbRepository(repo, env)) return report(false, 'builder-unavailable');
     let owner;
     try { owner = await probeOwnershipImpl({ rootDir, repo, prNumber, headSha, branch, reviewStateRow, env, signal, logger,
-      readStatusImpl: readLaunchImpl }); }
+      timeoutMs: args.timeoutMs, readStatusImpl: readLaunchImpl }); }
     catch { return report(false, 'live-owner'); }
     if (owner?.owned === true) return report(false, 'live-owner', { custody: true });
     if (owner?.owned !== false || owner.uncertain !== false) return report(false, 'live-owner',

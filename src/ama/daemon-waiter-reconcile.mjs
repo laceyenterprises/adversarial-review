@@ -3,7 +3,7 @@ import { readDaemonMergeLeaseWaiters, removeMergeLeaseWaiter } from './merge-lea
 
 function waiterIsObsolete(waiter, live) {
   if (!live || live.baseRefName !== waiter.base) return false;
-  if (classifyTerminalTransition(live)) return live.headRefOid === waiter.head;
+  if (classifyTerminalTransition(live)) return live.prIdentityVerified === true && live.headRefOid === waiter.head;
   const currentHead = live.headRefOid;
   return live.state === 'OPEN' && live.openHeadVerified === true
     && typeof currentHead === 'string' && /^[a-f0-9]{40}$/i.test(currentHead)

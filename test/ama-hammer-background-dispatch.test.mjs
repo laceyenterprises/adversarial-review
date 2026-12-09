@@ -1,7 +1,8 @@
 import { seedCloserIntent, intentStarted, intentExpired, intentEarly } from './helpers/closer-intent-fixture.mjs';
 import { matrixPair } from './helpers/next-action-matrix.mjs';
 import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
-import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, reviseClosureNextAction } from '../src/ama/closure-next-action.mjs';
+import { hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, reviseClosureNextAction, observeClosureResult } from '../src/ama/closure-next-action.mjs';
+import { repairableHammerStop } from '../src/ama/automated-recovery.mjs';
 import './helpers/load-aware-timeout-fixture.mjs';
 import { proveCloserAuthoredStaleHead } from '../src/closer-authored-stale.mjs';
 import test from 'node:test';
@@ -1822,6 +1823,46 @@ test('CLOSURESPLIT-01: background mismatch to pending CI retains the refreshed d
   assert.deepEqual(readClosureNextAction(result), fresh);
   assert.equal(result.retryAfterMs, 30_000);
   assert.equal(dispatches, 1);
+});
+
+test('RECOVERYREARM-01: a recorded safety refusal is the same decision at selection and refresh and never queues a launch', async t => {
+  const queue = createAmaHammerBackgroundQueue();
+  const logs = [];
+  let dispatches = 0;
+  let selectedHammer;
+  const args = closureArgs({
+    resolveAmaHammerDispatchModeImpl: () => 'background', amaHammerBackgroundQueueImpl: () => queue,
+    logger: { log: line => logs.push(String(line)), warn: line => logs.push(String(line)) },
+    maybeDispatchAmaCloserImpl: async payload => {
+      dispatches++;
+      selectedHammer = payload.sharedNextAction;
+      return { dispatched: false, reason: 'not-eligible', safetyRefusal: true, nextActionShared: payload.sharedNextAction };
+    },
+  });
+  t.after(() => rmSync(args.rootDir, { recursive: true, force: true }));
+  await maybeDispatchAmaClosureFor(args);
+  await queue.drain();
+  assert.equal(dispatches, 1, 'the first pass selects a hammer dispatch');
+  await maybeDispatchAmaClosureFor(args); // consumes the settled refusal
+  const refusal = { key: 'f'.repeat(64), repairable: true, next: 'Repair the recorded region.', reasons: ['x'] };
+  const stop = { headSha: HEAD, predicate: 'x', deterministic: true, refusal };
+  const selected = observeClosureResult(selectedHammer, { hammerStop: stop });
+  const refreshed = reviseClosureNextAction(selected, { pr: { ...selected.snapshot.observations.pr.value, mergeStateStatus: 'CLEAN' } });
+  assert.ok(refreshed.snapshot.generation > selected.snapshot.generation);
+  for (const field of ['row', 'actor', 'action', 'reason', 'decisionKey']) {
+    assert.equal(refreshed.decision[field], selected.decision[field], field);
+  }
+  assert.equal(selected.decision.row, 'R05-structural');
+  assert.notEqual(selected.decision.decisionKey, selectedHammer.decision.decisionKey,
+    'a different actor never shares a decision key');
+  const result = await maybeDispatchAmaClosureFor({ ...args, resolvedNextAction: selected });
+  await queue.drain();
+  assert.equal(dispatches, 1, 'no background launch is queued for a decision it can only refuse');
+  assert.equal(logs.filter(line => line.includes('closure-decision-mismatch')).length, 0);
+  assert.equal(result.reason, 'safety-refusal');
+  assert.equal(result.nextAction.row, 'R05-structural');
+  assert.equal(readClosureNextAction(result).decision.decisionKey, selected.decision.decisionKey);
+  assert.deepEqual(repairableHammerStop(result, HEAD), refusal, 'automated recovery still owns the repair');
 });
 
 test('CLOSERDISPATCHDEAD-01: shutdown aborts running work synchronously and prevents queued starts', async t => {

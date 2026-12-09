@@ -33,7 +33,7 @@ import {
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
 import { classifyDaemonDecline, isDurableIdentityAbsence, isPreMergeBaseDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
-import { closureDecisionMismatchDetail, hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
+import { closureDecisionMismatchDetail, hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, hasSafetyRefusalIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
 import { hasPendingSnapshotRefreshRearm, observeClosureWait, settleSnapshotRefreshRearm } from './ama/closure-wait.mjs';
 import { enforceClosureRecoveryDeadline, enforceLiveCloserHandoff } from './ama/closure-recovery.mjs';
@@ -3215,6 +3215,13 @@ async function dispatchAmaClosureFor({
         headSha: dispatchContext.targetRemediationSha,
         reason: backgroundSettled.result.reasons?.join(', ') || backgroundSettled.result.reason, env });
       backgroundSettled = null;
+    }
+    // An observed R05 refusal goes directly to its recovery owner.
+    if (!backgroundSettled && hasSafetyRefusalIntent(shared, { repo: repoPath, prNumber,
+      headSha: dispatchContext.targetRemediationSha })) {
+      return bindClosureNextAction(withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+        recoveryWait: true, reason: shared.decision.reason, nextAction: shared.decision,
+        closureOwner: closureOwnerFromDecision(shared.decision), retryAfterMs: 30_000 }, { amaEnabled: true }), shared);
     }
     // A scoped request must observe the closer's gates before taking ownership.
     // Skipping a fresh run here would erase a consumed safety refusal on the

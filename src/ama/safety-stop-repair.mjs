@@ -30,8 +30,8 @@ export async function dispatchSafetyStopRepair({ rootDir, repo, prNumber, headSh
     throw new Error('offline tests must inject safety-stop repair transport');
   }
   const refuse = reason => ({ dispatched: false, reason });
-  // Only proven pre-submission waits may release the caller's reservation.
-  // Once HQ submission starts, errors remain ambiguous and stay charged.
+  // Proven pre-submission waits refund the recovery attempt. A thrown HQ
+  // submission error releases the reservation but reuses the key and ledger charge.
   const defer = reason => ({ dispatched: false, deferred: true, reason });
   if (refusal?.repairable !== true || !String(refusal.next || '').trim()) return refuse('no-recorded-repair');
   if (cfg.enabled !== true || cfg.autonomousMergeExecutionEnabled !== true) return defer('execution-disabled');
@@ -87,8 +87,9 @@ export async function dispatchSafetyStopRepair({ rootDir, repo, prNumber, headSh
     'edit leases or review state, dispatch another worker, or open another PR. This is the single repair attempt.',
   ].join('\n');
   writeFileAtomic(promptPath, `${brief}\n`);
-  if (!reserveHammerRepairDispatch(rootDir, { repo, prNumber }, { jobKey, headSha, dispatchKey,
-    lifetimeDispatchCeiling: cfg.hammerLifetimeDispatchCeiling, refusal })) return refuse('hammer-budget-exhausted');
+  // A re-armed submit (RECOVERYREARM-01) already holds this charge; HQ dedupes on the same key.
+  if (!ledger?.chargedDispatchKeys?.includes(dispatchKey) && !reserveHammerRepairDispatch(rootDir, { repo, prNumber },
+    { jobKey, headSha, dispatchKey, lifetimeDispatchCeiling: cfg.hammerLifetimeDispatchCeiling, refusal })) return refuse('hammer-budget-exhausted');
   const args = applyKbDispatchRoute(buildLegacyHqRemediationDispatchArgs({ ticketRef: `AMA-REPAIR-PR-${prNumber}`,
     workerClass, repo, prNumber, branch: pr.headRefName, promptPath,
     parentSession: env.HQ_PARENT_SESSION || 'session:unknown:closure-recovery',

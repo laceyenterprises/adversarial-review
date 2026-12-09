@@ -40,6 +40,16 @@ export function hasClosureRecoveryIntent(shared, identity) {
     && decision.actor === 'closure-recovery' && decision.queue?.intent === 'reconcile';
 }
 
+// RECOVERYREARM-01: a recorded safety refusal is executed by automated recovery
+// from the closure result, never by a hammer launch. The background queue's gate
+// admits only hammer-dispatch/R04 intent, so queueing this decision refused it
+// as `closure-decision-mismatch` (same key, newer generation) on every pass.
+export function hasSafetyRefusalIntent(shared, identity) {
+  const decision = shared?.decision;
+  return closureDecisionMatches(shared, identity) && decision.row === 'R05-structural'
+    && decision.actor === 'closure-recovery' && decision.reason === 'safety-refusal';
+}
+
 // A refreshed executor may invalidate queued intent, but cannot silently turn
 // a hammer request into an unrelated refresh. Return the exact replacement pair
 // so closure can select its successor once without rebuilding partial evidence.
@@ -276,9 +286,13 @@ export function observeClosureResult(shared, result, passSnapshot = null) {
   if (result.capacity) return reviseClosureNextAction(shared, {
     policy: { ...policy, capacity: { ...policy.capacity, hammer: result.capacity } },
   }, passSnapshot);
-  if (result.safetyRefusal && !result.hammerStop?.refusal) return reviseClosureNextAction(shared, {
-    controls: { ...shared.snapshot.observations.controls?.value,
-      safetyRefusal: { deterministic: true, reason: result.operatorReason || result.reason } },
+  const controls = shared.snapshot.observations.controls?.value;
+  const refusal = controls?.safetyRefusal;
+  // Preserve recorded repair evidence for the current decision's head.
+  if (result.safetyRefusal && !result.hammerStop?.refusal
+    && !(refusal?.refusal && refusal.headSha === shared.decision.head)) return reviseClosureNextAction(shared, {
+    controls: { ...controls,
+      safetyRefusal: { deterministic: true, reason: result.operatorReason || result.reason, headSha: shared.decision.head } },
   }, passSnapshot);
   if (result.hammerStop) return reviseClosureNextAction(shared, {
     controls: { ...shared.snapshot.observations.controls?.value,

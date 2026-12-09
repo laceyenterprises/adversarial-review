@@ -7,10 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { recoverAmaAutomation } from '../src/ama/automated-recovery.mjs';
 import { dispatchSafetyStopRepair } from '../src/ama/safety-stop-repair.mjs';
-import { recordHammerRetryDispatch, readHammerRetryCapLedger } from '../src/ama/hammer-retry-cap.mjs';
-import { bindClosureNextAction, observeClosureResult } from '../src/ama/closure-next-action.mjs';
+import { recordHammerRetryDispatch, readHammerRetryCapLedger, reserveHammerRepairDispatch } from '../src/ama/hammer-retry-cap.mjs';
+import { createHash } from 'node:crypto';
+import { bindClosureNextAction, observeClosureResult, reviseClosureNextAction } from '../src/ama/closure-next-action.mjs';
 import { closureOwnerShadowEvidence } from '../src/pr-next-action-consumer.mjs';
-import { matrixPair, HEAD, quiet } from './helpers/next-action-matrix.mjs';
+import { matrixPair, HEAD, OLD, quiet } from './helpers/next-action-matrix.mjs';
 import { resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
 
 function setup(t) {
@@ -193,12 +194,24 @@ test('both snapshot projections carry exact refusal evidence to the R05 executor
   assert.equal((await recoverAmaAutomation(f.options)).recovery.action, 'scoped-repair');
 });
 
-for (const cause of ['dispatch-refused', 'throw', 'missing-next', 'budget', 'lifetime']) {
+test('a bare safety flag preserves only current-head repair evidence', t => {
+  const f = setup(t);
+  const observed = observeClosureResult(matrixPair(), { hammerStop: f.options.result.hammerStop });
+  const bare = { safetyRefusal: true, reason: 'new-safety-refusal' };
+  assert.equal(observeClosureResult(observed, bare), observed);
+
+  const moved = reviseClosureNextAction(observed, { pr: { ...observed.snapshot.observations.pr.value, headSha: OLD } });
+  assert.equal(moved.snapshot.observations.controls.value.safetyRefusal.headSha, HEAD);
+  const refreshed = observeClosureResult(moved, bare);
+  assert.deepEqual(refreshed.snapshot.observations.controls.value.safetyRefusal,
+    { deterministic: true, reason: bare.reason, headSha: OLD });
+});
+
+for (const cause of ['dispatch-refused', 'missing-next', 'budget', 'lifetime']) {
   test(`unavailable repair pages its refusal key without a second submission: ${cause}`, async t => {
     const f = setup(t);
     if (cause === 'missing-next') delete f.refusal.next;
     if (cause === 'dispatch-refused') f.options.dispatchRepairImpl = async () => ({ dispatched: false, reason: 'unavailable' });
-    if (cause === 'throw') f.options.dispatchRepairImpl = async () => { throw new Error('synthetic submission interrupted'); };
     if (cause === 'budget' || cause === 'lifetime') {
       for (let i = 0; i < (cause === 'budget' ? 2 : 6); i++) recordHammerRetryDispatch(f.options.rootDir,
         f.options, { headSha: HEAD, jobKey: cause === 'lifetime' ? `review-${i}` : HEAD });
@@ -282,11 +295,14 @@ for (const error of [
   });
 }
 
-test('permanent preflight errors and ambiguous HQ timeouts retain the one-shot reservation', async t => {
+// RECOVERYREARM-01: no launch request was ever recorded, so the one-shot is not
+// spent. The `attempts` cap, not the reservation, bounds these retries.
+test('failures before any launch request release the reservation and stay bounded by attempts', async t => {
   for (const command of ['gh', 'hq']) {
     const f = setup(t);
     const transport = f.options.repairOptions.execFileImpl;
     let failures = 0;
+    f.options.maxAttempts = 2;
     f.options.repairOptions.execFileImpl = async (...args) => {
       if (args[0] === command) {
         failures++;
@@ -295,14 +311,126 @@ test('permanent preflight errors and ambiguous HQ timeouts retain the one-shot r
       }
       return transport(...args);
     };
-    assert.equal((await recoverAmaAutomation(f.options)).outcome, 'recovery-exhausted');
-    const repeated = await recoverAmaAutomation({ ...f.options });
-    assert.equal(repeated.recovery.attempts, 1);
-    assert.ok(repeated.recovery.repairs[f.refusal.key]);
-    assert.equal(failures, 1);
+    const first = await recoverAmaAutomation(f.options);
+    assert.equal(first.outcome, 'ama-pending');
+    assert.equal(first.recovery.action, 'repair-retry');
+    assert.equal(first.recovery.event, undefined);
+    assert.equal(f.pages.length, 0);
+    assert.equal(first.recovery.repairs[f.refusal.key], undefined, 'a throw leaves no reservation');
+    const second = await recoverAmaAutomation({ ...f.options });
+    assert.equal(second.outcome, 'recovery-exhausted');
+    assert.equal(second.recovery.attempts, 2);
+    assert.equal(second.recovery.event.detail, 'repair-dispatch-failed');
+    assert.equal(second.recovery.event.attempts, 2);
+    assert.equal(failures, 2);
+    const capped = await recoverAmaAutomation({ ...f.options });
+    assert.equal(capped.outcome, 'recovery-exhausted');
+    assert.equal(capped.recovery.attempts, 2);
+    assert.deepEqual(capped.recovery.event, second.recovery.event);
+    assert.equal(failures, 2, 'two throws stop at maxAttempts');
     assert.equal(f.pages.length, 1);
+    assert.deepEqual(f.pages[0][1].payload, second.recovery.event);
   }
 });
+
+test('a throw before launch re-arms exactly one scoped repair on the next pass', async t => {
+  const f = setup(t);
+  const transport = f.options.repairOptions.execFileImpl;
+  const logged = [];
+  f.options.logger = { ...quiet, error: value => logged.push(JSON.parse(value)) };
+  f.options.maxAttempts = 2;
+  let hqCalls = 0;
+  f.options.repairOptions.execFileImpl = async (...args) => {
+    if (args[0] === 'hq' && ++hqCalls === 1) throw new TypeError('The "options.signal" property must be an instance of AbortSignal. Received null');
+    return transport(...args);
+  };
+  const first = await recoverAmaAutomation(f.options);
+  assert.equal(first.recovery.action, 'repair-retry');
+  assert.equal(first.recovery.event, undefined);
+  assert.equal(f.pages.length, 0);
+  assert.equal(logged.length, 0);
+  const ordinary = { ...f.options.result, nextAction: { ...f.options.result.nextAction, reason: 'ordinary-wait' } };
+  const stalled = await recoverAmaAutomation({ ...f.options, result: ordinary });
+  assert.equal(stalled.outcome, 'ama-pending');
+  assert.equal(stalled.recovery.action, 'observe');
+  const retried = await recoverAmaAutomation({ ...f.options });
+  assert.equal(retried.recovery.action, 'scoped-repair');
+  assert.equal(retried.recovery.repairs[f.refusal.key].launchRequestId, 'repair-07');
+  assert.equal(retried.recovery.event, undefined);
+  assert.equal(f.pages.length, 0);
+  assert.equal(readHammerRetryCapLedger(f.options.rootDir, f.options).lifetimeAttemptCount, 1, 'the one charge is reused');
+  // The reservation that launched keeps the one-shot.
+  f.options.readRepairStatusImpl = async () => ({ ok: true, row: { status: 'failed' } });
+  const exhausted = await recoverAmaAutomation({ ...f.options });
+  assert.equal(exhausted.recovery.event.detail, 'repair-attempt-exhausted');
+  assert.equal(exhausted.recovery.event.repair.launchRequestId, 'repair-07');
+  await recoverAmaAutomation({ ...f.options });
+  assert.equal(hqCalls, 2);
+  assert.deepEqual(logged, [exhausted.recovery.event]);
+  assert.equal(f.pages.length, 1);
+  assert.deepEqual(f.pages[0][1].payload, exhausted.recovery.event);
+});
+
+for (const saved of ['unlaunched', 'released', 'launched']) {
+  test(`legacy premature exhaustion is cleared for the ${saved} repair case`, async t => {
+    const f = setup(t);
+    f.options.maxAttempts = 2;
+    const key = createHash('sha256').update(`subject-07#7@${HEAD}`).digest('hex');
+    const dispatchKey = `safety-repair-${key}-${f.refusal.key}`;
+    reserveHammerRepairDispatch(f.options.rootDir, f.options, { jobKey: HEAD, headSha: HEAD, dispatchKey, refusal: f.refusal });
+    const dir = join(f.options.rootDir, 'data', 'follow-up-jobs', 'ama-automated-recovery');
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${key}.json`);
+    const reason = `safety-refusal:${f.refusal.key}`;
+    const repair = saved === 'unlaunched' ? { reason: 'synthetic submission error' }
+      : { dispatched: true, launchRequestId: 'repair-07' };
+    writeFileSync(path, JSON.stringify({ repo: 'subject-07', pr: 7, head: HEAD, attempts: saved === 'launched' ? 2 : 1,
+      rereviewRequested: false, paged: true, pagedReasons: ['other-exhaustion', reason],
+      event: { reason, detail: 'repair-dispatch-failed', attempts: 1 },
+      repairs: saved === 'released' ? {} : { [f.refusal.key]: { reservedAt: f.options.now(), dispatchKey, ...repair } } }));
+    const rearmed = await recoverAmaAutomation(f.options);
+    assert.equal(rearmed.recovery.action, 'scoped-repair');
+    assert.equal(f.commands.filter(call => call.command === 'hq').length, saved === 'launched' ? 0 : 1);
+    const state = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(state.event, undefined);
+    assert.deepEqual(state.pagedReasons, ['other-exhaustion']);
+    assert.equal(f.pages.length, 0);
+    f.options.readRepairStatusImpl = async () => ({ ok: true, row: { status: 'failed' } });
+    const exhausted = await recoverAmaAutomation(f.options);
+    assert.equal(exhausted.recovery.event.detail, 'repair-attempt-exhausted');
+    assert.equal(f.pages.length, 1);
+  });
+}
+
+for (const saved of ['unlaunched', 'released']) {
+  test(`at-cap ${saved} repair preserves the failure evidence and page receipt`, async t => {
+    const f = setup(t);
+    f.options.maxAttempts = 2;
+    const key = createHash('sha256').update(`subject-07#7@${HEAD}`).digest('hex');
+    const dir = join(f.options.rootDir, 'data', 'follow-up-jobs', 'ama-automated-recovery');
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${key}.json`);
+    const reason = `safety-refusal:${f.refusal.key}`;
+    const repair = { reservedAt: f.options.now(), dispatchKey: `safety-repair-${key}-${f.refusal.key}`,
+      reason: 'synthetic submission error' };
+    const repairs = saved === 'unlaunched' ? { [f.refusal.key]: repair } : {};
+    const event = { reason, detail: 'repair-dispatch-failed', attempts: saved === 'unlaunched' ? 2 : 1 };
+    const pagedReasons = ['other-exhaustion', reason];
+    writeFileSync(path, JSON.stringify({ repo: 'subject-07', pr: 7, head: HEAD, attempts: 2,
+      rereviewRequested: false, paged: true, pagedReasons, event, repairs }));
+
+    const exhausted = await recoverAmaAutomation(f.options);
+    assert.equal(exhausted.outcome, 'recovery-exhausted');
+    assert.deepEqual(exhausted.recovery.event, event);
+    assert.equal(f.pages.length, 0);
+    assert.equal(f.commands.length, 0);
+    const persisted = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(persisted.attempts, f.options.maxAttempts);
+    assert.deepEqual(persisted.event, event);
+    assert.deepEqual(persisted.repairs, repairs);
+    assert.deepEqual(persisted.pagedReasons, pagedReasons);
+  });
+}
 
 test('partial closure snapshots fall back to exact-head hammer refusal without crashing', async t => {
   for (const shared of [null, {}, { snapshot: {} }, { snapshot: { observations: {} } }]) {
@@ -357,14 +485,14 @@ test('recorded sibling refusal repairs retain exact multiline evidence and the s
   assert.equal(f.commands.filter(call => call.command === 'hq').length, 1);
 });
 
-test('cancellation retains the pre-submit reservation and cannot launch on restart', async t => {
+test('cancellation before a launch request exists releases the reservation for one re-armed repair', async t => {
   const f = setup(t);
   const error = Object.assign(new Error('synthetic cancellation'), { name: 'AbortError' });
   await assert.rejects(recoverAmaAutomation({ ...f.options, dispatchRepairImpl: async () => { throw error; } }),
     candidate => candidate === error);
-  assert.equal((await recoverAmaAutomation(f.options)).outcome, 'recovery-exhausted');
-  assert.equal(f.commands.length, 0);
-  assert.equal(f.pages.length, 1);
+  assert.equal((await recoverAmaAutomation(f.options)).recovery.action, 'scoped-repair');
+  assert.equal(f.commands.filter(call => call.command === 'hq').length, 1);
+  assert.equal(f.pages.length, 0);
 });
 
 test('live head changes, holds, disabled execution and fleet stops refuse PR update submission', async t => {

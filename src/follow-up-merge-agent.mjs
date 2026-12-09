@@ -17,9 +17,7 @@ import { applyMergeAgentStuckLabel as applyStuckLabel } from './merge-agent-stuc
 import { OPERATOR_HOLD_LABELS } from './operator-hold-labels.mjs';
 import { fetchMergeAgentCandidate, normalizeLabelNames, extractOperatorNotes } from './merge-agent-candidate.mjs';
 import { execFile, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import {
-  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -32,17 +30,6 @@ import { summarizeChecksConclusion } from './checks-summary.mjs';
 import { resolveKbDispatchRoute } from './kb-repository.mjs';
 import { createLogChangeGate } from './log-change-gate.mjs';
 import { writeFileAtomic } from './atomic-write.mjs';
-import { fastMergeAuditDir, fastMergeAuditPath } from './fast-merge-audit-storage.mjs';
-import {
-  FAST_MERGE_GH_TIMEOUT_MS,
-  execFileFromGhClient,
-  isRetryableGhTransportError,
-  withGhRetry,
-  parseGhJson,
-  hasMatchingHamAuditComment,
-  fetchFastMergeHamCommit,
-  fetchFastMergeTimeline,
-} from './fast-merge-github-io.mjs';
 import {
   FML_MERGE_AGENT_PER_POLL_CAP_ENV,
   resolveFastMergePerPollCap,
@@ -66,15 +53,11 @@ import { fetchLatestLabelEvent } from './github-label-events.mjs';
 import {
   adapterUnsupportedError,
   writeAdapterPullRequestLabel,
-  writeAdapterPullRequestMerge,
 } from './github-adapter-client.mjs';
 import {
   buildPendingPhantomHandoffCommentDelivery,
   postPhantomHandoffEscalationComment,
 } from './merge-agent-phantom-handoff-comment.mjs';
-import {
-  requestReviewRereview,
-} from './review-state.mjs';
 import {
   loadRoleConfig,
   validateStartupRoleConfig,
@@ -104,24 +87,11 @@ import {
 } from './merge-agent-prompt.mjs';
 import { extractReviewVerdict, normalizeEffectiveReviewVerdict, normalizeReviewVerdict } from './review-verdict.mjs';
 import {
-  readLatestWorkerRunStatusFromLedger,
-} from './session-ledger-read-adapter.mjs';
-import {
   TERMINAL_WORKER_RUN_STATUSES,
   lookupOriginalWorkerRunStatus,
   readJsonFileDetailed,
 } from './merge-agent-original-worker.mjs';
 import { prepareOriginalWorkerForMergeAgent } from './merge-agent-original-worker-teardown.mjs';
-import { amaAuditFilePath, readAmaAuditEntry } from './ama/audit.mjs';
-import {
-  AMA_CLOSER_LEASE_STATUS,
-  readAmaCloserLease,
-} from './ama/closer-lease.mjs';
-import {
-  hamAuditCommentAuthorMatches,
-  parseCommitTrailers,
-  parseRemediatedFindingsTrailer,
-} from './ama/ham-provenance.mjs';
 import {
   FINAL_PASS_ON_REQUEST_CHANGES_ENV,
   DETERMINISTIC_CONVERGENCE_TERMINAL_ENV,

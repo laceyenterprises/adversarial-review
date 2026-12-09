@@ -57,8 +57,9 @@ than a missing file fail the caller rather than silently resetting its budget.
 | `mergeabilityUnknownCycles` | optional number | Historical counter, preserved when reading old state; no longer selects eligibility. |
 | `mergeabilityUnknownSince` | optional number | Historical UNKNOWN clock, preserved without controlling successor selection. |
 | `lastReason` | optional string | Latest charged action, non-progressing refusal, or settled UNKNOWN reason. |
+| `lastRepairError` | optional string | Most recent thrown safety-repair dispatch error message, retained after later attempts for diagnosis. |
 | `paged` | boolean | At least one page delivery/enqueue returned successfully; retained for legacy compatibility. Deduplication uses `pagedReasons`. |
-| `pagedReasons` | string array | Exhaustion `event.reason` values successfully paged on this head. Each event reason pages once. Legacy state without this field seeds it from `event.reason` when `paged` is true; a paged legacy state with no event seeds `background-pr-mergeable-unknown`, the only event that could have been cleared. Unpaged legacy state starts with an empty array. Migration is persisted with the next state mutation. |
+| `pagedReasons` | string array | Exhaustion `event.reason` values successfully paged on this head. Each terminal event reason pages once. Legacy state without this field seeds it from `event.reason` when `paged` is true, or from `background-pr-mergeable-unknown` if that legacy event was cleared. Unpaged legacy state starts with an empty array. Migration is persisted with the next state mutation. |
 | `pageError` | optional string | Most recent enqueue error; retained as diagnostic history even if a later enqueue succeeds. |
 | `event` | optional object | Exhaustion evidence: `event` (`ama.automated_recovery.exhausted`), `severity` (`SEV1`), `reason`, `reasons` (string array), `repo`, `pr`, `head`, and `attempts`. Persisted before logging or page delivery. Sticky diagnostic evidence; remaining physical action budget is evaluated independently. |
 | `firstActionableAt` | optional UTC string | Durable first actionable anchor for this recovery head. |
@@ -93,17 +94,24 @@ fast-forward push on the expected hammer head.
 The existing head
 flock persists the reservation and charges `attempts` before submission. The
 dispatcher separately reserves the existing hammer series/target/lifetime budget
-under its PR ledger lock. Charges and reservations survive crashes and ambiguous
-receipts; these never authorize an automatic refund or second submission. Live
+under its PR ledger lock. A reservation without a recorded outcome survives
+crashes and fences a second submission. Live
 head, operator holds, fleet stop, configured execution switch and ownership are
 checked before submission. An explicit pre-submission `{ dispatched: false,
 deferred: true, reason }` result removes only the current refusal reservation and
 refunds its recovery attempt under the same head flock. Operator holds, disabled
 execution, fleet stops, occupied/uncertain ownership and transient GitHub read
 errors take this path without spending hammer budget or paging. The next ordinary
-poll rechecks admission; there is no local retry loop. Permanent read errors and
-errors after HQ submission starts remain charged and terminal. HCP retains
-ordinary dispatch admission, with origin-owned retry.
+poll rechecks admission. A thrown permanent read or ambiguous HQ submission
+error releases the one-shot reservation while keeping the attempt charged.
+Before the attempt cap, recovery returns `ama-pending` with `repair-retry` and
+reuses the dispatch key and any existing hammer charge on the next poll.
+While attempts remain, recovery can clear legacy premature exhaustion evidence
+and the matching `pagedReasons` receipt. A throw that reaches the cap records and
+pages terminal exhaustion. At the cap, legacy state without a launch request
+retains its failure evidence and page receipt. A recorded launch can still clear
+a matching `repair-dispatch-failed` event and page receipt. HCP retains ordinary
+dispatch admission, with origin-owned retry.
 
 A live receipt waits at most `stuckDeadlineMs` (default 30 minutes). A completed,
 unreadable, interrupted or expired attempt, exhausted budget, missing repair or

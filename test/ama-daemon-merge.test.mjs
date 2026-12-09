@@ -6,9 +6,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parse } from 'acorn';
+import { createAgentOsHqReviewerRuntimeAdapter } from '../src/adapters/reviewer-runtime/agent-os-hq/index.mjs';
+import { createCliDirectReviewerRuntimeAdapter } from '../src/adapters/reviewer-runtime/cli-direct/index.mjs';
 import { acquireDaemonMergeLease, acquireMergeLease, releaseMergeLease, withDaemonMergeReservation, readMergeLeaseWaiters, readMergeLeaseAttempts, recordMergeLeaseGateAttempt } from '../src/ama/merge-lease.mjs';
 import { isPreMergeBaseDecline } from '../src/ama/daemon-decline.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
+import { timePostedReviewStep } from '../src/posted-review-row.mjs';
 
 import {
   attemptDaemonCleanMerge,
@@ -1959,15 +1963,83 @@ for (const [state, observedHead] of [['merged', HEAD], ['closed', HEAD], ['open'
   });
 }
 
-// DAEMONSIGNAL-02: child_process/fetch reject `signal: null`; a missing signal is undefined.
-test('no src module defaults a signal to null or hands signal: null to a child process or fetch', () => {
+test('agent-os-hq serializes an omitted termination signal as null', async () => {
+  const adapter = createAgentOsHqReviewerRuntimeAdapter();
+  const result = await adapter.spawnRemediator();
+  assert.equal(result.signal, null);
+  assert.equal(JSON.parse(JSON.stringify(result)).signal, null);
+});
+
+test('cli-direct serializes an omitted termination signal as null on preflight failure', async () => {
+  const adapter = createCliDirectReviewerRuntimeAdapter({
+    preflightImpl: async () => { throw new Error('fixture preflight failure'); },
+  });
+  const result = await adapter.spawnReviewer({ model: 'claude', sessionUuid: 'exit-signal-fixture' });
+  assert.match(result.stderrTail, /fixture preflight failure/);
+  assert.equal(result.signal, null);
+  assert.equal(JSON.parse(JSON.stringify(result)).signal, null);
+});
+
+test('a posted-review step without a deadline receives an undefined AbortSignal', async () => {
+  await timePostedReviewStep('fixture', 'fixture', {}, ({ signal }) => {
+    assert.equal(signal, undefined);
+  });
+});
+
+function nullAbortSignalCalls(source) {
+  const offenders = [];
+  const isNull = node => node?.type === 'Literal' && node.value === null;
+  const isNullFallback = node => node?.type === 'LogicalExpression'
+    && ['||', '??'].includes(node.operator) && isNull(node.right);
+
+  function walk(node, scopes) {
+    if (node.type === 'Program' || node.type === 'BlockStatement') {
+      scopes = [node.body, ...scopes];
+    }
+    if (node.type === 'CallExpression'
+      && /^(?:execFile\w*|spawn(?:Sync)?|fetch)$/.test(node.callee.name ?? node.callee.property?.name)) {
+      for (const arg of node.arguments) {
+        const options = arg.type === 'Identifier'
+          ? scopes.flatMap(body => body.filter(statement => statement.type === 'VariableDeclaration'))
+            .flatMap(statement => statement.declarations)
+            .find(declaration => declaration.start < arg.start && declaration.id.name === arg.name)?.init
+          : arg;
+        if (options?.type === 'ObjectExpression' && options.properties.some(property =>
+          (property.key?.name ?? property.key?.value) === 'signal'
+          && (isNull(property.value) || isNullFallback(property.value)))) {
+          offenders.push(node.loc.start.line);
+        }
+      }
+    }
+    for (const value of Object.values(node)) {
+      for (const child of Array.isArray(value) ? value : [value]) {
+        if (child?.type) walk(child, scopes);
+      }
+    }
+  }
+
+  walk(parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true }), []);
+  return offenders;
+}
+
+test('AbortSignal scan detects null options at process and fetch calls', () => {
+  assert.deepEqual(nullAbortSignalCalls([
+    'function result({ signal = null }) { return { signal: signal ?? null }; }',
+    'execFile(bin, args, { signal: null });',
+    'spawn(bin, args, { signal: controller?.signal || null });',
+    'const opts = { signal: controller?.signal ?? null };',
+    'fetch(url, opts);',
+    'fetch(url, { signal: controller?.signal });',
+  ].join('\n')), [2, 3, 5]);
+});
+
+test('no src module passes null or a null fallback as a process or fetch AbortSignal', () => {
   const root = new URL('../src/', import.meta.url);
   const offenders = [];
   for (const entry of readdirSync(root, { recursive: true })) {
     if (!/\.m?js$/.test(entry)) continue;
     const text = readFileSync(new URL(entry, root), 'utf8');
-    if (/\bsignal\s*=\s*null\b/.test(text)
-      || /\b(?:execFile\w*|spawn(?:Sync)?|fetch)\s*\([^;]*?\bsignal\s*:\s*null\b/s.test(text)) offenders.push(entry);
+    offenders.push(...nullAbortSignalCalls(text).map(line => `${entry}:${line}`));
   }
   assert.deepEqual(offenders, []);
 });

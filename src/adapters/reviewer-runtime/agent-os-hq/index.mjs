@@ -59,7 +59,7 @@ function result({
   stderrTail = null,
   stdoutTail = null,
   exitCode = null,
-  signal,
+  signal = null,
   pgid = null,
   spawnedAt,
   reattachToken = null,

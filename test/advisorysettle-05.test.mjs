@@ -177,8 +177,9 @@ test('a redaction plus a real edit elsewhere still refuses version-mismatch', as
   await expectVersionMismatch(seed(t), redact(CAPTURED_BODY).replace('Rename helper', 'Rename the helper'));
 });
 
-test('a [REDACTED] that would stand for a span containing whitespace refuses', async t => {
-  await expectVersionMismatch(seed(t), CAPTURED_BODY.replace(` ${SPAN} in`, `${MARKER}in`));
+// ADVISORYSETTLE-06 lets a marker span inner spaces and tabs; a line break is still refused.
+test('a [REDACTED] that would stand for a span crossing a line break refuses', async t => {
+  await expectVersionMismatch(seed(t), CAPTURED_BODY.replace(`${SPAN} in a comment.\n`, MARKER));
 });
 
 test('a [REDACTED] that would stand for an empty span refuses', async t => {
@@ -204,7 +205,7 @@ test('a newer redacted live Request changes still blocks before the daemon attem
 });
 
 // Matching rules, at the resolver. The identity is always the capture's head and digest.
-test('resolveFindingsCaptureIdentity matches markers anchored, in order, over non-empty whitespace-free spans', t => {
+test('resolveFindingsCaptureIdentity matches markers anchored, in order, over non-empty single-line spans', t => {
   const fx = seed(t);
   const setCapture = body => fx.db.prepare('UPDATE reviewer_passes SET body_md=?').run(body);
   const resolve = (verifiedBody, capturedBody) => {
@@ -237,8 +238,9 @@ test('resolveFindingsCaptureIdentity matches markers anchored, in order, over no
   accepts(`a ${MARKER} b ${MARKER}`, `a ${MARKER} b ${SPAN}`);
   refuses('a b', `a ${MARKER} b`);
   refuses(`a ${SPAN} b`, `a ${MARKER} b`);
-  // Whitespace, empty spans, unanchored ends and out-of-order text all refuse.
-  refuses(`a ${MARKER} b`, `a ${SPAN} more b`);
+  // ADVISORYSETTLE-06: a span may hold inner spaces. Line breaks, empty spans, unanchored ends and
+  // out-of-order text all refuse.
+  accepts(`a ${MARKER} b`, `a ${SPAN} more b`);
   refuses(`a ${MARKER} b`, `a ${SPAN}\n b`);
   refuses(`a ${MARKER}b`, 'a b');
   refuses(`a ${MARKER} b`, 'a  b');

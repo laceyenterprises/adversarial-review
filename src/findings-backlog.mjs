@@ -12,11 +12,15 @@ const lineEndings = text => String(text ?? '').replace(/\r\n/g, '\n');
 // review body can reach the gate redacted while the capture holds the original text.
 const REDACTION_MARKER = '[REDACTED]';
 
+// A redacted span may hold spaces and tabs but never a line break (ADVISORYSETTLE-06).
+const isLineBreak = char => char === '\n' || char === '\r';
+
 // True when `verified` is `captured` up to CRLF/LF line endings, with each `[REDACTED]` in `verified`
-// standing for exactly one non-empty, whitespace-free span of `captured`. Anchored and in order; every
-// other character is exact. The capture offsets reachable after each literal segment are carried
-// forward in ascending order, so an ambiguous split is decided without backtracking and each marker
-// sweeps the capture once.
+// standing for exactly one non-empty span of `captured` that contains no line break. Anchored and in
+// order; every other character is exact. The capture offsets reachable after each literal segment are
+// carried forward in ascending order, so an ambiguous split is decided without backtracking. A marker
+// sweeps each line it can start on once: a later start on an already-swept line only reaches ends the
+// first start already added, so it is skipped. No regex is built from body text.
 function verifiedBodyIsCapture(verified, captured) {
   const [head, ...segments] = lineEndings(verified).split(REDACTION_MARKER);
   const body = lineEndings(captured);
@@ -24,14 +28,14 @@ function verifiedBodyIsCapture(verified, captured) {
   let offsets = [head.length];
   for (const segment of segments) {
     const next = [];
-    // `runEnd` is where the whitespace-free run holding the previous start ends; starts in one run share it.
-    let runEnd = -1;
+    // `lineEnd` is the line break (or body end) that closes the line holding the previous swept start.
+    let lineEnd = -1;
     for (const start of offsets) {
-      const from = Math.max(start, runEnd) + 1;
-      if (start >= runEnd) for (runEnd = start; runEnd < body.length && !/\s/u.test(body[runEnd]);) runEnd += 1;
-      // The span is body[start, at): non-empty (at >= from > start) and inside the run (at <= runEnd).
+      if (start < lineEnd) continue;
+      for (lineEnd = start; lineEnd < body.length && !isLineBreak(body[lineEnd]);) lineEnd += 1;
+      // The span is body[start, at): non-empty (at >= scan > start) and on one line (at <= lineEnd).
       // `indexOf` clamps a start past the end to the end, so `at >= scan` also ends the sweep there.
-      for (let scan = from, at = body.indexOf(segment, scan); at >= scan && at <= runEnd; scan = at + 1, at = body.indexOf(segment, scan)) {
+      for (let scan = start + 1, at = body.indexOf(segment, scan); at >= scan && at <= lineEnd; scan = at + 1, at = body.indexOf(segment, scan)) {
         next.push(at + segment.length);
       }
     }
@@ -59,9 +63,9 @@ function noPassOnHeadError(db, { repo, prNumber, headSha, version }) {
 // settles from), accepted only when it is the body the gate verified its verdict and blockers from.
 // `verifiedBody` is that body (the live review's, or the capture's when no live review was read); the
 // capture stores GitHub's rewrite of it, so the two match up to CRLF to LF line endings, and the live
-// read may carry the GitHub adapter's `[REDACTED]` marker in place of a secret-shaped span
-// (ADVISORYSETTLE-05; see `verifiedBodyIsCapture`). Anything else (a newer review, an edit, a marker
-// standing for whitespace or nothing, no verdict-bearing body) is not the captured pass and refuses.
+// read may carry the GitHub adapter's `[REDACTED]` marker in place of a secret-shaped span on one line
+// (ADVISORYSETTLE-05/-06; see `verifiedBodyIsCapture`). Anything else (a newer review, an edit, a marker
+// standing for a line break or nothing, no verdict-bearing body) is not the captured pass and refuses.
 // The identity is always the capture's own head and digest, never the redacted body's.
 export function resolveFindingsCaptureIdentity({ rootDir, repo, prNumber, headSha, verifiedBody }) {
   const db = openReviewStateDb(rootDir);

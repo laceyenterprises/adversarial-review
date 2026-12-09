@@ -18,10 +18,11 @@ on those passes. A bare flag preserves recorded repair evidence for the current 
 
 **Item 1.** A reservation whose dispatch threw before recording a `launchRequestId` is released.
 The attempt stays charged and returns `ama-pending` with `repair-retry` while attempts remain.
-Existing state with a recorded failure
-reason, no `launchRequestId` and no `dispatched: false` receipt is re-armed by the same rule, with no
-manual migration. Recovery removes the affected refusal's premature exhaustion event and page
-receipt, allowing a later terminal attempt to log and page once. The retry reuses the HQ
+While attempts remain, recovery re-arms existing reservations with a recorded failure reason,
+no `launchRequestId` and no `dispatched: false` receipt, without manual migration. It clears
+premature exhaustion evidence when a retry is available or a launch is recorded so a later terminal result can
+log and page once. At the cap, a refusal with no recorded launch retains its failure evidence and
+page receipt. The retry reuses the HQ
 idempotency key and the hammer-ledger charge it already holds, so
 HQ dedupes a launch the failed attempt did create and the ledger is not charged twice. A reservation
 that launched keeps the one-shot.
@@ -30,15 +31,16 @@ that launched keeps the one-shot.
 
 `hasSafetyRefusalIntent` (`src/ama/closure-next-action.mjs`). `dispatchSafetyStopRepair` accepts a
 re-submit of an already-charged `dispatchKey`. The retry wait is return-only. Reviewed the closure
-owner's existing lifecycle states and transitions. No configuration, durable state shape or
-automated smoke command changes.
+owner's existing lifecycle states and transitions. The recovery receipt can store `lastRepairError`
+as an optional string with the most recent thrown repair dispatch error message.
 
 ## Verification
 
 - `npm test -- test/safety-stop-repair.test.mjs test/ama-hammer-background-dispatch.test.mjs`: pass.
 - Remediation fixtures verify no page on a retryable throw or successful retry, durable cleanup
   of legacy early pages, one page on terminal failure or the attempt cap, and exact-head
-  preservation of recorded repair evidence.
+  preservation of recorded repair evidence. At-cap fixtures cover both legacy reservations and
+  released reservations and verify that failure evidence and page receipts survive without paging again.
 - New tests: a throw before launch leaves no reservation and the next pass dispatches once; two
   throws stop at `maxAttempts`; legacy `repair-dispatch-failed` state is re-armed; a launched
   reservation still blocks a second dispatch; a recorded refusal gives the same row/actor/key at

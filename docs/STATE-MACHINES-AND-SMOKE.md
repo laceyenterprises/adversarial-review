@@ -1689,8 +1689,10 @@ GitHub reads defer without spending budget or paging; the next poll rechecks
 admission. Thrown dispatch errors that recorded no launch request release the
 reservation and retain the recovery attempt charge. While attempts remain,
 recovery waits for the next poll and reuses the dispatch key and any charged
-hammer slot. Legacy premature exhaustion evidence is cleared for that refusal
-so a later terminal result can page once. Explicit non-deferred refusals and
+hammer slot. Recovery can clear premature dispatch-failure evidence and its page
+receipt when a retry is available or a launch is already recorded. At the cap,
+a refusal with no recorded launch keeps its exhaustion evidence and page receipt.
+Explicit non-deferred refusals and
 recorded launches retain their reservation. Holds,
 merge predicates, safety core and leases remain in force. Later immutable review snapshots can
 prove a finding-cited original reversal on the finding's reviewed parent;

@@ -402,6 +402,36 @@ for (const saved of ['unlaunched', 'released', 'launched']) {
   });
 }
 
+for (const saved of ['unlaunched', 'released']) {
+  test(`at-cap ${saved} repair preserves the failure evidence and page receipt`, async t => {
+    const f = setup(t);
+    f.options.maxAttempts = 2;
+    const key = createHash('sha256').update(`subject-07#7@${HEAD}`).digest('hex');
+    const dir = join(f.options.rootDir, 'data', 'follow-up-jobs', 'ama-automated-recovery');
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${key}.json`);
+    const reason = `safety-refusal:${f.refusal.key}`;
+    const repair = { reservedAt: f.options.now(), dispatchKey: `safety-repair-${key}-${f.refusal.key}`,
+      reason: 'synthetic submission error' };
+    const repairs = saved === 'unlaunched' ? { [f.refusal.key]: repair } : {};
+    const event = { reason, detail: 'repair-dispatch-failed', attempts: saved === 'unlaunched' ? 2 : 1 };
+    const pagedReasons = ['other-exhaustion', reason];
+    writeFileSync(path, JSON.stringify({ repo: 'subject-07', pr: 7, head: HEAD, attempts: 2,
+      rereviewRequested: false, paged: true, pagedReasons, event, repairs }));
+
+    const exhausted = await recoverAmaAutomation(f.options);
+    assert.equal(exhausted.outcome, 'recovery-exhausted');
+    assert.deepEqual(exhausted.recovery.event, event);
+    assert.equal(f.pages.length, 0);
+    assert.equal(f.commands.length, 0);
+    const persisted = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(persisted.attempts, f.options.maxAttempts);
+    assert.deepEqual(persisted.event, event);
+    assert.deepEqual(persisted.repairs, repairs);
+    assert.deepEqual(persisted.pagedReasons, pagedReasons);
+  });
+}
+
 test('partial closure snapshots fall back to exact-head hammer refusal without crashing', async t => {
   for (const shared of [null, {}, { snapshot: {} }, { snapshot: { observations: {} } }]) {
     const f = setup(t);

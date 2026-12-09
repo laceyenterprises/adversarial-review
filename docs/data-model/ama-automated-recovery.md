@@ -57,6 +57,7 @@ than a missing file fail the caller rather than silently resetting its budget.
 | `mergeabilityUnknownCycles` | optional number | Historical counter, preserved when reading old state; no longer selects eligibility. |
 | `mergeabilityUnknownSince` | optional number | Historical UNKNOWN clock, preserved without controlling successor selection. |
 | `lastReason` | optional string | Latest charged action, non-progressing refusal, or settled UNKNOWN reason. |
+| `lastRepairError` | optional string | Most recent thrown safety-repair dispatch error message, retained after later attempts for diagnosis. |
 | `paged` | boolean | At least one page delivery/enqueue returned successfully; retained for legacy compatibility. Deduplication uses `pagedReasons`. |
 | `pagedReasons` | string array | Exhaustion `event.reason` values successfully paged on this head. Each terminal event reason pages once. Legacy state without this field seeds it from `event.reason` when `paged` is true, or from `background-pr-mergeable-unknown` if that legacy event was cleared. Unpaged legacy state starts with an empty array. Migration is persisted with the next state mutation. |
 | `pageError` | optional string | Most recent enqueue error; retained as diagnostic history even if a later enqueue succeeds. |
@@ -105,10 +106,12 @@ poll rechecks admission. A thrown permanent read or ambiguous HQ submission
 error releases the one-shot reservation while keeping the attempt charged.
 Before the attempt cap, recovery returns `ama-pending` with `repair-retry` and
 reuses the dispatch key and any existing hammer charge on the next poll.
-Recovery clears legacy premature exhaustion evidence and the matching
-`pagedReasons` receipt for that refusal. At the cap, the throw records and pages
-terminal exhaustion. HCP retains ordinary dispatch admission, with origin-owned
-retry.
+While attempts remain, recovery can clear legacy premature exhaustion evidence
+and the matching `pagedReasons` receipt. A throw that reaches the cap records and
+pages terminal exhaustion. At the cap, legacy state without a launch request
+retains its failure evidence and page receipt. A recorded launch can still clear
+a matching `repair-dispatch-failed` event and page receipt. HCP retains ordinary
+dispatch admission, with origin-owned retry.
 
 A live receipt waits at most `stuckDeadlineMs` (default 30 minutes). A completed,
 unreadable, interrupted or expired attempt, exhausted budget, missing repair or

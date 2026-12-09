@@ -153,14 +153,16 @@ async function recoverAmaAutomationLocked({
     }
     state.repairs ||= {};
     // Legacy throws could leave a reservation, a premature exhaustion receipt, or both.
+    const canRetry = state.attempts < maxAttempts;
     const savedRepair = state.repairs[refusal.key];
-    const rearmLegacy = Boolean(savedRepair?.reason) && !savedRepair.launchRequestId && savedRepair.dispatched !== false;
+    const rearmLegacy = canRetry && Boolean(savedRepair?.reason)
+      && !savedRepair.launchRequestId && savedRepair.dispatched !== false;
     if (rearmLegacy) delete state.repairs[refusal.key];
     const prior = state.repairs[refusal.key];
     const pageReason = `safety-refusal:${refusal.key}`;
     const matchingEvent = state.event?.reason === pageReason;
     const prematureDispatchEvent = matchingEvent && state.event.detail === 'repair-dispatch-failed'
-      && (state.event.attempts < maxAttempts || Boolean(prior?.launchRequestId));
+      && (Boolean(prior?.launchRequestId) || (canRetry && state.event.attempts < maxAttempts));
     if (rearmLegacy || prematureDispatchEvent) {
       if (matchingEvent) delete state.event;
       state.pagedReasons = state.pagedReasons.filter(reason => reason !== pageReason);

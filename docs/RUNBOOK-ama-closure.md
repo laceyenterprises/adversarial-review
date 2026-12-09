@@ -2124,8 +2124,10 @@ that refusal reservation and refund its recovery charge under the head flock.
 They spend no hammer budget and do not page. The next ordinary poll rechecks all
 admission gates; no local retry loop is added. A permanent read failure or ambiguous HQ submission
 error that recorded no launch request releases the reservation and keeps its
-recovery charge. Recovery clears a legacy premature exhaustion event and its
-page receipt for that refusal so a later terminal failure can page. Partial closure
+recovery charge. When a retry is available or a launch is already recorded, recovery
+can clear a premature dispatch-failure event and its page receipt so a later terminal
+failure can page. At the cap, a refusal with no recorded launch keeps its existing
+failure evidence and page receipt. Partial closure
 snapshots safely fall back to the exact-head hammer refusal; missing recorded
 repair evidence still fails closed.
 

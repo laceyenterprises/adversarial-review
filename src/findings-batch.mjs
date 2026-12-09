@@ -62,13 +62,13 @@ function parsePublicationReadJson(text, context) {
   return parsed;
 }
 
-function publicationProbeError(error, operation, timeoutMs, fallback = error.message) {
+function publicationProbeError(error, operation, timeoutMs, fallback = error.message, { retryRead = false } = {}) {
   const outputExceeded = error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
   const timedOut = error.killed || error.timedOut || error.code === 'ETIMEDOUT';
   const detail = outputExceeded ? `${operation} output exceeded limit`
     : timedOut ? `${operation} timed out after ${timeoutMs} ms`
     : error.signal ? `${operation} terminated` : null;
-  const ErrorType = !outputExceeded && (timedOut || error.signal || isTransientGhError(error))
+  const ErrorType = retryRead || (!outputExceeded && (timedOut || error.signal || isTransientGhError(error)))
     ? PublicationReadError : Error;
   return Object.assign(new ErrorType(detail || fallback, { cause: error }), {
     stderr: error.stderr,
@@ -436,6 +436,7 @@ export function settleFindingBatch(db, batch, result, pr = null) {
 
 const QUALIFIED_REPO = /^[^/\s]+\/[^/\s]+$/;
 const READ_SCOPE_DENIED = 'batch-dispatch-read-scope-denied';
+const DECISION_CUSTODY_HOLD = 'batch-decision-custody-retained';
 const UNKNOWN_DISPATCH_HOLD = 'batch-dispatch-receipt-unavailable';
 const MAX_UNKNOWN_DISPATCHES = 3;
 const KB_SOURCE_REFUSALS = new Set([
@@ -485,6 +486,65 @@ export async function readFindingBatchLaunches(batch, { env, rootDir, readLaunch
     rows.push(...probe.rows);
   }
   return { ok: true, rows };
+}
+
+// A worker that reaches its token ceiling pushes its work and hands a checkpoint
+// to a continuation launch on the same branch; the dispatch layer records that on
+// the source launch's metadata. The continuation, not the source, holds the
+// batch's result. Each hop must name the batch branch and the launch it
+// continues, so a mismatched or looping record never extends custody.
+const MAX_CONTINUATION_HOPS = 4;
+
+// Resolve the terminal launch of a handoff chain from the source launch's own
+// ledger row, reading each continuation through the keyed launch reader.
+// States: none (not a handoff), running, blocked, succeeded, ended, malformed,
+// unreadable (retry later; never release on an unreadable chain).
+async function followFindingBatchContinuation(batch, options, { sourceBranch = null, rows = null } = {}) {
+  if (rows === null) {
+    let probe;
+    try { probe = await readFindingBatchLaunches(batch, options, [findingBatchDispatchKey(batch)]); }
+    catch (error) { return { state: 'unreadable', error }; }
+    if (probe?.mismatch) return { state: 'unreadable', error: Error('batch-keyed-launch-probe-mismatch') };
+    if (!probe?.ok || !Array.isArray(probe.rows)) return { state: 'unreadable', probe };
+    rows = probe.rows;
+  }
+  let current = rows.find(row => row?.launch_request_id === batch.launch_id);
+  if (!current) return { state: 'none' };
+  const malformed = detail => ({ state: 'malformed', detail });
+  const seen = new Set([current.launch_request_id]);
+  let branch = sourceBranch;
+  for (let hop = 0; ; hop++) {
+    const handover = current.metadata?.pushedPrContinuation;
+    if (handover?.status !== 'handed-over') {
+      return hop === 0 ? { state: 'none' } : { state: 'ended', launchId: current.launch_request_id, status: current.status };
+    }
+    if (hop >= MAX_CONTINUATION_HOPS) return malformed('hop limit exceeded');
+    const { continuedAs, idempotencyKey } = handover;
+    if (typeof continuedAs !== 'string' || !continuedAs.trim()) return malformed('missing continuation id');
+    if (seen.has(continuedAs)) return malformed('cycle');
+    if (typeof handover.branch !== 'string' || !handover.branch.trim() || (branch ?? handover.branch) !== handover.branch) {
+      return malformed('branch differs from the batch branch');
+    }
+    branch ??= handover.branch;
+    if (idempotencyKey !== `token-ceiling.${current.launch_request_id}`) return malformed('idempotency key does not name its source');
+    seen.add(continuedAs);
+    let next;
+    try { next = await readFindingBatchLaunches(batch, options, [idempotencyKey]); }
+    catch (error) { return { state: 'unreadable', error }; }
+    if (next?.mismatch) return malformed('continuation key mismatch');
+    if (!next?.ok || !Array.isArray(next.rows)) return { state: 'unreadable', probe: next };
+    const [row] = next.rows;
+    if (next.rows.length !== 1 || row.launch_request_id !== continuedAs || !matchesFindingBatchLaunch(batch, row)) {
+      return malformed('continuation launch not found for this batch');
+    }
+    const meaning = readLaunchRequestStatus(row.status);
+    if (!meaning.status) return { state: 'unreadable', error: Error('batch-continuation-status-unreadable') };
+    // A decision-blocked continuation is held for an operator, like a source.
+    if (meaning.blockedNeedsDecision) return { state: 'blocked', launchId: continuedAs };
+    if (!meaning.terminal) return { state: 'running', launchId: continuedAs };
+    if (meaning.succeeded) return { state: 'succeeded', launchId: continuedAs, branch };
+    current = row;
+  }
 }
 
 async function recoverFindingBatchDispatch(batch, options, { publish = false } = {}) {
@@ -591,11 +651,12 @@ GitHub CI runs on the PR.
 `;
 }
 
-async function readFindingBatchPreparation(batch, { execFileImpl, env, timeoutMs, numberedLegacy = false }) {
+async function readFindingBatchPreparation(batch, { execFileImpl, env, timeoutMs, numberedLegacy = false,
+  launchId = batch.launch_id }) {
   let stdout;
   try {
     ({ stdout } = await execFileImpl(env.HQ_BIN || 'hq',
-      ['dispatch', 'status', batch.launch_id, '--json', '--root', resolveHqRoot(env)],
+      ['dispatch', 'status', launchId, '--json', '--root', resolveHqRoot(env)],
       { env, timeout: timeoutMs, maxBuffer: 1024 * 1024 }));
   } catch (error) { throw publicationProbeError(error, 'hq dispatch status', timeoutMs); }
   let status;
@@ -610,7 +671,7 @@ async function readFindingBatchPreparation(batch, { execFileImpl, env, timeoutMs
     throw new ErrorType('batch-launch-status-invalid', { cause: error });
   }
   const workspaceRepo = typeof status.repo === 'string' && isAbsolute(status.repo);
-  if (readDispatchReceipt(status).launchRequestId !== batch.launch_id
+  if (readDispatchReceipt(status).launchRequestId !== launchId
     || (status.repo != null && !workspaceRepo && ![batch.repo, batch.repo.split('/').at(-1)].includes(status.repo))) {
     const ErrorType = numberedLegacy ? PublicationReadError : Error;
     throw new ErrorType('batch-launch-evidence-mismatch');
@@ -645,7 +706,8 @@ function clearFindingBatchError(db, batch) {
 }
 
 async function publishFindingBatch({ db, batch, result, dir, outputPath, env, rootDir, preparation, probeTimeoutMs,
-  execFileImpl, fetchPublication, readLaunches, logger, now, publishReceiptGraceMs, recoveringTransportError }) {
+  execFileImpl, fetchPublication, readLaunches, logger, now, publishReceiptGraceMs, recoveringTransportError,
+  sourceBranch, overdue, setHold }) {
   if (!batch.launch_id) throw Error('batch-launch-receipt-missing');
   if (!/^[a-f0-9]{40}$/i.test(result.headSha || '')) throw Error('batch-push-evidence-missing');
   // Fence concurrent collectors across the receipt lookup and submission. The
@@ -659,8 +721,37 @@ async function publishFindingBatch({ db, batch, result, dir, outputPath, env, ro
     // A canceled source can be the supported handoff after a collector crash.
     // Only the exact lifecycle receipt below can authorize that recovery.
     const handoffCandidate = preparation.blockedNeedsDecision || preparation.status === 'canceled';
-    if (!preparation.succeeded && !handoffCandidate) throw Error('batch-preparation-failed');
-    const branch = preparation.payload.branch;
+    let evaluated = preparation;
+    if (!preparation.succeeded && !handoffCandidate) {
+      const chain = await followFindingBatchContinuation(batch,
+        { env, rootDir, readLaunches, timeoutMs: probeTimeoutMs }, { sourceBranch });
+      if (chain.state === 'running') {
+        clearFindingBatchError(db, batch);
+        setHold(null);
+        return;
+      }
+      if (chain.state === 'blocked') {
+        setHold(overdue ? DECISION_CUSTODY_HOLD : null);
+        return;
+      }
+      if (chain.state === 'unreadable') {
+        if (chain.probe?.selectorRefused === true) throw Error(readScopeDenied(findingBatchDispatchScope(batch, env)));
+        const failure = chain.error ?? chain.probe ?? {};
+        throw publicationProbeError(failure, 'continuation launch probe', probeTimeoutMs,
+          failure.message || failure.error || 'batch-publish-receipt-unavailable', { retryRead: true });
+      }
+      if (chain.state === 'malformed') throw Error(`batch-preparation-failed: continuation chain malformed (${chain.detail})`);
+      if (chain.state === 'ended') throw Error(`batch-preparation-failed: continuation ${chain.launchId} ended ${chain.status}`);
+      if (chain.state === 'none') throw Error('batch-preparation-failed');
+      // The continuation's own status is the preparation every check below reads.
+      evaluated = await readFindingBatchPreparation(batch, { execFileImpl, env, timeoutMs: probeTimeoutMs, launchId: chain.launchId });
+      if (!evaluated.succeeded) throw Error(`batch-preparation-failed: continuation ${chain.launchId} ended ${evaluated.status}`);
+      if (evaluated.payload?.branch !== chain.branch) {
+        throw Error('batch-preparation-failed: continuation chain malformed (branch differs from the batch branch)');
+      }
+      setHold(null);
+    }
+    const branch = evaluated.payload.branch;
     if (typeof branch !== 'string' || !branch.trim() || branch.startsWith('-')) throw Error('batch-branch-missing');
     const key = findingBatchDispatchKey(batch, true);
     const scope = findingBatchDispatchScope(batch, env);
@@ -854,7 +945,7 @@ async function publishFindingBatch({ db, batch, result, dir, outputPath, env, ro
 // Settlement errors that cannot clear once the launch has ended: no pushed
 // head, no publication, failed preparation, or identity/receipt mismatch. A
 // read/transport failure is not listed; it retries, bounded by the timeout.
-const ENDED_LAUNCH_RELEASE_ERRORS = /^(?:batch-push-evidence-missing|batch-push-evidence-mismatch|batch-preparation-failed|batch-branch-missing|batch-publish-ended-without-pr(?::.*)?|batch-publish-receipt-mismatch|batch-launch-evidence-mismatch|batch-publish-reused-decision-launch|invalid-batch-manifest|invalid-advisory-manifest|invalid-advisory-outcome|batch-outcome-too-large)$/s;
+const ENDED_LAUNCH_RELEASE_ERRORS = /^(?:batch-push-evidence-missing|batch-push-evidence-mismatch|batch-preparation-failed(?::.*)?|batch-branch-missing|batch-publish-ended-without-pr(?::.*)?|batch-publish-receipt-mismatch|batch-launch-evidence-mismatch|batch-publish-reused-decision-launch|invalid-batch-manifest|invalid-advisory-manifest|invalid-advisory-outcome|batch-outcome-too-large)$/s;
 
 function batchAgeMs(batch, now) {
   const startedMs = Date.parse(batch.launched_at || `${batch.day}T00:00:00Z`);
@@ -884,7 +975,7 @@ function preparationDispatchHold(batch) {
 // reports needs-operator. Ordinary batches waiting on an open PR clear their
 // settlement error.
 async function releaseEndedFindingBatch({ db, batchId, hasOutcomes, env, rootDir,
-  readLaunches, readLaunchSnapshot, now, timeoutMs }) {
+  readLaunches, readLaunchSnapshot, now, timeoutMs, sourceBranch }) {
   const batch = db.prepare('SELECT * FROM finding_batches WHERE batch_id=?').get(batchId);
   if (!batch || batch.completed_at || batch.released_at) return null;
   const preparationHold = !hasOutcomes && preparationDispatchHold(batch);
@@ -917,12 +1008,13 @@ async function releaseEndedFindingBatch({ db, batchId, hasOutcomes, env, rootDir
   if (probe.rows.some(row => !readLaunchRequestStatus(row.status).status)) return hold('batch-launch-status-unreadable');
   if (probe.rows.some(row => !readLaunchRequestStatus(row.status).terminal)) return null;
   if (probe.rows.some(row => row.status === 'blocked_needs_decision')) {
-    return hold('batch-decision-custody-retained');
+    return hold(DECISION_CUSTODY_HOLD);
   }
   if (batch.decision_publication_json && hasOutcomes
     && !probe.rows.some(row => row.launch_request_id !== batch.launch_id)) {
     return hold('batch-publication-handoff-retained');
   }
+  let sourceRows = probe.rows;
   // Empty keyed receipts do not refute the launch we already own. Read that
   // exact ledger identity (and retry descendants), never the status CLI cache.
   if (batch.launch_id && !probe.rows.some(row => row.launch_request_id === batch.launch_id)) {
@@ -937,9 +1029,15 @@ async function releaseEndedFindingBatch({ db, batchId, hasOutcomes, env, rootDir
     if (snapshot.rows.some(row => !readLaunchRequestStatus(row?.status).status)) return hold('batch-launch-status-unreadable');
     if (snapshot.rows.some(row => !readLaunchRequestStatus(row.status).terminal)) return null;
     if (snapshot.rows.some(row => row.status === 'blocked_needs_decision')) {
-      return hold('batch-decision-custody-retained');
+      return hold(DECISION_CUSTODY_HOLD);
     }
+    sourceRows = snapshot.rows;
   }
+  const chain = await followFindingBatchContinuation(batch, options, { sourceBranch, rows: sourceRows });
+  if (chain.state === 'running') return null;
+  if (chain.state === 'succeeded' && (batch.error === 'batch-preparation-failed' || (scopeDenied && hasOutcomes))) return null;
+  if (chain.state === 'blocked') return hold(DECISION_CUSTODY_HOLD);
+  if (chain.state === 'unreadable') return hold('batch-keyed-launch-probe-unreadable');
   const reason = dispatchExhausted ? `batch-dispatch-attempts-exhausted: ${batch.error || 'batch-dispatch-failed'}`
     : batch.error || 'batch-launch-ended-without-outcomes';
   return releaseFindingBatch(db, batch, reason);
@@ -1030,22 +1128,25 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
       AND launch_id IS NULL AND completed_at IS NULL AND released_at IS NULL`)
       .run(json, batch.batch_id, batch.hold_json, batch.error);
   };
-  const release = async (batch, hasOutcomes) => {
-    const released = await releaseEndedFindingBatch({ db, batchId: batch.batch_id, hasOutcomes,
-      env, rootDir, readLaunches, readLaunchSnapshot, now, timeoutMs });
-    if (released?.needsOperator) {
-      reportHold(batch, released.needsOperator);
-    } else if (released) logger.warn?.(`[findings-batch] ${batch.repo}/${batch.area}: released ${batch.batch_id} `
-      + `(${released.reason}): ${released.requeued} requeued, ${released.exhausted} exhausted`);
+  const setHold = (batch, reason) => {
+    if (reason) reportHold(batch, reason);
     // Reporting only: a failed hold write never becomes the batch's error.
-    try { recordFindingBatchHold(db, batch.batch_id, released?.needsOperator ?? null, now); }
+    try { recordFindingBatchHold(db, batch.batch_id, reason, now); }
     catch (error) { logger.warn?.(`[findings-batch] ${batch.batch_id}: hold record failed: ${error.message}`); }
+  };
+  const release = async (batch, hasOutcomes, sourceBranch) => {
+    const released = await releaseEndedFindingBatch({ db, batchId: batch.batch_id, hasOutcomes,
+      env, rootDir, readLaunches, readLaunchSnapshot, now, timeoutMs, sourceBranch });
+    if (released && !released.needsOperator) logger.warn?.(`[findings-batch] ${batch.repo}/${batch.area}: released ${batch.batch_id} `
+      + `(${released.reason}): ${released.requeued} requeued, ${released.exhausted} exhausted`);
+    setHold(batch, released?.needsOperator ?? null);
     return released;
   };
   const processBatch = async batch => {
     const recoveringJsonError = hasLegacySettlementJsonError(batch);
     const recoveringTransportError = Boolean(batch.launch_id && LEGACY_PUBLICATION_TRANSPORT_ERROR.test(batch.error || ''));
     let hasOutcomes = false;
+    let sourceBranch = null;
     let dispatching = false;
     let dispatchReturned = false;
     let refusal = null;
@@ -1085,6 +1186,8 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
         const preparation = batch.launch_id && (recoveringJsonError || result?.prNumber == null)
           ? await readFindingBatchPreparation(batch, { execFileImpl, env, timeoutMs: probeTimeoutMs,
             numberedLegacy: recoveringJsonError && Number.isSafeInteger(result?.prNumber) && result.prNumber > 0 }) : null;
+        const branch = preparation?.payload?.branch;
+        if (typeof branch === 'string' && branch.trim()) sourceBranch = branch;
         if (preparation && !preparation.terminal) return;
         if (readError) throw readError;
         // Applied claims that fail validation are re-verified, never published.
@@ -1092,7 +1195,8 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
         if (applied && result.prNumber == null) {
           const recovered = await publishFindingBatch({ db, batch, result, dir, outputPath, env, rootDir,
             preparation, probeTimeoutMs, execFileImpl, fetchPublication, readLaunches, logger,
-            now: publicationNow, publishReceiptGraceMs, recoveringTransportError });
+            now: publicationNow, publishReceiptGraceMs, recoveringTransportError, sourceBranch,
+            overdue: batchAgeMs(batch, now) > timeoutMs, setHold: reason => setHold(batch, reason) });
           if (!recovered) return;
           result = recovered;
         }
@@ -1258,7 +1362,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
       logger.warn?.(`[findings-batch] ${batch.repo}/${batch.area}: ${reason}${diagnostic}`);
     }
     try {
-      await release(batch, hasOutcomes);
+      await release(batch, hasOutcomes, sourceBranch);
     } catch (error) {
       logger.warn?.(`[findings-batch] ${batch.repo}/${batch.area}: release check failed: ${error.message}`);
     }

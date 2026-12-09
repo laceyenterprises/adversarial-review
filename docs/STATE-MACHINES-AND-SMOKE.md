@@ -871,7 +871,15 @@ attribution refusal under the original key on the next full pass. Definite dispa
 even when the keyed receipt probe is unreadable. Three successive ambiguous
 submissions with unproven receipt custody record
 `batch-dispatch-receipt-unavailable` and pause submissions pending a matching
-receipt or proven absence. A full run takes up earlier claims with no launch or
+receipt or proven absence. A dispatch refusal no retry can clear holds the
+unlaunched batch for an operator without re-dispatching it or charging an
+attempt: a `provision-prerequisite-missing` `HQ_CLEARABLE_REFUSAL` records
+`batch-dispatch-prerequisite-missing: <cause>: <code>: <artifact>` (path
+redacted), and `repo_unregistered` records `batch-dispatch-repo-unregistered`.
+Clear the prerequisite or register the repository, then release the batch with
+`bin/findings-batch-release.mjs`. Other failures stay retryable and record the
+last meaningful stderr line, skipping Python warnings and their echoed source
+line. A full run takes up earlier claims with no launch or
 error through the same preparation checks. The offline findings-batch suite
 verifies mixed reviewed heads, capped commit lists, dispatcher retry, outage
 timing and receipt recovery across database reopen. After ordinary deployment, use the existing organic collection receipt

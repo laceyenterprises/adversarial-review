@@ -1,4 +1,5 @@
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
+import { makeTreeWritable } from './make-tree-writable.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -319,23 +320,6 @@ function validateSnapshotLinks(snapshotDir, currentDir = snapshotDir) {
     bytes += stat.isDirectory() ? validateSnapshotLinks(snapshotDir, path) : stat.size;
   }
   return bytes;
-}
-
-function makeTreeWritable(path) {
-  let stat;
-  try {
-    stat = lstatSync(path);
-  } catch (err) {
-    if (err?.code === 'ENOENT') return;
-    throw err;
-  }
-  if (stat.isSymbolicLink()) return;
-  if (stat.isDirectory()) {
-    chmodSync(path, 0o700);
-    for (const entry of readdirSync(path)) makeTreeWritable(join(path, entry));
-  } else {
-    chmodSync(path, 0o600);
-  }
 }
 
 function garbageCollectSnapshots(repoCacheDir, currentSha, {

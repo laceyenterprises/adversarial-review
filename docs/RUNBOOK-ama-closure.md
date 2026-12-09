@@ -5887,6 +5887,14 @@ validation hands off to required CI when there is no supported diff-selected
 runner, including repositories that expose only whole-workflow pnpm scripts.
 A completed conflict repair selects changes against the captured rebase base,
 so unrelated upstream changes do not expand its local battery.
+An inconclusive replay (deferred, no observed local failure) publishes like an
+inconclusive remediation head and goes to exact-head CI and review. CONFLICTCONVERGE-01:
+the clean-checkout fence is not a reason to drop it. The replay is committed in full
+and its validator starts clean, so once the controller confirms the battery's
+process group is gone, the checkout is restored to the exact replay head
+(`git reset --hard`, `git clean -fd`) and the receipt records the clean checkout.
+Only a replay bound by `conflict-repair-publish.env` is restored. An observed
+failure, an unconfirmed drain and every ordinary head keep the fence.
 A missing repository-owned Python package can be an environment fault.
 Bounded closer validation narrows that fallback for CI mirrors: an explicit mirror exit 42 or
 any per-check receipt with `result: fail` takes precedence over import-fault
@@ -8168,6 +8176,13 @@ head. A local rebase followed by remediation commits, a conflict repair followed
 by another commit, and divergent rewrites after an earlier server-side rebase
 moved the captured source are refused. Commit remediation before verify-head's
 server-side rebase, or publish the exact conflict-repair head before further edits.
+CONFLICTCONVERGE-01: when GitHub reads the PR as `CONFLICTING` at the start of a pass
+and the pass publishes a remediation commit, the controller does not hand that head
+to review. It runs the bounded two-attempt conflict repair on the head it just
+published (same `final-gate-rebases` budget), validates and publishes the exact
+replay, and hands off one review for that final head. Budget exhaustion or hand-written
+conflicts stop with `needs-rebase-repair` on the published remediation head. Any
+other mergeability (`MERGEABLE`, `UNKNOWN`) keeps the publish-then-review path.
 The different-source `head-changed` attribution does not establish an external
 writer: it can also describe this run's earlier server-side rebase. Preserve
 the custody record and captured/observed SHAs when attributing that stop.

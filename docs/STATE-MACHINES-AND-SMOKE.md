@@ -877,7 +877,10 @@ attempt: a `provision-prerequisite-missing` `HQ_CLEARABLE_REFUSAL` records
 `batch-dispatch-prerequisite-missing: <cause>: <code>: <artifact>` (path
 redacted), and `repo_unregistered` records `batch-dispatch-repo-unregistered`.
 Clear the prerequisite or register the repository, then release the batch with
-`bin/findings-batch-release.mjs`. Other failures stay retryable and record the
+`bin/findings-batch-release.mjs`. Both durable refusals log up to 4096 characters
+from the tail of each subprocess stream after redaction. The offline replay verifies each
+hold can be released under proven absent launch custody and claimed again on a
+later sweep. Other failures stay retryable and record the
 last meaningful stderr line, skipping Python warnings and their echoed source
 line. A full run takes up earlier claims with no launch or
 error through the same preparation checks. The offline findings-batch suite
@@ -2088,7 +2091,12 @@ with non-blocking findings can select daemon merge when the domain defers adviso
 every evaluated supersession that keeps its stop names why in
 `supersession-not-fired:<reason>`. Partial accounting retains the alert fallback.
 A head needing repair retains its stop and cannot
-relaunch hammer. NXA-04 verifies one closeout successor through pending, green
+relaunch hammer. The budget replay runs repeated ticks through the persistent
+wait observer and verifies one page delivery for retry exhaustion on the same
+head. The stale-head replay validates terminal HAM remediation before parking at
+the lifetime cap, exercises successful dismissal reuse, and verifies that a
+transient proof failure or an evidence or dismissal timeout still reaches the
+budget page. NXA-04 verifies one closeout successor through pending, green
 and red CI without another remediation round, plus durable re-review admission
 intent for a pending non-final round. NXA-03 verifies shared immutable
 decision wake routing, live-owner suppression and one wake per reconciled

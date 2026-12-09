@@ -5,8 +5,7 @@
 // background hammer launch gate accepts only a hammer dispatch or the R04
 // reconciliation, so every 30 s pass logged `closure-decision-mismatch` with no
 // payload. These tests drive the REAL orchestration and the REAL closer (only
-// gh/exec are stubbed) through that incident round and read the payload the
-// launch gate now logs.
+// external I/O is stubbed) through that incident round.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -15,6 +14,7 @@ import path from 'node:path';
 
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
 import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
+import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
 import { evaluateHammerRetryCap, markHammerRetryCapExhausted, readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
 
@@ -77,10 +77,13 @@ test('replay #12262 214efb9c: an unsuppressed spent budget parks on the first pa
   const ledger = evaluateHammerRetryCap(readHammerRetryCapLedger(f.rootDir, identity), { jobKey: HEAD, headSha: HEAD });
   assert.deepEqual([ledger.capExhausted, ledger.alreadySuppressed, ledger.lifetimeAlreadySuppressed], [true, false, false]);
   const pages = [];
-  f.args.observeClosureWaitImpl = async options => { pages.push(options); return { paged: pages.length === 1 }; };
+  f.args.observeClosureWaitImpl = options => observeClosureWait({ ...options,
+    pageImpl: async (message, metadata) => { pages.push({ message, metadata }); } });
 
   const result = await maybeDispatchAmaClosureFor(f.args);
+  const later = await maybeDispatchAmaClosureFor(f.args);
   await f.queue.drain();
+  assert.equal(later.reason, result.reason);
 
   assert.equal(result.nextAction.row, 'R07-stop');
   assert.ok(result.nextAction.evidenceRefs.includes('supersession-not-fired:reselected:R10-conflict:conflict-rebase'),
@@ -93,7 +96,7 @@ test('replay #12262 214efb9c: an unsuppressed spent budget parks on the first pa
   assert.equal(f.closerResults.length, 0);
   assert.equal(f.execCalls.length, 0, 'no hammer launches');
   assert.equal(pages.length, 1, 'escalateClosureBudget pages once for the exhausted head');
-  assert.deepEqual([pages[0].waitClass, pages[0].immediate, pages[0].headSha], ['closure-retry-exhausted', true, HEAD]);
+  assert.equal(pages[0].metadata.dedupKey, `hamclose:${REPO}:${PR}:${HEAD}:closure-retry-exhausted`);
 });
 
 // A non-R07 decision still goes to the background hammer queue.

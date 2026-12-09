@@ -22,6 +22,7 @@ import { readHammerStopForHead } from '../src/ama/hammer-stop-hold.mjs';
 import { recoverAmaAutomation } from '../src/ama/automated-recovery.mjs';
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
 import { hasHammerDispatchIntent } from '../src/ama/closure-next-action.mjs';
+import { builderOwnedStopRecord } from '../src/ama/builder-owned-stop.mjs';
 import { REMEDIATION_PROTECTED_PATHS } from '../src/remediation-scope.mjs';
 
 const REPO = 'synthetic/subject';
@@ -105,6 +106,17 @@ function recovery(root, result, commands) {
       } },
   };
 }
+
+test('protected-path review remediation does not claim failed checks without evidence', () => {
+  const evidence = { protectedPaths: ['scripts/check.mjs'], closerSummary: 'Review fix touches a protected path.' };
+  for (const input of [evidence, { ...evidence, failedChecks: [] }]) {
+    const refusal = builderOwnedStopRecord(REMEDIATION_PROTECTED_PATHS, input);
+    assert.match(refusal.next, /the repair lies in protected path\(s\) "scripts\/check.mjs" outside the PR diff/);
+    assert.doesNotMatch(refusal.next, /required checks are red/);
+    assert.equal(refusal.missingEvidence.summary, 'The repair lies in protected path(s) "scripts/check.mjs".');
+  }
+  assert.match(builderOwnedStopRecord(REMEDIATION_PROTECTED_PATHS, null).next, /the repair lies in a protected path/);
+});
 
 for (const reason of ['required-checks-failed', REMEDIATION_PROTECTED_PATHS]) {
   test(`${reason}: a protected-path stop is registered, not re-driven on the same head, and reaches the builder`, async t => {

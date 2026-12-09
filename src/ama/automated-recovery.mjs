@@ -162,7 +162,7 @@ async function recoverAmaAutomationLocked({
     const pageReason = `safety-refusal:${refusal.key}`;
     const matchingEvent = state.event?.reason === pageReason;
     const prematureDispatchEvent = matchingEvent && state.event.detail === 'repair-dispatch-failed'
-      && (Boolean(prior?.launchRequestId) || (canRetry && state.event.attempts < maxAttempts));
+      && (Boolean(prior?.launchRequestId) || (!prior && canRetry && state.event.attempts < maxAttempts));
     if (rearmLegacy || prematureDispatchEvent) {
       if (matchingEvent) delete state.event;
       state.pagedReasons = state.pagedReasons.filter(reason => reason !== pageReason);

@@ -1197,8 +1197,18 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
           const durableHold = durableDispatchHold(refusal);
           if (durableHold) {
             holdDispatchBatch(batch, durableHold, refusal.detail);
-            const stderr = String(error.stderr || '');
-            if (stderr) logger.warn?.(`[findings-batch] ${batch.repo}/${batch.area}: ${durableHold}\nstderr:\n${redactPublicSafeText(stderr, Infinity)}`);
+            const diagnosticLimit = 4096;
+            const diagnostic = [['stderr', error.stderr], ['stdout', error.stdout]]
+              .filter(([, text]) => String(text ?? '').trim())
+              .map(([stream, text]) => {
+                const redacted = redactPublicSafeText(String(text), Infinity);
+                const diagnosticTail = redacted.length > diagnosticLimit
+                  ? `…${redacted.slice(1 - diagnosticLimit)}`
+                  : redacted;
+                return `${stream}:\n${diagnosticTail}`;
+              })
+              .join('\n');
+            if (diagnostic) logger.warn?.(`[findings-batch] ${batch.repo}/${batch.area}: ${durableHold}\n${diagnostic}`);
             return;
           }
           const output = `${returnedOutput || error.stdout || ''}\n${error.stderr || ''}`.trim();

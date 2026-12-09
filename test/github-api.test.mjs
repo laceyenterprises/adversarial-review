@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { REVIEW_STATE_SCHEMA_VERSION } from '../src/review-state.mjs';
 
 
 const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname);
@@ -1997,7 +1998,9 @@ export async function load(url, context, nextLoad) {
               };
             },
             exec() {},
-            pragma() { return null; },
+            pragma(name) {
+              return name === 'main.user_version' ? REVIEW_STATE_SCHEMA_VERSION : null;
+            },
             transaction(fn) { return (...args) => fn(...args); },
             close() {},
           };
@@ -2009,6 +2012,7 @@ export async function load(url, context, nextLoad) {
           }
           return db;
         }
+        export const REVIEW_STATE_SCHEMA_VERSION = ${REVIEW_STATE_SCHEMA_VERSION};
         export function ensureReviewStateSchema() {}
         export function forceResetReviewToPending() { return { changes: 0 }; }
         export function listPendingMergeCloseouts() { return []; }

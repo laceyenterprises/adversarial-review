@@ -1989,10 +1989,34 @@ test('a posted-review step without a deadline receives an undefined AbortSignal'
 function nullAbortSignalCalls(source) {
   const offenders = [];
   const isNull = node => node?.type === 'Literal' && node.value === null;
-  const isNullFallback = node => node?.type === 'LogicalExpression'
-    && ['||', '??'].includes(node.operator) && isNull(node.right);
+  function nullDefaultParameters(params) {
+    const bindings = new Map();
+    for (const param of params) {
+      const pattern = param.type === 'AssignmentPattern' ? param.left : param;
+      const entries = pattern.type === 'ObjectPattern' ? pattern.properties.map(property => property.value) : [param];
+      for (const entry of entries) {
+        const binding = entry?.type === 'AssignmentPattern' ? entry.left : entry;
+        if (binding?.type === 'Identifier') bindings.set(binding.name, isNull(entry.right));
+      }
+    }
+    return bindings;
+  }
 
-  function walk(node, scopes) {
+  function canPassNull(node, parameters) {
+    if (isNull(node)) return true;
+    if (node?.type === 'ConditionalExpression') {
+      return canPassNull(node.consequent, parameters) || canPassNull(node.alternate, parameters);
+    }
+    if (node?.type === 'LogicalExpression' && ['||', '??'].includes(node.operator)) {
+      return canPassNull(node.right, parameters);
+    }
+    if (node?.type !== 'Identifier') return false;
+    const scope = parameters.find(bindings => bindings.has(node.name));
+    return scope?.get(node.name) === true;
+  }
+
+  function walk(node, scopes, parameters) {
+    if (node.params) parameters = [nullDefaultParameters(node.params), ...parameters];
     if (node.type === 'Program' || node.type === 'BlockStatement') {
       scopes = [node.body, ...scopes];
     }
@@ -2006,19 +2030,19 @@ function nullAbortSignalCalls(source) {
           : arg;
         if (options?.type === 'ObjectExpression' && options.properties.some(property =>
           (property.key?.name ?? property.key?.value) === 'signal'
-          && (isNull(property.value) || isNullFallback(property.value)))) {
+          && canPassNull(property.value, parameters))) {
           offenders.push(node.loc.start.line);
         }
       }
     }
     for (const value of Object.values(node)) {
       for (const child of Array.isArray(value) ? value : [value]) {
-        if (child?.type) walk(child, scopes);
+        if (child?.type) walk(child, scopes, parameters);
       }
     }
   }
 
-  walk(parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true }), []);
+  walk(parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true }), [], []);
   return offenders;
 }
 
@@ -2030,7 +2054,11 @@ test('AbortSignal scan detects null options at process and fetch calls', () => {
     'const opts = { signal: controller?.signal ?? null };',
     'fetch(url, opts);',
     'fetch(url, { signal: controller?.signal });',
-  ].join('\n')), [2, 3, 5]);
+    'function run({ signal = null }) { execFile(bin, args, { signal }); }',
+    'function runAlias({ signal: abort = null }) { fetch(url, { signal: abort }); }',
+    'function runConditional(signal) { spawn(bin, args, { signal: ready ? signal : null }); }',
+    'function shadow(signal = null) { function inner(signal) { fetch(url, { signal }); } }',
+  ].join('\n')), [2, 3, 5, 7, 8, 9]);
 });
 
 test('no src module passes null or a null fallback as a process or fetch AbortSignal', () => {

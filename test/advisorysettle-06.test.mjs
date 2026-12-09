@@ -153,6 +153,7 @@ test('marker-heavy verified bodies against long single-line and many-line captur
     // Many candidate starts on one long line, then a multi-character literal that only occurs far past
     // the line break: the line is swept once, not once per start (per start this took tens of seconds).
     [`${'aq'.repeat(20_000)}\n${'b'.repeat(200_000)}Z`, `${MARKER}q${MARKER}bbbbZ`],
+    [`${'a'.repeat(20_000)}\n${'b'.repeat(200_000)}Z`, `${MARKER}${MARKER}bbbbZ`],
   ];
   for (const [captured, verified] of cases) {
     fx.setCapture(captured);

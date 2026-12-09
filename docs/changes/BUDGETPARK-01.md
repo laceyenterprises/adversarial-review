@@ -19,8 +19,9 @@ Census Pass 3 (`docs/assessments/ARCHITECTURE-CENSUS-2026-12-08.md` §3).
   A suppressed spent budget returns `closure-retry-exhausted` /
   `closure-lifetime-exhausted` without a queue submission.
 - Deleted the `hammer-retry-cap-exhausted` / `hammer-lifetime-cap-exhausted`
-  write-back in `observeClosureResult`. The closer's owner snapshot already
-  carries the cap.
+  write-back in `observeClosureResult`. If the closer first detects exhaustion
+  during execution, the refusal retains the previously selected actor. The next
+  pass selects again using the retry-cap ledger.
 
 ## Interface changes
 

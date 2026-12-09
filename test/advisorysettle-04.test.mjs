@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
-import { captureReadyFindings } from '../src/findings-backlog.mjs';
+import { captureReadyFindings, resolveFindingsCaptureIdentity } from '../src/findings-backlog.mjs';
 import { fetchReviewBodiesForHead } from '../src/github-api.mjs';
 import { buildAdversarialGateSnapshot, pickAdversarialGateStatus } from '../src/adversarial-gate-status.mjs';
 import { DAEMON_MERGE_DISPOSITION } from '../src/ama/daemon-merge.mjs';
@@ -215,6 +215,43 @@ test('shape B: the published gate settles from the captured pass when the review
   const decision = pickAdversarialGateStatus({ ...snapshot, env: {} });
   assert.equal(decision.state, 'success');
   assert.equal(decision.reason, 'review-settled');
+});
+
+test('shape B: the gate prefers the current live blocker and waits if the live lookup failed', async t => {
+  const fx = shapeB(t);
+  const options = { repo, prNumber, headSha: H2, reviewRow: fx.row, includeSettledReview: true };
+  const snapshot = await buildAdversarialGateSnapshot(fx.rootDir, { ...options,
+    liveHeadReview: { resolved: true, bodies: [NEWER_REQUEST_CHANGES_BODY] } });
+  assert.equal(snapshot.settledReview.verdict, 'request-changes');
+  assert.equal(pickAdversarialGateStatus({ ...snapshot, env: {} }).reason, 'blocking-review');
+  const unreadable = await buildAdversarialGateSnapshot(fx.rootDir, { ...options,
+    liveHeadReview: { resolved: false } });
+  assert.equal(pickAdversarialGateStatus({ ...unreadable, env: {} }).reason, 'awaiting-ledger');
+});
+
+test('shape B: a resolved lookup without a verdict uses stored first-pass evidence for status', async t => {
+  const fx = shapeB(t);
+  const liveHeadReview = { resolved: true, bodies: ['Review in progress.'] };
+  for (const reviewRow of [fx.row, { ...fx.row, review_body: COMMENT_BODY }]) {
+    const snapshot = await buildAdversarialGateSnapshot(fx.rootDir, {
+      repo, prNumber, headSha: H2, reviewRow, liveHeadReview, includeSettledReview: true,
+    });
+    assert.equal(pickAdversarialGateStatus({ ...snapshot, env: {} }).reason, 'review-settled');
+    assert.equal(snapshot.settledReview.verdict, '', 'merge authority still needs a live verdict');
+  }
+});
+
+test('a captured review without a head cannot settle a posted row without a head', () => {
+  const decision = pickAdversarialGateStatus({ reviewRow: { review_status: 'posted', reviewer: 'claude' },
+    capturedReview: { body: COMMENT_BODY }, env: {} });
+  assert.equal(decision.reason, 'awaiting-ledger');
+});
+
+test('capture identity from a fresh store reports the missing pass predicate', t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'advisorysettle-fresh-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  assert.throws(() => resolveFindingsCaptureIdentity({ rootDir, repo, prNumber, headSha: H2, verifiedBody: COMMENT_BODY }),
+    /findings-capture-not-current: no-captured-pass/);
 });
 
 test('the published gate stays pending when the row has no body and no pass is captured on the head', async t => {

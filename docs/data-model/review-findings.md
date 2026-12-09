@@ -357,6 +357,20 @@ disposition, released_at)`, where `disposition` is `requeued` or `exhausted`.
 Re-applying it is safe. Existing rows keep their values; a pre-migration batch
 has no `launched_at` and ages from its claim `day`.
 
+### Token-ceiling continuations (FINDINGSCONTINUE-01)
+
+When a preparation launch ends without success but its ledger metadata carries
+`pushedPrContinuation.status = handed-over`, the batch's result belongs to the
+continuation launch. The collector follows `continuedAs` through the keyed
+launch reader (`idempotencyKey`, which must be `token-ceiling.<source launch>`),
+up to `MAX_CONTINUATION_HOPS`, and evaluates the terminal launch's status as the
+preparation. A running or decision-blocked continuation neither publishes nor
+releases. A continuation that ended without success, or a chain with a missing
+id, a cycle, a branch other than the batch branch, a foreign key or too many
+hops, releases with `batch-preparation-failed: continuation …`. The outcomes
+artifact stays the single batch-scoped `outcomes.json`; every manifest, push
+evidence, PR marker and outcome check runs unchanged.
+
 ### Releasing batches whose launch ended (FINDINGSREQUEUE-01)
 
 A batch is released when every launch under its preparation and publication
@@ -364,7 +378,8 @@ keys is terminal in the launch ledger and either:
 
 - settlement failed with an error that cannot clear after the launch ended:
   `batch-push-evidence-missing`, `batch-push-evidence-mismatch`,
-  `batch-preparation-failed`, `batch-branch-missing`,
+  `batch-preparation-failed` (optionally `: continuation …`, see below),
+  `batch-branch-missing`,
   `batch-publish-ended-without-pr: <status>`, `batch-publish-receipt-mismatch`,
   `batch-launch-evidence-mismatch`, `batch-publish-reused-decision-launch`,
   `invalid-batch-manifest`, `invalid-advisory-manifest`,

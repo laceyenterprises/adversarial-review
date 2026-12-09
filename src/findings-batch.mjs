@@ -487,6 +487,65 @@ export async function readFindingBatchLaunches(batch, { env, rootDir, readLaunch
   return { ok: true, rows };
 }
 
+// A worker that reaches its token ceiling pushes its work and hands a checkpoint
+// to a continuation launch on the same branch; the dispatch layer records that on
+// the source launch's metadata. The continuation, not the source, holds the
+// batch's result. Each hop must name the batch branch and the launch it
+// continues, so a mismatched or looping record never extends custody.
+const MAX_CONTINUATION_HOPS = 4;
+
+// Resolve the terminal launch of a handoff chain from the source launch's own
+// ledger row, reading each continuation through the keyed launch reader.
+// States: none (not a handoff), running, blocked, succeeded, ended, malformed,
+// unreadable (retry later; never release on an unreadable chain).
+async function followFindingBatchContinuation(batch, options, { sourceBranch = null, rows = null } = {}) {
+  const retryable = probe => Boolean(probe?.timedOut || probe?.killed || probe?.signal || probe?.selectorRefused === true);
+  if (rows === null) {
+    let probe;
+    try { probe = await readFindingBatchLaunches(batch, options); }
+    catch (error) { return { state: 'unreadable', error }; }
+    if (!probe?.ok || !Array.isArray(probe.rows)) return retryable(probe) ? { state: 'unreadable', probe } : { state: 'none' };
+    rows = probe.rows;
+  }
+  let current = rows.find(row => row?.launch_request_id === batch.launch_id);
+  if (!current) return { state: 'none' };
+  const malformed = detail => ({ state: 'malformed', detail });
+  const seen = new Set([current.launch_request_id]);
+  let branch = sourceBranch;
+  for (let hop = 0; ; hop++) {
+    const handover = current.metadata?.pushedPrContinuation;
+    if (handover?.status !== 'handed-over') {
+      return hop === 0 ? { state: 'none' } : { state: 'ended', launchId: current.launch_request_id, status: current.status };
+    }
+    if (hop >= MAX_CONTINUATION_HOPS) return malformed('hop limit exceeded');
+    const { continuedAs, idempotencyKey } = handover;
+    if (typeof continuedAs !== 'string' || !continuedAs.trim()) return malformed('missing continuation id');
+    if (seen.has(continuedAs)) return malformed('cycle');
+    if (typeof handover.branch !== 'string' || !handover.branch.trim() || (branch ?? handover.branch) !== handover.branch) {
+      return malformed('branch differs from the batch branch');
+    }
+    branch ??= handover.branch;
+    if (idempotencyKey !== `token-ceiling.${current.launch_request_id}`) return malformed('idempotency key does not name its source');
+    seen.add(continuedAs);
+    let next;
+    try { next = await readFindingBatchLaunches(batch, options, [idempotencyKey]); }
+    catch (error) { return { state: 'unreadable', error }; }
+    if (next?.mismatch) return malformed('continuation key mismatch');
+    if (!next?.ok || !Array.isArray(next.rows)) return { state: 'unreadable', probe: next };
+    const [row] = next.rows;
+    if (next.rows.length !== 1 || row.launch_request_id !== continuedAs || !matchesFindingBatchLaunch(batch, row)) {
+      return malformed('continuation launch not found for this batch');
+    }
+    const meaning = readLaunchRequestStatus(row.status);
+    if (!meaning.status) return { state: 'unreadable', error: Error('batch-continuation-status-unreadable') };
+    // A decision-blocked continuation is held for an operator, like a source.
+    if (meaning.blockedNeedsDecision) return { state: 'blocked', launchId: continuedAs };
+    if (!meaning.terminal) return { state: 'running', launchId: continuedAs };
+    if (meaning.succeeded) return { state: 'succeeded', launchId: continuedAs, branch };
+    current = row;
+  }
+}
+
 async function recoverFindingBatchDispatch(batch, options, { publish = false } = {}) {
   const key = findingBatchDispatchKey(batch, publish);
   let probe;
@@ -591,11 +650,12 @@ GitHub CI runs on the PR.
 `;
 }
 
-async function readFindingBatchPreparation(batch, { execFileImpl, env, timeoutMs, numberedLegacy = false }) {
+async function readFindingBatchPreparation(batch, { execFileImpl, env, timeoutMs, numberedLegacy = false,
+  launchId = batch.launch_id }) {
   let stdout;
   try {
     ({ stdout } = await execFileImpl(env.HQ_BIN || 'hq',
-      ['dispatch', 'status', batch.launch_id, '--json', '--root', resolveHqRoot(env)],
+      ['dispatch', 'status', launchId, '--json', '--root', resolveHqRoot(env)],
       { env, timeout: timeoutMs, maxBuffer: 1024 * 1024 }));
   } catch (error) { throw publicationProbeError(error, 'hq dispatch status', timeoutMs); }
   let status;
@@ -610,7 +670,7 @@ async function readFindingBatchPreparation(batch, { execFileImpl, env, timeoutMs
     throw new ErrorType('batch-launch-status-invalid', { cause: error });
   }
   const workspaceRepo = typeof status.repo === 'string' && isAbsolute(status.repo);
-  if (readDispatchReceipt(status).launchRequestId !== batch.launch_id
+  if (readDispatchReceipt(status).launchRequestId !== launchId
     || (status.repo != null && !workspaceRepo && ![batch.repo, batch.repo.split('/').at(-1)].includes(status.repo))) {
     const ErrorType = numberedLegacy ? PublicationReadError : Error;
     throw new ErrorType('batch-launch-evidence-mismatch');
@@ -659,8 +719,30 @@ async function publishFindingBatch({ db, batch, result, dir, outputPath, env, ro
     // A canceled source can be the supported handoff after a collector crash.
     // Only the exact lifecycle receipt below can authorize that recovery.
     const handoffCandidate = preparation.blockedNeedsDecision || preparation.status === 'canceled';
-    if (!preparation.succeeded && !handoffCandidate) throw Error('batch-preparation-failed');
-    const branch = preparation.payload.branch;
+    let evaluated = preparation;
+    if (!preparation.succeeded && !handoffCandidate) {
+      const sourceBranch = typeof preparation.payload?.branch === 'string' && preparation.payload.branch.trim()
+        ? preparation.payload.branch : null;
+      const chain = await followFindingBatchContinuation(batch,
+        { env, rootDir, readLaunches, timeoutMs: probeTimeoutMs }, { sourceBranch });
+      // The continuation owns the result: wait for it, never release or publish.
+      if (chain.state === 'running' || chain.state === 'blocked') return;
+      if (chain.state === 'unreadable') {
+        if (chain.probe?.selectorRefused === true) throw Error(readScopeDenied(findingBatchDispatchScope(batch, env)));
+        throw chain.error ? publicationProbeError(chain.error, 'continuation launch probe', probeTimeoutMs)
+          : publicationProbeError(chain.probe ?? {}, 'continuation launch probe', probeTimeoutMs, 'batch-publish-receipt-unavailable');
+      }
+      if (chain.state === 'malformed') throw Error(`batch-preparation-failed: continuation chain malformed (${chain.detail})`);
+      if (chain.state === 'ended') throw Error(`batch-preparation-failed: continuation ${chain.launchId} ended ${chain.status}`);
+      if (chain.state === 'none') throw Error('batch-preparation-failed');
+      // The continuation's own status is the preparation every check below reads.
+      evaluated = await readFindingBatchPreparation(batch, { execFileImpl, env, timeoutMs: probeTimeoutMs, launchId: chain.launchId });
+      if (!evaluated.succeeded) throw Error(`batch-preparation-failed: continuation ${chain.launchId} ended ${evaluated.status}`);
+      if (evaluated.payload?.branch !== chain.branch) {
+        throw Error('batch-preparation-failed: continuation chain malformed (branch differs from the batch branch)');
+      }
+    }
+    const branch = evaluated.payload.branch;
     if (typeof branch !== 'string' || !branch.trim() || branch.startsWith('-')) throw Error('batch-branch-missing');
     const key = findingBatchDispatchKey(batch, true);
     const scope = findingBatchDispatchScope(batch, env);
@@ -854,7 +936,7 @@ async function publishFindingBatch({ db, batch, result, dir, outputPath, env, ro
 // Settlement errors that cannot clear once the launch has ended: no pushed
 // head, no publication, failed preparation, or identity/receipt mismatch. A
 // read/transport failure is not listed; it retries, bounded by the timeout.
-const ENDED_LAUNCH_RELEASE_ERRORS = /^(?:batch-push-evidence-missing|batch-push-evidence-mismatch|batch-preparation-failed|batch-branch-missing|batch-publish-ended-without-pr(?::.*)?|batch-publish-receipt-mismatch|batch-launch-evidence-mismatch|batch-publish-reused-decision-launch|invalid-batch-manifest|invalid-advisory-manifest|invalid-advisory-outcome|batch-outcome-too-large)$/s;
+const ENDED_LAUNCH_RELEASE_ERRORS = /^(?:batch-push-evidence-missing|batch-push-evidence-mismatch|batch-preparation-failed(?::.*)?|batch-branch-missing|batch-publish-ended-without-pr(?::.*)?|batch-publish-receipt-mismatch|batch-launch-evidence-mismatch|batch-publish-reused-decision-launch|invalid-batch-manifest|invalid-advisory-manifest|invalid-advisory-outcome|batch-outcome-too-large)$/s;
 
 function batchAgeMs(batch, now) {
   const startedMs = Date.parse(batch.launched_at || `${batch.day}T00:00:00Z`);
@@ -919,6 +1001,11 @@ async function releaseEndedFindingBatch({ db, batchId, hasOutcomes, env, rootDir
   if (probe.rows.some(row => row.status === 'blocked_needs_decision')) {
     return hold('batch-decision-custody-retained');
   }
+  // A source that handed its checkpoint to a live continuation is not ended.
+  const chain = await followFindingBatchContinuation(batch, options, { rows: probe.rows });
+  if (chain.state === 'running') return null;
+  if (chain.state === 'blocked') return hold('batch-decision-custody-retained');
+  if (chain.state === 'unreadable') return hold('batch-keyed-launch-probe-unreadable');
   if (batch.decision_publication_json && hasOutcomes
     && !probe.rows.some(row => row.launch_request_id !== batch.launch_id)) {
     return hold('batch-publication-handoff-retained');

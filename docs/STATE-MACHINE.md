@@ -4161,6 +4161,15 @@ it and settles it after the executor returns. Lifetime ceiling, merge
 predicates, leases and the queue-owner lock are unchanged; unrecorded revisions
 re-arm nothing.
 
+CLOSERREARM-02: the same re-arm now covers the lifetime ceiling, once per (PR,
+revision) rather than per head. R07 `lifetime-exhausted` stops holding for the
+running revision when every charge that counts toward the lifetime recorded a
+different revision and no earlier lifetime re-arm names the current head; the
+watcher pass, the next-action decision and `hq merge-agent rescue --apply` read
+one cap evaluation, so rescue no longer decides `dispatch-closer` and then
+refuses. The next confirmed charge consumes the receipt and the ceiling binds
+again; a stuck head gets no further lifetime re-arm until its head changes.
+
 REMEDIATORLANE-01 extends the existing follow-up-job.10 requeue trigger: a
 claimed native job whose remaining declared lanes require account-bound HQ
 dispatch returns from in_progress to pending before launch, with reason

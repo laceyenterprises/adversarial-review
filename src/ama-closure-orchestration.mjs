@@ -28,7 +28,7 @@ import { recordOperatorNoticeCloserOutcome } from './operator-decision-notice.mj
 import { readHammerStopForHead, readHammerStopHoldForHead, readPendingMissingCompanion,
   isInfrastructureStop, canEnrichCiInfrastructureStop, isLegacyReviewHandoffStop } from './ama/hammer-stop-hold.mjs';
 import {
-  evaluateHammerRetryCap, readHammerRetryCapLedger, rearmClosureOnCloserRevision, rearmOperatorApprovedCloser,
+  evaluateHammerRetryCap, readHammerRetryCapLedger, rearmCloserRevisionBudgets, rearmOperatorApprovedCloser,
   resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
@@ -2079,12 +2079,13 @@ async function dispatchAmaClosureFor({
     // recorded cap; the next pass retries.
     logger?.warn?.(`[watcher] hammer retry series reset skipped for ${repoPath}#${prNumber}: ${err?.message || err}`);
   }
-  // CLOSERREARM-01: the closer code that spent this head's budget may have
-  // changed since. The grant is one attempt per (head, revision); a pass, a
-  // rescue and the closer all read it through the same cap evaluation below.
+  // CLOSERREARM-01/-02: the closer code that spent this head's budget, or the
+  // PR's lifetime, may have changed since. The grant is one attempt per (head,
+  // revision) or per (PR, revision); a pass, a rescue and the closer all read it
+  // through the same cap evaluation below.
   if (autonomousMergeExecutionEnabled && prMetadata.isOpen) {
     try {
-      rearmClosureOnCloserRevision(rootDir, { repo: repoPath, prNumber }, {
+      rearmCloserRevisionBudgets(rootDir, { repo: repoPath, prNumber }, {
         jobKey: reviewState.headSha, headSha: currentPrHeadSha, now: new Date(now()).toISOString(),
         lifetimeDispatchCeiling: cfg.hammerLifetimeDispatchCeiling,
       });

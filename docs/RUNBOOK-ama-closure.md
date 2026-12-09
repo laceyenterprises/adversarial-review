@@ -6096,7 +6096,8 @@ recommended next action, and the pass result reason is the typed terminal state
 `closureTerminal: { state, headSha, owner: 'operator', realAttempts,
 recommendedAction }`, never a repeating `closure-decision-mismatch`. That action
 is: inspect the closer audit, then fix the refused condition on a new head or
-grant an operator re-drive. `hq merge-agent rescue --apply` runs this same
+grant an operator re-drive (for `closure-lifetime-exhausted` it is the next closer
+revision's one re-arm, see CLOSERREARM-02 below). `hq merge-agent rescue --apply` runs this same
 executor, so it refunds fault charges or reports the typed state.
 
 BUDGETPARK-01/-03: when the selector's decision is `R07-stop` with reason
@@ -6152,6 +6153,25 @@ or wait with no recorded revision re-arms nothing, so a budget spent before this
 record existed still needs the existing operator re-drive. Every merge predicate,
 strict and non-strict policy, the merge lease, the queue-owner lock and the
 identity and attestation requirements are unchanged; no configuration is added.
+
+CLOSERREARM-02: the lifetime ceiling gets the same treatment, once per (PR,
+revision) instead of per head. When the lifetime is spent, the running revision
+differs from the revision on every charge that counts toward it, and no receipt
+exists for (PR, running revision), the closure pass, the closer and
+`hq merge-agent rescue --apply` grant one fresh attempt through the same cap
+evaluation, recorded as a permanent `closerRevisionRearms` receipt keyed
+`lifetime:<revision>`. The attempt is charged under the running revision like any
+other, so the ceiling binds again at once. A charge with no recorded revision
+re-arms nothing. If that attempt ends with the PR on the same head, no later
+revision re-arms the lifetime for that head: the PR waits for a new head, and a
+later revision then gets one more. Worst-case spend is one extra closer attempt
+per stuck PR per deployed revision, and none on a head that already had one;
+with N deploys in a day that is at most N attempts for a PR, and a PR that does
+not change head gets exactly one however many deploys follow. The
+`closure-lifetime-exhausted` page names only those recoveries (ship the closer
+fix, then a new reviewed head when the last attempt ended on this head), not an
+operator re-drive: `npm run reset-pr` never touches this ledger. The retry-exhausted
+text is unchanged.
 
 Every retry is an ordinary closer dispatch. Exact-head review, attestation,
 leases, required checks and the shared merge predicate all run again; the

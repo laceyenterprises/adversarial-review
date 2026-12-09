@@ -61,7 +61,7 @@ export function createPollClosureReadCache(processSubject) {
   };
 }
 
-export function readClosureImmutable(reader, identity, run, executor = reader, signal = null) {
+export function readClosureImmutable(reader, identity, run, executor = reader, signal) {
   signal?.throwIfAborted();
   const scope = storage.getStore();
   if (!scope?.open) return Promise.resolve().then(run).then(immutableSnapshotValue);

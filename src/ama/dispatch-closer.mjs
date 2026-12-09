@@ -664,7 +664,7 @@ async function execAmaLivePrProbeCommandWithTransientRetry(
   {
     sleepImpl = sleep,
     retryDelaysMs = AMA_LIVE_PR_PROBE_TRANSIENT_RETRY_DELAYS_MS,
-    signal = null,
+    signal,
   } = {},
 ) {
   for (let attempt = 0; ; attempt += 1) {
@@ -687,7 +687,7 @@ async function defaultAmaLivePrProbe({
   prNumber,
   sleepImpl,
   retryDelaysMs,
-  signal = null,
+  signal,
 }) {
   throwIfAborted(signal);
   const { stdout } = await execAmaLivePrProbeCommandWithTransientRetry(execFileImpl, 'gh', [
@@ -777,7 +777,7 @@ async function probeAmaLivePrForMergeDispatch({
   execFileImpl,
   repo,
   prNumber,
-  signal = null,
+  signal,
 }) {
   const probeImpl = dispatchContext?.livePrProbeImpl || defaultAmaLivePrProbe;
   try {
@@ -1764,7 +1764,7 @@ function* reconcileAmaCloserLeaseSteps({
   readBuildCompletionProducerEvidenceImpl = readBuildCompletionProducerEvidence,
   readPullRequestStateImpl = readAmaCloserPullRequestState,
   readMergedSignalImpl = readMergedBuildCompletionSignal,
-  statusProbe, probedLaunchRequestId = null, logger = console, signal = null,
+  statusProbe, probedLaunchRequestId = null, logger = console, signal,
   cleanupScratchImpl = cleanupHammerScratchDir,
 } = {}) {
   try {
@@ -3876,7 +3876,7 @@ function resolveRollupRequiredChecks(rollup) {
   return null;
 }
 
-function sleep(ms, signal = null) {
+function sleep(ms, signal) {
   throwIfAborted(signal);
   if (!ms) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -3942,7 +3942,7 @@ async function probeAmaCloserDispatchStatus({
   asOwner = null,
   execFileImpl = execFileAsync,
   env = {},
-  signal = null,
+  signal,
 } = {}) {
   if (!hqPath || !launchRequestId) return null;
   const args = asOwner
@@ -4096,7 +4096,7 @@ function* readMergedBuildCompletionSignalSteps({
   ledgerTarget = null,
   ledgerDbPath = null,
   env = process.env,
-  signal = null,
+  signal,
   logger = console,
   readBuildCompletionProducerEvidenceImpl = readBuildCompletionProducerEvidence,
   readBuildCompletionSignalForPrImpl = readBuildCompletionSignalForPr,
@@ -5004,7 +5004,7 @@ async function maybeDispatchAmaCloserAttempt({
   logger = console,
   env = process.env,
   operatorLabelClassificationRetryDelaysMs = [],
-  signal = null,
+  signal,
   now = null,
 }) {
   const selectShared = shared => { observeSharedDecision(shared); return shared; };

@@ -59,7 +59,7 @@ export async function probeOrphanOwnership(args = {}) {
 }
 
 async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumber, headSha, branch, reviewStateRow, labels = [],
-  readStatusImpl = readLaunchRequestStatusFromLedgerAsync, timeoutMs = loadAwareTimeoutMs(5000), signal = null, reservationStartedAt = null,
+  readStatusImpl = readLaunchRequestStatusFromLedgerAsync, timeoutMs = loadAwareTimeoutMs(5000), signal, reservationStartedAt = null,
   now = new Date().toISOString(), processKillImpl = process.kill, logger = console, reservationRecordHead = null,
   excludeWatcherPid = null, env = process.env, includeOwnerEvidence = false, nextAction = null,
   captureProcessImpl = sharedProcessIdentity, time = (step, run) => run(), readWorkspacesImpl = readWorkerObservation }) {
@@ -338,7 +338,7 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
   hasOwnerImpl = probeOrphanOwnership, pageImpl = defaultPage, requestRereviewImpl = defaultRereview,
   ownershipOperation = fn => fn({}), ownershipTimeoutMs = loadAwareTimeoutMs(5000),
   onOwnershipObserved = null, ownershipTime = undefined,
-  logger = console, signal = null, now = new Date().toISOString(), env = process.env,
+  logger = console, signal, now = new Date().toISOString(), env = process.env,
   fsImpl = { existsSync, mkdirSync, openSync, closeSync }, DatabaseImpl = Database, flockSyncImpl = fsExt.flockSync }) {
   const held = isOperatorHeld(labels);
   if (!headSha || candidate?.merged === true || String(candidate?.prState || '').toLowerCase() !== 'open'

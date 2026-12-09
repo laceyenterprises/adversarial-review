@@ -53,7 +53,7 @@ async function fetchMergeAgentCandidateWithinReadCache(repo, prNumber, {
   recoverCancelledChecksImpl = recoverCancelledChecks,
   inspectCiBootstrapImpl = inspectCiBootstrap,
   operatorApprovalEvent = undefined,
-  mergeAgentRequestEvent = undefined, signal = null,
+  mergeAgentRequestEvent = undefined, signal,
   branchProtectionCache = null,
   fetchCachedAdversarialGateBranchProtectionImpl = fetchCachedAdversarialGateBranchProtection,
   guardStackedBaseImpl = guardStackedBase,

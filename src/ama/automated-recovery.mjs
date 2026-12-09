@@ -59,7 +59,7 @@ async function recoverAmaAutomationLocked({
   dispatchHammer, reclaimLaunch = () => reconcileRecoveryLaunches({ rootDir, repo, prNumber, headSha, logger }),
   requestRereviewImpl = requestRereview, pageImpl = page,
   logger = console, maxAttempts = amaRetainLoopCapFor(), now = () => Date.now(),
-  rereviewDeadlineMs = 30 * 60 * 1000, stuckDeadlineMs = 30 * 60 * 1000, signal = null,
+  rereviewDeadlineMs = 30 * 60 * 1000, stuckDeadlineMs = 30 * 60 * 1000, signal,
   dispatchRepairImpl = dispatchSafetyStopRepair, repairOptions = {},
   readRepairStatusImpl = readLaunchRequestStatusFromLedgerAsync,
 }) {

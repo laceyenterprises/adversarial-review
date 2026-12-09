@@ -326,7 +326,7 @@ export async function sleepUntilTimerOrHandoffWake(
   delayMs,
   {
     enabled = false,
-    signal = null,
+    signal,
     setTimeoutImpl = setTimeout,
     clearTimeoutImpl = clearTimeout,
     watchImpl = watch,
@@ -535,7 +535,7 @@ export async function waitForHandoffWake({
   rootDir,
   target,
   timeoutMs,
-  signal = null,
+  signal,
 } = {}) {
   const result = await sleepUntilTimerOrHandoffWake(rootDir, target, timeoutMs, {
     enabled: true,

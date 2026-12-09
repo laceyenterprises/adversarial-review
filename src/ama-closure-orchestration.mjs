@@ -1110,7 +1110,7 @@ async function dispatchAmaClosureFor({
   mergeabilitySampleDelayMs = MERGEABILITY_SAMPLE_DELAY_MS,
   now = () => Date.now(),
   env = process.env,
-  signal = null,
+  signal,
   operationTimeoutMs = null,
   operationTracker = null,
 }) {
@@ -3524,7 +3524,7 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
   recoveryOptions = {},
   recoverOrphanImpl = recoverOrphan,
   orphanOptions = {},
-  signal = null,
+  signal,
   operationTimeoutMs = loadAwareTimeoutMs(DEFAULT_AMA_CLOSURE_OPERATION_TIMEOUT_MS),
   operationTracker = null,
   passSnapshot = null,

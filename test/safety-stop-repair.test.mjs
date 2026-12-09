@@ -90,6 +90,37 @@ test('R05 recorded repair dispatches one scoped PR update, then pages exhaustion
   assert.ok(f.pages[0][0].includes(f.refusal.key));
 });
 
+// Node's child_process rejects `signal: null` (only undefined or an AbortSignal pass).
+function strictSignalExecFile(inner) {
+  return async (command, args, options = {}) => {
+    if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) {
+      throw new TypeError(`The "options.signal" property must be an instance of AbortSignal. Received ${options.signal}`);
+    }
+    return inner(command, args, options);
+  };
+}
+
+test('R05 repair dispatch with no caller signal never hands a non-AbortSignal to a child process', async t => {
+  const f = setup(t);
+  f.options.repairOptions.execFileImpl = strictSignalExecFile(f.options.repairOptions.execFileImpl);
+  const result = await recoverAmaAutomation(f.options);
+  assert.equal(result.recovery.action, 'scoped-repair');
+  assert.equal(f.commands.filter(call => call.command === 'hq').length, 1);
+  for (const call of f.commands) assert.equal(call.options.signal, undefined);
+});
+
+test('R05 repair dispatch still aborts on an aborted caller signal', async t => {
+  const f = setup(t);
+  f.options.repairOptions.execFileImpl = strictSignalExecFile(async (_c, _a, options) => {
+    options.signal.throwIfAborted();
+    return { stdout: '{}' };
+  });
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(recoverAmaAutomation({ ...f.options, signal: controller.signal }),
+    error => error?.name === 'AbortError');
+});
+
 test('watcher routes repairable holds before the ownerless watchdog, including scoped recovery requests', async t => {
   for (const scoped of [false, true]) {
     const f = setup(t);

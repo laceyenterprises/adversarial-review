@@ -82,7 +82,7 @@ async function cancelNotBootedCloser({
   updateDispatchRecordImpl = updateAmaCloserDispatchRecord,
   readLeaseImpl = readAmaCloserLease, updateLeaseImpl = updateAmaCloserLease,
   recordRetryImpl = recordCloserInconclusiveRetry, refundImpl = refundCloserSelfError,
-  retryDelaysMs, signal = null, logger = console, now = () => new Date().toISOString(),
+  retryDelaysMs, signal, logger = console, now = () => new Date().toISOString(),
 } = {}) {
   const read = async () => {
     try { return await readLaunchImpl({ rootDir, launchRequestId, signal }); }

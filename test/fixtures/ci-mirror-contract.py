@@ -7,6 +7,7 @@ this fixture needs neither that checkout nor its Python dependencies.
 
 import json
 import os
+import time
 import subprocess
 import sys
 from dataclasses import dataclass, replace
@@ -122,6 +123,13 @@ def run_check(
                 "exit 124", cwd=repo_root, env=os.environ, timeout=1
             ).returncode
         )
+    if check.name == os.environ.get("FIXTURE_HANG"):
+        # A slow local-only check that outlives the validator's absolute deadline.
+        if os.environ.get("FIXTURE_HANG_DIRTY"):
+            Path(os.environ["FIXTURE_HANG_DIRTY"]).write_text("partial build output\n")
+        if os.environ.get("FIXTURE_HANG_TAP"):
+            print("not ok 1 - fixture regression", flush=True)
+        time.sleep(120)
     if check.name == os.environ.get("FIXTURE_FAILED_GUARD"):
         return CheckResult(check, "fail", 0.0, reason="synthetic guard failure")
     if check.name == os.environ.get("FIXTURE_LOCAL_FAILURE"):

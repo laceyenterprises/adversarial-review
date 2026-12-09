@@ -131,8 +131,27 @@ function completeCoverage(observed) {
 
 // Re-read the check evidence after the controller stops the battery, since a
 // check can report a failure during teardown.
+// CONFLICTCONVERGE-01: a conflict replay is committed in full and the validator
+// only starts on a checkout that is clean at that head, so whatever a battery
+// left behind (build output, caches) is its own debris, not unvalidated work.
+// Once the controller confirms the battery's whole process group is gone and no
+// local failure was observed, restore the exact committed head instead of
+// refusing to publish it. The restore changes no commit; publication still
+// binds to this head and its recorded source. Ordinary remediation heads and any
+// observed failure keep the clean-checkout fence untouched.
+function restoreReplayCheckout(recorded) {
+  if (recorded.validation !== 'unknown' || recorded.localFailureObserved !== false || recorded.cleanCheckout !== false
+    || !conflictBinding() || gitOutput('rev-parse', '--verify', 'HEAD') !== head
+    || !(recorded.cleanup === 'finished' || (recorded.controllerRecord && controllerDrain(recorded) === 'finished'))) return false;
+  try {
+    execFileSync('git', ['reset', '--hard', '--quiet', 'HEAD'], { timeout: 60_000, stdio: 'ignore' });
+    execFileSync('git', ['clean', '-fdq'], { timeout: 60_000, stdio: 'ignore' });
+  } catch { return false; }
+  return gitOutput('rev-parse', '--verify', 'HEAD') === head && cleanCheckout();
+}
+
 function validationState() {
-  const recorded = readUnknownValidationReceipt(runDir, head);
+  let recorded = readUnknownValidationReceipt(runDir, head);
   if (!recorded) return 'validate';
   if (recorded.unreadable || (expectedHead && expectedHead !== head)) return 'blocked';
   let evidence;
@@ -158,6 +177,8 @@ function validationState() {
     recordFailure(evidence, recorded.failure);
     return 'failed';
   }
+  let restored = false;
+  if (restoreReplayCheckout(recorded)) { recorded = { ...recorded, cleanCheckout: true }; restored = true; }
   if (!cleanCheckout() || recorded.validation !== 'unknown' || !evidence) return 'blocked';
   if (recorded.cleanCheckout === undefined && finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) return 'ci';
   if (recorded.cleanCheckout !== true) return 'blocked';
@@ -170,7 +191,7 @@ function validationState() {
     checks: evidence.checks, cleanCheckout: true, forPublication: true });
   if (!decision.publishable) return 'blocked';
   const finalized = { ...decision, cleanup, coverageComplete: completeCoverage(evidence) };
-  const unchanged = Object.entries(finalized).every(([key, value]) => isDeepStrictEqual(recorded[key], value));
+  const unchanged = !restored && Object.entries(finalized).every(([key, value]) => isDeepStrictEqual(recorded[key], value));
   if (!unchanged) {
     deferral = { ...recorded, ...finalized };
     if (!writeDeferral(true)) return 'blocked';

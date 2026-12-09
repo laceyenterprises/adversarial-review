@@ -6,7 +6,8 @@
 # Appendix A) and the plan path in $1. It never reads a terminal or stdin.
 #
 # Sequence: validate a completed local conflict repair, publish a new local
-# commit, verify-head (lease, rebase, bounded
+# commit (a conflicting PR's remediation is then repaired onto its base before
+# any review handoff, CONFLICTCONVERGE-01), verify-head (lease, rebase, bounded
 # outside-lease revalidation), publish the audit, exact-head CI wait, predicate
 # inputs, claim, predicate, merge. Terminal stops write close-result.json and
 # keep the phase's exit code. The named stop outcome determines retryability.
@@ -240,9 +241,11 @@ HAM_CLOSE_STAGE=live-head-read
 export HAM_PROCEDURE_STEP=live-head-read
 HAM_PHASE_OUTCOME=starting-pr-state-unavailable
 ham_close_read close-live-head "$HAM_CLOSE_ROOT/bin/hammer-pr-read.mjs" "$HAM_REPO" "$HAM_PR_NUMBER" \
-  --json headRefOid,baseRefName > "$HAM_RUN_DIR/close-live-head.json" || ham_close_finish $? starting-pr-state-unavailable
+  --json headRefOid,baseRefName,mergeable > "$HAM_RUN_DIR/close-live-head.json" || ham_close_finish $? starting-pr-state-unavailable
 ham_close_live_head=$(jq -er '.headRefOid | select(type == "string") | select(test("^[0-9a-fA-F]{40}$"))' \
   "$HAM_RUN_DIR/close-live-head.json") || ham_close_finish 1 starting-pr-state-unavailable
+# CONFLICTCONVERGE-01: GitHub's own verdict on the head this pass starts from.
+ham_close_live_mergeable=$(jq -r '.mergeable // empty' "$HAM_RUN_DIR/close-live-head.json" 2>/dev/null) || ham_close_live_mergeable=
 ham_close_local_head=$(git rev-parse --verify 'HEAD^{commit}') || ham_close_finish 1 reviewed-head-unavailable
 if [[ "$HAM_REPO" == */[aA][gG][eE][nN][tT]-[oO][sS] && ! -f "$HAM_RUN_DIR/conflict-repair-publish.env" ]]; then
   ham_gitlink_deploy="${AGENT_OS_DEPLOY_CHECKOUT:-$(dirname "$(dirname "$HAM_CLOSE_ROOT")")}"
@@ -299,14 +302,29 @@ if [ "$ham_close_local_head" != "$ham_close_live_head" ] \
   [ "$ham_close_validation_exit" -eq 0 ] || ham_close_validation_stop "$ham_close_validation_exit" "$ham_close_local_head"
   [ "$(git rev-parse HEAD)" = "$ham_close_local_head" ] || ham_close_finish 20 head-changed
   ham_close_prevalidated_head="$ham_close_local_head"
+  ham_close_published_clean=1
   export HAM_COMMIT_PUBLICATION_ONLY=1
   if ! ham_close_phase hammer-publish; then
+    ham_close_published_clean=0
     # A confirmed push still needs independent review when later bookkeeping fails.
     if [ -z "${HAM_PUSHED_HEAD:-}" ] || [ "$HAM_PUSHED_HEAD" = "$HAM_REVIEWED_SHA" ]; then
       ham_close_finish "$HAM_PHASE_STATUS" "$HAM_PHASE_OUTCOME"
     fi
   fi
   unset HAM_COMMIT_PUBLICATION_ONLY HAM_CLOSE_REBASE_HEAD
+  # CONFLICTCONVERGE-01: GitHub runs no required checks on a conflicting head
+  # and cannot merge it, so a review of that head cannot end the pass. The
+  # remediation is committed and published; repair the base on exactly that
+  # head, then validate and publish the replay and hand off one review for it.
+  # A replay head is never repaired again here: its publication is the end.
+  if [ "$ham_close_published_clean" -eq 1 ] && [ "$ham_close_live_mergeable" = CONFLICTING ] \
+    && [ ! -f "$HAM_RUN_DIR/conflict-repair-publish.env" ] \
+    && [[ "${HAM_PUSHED_HEAD:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$HAM_PUSHED_HEAD" != "$HAM_REVIEWED_SHA" ] \
+    && [ "$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" = "$HAM_PUSHED_HEAD" ]; then
+    export POST_REMEDIATION_SHA="$HAM_PUSHED_HEAD"
+    ham_close_repair_conflict
+    continue
+  fi
 fi
 
 if [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "$HAM_REVIEWED_SHA" ]; then

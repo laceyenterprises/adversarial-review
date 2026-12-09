@@ -157,7 +157,7 @@ case "\${path##*/}" in
       printf '{"state":"OPEN","isDraft":false,"headRefOid":"%s","baseRefName":"main","headRefName":"feature"}\\n' "$FIXTURE_CONFLICT_LIVE_HEAD"
       exit 0
     fi
-    printf '{"headRefOid":"%s","baseRefName":"%s"}\\n' "$live" "\${FIXTURE_BASE_BRANCH:-main}" ;;
+    printf '{"headRefOid":"%s","baseRefName":"%s","mergeable":"%s"}\\n' "$live" "\${FIXTURE_BASE_BRANCH:-main}" "\${FIXTURE_MERGEABLE:-MERGEABLE}" ;;
   hammer-controller.mjs)
     case "$1" in
       assert-owner) log assert-owner ;;
@@ -201,6 +201,14 @@ case "\${path##*/}" in
     fi
     if [ "\${FIXTURE_BASELINE_MODE:-}" = controller-timeout ] && [ "$1" = --canonical ]; then
       exec ${shellQuote(process.execPath)} "$path" --nominal-timeout 2 "$@"
+    fi
+    if [ -n "\${FIXTURE_REPLAY_FAIL:-}" ] && [ "$1" = --canonical ] && [ -f "$HAM_RUN_DIR/conflict-repair-publish.env" ]; then
+      head=$(git rev-parse HEAD)
+      jq -cn --arg head "$head" '{schemaVersion:1,head:$head,validation:"unknown",reason:"absolute-timeout",localFailureObserved:true,publishable:false,ciAuthoritative:false}' > "$HAM_RUN_DIR/validation-deferred-$head.json"
+      exit 1
+    fi
+    if [ -n "\${FIXTURE_NOMINAL_TIMEOUT:-}" ] && [ "$1" = --canonical ]; then
+      exec ${shellQuote(process.execPath)} "$path" --nominal-timeout "$FIXTURE_NOMINAL_TIMEOUT" "$@"
     fi
     if [ "\${FIXTURE_REAL_VALIDATE:-0}" = 1 ]; then exec ${shellQuote(process.execPath)} "$path" "$@"; fi
     if [ "$1" = --check-deferred ]; then
@@ -312,9 +320,13 @@ log "publish publication-only=\${HAM_COMMIT_PUBLICATION_ONLY:-0} held=\${HAM_MER
 if [ "\${HAM_COMMIT_PUBLICATION_ONLY:-0}" = 1 ]; then
   published_head=$(git rev-parse HEAD) || return 1
   if [ -n "\${FIXTURE_REBASE_REMOTE:-}" ]; then
-    [ "$HAM_CLOSE_REBASE_HEAD" = "$published_head" ] || return 1
-    git push -q --force-with-lease="refs/heads/feature:$FIXTURE_LIVE_HEAD" "$FIXTURE_REBASE_REMOTE" \
-      "$published_head:refs/heads/feature" || return 1
+    lease="$FIXTURE_LIVE_HEAD"
+    if [ -n "\${HAM_CLOSE_REBASE_HEAD:-}" ]; then
+      [ "$HAM_CLOSE_REBASE_HEAD" = "$published_head" ] || return 1
+      lease=$(grep '^source=' "$HAM_RUN_DIR/conflict-repair-publish.env" | cut -d= -f2)
+    fi
+    git push -q --force-with-lease="refs/heads/feature:$lease" "$FIXTURE_REBASE_REMOTE" "$published_head:refs/heads/feature" || return 1
+    printf '%s\n' "$published_head" >> "$FIXTURE_LOG.pushes"
   fi
   export HAM_PUSHED_HEAD="$published_head"
   if [ "\${FIXTURE_SCOPE_DISCLOSURE_FAIL:-0}" = 1 ]; then
@@ -1290,6 +1302,207 @@ test('a real child-check timeout publishes conflict repair after the controller 
   assert.ok(events.findIndex(event => event.startsWith('publish ')) > -1 && wait > events.findIndex(event => event.startsWith('publish ')), events.join('\n'));
   assert.ok(!events.some(event => event.startsWith('gh pr merge')));
 });
+
+// CONFLICTCONVERGE-01: a PR that conflicts with its base and carries a local
+// remediation commit the PR lacks. The live PR is still the reviewed head.
+function conflictingRemediationFixture(t, { mergeable = 'CONFLICTING', clean = true } = {}) {
+  const f = hammerFixture(t, { liveHead: 'reviewed' });
+  const gitEnv = { ...f.env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+    GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
+  const git = (...args) => execFileSync('git', args, { cwd: f.checkout, encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'], env: gitEnv }).trim();
+  const remote = join(f.dir, 'remote.git');
+  git('init', '-q', '--bare', remote);
+  git('remote', 'add', 'origin', remote);
+  git('push', '-q', 'origin', `${f.shas.reviewed}:refs/heads/feature`);
+  git('checkout', '-qb', 'upstream', f.shas.reviewed);
+  mkdirSync(join(f.checkout, 'src'), { recursive: true });
+  if (clean) {
+    writeFileSync(join(f.checkout, 'upstream-only.txt'), 'base only\n');
+    git('add', 'upstream-only.txt');
+  } else {
+    writeFileSync(join(f.checkout, 'src/example.mjs'), 'export const upstream = true;\n');
+    git('add', 'src/example.mjs');
+  }
+  git('commit', '-qm', 'Synthetic base advancement');
+  const base = git('rev-parse', 'HEAD');
+  git('push', '-q', 'origin', 'HEAD:refs/heads/main');
+  git('checkout', '-q', '--detach', f.shas.head);
+  const inputs = join(f.run, 'inputs.sh');
+  writeFileSync(inputs, `${readFileSync(inputs, 'utf8')}
+ham_bounded_git_sync() { git fetch -q origin "$@"; }
+ham_pr() {
+  printf '{"state":"OPEN","isDraft":false,"headRefOid":"%s","baseRefName":"main","headRefName":"feature"}\\n' \\
+    "$(git --git-dir="$FIXTURE_REBASE_REMOTE" rev-parse refs/heads/feature)"
+}
+`);
+  const config = join(f.dir, 'config.yaml');
+  writeFileSync(config, 'version: 1\nroles:\n  adversarial:\n    merge_authority:\n      required_check_contexts: [unit]\n');
+  const close = (extra = {}, planName, timeoutMs) => f.close({ ...gitEnv, FIXTURE_REBASE_REMOTE: remote,
+    FIXTURE_MERGEABLE: mergeable, AGENT_OS_CONFIG_PATH: config, FIXTURE_GREEN_HEAD: 'any', ...extra }, planName, timeoutMs);
+  const pushLog = `${f.dir}/events.log.pushes`;
+  const pushes = () => (existsSync(pushLog) ? readFileSync(pushLog, 'utf8').trim().split('\n') : []);
+  return { ...f, git, close, base, pushes, remoteHead: () => git(`--git-dir=${remote}`, 'rev-parse', 'refs/heads/feature') };
+}
+
+// CONFLICTCONVERGE-01: install the synthetic mirror battery the real validator
+// selects for a replay, and drop the plan's explicit file list so it does.
+function installMirrorBattery(f) {
+  const dir = join(f.checkout, 'scripts/ci-mirror');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'run-ci-mirror.py'), readFileSync(join(root, 'test/fixtures/ci-mirror-contract.py')));
+  writeFileSync(join(dir, 'checks.json'), JSON.stringify({ 'path-glob': { 'src/**': [
+    { name: 'OSS-readiness enforced gate', command: 'python3 scripts/audit-oss-readiness-hardcodes.py --strict' },
+    { name: 'unit', command: 'fixture-command unit' },
+  ] } }));
+  writeFileSync(join(f.checkout, '.git/info/exclude'), '/scripts/ci-mirror/\n');
+  const planPath = join(f.run, 'close-plan.json');
+  const plan = JSON.parse(readFileSync(planPath));
+  delete plan.validationFiles;
+  writeFileSync(planPath, JSON.stringify(plan));
+  return join(f.dir, 'local-checks');
+}
+
+test('CONFLICTCONVERGE-01: a conflicting PR with a local remediation is repaired onto its base before one review handoff', async t => {
+  const f = conflictingRemediationFixture(t);
+  const result = await f.close();
+  assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.closeResult.outcome, 'exact-head-review-required');
+  // The remediation publishes first, then the exact replay of it onto the base.
+  const [remediation, replay, ...rest] = f.pushes();
+  assert.equal(remediation, f.shas.head);
+  assert.deepEqual(rest, []);
+  assert.equal(f.remoteHead(), replay);
+  assert.notEqual(replay, remediation);
+  f.git('merge-base', '--is-ancestor', f.base, replay);
+  assert.equal(f.git('log', '--format=%s', `${f.base}..${replay}`), 'Synthetic remediation');
+  const events = f.events();
+  assert.deepEqual(events.filter(event => /^(validate |publish |review-handoff )/.test(event)), [
+    'validate --canonical -- src/example.mjs',
+    'publish publication-only=1 held=0 total=1 doc=not applicable',
+    'validate --canonical -- src/example.mjs',
+    'publish publication-only=1 held=0 total=1 doc=not applicable',
+    `review-handoff ${replay} --exact-head`,
+  ], events.join('\n'));
+  assert.ok(!events.some(event => event.startsWith('gh pr merge')));
+  assert.equal(readFileSync(join(f.run, 'final-gate-rebases'), 'utf8').trim(), '1');
+});
+
+for (const mergeable of ['MERGEABLE', 'UNKNOWN']) {
+  test(`CONFLICTCONVERGE-01: a ${mergeable} PR with a local remediation is published and reviewed as before`, async t => {
+    const f = conflictingRemediationFixture(t, { mergeable });
+    const result = await f.close();
+    assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
+    assert.equal(result.closeResult.outcome, 'exact-head-review-required');
+    assert.deepEqual(f.pushes(), [f.shas.head]);
+    assert.equal(f.remoteHead(), f.shas.head);
+    assert.ok(!existsSync(join(f.run, 'final-gate-rebases')));
+    assert.deepEqual(f.events().filter(event => /^(validate |publish |review-handoff )/.test(event)), [
+      'validate --canonical -- src/example.mjs',
+      'publish publication-only=1 held=0 total=1 doc=not applicable',
+      `review-handoff ${f.shas.head} --exact-head`,
+    ]);
+  });
+}
+
+test('CONFLICTCONVERGE-01: an exhausted conflict budget stops with needs-rebase-repair on the published remediation', async t => {
+  const f = conflictingRemediationFixture(t);
+  writeFileSync(join(f.run, 'final-gate-rebases'), '2\n');
+  const result = await f.close();
+  assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.closeResult.outcome, 'needs-rebase-repair');
+  assert.equal(result.closeResult.leaseHeld, false);
+  assert.deepEqual(f.pushes(), [f.shas.head]);
+  assert.equal(f.remoteHead(), f.shas.head);
+  const events = f.events();
+  assert.ok(events.includes(`terminal-audit needs-rebase-repair ${f.shas.head}`), events.join('\n'));
+  assert.ok(!events.some(event => /^(review-handoff|gh pr merge)/.test(event)));
+  const audit = readAmaAuditEntry(f.dir, f.auditIdentity.repo, f.auditIdentity.prNumber, f.shas.head);
+  assert.equal(audit.attempts.at(-1).reason, 'needs-rebase-repair');
+});
+
+test('CONFLICTCONVERGE-01: a semantic conflict stops with needs-rebase-repair and leaves the replay unpublished', async t => {
+  const f = conflictingRemediationFixture(t, { clean: false });
+  const result = await f.close();
+  assert.equal(result.status, 21, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.closeResult.outcome, 'needs-rebase-repair');
+  assert.deepEqual(f.pushes(), [f.shas.head]);
+  assert.equal(f.remoteHead(), f.shas.head);
+  assert.ok(!f.events().some(event => /^(review-handoff|gh pr merge)/.test(event)));
+});
+
+test('CONFLICTCONVERGE-01: a replay with an observed local failure is not published', async t => {
+  const f = conflictingRemediationFixture(t);
+  const result = await f.close({ FIXTURE_REPLAY_FAIL: '1' });
+  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.closeResult.outcome, 'validation-failed');
+  assert.deepEqual(f.pushes(), [f.shas.head]);
+  assert.equal(f.remoteHead(), f.shas.head);
+  assert.ok(!f.events().some(event => /^(review-handoff|gh pr merge)/.test(event)));
+});
+
+test('CONFLICTCONVERGE-01: a PR head that moves before the repair stops without publishing the replay', async t => {
+  const f = conflictingRemediationFixture(t);
+  const inputs = join(f.run, 'inputs.sh');
+  // The PR head moves between the remediation push and the repair's head check.
+  writeFileSync(inputs, `${readFileSync(inputs, 'utf8')}
+ham_pr() {
+  printf '{"state":"OPEN","isDraft":false,"headRefOid":"%s","baseRefName":"main","headRefName":"feature"}\\n' \\
+    "$(printf '%040d' 7)"
+}
+`);
+  const result = await f.close();
+  assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.closeResult.outcome, 'head-changed');
+  assert.deepEqual(f.pushes(), [f.shas.head]);
+  assert.ok(!f.events().some(event => /^(review-handoff|gh pr merge)/.test(event)));
+});
+
+for (const variant of ['clean', 'artifacts']) test(`CONFLICTCONVERGE-01: a replay whose battery outlives the absolute deadline with no local failure is published (${variant} checkout)`, async t => {
+  const f = conflictRebaseFixture(t);
+  const localChecks = installMirrorBattery(f);
+  const result = await f.close({ FIXTURE_REAL_CONTROLLER: '1', FIXTURE_REAL_VALIDATE: '1',
+    PATH: `${f.bin}:${process.env.PATH}`, FIXTURE_LOCAL_CHECKS: localChecks,
+    FIXTURE_HANG: 'unit', FIXTURE_NOMINAL_TIMEOUT: '3', ...(variant === 'artifacts' ? { FIXTURE_HANG_DIRTY: 'build-output.tmp' } : {}), FIXTURE_GREEN_HEAD: f.head,
+    HAM_LOCAL_VALIDATION_CI_DEDUP: '0' }, undefined, 90_000);
+  const receipt = JSON.parse(readFileSync(join(f.run, `validation-deferred-${f.head}.json`)));
+  assert.equal(receipt.reason, 'absolute-timeout', `${result.stdout}\n${result.stderr}`);
+  assert.equal(receipt.localFailureObserved, false);
+  assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.closeResult.outcome, 'exact-head-review-required');
+  assert.equal(f.remoteHead(), f.head);
+  const events = f.events();
+  assert.ok(events.includes(`review-handoff ${f.head} --exact-head`), events.join('\n'));
+  assert.ok(!events.some(event => event.startsWith('gh pr merge')));
+  // The battery's debris is gone and the receipt binds the exact committed head.
+  assert.equal(execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: f.checkout, encoding: 'utf8' }), '');
+  assert.equal(JSON.parse(readFileSync(join(f.run, `validation-deferred-${f.head}.json`))).cleanCheckout, true);
+});
+
+// The restore is bounded to an inconclusive replay: an observed failure or an
+// ordinary (non-replay) head keeps the dirty checkout unpublishable.
+for (const [name, extra, replay] of [
+  ['a replay with an observed local failure', { FIXTURE_HANG_TAP: '1' }, true],
+  ['an ordinary head', {}, false],
+]) {
+  test(`CONFLICTCONVERGE-01: ${name} whose battery left artifacts is not restored or published`, async t => {
+    const f = conflictRebaseFixture(t);
+    const localChecks = installMirrorBattery(f);
+    if (!replay) {
+      // An env file naming another head leaves the checkout an ordinary head.
+      const env = join(f.run, 'conflict-repair-publish.env');
+      writeFileSync(env, readFileSync(env, 'utf8').replace(/^head=.*$/m, `head=${'0'.repeat(40)}`));
+    }
+    const result = await f.close({ FIXTURE_REAL_CONTROLLER: '1', FIXTURE_REAL_VALIDATE: '1',
+      PATH: `${f.bin}:${process.env.PATH}`, FIXTURE_LOCAL_CHECKS: localChecks,
+      FIXTURE_HANG: 'unit', FIXTURE_NOMINAL_TIMEOUT: '3', FIXTURE_HANG_DIRTY: 'build-output.tmp',
+      FIXTURE_GREEN_HEAD: f.head, HAM_LOCAL_VALIDATION_CI_DEDUP: '0', ...extra }, undefined, 90_000);
+    assert.notEqual(result.status, 20, `${result.stdout}\n${result.stderr}`);
+    assert.equal(f.remoteHead(), f.shas.head);
+    assert.ok(!f.events().some(event => /^(publish |review-handoff |gh pr merge)/.test(event)));
+    assert.ok(existsSync(join(f.checkout, 'build-output.tmp')));
+  });
+}
 
 test('a scope disclosure failure after publication still hands off review', async t => {
   const f = conflictRebaseFixture(t);

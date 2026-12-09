@@ -452,23 +452,94 @@ function alertDeliveryHeartbeatStatus({ env = process.env } = {}) {
 }
 
 function setHealthDelivered(rootDir, deliveredAt) {
-  const pendingCount = countDirEntries(pendingDir(rootDir));
-  const inflightCount = countDirEntries(inflightDir(rootDir));
-  const quarantineCount = countDirEntries(quarantineDir(rootDir));
-  const deadLetterCount = countDirEntries(deadLetterDir(rootDir));
-  const ready = pendingCount === 0 && inflightCount === 0 && quarantineCount === 0
-    && deadLetterCount === 0;
+  const counts = {
+    pendingCount: countDirEntries(pendingDir(rootDir)),
+    inflightCount: countDirEntries(inflightDir(rootDir)),
+    quarantineCount: countDirEntries(quarantineDir(rootDir)),
+    deadLetterCount: countDirEntries(deadLetterDir(rootDir)),
+  };
+  const { ready } = classifyAlertSinkReadiness(rootDir, counts, deliveredAt);
   const prior = readHealth(rootDir);
   return writeHealth(rootDir, {
     ...prior,
     ready,
-    pendingCount,
-    quarantineCount,
-    deadLetterCount,
+    pendingCount: counts.pendingCount,
+    quarantineCount: counts.quarantineCount,
+    deadLetterCount: counts.deadLetterCount,
     lastDeliveredAt: deliveredAt,
     lastFailureReason: ready ? null : prior.lastFailureReason,
     lastFailureAt: ready ? null : prior.lastFailureAt,
   });
+}
+
+// Quarantine and dead-letter entries are permanent history, so they cannot
+// define readiness by existing. The sink is ready when nothing is pending or
+// inflight, a successful delivery has been recorded, and no residue entry is
+// at or after that delivery (a same-instant tie cannot be ordered, so it stays
+// not ready). Both health paths share this one rule.
+function classifyAlertSinkReadiness(rootDir, counts, lastDeliveredAt, fsImpl = {}) {
+  const deliveredMs = Date.parse(lastDeliveredAt);
+  const residue = newestAlertResidueMs(rootDir, counts, fsImpl);
+  const residueSettled = !residue.unknown && (
+    residue.newestMs === null || (Number.isFinite(deliveredMs) && residue.newestMs < deliveredMs)
+  );
+  return {
+    ready: counts.pendingCount === 0 && counts.inflightCount === 0
+      && Number.isFinite(deliveredMs) && residueSettled,
+    newestResidueAt: residue.newestMs === null ? null : new Date(residue.newestMs).toISOString(),
+  };
+}
+
+// Time the sink recorded for a residue entry: a dead-letter document's own
+// deadLetteredAt, a quarantined file's name stamp (the quarantine convention),
+// else the file mtime. An entry whose time cannot be read is "unknown" and
+// blocks readiness rather than being assumed old.
+let residueTimeCache = new Map();
+function newestAlertResidueMs(rootDir, counts, fsImpl = {}) {
+  const list = fsImpl.readdirSync || readdirSync;
+  const read = fsImpl.readFileSync || readFileSync;
+  const stat = fsImpl.statSync || statSync;
+  const seen = new Map();
+  let newestMs = null;
+  let unknown = false;
+  for (const [count, directoryPath, kind] of [
+    [counts.quarantineCount, quarantineDir(rootDir), 'quarantine'],
+    [counts.deadLetterCount, deadLetterDir(rootDir), 'dead-letter'],
+  ]) {
+    if (!count) continue;
+    for (const name of list(directoryPath).filter((entry) => entry.endsWith('.json'))) {
+      const filePath = join(directoryPath, name);
+      let entryMs = kind === 'quarantine' ? quarantineStampMs(name) : null;
+      if (entryMs === null) {
+        try {
+          const { mtimeMs } = stat(filePath);
+          const cached = residueTimeCache.get(filePath);
+          if (cached?.mtimeMs === mtimeMs && cached.read === read) {
+            entryMs = cached.ms;
+          } else {
+            entryMs = mtimeMs;
+            if (kind === 'dead-letter') {
+              try {
+                const recorded = Date.parse(JSON.parse(read(filePath, 'utf8')).deadLetteredAt);
+                if (Number.isFinite(recorded)) entryMs = recorded;
+              } catch { /* No readable recorded time: the file mtime stands. */ }
+            }
+          }
+          seen.set(filePath, { mtimeMs, read, ms: entryMs });
+        } catch { /* An unreadable entry time stays unknown. */ }
+      }
+      if (!Number.isFinite(entryMs)) { unknown = true; continue; }
+      if (newestMs === null || entryMs > newestMs) newestMs = entryMs;
+    }
+  }
+  residueTimeCache = seen; // Entries that left the sink are dropped.
+  return { newestMs, unknown };
+}
+
+function quarantineStampMs(name) {
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z-/u.exec(name);
+  const ms = match ? Date.parse(`${match[1]}T${match[2]}:${match[3]}:${match[4]}.${match[5]}Z`) : Number.NaN;
+  return Number.isFinite(ms) ? ms : null;
 }
 
 function resolveAlertTransportDefaults(env = process.env, {
@@ -1577,11 +1648,15 @@ function readAlertSinkHealth({
         readdirSyncImpl: fsImpl.readdirSync || readdirSync,
       });
     }
+    const { ready, newestResidueAt } = classifyAlertSinkReadiness(
+      rootDir, counts, health.lastDeliveredAt, fsImpl
+    );
     return {
       ...health,
       rootDir,
-      ready: Object.values(counts).every((count) => count === 0),
+      ready,
       ...counts,
+      newestResidueAt,
       quarantineEventCounts: quarantineEventCounts(rootDir, counts.quarantineCount, fsImpl),
       healthCheckError: null,
     };

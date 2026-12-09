@@ -1091,9 +1091,11 @@ function pickAdversarialGateStatus({
     const captureMatches = reviewed && String(capturedReview?.headSha ?? '').trim() === reviewed;
     // A live lookup answers for the current head. A proven cross-head carry
     // still uses its own reviewed head and adjudication evidence.
-    const reviewBody = liveHeadReview !== undefined && reviewed && reviewed === headSha
-      ? liveReviewVerdict(liveHeadReview)?.body
-      : (typeof rowBody === 'string' && rowBody.trim() ? rowBody : captureMatches ? capturedReview?.body : null);
+    let reviewBody = typeof rowBody === 'string' && rowBody.trim() ? rowBody : captureMatches ? capturedReview?.body : null;
+    if (liveHeadReview !== undefined && reviewed && reviewed === headSha) {
+      const live = liveReviewVerdict(liveHeadReview);
+      if (!live || live.verdict) reviewBody = live?.body;
+    }
     if (typeof reviewBody === 'string' && reviewBody.trim()) {
       const normalizedVerdict = normalizeEffectiveReviewVerdict(reviewBody);
       if (normalizedVerdict === 'comment-only' || normalizedVerdict === 'approved') {
@@ -1344,7 +1346,8 @@ async function buildAdversarialGateSnapshot(rootDir, {
   }
   let capturedReview = null;
   const liveLookupCoversReviewedHead = liveHeadReview !== undefined && effectiveReviewedHead === headSha;
-  if (!liveLookupCoversReviewedHead && !latestJob && !String(extractReviewBodyFromRow(resolvedRow) ?? '').trim()
+  const canUseStoredFirstPass = !liveLookupCoversReviewedHead || liveReviewVerdict(liveHeadReview)?.verdict === '';
+  if (canUseStoredFirstPass && !latestJob && !String(extractReviewBodyFromRow(resolvedRow) ?? '').trim()
     && reviewRowStatus(resolvedRow) === 'posted') {
     const pass = findCapturedReviewerPassForHead(rootDir, { repo, prNumber, headSha: effectiveReviewedHead });
     if (pass) capturedReview = { body: pass.body_md, headSha: pass.head_sha };

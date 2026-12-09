@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ensureReviewStateSchema, openReviewStateDb } from './review-state.mjs';
+import { ensureReviewStateSchema, openReviewStateDb, REVIEW_STATE_SCHEMA_VERSION } from './review-state.mjs';
 import { withSqliteBusyRetrySync } from './sqlite-busy-retry.mjs';
 import { findingBacklogMaxAgeMs } from './finding-backlog-window.mjs';
 import { persistReviewFindings } from './review-finding-records.mjs';
@@ -74,7 +74,9 @@ export function resolveFindingsCaptureIdentity({ rootDir, repo, prNumber, headSh
   try {
     const verifiedVersion = String(verifiedBody ?? '').trim() ? sha256(verifiedBody) : null;
     const pass = withSqliteBusyRetrySync(() => {
-      ensureReviewStateSchema(db);
+      if (db.pragma('main.user_version', { simple: true }) < REVIEW_STATE_SCHEMA_VERSION) {
+        ensureReviewStateSchema(db);
+      }
       return db.transaction(() => {
         const captured = readCapturedPassForHead(db, { repo, prNumber, headSha });
         if (!captured) throw noPassOnHeadError(db, { repo, prNumber, headSha, version: verifiedVersion });

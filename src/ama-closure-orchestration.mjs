@@ -526,7 +526,7 @@ function trackCoexistenceOperation(operationTracker, operation) {
 }
 
 // Head-bound read proofs only. Live review/CI reads and side effects are never
-// reusable merge authority; those operations still execute on every pass.
+// reusable merge authority.
 export const AMA_REUSABLE_PROOF_OPERATIONS = new Set([
   'closer-only-review-delta', 'stale-head-suppression-proof',
   'head-closer-verified-commit', 'ham-terminal-remediation-evidence',
@@ -558,10 +558,15 @@ export function createAmaProofCache({ maxEntries = 256, workTimeoutMs = loadAwar
         for (const name of entry.reads.keys()) {
           if (name.startsWith('ham-terminal-remediation-evidence')) entry.reads.delete(name);
         }
+        entry.parkedDismissal = null;
         entry.evidenceVersion = evidenceVersion;
       }
       const { reads, controller: scopeController } = entry;
       return {
+        hasParkedDismissal(key) { return entry.parkedDismissal === key; },
+        recordParkedDismissal(key) {
+          if (entry.evidenceVersion === evidenceVersion) entry.parkedDismissal = key;
+        },
         read(name, fn) {
           if (!reads.has(name)) {
             const controller = new AbortController();
@@ -2503,6 +2508,9 @@ async function dispatchAmaClosureFor({
   let liveHeadCloserAuthored = false;
   let hamTerminalRemediationEvidenceOptions = null;
   let hamTerminalRemediationValidated = false;
+  const budgetPark = shared.decision.row === 'R07-stop'
+    && ['retry-exhausted', 'lifetime-exhausted'].includes(shared.decision.reason);
+  let budgetParkProofFailed = false;
   const reviewedHeadIsStale = Boolean(
     reviewState.headSha &&
       currentPrHeadSha &&
@@ -2604,12 +2612,10 @@ async function dispatchAmaClosureFor({
       }
     } catch (err) {
       throwIfAborted(signal);
-      if (err?.code === 'AMA_COEXISTENCE_OPERATION_TIMEOUT') {
+      if (!budgetPark && (err?.code === 'AMA_COEXISTENCE_OPERATION_TIMEOUT' || isTransientGhError(err))) {
         throw err;
       }
-      if (isTransientGhError(err)) {
-        throw err;
-      }
+      budgetParkProofFailed = budgetPark;
       logger?.warn?.(
         `[watcher] HAM stale-head resume proof failed for ${repoPath}#${prNumber} ` +
           `head=${String(currentPrHeadSha || '').slice(0, 12)}; not allowing hammer resume: ` +
@@ -2647,30 +2653,39 @@ async function dispatchAmaClosureFor({
   ) || 0;
   if (
     dismissStaleRequestChangesOnResolved &&
-    standingBlockingFindingCount > 0
+    standingBlockingFindingCount > 0 &&
+    !budgetParkProofFailed
   ) {
-    throwIfAborted(signal);
-    await runCoexistenceOperation(
-      'dismiss-superseded-blocking-verdict',
-      ({ signal: operationSignal }) => dismissSupersededBlockingVerdictAtRemediatedHeadImpl({
-        repo: repoPath,
-        prNumber,
-        currentHeadSha: currentPrHeadSha || candidate?.headSha || null,
-        hamTerminalRemediationValidated,
-        authoritativeReviewerLogins,
-        env,
-        logger,
-        signal: operationSignal,
-      }),
-      {
-        timeoutMs: operationTimeoutMs,
-        parentSignal: signal,
-        operationTracker,
-        logger,
-        repoPath,
-        prNumber,
-      },
-    );
+    const dismissalHead = currentPrHeadSha || candidate?.headSha || null;
+    const parkedDismissalKey = budgetPark
+      ? JSON.stringify([dismissalHead, reviewState.headSha, shared.decision.reason, authoritativeReviewerLogins])
+      : null;
+    if (!parkedDismissalKey || !getProofScope().hasParkedDismissal(parkedDismissalKey)) {
+      try {
+        throwIfAborted(signal);
+        const dismissal = await runCoexistenceOperation(
+          'dismiss-superseded-blocking-verdict',
+          ({ signal: operationSignal }) => dismissSupersededBlockingVerdictAtRemediatedHeadImpl({
+            repo: repoPath,
+            prNumber,
+            currentHeadSha: dismissalHead,
+            hamTerminalRemediationValidated,
+            authoritativeReviewerLogins,
+            env,
+            logger,
+            signal: operationSignal,
+          }),
+          { timeoutMs: operationTimeoutMs, parentSignal: signal, operationTracker, logger, repoPath, prNumber },
+        );
+        if (parkedDismissalKey && dismissal?.ok === true) {
+          getProofScope().recordParkedDismissal(parkedDismissalKey);
+        }
+      } catch (err) {
+        throwIfAborted(signal);
+        if (!budgetPark) throw err;
+        logger?.warn?.(`[watcher] parked HAM verdict dismissal failed for ${repoPath}#${prNumber}: ${err?.message || err}`);
+      }
+    }
   }
 
   if (hamTerminalRemediationValidated && !closureOwnerInput.attested) {

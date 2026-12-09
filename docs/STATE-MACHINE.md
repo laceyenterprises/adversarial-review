@@ -4309,7 +4309,10 @@ review on a green MERGEABLE head is not shadowed by the spent budget: it selects
 the daemon row. Before parking a stale reviewed head, closure validates any
 terminal HAM remediation and checks whether it can dismiss a strictly superseded
 blocking verdict. The certificate leaves the cap and exact-head review requirement
-in force. A budget still spent by real attempts selects a named operator
+in force. Failures in these pre-park reads or dismissal still reach operator
+escalation. A successful dismissal check is reused within the current proof scope
+while the head pair, budget reason, reviewer set and PR evidence match.
+A budget still spent by real attempts selects a named operator
 escalation: `closure-retry-exhausted` or `closure-lifetime-exhausted`, published
 as the pass result reason with an operator-owned `closureTerminal`. The existing wait store reserves delivery once
 per episode and refunds a failed page. Lifetime exhaustion retains its page

@@ -1006,7 +1006,7 @@ function closerResumeFixture(scenario, { reviewedHead = HEAD, liveHead = 'H1', r
   return { args, wakes, payloads, liveHeads };
 }
 
-test('a lifetime-capped stale head validates terminal remediation before parking', async t => {
+function lifetimeCappedStaleHeadFixture(t) {
   const reviewedHead = 'a'.repeat(40);
   const liveHead = 'b'.repeat(40);
   const { args, payloads } = closerResumeFixture('blocking', { reviewedHead, liveHead });
@@ -1036,18 +1036,73 @@ test('a lifetime-capped stale head validates terminal remediation before parking
     hamTerminalRemediationGroundTruth: { commit, auditComment,
       range: { verified: true, reviewedHead, currentHead: liveHead, baseSha: reviewedHead, commits: [liveHead] } },
   });
-  const dismissals = [];
-  args.dismissSupersededBlockingVerdictAtRemediatedHeadImpl = async options => { dismissals.push(options); };
-  args.observeClosureWaitImpl = async () => ({ paged: true });
+  const pages = [];
+  args.observeClosureWaitImpl = async options => {
+    if (options.waitClass === 'closure-lifetime-exhausted') pages.push(options);
+    return { paged: true };
+  };
   args.runDaemonCleanMergeAttemptImpl = async () => assert.fail('a certificate does not replace independent review');
+  return { args, liveHead, pages, payloads };
+}
+
+test('a lifetime-capped stale head validates terminal remediation and reuses successful dismissal', async t => {
+  const { args, liveHead, pages, payloads } = lifetimeCappedStaleHeadFixture(t);
+  let evidenceReads = 0;
+  const resolveEvidence = args.resolveHamTerminalRemediationEvidenceImpl;
+  args.resolveHamTerminalRemediationEvidenceImpl = async options => {
+    evidenceReads++;
+    return resolveEvidence(options);
+  };
+  const dismissals = [];
+  args.dismissSupersededBlockingVerdictAtRemediatedHeadImpl = async options => {
+    dismissals.push(options);
+    return { ok: true };
+  };
 
   const result = await maybeDispatchAmaClosureFor(args);
   assert.equal(result.reason, 'closure-lifetime-exhausted');
   assert.equal(dismissals.length, 1);
   assert.equal(dismissals[0].currentHeadSha, liveHead);
   assert.equal(dismissals[0].hamTerminalRemediationValidated, true);
+  assert.equal(pages[0].headSha, liveHead);
+  assert.equal((await maybeDispatchAmaClosureFor(args)).reason, 'closure-lifetime-exhausted');
+  assert.equal(evidenceReads, 1);
+  assert.equal(dismissals.length, 1);
+  args.candidate.prUpdatedAt = '2026-06-13T12:40:00Z';
+  await maybeDispatchAmaClosureFor(args);
+  assert.equal(dismissals.length, 2, 'updated PR evidence triggers a fresh dismissal check');
   assert.equal(payloads.length, 0);
 });
+
+for (const [name, implementation, timeout] of [
+  ['transient suppression proof', 'resolveHeadCloserCommitSuppressionImpl', false],
+  ['terminal evidence timeout', 'resolveHamTerminalRemediationEvidenceImpl', true],
+  ['verdict dismissal timeout', 'dismissSupersededBlockingVerdictAtRemediatedHeadImpl', true],
+]) {
+  test(`a lifetime-capped stale head still pages after ${name}`, async t => {
+    const { args, liveHead, pages, payloads } = lifetimeCappedStaleHeadFixture(t);
+    let attempts = 0;
+    args.operationTimeoutMs = 40;
+    args.dismissSupersededBlockingVerdictAtRemediatedHeadImpl = async () => ({ ok: true });
+    args[implementation] = async () => {
+      attempts++;
+      if (timeout) return new Promise(() => {});
+      throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+    };
+    const result = await maybeDispatchAmaClosureFor(args);
+    assert.ok(attempts > 0, 'the failing operation was reached');
+    assert.equal(result.reason, 'closure-lifetime-exhausted');
+    assert.equal(result.closureTerminal.owner, 'operator');
+    assert.deepEqual(pages.map(page => page.headSha), [liveHead]);
+    assert.equal(payloads.length, 0);
+    if (implementation === 'dismissSupersededBlockingVerdictAtRemediatedHeadImpl') {
+      args[implementation] = async () => { attempts++; return { ok: true }; };
+      await maybeDispatchAmaClosureFor(args);
+      await maybeDispatchAmaClosureFor(args);
+      assert.equal(attempts, 2, 'a timed-out dismissal retries and a successful check is reused');
+    }
+  });
+}
 
 test('LEASEDEFER-01 HAM rebase still needs independent review of the validated head', async () => {
   const { args, payloads } = closerResumeFixture('green');

@@ -229,6 +229,18 @@ test('shape B: the gate prefers the current live blocker and waits if the live l
   assert.equal(pickAdversarialGateStatus({ ...unreadable, env: {} }).reason, 'awaiting-ledger');
 });
 
+test('shape B: a resolved lookup without a verdict uses stored first-pass evidence for status', async t => {
+  const fx = shapeB(t);
+  const liveHeadReview = { resolved: true, bodies: ['Review in progress.'] };
+  for (const reviewRow of [fx.row, { ...fx.row, review_body: COMMENT_BODY }]) {
+    const snapshot = await buildAdversarialGateSnapshot(fx.rootDir, {
+      repo, prNumber, headSha: H2, reviewRow, liveHeadReview, includeSettledReview: true,
+    });
+    assert.equal(pickAdversarialGateStatus({ ...snapshot, env: {} }).reason, 'review-settled');
+    assert.equal(snapshot.settledReview.verdict, '', 'merge authority still needs a live verdict');
+  }
+});
+
 test('a captured review without a head cannot settle a posted row without a head', () => {
   const decision = pickAdversarialGateStatus({ reviewRow: { review_status: 'posted', reviewer: 'claude' },
     capturedReview: { body: COMMENT_BODY }, env: {} });

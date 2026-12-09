@@ -87,7 +87,7 @@ test('a provision prerequisite refusal is held once with its code and artifact, 
   assert.equal(JSON.parse(batch.hold_json).reason, 'batch-dispatch-prerequisite-missing');
   assert.deepEqual(state.held().map(({ reason }) => reason), ['batch-dispatch-prerequisite-missing']);
   assert.ok(state.logs.some(line => line.includes(`needs-operator ${batch.batch_id}: batch-dispatch-prerequisite-missing`)));
-  // One log record still carries the full redacted stderr.
+  // The short stderr fits in one redacted log record.
   const record = state.logs.find(line => line.includes('batch-dispatch-prerequisite-missing\nstderr:'));
   assert.match(record, /FutureWarning[\s\S]*ProvisionError[\s\S]*HQ_CLEARABLE_REFUSAL/);
   assert.doesNotMatch(record, /sample-trees/);
@@ -104,6 +104,24 @@ test('a provision prerequisite refusal is held once with its code and artifact, 
   }
   const alert = findingBacklogAlert(summarizeFindingBacklog(state.dbHandle, fixtureNow + 3 * DAY));
   assert.match(alert.recommendedAction, /Declare the repository's CI mirror checks.*bin\/findings-batch-release\.mjs/);
+});
+
+test('durable refusal logs bound both streams after redacting credentials that cross the cut', async t => {
+  const secret = `ghp_${'FixtureSecret'.repeat(450)}`;
+  const output = `old diagnostic\n${'a'.repeat(4500)}\n${secret}\n${'b'.repeat(2200)}\n${PROVISION_REFUSAL}`;
+  const state = runner(t, { stdout: output, stderr: output });
+  await state.run();
+  const record = state.logs.find(line => line.includes('batch-dispatch-prerequisite-missing\nstderr:'));
+  const [, diagnostics] = record.split('\nstderr:\n');
+  const streams = diagnostics.split('\nstdout:\n');
+  assert.equal(streams.length, 2);
+  for (const stream of streams) {
+    assert.equal(stream.length, 4096);
+    assert.match(stream, /^…/);
+    assert.match(stream, /\[REDACTED_GITHUB_TOKEN\]/);
+    assert.match(stream, /HQ_CLEARABLE_REFUSAL/);
+    assert.doesNotMatch(stream, /old diagnostic|FixtureSecret|sample-trees/);
+  }
 });
 
 for (const [name, stderr] of [

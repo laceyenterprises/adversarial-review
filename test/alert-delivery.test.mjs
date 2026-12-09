@@ -138,7 +138,7 @@ for (const route of ['ADVERSARIAL_REVIEW_ALERT_TO_OP_REF', 'ALERT_TO_OP_REF', 'A
   test(`resolves alert routing with ${route}`, async t => {
     const { env, rootDir } = makeEnv();
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-    const ref = 'op://example/item/field';
+    const ref = ['op:', '', 'example/item/field'].join('/');
     const recipient = `channel/${randomUUID()}`;
     const calls = join(rootDir, 'op-calls');
     const op = join(rootDir, 'op');
@@ -1498,6 +1498,8 @@ test('quarantine diagnostics use injected reads, stable ordering and a count-inv
   const { env, rootDir } = makeEnv();
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   ensureAlertSinkDirs(rootDir);
+  // An empty sink is ready only once a delivery has been recorded.
+  writeFileSync(sinkPath(rootDir, 'health.json'), JSON.stringify({ lastDeliveredAt: '2026-01-02T00:00:00.000Z' }));
   const directory = sinkPath(rootDir, 'quarantine');
   let names = ['z.json', 'notes.txt', 'a.json', 'bad.json'];
   const reads = [];

@@ -41,6 +41,13 @@ for operator readability.
 - Pending work is counted from open PR rows with `posted_at IS NULL`. This keeps
   the page unmaskable: a stale or mistaken `review_status='posted'` cannot hide
   a PR that never received a real published review.
+- The waiting population excludes PRs the pipeline has refused or held, so
+  they cannot keep the page above zero: `malformed`, `unroutable-bot-author`,
+  `argus-security-queued`, the CI-blocked rereview status, operator holds, and
+  a review held by the public-hygiene scan (`review_status='failed'` with a
+  `[public-hygiene-hold]` failure message). The hold pages through its own alert
+  and is re-reviewed only after the head changes. Every other `failed` row still
+  counts.
 - Missing, unreadable, or malformed state files are treated as absent and must
   never suppress a real stall alert.
 - State writes are best-effort. Failure to write `last-posted-review.json` does

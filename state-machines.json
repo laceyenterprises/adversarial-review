@@ -2029,7 +2029,7 @@
     "src/orphan-post-reconcile.mjs": "a4f21f7764d361da91bfa699ad5261e41a2f8348f13c6330ea113b3ae4dad826",
     "src/posted-review-row.mjs": "ae3be33e5c3812b6d421eae1fa19311767e966681da0f8a997ae93127a1f3a07",
     "src/review-state-db.mjs": "6d67417ccb4594a504d6bcbd2a6d60a3a34b453f2fc18b5aeb0f5c45cdc43de7",
-    "src/review-state-statements.mjs": "020ca2b4bd412ccfa4eaec2c76e9c7a9d62c8bad9fb17e6e255c668e29bde0a9",
+    "src/review-state-statements.mjs": "47fa57988de85d9339b535ba59ef8bbb3855203fb8befd146c62915a697c07f4",
     "src/review-state.mjs": "fe1e6ef3255d5972a5acc795cd2d8a13d5aa92401872f03d05ea4203e85e8c62",
     "src/reviewer-ci-admission.mjs": "b24995f796ae6af2e665d93a30c954b1c78fc59ce62e88074cfb69b965837bdf",
     "src/reviewer-reattach.mjs": "8dae43abf2bd4c891f57194eb7ca0dbc97accd8712fbf783948c9160a9d1b61a",

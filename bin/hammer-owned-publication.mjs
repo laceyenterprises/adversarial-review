@@ -54,7 +54,7 @@ try {
         await assertPublicPushIdentity({ repo, head: candidate, previousHead, base, git: args =>
           hammerLocalGit(['--no-replace-objects', ...args]) });
       }
-      assertHammerSourceValidation(headSha, previousHead);
+      assertHammerSourceValidation(headSha, previousHead, source);
       if (candidate !== headSha) {
         if (git(['rev-parse', 'HEAD']) !== headSha || git(['status', '--porcelain'])) {
           throw movedPublicationHead('scratch changed before reduced Git publication');

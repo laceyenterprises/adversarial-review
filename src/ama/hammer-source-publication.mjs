@@ -89,7 +89,8 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
 
 // Re-read the local evidence at the write boundary. A stopped runner can
 // leave a failed check in its receipt after the initial publication decision.
-export function assertHammerSourceValidation(localHead, previousHead, { repo, prNumber } = {}) {
+export function assertHammerSourceValidation(localHead, previousHead,
+  { repo = process.env.HAM_REPO, prNumber = process.env.HAM_PR_NUMBER } = {}) {
   const runDir = process.env.HAM_RUN_DIR;
   const validation = readUnknownValidationReceipt(runDir, localHead);
   if (!validation) return;

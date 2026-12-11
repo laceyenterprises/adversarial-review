@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { discardHammerCandidates, hammerCandidateSaved } from '../src/ama/hammer-candidate-handoff.mjs';
+import { applyHammerCandidate, discardHammerCandidates, hammerCandidateSaved, saveHammerCandidate } from '../src/ama/hammer-candidate-handoff.mjs';
 import { priorValidationFailureContext } from '../src/ama/validation-failure.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -34,19 +34,21 @@ function fixture(t) {
   const env = { ...gitEnv, HAM_ROOT_DIR: root, HAM_REPO: REPO, HAM_PR_NUMBER: String(PR), HAM_BASE_HEAD: head };
   const nextSlot = () => { const slot = mkdtempSync(join(dir, 'slot-')); git(dir, 'clone', '-q', origin, slot); return slot; };
   // The previous run's canonical validation failed on its own candidate.
-  const stop = () => {
+  const stop = ({ explicitTarget = true, extraEnv = {} } = {}) => {
     mkdirSync(run, { recursive: true });
     writeFileSync(join(run, `validation-deferred-${candidate}.json`), JSON.stringify({ schemaVersion: 1, head: candidate,
       validation: 'unknown', localFailureObserved: true, failure: { tests: ['inventory contract'], outputTail: 'x' } }));
     return spawnSync(process.execPath, ['--input-type=module', '-e',
       `import { assertHammerSourceValidation } from ${JSON.stringify(publication)};
-       try { assertHammerSourceValidation(${JSON.stringify(candidate)}, ${JSON.stringify(head)}, { repo: ${JSON.stringify(REPO)}, prNumber: ${PR} }); }
+       try { assertHammerSourceValidation(${JSON.stringify(candidate)}, ${JSON.stringify(head)}${explicitTarget
+        ? `, ${JSON.stringify({ repo: REPO, prNumber: PR })}` : ''}); }
        catch (error) { console.log(error.phaseOutcome); }`],
-    { cwd: first, env: { ...env, HAM_RUN_DIR: run, HAM_HQ_ROOT: join(dir, 'hq') }, encoding: 'utf8' });
+    { cwd: first, env: { ...env, HAM_RUN_DIR: run, HAM_HQ_ROOT: join(dir, 'hq'), ...extraEnv }, encoding: 'utf8' });
   };
   const apply = (cwd, extra = {}) => spawnSync(process.execPath, [candidateCli, 'apply'], { cwd, env: { ...env, ...extra }, encoding: 'utf8' });
-  const target = { repo: REPO, prNumber: PR, rootDir: root };
-  return { dir, origin, root, head, candidate, stop, apply, nextSlot, target, saved: sha => hammerCandidateSaved({ ...target, headSha: sha ?? head }) };
+  const target = { repo: REPO, prNumber: PR, rootDir: root, env };
+  return { dir, origin, first, root, head, candidate, stop, apply, nextSlot, target,
+    saved: sha => hammerCandidateSaved({ ...target, headSha: sha ?? head }) };
 }
 
 test('a validation-failed stop persists the unpublished candidate keyed by PR head', t => {
@@ -57,6 +59,50 @@ test('a validation-failed stop persists the unpublished candidate keyed by PR he
   assert.match(result.stdout, /validation-failed/);
   assert.equal(f.saved(), true);
   assert.equal(f.saved('b'.repeat(40)), false);
+});
+
+test('publication validation uses the hammer target when the third argument is omitted', t => {
+  const f = fixture(t);
+  const result = f.stop({ explicitTarget: false });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /validation-failed/);
+  assert.equal(f.saved(), true);
+});
+
+test('missing publication target reports the failed save without creating a bucket', t => {
+  const f = fixture(t);
+  const result = f.stop({ explicitTarget: false, extraEnv: { HAM_REPO: undefined, HAM_PR_NUMBER: undefined } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /validation-failed/);
+  assert.match(result.stderr, /HAM candidate not saved \(missing-target\)/);
+  assert.equal(existsSync(join(f.root, 'data', 'hammer-candidates')), false);
+});
+
+test('invalid targets fail closed for all candidate operations', t => {
+  const f = fixture(t);
+  const unexpectedGit = () => assert.fail('invalid target reached Git');
+  for (const invalid of [{ repo: undefined }, { repo: ' ' }, { prNumber: undefined },
+    { prNumber: '7x' }, { prNumber: 0 }, { prNumber: 1.5 }]) {
+    const target = { ...f.target, ...invalid, git: unexpectedGit, headSha: f.head };
+    assert.deepEqual(saveHammerCandidate({ ...target, previousHead: f.head, localHead: f.candidate }),
+      { saved: false, reason: 'missing-target' });
+    assert.deepEqual(applyHammerCandidate(target), { applied: false, reason: null });
+    assert.equal(hammerCandidateSaved(target), false);
+    discardHammerCandidates(target);
+  }
+  assert.equal(existsSync(join(f.root, 'data', 'hammer-candidates')), false);
+});
+
+test('saving a candidate reports multiline Git stderr', t => {
+  const f = fixture(t);
+  const result = saveHammerCandidate({ ...f.target, previousHead: f.head, localHead: f.candidate,
+    git: args => {
+      if (args[0] !== 'bundle') return git(f.first, ...args);
+      throw Object.assign(new Error('Command failed: git bundle create'), {
+        stderr: Buffer.from('error: could not write bundle\nfatal: disk full\n'),
+      });
+    } });
+  assert.deepEqual(result, { saved: false, reason: 'save-failed: error: could not write bundle | fatal: disk full' });
 });
 
 test('a same-head re-drive starts from the saved candidate', t => {
@@ -88,20 +134,61 @@ test('a moved PR head ignores the candidate and drops it', t => {
   assert.equal(f.saved(), false);
 });
 
+test('invalid heads leave saved candidates in place', t => {
+  const f = fixture(t);
+  f.stop();
+  const slot = f.nextSlot();
+  for (const head of [undefined, '../other']) {
+    assert.match(f.apply(slot, { HAM_BASE_HEAD: head }).stdout, /not applied \(invalid-head\)/);
+    assert.equal(f.saved(), true);
+  }
+  assert.equal(git(slot, 'rev-parse', 'HEAD'), f.head);
+});
+
+test('interrupted saves are pruned without reporting a moved head', t => {
+  const f = fixture(t);
+  f.stop();
+  const dir = join(f.root, 'data', 'hammer-candidates');
+  const [pr] = readdirSync(dir);
+  const bundle = join(dir, pr, `${f.head}.bundle`);
+  const temp = `${bundle}.123.tmp`;
+  rmSync(bundle);
+  writeFileSync(temp, '');
+  assert.equal(f.apply(f.nextSlot()).stdout, '');
+  assert.equal(existsSync(temp), false);
+});
+
 test('a corrupt candidate falls back to a fresh start and is deleted', t => {
   const f = fixture(t);
   f.stop();
   const dir = join(f.root, 'data', 'hammer-candidates');
   const [pr] = readdirSync(dir);
   const bundle = join(dir, pr, `${f.head}.bundle`);
-  truncateSync(bundle, 40);
+  writeFileSync(bundle, 'corrupt bundle\n');
   const slot = f.nextSlot();
   const result = f.apply(slot);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /HAM candidate: not applied \(candidate-unreadable.*\); starting from the live PR head/);
+  assert.match(result.stdout, /HAM candidate: not applied \(candidate-unreadable: error: .+does not look like a .+ bundle file/);
   assert.equal(git(slot, 'rev-parse', 'HEAD'), f.head);
   assert.equal(git(slot, 'status', '--porcelain'), '');
   assert.equal(existsSync(bundle), false);
+});
+
+test('Git worktree failures retain the bundle for another attempt', t => {
+  const f = fixture(t);
+  f.stop();
+  const slot = f.nextSlot();
+  for (const command of ['rev-parse', 'status', 'merge']) {
+    const result = applyHammerCandidate({ ...f.target, headSha: f.head,
+      git: args => {
+        if (args[0] !== command) return git(slot, ...args);
+        throw new Error(`Command failed: git ${command}\nfatal: worktree fixture failure`);
+      } });
+    assert.deepEqual(result, { applied: false, reason: `worktree-error: Command failed: git ${command} | fatal: worktree fixture failure` });
+    assert.equal(f.saved(), true);
+    assert.equal(git(slot, 'rev-parse', 'HEAD'), f.head);
+  }
+  assert.match(f.apply(slot).stdout, /applied/);
 });
 
 test('a worktree that is not at the PR head, or is dirty, is left alone', t => {

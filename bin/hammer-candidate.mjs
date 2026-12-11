@@ -2,7 +2,7 @@
 // REDRIVECANDIDATE-01: `apply` (bootstrap) starts a re-driven hammer from the
 // previous run's saved candidate; `discard` (publish) drops it. Never fails the caller.
 import { hammerLocalGit } from '../src/ama/hammer-api-network.mjs';
-import { applyHammerCandidate, discardHammerCandidates } from '../src/ama/hammer-candidate-handoff.mjs';
+import { applyHammerCandidate, discardHammerCandidates, hammerCandidateDiagnostic } from '../src/ama/hammer-candidate-handoff.mjs';
 
 const { HAM_REPO: repo, HAM_PR_NUMBER: prNumber, HAM_BASE_HEAD: headSha, HAM_ROOT_DIR: rootDir } = process.env;
 const verb = process.argv[2];
@@ -15,5 +15,5 @@ try {
   } else if (verb === 'discard') discardHammerCandidates({ repo, prNumber, rootDir });
   else process.stderr.write('usage: hammer-candidate.mjs apply | discard\n');
 } catch (error) {
-  console.log(`HAM candidate: not applied (${String(error.message).split('\n')[0].slice(0, 120)}); starting from the live PR head`);
+  console.log(`HAM candidate: not applied (${hammerCandidateDiagnostic(error)}); starting from the live PR head`);
 }

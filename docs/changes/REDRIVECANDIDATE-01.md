@@ -19,11 +19,17 @@ and starts fresh.
 
 - New `bin/hammer-candidate.mjs apply|discard` and
   `src/ama/hammer-candidate-handoff.mjs`.
-- `assertHammerSourceValidation` takes the PR target as a third argument.
+- `assertHammerSourceValidation` takes the PR target as an optional third
+  argument and uses `HAM_REPO` and `HAM_PR_NUMBER` for omitted fields. Candidate
+  operations require a repository and a positive PR number.
+- Candidate apply validates the head before touching stored bundles, ignores
+  interrupted saves when detecting head movement, and keeps the bundle after
+  worktree errors. Candidate failures include a bounded Git diagnostic.
 - `priorValidationFailureContext` takes `{ candidateSaved }`.
 - `AUTO_REDRIVE_REASONS`, the retry budget and validation are unchanged.
 
 ## Verification
 
-`node --test test/redrivecandidate-01.test.mjs`: persist, same-head start,
-moved head, corrupt bundle, dirty worktree, discard, prompt text.
+`npm test -- test/redrivecandidate-01.test.mjs` covers persistence, same-head
+start, target and head validation, moved heads, interrupted saves, Git
+diagnostics, worktree failures, discard, and prompt text.

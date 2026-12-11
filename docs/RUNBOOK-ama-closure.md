@@ -5994,10 +5994,16 @@ the PR head, the refusal also saves them as one git bundle under
 `<state dir>/hammer-candidates/`, keyed by repo, PR and head SHA. A replacement
 at that exact head has the bundle fast-forwarded onto its worktree by
 bootstrap (`bin/hammer-candidate.mjs apply`) and its prompt says the repairs
-are already applied. A moved head, a dirty or different worktree or an
-unreadable bundle prints one `HAM candidate: not applied (<reason>)` line and
-starts fresh. The bundle is deleted when a publication changes the head, after
-the closing comment, and when a later start sees another head. An unreadable or mismatched validation
+are already applied. API and Git source publication pass the PR target to
+validation. Callers that omit it use `HAM_REPO` and `HAM_PR_NUMBER`. An invalid
+target skips candidate storage and logs `HAM candidate not saved (missing-target)`.
+An invalid bootstrap head skips candidate lookup and cleanup. A moved head,
+a dirty or different worktree, or an unreadable bundle prints one
+`HAM candidate: not applied (<reason>)` line and starts fresh. Git errors
+include bounded stderr. Worktree check and fast-forward errors preserve the
+bundle for another attempt. The commit-publication phase discards it after a
+successful change of head, the closing comment discards it at closeout, and
+a later start at another head prunes it. An unreadable or mismatched validation
 receipt blocks publication until a subsequent ordinary attempt.
 Direct canonical validation of uncommitted changes runs the local battery
 and reports its result without recording it against the committed head.

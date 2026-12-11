@@ -10,7 +10,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
+import { ensureReviewStateSchema, openReviewStateDb, requestReviewRereview } from '../src/review-state.mjs';
+import { PUBLIC_HYGIENE_HOLD_MESSAGE } from '../src/reviewer-outcomes.mjs';
 import {
   parsePostedAtMs,
   oldestOpenPrAwaitingFirstPassReviewAtMs,
@@ -463,4 +464,124 @@ test('invalid admission rows do not hide valid waiting timestamps', async () => 
     db.prepare('DELETE FROM reviewed_prs WHERE pr_number = ?').run(valid);
     assert.equal(oldestOpenPrAwaitingFirstPassReviewAtMs(db), null);
   });
+});
+
+// A review held by the public-hygiene scan is not a reviewer outage: nothing
+// reviews it again until its head changes, and the hold pages through its own
+// alert. Other failed rows remain the pager's business.
+function seedFailed(db, { failureMessage, reviewedAt = '2026-07-27T00:00:00.000Z', head = 'head-a' }) {
+  const prNumber = seed(db, { prState: 'open', reviewStatus: 'failed' });
+  db.prepare(
+    `UPDATE reviewed_prs
+        SET failure_message = ?, failed_at = ?, reviewer_head_sha = ?, reviewed_at = ?,
+            revision_ref = ?
+      WHERE repo = ? AND pr_number = ?`
+  ).run(failureMessage, '2026-07-27T01:00:00.000Z', head, reviewedAt, head,
+    'laceyenterprises/agent-os', prNumber);
+  return prNumber;
+}
+
+test('a public-hygiene-held open PR is not awaiting first pass and cannot fire the pager', async () => {
+  await withTempDbAsync(async (db) => {
+    const stateDir = mkdtempSync(path.join(tmpdir(), 'review-freshness-state-'));
+    try {
+      const old = seed(db, {
+        prState: 'merged',
+        reviewStatus: 'posted',
+        postedAt: '2026-08-10T19:55:00.000Z',
+      });
+      seedReviewerPass(db, {
+        prNumber: old,
+        endedAt: '2026-08-10T19:55:00.000Z',
+        ghCommentId: 'RV_old',
+      });
+      seedFailed(db, { failureMessage: PUBLIC_HYGIENE_HOLD_MESSAGE });
+
+      assert.equal(countOpenPrsAwaitingFirstPassReview(db), 0);
+      // The oldest-wait timestamp is derived from the same SQL, so it follows.
+      assert.equal(oldestOpenPrAwaitingFirstPassReviewAtMs(db), null);
+
+      const calls = [];
+      const res = await maybeFireReviewStalledAlert({
+        deliverAlertFn: async (text, structured) => calls.push([text, structured]),
+        now: Date.parse('2026-08-10T20:48:00.000Z'),
+        pendingReviewCount: countOpenPrsAwaitingFirstPassReview(db),
+        oldestPendingSinceMs: oldestOpenPrAwaitingFirstPassReviewAtMs(db),
+        lastPostedReviewMs: latestPostedReviewAtMs(db),
+        stateDir,
+      });
+      assert.equal(res.fired, false);
+      assert.equal(calls.length, 0);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+});
+
+test('only the hygiene hold is excluded: other failed rows still count and still page', async () => {
+  await withTempDbAsync(async (db) => {
+    const stateDir = mkdtempSync(path.join(tmpdir(), 'review-freshness-state-'));
+    try {
+      const old = seed(db, {
+        prState: 'merged',
+        reviewStatus: 'posted',
+        postedAt: '2026-08-10T19:55:00.000Z',
+      });
+      seedReviewerPass(db, {
+        prNumber: old,
+        endedAt: '2026-08-10T19:55:00.000Z',
+        ghCommentId: 'RV_old',
+      });
+      seedFailed(db, { failureMessage: PUBLIC_HYGIENE_HOLD_MESSAGE });
+      seedFailed(db, { failureMessage: '[reviewer-timeout] synthetic timeout' });
+      seedFailed(db, { failureMessage: null });
+      // A hygiene-shaped message on a row that is not `failed` is not the hold.
+      const pending = seed(db, { prState: 'open', reviewStatus: 'pending' });
+      db.prepare('UPDATE reviewed_prs SET failure_message = ? WHERE pr_number = ?')
+        .run(PUBLIC_HYGIENE_HOLD_MESSAGE, pending);
+
+      assert.equal(countOpenPrsAwaitingFirstPassReview(db), 3);
+
+      const calls = [];
+      const res = await maybeFireReviewStalledAlert({
+        deliverAlertFn: async (text, structured) => calls.push([text, structured]),
+        now: Date.parse('2026-08-10T20:48:00.000Z'),
+        pendingReviewCount: countOpenPrsAwaitingFirstPassReview(db),
+        lastPostedReviewMs: latestPostedReviewAtMs(db),
+        stateDir,
+      });
+      assert.equal(res.fired, true);
+      assert.equal(calls.length, 1);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+});
+
+test('a new head resets a hygiene-held row and the PR counts as awaiting review again', () => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'review-freshness-root-'));
+  try {
+    withTempDb((db) => {
+    const pr = seedFailed(db, { failureMessage: PUBLIC_HYGIENE_HOLD_MESSAGE, head: 'head-a' });
+    assert.equal(countOpenPrsAwaitingFirstPassReview(db), 0);
+
+    // Same call the watcher makes when a failed row's head is superseded.
+    const rearmed = requestReviewRereview({
+      rootDir,
+      db,
+      repo: 'laceyenterprises/agent-os',
+      prNumber: pr,
+      targetRevisionRef: 'head-b',
+      expectedFailedHead: 'head-a',
+      reason: 'Failed review superseded by a new PR head.',
+    });
+    assert.equal(rearmed.triggered, true);
+    const row = db.prepare('SELECT review_status, failure_message FROM reviewed_prs WHERE pr_number = ?').get(pr);
+    assert.equal(row.review_status, 'pending');
+    assert.equal(row.failure_message, null);
+    assert.equal(countOpenPrsAwaitingFirstPassReview(db), 1);
+    });
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
+  }
 });

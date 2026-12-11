@@ -1,6 +1,7 @@
 import { DEFAULT_REVIEWER_LEASE_RECOVERY_MAX_ATTEMPTS } from './reviewer-lease.mjs';
 import { operatorHeldSql } from './operator-hold-labels.mjs';
 import { REREVIEW_CI_BLOCKED_STATUS } from './review-statuses.mjs';
+import { PUBLIC_HYGIENE_HOLD_FAILURE_CLASS } from './reviewer-outcomes.mjs';
 
 // PENDINGCLAIM-01: classification and retry CASes must accept the same failure
 // shapes. The classifier evaluates this value-only expression over its snapshot;
@@ -475,6 +476,13 @@ export const SQL_COUNT_OPEN_AWAITING_FIRST_PASS_REVIEW =
   // accepting either review pass kind preserves migrated/legacy histories that
   // retained the later artifact but not the original first-pass row.
   `AND (review_status IS NULL OR review_status NOT IN ('malformed', 'unroutable-bot-author', 'argus-security-queued', '${REREVIEW_CI_BLOCKED_STATUS}')) ` +
+  // A review the public-hygiene scan held is excluded for the same reason as
+  // the refused states above: nothing reviews it again until its head changes,
+  // and the hold pages through its own `public_hygiene_hold` alert. Only that
+  // failure class is skipped -- every other `failed` row still counts, because a
+  // genuine reviewer failure is what the pager exists to catch. COALESCE keeps
+  // the predicate two-valued so NULL status or message rows are never dropped.
+  `AND NOT (COALESCE(review_status, '') = 'failed' AND COALESCE(failure_message, '') LIKE '[${PUBLIC_HYGIENE_HOLD_FAILURE_CLASS}]%') ` +
   "AND NOT EXISTS ( " +
   "  SELECT 1 FROM reviewer_passes " +
   "  WHERE reviewer_passes.repo = reviewed_prs.repo " +

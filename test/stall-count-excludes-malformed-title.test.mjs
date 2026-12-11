@@ -30,7 +30,7 @@ function freshDb() {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE reviewed_prs (
-      repo TEXT, pr_number INTEGER, pr_state TEXT, review_status TEXT,
+      repo TEXT, pr_number INTEGER, pr_state TEXT, review_status TEXT, failure_message TEXT,
       labels_json TEXT DEFAULT '[]'
     );
     CREATE TABLE reviewer_passes (

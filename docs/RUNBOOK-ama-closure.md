@@ -2641,6 +2641,15 @@ attempt for the next ordinary observation. Existing health holds and six-hour
 slow-retry windows remain authoritative. Hammer heads keep their existing
 review/merge authority; merged/closed PRs stay terminal.
 
+A verdict is exported minutes after its launch, so it can arrive after the
+dispatch record moved on to a retry or after the cap read exhausted. When the
+hammer cap reads exhausted, the closer (BOOTCRASHREFUND-01) reads the verdict of
+every charge in `dispatchCharges` that holds a budget and has no `noWorkRefunds`
+or `hostRestartVoids` receipt, and refunds a valid `no_work` verdict through the
+same once-per-launch refund. A refunded launch also stops counting as a
+repeat-no-delivery attempt, so the head is admitted on the same pass. Verdicts
+that are `work_started`, `unknown` or unreadable keep their charge.
+
 Deploy through normal main-catchup submodule float. If a bounce is owed, its
 existing domain/restart owner performs it; this ticket grants workers no restart
 or configuration-flip authority. Then run the read-only probe from the deployed

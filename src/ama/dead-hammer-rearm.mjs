@@ -17,7 +17,7 @@ import { validNoWorkVerdict } from '../execution-verdict.mjs';
 // owns when another dispatch may run. No worker output is read by this consumer.
 import { readDispatchFilesSync } from '../dispatch-files-client.mjs';
 
-import { refundHammerRetryDispatch } from './hammer-retry-cap.mjs';
+import { refundHammerRetryDispatch, refundUnexecutedHammerDispatch } from './hammer-retry-cap.mjs';
 import { isHammerWorkerClass } from './hammer-worker-class.mjs';
 
 export const INFRA_DEAD_HAMMER_FAILURE_CLASSES = Object.freeze([
@@ -174,4 +174,45 @@ export async function maybeRearmInfraDeadHammer({
   } catch {
     return { rearmed: false, reason: 'rearm-failed' };
   }
+}
+
+/**
+ * BOOTCRASHREFUND-01: refund every charged launch whose no-work verdict has
+ * arrived since it was last looked at. The per-launch paths above read one
+ * verdict, for the launch on the PR's dispatch record, at the tick that sees it
+ * fail. A verdict is exported minutes after the launch, so it can land after the
+ * record moved on to a retry, or after the cap read exhausted, and no later tick
+ * re-read it. This reads the verdict of each charge still holding a budget, and
+ * hands a valid one to the same refund (one receipt per launch, series and
+ * jobKey checks included). Best effort: an unreadable or non-qualifying verdict
+ * leaves that charge as it was.
+ *
+ * @returns {Promise<{ refunded: string[] }>} launch request ids refunded now.
+ */
+export async function refundLateNoWorkVerdicts({
+  rootDir, hqRoot, repo, prNumber, ledger, ledgerTarget = null, ledgerDbPath = null,
+  env = process.env, signal, now = null,
+  readExecutionVerdictsImpl = readExecutionVerdictsFromLedgerAsync,
+} = {}) {
+  const refunded = [];
+  for (const [dispatchKey, charge] of Object.entries(ledger?.dispatchCharges || {})) {
+    const launchRequestId = charge?.launchRequestId;
+    if (!launchRequestId || ledger.noWorkRefunds?.[dispatchKey] || ledger.hostRestartVoids?.[dispatchKey]
+      || charge.refundedBudgets?.lifetime) continue;
+    signal?.throwIfAborted();
+    try {
+      const probe = await readExecutionVerdictsImpl({ launchRequestId, rootDir, hqRoot,
+        ledgerTarget, ledgerDbPath, env, signal });
+      const executionVerdict = probe?.ok && Array.isArray(probe.verdicts)
+        ? probe.verdicts.find(value => validNoWorkVerdict(value, launchRequestId)) : null;
+      if (!executionVerdict) continue;
+      const refund = refundUnexecutedHammerDispatch(rootDir, { repo, prNumber }, {
+        jobKey: charge.jobKey, headSha: charge.headSha, launchRequestId, dispatchKey, executionVerdict, now,
+      });
+      if (refund.refunded) refunded.push(launchRequestId);
+    } catch {
+      // The charge stays as it was; the next pass reads the verdict again.
+    }
+  }
+  return { refunded };
 }

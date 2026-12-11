@@ -7861,23 +7861,27 @@ async function maybeDispatchAmaCloserAttempt({
     }
     const refundedLaunches = new Set(Object.values(ledger?.noWorkRefunds || {}).map(receipt => receipt?.launchRequestId));
     const countedLaunches = new Set();
+    const isInconclusive = async launchRequestId => {
+      // A launch the verdict proved did no work may have been recorded before
+      // its verdict was exported.
+      if (refundedLaunches.has(launchRequestId)) return true;
+      if (launchRequestId === existingRecord?.launchRequestId && existingCloserOutcome) {
+        return existingCloserOutcome.kind === 'inconclusive';
+      }
+      let details = hammerNoMergeDetails({ hqRoot, launchRequestId, inferSingleRun: true });
+      if (details.ambiguousRun) {
+        const probe = await probeRecordedLaunch(launchRequestId);
+        if (!probe.ok || !isTerminalLaunchRequestStatus(probe.row)) return false;
+        details = hammerNoMergeDetails({ hqRoot, launchRequestId, runId: probe.row.run_id });
+      }
+      return classifyCloserOutcome({ reason: details.lastPhase }).kind === 'inconclusive';
+    };
     const reconcileNoDelivery = () => reconcileCloserNoDeliveryGate(rootDir, noDeliveryIdentity, {
       headSha: noDeliveryHead, signal, logger,
       isInconclusive: async launchRequestId => {
-        // BOOTCRASHREFUND-01: a launch the verdict proved did no work is not a
-        // delivery attempt. It was recorded before the verdict was exported.
-        if (refundedLaunches.has(launchRequestId)) return true;
-        countedLaunches.add(launchRequestId);
-        if (launchRequestId === existingRecord?.launchRequestId && existingCloserOutcome) {
-          return existingCloserOutcome.kind === 'inconclusive';
-        }
-        let details = hammerNoMergeDetails({ hqRoot, launchRequestId, inferSingleRun: true });
-        if (details.ambiguousRun) {
-          const probe = await probeRecordedLaunch(launchRequestId);
-          if (!probe.ok || !isTerminalLaunchRequestStatus(probe.row)) return false;
-          details = hammerNoMergeDetails({ hqRoot, launchRequestId, runId: probe.row.run_id });
-        }
-        return classifyCloserOutcome({ reason: details.lastPhase }).kind === 'inconclusive';
+        const inconclusive = await isInconclusive(launchRequestId);
+        if (!inconclusive) countedLaunches.add(launchRequestId);
+        return inconclusive;
       },
     });
     let noDeliveryGate = !redriveApplied?.reset && await reconcileNoDelivery();

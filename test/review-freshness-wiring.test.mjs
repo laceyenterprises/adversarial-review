@@ -518,7 +518,7 @@ test('a public-hygiene-held open PR is not awaiting first pass and cannot fire t
   });
 });
 
-test('only the hygiene hold is excluded: other failed rows still count and still page', async () => {
+test('only an exact hygiene hold is excluded from the pending count and oldest wait', async () => {
   await withTempDbAsync(async (db) => {
     const stateDir = mkdtempSync(path.join(tmpdir(), 'review-freshness-state-'));
     try {
@@ -532,21 +532,26 @@ test('only the hygiene hold is excluded: other failed rows still count and still
         endedAt: '2026-08-10T19:55:00.000Z',
         ghCommentId: 'RV_old',
       });
-      seedFailed(db, { failureMessage: PUBLIC_HYGIENE_HOLD_MESSAGE });
-      seedFailed(db, { failureMessage: '[reviewer-timeout] synthetic timeout' });
-      seedFailed(db, { failureMessage: null });
+      const waitingSince = '2026-08-10T19:55:00.000Z';
+      seedFailed(db, { failureMessage: PUBLIC_HYGIENE_HOLD_MESSAGE, reviewedAt: '2026-07-01T00:00:00.000Z' });
+      seedFailed(db, { failureMessage: '[reviewer-timeout] synthetic timeout', reviewedAt: waitingSince });
+      seedFailed(db, { failureMessage: '[PUBLIC-HYGIENE-HOLD] synthetic failure', reviewedAt: waitingSince });
+      seedFailed(db, { failureMessage: null, reviewedAt: waitingSince });
       // A hygiene-shaped message on a row that is not `failed` is not the hold.
       const pending = seed(db, { prState: 'open', reviewStatus: 'pending' });
-      db.prepare('UPDATE reviewed_prs SET failure_message = ? WHERE pr_number = ?')
-        .run(PUBLIC_HYGIENE_HOLD_MESSAGE, pending);
+      db.prepare('UPDATE reviewed_prs SET failure_message = ?, reviewed_at = ? WHERE pr_number = ?')
+        .run(PUBLIC_HYGIENE_HOLD_MESSAGE, waitingSince, pending);
 
-      assert.equal(countOpenPrsAwaitingFirstPassReview(db), 3);
+      assert.equal(countOpenPrsAwaitingFirstPassReview(db), 4);
+      const oldestPendingSinceMs = oldestOpenPrAwaitingFirstPassReviewAtMs(db);
+      assert.equal(oldestPendingSinceMs, Date.parse(waitingSince));
 
       const calls = [];
       const res = await maybeFireReviewStalledAlert({
         deliverAlertFn: async (text, structured) => calls.push([text, structured]),
         now: Date.parse('2026-08-10T20:48:00.000Z'),
         pendingReviewCount: countOpenPrsAwaitingFirstPassReview(db),
+        oldestPendingSinceMs,
         lastPostedReviewMs: latestPostedReviewAtMs(db),
         stateDir,
       });

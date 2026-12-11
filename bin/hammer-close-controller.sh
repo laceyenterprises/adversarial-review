@@ -279,7 +279,7 @@ if [[ "$HAM_REPO" == */[aA][gG][eE][nN][tT]-[oO][sS] && ! -f "$HAM_RUN_DIR/confl
       if [ -n "$ham_gitlink_repairs" ]; then
         printf '%s\n' "$ham_gitlink_repairs" > "$HAM_RUN_DIR/publication-gitlinks.jsonl" \
           || ham_close_finish 1 conflict-state-unwritable
-        ham_close_sync_repaired_submodules "$ham_close_live_head" || ham_close_finish 1 conflict-submodule-sync-failed
+        ham_close_sync_repaired_submodules "$ham_close_local_head" || ham_close_finish 1 conflict-submodule-sync-failed
         ham_close_local_head=$(git rev-parse --verify 'HEAD^{commit}') || ham_close_finish 1 reviewed-head-unavailable
       fi
     fi

@@ -482,7 +482,7 @@ export const SQL_COUNT_OPEN_AWAITING_FIRST_PASS_REVIEW =
   // failure class is skipped -- every other `failed` row still counts, because a
   // genuine reviewer failure is what the pager exists to catch. COALESCE keeps
   // the predicate two-valued so NULL status or message rows are never dropped.
-  `AND NOT (COALESCE(review_status, '') = 'failed' AND COALESCE(failure_message, '') LIKE '[${PUBLIC_HYGIENE_HOLD_FAILURE_CLASS}]%') ` +
+  `AND NOT (COALESCE(review_status, '') = 'failed' AND INSTR(COALESCE(failure_message, ''), '[${PUBLIC_HYGIENE_HOLD_FAILURE_CLASS}]') = 1) ` +
   "AND NOT EXISTS ( " +
   "  SELECT 1 FROM reviewer_passes " +
   "  WHERE reviewer_passes.repo = reviewed_prs.repo " +

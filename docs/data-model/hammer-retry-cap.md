@@ -582,6 +582,8 @@ explicit evidence and launch identity; a hold-only reason alone never qualifies.
   writer, including hold-stop refunds, participates; busy writers retry through
   existing observation/error paths. A crash after rename replays the receipt.
   A later verdict returns only allowances not already credited by a legacy refund. Legacy charges without a recorded launch binding are not guessed or backfilled.
+  The repeat-no-delivery sweep probes charges for attempts that still count
+  after inconclusive and refunded launches are excluded.
   Existing bounded exit-only and lease/label/hold deferrals retain their own
   semantics and cannot double-credit a full no-work refund.
 - Per-series suppression clears when a known fresh reviewed-head job key

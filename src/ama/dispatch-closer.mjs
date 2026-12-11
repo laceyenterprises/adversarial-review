@@ -1,5 +1,6 @@
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
 import { priorValidationFailureContext } from './validation-failure.mjs';
+import { hammerCandidateSaved } from './hammer-candidate-handoff.mjs';
 import { readPrTenure } from '../pr-tenure.mjs';
 import { isLivePackDeferralText } from '../kernel/remediation-reply.mjs';
 import { isGitHubRateLimitError } from '../rate-limit-throttle.mjs';
@@ -8384,7 +8385,8 @@ async function maybeDispatchAmaCloserAttempt({
   if (closureResume) writeFileSync(join(scratchDir, CLOSURE_RESUME_FILE), `${JSON.stringify(closureResume, null, 2)}\n`,
     { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   prompt = substituteTemplate(prompt, { RUN_DIR: scratchDir });
-  prompt += priorValidationFailureContext(readAmaAuditEntry(hqRoot, repo, prNumber, prMetadata.headSha));
+  prompt += priorValidationFailureContext(readAmaAuditEntry(hqRoot, repo, prNumber, prMetadata.headSha),
+    { candidateSaved: hammerCandidateSaved({ repo, prNumber, headSha: prMetadata.headSha, rootDir, env }) });
   if (writeFileImpl) {
     writeFileImpl(promptDir, promptPath, prompt);
   } else {

@@ -12,6 +12,7 @@ import { readRemediationScopeBaseline, recordRemediationScopeObservation } from 
 import { readRequiredScopeEvidence, scopeEvidencePages } from '../remediation-scope-ci.mjs';
 import { withGitHubBudgetScope } from '../rate-limit-throttle.mjs';
 import { execGhWithRetry } from '../gh-cli.mjs';
+import { saveHammerCandidate } from './hammer-candidate-handoff.mjs';
 
 export const recordHammerScopeObservation = ({ repo, prNumber }, headSha, observation) =>
   recordRemediationScopeObservation({ repo, prNumber, headSha, observation, rootDir: process.env.HAM_ROOT_DIR });
@@ -88,7 +89,7 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
 
 // Re-read the local evidence at the write boundary. A stopped runner can
 // leave a failed check in its receipt after the initial publication decision.
-export function assertHammerSourceValidation(localHead, previousHead) {
+export function assertHammerSourceValidation(localHead, previousHead, { repo, prNumber } = {}) {
   const runDir = process.env.HAM_RUN_DIR;
   const validation = readUnknownValidationReceipt(runDir, localHead);
   if (!validation) return;
@@ -99,6 +100,10 @@ export function assertHammerSourceValidation(localHead, previousHead) {
     reportHammerEarlyFailure('validation-failed', { headSha: previousHead,
       env: { ...process.env, HAM_HELPER_FAILURE_FILE: undefined },
       validationFailure: validationFailureEvidence(evidence, validation.failure) });
+    // REDRIVECANDIDATE-01: the redriven hammer starts from this unpublished candidate.
+    const kept = saveHammerCandidate({ git: args => git(...args), previousHead, localHead, repo, prNumber,
+      rootDir: process.env.HAM_ROOT_DIR });
+    if (!kept.saved) process.stderr.write(`HAM candidate not saved (${kept.reason}); the next hammer starts from the live PR head\n`);
     throw refusal('local validation failed', 'validation-failed');
   }
   if (validation.unreadable || !evidence) throw refusal('local validation evidence is unreadable');

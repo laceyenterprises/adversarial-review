@@ -84,6 +84,8 @@ fi
 # shellcheck source=/dev/null
 source "$pending/inputs.sh" || stop_bootstrap controller-setup-failed
 "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-controller.mjs" resolve-environment || failed_step resolve-environment "$?"
+# REDRIVECANDIDATE-01: never fatal; prints one line when a saved candidate exists.
+"$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-candidate.mjs" apply || true
 ham_read context "$HAM_NODE_BIN" "$HAM_ROOT_DIR/bin/hammer-context.mjs" "$HAM_REPO" "$HAM_PR_NUMBER" \
   > "$pending/context.json" || failed_step context "$?"
 [ -s "$pending/context.json" ] || stop_bootstrap context-failed

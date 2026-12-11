@@ -40,6 +40,16 @@ function fixture(t) {
   return root;
 }
 
+// The rendered placeholders map to the literal 'synthetic', so HAM_HQ_ROOT would be
+// a relative path and a worker's inherited launch and run ids would let a
+// failing render record its early-failure phase receipt under the checkout.
+// Render with no inherited launch identity and an absolute temporary HQ root.
+function hermeticRenderEnv(values, hqRoot) {
+  const env = { ...process.env, ...values, HAM_HQ_ROOT: hqRoot };
+  for (const key of ['HQ_LAUNCH_REQUEST_ID', 'LAUNCH_REQUEST_ID', 'HQ_WORKER_RUN_ID']) delete env[key];
+  return env;
+}
+
 function settleScratchLease(root, terminalOutcome = 'failed-without-merge') {
   const identity = { repo: 'fixture/repo', prNumber: 42, headSha: head };
   updateAmaCloserLease({ rootDir: root, ...identity, status: 'terminal', terminalOutcome });
@@ -309,6 +319,7 @@ test('HAMTMP-01: a dispatch failure removes its unlaunched scratch directory', a
 test('HAMTMP-01: same-PR renders are fresh and every rendered helper uses private scratch', t => {
   const root = fixture(t);
   const directories = [createHammerScratchDir(root), createHammerScratchDir(root)];
+  const hqRoot = fixture(t);
   assert.notEqual(directories[0], directories[1]);
   for (const scratchDir of directories) {
     assert.equal(statSync(scratchDir).mode & 0o777, 0o700);
@@ -322,7 +333,7 @@ test('HAMTMP-01: same-PR renders are fresh and every rendered helper uses privat
     assert.ok(prompt.includes(`/bin/hammer-close.sh" "${scratchDir}/close-plan.json"`));
     for (const phase of HAMMER_PHASES) {
       const rendered = spawnSync(process.execPath, [join(repoRoot, 'bin/hammer-procedure.mjs'), phase, '--render'], {
-        env: { ...process.env, ...values }, encoding: 'utf8', timeout: 10000,
+        env: hermeticRenderEnv(values, hqRoot), encoding: 'utf8', timeout: 10000,
       });
       assert.equal(rendered.status, 0, rendered.stderr);
       assert.doesNotMatch(rendered.stdout, /\/tmp\/ham-|<<RUN_DIR>>/);
@@ -492,6 +503,7 @@ test('HAMTMP-02: dispatch snapshots deployed phases and the prompt sources only 
 test('HAMTMP-02: copied renderer refuses outside the real dispatch root; deployed renderer accepts aliases', t => {
   const root = fixture(t);
   const foreign = join(root, 'foreign');
+  const hqRoot = fixture(t);
   mkdirSync(foreign);
   cpSync(realpathSync(join(repoRoot, 'bin')), join(foreign, 'bin'), { recursive: true });
   // Include the renderer's dependencies so refusal exercises the root guard,
@@ -502,7 +514,7 @@ test('HAMTMP-02: copied renderer refuses outside the real dispatch root; deploye
     .matchAll(/<<([A-Z_]+)>>/g)].map(m => [`HAM_${m[1]}`, 'synthetic']));
   Object.assign(env, { HAM_ROOT_DIR: resolve(realpathSync(join(repoRoot, 'bin/hammer-procedure.mjs')), '..', '..'), HAM_RUN_DIR: root });
   const render = path => spawnSync(process.execPath, [path, 'hammer-verify-head', '--render'],
-    { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 10000 });
+    { env: hermeticRenderEnv(env, hqRoot), encoding: 'utf8', timeout: 10000 });
   const denied = render(join(foreign, 'bin/hammer-procedure.mjs'));
   assert.notEqual(denied.status, 0);
   assert.match(denied.stderr, /refus.*outside.*HAM_ROOT_DIR/i);

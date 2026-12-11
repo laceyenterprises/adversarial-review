@@ -2641,6 +2641,23 @@ attempt for the next ordinary observation. Existing health holds and six-hour
 slow-retry windows remain authoritative. Hammer heads keep their existing
 review/merge authority; merged/closed PRs stay terminal.
 
+A verdict is exported minutes after its launch, so it can arrive after the
+dispatch record moved on to a retry or after the cap read exhausted. The closer
+(BOOTCRASHREFUND-01) probes up to four eligible charges per sweep, oldest
+probe first. Lifetime exhaustion includes prior series. Series and target
+exhaustion only consider charges that still spend the corresponding series or
+target epoch. Unknown, missing or unreadable verdicts keep their charge and can
+be probed again after five minutes. A proven `work_started` keeps its charge and
+ends late probes for that launch. The probe timestamp and terminal verdict ID
+survive closer restarts.
+
+A valid `no_work` verdict uses the existing once-per-launch refund. An
+earlier-series refund can lift a lifetime stop when the remaining budgets
+allow another attempt. A refunded launch stops counting toward repeat
+no-delivery. If that gate still refuses the head, the closer can also probe
+the counted launches, including when a pending re-drive has already used its
+one-time gate reset. Admission still requires the ordinary dispatch gates.
+
 Deploy through normal main-catchup submodule float. If a bounce is owed, its
 existing domain/restart owner performs it; this ticket grants workers no restart
 or configuration-flip authority. Then run the read-only probe from the deployed

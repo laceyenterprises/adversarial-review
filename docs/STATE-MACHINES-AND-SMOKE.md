@@ -786,6 +786,11 @@ evidence retains the latest actual dispatch snapshot with its own 24-hour age
 limit when a later recovered charge has no snapshot. This verification promise
 lives in `post-merge-verify.json`; RCV-08 introduces no new state machine.
 
+BOOTCRASHREFUND-01 lets late exact-charge verdicts reopen ordinary admission
+after a retry-cap or repeat-no-delivery stop when the remaining gates permit.
+Offline fixtures cover prior-series lifetime refunds, independent series and
+target counts, durable verdict pacing and an approval with an already-applied
+no-delivery reset. The existing activation probe still owns deployed evidence.
 
 Gemini chunk budgeting changes Gemini timeout allocation within the existing aggregate ceiling.
 Current-head review, cross-model selection, verdict validation and merge gates

@@ -301,7 +301,9 @@ touch "$HAM_RUN_DIR/sync-recovered"
   const syncLoop = repair.match(/^HAM_CONFLICT_SUBMODULE_SYNC_CAP=[\s\S]*?^done$/m);
   assert.ok(syncLoop, 'shipped conflict repair contains the submodule-sync loop');
   const loop = syncLoop[0].replace('ham_conflict_stop 1 conflict-submodule-sync-failed', 'exit 1');
-  const result = f.run(`${step}\nsleep() { :; }\n${loop}`);
+  // The retry loop under test is the only part of the sync step this case exercises.
+  const sync = 'ham_sync_replayed_submodules() { shift 2; "$@" submodule update; }';
+  const result = f.run(`${step}\nsleep() { :; }\n${sync}\n${loop}`);
   assert.equal(result.status, 0, result.stderr);
   assert.ok(existsSync(join(f.dir, 'sync-recovered')));
   assert.equal(f.audit(), null);

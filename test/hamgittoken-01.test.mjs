@@ -20,6 +20,9 @@ function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'hamgittoken-01-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'bin'));
+  // CONFLICTSUBMODULE-01: a populated submodule whose gitlink the head move changed.
+  mkdirSync(join(dir, 'sub'));
+  writeFileSync(join(dir, 'sub', '.git'), 'gitdir: synthetic\n');
   writeFileSync(join(dir, 'clock'), '0');
   writeFileSync(join(dir, 'count'), '0');
   writeFileSync(join(dir, 'config.yaml'), 'version: 1\n');
@@ -54,6 +57,7 @@ if (['fetch', 'push', 'ls-remote', 'submodule'].includes(args[0])) {
   fs.appendFileSync(dir + '/accepted', match[2] + '\\n');
   console.log('remote accepted');
 } else if (args[0] === 'rev-parse') console.log('${head}');
+else if (args[0] === 'diff' && args.includes('--raw')) process.stdout.write(':160000 160000 ${'1'.repeat(40)} ${'2'.repeat(40)} M\\0sub\\0');
 `, { mode: 0o755 });
   const expired = ['synthetic', 'mint', '0', '0'].join('-');
   const env = { PATH: `${join(dir, 'bin')}:${process.env.PATH}`, HOME: dir, TMPDIR: dir,
@@ -209,7 +213,7 @@ printf '%s:%s' "$status" "$HAM_PHASE_OUTCOME"`, { FAIL_REFRESH: fail });
     else assert.equal(f.count(), 1);
     assert.ok(HAMMER_RETRYABLE_READ_OUTCOMES.has('git-credential-refresh-failed'));
     assert.deepEqual(JSON.parse(readFileSync(join(f.dir, 'remote.log'), 'utf8')).args,
-      ['submodule', 'update', '--recursive']);
+      ['submodule', 'update', '--checkout', '--recursive', '--', 'sub']);
     f.noLeaks(result);
   });
 }

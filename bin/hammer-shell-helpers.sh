@@ -13,6 +13,44 @@ ham_git() {
 }
 ham_pr() { "$HAM_NODE_BIN" "${HAM_ROOT_DIR}/bin/hammer-pr-read.mjs" "$HAM_REPO" "$HAM_PR_NUMBER" "$@"; }
 
+# CONFLICTSUBMODULE-01: after a replay, move each populated submodule whose
+# gitlink the replay changed to that gitlink. A hammer workspace sets
+# `submodule.<name>.update = none`, so a plain `git submodule update` prints
+# "Skipping submodule", changes nothing and exits 0 while the checkout lags the
+# replayed commit. An explicit --checkout on exactly the changed paths overrides
+# that setting. Unpopulated submodules and unchanged gitlinks are never touched,
+# and no submodule command runs when no populated gitlink changed. The runner
+# keeps each site's existing bounded step (and so its budget and any fetch of a
+# missing commit); this only chooses the update arguments.
+#   ham_sync_replayed_submodules <old-head> <new-head> <runner...>
+# Run it from the worktree root. Returns the runner's status, or 1 when either
+# head cannot be read: the changed gitlinks cannot then be known.
+ham_sync_replayed_submodules() {
+  local ham_sub_old="$1" ham_sub_new="$2" ham_sub_meta ham_sub_path ham_sub_old_mode ham_sub_new_mode ham_sub_list
+  local -a ham_sub_paths=()
+  shift 2
+  [ "$#" -gt 0 ] || return 2
+  git rev-parse --verify --quiet "${ham_sub_old}^{commit}" >/dev/null \
+    && git rev-parse --verify --quiet "${ham_sub_new}^{commit}" >/dev/null || {
+    echo "HAM: cannot read the replayed heads to find moved submodule gitlinks" >&2
+    return 1
+  }
+  ham_sub_list=$(mktemp "${TMPDIR:-/tmp}/ham-replayed-gitlinks.XXXXXX") || return 1
+  git diff --raw -z --no-renames --ignore-submodules=none "$ham_sub_old" "$ham_sub_new" > "$ham_sub_list" || {
+    rm -f "$ham_sub_list"
+    return 1
+  }
+  while IFS= read -r -d '' ham_sub_meta && IFS= read -r -d '' ham_sub_path; do
+    read -r ham_sub_old_mode ham_sub_new_mode _ <<< "${ham_sub_meta#:}"
+    [ "$ham_sub_new_mode" = 160000 ] || continue
+    [ -e "$ham_sub_path/.git" ] || continue
+    ham_sub_paths+=("$ham_sub_path")
+  done < "$ham_sub_list"
+  rm -f "$ham_sub_list"
+  [ "${#ham_sub_paths[@]}" -gt 0 ] || return 0
+  "$@" submodule update --checkout --recursive -- "${ham_sub_paths[@]}"
+}
+
 # HAMCONFLICTSYNC-01: the bounded fetch helpers every hammer shell needs. The
 # closer's own shell, the shipped conflict repair and the rendered verify-head
 # phase all sync through these definitions; verify-head keeps a rendered copy

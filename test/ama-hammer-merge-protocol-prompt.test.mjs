@@ -807,7 +807,8 @@ test('hammer never moves a submodule pointer: re-syncs checkouts and unstages gi
   const conflictBlock = HAMMER_PROMPT.slice(HAMMER_PROMPT.indexOf('## Resolving merge conflicts'));
   const rebaseAt = conflictBlock.indexOf('git rebase "${ham_public_rebase[@]}" "$HAM_CONFLICT_BASE" ); then');
   const bindingAt = conflictBlock.indexOf('> "$HAM_CONFLICT_PUBLISH"');
-  const syncAt = conflictBlock.indexOf('git submodule update --recursive');
+  // CONFLICTSUBMODULE-01: the sync is the shared helper's explicit checkout of the moved gitlinks.
+  const syncAt = conflictBlock.indexOf('ham_sync_replayed_submodules "$HAM_CONFLICT_SOURCE" HEAD ham_step mutation submodule-sync 120 720 git');
   assert.ok(rebaseAt >= 0 && syncAt > rebaseAt && syncAt < bindingAt, 'conflict repair must re-sync submodules before authorizing publication');
   assert.doesNotMatch(CONFLICT_REPAIR, /^\s*git push /m);
   assert.match(conflictBlock, /HAM_CONFLICT_SUBMODULE_SYNC_ATTEMPT=1/);

@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { movedGitlinkRepo } from './helpers/moved-gitlink-repo.mjs';
 
 const PROMPT = readFileSync(new URL('../bin/hammer-verify-head.sh', import.meta.url), 'utf8');
 const RUNTIME_SETUP = `source "${resolve('bin/hammer-node-runtime.sh')}" || exit 1;\n`;
@@ -101,11 +102,12 @@ for (const nodeBin of ['', null]) {
     writeFileSync(node, `#!/bin/sh\ncase \"$1\" in */hammer-helper-step.mjs) exec \"${process.execPath}\" \"$@\" ;; esac\nprintf "%s\\n" "\${HAM_GIT_SYNC_BOUNDED:-missing}" "$@"\n`, {mode: 0o755});
     const env = {...process.env, AGENT_OS_NODE_BIN: '', PATH: `${join(root, 'bin')}:${process.env.PATH}`};
     if (nodeBin === null) delete env.HAM_NODE_BIN; else env.HAM_NODE_BIN = nodeBin;
+    const heads = movedGitlinkRepo(root);
     const result = spawnSync('/bin/bash', ['-c', `${SYNC_FUNCTIONS}
-ham_bounded_submodule_sync`], {env, cwd: root, encoding: 'utf8', timeout: 5000});
+ham_bounded_submodule_sync ${heads.old} ${heads.new}`], {env, cwd: root, encoding: 'utf8', timeout: 5000});
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.split('\n')[0], '1', 'the child must disable its shorter metered timeout');
-    assert.match(result.stdout, /exec-git\nsubmodule\nupdate\n--recursive/);
+    assert.match(result.stdout, /exec-git\nsubmodule\nupdate\n--checkout\n--recursive\n--\nsub\n/);
   });
 
   test(`settled snapshot proof uses a real fallback node with ${nodeBin === null ? 'unset' : 'empty'} runtime`, t => {
@@ -143,8 +145,9 @@ test('bounded submodule expiry sends TERM and waits for lock cleanup', t => {
   writeFileSync(join(root, 'bin/node'), `#!/bin/sh\ncase \"$1\" in */hammer-helper-step.mjs) exec \"${process.execPath}\" \"$@\" ;; esac\ntouch "$HAM_TEST_LOCK"\ntrap \'rm -f "$HAM_TEST_LOCK"; exit 143\' TERM\nwhile :; do /bin/sleep 0.1; done\n`, {mode: 0o755});
   const functions = SYNC_FUNCTIONS.replace('mutation submodule-sync 120 720', 'mutation submodule-sync 1 1');
   assert.notEqual(functions, SYNC_FUNCTIONS, 'fixture shortens only the production submodule bound');
+  const heads = movedGitlinkRepo(root);
   const result = spawnSync('/bin/bash', ['-c', `${functions}
-ham_bounded_submodule_sync`], {
+ham_bounded_submodule_sync ${heads.old} ${heads.new}`], {
     cwd: root, encoding: 'utf8', timeout: 10000,
     env: {...process.env, AGENT_OS_NODE_BIN: '', PATH: `${join(root, 'bin')}:${process.env.PATH}`, HAM_NODE_BIN: '', HAM_TEST_LOCK: lock},
   });

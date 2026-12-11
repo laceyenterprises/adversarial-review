@@ -58,7 +58,7 @@ if [ "$(cd "${HAM_ROOT_DIR:-/nonexistent}" 2>/dev/null && pwd -P)" != "$HAM_CONF
   || [ "$(cd "${HAM_RUN_DIR:-/nonexistent}" 2>/dev/null && pwd -P)" != "$HAM_CONFLICT_RUN_DIR" ]; then
   ham_conflict_stop 1 'dispatch-inputs-missing: inputs.sh names another checkout or run directory'
 fi
-for ham_conflict_helper in ham_pr ham_step ham_read ham_bounded_git_sync; do
+for ham_conflict_helper in ham_pr ham_step ham_read ham_bounded_git_sync ham_sync_replayed_submodules; do
   declare -F "$ham_conflict_helper" >/dev/null \
     || ham_conflict_stop 1 "conflict-repair-helper-missing: $ham_conflict_helper"
 done
@@ -217,7 +217,8 @@ ham_restore_gitlinks || ham_conflict_stop 1 conflict-gitlink-repair-failed
 HAM_CONFLICT_SUBMODULE_SYNC_CAP="${HAM_UPDATE_BRANCH_RETRY_CAP:-3}"
 HAM_CONFLICT_SUBMODULE_SYNC_ATTEMPT=1
 while true; do
-  if ham_step mutation submodule-sync 120 720 git submodule update --recursive; then
+  # CONFLICTSUBMODULE-01: check out each populated submodule the replay moved.
+  if ham_sync_replayed_submodules "$HAM_CONFLICT_SOURCE" HEAD ham_step mutation submodule-sync 120 720 git; then
     break
   fi
   if [ "$HAM_CONFLICT_SUBMODULE_SYNC_ATTEMPT" -ge "$HAM_CONFLICT_SUBMODULE_SYNC_CAP" ]; then

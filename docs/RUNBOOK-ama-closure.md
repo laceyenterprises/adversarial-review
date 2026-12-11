@@ -8203,6 +8203,22 @@ published (same `final-gate-rebases` budget), validates and publishes the exact
 replay, and hands off one review for that final head. Budget exhaustion or hand-written
 conflicts stop with `needs-rebase-repair` on the published remediation head. Any
 other mergeability (`MERGEABLE`, `UNKNOWN`) keeps the publish-then-review path.
+
+CONFLICTSUBMODULE-01: a hammer workspace configures its submodules with
+`submodule.<name>.update = none`, so a plain `git submodule update --recursive`
+skips them and exits 0. After a replay (conflict repair, the closer's gitlink
+repair, or verify-head's server-side rebase) the shared helper
+`ham_sync_replayed_submodules` therefore finds the gitlinks the replay changed
+(`git diff --raw` from the head the checkout last matched to the new head) and
+runs `git submodule update --checkout --recursive -- <paths>` for exactly those
+that are populated, inside the unchanged `submodule-sync` step and budget. That
+runs before validation and before the publication binding is written. Unpopulated
+submodules and unchanged gitlinks are not touched, and no submodule command runs
+when no populated gitlink changed. A commit the checkout still lacks is fetched
+only by that bounded step; if it cannot be checked out the stop is
+`conflict-submodule-sync-failed`. The publication check is unchanged: any
+uncommitted file, or a submodule checkout that differs from its gitlink for any
+other reason, still refuses as `source-publication-refused`.
 The different-source `head-changed` attribution does not establish an external
 writer: it can also describe this run's earlier server-side rebase. Preserve
 the custody record and captured/observed SHAs when attributing that stop.

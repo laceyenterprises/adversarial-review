@@ -420,6 +420,7 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
   if [[ ! "$HAM_PUSHED_HEAD" =~ ^[0-9a-f]{40}$ || ! "$HAM_PUSHED_FROM_HEAD" =~ ^[0-9a-f]{40}$ ]]; then
     ham_commit_publication_stop '{}' || return $?
   fi
+  if [ "$HAM_PUSHED_HEAD" != "$HAM_PUSHED_FROM_HEAD" ]; then "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-candidate.mjs" discard || true; fi
   HAM_PRODUCED_HEAD="$HAM_PUSHED_HEAD"
   export HAM_PRODUCED_HEAD
   unset HAM_REMOTE_CI_STARTED_AT

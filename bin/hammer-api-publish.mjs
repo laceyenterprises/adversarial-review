@@ -48,7 +48,7 @@ try {
       changes: candidate === localHead ? initialChanges : changesAt(entries(candidate)),
       api: async (path, input) => {
         if (input) {
-          try { assertHammerSourceValidation(localHead, previousHead); }
+          try { assertHammerSourceValidation(localHead, previousHead, source); }
           catch (error) { admissionFailure = error; throw error; }
           beginMutation();
         }

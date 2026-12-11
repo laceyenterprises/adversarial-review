@@ -16,7 +16,8 @@ const reviewBody = '## Blocking issues\n- None.\n\n## Non-blocking issues\n- Non
 function fixture(t, { alteredMerge = false, rerooted = false, additionalCommit = false } = {}) {
   const rootDir = mkdtempSync(join(tmpdir(), 'final-integration-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const run = (...args) => execFileSync('git', args, { cwd: rootDir, encoding: 'utf8', timeout: 5000,
+  // Fixture setup can contend with other Git-heavy files in the CI shard.
+  const run = (...args) => execFileSync('git', args, { cwd: rootDir, encoding: 'utf8', timeout: 30_000,
     env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
     stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const write = (file, content) => writeFileSync(join(rootDir, file), `${content}\n`);

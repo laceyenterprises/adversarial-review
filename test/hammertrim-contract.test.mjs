@@ -392,7 +392,15 @@ test('bounded runner preserves exit status and caps combined output', () => {
   assert.equal(run(path, ['--timeout', '2', '--', '/bin/sh', '-c', 'exit 142']).status, 142);
   const childPidFile = join(tmpdir(), `bounded-child-${process.pid}.pid`);
   try {
-    const children = run(path, ['--timeout', '1', '--', '/bin/sh', '-c', `sleep 30 & echo $! > ${childPidFile}; wait`]);
+    // Reap the child when both processes receive TERM so PID 1's reaping speed
+    // cannot make a dead child look live to the signal-0 probe below.
+    const children = run(path, ['--timeout', '1', '--', '/bin/sh', '-c', `
+trap 'wait "$child"; exit 0' TERM
+sleep 30 &
+child=$!
+printf '%s\\n' "$child" > "$1"
+wait "$child"
+`, '_', childPidFile]);
     if (children.status === 125 && process.env.ADVERSARIAL_TEST_RESTRICTED_PROCESS_PROBE === '1') {
       // Some restricted hosts deny a post-exit group probe. The supervisor
       // must report that uncertainty as failure even if this known child died.
@@ -1170,6 +1178,8 @@ for (const route of ['API commit', 'git fallback']) {
     writeFileSync(join(dir, 'publisher'), `#!/bin/sh
 case "$1" in
   */hammer-owned-publication.mjs) echo '{"route":"published","head":"${pushed}","previousHead":"${before}","scopeAdmissions":${JSON.stringify(scopeAdmissions)}}' ;;
+  */hammer-candidate.mjs)
+    printf '%s\\n' "$HAM_REPO $HAM_PR_NUMBER $2" >> "$CANDIDATE_CALLS_FILE" ;;
   */hammer-pushed-attestation.mjs)
     printf '%s\\n' "$*" > "$ATTESTATION_ARGS_FILE"
     [ "\${PUSH_ATTESTATION_FAIL:-0}" -eq 0 ] || exit 1
@@ -1187,6 +1197,7 @@ esac
       POST_REMEDIATION_SHA: '',
       HAM_REMOTE_CI_STARTED_AT: '1', HAM_NO_MERGE_NOTE: 'stale wait',
       PATH: `${dir}:${process.env.PATH}`, PUBLISH_RESULT: JSON.stringify(publication),
+      CANDIDATE_CALLS_FILE: join(dir, 'candidate-calls'),
       ATTESTATION_ARGS_FILE: join(dir, 'attestation-args') };
     const render = renderPhase('hammer-publish', env);
     assert.equal(render.status, 0, render.stderr);
@@ -1199,6 +1210,7 @@ echo "PUSHED=$HAM_PUSHED_HEAD FROM=$HAM_PUSHED_FROM_HEAD CHECK_START=\${HAM_REMO
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, new RegExp(`PUSHED=${pushed} FROM=${before} CHECK_START=unset NOTE=$`, 'm'));
     assert.match(result.stdout, /CHILD_HEAD_WAIT=0 CHILD_CHECK_WAIT=0/);
+    assert.equal(readFileSync(env.CANDIDATE_CALLS_FILE, 'utf8'), 'fixture/repo 1 discard\n');
     assert.equal(readFileSync(env.ATTESTATION_ARGS_FILE, 'utf8').trim(),
       `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${before} ${pushed} ${JSON.stringify(scopeAdmissions)} --scope-only`);
     const failedAudit = run('/bin/bash', ['-c', 'source "$1"; status=$?; echo "STATUS=$status NOTE=$HAM_NO_MERGE_NOTE"', '_', script],

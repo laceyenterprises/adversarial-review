@@ -193,6 +193,21 @@ test('buildRemediationPrompt includes file scope once for staged and custom temp
   }
 });
 
+test('buildRemediationPrompt lets a guard failure that is identical on the clean base branch pass', () => {
+  const prompt = buildRemediationPrompt(makeJob(), {
+    remediationReplyPath: '/tmp/hq/dispatch/remediation-replies/fixture-launch-428/remediation-reply.json',
+    hqRoot: '/tmp/hq',
+    launchRequestId: 'fixture-launch-428',
+  });
+
+  assert.match(prompt, /Run each guard the way the PR's CI runs it/u);
+  assert.match(prompt, /scope it to the merge-base of the PR head and the base branch/u);
+  assert.match(prompt, /reproduces identically on a clean checkout of the base branch/u);
+  assert.match(prompt, /pre-existing: list it in the reply's summary or validation notes, do not fix or re-baseline it, and do not withhold publication for it/u);
+  assert.match(prompt, /Only failures your own diff introduces block the push/u);
+  assert.doesNotMatch(prompt, /If a local guard fails, fix it before pushing/u);
+});
+
 test('prepareHqReplyLandingPad creates the canonical HQ directory', () => {
   const hqRoot = mkdtempSync(path.join(tmpdir(), 'adversarial-review-hq-'));
   const landingPad = prepareHqReplyLandingPad({

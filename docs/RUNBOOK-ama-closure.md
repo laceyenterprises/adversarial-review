@@ -4582,6 +4582,9 @@ HAMSELFREBASE-01 keeps the hammer's own successful server-side rebase in the
 same merge attempt. Verify-head fetches the exact returned head, detaches the
 scratch checkout, synchronizes initialized submodules, and records
 `HAM_PRODUCED_HEAD`. It refuses to carry dirty tracked files into that checkout.
+If scratch synchronization fails after detaching, the close command ends the
+attempt and releases the lease. Start any new attempt from a fresh scratch
+checkout because the failed checkout may contain partially updated submodules.
 Yield for changed-surface tests there when `needsRevalidation` is true, then
 re-enter verify-head with the saved successful tested head/base pair and publish
 the attestation and use the existing bounded required-check wait and exact-head
@@ -8212,9 +8215,13 @@ repair, or verify-head's server-side rebase) the shared helper
 (`git diff --raw` from the head the checkout last matched to the new head) and
 runs `git submodule update --checkout --recursive -- <paths>` for exactly those
 that are populated, inside the unchanged `submodule-sync` step and budget. That
-runs before validation and before the publication binding is written. Unpopulated
-submodules and unchanged gitlinks are not touched, and no submodule command runs
-when no populated gitlink changed. A commit the checkout still lacks is fetched
+runs before validation and before the publication binding is written. Conflict
+repair saves the starting checkout head before detaching at the fetched PR
+head and reuses it across `--continue`. The fetched PR head remains the
+publication lease. Older continuation state uses its recorded source for the
+sync baseline. The raw diff is staged in the private run directory when
+available. Unpopulated submodules and unchanged gitlinks are left alone. No
+submodule command runs when no populated gitlink changed. A commit the checkout still lacks is fetched
 only by that bounded step; if it cannot be checked out the stop is
 `conflict-submodule-sync-failed`. The publication check is unchanged: any
 uncommitted file, or a submodule checkout that differs from its gitlink for any

@@ -35,13 +35,13 @@ ham_sync_replayed_submodules() {
     echo "HAM: cannot read the replayed heads to find moved submodule gitlinks" >&2
     return 1
   }
-  ham_sub_list=$(mktemp "${TMPDIR:-/tmp}/ham-replayed-gitlinks.XXXXXX") || return 1
+  ham_sub_list=$(mktemp "${HAM_RUN_DIR:-${TMPDIR:-/tmp}}/ham-replayed-gitlinks.XXXXXX") || return 1
   git diff --raw -z --no-renames --ignore-submodules=none "$ham_sub_old" "$ham_sub_new" > "$ham_sub_list" || {
     rm -f "$ham_sub_list"
     return 1
   }
   while IFS= read -r -d '' ham_sub_meta && IFS= read -r -d '' ham_sub_path; do
-    read -r ham_sub_old_mode ham_sub_new_mode _ <<< "${ham_sub_meta#:}"
+    IFS=' ' read -r ham_sub_old_mode ham_sub_new_mode _ <<< "${ham_sub_meta#:}"
     [ "$ham_sub_new_mode" = 160000 ] || continue
     [ -e "$ham_sub_path/.git" ] || continue
     ham_sub_paths+=("$ham_sub_path")

@@ -136,6 +136,19 @@ console.log(JSON.stringify({proof:'fixture-exact-head'}));
   });
 }
 
+test('gitlink parsing uses private scratch and works with a newline IFS', t => {
+  const root = mkdtempSync(join(tmpdir(), 'ham-submodule-gitlinks-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const heads = movedGitlinkRepo(root);
+  const result = spawnSync('/bin/bash', ['-c', `${SYNC_FUNCTIONS}
+export HAM_RUN_DIR="$PWD" TMPDIR="$PWD/nonexistent"
+IFS=$'\\n'
+ham_sync_replayed_submodules ${heads.old} ${heads.new} printf '%s\\n'`],
+  { cwd: root, encoding: 'utf8', timeout: 5000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'submodule\nupdate\n--checkout\n--recursive\n--\nsub\n');
+});
+
 
 test('bounded submodule expiry sends TERM and waits for lock cleanup', t => {
   const root = mkdtempSync(join(tmpdir(), 'ham-submodule-cleanup-'));

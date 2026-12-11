@@ -27,6 +27,9 @@ gitlink and failed the same way.
   populated ones, and runs `git submodule update --checkout --recursive -- <paths>`
   through the site's existing bounded `submodule-sync` step. `--checkout`
   overrides `update = none` for exactly those paths.
+- Conflict repair keeps the pre-checkout head across `--continue`, so
+  gitlinks moved by an accepted PR fast-forward are synced along with those
+  moved by replay. The fetched PR head still supplies the publication lease.
 - Every post-replay sync site uses it: `ham_close_sync_repaired_submodules`
   (`bin/hammer-close-controller.sh`), the sync step of
   `bin/hammer-conflict-repair.sh`, and the rebased-head sync in
@@ -46,3 +49,7 @@ populated `update = none` submodule and runs the shipped conflict repair and the
 real publication check. It also pins the old behaviour (plain update skips, status
 ` M`, publication refuses) and the cases above. `test/hamcontrollerscript-01.test.mjs`
 covers the closer's order (checkout, then validation, then publication).
+
+`npm test -- test/conflictsubmodule-01.test.mjs` reproduced the stale
+submodule on both a clean replay and `--continue` before the fix. Both cases
+then passed and confirmed that publication still requires the fetched PR head.

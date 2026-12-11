@@ -133,9 +133,10 @@ if [ "$ham_conflict_continue" -eq 0 ]; then
   if [ -n "${HAM_FINAL_CONFLICT_HEAD:-}" ] && [ "$HAM_CONFLICT_FETCHED" != "$HAM_FINAL_CONFLICT_HEAD" ]; then
     ham_conflict_stop 20 head-changed
   fi
-  # Never orphan work: this worktree's HEAD must already be part of the PR head.
-  HAM_CONFLICT_LOCAL=$(git rev-parse --verify 'HEAD^{commit}') || ham_conflict_stop 1 conflict-source-unavailable
-  git merge-base --is-ancestor "$HAM_CONFLICT_LOCAL" "$HAM_CONFLICT_FETCHED" \
+  # Never orphan work. Keep this starting head as the gitlink baseline because
+  # detaching at the fetched head can advance gitlinks without moving submodules.
+  HAM_CONFLICT_CHECKOUT_HEAD=$(git rev-parse --verify 'HEAD^{commit}') || ham_conflict_stop 1 conflict-source-unavailable
+  git merge-base --is-ancestor "$HAM_CONFLICT_CHECKOUT_HEAD" "$HAM_CONFLICT_FETCHED" \
     || ham_conflict_stop 1 'conflict-source-not-fetched-head: this worktree has commits the PR head does not'
   # HAMCONFLICTCUSTODY-01: detach at the fetched head; never take the branch's
   # checkout slot, which a builder worktree sharing this git dir may hold.
@@ -151,8 +152,8 @@ if [ "$ham_conflict_continue" -eq 0 ]; then
   [ "$HAM_CONFLICT_SOURCE" = "$HAM_CONFLICT_FETCHED" ] \
     && [ "$HAM_CONFLICT_SOURCE" = "$(git rev-parse "origin/$HEAD_BRANCH")" ] \
     || ham_conflict_stop 1 conflict-source-not-fetched-head
-  printf 'HAM_CONFLICT_SOURCE=%s\nHAM_CONFLICT_BASE=%s\nHAM_CONFLICT_BRANCH=%s\n' \
-    "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" "$HAM_CONFLICT_BRANCH" \
+  printf 'HAM_CONFLICT_SOURCE=%s\nHAM_CONFLICT_BASE=%s\nHAM_CONFLICT_BRANCH=%s\nHAM_CONFLICT_CHECKOUT_HEAD=%s\n' \
+    "$HAM_CONFLICT_SOURCE" "$HAM_CONFLICT_BASE" "$HAM_CONFLICT_BRANCH" "$HAM_CONFLICT_CHECKOUT_HEAD" \
     > "$HAM_CONFLICT_STATE" || ham_conflict_stop 1 conflict-state-unwritable
   if ! ( ham_conflict_comment_char; git rebase "${ham_public_rebase[@]}" "$HAM_CONFLICT_BASE" ); then
     ham_conflict_rebasing || ham_conflict_stop 1 conflict-rebase-failed
@@ -170,7 +171,11 @@ else
   HAM_CONFLICT_SOURCE=$(sed -n 's/^HAM_CONFLICT_SOURCE=\([0-9a-fA-F]\{40\}\)$/\1/p' "$HAM_CONFLICT_STATE")
   HAM_CONFLICT_BASE=$(sed -n 's/^HAM_CONFLICT_BASE=\([0-9a-fA-F]\{40\}\)$/\1/p' "$HAM_CONFLICT_STATE")
   HAM_CONFLICT_BRANCH=$(sed -n 's/^HAM_CONFLICT_BRANCH=//p' "$HAM_CONFLICT_STATE")
+  HAM_CONFLICT_CHECKOUT_HEAD=$(sed -n 's/^HAM_CONFLICT_CHECKOUT_HEAD=//p' "$HAM_CONFLICT_STATE")
+  # Older stopped replays only recorded the fetched source.
+  HAM_CONFLICT_CHECKOUT_HEAD="${HAM_CONFLICT_CHECKOUT_HEAD:-$HAM_CONFLICT_SOURCE}"
   if [ -z "$HAM_CONFLICT_SOURCE" ] || [ -z "$HAM_CONFLICT_BASE" ] || [ -z "$HAM_CONFLICT_BRANCH" ] \
+    || ! [[ "$HAM_CONFLICT_CHECKOUT_HEAD" =~ ^[0-9a-fA-F]{40}$ ]] \
     || ! git check-ref-format "refs/heads/$HAM_CONFLICT_BRANCH"; then
     ham_conflict_stop 1 'conflict-state-missing: the captured source/base/branch are unreadable'
   fi
@@ -213,12 +218,11 @@ else
 fi
 
 ham_restore_gitlinks || ham_conflict_stop 1 conflict-gitlink-repair-failed
-# SUBSYNC-01: the rebase moved gitlinks but not submodule checkouts.
+# SUBSYNC-01: account for gitlink changes from both the detach and the replay.
 HAM_CONFLICT_SUBMODULE_SYNC_CAP="${HAM_UPDATE_BRANCH_RETRY_CAP:-3}"
 HAM_CONFLICT_SUBMODULE_SYNC_ATTEMPT=1
 while true; do
-  # CONFLICTSUBMODULE-01: check out each populated submodule the replay moved.
-  if ham_sync_replayed_submodules "$HAM_CONFLICT_SOURCE" HEAD ham_step mutation submodule-sync 120 720 git; then
+  if ham_sync_replayed_submodules "$HAM_CONFLICT_CHECKOUT_HEAD" HEAD ham_step mutation submodule-sync 120 720 git; then
     break
   fi
   if [ "$HAM_CONFLICT_SUBMODULE_SYNC_ATTEMPT" -ge "$HAM_CONFLICT_SUBMODULE_SYNC_CAP" ]; then

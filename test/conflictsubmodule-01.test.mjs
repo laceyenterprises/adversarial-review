@@ -37,7 +37,8 @@ esac
 // A superproject with two submodules. The base branch moves both gitlinks to a
 // commit the submodule repository holds only under a hidden ref; the PR branch
 // changes an ordinary file (or, with moveBase false, so does the base).
-function fixture(t, { moveBase = true, commitLocal = 'fetch', populateIdle = false } = {}) {
+function fixture(t, { moveBase = true, advanceAuthor = false, stopForConflict = false,
+  commitLocal = 'fetch', populateIdle = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'conflictsubmodule-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fakeBin = join(dir, 'fake-bin');
@@ -105,6 +106,18 @@ exec ${shellQuote(realGit)} "$@"
   const origin = join(dir, 'origin.git');
   git(dir, 'init', '-q', '--bare', '-b', 'main', origin);
   git(author, 'push', '-q', origin, 'main', 'author');
+  let fetched = reviewed;
+  if (advanceAuthor) {
+    git(author, 'checkout', '-q', 'author');
+    git(author, 'update-index', '--cacheinfo', `160000,${moved},first`);
+    if (stopForConflict) {
+      writeFileSync(join(author, 'example.txt'), 'one author\n');
+      git(author, 'add', 'example.txt');
+    }
+    git(author, 'commit', '-qm', 'Synthetic PR advance');
+    fetched = git(author, 'rev-parse', 'HEAD');
+    git(author, 'push', '-q', origin, 'author');
+  }
 
   git(dir, 'clone', '-q', origin, 'clone');
   const clone = join(dir, 'clone');
@@ -133,7 +146,7 @@ exec ${shellQuote(realGit)} "$@"
   writeFileSync(join(run, 'base-head'), reviewed);
   const command = template.match(/^\/bin\/bash "<<ROOT_DIR>>\/bin\/hammer-conflict-repair\.sh" "<<RUN_DIR>>\/inputs\.sh"$/m)[0]
     .replace(/<<([A-Z_]+)>>/g, (_, key) => bound[key]);
-  const repair = () => spawnSync('/bin/bash', ['-c', command], {
+  const repair = ({ resume = false } = {}) => spawnSync('/bin/bash', ['-c', resume ? `${command} --continue` : command], {
     cwd: work, encoding: 'utf8', timeout: 60_000, env: { ...env, HAM_NODE_BIN: join(fakeBin, 'node') },
   });
   const events = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(line => line && !line.startsWith('git-submodule submodule status')) : []);
@@ -148,7 +161,7 @@ try {
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout.trim().split('\n').pop());
   };
-  return { dir, run, work, firstDir, idleDir: join(work, 'idle'), first, moved, reviewed, base, git, repair, events, inspect, env };
+  return { dir, run, work, firstDir, idleDir: join(work, 'idle'), first, moved, reviewed, fetched, base, git, repair, events, inspect, env };
 }
 
 const submoduleLine = (f, path) => f.git(f.work, 'submodule', 'status').split('\n').find(line => line.slice(1).split(' ')[1] === path);
@@ -212,6 +225,30 @@ test('with no gitlink change no submodule command runs', t => {
   assert.deepEqual(f.events(), []);
   assert.equal(f.git(f.firstDir, 'rev-parse', 'HEAD'), f.first, 'the checkout was not moved');
 });
+
+for (const stopForConflict of [false, true]) {
+  test(`a fetched PR advance syncs a populated gitlink ${stopForConflict ? 'on --continue' : 'after a clean replay'}`, t => {
+    const f = fixture(t, { moveBase: false, advanceAuthor: true, stopForConflict });
+    assert.equal(f.git(f.work, 'rev-parse', 'HEAD'), f.reviewed);
+    assert.equal(f.git(f.firstDir, 'rev-parse', 'HEAD'), f.first);
+    let result = f.repair();
+    if (stopForConflict) {
+      assert.equal(result.status, 22, result.stderr);
+      writeFileSync(join(f.work, 'example.txt'), 'one upstream and author\n');
+      f.git(f.work, 'add', 'example.txt');
+      f.git(f.work, 'rebase', '--continue');
+      result = f.repair({ resume: true });
+    }
+    assert.equal(result.status, 0, result.stderr);
+    const head = f.git(f.work, 'rev-parse', 'HEAD');
+    assert.equal(f.git(f.work, 'rev-parse', 'HEAD:first'), f.moved);
+    assert.equal(f.git(f.firstDir, 'rev-parse', 'HEAD'), f.moved);
+    assert.equal(f.git(f.work, 'status', '--porcelain'), '');
+    assert.deepEqual(f.inspect(head, f.fetched), { ok: 'rewrite' });
+    assert.equal(f.inspect(head, f.reviewed).phaseOutcome, 'head-changed');
+    assert.deepEqual(f.events(), ['git-submodule submodule update --checkout --recursive -- first [unbound]']);
+  });
+}
 
 test('a commit that cannot be checked out stops with conflict-submodule-sync-failed', t => {
   const f = fixture(t, { commitLocal: 'unreachable' });

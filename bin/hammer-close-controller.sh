@@ -220,11 +220,12 @@ ham_close_repair_conflict() {
   esac
 }
 
+# CONFLICTSUBMODULE-01: $1 is the head the checkout was last synced to.
 ham_close_sync_repaired_submodules() {
   local attempt status diagnostic="$HAM_RUN_DIR/publication-submodule-sync.stderr"
   for attempt in 1 2 3; do
     status=0
-    ham_step mutation submodule-sync 120 720 git submodule update --recursive 2>"$diagnostic" || status=$?
+    ham_sync_replayed_submodules "$1" HEAD ham_step mutation submodule-sync 120 720 git 2>"$diagnostic" || status=$?
     cat "$diagnostic" >&2
     [ "$status" -ne 0 ] || return 0
     [ "$attempt" -lt 3 ] && { [ "$status" -eq 124 ] || ham_update_branch_transient "$diagnostic"; } \
@@ -278,7 +279,7 @@ if [[ "$HAM_REPO" == */[aA][gG][eE][nN][tT]-[oO][sS] && ! -f "$HAM_RUN_DIR/confl
       if [ -n "$ham_gitlink_repairs" ]; then
         printf '%s\n' "$ham_gitlink_repairs" > "$HAM_RUN_DIR/publication-gitlinks.jsonl" \
           || ham_close_finish 1 conflict-state-unwritable
-        ham_close_sync_repaired_submodules || ham_close_finish 1 conflict-submodule-sync-failed
+        ham_close_sync_repaired_submodules "$ham_close_live_head" || ham_close_finish 1 conflict-submodule-sync-failed
         ham_close_local_head=$(git rev-parse --verify 'HEAD^{commit}') || ham_close_finish 1 reviewed-head-unavailable
       fi
     fi

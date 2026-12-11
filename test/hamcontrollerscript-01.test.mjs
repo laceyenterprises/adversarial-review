@@ -145,7 +145,11 @@ path="$1"; shift
 case "\${path##*/}" in
   hammer-helper-step.mjs)
     mode="$1"; step="$2"; shift 4
-    if [ "$step" = submodule-sync ]; then log "submodule-sync $(git rev-parse HEAD)"; fi
+    if [ "$step" = submodule-sync ]; then
+      log "submodule-sync $(git rev-parse HEAD)"
+      # CONFLICTSUBMODULE-01: record the update command; the fixture has no submodule repository.
+      if [ -n "\${FIXTURE_SUBMODULE_STUB:-}" ]; then log "submodule-command $*"; exit 0; fi
+    fi
     "$@"; status=$?
     exit "$status" ;;
   hammer-pr-read.mjs)
@@ -499,11 +503,13 @@ test('a local commit the PR lacks is validated once, published, and handed off f
   ], events.join('\n'));
 });
 
-function gitlinkPublicationFixture(t, { mode = 'repair', inspect = false } = {}) {
+function gitlinkPublicationFixture(t, { mode = 'repair', inspect = false, moveGitlink = false } = {}) {
   const receipt = { path: 'synthetic-module' };
   const receiptLine = `printf '%s\\n' ${shellQuote(JSON.stringify(receipt))}`;
   const helperBodies = {
-    repair: `git -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m 'Synthetic gitlink repair' || exit 92
+    repair: `${moveGitlink ? `mkdir -p synthetic-module && printf 'gitdir: synthetic\\n' > synthetic-module/.git || exit 93
+git update-index --add --cacheinfo 160000,${'2'.repeat(40)},synthetic-module || exit 93
+` : ''}git -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m 'Synthetic gitlink repair' || exit 92
 ${receiptLine}`,
     inspect: receiptLine,
     empty: 'exit 0',
@@ -548,8 +554,8 @@ HAM_PHASE_OUTCOME=published
 
   const config = join(f.dir, 'config.yaml');
   writeFileSync(config, 'version: 1\n');
-  const close = () => f.close({ AGENT_OS_DEPLOY_CHECKOUT: deploy, AGENT_OS_CONFIG_PATH: config,
-    HQ_PYTHON3: python, FIXTURE_BASE_BRANCH: 'trunk' });
+  const close = (extra = {}) => f.close({ AGENT_OS_DEPLOY_CHECKOUT: deploy, AGENT_OS_CONFIG_PATH: config,
+    HQ_PYTHON3: python, FIXTURE_BASE_BRANCH: 'trunk', ...extra });
   return { ...f, close, receipt, publicationReceipt: join(f.run, 'publication-gitlinks.jsonl'),
     localHead: () => git('rev-parse', 'HEAD'),
     remoteHead: () => git(`--git-dir=${remote}`, 'rev-parse', 'refs/heads/feature'),
@@ -574,8 +580,24 @@ test('the closer repairs local gitlinks against the live base before publication
   assert.equal(result.closeResult.postRemediationSha, repaired);
   assert.equal(f.remoteHead(), repaired);
   assert.deepEqual(JSON.parse(readFileSync(f.publicationReceipt, 'utf8')), f.receipt);
+  // CONFLICTSUBMODULE-01: no gitlink changed, so no submodule command runs.
   assert.deepEqual(f.publicationEvents(), [`gitlink-helper --expect-head ${f.shas.head}`,
-    `submodule-sync ${repaired}`, `publish ${repaired}`, `review-handoff ${repaired} --exact-head`]);
+    `publish ${repaired}`, `review-handoff ${repaired} --exact-head`]);
+});
+
+test('a moved gitlink is checked out explicitly before validation and publication', async t => {
+  const f = gitlinkPublicationFixture(t, { moveGitlink: true });
+  const result = await f.close({ FIXTURE_SUBMODULE_STUB: '1' });
+  assert.equal(result.status, 20, `${result.stderr}\n${result.stdout}`);
+  const repaired = f.localHead();
+  const events = f.events().filter(event => /^(gitlink-helper|submodule-sync|submodule-command|validate |publish )/.test(event));
+  assert.deepEqual(events, [
+    `gitlink-helper --expect-head ${f.shas.head}`,
+    `submodule-sync ${repaired}`,
+    'submodule-command git submodule update --checkout --recursive -- synthetic-module',
+    'validate --canonical -- src/example.mjs',
+    `publish ${repaired}`,
+  ], f.events().join('\n'));
 });
 
 test('the closer inspects live gitlinks and hands their repair to the conflict script with the observed head', async t => {

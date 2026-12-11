@@ -23,14 +23,16 @@ dispatch record, and only on the tick that observes that launch terminal:
 
 ## Interface changes
 
-- `refundLateNoWorkVerdicts` (`src/ama/dead-hammer-rearm.mjs`): refunds every
-  charge whose valid no-work verdict has arrived, through
-  `refundUnexecutedHammerDispatch`. It adds no refund rule: the receipt, series,
-  jobKey and per-budget guards are the existing ones.
-- `maybeDispatchAmaCloser` calls it only when the cap reads exhausted, then
-  re-reads the ledger and re-evaluates the cap.
-- The repeat-no-delivery gate treats a launch with a `noWorkRefunds` receipt as
-  not a delivery attempt, using its existing exclusion path.
+- `refundLateNoWorkVerdicts` probes up to four eligible charges at a time.
+  The retry ledger records each probe before the read and gives unresolved
+  charges a five-minute cooldown. Proven `work_started` ends late reads for
+  that charge. Valid no-work evidence uses `refundUnexecutedHammerDispatch`.
+- `maybeDispatchAmaCloser` looks at charges that hold an exhausted budget and
+  re-evaluates the cap after a refund. A prior-series refund can release the
+  lifetime stop while the current series and target keep their own counts.
+- Repeat-no-delivery excludes launches with refund receipts using one ledger
+  read. A remaining hold can trigger a sweep of its counted launches, including
+  after a pending re-drive has already reset the gate once.
 
 No knob, config key, check, label or budget is added.
 
@@ -44,3 +46,9 @@ Related files `test/ama-dead-hammer-rearm.test.mjs`,
 `test/closerreuse-01-replay.test.mjs` and `test/ama-hammer-retry-cap.test.mjs`
 pass together (313 tests, 0 failures). ESLint reports nothing for the two
 changed source files.
+
+Remediation verification ran 11 `bootcrashrefund-01` cases and 75 related
+retry, recovery and no-delivery cases through `npm test -- <test files>`
+with case filters for the larger files. All 86 passed. `npm run lint` reported
+zero errors. `npm run typecheck:contracts`, `node scripts/validate-data-model-catalog.mjs`
+and `bash demo/research-finding-walkthrough.sh` passed.

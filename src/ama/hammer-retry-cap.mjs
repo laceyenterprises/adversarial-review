@@ -192,14 +192,27 @@ function creditChargeInFull(ledger, charge, launchRequestId, now) {
   const targetMatches = ledger.targetRemediationSha === charge.headSha
     && ledger.targetChargeEpoch === charge.targetEpoch && !credited.head;
   const lifetime = !credited.lifetime;
+  // Older closer writes used the lifetime total as the series count. Recover
+  // the series count only when the durable charges account for the full total.
+  const lifetimeStop = ledger.lifetimeSuppressed
+    && ledger.suppressionState === HAMMER_RETRY_CAP_LIFETIME_SUPPRESSION_STATE;
+  const inflatedSeriesCount = lifetimeStop && ledger.attemptCount === ledger.lifetimeAttemptCount
+    && ledger.attemptCount === ledger.suppressedAttemptCount && lifetimeChargeTime(ledger, 1) !== null;
+  const seriesCount = inflatedSeriesCount ? Math.min(ledger.attemptCount, Object.values(ledger.dispatchCharges)
+    .filter(entry => entry.jobKey === ledger.jobKey && entry.refundedBudgets.pr !== true).length) : ledger.attemptCount;
+  const attemptCount = seriesMatches ? down(seriesCount) : seriesCount;
+  const targetStop = ledger.suppressionState === HAMMER_TARGET_REDRIVE_CAP_SUPPRESSION_STATE;
+  const reopenSeries = attemptCount < HAMMER_RETRY_CAP_TOTAL_DISPATCHES
+    && (seriesMatches || (lifetime && lifetimeStop) || (targetMatches && targetStop));
   const transient = Boolean(charge.transientGrantId) && !credited.transient;
   const transientHeads = { ...ledger.transientRetryHeads };
   if (transient) transientHeads[charge.headSha] = down(transientHeads[charge.headSha]);
   const doc = { ...ledger,
     lifetimeAttemptCount: lifetime ? down(ledger.lifetimeAttemptCount) : ledger.lifetimeAttemptCount,
-    ...(seriesMatches ? { attemptCount: down(ledger.attemptCount), suppressed: false } : {}),
+    attemptCount,
+    ...(reopenSeries ? { suppressed: false } : {}),
     ...(targetMatches ? { targetAttemptCount: down(ledger.targetAttemptCount), targetSuppressed: false } : {}),
-    lifetimeSuppressed: false,
+    lifetimeSuppressed: lifetime ? false : ledger.lifetimeSuppressed,
     unexecutedLaunchRequestIds: [...new Set([...(ledger.unexecutedLaunchRequestIds || []), launchRequestId])],
     transientRetryHeads: transientHeads,
     updatedAt: now || ledger.updatedAt,
@@ -669,6 +682,7 @@ function markHammerRetryCapExhaustedUnlocked(rootDir, identity, {
   jobKey,
   headSha,
   attemptCount,
+  seriesAttemptCount = attemptCount,
   alertEmitted = false,
   lifetime = false,
   target = false,
@@ -701,8 +715,8 @@ function markHammerRetryCapExhaustedUnlocked(rootDir, identity, {
     repo: identity.repo,
     prNumber: Number(identity.prNumber),
     jobKey: incomingJobKey || normalizeKey(existing?.jobKey),
-    attemptCount: Number.isFinite(Number(attemptCount))
-      ? Number(attemptCount)
+    attemptCount: Number.isFinite(Number(seriesAttemptCount))
+      ? Number(seriesAttemptCount)
       : Math.max(0, Number(existing?.attemptCount || 0)),
     lifetimeAttemptCount: sanitizeLifetimeCount(
       existing?.lifetimeAttemptCount ?? existing?.attemptCount,

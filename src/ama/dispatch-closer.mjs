@@ -835,6 +835,7 @@ async function suppressHammerRetryCapExhaustion({
   jobKey,
   headSha,
   attemptCount,
+  seriesAttemptCount,
   cap,
   lifetime = false,
   target = false,
@@ -959,6 +960,7 @@ async function suppressHammerRetryCapExhaustion({
       jobKey,
       headSha,
       attemptCount: attemptTotal,
+      seriesAttemptCount,
       alertEmitted,
       lifetime,
       target,
@@ -7722,8 +7724,13 @@ async function maybeDispatchAmaCloserAttempt({
   // authors, then fails loud via a GBI operator alert and suppresses further
   // dispatch. Composes with MSM-01 (hammer-merges-under-lease): this is the
   // safety cap, not a replacement, and it only bounds the re-dispatch count.
+  const hammerCapIdentity = { repo, prNumber };
+  const sweepLateVerdicts = options => refundLateNoWorkVerdicts({
+    rootDir, hqRoot, ...hammerCapIdentity, jobKey: reviewedSha,
+    ledgerTarget: dispatchContext.ledgerTarget || null, ledgerDbPath: dispatchContext.ledgerDbPath || null,
+    env, signal, now: dispatchContext.dispatchedAt, readExecutionVerdictsImpl, ...options,
+  });
   if (isHammerWorkerClass(workerClass) && !ownerProofRecovery) {
-    const hammerCapIdentity = { repo, prNumber };
     let hammerRetryLedger = readHammerRetryCapLedger(rootDir, hammerCapIdentity);
     const inconclusiveBackoff = await gateInconclusiveCloserRetry({ rootDir, repo, prNumber,
       headSha: prMetadata.headSha, now: dispatchContext.dispatchedAt, deliverAlertImpl, logger });
@@ -7752,10 +7759,13 @@ async function maybeDispatchAmaCloserAttempt({
     // exhausted, or for a launch the dispatch record no longer names. Refund
     // those charges before the exhaustion is acted on.
     if (hammerRetryCapDecision.capExhausted && hammerRetryLedger && !hammerRetryLedger.__corrupt) {
-      const late = await refundLateNoWorkVerdicts({
-        rootDir, hqRoot, repo, prNumber, ledger: hammerRetryLedger,
-        ledgerTarget: dispatchContext.ledgerTarget || null, ledgerDbPath: dispatchContext.ledgerDbPath || null,
-        env, signal, now: dispatchContext.dispatchedAt, readExecutionVerdictsImpl,
+      const late = await sweepLateVerdicts({
+        ledger: hammerRetryLedger, headSha: targetRemediationSha,
+        lifetime: hammerRetryCapDecision.lifetimeCapExhausted,
+        series: hammerRetryCapDecision.nextAttemptCount > HAMMER_RETRY_CAP_TOTAL_DISPATCHES
+          || (hammerRetryCapDecision.alreadySuppressed
+            && hammerRetryLedger.suppressionState !== HAMMER_TARGET_REDRIVE_CAP_SUPPRESSION_STATE),
+        target: hammerRetryCapDecision.targetRedriveCapExhausted,
       });
       throwIfAborted(signal);
       if (late.refunded.length) {
@@ -7786,6 +7796,7 @@ async function maybeDispatchAmaCloserAttempt({
         prNumber,
         jobKey: reviewedSha,
         headSha: targetRemediationSha,
+        seriesAttemptCount: hammerRetryCapDecision.priorAttemptCount,
         attemptCount: hammerRetryCapDecision.lifetimeCapExhausted
           ? hammerRetryCapDecision.priorLifetimeCount
           : hammerTargetCapExhausted
@@ -7829,10 +7840,11 @@ async function maybeDispatchAmaCloserAttempt({
 
   // Stop repeated counted failures before loading the prompt or probing quota.
   {
-    const noDeliveryIdentity = { repo, prNumber };
+    const noDeliveryIdentity = hammerCapIdentity;
     const noDeliveryHead = prMetadata?.headSha || targetRemediationSha;
+    const ledger = readHammerRetryCapLedger(rootDir, noDeliveryIdentity);
     const redrive = approvalCap.operatorApprovalApplied
-      ? { key: `approval:${readHammerRetryCapLedger(rootDir, noDeliveryIdentity)?.operatorApprovalRearms?.[noDeliveryHead]?.grantedAt || 'applied'}` }
+      ? { key: `approval:${ledger?.operatorApprovalRearms?.[noDeliveryHead]?.grantedAt || 'applied'}` }
       : approvalCap.closerRevisionRearmApplied ? { key: `revision:${REVIEW_SERVICE_REVISION}`, allowLedgerRepair: false } : null;
     let redriveApplied = null;
     if (redrive && noDeliveryHead) {
@@ -7847,13 +7859,15 @@ async function maybeDispatchAmaCloserAttempt({
       logAmaCloserDispatchEvent(logger, 'ama_closer.no_delivery_redrive', {
         repo, prNumber, headSha: noDeliveryHead, reason: redriveApplied.reason }, { level: 'info' });
     }
-    const noDeliveryGate = !redriveApplied?.reset && await reconcileCloserNoDeliveryGate(rootDir, noDeliveryIdentity, {
+    const refundedLaunches = new Set(Object.values(ledger?.noWorkRefunds || {}).map(receipt => receipt?.launchRequestId));
+    const countedLaunches = new Set();
+    const reconcileNoDelivery = () => reconcileCloserNoDeliveryGate(rootDir, noDeliveryIdentity, {
       headSha: noDeliveryHead, signal, logger,
       isInconclusive: async launchRequestId => {
         // BOOTCRASHREFUND-01: a launch the verdict proved did no work is not a
         // delivery attempt. It was recorded before the verdict was exported.
-        if (Object.values(readHammerRetryCapLedger(rootDir, noDeliveryIdentity)?.noWorkRefunds || {})
-          .some(receipt => receipt?.launchRequestId === launchRequestId)) return true;
+        if (refundedLaunches.has(launchRequestId)) return true;
+        countedLaunches.add(launchRequestId);
         if (launchRequestId === existingRecord?.launchRequestId && existingCloserOutcome) {
           return existingCloserOutcome.kind === 'inconclusive';
         }
@@ -7866,6 +7880,15 @@ async function maybeDispatchAmaCloserAttempt({
         return classifyCloserOutcome({ reason: details.lastPhase }).kind === 'inconclusive';
       },
     });
+    let noDeliveryGate = !redriveApplied?.reset && await reconcileNoDelivery();
+    // The no-delivery hold can bind even when a re-drive masks cap exhaustion.
+    if (noDeliveryGate?.skip && countedLaunches.size && isHammerWorkerClass(workerClass) && !ownerProofRecovery) {
+      const late = await sweepLateVerdicts({ ledger, headSha: noDeliveryHead, noDeliveryLaunches: countedLaunches });
+      if (late.refunded.length) {
+        for (const launch of late.refunded) refundedLaunches.add(launch);
+        noDeliveryGate = await reconcileNoDelivery();
+      }
+    }
     if (noDeliveryGate?.skip) {
       let skipped = { skippedCount: null, persisted: false };
       try {

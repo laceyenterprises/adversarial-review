@@ -11,11 +11,12 @@ import { join } from 'node:path';
 
 import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
 import { refundLateNoWorkVerdicts } from '../src/ama/dead-hammer-rearm.mjs';
-import { readCloserNoDeliveryLedger, recordCloserNoDeliveryAttempt } from '../src/ama/closer-no-delivery.mjs';
+import { applyCloserOperatorRedrive, readCloserNoDeliveryLedger, recordCloserNoDeliveryAttempt } from '../src/ama/closer-no-delivery.mjs';
 import {
   evaluateHammerRetryCap,
   markHammerRetryCapExhausted,
   readHammerRetryCapLedger,
+  rearmOperatorApprovedCloser,
   recordHammerRetryDispatch,
   refundHammerRetryDispatch,
 } from '../src/ama/hammer-retry-cap.mjs';
@@ -152,9 +153,10 @@ function verdictSource(byLaunch) {
   } };
 }
 
-const lateArgs = (rootDir, impl) => ({ rootDir, hqRoot: join(rootDir, 'hq-root'), ...IDENTITY,
+const lateArgs = (rootDir, impl, overrides = {}) => ({ rootDir, hqRoot: join(rootDir, 'hq-root'), ...IDENTITY,
   ledger: readHammerRetryCapLedger(rootDir, IDENTITY), readExecutionVerdictsImpl: impl,
-  now: '2026-12-01T00:30:00Z' });
+  jobKey: REVIEWED_HEAD, headSha: REVIEWED_HEAD, series: true,
+  now: '2026-12-01T00:30:00Z', ...overrides });
 
 test('a no-work verdict that arrives after the cap read exhausted refunds both charges and re-opens the cap', async t => {
   const rootDir = exhaustedLedger(t);
@@ -191,39 +193,132 @@ test('a second observation refunds nothing and does not read the verdict again',
   assert.deepEqual(readHammerRetryCapLedger(rootDir, IDENTITY), once);
 });
 
-test('a work_started or unknown verdict, or an unreadable source, leaves the charge in place', async t => {
-  for (const verdicts of [
-    [noWorkVerdict('x', { verdict: 'work_started', reason: 'productive_progress' })],
-    [noWorkVerdict('x', { verdict: 'unknown' })],
-    [noWorkVerdict('x', { attempt: 2 })],
-    [],
-  ]) {
+test('a proven work_started is durable and unresolved verdicts can be retried after five minutes', async t => {
+  const rootDir = exhaustedLedger(t);
+  const first = verdictSource({ [LAUNCHES[0]]: [noWorkVerdict(LAUNCHES[0],
+    { verdict: 'work_started', reason: 'productive_progress' })] });
+  assert.deepEqual((await refundLateNoWorkVerdicts(lateArgs(rootDir, first.impl))).refunded, []);
+  const ledger = readHammerRetryCapLedger(rootDir, IDENTITY);
+  assert.equal(ledger.attemptCount, 2);
+  assert.equal(ledger.dispatchCharges[`intent-${LAUNCHES[0]}`].workStartedVerdictId, `synthetic-${LAUNCHES[0]}`);
+  assert.equal(capOf(rootDir).capExhausted, true);
+
+  const later = verdictSource({ [LAUNCHES[1]]: [noWorkVerdict(LAUNCHES[1])] });
+  await refundLateNoWorkVerdicts(lateArgs(rootDir, later.impl, { now: '2026-12-01T00:34:59Z' }));
+  assert.deepEqual(later.reads, []);
+  const result = await refundLateNoWorkVerdicts(lateArgs(rootDir, later.impl, { now: '2026-12-01T00:35:00Z' }));
+  assert.deepEqual(result.refunded, [LAUNCHES[1]]);
+  assert.deepEqual(later.reads, [LAUNCHES[1]]);
+});
+
+test('a lifetime stop on the current series reopens after refunding a prior series', async t => {
+  for (const legacyStamp of [false, true]) {
     const rootDir = exhaustedLedger(t);
-    const before = readHammerRetryCapLedger(rootDir, IDENTITY);
-    const impl = async ({ launchRequestId }) => ({ ok: true,
-      verdicts: verdicts.map(value => ({ ...value, launchRequestId })) });
-    assert.deepEqual((await refundLateNoWorkVerdicts(lateArgs(rootDir, impl))).refunded, []);
-    assert.deepEqual((await refundLateNoWorkVerdicts(lateArgs(rootDir, async () => ({ ok: false })))).refunded, []);
-    assert.deepEqual((await refundLateNoWorkVerdicts(lateArgs(rootDir, async () => { throw new Error('synthetic'); }))).refunded, []);
-    assert.deepEqual(readHammerRetryCapLedger(rootDir, IDENTITY), before);
-    assert.equal(capOf(rootDir).capExhausted, true);
+    const newHead = 'f'.repeat(40);
+    recordHammerRetryDispatch(rootDir, IDENTITY, { jobKey: newHead, headSha: newHead,
+      launchRequestId: 'lrq_synthetic_new', dispatchKey: 'intent-new', now: '2026-12-01T00:10:00Z' });
+    const cap = () => evaluateHammerRetryCap(readHammerRetryCapLedger(rootDir, IDENTITY),
+      { jobKey: newHead, headSha: newHead, lifetimeDispatchCeiling: 3 });
+    const args = hammerDispatchArgs(rootDir, { cfg: { hammerLifetimeDispatchCeiling: 3 },
+      reviewState: { headSha: newHead }, prMetadata: { headSha: newHead },
+      dispatchContext: { reviewedSha: newHead, dispatchedAt: '2026-12-01T00:20:00Z' } });
+    if (legacyStamp) {
+      markHammerRetryCapExhausted(rootDir, IDENTITY, { jobKey: newHead, headSha: newHead,
+        attemptCount: 3, lifetime: true, alertEmitted: true, now: '2026-12-01T00:21:00Z' });
+    } else {
+      const result = await maybeDispatchAmaCloser({ ...args, ...hammerDispatchDeps(),
+        readExecutionVerdictsImpl: verdictSource({}).impl });
+      assert.equal(result.reason, 'hammer-lifetime-ceiling-reached');
+      assert.equal(cap().priorAttemptCount, 1);
+    }
+    assert.equal(cap().lifetimeAlreadySuppressed, true);
+    const source = verdictSource({ [LAUNCHES[0]]: [noWorkVerdict(LAUNCHES[0])],
+      [LAUNCHES[1]]: [noWorkVerdict('lrq_someone_else')] });
+    const late = await refundLateNoWorkVerdicts(lateArgs(rootDir, source.impl,
+      { jobKey: newHead, headSha: newHead, lifetime: true, series: false }));
+    assert.deepEqual(late.refunded, [LAUNCHES[0]]);
+    const ledger = readHammerRetryCapLedger(rootDir, IDENTITY);
+    assert.equal(ledger.attemptCount, 1);
+    assert.equal(ledger.lifetimeAttemptCount, 2);
+    assert.equal(ledger.suppressed, false);
+    assert.equal(cap().capExhausted, false);
   }
 });
 
-test('a verdict for another launch, and a charge from another series, never credit this series', async t => {
+test('an earlier-series refund retains a genuinely exhausted current series', async t => {
   const rootDir = exhaustedLedger(t);
-  // A newer series has its own charge; the old series' late verdict must not
-  // lower its counters.
-  recordHammerRetryDispatch(rootDir, IDENTITY, { jobKey: 'f'.repeat(40), headSha: 'f'.repeat(40),
-    launchRequestId: 'lrq_synthetic_new', dispatchKey: 'intent-new', now: '2026-12-01T01:00:00Z' });
-  const source = verdictSource({ [LAUNCHES[0]]: [noWorkVerdict(LAUNCHES[0])],
-    [LAUNCHES[1]]: [noWorkVerdict('lrq_someone_else')] });
-  const late = await refundLateNoWorkVerdicts(lateArgs(rootDir, source.impl));
-  assert.deepEqual(late.refunded, [LAUNCHES[0]]);
+  const newHead = 'f'.repeat(40);
+  for (const launchRequestId of ['current-1', 'current-2']) {
+    recordHammerRetryDispatch(rootDir, IDENTITY, { jobKey: newHead, headSha: newHead, launchRequestId,
+      now: '2026-12-01T00:10:00Z' });
+  }
+  markHammerRetryCapExhausted(rootDir, IDENTITY, { jobKey: newHead, headSha: newHead,
+    lifetime: true, attemptCount: 4, seriesAttemptCount: 2 });
+  const source = verdictSource({ [LAUNCHES[0]]: [noWorkVerdict(LAUNCHES[0])] });
+  await refundLateNoWorkVerdicts(lateArgs(rootDir, source.impl,
+    { jobKey: newHead, headSha: newHead, lifetime: true, series: false }));
   const ledger = readHammerRetryCapLedger(rootDir, IDENTITY);
-  assert.equal(ledger.attemptCount, 1, 'the new series keeps its own charge');
-  assert.equal(ledger.lifetimeAttemptCount, 2, 'only the old charge was returned to the lifetime count');
-  assert.equal(ledger.dispatchCharges['intent-new'].refundedBudgets.lifetime, undefined);
+  assert.equal(ledger.attemptCount, 2);
+  assert.equal(ledger.lifetimeAttemptCount, 3);
+  const cap = evaluateHammerRetryCap(ledger, { jobKey: newHead, headSha: newHead, lifetimeDispatchCeiling: 4 });
+  assert.equal(cap.lifetimeCapExhausted, false);
+  assert.equal(cap.capExhausted, true);
+});
+
+test('the series and target scopes skip old charges, and the lifetime scope rotates bounded batches', async t => {
+  const rootDir = exhaustedLedger(t);
+  const historical = ['older-1', 'older-2', 'older-3', 'older-4', 'older-5'];
+  for (const launchRequestId of historical) {
+    recordHammerRetryDispatch(rootDir, IDENTITY, { jobKey: launchRequestId, headSha: launchRequestId,
+      launchRequestId, dispatchKey: `intent-${launchRequestId}`, now: '2026-12-01T00:10:00Z' });
+  }
+  const current = 'current';
+  recordHammerRetryDispatch(rootDir, IDENTITY, { jobKey: REVIEWED_HEAD, headSha: REVIEWED_HEAD,
+    launchRequestId: current, dispatchKey: `intent-${current}`, now: '2026-12-01T00:20:00Z' });
+  const source = verdictSource({});
+  await refundLateNoWorkVerdicts(lateArgs(rootDir, source.impl, { series: false, target: true }));
+  assert.deepEqual(source.reads.splice(0), [current], 'previous target epochs do not spend the active target budget');
+  await refundLateNoWorkVerdicts(lateArgs(rootDir, source.impl));
+  assert.deepEqual(source.reads.splice(0), LAUNCHES, 'series scope excludes other job keys');
+  await refundLateNoWorkVerdicts(lateArgs(rootDir, source.impl, { lifetime: true, series: false }));
+  assert.deepEqual(source.reads.splice(0), historical.slice(0, 4));
+  await refundLateNoWorkVerdicts(lateArgs(rootDir, source.impl, { lifetime: true, series: false }));
+  assert.deepEqual(source.reads, historical.slice(4));
+});
+
+test('aborting the last in-flight verdict read rejects the sweep', async t => {
+  const rootDir = exhaustedLedger(t);
+  const controller = new AbortController();
+  const reason = new Error('cancelled');
+  const impl = async ({ launchRequestId }) => {
+    if (launchRequestId === LAUNCHES[1]) controller.abort(reason);
+    return { ok: true, verdicts: [] };
+  };
+  await assert.rejects(refundLateNoWorkVerdicts(lateArgs(rootDir, impl, { signal: controller.signal })), reason);
+});
+
+test('a pending approval with its reset already applied can still refund repeat no-delivery attempts', async t => {
+  const rootDir = exhaustedLedger(t);
+  const grantedAt = '2026-12-01T00:20:00Z';
+  const args = hammerDispatchArgs(rootDir, { prMetadata: { labels: ['operator-approved'] },
+    dispatchContext: { dispatchedAt: '2026-12-01T00:30:00Z' } });
+  assert.equal(rearmOperatorApprovedCloser(rootDir, IDENTITY, {
+    jobKey: REVIEWED_HEAD, headSha: REVIEWED_HEAD, prMetadata: args.prMetadata, now: grantedAt,
+    stop: { headSha: REVIEWED_HEAD, stopKey: 'fixture-stop',
+      awaitedInputs: [{ kind: 'operator-label', label: 'operator-approved' }] },
+  }).granted, true);
+  assert.equal(applyCloserOperatorRedrive(rootDir, IDENTITY, { headSha: REVIEWED_HEAD,
+    redriveKey: `approval:${grantedAt}`, now: grantedAt }).reset, true);
+  for (const launchRequestId of LAUNCHES) {
+    recordCloserNoDeliveryAttempt(rootDir, IDENTITY, { headSha: REVIEWED_HEAD, failureClass: BOOT_CLASS,
+      launchRequestId, now: '2026-12-01T00:25:00Z' });
+  }
+  assert.equal(capOf(rootDir).operatorApprovalApplied, true);
+  const source = verdictSource({ [LAUNCHES[0]]: [noWorkVerdict(LAUNCHES[0])] });
+  const result = await maybeDispatchAmaCloser({ ...args, ...hammerDispatchDeps(), readExecutionVerdictsImpl: source.impl });
+  assert.equal(result.dispatched, true, JSON.stringify(result));
+  assert.deepEqual(source.reads, LAUNCHES);
+  assert.equal(readHammerRetryCapLedger(rootDir, IDENTITY).noWorkRefunds[`intent-${LAUNCHES[0]}`].launchRequestId, LAUNCHES[0]);
 });
 
 for (const [label, verdictFor, expectDispatch] of [

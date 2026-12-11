@@ -1,6 +1,6 @@
 import { codexToolHostUnavailable } from '../codex-tool-host-failure.mjs';
 import { readExecutionVerdictsFromLedgerAsync } from '../session-ledger-read-adapter.mjs';
-import { validNoWorkVerdict } from '../execution-verdict.mjs';
+import { VERDICT_SCHEMA_VERSION, validNoWorkVerdict } from '../execution-verdict.mjs';
 // CLOSERREUSE-01: re-arm the closer after a hammer that died of an
 // infrastructure cause.
 //
@@ -17,7 +17,7 @@ import { validNoWorkVerdict } from '../execution-verdict.mjs';
 // owns when another dispatch may run. No worker output is read by this consumer.
 import { readDispatchFilesSync } from '../dispatch-files-client.mjs';
 
-import { refundHammerRetryDispatch, refundUnexecutedHammerDispatch } from './hammer-retry-cap.mjs';
+import { refundHammerRetryDispatch, refundUnexecutedHammerDispatch, updateHammerRetryCapLedger } from './hammer-retry-cap.mjs';
 import { isHammerWorkerClass } from './hammer-worker-class.mjs';
 
 export const INFRA_DEAD_HAMMER_FAILURE_CLASSES = Object.freeze([
@@ -176,42 +176,87 @@ export async function maybeRearmInfraDeadHammer({
   }
 }
 
+const LATE_VERDICT_PROBE_INTERVAL_MS = 5 * 60 * 1000;
+const LATE_VERDICT_PROBES_PER_PASS = 4;
+
 /**
- * BOOTCRASHREFUND-01: refund every charged launch whose no-work verdict has
- * arrived since it was last looked at. The per-launch paths above read one
- * verdict, for the launch on the PR's dispatch record, at the tick that sees it
- * fail. A verdict is exported minutes after the launch, so it can land after the
- * record moved on to a retry, or after the cap read exhausted, and no later tick
- * re-read it. This reads the verdict of each charge still holding a budget, and
- * hands a valid one to the same refund (one receipt per launch, series and
- * jobKey checks included). Best effort: an unreadable or non-qualifying verdict
- * leaves that charge as it was.
+ * Probe charges that can relieve the active cap or a repeat-no-delivery hold.
+ * Reserve a bounded batch under the ledger lock before querying the session
+ * ledger. Oldest observations go first so a long history rotates across passes.
  *
  * @returns {Promise<{ refunded: string[] }>} launch request ids refunded now.
  */
 export async function refundLateNoWorkVerdicts({
-  rootDir, hqRoot, repo, prNumber, ledger, ledgerTarget = null, ledgerDbPath = null,
+  rootDir, hqRoot, repo, prNumber, ledger, jobKey, headSha, lifetime, series, target, noDeliveryLaunches,
+  ledgerTarget = null, ledgerDbPath = null,
   env = process.env, signal, now = null,
   readExecutionVerdictsImpl = readExecutionVerdictsFromLedgerAsync,
 } = {}) {
+  signal?.throwIfAborted();
+  const identity = { repo, prNumber };
+  const probedAt = Number.isFinite(Date.parse(now)) ? now : new Date().toISOString();
+  const dueBefore = Date.parse(probedAt) - LATE_VERDICT_PROBE_INTERVAL_MS;
+  const probeTime = charge => Date.parse(charge?.lateVerdictProbedAt) || 0;
+  const dueCharges = current => Object.entries(current.dispatchCharges || {}).filter(([key, charge]) => {
+    if (!charge?.launchRequestId || charge.workStartedVerdictId || current.noWorkRefunds?.[key]
+      || current.hostRestartVoids?.[key] || probeTime(charge) > dueBefore) return false;
+    const credited = charge.refundedBudgets || {};
+    return (lifetime && !credited.lifetime)
+      || (series && charge.jobKey === jobKey && current.jobKey === jobKey && !credited.pr)
+      || (target && charge.headSha === headSha && current.targetRemediationSha === headSha
+        && current.targetChargeEpoch === charge.targetEpoch && !credited.head)
+      || (charge.headSha === headSha && noDeliveryLaunches?.has(charge.launchRequestId));
+  });
+
+  let reserved = [];
+  try {
+    if (ledger && !ledger.__corrupt && dueCharges(ledger).length) {
+      updateHammerRetryCapLedger(rootDir, identity, current => {
+        reserved = dueCharges(current).sort((a, b) => probeTime(a[1]) - probeTime(b[1]))
+          .slice(0, LATE_VERDICT_PROBES_PER_PASS);
+        for (const [key, charge] of reserved) current.dispatchCharges[key] = { ...charge, lateVerdictProbedAt: probedAt };
+        return reserved.length ? current : null;
+      });
+    }
+  } catch {
+    // A failed reservation must never result in unpaced reads.
+    reserved = [];
+  }
   const refunded = [];
-  for (const [dispatchKey, charge] of Object.entries(ledger?.dispatchCharges || {})) {
-    const launchRequestId = charge?.launchRequestId;
-    if (!launchRequestId || ledger.noWorkRefunds?.[dispatchKey] || ledger.hostRestartVoids?.[dispatchKey]
-      || charge.refundedBudgets?.lifetime) continue;
+  for (const [dispatchKey, charge] of reserved) {
+    const { launchRequestId } = charge;
     signal?.throwIfAborted();
     try {
       const probe = await readExecutionVerdictsImpl({ launchRequestId, rootDir, hqRoot,
         ledgerTarget, ledgerDbPath, env, signal });
-      const executionVerdict = probe?.ok && Array.isArray(probe.verdicts)
-        ? probe.verdicts.find(value => validNoWorkVerdict(value, launchRequestId)) : null;
-      if (!executionVerdict) continue;
-      const refund = refundUnexecutedHammerDispatch(rootDir, { repo, prNumber }, {
-        jobKey: charge.jobKey, headSha: charge.headSha, launchRequestId, dispatchKey, executionVerdict, now,
-      });
-      if (refund.refunded) refunded.push(launchRequestId);
+      signal?.throwIfAborted();
+      if (!probe?.ok || !Array.isArray(probe.verdicts)) continue;
+      const workStarted = probe.verdicts.find(value => value?.schemaVersion === VERDICT_SCHEMA_VERSION
+        && value.producer === 'cwp-execution/1' && value.launchRequestId === launchRequestId
+        && value.attempt === charge.attempt && value.verdict === 'work_started'
+        && value.reason === 'productive_progress' && Number.isFinite(Date.parse(value.observedAt))
+        && typeof value.verdictId === 'string' && value.verdictId.length > 0);
+      if (workStarted) {
+        updateHammerRetryCapLedger(rootDir, identity, current => {
+          const entry = current.dispatchCharges?.[dispatchKey];
+          if (entry?.launchRequestId !== launchRequestId || entry.attempt !== charge.attempt
+            || entry.workStartedVerdictId || current.noWorkRefunds?.[dispatchKey]
+            || current.hostRestartVoids?.[dispatchKey]) return null;
+          entry.workStartedVerdictId = workStarted.verdictId;
+          return current;
+        });
+        continue;
+      }
+      const executionVerdict = probe.verdicts.find(value => validNoWorkVerdict(value, launchRequestId));
+      if (executionVerdict) {
+        const refund = refundUnexecutedHammerDispatch(rootDir, identity, {
+          jobKey: charge.jobKey, headSha: charge.headSha, launchRequestId, dispatchKey, executionVerdict, now,
+        });
+        if (refund.refunded) refunded.push(launchRequestId);
+      }
     } catch {
-      // The charge stays as it was; the next pass reads the verdict again.
+      signal?.throwIfAborted();
+      // Unsettled charges can be probed again after the cooldown.
     }
   }
   return { refunded };

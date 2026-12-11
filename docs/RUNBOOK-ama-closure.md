@@ -8236,7 +8236,10 @@ runs before validation and before the publication binding is written. Conflict
 repair saves the starting checkout head before detaching at the fetched PR
 head and reuses it across `--continue`. The fetched PR head remains the
 publication lease. Older continuation state uses its recorded source for the
-sync baseline. The raw diff is staged in the private run directory when
+sync baseline. Before initial source publication, local gitlink repair uses
+the verified pre-repair local commit as its sync baseline. The source
+publication check still reports a changed remote head through `head-changed`.
+The raw diff is staged in the private run directory when
 available. Unpopulated submodules and unchanged gitlinks are left alone. No
 submodule command runs when no populated gitlink changed. A commit the checkout still lacks is fetched
 only by that bounded step; if it cannot be checked out the stop is

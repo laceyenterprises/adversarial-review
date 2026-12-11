@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { runHelperStep } from '../bin/hammer-helper-step.mjs';
 import { handoffExactHead } from '../bin/hammer-review-handoff.mjs';
 import { amaAuditFilePath, readAmaAuditEntry } from '../src/ama/audit.mjs';
@@ -112,14 +113,24 @@ test('the static validation transport diagnoses missing or failing jq', t => {
   }
 });
 
-function gitRepo(dir) {
+function gitRepo(dir, { submodule } = {}) {
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Fixture',
       GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' } }).trim();
   mkdirSync(dir, { recursive: true });
   git('init', '-q', '-b', 'main');
+  if (submodule) {
+    git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', submodule.dir, 'synthetic-module');
+    git('-C', 'synthetic-module', 'checkout', '-q', submodule.reviewed);
+    git('add', 'synthetic-module');
+    git('config', 'submodule.synthetic-module.update', 'none');
+  }
   writeFileSync(join(dir, 'example.txt'), 'reviewed\n');
   git('add', 'example.txt'); git('commit', '-qm', 'Synthetic reviewed head');
+  if (submodule) {
+    git('-C', 'synthetic-module', 'checkout', '-q', submodule.head);
+    git('add', 'synthetic-module');
+  }
   mkdirSync(join(dir, 'src'));
   writeFileSync(join(dir, 'src/example.mjs'), 'export const fixed = true;\n');
   git('add', 'src/example.mjs'); git('commit', '-qm', 'Synthetic remediation');
@@ -129,13 +140,13 @@ function gitRepo(dir) {
 
 // ---------------------------------------------------------------- hammer close
 
-function hammerFixture(t, { liveHead, queue = false, repo = 'fixture/repo' } = {}) {
+function hammerFixture(t, { liveHead, queue = false, repo = 'fixture/repo', submodule } = {}) {
   const dir = scratch(t, 'hamcontrollerscript-');
   const run = join(dir, 'run');
   const checkout = join(dir, 'checkout');
   const bin = join(dir, 'fake-bin');
   mkdirSync(run, { mode: 0o700 }); mkdirSync(bin);
-  const shas = gitRepo(checkout);
+  const shas = gitRepo(checkout, { submodule });
   const log = join(dir, 'events.log');
   const fakeNode = join(bin, 'node');
   writeFileSync(fakeNode, `#!/bin/bash
@@ -147,8 +158,6 @@ case "\${path##*/}" in
     mode="$1"; step="$2"; shift 4
     if [ "$step" = submodule-sync ]; then
       log "submodule-sync $(git rev-parse HEAD)"
-      # CONFLICTSUBMODULE-01: record the update command; the fixture has no submodule repository.
-      if [ -n "\${FIXTURE_SUBMODULE_STUB:-}" ]; then log "submodule-command $*"; exit 0; fi
     fi
     "$@"; status=$?
     exit "$status" ;;
@@ -200,6 +209,9 @@ case "\${path##*/}" in
     esac ;;
   hammer-validate.mjs)
     if [ "$1" != --check-deferred ] && [ ! -f "\${FIXTURE_TIMEOUT_ONCE:-/nonexistent}" ]; then log "validate $*"; fi
+    if [ "$1" = --canonical ] && [ -n "\${FIXTURE_VALIDATE_GITLINK:-}" ]; then
+      [ "$(git -C synthetic-module rev-parse HEAD)" = "$FIXTURE_VALIDATE_GITLINK" ] || exit 1
+    fi
     if [ -n "\${FIXTURE_VALIDATION_REMOTE_HEAD:-}" ] && [ "$1" != --check-deferred ]; then
       printf '%s\\n' "\${HAM_CLOSE_VALIDATION_REMOTE_HEAD:-}" > "$FIXTURE_VALIDATION_REMOTE_HEAD"
     fi
@@ -503,12 +515,12 @@ test('a local commit the PR lacks is validated once, published, and handed off f
   ], events.join('\n'));
 });
 
-function gitlinkPublicationFixture(t, { mode = 'repair', inspect = false, moveGitlink = false } = {}) {
+function gitlinkPublicationFixture(t, { mode = 'repair', inspect = false, moveGitlink = false, advanceRemote = false } = {}) {
   const receipt = { path: 'synthetic-module' };
   const receiptLine = `printf '%s\\n' ${shellQuote(JSON.stringify(receipt))}`;
   const helperBodies = {
-    repair: `${moveGitlink ? `mkdir -p synthetic-module && printf 'gitdir: synthetic\\n' > synthetic-module/.git || exit 93
-git update-index --add --cacheinfo 160000,${'2'.repeat(40)},synthetic-module || exit 93
+    repair: `${moveGitlink ? `base_gitlink=$(git rev-parse "$fixture_base:synthetic-module") || exit 93
+git update-index --cacheinfo "160000,$base_gitlink,synthetic-module" || exit 93
 ` : ''}git -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m 'Synthetic gitlink repair' || exit 92
 ${receiptLine}`,
     inspect: receiptLine,
@@ -517,7 +529,9 @@ ${receiptLine}`,
   };
   assert.ok(Object.hasOwn(helperBodies, mode), `Unknown gitlink helper fixture mode: ${mode}`);
 
-  const f = hammerFixture(t, { liveHead: inspect ? undefined : 'reviewed', repo: 'fixture/Agent-OS' });
+  const moduleDir = moveGitlink ? scratch(t, 'hamcontroller-submodule-') : null;
+  const submodule = moduleDir ? { dir: moduleDir, ...gitRepo(moduleDir) } : undefined;
+  const f = hammerFixture(t, { liveHead: inspect ? undefined : 'reviewed', repo: 'fixture/Agent-OS', submodule });
   const remote = join(f.dir, 'remote.git');
   const git = (...args) => execFileSync('git', args, { cwd: f.checkout, env: f.env, encoding: 'utf8' }).trim();
   const base = git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
@@ -525,6 +539,12 @@ ${receiptLine}`,
   git('init', '-q', '--bare', remote);
   git('remote', 'add', 'origin', remote);
   git('push', '-q', 'origin', `${base}:refs/heads/trunk`, `${f.env.FIXTURE_LIVE_HEAD}:refs/heads/feature`);
+  let advancedHead;
+  if (advanceRemote) {
+    advancedHead = git(`--git-dir=${remote}`, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit-tree', `${f.shas.reviewed}^{tree}`, '-p', f.shas.reviewed, '-m', 'Synthetic remote advance');
+    git(`--git-dir=${remote}`, 'update-ref', 'refs/heads/feature', advancedHead);
+  }
   appendFileSync(join(f.run, 'inputs.sh'), '\nham_bounded_git_sync() { git fetch --no-tags origin "$@"; }\n');
 
   const deploy = join(f.dir, 'deployment');
@@ -537,6 +557,7 @@ ${receiptLine}`,
   writeFileSync(python, `#!/bin/sh
 [ "$#" -eq ${inspect ? 4 : 5} ] && [ "$1" = -IB ] && [ "$2" = ${shellQuote(helper)} ] &&
   [ "$3" = ${base} ] || exit 91
+fixture_base="$3"
 shift 3
 [ "$*" = ${shellQuote(helperFlag)} ] || exit 91
 printf 'gitlink-helper %s\\n' "$*" >> "$FIXTURE_LOG"
@@ -545,8 +566,25 @@ ${helperBodies[mode]}
   if (!inspect) {
     writeFileSync(join(f.run, 'hammer-publish.sh'), `
 [ "$HAM_COMMIT_PUBLICATION_ONLY" = 1 ] || return 1
-HAM_PUSHED_HEAD=$(git rev-parse HEAD) || return 1
-git push -q --force-with-lease="refs/heads/feature:$FIXTURE_LIVE_HEAD" origin "$HAM_PUSHED_HEAD:refs/heads/feature" || return 1
+fixture_push_head=$(git rev-parse HEAD) || return 1
+fixture_source=$(HAM_BASE_HEAD="$HAM_REVIEWED_SHA" ${shellQuote(process.execPath)} --input-type=module -e ${shellQuote(`
+  import { inspectHammerSource } from ${JSON.stringify(pathToFileURL(join(root, 'src/ama/hammer-source-publication.mjs')).href)};
+  const [previousHead, localHead] = process.argv.slice(1);
+  try {
+    console.log(await inspectHammerSource({ branch: 'feature', previousHead, localHead }));
+  } catch (error) {
+    if (!error.phaseOutcome) throw error;
+    console.log(error.phaseOutcome);
+  }
+`)} "$FIXTURE_LIVE_HEAD" "$fixture_push_head") || return 1
+case "$fixture_source" in
+  fast-forward) ;;
+  head-changed) printf 'publish head-changed %s\\n' "$FIXTURE_LIVE_HEAD" >> "$FIXTURE_LOG"
+    HAM_PHASE_OUTCOME=head-changed; return 20 ;;
+  *) HAM_PHASE_OUTCOME="$fixture_source"; return 1 ;;
+esac
+git push -q --force-with-lease="refs/heads/feature:$FIXTURE_LIVE_HEAD" origin "$fixture_push_head:refs/heads/feature" || return 1
+HAM_PUSHED_HEAD="$fixture_push_head"
 printf 'publish %s\\n' "$HAM_PUSHED_HEAD" >> "$FIXTURE_LOG"
 HAM_PHASE_OUTCOME=published
 `);
@@ -555,9 +593,11 @@ HAM_PHASE_OUTCOME=published
   const config = join(f.dir, 'config.yaml');
   writeFileSync(config, 'version: 1\n');
   const close = (extra = {}) => f.close({ AGENT_OS_DEPLOY_CHECKOUT: deploy, AGENT_OS_CONFIG_PATH: config,
-    HQ_PYTHON3: python, FIXTURE_BASE_BRANCH: 'trunk', ...extra });
-  return { ...f, close, receipt, publicationReceipt: join(f.run, 'publication-gitlinks.jsonl'),
+    HQ_PYTHON3: python, FIXTURE_BASE_BRANCH: 'trunk', FIXTURE_LIVE_HEAD: advancedHead ?? f.env.FIXTURE_LIVE_HEAD,
+    ...(submodule && { FIXTURE_VALIDATE_GITLINK: submodule.reviewed }), ...extra });
+  return { ...f, close, receipt, advancedHead, publicationReceipt: join(f.run, 'publication-gitlinks.jsonl'),
     localHead: () => git('rev-parse', 'HEAD'),
+    hasLocalCommit: sha => spawnSync('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: f.checkout, env: f.env }).status === 0,
     remoteHead: () => git(`--git-dir=${remote}`, 'rev-parse', 'refs/heads/feature'),
     publicationEvents: () => f.events().filter(event => /^(gitlink-helper|conflict-pr-read|submodule-sync|publish |review-handoff|verify-head|merge-phase)/.test(event)) };
 }
@@ -585,20 +625,24 @@ test('the closer repairs local gitlinks against the live base before publication
     `publish ${repaired}`, `review-handoff ${repaired} --exact-head`]);
 });
 
-test('a moved gitlink is checked out explicitly before validation and publication', async t => {
-  const f = gitlinkPublicationFixture(t, { moveGitlink: true });
-  const result = await f.close({ FIXTURE_SUBMODULE_STUB: '1' });
-  assert.equal(result.status, 20, `${result.stderr}\n${result.stdout}`);
-  const repaired = f.localHead();
-  const events = f.events().filter(event => /^(gitlink-helper|submodule-sync|submodule-command|validate |publish )/.test(event));
-  assert.deepEqual(events, [
-    `gitlink-helper --expect-head ${f.shas.head}`,
-    `submodule-sync ${repaired}`,
-    'submodule-command git submodule update --checkout --recursive -- synthetic-module',
-    'validate --canonical -- src/example.mjs',
-    `publish ${repaired}`,
-  ], f.events().join('\n'));
-});
+for (const advanceRemote of [false, true]) {
+  test(`local gitlink repair syncs the checkout before ${advanceRemote ? 'refusing an unfetched remote advance' : 'publishing'}`, async t => {
+    const f = gitlinkPublicationFixture(t, { moveGitlink: true, advanceRemote });
+    if (advanceRemote) assert.equal(f.hasLocalCommit(f.advancedHead), false);
+    const result = await f.close();
+    assert.equal(result.status, 20, `${result.stderr}\n${result.stdout}`);
+    const repaired = f.localHead();
+    assert.equal(result.closeResult.outcome, advanceRemote ? 'head-changed' : 'exact-head-review-required');
+    assert.equal(f.remoteHead(), f.advancedHead ?? repaired);
+    const events = f.events().filter(event => /^(gitlink-helper|submodule-sync|validate |publish )/.test(event));
+    assert.deepEqual(events, [
+      `gitlink-helper --expect-head ${f.shas.head}`,
+      `submodule-sync ${repaired}`,
+      'validate --canonical -- src/example.mjs',
+      advanceRemote ? `publish head-changed ${f.advancedHead}` : `publish ${repaired}`,
+    ], f.events().join('\n'));
+  });
+}
 
 test('the closer inspects live gitlinks and hands their repair to the conflict script with the observed head', async t => {
   const f = gitlinkPublicationFixture(t, { mode: 'inspect', inspect: true });

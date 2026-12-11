@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
 import { refundLateNoWorkVerdicts } from '../src/ama/dead-hammer-rearm.mjs';
 import { applyCloserOperatorRedrive, readCloserNoDeliveryLedger, recordCloserNoDeliveryAttempt } from '../src/ama/closer-no-delivery.mjs';
+import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
 import {
   evaluateHammerRetryCap,
   markHammerRetryCapExhausted,
@@ -211,6 +212,34 @@ test('a proven work_started is durable and unresolved verdicts can be retried af
   assert.deepEqual(later.reads, [LAUNCHES[1]]);
 });
 
+test('wrong-attempt verdicts and failed reads leave late charges unrefunded and paced', async t => {
+  for (const [label, read] of [
+    ['wrong attempt', id => ({ ok: true, verdicts: [noWorkVerdict(id, { attempt: 2 })] })],
+    ['unsuccessful read', id => ({ ok: false, verdicts: [noWorkVerdict(id)] })],
+    ['read error', () => { throw new Error('session ledger unavailable'); }],
+  ]) {
+    await t.test(label, async t => {
+      const rootDir = exhaustedLedger(t);
+      const reads = [];
+      const impl = async ({ launchRequestId }) => {
+        reads.push(launchRequestId);
+        return read(launchRequestId);
+      };
+      assert.deepEqual((await refundLateNoWorkVerdicts(lateArgs(rootDir, impl))).refunded, []);
+      const ledger = readHammerRetryCapLedger(rootDir, IDENTITY);
+      assert.equal(ledger.noWorkRefunds, undefined);
+      assert.equal(capOf(rootDir).capExhausted, true);
+      for (const charge of Object.values(ledger.dispatchCharges)) {
+        assert.equal(charge.lateVerdictProbedAt, '2026-12-01T00:30:00Z');
+      }
+      await refundLateNoWorkVerdicts(lateArgs(rootDir, impl, { now: '2026-12-01T00:34:59Z' }));
+      assert.deepEqual(reads, LAUNCHES);
+      await refundLateNoWorkVerdicts(lateArgs(rootDir, impl, { now: '2026-12-01T00:35:00Z' }));
+      assert.deepEqual(reads, [...LAUNCHES, ...LAUNCHES]);
+    });
+  }
+});
+
 test('a lifetime stop on the current series reopens after refunding a prior series', async t => {
   for (const legacyStamp of [false, true]) {
     const rootDir = exhaustedLedger(t);
@@ -299,6 +328,9 @@ test('aborting the last in-flight verdict read rejects the sweep', async t => {
 
 test('a pending approval with its reset already applied can still refund repeat no-delivery attempts', async t => {
   const rootDir = exhaustedLedger(t);
+  const excluded = 'lrq_synthetic-deferred';
+  recordHammerRetryDispatch(rootDir, IDENTITY, { jobKey: REVIEWED_HEAD, headSha: REVIEWED_HEAD,
+    launchRequestId: excluded, now: '2026-12-01T00:03:00Z' });
   const grantedAt = '2026-12-01T00:20:00Z';
   const args = hammerDispatchArgs(rootDir, { prMetadata: { labels: ['operator-approved'] },
     dispatchContext: { dispatchedAt: '2026-12-01T00:30:00Z' } });
@@ -309,7 +341,11 @@ test('a pending approval with its reset already applied can still refund repeat 
   }).granted, true);
   assert.equal(applyCloserOperatorRedrive(rootDir, IDENTITY, { headSha: REVIEWED_HEAD,
     redriveKey: `approval:${grantedAt}`, now: grantedAt }).reset, true);
-  for (const launchRequestId of LAUNCHES) {
+  assert.ok(recordHammerPhase('canonical-validation-deferred', { env: {
+    HAM_HQ_ROOT: args.dispatchContext.hqRoot,
+    HQ_LAUNCH_REQUEST_ID: excluded, HQ_WORKER_RUN_ID: 'wrun_synthetic-deferred',
+  } }));
+  for (const launchRequestId of [excluded, ...LAUNCHES]) {
     recordCloserNoDeliveryAttempt(rootDir, IDENTITY, { headSha: REVIEWED_HEAD, failureClass: BOOT_CLASS,
       launchRequestId, now: '2026-12-01T00:25:00Z' });
   }

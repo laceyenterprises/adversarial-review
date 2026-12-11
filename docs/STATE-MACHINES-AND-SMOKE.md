@@ -202,6 +202,10 @@ uses the existing `failed` state and a head/session compare-and-set with reason
 `public-hygiene-hold`. The adversarial gate projects the held head as pending
 with that reason and directs the operator to the private evidence. The hold
 has no automatic same-head retry lane.
+First-pass queue depth and the oldest-wait timestamp exclude failed rows
+whose message starts with the exact `[public-hygiene-hold]` prefix. The
+offline review-freshness fixture covers an older held row and a differently
+cased message in the same queue.
 If the watcher misses the reviewer's exit, startup recovery and the pass
 reaper leave a matching hold with watcher reconciliation. Once the reviewer
 has exited and the GitHub probes show no posted review or moved head, the
@@ -1087,6 +1091,10 @@ refusal; a valid different source is `head-changed`. A failed API mutation
 re-reads the source branch to classify movement without claiming a foreign
 head or clearing uncertain custody. Local rewrite proofs cover only exact
 replays or the exact conflict-repair head, with no subsequent commits.
+For a local gitlink repair, the controller syncs populated submodules from
+the pre-repair local commit before validation. The offline controller tests
+cover a repair back to the live PR's gitlink and source publication after an
+unfetched remote advance.
 
 The offline `hammer-api-publish-cli` tests cover short reads of retained
 publication evidence and bounded diagnostics for receipt failures while

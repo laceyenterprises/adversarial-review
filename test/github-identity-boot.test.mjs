@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { grokCfgLaneEnabled } from '../src/grok-reviewer-lane.mjs';
 import assert from 'node:assert/strict';
 import { alertPresentationForDoc } from '../src/alert-delivery.mjs';
 import { checkReviewServiceIdentityAtBoot, observeReviewServiceToken } from '../src/github-identity-boot.mjs';
@@ -133,11 +134,12 @@ const grokCfg = (flags, { enabled = true } = {}) => ({ get: (key, dflt) => ({
   'grok.hammer.enabled': flags.hammer ?? false,
 }[key] ?? dflt) });
 
-async function bootWithGrokAppMissing({ loaderImpl, failing = ['grok-agent'] }) {
+async function bootWithGrokAppMissing({ loaderImpl, reviewerBroker = false, failing = ['grok-agent'] }) {
   const pages = [];
   const requested = [];
   const ok = await checkReviewServiceIdentityAtBoot('follow-up', {
-    env: { GHA_ADAPTER_BIN: bin, MERGE_AGENT_AUTH_VIA_BROKER: 'true' }, log: quiet, sleepImpl: async () => {},
+    env: { GHA_ADAPTER_BIN: bin, MERGE_AGENT_AUTH_VIA_BROKER: 'true',
+      GROK_REVIEWER_AUTH_VIA_BROKER: String(reviewerBroker) }, log: quiet, sleepImpl: async () => {},
     workerLaneLoaderImpl: loaderImpl,
     deliverAlertImpl: async (message, page) => pages.push({ message, page }),
     execFileImpl: async (_command, args) => {
@@ -159,6 +161,24 @@ test('all Grok lanes off: grok-agent is not checked and no page is sent', async 
   assert.equal(ok, true);
   assert.deepEqual(pages, []);
   assert.deepEqual(new Set(requested), new Set(WORKER_FIXTURE_ROLES.filter(role => role !== 'grok-agent')));
+});
+
+test('reviewer and hammer flags alone never request a grok-agent boot proof', async () => {
+  const { ok, pages, requested } = await bootWithGrokAppMissing({
+    loaderImpl: () => grokCfg({ reviewer: true, hammer: true }), reviewerBroker: true });
+  assert.equal(ok, true);
+  assert.deepEqual(pages, []);
+  assert.ok(requested.includes('grok-reviewer'));
+  assert.ok(!requested.includes('grok-agent'));
+});
+
+test('Grok CFG rejects unknown lanes and reads only the master switch for builder', () => {
+  const loaderImpl = () => ({ get(key) {
+    assert.equal(key, 'grok.enabled');
+    return true;
+  } });
+  assert.throws(() => grokCfgLaneEnabled('reviewr', { loaderImpl }), /unknown grok lane/);
+  assert.equal(grokCfgLaneEnabled('builder', { loaderImpl }), true);
 });
 
 test('an enabled Grok remediator lane still proves grok-agent and pages on failure', async () => {

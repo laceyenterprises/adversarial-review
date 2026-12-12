@@ -10,9 +10,13 @@ import { remediationScopeStateDir } from '../remediation-scope.mjs';
 // from it. The PR head never moves for an unpublished candidate, so that key is
 // also the "head changed" test.
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
-const validTarget = ({ repo, prNumber }) => typeof repo === 'string' && repo.trim().length > 0
-  && (typeof prNumber === 'number' || (typeof prNumber === 'string' && /^[1-9]\d*$/.test(prNumber)))
-  && Number.isSafeInteger(Number(prNumber)) && Number(prNumber) > 0;
+function validTarget(target) {
+  if (!target || typeof target !== 'object') return false;
+  const { repo, prNumber } = target;
+  return typeof repo === 'string' && repo.trim().length > 0
+    && (typeof prNumber === 'number' || (typeof prNumber === 'string' && /^[1-9]\d*$/.test(prNumber)))
+    && Number.isSafeInteger(Number(prNumber)) && Number(prNumber) > 0;
+}
 const prDir = ({ env = process.env, rootDir, repo, prNumber }) => join(remediationScopeStateDir(env, rootDir),
   'hammer-candidates', createHash('sha256').update(`${repo.trim().toLowerCase()}#${prNumber}`).digest('hex'));
 const bundlePath = (target, headSha) => join(prDir(target), `${headSha}.bundle`);

@@ -1012,7 +1012,8 @@ test('Appendix B keeps the live-pack prohibition and adds the non-live spec rebi
   assert.ok(appendixStart >= 0, 'Appendix B heading exists');
   assert.ok(appendixEnd > appendixStart, 'Operator-label gates follows Appendix B');
   const text = HAMMER_TEMPLATE.slice(appendixStart, appendixEnd).replace(/\s+/g, ' ');
-  assert.match(HAMMER_TEMPLATE, /For Appendix B's non-live pack rebind, use this uncited CI repair shape for\s+each author-introduced `plan\.json` or `prompts\/\*\*` pin range/);
+  assert.match(HAMMER_TEMPLATE, /For each pin range Appendix B requires updating, use the spec rebind plan,\s+including pins inherited from the base\./);
+  assert.match(HAMMER_TEMPLATE, /"kind":"specRebind","path":"projects\/example\/plan\.json"/);
   // Live-pack prohibition: unchanged.
   assert.ok(text.includes(
     "Never edit a live build pack's `projects/<slug>/plan.json`, `SPEC.md`, `SPEC.meta.json` or `prompts/**`, "

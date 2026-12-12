@@ -1316,6 +1316,8 @@ test('an external SIGTERM to the validator still ends the round and records no p
     assert.equal(r.status, 143, r.output);
     assert.equal(r.survived, false, r.output);
     assert.equal(r.owner.reason, 'validation-stopped');
+    assert.equal(r.owner.killSent, true, 'the controller signalled the validation process group');
+    assert.equal(r.owner.drained, true);
     assert.notEqual(r.deferral?.publishable, true);
     assert.deepEqual(r.survivors, []);
   });

@@ -17,6 +17,11 @@ const gitEnv = { PATH: process.env.PATH, HOME: tmpdir(), GIT_CONFIG_NOSYSTEM: '1
   GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim();
 
+test('candidate lookup and discard decline nullish targets', () => {
+  assert.equal(hammerCandidateSaved(undefined), false);
+  assert.doesNotThrow(() => discardHammerCandidates(null));
+});
+
 // One "previous worker slot" holding an unpublished candidate over the PR head,
 // and a fresh "next slot" cloned at that head, as a re-driven hammer would get.
 function fixture(t) {
@@ -209,6 +214,27 @@ test('no saved candidate prints nothing, and discard removes the saved one', t =
   discardHammerCandidates(f.target);
   assert.equal(f.saved(), false);
   assert.equal(f.apply(slot).stdout, '');
+});
+
+test('a discard filesystem error identifies the failing operation', t => {
+  const f = fixture(t);
+  const failDiscard = join(f.dir, 'fail-discard.mjs');
+  writeFileSync(failDiscard, `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const remove = fs.rmSync;
+fs.rmSync = (path, ...args) => {
+  if (String(path).includes('/hammer-candidates/')) throw new Error('synthetic permission failure');
+  return remove(path, ...args);
+};
+syncBuiltinESMExports();
+`);
+  const result = spawnSync(process.execPath, ['--import', failDiscard, candidateCli, 'discard'], {
+    env: { ...gitEnv, HAM_REPO: REPO, HAM_PR_NUMBER: String(PR), HAM_ROOT_DIR: f.root },
+    encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /HAM candidate: discard failed \(synthetic permission failure\)/);
 });
 
 test('the prompt names the failure and says repairs are already applied only when a candidate is saved', () => {

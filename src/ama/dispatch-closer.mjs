@@ -872,7 +872,8 @@ async function suppressHammerRetryCapExhaustion({
   // A consumed approval or closer-revision re-arm is a new exhaustion episode,
   // even in this process.
   const rearmedByRevision = Object.entries(capLedger?.closerRevisionRearms || {})
-    .filter(([key, rearm]) => key.startsWith(`${headSha}@`) && rearm?.state === 'consumed').map(([key]) => key);
+    .filter(([key, rearm]) => rearm?.state === 'consumed' && (key.startsWith(`${headSha}@`)
+      || (lifetime && rearm.scope === 'lifetime'))).map(([key]) => key);
   const approvalEpisode = (approval?.state === 'consumed' ? `\0approval\0${headSha}` : '')
     + rearmedByRevision.map(key => `\0revision\0${key}`).join('');
   const alertSeriesKey = (lifetime
@@ -1082,16 +1083,17 @@ export function cleanupHammerScratchDir(record, logger = console, options = {}) 
   const scratchDir = record?.scratchDir;
   // Records from before HAMTMP-01 have no directory. Restrict removal to the
   // exact child namespace we create; never follow a record outside prompt state.
-  if (!scratchDir || !record.promptDir
-    || dirname(resolve(scratchDir)) !== resolve(record.promptDir)
-    || !basename(scratchDir).startsWith('hammer-scratch-')) return false;
+  if (!scratchDir || !record.promptDir) return false;
+  const resolvedScratchDir = resolve(scratchDir);
+  if (dirname(resolvedScratchDir) !== resolve(record.promptDir)
+    || !basename(resolvedScratchDir).startsWith('hammer-scratch-')) return false;
   // Cancellation can settle a run before its subprocess finishes draining.
   // Retry later rather than unlink files under a recorded live process.
   const pid = record.pid ?? record.worker_process_pid;
   if (pid != null && isPidAlive(pid, options.processKillImpl) !== false) return false;
   try {
     if (hammerScratchLeaseHeld(options.rootDir, record, options)) return false;
-    removeHammerScratchTree(scratchDir);
+    removeHammerScratchTree(resolvedScratchDir);
     return true;
   }
   catch (err) {

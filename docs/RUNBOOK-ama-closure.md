@@ -3330,7 +3330,7 @@ without a head repository stays unknown and retries without a base probe. Only a
 successful read whose list lacks the exact ref authorizes
 `no-dispatch / abandoned-pr-closed / live-head-branch-missing`.
 
-A failed, timed-out or empty successful confirmation leaves branch existence
+A failed or timed-out read, empty stdout, or a non-list payload leaves branch existence
 unknown. The existing `dispatch-deferred-transient` state records
 `live-head-branch-unknown` and the error, releases the unlaunched pending lease,
 preserves launch budget and returns a 30-second retry hint for the next normal
@@ -3340,12 +3340,12 @@ unknown reads resume normal dispatch after confirmation recovers.
 
 Unresolved heads have a six-hour window, recorded per head in
 `unresolvedForkHeadSince`. It covers an unidentified fork and, since
-CLOSERBRANCHPROBE-01, a same-repo branch whose existence stays unreadable.
+CLOSERBRANCHPROBE-01, an identified-repository branch whose existence stays unreadable (same repository or identified fork).
 Repeated unknown reads preserve that timestamp and launch budget, and the
 probe's actual error is logged once when the window opens. Confirmed branch
 metadata clears the window. If the head is still unresolved at the deadline, the
 closer writes `no-dispatch` with reason `live-head-fork-unresolved` (fork) or
-`live-head-branch-unresolved` (same-repo branch), logs a warning with the error,
+`live-head-branch-unresolved` (unreadable branch in an identified repository), logs a warning with the error,
 releases the pending lease, and returns `needsOperator: true`. It does not claim that the branch was deleted
 or fall back to a merge agent. Further closer calls for that head stop before
 the live PR probe. Inspect whether the fork was deleted or GitHub metadata is
@@ -5913,6 +5913,8 @@ the clean-checkout fence is not a reason to drop it. The replay is committed in 
 and its validator starts clean, so once the controller confirms the battery's
 process group is gone, the checkout is restored to the exact replay head
 (`git reset --hard`, `git clean -fd`) and the receipt records the clean checkout.
+This also covers debris written during teardown after a receipt recorded a clean
+checkout. Restore requires readable check evidence and a publishable deferral.
 Only a replay bound by `conflict-repair-publish.env` is restored. An observed
 failure, an unconfirmed drain and every ordinary head keep the fence.
 A missing repository-owned Python package can be an environment fault.
@@ -6196,13 +6198,14 @@ exists for (PR, running revision), the closure pass, the closer and
 `hq merge-agent rescue --apply` grant one fresh attempt through the same cap
 evaluation, recorded as a permanent `closerRevisionRearms` receipt keyed
 `lifetime:<revision>`. The attempt is charged under the running revision like any
-other, so the ceiling binds again at once. A charge with no recorded revision
+other and consumes its pending receipt even if a refund permitted the launch.
+A newer revision can supersede a pending grant before dispatch. A charge with no recorded revision
 re-arms nothing. If that attempt ends with the PR on the same head, no later
 revision re-arms the lifetime for that head: the PR waits for a new head, and a
 later revision then gets one more. Worst-case spend is one extra closer attempt
 per stuck PR per deployed revision, and none on a head that already had one;
 with N deploys in a day that is at most N attempts for a PR, and a PR that does
-not change head gets exactly one however many deploys follow. The
+not change head can spend at most one re-armed attempt however many deploys follow. The
 `closure-lifetime-exhausted` page names only those recoveries (ship the closer
 fix, then a new reviewed head when the last attempt ended on this head), not an
 operator re-drive: `npm run reset-pr` never touches this ledger. The retry-exhausted
@@ -8235,7 +8238,9 @@ CONFLICTCONVERGE-01: when GitHub reads the PR as `CONFLICTING` at the start of a
 and the pass publishes a remediation commit, the controller does not hand that head
 to review. It runs the bounded two-attempt conflict repair on the head it just
 published (same `final-gate-rebases` budget), validates and publishes the exact
-replay, and hands off one review for that final head. Budget exhaustion or hand-written
+replay, and hands off one review for that final head. Replay validation uses
+the full PR diff against the repair base even if the remediation plan explicitly
+listed its validation files. Budget exhaustion or hand-written
 conflicts stop with `needs-rebase-repair` on the published remediation head. Any
 other mergeability (`MERGEABLE`, `UNKNOWN`) keeps the publish-then-review path.
 

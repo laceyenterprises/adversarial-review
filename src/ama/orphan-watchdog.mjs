@@ -228,21 +228,24 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
   }
   // Reserve time to verify discovered launch IDs in the ledger.
   const workspaces = await readWorkspacesImpl({ observation: 'workspaces', repo, branch }, {
-    ...readOptions(), timeoutMs: Math.min(WORKSPACE_DISCOVERY_MAX_MS, Math.max(1, Math.floor(remaining / 2))),
+    ...readOptions(), timeoutMs: Math.min(loadAwareTimeoutMs(WORKSPACE_DISCOVERY_MAX_MS), Math.max(1, Math.floor(remaining / 2))),
     includePartialWorkspaceRows: true,
   });
   if (signal?.aborted) {
     uncertain('ownership-probe-timeout');
     return result;
   }
-  // Validated rows supply launch IDs even when the inventory was incomplete.
-  if ((!workspaces?.ok && !workspaces?.truncated) || !Array.isArray(workspaces.rows)) return result;
+  const discoveryTimedOut = !workspaces?.ok && (workspaces?.timedOut === true || Date.now() >= deadline);
+  // Validated partial rows can still prove a live owner. Keep a discovery
+  // timeout uncertain only if no usable row resolves custody.
+  const workspaceRows = (workspaces?.ok || workspaces?.truncated) && Array.isArray(workspaces.rows)
+    ? workspaces.rows : [];
   const repoName = repo.split('/').at(-1).toLowerCase();
-  for (const { repo: slotRepo, branch: slotBranch, launch_request_id: launchRequestId } of workspaces.rows) {
+  for (const { repo: slotRepo, branch: slotBranch, launch_request_id: launchRequestId } of workspaceRows) {
     // A retained workspace supplies a launch ID, never custody by itself.
     if (!launchRequestId || launchProbes.has(launchRequestId) || slotBranch !== branch
       || (!sameRepo(slotRepo) && String(slotRepo).toLowerCase() !== repoName)) continue;
-    if (signal?.aborted || Date.now() >= deadline) { uncertain('ownership-probe-timeout'); break; }
+    if (signal?.aborted || Date.now() >= deadline) { uncertain('ownership-probe-timeout'); return result; }
     const launch = await Promise.resolve().then(() => readStatusImpl({
       ...readOptions(), launchRequestId, includeRetryChain: true,
     })).catch(() => null);
@@ -251,6 +254,7 @@ async function probeOrphanOwnershipWithinRepositoryCycle({ rootDir, repo, prNumb
     if (owned) return { ...result, owned: true };
     if (owned === null) uncertain(launch?.reason || 'ledger-read-failed', launch?.detail);
   }
+  if (discoveryTimedOut) uncertain('ownership-probe-timeout');
   return result;
 }
 

@@ -132,6 +132,7 @@ import {
   recordReviewerBudgetDeferral,
   CASCADE_FAILURE_CAP,
   recordReviewerCredentialFailure,
+  readReviewerCredentialOutage,
   recordTokenRefreshHold,
   shouldPauseReviewerModel,
   releaseReviewerCredentialProbe,
@@ -1840,6 +1841,11 @@ function settleReviewerAttempt({
       // the selected route's model credentials.
       if (reviewerModel && result.tokenUsage?.source !== REDELIVERY_TOKEN_USAGE_SOURCE) {
         const route = reviewerCredentialKey(reviewerModel, result.claudeBrokerProvider);
+        if (!Number.isFinite(result.verifiedReviewerPostedAt)) {
+          const outage = readReviewerCredentialOutage(rootDir, route);
+          if (outage?.active) log.warn?.(`[watcher] Reviewer credential route ${route} settled without a verified review post `
+            + `repo=${repoPath} pr=${prNumber} head=${reviewedHead}; recovery remains active`);
+        }
         const recovered = clearReviewerCredentialOutage(rootDir, route, {
           postedAtMs: result.verifiedReviewerPostedAt,
           beforeClear: (state) => {

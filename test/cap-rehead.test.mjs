@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { maybeDispatchCapRehead, capReheadLedgerPath, capReheadCounters, resetCapReheadCountersForTesting } from '../src/ama/cap-rehead.mjs';
 import { resolveAmaDispatchTimeoutMs } from '../src/ama/dispatch-closer.mjs';
-import { probeOrphanOwnership } from '../src/ama/orphan-watchdog.mjs';
+import { hasOrphanOwner, probeOrphanOwnership } from '../src/ama/orphan-watchdog.mjs';
 import { amaCloserDispatchFilePath } from '../src/ama/dispatch-record-read.mjs';
 import { amaCloserLeaseFilePath } from '../src/ama/closer-lease.mjs';
 import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
@@ -623,14 +623,14 @@ test('unreadable closer launch status logs its reason and retains escalation', a
   assert.equal(result.needsOperator, true);
 });
 
-// CAPREHEADOWN-02: #12262 shape. Every LRQ is terminal; the branch-scoped workspace
-// read times out. The ledger is the owner authority, so custody is not uncertain.
-test('terminal-owned conflicted PR dispatches once when the workspace read is unavailable', async t => {
+// CAPREHEADOWN-02: every known LRQ is terminal. Workspace inventory that is
+// unavailable without exhausting the discovery budget supplies no owner IDs.
+test('terminal-owned conflicted PR dispatches once when workspace inventory is unavailable', async t => {
   const f = fixture(t, { mergeable: 'CONFLICTING' });
   recordCloserLaunch(f.args, 'terminal-closer');
   const readStatusImpl = async () => ({ ok: true, row: { status: 'failed' }, retryChain: [{ status: 'succeeded' }] });
   t.mock.method(dispatchReadTransport, 'lookup', async () => {
-    throw Object.assign(new Error('dispatch lookup timed out'), { code: 'ETIMEDOUT' });
+    throw Object.assign(new Error('workspace observations disabled'), { code: 'WORKER_OBSERVATION_DISABLED' });
   });
   assert.deepEqual(await probeOrphanOwnership({ ...f.args, readStatusImpl }),
     { owned: false, uncertain: false, reservationDispatched: false, reasons: [], launchIds: ['terminal-closer'] });
@@ -662,6 +662,30 @@ test('an unreadable dispatched closer lease reports its fixed detail on the skip
   assert.equal(skipped.custody, false);
   assert.equal(f.events[0].detail, 'closer-lease-launch-unreadable');
   assert.equal(f.events[0].readDetail, 'transient dispatch lookup failure');
+});
+
+test('workspace discovery timeouts hold ownership even with no usable rows', async t => {
+  const { args } = fixture(t);
+  const options = { ...args, readWorkspacesImpl: async () => ({ ok: false, timedOut: true }) };
+  const ownership = await probeOrphanOwnership(options);
+  assert.equal(ownership.owned, false);
+  assert.deepEqual(ownership.reasons, ['ownership-probe-timeout']);
+  assert.equal(await hasOrphanOwner(options), true);
+});
+
+test('a dispatch scan that consumes the budget holds the watchdog without starting discovery', async t => {
+  const { args } = fixture(t);
+  recordCloserLaunch(args, 'settled-launch', { lastObservedStatus: 'running' });
+  const start = Date.now();
+  t.mock.method(Date, 'now', () => start);
+  const owned = await hasOrphanOwner({ ...args, timeoutMs: 100,
+    readStatusImpl: async () => {
+      Date.now.mock.mockImplementation(() => start + 101);
+      return { ok: true, row: { status: 'succeeded' } };
+    },
+    readWorkspacesImpl: async () => assert.fail('the scan used the discovery budget'),
+  });
+  assert.equal(owned, true);
 });
 
 test('an overdue parked launch supplies ledger detail after an earlier detail-less reason', async t => {

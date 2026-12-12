@@ -1045,6 +1045,16 @@ function lifetimeCappedStaleHeadFixture(t) {
   return { args, liveHead, pages, payloads };
 }
 
+test('a lifetime-capped stale head without terminal remediation proof skips dismissal', async t => {
+  const { args, pages } = lifetimeCappedStaleHeadFixture(t);
+  args.resolveHamTerminalRemediationEvidenceImpl = async () => null;
+  const dismiss = t.mock.fn(async () => ({ ok: true }));
+  args.dismissSupersededBlockingVerdictAtRemediatedHeadImpl = dismiss;
+  assert.equal((await maybeDispatchAmaClosureFor(args)).reason, 'closure-lifetime-exhausted');
+  assert.equal(dismiss.mock.callCount(), 0);
+  assert.equal(pages.length, 1);
+});
+
 test('a lifetime-capped stale head validates terminal remediation and reuses successful dismissal', async t => {
   const { args, liveHead, pages, payloads } = lifetimeCappedStaleHeadFixture(t);
   let evidenceReads = 0;

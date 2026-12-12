@@ -139,10 +139,10 @@ function completeCoverage(observed) {
 // refusing to publish it. The restore changes no commit; publication still
 // binds to this head and its recorded source. Ordinary remediation heads and any
 // observed failure keep the clean-checkout fence untouched.
-function restoreReplayCheckout(recorded) {
-  if (recorded.validation !== 'unknown' || recorded.localFailureObserved !== false || recorded.cleanCheckout !== false
-    || !conflictBinding() || gitOutput('rev-parse', '--verify', 'HEAD') !== head
-    || !(recorded.cleanup === 'finished' || (recorded.controllerRecord && controllerDrain(recorded) === 'finished'))) return false;
+function restoreReplayCheckout(recorded, checkoutIsClean) {
+  if (recorded.localFailureObserved !== false || !conflictBinding()
+    || gitOutput('rev-parse', '--verify', 'HEAD') !== head) return false;
+  if (checkoutIsClean) return true;
   try {
     execFileSync('git', ['reset', '--hard', '--quiet', 'HEAD'], { timeout: 60_000, stdio: 'ignore' });
     execFileSync('git', ['clean', '-fdq'], { timeout: 60_000, stdio: 'ignore' });
@@ -177,20 +177,23 @@ function validationState() {
     recordFailure(evidence, recorded.failure);
     return 'failed';
   }
-  let restored = false;
-  if (restoreReplayCheckout(recorded)) { recorded = { ...recorded, cleanCheckout: true }; restored = true; }
-  if (!cleanCheckout() || recorded.validation !== 'unknown' || !evidence) return 'blocked';
-  if (recorded.cleanCheckout === undefined && finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) return 'ci';
-  if (recorded.cleanCheckout !== true) return 'blocked';
+  if (recorded.validation !== 'unknown' || !evidence) return 'blocked';
+  const checkoutIsClean = cleanCheckout();
+  if (checkoutIsClean && recorded.cleanCheckout === undefined
+    && finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) return 'ci';
+  if (typeof recorded.cleanCheckout !== 'boolean') return 'blocked';
   const cleanup = recorded.cleanup === 'finished' || recorded.cleanup === 'unconfirmed' ? recorded.cleanup
     : recorded.controllerRecord ? controllerDrain(recorded) : recorded.cleanup;
   if (cleanup === 'draining') return 'draining';
   if (!['finished', 'unconfirmed'].includes(cleanup)) return 'blocked';
-  if (finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) return 'ci';
+  if (checkoutIsClean && recorded.cleanCheckout === true
+    && finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) return 'ci';
   const decision = unknownDefersToCi({ reason: recorded.reason, requiredContexts: requiredContexts(),
     checks: evidence.checks, cleanCheckout: true, forPublication: true });
   if (!decision.publishable) return 'blocked';
-  const finalized = { ...decision, cleanup, coverageComplete: completeCoverage(evidence) };
+  const restored = !checkoutIsClean || recorded.cleanCheckout === false;
+  if (restored && (cleanup !== 'finished' || !restoreReplayCheckout(recorded, checkoutIsClean))) return 'blocked';
+  const finalized = { ...decision, cleanCheckout: true, cleanup, coverageComplete: completeCoverage(evidence) };
   const unchanged = !restored && Object.entries(finalized).every(([key, value]) => isDeepStrictEqual(recorded[key], value));
   if (!unchanged) {
     deferral = { ...recorded, ...finalized };

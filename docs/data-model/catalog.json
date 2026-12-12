@@ -1749,7 +1749,7 @@
     },
     {
       "id": "hammer-retry-cap",
-      "closerRevisionRearms": "Permanent optional map keyed by headSha@closerRevision with state, reason, jobKey, headSha, closerRevision, spentRevisions and grantedAt. A confirmed launch adds consumedAt, launchRequestId and dispatchKey. The grant never overrides the lifetime cap.",
+      "closerRevisionRearms": "Permanent optional map keyed by headSha@closerRevision or lifetime:<closerRevision>. Receipts include state, reason, jobKey, headSha, closerRevision, spentRevisions and grantedAt. Lifetime receipts carry scope=lifetime. A confirmed launch adds consumedAt, launchRequestId and dispatchKey, plus consumedHeadSha for lifetime. Replaced pending lifetime receipts record state=superseded, supersededBy and supersededAt. The grant never overrides the lifetime cap.",
       "chargeRevision": "dispatchCharges[key].closerRevision is the nullable producer revision. Recovery uses the persisted dispatch intent revision. Missing or unknown provenance cannot re-arm an active charge.",
       "lateVerdictProbes": "Optional dispatchCharges[key].lateVerdictProbedAt (ISO-8601, reserved under lock, five-minute cooldown) and workStartedVerdictId (terminal RCV-07 verdict ID, ends late reads without refund). Both survive head and series resets.",
       "hostRestartVoids": "Optional permanent charge-key map { terminalClass, launchRequestId, jobKey, headSha, refundedAt, budgets }; exact worker_lost_to_host_restart evidence credits remaining budgets once. Round void and per-head redispatch credit require successful refund or a durable matching refund receipt; refused refunds retain all other charges for later observation.",

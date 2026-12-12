@@ -1897,13 +1897,14 @@ test('oauth-broken across distinct PRs opens a model outage and success re-arms 
     db.prepare('UPDATE reviewed_prs SET reviewer = ? WHERE repo = ? AND pr_number = ?')
       .run('codex', repo, 195);
 
+    const warnings = [];
     const settle = (result) => {
       db.prepare(`UPDATE reviewed_prs SET review_status = 'reviewing', reviewer_head_sha = ?
         WHERE repo = ? AND pr_number = 196`).run('synthetic-head', repo);
       settleReviewerAttempt({
         rootDir, repoPath: repo, prNumber: 196, reviewerModel: 'claude',
         reviewerHeadSha: 'synthetic-head', result: { ok: true, ...result },
-        statements, log: { warn() {} },
+        statements, log: { warn: message => warnings.push(message) },
       });
     };
     const freshPost = Date.parse('2026-09-25T18:15:01.000Z');
@@ -1914,7 +1915,9 @@ test('oauth-broken across distinct PRs opens a model outage and success re-arms 
       { durablePostedAt: freshPost, pipeline: {} },
       { verifiedReviewerPostedAt: freshPost, tokenUsage: { source: 'preserved-review-redelivery' } },
     ]) {
+      warnings.length = 0;
       settle(result);
+      if (result.pipeline) assert.ok(warnings.some(message => /settled without a verified review post/.test(message)));
       assert.equal(readReviewerCredentialOutage(rootDir, 'claude').active, true, JSON.stringify(result));
       assert.equal(db.prepare('SELECT review_status FROM reviewed_prs WHERE pr_number = 195').get().review_status, 'pending-upstream');
     }

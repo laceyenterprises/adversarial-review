@@ -114,7 +114,7 @@ test('regression: the gate uses a posted advisory carried forward from the revie
 });
 
 test('regression: only verified rebase currency carries the posted advisory to a newer head', async t => {
-  const { snapshot } = await gateFor(fixture(t));
+  const { snapshot } = await gateFor(fixture(t), { headSha: H3, includeSettledReview: false });
   const decide = proof => pickAdversarialGateStatus({
     ...snapshot, env: {}, headSha: H3,
     reviewCurrency: { reviewedHead: H2, currentHead: H3, current: true, proof },

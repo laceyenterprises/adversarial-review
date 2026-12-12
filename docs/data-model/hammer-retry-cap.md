@@ -386,14 +386,17 @@ A grant is written, under the PR-scoped lock, only when the lifetime ceiling is
 spent, the running revision is known, no receipt exists for (PR, running
 revision), the unrefunded-lifetime charges in `dispatchCharges` are exactly as
 many as `lifetimeAttemptCount` and every one records a revision that differs from
-the running one, and no earlier lifetime receipt names the current head as its
-`headSha` or `consumedHeadSha`. A charge with no recorded revision, a counted
+the running one, and no consumed lifetime receipt names the current head as its
+`headSha` or `consumedHeadSha`. A new grant supersedes pending lifetime receipts
+from older revisions under the same lock and records `supersededBy` and
+`supersededAt`. A superseded receipt confers no attempt after rollback. A charge with no recorded revision, a counted
 charge with no record, or a ledger that predates revisions re-arms nothing. While
 the receipt is `pending`, `evaluateHammerRetryCap` reports
 `closerRevisionLifetimeRearmApplied` (and `closerRevisionRearmApplied`) and not
-exhausted for the running revision and any head; the charge that spends it is
-recorded under the running revision and moves the counters like any other, so the
-ceiling binds again at once. `HAMMER_RETRY_CAP_LIFETIME_TOTAL_DISPATCHES` is not
+exhausted for the running revision and any head if that revision has no counted
+charge. The next confirmed charge under the revision consumes its pending
+receipt even if a refund or operator grant admitted that launch. The charge
+moves the counters as usual and starts a new lifetime exhaustion alert episode. `HAMMER_RETRY_CAP_LIFETIME_TOTAL_DISPATCHES` is not
 changed and no counter is decremented.
 
 ## Companion and target-branch wait credits

@@ -1179,6 +1179,31 @@ test('HAMSCRATCHRO-01: cleanup removes a scratch tree holding a read-only direct
   assert.equal(statSync(outside).mode, outsideMode);
 });
 
+test('HAMSCRATCHRO-01: an unreadable tree keeps the mode of an outside hard link', { skip: !canTestReadOnly }, t => {
+  const root = roFixture(t);
+  const { scratchDir, outside, readonly } = readOnlyScratch(root);
+  const outsideFile = join(outside, 'kept.txt');
+  fs.chmodSync(readonly, 0o700);
+  fs.linkSync(outsideFile, join(readonly, 'hard-link'));
+  fs.chmodSync(outsideFile, 0o444);
+  fs.chmodSync(readonly, 0o000);
+  assert.equal(cleanupHammerScratchDir({ scratchDir, promptDir: root }, logger), true);
+  assert.equal(existsSync(scratchDir), false);
+  assert.equal(statSync(outsideFile).mode & 0o777, 0o444);
+});
+
+test('a trailing slash on a top-level scratch link preserves its target', { skip: !canTestReadOnly }, t => {
+  const root = roFixture(t);
+  const { outside } = readOnlyScratch(root);
+  const scratchLink = join(root, 'hammer-scratch-link');
+  symlinkSync(outside, scratchLink);
+  fs.chmodSync(outside, 0o500);
+  assert.equal(cleanupHammerScratchDir({ scratchDir: `${scratchLink}/`, promptDir: root }, logger), true);
+  assert.equal(existsSync(scratchLink), false);
+  assert.equal(statSync(outside).mode & 0o777, 0o500);
+  assert.equal(readFileSync(join(outside, 'kept.txt'), 'utf8'), 'synthetic outside content');
+});
+
 test('HAMSCRATCHRO-01: an outside read-only directory behind a link keeps its mode', { skip: !canTestReadOnly }, t => {
   const root = roFixture(t);
   const { scratchDir, outside } = readOnlyScratch(root);

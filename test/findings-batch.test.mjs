@@ -2736,6 +2736,7 @@ test('FINDINGSCONTINUE-01 an overdue blocked continuation holds for an operator 
   const logger = { warn: message => logs.push(message) };
   const hold = () => JSON.parse(f.db.prepare('SELECT hold_json FROM finding_batches').get().hold_json);
   f.last.status = 'blocked_needs_decision';
+  f.db.prepare("UPDATE finding_batches SET error='batch-preparation-failed'").run();
   await f.go({ logger });
   assert.equal(hold(), null);
   const now = fixtureNow + 2 * DAY;

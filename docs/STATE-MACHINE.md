@@ -2560,7 +2560,7 @@ merged/closed PRs retain their existing terminal handling. Unresolved heads
 retain `unresolvedForkHeadSince` across polls; after six hours still unknown,
 `dispatching` → `no-dispatch` requires operator inspection and stops further
 probes for that head. The reason is `live-head-fork-unresolved` for an
-unidentified fork and `live-head-branch-unresolved` for a same-repo branch
+unidentified fork and `live-head-branch-unresolved` for a branch in an identified repository (same repository or identified fork)
 whose existence cannot be read. The probe error is logged once per head. Metadata recovery before
 expiry clears the window; a new reviewed head or operator record reset re-arms
 confirmation. This never asserts branch deletion or spends launch budget.
@@ -4175,11 +4175,12 @@ re-arm nothing.
 CLOSERREARM-02: the same re-arm now covers the lifetime ceiling, once per (PR,
 revision) rather than per head. R07 `lifetime-exhausted` stops holding for the
 running revision when every charge that counts toward the lifetime recorded a
-different revision and no earlier lifetime re-arm names the current head; the
+different revision and no consumed lifetime re-arm names the current head; the
 watcher pass, the next-action decision and `hq merge-agent rescue --apply` read
 one cap evaluation, so rescue no longer decides `dispatch-closer` and then
 refuses. The next confirmed charge consumes the receipt and the ceiling binds
-again; a stuck head gets no further lifetime re-arm until its head changes.
+again. A later revision can supersede an unused grant on the same head. After a
+charge consumes the grant, that head gets no further lifetime re-arm.
 
 REMEDIATORLANE-01 extends the existing follow-up-job.10 requeue trigger: a
 claimed native job whose remaining declared lanes require account-bound HQ

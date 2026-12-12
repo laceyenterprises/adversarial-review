@@ -14,13 +14,14 @@ export async function checkReviewServiceIdentityAtBoot(service, {
   laneEnabled = grokReviewerLaneEnabled, workerLaneLoaderImpl, log = console, sleepImpl = sleep,
 } = {}) {
   const serviceFlag = service === 'follow-up' ? 'FOLLOW_UP_GH_AUTH_VIA_BROKER' : 'WATCHER_GH_AUTH_VIA_BROKER';
+  const laneOptions = { env, loaderImpl: workerLaneLoaderImpl };
   const roles = [...(env[serviceFlag] === 'true' ? ['merge-agent'] : []), ...BROKER_REVIEWER_ROLES
-    .filter(({ role, flag }) => env[flag] === 'true' && (role !== 'grok-reviewer' || laneEnabled({ env })))
+    .filter(({ role, flag }) => env[flag] === 'true' && (role !== 'grok-reviewer' || laneEnabled(laneOptions)))
     .map(({ role }) => role)];
   if (service === 'follow-up' && env.MERGE_AGENT_AUTH_VIA_BROKER === 'true') {
-    const workerRoles = ['merge-agent', ...Object.values(WORKER_ROLES)].filter(role => role !== 'grok-agent'
-      || grokRemediatorLaneEnabled({ env, ...(workerLaneLoaderImpl && { loaderImpl: workerLaneLoaderImpl }) }));
-    roles.push(...new Set(workerRoles.filter(role => !roles.includes(role))));
+    const workerRoles = new Set(['merge-agent', ...Object.values(WORKER_ROLES)]);
+    roles.push(...[...workerRoles].filter(role => !roles.includes(role)
+      && (role !== 'grok-agent' || grokRemediatorLaneEnabled(laneOptions))));
   }
   if (roles.length === 0) return true;
   let result;

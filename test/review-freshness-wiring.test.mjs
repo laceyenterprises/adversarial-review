@@ -535,7 +535,8 @@ test('only an exact hygiene hold is excluded from the pending count and oldest w
       const waitingSince = '2026-08-10T19:55:00.000Z';
       seedFailed(db, { failureMessage: PUBLIC_HYGIENE_HOLD_MESSAGE, reviewedAt: '2026-07-01T00:00:00.000Z' });
       seedFailed(db, { failureMessage: '[reviewer-timeout] synthetic timeout', reviewedAt: waitingSince });
-      seedFailed(db, { failureMessage: '[PUBLIC-HYGIENE-HOLD] synthetic failure', reviewedAt: waitingSince });
+      const caseMismatchSince = '2026-08-10T19:50:00.000Z';
+      seedFailed(db, { failureMessage: '[PUBLIC-HYGIENE-HOLD] synthetic failure', reviewedAt: caseMismatchSince });
       seedFailed(db, { failureMessage: null, reviewedAt: waitingSince });
       // A hygiene-shaped message on a row that is not `failed` is not the hold.
       const pending = seed(db, { prState: 'open', reviewStatus: 'pending' });
@@ -544,7 +545,7 @@ test('only an exact hygiene hold is excluded from the pending count and oldest w
 
       assert.equal(countOpenPrsAwaitingFirstPassReview(db), 4);
       const oldestPendingSinceMs = oldestOpenPrAwaitingFirstPassReviewAtMs(db);
-      assert.equal(oldestPendingSinceMs, Date.parse(waitingSince));
+      assert.equal(oldestPendingSinceMs, Date.parse(caseMismatchSince));
 
       const calls = [];
       const res = await maybeFireReviewStalledAlert({

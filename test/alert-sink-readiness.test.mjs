@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -97,6 +97,60 @@ test('a dead-letter without a recorded time is ordered by file mtime', (t) => {
   assert.equal(readAlertSinkHealth({ env: sink.env }).ready, true);
   utimesSync(file, new Date(NEW), new Date(NEW));
   assert.equal(readAlertSinkHealth({ env: sink.env }).ready, false);
+});
+
+test('an unstamped quarantine entry falls back to file time, and unreadable time is explicit', t => {
+  const sink = makeSink(t);
+  sink.delivered(DELIVERED);
+  sink.quarantine('old', OLD);
+  const file = sink.sinkFile('quarantine', 'unstamped.json');
+  writeFileSync(file, '{}');
+  utimesSync(file, new Date(NEW), new Date(NEW));
+  assert.equal(readAlertSinkHealth({ env: sink.env }).newestResidueAt, NEW);
+  const health = readAlertSinkHealth({ env: sink.env, fsImpl: { statSync(path) {
+    if (path === file) throw Object.assign(new Error('fixture unreadable'), { code: 'EACCES' });
+    return statSync(path);
+  } } });
+  assert.equal(health.ready, false);
+  assert.equal(health.residueTimestampUnknown, true);
+  assert.equal(health.newestResidueAt, null);
+});
+
+test('residue listing failure keeps the successful delivery timestamp', async t => {
+  const sink = makeSink(t);
+  sink.deadLetter('unreadable', OLD);
+  const fsImpl = { existsSync: () => true, readFileSync: () => 'synthetic-token', readdirSync(path) {
+    if (path === sink.sinkFile('dead-letter')) throw Object.assign(new Error('fixture unreadable'), { code: 'EACCES' });
+    return readdirSync(path);
+  } };
+  await deliverAlert('synthetic alert', { env: sink.env, fsImpl, now: new Date(DELIVERED),
+    requestText: async () => { throw new Error('ECONNREFUSED'); } });
+  const drained = await drainPendingAlerts({ env: sink.env, fsImpl, now: new Date(NEW), requestText: async () => 'ok' });
+  assert.equal(drained.drained, 1);
+  const stored = JSON.parse(readFileSync(sink.sinkFile('health.json'), 'utf8'));
+  assert.equal(stored.ready, false);
+  assert.equal(stored.lastDeliveredAt, NEW);
+  assert.equal(stored.deadLetterCount, null);
+});
+
+test('alternating sinks reuse immutable dead-letter timestamps without per-file stats', t => {
+  const sinks = [makeSink(t), makeSink(t)];
+  const reads = [];
+  const fsImpl = { readFileSync(path, encoding) {
+    reads.push(path);
+    return readFileSync(path, encoding);
+  }, statSync(path) {
+    assert.doesNotMatch(path, /dead-letter\/alert-dl\.json$/u);
+    return statSync(path);
+  } };
+  for (const sink of sinks) {
+    sink.delivered(DELIVERED);
+    sink.deadLetter('alert-dl', OLD);
+  }
+  for (const sink of [...sinks, ...sinks]) {
+    assert.equal(readAlertSinkHealth({ env: sink.env, fsImpl }).ready, true);
+  }
+  assert.deepEqual(reads, sinks.map(sink => sink.sinkFile('dead-letter', 'alert-dl.json')));
 });
 
 test('residue stamped at the same instant as the last delivery is not ready', (t) => {

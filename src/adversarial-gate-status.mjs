@@ -846,11 +846,18 @@ function pickAdversarialGateStatus({
     ? (typeof capturedBody === 'string' && capturedBody.trim() ? capturedBody : extractReviewBodyFromRow(reviewRow))
     : null;
   const reReviewFulfilled = typeof postedReReviewBody === 'string' && postedReReviewBody.trim() !== '';
+  // A live verdict can supersede the stored re-review. Explicitly unresolved
+  // exact-head evidence holds the gate until the live read can be verified.
+  const liveReReview = reReviewFulfilled && liveHeadReview !== undefined && effectiveReviewedHead === headSha
+    ? liveReviewVerdict(liveHeadReview) ?? { verdict: '', body: '' }
+    : reReviewFulfilled && reviewCurrency?.current && settledReview?.reviewedHeadSha === effectiveReviewedHead
+      ? { verdict: settledReview.verdict, body: settledReview.reviewBody }
+      : null;
 
   // Registered waivers remain visible during active remediation.
   let labelFindings = null;
   if (reReviewFulfilled) {
-    labelFindings = classifyOperatorGatedFindings(postedReReviewBody);
+    labelFindings = classifyOperatorGatedFindings(liveReReview ? liveReReview.body : postedReReviewBody);
   } else if (!postedRowAnswersRequest && reviewStatus === 'posted' && headSha && reviewedHead === headSha) {
     labelFindings = (settledReview?.reviewedHeadSha === headSha && settledReview?.operatorLabelFindings)
       || classifyOperatorGatedFindings((latestJob?.revisionRef === headSha && latestJob.reviewBody)
@@ -1130,7 +1137,11 @@ function pickAdversarialGateStatus({
   if (latestJobStatus === 'in-progress') {
     return decide('pending', 'Remediation is in progress.', 'remediation-in-progress');
   }
-  const normalizedVerdict = normalizeEffectiveReviewVerdict(postedRowAnswersRequest ? postedReReviewBody : latestJob.reviewBody);
+  if (liveReReview && !liveReReview.verdict) {
+    return decide('pending', 'Waiting for a verified live re-review verdict.', 'awaiting-ledger');
+  }
+  const normalizedVerdict = liveReReview?.verdict
+    ?? normalizeEffectiveReviewVerdict(postedRowAnswersRequest ? postedReReviewBody : latestJob.reviewBody);
   if (normalizedVerdict === 'comment-only' || normalizedVerdict === 'approved') {
     return decide('success', 'Non-blocking adversarial review is settled.', 'review-settled');
   }
@@ -1314,8 +1325,10 @@ async function buildAdversarialGateSnapshot(rootDir, {
   // The row stores no body. Its posting timestamp and the capture's timestamp
   // must both follow the request, since a prior pass can share the same head.
   let postedReReview = null;
-  if (postedRowAnswersReReview(latestJob, resolvedRow, effectiveReviewedHead)) {
-    const pass = findCapturedReviewerPassForHead(rootDir, { repo, prNumber, headSha: effectiveReviewedHead });
+  // Preserve the exact reviewed-head capture even when the caller resolves
+  // currency after this snapshot. The decision still checks the effective head.
+  if (postedRowAnswersReReview(latestJob, resolvedRow, rowReviewedHead)) {
+    const pass = findCapturedReviewerPassForHead(rootDir, { repo, prNumber, headSha: rowReviewedHead });
     const capturedMs = parseTimestampMs(pass?.body_captured_at);
     if (capturedMs !== null && capturedMs > reReviewRequestedMs(latestJob)) {
       postedReReview = { body: pass.body_md, headSha: pass.head_sha };
@@ -1331,7 +1344,8 @@ async function buildAdversarialGateSnapshot(rootDir, {
   // `reviewBody` after the gate. `evidenceVersion` stays the digest of the body the verdict came from,
   // which the hammer-stop inputs use to see a same-head review edit. A cross-head live reconcile
   // (`reviewCurrency`) stays authoritative.
-  if (settledReview && postedReReview && !hasActiveSamePrRemediation && reviewCurrency === null) {
+  if (settledReview && postedReReview && postedReReview.headSha === effectiveReviewedHead
+    && !hasActiveSamePrRemediation && reviewCurrency === null) {
     const live = liveHeadReview === undefined ? null : liveReviewVerdict(liveHeadReview);
     const lineEndings = text => String(text ?? '').replace(/\r\n/g, '\n');
     if (liveHeadReview === undefined || (live?.verdict && lineEndings(live.body) === lineEndings(postedReReview.body))) {

@@ -2655,7 +2655,8 @@ async function dispatchAmaClosureFor({
   if (
     dismissStaleRequestChangesOnResolved &&
     standingBlockingFindingCount > 0 &&
-    !budgetParkProofFailed
+    !budgetParkProofFailed &&
+    (!budgetPark || hamTerminalRemediationValidated)
   ) {
     const dismissalHead = currentPrHeadSha || candidate?.headSha || null;
     const parkedDismissalKey = budgetPark

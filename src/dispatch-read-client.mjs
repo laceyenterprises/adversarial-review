@@ -432,7 +432,7 @@ export async function readWorkerObservation(selector, args = {}) {
     const deadline = Date.now() + (args.timeoutMs ?? loadAwareTimeoutMs(8_000));
     for (let page = 0; page < maxPages; page++) {
       const remaining = deadline - Date.now();
-      if (remaining <= 0) return incomplete({ok:false,reason:'worker-observation-unavailable'});
+      if (remaining <= 0) return incomplete({ok:false,reason:'worker-observation-unavailable',timedOut:true});
       const reply = await boundedLookup({...selector, limit, offset}, {...args,timeoutMs:remaining});
       const evidence = checkedObservation(reply, selector, offset);
       if (!evidence.ok) return incomplete(evidence);

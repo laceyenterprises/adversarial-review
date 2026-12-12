@@ -175,9 +175,17 @@ test('reports a reviewer route waiting for recovery evidence', async (t) => {
       reviewerModel: 'fixture-reviewer', repo, prNumber, failedAt: '2026-01-02T03:04:05.000Z',
     });
   }
+  seedReviewedPRsRow(root, { repo, pr_number: 3, review_status: 'pending-upstream', failed_at: '2026-01-02T03:04:05.000Z' });
+  const db = openReviewStateDb(root);
+  db.prepare('UPDATE reviewed_prs SET failure_message = ? WHERE pr_number = 3')
+    .run('[outage-transient:reviewer-credential:fixture-reviewer] synthetic fixture');
+  db.close();
   const result = await runDiagnose(root);
   assert.equal(result.code, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout).reviewerRouteRecoveries, [{
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.stuckCount, 0);
+  assert.equal(payload.rows[0].classification.reason, 'held by recovering reviewer route fixture-reviewer');
+  assert.deepEqual(payload.reviewerRouteRecoveries, [{
     route: 'fixture-reviewer', status: 'recovering', startedAt: '2026-01-02T03:04:05.000Z',
     nextProbeAt: '2026-01-02T03:09:05.000Z', probesExhausted: false,
   }]);
@@ -273,7 +281,7 @@ test('stuck when rereview_requested_at is older than threshold and no spawn happ
   assert.ok(payload.rows[0].classification.suggestedAction.includes('npm run retrigger-review'));
 });
 
-test('--apply wakes stuck pending rereview rows without reason rewrite or destructive reset', async (t) => {
+for (const unreadableRoutes of [false, true]) test(`--apply wakes stuck pending rereview rows (route listing ${unreadableRoutes ? 'unreadable' : 'available'})`, async (t) => {
   const root = makeRoot(t);
   const old = '2026-05-29T22:00:00.000Z';
   seedReviewedPRsRow(root, {
@@ -286,11 +294,13 @@ test('--apply wakes stuck pending rereview rows without reason rewrite or destru
   });
   seedCompletedJob(root, { completedAt: old, reReviewRequested: true });
 
+  if (unreadableRoutes) writeFileSync(join(root, 'data', 'reviewer-credential-outages'), 'not a directory');
   const result = await runDiagnose(root, '--threshold-minutes', '5', '--apply');
   assert.equal(result.code, 0, `expected exit 0; got ${result.code}\nstderr:\n${result.stderr}`);
   const payload = JSON.parse(result.stdout);
   assert.equal(payload.stuckCount, 1);
   assert.equal(payload.appliedCount, 1);
+  assert.equal(payload.reviewerRouteRecoveriesError, unreadableRoutes ? 'ENOTDIR' : null);
   assert.equal(payload.failedApplyCount, 0);
 
   const db = openReviewStateDb(root);

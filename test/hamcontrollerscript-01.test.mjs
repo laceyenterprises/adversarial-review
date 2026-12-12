@@ -1524,6 +1524,39 @@ ham_pr() {
   assert.ok(!f.events().some(event => /^(review-handoff|gh pr merge)/.test(event)));
 });
 
+test('the replay derives target files from its base even when the plan lists validation files', async t => {
+  const f = conflictRebaseFixture(t);
+  const planFile = join(f.run, 'close-plan.json');
+  writeFileSync(planFile, JSON.stringify({ ...f.plan, validationFiles: ['src/old-remediation-only.mjs'] }));
+  const result = await f.close({ FIXTURE_GREEN_HEAD: f.head });
+  assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
+  assert.deepEqual(f.events().filter(event => event.startsWith('validate ')), ['validate --canonical -- src/example.mjs']);
+});
+
+for (const [variant, cleanCheckout, reason, receipt, expectedStatus] of [
+  ['late battery debris', true, 'absolute-timeout', true, 0],
+  ['missing check evidence', false, 'absolute-timeout', false, 75],
+  ['nonpublishable stop', false, 'unconfirmed-result', true, 75],
+]) {
+  test(`conflict replay checkout restoration handles ${variant}`, t => {
+    const f = conflictRebaseFixture(t);
+    const localValidationReceipt = join(f.run, 'local-validation');
+    if (receipt) writeFileSync(localValidationReceipt, JSON.stringify({ head: f.head, checks: [] }));
+    const receiptPath = join(f.run, `validation-deferred-${f.head}.json`);
+    writeFileSync(receiptPath, JSON.stringify({ schemaVersion: 1, head: f.head, validation: 'unknown',
+      localFailureObserved: false, cleanup: 'finished', cleanCheckout, reason, localValidationReceipt }));
+    const debris = join(f.checkout, 'build-output.tmp');
+    writeFileSync(debris, 'synthetic battery output');
+    const result = spawnSync(process.execPath, [join(root, 'bin/hammer-validate.mjs'), '--check-deferred'], {
+      cwd: f.checkout, env: { ...f.env, HAM_RUN_DIR: f.run, HAM_CLOSE_VALIDATION_HEAD: f.head,
+        AGENT_OS_CONFIG_PATH: join(f.dir, 'config.yaml') }, encoding: 'utf8', timeout: 15_000,
+    });
+    assert.equal(result.status, expectedStatus, result.stderr);
+    assert.equal(existsSync(debris), expectedStatus !== 0);
+    assert.equal(JSON.parse(readFileSync(receiptPath)).cleanCheckout, expectedStatus === 0);
+  });
+}
+
 for (const variant of ['clean', 'artifacts']) test(`CONFLICTCONVERGE-01: a replay whose battery outlives the absolute deadline with no local failure is published (${variant} checkout)`, async t => {
   const f = conflictRebaseFixture(t);
   const localChecks = installMirrorBattery(f);

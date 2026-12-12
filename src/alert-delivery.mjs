@@ -337,13 +337,16 @@ function writeHealth(rootDir, next) {
   return next;
 }
 
-function countDirEntries(dirPath, { readdirSyncImpl = readdirSync } = {}) {
-  try {
-    return readdirSyncImpl(dirPath).filter((name) => name.endsWith('.json')).length;
-  } catch (error) {
-    if (error?.code === 'ENOENT') return 0;
+function listAlertDocs(dirPath, list) {
+  try { return list(dirPath).filter(name => name.endsWith('.json')); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return [];
     throw error;
   }
+}
+
+function countDirEntries(dirPath, { readdirSyncImpl = readdirSync } = {}) {
+  return listAlertDocs(dirPath, readdirSyncImpl).length;
 }
 
 function sweepAlertArchiveRetention(rootDir, {
@@ -451,14 +454,15 @@ function alertDeliveryHeartbeatStatus({ env = process.env } = {}) {
   };
 }
 
-function setHealthDelivered(rootDir, deliveredAt) {
+function setHealthDelivered(rootDir, deliveredAt, readdirSyncImpl) {
+  const residue = readAlertResidue(rootDir, { readdirSync: readdirSyncImpl });
   const counts = {
     pendingCount: countDirEntries(pendingDir(rootDir)),
     inflightCount: countDirEntries(inflightDir(rootDir)),
-    quarantineCount: countDirEntries(quarantineDir(rootDir)),
-    deadLetterCount: countDirEntries(deadLetterDir(rootDir)),
+    quarantineCount: residue.quarantineCount,
+    deadLetterCount: residue.deadLetterCount,
   };
-  const { ready } = classifyAlertSinkReadiness(rootDir, counts, deliveredAt);
+  const { ready } = classifyAlertSinkReadiness(counts, deliveredAt, residue);
   const prior = readHealth(rootDir);
   return writeHealth(rootDir, {
     ...prior,
@@ -477,16 +481,16 @@ function setHealthDelivered(rootDir, deliveredAt) {
 // inflight, a successful delivery has been recorded, and no residue entry is
 // at or after that delivery (a same-instant tie cannot be ordered, so it stays
 // not ready). Both health paths share this one rule.
-function classifyAlertSinkReadiness(rootDir, counts, lastDeliveredAt, fsImpl = {}) {
+function classifyAlertSinkReadiness(counts, lastDeliveredAt, residue) {
   const deliveredMs = Date.parse(lastDeliveredAt);
-  const residue = newestAlertResidueMs(rootDir, counts, fsImpl);
   const residueSettled = !residue.unknown && (
     residue.newestMs === null || (Number.isFinite(deliveredMs) && residue.newestMs < deliveredMs)
   );
   return {
     ready: counts.pendingCount === 0 && counts.inflightCount === 0
       && Number.isFinite(deliveredMs) && residueSettled,
-    newestResidueAt: residue.newestMs === null ? null : new Date(residue.newestMs).toISOString(),
+    newestResidueAt: residue.unknown || residue.newestMs === null ? null : new Date(residue.newestMs).toISOString(),
+    residueTimestampUnknown: residue.unknown,
   };
 }
 
@@ -494,46 +498,55 @@ function classifyAlertSinkReadiness(rootDir, counts, lastDeliveredAt, fsImpl = {
 // deadLetteredAt, a quarantined file's name stamp (the quarantine convention),
 // else the file mtime. An entry whose time cannot be read is "unknown" and
 // blocks readiness rather than being assumed old.
-let residueTimeCache = new Map();
-function newestAlertResidueMs(rootDir, counts, fsImpl = {}) {
+const residueTimeCaches = new Map();
+function readAlertResidue(rootDir, fsImpl = {}) {
   const list = fsImpl.readdirSync || readdirSync;
   const read = fsImpl.readFileSync || readFileSync;
   const stat = fsImpl.statSync || statSync;
-  const seen = new Map();
+  const cached = residueTimeCaches.get(rootDir);
+  const knownTimes = cached?.read === read ? cached.times : new Map();
+  const times = new Map();
+  const counts = {};
+  let quarantineNames = [];
   let newestMs = null;
   let unknown = false;
-  for (const [count, directoryPath, kind] of [
-    [counts.quarantineCount, quarantineDir(rootDir), 'quarantine'],
-    [counts.deadLetterCount, deadLetterDir(rootDir), 'dead-letter'],
+  for (const [field, directoryPath, kind] of [
+    ['quarantineCount', quarantineDir(rootDir), 'quarantine'],
+    ['deadLetterCount', deadLetterDir(rootDir), 'dead-letter'],
   ]) {
-    if (!count) continue;
-    for (const name of list(directoryPath).filter((entry) => entry.endsWith('.json'))) {
+    let names;
+    try { names = listAlertDocs(directoryPath, list); }
+    catch {
+      counts[field] = null;
+      unknown = true;
+      continue;
+    }
+    counts[field] = names.length;
+    if (kind === 'quarantine') quarantineNames = names;
+    for (const name of names) {
       const filePath = join(directoryPath, name);
-      let entryMs = kind === 'quarantine' ? quarantineStampMs(name) : null;
-      if (entryMs === null) {
+      let entryMs = kind === 'quarantine' ? quarantineStampMs(name) : (knownTimes.get(name) ?? null);
+      if (entryMs === null && kind === 'dead-letter') {
         try {
-          const { mtimeMs } = stat(filePath);
-          const cached = residueTimeCache.get(filePath);
-          if (cached?.mtimeMs === mtimeMs && cached.read === read) {
-            entryMs = cached.ms;
-          } else {
-            entryMs = mtimeMs;
-            if (kind === 'dead-letter') {
-              try {
-                const recorded = Date.parse(JSON.parse(read(filePath, 'utf8')).deadLetteredAt);
-                if (Number.isFinite(recorded)) entryMs = recorded;
-              } catch { /* No readable recorded time: the file mtime stands. */ }
-            }
-          }
-          seen.set(filePath, { mtimeMs, read, ms: entryMs });
-        } catch { /* An unreadable entry time stays unknown. */ }
+          const recorded = Date.parse(JSON.parse(read(filePath, 'utf8')).deadLetteredAt);
+          if (Number.isFinite(recorded)) entryMs = recorded;
+        } catch { /* Use filesystem time for legacy or unreadable documents. */ }
+      }
+      if (entryMs !== null && kind === 'dead-letter') times.set(name, entryMs);
+      if (entryMs === null) {
+        try { entryMs = stat(filePath).mtimeMs; }
+        catch { /* An unreadable entry time stays unknown. */ }
       }
       if (!Number.isFinite(entryMs)) { unknown = true; continue; }
       if (newestMs === null || entryMs > newestMs) newestMs = entryMs;
     }
   }
-  residueTimeCache = seen; // Entries that left the sink are dropped.
-  return { newestMs, unknown };
+  // Timed dead-letter documents are immutable. Drop vanished filenames and
+  // retain a bounded set of sinks so alternating health reads reuse evidence.
+  residueTimeCaches.delete(rootDir);
+  residueTimeCaches.set(rootDir, { read, times });
+  if (residueTimeCaches.size > 8) residueTimeCaches.delete(residueTimeCaches.keys().next().value);
+  return { ...counts, quarantineNames, newestMs, unknown };
 }
 
 function quarantineStampMs(name) {
@@ -1400,7 +1413,7 @@ async function drainSingleAlert(filePath, {
     };
     markInflightDelivered(alertRoot, delivered);
     writeReceipt(alertRoot, delivered, 'delivered', deliveredAt, { state: 'delivered' });
-    setHealthDelivered(alertRoot, deliveredAt);
+    setHealthDelivered(alertRoot, deliveredAt, fsImpl?.readdirSync);
     await emitNotificationBusDeliverSpan({ hookPath, producer, outcome: 'success' });
     return { status: 'delivered', id: delivered.id, attemptCount: delivered.attemptCount };
   } catch (error) {
@@ -1644,20 +1657,20 @@ function readAlertSinkHealth({
       if ((fsImpl.existsSync || existsSync)(directoryPath)) {
         assertOwnedAlertDirectory(directoryPath, ownerOptions);
       }
-      counts[field] = countDirEntries(directoryPath, {
-        readdirSyncImpl: fsImpl.readdirSync || readdirSync,
-      });
+      if (field === 'pendingCount' || field === 'inflightCount') {
+        counts[field] = countDirEntries(directoryPath, { readdirSyncImpl: fsImpl.readdirSync || readdirSync });
+      }
     }
-    const { ready, newestResidueAt } = classifyAlertSinkReadiness(
-      rootDir, counts, health.lastDeliveredAt, fsImpl
-    );
+    const residue = readAlertResidue(rootDir, fsImpl);
+    counts.quarantineCount = residue.quarantineCount;
+    counts.deadLetterCount = residue.deadLetterCount;
+    const readiness = classifyAlertSinkReadiness(counts, health.lastDeliveredAt, residue);
     return {
       ...health,
       rootDir,
-      ready,
+      ...readiness,
       ...counts,
-      newestResidueAt,
-      quarantineEventCounts: quarantineEventCounts(rootDir, counts.quarantineCount, fsImpl),
+      quarantineEventCounts: quarantineEventCounts(rootDir, residue.quarantineNames, fsImpl),
       healthCheckError: null,
     };
   } catch (error) {
@@ -1680,7 +1693,8 @@ function readAlertSinkHealth({
 // Retain only the last sink's breakdown; unchanged quarantine counts must not
 // cause another batch of synchronous document reads on each watcher poll.
 let quarantineEventCountsCache = null;
-function quarantineEventCounts(rootDir, quarantineCount, fsImpl) {
+function quarantineEventCounts(rootDir, names, fsImpl) {
+  const quarantineCount = names.length;
   if (quarantineCount === 0) {
     quarantineEventCountsCache = null;
     return {};
@@ -1691,7 +1705,7 @@ function quarantineEventCounts(rootDir, quarantineCount, fsImpl) {
   if (cached?.rootDir === rootDir && cached.quarantineCount === quarantineCount
     && cached.read === read && cached.list === list) return { ...cached.counts };
   const counts = Object.create(null);
-  for (const name of list(quarantineDir(rootDir)).filter(name => name.endsWith('.json')).sort().slice(0, 1000)) {
+  for (const name of [...names].sort().slice(0, 1000)) {
     let event = 'unknown';
     try {
       const doc = JSON.parse(read(join(quarantineDir(rootDir), name), 'utf8'));

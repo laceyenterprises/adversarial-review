@@ -110,7 +110,8 @@ ham_close_phase_or_stop() {
 ham_close_validate() {
   local head="$1" base="$2" remote_head="$3" diff_base="${4:-$HAM_REVIEWED_SHA}" file changed_paths receipt status=0
   local target_base="${HAM_VALIDATION_TARGET_BASE-$base}"
-  local files=("${HAM_CLOSE_VALIDATION_FILES[@]}")
+  local files=()
+  if [ "$#" -lt 4 ]; then files=("${HAM_CLOSE_VALIDATION_FILES[@]}"); fi
   HAM_CLOSE_STAGE=local-validation
   export HAM_PROCEDURE_STEP=local-validation
   HAM_PHASE_OUTCOME=targeted-validation-failed

@@ -201,10 +201,10 @@ test('buildRemediationPrompt lets a guard failure that is identical on the clean
   });
 
   assert.match(prompt, /Run each guard the way the PR's CI runs it/u);
-  assert.match(prompt, /scope it to the merge-base of the PR head and the base branch/u);
-  assert.match(prompt, /reproduces identically on a clean checkout of the base branch/u);
-  assert.match(prompt, /pre-existing: list it in the reply's summary or validation notes, do not fix or re-baseline it, and do not withhold publication for it/u);
-  assert.match(prompt, /Only failures your own diff introduces block the push/u);
+  assert.match(prompt, /scope it to the merge-base of the PR head and `origin\/main`/u);
+  assert.match(prompt, /reproduces identically in a temporary detached Git worktree at `origin\/main` outside the PR worktree, then remove that worktree/u);
+  assert.match(prompt, /pre-existing: list it in the reply’s `summary` or `validation\[\]`, do not fix or re-baseline it, and do not withhold publication for it/u);
+  assert.match(prompt, /Only failures introduced by the PR’s diff against `origin\/main` block the push/u);
   assert.doesNotMatch(prompt, /If a local guard fails, fix it before pushing/u);
 });
 

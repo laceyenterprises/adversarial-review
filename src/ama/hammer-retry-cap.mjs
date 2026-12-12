@@ -481,8 +481,11 @@ export function evaluateHammerRetryCap(ledger, {
   // one may be written, and the charge that spends it makes the ceiling bind again.
   const lifetimeRearmKey = closerRevisionLifetimeRearmKey(closerRevision);
   const lifetimeRearm = lifetimeRearmKey ? ledger?.closerRevisionRearms?.[lifetimeRearmKey] : null;
+  const revisionAlreadyCharged = lifetimeRearm?.state === 'pending'
+    && Object.values(ledger.dispatchCharges || {}).some(charge => charge?.refundedBudgets?.lifetime !== true
+      && normalizeKey(charge?.closerRevision) === normalizeKey(closerRevision));
   const closerRevisionLifetimeRearmApplied = !operatorApprovalApplied && !ledger?.__corrupt && lifetimeCeiling > 0
-    && lifetimeCapExhausted
+    && lifetimeCapExhausted && !revisionAlreadyCharged
     && lifetimeRearm?.state === 'pending' && lifetimeRearm.scope === 'lifetime'
     && lifetimeRearm.reason === CLOSER_REVISION_REARM_REASON && Number.isFinite(Date.parse(lifetimeRearm.grantedAt))
     && [ledger.attemptCount, ledger.lifetimeAttemptCount ?? ledger.attemptCount,
@@ -651,8 +654,9 @@ function recordHammerRetryDispatchUnlocked(rootDir, identity, {
       state: 'consumed', consumedAt: now || new Date().toISOString(), launchRequestId, dispatchKey } };
   }
   const lifetimeRearmKey = closerRevisionLifetimeRearmKey(closerRevision);
-  if (decision.closerRevisionLifetimeRearmApplied && lifetimeRearmKey) {
-    doc.closerRevisionRearms = { ...doc.closerRevisionRearms, [lifetimeRearmKey]: { ...existing.closerRevisionRearms[lifetimeRearmKey],
+  const lifetimeRearm = lifetimeRearmKey ? existing?.closerRevisionRearms?.[lifetimeRearmKey] : null;
+  if (lifetimeRearm?.state === 'pending' && lifetimeRearm.scope === 'lifetime') {
+    doc.closerRevisionRearms = { ...doc.closerRevisionRearms, [lifetimeRearmKey]: { ...lifetimeRearm,
       state: 'consumed', consumedAt: now || new Date().toISOString(), consumedHeadSha: head, launchRequestId, dispatchKey } };
   }
   if (chargeKey) {
@@ -1422,7 +1426,7 @@ export function rearmClosureOnCloserRevision(rootDir, identity, {
       (charge?.jobKey === job && !charge.refundedBudgets?.pr)
       || (ledger.targetRemediationSha === head && charge?.headSha === head && ledger.targetChargeEpoch
         && charge.targetEpoch === ledger.targetChargeEpoch && !charge.refundedBudgets?.head));
-    if (!spent.length || spent.some(charge => !normalizeKey(charge.closerRevision))) return refuse('revision-unrecorded');
+    if (!spent.length || spent.some(charge => !normalizeKey(charge?.closerRevision))) return refuse('revision-unrecorded');
     if (spent.some(charge => normalizeKey(charge.closerRevision) === revision)) return refuse('same-revision');
     return { granted: true, spentRevisions: [...new Set(spent.map(charge => normalizeKey(charge.closerRevision)))] };
   };
@@ -1446,8 +1450,8 @@ export function rearmClosureOnCloserRevision(rootDir, identity, {
 // every charge that counts toward it, grant one more attempt for the PR. The
 // receipt is permanent and keyed by (PR, revision) in the same table, so head
 // churn cannot multiply it and the same revision never re-arms the PR twice. A
-// head that already carries a lifetime grant (granted or consumed there) is a
-// stuck head: no later revision re-arms it until the head changes. A charge with
+// head that already received a charged lifetime re-arm is a stuck head: no
+// later revision re-arms it until the head changes. An unused grant can be superseded. A charge with
 // no recorded revision, or a counted charge with no record, proves nothing and
 // re-arms nothing. The charge that spends the grant is made under the running
 // revision and re-binds every cap; the ceiling itself is never changed.
@@ -1470,10 +1474,10 @@ export function rearmLifetimeOnCloserRevision(rootDir, identity, {
     if (!decision.lifetimeCapExhausted) return refuse('lifetime-not-exhausted');
     const spent = Object.values(ledger.dispatchCharges || {}).filter(charge => charge?.refundedBudgets?.lifetime !== true);
     if (!spent.length || spent.length !== (ledger.lifetimeAttemptCount ?? ledger.attemptCount)
-      || spent.some(charge => !normalizeKey(charge.closerRevision))) return refuse('revision-unrecorded');
+      || spent.some(charge => !normalizeKey(charge?.closerRevision))) return refuse('revision-unrecorded');
     if (spent.some(charge => normalizeKey(charge.closerRevision) === revision)) return refuse('same-revision');
     if (Object.values(ledger.closerRevisionRearms || {}).some(receipt => receipt?.scope === 'lifetime'
-      && [receipt.headSha, receipt.consumedHeadSha].some(value => normalizeKey(value) === head))) return refuse('same-head');
+      && receipt.state === 'consumed' && [receipt.headSha, receipt.consumedHeadSha].some(value => normalizeKey(value) === head))) return refuse('same-head');
     return { granted: true, spentRevisions: [...new Set(spent.map(charge => normalizeKey(charge.closerRevision)))].sort() };
   };
   const observed = assess(readHammerRetryCapLedger(rootDir, identity));
@@ -1485,8 +1489,13 @@ export function rearmLifetimeOnCloserRevision(rootDir, identity, {
     const receipt = { state: 'pending', scope: 'lifetime', reason: CLOSER_REVISION_REARM_REASON, headSha: head,
       jobKey: normalizeKey(jobKey) || normalizeKey(ledger.jobKey) || null, closerRevision: revision,
       spentRevisions: eligibility.spentRevisions, grantedAt: now || new Date().toISOString() };
-    writeHammerRetryCapLedger(rootDir, identity, { ...ledger,
-      closerRevisionRearms: { ...ledger.closerRevisionRearms, [key]: receipt } });
+    const rearms = { ...ledger.closerRevisionRearms };
+    for (const [priorKey, prior] of Object.entries(rearms)) {
+      if (prior?.scope === 'lifetime' && prior.state === 'pending') {
+        rearms[priorKey] = { ...prior, state: 'superseded', supersededBy: revision, supersededAt: receipt.grantedAt };
+      }
+    }
+    writeHammerRetryCapLedger(rootDir, identity, { ...ledger, closerRevisionRearms: { ...rearms, [key]: receipt } });
     return { granted: true, reason: receipt.reason };
   });
 }

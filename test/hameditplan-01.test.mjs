@@ -30,11 +30,11 @@ const review = { commit_id: 'd'.repeat(40), state: 'CHANGES_REQUESTED',
 Request changes
 ` };
 
-test('all four literal template shapes pass through the CLI with applicable review evidence', async t => {
+test('all literal template shapes pass through the CLI with applicable review evidence', async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'hameditplan-examples-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const planFile = join(rootDir, 'plan.json');
-  assert.equal(examples.length, 4);
+  assert.equal(examples.length, 5);
   assert.equal(Object.hasOwn(ci, 'kind'), false);
   assert.equal(Object.hasOwn(ci, 'findingNumber'), false);
   for (const plan of examples) {
@@ -49,6 +49,16 @@ test('all four literal template shapes pass through the CLI with applicable revi
   }
   const empty = { ...review, body: '## Blocking issues\n- None.\n## Non-blocking issues\n- None.\n## Verdict\nComment only' };
   assert.equal(checkHammerEditPlan(empty, ci).action, 'allow');
+});
+
+test('a spec rebind is scoped to an in-place project plan or prompt edit', () => {
+  const plan = { ...examples.find(example => example.kind === 'specRebind'), reviewedHead: review.commit_id };
+  assert.deepEqual(checkHammerEditPlan(review, plan), { action: 'allow', reason: 'spec-pin-rebind' });
+  assert.equal(checkHammerEditPlan(review, { ...plan, path: 'projects/example/prompts/nested/review.md' }).action, 'allow');
+  for (const path of ['src/example.mjs', 'projects/example/SPEC.md', 'projects/example/prompts/../SPEC.md']) {
+    assert.equal(checkHammerEditPlan(review, { ...plan, path }).reason, 'edit-location-invalid');
+  }
+  assert.equal(checkHammerEditPlan(review, { ...plan, requiredCiRepair: true }).reason, 'edit-kind-invalid');
 });
 
 test('CLI help exposes complete plan shapes offline and the prompt routes to it', () => {
@@ -82,7 +92,7 @@ test('CI citation fields and malformed locations refuse correctably without gran
 });
 
 test('policy and evidence refusals keep their terminal and deferral exits', () => {
-  const advisory = { ...examples[3], reviewedHead: review.commit_id };
+  const advisory = { ...examples.find(plan => plan.kind === 'non-blocking' && plan.editKind === 'author-lines'), reviewedHead: review.commit_id };
   for (const [candidate, plan, reason, diagnostic] of [
     [{ ...review, commit_id: 'b'.repeat(40) }, ci, 'review-evidence-invalid', 'review-head-mismatch'],
     [{ ...review, user: { login: 'synthetic-author' } }, ci, 'review-evidence-invalid', 'reviewer-untrusted'],
@@ -115,7 +125,7 @@ test('non-blocking in-place plans correct to additive without granting in-place 
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const planFile = join(rootDir, 'plan.json');
   const message = 'correctable: allowed editKinds for kind=non-blocking are additive|author-lines';
-  const nonBlocking = { ...examples[3], reviewedHead: review.commit_id, editKind: 'in-place' };
+  const nonBlocking = { ...examples.find(plan => plan.kind === 'non-blocking' && plan.editKind === 'author-lines'), reviewedHead: review.commit_id, editKind: 'in-place' };
   for (const strictNonBlockingRemediation of [false, true]) {
     const expected = `${message}${strictNonBlockingRemediation ? '' : '|defer'}.`;
     const dependencies = {
@@ -361,11 +371,11 @@ test('help exits successfully and prints plan shapes without reading review, pol
     assert.equal(child.stderr, '');
     assert.equal(child.stdout, EDIT_PLAN_USAGE);
     assert.match(child.stdout, /usage: hammer-edit-plan\.mjs/);
-    for (const shape of ['Blocking reversal:', 'Uncited CI repair:', 'Additive fix:', 'Non-blocking line edit:']) {
+    for (const shape of ['Blocking reversal:', 'Uncited CI repair:', 'Spec pin rebind:', 'Additive fix:', 'Non-blocking line edit:']) {
       assert.ok(child.stdout.includes(shape));
     }
     const shapes = [...child.stdout.matchAll(/^\{.+\}$/gm)].map(match => JSON.parse(match[0]));
-    assert.equal(shapes.length, 4);
+    assert.equal(shapes.length, 5);
     assert.deepEqual(shapes, examples);
     for (const plan of shapes) {
       assert.equal(checkHammerEditPlan(review, { ...plan, reviewedHead: review.commit_id },

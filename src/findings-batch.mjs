@@ -731,6 +731,7 @@ async function publishFindingBatch({ db, batch, result, dir, outputPath, env, ro
         return;
       }
       if (chain.state === 'blocked') {
+        clearFindingBatchError(db, batch);
         setHold(overdue ? DECISION_CUSTODY_HOLD : null);
         return;
       }

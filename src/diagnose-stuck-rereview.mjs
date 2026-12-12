@@ -283,8 +283,10 @@ function buildStuckHints(row, { jobInfo, reviewPassInfo }) {
   return hints;
 }
 
-function classifyPendingUpstream(row, { now, thresholdMs, rootDir }) {
+function classifyPendingUpstream(row, { now, thresholdMs, rootDir, recoveringRoutes }) {
   if (row.pr_state !== 'open') return { stuck: false, reason: 'PR is not open' };
+  const route = /^\[outage-transient:reviewer-credential:([^\]]+)\]/u.exec(row.failure_message ?? '')?.[1];
+  if (recoveringRoutes.has(route)) return { stuck: false, reason: `held by recovering reviewer route ${route}` };
   // failed_at records when the current upstream hold was written. Use earlier
   // row timestamps only for legacy holds without a recorded failure time.
   const heldSinceMs = [row.failed_at, row.last_attempted_at, row.rereview_requested_at, row.reviewed_at]
@@ -316,9 +318,9 @@ function classifyPendingUpstream(row, { now, thresholdMs, rootDir }) {
   return { stuck: true, ageMinutes, hints, suggestedAction };
 }
 
-function classifyRow(row, { now, thresholdMs, jobInfo, reviewPassInfo, rootDir }) {
+function classifyRow(row, { now, thresholdMs, jobInfo, reviewPassInfo, rootDir, recoveringRoutes }) {
   if (row.review_status === 'pending-upstream') {
-    return classifyPendingUpstream(row, { now, thresholdMs, rootDir });
+    return classifyPendingUpstream(row, { now, thresholdMs, rootDir, recoveringRoutes });
   }
   if (row.review_status !== 'pending') {
     return { stuck: false, reason: `review_status=${row.review_status} (not pending)` };
@@ -808,7 +810,7 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
   try {
     const diagnosticColumns = `repo, pr_number, pr_state, review_status, review_attempts, last_attempted_at,
       posted_at, rereview_requested_at, rereview_reason, reviewer_head_sha, reviewed_at,
-      revision_ref, failed_at, quota_reset_at_utc, reviewer_lease_expires_at`;
+      revision_ref, failed_at, quota_reset_at_utc, reviewer_lease_expires_at, failure_message`;
     let rows;
     if (args.repo && prNumber != null) {
       rows = db.prepare(
@@ -831,12 +833,17 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
                    pr_number ASC`
       ).all();
     }
+    let reviewerRouteRecoveries = [];
+    let reviewerRouteRecoveriesError = null;
+    try { reviewerRouteRecoveries = listRecoveringReviewerRoutes(rootDir); }
+    catch (error) { reviewerRouteRecoveriesError = error.code || 'route-list-unavailable'; }
+    const recoveringRoutes = new Set(reviewerRouteRecoveries.map(({ route }) => route));
     const report = [];
     const jobIndex = buildFollowUpJobFilenameIndex({
       rootDir,
       subjects: rows.map((row) => ({ repo: row.repo, prNumber: row.pr_number })),
     });
-    for (const row of rows) {
+    for (const { failure_message, ...row } of rows) {
       const jobInfo = readJobsForPR({ rootDir, repo: row.repo, prNumber: row.pr_number, jobIndex });
       const reviewPassInfo = readReviewPassInfoAfterRereview({
         db,
@@ -844,11 +851,11 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
         prNumber: row.pr_number,
         after: row.rereview_requested_at,
       });
-      const classification = classifyRow(row, { now, thresholdMs, jobInfo, reviewPassInfo, rootDir });
+      const classification = classifyRow({ ...row, failure_message },
+        { now, thresholdMs, jobInfo, reviewPassInfo, rootDir, recoveringRoutes });
       report.push({ row, classification, jobInfo, reviewPassInfo });
     }
     const stuck = report.filter((r) => r.classification.stuck);
-    const reviewerRouteRecoveries = listRecoveringReviewerRoutes(rootDir);
     const applyResults = args.apply
       ? applyStuckRereviewRows({ db, rootDir, stuckRows: stuck, limit, thresholdMs })
       : [];
@@ -867,10 +874,12 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
         skippedForLimit: applyResults.skippedForLimit || 0,
         applyResults,
         reviewerRouteRecoveries,
+        reviewerRouteRecoveriesError,
         rows: report,
       }, null, 2) + '\n');
     } else {
       stdout.write(`scanned ${report.length} candidate row(s); ${stuck.length} stuck (threshold=${thresholdMinutes}min)\n`);
+      if (reviewerRouteRecoveriesError) stdout.write(`reviewer route recovery listing unavailable (${reviewerRouteRecoveriesError})\n`);
       for (const recovery of reviewerRouteRecoveries) {
         const probe = recovery.probesExhausted ? ' (probe budget exhausted)'
           : recovery.nextProbeAt ? ` (next probe ${recovery.nextProbeAt})` : '';

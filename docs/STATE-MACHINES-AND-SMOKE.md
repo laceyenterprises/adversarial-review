@@ -60,8 +60,11 @@ available ledger read detail. Branch workspace discovery gets at most 2.5
 seconds and at most half the remaining probe time. Matching launch IDs from
 validated pages still go to the ledger if subsequent pages fail or time out.
 Offline fixtures cover a live launch discovered this way and a workspace outage
-after known launch custody has ended. Workspace reads with no usable rows add
-no launch IDs. SRE tracks retry-exhausted cases that
+after known launch custody has ended. Workspace discovery gets a load-scaled
+slice of the ownership deadline. If discovery or the preceding dispatch scan
+uses up its deadline, an unproven owner is marked uncertain. The orphan watchdog
+holds paging and re-review until a later probe resolves custody. Workspace reads
+with no usable rows add no launch IDs. SRE tracks retry-exhausted cases that
 reach operator merge over 48 hours.
 
 Under CAPREHEADOWN-03, a current-head reservation with an inconclusive
@@ -835,7 +838,8 @@ Unreadable evidence and live launches hold custody; any publisher receipt fences
 resubmission. A second absence retains the existing stale release/requeue path.
 Existing failed publishers stay visible for same-launch repair. A single validated
 marked branch PR recovers a missing artifact PR number/head after publication.
-FINDINGSCONTINUE-01 retains batch custody on unreadable source or continuation
+FINDINGSCONTINUE-01 clears stale batch errors when a continuation is running or
+waiting on an operator decision. It retains batch custody on unreadable source or continuation
 lookups and while a continuation is running. A succeeded continuation retains
 custody over a bare `batch-preparation-failed` error. Release checks handoffs
 projected in keyed receipts or the exact recorded-launch snapshot. An overdue
@@ -1184,6 +1188,10 @@ deployment, verify a naturally scheduled context capture and exact-head review
 posted under that bot identity using the
 [owner runbook](RUNBOOK-gemini-reviewer-app.md#required-pr-context-reads-lac-2082);
 source publication alone is not live recovery.
+A successful settlement without a verified reviewer post logs that the outage
+is still active. Stuck-review diagnostics report matching upstream rows as held
+by the recovering route and continue other re-arms if route listing fails.
+The daemon logs a count of aged diagnostic-only upstream skips.
 
 HAMATTEST-02 records authenticated hammer publication provenance before CI can
 stop a run. Pushed edges carry the reviewed verdict through the same chain
@@ -1318,7 +1326,7 @@ next poll (30-second hint). The handoff smoke verifies confirmation and recovery
 after deployment, existing branches must never receive `live-head-branch-missing`.
 Unresolved heads retain a per-head six-hour window, then stop in `no-dispatch`
 with `live-head-fork-unresolved` (unidentified fork) or
-`live-head-branch-unresolved` (same-repo branch unreadable through the
+`live-head-branch-unresolved` (identified-repository branch unreadable through the
 authenticated read, CLOSERBRANCHPROBE-01) and require operator inspection. The smoke also
 verifies expiry preserves launch budget and prevents further same-head probes.
 
@@ -2724,6 +2732,7 @@ normal watcher restart.
 
 CLOSERREARM-02 adds no state or smoke step: the `exhausted` transition above also
 fires for the lifetime ceiling, at most once per (PR, closer revision) and never
-twice on a head that already carried a lifetime re-arm. The offline
+twice on a head that already consumed a lifetime re-arm. A newer revision
+can supersede an unused grant. The offline
 `closerrearm-02` tests pin it and post-deploy verification is the same watcher
 restart.

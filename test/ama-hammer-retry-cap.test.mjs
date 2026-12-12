@@ -3,6 +3,7 @@ import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt } from '../src/ama/h
 import { UNREGISTERED_STOP_CODE } from '../src/ama/hammer-stop-origin.mjs';
 import fsExt from 'fs-ext';
 import { openSync, closeSync } from 'node:fs';
+import { REVIEW_SERVICE_REVISION } from '../src/review-service-revision.mjs';
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
 import { fetchMergeAgentCandidate } from '../src/follow-up-merge-agent.mjs';
 import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
@@ -53,6 +54,7 @@ import {
   markHammerRetryCapExhausted,
   normalizeHammerLifetimeDispatchCeiling,
   readHammerRetryCapLedger,
+  rearmLifetimeOnCloserRevision,
   recordHammerRetryDispatch,
 } from '../src/ama/hammer-retry-cap.mjs';
 
@@ -3514,6 +3516,31 @@ test('maybeDispatchAmaCloser suppresses after lifetime ceiling and emits operato
     infoLogs.filter((entry) => entry.event === 'hammer_lifetime_ceiling_reached').length,
     1,
   );
+});
+
+test('a consumed lifetime re-arm starts a new debounced exhaustion alert episode', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'hammer-cap-rearmed-alert-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  _resetHammerRetryCapAlertDebounceForTests();
+  const identity = { repo: REPO, prNumber: PR_NUMBER };
+  const older = REVIEW_SERVICE_REVISION;
+  const current = `git:${'b'.repeat(40)}`;
+  recordHammerRetryDispatch(rootDir, identity, { jobKey: REVIEWED_HEAD, headSha: REVIEWED_HEAD,
+    launchRequestId: 'older-charge', closerRevision: older });
+  const alerts = [];
+  const args = {
+    ...hammerDispatchArgs(rootDir, { cfg: { hammerLifetimeDispatchCeiling: 1 } }),
+    ...hammerDispatchDeps({ deliverAlertImpl: async (_text, options) => alerts.push(options.event) }),
+  };
+  const original = await maybeDispatchAmaCloser(args);
+  assert.equal(original.reason, 'hammer-lifetime-ceiling-reached', JSON.stringify(original));
+  assert.equal(rearmLifetimeOnCloserRevision(rootDir, identity, { jobKey: REVIEWED_HEAD, headSha: REVIEWED_HEAD,
+    closerRevision: current, lifetimeDispatchCeiling: 1 }).granted, true);
+  recordHammerRetryDispatch(rootDir, identity, { jobKey: REVIEWED_HEAD, headSha: REVIEWED_HEAD,
+    launchRequestId: 'rearmed-charge', closerRevision: current, lifetimeDispatchCeiling: 1 });
+  assert.equal((await maybeDispatchAmaCloser(args)).reason, 'hammer-lifetime-ceiling-reached');
+  assert.equal((await maybeDispatchAmaCloser(args)).reason, 'hammer-lifetime-ceiling-reached');
+  assert.deepEqual(alerts, ['hammer_lifetime_ceiling_reached', 'hammer_lifetime_ceiling_reached']);
 });
 
 test('maybeDispatchAmaCloser asserts audit owner before retry-cap suppression mutation', async (t) => {

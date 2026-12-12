@@ -64,6 +64,20 @@ function removeFixture(root) {
   rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 }
 
+function mockWorkspaceStat(t, modify) {
+  const realStat = statSync;
+  const mock = t.mock.method(fs, 'statSync', (path, ...args) => {
+    const info = realStat(path, ...args);
+    modify(path, info);
+    return info;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
 test('reviewer and Argus match repository identity for both deploy checkouts and configured clones', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'reviewer-repo-identity-')));
   try {
@@ -539,6 +553,108 @@ test('clone-root snapshot with default state stays outside the service checkout 
   } finally {
     removeFixture(root);
   }
+});
+
+test('a qualifying worker-tmp pointer selects a dedicated workspace and rewrites its evidence links', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'reviewer-scratch-')));
+  t.after(() => removeFixture(root));
+  const hqRoot = join(root, 'hq');
+  const target = join(root, 'scratch');
+  mkdirSync(hqRoot);
+  mkdirSync(target, { mode: 0o700 });
+  const pointer = join(hqRoot, 'worker-tmp');
+  symlinkSync(target, pointer);
+  mockWorkspaceStat(t, (path, info) => { if (path === hqRoot) info.dev += 1; });
+
+  const checkoutDir = makeRepo(root, 'target');
+  const stateDir = join(root, 'state');
+  const env = { HQ_ROOT: hqRoot };
+  const repo = 'example/target';
+  const headSha = git(checkoutDir, 'rev-parse', 'HEAD');
+  const workspace = await prepareReviewerWorkspace({ repo, checkoutDir, stateDir, headSha, env });
+  assert.equal(workspace.diffOnly, false);
+  assert.equal(workspace.stateDir, join(target, '.adversarial-review-workspace'));
+  assert.equal(readFileSync(join(workspace.snapshotDir, 'tracked.txt'), 'utf8'), 'base\n');
+  assert.equal(existsSync(stateDir), false);
+  for (const dir of [workspace.snapshotDir, join(pointer, relative(target, workspace.snapshotDir))]) {
+    const path = join(dir, 'tracked.txt');
+    assert.equal(filterGitHubBody(`[evidence](${pathToFileURL(path)}#L1)`, { repo, reviewerHeadSha: headSha, env }),
+      `[evidence](https://github.com/${repo}/blob/${headSha}/tracked.txt#L1)`);
+    assert.equal(filterGitHubBody(path, { env }), 'tracked.txt');
+  }
+
+  const override = join(root, 'configured');
+  assert.equal(resolveReviewerWorkspaceStateDir({
+    stateDir, checkoutDir, env: { ...env, ADVERSARIAL_REVIEW_WORKSPACE_STATE_DIR: override },
+  }), override);
+});
+
+test('unqualified worker-tmp pointers preserve the previous workspace selection', (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'reviewer-scratch-fallback-')));
+  t.after(() => removeFixture(root));
+  const hqRoot = join(root, 'hq');
+  const pointer = join(hqRoot, 'worker-tmp');
+  const target = join(root, 'scratch');
+  mkdirSync(hqRoot);
+  mkdirSync(target, { mode: 0o700 });
+  const checkoutDir = makeRepo(root, 'target');
+  const normalState = join(root, 'state');
+  const checkoutState = join(checkoutDir, 'state');
+  const select = stateDir => resolveReviewerWorkspaceStateDir({ stateDir, checkoutDir, env: { HQ_ROOT: hqRoot } });
+  function assertFallback(reason) {
+    assert.equal(select(normalState), normalState, reason);
+    assert.equal(select(checkoutState), join(hqRoot, 'adversarial-review', 'reviewer-workspace'), reason);
+  }
+
+  assertFallback('missing');
+  symlinkSync(target, pointer);
+  assertFallback('same device');
+  let foreign = false;
+  mockWorkspaceStat(t, (path, info) => {
+    if (path === hqRoot) info.dev += 1;
+    if (path === target && foreign) info.uid += 1;
+  });
+  chmodSync(target, 0o720);
+  assertFallback('group writable');
+  chmodSync(target, 0o702);
+  assertFallback('world writable');
+  chmodSync(target, 0o700);
+  foreign = true;
+  assertFallback('foreign owner');
+  foreign = false;
+  const child = join(target, '.adversarial-review-workspace');
+  symlinkSync(normalState, child);
+  assertFallback('workspace child symlink');
+  rmSync(pointer);
+  symlinkSync(relative(hqRoot, target), pointer);
+  assertFallback('relative symlink');
+  rmSync(pointer);
+  writeFileSync(pointer, '');
+  assertFallback('regular file');
+  rmSync(pointer);
+  mkdirSync(pointer, { mode: 0o700 });
+  assert.equal(select(checkoutState), join(pointer, '.adversarial-review-workspace'));
+});
+
+test('scratch workspace selection enforces both the source and Git ancestry fences', (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'reviewer-scratch-fence-')));
+  t.after(() => removeFixture(root));
+  const hqRoot = join(root, 'hq');
+  const pointer = join(hqRoot, 'worker-tmp');
+  const source = join(root, 'source');
+  mkdirSync(hqRoot);
+  mkdirSync(source, { mode: 0o700 });
+  symlinkSync(source, pointer);
+  mockWorkspaceStat(t, (path, info) => { if (path === hqRoot) info.dev += 1; });
+  const args = { stateDir: join(root, 'state'), env: { HQ_ROOT: hqRoot } };
+  assert.throws(() => resolveReviewerWorkspaceStateDir({ ...args, checkoutDir: source }), /outside the source checkout/);
+
+  const gitCheckout = makeRepo(root, 'git-checkout');
+  const target = join(gitCheckout, 'scratch');
+  mkdirSync(target, { mode: 0o700 });
+  rmSync(pointer);
+  symlinkSync(target, pointer);
+  assert.throws(() => resolveReviewerWorkspaceStateDir(args), /outside the source checkout/);
 });
 
 test('reviewer workspace state override inside the checkout fails closed', () => {

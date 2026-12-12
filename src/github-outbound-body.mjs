@@ -46,13 +46,13 @@ export function filterGitHubBody(input, options = {}) {
     const rootDir = options.rootDir || serviceRoot;
     const env = options.env || process.env;
     const stateDir = options.stateDir || resolve(env.ADVERSARIAL_REVIEW_STATE_DIR || resolve(rootDir, 'data'));
-    const workspaceDir = env.ADVERSARIAL_REVIEW_WORKSPACE_STATE_DIR;
-    const snapshotRoot = options.snapshotRoot || beneath(workspaceDir ? resolve(workspaceDir) : stateDir, 'reviewer-snapshots');
+    const workspaceDir = String(env.ADVERSARIAL_REVIEW_WORKSPACE_STATE_DIR || '').trim();
     const fallbackSnapshotRoot = env.HQ_ROOT
       ? beneath(resolve(env.HQ_ROOT), 'adversarial-review', 'reviewer-workspace', 'reviewer-snapshots')
       : beneath(options.homeDir || homedir(), '.agent-os', 'adversarial-review', 'reviewer-workspace', 'reviewer-snapshots');
-    const snapshotRoots = [snapshotRoot, fallbackSnapshotRoot,
-      beneath(stateDir, 'reviewer-snapshots'), beneath(stateDir, 'reviewer-workspace', 'reviewer-snapshots')].map((root) => normalize(root).replace(/\/+$/, ''));
+    const snapshotRoots = [options.snapshotRoot, workspaceDir && beneath(resolve(workspaceDir), 'reviewer-snapshots'), fallbackSnapshotRoot,
+      beneath(stateDir, 'reviewer-snapshots'), beneath(stateDir, 'reviewer-workspace', 'reviewer-snapshots')]
+      .filter(Boolean).map((root) => normalize(root).replace(/\/+$/, ''));
     roots = [...snapshotRoots, stateDir, rootDir, serviceRoot, options.tempDir || tmpdir(), options.homeDir || homedir()];
     roots = roots.filter((root) => typeof root === 'string' && root.replace(/[\\/]/g, '')).sort((a, b) => b.length - a.length);
     const snapshotPath = (value) => {

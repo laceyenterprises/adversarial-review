@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   readdirSync,
   realpathSync,
   rmSync,
@@ -17,9 +18,11 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import {
   ReviewerSnapshotBaseError,
@@ -37,6 +40,7 @@ import {
 } from '../src/reviewer-workspace.mjs';
 import { materializeReviewerHead } from '../src/reviewer-repo-checkout.mjs';
 import { resolveRepoCheckoutDir } from '../src/argus-dependency-evidence.mjs';
+import { filterGitHubBody } from '../src/github-outbound-body.mjs';
 import { recordReviewerWorkspaceMode } from '../src/reviewer-workspace-telemetry.mjs';
 
 function git(cwd, ...args) {
@@ -292,7 +296,9 @@ test('PR settings stay outside harness cwd and escaping PR links fall back to di
     assert.deepEqual(readdirSync(snapshot.subprocessCwd), []);
     assert.ok(existsSync(join(snapshot.snapshotDir, '.claude', 'settings.json')));
     assert.ok(existsSync(join(snapshot.snapshotDir, 'CLAUDE.md')));
-    symlinkSync('/etc/hosts', join(checkoutDir, 'escape'));
+    const outside = join(root, 'outside.txt');
+    writeFileSync(outside, 'synthetic external evidence');
+    symlinkSync(outside, join(checkoutDir, 'escape'));
     git(checkoutDir, 'add', 'escape');
     git(checkoutDir, 'commit', '-qm', 'escaping PR symlink');
     const warnings = [];
@@ -692,14 +698,15 @@ test('snapshot archive extraction retries transient git failures', async () => {
       repo: 'laceyenterprises/agent-os',
       checkoutDir,
       stateDir,
-      extractArchiveImpl: async (source, destination) => {
+      extractArchiveImpl: async (source, destination, headSha) => {
         attempts += 1;
         if (attempts === 1) {
-          const err = new Error('git archive snapshot failed: EIO');
-          err.code = 'EIO';
-          throw err;
+          await extractArchiveOnce(source, destination, headSha);
+          writeFileSync(join(destination, 'partial'), 'discard me');
+          throw Object.assign(new Error('git archive snapshot failed: EIO'), { code: 'EIO' });
         }
-        execFileSync('sh', ['-c', 'git --no-optional-locks archive --format=tar HEAD | tar -x -C "$1"', '_', destination], { cwd: source });
+        assert.deepEqual(readdirSync(destination), []);
+        await extractArchiveOnce(source, destination, headSha);
       },
     });
 
@@ -707,6 +714,76 @@ test('snapshot archive extraction retries transient git failures', async () => {
     assert.equal(readFileSync(join(snapshot.snapshotDir, 'tracked.txt'), 'utf8'), 'base\n');
   } finally {
     removeFixture(root);
+  }
+});
+
+test('snapshot extraction matches the previous read-only modes for regular files and directories', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'reviewer-workspace-modes-'));
+  try {
+    const checkoutDir = makeRepo(root, 'target');
+    mkdirSync(join(checkoutDir, 'nested', 'deep'), { recursive: true });
+    writeFileSync(join(checkoutDir, 'nested', 'deep', 'run.sh'), '#!/bin/sh\n', { mode: 0o755 });
+    symlinkSync('tracked.txt', join(checkoutDir, 'internal'));
+    git(checkoutDir, 'add', '.');
+    git(checkoutDir, 'commit', '-qm', 'mode fixture');
+    const mode = path => statSync(path).mode & 0o777;
+    for (const mask of ['0002', '0072', 'user']) {
+      git(checkoutDir, 'config', 'tar.umask', mask);
+      const baseline = join(root, `baseline-${mask}`);
+      mkdirSync(baseline);
+      const archive = execFileSync('git', ['archive', '--format=tar', 'HEAD'], { cwd: checkoutDir });
+      execFileSync('tar', ['-x', '-C', baseline], { input: archive });
+      const marker = '.reviewer-snapshot.json';
+      writeFileSync(join(baseline, marker), '', { mode: 0o444 });
+      chmodSync(baseline, 0o555);
+      execFileSync('chmod', ['-R', 'a-w', baseline]);
+      const entries = ['tracked.txt', 'nested', 'nested/deep', 'nested/deep/run.sh'];
+      const { snapshotDir } = await prepareReviewerSnapshot({
+        repo: 'example/target', checkoutDir, stateDir: join(root, `state-${mask}`),
+        extractArchiveImpl: async (source, destination, headSha) => {
+          await extractArchiveOnce(source, destination, headSha);
+          for (const entry of entries) assert.equal(mode(join(destination, entry)), mode(join(baseline, entry)), entry);
+        },
+      });
+      for (const entry of ['.', marker, ...entries]) {
+        assert.equal(mode(join(snapshotDir, entry)), mode(join(baseline, entry)), entry);
+      }
+      assert.equal(readlinkSync(join(snapshotDir, 'internal')), 'tracked.txt');
+    }
+  } finally { removeFixture(root); }
+});
+
+test('snapshot workspace and outbound links accept a configured state directory under a separate root', async () => {
+  const sourceRoot = realpathSync.native(mkdtempSync(join(tmpdir(), 'reviewer-source-')));
+  const workspaceRoot = realpathSync.native(mkdtempSync(join(tmpdir(), 'reviewer-state-')));
+  try {
+    const checkoutDir = makeRepo(sourceRoot, 'target');
+    const serviceCheckoutDir = makeRepo(sourceRoot, 'service');
+    const alias = join(sourceRoot, 'state-alias');
+    symlinkSync(workspaceRoot, alias);
+    const repo = 'example/target';
+    const headSha = git(checkoutDir, 'rev-parse', 'HEAD');
+    const env = { ADVERSARIAL_REVIEW_WORKSPACE_STATE_DIR: ` ${join(alias, 'workspace')} ` };
+    const workspace = await prepareReviewerWorkspace({
+      repo, checkoutDir, serviceCheckoutDir, stateDir: join(serviceCheckoutDir, 'state'), headSha, env,
+    });
+    assert.equal(workspace.diffOnly, false);
+    assert.equal(workspace.stateDir, join(workspaceRoot, 'workspace'));
+    const snapshotRoot = join(workspace.stateDir, 'reviewer-snapshots');
+    const snapshotPath = join(workspace.snapshotDir, 'tracked.txt');
+    const aliasPath = join(alias, 'workspace', 'reviewer-snapshots', relative(snapshotRoot, snapshotPath));
+    const repoCache = dirname(workspace.snapshotDir);
+    assert.ok(existsSync(join(repoCache, '.leases', headSha, String(process.pid))));
+    assert.deepEqual(readdirSync(workspace.subprocessCwd), []);
+    assert.deepEqual(garbageCollectSnapshots(repoCache, null, { maxAgeMs: 0, maxCount: 0, maxBytes: 0 }), []);
+    for (const path of [snapshotPath, aliasPath]) {
+      const body = `[evidence](${pathToFileURL(path)}#L1)`;
+      assert.equal(filterGitHubBody(body, { repo, reviewerHeadSha: headSha, env, snapshotRoot }),
+        `[evidence](https://github.com/${repo}/blob/${headSha}/tracked.txt#L1)`);
+    }
+  } finally {
+    removeFixture(workspaceRoot);
+    removeFixture(sourceRoot);
   }
 });
 
@@ -718,7 +795,7 @@ test('snapshot cache reuses a HEAD, builds a new HEAD, and garbage-collects stal
     let builds = 0;
     const first = await prepareReviewerSnapshot({
       repo: 'laceyenterprises/agent-os', checkoutDir, stateDir,
-      extractArchiveImpl: async (source, destination) => { builds += 1; execFileSync('sh', ['-c', 'git --no-optional-locks archive --format=tar HEAD | tar -x -C "$1"', '_', destination], { cwd: source }); },
+      extractArchiveImpl: async (...args) => { builds += 1; await extractArchiveOnce(...args); },
     });
     const reuseNowMs = Date.UTC(2026, 0, 2, 3, 4, 5);
     utimesSync(first.snapshotDir, new Date(0), new Date(0));
@@ -741,7 +818,6 @@ test('snapshot cache reuses a HEAD, builds a new HEAD, and garbage-collects stal
     writeFileSync(join(checkoutDir, 'tracked.txt'), 'next\n');
     git(checkoutDir, 'add', 'tracked.txt');
     git(checkoutDir, 'commit', '-qm', 'next');
-    chmodSync(first.snapshotDir, 0o755);
     utimesSync(first.snapshotDir, new Date(0), new Date(0));
     const third = await prepareReviewerSnapshot({ repo: 'laceyenterprises/agent-os', checkoutDir, stateDir, maxAgeMs: 1 });
     assert.notEqual(third.snapshotDir, first.snapshotDir);
@@ -806,9 +882,9 @@ test('snapshot build recovers from an invalid existing cache directory', async (
     const checkoutDir = makeRepo(root, 'repo');
     const stateDir = join(root, 'state');
     let builds = 0;
-    const extractArchiveImpl = async (source, destination) => {
+    const extractArchiveImpl = async (...args) => {
       builds += 1;
-      execFileSync('sh', ['-c', 'git --no-optional-locks archive --format=tar HEAD | tar -x -C "$1"', '_', destination], { cwd: source });
+      await extractArchiveOnce(...args);
     };
     const first = await prepareReviewerSnapshot({
       repo: 'laceyenterprises/agent-os',
@@ -1258,16 +1334,41 @@ test('snapshot GC accounts for trusted marker bytes and walks legacy or invalid 
   } finally { removeFixture(root); }
 });
 
-test('snapshot cache preserves snapshots pinned by a live reviewer', () => {
+test('snapshot eviction makes only directories writable after a live lease is released', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'reviewer-cache-pin-'));
   try {
-    mkdirSync(join(root, 'active'));
-    mkdirSync(join(root, '.leases', 'active'), { recursive: true });
-    writeFileSync(join(root, '.leases', 'active', String(process.pid)), '');
-    assert.deepEqual(garbageCollectSnapshots(root, 'current', {
+    const snapshot = join(root, 'active');
+    const nested = join(snapshot, 'nested');
+    mkdirSync(nested, { recursive: true });
+    const readonlyFile = join(nested, 'content');
+    writeFileSync(readonlyFile, 'fixture', { mode: 0o444 });
+    chmodSync(nested, 0o555);
+    chmodSync(snapshot, 0o555);
+    const leaseDir = join(root, '.leases', 'active');
+    mkdirSync(leaseDir, { recursive: true });
+    const lease = join(leaseDir, String(process.pid));
+    writeFileSync(lease, '');
+    const chmod = chmodSync;
+    const spy = t.mock.method(fs, 'chmodSync', (path, mode) => {
+      assert.ok(statSync(path).isDirectory(), `chmod on ${path}`);
+      chmod(path, mode);
+    });
+    syncBuiltinESMExports();
+    const collect = () => garbageCollectSnapshots(root, 'current', {
       maxAgeMs: 0, maxCount: 0, maxBytes: 0,
-    }), []);
-    assert.equal(existsSync(join(root, 'active')), true);
+    });
+    try {
+      assert.deepEqual(collect(), []);
+      assert.equal(spy.mock.callCount(), 0);
+      assert.equal(readFileSync(readonlyFile, 'utf8'), 'fixture');
+      rmSync(lease);
+      assert.deepEqual(collect(), [snapshot]);
+      assert.equal(existsSync(snapshot), false);
+      assert.equal(spy.mock.callCount(), 2);
+    } finally {
+      spy.mock.restore();
+      syncBuiltinESMExports();
+    }
   } finally { removeFixture(root); }
 });
 

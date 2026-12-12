@@ -359,21 +359,24 @@ has no `launched_at` and ages from its claim `day`.
 
 ### Token-ceiling continuations (FINDINGSCONTINUE-01)
 
-When a preparation launch ends without success but its ledger metadata carries
-`pushedPrContinuation.status = handed-over`, the batch's result belongs to the
-continuation launch. The collector follows `continuedAs` through the keyed
-launch reader (`idempotencyKey`, which must be `token-ceiling.<source launch>`),
-up to `MAX_CONTINUATION_HOPS`, and evaluates the terminal launch's status as the
-preparation. A running or decision-blocked continuation neither publishes nor
-releases. A running continuation clears the previous batch error. Once the
+When a preparation launch ends without success, the collector looks for a
+continuation under the dispatch key `token-ceiling.<source launch ID>`. Each
+hop requires exactly one public launch row for the same batch ticket and
+repository. The collector follows up to `MAX_CONTINUATION_HOPS` and uses a
+succeeded continuation as preparation only after its own dispatch status
+confirms the source preparation's branch. If a reader also supplies
+`pushedPrContinuation`, its continuation ID and branch must agree.
+A running or decision-blocked continuation holds the batch. A running
+continuation clears the previous batch error. Once the
 batch is past its ordinary timeout, a decision-blocked continuation records
 `batch-decision-custody-retained` in `hold_json` even with an outcomes artifact
 and no batch error. Unreadable source or continuation reads retry without
 charging a finding attempt. A succeeded continuation takes precedence over a
-bare `batch-preparation-failed` error during release. A continuation that ended
-without success, or a chain with a missing
-id, a cycle, a branch other than the batch branch, a foreign key or too many
-hops, releases with `batch-preparation-failed: continuation …`. The outcomes
+bare `batch-preparation-failed` error during release. Proven absence of a first
+continuation keeps the ordinary preparation failure. A continuation that ended
+without success, or a malformed chain with multiple rows on a key, a mismatched
+identity, a cycle, a branch mismatch or too many hops, releases with
+`batch-preparation-failed: continuation …`. The outcomes
 artifact stays the single batch-scoped `outcomes.json`; every manifest, push
 evidence, PR marker and outcome check runs unchanged.
 

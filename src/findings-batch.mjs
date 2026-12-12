@@ -491,15 +491,10 @@ export async function readFindingBatchLaunches(batch, { env, rootDir, readLaunch
   return { ok: true, rows };
 }
 
-// A worker that reaches its token ceiling pushes its work and hands a checkpoint
-// to a continuation launch on the same branch; the dispatch layer records that on
-// the source launch's metadata. The continuation, not the source, holds the
-// batch's result. Each hop must name the batch branch and the launch it
-// continues, so a mismatched or looping record never extends custody.
 const MAX_CONTINUATION_HOPS = 4;
 
-// Resolve the terminal launch of a handoff chain from the source launch's own
-// ledger row, reading each continuation through the keyed launch reader.
+// The dispatcher keys a token-ceiling continuation by its source launch ID.
+// The public launch row exposes this key and the batch identity.
 // States: none (not a handoff), running, blocked, succeeded, ended, malformed,
 // unreadable (retry later; never release on an unreadable chain).
 async function followFindingBatchContinuation(batch, options, { sourceBranch = null, rows = null } = {}) {
@@ -513,39 +508,51 @@ async function followFindingBatchContinuation(batch, options, { sourceBranch = n
   }
   let current = rows.find(row => row?.launch_request_id === batch.launch_id);
   if (!current) return { state: 'none' };
+  const source = readLaunchRequestStatus(current.status);
+  if (!source.status) return { state: 'unreadable', error: Error('batch-launch-status-unreadable') };
+  if (!source.terminal || source.succeeded || source.blockedNeedsDecision) return { state: 'none' };
   const malformed = detail => ({ state: 'malformed', detail });
   const seen = new Set([current.launch_request_id]);
   let branch = sourceBranch;
   for (let hop = 0; ; hop++) {
-    const handover = current.metadata?.pushedPrContinuation;
-    if (handover?.status !== 'handed-over') {
-      return hop === 0 ? { state: 'none' } : { state: 'ended', launchId: current.launch_request_id, status: current.status };
-    }
-    if (hop >= MAX_CONTINUATION_HOPS) return malformed('hop limit exceeded');
-    const { continuedAs, idempotencyKey } = handover;
-    if (typeof continuedAs !== 'string' || !continuedAs.trim()) return malformed('missing continuation id');
-    if (seen.has(continuedAs)) return malformed('cycle');
-    if (typeof handover.branch !== 'string' || !handover.branch.trim() || (branch ?? handover.branch) !== handover.branch) {
-      return malformed('branch differs from the batch branch');
-    }
-    branch ??= handover.branch;
-    if (idempotencyKey !== `token-ceiling.${current.launch_request_id}`) return malformed('idempotency key does not name its source');
-    seen.add(continuedAs);
+    const idempotencyKey = `token-ceiling.${current.launch_request_id}`;
     let next;
     try { next = await readFindingBatchLaunches(batch, options, [idempotencyKey]); }
     catch (error) { return { state: 'unreadable', error }; }
     if (next?.mismatch) return malformed('continuation key mismatch');
     if (!next?.ok || !Array.isArray(next.rows)) return { state: 'unreadable', probe: next };
+    // Some readers may also supply a handover record. Require it to agree
+    // with the keyed row and the known branch whenever it is available.
+    const handover = current.metadata?.pushedPrContinuation;
+    if (!next.rows.length) {
+      if (handover?.status === 'handed-over') return malformed('continuation launch not found for this batch');
+      return hop === 0 ? { state: 'none' } : { state: 'ended', launchId: current.launch_request_id, status: current.status };
+    }
+    if (hop >= MAX_CONTINUATION_HOPS) return malformed('hop limit exceeded');
     const [row] = next.rows;
-    if (next.rows.length !== 1 || row.launch_request_id !== continuedAs || !matchesFindingBatchLaunch(batch, row)) {
+    if (next.rows.length !== 1 || !matchesFindingBatchLaunch(batch, row)) {
       return malformed('continuation launch not found for this batch');
+    }
+    const launchId = row.launch_request_id;
+    if (seen.has(launchId)) return malformed('cycle');
+    if (handover != null) {
+      if (handover.status !== 'handed-over' || handover.continuedAs !== launchId) {
+        return malformed('handover does not name its continuation');
+      }
+      if (handover.idempotencyKey != null && handover.idempotencyKey !== idempotencyKey) {
+        return malformed('idempotency key does not name its source');
+      }
+      if (typeof handover.branch !== 'string' || !handover.branch.trim() || (branch ?? handover.branch) !== handover.branch) {
+        return malformed('branch differs from the batch branch');
+      }
+      branch ??= handover.branch;
     }
     const meaning = readLaunchRequestStatus(row.status);
     if (!meaning.status) return { state: 'unreadable', error: Error('batch-continuation-status-unreadable') };
-    // A decision-blocked continuation is held for an operator, like a source.
-    if (meaning.blockedNeedsDecision) return { state: 'blocked', launchId: continuedAs };
-    if (!meaning.terminal) return { state: 'running', launchId: continuedAs };
-    if (meaning.succeeded) return { state: 'succeeded', launchId: continuedAs, branch };
+    if (meaning.blockedNeedsDecision) return { state: 'blocked', launchId };
+    if (!meaning.terminal) return { state: 'running', launchId };
+    if (meaning.succeeded) return { state: 'succeeded', launchId };
+    seen.add(launchId);
     current = row;
   }
 }
@@ -749,7 +756,7 @@ async function publishFindingBatch({ db, batch, result, dir, outputPath, env, ro
       // The continuation's own status is the preparation every check below reads.
       evaluated = await readFindingBatchPreparation(batch, { execFileImpl, env, timeoutMs: probeTimeoutMs, launchId: chain.launchId });
       if (!evaluated.succeeded) throw Error(`batch-preparation-failed: continuation ${chain.launchId} ended ${evaluated.status}`);
-      if (evaluated.payload?.branch !== chain.branch) {
+      if (!sourceBranch || evaluated.payload?.branch !== sourceBranch) {
         throw Error('batch-preparation-failed: continuation chain malformed (branch differs from the batch branch)');
       }
       setHold(null);

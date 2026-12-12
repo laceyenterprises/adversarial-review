@@ -265,6 +265,9 @@ For out-of-scope-with-ticket, cite the follow-up ticket.
 Never drop an item merely because this batch ran out of time; leave the batch unresolved if work remains.
 Only apply findings that are still applicable on current origin/main. A prior real grade does not prove current applicability.
 Prepare valid findings together on this batch's branch for one PR through normal review.
+Run targeted local tests for the files you touched. Once per head you intend to push, run the repository's
+diff-selected tests (in adversarial-review, \`npm test -- --base origin/main\`). Never run two test commands at once.
+Name the tests you ran in each applied finding or advisory's reason.
 This launch is decision-only: commit and push tested fixes, but leave PR publication to the review service's
 follow-up pr-shaped launch on the same pushed branch. Do not run hq pr open in this launch or merge anything.
 Once the tested push and outcomes file are complete, end successfully; publication needs no decision or continuation.

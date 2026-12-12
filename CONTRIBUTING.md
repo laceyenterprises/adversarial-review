@@ -294,6 +294,13 @@ run `git fetch upstream main` and `npm test -- --base upstream/main` instead.
 
 `test/run-tests.mjs` selects tests using the diff between `origin/main` and your
 committed `HEAD` and the dependency graph, then runs them in isolated sandboxes.
+If a local run is already testing the same commit, working-tree content and
+selected files in the same checkout, the later invocation waits and reports
+the running suite's summary and exit status on stderr. If the owner is
+cancelled or dies, a waiting invocation takes over. Invocations requesting
+`AR_TEST_TIMINGS`, `AR_TEST_CHECKPOINT` or `AR_TEST_NATIVE_ADDON_REPORT` run
+independently so each caller gets its own output. Hammer validation uses the
+native-addon report and TAP to classify runtime failures.
 Run the complete suite locally (`npm test` with no base) only for changes to the
 test runner, test selection, or its dependency graph. Local runs use half the
 available logical CPUs rounded down and clamped to one through four workers.

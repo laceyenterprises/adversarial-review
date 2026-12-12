@@ -723,6 +723,9 @@ test('FINDINGSBATCH-01 daily claims fence concurrent dispatch and outcomes requi
   assert.match(prompt, /current origin\/main/);
   assert.match(prompt, /no cited line or behaviour/);
   assert.match(prompt, /one PR/);
+  assert.match(prompt, /Run targeted local tests for the files you touched\. Once per head you intend to push, run the repository's\n.*`npm test -- --base origin\/main`/);
+  assert.match(prompt, /Never run two test commands at once\./);
+  assert.match(prompt, /Name the tests you ran in each applied finding or advisory's reason\./);
   const result = { batchId: batch.batch_id, prNumber: 8, headSha: head,
     findings: rows.map(r => ({ findingId: r.finding_id, outcome: 'applied', reason: 'Documented return value' })) };
   const pr = { state: 'MERGED', headRefOid: head, body: `Finding-Batch: ${batch.batch_id}` };

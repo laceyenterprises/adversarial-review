@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 import { SERIAL_TEST_FILES, orderFiles, planPrShards, planFullShards, workerCount, suiteTimeoutMs } from './helpers/parallel-plan.mjs';
 import { fixtureGitEnv } from './helpers/fixture-git-env.mjs';
 import { reclaimAbandonedSandboxes, SANDBOX_OWNER_MARKER } from './helpers/runner-sandbox.mjs';
+import { localTestFlight } from './helpers/runner-single-flight.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.dirname(testDir);
@@ -127,6 +128,23 @@ console.error(`Test selection: ${plan.mode} (${plan.reason}); ${selectedCount} f
   + `${plan.shard ? `, shard ${plan.shard} runs ${plan.files.length}` : ''}.`);
 if (plan.files.length === 0) process.exit(0);
 
+let suiteSummary;
+let flight;
+// Hammer needs its own TAP and native-addon evidence and checks that the checkout stays clean.
+if (process.env.CI !== 'true' && process.env.CI !== '1'
+    && !process.env.AR_TEST_TIMINGS && !process.env.AR_TEST_CHECKPOINT
+    && !process.env.AR_TEST_NATIVE_ADDON_REPORT) {
+  flight = await localTestFlight(realpathSync(repoRoot), plan.files).catch(error => {
+    console.error('Local test result sharing unavailable:', error.message);
+  });
+  if (flight?.result) {
+    const { status, summary } = flight.result;
+    const message = `Reused the running local test result (exit ${status}).\n${summary}\n`;
+    await new Promise(resolve => process.stderr.write(message, resolve));
+    process.exit(status);
+  }
+}
+
 const checkoutDataExistedBefore = existsSync(checkoutDataDir);
 const checkoutDataBefore = listFiles(checkoutDataDir);
 const signalHandlers = new Map();
@@ -172,6 +190,15 @@ process.once('exit', () => {
     }
   } catch (error) {
     console.error('Test sandbox cleanup failed:', error);
+  }
+});
+
+if (flight) process.once('exit', status => {
+  try {
+    if (receivedSignal || !child?.pid) flight.abandon();
+    else flight.finish(status, suiteSummary ?? `Test suite: exited with status ${status} before reporting a summary.`);
+  } catch (error) {
+    console.error('Could not settle the local test run:', error.message);
   }
 });
 
@@ -285,7 +312,8 @@ try {
   });
   const unfinished = new Set(files);
   const active = new Set();
-  child.on('message', ({ file, phase }) => {
+  child.on('message', ({ file, phase, summary }) => {
+    if (summary) suiteSummary = summary;
     if (!unfinished.has(file)) return;
     if (phase === 'started') active.add(file);
     if (phase === 'completed') {
@@ -317,10 +345,12 @@ try {
   const checkoutDataAfter = listFiles(checkoutDataDir);
   const leakedFiles = [...checkoutDataAfter].filter(([file, hash]) => checkoutDataBefore.get(file) !== hash).map(([file]) => file);
   if (leakedFiles.length > 0 || (!checkoutDataExistedBefore && existsSync(checkoutDataDir))) {
-    console.error(`Test suite wrote into the checkout data directory:\n${leakedFiles.join('\n') || '(directory created)'}`);
+    suiteSummary = `Test suite wrote into the checkout data directory:\n${leakedFiles.join('\n') || '(directory created)'}`;
+    console.error(suiteSummary);
     process.exitCode = 1;
   } else if (timedOut) {
-    throw Object.assign(new Error(`Test suite timed out after ${deadlineMs / 1000} seconds`), { code: 'ETIMEDOUT' });
+    suiteSummary = `Test suite timed out after ${deadlineMs / 1000} seconds`;
+    throw Object.assign(new Error(suiteSummary), { code: 'ETIMEDOUT' });
   } else if (process.exitCode !== 1) {
     process.exitCode = result.status ?? 1;
   }

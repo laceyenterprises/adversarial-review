@@ -1781,12 +1781,12 @@ test('single-PR oauth-broken failures exhaust infra recovery cap', () => {
 });
 
 test('oauth-broken across distinct PRs opens a model outage and success re-arms parked PRs', () => {
+  const repo = 'example/review-fixture';
   const { rootDir, db } = setupFixture();
   try {
-    const repo = 'laceyenterprises/adversarial-review';
     db.prepare(
-      'UPDATE reviewed_prs SET reviewer = ?, review_status = ?, infra_auto_recover_attempts = ? WHERE repo = ? AND pr_number = ?'
-    ).run('claude', 'reviewing', 2, repo, 195);
+      'UPDATE reviewed_prs SET repo = ?, reviewer = ?, review_status = ?, infra_auto_recover_attempts = ? WHERE pr_number = ?'
+    ).run(repo, 'claude', 'reviewing', 2, 195);
     db.prepare(
       'INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, pr_state, review_status, review_attempts, infra_auto_recover_attempts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(repo, 196, '2026-09-25T18:00:00.000Z', 'claude', 'open', 'reviewing', 0, 0);
@@ -1897,18 +1897,35 @@ test('oauth-broken across distinct PRs opens a model outage and success re-arms 
     db.prepare('UPDATE reviewed_prs SET reviewer = ? WHERE repo = ? AND pr_number = ?')
       .run('codex', repo, 195);
 
-    db.prepare(`UPDATE reviewed_prs SET review_status = 'reviewing', reviewer_head_sha = ?
-      WHERE repo = ? AND pr_number = 196`).run('synthetic-head', repo);
-    settleReviewerAttempt({
-      rootDir,
-      repoPath: repo,
-      prNumber: 196,
-      reviewerModel: 'claude',
-      reviewerHeadSha: 'synthetic-head',
-      result: { ok: true },
-      statements,
-      log: { warn() {} },
-    });
+    const settle = (result) => {
+      db.prepare(`UPDATE reviewed_prs SET review_status = 'reviewing', reviewer_head_sha = ?
+        WHERE repo = ? AND pr_number = 196`).run('synthetic-head', repo);
+      settleReviewerAttempt({
+        rootDir, repoPath: repo, prNumber: 196, reviewerModel: 'claude',
+        reviewerHeadSha: 'synthetic-head', result: { ok: true, ...result },
+        statements, log: { warn() {} },
+      });
+    };
+    const freshPost = Date.parse('2026-09-25T18:15:01.000Z');
+    for (const result of [
+      {},
+      { verifiedReviewerPostedAt: Date.parse('2026-09-25T18:10:10.000Z') },
+      { verifiedReviewerPostedAt: freshPost, effectiveReviewerModel: 'codex' },
+      { durablePostedAt: freshPost, pipeline: {} },
+      { verifiedReviewerPostedAt: freshPost, tokenUsage: { source: 'preserved-review-redelivery' } },
+    ]) {
+      settle(result);
+      assert.equal(readReviewerCredentialOutage(rootDir, 'claude').active, true, JSON.stringify(result));
+      assert.equal(db.prepare('SELECT review_status FROM reviewed_prs WHERE pr_number = 195').get().review_status, 'pending-upstream');
+    }
+    const rearm = statements.rearmReviewerCredentialOutage;
+    statements.rearmReviewerCredentialOutage = { run() { throw new Error('synthetic write failure'); } };
+    settle({ verifiedReviewerPostedAt: freshPost });
+    assert.equal(readReviewerCredentialOutage(rootDir, 'claude').active, true);
+    assert.equal(db.prepare('SELECT review_status FROM reviewed_prs WHERE pr_number = 195').get().review_status, 'pending-upstream');
+    statements.rearmReviewerCredentialOutage = rearm;
+    settle({ verifiedReviewerPostedAt: freshPost });
+    assert.equal(readReviewerCredentialOutage(rootDir, 'claude'), null);
     assert.equal(shouldPauseReviewerModel(rootDir, 'claude').paused, false);
     assert.equal(db.prepare('SELECT review_status FROM reviewed_prs WHERE pr_number = 195').get().review_status, 'pending');
     assert.equal(db.prepare('SELECT review_status FROM reviewed_prs WHERE pr_number = 196').get().review_status, 'posted');

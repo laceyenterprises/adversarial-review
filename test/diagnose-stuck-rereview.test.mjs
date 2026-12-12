@@ -15,6 +15,7 @@ import {
   readJobsForPR,
 } from '../src/diagnose-stuck-rereview.mjs';
 import { collectReviewLatencyReport } from '../src/review-latency-report.mjs';
+import { recordCascadeFailure, recordReviewerCredentialFailure } from '../src/reviewer-cascade.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -128,6 +129,59 @@ async function runDiagnose(root, ...extraArgs) {
     return { code: err.code ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
   }
 }
+
+test('diagnoses overdue upstream holds in queue and exact-PR scans without re-arming them', async (t) => {
+  const root = makeRoot(t);
+  const repo = 'example/review-fixture';
+  const head = 'a'.repeat(40);
+  const now = Date.now();
+  const old = new Date(now - 10 * 60_000).toISOString();
+  const fresh = new Date(now - 60_000).toISOString();
+  const row = { repo, review_status: 'pending-upstream', reviewer_head_sha: head, revision_ref: head };
+  seedReviewedPRsRow(root, { ...row, pr_number: 1, failed_at: old });
+  seedReviewedPRsRow(root, { ...row, pr_number: 2, failed_at: fresh, last_attempted_at: old });
+  seedReviewedPRsRow(root, { ...row, pr_number: 3, failed_at: old, pr_state: 'closed' });
+  seedReviewedPRsRow(root, { ...row, pr_number: 4, failed_at: old });
+  recordCascadeFailure(root, { repo, prNumber: 1, failedAt: old, failureClass: 'reviewer-timeout' });
+  const db = openReviewStateDb(root);
+  db.prepare('UPDATE reviewed_prs SET quota_reset_at_utc = ? WHERE pr_number = 4')
+    .run(new Date(now + 60 * 60_000).toISOString());
+  db.close();
+
+  const queue = await runDiagnose(root);
+  assert.equal(queue.code, 4, queue.stderr);
+  const report = JSON.parse(queue.stdout);
+  assert.equal(report.stuckCount, 1);
+  const rows = report.rows.sort((a, b) => a.row.pr_number - b.row.pr_number);
+  assert.deepEqual(rows.map(({ row, classification }) =>
+    [row.pr_number, row.review_status, classification.stuck]), [
+    [1, 'pending-upstream', true], [2, 'pending-upstream', false], [4, 'pending-upstream', false],
+  ]);
+  assert.ok(rows[0].classification.hints.includes('last upstream failure class=reviewer-timeout'));
+  assert.match(rows[0].classification.suggestedAction, /--exact-head-now/);
+  assert.match(rows[2].classification.reason, /upstream retry is scheduled/);
+  const exact = await runDiagnose(root, '--repo', repo, '--pr', '1', '--apply');
+  assert.equal(exact.code, 0, exact.stderr);
+  assert.equal(JSON.parse(exact.stdout).stuckCount, 1);
+  assert.deepEqual(JSON.parse(exact.stdout).applyResults.map(({ reason }) => reason), ['pending-upstream-diagnostic-only']);
+});
+
+test('reports a reviewer route waiting for recovery evidence', async (t) => {
+  const root = makeRoot(t);
+  const repo = 'example/review-fixture';
+  seedReviewedPRsRow(root, { repo });
+  for (const prNumber of [1, 2]) {
+    recordReviewerCredentialFailure(root, {
+      reviewerModel: 'fixture-reviewer', repo, prNumber, failedAt: '2026-01-02T03:04:05.000Z',
+    });
+  }
+  const result = await runDiagnose(root);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).reviewerRouteRecoveries, [{
+    route: 'fixture-reviewer', status: 'recovering', startedAt: '2026-01-02T03:04:05.000Z',
+    nextProbeAt: '2026-01-02T03:09:05.000Z', probesExhausted: false,
+  }]);
+});
 
 test('not stuck when no rereview_requested_at is set', async (t) => {
   const root = makeRoot(t);

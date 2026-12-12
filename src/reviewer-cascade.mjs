@@ -20,7 +20,7 @@ import { normalizeReviewerModel } from './adapters/subject/github-pr/routing.mjs
  * torn JSON that would (fail-closed) park the PR.
  */
 import { reviewerTimeoutBudget, REVIEWER_BUILD_ID } from './reviewer-timeout-budget.mjs';
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
@@ -117,12 +117,39 @@ function credentialOutagePath(rootDir, reviewerModel) {
   return join(rootDir, ...CREDENTIAL_OUTAGE_STATE_DIR, `${encodeURIComponent(model)}.json`);
 }
 
-function readReviewerCredentialOutage(rootDir, reviewerModel) {
+function readCredentialOutageFile(path) {
   try {
-    return JSON.parse(readFileSync(credentialOutagePath(rootDir, reviewerModel), 'utf8'));
+    return JSON.parse(readFileSync(path, 'utf8'));
   } catch {
     return null;
   }
+}
+
+function readReviewerCredentialOutage(rootDir, reviewerModel) {
+  if (!String(reviewerModel || '').trim()) return null;
+  return readCredentialOutageFile(credentialOutagePath(rootDir, reviewerModel));
+}
+
+function listRecoveringReviewerRoutes(rootDir) {
+  const directory = join(rootDir, ...CREDENTIAL_OUTAGE_STATE_DIR);
+  let files;
+  try {
+    files = readdirSync(directory);
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  return files.filter((name) => name.endsWith('.json')).sort().flatMap((name) => {
+    const state = readCredentialOutageFile(join(directory, name));
+    if ((!state?.active && !state?.exhausted) || !state.reviewerModel) return [];
+    return [{
+      route: state.reviewerModel,
+      status: 'recovering',
+      startedAt: state.startedAt ?? null,
+      nextProbeAt: state.nextProbeAt ?? null,
+      probesExhausted: Boolean(state.exhausted),
+    }];
+  });
 }
 
 function writeReviewerCredentialOutage(rootDir, reviewerModel, state) {
@@ -199,9 +226,13 @@ function releaseReviewerCredentialProbe(rootDir, reviewerModel, reservation) {
   return true;
 }
 
-function clearReviewerCredentialOutage(rootDir, reviewerModel) {
+function clearReviewerCredentialOutage(rootDir, reviewerModel, { postedAtMs, beforeClear } = {}) {
+  if (!Number.isFinite(postedAtMs)) return null;
   const state = readReviewerCredentialOutage(rootDir, reviewerModel);
-  if (state) rmSync(credentialOutagePath(rootDir, reviewerModel), { force: true });
+  const latestFailureMs = latestReviewerCredentialFailureMs(state);
+  if (latestFailureMs === null || postedAtMs <= latestFailureMs) return null;
+  beforeClear?.(state);
+  rmSync(credentialOutagePath(rootDir, reviewerModel), { force: true });
   return state;
 }
 
@@ -210,7 +241,7 @@ function parseInstantMs(value) {
   return Date.parse(value);
 }
 
-function latestReviewerCredentialHoldMs(state) {
+function latestReviewerCredentialFailureMs(state) {
   const holdTimes = Array.isArray(state?.failures)
     ? state.failures
       .map((entry) => parseInstantMs(entry?.failedAt))
@@ -218,8 +249,6 @@ function latestReviewerCredentialHoldMs(state) {
     : [];
   const startedAtMs = parseInstantMs(state?.startedAt);
   if (Number.isFinite(startedAtMs)) holdTimes.push(startedAtMs);
-  const lastProbeAtMs = parseInstantMs(state?.lastProbeAt);
-  if (Number.isFinite(lastProbeAtMs)) holdTimes.push(lastProbeAtMs);
   return holdTimes.length > 0 ? Math.max(...holdTimes) : null;
 }
 
@@ -241,7 +270,10 @@ function shouldPauseReviewerModel(rootDir, reviewerModel, {
     ? intervalMs
     : CREDENTIAL_OUTAGE_PROBE_INTERVAL_MS;
   const persistedProbeMs = parseInstantMs(state.nextProbeAt);
-  const latestHoldMs = latestReviewerCredentialHoldMs(state);
+  const latestFailureMs = latestReviewerCredentialFailureMs(state);
+  const lastProbeMs = parseInstantMs(state.lastProbeAt);
+  const latestHoldMs = Number.isFinite(lastProbeMs)
+    ? Math.max(latestFailureMs ?? -Infinity, lastProbeMs) : latestFailureMs;
   const nextProbeMs = Number.isFinite(persistedProbeMs)
     ? persistedProbeMs
     : Number.isFinite(latestHoldMs)
@@ -648,6 +680,7 @@ export {
   markCascadeCapExhaustedAlerted,
   markOperatorDecisionRequiredAlerted,
   isReviewerSubprocessTimeout,
+  listRecoveringReviewerRoutes,
   readCascadeState,
   readReviewerCredentialOutage,
   recordCascadeFailure,

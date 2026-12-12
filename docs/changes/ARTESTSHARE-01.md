@@ -17,7 +17,9 @@ kernel-held lock to detect an abandoned run, even after PID reuse. Cancelling
 the owner lets a waiter take over. Completed results are retained only for live
 callers that joined while the owner was running. Shared failures report checkout
 `data/` writes or suite deadlines when those checks determine the outcome.
-CI and callers requesting timings or checkpoints execute independently.
+CI and callers requesting timings, checkpoints or native-addon reports execute
+independently. Hammer validations retain their own TAP and native-addon evidence
+without creating the checkout's single-flight marker.
 
 ## Verification
 
@@ -32,3 +34,6 @@ test pins the prompt guidance.
 - `npm run lint` passed with zero errors and 126 warnings.
 - `npm run typecheck:contracts`, `bash demo/research-finding-walkthrough.sh`
   and `git diff --check` passed.
+- The Node 22 CI repair passed all 83 cases in
+  `CI=true npm test -- test/hammer-node-pin.test.mjs test/parallel-runner.test.mjs`,
+  including the concurrent native-addon report regression.

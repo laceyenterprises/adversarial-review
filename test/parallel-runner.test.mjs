@@ -162,6 +162,7 @@ function singleFlightFixture(t) {
   writeFileSync(path.join(testDir, held), `
     import assert from 'node:assert/strict';
     import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
+    import { test } from 'node:test';
     import { setTimeout as delay } from 'node:timers/promises';
     appendFileSync(${JSON.stringify(starts)}, 'held\\n');
     if (process.env.RUNNER_FIXTURE_HOLD) {
@@ -169,6 +170,10 @@ function singleFlightFixture(t) {
       if (process.env.RUNNER_FIXTURE_HOLD === '1') assert.fail('synthetic suite failure');
     }
     if (process.env.RUNNER_FIXTURE_LEAK) mkdirSync(${JSON.stringify(path.join(checkout, 'data'))});
+    if (process.env.RUNNER_FIXTURE_ABI) test('loads native binding', () => {
+      throw Object.assign(new Error('NODE_MODULE_VERSION 99. This version of Node.js requires NODE_MODULE_VERSION 147.'),
+        { code: 'ERR_DLOPEN_FAILED' });
+    });
   `);
   writeFileSync(path.join(testDir, other), `
     import { appendFileSync } from 'node:fs';
@@ -294,6 +299,18 @@ test('timings and checkpoint requests each run while an identical owner is activ
   const journal = readFileSync(checkpoint, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(journal.map(entry => entry.type), ['plan', 'completed']);
   assert.equal(journal[1].file, `test/${held}`);
+});
+
+test('a native-addon report request runs while an identical owner is active', async t => {
+  const { root, held, starts, run } = singleFlightFixture(t);
+  const owner = run(held, { RUNNER_FIXTURE_HOLD: 'pass' });
+  await waitForFixture(() => existsSync(starts), 'owner started the fixture');
+  const report = path.join(root, 'native-addon.json');
+  const validation = run(held, { AR_TEST_NATIVE_ADDON_REPORT: report, RUNNER_FIXTURE_ABI: '1' });
+  assert.equal(await validation.done, 1, validation.stderr);
+  assert.equal(owner.child.exitCode, null);
+  assert.match(validation.stdout, /not ok \d+ - loads native binding/);
+  assert.deepEqual(JSON.parse(readFileSync(report, 'utf8')), ['runtime ABI 147 cannot load native addon ABI 99']);
 });
 
 test('a checkout data leak is reported to the waiter as the failure reason', async t => {

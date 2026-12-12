@@ -130,8 +130,10 @@ if (plan.files.length === 0) process.exit(0);
 
 let suiteSummary;
 let flight;
+// Hammer needs its own TAP and native-addon evidence and checks that the checkout stays clean.
 if (process.env.CI !== 'true' && process.env.CI !== '1'
-    && !process.env.AR_TEST_TIMINGS && !process.env.AR_TEST_CHECKPOINT) {
+    && !process.env.AR_TEST_TIMINGS && !process.env.AR_TEST_CHECKPOINT
+    && !process.env.AR_TEST_NATIVE_ADDON_REPORT) {
   flight = await localTestFlight(realpathSync(repoRoot), plan.files).catch(error => {
     console.error('Local test result sharing unavailable:', error.message);
   });

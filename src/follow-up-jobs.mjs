@@ -3936,7 +3936,7 @@ function requeueFollowUpJobForNextRoundLocked({
         type: 'consume-pending-round',
         round: currentRound + 1,
         operatorVisibility: 'explicit',
-        operatorOverride: !automatic,
+        operatorOverride: !automatic && requestedBy !== 'watcher-conflict-rebase',
         requestedAt,
         requestedBy,
         reason,

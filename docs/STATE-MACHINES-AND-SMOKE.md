@@ -2202,6 +2202,18 @@ retryable. Repeating a stop on its own terminal path preserves the record.
 Completed final-round hammer handoffs keep their existing provenance and owner.
 No check, label, config key or budget is added.
 
+Focused re-review admission, watcher and review-state fixtures also cover a
+confirmed conflict with no external CI. At the next organic occurrence after
+deployment, verify that one watcher pass parks the exact head and selects the
+follow-up remediator or closure hammer, and that the rescue probe identifies
+the rebase owner. Later passes must leave the parked head out of reviewer
+admission. The existing CI-blocked smoke command covers failed CI.
+
+For conflict parking, also verify that an exact-head follow-up job retains
+ownership while queued or running. With no matching eligible job, or after the
+job fails, stops, or spends its budget without moving the head, the parked
+row must name the hammer and the rescue probe must reflect that handoff.
+
 <a id="smv-ci-blocked"></a>**smv-ci-blocked:** same-head failed CI parks the real
 review claim; a missing job with a spent PR-wide budget, and exhausted/no-progress
 remediation, assign the hammer, while the shared merge predicate refuses a merge over red CI.
@@ -2460,8 +2472,8 @@ stateDiagram-v2
     s2 --> s1: review-row.14 provider hold
     s0 --> s1: review-row.15 upstream outage
     s1 --> s0: review-row.16 provider recovery
-    s2 --> s3: review-row.17 red CI without remediation
-    s3 --> s0: review-row.18 confirmed current-head green CI
+    s2 --> s3: review-row.17 red CI without remediation or conflicting re-review head without CI
+    s3 --> s0: review-row.18 confirmed current-head green CI, or moved or mergeable head after conflict parking
     s4 --> s0: review-row.19 accepted rereview
     s5 --> s0: review-row.20 new head archives failure
     s6 --> s4: review-row.21 reconcile posted review with null-safe claim match and non-empty GitHub or stored head

@@ -23,6 +23,9 @@ import { extractReviewVerdict } from '../src/kernel/verdict.mjs';
 import { REREVIEW_CI_BLOCKED_STATUS } from '../src/review-statuses.mjs';
 import { inspectRemediationCiRegression } from '../src/remediation-ci-regression.mjs';
 import { kbNoRequiredChecks, resetKbRepositoryMemoForTesting } from '../src/kb-repository.mjs';
+import { selectConflictingRereviewOwner, wakeConflictingRereviewOwner } from '../src/conflicting-rereview.mjs';
+import { resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 
 function silentLog() {
   return {
@@ -302,6 +305,143 @@ test('guardRereviewCiBeforeReviewer defers an empty external rollup as unknown',
   assert.equal(result.proceed, false);
   assert.equal(result.reason, 'ci-settlement-unknown');
   assert.equal(result.ciGate.totalExternalChecks, 0);
+});
+
+for (const { mergeable, mergeStateStatus, checkRuns = 0, workflowRuns = 0, pending = false, reason } of [
+  { mergeable: 'CONFLICTING', reason: 'head-conflicting' },
+  { mergeable: 'MERGEABLE', mergeStateStatus: 'DIRTY', reason: 'head-conflicting' },
+  { mergeable: 'UNKNOWN', mergeStateStatus: 'DIRTY', reason: 'ci-settlement-unknown' },
+  { mergeable: 'CONFLICTING', checkRuns: 1, reason: 'ci-settlement-unknown' },
+  { mergeable: 'CONFLICTING', workflowRuns: 1, reason: 'ci-settlement-unknown' },
+  { mergeable: 'MERGEABLE', pending: true, reason: 'ci-settlement-pending' },
+]) test(`conflict evidence ${mergeable}/${mergeStateStatus || '-'} checks=${checkRuns} runs=${workflowRuns} pending=${pending}`, async () => {
+  const head = 'b'.repeat(40);
+  const reads = [];
+  const execFileImpl = async (command, args) => {
+    assert.equal(command, 'gh');
+    reads.push(args);
+    const ok = value => ({ stdout: JSON.stringify(value) });
+    if (args[0] === 'pr') {
+      assert.match(args.at(-1), /mergeable,mergeStateStatus/);
+      return ok({ headRefOid: head, mergeable, mergeStateStatus,
+        statusCheckRollup: pending ? [{ name: 'unit', status: 'IN_PROGRESS' }] : [] });
+    }
+    if (args[1].includes(`/commits/${head}/check-runs?`)) return ok({ total_count: checkRuns,
+      check_runs: checkRuns ? [{ id: 1 }] : [] });
+    if (args[1].includes(`/commits/${head}/status?`)) return ok({ total_count: 0, statuses: [] });
+    if (args[1].includes(`/actions/runs?head_sha=${head}&`)) return ok({ total_count: workflowRuns,
+      workflow_runs: workflowRuns ? [{ id: 1 }] : [] });
+    assert.fail(`Unexpected read ${args.join(' ')}`);
+  };
+  const result = await guardRereviewCiBeforeReviewer({ repo: 'example/project', prNumber: 12,
+    reviewerHeadSha: head, passKind: 'rereview', execFileImpl, env: {}, log: silentLog() });
+  assert.equal(result.reason, reason);
+  assert.equal(result.proceed, false);
+  assert.equal(reads.filter(args => args[0] === 'api').length, pending || mergeable === 'UNKNOWN' ? 0 : 3);
+});
+
+test('conflict handoff requeues the ordinary remaining round once and preserves its budget', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'conflicting-rereview-job-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const repo = 'example/project', prNumber = 12, headSha = 'b'.repeat(40);
+  const job = buildFollowUpJob({ repo, prNumber, revisionRef: 'a'.repeat(40), reviewerModel: 'codex',
+    reviewBody: '## Blocking issues\n- **Synthetic issue**\n\n## Verdict\nRequest changes' });
+  Object.assign(job, { status: 'completed', reReview: { requested: true }, completion: { workerPushedHeadSha: headSha } });
+  Object.assign(job.remediationPlan, { currentRound: 1, maxRounds: 2 });
+  const dir = join(rootDir, 'data', 'follow-up-jobs', 'completed');
+  mkdirSync(dir, { recursive: true });
+  writeFollowUpJob(join(dir, `${job.jobId}.json`), job);
+  const args = { owner: 'remediator', rootDir, repoPath: repo, prNumber, headSha, logger: silentLog(),
+    resolveClosure: () => assert.fail('the closer must not take the remaining ordinary round') };
+  await wakeConflictingRereviewOwner(args);
+  await wakeConflictingRereviewOwner(args);
+  const queued = findLatestFollowUpJob(rootDir, { repo, prNumber }).job;
+  assert.equal(queued.status, 'pending');
+  assert.equal(queued.revisionRef, headSha);
+  assert.equal(queued.remediationPlan.currentRound, 1);
+  assert.equal(queued.remediationPlan.maxRounds, 2);
+  assert.equal(queued.remediationPlan.nextAction.round, 2);
+  assert.equal(queued.remediationPlan.nextAction.operatorOverride, false);
+});
+
+test('conflict handoff cannot enqueue a round beyond the stored job cap', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'conflicting-rereview-cap-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const repoPath = 'example/project', prNumber = 12, headSha = 'b'.repeat(40);
+  const job = buildFollowUpJob({ repo: repoPath, prNumber, revisionRef: 'a'.repeat(40), reviewerModel: 'codex',
+    reviewBody: '## Blocking issues\n- **Synthetic issue**\n\n## Verdict\nRequest changes' });
+  Object.assign(job, { status: 'completed', reReview: { requested: true }, completion: { workerPushedHeadSha: headSha } });
+  Object.assign(job.remediationPlan, { currentRound: 2, maxRounds: 2 });
+  const dir = join(rootDir, 'data', 'follow-up-jobs', 'completed');
+  mkdirSync(dir, { recursive: true });
+  writeFollowUpJob(join(dir, `${job.jobId}.json`), job);
+  const args = { rootDir, repoPath, prNumber, headSha, completedRounds: 1, maxRounds: 2, logger: silentLog() };
+  assert.equal(selectConflictingRereviewOwner(args), 'hammer');
+  // A stale watcher observation can reach the queue after its owner choice.
+  await wakeConflictingRereviewOwner({ ...args, owner: 'remediator' });
+  const terminal = findLatestFollowUpJob(rootDir, { repo: repoPath, prNumber }).job;
+  assert.equal(terminal.status, 'stopped');
+  assert.equal(terminal.remediationPlan.currentRound, 2);
+  assert.equal(terminal.remediationPlan.stop.code, 'max-rounds-reached');
+});
+
+test('ordinary closure receives a real ci-blocked dispatch job and distinct reviewed and repair heads', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'conflicting-rereview-closure-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const db = openReviewStateDb(rootDir);
+  t.after(() => db.close());
+  ensureReviewStateSchema(db);
+  const repoPath = 'example/project', prNumber = 12, reviewedHead = 'a'.repeat(40), headSha = 'b'.repeat(40);
+  const now = '2026-12-12T00:00:00.000Z';
+  db.prepare(`INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer,
+    review_status, reviewer_head_sha, failure_message)
+    VALUES (?, ?, ?, 'codex', 'ci-blocked', ?, '[head-conflicting] hammer')`).run(repoPath, prNumber, now, headSha);
+  db.prepare(`INSERT INTO reviewer_passes (repo, pr_number, head_sha, reviewer_class, attempt_number,
+    started_at, metadata_json, pass_kind, status, verdict, gh_comment_id)
+    VALUES (?, ?, ?, 'codex', 1, ?, '{}', 'rereview', 'completed', 'comment-only', '42')`).run(repoPath, prNumber, reviewedHead, now);
+  const row = db.prepare('SELECT * FROM reviewed_prs').get();
+  const candidate = { repo: repoPath, prNumber, headSha, prState: 'open',
+    mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', statusCheckRollup: [] };
+  const preparedSnapshot = { headRefOid: headSha };
+  const calls = [];
+  let outcome;
+  await wakeConflictingRereviewOwner({ owner: 'hammer', rootDir, db, repoPath, prNumber, headSha, row,
+    preparedSnapshot, logger: silentLog(),
+    fetchCandidate: async (_repo, _pr, options) => {
+      assert.strictEqual(options.preparedSnapshot, preparedSnapshot);
+      return candidate;
+    },
+    resolveClosure: async options => {
+      outcome = await resolveMergeAgentCoexistenceForWatcher({ ...options,
+        maybeDispatchAmaClosureForImpl: async input => {
+          calls.push(input);
+          return { dispatched: true };
+        },
+      });
+    },
+  });
+  assert.equal(outcome?.outcome, 'ama-dispatched');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].dispatchJob.headSha, headSha);
+  assert.equal(calls[0].currentRevisionRef, headSha);
+  assert.equal(calls[0].reviewStateRow.reviewer_head_sha, reviewedHead);
+  assert.equal(db.prepare('SELECT reviewer_head_sha FROM reviewed_prs').get().reviewer_head_sha, headSha);
+});
+
+test('conflict handoff wakes ordinary closure with the previous reviewed SHA', async () => {
+  const reviewedHead = 'a'.repeat(40), headSha = 'b'.repeat(40);
+  const calls = [];
+  const args = { owner: 'hammer', repoPath: 'example/project', prNumber: 12, headSha,
+    db: { prepare: () => ({ get: () => ({ head_sha: reviewedHead }) }) },
+    row: { review_status: 'ci-blocked', reviewer_head_sha: headSha },
+    buildJob: () => ({ fixture: true }), resolveClosure: options => calls.push(options),
+    requeue: () => assert.fail('no remediation budget remains') };
+  await wakeConflictingRereviewOwner({ ...args, fetchCandidate: async () => ({ headSha, mergeable: 'CONFLICTING' }) });
+  await wakeConflictingRereviewOwner({ ...args, fetchCandidate: async () => ({ headSha: 'c'.repeat(40), mergeable: 'CONFLICTING' }) });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].dispatchJob, { fixture: true });
+  assert.equal(calls[0].currentRevisionRef, headSha);
+  assert.equal(calls[0].reviewStateRow.reviewer_head_sha, reviewedHead);
 });
 
 // KBREREVIEWCI-01: synthetic KB declaration and a gh transport that serves the

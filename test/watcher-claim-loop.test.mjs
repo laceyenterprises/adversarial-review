@@ -5812,10 +5812,12 @@ test('LABELSTOPOWNER-01: failed CI requeue pages before the watcher releases its
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
-for (const [owner, completedRounds] of [['remediator', 0], ['hammer', 1]]) {
-  test(`pollOnce parks a conflicting re-review and wakes the ${owner}`, () => {
+for (const [owner, completedRounds, jobStatus] of [
+  ['remediator', 0, 'completed'], ['hammer', 0, null], ['hammer', 1, 'completed'],
+]) {
+  test(`pollOnce parks a conflicting re-review with ${completedRounds} rounds and job ${jobStatus} for the ${owner}`, () => {
     const admission = fileUrl('src', 'reviewer-ci-admission.mjs');
-    const inspector = fileUrl('src', 'remediation-ci-regression.mjs');
+    const snapshot = fileUrl('src', 'merge-agent-candidate-snapshot.mjs');
     const handoff = fileUrl('src', 'conflicting-rereview.mjs');
     const modules = {
       [admission]: `export * from '${admission}?actual';
@@ -5824,13 +5826,17 @@ for (const [owner, completedRounds] of [['remediator', 0], ['hammer', 1]]) {
           globalThis.conflictAdmissions = (globalThis.conflictAdmissions || 0) + 1;
           return { proceed: false, reason: 'head-conflicting' };
         }`,
-      [inspector]: `export * from '${inspector}?actual';
-        export function inspectRemediationCiRegression() {
-          return { headSha: 'sha-happy-101', mergeability: { mergeable: 'CONFLICTING' } };
+      [snapshot]: `export * from '${snapshot}?actual';
+        export function fetchMergeAgentCandidateSnapshot() {
+          return { headRefOid: 'sha-happy-101', mergeable: 'CONFLICTING', state: 'OPEN' };
         }`,
-      [handoff]: `export function wakeConflictingRereviewOwner({ owner, headSha, row }) {
-        (globalThis.conflictWakes ||= []).push({ owner, headSha, row });
-      }`,
+      [handoff]: `import { selectConflictingRereviewOwner as selectOwner } from '${handoff}?actual';
+        export function selectConflictingRereviewOwner(options) {
+          return selectOwner({ ...options, findJob: () => globalThis.conflictJob && { job: globalThis.conflictJob } });
+        }
+        export function wakeConflictingRereviewOwner({ owner, headSha, row, preparedSnapshot }) {
+          (globalThis.conflictWakes ||= []).push({ owner, headSha, row, preparedSnapshot });
+        }`,
     };
     runHoldReleaseRegression({
       followUpJobsSource: DEFAULT_FOLLOW_UP_JOBS_SOURCE.replace(
@@ -5840,6 +5846,9 @@ for (const [owner, completedRounds] of [['remediator', 0], ['hammer', 1]]) {
         if (Object.hasOwn(conflictModules, url)) return { format: 'module', shortCircuit: true, source: conflictModules[url] };
         return nextLoad(url, context);`),
       setup: `
+        const status = ${JSON.stringify(jobStatus)};
+        globalThis.conflictJob = status && { status, revisionRef: 'sha-happy-101',
+          completion: { workerPushedHeadSha: 'sha-happy-101' }, reReview: { requested: true } };
         db.prepare(\`INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, pr_state,
           review_status, review_attempts, revision_ref, rereview_requested_at)
           VALUES (?, 101, '2026-01-01T00:00:00Z', 'codex', 'open', 'pending', 0, 'sha-happy-101',
@@ -5851,7 +5860,17 @@ for (const [owner, completedRounds] of [['remediator', 0], ['hammer', 1]]) {
         assert.equal(globalThis.conflictWakes[0].row.reviewer_session_uuid, null);
         assert.equal(globalThis.conflictWakes[0].row.failure_message, '[head-conflicting] ${owner}');
         const firstPollAdmissions = globalThis.conflictAdmissions;
+        if ('${owner}' === 'remediator') {
+          globalThis.conflictJob.status = 'in_progress';
+          await pollOnce(octokit, pollOptions);
+          assert.equal(globalThis.conflictWakes.at(-1).owner, 'remediator');
+          globalThis.conflictJob.status = 'failed';
+        }
         await pollOnce(octokit, pollOptions);
+        const lastWake = globalThis.conflictWakes.at(-1);
+        assert.equal(lastWake.owner, 'hammer');
+        assert.equal(lastWake.row.failure_message, '[head-conflicting] hammer');
+        assert.equal(lastWake.preparedSnapshot.headRefOid, 'sha-happy-101');
         assert.equal(globalThis.conflictAdmissions, firstPollAdmissions);
         assert.equal(db.prepare('SELECT review_attempts FROM reviewed_prs WHERE pr_number=101').get().review_attempts, 0);
         assert.ok(!globalThis.__watcherClaimLoopReviewerSpawns.some(s => s.subjectContext.prNumber === 101));

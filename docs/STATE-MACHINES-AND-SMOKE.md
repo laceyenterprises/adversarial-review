@@ -2209,6 +2209,11 @@ follow-up remediator or closure hammer, and that the rescue probe identifies
 the rebase owner. Later passes must leave the parked head out of reviewer
 admission. The existing CI-blocked smoke command covers failed CI.
 
+For conflict parking, also verify that an exact-head follow-up job retains
+ownership while queued or running. With no matching eligible job, or after the
+job fails, stops, or spends its budget without moving the head, the parked
+row must name the hammer and the rescue probe must reflect that handoff.
+
 <a id="smv-ci-blocked"></a>**smv-ci-blocked:** same-head failed CI parks the real
 review claim; a missing job with a spent PR-wide budget, and exhausted/no-progress
 remediation, assign the hammer, while the shared merge predicate refuses a merge over red CI.

@@ -227,7 +227,8 @@ import {
   recordReviewLatencyEvent,
   requestReviewRereview,
 } from './review-state.mjs';
-import { wakeConflictingRereviewOwner } from './conflicting-rereview.mjs';
+import { selectConflictingRereviewOwner, wakeConflictingRereviewOwner } from './conflicting-rereview.mjs';
+import { fetchMergeAgentCandidateSnapshot } from './merge-agent-candidate-snapshot.mjs';
 import { isGithubMergeConflict } from './github-mergeability.mjs';
 import { REREVIEW_CI_BLOCKED_STATUS } from './review-statuses.mjs';
 import { inspectRemediationCiRegression } from './remediation-ci-regression.mjs';
@@ -1630,9 +1631,11 @@ async function runReviewSubjectPhases(entry, ctx) {
         }
         return remediationBudget;
       };
-      const wakeRebaseOwner = (owner, row) => wakeConflictingRereviewOwner({
+      const selectRebaseOwner = (headSha, completedRounds, maxRounds) =>
+        selectConflictingRereviewOwner({ rootDir: ROOT, repoPath, prNumber, headSha, completedRounds, maxRounds });
+      const wakeRebaseOwner = (owner, row, preparedSnapshot) => wakeConflictingRereviewOwner({
         owner, rootDir: ROOT, db, repoPath, prNumber, headSha: row.reviewer_head_sha,
-        row, execFileImpl: execFileAsync,
+        row, execFileImpl: execFileAsync, preparedSnapshot,
       });
       const readFinalRemediationPush = () =>
         findFinalRemediationPushJob(ROOT, { repo: repoPath, prNumber, headSha: subject.headSha });
@@ -2124,22 +2127,33 @@ async function runReviewSubjectPhases(entry, ctx) {
 
       const rebaseOwner = conflictingRereviewOwner(existing, existing?.reviewer_head_sha);
       if (rebaseOwner && subject.headSha && !subject.terminal) {
-        const live = await inspectRemediationCiRegression({ repo: repoPath, prNumber,
-          execFileImpl: execFileAsync, includeMergeability: true });
-        if (live.headSha !== subject.headSha) return;
-        const sameHead = existing.reviewer_head_sha === live.headSha;
-        const conflicting = isGithubMergeConflict(live.mergeability);
-        const conflictResolved = live.mergeability?.mergeable === 'MERGEABLE' && !conflicting;
+        const live = await fetchMergeAgentCandidateSnapshot(repoPath, prNumber, { execFileImpl: execFileAsync });
+        if (live.state !== 'OPEN' || live.headRefOid !== subject.headSha) return;
+        const sameHead = existing.reviewer_head_sha === live.headRefOid;
+        const conflicting = isGithubMergeConflict(live);
+        const conflictResolved = live.mergeable === 'MERGEABLE' && !conflicting;
         if (!sameHead || conflictResolved) {
           const refresh = requestReviewRereview({ rootDir: ROOT, db, repo: repoPath, prNumber, conflictResolved,
-            preserveBudgets: sameHead, targetRevisionRef: live.headSha,
+            preserveBudgets: sameHead, targetRevisionRef: live.headRefOid,
             reason: 'auto-refresh: conflicting re-review head changed or is mergeable.' });
-          if (refresh.reason === 'comment-only-verdict-settled' && readDeliveredHead() === live.headSha) {
+          if (refresh.reason === 'comment-only-verdict-settled' && readDeliveredHead() === live.headRefOid) {
             restoreHammerOwnedReview({ db, repoPath, prNumber, reviewRow: existing,
-              reviewedHeadSha: live.headSha, headSha: live.headSha });
+              reviewedHeadSha: live.headRefOid, headSha: live.headRefOid });
           }
-        } else if (conflicting && live.mergeability?.mergeable !== 'UNKNOWN') {
-          await wakeRebaseOwner(rebaseOwner, existing);
+        } else if (conflicting && live.mergeable !== 'UNKNOWN') {
+          const { ledger, effectiveRoundBudget } = resolveRemediationBudget();
+          const owner = rebaseOwner === 'hammer' ? rebaseOwner
+            : selectRebaseOwner(live.headRefOid, ledger.completedRoundsForPR, effectiveRoundBudget);
+          if (owner !== rebaseOwner) {
+            const changed = db.prepare(`UPDATE reviewed_prs SET failure_message = '[head-conflicting] hammer'
+              WHERE repo = ? AND pr_number = ? AND pr_state = 'open' AND review_status = 'ci-blocked'
+                AND reviewer_head_sha = ? AND failure_message = '[head-conflicting] remediator'`)
+              .run(repoPath, prNumber, live.headRefOid);
+            if (changed.changes !== 1) return;
+            existing = stmtGetReviewRow.get(repoPath, prNumber);
+            await projectGateStatusSafe(existing);
+          }
+          await wakeRebaseOwner(owner, existing, live);
         }
         return;
       }
@@ -4395,7 +4409,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                 depthSpillReserved = false;
               }
               if (ciAdmission.reason === 'head-conflicting') {
-                const owner = completedRemediationRounds < maxRemediationRounds ? 'remediator' : 'hammer';
+                const owner = selectRebaseOwner(reviewerHeadSha, completedRemediationRounds, maxRemediationRounds);
                 const parked = stmtMarkRereviewCiBlocked.run(attemptAt, `[head-conflicting] ${owner}`,
                   attemptAt, reviewerHeadSha, pendingRevisionRef, reviewerSessionUuid, repoPath, prNumber);
                 if (parked.changes === 1) {

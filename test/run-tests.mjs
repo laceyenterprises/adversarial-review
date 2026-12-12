@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 import { SERIAL_TEST_FILES, orderFiles, planPrShards, planFullShards, workerCount, suiteTimeoutMs } from './helpers/parallel-plan.mjs';
 import { fixtureGitEnv } from './helpers/fixture-git-env.mjs';
 import { reclaimAbandonedSandboxes, SANDBOX_OWNER_MARKER } from './helpers/runner-sandbox.mjs';
+import { localTestFlight } from './helpers/runner-single-flight.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.dirname(testDir);
@@ -126,6 +127,23 @@ const selectedCount = plan.selectedCount ?? plan.files.length;
 console.error(`Test selection: ${plan.mode} (${plan.reason}); ${selectedCount} files`
   + `${plan.shard ? `, shard ${plan.shard} runs ${plan.files.length}` : ''}.`);
 if (plan.files.length === 0) process.exit(0);
+
+let suiteSummary;
+if (process.env.CI !== 'true' && process.env.CI !== '1') {
+  const flight = await localTestFlight(realpathSync(repoRoot), plan.files).catch(error => {
+    console.error('Local test result sharing unavailable:', error.message);
+  });
+  if (flight?.result) {
+    const { status, summary } = flight.result;
+    const message = `Reused the running local test result (exit ${status}).\n${summary}\n`;
+    await new Promise(resolve => process.stderr.write(message, resolve));
+    process.exit(status);
+  }
+  if (flight?.finish) process.once('exit', status => {
+    try { flight.finish(status, suiteSummary ?? `Test suite: exited with status ${status} before reporting a summary.`); }
+    catch (error) { console.error('Could not share the local test result:', error.message); }
+  });
+}
 
 const checkoutDataExistedBefore = existsSync(checkoutDataDir);
 const checkoutDataBefore = listFiles(checkoutDataDir);
@@ -285,7 +303,8 @@ try {
   });
   const unfinished = new Set(files);
   const active = new Set();
-  child.on('message', ({ file, phase }) => {
+  child.on('message', ({ file, phase, summary }) => {
+    if (summary) suiteSummary = summary;
     if (!unfinished.has(file)) return;
     if (phase === 'started') active.add(file);
     if (phase === 'completed') {

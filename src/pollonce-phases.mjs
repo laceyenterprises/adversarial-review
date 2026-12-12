@@ -223,9 +223,12 @@ import {
   stmtUpdateReviewRouting,
 } from './review-state-db.mjs';
 import {
+  conflictingRereviewOwner,
   recordReviewLatencyEvent,
   requestReviewRereview,
 } from './review-state.mjs';
+import { wakeConflictingRereviewOwner } from './conflicting-rereview.mjs';
+import { isGithubMergeConflict } from './github-mergeability.mjs';
 import { REREVIEW_CI_BLOCKED_STATUS } from './review-statuses.mjs';
 import { inspectRemediationCiRegression } from './remediation-ci-regression.mjs';
 import {
@@ -1627,6 +1630,10 @@ async function runReviewSubjectPhases(entry, ctx) {
         }
         return remediationBudget;
       };
+      const wakeRebaseOwner = (owner, row) => wakeConflictingRereviewOwner({
+        owner, rootDir: ROOT, db, repoPath, prNumber, headSha: row.reviewer_head_sha,
+        row, execFileImpl: execFileAsync,
+      });
       const readFinalRemediationPush = () =>
         findFinalRemediationPushJob(ROOT, { repo: repoPath, prNumber, headSha: subject.headSha });
       const readDeliveredHead = () => latestReviewedHeadSha({ db, repoPath, prNumber });
@@ -2113,6 +2120,28 @@ async function runReviewSubjectPhases(entry, ctx) {
           await projectGateStatusSafe(existing);
         }
         return ['watcher-drain', 'watcher-operator'];
+      }
+
+      const rebaseOwner = conflictingRereviewOwner(existing, existing?.reviewer_head_sha);
+      if (rebaseOwner && subject.headSha && !subject.terminal) {
+        const live = await inspectRemediationCiRegression({ repo: repoPath, prNumber,
+          execFileImpl: execFileAsync, includeMergeability: true });
+        if (live.headSha !== subject.headSha) return;
+        const sameHead = existing.reviewer_head_sha === live.headSha;
+        const conflicting = isGithubMergeConflict(live.mergeability);
+        const conflictResolved = live.mergeability?.mergeable === 'MERGEABLE' && !conflicting;
+        if (!sameHead || conflictResolved) {
+          const refresh = requestReviewRereview({ rootDir: ROOT, db, repo: repoPath, prNumber, conflictResolved,
+            preserveBudgets: sameHead, targetRevisionRef: live.headSha,
+            reason: 'auto-refresh: conflicting re-review head changed or is mergeable.' });
+          if (refresh.reason === 'comment-only-verdict-settled' && readDeliveredHead() === live.headSha) {
+            restoreHammerOwnedReview({ db, repoPath, prNumber, reviewRow: existing,
+              reviewedHeadSha: live.headSha, headSha: live.headSha });
+          }
+        } else if (conflicting && live.mergeability?.mergeable !== 'UNKNOWN') {
+          await wakeRebaseOwner(rebaseOwner, existing);
+        }
+        return;
       }
 
       // CI reconciliation does not need a reviewer seat or a routing decision.
@@ -4365,7 +4394,15 @@ async function runReviewSubjectPhases(entry, ctx) {
                 });
                 depthSpillReserved = false;
               }
-              if (ciAdmission.parkReview && ciAdmission.parkReviewStatus === REREVIEW_CI_BLOCKED_STATUS) {
+              if (ciAdmission.reason === 'head-conflicting') {
+                const owner = completedRemediationRounds < maxRemediationRounds ? 'remediator' : 'hammer';
+                const parked = stmtMarkRereviewCiBlocked.run(attemptAt, `[head-conflicting] ${owner}`,
+                  attemptAt, reviewerHeadSha, pendingRevisionRef, reviewerSessionUuid, repoPath, prNumber);
+                if (parked.changes === 1) {
+                  console.log(`[watcher] head-conflicting repo=${repoPath} pr=${prNumber} head=${reviewerHeadSha} owner=${owner}`);
+                  await wakeRebaseOwner(owner, stmtGetReviewRow.get(repoPath, prNumber));
+                } else stmtReleaseReviewerClaim.run(reviewerSessionUuid, repoPath, prNumber);
+              } else if (ciAdmission.parkReview && ciAdmission.parkReviewStatus === REREVIEW_CI_BLOCKED_STATUS) {
                 const failureMessage = ciAdmission.failureMessage
                   || `[ci-regression-no-job] Review for ${repoPath}#${prNumber} is parked because external CI failed and no follow-up job exists to requeue.`;
                 const parked = stmtMarkRereviewCiBlocked.run(

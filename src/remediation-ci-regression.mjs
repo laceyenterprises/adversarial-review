@@ -122,6 +122,7 @@ async function fetchPullRequestChecks({
   execFileImpl = execFileAsync,
   env = process.env,
   log = console,
+  includeMergeability = false,
 } = {}) {
   const { stdout } = await execGhWithRetry({
     execFileImpl,
@@ -134,13 +135,16 @@ async function fetchPullRequestChecks({
       '--repo',
       repo,
       '--json',
-      'headRefOid,statusCheckRollup',
+      includeMergeability ? 'headRefOid,statusCheckRollup,mergeable,mergeStateStatus' : 'headRefOid,statusCheckRollup',
     ],
   });
   const parsed = JSON.parse(String(stdout || '{}'));
   return {
     headSha: parsed?.headRefOid || null,
     statusCheckRollup: Array.isArray(parsed?.statusCheckRollup) ? parsed.statusCheckRollup : null,
+    ...(includeMergeability && { mergeability: {
+      mergeable: parsed?.mergeable, mergeStateStatus: parsed?.mergeStateStatus,
+    } }),
   };
 }
 
@@ -152,10 +156,11 @@ async function inspectRemediationCiRegression({
   log = console,
   cfg = null,
   additionalRequiredContexts = [],
+  includeMergeability = false,
 } = {}) {
   let payload;
   try {
-    payload = await fetchPullRequestChecks({ repo, prNumber, execFileImpl, env, log });
+    payload = await fetchPullRequestChecks({ repo, prNumber, execFileImpl, env, log, includeMergeability });
   } catch (err) {
     return {
       state: 'unknown',
@@ -172,7 +177,7 @@ async function inspectRemediationCiRegression({
   payload.statusCheckRollup = await enrichCiInfrastructureEvidence({ rollup: payload.statusCheckRollup,
     repo, headSha: payload.headSha, execFileImpl, env });
   const summary = { ...summarizeExternalChecks(payload.statusCheckRollup, { env, cfg, additionalRequiredContexts }),
-    rollup: payload.statusCheckRollup };
+    rollup: payload.statusCheckRollup, ...(payload.mergeability && { mergeability: payload.mergeability }) };
   if (infrastructureOnlyFailures(summary.failedChecks)) return {
     ...summary, state: 'infrastructure', headSha: payload.headSha, infrastructureOnly: true,
   };

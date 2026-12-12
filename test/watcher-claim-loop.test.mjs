@@ -5812,6 +5812,54 @@ test('LABELSTOPOWNER-01: failed CI requeue pages before the watcher releases its
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
+for (const [owner, completedRounds] of [['remediator', 0], ['hammer', 1]]) {
+  test(`pollOnce parks a conflicting re-review and wakes the ${owner}`, () => {
+    const admission = fileUrl('src', 'reviewer-ci-admission.mjs');
+    const inspector = fileUrl('src', 'remediation-ci-regression.mjs');
+    const handoff = fileUrl('src', 'conflicting-rereview.mjs');
+    const modules = {
+      [admission]: `export * from '${admission}?actual';
+        export function guardRereviewCiBeforeReviewer({ prNumber }) {
+          if (prNumber !== 101) return { proceed: true };
+          globalThis.conflictAdmissions = (globalThis.conflictAdmissions || 0) + 1;
+          return { proceed: false, reason: 'head-conflicting' };
+        }`,
+      [inspector]: `export * from '${inspector}?actual';
+        export function inspectRemediationCiRegression() {
+          return { headSha: 'sha-happy-101', mergeability: { mergeable: 'CONFLICTING' } };
+        }`,
+      [handoff]: `export function wakeConflictingRereviewOwner({ owner, headSha, row }) {
+        (globalThis.conflictWakes ||= []).push({ owner, headSha, row });
+      }`,
+    };
+    runHoldReleaseRegression({
+      followUpJobsSource: DEFAULT_FOLLOW_UP_JOBS_SOURCE.replace(
+        'completedRoundsForPR: 0', `completedRoundsForPR: ${completedRounds}`),
+      transformLoader: loader => loader.replace('  return nextLoad(url, context);', `
+        const conflictModules = ${JSON.stringify(modules)};
+        if (Object.hasOwn(conflictModules, url)) return { format: 'module', shortCircuit: true, source: conflictModules[url] };
+        return nextLoad(url, context);`),
+      setup: `
+        db.prepare(\`INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, pr_state,
+          review_status, review_attempts, revision_ref, rereview_requested_at)
+          VALUES (?, 101, '2026-01-01T00:00:00Z', 'codex', 'open', 'pending', 0, 'sha-happy-101',
+            '2026-01-01T00:01:00Z')\`).run('laceyenterprises/adversarial-review');
+      `,
+      verify: `
+        assert.equal(globalThis.conflictWakes?.[0]?.owner, '${owner}');
+        assert.equal(globalThis.conflictWakes[0].row.review_status, 'ci-blocked');
+        assert.equal(globalThis.conflictWakes[0].row.reviewer_session_uuid, null);
+        assert.equal(globalThis.conflictWakes[0].row.failure_message, '[head-conflicting] ${owner}');
+        const firstPollAdmissions = globalThis.conflictAdmissions;
+        await pollOnce(octokit, pollOptions);
+        assert.equal(globalThis.conflictAdmissions, firstPollAdmissions);
+        assert.equal(db.prepare('SELECT review_attempts FROM reviewed_prs WHERE pr_number=101').get().review_attempts, 0);
+        assert.ok(!globalThis.__watcherClaimLoopReviewerSpawns.some(s => s.subjectContext.prNumber === 101));
+      `,
+    });
+  });
+}
+
 
 test('OWNERDEADLINE-01: every open subject visits deadline recovery before reviewer admission', () => {
   const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-deadline-'));

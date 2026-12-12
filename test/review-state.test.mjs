@@ -14,6 +14,7 @@ import {
   requestReviewRereview,
 } from '../src/review-state.mjs';
 import { REREVIEW_CI_BLOCKED_STATUS } from '../src/review-statuses.mjs';
+import { pickAdversarialGateStatus } from '../src/adversarial-gate-status.mjs';
 
 function insertReviewRow(rootDir, overrides = {}) {
   const db = openReviewStateDb(rootDir);
@@ -33,7 +34,7 @@ function insertReviewRow(rootDir, overrides = {}) {
       overrides.reviewedAt || '2026-04-24T12:00:00.000Z',
       overrides.reviewer || 'claude',
       overrides.prState || 'open',
-      overrides.linearTicket || 'LAC-210',
+      overrides.linearTicket || 'FIXTURE-210',
       overrides.reviewStatus || 'posted',
       overrides.reviewAttempts ?? 1,
       overrides.lastAttemptedAt ?? '2026-04-24T12:05:00.000Z',
@@ -59,6 +60,28 @@ function tableInfoByName(db, tableName) {
     db.prepare(`PRAGMA table_info(${tableName})`).all().map((column) => [column.name, column])
   );
 }
+
+for (const owner of ['remediator', 'hammer']) test(`rescue projects the exact-head rebase state for the ${owner}`, t => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'review-state-rebase-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const repo = 'example/project', prNumber = 12, head = 'a'.repeat(40), movedHead = 'b'.repeat(40);
+  insertReviewRow(rootDir, { repo, prNumber, reviewStatus: REREVIEW_CI_BLOCKED_STATUS,
+    reviewerHeadSha: head, revisionRef: head, failureMessage: `[head-conflicting] ${owner}` });
+  const request = { rootDir, repo, prNumber };
+  const waiting = requestReviewRereview({ ...request, targetRevisionRef: head });
+  assert.equal(waiting.triggered, false);
+  assert.equal(waiting.reason, 'head-conflicting');
+  assert.equal(waiting.rebaseOwner, owner);
+  const gate = pickAdversarialGateStatus({ reviewRow: waiting.reviewRow, headSha: head });
+  assert.equal(gate.rebaseOwner, owner);
+  assert.equal(gate.reason, owner === 'hammer' ? 'budget-exhausted-closure' : 'rereview-ci-blocked');
+  assert.match(gate.description, new RegExp(`needs a rebase.*${owner}`));
+  assert.equal(pickAdversarialGateStatus({ reviewRow: waiting.reviewRow, headSha: movedHead }).rebaseOwner, undefined);
+  const resumed = requestReviewRereview(owner === 'hammer' ? { ...request, targetRevisionRef: movedHead }
+    : { ...request, targetRevisionRef: head, conflictResolved: true });
+  assert.equal(resumed.triggered, true);
+  assert.equal(resumed.reviewRow.failure_message, null);
+});
 
 function indexNames(db, tableName) {
   return db.prepare(`PRAGMA index_list(${tableName})`).all().map((row) => row.name);

@@ -21,6 +21,7 @@ import { duplicateFamilySchemaTableNames, ensureDuplicateFamilySchema } from './
 import { withSqliteBusyRetrySync } from './sqlite-busy-retry.mjs';
 import { ensureRepositoryIdentitySchema } from './repository-identity.mjs';
 import { isExplicitOperatorRetriggerReason } from './retrigger-review-reason.mjs';
+import { REREVIEW_CI_BLOCKED_STATUS } from './review-statuses.mjs';
 import { ensureTtmTrackerSchema } from './ttm-tracker.mjs';
 import { recordReviewLatencyEvent } from './review-latency-event-writer.mjs';
 import { normalizeEffectiveReviewVerdict } from './kernel/verdict.mjs';
@@ -62,15 +63,9 @@ import {
  *   reviewing ─► failed | pending | pending-upstream
  *                                              (terminal failure vs lease
  *                                               release vs transient upstream)
- *   reviewing ─► ci-blocked                    (rereview admission found
- *                                               failed external CI on the
- *                                               current head and no follow-up
- *                                               job exists to requeue; not
- *                                               claimable until confirmed
- *                                               current-head CI turns green
- *                                               or an operator/
- *                                               remediation reset uses
- *                                               requestReviewRereview)
+ *   reviewing ─► ci-blocked                    (failed external CI with no
+ *                                               follow-up owner, or a confirmed
+ *                                               conflicting head with no CI)
  *   reviewing ─► failed-orphan                 (watcher restart; safe recovery
  *                                               unprovable)
  *   failed-orphan ─► pending                   ONLY via the guarded
@@ -1177,6 +1172,12 @@ function buildBlockedRereviewResult(reason, reviewRow = null, extra = {}) {
   };
 }
 
+export function conflictingRereviewOwner(row, headSha) {
+  if (!headSha || row?.review_status !== REREVIEW_CI_BLOCKED_STATUS || row.pr_state !== 'open'
+    || row.reviewer_head_sha !== headSha) return null;
+  return /^\[head-conflicting\] (remediator|hammer)$/.exec(row.failure_message || '')?.[1] || null;
+}
+
 export function queuePrimaryReversalReview({ rootDir, repo, prNumber, headSha, db, context, postFixReason, logger }) {
   return requestReviewRereview({ rootDir, repo, prNumber, db, targetRevisionRef: headSha,
     preserveBudgets: true, reason: `system-orphan-head-review:${headSha}${postFixReason ? ` ${postFixReason}` : ''}`, logger,
@@ -1202,6 +1203,7 @@ function requestReviewRereview({
   inTransaction = false,
   reviewerFamily = null,
   explicitReviewRequest = null,
+  conflictResolved = false,
 }) {
   if (reviewerFamily !== null && !['claude', 'codex', 'gemini'].includes(reviewerFamily)) throw new Error('invalid reviewer family');
   const db = dbOverride || openReviewStateDb(rootDir);
@@ -1215,7 +1217,7 @@ function requestReviewRereview({
     if (!inTransaction) {
       return db.transaction(() => requestReviewRereview({
         rootDir, repo, prNumber, requestedAt, reason, targetRevisionRef,
-        allowFastMergeSkipped, db, logger, expectedFailedHead, expectedPostedAt, automaticMalformedRecovery, automaticWithheldHeadRecovery, preserveBudgets, ownerlessRecovery, reviewerFamily, explicitReviewRequest, inTransaction: true,
+        allowFastMergeSkipped, db, logger, expectedFailedHead, expectedPostedAt, automaticMalformedRecovery, automaticWithheldHeadRecovery, preserveBudgets, ownerlessRecovery, reviewerFamily, explicitReviewRequest, conflictResolved, inTransaction: true,
       })).immediate();
     }
 
@@ -1224,6 +1226,10 @@ function requestReviewRereview({
     // resetting it here would let that pass overwrite the terminal verdict.
     // Read the captured pass body, not the mutable row's reviewer label.
     const currentRow = getReviewRow(db, { repo, prNumber });
+    const rebaseOwner = conflictingRereviewOwner(currentRow, normalizedTargetRevisionRef || currentRow?.revision_ref);
+    if (rebaseOwner && !conflictResolved) {
+      return buildBlockedRereviewResult('head-conflicting', currentRow, { rebaseOwner });
+    }
     if (expectedPostedAt && (currentRow?.review_status !== 'posted' || currentRow.posted_at !== expectedPostedAt
       || currentRow.reviewer_head_sha !== normalizedTargetRevisionRef
       || (currentRow.revision_ref && currentRow.revision_ref !== normalizedTargetRevisionRef))) {

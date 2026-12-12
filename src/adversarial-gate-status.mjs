@@ -25,6 +25,7 @@ import {
   OPERATOR_SKIP_LABELS,
 } from './follow-up-merge-agent.mjs';
 import {
+  conflictingRereviewOwner,
   ensureReviewStateSchema,
   getReviewRow,
   openReviewStateDb,
@@ -777,6 +778,7 @@ function pickAdversarialGateStatus({
 
   const reviewStatus = reviewRowStatus(reviewRow);
   const argusOwnsReview = reviewStatus === 'argus-security-queued';
+  const rebaseOwner = conflictingRereviewOwner(reviewRow, headSha);
 
   // ASR-06 — blocking authority, and it runs BEFORE the review-row branches.
   //
@@ -857,6 +859,12 @@ function pickAdversarialGateStatus({
         || extractReviewBodyFromRow(reviewRow));
   }
   operatorLabelGates = labelFindings?.gated.map(({ check, label, reason }) => ({ check, label, reason })) || [];
+  if (rebaseOwner) {
+    // Rescue already recognizes these gate reasons for the two owners. Keep
+    // the exact conflict and owner in the gate description and probe result.
+    return { ...decide('pending', `Current head needs a rebase. The ${rebaseOwner} owns the rebase.`,
+      rebaseOwner === 'hammer' ? 'budget-exhausted-closure' : 'rereview-ci-blocked'), rebaseOwner };
+  }
   if (hasActiveSamePrRemediation) {
     return decide('pending', 'Remediation is in progress for this PR.', 'remediation-in-progress');
   }

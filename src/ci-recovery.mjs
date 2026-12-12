@@ -296,7 +296,7 @@ const missingCiVerdicts = new Map();
 
 const missingCiFirstSeen = new Map();
 
-async function readZeroCiEvidence({ repo, headSha, env, signal, execFileImpl }) {
+export async function readZeroCiEvidence({ repo, headSha, env, signal, execFileImpl }) {
   const api = async path => JSON.parse((await execGhWithRetry({ execFileImpl, args: ['api', path], env, signal })).stdout);
   const own = adversarialOwnCheckContexts(env);
   const checkRuns = await api(`repos/${repo}/commits/${headSha}/check-runs?per_page=1`);

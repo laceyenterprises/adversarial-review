@@ -8,7 +8,9 @@ import { formatCiCheckList } from './ci-check-format.mjs';
 import { REREVIEW_CI_BLOCKED_STATUS } from './review-statuses.mjs';
 import { isCompletedFinalRemediationJob, scanArchivedStoppedFollowUpJobs } from './comment-only-final-round.mjs';
 import { RECOVERY_SOURCE_PATH } from './comment-only-recovery-record.mjs';
-import { recoverCancelledChecks, recoverInfrastructureChecks } from './ci-recovery.mjs';
+import { readZeroCiEvidence, recoverCancelledChecks, recoverInfrastructureChecks } from './ci-recovery.mjs';
+import { isGithubMergeConflict } from './github-mergeability.mjs';
+import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { addToDeliveryRetryIndex } from './adapters/comms/github-pr-comments/comment-delivery.mjs';
 import { kbNoRequiredChecks } from './kb-repository.mjs';
 import { observePullRequestCiDelivery, pullRequestCiContexts } from './pr-ci-delivery.mjs';
@@ -167,6 +169,7 @@ async function guardRereviewCiBeforeReviewer({
     log,
     cfg,
     additionalRequiredContexts: prCiContexts,
+    includeMergeability: true,
   });
   const state = normalizeCiAdmissionState(ciGate?.state);
   const verifiedHead = !prCiContexts.length || Boolean(reviewerHeadSha && ciGate?.headSha === reviewerHeadSha);
@@ -412,6 +415,14 @@ async function guardRereviewCiBeforeReviewer({
   const missingPrChecks = ciGate?.rollupKnown && verifiedHead
     && prCiContexts.length > 0
     && prCiContexts.every(context => ciGate.missingRequiredContexts?.includes(context));
+  if (reviewKind === 'rereview' && ciGate?.rollupKnown && ciGate.totalExternalChecks === 0
+    && /^[a-f0-9]{40}$/i.test(reviewerHeadSha || '') && ciGate.headSha === reviewerHeadSha
+    && (state === 'unknown' || (state === 'pending' && missingPrChecks))
+    && ciGate.mergeability?.mergeable !== 'UNKNOWN' && isGithubMergeConflict(ciGate.mergeability)
+    && await readZeroCiEvidence({ repo, headSha: reviewerHeadSha, execFileImpl, env,
+      signal: AbortSignal.timeout(loadAwareTimeoutMs(5_000)) }).catch(() => false)) {
+    return { proceed: false, reason: 'head-conflicting', ciGate };
+  }
   const delivery = missingPrChecks
     ? await observePullRequestCiDelivery({ repo, prNumber, headSha: reviewerHeadSha, execFileImpl, env }) : null;
   const reason = delivery?.reason

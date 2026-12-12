@@ -184,15 +184,27 @@ async function resolveCheckoutHead(checkoutDir, execFileImpl = execFileAsync) {
   return sha;
 }
 
-function extractArchive(checkoutDir, destination, headSha) {
-  return withTransientGitRetries(() => extractArchiveOnce(checkoutDir, destination, headSha), 'git archive snapshot');
+async function readOnlyArchiveMask(options) {
+  let mask;
+  try {
+    const { stdout } = await execFileAsync('git', ['config', '--type=int', '--default=0002', '--get', 'tar.umask'], options);
+    mask = Number(stdout);
+  } catch (err) {
+    const { stdout } = await execFileAsync('git', ['config', '--get', 'tar.umask'], options);
+    if (stdout !== 'user\n') throw err;
+    mask = process.umask();
+  }
+  return `0${((mask | 0o222) & 0o777).toString(8)}`;
 }
 
-function extractArchiveOnce(checkoutDir, destination, headSha) {
+async function extractArchiveOnce(checkoutDir, destination, headSha) {
+  const gitOptions = { cwd: checkoutDir, env: reviewerGitEnv() };
+  const mask = await readOnlyArchiveMask(gitOptions);
   return new Promise((resolvePromise, reject) => {
-    const git = spawn('git', ['--no-optional-locks', '--no-replace-objects', 'archive', '--format=tar', headSha], {
-      cwd: checkoutDir,
-      env: reviewerGitEnv(),
+    // Tar creates files with the archive modes and defers sealing directory
+    // permissions until their contents have been extracted.
+    const git = spawn('git', ['--no-optional-locks', '--no-replace-objects', '-c', `tar.umask=${mask}`, 'archive', '--format=tar', headSha], {
+      ...gitOptions,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const tar = spawn('tar', ['-x', '-C', destination], {
@@ -204,7 +216,7 @@ function extractArchiveOnce(checkoutDir, destination, headSha) {
     let tarClosed = false;
     let gitStatus = null;
     let tarStatus = null;
-    let settled = false;
+    let failure = null;
     const closeStatus = (code, signal) => (signal ? `signal:${signal}` : code);
     const statusLabel = (closed, status) => (closed ? status : 'pending');
     const archiveFailureError = () => {
@@ -216,12 +228,11 @@ function extractArchiveOnce(checkoutDir, destination, headSha) {
       return err;
     };
     const rejectOnce = (err) => {
-      if (settled) return;
-      settled = true;
+      if (failure) return;
+      failure = err;
       try { git.kill('SIGTERM'); } catch {}
       try { tar.kill('SIGTERM'); } catch {}
       try { tar.stdin.destroy(); } catch {}
-      reject(err);
     };
     git.stderr.on('data', (chunk) => { gitStderr += chunk; });
     tar.stderr.on('data', (chunk) => { tarStderr += chunk; });
@@ -235,10 +246,10 @@ function extractArchiveOnce(checkoutDir, destination, headSha) {
     });
     git.stdout.pipe(tar.stdin);
     const finish = () => {
-      if (settled || !gitClosed || !tarClosed) return;
-      settled = true;
-      if (gitStatus === 0 && tarStatus === 0) resolvePromise();
-      else reject(archiveFailureError());
+      // Wait for both writers to exit before a retry or cleanup removes the tree.
+      if (!gitClosed || !tarClosed) return;
+      if (failure) reject(failure);
+      else resolvePromise();
     };
     git.on('error', rejectOnce);
     tar.on('error', rejectOnce);
@@ -246,20 +257,27 @@ function extractArchiveOnce(checkoutDir, destination, headSha) {
       gitClosed = true;
       gitStatus = closeStatus(code, signal);
       if (gitStatus !== 0) rejectOnce(archiveFailureError());
-      else finish();
+      finish();
     });
     tar.on('close', (code, signal) => {
       tarClosed = true;
       tarStatus = closeStatus(code, signal);
       if (tarStatus !== 0) rejectOnce(archiveFailureError());
-      else finish();
+      finish();
     });
   });
 }
 
 function extractArchiveWithRetries(checkoutDir, destination, headSha, extractArchiveImpl) {
-  if (extractArchiveImpl === extractArchive) return extractArchive(checkoutDir, destination, headSha);
-  return withTransientGitRetries(() => extractArchiveImpl(checkoutDir, destination, headSha), 'git archive snapshot');
+  let retry = false;
+  return withTransientGitRetries(() => {
+    if (retry) {
+      removeSnapshotTree(destination);
+      mkdirSync(destination, { mode: 0o700 });
+    }
+    retry = true;
+    return extractArchiveImpl(checkoutDir, destination, headSha);
+  }, 'git archive snapshot');
 }
 
 function readSnapshotMarker(snapshotDir, expectedSha) {
@@ -322,6 +340,11 @@ function validateSnapshotLinks(snapshotDir, currentDir = snapshotDir) {
   return bytes;
 }
 
+function removeSnapshotTree(path) {
+  makeTreeWritable(path, { includeFiles: false });
+  rmSync(path, { recursive: true, force: true });
+}
+
 function garbageCollectSnapshots(repoCacheDir, currentSha, {
   nowMs = Date.now(),
   maxAgeMs = SNAPSHOT_MAX_AGE_MS,
@@ -373,8 +396,7 @@ function garbageCollectSnapshots(repoCacheDir, currentSha, {
         renameSync(victim, entry.path);
         continue;
       }
-      makeTreeWritable(victim);
-      rmSync(victim, { recursive: true, force: true });
+      removeSnapshotTree(victim);
       count -= 1;
       bytes -= entry.bytes;
       removed.push(entry.path);
@@ -393,8 +415,7 @@ function garbageCollectSnapshots(repoCacheDir, currentSha, {
 
 function removeInvalidSnapshot(snapshotDir, headSha) {
   if (validateSnapshot(snapshotDir, headSha)) return false;
-  makeTreeWritable(snapshotDir);
-  rmSync(snapshotDir, { recursive: true, force: true });
+  removeSnapshotTree(snapshotDir);
   return true;
 }
 
@@ -421,7 +442,7 @@ async function prepareReviewerSnapshot({
   stateDir,
   expectedHeadSha = null,
   execFileImpl = execFileAsync,
-  extractArchiveImpl = extractArchive,
+  extractArchiveImpl = extractArchiveOnce,
   nowMs = Date.now(),
   maxAgeMs = SNAPSHOT_MAX_AGE_MS,
   pinSnapshot = false,
@@ -461,17 +482,10 @@ async function prepareReviewerSnapshot({
       const treeBytes = treeBytesWithReservedEntry - (reservedEntry?.size ?? 0);
       writeFileSync(markerPath, `${JSON.stringify({ schemaVersion: 2, repo, headSha, treeBytes })}\n`, { flag: 'wx', mode: 0o444 });
       chmodSync(buildDir, 0o555);
-      await execFileImpl('chmod', ['-R', 'a-w', buildDir]);
       promoteSnapshotBuild(buildDir, snapshotDir, headSha);
-      if (existsSync(buildDir)) {
-        makeTreeWritable(buildDir);
-        rmSync(buildDir, { recursive: true, force: true });
-      }
+      if (existsSync(buildDir)) removeSnapshotTree(buildDir);
     } catch (err) {
-      if (existsSync(buildDir)) {
-        makeTreeWritable(buildDir);
-        rmSync(buildDir, { recursive: true, force: true });
-      }
+      if (existsSync(buildDir)) removeSnapshotTree(buildDir);
       if (err.archiveUnavailable) throw err;
       if (isReviewerSnapshotBaseError(err)) {
         err.repo = repo;

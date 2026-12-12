@@ -333,11 +333,18 @@ the supplied exact-head review evidence and diff.
 
 Reviewer snapshots and workspace audits use `ADVERSARIAL_REVIEW_WORKSPACE_STATE_DIR` when set. If the normal `ADVERSARIAL_REVIEW_STATE_DIR` is already outside the target checkout, service checkout and detected service superproject, they use it. Otherwise they use `$HQ_ROOT/adversarial-review/reviewer-workspace`, falling back to `~/.agent-os/adversarial-review/reviewer-workspace` when `HQ_ROOT` is unset. The review ledger and fence state keep their existing location. The reviewer refuses a workspace state directory inside any of those source checkouts.
 The state fence also checks canonical paths for Git worktree ancestry.
+The configured workspace state directory can be on a separate filesystem.
+Snapshot builds, promotion, leases and eviction all use the same cache directory
+under that root. Review evidence links use the canonical snapshot root or the
+configured path when rewriting local references for GitHub.
 Harness startup refuses project instructions, settings, and MCP configuration
 in the cwd's ancestry. The harnesses retain their trusted user-level settings.
 
 A cache miss runs `git archive` and tar extraction for the entire exportable
-tree at the reviewed commit, validates symlinks, and removes write permissions.
+tree at the reviewed commit. The archive supplies read-only file modes at creation.
+Tar seals nested directories after extraction, and the reviewer validates
+symlinks and writes the marker before sealing the snapshot root. Eviction
+restores owner permissions on directories so it can unlink read-only files.
 Each distinct head pays that CPU, disk and I/O cost once per cached build.
 The cache records byte totals during link validation so collection can account
 for warm entries using their markers. Legacy or invalid byte totals fall back

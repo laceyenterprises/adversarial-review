@@ -118,5 +118,9 @@ for (const result of results) {
 }
 const report = { wallMs: performance.now() - started, files: results };
 if (config.reportPath) writeFileSync(config.reportPath, `${JSON.stringify(report, null, 2)}\n`);
-console.error(`Test suite: ${results.length} files, ${results.filter(r => r.status !== 0).length} failed, ${Math.round(report.wallMs)} ms, ${config.concurrency} workers`);
+const summary = `Test suite: ${results.length} files, ${results.filter(r => r.status !== 0).length} failed, ${Math.round(report.wallMs)} ms, ${config.concurrency} workers`;
+console.error(summary);
+if (process.connected && process.env.CI !== 'true' && process.env.CI !== '1') {
+  process.send({ summary }, () => {});
+}
 process.exitCode = failed || results.some(result => result.status !== 0) ? 1 : 0;

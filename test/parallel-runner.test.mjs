@@ -1,13 +1,15 @@
 import './helpers/rate-limit-state-isolation.mjs';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { SERIAL_TEST_FILES, orderFiles, planFullShards, workerCount, suiteTimeoutMs } from './helpers/parallel-plan.mjs';
 import { trackNativeFiles } from './helpers/parallel-reporter.mjs';
 import { fixtureGitEnv } from './helpers/fixture-git-env.mjs';
+import { SANDBOX_OWNER_MARKER } from './helpers/runner-sandbox.mjs';
 
 const helper = path.join(import.meta.dirname, 'helpers', 'parallel-runner.mjs');
 
@@ -142,6 +144,123 @@ test('full-shard CLI plans cover the complete inventory and reject mixed selecto
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /AR_TEST_FULL_SHARD requires the full suite/);
   }
+});
+
+function singleFlightFixture(t) {
+  const root = mkdtempSync(path.join(tmpdir(), 'runner-share-'));
+  const checkout = path.join(root, 'checkout');
+  const testDir = path.join(checkout, 'test');
+  mkdirSync(path.join(testDir, 'adapters'), { recursive: true });
+  copyFileSync(path.join(import.meta.dirname, 'run-tests.mjs'), path.join(testDir, 'run-tests.mjs'));
+  for (const name of ['src', 'node_modules', 'test/helpers']) {
+    symlinkSync(path.join(import.meta.dirname, '..', name), path.join(checkout, name), 'dir');
+  }
+  writeFileSync(path.join(checkout, '.gitignore'), '/scratch/\n/node_modules\n');
+  const release = path.join(root, 'release');
+  const starts = path.join(root, 'starts');
+  const held = 'held.test.mjs', other = 'other.test.mjs';
+  writeFileSync(path.join(testDir, held), `
+    import assert from 'node:assert/strict';
+    import { appendFileSync, existsSync } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
+    appendFileSync(${JSON.stringify(starts)}, 'held\\n');
+    if (process.env.RUNNER_FIXTURE_HOLD) {
+      while (!existsSync(${JSON.stringify(release)})) await delay(20);
+      assert.fail('synthetic suite failure');
+    }
+  `);
+  writeFileSync(path.join(testDir, other), `
+    import { appendFileSync } from 'node:fs';
+    appendFileSync(${JSON.stringify(starts)}, 'other\\n');
+  `);
+  const env = fixtureGitEnv({ ...process.env, CI: 'false', ADVERSARIAL_REVIEW_TEST_TEMP_BASE: root });
+  delete env.NODE_TEST_CONTEXT;
+  const git = (...args) => execFileSync('git', args, { cwd: checkout, env, timeout: 10_000 }).toString().trim();
+  const commit = () => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture', '--allow-empty');
+  git('init', '-q', '--template=');
+  git('add', '--all');
+  commit();
+  const marker = path.join(checkout, 'scratch', 'test-runner', SANDBOX_OWNER_MARKER);
+  const runs = [];
+  const run = (file = held, extraEnv = {}) => {
+    const child = spawn(process.execPath, [path.join(testDir, 'run-tests.mjs'), file], {
+      cwd: checkout, env: { ...env, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000,
+    });
+    const result = { child, stderr: '', stdout: '' };
+    child.stdout.setEncoding('utf8').on('data', chunk => { result.stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', chunk => { result.stderr += chunk; });
+    result.done = new Promise(resolve => child.on('close', status => resolve(status)));
+    runs.push(result);
+    return result;
+  };
+  t.after(async () => {
+    writeFileSync(release, '');
+    await Promise.all(runs.map(result => result.done));
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { testDir, held, other, marker, starts, release, run, commit };
+}
+
+async function waitForFixture(check, description) {
+  const deadline = Date.now() + 10_000;
+  while (!check() && Date.now() < deadline) await delay(20);
+  assert.ok(check(), description);
+}
+
+test('identical local runners share the live result without starting another coordinator', async t => {
+  const { testDir, held, other, marker, starts, release, run, commit } = singleFlightFixture(t);
+  const edited = path.join(testDir, other);
+  appendFileSync(edited, '// first unstaged edit\n');
+  const initialBytes = readFileSync(edited);
+  const first = run(held, { RUNNER_FIXTURE_HOLD: '1' });
+  await waitForFixture(() => existsSync(starts), 'owner started the fixture');
+  const duplicate = run();
+  await waitForFixture(() => /Waiting for an identical local test run/.test(duplicate.stderr), 'duplicate joined the owner');
+  assert.equal(duplicate.child.exitCode, null);
+  assert.equal(readFileSync(starts, 'utf8'), 'held\n');
+
+  const differentSelection = run(other);
+  assert.equal(await differentSelection.done, 0, differentSelection.stderr);
+  const ci = run(held, { CI: 'true' });
+  assert.equal(await ci.done, 0, ci.stderr);
+  assert.doesNotMatch(ci.stderr, /Waiting for an identical local test run/);
+  appendFileSync(edited, '// another unstaged edit with the same Git status\n');
+  const changedTree = run();
+  assert.equal(await changedTree.done, 0, changedTree.stderr);
+  writeFileSync(edited, initialBytes);
+  commit(); // Same tree, new HEAD.
+  const differentHead = run();
+  assert.equal(await differentHead.done, 0, differentHead.stderr);
+  assert.equal(readFileSync(starts, 'utf8'), 'held\nother\nheld\nheld\nheld\n');
+
+  writeFileSync(release, '');
+  assert.equal(await first.done, 1, first.stderr);
+  assert.equal(await duplicate.done, 1, duplicate.stderr);
+  const summary = /^Test suite: 1 files, 1 failed, .*$/m;
+  assert.match(first.stderr, summary);
+  assert.equal(duplicate.stderr.match(summary)?.[0], first.stderr.match(summary)[0]);
+  assert.match(duplicate.stderr, /Reused the running local test result \(exit 1\)/);
+  assert.doesNotMatch(duplicate.stderr, /Test plan:|Test sandbox cleanup:/);
+  assert.equal(duplicate.stdout, '');
+  assert.deepEqual(JSON.parse(readFileSync(marker, 'utf8')).runs, []);
+});
+
+test('a local runner reclaims an identical record left by a dead owner', async t => {
+  const { held, marker, starts, release, run } = singleFlightFixture(t);
+  const first = run(held, { RUNNER_FIXTURE_HOLD: '1' });
+  await waitForFixture(() => existsSync(starts), 'owner started the fixture');
+  const abandoned = readFileSync(marker);
+  writeFileSync(release, '');
+  assert.equal(await first.done, 1, first.stderr);
+  assert.throws(() => process.kill(first.child.pid, 0), { code: 'ESRCH' });
+  writeFileSync(marker, abandoned);
+
+  const replacement = run();
+  assert.equal(await replacement.done, 0, replacement.stderr);
+  assert.match(replacement.stderr, /Test plan:/);
+  assert.equal(readFileSync(starts, 'utf8'), 'held\nheld\n');
+  assert.deepEqual(JSON.parse(readFileSync(marker, 'utf8')).runs, []);
 });
 
 test('controller and repair CLI suites are scheduled ahead of median-duration files', () => {

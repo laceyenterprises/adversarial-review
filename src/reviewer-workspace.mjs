@@ -26,6 +26,7 @@ import { promisify } from 'node:util';
 import { withTransientGitRetries } from './reviewer-git-retries.mjs';
 import { materializeReviewerHead, reviewerGitEnv } from './reviewer-repo-checkout.mjs';
 import { createEmptyReviewerCwd, pidInUse, withReviewerCwdProcess } from './reviewer-harness-cwd.mjs';
+import { resolveReviewerScratchWorkspace } from './reviewer-scratch-workspace.mjs';
 import { recordReviewerWorkspaceMode } from './reviewer-workspace-telemetry.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -146,8 +147,9 @@ function resolveReviewerWorkspaceStateDir({
   const insideSourceCheckout = (path) => hasGitAncestor(path) || sourcePaths.some(source => isInside(path, source));
   const configured = String(env.ADVERSARIAL_REVIEW_WORKSPACE_STATE_DIR || '').trim();
   const hqRoot = String(env.HQ_ROOT || '').trim();
+  const scratch = configured ? null : resolveReviewerScratchWorkspace(hqRoot);
   const standardState = canonicalPath(resolve(stateDir));
-  const selected = canonicalPath(resolve(configured || (!insideSourceCheckout(standardState)
+  const selected = canonicalPath(resolve(configured || scratch?.path || (!insideSourceCheckout(standardState)
     ? standardState
     : hqRoot
       ? join(hqRoot, 'adversarial-review', 'reviewer-workspace')

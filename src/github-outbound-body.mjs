@@ -1,7 +1,8 @@
-// One outbound text transform. No IO: callers can supply synthetic roots/context.
+// One outbound text transform. Callers can supply roots/context.
 import { homedir, tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveReviewerScratchWorkspace } from './reviewer-scratch-workspace.mjs';
 
 const serviceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -47,13 +48,15 @@ export function filterGitHubBody(input, options = {}) {
     const env = options.env || process.env;
     const stateDir = options.stateDir || resolve(env.ADVERSARIAL_REVIEW_STATE_DIR || resolve(rootDir, 'data'));
     const workspaceDir = String(env.ADVERSARIAL_REVIEW_WORKSPACE_STATE_DIR || '').trim();
+    const scratch = workspaceDir ? null : resolveReviewerScratchWorkspace(String(env.HQ_ROOT || '').trim());
     const fallbackSnapshotRoot = env.HQ_ROOT
       ? beneath(resolve(env.HQ_ROOT), 'adversarial-review', 'reviewer-workspace', 'reviewer-snapshots')
       : beneath(options.homeDir || homedir(), '.agent-os', 'adversarial-review', 'reviewer-workspace', 'reviewer-snapshots');
     const snapshotRoots = [options.snapshotRoot, workspaceDir && beneath(resolve(workspaceDir), 'reviewer-snapshots'), fallbackSnapshotRoot,
+      scratch && beneath(scratch.path, 'reviewer-snapshots'), scratch && beneath(scratch.alias, 'reviewer-snapshots'),
       beneath(stateDir, 'reviewer-snapshots'), beneath(stateDir, 'reviewer-workspace', 'reviewer-snapshots')]
       .filter(Boolean).map((root) => normalize(root).replace(/\/+$/, ''));
-    roots = [...snapshotRoots, stateDir, rootDir, serviceRoot, options.tempDir || tmpdir(), options.homeDir || homedir()];
+    roots = [...snapshotRoots, scratch?.path, scratch?.alias, stateDir, rootDir, serviceRoot, options.tempDir || tmpdir(), options.homeDir || homedir()];
     roots = roots.filter((root) => typeof root === 'string' && root.replace(/[\\/]/g, '')).sort((a, b) => b.length - a.length);
     const snapshotPath = (value) => {
       const comparable = localUrlPath(value);

@@ -331,12 +331,25 @@ to a copy of the empty workspace. The private snapshot path does not grant the
 separate OS identity access to the owner-only archive. That identity can use
 the supplied exact-head review evidence and diff.
 
-Reviewer snapshots and workspace audits use `ADVERSARIAL_REVIEW_WORKSPACE_STATE_DIR` when set. If the normal `ADVERSARIAL_REVIEW_STATE_DIR` is already outside the target checkout, service checkout and detected service superproject, they use it. Otherwise they use `$HQ_ROOT/adversarial-review/reviewer-workspace`, falling back to `~/.agent-os/adversarial-review/reviewer-workspace` when `HQ_ROOT` is unset. The review ledger and fence state keep their existing location. The reviewer refuses a workspace state directory inside any of those source checkouts.
-The state fence also checks canonical paths for Git worktree ancestry.
+Reviewer snapshots and workspace audits use `ADVERSARIAL_REVIEW_WORKSPACE_STATE_DIR`
+when set. Otherwise they prefer the `.adversarial-review-workspace` child of
+`$HQ_ROOT/worker-tmp`. The pointer must be a directory or an absolute symlink
+to a directory owned by the reviewer UID, with group and other writes disabled
+and a different filesystem device from `HQ_ROOT`. An existing workspace child
+must be a real directory on that device with the same ownership and write restrictions.
+If scratch is unavailable, they use the normal `ADVERSARIAL_REVIEW_STATE_DIR`
+when it is outside source checkouts, then `$HQ_ROOT/adversarial-review/reviewer-workspace`,
+or `~/.agent-os/adversarial-review/reviewer-workspace` when `HQ_ROOT` is unset.
+The reviewer refuses a workspace state directory inside the target checkout,
+service checkout, detected service superproject, or any Git worktree ancestry.
+The review ledger and fence state keep their existing location. Old snapshots
+stay at their original root and are eligible for normal eviction when that root
+is used again.
 The configured workspace state directory can be on a separate filesystem.
 Snapshot builds, promotion, leases and eviction all use the same cache directory
-under that root. Review evidence links use the canonical snapshot root or the
-configured path when rewriting local references for GitHub.
+under that root. Review evidence links recognize the canonical snapshot root,
+the `worker-tmp` pointer path, and the configured path when rewriting local
+references for GitHub.
 Harness startup refuses project instructions, settings, and MCP configuration
 in the cwd's ancestry. The harnesses retain their trusted user-level settings.
 

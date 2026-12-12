@@ -60,6 +60,7 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 
 import { writeFileAtomic } from './atomic-write.mjs';
+import { listRecoveringReviewerRoutes, readCascadeState } from './reviewer-cascade.mjs';
 import { requestWatcherWake } from './watcher-wake.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -282,7 +283,43 @@ function buildStuckHints(row, { jobInfo, reviewPassInfo }) {
   return hints;
 }
 
-function classifyRow(row, { now, thresholdMs, jobInfo, reviewPassInfo }) {
+function classifyPendingUpstream(row, { now, thresholdMs, rootDir }) {
+  if (row.pr_state !== 'open') return { stuck: false, reason: 'PR is not open' };
+  // failed_at records when the current upstream hold was written. Use earlier
+  // row timestamps only for legacy holds without a recorded failure time.
+  const heldSinceMs = [row.failed_at, row.last_attempted_at, row.rereview_requested_at, row.reviewed_at]
+    .map(parseTimestamp).find((value) => value !== null);
+  if (heldSinceMs === undefined) return { stuck: false, reason: 'upstream hold age is unknown' };
+  const ageMinutes = minutesBetween(now, heldSinceMs);
+  if (now - heldSinceMs < thresholdMs) {
+    return { stuck: false, ageMinutes, reason: 'upstream hold is younger than the stuck threshold' };
+  }
+  const cascade = readCascadeState(rootDir, { repo: row.repo, prNumber: row.pr_number });
+  const retryAfterMs = Math.max(parseTimestamp(cascade?.nextRetryAfter) ?? 0,
+    parseTimestamp(row.quota_reset_at_utc) ?? 0);
+  if (retryAfterMs > now) {
+    return { stuck: false, ageMinutes, reason: `upstream retry is scheduled for ${new Date(retryAfterMs).toISOString()}` };
+  }
+  if (parseTimestamp(row.reviewer_lease_expires_at) > now) {
+    return { stuck: false, ageMinutes, reason: 'review lease is still active' };
+  }
+  const hints = [];
+  if (cascade?.lastFailureClass) hints.push(`last upstream failure class=${cascade.lastFailureClass}`);
+  const head = row.reviewer_head_sha || row.revision_ref;
+  let suggestedAction;
+  if (!/^[a-f\d]{40}$/i.test(head) || (row.revision_ref && row.revision_ref !== head)) {
+    suggestedAction = 'inspect the upstream hold and confirm which PR head needs review';
+  } else {
+    hints.push('before retriggering, confirm the reviewer is inactive, the upstream hold has cleared, and the live PR head matches');
+    suggestedAction = `npm run retrigger-review -- --repo ${row.repo} --pr ${row.pr_number} --exact-head-now --head-sha ${head} --reason "stuck upstream review"`;
+  }
+  return { stuck: true, ageMinutes, hints, suggestedAction };
+}
+
+function classifyRow(row, { now, thresholdMs, jobInfo, reviewPassInfo, rootDir }) {
+  if (row.review_status === 'pending-upstream') {
+    return classifyPendingUpstream(row, { now, thresholdMs, rootDir });
+  }
   if (row.review_status !== 'pending') {
     return { stuck: false, reason: `review_status=${row.review_status} (not pending)` };
   }
@@ -495,6 +532,11 @@ function applyStuckRereviewRows({
 
   for (const entry of stuckRows) {
     const row = entry.row;
+    if (row.review_status === 'pending-upstream') {
+      results.push({ repo: row.repo, prNumber: row.pr_number, applied: false, skipped: true,
+        status: 'skipped', reason: 'pending-upstream-diagnostic-only' });
+      continue;
+    }
     const liveRow = db.prepare('SELECT labels_json FROM reviewed_prs WHERE repo = ? AND pr_number = ?').get(row.repo, row.pr_number);
     if (isOperatorHeld(liveRow?.labels_json)) {
       results.push({ repo: row.repo, prNumber: row.pr_number, applied: false, skipped: true,
@@ -673,8 +715,8 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
 
   if (args.help) {
     stdout.write(`usage: diagnose-stuck-rereview [--repo X --pr N] [--json] [--threshold-minutes N] [--apply]\n`);
-    stdout.write(`  Triage PRs stuck in review_status=pending after a rereview was requested.\n`);
-    stdout.write(`  Default threshold: ${DEFAULT_STUCK_THRESHOLD_MINUTES} minutes. --apply re-arms stuck rows.\n`);
+    stdout.write(`  Triage queued rereviews and PRs held in review_status=pending-upstream.\n`);
+    stdout.write(`  Default threshold: ${DEFAULT_STUCK_THRESHOLD_MINUTES} minutes. --apply re-arms eligible queued rereviews.\n`);
     return 0;
   }
 
@@ -764,27 +806,26 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
   }
 
   try {
+    const diagnosticColumns = `repo, pr_number, pr_state, review_status, review_attempts, last_attempted_at,
+      posted_at, rereview_requested_at, rereview_reason, reviewer_head_sha, reviewed_at,
+      revision_ref, failed_at, quota_reset_at_utc, reviewer_lease_expires_at`;
     let rows;
     if (args.repo && prNumber != null) {
       rows = db.prepare(
-        `SELECT repo, pr_number, review_status, review_attempts, last_attempted_at,
-                posted_at, rereview_requested_at, rereview_reason, reviewer_head_sha,
-                revision_ref, failed_at
+        `SELECT ${diagnosticColumns}
            FROM reviewed_prs
           WHERE repo = ? AND pr_number = ?`
       ).all(args.repo, prNumber);
     } else {
       rows = db.prepare(
-        `SELECT repo, pr_number, review_status, review_attempts, last_attempted_at,
-                posted_at, rereview_requested_at, rereview_reason, reviewer_head_sha,
-                revision_ref, failed_at
+        `SELECT ${diagnosticColumns}
            FROM reviewed_prs
           -- pr_state is the locally cached value; it is a candidate pre-filter,
           -- not the authoritative-live terminal decision. See the
           -- "Terminal-PR decision boundary" note in the file header.
           WHERE pr_state = 'open'
-            AND review_status = 'pending'
-            AND rereview_requested_at IS NOT NULL
+            AND (review_status = 'pending-upstream'
+              OR (review_status = 'pending' AND rereview_requested_at IS NOT NULL))
           ORDER BY COALESCE(NULLIF(rereview_requested_at, ''), reviewed_at, last_attempted_at, '') ASC,
                    repo ASC,
                    pr_number ASC`
@@ -803,10 +844,11 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
         prNumber: row.pr_number,
         after: row.rereview_requested_at,
       });
-      const classification = classifyRow(row, { now, thresholdMs, jobInfo, reviewPassInfo });
+      const classification = classifyRow(row, { now, thresholdMs, jobInfo, reviewPassInfo, rootDir });
       report.push({ row, classification, jobInfo, reviewPassInfo });
     }
     const stuck = report.filter((r) => r.classification.stuck);
+    const reviewerRouteRecoveries = listRecoveringReviewerRoutes(rootDir);
     const applyResults = args.apply
       ? applyStuckRereviewRows({ db, rootDir, stuckRows: stuck, limit, thresholdMs })
       : [];
@@ -824,10 +866,17 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
         truncated: applyResults.truncated === true,
         skippedForLimit: applyResults.skippedForLimit || 0,
         applyResults,
+        reviewerRouteRecoveries,
         rows: report,
       }, null, 2) + '\n');
     } else {
       stdout.write(`scanned ${report.length} candidate row(s); ${stuck.length} stuck (threshold=${thresholdMinutes}min)\n`);
+      for (const recovery of reviewerRouteRecoveries) {
+        const probe = recovery.probesExhausted ? ' (probe budget exhausted)'
+          : recovery.nextProbeAt ? ` (next probe ${recovery.nextProbeAt})` : '';
+        stdout.write(`reviewer route ${recovery.route}: ${recovery.status}; awaiting a verified review post`
+          + probe + '\n');
+      }
       if (args.apply) {
         stdout.write(`apply: ${appliedCount} re-armed, ${skippedApplyCount} skipped, ${failedApplyCount} failed (limit=${limit})\n`);
       }

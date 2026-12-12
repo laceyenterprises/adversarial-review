@@ -1211,11 +1211,22 @@ new PR
   subsequent failures charge each PR's bounded infrastructure recovery budget.
   Promotion preserves the existing budget. Rows parked before the
   outage threshold are promoted to the outage marker only while they are still
-  open, lease-free `pending-upstream` rows. A successful probe clears the outage
-  and re-arms only open, lease-free `pending` / `pending-upstream` rows parked
-  with that outage-transient marker even if their reviewer route changed;
-  in-flight `reviewing` rows and terminal
-  `failed` evidence are not rewritten.
+  open, lease-free `pending-upstream` rows. Recovery requires a verified GitHub
+  post from the affected credential route after its latest recorded failure,
+  plus successful settlement of that exact-head review claim. A probe
+  reservation, a runtime success alone, a reused delivery, or a pipeline
+  rollup supplies no proof that the affected route generated a fresh review.
+  The watcher re-arms open, lease-free `pending` and `pending-upstream` rows
+  with that outage marker before clearing the outage. The marker still
+  identifies parked rows when their reviewer assignment changes. In-flight
+  `reviewing` rows and terminal `failed` rows retain their evidence.
+
+  `npm run diagnose-stuck-rereview` reports affected credential routes as
+  `recovering` while they await a verified post, including routes whose probe
+  budget has been exhausted. It reports the state of open `pending-upstream`
+  rows and counts a row as stuck once it reaches the existing threshold and
+  any recorded retry deadline or review lease has expired. `--apply` skips
+  these holds and continues to re-arm eligible queued rereviews.
   `provider-overloaded` preserves HTTP 529/backend capacity failures separately
   from generic `cascade` so pipeline health can report provider instability
   without burning the normal review attempt budget.

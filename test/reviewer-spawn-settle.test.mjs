@@ -1076,12 +1076,14 @@ test('SEATIDLE-03: durable post timestamp and released process reservation prece
     fetchPullRequestHeadAndStateImpl: currentHead('synthetic-head'),
     postGitHubReviewWithCaptureImpl: async () => {
       const stateDb = openReviewStateDb(rootDir);
-      try { stateDb.prepare(`UPDATE reviewer_passes SET body_captured_at = ?, gh_comment_id = 'synthetic-review'
+      try { stateDb.prepare(`UPDATE reviewer_passes SET body_captured_at = ?, gh_comment_id = 'synthetic-review',
+        reviewer_model = 'fixture-resolved-model'
         WHERE repo = 'example/review-fixture' AND pr_number = 201`).run(postedAt); }
       finally { stateDb.close(); }
     },
     onPostOperationSettled: result => {
-      observed = { postedAt: result.durablePostedAt, active: activeReviewerSpawns.size };
+      observed = { postedAt: result.durablePostedAt, verifiedAt: result.verifiedReviewerPostedAt,
+        active: activeReviewerSpawns.size };
       notifyPosted();
     },
     readBestReviewerEvidenceTokenUsageImpl: () => ledger,
@@ -1090,6 +1092,7 @@ test('SEATIDLE-03: durable post timestamp and released process reservation prece
   try {
     await posted;
     assert.equal(observed.postedAt, Date.parse(postedAt));
+    assert.equal(observed.verifiedAt, Date.parse(postedAt));
     assert.equal(observed.active, 0, 'accounting must not retain a process reservation');
     assert.equal(completed, false);
   } finally {

@@ -1,7 +1,7 @@
 import { formatPrimaryReversalReviewContext } from './ama/primary-reversal-review.mjs';
 import { parseReviewerBudgetDeferral, REVIEWER_GITHUB_BUDGET_DEFERRED } from './reviewer-github-budget.mjs';
 import { assertReviewHeadCurrent, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS, PUBLIC_HYGIENE_HOLD_MESSAGE } from './reviewer-outcomes.mjs';
-import { createGeneratedReviewDelivery } from './reviewer-generated-review-delivery.mjs';
+import { createGeneratedReviewDelivery, REDELIVERY_TOKEN_USAGE_SOURCE } from './reviewer-generated-review-delivery.mjs';
 import { formatTenureReviewRange, readTenureReviewRange } from './pr-tenure.mjs';
 import { withRepositoryStateCycle } from './repository-state-lock.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
@@ -372,10 +372,10 @@ function readDurableReviewerPostedAt({ rootDir = ROOT, repo, prNumber, reviewerH
   const stateDb = rootDir === ROOT ? db : openReviewStateDb(rootDir);
   try {
     return stateDb.prepare(`SELECT body_captured_at FROM reviewer_passes
-      WHERE repo = ? AND pr_number = ? AND head_sha = ? AND reviewer_model = ?
+      WHERE repo = ? AND pr_number = ? AND head_sha = ? AND reviewer_class = ?
       AND attempt_number = ? AND pass_kind = ? AND gh_comment_id IS NOT NULL
       AND gh_comment_id <> ''`).get(
-      repo, prNumber, reviewerHeadSha, reviewerModel, attemptNumber, passKind,
+      repo, prNumber, reviewerHeadSha, normalizeReviewerClass(reviewerModel), attemptNumber, passKind,
     )?.body_captured_at;
   } finally {
     if (stateDb !== db) stateDb.close();
@@ -1206,6 +1206,7 @@ async function spawnReviewerOnceWithAccount({
       return runtimeResult;
     });
     result = { ...result, effectiveReviewerModel: reviewerModel, ...(agyIdentityUser ? { agyIdentityUser } : {}) };
+    delete result.verifiedReviewerPostedAt; // Only the posted-pass lookup supplies this evidence.
     if (
       result.ok &&
       shouldPostAdapterReviewBody(result) &&
@@ -1296,7 +1297,10 @@ async function spawnReviewerOnceWithAccount({
         const postedAt = readDurablePostedAtImpl({ rootDir, repo, prNumber, reviewerHeadSha,
           reviewerModel: result.effectiveReviewerModel || reviewerModel,
           attemptNumber: reviewDbAttemptNumber ?? reviewAttemptNumber ?? 0, passKind });
-        if (postedAt) result.durablePostedAt = Date.parse(postedAt);
+        if (postedAt) {
+          result.verifiedReviewerPostedAt = Date.parse(postedAt);
+          result.durablePostedAt = result.verifiedReviewerPostedAt;
+        }
       } catch (error) {
         console.warn(`[watcher] durable post timestamp unavailable for ${repo}#${prNumber}: ${error.message}`);
       }
@@ -1830,20 +1834,32 @@ function settleReviewerAttempt({
         + `released_to_pending=${released.changes === 1} without charging review attempts or recovery budget`);
       return { posted: false, reason };
     }
-    let recoveredOutage = null;
     try {
-      recoveredOutage = reviewerModel ? clearReviewerCredentialOutage(rootDir, reviewerCredentialKey(reviewerModel, result.claudeBrokerProvider)) : null;
+      // Require the same-head pass's verified GitHub post after the row's
+      // settlement CAS. A rollup or a preserved body can post without using
+      // the selected route's model credentials.
+      if (reviewerModel && result.tokenUsage?.source !== REDELIVERY_TOKEN_USAGE_SOURCE) {
+        const route = reviewerCredentialKey(reviewerModel, result.claudeBrokerProvider);
+        const recovered = clearReviewerCredentialOutage(rootDir, route, {
+          postedAtMs: result.verifiedReviewerPostedAt,
+          beforeClear: (state) => {
+            if ((!state.active && !state.exhausted)
+              || typeof statements.rearmReviewerCredentialOutage?.run !== 'function') return;
+            withSqliteBusyRetrySync(
+              () => statements.rearmReviewerCredentialOutage.run(
+                `[outage-transient:reviewer-credential:${String(route).toLowerCase()}]%`
+              ),
+              { label: `reviewer-credential-outage-rearm:${route}`, log }
+            );
+          },
+        });
+        if (recovered?.active || recovered?.exhausted) {
+          log.log?.(`[watcher] Reviewer credential route ${route} recovered after verified review post `
+            + `repo=${repoPath} pr=${prNumber} head=${reviewedHead} posted_at=${new Date(result.verifiedReviewerPostedAt).toISOString()}`);
+        }
+      }
     } catch (error) {
       log?.warn?.(`[watcher] Credential outage clear failed for ${reviewerModel}: ${error?.message || error}`);
-    }
-    if ((recoveredOutage?.active || recoveredOutage?.exhausted) &&
-        typeof statements.rearmReviewerCredentialOutage?.run === 'function') {
-      withSqliteBusyRetrySync(
-        () => statements.rearmReviewerCredentialOutage.run(
-          `[outage-transient:reviewer-credential:${String(recoveredOutage.reviewerModel || reviewerModel).toLowerCase()}]%`
-        ),
-        { label: `reviewer-credential-outage-rearm:${reviewerModel}`, log }
-      );
     }
     withSqliteBusyRetrySync(() => {
       markReviewHeartbeat({ repo: repoPath, pr_number: prNumber, posted_at: postedAt });

@@ -2340,6 +2340,13 @@ failure, opens no revert PR and does not hold later deploys. This repository
 only declares `onFailure=page`; notification delivery belongs to that consumer.
 No workflow, CI cadence, runner or merge-locking behavior changes here.
 
+The stuck-review diagnostic surfaces aged `pending-upstream` rows without
+re-arming them. For reviewer credential outages, it displays `recovering`
+until a posted review from that route settles on its reviewed head with a
+verified post timestamp later than the latest failure. A live recovery
+observation pairs the watcher's recovery log with the ordinary posted review
+record. See [reviewer outage handling](STATE-MACHINE.md) for the retry rules.
+
 Known dead ends below are proposals, all **enforcement=missing**. Existing retry,
 heartbeat, stall-page and attempt caps are conditional recovery, not universal
 elapsed-time exits. Repair is outside SMV-03. Terminal malformed/failed/orphan

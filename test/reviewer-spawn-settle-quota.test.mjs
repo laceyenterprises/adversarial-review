@@ -24,6 +24,9 @@ import { readGeminiQuotaCooldown } from '../src/gemini-quota-cooldown.mjs';
 import { settleReviewerAttempt } from '../src/reviewer-spawn-settle.mjs';
 import { infraRecoverableFailureClass } from '../src/reviewer-failure-classification.mjs';
 
+const corporateClaudeProvider = Object.keys(claudeAccountFixture().brokerAuth.provider_states)
+  .find(provider => provider !== 'claude-code');
+
 async function withStatusFile(state, fn, { invalidJson = false } = {}) {
   const statusDir = await mkdtemp(join(tmpdir(), 'reviewer-quota-'));
   try {
@@ -145,7 +148,7 @@ for (const [state, expectedSpawns] of [['ok', 1], ['exhausted', 0]]) {
       const args = spawnArgs({ env: { AGENT_OS_REVIEWER_QUOTA_STATUS_DIR: statusDir, ADVERSARIAL_REVIEW_STATE_DIR: statusDir }, capture });
       args.reviewerModel = 'gemini';
       args.botTokenEnv = 'GH_GEMINI_REVIEWER_TOKEN';
-      args.claudeAccountSelection = { provider: 'claude-code-corp', hold: false };
+      args.claudeAccountSelection = { provider: corporateClaudeProvider, hold: false };
       const result = await spawnReviewer(args);
       assert.equal(capture.spawnCalls, expectedSpawns);
       if (!expectedSpawns) {
@@ -376,7 +379,7 @@ for (const failureClass of ['quota-exhausted', 'reviewer-model-unavailable']) {
         .map(reviewerModel => ({ builderTag: 'grok', reviewerModel })),
       ...['codex', 'codex-corp', 'codex-reviewer', 'remediator-codex', 'remediator-codex-corp']
         .map(reviewerModel => ({ builderTag: 'codex', reviewerModel })),
-      ...['claude', 'claude-code', 'claude-code-corp', 'claude-reviewer', 'claude-reviewer-corp',
+      ...['claude', 'claude-code', corporateClaudeProvider, 'claude-reviewer', 'claude-reviewer-corp',
         'remediator-claude', 'remediator-claude-corp']
         .map(reviewerModel => ({ builderTag: 'claude-code', reviewerModel })),
     ];
@@ -581,13 +584,14 @@ for (const ok of [true, false]) {
     const rootDir = await mkdtemp(join(tmpdir(), 'gemini-effective-model-'));
     try {
       for (const reviewerModel of ['gemini', 'claude-code']) recordReviewerCredentialFailure(rootDir, {
-        reviewerModel, repo: 'example/demo', prNumber: 1,
+        reviewerModel, repo: 'example/demo', prNumber: 1, failedAt: '2026-01-02T03:04:05.000Z',
       });
       const settled = [];
       const result = await spawnReviewer({
         ...spawnArgs({ env: { AGENT_OS_REVIEWER_QUOTA_CHECK_ENABLED: 'false' }, capture: newCapture() }),
         rootDir, reviewerModel: 'gemini',
         geminiQuotaFallbackRoute: { reviewerModel: 'claude-code' },
+        readDurablePostedAtImpl: () => '2026-01-02T03:04:06.000Z',
         onPostOperationSettled: result => settled.push(result),
         reviewerRuntimeAdapterOverride: {
           async spawnReviewer({ model }) {
@@ -600,6 +604,7 @@ for (const ok of [true, false]) {
       settleReviewerAttempt({
         rootDir, repoPath: 'example/demo', prNumber: 2,
         reviewerModel: 'gemini', reviewerHeadSha: 'deadbeef', result,
+        failureAt: '2026-01-02T03:04:06.000Z',
         statements: {
           markPosted: { run() { return { changes: 1 }; } },
           markReviewerCredentialOutage: { run() {} },
@@ -876,7 +881,7 @@ test('AGYCOOLDOWN-01: runtime quota evidence records the identity from its lease
   } finally { await rm(rootDir, { recursive: true, force: true }); }
 });
 
-for (const [options, expectedProvider] of [[{}, 'claude-code-corp'], [{ corpNearCap: true }, 'claude-code-corp'],
+for (const [options, expectedProvider] of [[{}, corporateClaudeProvider], [{ corpNearCap: true }, corporateClaudeProvider],
   [{ corp: 'exhausted' }, 'claude-code'],
   [{ corpReady: false }, 'claude-code'], [{ corp: 'exhausted', primary: 'exhausted' }, null]]) {
   test(`Claude account decision reaches runtime: ${JSON.stringify(options)}`, async () => {
@@ -895,13 +900,13 @@ for (const [options, expectedProvider] of [[{}, 'claude-code-corp'], [{ corpNear
     };
     const result = await spawnReviewer(args);
     assert.equal(capture.spawnCalls, expectedProvider ? 1 : 0);
-    if (expectedProvider === 'claude-code-corp') assert.equal(result.claudeBrokerProvider, expectedProvider);
+    if (expectedProvider === corporateClaudeProvider) assert.equal(result.claudeBrokerProvider, expectedProvider);
     if (!expectedProvider) assert.equal(result.failureClass, 'quota-exhausted');
   });
 }
 
 test('Claude builders cannot reach either Claude reviewer account', async () => {
-  for (const builderTag of ['claude-code', 'claude-code-corp']) {
+  for (const builderTag of ['claude-code', corporateClaudeProvider]) {
     const capture = newCapture();
     const args = spawnArgs({ env: {}, capture });
     args.builderTag = builderTag;
@@ -914,7 +919,7 @@ test('Claude builders cannot reach either Claude reviewer account', async () => 
 
 test('corporate credential failures and recovery neither pause nor clear primary credential state', async () => {
   const rootDir = await mkdtemp(join(tmpdir(), 'claude-account-outage-'));
-  const corp = reviewerCredentialKey('claude-code', 'claude-code-corp');
+  const corp = reviewerCredentialKey('claude-code', corporateClaudeProvider);
   const rearmed = [];
   const statements = {
     markPosted: { run() { return { changes: 1 }; } }, markReviewerCredentialOutage: { run() {} },
@@ -922,22 +927,25 @@ test('corporate credential failures and recovery neither pause nor clear primary
     rearmReviewerCredentialOutage: { run: pattern => rearmed.push(pattern) },
   };
   try {
+    const failedAt = '2026-01-02T03:04:05.000Z';
     for (const reviewerModel of [corp, 'claude-code']) {
-      recordReviewerCredentialFailure(rootDir, { reviewerModel, repo: 'example/synthetic', prNumber: 1 });
+      recordReviewerCredentialFailure(rootDir, { reviewerModel, repo: 'example/synthetic', prNumber: 1, failedAt });
     }
     settleReviewerAttempt({ rootDir, repoPath: 'example/synthetic', prNumber: 2, reviewerModel: 'claude-code',
-      result: { ok: false, failureClass: 'oauth-broken', claudeBrokerProvider: 'claude-code-corp' }, statements,
+      failureAt: failedAt,
+      result: { ok: false, failureClass: 'oauth-broken', claudeBrokerProvider: corporateClaudeProvider }, statements,
       log: { warn() {}, log() {} } });
     assert.equal(readReviewerCredentialOutage(rootDir, corp).active, true);
     assert.equal(readReviewerCredentialOutage(rootDir, 'claude-code').active, false);
     assert.equal(readReviewerCredentialOutage(rootDir, 'claude-code').distinctPrCount, 1);
     settleReviewerAttempt({ rootDir, repoPath: 'example/synthetic', prNumber: 2, reviewerModel: 'claude-code',
       reviewerHeadSha: 'synthetic-head',
-      result: { ok: true, claudeBrokerProvider: 'claude-code-corp' }, statements,
+      result: { ok: true, claudeBrokerProvider: corporateClaudeProvider, verifiedReviewerPostedAt: Date.parse(failedAt) + 1000 },
+      statements,
       log: { warn() {}, log() {} } });
     assert.equal(readReviewerCredentialOutage(rootDir, corp), null);
     assert.equal(readReviewerCredentialOutage(rootDir, 'claude-code').distinctPrCount, 1);
-    assert.deepEqual(rearmed, ['[outage-transient:reviewer-credential:claude-code-corp]%']);
+    assert.deepEqual(rearmed, [`[outage-transient:reviewer-credential:${corporateClaudeProvider}]%`]);
   } finally { await rm(rootDir, { recursive: true, force: true }); }
 });
 

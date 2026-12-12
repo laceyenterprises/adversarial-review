@@ -15,6 +15,7 @@ import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.
 import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
 import { summarizeFindingBacklog } from '../src/findings-backlog.mjs';
+import { readLaunchRequestByIdempotencyKeyAsync } from '../src/session-ledger-read-adapter.mjs';
 
 const fixtureNow = Date.parse('2026-01-02T00:00:00Z');
 const DAY = 24 * 3600000;
@@ -33,6 +34,13 @@ Comment only
 const note = 'Reuse `src/result.mjs:formatResult` and delete the duplicate wrapper (~20 lines saved).';
 const advisory = `\n## Simplicity and cost (advisory)\n${note}\n`;
 const adviceOnly = body.replace(/- \*\*Explain the result\*\*[\s\S]*?(?=## Verdict)/, '- None.\n') + advisory;
+
+// Build launch rows from the public dispatch-read projection.
+function publicLaunchRow({ launchId, key, ticketRef, status = 'succeeded' }) {
+  return { launch_request_id: launchId, idempotency_key: key, ticket_ref: ticketRef,
+    target_repo: repo, worker_class: 'codex', status };
+}
+
 function fixture(t) {
   const rootDir = mkdtempSync(join(tmpdir(), 'findings-batch-'));
   const db = openReviewStateDb(rootDir);
@@ -286,8 +294,8 @@ test('a preparation dispatch timeout adopts its scoped launch and settles the ba
       assert.equal(idempotencyKey, `findings-batch-${batchId}`);
       assert.equal(targetRepo, repo);
       assert.equal(projectRef, 'adversarial-merge-authority');
-      return { ok: true, rows: [{ idempotency_key: idempotencyKey, launch_request_id: 'fixture-lost-receipt',
-        ticket_ref: `FINDINGS-${batchId}`, target_repo: repo, status: 'succeeded' }] };
+      return { ok: true, rows: [publicLaunchRow({ key: idempotencyKey, launchId: 'fixture-lost-receipt',
+        ticketRef: `FINDINGS-${batchId}` })] };
     } };
   await runFindingBatches(options);
   const batch = db.prepare('SELECT * FROM finding_batches').get();
@@ -581,10 +589,10 @@ test('three consecutive unreadable timeout recoveries hold a batch across databa
   let calls = 0, recovered = false;
   const options = { rootDir, now: fixtureNow, day: '2026-01-02', env: { HQ_ROOT: rootDir },
     logger: {},
-    readLaunches: async ({ idempotencyKey }) => recovered ? { ok: true, rows: [{
-      launch_request_id: 'sample-recovered', status: 'running', target_repo: repo,
-      ticket_ref: `FINDINGS-${idempotencyKey.slice('findings-batch-'.length)}`, idempotency_key: idempotencyKey,
-    }] } : { ok: false },
+    readLaunches: async ({ idempotencyKey }) => recovered ? { ok: true, rows: [publicLaunchRow({
+      launchId: 'sample-recovered', status: 'running', key: idempotencyKey,
+      ticketRef: `FINDINGS-${idempotencyKey.slice('findings-batch-'.length)}`,
+    })] } : { ok: false },
     execFileImpl: async () => {
       calls++;
       throw Object.assign(Error('sample timeout'), { killed: true, signal: 'SIGTERM' });
@@ -978,8 +986,7 @@ async function publicationFixture(t, { advice = false, expectedTimeout = null, e
     milestones: { branch_pushed: { status: 'done' } } };
   const key = `findings-batch-${batch.batch_id}`;
   const publisherKey = `findings-batch-publish-${batch.batch_id}`;
-  const launch = { launch_request_id: batch.launch_id, idempotency_key: key,
-    ticket_ref: `FINDINGS-${batch.batch_id}`, target_repo: repo, status: 'succeeded' };
+  const launch = publicLaunchRow({ launchId: batch.launch_id, key, ticketRef: `FINDINGS-${batch.batch_id}` });
   const launches = [launch];
   const publication = { prs: [], headSha: head };
   const handoffs = [];
@@ -990,7 +997,7 @@ async function publicationFixture(t, { advice = false, expectedTimeout = null, e
       return publication;
     },
     readLaunches: async args => {
-      assert.ok([key, publisherKey].includes(args.idempotencyKey));
+      assert.ok([key, publisherKey, `token-ceiling.${launch.launch_request_id}`].includes(args.idempotencyKey));
       // The release helper retains its separate 15-second read contract.
       assert.ok(args.timeoutMs === 15_000 || args.timeoutMs === expectedReadTimeout);
       return { ok: true, rows: launches.filter(row => row.idempotency_key === args.idempotencyKey) };
@@ -2675,44 +2682,50 @@ test('operator backfill waits for a contending SQLite writer', async t => {
 async function continuationFixture(t, hops = 1) {
   const f = await publicationFixture(t);
   const [source] = f.launches;
-  Object.assign(f.status, { status: 'failed', terminal: false, succeeded: false });
-  f.status.terminal = true;
+  Object.assign(f.status, { status: 'failed', terminal: true, succeeded: false });
   source.status = 'failed';
-  const handover = (from, to, over = {}) => {
-    from.metadata = { pushedPrContinuation: { status: 'handed-over', continuedAs: to, branch: f.status.branch,
-      pushedSha: head, idempotencyKey: `token-ceiling.${from.launch_request_id}`, dispatchAttempted: true, ...over } };
-  };
   const chain = [source];
   for (let i = 1; i <= hops; i++) {
     const previous = chain.at(-1);
-    const row = { ...source, launch_request_id: `fixture-continuation-${i}`,
-      idempotency_key: `token-ceiling.${previous.launch_request_id}`, status: 'succeeded', metadata: undefined };
-    handover(previous, row.launch_request_id);
-    if (i < hops) row.status = 'failed';
+    const row = publicLaunchRow({ launchId: `fixture-continuation-${i}`, ticketRef: source.ticket_ref,
+      key: `token-ceiling.${previous.launch_request_id}`, status: i < hops ? 'failed' : 'succeeded' });
     chain.push(row);
     f.launches.push(row);
   }
   const statuses = new Map(chain.slice(1).map(row => [row.launch_request_id, { launchRequestId: row.launch_request_id,
     repo, branch: f.status.branch, status: row.status, terminal: true, succeeded: row.status === 'succeeded' }]));
-  const readLaunches = args => args.idempotencyKey.startsWith('token-ceiling.')
-    ? Promise.resolve({ ok: true, rows: f.launches.filter(row => row.idempotency_key === args.idempotencyKey) })
-    : f.options.readLaunches(args);
+  const dispatchSession = { async dispatchLookup(selector) {
+    const items = f.launches.filter(row => row.idempotency_key === selector.idempotency_key);
+    return { schema_version: 1, status: items.length ? 'found' : 'not_found', complete: true, items,
+      roots: items.map(row => row.launch_request_id), retry_edges: [],
+      ...(items.length === 0 && { scope_complete: true, absence_proof: { version: 1,
+        kind: 'canonical-exact-selector-absence', selector, grant_id: 'fixture-grant',
+        observed_at: new Date(fixtureNow).toISOString() } }) };
+  } };
+  const readLaunches = args => readLaunchRequestByIdempotencyKeyAsync({ ...args, dispatchSession });
   const execFileImpl = (bin, args, options) => {
     const status = args[1] === 'status' && statuses.get(args[2]);
     return status ? Promise.resolve({ stdout: JSON.stringify(status) }) : f.options.execFileImpl(bin, args, options);
   };
   const get = () => f.db.prepare('SELECT completed_at,released_at,release_reason,error FROM finding_batches').get();
-  return { ...f, chain, handover, statuses, get, readLaunches, last: chain.at(-1),
+  return { ...f, chain, statuses, get, readLaunches, last: chain.at(-1),
     go: overrides => f.run({ readLaunches, execFileImpl, ...overrides }) };
 }
 
-test('FINDINGSCONTINUE-01 a succeeded continuation publishes the batch instead of releasing it', async t => {
+test('a succeeded continuation from the public launch reader publishes the batch instead of releasing it', async t => {
   const f = await continuationFixture(t);
   await f.go();
   assert.deepEqual(f.get(), { completed_at: null, released_at: null, release_reason: null, error: null });
   assert.equal(f.dispatches.length, 2, 'the publisher is dispatched on the pushed branch');
   assert.equal(f.dispatches[1][f.dispatches[1].indexOf('--branch') + 1], f.status.branch);
-  assert.equal(f.db.prepare('SELECT outcome FROM finding_backlog').get().outcome, null);
+  assert.deepEqual(f.db.prepare('SELECT outcome, batch_attempts FROM finding_backlog').get(),
+    { outcome: null, batch_attempts: 0 });
+
+  f.publication.prs = [f.pr];
+  await f.go({ fetchPr: async () => ({ ...f.pr, state: 'MERGED' }) });
+  assert.ok(f.get().completed_at);
+  assert.equal(f.get().release_reason, null);
+  assert.equal(f.dispatches.length, 2);
 });
 
 test('FINDINGSCONTINUE-01 a succeeded continuation settles a batch whose PR already exists', async t => {
@@ -2793,19 +2806,21 @@ test('FINDINGSCONTINUE-01 a continuation that ended without success releases nam
 
 test('FINDINGSCONTINUE-01 a malformed chain releases', async t => {
   const cases = {
-    'branch mismatch': f => f.handover(f.chain[0], f.last.launch_request_id, { branch: 'fixture/other' }),
-    'branch mismatch with a running target': f => {
-      f.handover(f.chain[0], f.last.launch_request_id, { branch: 'fixture/other' });
-      f.last.status = 'running';
-    },
-    'foreign key': f => f.handover(f.chain[0], f.last.launch_request_id, { idempotencyKey: 'token-ceiling.other' }),
-    'missing id': f => f.handover(f.chain[0], '', { idempotencyKey: `token-ceiling.${f.chain[0].launch_request_id}` }),
     'cycle': f => {
       f.last.status = 'failed';
-      Object.assign(f.statuses.get(f.last.launch_request_id), { status: 'failed', succeeded: false });
-      f.handover(f.last, f.chain[0].launch_request_id);
+      f.launches.push(publicLaunchRow({ launchId: f.chain[0].launch_request_id, ticketRef: f.last.ticket_ref,
+        key: `token-ceiling.${f.last.launch_request_id}`, status: 'failed' }));
     },
     'continuation of another batch': f => { f.last.ticket_ref = 'FINDINGS-foreign'; },
+    'continuation for another repository': f => { f.last.target_repo = 'fixture/foreign'; },
+    'two rows on the continuation key': f => {
+      f.launches.push(publicLaunchRow({ launchId: 'fixture-duplicate', ticketRef: f.last.ticket_ref,
+        key: f.last.idempotency_key }));
+    },
+    'continuation status on another branch': f => {
+      f.statuses.get(f.last.launch_request_id).branch = 'fixture/other';
+    },
+    'source preparation has no branch': f => { delete f.status.branch; },
   };
   for (const [name, corrupt] of Object.entries(cases)) await t.test(name, async t => {
     const f = await continuationFixture(t);
@@ -2815,11 +2830,30 @@ test('FINDINGSCONTINUE-01 a malformed chain releases', async t => {
     assert.ok(f.get().released_at);
     assert.equal(f.dispatches.length, 1);
   });
-  await t.test('continuation status on another branch', async t => {
+});
+
+test('optional handover metadata must corroborate the keyed continuation and branch', async t => {
+  for (const [name, changes] of Object.entries({
+    matching: {},
+    'different continuation': { continuedAs: 'fixture-other' },
+    'missing continuation id': { continuedAs: '' },
+    'different branch': { branch: 'fixture/other' },
+    'different key': { idempotencyKey: 'token-ceiling.other' },
+    'no handover': { status: 'not-attempted' },
+  })) await t.test(name, async t => {
     const f = await continuationFixture(t);
-    f.statuses.get(f.last.launch_request_id).branch = 'fixture/other';
+    f.chain[0].metadata = { pushedPrContinuation: { status: 'handed-over',
+      continuedAs: f.last.launch_request_id, idempotencyKey: f.last.idempotency_key, branch: f.status.branch,
+      ...changes } };
+    if (name === 'different branch') f.last.status = 'running';
     await f.go();
-    assert.match(f.get().release_reason, /continuation chain malformed \(branch differs/);
+    if (name === 'matching') {
+      assert.equal(f.get().release_reason, null);
+      assert.equal(f.dispatches.length, 2);
+    } else {
+      assert.match(f.get().release_reason, /^batch-preparation-failed: continuation chain malformed \(/);
+      assert.equal(f.dispatches.length, 1);
+    }
   });
 });
 
@@ -2828,7 +2862,7 @@ test('FINDINGSCONTINUE-01 a two-hop chain resolves to the last launch', async t 
   await f.go();
   assert.deepEqual(f.get(), { completed_at: null, released_at: null, release_reason: null, error: null });
   assert.equal(f.dispatches.length, 2);
-  // The terminal launch decides: a failed last hop releases despite a first success-looking hop.
+  // A failed last hop without a successor releases the batch.
   const g = await continuationFixture(t, 2);
   g.last.status = 'failed';
   Object.assign(g.statuses.get(g.last.launch_request_id), { status: 'failed', succeeded: false });
@@ -2848,11 +2882,17 @@ test('FINDINGSCONTINUE-01 a chain past the hop bound releases', async t => {
 
 test('FINDINGSCONTINUE-01 an unreadable continuation read retries and never releases', async t => {
   const f = await continuationFixture(t);
-  await f.go({ readLaunches: async args => {
+  const readLaunches = async args => {
     if (args.idempotencyKey.startsWith('token-ceiling.')) return { ok: false, timedOut: true };
-    return f.options.readLaunches(args);
-  } });
-  assert.deepEqual(f.get(), { completed_at: null, released_at: null, release_reason: null, error: f.get().error });
+    return f.readLaunches(args);
+  };
+  await f.go({ readLaunches });
+  assert.equal(f.get().release_reason, null);
+  assert.equal(f.dispatches.length, 1);
+  rmSync(f.outputPath);
+  await f.go({ readLaunches, now: fixtureNow + 2 * DAY });
+  assert.equal(f.get().release_reason, null);
+  assert.equal(f.db.prepare('SELECT batch_attempts FROM finding_backlog').get().batch_attempts, 0);
   assert.equal(f.dispatches.length, 1);
 });
 
@@ -2878,12 +2918,12 @@ test('FINDINGSCONTINUE-01 a failed source ledger read retries without consuming 
 
 test('FINDINGSCONTINUE-01 release retains a succeeded continuation that appeared after collection', async t => {
   const f = await continuationFixture(t);
-  let sourceReads = 0;
+  let continuationReads = 0;
   await f.go({ readLaunches: args => {
-    if (args.idempotencyKey === f.chain[0].idempotency_key && ++sourceReads === 1) return { ok: true, rows: [] };
+    if (args.idempotencyKey === f.last.idempotency_key && ++continuationReads === 1) return { ok: true, rows: [] };
     return f.readLaunches(args);
   } });
-  assert.equal(sourceReads, 2);
+  assert.equal(continuationReads, 2);
   assert.equal(f.get().error, 'batch-preparation-failed');
   assert.equal(f.get().released_at, null);
   await f.go();
@@ -2910,15 +2950,13 @@ test('FINDINGSCONTINUE-01 restored read access lets a succeeded continuation ret
   assert.equal(f.get().error, null);
 });
 
-test('FINDINGSCONTINUE-01 handoffs without a continuation record are unchanged', async t => {
-  const failed = await continuationFixture(t);
-  delete failed.chain[0].metadata;
-  await failed.go();
-  assert.equal(failed.get().release_reason, 'batch-preparation-failed');
-  const other = await continuationFixture(t);
-  other.chain[0].metadata.pushedPrContinuation.status = 'not-attempted';
-  await other.go();
-  assert.equal(other.get().release_reason, 'batch-preparation-failed');
+test('proven absence of a continuation releases the failed preparation as before', async t => {
+  const f = await continuationFixture(t, 0);
+  await f.go();
+  assert.equal(f.get().release_reason, 'batch-preparation-failed');
+  assert.equal(f.dispatches.length, 1);
+  assert.deepEqual(f.db.prepare('SELECT batch_id, batch_attempts FROM finding_backlog').get(),
+    { batch_id: null, batch_attempts: 1 });
 });
 
 test('FINDINGSCONTINUE-01 decision-blocked and canceled source handoffs are unchanged', async t => {

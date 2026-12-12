@@ -56,16 +56,15 @@ that remain open and PRs that close despite a lost response.
 After normal float, observe cap-rehead dispatch for clean, green retry-exhausted
 PRs after the shared closer probe releases terminal launch and retry custody.
 Live custody holds, and uncertain skips log the first probe reason and the first
-available ledger read detail. Branch workspace discovery gets at most 2.5
-seconds and at most half the remaining probe time. Matching launch IDs from
-validated pages still go to the ledger if subsequent pages fail or time out.
-Offline fixtures cover a live launch discovered this way and a workspace outage
-after known launch custody has ended. Workspace discovery gets a load-scaled
-slice of the ownership deadline. If discovery or the preceding dispatch scan
-uses up its deadline, an unproven owner is marked uncertain. The orphan watchdog
-holds paging and re-review until a later probe resolves custody. Workspace reads
-with no usable rows add no launch IDs. SRE tracks retry-exhausted cases that
-reach operator merge over 48 hours.
+available ledger read detail. Branch workspace discovery gets a load-scaled
+2.5-second budget, bounded by half the remaining probe time. Matching launch
+IDs from validated pages still go to the ledger if subsequent pages fail or
+time out. Offline fixtures cover a live launch discovered this way and a
+workspace outage after known launch custody has ended. If discovery or the
+preceding dispatch scan reaches its deadline without proving custody, the result
+is uncertain. The orphan watchdog holds paging and re-review until a later probe
+resolves custody. Workspace reads with no usable rows add no launch IDs. SRE
+tracks retry-exhausted cases that reach operator merge over 48 hours.
 
 Under CAPREHEADOWN-03, a current-head reservation with an inconclusive
 dispatch can replay the same key at most three times, after one, two and four

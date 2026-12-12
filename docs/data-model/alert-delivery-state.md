@@ -37,14 +37,18 @@ Directory: `data/alert-delivery/`
 
 ## Health Snapshot
 
-`health.json` records operator-facing state:
+`health.json` records operator-facing state. Live health reads refresh the queue
+counts and derive residue diagnostics from the quarantine and dead-letter lanes.
 
 | Field | Shape | Contract |
 |---|---|---|
-| `ready` | boolean | `true` only when live pending, inflight, quarantine, and dead-letter counts are all zero. |
+| `ready` | boolean | `true` when pending and inflight lanes are empty, a delivery has been recorded, and any residue predates that delivery. |
 | `pendingCount` | number or null | Live count of `pending/*.json`; `null` when the lane cannot be safely inspected. |
+| `inflightCount` | number or null | Live count of `inflight/*.json`; `null` when the lane cannot be safely inspected. |
 | `quarantineCount` | number or null | Live count of `quarantine/*.json`; `null` when the lane cannot be safely inspected. |
-| `deadLetterCount` | number or null | Live count of `dead-letter/*.json`; non-zero or unreadable is an operator-pageable delivery failure. |
+| `deadLetterCount` | number or null | Live count of `dead-letter/*.json`; `null` when the lane cannot be safely inspected. |
+| `newestResidueAt` | string or null | On live reads, the newest residue timestamp, or `null` if there is no residue or its timestamps cannot all be established. |
+| `residueTimestampUnknown` | boolean | On live reads, `true` when a residue listing or timestamp cannot be read. Readiness stays false until the evidence is available. |
 | `healthCheckError` | string or null | Actionable ownership, type, or read error. Any non-null value forces `ready: false`; only a genuine `ENOENT` lane is counted as zero. |
 | `lastQueuedAt` / `lastDeliveredAt` / `lastFailureAt` | string or null | ISO-8601 timestamps for the latest queue, delivery, and failure observations. |
 | `lastFailureReason` | string or null | Last transport or quarantine reason while the sink is not ready. |

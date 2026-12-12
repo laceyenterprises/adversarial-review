@@ -129,8 +129,10 @@ console.error(`Test selection: ${plan.mode} (${plan.reason}); ${selectedCount} f
 if (plan.files.length === 0) process.exit(0);
 
 let suiteSummary;
-if (process.env.CI !== 'true' && process.env.CI !== '1') {
-  const flight = await localTestFlight(realpathSync(repoRoot), plan.files).catch(error => {
+let flight;
+if (process.env.CI !== 'true' && process.env.CI !== '1'
+    && !process.env.AR_TEST_TIMINGS && !process.env.AR_TEST_CHECKPOINT) {
+  flight = await localTestFlight(realpathSync(repoRoot), plan.files).catch(error => {
     console.error('Local test result sharing unavailable:', error.message);
   });
   if (flight?.result) {
@@ -139,10 +141,6 @@ if (process.env.CI !== 'true' && process.env.CI !== '1') {
     await new Promise(resolve => process.stderr.write(message, resolve));
     process.exit(status);
   }
-  if (flight?.finish) process.once('exit', status => {
-    try { flight.finish(status, suiteSummary ?? `Test suite: exited with status ${status} before reporting a summary.`); }
-    catch (error) { console.error('Could not share the local test result:', error.message); }
-  });
 }
 
 const checkoutDataExistedBefore = existsSync(checkoutDataDir);
@@ -190,6 +188,15 @@ process.once('exit', () => {
     }
   } catch (error) {
     console.error('Test sandbox cleanup failed:', error);
+  }
+});
+
+if (flight) process.once('exit', status => {
+  try {
+    if (receivedSignal || !child?.pid) flight.abandon();
+    else flight.finish(status, suiteSummary ?? `Test suite: exited with status ${status} before reporting a summary.`);
+  } catch (error) {
+    console.error('Could not settle the local test run:', error.message);
   }
 });
 
@@ -336,10 +343,12 @@ try {
   const checkoutDataAfter = listFiles(checkoutDataDir);
   const leakedFiles = [...checkoutDataAfter].filter(([file, hash]) => checkoutDataBefore.get(file) !== hash).map(([file]) => file);
   if (leakedFiles.length > 0 || (!checkoutDataExistedBefore && existsSync(checkoutDataDir))) {
-    console.error(`Test suite wrote into the checkout data directory:\n${leakedFiles.join('\n') || '(directory created)'}`);
+    suiteSummary = `Test suite wrote into the checkout data directory:\n${leakedFiles.join('\n') || '(directory created)'}`;
+    console.error(suiteSummary);
     process.exitCode = 1;
   } else if (timedOut) {
-    throw Object.assign(new Error(`Test suite timed out after ${deadlineMs / 1000} seconds`), { code: 'ETIMEDOUT' });
+    suiteSummary = `Test suite timed out after ${deadlineMs / 1000} seconds`;
+    throw Object.assign(new Error(suiteSummary), { code: 'ETIMEDOUT' });
   } else if (process.exitCode !== 1) {
     process.exitCode = result.status ?? 1;
   }

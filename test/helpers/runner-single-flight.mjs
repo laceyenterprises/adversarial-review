@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { processIsAbsent, SANDBOX_OWNER_MARKER } from './runner-sandbox.mjs';
@@ -48,15 +48,31 @@ function updateRecord(marker, flock, update) {
       if (opened.dev !== current.dev || opened.ino !== current.ino) continue;
       const text = readFileSync(fd, 'utf8');
       const { runs } = text ? JSON.parse(text) : { runs: [] };
-      const { value, changed } = update(runs);
+      const { value, changed, afterWrite } = update(runs);
       if (changed) {
         writeFileSync(`${marker}.next`, JSON.stringify({ version: 1, runs }), { mode: 0o600 });
         renameSync(`${marker}.next`, marker);
       }
+      afterWrite?.();
       return value;
     } finally {
       closeSync(fd);
     }
+  }
+}
+
+function ownerIsLive(file, flock) {
+  let fd;
+  try {
+    fd = openSync(file, 'r');
+    flock(fd, 'exnb');
+    return false;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    if (['EAGAIN', 'EWOULDBLOCK'].includes(error.code)) return true;
+    throw error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -68,31 +84,58 @@ export async function localTestFlight(root, files) {
   mkdirSync(directory, { recursive: true });
   const marker = path.join(directory, SANDBOX_OWNER_MARKER);
   const participant = { id: randomUUID(), pid: process.pid };
-  const update = action => updateRecord(marker, fsExt.flockSync, action);
+  const flock = fsExt.flockSync;
+  const update = action => updateRecord(marker, flock, action);
+  const ownerLock = id => path.join(directory, `.flight-${encodeURIComponent(id)}.lock`);
 
   for (;;) {
+    let ownerFd;
     const owner = update(runs => {
       for (let i = runs.length - 1; i >= 0; i--) {
         const run = runs[i];
         run.waiters = run.waiters.filter(waiter => !processIsAbsent(waiter.pid));
-        if (run.result ? !run.waiters.length : processIsAbsent(run.pid)) runs.splice(i, 1);
+        if (run.result ? !run.waiters.length : !ownerIsLive(ownerLock(run.id), flock)) {
+          rmSync(ownerLock(run.id), { force: true });
+          runs.splice(i, 1);
+        }
       }
       const run = runs.find(entry => entry.key === key && !entry.result);
-      if (run) run.waiters.push(participant);
-      else runs.push({ ...participant, key, waiters: [] });
-      return { value: run, changed: true };
+      if (run) {
+        run.waiters.push(participant);
+        return { value: run, changed: true };
+      }
+      runs.push({ ...participant, key, waiters: [] });
+      // Record the lock path before creating it, under the same marker lock,
+      // so a crash can leave only records and lock files that peers can reclaim.
+      return { changed: true, afterWrite: () => {
+        ownerFd = openSync(ownerLock(participant.id), 'wx', 0o600);
+        try { flock(ownerFd, 'exnb'); } catch (error) {
+          closeSync(ownerFd);
+          throw error;
+        }
+      } };
     });
     if (!owner) {
+      const settle = result => {
+        try {
+          update(runs => {
+            const index = runs.findIndex(run => run.id === participant.id);
+            const run = runs[index];
+            if (!run) return {};
+            rmSync(ownerLock(participant.id), { force: true });
+            // Publish only to callers that joined while this owner was running.
+            run.waiters = run.waiters.filter(waiter => !processIsAbsent(waiter.pid));
+            if (result && run.waiters.length) run.result = result;
+            else runs.splice(index, 1);
+            return { changed: true };
+          });
+        } finally {
+          closeSync(ownerFd);
+        }
+      };
       return {
-        finish: (status, summary) => update(runs => {
-          const index = runs.findIndex(run => run.id === participant.id);
-          const run = runs[index];
-          if (!run) return {};
-          // Publish only to callers that joined while this owner was running.
-          if (run.waiters.length) run.result = { status, summary };
-          else runs.splice(index, 1);
-          return { changed: true };
-        }),
+        finish: (status, summary) => settle({ status, summary }),
+        abandon: () => settle(),
       };
     }
 
@@ -107,12 +150,12 @@ export async function localTestFlight(root, files) {
           if (!run.waiters.length) runs.splice(index, 1);
           return { value: run.result, changed: true };
         }
-        if (processIsAbsent(run.pid)) return { value: null };
+        if (!ownerIsLive(ownerLock(run.id), flock)) return { value: null };
         return {};
       });
       if (result === null) break;
       if (result) return { result };
-      await delay(100);
+      await delay(750);
     }
     key = checkoutKey(root, files);
     if (!key) return;

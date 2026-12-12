@@ -2,7 +2,7 @@ import './helpers/rate-limit-state-isolation.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants, tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -155,19 +155,20 @@ function singleFlightFixture(t) {
   for (const name of ['src', 'node_modules', 'test/helpers']) {
     symlinkSync(path.join(import.meta.dirname, '..', name), path.join(checkout, name), 'dir');
   }
-  writeFileSync(path.join(checkout, '.gitignore'), '/scratch/\n/node_modules\n');
+  writeFileSync(path.join(checkout, '.gitignore'), '/scratch/\n/node_modules\n/data/\n');
   const release = path.join(root, 'release');
   const starts = path.join(root, 'starts');
   const held = 'held.test.mjs', other = 'other.test.mjs';
   writeFileSync(path.join(testDir, held), `
     import assert from 'node:assert/strict';
-    import { appendFileSync, existsSync } from 'node:fs';
+    import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
     import { setTimeout as delay } from 'node:timers/promises';
     appendFileSync(${JSON.stringify(starts)}, 'held\\n');
     if (process.env.RUNNER_FIXTURE_HOLD) {
       while (!existsSync(${JSON.stringify(release)})) await delay(20);
-      assert.fail('synthetic suite failure');
+      if (process.env.RUNNER_FIXTURE_HOLD === '1') assert.fail('synthetic suite failure');
     }
+    if (process.env.RUNNER_FIXTURE_LEAK) mkdirSync(${JSON.stringify(path.join(checkout, 'data'))});
   `);
   writeFileSync(path.join(testDir, other), `
     import { appendFileSync } from 'node:fs';
@@ -199,7 +200,7 @@ function singleFlightFixture(t) {
     await Promise.all(runs.map(result => result.done));
     rmSync(root, { recursive: true, force: true });
   });
-  return { testDir, held, other, marker, starts, release, run, commit };
+  return { root, testDir, held, other, marker, starts, release, run, commit };
 }
 
 async function waitForFixture(check, description) {
@@ -246,21 +247,66 @@ test('identical local runners share the live result without starting another coo
   assert.deepEqual(JSON.parse(readFileSync(marker, 'utf8')).runs, []);
 });
 
-test('a local runner reclaims an identical record left by a dead owner', async t => {
+test('a local runner reclaims a stale flight even if the owner PID is live again', async t => {
   const { held, marker, starts, release, run } = singleFlightFixture(t);
   const first = run(held, { RUNNER_FIXTURE_HOLD: '1' });
   await waitForFixture(() => existsSync(starts), 'owner started the fixture');
-  const abandoned = readFileSync(marker);
+  const abandoned = JSON.parse(readFileSync(marker, 'utf8'));
+  const [record] = abandoned.runs;
   writeFileSync(release, '');
   assert.equal(await first.done, 1, first.stderr);
-  assert.throws(() => process.kill(first.child.pid, 0), { code: 'ESRCH' });
-  writeFileSync(marker, abandoned);
+  record.pid = process.pid;
+  writeFileSync(path.join(path.dirname(marker), `.flight-${record.id}.lock`), '');
+  writeFileSync(marker, JSON.stringify(abandoned));
 
   const replacement = run();
   assert.equal(await replacement.done, 0, replacement.stderr);
   assert.match(replacement.stderr, /Test plan:/);
   assert.equal(readFileSync(starts, 'utf8'), 'held\nheld\n');
   assert.deepEqual(JSON.parse(readFileSync(marker, 'utf8')).runs, []);
+});
+
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) test(`a waiter takes over when its owner receives ${signal}`, async t => {
+  const { held, starts, run } = singleFlightFixture(t);
+  const owner = run(held, { RUNNER_FIXTURE_HOLD: '1' });
+  await waitForFixture(() => existsSync(starts), 'owner started the fixture');
+  const waiter = run();
+  await waitForFixture(() => /Waiting for an identical local test run/.test(waiter.stderr), 'waiter joined the owner');
+  assert.ok(owner.child.kill(signal));
+  assert.equal(await owner.done, 128 + constants.signals[signal], owner.stderr);
+  assert.equal(await waiter.done, 0, waiter.stderr);
+  assert.match(waiter.stderr, /Test plan:/);
+  assert.equal(readFileSync(starts, 'utf8'), 'held\nheld\n');
+});
+
+test('timings and checkpoint requests each run while an identical owner is active', async t => {
+  const { root, held, starts, run } = singleFlightFixture(t);
+  const owner = run(held, { RUNNER_FIXTURE_HOLD: '1' });
+  await waitForFixture(() => existsSync(starts), 'owner started the fixture');
+  const timings = path.join(root, 'timings.json');
+  const checkpoint = path.join(root, 'checkpoint.jsonl');
+  const timingRun = run(held, { AR_TEST_TIMINGS: timings });
+  const checkpointRun = run(held, { AR_TEST_CHECKPOINT: checkpoint });
+  assert.equal(await timingRun.done, 0, timingRun.stderr);
+  assert.equal(await checkpointRun.done, 0, checkpointRun.stderr);
+  assert.equal(owner.child.exitCode, null);
+  assert.deepEqual(JSON.parse(readFileSync(timings, 'utf8')).files.map(file => file.file), [`test/${held}`]);
+  const journal = readFileSync(checkpoint, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(journal.map(entry => entry.type), ['plan', 'completed']);
+  assert.equal(journal[1].file, `test/${held}`);
+});
+
+test('a checkout data leak is reported to the waiter as the failure reason', async t => {
+  const { held, starts, release, run } = singleFlightFixture(t);
+  const owner = run(held, { RUNNER_FIXTURE_HOLD: 'pass', RUNNER_FIXTURE_LEAK: '1' });
+  await waitForFixture(() => existsSync(starts), 'owner started the fixture');
+  const waiter = run();
+  await waitForFixture(() => /Waiting for an identical local test run/.test(waiter.stderr), 'waiter joined the owner');
+  writeFileSync(release, '');
+  assert.equal(await owner.done, 1, owner.stderr);
+  assert.equal(await waiter.done, 1, waiter.stderr);
+  assert.match(waiter.stderr, /Test suite wrote into the checkout data directory:\n\(directory created\)/);
+  assert.doesNotMatch(waiter.stderr, /0 failed/);
 });
 
 test('controller and repair CLI suites are scheduled ahead of median-duration files', () => {

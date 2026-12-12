@@ -296,7 +296,10 @@ run `git fetch upstream main` and `npm test -- --base upstream/main` instead.
 committed `HEAD` and the dependency graph, then runs them in isolated sandboxes.
 If a local run is already testing the same commit, working-tree content and
 selected files in the same checkout, the later invocation waits and reports
-the running suite's summary and exit status on stderr.
+the running suite's summary and exit status on stderr. If the owner is
+cancelled or dies, a waiting invocation takes over. Invocations requesting
+`AR_TEST_TIMINGS` or `AR_TEST_CHECKPOINT` run independently to write their
+requested output.
 Run the complete suite locally (`npm test` with no base) only for changes to the
 test runner, test selection, or its dependency graph. Local runs use half the
 available logical CPUs rounded down and clamped to one through four workers.

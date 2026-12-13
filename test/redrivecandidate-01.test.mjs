@@ -223,3 +223,22 @@ test('the prompt names the failure and says repairs are already applied only whe
   assert.match(redrive, /rebase, validate, publish, merge/);
   assert.match(redrive, /inventory contract/);
 });
+
+test('candidate operations handle nullish targets and discard reports its own failure', t => {
+  assert.equal(hammerCandidateSaved(undefined), false);
+  assert.doesNotThrow(() => discardHammerCandidates(null));
+  const f = fixture(t);
+  const failingFs = join(f.dir, 'discard-error.mjs');
+  writeFileSync(failingFs, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    fs.rmSync = () => { throw Object.assign(new Error('synthetic discard failure'), { code: 'EACCES' }); };
+    syncBuiltinESMExports();
+  `);
+  const result = spawnSync(process.execPath, ['--import', failingFs, candidateCli, 'discard'], {
+    env: f.target.env, encoding: 'utf8',
+  });
+  assert.equal(result.status, 0);
+  assert.match(result.stderr, /HAM candidate: discard failed/);
+  assert.equal(result.stdout, '');
+});

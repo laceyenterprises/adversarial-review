@@ -1635,7 +1635,7 @@ async function runReviewSubjectPhases(entry, ctx) {
         selectConflictingRereviewOwner({ rootDir: ROOT, repoPath, prNumber, headSha, completedRounds, maxRounds });
       const wakeRebaseOwner = (owner, row, preparedSnapshot) => wakeConflictingRereviewOwner({
         owner, rootDir: ROOT, db, repoPath, prNumber, headSha: row.reviewer_head_sha,
-        row, execFileImpl: execFileAsync, preparedSnapshot,
+        row, execFileImpl: execFileAsync, preparedSnapshot, maxRounds: resolveRemediationBudget().effectiveRoundBudget,
       });
       const readFinalRemediationPush = () =>
         findFinalRemediationPushJob(ROOT, { repo: repoPath, prNumber, headSha: subject.headSha });
@@ -2127,7 +2127,13 @@ async function runReviewSubjectPhases(entry, ctx) {
 
       const rebaseOwner = conflictingRereviewOwner(existing, existing?.reviewer_head_sha);
       if (rebaseOwner && subject.headSha && !subject.terminal) {
-        const live = await fetchMergeAgentCandidateSnapshot(repoPath, prNumber, { execFileImpl: execFileAsync });
+        let live;
+        try {
+          live = await fetchMergeAgentCandidateSnapshot(repoPath, prNumber, { execFileImpl: execFileAsync });
+        } catch (error) {
+          console.warn(`[watcher] Conflict re-review evidence unavailable for ${repoPath}#${prNumber}@${subject.headSha}: ${error.message}`);
+          return;
+        }
         if (live.state !== 'OPEN' || live.headRefOid !== subject.headSha) return;
         const sameHead = existing.reviewer_head_sha === live.headRefOid;
         const conflicting = isGithubMergeConflict(live);

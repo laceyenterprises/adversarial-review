@@ -12,10 +12,11 @@ The runner matches the checkout, HEAD, tracked and non-ignored untracked
 working-tree content, and selected test files. A matching caller waits for
 the owner and reports its suite summary and exit status on stderr. A changed
 checkout or selection starts its own run. The owner record lives under
-`scratch/test-runner/`. Waiters check for updates every 750 ms and use a
-kernel-held lock to detect an abandoned run, even after PID reuse. Cancelling
-the owner lets a waiter take over. Completed results are retained only for live
-callers that joined while the owner was running. Shared failures report checkout
+`scratch/test-runner/`. A stable sidecar lock serializes record updates. Waiters
+check every 1.5 seconds to limit lock traffic and detect an abandoned owner via
+its kernel-held lock, even after PID reuse. Cancelling the owner lets a waiter
+take over. Only callers that joined the live run can reuse its completed result.
+The next run removes completed records older than ten minutes. Shared failures report checkout
 `data/` writes or suite deadlines when those checks determine the outcome.
 CI and callers requesting timings, checkpoints or native-addon reports execute
 independently. Hammer validations retain their own TAP and native-addon evidence

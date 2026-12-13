@@ -26,7 +26,10 @@ delivery cannot be ordered and also stays not ready.
 
 Residue is never deleted, moved or rewritten, and stays visible:
 `quarantineCount`, `deadLetterCount` and `quarantineEventCounts` are
-unchanged. `readAlertSinkHealth` also reports `newestResidueAt`.
+unchanged. `readAlertSinkHealth` also reports `newestResidueAt`. If a residue
+timestamp is unavailable, it returns a null timestamp and identifies the problem
+in `healthCheckError`. A directory listing failure still allows a successful
+delivery to record `lastDeliveredAt`.
 
 ## Interface changes
 

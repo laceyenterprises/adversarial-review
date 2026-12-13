@@ -125,6 +125,16 @@ def run_check(
         )
     if check.name == os.environ.get("FIXTURE_HANG"):
         # A slow local-only check that outlives the validator's absolute deadline.
+        if os.environ.get("FIXTURE_HANG_TEARDOWN"):
+            import signal
+
+            def write_teardown_artifact(signum, frame):
+                Path("build-output.tmp").write_text("late build output\n")
+                with open(os.environ["FIXTURE_HANG_TEARDOWN"], "a") as log:
+                    log.write("teardown artifact written\n")
+                raise SystemExit(143)
+
+            signal.signal(signal.SIGTERM, write_teardown_artifact)
         if os.environ.get("FIXTURE_HANG_DIRTY"):
             Path(os.environ["FIXTURE_HANG_DIRTY"]).write_text("partial build output\n")
         if os.environ.get("FIXTURE_HANG_TAP"):

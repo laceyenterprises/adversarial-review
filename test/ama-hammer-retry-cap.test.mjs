@@ -54,6 +54,7 @@ import {
   normalizeHammerLifetimeDispatchCeiling,
   readHammerRetryCapLedger,
   recordHammerRetryDispatch,
+  updateHammerRetryCapLedger,
 } from '../src/ama/hammer-retry-cap.mjs';
 
 const REPO = 'acme/myrepo';
@@ -3514,6 +3515,23 @@ test('maybeDispatchAmaCloser suppresses after lifetime ceiling and emits operato
     infoLogs.filter((entry) => entry.event === 'hammer_lifetime_ceiling_reached').length,
     1,
   );
+});
+
+test('consuming a lifetime grant starts a new exhaustion alert episode', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'hammer-lifetime-alert-episode-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  _resetHammerRetryCapAlertDebounceForTests();
+  seedExhaustedHammerCap(rootDir);
+  const identity = { repo: REPO, prNumber: PR_NUMBER };
+  const alerts = [];
+  const deps = hammerDispatchDeps({ deliverAlertImpl: async (_text, options) => alerts.push(options) });
+  const args = { ...hammerDispatchArgs(rootDir, { cfg: { hammerLifetimeDispatchCeiling: 3 } }), ...deps };
+  assert.equal((await maybeDispatchAmaCloser(args)).reason, 'hammer-lifetime-ceiling-reached');
+  updateHammerRetryCapLedger(rootDir, identity, ledger => ({
+    ...ledger, alertedAt: null, closerRevisionRearms: { 'lifetime:fixture-revision': { state: 'consumed', scope: 'lifetime' } },
+  }));
+  assert.equal((await maybeDispatchAmaCloser(args)).reason, 'hammer-lifetime-ceiling-reached');
+  assert.deepEqual(alerts.map(alert => alert.event), ['hammer_lifetime_ceiling_reached', 'hammer_lifetime_ceiling_reached']);
 });
 
 test('maybeDispatchAmaCloser asserts audit owner before retry-cap suppression mutation', async (t) => {

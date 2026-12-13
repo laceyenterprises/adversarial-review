@@ -228,6 +228,10 @@ test('identical local runners share the live result without starting another coo
 
   const differentSelection = run(other);
   assert.equal(await differentSelection.done, 0, differentSelection.stderr);
+  const hammer = run(held, { AR_TEST_NO_SHARE: '1' });
+  assert.equal(await hammer.done, 0, hammer.stderr);
+  assert.match(hammer.stderr, /Test plan:/);
+  assert.match(hammer.stdout, /TAP version/);
   const ci = run(held, { CI: 'true' });
   assert.equal(await ci.done, 0, ci.stderr);
   assert.doesNotMatch(ci.stderr, /Waiting for an identical local test run/);
@@ -238,7 +242,7 @@ test('identical local runners share the live result without starting another coo
   commit(); // Same tree, new HEAD.
   const differentHead = run();
   assert.equal(await differentHead.done, 0, differentHead.stderr);
-  assert.equal(readFileSync(starts, 'utf8'), 'held\nother\nheld\nheld\nheld\n');
+  assert.equal(readFileSync(starts, 'utf8'), 'held\nother\nheld\nheld\nheld\nheld\n');
 
   writeFileSync(release, '');
   assert.equal(await first.done, 1, first.stderr);
@@ -740,4 +744,14 @@ test('runner executes measured order across double-digit worker ranks', (t) => {
   assert.equal(report.files.length, names.length);
   assert.ok(report.files.every(file => file.status === 0));
   assert.equal(readdirSync(root).some(file => file.startsWith('art-')), false);
+});
+
+test('completed test flights expire even if a waiter PID has been reused', async t => {
+  const { marker, run } = singleFlightFixture(t);
+  assert.equal(await run().done, 0);
+  writeFileSync(marker, JSON.stringify({ version: 1, runs: [{ id: 'completed',
+    finishedAt: Date.now() - 60 * 60_000, result: { status: 0 }, waiters: [{ pid: process.pid }],
+  }] }));
+  assert.equal(await run().done, 0);
+  assert.deepEqual(JSON.parse(readFileSync(marker, 'utf8')).runs, []);
 });

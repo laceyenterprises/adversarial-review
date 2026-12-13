@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "hammer-retry-cap",
+      "closerRevisionRearms": "Permanent map keyed by headSha@closerRevision for per-head grants and lifetime:<closerRevision> for PR-wide lifetime grants. Receipts record state, reason, jobKey, headSha, closerRevision, spentRevisions and grantedAt. A lifetime receipt includes scope: lifetime and, on confirmed charge, consumedHeadSha. Confirmed charges add consumedAt, launchRequestId and dispatchKey. Newer revisions can supersede pending lifetime receipts using supersededBy and supersededAt. A consumed lifetime receipt fences another lifetime grant for its head."
+    }
+  ]
+}

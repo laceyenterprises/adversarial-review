@@ -1,19 +1,20 @@
 import { loadConfigCached } from './config-loader.mjs';
-import { grokLaneEnabled } from './config-grok.mjs';
+import { GROK_LANE_FLAGS, grokLaneEnabled } from './config-grok.mjs';
 
 // Fail closed for a lane only when CFG cannot be read.
 export function grokCfgLaneEnabled(lane, { env = process.env, loaderImpl = loadConfigCached } = {}) {
+  if (lane !== 'builder' && !GROK_LANE_FLAGS.includes(lane)) {
+    return grokLaneEnabled({}, lane);
+  }
+  let grok;
   try {
     const cfg = loaderImpl({ env });
-    return grokLaneEnabled({
-      grok: {
-        enabled: cfg.get('grok.enabled', false),
-        [lane]: { enabled: cfg.get(`grok.${lane}.enabled`, false) },
-      },
-    }, lane);
+    grok = { enabled: cfg.get('grok.enabled', false) };
+    if (lane !== 'builder') grok[lane] = { enabled: cfg.get(`grok.${lane}.enabled`, false) };
   } catch {
     return false;
   }
+  return grokLaneEnabled({ grok }, lane);
 }
 
 export const grokReviewerLaneEnabled = options => grokCfgLaneEnabled('reviewer', options);

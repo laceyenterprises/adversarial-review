@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import fs, {
   chmodSync,
@@ -34,9 +35,9 @@ import {
   isReviewerSnapshotBaseError,
   prepareReviewerSnapshot,
   prepareReviewerHarnessCwd,
-  prepareReviewerWorkspace,
+  prepareReviewerWorkspace as prepareWorkspace,
   resolveCheckoutHead,
-  resolveReviewerWorkspaceStateDir,
+  resolveReviewerWorkspaceStateDir as resolveWorkspaceStateDir,
 } from '../src/reviewer-workspace.mjs';
 import { materializeReviewerHead } from '../src/reviewer-repo-checkout.mjs';
 import { resolveRepoCheckoutDir } from '../src/argus-dependency-evidence.mjs';
@@ -64,9 +65,12 @@ function removeFixture(root) {
   rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 }
 
-function mockWorkspaceStat(t, modify) {
-  const realStat = statSync;
-  const mock = t.mock.method(fs, 'statSync', (path, ...args) => {
+const prepareReviewerWorkspace = options => prepareWorkspace({ env: {}, ...options });
+const resolveReviewerWorkspaceStateDir = options => resolveWorkspaceStateDir({ env: {}, ...options });
+
+function mockWorkspaceStat(t, modify, method = 'statSync') {
+  const realStat = fs[method];
+  const mock = t.mock.method(fs, method, (path, ...args) => {
     const info = realStat(path, ...args);
     modify(path, info);
     return info;
@@ -625,6 +629,21 @@ test('unqualified worker-tmp pointers preserve the previous workspace selection'
   const child = join(target, '.adversarial-review-workspace');
   symlinkSync(normalState, child);
   assertFallback('workspace child symlink');
+  rmSync(child);
+  writeFileSync(child, 'synthetic');
+  assertFallback('regular file child');
+  rmSync(child);
+  mkdirSync(child, { mode: 0o700 });
+  for (const mode of [0o720, 0o702]) {
+    chmodSync(child, mode);
+    assertFallback('shared write child');
+  }
+  chmodSync(child, 0o700);
+  let mismatch = 'dev';
+  mockWorkspaceStat(t, (path, info) => { if (path === child) info[mismatch] += 1; }, 'lstatSync');
+  assertFallback('child on another device');
+  mismatch = 'uid';
+  assertFallback('foreign-owned child');
   rmSync(pointer);
   symlinkSync(relative(hqRoot, target), pointer);
   assertFallback('relative symlink');
@@ -892,6 +911,9 @@ test('snapshot workspace and outbound links accept a configured state directory 
     assert.ok(existsSync(join(repoCache, '.leases', headSha, String(process.pid))));
     assert.deepEqual(readdirSync(workspace.subprocessCwd), []);
     assert.deepEqual(garbageCollectSnapshots(repoCache, null, { maxAgeMs: 0, maxCount: 0, maxBytes: 0 }), []);
+    assert.equal(filterGitHubBody(`[evidence](${pathToFileURL(snapshotPath)}#L1)`, {
+      repo, reviewerHeadSha: headSha, env: {}, snapshotRoot, stateDir: workspace.stateDir,
+    }), `[evidence](https://github.com/${repo}/blob/${headSha}/tracked.txt#L1)`);
     for (const path of [snapshotPath, aliasPath]) {
       const body = `[evidence](${pathToFileURL(path)}#L1)`;
       assert.equal(filterGitHubBody(body, { repo, reviewerHeadSha: headSha, env, snapshotRoot }),
@@ -1538,4 +1560,29 @@ test('trusted home MCP settings do not become project harness settings', () => {
       assert.deepEqual(readdirSync(result.cwd), []);
     `, home], { env: { ...process.env, HOME: home }, timeout: 10_000 });
   } finally { removeFixture(root); }
+});
+
+test('archive extraction falls back when writers ignore both termination signals', async () => {
+  const signals = [];
+  const children = [];
+  const execFileImpl = async (_command, args, options) => {
+    assert.ok(args.includes('tar.umask'));
+    assert.equal(options.timeout, 5_000);
+    return { stdout: '2' };
+  };
+  const spawnImpl = () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.kill = signal => signals.push(signal);
+    child.unref = () => {};
+    children.push(child);
+    return child;
+  };
+  await assert.rejects(extractArchiveOnce('/synthetic', '/synthetic-build', 'a'.repeat(40), {
+    execFileImpl, spawnImpl, timeout: 10, terminateGrace: 10,
+  }), error => error.archiveBuildStillInUse === true && /timed out/.test(error.cause.message));
+  assert.equal(children.length, 2);
+  assert.deepEqual(signals, ['SIGTERM', 'SIGTERM', 'SIGKILL', 'SIGKILL']);
 });

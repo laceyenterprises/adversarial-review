@@ -30,6 +30,8 @@ import { resolveReviewerScratchWorkspace } from './reviewer-scratch-workspace.mj
 import { recordReviewerWorkspaceMode } from './reviewer-workspace-telemetry.mjs';
 
 const execFileAsync = promisify(execFile);
+const ARCHIVE_TIMEOUT_MS = 120_000;
+const ARCHIVE_TERMINATE_GRACE_MS = 1_000;
 const SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // Environment-only knobs deliberately avoid extending the shared YAML schema.
 export const SNAPSHOT_CACHE_CONFIG = Object.freeze({
@@ -186,30 +188,38 @@ async function resolveCheckoutHead(checkoutDir, execFileImpl = execFileAsync) {
   return sha;
 }
 
-async function readOnlyArchiveMask(options) {
+async function readOnlyArchiveMask(options, execFileImpl) {
+  const config = args => withTransientGitRetries(
+    () => execFileImpl('git', ['config', ...args, '--get', 'tar.umask'], { ...options, timeout: 5_000, killSignal: 'SIGKILL' }),
+    'git config tar.umask',
+  );
   let mask;
   try {
-    const { stdout } = await execFileAsync('git', ['config', '--type=int', '--default=0002', '--get', 'tar.umask'], options);
+    const { stdout } = await config(['--type=int', '--default=0002']);
     mask = Number(stdout);
   } catch (err) {
-    const { stdout } = await execFileAsync('git', ['config', '--get', 'tar.umask'], options);
+    let stdout;
+    try { ({ stdout } = await config([])); } catch { throw err; }
     if (stdout !== 'user\n') throw err;
     mask = process.umask();
   }
   return `0${((mask | 0o222) & 0o777).toString(8)}`;
 }
 
-async function extractArchiveOnce(checkoutDir, destination, headSha) {
+async function extractArchiveOnce(checkoutDir, destination, headSha, {
+  execFileImpl = execFileAsync, spawnImpl = spawn, timeout = loadAwareTimeoutMs(ARCHIVE_TIMEOUT_MS),
+  terminateGrace = ARCHIVE_TERMINATE_GRACE_MS,
+} = {}) {
   const gitOptions = { cwd: checkoutDir, env: reviewerGitEnv() };
-  const mask = await readOnlyArchiveMask(gitOptions);
+  const mask = await readOnlyArchiveMask(gitOptions, execFileImpl);
   return new Promise((resolvePromise, reject) => {
     // Tar creates files with the archive modes and defers sealing directory
     // permissions until their contents have been extracted.
-    const git = spawn('git', ['--no-optional-locks', '--no-replace-objects', '-c', `tar.umask=${mask}`, 'archive', '--format=tar', headSha], {
+    const git = spawnImpl('git', ['--no-optional-locks', '--no-replace-objects', '-c', `tar.umask=${mask}`, 'archive', '--format=tar', headSha], {
       ...gitOptions,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const tar = spawn('tar', ['-x', '-C', destination], {
+    const tar = spawnImpl('tar', ['-x', '-C', destination], {
       stdio: ['pipe', 'ignore', 'pipe'],
     });
     let gitStderr = '';
@@ -219,6 +229,10 @@ async function extractArchiveOnce(checkoutDir, destination, headSha) {
     let gitStatus = null;
     let tarStatus = null;
     let failure = null;
+    let killTimer;
+    let abandonTimer;
+    let abandoned = false;
+    const deadline = setTimeout(() => rejectOnce(new Error('git archive snapshot timed out')), timeout);
     const closeStatus = (code, signal) => (signal ? `signal:${signal}` : code);
     const statusLabel = (closed, status) => (closed ? status : 'pending');
     const archiveFailureError = () => {
@@ -232,9 +246,25 @@ async function extractArchiveOnce(checkoutDir, destination, headSha) {
     const rejectOnce = (err) => {
       if (failure) return;
       failure = err;
+      clearTimeout(deadline);
       try { git.kill('SIGTERM'); } catch {}
       try { tar.kill('SIGTERM'); } catch {}
       try { tar.stdin.destroy(); } catch {}
+      killTimer = setTimeout(() => {
+        if (!gitClosed) try { git.kill('SIGKILL'); } catch {}
+        if (!tarClosed) try { tar.kill('SIGKILL'); } catch {}
+        abandonTimer = setTimeout(() => {
+          abandoned = true;
+          git.unref();
+          tar.unref();
+          git.stdout.destroy();
+          git.stderr.destroy();
+          tar.stderr.destroy();
+          reject(Object.assign(new Error('archive subprocesses did not stop'), {
+            cause: failure, archiveBuildStillInUse: true,
+          }));
+        }, terminateGrace);
+      }, terminateGrace);
     };
     git.stderr.on('data', (chunk) => { gitStderr += chunk; });
     tar.stderr.on('data', (chunk) => { tarStderr += chunk; });
@@ -250,6 +280,13 @@ async function extractArchiveOnce(checkoutDir, destination, headSha) {
     const finish = () => {
       // Wait for both writers to exit before a retry or cleanup removes the tree.
       if (!gitClosed || !tarClosed) return;
+      clearTimeout(deadline);
+      clearTimeout(killTimer);
+      clearTimeout(abandonTimer);
+      if (abandoned) {
+        try { removeSnapshotTree(destination); } catch { /* The isolated build is disposable. */ }
+        return;
+      }
       if (failure) reject(failure);
       else resolvePromise();
     };
@@ -270,7 +307,7 @@ async function extractArchiveOnce(checkoutDir, destination, headSha) {
   });
 }
 
-function extractArchiveWithRetries(checkoutDir, destination, headSha, extractArchiveImpl) {
+function extractArchiveWithRetries(checkoutDir, destination, headSha, extractArchiveImpl, execFileImpl) {
   let retry = false;
   return withTransientGitRetries(() => {
     if (retry) {
@@ -278,7 +315,7 @@ function extractArchiveWithRetries(checkoutDir, destination, headSha, extractArc
       mkdirSync(destination, { mode: 0o700 });
     }
     retry = true;
-    return extractArchiveImpl(checkoutDir, destination, headSha);
+    return extractArchiveImpl(checkoutDir, destination, headSha, { execFileImpl });
   }, 'git archive snapshot');
 }
 
@@ -469,7 +506,7 @@ async function prepareReviewerSnapshot({
     const buildDir = mkdtempSync(join(repoCacheDir, '.build-'));
     try {
       try {
-        await extractArchiveWithRetries(checkoutDir, buildDir, headSha, extractArchiveImpl);
+        await extractArchiveWithRetries(checkoutDir, buildDir, headSha, extractArchiveImpl, execFileImpl);
       } catch (cause) {
         throw Object.assign(new Error(`reviewer snapshot unavailable for ${repo}@${headSha}: ${cause.message}`, { cause }), { archiveUnavailable: true });
       }
@@ -487,7 +524,7 @@ async function prepareReviewerSnapshot({
       promoteSnapshotBuild(buildDir, snapshotDir, headSha);
       if (existsSync(buildDir)) removeSnapshotTree(buildDir);
     } catch (err) {
-      if (existsSync(buildDir)) removeSnapshotTree(buildDir);
+      if (!err.cause?.archiveBuildStillInUse && existsSync(buildDir)) removeSnapshotTree(buildDir);
       if (err.archiveUnavailable) throw err;
       if (isReviewerSnapshotBaseError(err)) {
         err.repo = repo;
@@ -513,7 +550,7 @@ export async function prepareReviewerWorkspace({
   if (await materializeReviewerHead(checkoutDir, headSha, execFileImpl, env, log)) {
     try {
       snapshot = await prepareReviewerSnapshot({ repo, checkoutDir, stateDir: workspaceStateDir, expectedHeadSha: headSha,
-        pinSnapshot, extractArchiveImpl, ...resolveSnapshotCacheLimits(env) });
+        pinSnapshot, extractArchiveImpl, execFileImpl, ...resolveSnapshotCacheLimits(env) });
       cause = null;
     } catch (err) {
       if (!err.archiveUnavailable && !isReviewerSnapshotBaseError(err)) throw err;

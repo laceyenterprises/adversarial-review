@@ -148,6 +148,7 @@ function listRecoveringReviewerRoutes(rootDir) {
       startedAt: state.startedAt ?? null,
       nextProbeAt: state.nextProbeAt ?? null,
       probesExhausted: Boolean(state.exhausted),
+      ...(state.lastUnverifiedSuccessAt && { lastUnverifiedSuccessAt: state.lastUnverifiedSuccessAt }),
     }];
   });
 }
@@ -199,6 +200,7 @@ function recordReviewerCredentialFailure(rootDir, {
     active,
     exhausted,
     probeFailures,
+    ...(previous?.lastUnverifiedSuccessAt && { lastUnverifiedSuccessAt: previous.lastUnverifiedSuccessAt }),
     reason: `reviewer-credential:${model}`,
     startedAt: (active || exhausted) ? (previous?.startedAt || new Date(anchorMs).toISOString()) : null,
     nextProbeAt: active
@@ -223,6 +225,14 @@ function releaseReviewerCredentialProbe(rootDir, reviewerModel, reservation) {
     lastProbeAt: null,
     nextProbeAt: reservation.nextProbeAfter,
   });
+  return true;
+}
+
+function recordUnverifiedReviewerCredentialSuccess(rootDir, reviewerModel, postedAt) {
+  const state = readReviewerCredentialOutage(rootDir, reviewerModel);
+  if (!state?.active || !state.lastProbeAt || Date.parse(postedAt) < Date.parse(state.lastProbeAt)
+    || Date.parse(state.lastUnverifiedSuccessAt) >= Date.parse(state.lastProbeAt)) return false;
+  writeReviewerCredentialOutage(rootDir, reviewerModel, { ...state, lastUnverifiedSuccessAt: postedAt });
   return true;
 }
 
@@ -681,6 +691,7 @@ export {
   markOperatorDecisionRequiredAlerted,
   isReviewerSubprocessTimeout,
   listRecoveringReviewerRoutes,
+  recordUnverifiedReviewerCredentialSuccess,
   readCascadeState,
   readReviewerCredentialOutage,
   recordCascadeFailure,

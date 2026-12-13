@@ -229,11 +229,13 @@ function releaseReviewerCredentialProbe(rootDir, reviewerModel, reservation) {
 }
 
 function recordUnverifiedReviewerCredentialSuccess(rootDir, reviewerModel, postedAt) {
+  if (typeof postedAt !== 'string') return false;
   const postedAtMs = Date.parse(postedAt);
   if (!Number.isFinite(postedAtMs)) return false;
   const state = readReviewerCredentialOutage(rootDir, reviewerModel);
   if (!state?.active || !state.lastProbeAt) return false;
   const lastProbeAtMs = Date.parse(state.lastProbeAt);
+  if (!Number.isFinite(lastProbeAtMs)) return false;
   if (postedAtMs < lastProbeAtMs || Date.parse(state.lastUnverifiedSuccessAt) >= lastProbeAtMs) return false;
   writeReviewerCredentialOutage(rootDir, reviewerModel, { ...state, lastUnverifiedSuccessAt: postedAt });
   return true;

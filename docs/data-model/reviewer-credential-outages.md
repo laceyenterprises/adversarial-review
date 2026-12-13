@@ -62,6 +62,8 @@ Directory: `data/reviewer-credential-outages/`
 - `recordUnverifiedReviewerCredentialSuccess` records a parseable post timestamp
   during an active probe. Missing, unparseable and pre-probe timestamps leave
   the state intact.
+  A non-string post timestamp or an unparseable reservation timestamp also
+  leaves the state intact.
 - `clearReviewerCredentialOutage` removes the model file after a verified post
   newer than the latest recorded failure. The settle path also re-arms rows
   parked with `[outage-transient:reviewer-credential:<model>]`.

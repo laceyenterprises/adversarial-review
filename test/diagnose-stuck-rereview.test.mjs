@@ -202,6 +202,23 @@ test('reports a reviewer route waiting for recovery evidence', async (t) => {
   }]);
 });
 
+test('probe success rejects a non-string post or malformed reservation without writing state', (t) => {
+  const root = makeRoot(t);
+  const model = 'fixture-reviewer';
+  const stateDir = join(root, 'data', 'reviewer-credential-outages');
+  mkdirSync(stateDir, { recursive: true });
+  const statePath = join(stateDir, `${model}.json`);
+  for (const [lastProbeAt, postedAt] of [
+    ['2026-01-02T03:10:00.000Z', 2027],
+    ['corrupted', '2026-01-02T03:10:05.000Z'],
+  ]) {
+    const state = JSON.stringify({ active: true, lastProbeAt });
+    writeFileSync(statePath, state);
+    assert.equal(recordUnverifiedReviewerCredentialSuccess(root, model, postedAt), false);
+    assert.equal(readFileSync(statePath, 'utf8'), state);
+  }
+});
+
 test('not stuck when no rereview_requested_at is set', async (t) => {
   const root = makeRoot(t);
   seedReviewedPRsRow(root, { rereview_requested_at: null });

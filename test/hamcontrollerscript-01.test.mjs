@@ -1146,8 +1146,11 @@ sys.exit({"pass": 0, "different-exit": 2}.get(mode, 1))
     }
     const deferred = join(f.run, `validation-deferred-${candidate}.json`);
     if (timedOut) {
-      const reason = mode === 'timeout' ? 'child-check-timeout' : 'absolute-timeout';
-      assert.match(result.stderr, new RegExp(`${reason} .*cleanup=finished status=124`));
+      // The controller's absolute and idle deadlines are close enough to expire in either order.
+      const timeoutReason = mode === 'timeout' ? 'child-check-timeout' : 'absolute-timeout|no-progress-timeout';
+      const timeoutMessage = result.stderr.match(new RegExp(`(${timeoutReason}) .*cleanup=finished status=124`));
+      assert.ok(timeoutMessage, result.stderr);
+      const [, reason] = timeoutMessage;
       assert.equal(receipt.validation, 'unknown');
       assert.match(receipt.checks[1].provisionalFailure.outputTail, /Fixture assertion failed/);
       const handoff = JSON.parse(readFileSync(deferred, 'utf8'));

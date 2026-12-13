@@ -18,6 +18,7 @@ const PR_FILES_MAX_BUFFER_BYTES = 100 * 1024 * 1024;
 
 const PACK_DIR_RE = /^projects\/([^/]+)\/(.+)$/;
 const GUARDED_PACK_FILE_RE = /^(?:SPEC\.md|SPEC\.meta\.json|plan\.json|prompts\/.+)$/;
+const BASE_PLAN_PATH_RE = /^projects\/[^/]+\/plan\.json$/;
 const PUBLIC_LEDGER_REASONS = new Set([
   'dispatch-read-unavailable', 'worker-observation-unavailable',
   'worker-observation-scope-denied',
@@ -75,7 +76,7 @@ function parsePlanJson(text) {
   }
   const planId = normalizeText(plan.planId);
   if (!planId) throw new Error('plan.json has no planId');
-  return { planId };
+  return { planId, specRef: normalizeText(plan.specRef) };
 }
 
 // The base plan owns the planId. Consult the head only for new packs.
@@ -86,9 +87,9 @@ async function loadPackPlan({
   slug,
   baseRef,
   headRef,
+  planPath = `projects/${slug}/plan.json`,
   fetchFileAtRefImpl = fetchRepoFileAtRef,
 }) {
-  const planPath = `projects/${slug}/plan.json`;
   const refs = [...new Set([normalizeText(baseRef), normalizeText(headRef)].filter(Boolean))];
   if (refs.length === 0) {
     return { ok: false, reason: 'plan-ref-unknown', detail: `no base or head ref to read ${planPath}` };
@@ -112,7 +113,7 @@ async function loadPackPlan({
   return { ok: true, planId: null, planRef: null };
 }
 
-async function listBasePlanPaths(repo, baseRef, { execFileImpl = execFileAsync } = {}) {
+async function listBasePlanPaths(repo, baseRef, { execFileImpl = execFileAsync, pathRe = BASE_PLAN_PATH_RE } = {}) {
   // Contents reads require a commit ref, rather than a Git tree object ID.
   const commitReply = await execGhWithRetry({
     execFileImpl,
@@ -133,7 +134,7 @@ async function listBasePlanPaths(repo, baseRef, { execFileImpl = execFileAsync }
   return {
     ref: commitRef,
     paths: tree.tree.filter((entry) => entry.type === 'blob'
-      && /^projects\/[^/]+\/plan\.json$/.test(entry.path)).map((entry) => entry.path),
+      && pathRe.test(entry.path)).map((entry) => entry.path),
   };
 }
 
@@ -216,13 +217,14 @@ async function resolvePackLiveness({
   slug,
   baseRef,
   headRef,
+  planPath,
   fetchFileAtRefImpl = fetchRepoFileAtRef,
   listBasePlanPathsImpl = listBasePlanPaths,
   readBasePlansImpl = basePlanReader({ repo, baseRef, listBasePlanPathsImpl, fetchFileAtRefImpl }),
   readActiveDagRunsImpl = defaultReadActiveDagRuns,
   sleepImpl = delay,
 }) {
-  let plan = await loadPackPlan({ repo, slug, baseRef, headRef, fetchFileAtRefImpl });
+  let plan = await loadPackPlan({ repo, slug, baseRef, headRef, planPath, fetchFileAtRefImpl });
   if (!plan.ok) {
     console.warn('[live-pack-cross-edit] plan read failed:', plan.detail);
     return {
@@ -236,6 +238,10 @@ async function resolvePackLiveness({
   }
   if (!plan.planId) {
     return { slug, planId: null, runs: [], live: false, inconclusive: false, reason: 'no-plan' };
+  }
+  // An explicit plan file counts for a pack only when its specRef names the slug.
+  if (planPath && plan.specRef?.split('@')[0] !== slug) {
+    return { slug, planId: null, runs: [], live: false, inconclusive: false, reason: 'plan-not-pinned' };
   }
   if (plan.absentAtBase) {
     try {
@@ -303,6 +309,62 @@ async function listPullRequestFiles(repo, prNumber, {
     }
   }
   return [...paths];
+}
+
+const SPEC_FILE_RE = /^projects\/[^/]+\/(?:SPEC\.md|SPEC\.meta\.json)$/;
+const PACK_JSON_RE = /^projects\/[^/]+\/[^/]+\.json$/;
+
+// CLOSERSPECREBIND-02: one verdict per pack whose spec the PR edits. A pack is
+// live when any plan in its directory that pins the slug has a non-terminal
+// run, not live when none does, and inconclusive (null) when a read failed.
+async function resolveSpecEditPackLiveness({
+  repo,
+  prNumber,
+  baseRef,
+  changedPaths = null,
+  execFileImpl = execFileAsync,
+  listPrFilesImpl = (r, n) => listPullRequestFiles(r, n, { execFileImpl }),
+  fetchFileAtRefImpl = (r, path, ref) => fetchRepoFileAtRef(r, path, ref, { execFileImpl }),
+  readActiveDagRunsImpl = defaultReadActiveDagRuns,
+  listBasePlanPathsImpl = (r, ref, options) => listBasePlanPaths(r, ref, { execFileImpl, ...options }),
+  sleepImpl = delay,
+} = {}) {
+  const paths = changedPaths ?? await listPrFilesImpl(repo, prNumber);
+  const slugs = [...touchedPacksFromPaths((paths || []).filter((path) => SPEC_FILE_RE.test(path))).keys()];
+  let listing;
+  const listPackJson = () => (listing ??= listBasePlanPathsImpl(repo, baseRef, { pathRe: PACK_JSON_RE }));
+  const readBasePlansImpl = basePlanReader({ repo, baseRef, listBasePlanPathsImpl, fetchFileAtRefImpl });
+  const verdicts = [];
+  for (const slug of slugs) {
+    const shared = { repo, slug, fetchFileAtRefImpl, readActiveDagRunsImpl, readBasePlansImpl, sleepImpl };
+    const checks = [{ path: `projects/${slug}/plan.json`, args: { baseRef } }];
+    let listingUnavailable = false;
+    try {
+      const { ref, paths: jsonPaths } = await listPackJson();
+      checks.push(...jsonPaths
+        .filter((path) => path.startsWith(`projects/${slug}/`) && !/\/(?:plan|SPEC\.meta)\.json$/.test(path))
+        .map((path) => ({ path, args: { baseRef: ref, planPath: path } })));
+    } catch (err) {
+      if (err?.budgetDeferred) throw err;
+      listingUnavailable = true;
+    }
+    const results = [];
+    for (const { path, args } of checks) {
+      const pack = await resolvePackLiveness({ ...shared, ...args });
+      if (pack.inconclusive || pack.planId) results.push({ path, pack });
+    }
+    const inconclusive = results.find(({ pack }) => pack.inconclusive);
+    const live = results.some(({ pack }) => pack.live) ? true : (inconclusive || listingUnavailable) ? null : false;
+    verdicts.push({
+      slug,
+      live,
+      reason: live === true ? 'non-terminal-dag-runs'
+        : live === null ? (inconclusive?.pack.reason || 'plan-listing-unavailable')
+          : results.length ? 'no-non-terminal-dag-runs' : 'no-plan',
+      planPaths: results.map(({ path }) => path),
+    });
+  }
+  return verdicts;
 }
 
 const GUARDED_PACK_PATH_TOKEN_RE = /projects\/[\w.-]+\/(?:SPEC\.md|SPEC\.meta\.json|plan\.json|prompts\/[\w./-]*[\w-])/g;
@@ -437,5 +499,6 @@ export {
   resolveLivePackContextForJob,
   resolveLivePackRemediationContext,
   resolvePackLiveness,
+  resolveSpecEditPackLiveness,
   touchedPacksFromPaths,
 };

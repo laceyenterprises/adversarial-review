@@ -36,6 +36,7 @@ Directory: `data/reviewer-credential-outages/`
 | `startedAt` | string or null | ISO-8601 timestamp from the first failure that activated the outage. Preserved while the outage remains active. |
 | `nextProbeAt` | string or null | ISO-8601 timestamp when the next recovery probe may be reserved. This is advanced by the pre-spawn reservation path and may be preserved by a failed probe when the reservation already set the next window. |
 | `lastProbeAt` | string or null/absent | ISO-8601 timestamp of the last recovery probe reservation. This is written when a hold expires so one queued PR can test the credential while later PRs stay parked until the next window. |
+| `lastUnverifiedSuccessAt` | string, optional | Parseable post timestamp from the first unverified success recorded at or after the active probe's reservation. Recovery diagnostics report it while the outage persists. |
 | `failures` | array | Recent distinct PR failures inside the rolling credential window. Each entry stores `repo`, numeric `prNumber`, and ISO-8601 `failedAt`. |
 | `distinctPrCount` | number | Distinct `(repo, PR)` count represented in `failures` after the rolling-window filter. |
 
@@ -52,15 +53,18 @@ Directory: `data/reviewer-credential-outages/`
   before the actual spawn path. When the hold expires, the reserving call
   records `lastProbeAt`, advances `nextProbeAt`, returns `probe: true`, and
   lets one normal reviewer spawn path test whether the credential has
-  recovered. Later spawns remain held until the next probe window. A successful
-  reviewer attempt clears the outage; a failed `oauth-broken` probe records a
-  fresh failure while preserving the reserved retry window when it is still in
-  the future. A reservation is released if dispatch aborts before process start.
+  recovered. Later spawns remain held until the next probe window. A failed
+  `oauth-broken` probe records a fresh failure while preserving the reserved
+  retry window when it is still in the future. A reservation is released if
+  dispatch aborts before process start.
 - The helper returns `nextProbeAfter` from persisted timestamps for watcher
   spawn-decision logs; the persisted source is `nextProbeAt`.
-- `clearReviewerCredentialOutage` removes the model file after a successful
-  reviewer path. The settle path also re-arms rows parked with
-  `[outage-transient:reviewer-credential:<model>]`.
+- `recordUnverifiedReviewerCredentialSuccess` records a parseable post timestamp
+  during an active probe. Missing, unparseable and pre-probe timestamps leave
+  the state intact.
+- `clearReviewerCredentialOutage` removes the model file after a verified post
+  newer than the latest recorded failure. The settle path also re-arms rows
+  parked with `[outage-transient:reviewer-credential:<model>]`.
 - The files contain transient credential failure diagnostics and no secrets or
   review bodies.
 

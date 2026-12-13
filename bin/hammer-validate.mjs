@@ -140,9 +140,10 @@ function completeCoverage(observed) {
 // binds to this head and its recorded source. Ordinary remediation heads and any
 // observed failure keep the clean-checkout fence untouched.
 function restoreReplayCheckout(recorded) {
-  if (recorded.validation !== 'unknown' || recorded.localFailureObserved !== false || recorded.cleanCheckout !== false
+  if (recorded.localFailureObserved !== false || typeof recorded.cleanCheckout !== 'boolean'
     || !conflictBinding() || gitOutput('rev-parse', '--verify', 'HEAD') !== head
     || !(recorded.cleanup === 'finished' || (recorded.controllerRecord && controllerDrain(recorded) === 'finished'))) return false;
+  if (cleanCheckout()) return true;
   try {
     execFileSync('git', ['reset', '--hard', '--quiet', 'HEAD'], { timeout: 60_000, stdio: 'ignore' });
     execFileSync('git', ['clean', '-fdq'], { timeout: 60_000, stdio: 'ignore' });
@@ -177,20 +178,21 @@ function validationState() {
     recordFailure(evidence, recorded.failure);
     return 'failed';
   }
-  let restored = false;
-  if (restoreReplayCheckout(recorded)) { recorded = { ...recorded, cleanCheckout: true }; restored = true; }
-  if (!cleanCheckout() || recorded.validation !== 'unknown' || !evidence) return 'blocked';
-  if (recorded.cleanCheckout === undefined && finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) return 'ci';
-  if (recorded.cleanCheckout !== true) return 'blocked';
+  if (recorded.validation !== 'unknown' || !evidence) return 'blocked';
+  if (recorded.cleanCheckout === undefined && cleanCheckout()
+    && finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) return 'ci';
   const cleanup = recorded.cleanup === 'finished' || recorded.cleanup === 'unconfirmed' ? recorded.cleanup
     : recorded.controllerRecord ? controllerDrain(recorded) : recorded.cleanup;
   if (cleanup === 'draining') return 'draining';
   if (!['finished', 'unconfirmed'].includes(cleanup)) return 'blocked';
-  if (finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) return 'ci';
   const decision = unknownDefersToCi({ reason: recorded.reason, requiredContexts: requiredContexts(),
     checks: evidence.checks, cleanCheckout: true, forPublication: true });
   if (!decision.publishable) return 'blocked';
-  const finalized = { ...decision, cleanup, coverageComplete: completeCoverage(evidence) };
+  const checkoutClean = cleanCheckout();
+  const restored = (!checkoutClean || recorded.cleanCheckout === false) && restoreReplayCheckout(recorded);
+  if (!restored && (!checkoutClean || recorded.cleanCheckout !== true)) return 'blocked';
+  if (!restored && finalizedUnknownDefersToCi(runDir, head, recorded, requiredContexts())) return 'ci';
+  const finalized = { ...decision, cleanup, cleanCheckout: true, coverageComplete: completeCoverage(evidence) };
   const unchanged = !restored && Object.entries(finalized).every(([key, value]) => isDeepStrictEqual(recorded[key], value));
   if (!unchanged) {
     deferral = { ...recorded, ...finalized };
@@ -569,7 +571,9 @@ async function validate() {
       const retryNative = Boolean(canonical && runner?.selectedTestFiles);
       for (let attempt = 0; ; attempt++) {
         const nativeReport = retryNative ? join(scratch, `native-load-${attempt}.json`) : null;
-        const attemptEnv = nativeReport ? { ...env, AR_TEST_NATIVE_ADDON_REPORT: nativeReport, AR_TEST_NATIVE_ADDON_ROOT: process.cwd() } : env;
+        const attemptEnv = { ...env, AR_TEST_NO_SHARE: '1',
+          ...(nativeReport && { AR_TEST_NATIVE_ADDON_REPORT: nativeReport, AR_TEST_NATIVE_ADDON_ROOT: process.cwd() }),
+        };
         const remainingMs = Math.max(1, deadline - Date.now());
         process.exitCode = execution ? await runBounded(execution.command, execution.args,
           { env: attemptEnv,

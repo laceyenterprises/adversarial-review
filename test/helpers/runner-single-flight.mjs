@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { processIsAbsent, SANDBOX_OWNER_MARKER } from './runner-sandbox.mjs';
@@ -38,26 +38,27 @@ function checkoutKey(root, files) {
   }
 }
 
+const COMPLETED_FLIGHT_TTL_MS = 10 * 60_000;
+const WAITER_POLL_MS = 1_500;
+
 function updateRecord(marker, flock, update) {
-  for (;;) {
-    const fd = openSync(marker, 'a+', 0o600);
-    try {
-      flock(fd, 'ex');
-      const opened = fstatSync(fd), current = lstatSync(marker);
-      // A contender may have opened the old inode before the atomic rename.
-      if (opened.dev !== current.dev || opened.ino !== current.ino) continue;
-      const text = readFileSync(fd, 'utf8');
-      const { runs } = text ? JSON.parse(text) : { runs: [] };
-      const { value, changed, afterWrite } = update(runs);
-      if (changed) {
-        writeFileSync(`${marker}.next`, JSON.stringify({ version: 1, runs }), { mode: 0o600 });
-        renameSync(`${marker}.next`, marker);
-      }
-      afterWrite?.();
-      return value;
-    } finally {
-      closeSync(fd);
+  // Keep the locked inode stable while replacing the JSON record atomically.
+  const fd = openSync(`${marker}.lock`, 'a', 0o600);
+  try {
+    flock(fd, 'ex');
+    let text;
+    try { text = readFileSync(marker, 'utf8'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const { runs } = text ? JSON.parse(text) : { runs: [] };
+    const { value, changed, afterWrite } = update(runs);
+    if (changed) {
+      writeFileSync(`${marker}.next`, JSON.stringify({ version: 1, runs }), { mode: 0o600 });
+      renameSync(`${marker}.next`, marker);
     }
+    afterWrite?.();
+    return value;
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -94,7 +95,9 @@ export async function localTestFlight(root, files) {
       for (let i = runs.length - 1; i >= 0; i--) {
         const run = runs[i];
         run.waiters = run.waiters.filter(waiter => !processIsAbsent(waiter.pid));
-        if (run.result ? !run.waiters.length : !ownerIsLive(ownerLock(run.id), flock)) {
+        if (run.result) run.finishedAt ??= Date.now();
+        if (run.result ? !run.waiters.length || Date.now() - run.finishedAt >= COMPLETED_FLIGHT_TTL_MS
+          : !ownerIsLive(ownerLock(run.id), flock)) {
           rmSync(ownerLock(run.id), { force: true });
           runs.splice(i, 1);
         }
@@ -125,8 +128,10 @@ export async function localTestFlight(root, files) {
             rmSync(ownerLock(participant.id), { force: true });
             // Publish only to callers that joined while this owner was running.
             run.waiters = run.waiters.filter(waiter => !processIsAbsent(waiter.pid));
-            if (result && run.waiters.length) run.result = result;
-            else runs.splice(index, 1);
+            if (result && run.waiters.length) {
+              run.result = result;
+              run.finishedAt = Date.now();
+            } else runs.splice(index, 1);
             return { changed: true };
           });
         } finally {
@@ -155,7 +160,7 @@ export async function localTestFlight(root, files) {
       });
       if (result === null) break;
       if (result) return { result };
-      await delay(750);
+      await delay(WAITER_POLL_MS);
     }
     key = checkoutKey(root, files);
     if (!key) return;

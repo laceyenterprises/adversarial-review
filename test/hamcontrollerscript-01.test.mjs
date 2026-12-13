@@ -1431,6 +1431,9 @@ function installMirrorBattery(f) {
 
 test('CONFLICTCONVERGE-01: a conflicting PR with a local remediation is repaired onto its base before one review handoff', async t => {
   const f = conflictingRemediationFixture(t);
+  // The replay must derive its changed paths from the repaired base.
+  const planPath = join(f.run, 'close-plan.json');
+  writeFileSync(planPath, JSON.stringify({ ...f.plan, validationFiles: ['remediation-plan-only.txt'] }));
   const result = await f.close();
   assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
   assert.equal(result.closeResult.outcome, 'exact-head-review-required');
@@ -1444,7 +1447,7 @@ test('CONFLICTCONVERGE-01: a conflicting PR with a local remediation is repaired
   assert.equal(f.git('log', '--format=%s', `${f.base}..${replay}`), 'Synthetic remediation');
   const events = f.events();
   assert.deepEqual(events.filter(event => /^(validate |publish |review-handoff )/.test(event)), [
-    'validate --canonical -- src/example.mjs',
+    'validate --canonical -- remediation-plan-only.txt',
     'publish publication-only=1 held=0 total=1 doc=not applicable',
     'validate --canonical -- src/example.mjs',
     'publish publication-only=1 held=0 total=1 doc=not applicable',
@@ -1452,6 +1455,18 @@ test('CONFLICTCONVERGE-01: a conflicting PR with a local remediation is repaired
   ], events.join('\n'));
   assert.ok(!events.some(event => event.startsWith('gh pr merge')));
   assert.equal(readFileSync(join(f.run, 'final-gate-rebases'), 'utf8').trim(), '1');
+});
+
+test('a legacy replay binding without a base falls back to the plan validation files', async t => {
+  const f = conflictRebaseFixture(t);
+  const binding = join(f.run, 'conflict-repair-publish.env');
+  writeFileSync(binding, readFileSync(binding, 'utf8').replace(/^base=.*\n/m, ''));
+  writeFileSync(join(f.run, 'close-plan.json'), JSON.stringify({ ...f.plan, validationFiles: ['src/example.mjs'] }));
+  const result = await f.close();
+  assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.closeResult.outcome, 'exact-head-review-required');
+  assert.deepEqual(f.events().filter(event => event.startsWith('validate ')), ['validate --canonical -- src/example.mjs']);
+  assert.equal(f.remoteHead(), f.head);
 });
 
 for (const mergeable of ['MERGEABLE', 'UNKNOWN']) {
@@ -1529,7 +1544,8 @@ for (const variant of ['clean', 'artifacts']) test(`CONFLICTCONVERGE-01: a repla
   const localChecks = installMirrorBattery(f);
   const result = await f.close({ FIXTURE_REAL_CONTROLLER: '1', FIXTURE_REAL_VALIDATE: '1',
     PATH: `${f.bin}:${process.env.PATH}`, FIXTURE_LOCAL_CHECKS: localChecks,
-    FIXTURE_HANG: 'unit', FIXTURE_NOMINAL_TIMEOUT: '3', ...(variant === 'artifacts' ? { FIXTURE_HANG_DIRTY: 'build-output.tmp' } : {}), FIXTURE_GREEN_HEAD: f.head,
+    FIXTURE_HANG: 'unit', FIXTURE_NOMINAL_TIMEOUT: '3', FIXTURE_GREEN_HEAD: f.head,
+    ...(variant === 'artifacts' ? { FIXTURE_HANG_DIRTY: 'build-output.tmp' } : {}),
     HAM_LOCAL_VALIDATION_CI_DEDUP: '0' }, undefined, 90_000);
   const receipt = JSON.parse(readFileSync(join(f.run, `validation-deferred-${f.head}.json`)));
   assert.equal(receipt.reason, 'absolute-timeout', `${result.stdout}\n${result.stderr}`);
@@ -1569,6 +1585,24 @@ for (const [name, extra, replay] of [
     assert.ok(existsSync(join(f.checkout, 'build-output.tmp')));
   });
 }
+
+test('a replay keeps its artifacts when validation evidence is missing or cannot authorize publication', async t => {
+  for (const evidence of ['missing', 'unsupported reason']) await t.test(evidence, async t => {
+    const f = conflictRebaseFixture(t);
+    installMirrorBattery(f);
+    const receipt = join(f.run, 'validation-evidence.json');
+    if (evidence !== 'missing') writeFileSync(receipt, JSON.stringify({ head: f.head, checks: [] }));
+    writeFileSync(join(f.run, `validation-deferred-${f.head}.json`), JSON.stringify({
+      schemaVersion: 1, head: f.head, validation: 'unknown', reason: evidence === 'missing' ? 'absolute-timeout' : 'unknown-reason',
+      localFailureObserved: false, cleanCheckout: false, cleanup: 'finished', localValidationReceipt: receipt,
+    }));
+    writeFileSync(join(f.checkout, 'build-output.tmp'), 'keep for diagnosis');
+    const result = await f.close({ FIXTURE_REAL_CONTROLLER: '1', FIXTURE_REAL_VALIDATE: '1', PATH: `${f.bin}:${process.env.PATH}` });
+    assert.notEqual(result.status, 20, `${result.stdout}\n${result.stderr}`);
+    assert.equal(f.remoteHead(), f.shas.head);
+    assert.equal(readFileSync(join(f.checkout, 'build-output.tmp'), 'utf8'), 'keep for diagnosis');
+  });
+});
 
 test('a scope disclosure failure after publication still hands off review', async t => {
   const f = conflictRebaseFixture(t);

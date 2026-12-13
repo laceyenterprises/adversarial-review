@@ -380,9 +380,9 @@ test('conflict handoff cannot enqueue a round beyond the stored job cap', async 
   // A stale watcher observation can reach the queue after its owner choice.
   await wakeConflictingRereviewOwner({ ...args, owner: 'remediator' });
   const terminal = findLatestFollowUpJob(rootDir, { repo: repoPath, prNumber }).job;
-  assert.equal(terminal.status, 'stopped');
+  assert.equal(terminal.status, 'completed');
   assert.equal(terminal.remediationPlan.currentRound, 2);
-  assert.equal(terminal.remediationPlan.stop.code, 'max-rounds-reached');
+  assert.equal(terminal.remediationPlan.stop?.code, undefined);
 });
 
 test('ordinary closure receives a real ci-blocked dispatch job and distinct reviewed and repair heads', async t => {
@@ -431,13 +431,16 @@ test('ordinary closure receives a real ci-blocked dispatch job and distinct revi
 test('conflict handoff wakes ordinary closure with the previous reviewed SHA', async () => {
   const reviewedHead = 'a'.repeat(40), headSha = 'b'.repeat(40);
   const calls = [];
-  const args = { owner: 'hammer', repoPath: 'example/project', prNumber: 12, headSha,
+  const args = { owner: 'hammer', repoPath: 'example/project', prNumber: 12, headSha, heldLease: () => false,
     db: { prepare: () => ({ get: () => ({ head_sha: reviewedHead }) }) },
     row: { review_status: 'ci-blocked', reviewer_head_sha: headSha },
     buildJob: () => ({ fixture: true }), resolveClosure: options => calls.push(options),
     requeue: () => assert.fail('no remediation budget remains') };
   await wakeConflictingRereviewOwner({ ...args, fetchCandidate: async () => ({ headSha, mergeable: 'CONFLICTING' }) });
   await wakeConflictingRereviewOwner({ ...args, fetchCandidate: async () => ({ headSha: 'c'.repeat(40), mergeable: 'CONFLICTING' }) });
+  let candidateReads = 0;
+  await wakeConflictingRereviewOwner({ ...args, heldLease: () => true, fetchCandidate: async () => { candidateReads++; } });
+  assert.equal(candidateReads, 0);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].dispatchJob, { fixture: true });
   assert.equal(calls[0].currentRevisionRef, headSha);

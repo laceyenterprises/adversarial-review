@@ -1137,7 +1137,7 @@ test('SCRATCHLEAK-01: unreadable lease defers disk cleanup without failing termi
 // HAMSCRATCHRO-01: a target-repo test can leave a directory without owner
 // write permission; scratch cleanup must still remove the tree safely.
 const canTestReadOnly = process.getuid?.() !== 0;
-function readOnlyScratch(root) {
+function readOnlyScratch(root, mode = 0o500) {
   const scratchDir = createHammerScratchDir(root);
   const outside = join(root, 'outside-target');
   mkdirSync(outside);
@@ -1146,7 +1146,9 @@ function readOnlyScratch(root) {
   mkdirSync(readonly, { recursive: true });
   writeFileSync(join(readonly, 'file'), 'synthetic');
   symlinkSync(outside, join(readonly, 'link'));
-  fs.chmodSync(readonly, 0o500);
+  fs.chmodSync(join(outside, 'kept.txt'), 0o444);
+  fs.linkSync(join(outside, 'kept.txt'), join(readonly, 'hardlink'));
+  fs.chmodSync(readonly, mode);
   return { scratchDir, outside, readonly };
 }
 function restoreReadOnly(path) { try { fs.chmodSync(path, 0o700); } catch {} }
@@ -1165,9 +1167,9 @@ function roFixture(t) {
   return root;
 }
 
-test('HAMSCRATCHRO-01: cleanup removes a scratch tree holding a read-only directory', { skip: !canTestReadOnly }, t => {
+for (const mode of [0o500, 0o000]) test(`scratch cleanup preserves outside inodes under mode ${mode.toString(8)}`, { skip: !canTestReadOnly }, t => {
   const root = roFixture(t);
-  const { scratchDir, outside } = readOnlyScratch(root);
+  const { scratchDir, outside } = readOnlyScratch(root, mode);
   t.after(() => restoreReadOnly(join(scratchDir, 'tmp-tests', 'tree', 'readonly')));
   const outsideMode = statSync(outside).mode;
   const messages = [];
@@ -1177,6 +1179,19 @@ test('HAMSCRATCHRO-01: cleanup removes a scratch tree holding a read-only direct
   // Neither the link target's contents nor its mode may change.
   assert.equal(readFileSync(join(outside, 'kept.txt'), 'utf8'), 'synthetic outside content');
   assert.equal(statSync(outside).mode, outsideMode);
+  assert.equal(statSync(join(outside, 'kept.txt')).mode & 0o777, 0o444);
+});
+
+test('scratch cleanup strips a trailing slash before unlinking a scratch symlink', t => {
+  const root = fixture(t);
+  const outside = join(root, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'kept'), 'synthetic');
+  const link = join(root, 'hammer-scratch-link');
+  symlinkSync(outside, link);
+  assert.equal(cleanupHammerScratchDir({ promptDir: root, scratchDir: `${link}/` }, logger), true);
+  assert.equal(existsSync(link), false);
+  assert.equal(readFileSync(join(outside, 'kept'), 'utf8'), 'synthetic');
 });
 
 test('HAMSCRATCHRO-01: an outside read-only directory behind a link keeps its mode', { skip: !canTestReadOnly }, t => {

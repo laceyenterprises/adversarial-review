@@ -2755,6 +2755,7 @@ test('FINDINGSCONTINUE-01 an overdue blocked continuation holds for an operator 
   await f.go({ logger });
   assert.equal(hold(), null);
   const now = fixtureNow + 2 * DAY;
+  f.db.prepare('UPDATE finding_batches SET error = ?').run('batch-preparation-failed');
   const reason = 'batch-decision-custody-retained';
   await f.go({ logger, now });
   assert.ok(logs.includes(`[findings-batch] needs-operator ${f.batch.batch_id}: ${reason}`));
@@ -2811,6 +2812,7 @@ test('FINDINGSCONTINUE-01 a malformed chain releases', async t => {
       f.launches.push(publicLaunchRow({ launchId: f.chain[0].launch_request_id, ticketRef: f.last.ticket_ref,
         key: `token-ceiling.${f.last.launch_request_id}`, status: 'failed' }));
     },
+    'whitespace continuation id': f => { f.last.launch_request_id = '  '; },
     'continuation of another batch': f => { f.last.ticket_ref = 'FINDINGS-foreign'; },
     'continuation for another repository': f => { f.last.target_repo = 'fixture/foreign'; },
     'two rows on the continuation key': f => {

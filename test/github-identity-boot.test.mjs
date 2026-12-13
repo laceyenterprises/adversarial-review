@@ -41,8 +41,9 @@ test('a complete identity check queues no pages', async () => {
 });
 
 test('follow-up boot checks all remediation publication roles including Grok', async () => {
-  await checkReviewServiceIdentityAtBoot('follow-up', {
+  const ok = await checkReviewServiceIdentityAtBoot('follow-up', {
     env: { GHA_ADAPTER_BIN: bin, MERGE_AGENT_AUTH_VIA_BROKER: 'true' }, log: quiet,
+    laneLoaderImpl: () => grokCfg({ remediator: true }),
     deliverAlertImpl: () => assert.fail('healthy boots must not page'),
     execFileImpl: async (_command, args) => {
       assert.deepEqual(new Set(args.filter((_, index) => args[index - 1] === '--role')),
@@ -50,6 +51,7 @@ test('follow-up boot checks all remediation publication roles including Grok', a
       return { stdout: JSON.stringify({ ok: true, checks: ['merge-agent', 'claude', 'codex', 'gemini', 'grok-agent'].map(role => ({ role, owner: 'fixture-org', ok: true })) }) };
     },
   });
+  assert.equal(ok, true);
 });
 
 test('a sustained token outage pages once and recovery resets its streak', async () => {
@@ -133,12 +135,13 @@ const grokCfg = (flags, { enabled = true } = {}) => ({ get: (key, dflt) => ({
   'grok.hammer.enabled': flags.hammer ?? false,
 }[key] ?? dflt) });
 
-async function bootWithGrokAppMissing({ loaderImpl, failing = ['grok-agent'] }) {
+async function bootWithGrokAppMissing({ loaderImpl, checkReviewer = false, failing = ['grok-agent'] }) {
   const pages = [];
   const requested = [];
   const ok = await checkReviewServiceIdentityAtBoot('follow-up', {
-    env: { GHA_ADAPTER_BIN: bin, MERGE_AGENT_AUTH_VIA_BROKER: 'true' }, log: quiet, sleepImpl: async () => {},
-    workerLaneLoaderImpl: loaderImpl,
+    env: { GHA_ADAPTER_BIN: bin, MERGE_AGENT_AUTH_VIA_BROKER: 'true',
+      GROK_REVIEWER_AUTH_VIA_BROKER: String(checkReviewer) }, log: quiet, sleepImpl: async () => {},
+    laneLoaderImpl: loaderImpl,
     deliverAlertImpl: async (message, page) => pages.push({ message, page }),
     execFileImpl: async (_command, args) => {
       const roles = args.filter((_, index) => args[index - 1] === '--role');
@@ -159,6 +162,16 @@ test('all Grok lanes off: grok-agent is not checked and no page is sent', async 
   assert.equal(ok, true);
   assert.deepEqual(pages, []);
   assert.deepEqual(new Set(requested), new Set(WORKER_FIXTURE_ROLES.filter(role => role !== 'grok-agent')));
+});
+
+test('enabled reviewer and hammer lanes do not check the Grok remediator identity', async () => {
+  const { ok, pages, requested } = await bootWithGrokAppMissing({
+    loaderImpl: () => grokCfg({ reviewer: true, hammer: true }), checkReviewer: true,
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(pages, []);
+  assert.ok(requested.includes('grok-reviewer'));
+  assert.ok(!requested.includes('grok-agent'));
 });
 
 test('an enabled Grok remediator lane still proves grok-agent and pages on failure', async () => {
@@ -195,4 +208,13 @@ test('unreadable CFG treats the Grok remediator lane as off, matching grok-revie
   assert.equal(ok, true);
   assert.deepEqual(pages, []);
   assert.ok(!requested.includes('grok-agent'));
+});
+
+test('CFG lane lookup reports invalid lanes and reads only the master switch for builders', async () => {
+  const { grokCfgLaneEnabled } = await import('../src/grok-reviewer-lane.mjs');
+  assert.throws(() => grokCfgLaneEnabled('reviewr', { loaderImpl: () => { throw new Error('unreadable'); } }), /unknown grok lane/);
+  assert.equal(grokCfgLaneEnabled('builder', { loaderImpl: () => ({ get(key) {
+    assert.equal(key, 'grok.enabled');
+    return true;
+  } }) }), true);
 });

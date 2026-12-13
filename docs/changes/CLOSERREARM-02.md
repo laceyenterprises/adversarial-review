@@ -34,14 +34,17 @@ touch the retry-cap ledger). The lifetime now gets one fresh attempt per
 
 Eligibility: lifetime spent; running revision known and different from the
 revision on every unrefunded-lifetime charge (and those charges are exactly the
-counted ones); no receipt for (PR, running revision); no earlier lifetime receipt
-names the current head (granted or consumed there). A charge with no revision
-re-arms nothing. The grant is per PR, so head churn cannot multiply it.
+counted ones); no receipt for (PR, running revision); no consumed lifetime receipt
+names the current head. A later grant supersedes pending lifetime receipts.
+A recovered charge consumes its original grant after supersession, so a
+pending replacement only applies on an uncovered head. Dispatch rechecks a
+lifetime re-arm under the closer intent lock before proceeding. A charge with
+no revision re-arms nothing. The grant is per PR, so head churn cannot multiply it.
 
 ## Worst-case spend
 
 One extra attempt per stuck PR per distinct deployed closer revision, and none on
-a head that already carried a lifetime re-arm. A PR that stays on one head gets
+a head already covered by a consumed lifetime re-arm. A PR that stays on one head gets
 exactly one extra attempt, however many revisions deploy after it. N deploys in a
 day bound a PR to N extra attempts, and only when its head changes between them.
 

@@ -2652,10 +2652,12 @@ async function dispatchAmaClosureFor({
   const standingBlockingFindingCount = Number(
     dispatchJob?.blockingFindingCount ?? reviewState.blockingFindingCount,
   ) || 0;
+  const terminalProofForDismissal = hamTerminalRemediationValidated
+    || (budgetPark && recordedTerminalReview === true);
   if (
     dismissStaleRequestChangesOnResolved &&
     standingBlockingFindingCount > 0 &&
-    !budgetParkProofFailed
+    (!budgetPark || (!budgetParkProofFailed && terminalProofForDismissal))
   ) {
     const dismissalHead = currentPrHeadSha || candidate?.headSha || null;
     const parkedDismissalKey = budgetPark
@@ -2670,7 +2672,7 @@ async function dispatchAmaClosureFor({
             repo: repoPath,
             prNumber,
             currentHeadSha: dismissalHead,
-            hamTerminalRemediationValidated,
+            hamTerminalRemediationValidated: terminalProofForDismissal,
             authoritativeReviewerLogins,
             env,
             logger,

@@ -11,6 +11,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { hammerRetryCapFilePath } from '../src/ama/hammer-retry-cap.mjs';
+import { acquireAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
+import { withClosureEvaluationReadCache } from '../src/closure-evaluation-cache.mjs';
+import { wakeConflictingRereviewOwner } from '../src/conflicting-rereview.mjs';
 
 const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname);
 const SUMMARY_MARKER = '@@WATCHER_CLAIM_LOOP_SUMMARY@@';
@@ -778,7 +781,7 @@ export async function load(url, context, nextLoad) {
     'fixture:follow-up-merge-agent': ${JSON.stringify(followUpMergeAgentSource)},
     'fixture:follow-up-retrigger-label': "export const RETRIGGER_REMEDIATION_LABEL = 'retrigger-remediation'; export async function retryPendingRetriggerAckComments() { return { attempted: 0, posted: 0 }; } export async function reportStalledRetriggerOutcomes() { return { checked: 0, spawned: 0, reported: 0 }; } export async function tryRetriggerRemediationFromLabel() { return { outcome: 'noop' }; }",
     'fixture:operator-retrigger-helpers': "export function findLatestFollowUpJob() { return null; }",
-    'fixture:reviewer-cascade': "export const CASCADE_FAILURE_CAP = 3; export function classifyReviewerFailure() { return 'unknown'; } export function clearCascadeState() {} export function clearReviewerCredentialOutage() { return null; } export function formatTransientFailureBreakdown() { return ''; } export function hasOperatorDecisionRequiredAlerted() { return false; } export function isReviewerSubprocessTimeout() { return false; } export function markCascadeCapExhaustedAlerted() { return { marked: true, state: {} }; } export function markOperatorDecisionRequiredAlerted() { return { marked: true, state: {} }; } export function readCascadeState() { return null; } export function recordReviewerBudgetDeferral() {} export function recordCascadeFailure() { return { consecutiveTransientFailures: 1, transientFailureBreakdown: {}, backoffMinutes: 1 }; } export function recordReviewerCredentialFailure() { return { active: false }; } export function recordTokenRefreshHold() { return { tokenRefreshHold: {} }; } export function shouldBackoffReviewerSpawn() { return { shouldBackoff: false }; } export function releaseReviewerCredentialProbe() { return false; } export function shouldPauseReviewerModel() { return { paused: false }; }",
+    'fixture:reviewer-cascade': "export const CASCADE_FAILURE_CAP = 3; export function classifyReviewerFailure() { return 'unknown'; } export function clearCascadeState() {} export function clearReviewerCredentialOutage() { return null; } export function formatTransientFailureBreakdown() { return ''; } export function hasOperatorDecisionRequiredAlerted() { return false; } export function isReviewerSubprocessTimeout() { return false; } export function markCascadeCapExhaustedAlerted() { return { marked: true, state: {} }; } export function markOperatorDecisionRequiredAlerted() { return { marked: true, state: {} }; } export function readCascadeState() { return null; } export function recordReviewerBudgetDeferral() {} export function recordCascadeFailure() { return { consecutiveTransientFailures: 1, transientFailureBreakdown: {}, backoffMinutes: 1 }; } export function recordReviewerCredentialFailure() { return { active: false }; } export function recordTokenRefreshHold() { return { tokenRefreshHold: {} }; } export function shouldBackoffReviewerSpawn() { return { shouldBackoff: false }; } export function releaseReviewerCredentialProbe() { return false; } export function recordUnverifiedReviewerCredentialSuccess() { return false; } export function shouldPauseReviewerModel() { return { paused: false }; }",
     'fixture:reviewer-reattach': "export function makeReviewPostedProbe() { return async () => null; } export function reviewerBotLogin(reviewer) { return reviewer ? 'codex-reviewer-lacey' : null; } export function probeReviewerSession() { return { alive: false, matched: false }; } export async function reconcileReviewerSessions() { return { reconciled: 0, skipped: 0 }; }",
     'fixture:reviewer-timeout': "export const REVIEWER_PROCESS_SLACK_MS = 300000; export function resolveNominalReviewerTimeoutMs() { return 300000; } export function resolveReviewerTimeoutMs() { return 300000; } export function resolveProgressTimeoutMs() { return 300000; } export function resolveAgyReviewerSubprocessTimeoutMs() { return 300000; } export function resolveGeminiReviewerProcessTimeoutMs() { return 300000; } export function resolveAgyPrintTimeoutMs() { return 1140000; }",
     'fixture:reviewer-broker-refresh': "globalThis.__watcherClaimLoopBrokerRefreshes = 0; export function followUpServiceTokenCoversHandoff() { return false; } export const BROKER_REVIEWER_ROLES = []; export function brokerTokenTimeoutMs() { return 21000; } export const REVIEWER_TOKEN_REFRESH_SKEW_MS = 300000; export const REVIEWER_TOKEN_FALLBACK_TTL_MS = 1200000; export async function fetchReviewerTokenFromBroker() { throw new Error('unexpected broker mint in claim-loop fixture'); } export function fetchReviewerTokenFromBrokerSync() { throw new Error('unexpected sync broker mint in claim-loop fixture'); } export async function refreshReviewerBrokerTokens() { globalThis.__watcherClaimLoopBrokerRefreshes += 1; return { refreshed: 0, failed: 0, skipped: 3 }; } export async function refreshWatcherGithubToken() { return { refreshed: false, reason: 'fixture' }; } export function resolveWatcherGhBrokerRole() { return 'merge-agent'; }",
@@ -5812,6 +5815,47 @@ test('LABELSTOPOWNER-01: failed CI requeue pages before the watcher releases its
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
+test('a conflict wake retains closer custody when the ledger or retry chain is unreadable', async t => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'conflict-wake-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const identity = { rootDir, repo: 'fixture/closer', prNumber: 1, headSha: 'a'.repeat(40) };
+  assert.equal(acquireAmaCloserLease(identity).acquired, true);
+  updateAmaCloserLease({ ...identity, status: 'dispatched', lrqId: 'lrq_fixture' });
+  let candidateReads = 0;
+  const options = { ...identity, repoPath: identity.repo, owner: 'hammer', logger: { warn() {} },
+    fetchCandidate: async () => { candidateReads++; } };
+  for (const readLaunchStatus of [
+    async () => { throw new Error('fixture transport failure'); },
+    async () => ({ ok: false, reason: 'dispatch-read-unavailable' }),
+    async () => ({ ok: true, row: { status: 'failed' }, retryChainUnreadable: true }),
+  ]) {
+    await wakeConflictingRereviewOwner({ ...options, readLaunchStatus });
+    assert.equal(candidateReads, 0);
+  }
+  await wakeConflictingRereviewOwner({ ...options, readLaunchStatus: async () => ({
+    ok: true, row: { status: 'failed' }, retryChain: [],
+  }) });
+  assert.equal(candidateReads, 1);
+
+  let leaseReads = 0;
+  const wake = () => wakeConflictingRereviewOwner({ ...options, readLaunchStatus });
+  async function readLaunchStatus() {
+    leaseReads++;
+    return { ok: true, row: { status: 'running' }, retryChain: [] };
+  }
+  await withClosureEvaluationReadCache(async () => {
+    await wake();
+    await wake();
+    assert.equal(leaseReads, 1);
+    updateAmaCloserLease({ ...identity, status: 'dispatched', lrqId: 'lrq_fixture', now: '2026-12-01T00:00:00.000Z' });
+    await wake();
+    assert.equal(leaseReads, 2);
+  });
+  await withClosureEvaluationReadCache(wake);
+  assert.equal(leaseReads, 3);
+  assert.equal(candidateReads, 1);
+});
+
 for (const [owner, completedRounds, jobStatus] of [
   ['remediator', 0, 'completed'], ['hammer', 0, null], ['hammer', 1, 'completed'],
 ]) {
@@ -5828,6 +5872,7 @@ for (const [owner, completedRounds, jobStatus] of [
         }`,
       [snapshot]: `export * from '${snapshot}?actual';
         export function fetchMergeAgentCandidateSnapshot() {
+          if (globalThis.failConflictRead) throw new Error('synthetic snapshot read failure');
           return { headRefOid: 'sha-happy-101', mergeable: 'CONFLICTING', state: 'OPEN' };
         }`,
       [handoff]: `import { selectConflictingRereviewOwner as selectOwner } from '${handoff}?actual';
@@ -5860,6 +5905,12 @@ for (const [owner, completedRounds, jobStatus] of [
         assert.equal(globalThis.conflictWakes[0].row.reviewer_session_uuid, null);
         assert.equal(globalThis.conflictWakes[0].row.failure_message, '[head-conflicting] ${owner}');
         const firstPollAdmissions = globalThis.conflictAdmissions;
+        const wakesBeforeError = globalThis.conflictWakes.length;
+        globalThis.failConflictRead = true;
+        await pollOnce(octokit, pollOptions);
+        globalThis.failConflictRead = false;
+        assert.equal(globalThis.conflictWakes.length, wakesBeforeError);
+        assert.equal(db.prepare('SELECT review_status FROM reviewed_prs WHERE pr_number=101').get().review_status, 'ci-blocked');
         if ('${owner}' === 'remediator') {
           globalThis.conflictJob.status = 'in_progress';
           await pollOnce(octokit, pollOptions);

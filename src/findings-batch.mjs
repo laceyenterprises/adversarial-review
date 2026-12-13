@@ -469,7 +469,7 @@ function findingBatchDispatchKey(batch, publish = false) {
 function matchesFindingBatchLaunch(batch, row) {
   return row.ticket_ref === `FINDINGS-${batch.batch_id}`
     && [batch.repo, batch.repo.split('/').at(-1)].includes(row.target_repo)
-    && typeof row.launch_request_id === 'string' && Boolean(row.launch_request_id);
+    && typeof row.launch_request_id === 'string' && Boolean(row.launch_request_id.trim());
 }
 
 export async function readFindingBatchLaunches(batch, { env, rootDir, readLaunches, timeoutMs }, keys = null) {
@@ -735,13 +735,9 @@ async function publishFindingBatch({ db, batch, result, dir, outputPath, env, ro
     if (!preparation.succeeded && !handoffCandidate) {
       const chain = await followFindingBatchContinuation(batch,
         { env, rootDir, readLaunches, timeoutMs: probeTimeoutMs }, { sourceBranch });
-      if (chain.state === 'running') {
+      if (chain.state === 'running' || chain.state === 'blocked') {
         clearFindingBatchError(db, batch);
-        setHold(null);
-        return;
-      }
-      if (chain.state === 'blocked') {
-        setHold(overdue ? DECISION_CUSTODY_HOLD : null);
+        setHold(chain.state === 'blocked' && overdue ? DECISION_CUSTODY_HOLD : null);
         return;
       }
       if (chain.state === 'unreadable') {

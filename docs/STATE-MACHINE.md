@@ -739,7 +739,7 @@ data/reviews.db
 | `pending` | eligible for watcher review / re-review |
 | `pending-upstream` | transient upstream/provider failure; parked behind the file-backed cascade backoff window, reclaimable by the normal claim once it expires (does not burn `review_attempts`) |
 | `reviewing` | reviewer subprocess in flight; durable claim before spawn |
-| `ci-blocked` | Re-review admission found failed external CI with no remediation job left, or confirmed a conflict on the exact head with no external CI. For failed CI, every poll inspects external CI on the current PR head before hammer ownership or follow-up deferral. Confirmed green current-head CI releases through `requestReviewRereview` to the normal FIFO queue for that head and logs `ci-blocked released: head <sha> green`; normal admission still defers reviewers for active remediation. Red, pending, unknown or racing CI cannot admit a reviewer; a confirmed moved head replaces the stale failed-CI parking head. Otherwise, active follow-up deferral precedes hammer reconciliation; closer-head suppression only gates reviewer dispatch. For `head-conflicting`, an active exact-head follow-up job retains ownership, and a matching completed publication can requeue while its round budget remains. The watcher records hammer ownership if no such job exists or a requeued job stops, fails, or exhausts its budget on the same conflicting head. Confirmation of a new head or resolved conflict releases the review through `requestReviewRereview` and normal admission rechecks CI. Unconfirmed evidence retains the parked row. |
+| `ci-blocked` | Re-review admission found failed external CI with no remediation job left, or confirmed a conflict on the exact head with no external CI. For failed CI, every poll inspects external CI on the current PR head before hammer ownership or follow-up deferral. Confirmed green current-head CI releases through `requestReviewRereview` to the normal FIFO queue for that head and logs `ci-blocked released: head <sha> green`; normal admission still defers reviewers for active remediation. Red, pending, unknown or racing CI cannot admit a reviewer; a confirmed moved head replaces the stale failed-CI parking head. Otherwise, active follow-up deferral precedes hammer reconciliation; closer-head suppression only gates reviewer dispatch. For `head-conflicting`, an active exact-head follow-up job retains ownership, and a matching completed publication can requeue while its round budget remains. The watcher records hammer ownership if no such job exists or a requeued job stops, fails, or exhausts its budget on the same conflicting head. A hammer wake defers while the current dispatched lease has live, parked or unreadable launch or retry evidence. Confirmation of a new head or resolved conflict releases the review through `requestReviewRereview` and normal admission rechecks CI. Unconfirmed evidence retains the parked row. Conflict parking leaves ordinary re-review wakes unconsumed until the live head moves or the conflict resolves. |
 | `posted` | review posted successfully |
 | `failed` | review attempt failed; eligible same-head retries use normal dispatch gates; a new head archives the failure and re-arms the row before admission |
 | `failed-orphan` | watcher restarted while a `reviewing` row was in flight and safe automatic recovery could not be proven — sticky unless a matching posted GitHub review is found; manual recovery uses `npm run reconcile-posted-orphans` for posted-review backfill or `npm run retrigger-review` after operator verification |
@@ -1224,9 +1224,12 @@ new PR
   `npm run diagnose-stuck-rereview` reports affected credential routes as
   `recovering` while they await a verified post, including routes whose probe
   budget has been exhausted. It reports the state of open `pending-upstream`
-  rows and counts a row as stuck once it reaches the existing threshold and
-  any recorded retry deadline or review lease has expired. `--apply` skips
-  these holds and continues to re-arm eligible queued rereviews.
+  rows. Active credential recovery keeps marked rows out of the stuck count.
+  Other upstream holds count as stuck once they reach the existing threshold
+  and any recorded retry deadline or review lease has expired. A successful
+  post without verified route evidence appears in recovery diagnostics.
+  `--apply` skips upstream holds and continues to re-arm eligible queued
+  rereviews even if it cannot read the route diagnostics.
   `provider-overloaded` preserves HTTP 529/backend capacity failures separately
   from generic `cascade` so pipeline health can report provider instability
   without burning the normal review attempt budget.
@@ -4175,11 +4178,15 @@ re-arm nothing.
 CLOSERREARM-02: the same re-arm now covers the lifetime ceiling, once per (PR,
 revision) rather than per head. R07 `lifetime-exhausted` stops holding for the
 running revision when every charge that counts toward the lifetime recorded a
-different revision and no earlier lifetime re-arm names the current head; the
+different revision and no consumed lifetime grant names the current head; the
 watcher pass, the next-action decision and `hq merge-agent rescue --apply` read
 one cap evaluation, so rescue no longer decides `dispatch-closer` and then
 refuses. The next confirmed charge consumes the receipt and the ceiling binds
-again; a stuck head gets no further lifetime re-arm until its head changes.
+again. A deploy can supersede a pending grant. A recovered charge consumes
+its revision's grant even after supersession. Both the grant and charge
+heads are then covered, so a pending replacement grant can apply only on
+an uncovered head. Launch admission rechecks the lifetime grant under the
+closer intent lock.
 
 REMEDIATORLANE-01 extends the existing follow-up-job.10 requeue trigger: a
 claimed native job whose remaining declared lanes require account-bound HQ

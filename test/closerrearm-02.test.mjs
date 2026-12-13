@@ -130,18 +130,79 @@ test('no re-arm under C when the B attempt ended on the same head', t => {
   assert.equal(receipts(rootDir)[closerRevisionLifetimeRearmKey(REVISION_C)], undefined);
 });
 
-test('an unconsumed B grant on a head also blocks a C grant for that head', t => {
+test('a newer revision replaces an unspent lifetime grant on the same head', t => {
+  const rootDir = scratch(t);
+  charge(rootDir, 'lrq_refunded', REVISION_B, 0);
+  assert.equal(retryCap.refundCloserSelfError(rootDir, identity, {
+    jobKey: HEAD, headSha: HEAD, launchRequestId: 'lrq_refunded', now: at(1),
+  }).refunded, true);
+  spendLifetime(rootDir, REVISION_A);
+  assert.equal(grant(rootDir, REVISION_B).granted, true);
+  assert.equal(grant(rootDir, REVISION_C).granted, true);
+  const prior = receipts(rootDir)[closerRevisionLifetimeRearmKey(REVISION_B)];
+  assert.deepEqual([prior.state, prior.supersededBy, prior.supersededAt], ['superseded', REVISION_C, at(30)]);
+  assert.equal(cap(rootDir, REVISION_B).capExhausted, true);
+  assert.equal(cap(rootDir, REVISION_C).capExhausted, false);
+  assert.deepEqual(grant(rootDir, REVISION_B), { granted: false, reason: 'already-rearmed' });
+});
+
+test('a recovered late charge binds the original and actual dispatch heads after supersession', t => {
+  const rootDir = scratch(t);
+  spendLifetime(rootDir, REVISION_A);
+  grant(rootDir, REVISION_B);
+  grant(rootDir, REVISION_C);
+  assert.equal(cap(rootDir, REVISION_C).closerRevisionLifetimeRearmApplied, true);
+  const key = closerRevisionLifetimeRearmKey(REVISION_B);
+  const dispatch = { headSha: OTHER_HEAD, dispatchKey: 'fixture-late-charge' };
+  charge(rootDir, 'lrq_late', REVISION_B, 31, dispatch);
+  charge(rootDir, 'lrq_late', REVISION_B, 32, dispatch);
+  const ledger = readHammerRetryCapLedger(rootDir, identity);
+  assert.equal(ledger.lifetimeAttemptCount, LIFETIME + 1);
+  assert.deepEqual([ledger.closerRevisionRearms[key].state, ledger.closerRevisionRearms[key].consumedHeadSha,
+    ledger.closerRevisionRearms[key].consumedAt], ['consumed', OTHER_HEAD, at(31)]);
+  const nextRevision = `git:${'4'.repeat(40)}`;
+  for (const headSha of [HEAD, OTHER_HEAD]) {
+    assert.equal(cap(rootDir, REVISION_C, { headSha }).lifetimeCapExhausted, true);
+    assert.deepEqual(grant(rootDir, nextRevision, { headSha }), { granted: false, reason: 'same-head' });
+  }
+  assert.equal(cap(rootDir, REVISION_C, { headSha: 'e'.repeat(40) }).closerRevisionLifetimeRearmApplied, true);
+
+  // Simulate a ledger written by the old recovery path.
+  updateHammerRetryCapLedger(rootDir, identity, current => {
+    const { consumedHeadSha, consumedAt, launchRequestId, dispatchKey, ...receipt } = current.closerRevisionRearms[key];
+    current.closerRevisionRearms[key] = { ...receipt, state: 'superseded' };
+    return current;
+  });
+  assert.equal(cap(rootDir, REVISION_C, { headSha: OTHER_HEAD }).lifetimeCapExhausted, true);
+  assert.deepEqual(grant(rootDir, nextRevision, { headSha: OTHER_HEAD }), { granted: false, reason: 'same-head' });
+});
+
+test('a confirmed charge consumes its lifetime grant even when the cap no longer binds', t => {
   const rootDir = scratch(t);
   spendLifetime(rootDir, REVISION_A);
   assert.equal(grant(rootDir, REVISION_B).granted, true);
-  assert.deepEqual(grant(rootDir, REVISION_C), { granted: false, reason: 'same-head' });
+  const key = closerRevisionLifetimeRearmKey(REVISION_B);
+  charge(rootDir, 'lrq_ordinary', REVISION_B, 31, { lifetimeDispatchCeiling: LIFETIME + 2 });
+  assert.equal(receipts(rootDir)[key].state, 'consumed');
+  // Pre-fix ledgers could persist a pending grant beside a charge by the same revision.
+  updateHammerRetryCapLedger(rootDir, identity, ledger => {
+    ledger.closerRevisionRearms[key].state = 'pending';
+    return ledger;
+  });
+  assert.equal(cap(rootDir, REVISION_B).lifetimeCapExhausted, true);
+});
+
+test('a null charge entry cannot prove lifetime spend provenance', t => {
+  const rootDir = scratch(t);
+  spendLifetime(rootDir, REVISION_A);
+  updateHammerRetryCapLedger(rootDir, identity, ledger => {
+    ledger.dispatchCharges.lrq_life_0 = null;
+    return ledger;
+  });
+  assert.deepEqual(grant(rootDir, REVISION_B), { granted: false, reason: 'revision-unrecorded' });
 });
 
 test('a head change lets a later revision re-arm once more', t => {
-  const rootDir = scratch(t);
-  spendLifetime(rootDir, REVISION_A);
-  assert.equal(grant(rootDir, REVISION_B).granted, true);
-  charge(rootDir, 'lrq_lifetime_rearmed', REVISION_B, 31);
   // The attempt moved the PR head; the reviewed head (series key) stays or advances.
   for (const jobKey of [HEAD, OTHER_HEAD]) {
     const rearmed = scratch(t);
@@ -157,9 +218,8 @@ test('a head change lets a later revision re-arm once more', t => {
       { jobKey, headSha: OTHER_HEAD, closerRevision: REVISION_C });
     assert.equal(decision.capExhausted, false);
     assert.equal(decision.lifetimeCapExhausted, false);
+    assert.equal(receipts(rearmed)[closerRevisionLifetimeRearmKey(REVISION_B)].state, 'consumed');
   }
-  // Only one re-arm per (PR, revision): B's receipt is untouched by C's.
-  assert.equal(receipts(rootDir)[closerRevisionLifetimeRearmKey(REVISION_B)].state, 'consumed');
 });
 
 test('the lifetime grant never lifts a ceiling of zero or the per-head grant path', t => {

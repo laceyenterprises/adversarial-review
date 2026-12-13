@@ -756,12 +756,14 @@ async function runFollowUpDaemonIterationWithinRepositoryCycle({
       if (stderrChunks.length > 0) {
         logTick('stuck-rereview-apply', `stderr=${JSON.stringify(stderrChunks.join('').trim())}`);
       }
+      const actionableResults = payload?.applyResults?.filter(result => result.reason !== 'pending-upstream-diagnostic-only');
       logTick(
         'stuck-rereview-apply',
         `candidates=${payload?.totalCandidates ?? 'unknown'} stuck=${payload?.stuckCount ?? 'unknown'} ` +
         `applied=${payload?.appliedCount ?? 'unknown'} skipped=${payload?.skippedApplyCount ?? 'unknown'} ` +
         `failed=${payload?.failedApplyCount ?? 'unknown'}` +
-        (payload?.applyResults ? ` applyResults=${JSON.stringify(payload.applyResults)}` : '')
+        (actionableResults ? ` upstreamDiagnosticSkips=${payload.applyResults.length - actionableResults.length}` : '') +
+        (actionableResults?.length ? ` applyResults=${JSON.stringify(actionableResults)}` : '')
       );
       if (code !== 0) {
         throw new Error(`diagnose-stuck-rereview --apply exited ${code}`);

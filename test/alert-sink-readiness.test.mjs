@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -223,4 +223,91 @@ test('ARC-28 passes on old residue and still fails on residue newer than the del
   const failing = await arc28For(readAlertSinkHealth({ env: fresh.env }));
   assert.equal(failing.ready, false);
   assert.equal(failing.reasons[0].code, 'alert-sink-not-ready');
+});
+
+test('unknown residue time is visible beside readable unstamped quarantine history', t => {
+  const sink = makeSink(t);
+  sink.delivered(DELIVERED);
+  const oldFile = sink.sinkFile('quarantine', 'unstamped.json');
+  writeFileSync(oldFile, '{}');
+  utimesSync(oldFile, new Date(OLD), new Date(OLD));
+  assert.equal(readAlertSinkHealth({ env: sink.env }).newestResidueAt, OLD);
+  utimesSync(oldFile, new Date(NEW), new Date(NEW));
+  assert.equal(readAlertSinkHealth({ env: sink.env }).ready, false);
+  utimesSync(oldFile, new Date(OLD), new Date(OLD));
+  sink.deadLetter('unreadable', NEW);
+  const health = readAlertSinkHealth({ env: sink.env, fsImpl: {
+    statSync(path) {
+      if (path === sink.sinkFile('dead-letter', 'unreadable.json')) throw new Error('synthetic unavailable residue');
+      return statSync(path);
+    },
+  } });
+  assert.equal(health.ready, false);
+  assert.equal(health.newestResidueAt, null);
+  assert.match(health.healthCheckError, /residue timestamp unavailable/);
+});
+
+test('successful delivery records its timestamp when residue listing fails', async t => {
+  const sink = makeSink(t);
+  const fsImpl = { existsSync: () => true, readFileSync: () => 'synthetic-token',
+    readdirSync(path) {
+      if (path === sink.sinkFile('dead-letter')) throw Object.assign(new Error('synthetic listing failure'), { code: 'EACCES' });
+      return readdirSync(path);
+    },
+  };
+  await deliverAlert('synthetic alert', { env: sink.env, fsImpl, now: new Date(DELIVERED),
+    requestText: async () => { throw new Error('ECONNREFUSED'); } });
+  const result = await drainPendingAlerts({ env: sink.env, fsImpl, now: new Date(NEW), requestText: async () => 'ok' });
+  assert.equal(result.drained, 1);
+  const stored = JSON.parse(readFileSync(sink.sinkFile('health.json'), 'utf8'));
+  assert.equal(stored.lastDeliveredAt, NEW);
+  assert.equal(stored.ready, false);
+  assert.match(stored.healthCheckError, /synthetic listing failure/);
+});
+
+test('dead-letter persistence refreshes stale readiness diagnostics', async t => {
+  const sink = makeSink(t);
+  sink.delivered(DELIVERED);
+  writeFileSync(sink.sinkFile('health.json'), JSON.stringify({
+    lastDeliveredAt: DELIVERED, healthCheckError: 'prior scan failed', newestResidueAt: OLD,
+  }));
+  const options = {
+    env: { ...sink.env, ADVERSARIAL_ALERT_DELIVERY_MAX_ATTEMPTS: '1' },
+    fsImpl: { existsSync: () => true, readFileSync: () => 'synthetic-token' },
+    now: new Date(NEW),
+    requestText: async () => { throw new Error('ECONNREFUSED'); },
+  };
+  await deliverAlert('synthetic alert', options);
+  const result = await drainPendingAlerts(options);
+  assert.equal(result.results[0]?.status, 'dead-lettered');
+  const stored = JSON.parse(readFileSync(sink.sinkFile('health.json'), 'utf8'));
+  assert.equal(stored.ready, false);
+  assert.equal(stored.healthCheckError, null);
+  assert.equal(stored.newestResidueAt, NEW);
+  assert.equal(stored.deadLetterCount, 1);
+});
+
+test('alternating sinks reuse cached recorded times and list residue once per read', t => {
+  const sinks = [makeSink(t), makeSink(t)];
+  let reads = 0;
+  let lists = 0;
+  const fsImpl = {
+    readFileSync(path, ...options) {
+      if (sinks.some(sink => path === sink.sinkFile('dead-letter', 'entry.json'))) reads++;
+      return readFileSync(path, ...options);
+    },
+    readdirSync(path) {
+      if (sinks.some(sink => path === sink.sinkFile('dead-letter'))) lists++;
+      return readdirSync(path);
+    },
+  };
+  for (const sink of sinks) {
+    sink.deadLetter('entry', OLD);
+    sink.delivered(DELIVERED);
+  }
+  for (const sink of [...sinks, ...sinks]) {
+    assert.equal(readAlertSinkHealth({ env: sink.env, fsImpl }).ready, true);
+  }
+  assert.equal(reads, 2);
+  assert.equal(lists, 4);
 });

@@ -1907,11 +1907,12 @@ test('oauth-broken across distinct PRs opens a model outage and success re-arms 
       });
     };
     const freshPost = Date.parse('2026-09-25T18:15:01.000Z');
+    settle({ durablePostedAt: freshPost, pipeline: {} });
+    assert.equal(readReviewerCredentialOutage(rootDir, 'claude').lastUnverifiedSuccessAt, new Date(freshPost).toISOString());
     for (const result of [
       {},
       { verifiedReviewerPostedAt: Date.parse('2026-09-25T18:10:10.000Z') },
       { verifiedReviewerPostedAt: freshPost, effectiveReviewerModel: 'codex' },
-      { durablePostedAt: freshPost, pipeline: {} },
       { verifiedReviewerPostedAt: freshPost, tokenUsage: { source: 'preserved-review-redelivery' } },
     ]) {
       settle(result);

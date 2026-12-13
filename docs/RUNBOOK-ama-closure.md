@@ -6196,7 +6196,10 @@ exists for (PR, running revision), the closure pass, the closer and
 `hq merge-agent rescue --apply` grant one fresh attempt through the same cap
 evaluation, recorded as a permanent `closerRevisionRearms` receipt keyed
 `lifetime:<revision>`. The attempt is charged under the running revision like any
-other, so the ceiling binds again at once. A charge with no recorded revision
+other, so the ceiling binds again at once. A newer revision can supersede a
+pending grant. A recovered charge consumes the original revision's grant
+even after supersession and fences its grant and dispatch heads against
+other lifetime grants. A charge with no recorded revision
 re-arms nothing. If that attempt ends with the PR on the same head, no later
 revision re-arms the lifetime for that head: the PR waits for a new head, and a
 later revision then gets one more. Worst-case spend is one extra closer attempt

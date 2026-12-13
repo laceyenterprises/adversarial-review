@@ -133,7 +133,7 @@ let flight;
 // Hammer needs its own TAP and native-addon evidence and checks that the checkout stays clean.
 if (process.env.CI !== 'true' && process.env.CI !== '1'
     && !process.env.AR_TEST_TIMINGS && !process.env.AR_TEST_CHECKPOINT
-    && !process.env.AR_TEST_NATIVE_ADDON_REPORT) {
+    && process.env.AR_TEST_NO_SHARE !== '1' && !process.env.AR_TEST_NATIVE_ADDON_REPORT) {
   flight = await localTestFlight(realpathSync(repoRoot), plan.files).catch(error => {
     console.error('Local test result sharing unavailable:', error.message);
   });
@@ -264,6 +264,8 @@ try {
     // invoke their own runner with a different repo or explicit file list.
     'AR_TEST_PR_BASE', 'AR_TEST_PR_SHARD', 'AR_TEST_FULL_SHARD',
     'AR_TEST_TIMINGS', 'AR_TEST_CHECKPOINT', 'AR_TEST_SHARD_CONFIG', 'NODE_COMPILE_CACHE', 'NODE_TEST_CONTEXT',
+    // Nested runner fixtures choose their own test-sharing policy.
+    'AR_TEST_NO_SHARE',
     'CODEX_HOME', 'CODEX_SOURCE_HOME', 'CODEX_AUTH_PATH', 'GEMINI_HOME',
     'GEMINI_OAUTH_CREDS_PATH', 'CLAUDE_CONFIG_DIR',
     'CODEX_SESSION_ROOTS', 'CODEX_SESSION_ROOT',

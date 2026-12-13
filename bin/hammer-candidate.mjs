@@ -15,5 +15,7 @@ try {
   } else if (verb === 'discard') discardHammerCandidates({ repo, prNumber, rootDir });
   else process.stderr.write('usage: hammer-candidate.mjs apply | discard\n');
 } catch (error) {
-  console.log(`HAM candidate: not applied (${hammerCandidateDiagnostic(error)}); starting from the live PR head`);
+  const diagnostic = hammerCandidateDiagnostic(error);
+  if (verb === 'discard') console.error(`HAM candidate: discard failed (${diagnostic})`);
+  else console.log(`HAM candidate: not applied (${diagnostic}); starting from the live PR head`);
 }

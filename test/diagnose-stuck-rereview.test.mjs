@@ -15,7 +15,7 @@ import {
   readJobsForPR,
 } from '../src/diagnose-stuck-rereview.mjs';
 import { collectReviewLatencyReport } from '../src/review-latency-report.mjs';
-import { recordCascadeFailure, recordReviewerCredentialFailure } from '../src/reviewer-cascade.mjs';
+import { recordCascadeFailure, recordReviewerCredentialFailure, recordUnverifiedReviewerCredentialSuccess, shouldPauseReviewerModel } from '../src/reviewer-cascade.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -169,17 +169,25 @@ test('diagnoses overdue upstream holds in queue and exact-PR scans without re-ar
 test('reports a reviewer route waiting for recovery evidence', async (t) => {
   const root = makeRoot(t);
   const repo = 'example/review-fixture';
-  seedReviewedPRsRow(root, { repo });
+  seedReviewedPRsRow(root, { repo, review_status: 'pending-upstream', failed_at: '2026-01-02T03:04:05.000Z' });
+  const db = openReviewStateDb(root);
+  db.prepare('UPDATE reviewed_prs SET failure_message = ?').run('[outage-transient:reviewer-credential:fixture-reviewer] synthetic');
+  db.close();
   for (const prNumber of [1, 2]) {
     recordReviewerCredentialFailure(root, {
       reviewerModel: 'fixture-reviewer', repo, prNumber, failedAt: '2026-01-02T03:04:05.000Z',
     });
   }
+  assert.equal(shouldPauseReviewerModel(root, 'fixture-reviewer', { now: '2026-01-02T03:10:00.000Z' }).probe, true);
+  assert.equal(recordUnverifiedReviewerCredentialSuccess(root, 'fixture-reviewer', '2026-01-02T03:10:05.000Z'), true);
   const result = await runDiagnose(root);
   assert.equal(result.code, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout).reviewerRouteRecoveries, [{
+  const report = JSON.parse(result.stdout);
+  assert.match(report.rows[0].classification.reason, /held by recovering reviewer route fixture-reviewer/);
+  assert.deepEqual(report.reviewerRouteRecoveries, [{
     route: 'fixture-reviewer', status: 'recovering', startedAt: '2026-01-02T03:04:05.000Z',
-    nextProbeAt: '2026-01-02T03:09:05.000Z', probesExhausted: false,
+    nextProbeAt: '2026-01-02T03:15:00.000Z', probesExhausted: false,
+    lastUnverifiedSuccessAt: '2026-01-02T03:10:05.000Z',
   }]);
 });
 
@@ -1093,4 +1101,15 @@ test('HOLDRELEASE-01: held watchdog passes spend no re-arm attempts or erase rea
     const blocked = applyStuckRereviewRows({ db, rootDir, stuckRows: [{ row: failed }], requestedAt: '2026-10-11T14:00:00Z' });
     assert.equal(blocked[0].reason, 'terminal-failure-evidence-present');
   } finally { db.close(); }
+});
+
+test('unavailable recovery diagnostics allow the apply command to continue', async t => {
+  const root = makeRoot(t);
+  seedReviewedPRsRow(root, { review_status: 'pending-upstream', failed_at: '2026-01-02T03:04:05.000Z' });
+  writeFileSync(join(root, 'data', 'reviewer-credential-outages'), 'synthetic non-directory');
+  const result = await runDiagnose(root, '--apply');
+  assert.equal(result.code, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.reviewerRouteRecoveriesError, 'ENOTDIR');
+  assert.deepEqual(report.applyResults.map(({ reason }) => reason), ['pending-upstream-diagnostic-only']);
 });

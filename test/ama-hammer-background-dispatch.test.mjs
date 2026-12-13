@@ -1074,6 +1074,28 @@ test('a lifetime-capped stale head validates terminal remediation and reuses suc
   assert.equal(payloads.length, 0);
 });
 
+test('a parked stale head without terminal proof skips verdict dismissal', async t => {
+  const { args } = lifetimeCappedStaleHeadFixture(t);
+  args.resolveHamTerminalRemediationEvidenceImpl = async () => null;
+  let dismissals = 0;
+  args.dismissSupersededBlockingVerdictAtRemediatedHeadImpl = async () => { dismissals++; };
+  assert.equal((await maybeDispatchAmaClosureFor(args)).reason, 'closure-lifetime-exhausted');
+  assert.equal(dismissals, 0);
+});
+
+test('a parked stale head can use its durable exact-head validation marker for dismissal', async t => {
+  const { args, liveHead } = lifetimeCappedStaleHeadFixture(t);
+  args.headHasValidatedHamTerminalRemediationImpl = ({ headSha }) => headSha === liveHead;
+  args.resolveHamTerminalRemediationEvidenceImpl = async () => null;
+  const dismissals = [];
+  args.dismissSupersededBlockingVerdictAtRemediatedHeadImpl = async input => {
+    dismissals.push([input.currentHeadSha, input.hamTerminalRemediationValidated]);
+    return { ok: true };
+  };
+  assert.equal((await maybeDispatchAmaClosureFor(args)).reason, 'closure-lifetime-exhausted');
+  assert.deepEqual(dismissals, [[liveHead, true]]);
+});
+
 for (const [name, implementation, timeout] of [
   ['transient suppression proof', 'resolveHeadCloserCommitSuppressionImpl', false],
   ['terminal evidence timeout', 'resolveHamTerminalRemediationEvidenceImpl', true],

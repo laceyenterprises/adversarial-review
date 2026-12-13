@@ -135,6 +135,7 @@ import {
   recordTokenRefreshHold,
   shouldPauseReviewerModel,
   releaseReviewerCredentialProbe,
+  recordUnverifiedReviewerCredentialSuccess,
 } from './reviewer-cascade.mjs';
 import {
   PROVIDER_OVERLOADED_FAILURE_CLASS,
@@ -1853,6 +1854,10 @@ function settleReviewerAttempt({
             );
           },
         });
+        if (!Number.isFinite(result.verifiedReviewerPostedAt)
+          && recordUnverifiedReviewerCredentialSuccess(rootDir, route, postedAt)) {
+          log.warn?.(`[watcher] Reviewer credential route ${route} posted without recovery evidence repo=${repoPath} pr=${prNumber}`);
+        }
         if (recovered?.active || recovered?.exhausted) {
           log.log?.(`[watcher] Reviewer credential route ${route} recovered after verified review post `
             + `repo=${repoPath} pr=${prNumber} head=${reviewedHead} posted_at=${new Date(result.verifiedReviewerPostedAt).toISOString()}`);

@@ -15,7 +15,13 @@ import {
   readJobsForPR,
 } from '../src/diagnose-stuck-rereview.mjs';
 import { collectReviewLatencyReport } from '../src/review-latency-report.mjs';
-import { recordCascadeFailure, recordReviewerCredentialFailure, recordUnverifiedReviewerCredentialSuccess, shouldPauseReviewerModel } from '../src/reviewer-cascade.mjs';
+import {
+  readReviewerCredentialOutage,
+  recordCascadeFailure,
+  recordReviewerCredentialFailure,
+  recordUnverifiedReviewerCredentialSuccess,
+  shouldPauseReviewerModel,
+} from '../src/reviewer-cascade.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -179,6 +185,11 @@ test('reports a reviewer route waiting for recovery evidence', async (t) => {
     });
   }
   assert.equal(shouldPauseReviewerModel(root, 'fixture-reviewer', { now: '2026-01-02T03:10:00.000Z' }).probe, true);
+  const reservedOutage = readReviewerCredentialOutage(root, 'fixture-reviewer');
+  for (const postedAt of [undefined, 'not-a-timestamp', '2026-01-02T03:09:59.999Z']) {
+    assert.equal(recordUnverifiedReviewerCredentialSuccess(root, 'fixture-reviewer', postedAt), false);
+    assert.deepEqual(readReviewerCredentialOutage(root, 'fixture-reviewer'), reservedOutage);
+  }
   assert.equal(recordUnverifiedReviewerCredentialSuccess(root, 'fixture-reviewer', '2026-01-02T03:10:05.000Z'), true);
   const result = await runDiagnose(root);
   assert.equal(result.code, 0, result.stderr);
@@ -189,6 +200,23 @@ test('reports a reviewer route waiting for recovery evidence', async (t) => {
     nextProbeAt: '2026-01-02T03:15:00.000Z', probesExhausted: false,
     lastUnverifiedSuccessAt: '2026-01-02T03:10:05.000Z',
   }]);
+});
+
+test('probe success rejects a non-string post or malformed reservation without writing state', (t) => {
+  const root = makeRoot(t);
+  const model = 'fixture-reviewer';
+  const stateDir = join(root, 'data', 'reviewer-credential-outages');
+  mkdirSync(stateDir, { recursive: true });
+  const statePath = join(stateDir, `${model}.json`);
+  for (const [lastProbeAt, postedAt] of [
+    ['2026-01-02T03:10:00.000Z', 2027],
+    ['corrupted', '2026-01-02T03:10:05.000Z'],
+  ]) {
+    const state = JSON.stringify({ active: true, lastProbeAt });
+    writeFileSync(statePath, state);
+    assert.equal(recordUnverifiedReviewerCredentialSuccess(root, model, postedAt), false);
+    assert.equal(readFileSync(statePath, 'utf8'), state);
+  }
 });
 
 test('not stuck when no rereview_requested_at is set', async (t) => {

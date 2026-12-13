@@ -165,6 +165,7 @@ function singleFlightFixture(t) {
     import { test } from 'node:test';
     import { setTimeout as delay } from 'node:timers/promises';
     appendFileSync(${JSON.stringify(starts)}, 'held\\n');
+    if (process.env.RUNNER_FIXTURE_CHECK_SHARE_ENV) assert.equal(process.env.AR_TEST_NO_SHARE, undefined);
     if (process.env.RUNNER_FIXTURE_HOLD) {
       while (!existsSync(${JSON.stringify(release)})) await delay(20);
       if (process.env.RUNNER_FIXTURE_HOLD === '1') assert.fail('synthetic suite failure');
@@ -228,7 +229,7 @@ test('identical local runners share the live result without starting another coo
 
   const differentSelection = run(other);
   assert.equal(await differentSelection.done, 0, differentSelection.stderr);
-  const hammer = run(held, { AR_TEST_NO_SHARE: '1' });
+  const hammer = run(held, { AR_TEST_NO_SHARE: '1', RUNNER_FIXTURE_CHECK_SHARE_ENV: '1' });
   assert.equal(await hammer.done, 0, hammer.stderr);
   assert.match(hammer.stderr, /Test plan:/);
   assert.match(hammer.stdout, /TAP version/);

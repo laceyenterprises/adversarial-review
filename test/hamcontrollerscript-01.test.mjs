@@ -1527,14 +1527,13 @@ ham_pr() {
   assert.ok(!f.events().some(event => /^(review-handoff|gh pr merge)/.test(event)));
 });
 
-for (const variant of ['clean', 'artifacts', 'teardown artifacts']) test(`CONFLICTCONVERGE-01: a replay whose battery outlives the absolute deadline with no local failure is published (${variant} checkout)`, async t => {
+for (const variant of ['clean', 'artifacts']) test(`CONFLICTCONVERGE-01: a replay whose battery outlives the absolute deadline with no local failure is published (${variant} checkout)`, async t => {
   const f = conflictRebaseFixture(t);
   const localChecks = installMirrorBattery(f);
   const result = await f.close({ FIXTURE_REAL_CONTROLLER: '1', FIXTURE_REAL_VALIDATE: '1',
     PATH: `${f.bin}:${process.env.PATH}`, FIXTURE_LOCAL_CHECKS: localChecks,
     FIXTURE_HANG: 'unit', FIXTURE_NOMINAL_TIMEOUT: '3', FIXTURE_GREEN_HEAD: f.head,
     ...(variant === 'artifacts' ? { FIXTURE_HANG_DIRTY: 'build-output.tmp' } : {}),
-    ...(variant === 'teardown artifacts' ? { FIXTURE_HANG_TEARDOWN: localChecks } : {}),
     HAM_LOCAL_VALIDATION_CI_DEDUP: '0' }, undefined, 90_000);
   const receipt = JSON.parse(readFileSync(join(f.run, `validation-deferred-${f.head}.json`)));
   assert.equal(receipt.reason, 'absolute-timeout', `${result.stdout}\n${result.stderr}`);
@@ -1545,7 +1544,6 @@ for (const variant of ['clean', 'artifacts', 'teardown artifacts']) test(`CONFLI
   const events = f.events();
   assert.ok(events.includes(`review-handoff ${f.head} --exact-head`), events.join('\n'));
   assert.ok(!events.some(event => event.startsWith('gh pr merge')));
-  if (variant === 'teardown artifacts') assert.match(readFileSync(localChecks, 'utf8'), /teardown artifact written/);
   // The battery's debris is gone and the receipt binds the exact committed head.
   assert.equal(execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: f.checkout, encoding: 'utf8' }), '');
   assert.equal(JSON.parse(readFileSync(join(f.run, `validation-deferred-${f.head}.json`))).cleanCheckout, true);

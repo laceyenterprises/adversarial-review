@@ -279,6 +279,59 @@ for (const [reason, receiptStatus, deferred, runnerStatus = receiptStatus] of [
   });
 }
 
+test('a replay recorded as clean restores late validation debris only after confirmed controller drain', t => {
+  const root = mkdtempSync(join(tmpdir(), 'ham-replay-debris-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const checkout = join(root, 'checkout');
+  mkdirSync(checkout);
+  const tracked = join(checkout, 'source.txt');
+  const debris = join(checkout, 'build-output.tmp');
+  writeFileSync(tracked, 'committed content\n');
+  const git = (...args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('add', 'source.txt');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--no-verify', '-qm', 'Synthetic repaired head');
+  const head = git('rev-parse', 'HEAD');
+  const controllerRecord = 'controller-12345678-1234-4123-8123-123456789abc.json';
+  const evidencePath = join(root, 'checks.json');
+  const receiptPath = join(root, `validation-deferred-${head}.json`);
+  writeFileSync(join(root, 'conflict-repair-publish.env'), `source=${'b'.repeat(40)}\nhead=${head}\nbranch=feature\n`);
+  writeFileSync(evidencePath, JSON.stringify({ head, checks: [] }));
+  writeFileSync(receiptPath, JSON.stringify({
+    schemaVersion: 1, head, validation: 'unknown', reason: 'absolute-timeout', cleanCheckout: true,
+    localFailureObserved: false, cleanup: 'controller-owned', controllerRecord, localValidationReceipt: evidencePath,
+  }));
+  // These writes happened after the validator recorded a clean checkout.
+  writeFileSync(tracked, 'temporary build output\n');
+  writeFileSync(debris, 'late scratch output\n');
+  const registration = join(root, controllerRecord);
+  const record = { launchRequestId: 'lrq_fixture', reason: 'validation-stopped',
+    leaseCleanup: { released: true } };
+  const check = () => spawnSync(process.execPath, [validator, '--check-deferred'], {
+    cwd: checkout, encoding: 'utf8', timeout: 15_000,
+    env: { ...process.env, HAM_RUN_DIR: root, HAM_HQ_ROOT: root, HAM_REPO: 'fixture/repo',
+      HAM_CLOSE_VALIDATION_HEAD: head, HAM_CLOSE_VALIDATION_RECEIPT: '', HAM_CONTROLLER_RECORD: '',
+      HQ_LAUNCH_REQUEST_ID: record.launchRequestId, AGENT_OS_WORKER_LRQ_ID: '', LAUNCH_REQUEST_ID: '' },
+  });
+  writeFileSync(registration, JSON.stringify({ ...record, state: 'cleanup-unconfirmed', drained: false }));
+  const deferred = check();
+  assert.equal(deferred.status, 75, deferred.stderr);
+  assert.equal(readFileSync(tracked, 'utf8'), 'temporary build output\n');
+  assert.equal(existsSync(debris), true);
+
+  writeFileSync(registration, JSON.stringify({ ...record, state: 'quiescent', drained: true }));
+  const recovered = check();
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(readFileSync(tracked, 'utf8'), 'committed content\n');
+  assert.equal(existsSync(debris), false);
+  const finalized = JSON.parse(readFileSync(receiptPath));
+  assert.equal(finalized.cleanCheckout, true);
+  assert.equal(finalized.cleanup, 'finished');
+  assert.equal(finalized.publishable, true);
+});
+
 test('source publication refuses unreadable evidence or a late local failure at the writer boundary', t => {
   const root = mkdtempSync(join(tmpdir(), 'ham-publication-validation-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

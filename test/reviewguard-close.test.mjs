@@ -26,6 +26,7 @@ function runPolicyCli(t, body) {
     + `const args = process.argv.slice(2); appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(args) + '\\n');\n`
     + `const endpoint = args.find(arg => arg.startsWith('repos/'));\n`
     + `if (endpoint === 'repos/example/manual/pulls/1' || endpoint === 'repos/example/manual/commits/docs-base') process.stdout.write('${'b'.repeat(40)}\\n');\n`
+    + `else if (endpoint === 'repos/example/manual/pulls/1/files') process.stdout.write('[]');\n`
     + `else if (endpoint === 'repos/example/manual/contents/.github/workflows/repo-guards.yml?ref=${'b'.repeat(40)}') process.stdout.write(${JSON.stringify('jobs:\n  guards:\n    steps:\n      - name: Reject generated catalog edits\n        run: python3 scripts/check-generated-index-pr-diff.py --base BASE --head HEAD\n')});\n`
     + `else if (endpoint === 'repos/example/manual/contents/scripts/check-generated-index-pr-diff.py?ref=${'b'.repeat(40)}') process.stdout.write('GENERATED_PATHS = ("docs/CATALOG.md",)\\n');\n`
     + `else { process.stderr.write('unexpected fixture API call'); process.exitCode = 1; }\n`, { mode: 0o755 });
@@ -33,7 +34,7 @@ function runPolicyCli(t, body) {
     timeout: 10_000, encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
   });
   const calls = readFileSync(callsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   assert.ok(calls.every(args => !args.includes('POST') && !args.includes('PATCH')));
   return JSON.parse(stdout);
 }

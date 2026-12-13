@@ -14,6 +14,13 @@ Resolved-By-Policy: guard:<check name> forbids <path>
 Then continue to the predicate. Blocking findings keep the current remediation/dispute behaviour. In strict mode, every remaining finding still requires normal remediation. Unknown or unreadable policy and mixed remedies grant no policy resolution. Never infer a policy match from the File field alone or an author assertion. A failed helper read leaves all findings unresolved.
 If every required finding is resolved by policy, no code edit or empty HAM commit is needed. Publish the head-bound audit and perform the existing exact-head validation, required checks, predicate and lease-protected merge. These policy resolutions do not waive any merge safety gate.`;
 
+// CLOSERSPECREBIND-02: the words the closer prompt's Appendix B rebind rule keys on.
+export function packLivenessInstructions(packLiveness) {
+  if (packLiveness === null) return 'Pack liveness unavailable: treat every pack path as live; the live-pack prohibition applies.';
+  if (!packLiveness?.length) return '';
+  return 'Pack liveness: packLiveness has one entry per pack whose SPEC.md or SPEC.meta.json this PR edits. The guard reports a pack as not live only when its entry has live: false; only those packs take the Appendix B spec rebind. live: true or live: null (inconclusive) keeps the live-pack prohibition: stop for the pack owner.';
+}
+
 function safePath(value) {
   return typeof value === 'string' && /^[\w.-]+(?:\/[\w.-]+)*$/.test(value)
     && !value.split('/').some(part => part === '.' || part === '..');

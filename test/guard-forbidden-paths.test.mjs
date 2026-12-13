@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadGuardForbiddenPaths, guardOnlyRemedy, filterGuardForbiddenFindings, resolveGuardForbiddenNonBlocking } from '../src/guard-forbidden-paths.mjs';
+import { packLivenessInstructions, loadGuardForbiddenPaths, guardOnlyRemedy, filterGuardForbiddenFindings, resolveGuardForbiddenNonBlocking } from '../src/guard-forbidden-paths.mjs';
+import { resolveSpecEditPackLiveness } from '../src/live-pack-cross-edit.mjs';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from '../src/kernel/review-findings.mjs';
 import { extractReviewVerdict } from '../src/kernel/verdict.mjs';
 
@@ -161,4 +162,64 @@ test('an unclosed code fence cannot expose a later card for policy resolution', 
   const body = REVIEW.replace(CARD, fenced);
   assert.equal(filterGuardForbiddenFindings(body, GUARDS, { log: {} }), body);
   assert.deepEqual(resolveGuardForbiddenNonBlocking(body, GUARDS).resolved, []);
+});
+
+// CLOSERSPECREBIND-02: pack liveness for spec edits, with synthetic readers.
+function packFixture({ plans = { 'projects/demo-pack/plan.json': { planId: 'plan-demo', specRef: 'demo-pack@h1' } },
+  runs = [], ledger, listing = async () => ({ ref: 'base-commit', paths: Object.keys(plans) }) } = {}) {
+  const reads = [];
+  return { reads, options: {
+    repo: 'example/manual', prNumber: 1, baseRef: 'b'.repeat(40), sleepImpl: async () => {},
+    changedPaths: ['projects/demo-pack/SPEC.md', 'projects/demo-pack/notes.md', 'docs/other.md'],
+    listBasePlanPathsImpl: listing,
+    fetchFileAtRefImpl: async (_repo, path) => {
+      if (!plans[path]) throw new Error('HTTP 404');
+      return JSON.stringify(plans[path]);
+    },
+    readActiveDagRunsImpl: ledger || (async ({ planId }) => { reads.push(planId); return { ok: true, runs: runs.filter(run => run.planId === planId) }; }),
+  } };
+}
+
+test('a spec edit with no DAG run reports the pack as not live', async () => {
+  const { options } = packFixture();
+  assert.deepEqual(await resolveSpecEditPackLiveness(options),
+    [{ slug: 'demo-pack', live: false, reason: 'no-non-terminal-dag-runs', planPaths: ['projects/demo-pack/plan.json'] }]);
+  assert.deepEqual(await resolveSpecEditPackLiveness({ ...options, changedPaths: ['projects/demo-pack/prompts/a.md'] }), []);
+});
+
+test('a non-terminal DAG run reports the pack as live', async () => {
+  const { options } = packFixture({ runs: [{ planId: 'plan-demo', run_id: 'dagrun_A1', state: 'running' }] });
+  const [verdict] = await resolveSpecEditPackLiveness(options);
+  assert.equal(verdict.live, true);
+  assert.equal(verdict.reason, 'non-terminal-dag-runs');
+});
+
+test('an unreadable ledger is inconclusive, never not live', async () => {
+  const { options } = packFixture({ ledger: async () => ({ ok: false, reason: 'ledger-read-failed' }) });
+  const [verdict] = await resolveSpecEditPackLiveness(options);
+  assert.equal(verdict.live, null);
+  assert.match(verdict.reason, /live-pack-read-unavailable/);
+  const failedListing = packFixture({ listing: async () => { throw new Error('tree unavailable'); } });
+  assert.equal((await resolveSpecEditPackLiveness(failedListing.options))[0].live, null);
+});
+
+test('a plan file other than plan.json that pins the slug is checked', async () => {
+  const plans = {
+    'projects/demo-pack/plan.json': { planId: 'plan-old', specRef: 'demo-pack@h1' },
+    'projects/demo-pack/plan-b.json': { planId: 'plan-b', specRef: 'demo-pack@h1' },
+    'projects/demo-pack/unrelated.json': { planId: 'plan-x', specRef: 'other-pack@h9' },
+    'projects/demo-pack/SPEC.meta.json': { planId: 'plan-meta', specRef: 'demo-pack@h1' },
+  };
+  const { options, reads } = packFixture({ plans, runs: [{ planId: 'plan-b', run_id: 'dagrun_B2', state: 'running' },
+    { planId: 'plan-x', run_id: 'dagrun_X3', state: 'running' }] });
+  const [verdict] = await resolveSpecEditPackLiveness(options);
+  assert.equal(verdict.live, true);
+  assert.deepEqual(verdict.planPaths, ['projects/demo-pack/plan.json', 'projects/demo-pack/plan-b.json']);
+  assert.ok(!reads.includes('plan-x') && !reads.includes('plan-meta'));
+});
+
+test('pack liveness instructions use the words the closer prompt keys on', () => {
+  assert.match(packLivenessInstructions([{ slug: 'demo-pack', live: false }]), /reports a pack as not live only when its entry has live: false/);
+  assert.match(packLivenessInstructions(null), /treat every pack path as live/);
+  assert.equal(packLivenessInstructions([]), '');
 });

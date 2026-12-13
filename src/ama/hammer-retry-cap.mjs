@@ -369,6 +369,21 @@ export function closerRevisionLifetimeRearmKey(closerRevision) {
   return revision ? `lifetime:${revision}` : null;
 }
 
+function lifetimeRearmCoversHead(ledger, head) {
+  if (!head) return false;
+  const receipts = ledger.closerRevisionRearms || {};
+  if (Object.values(receipts).some(receipt => receipt?.scope === 'lifetime' && receipt.state === 'consumed'
+    && [receipt.headSha, receipt.consumedHeadSha].some(value => normalizeKey(value) === head))) return true;
+  // Older writers could record a late charge without consuming the superseded receipt.
+  return Object.values(ledger.dispatchCharges || {}).some(charge => {
+    const receipt = receipts[closerRevisionLifetimeRearmKey(charge?.closerRevision)];
+    // A previously refunded attempt from this revision could predate the grant.
+    return receipt?.scope === 'lifetime' && receipt.state === 'superseded'
+      && !(charge.refundedBudgets?.lifetime === true && Date.parse(charge.chargedAt) < Date.parse(receipt.grantedAt))
+      && [receipt.headSha, charge.headSha].some(value => normalizeKey(value) === head);
+  });
+}
+
 /**
  * Decide, without writing anything, whether a hammer dispatch for this PR is
  * within the retry cap.
@@ -484,6 +499,7 @@ export function evaluateHammerRetryCap(ledger, {
   const closerRevisionLifetimeRearmApplied = !operatorApprovalApplied && !ledger?.__corrupt && lifetimeCeiling > 0
     && lifetimeCapExhausted
     && lifetimeRearm?.state === 'pending' && lifetimeRearm.scope === 'lifetime'
+    && !lifetimeRearmCoversHead(ledger, incomingTargetSha)
     && !Object.values(ledger.dispatchCharges || {}).some(charge => charge?.refundedBudgets?.lifetime !== true
       && normalizeKey(charge?.closerRevision) === normalizeKey(closerRevision))
     && lifetimeRearm.reason === CLOSER_REVISION_REARM_REASON && Number.isFinite(Date.parse(lifetimeRearm.grantedAt))
@@ -654,7 +670,8 @@ function recordHammerRetryDispatchUnlocked(rootDir, identity, {
   }
   const lifetimeRearmKey = closerRevisionLifetimeRearmKey(closerRevision);
   const lifetimeRearm = lifetimeRearmKey ? existing?.closerRevisionRearms?.[lifetimeRearmKey] : null;
-  if (lifetimeRearm?.state === 'pending' && lifetimeRearm.scope === 'lifetime') {
+  if (lifetimeRearm?.scope === 'lifetime'
+    && ['pending', 'superseded'].includes(lifetimeRearm.state)) {
     doc.closerRevisionRearms = { ...doc.closerRevisionRearms, [lifetimeRearmKey]: { ...lifetimeRearm,
       state: 'consumed', consumedAt: now || new Date().toISOString(), consumedHeadSha: head, launchRequestId, dispatchKey } };
   }
@@ -1475,8 +1492,7 @@ export function rearmLifetimeOnCloserRevision(rootDir, identity, {
     if (!spent.length || spent.length !== (ledger.lifetimeAttemptCount ?? ledger.attemptCount)
       || spent.some(charge => !normalizeKey(charge?.closerRevision))) return refuse('revision-unrecorded');
     if (spent.some(charge => normalizeKey(charge.closerRevision) === revision)) return refuse('same-revision');
-    if (Object.values(ledger.closerRevisionRearms || {}).some(receipt => receipt?.scope === 'lifetime' && receipt.state === 'consumed'
-      && [receipt.headSha, receipt.consumedHeadSha].some(value => normalizeKey(value) === head))) return refuse('same-head');
+    if (lifetimeRearmCoversHead(ledger, head)) return refuse('same-head');
     return { granted: true, spentRevisions: [...new Set(spent.map(charge => normalizeKey(charge.closerRevision)))].sort() };
   };
   const observed = assess(readHammerRetryCapLedger(rootDir, identity));

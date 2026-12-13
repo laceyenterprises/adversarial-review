@@ -2215,6 +2215,9 @@ For conflict parking, also verify that an exact-head follow-up job retains
 ownership while queued or running. With no matching eligible job, or after the
 job fails, stops, or spends its budget without moving the head, the parked
 row must name the hammer and the rescue probe must reflect that handoff.
+The hammer wake retains a current dispatched lease while its launch or retry
+evidence is live, parked or unreadable. Repeated wakes in one poll can share
+the read for the same lease generation. The next poll observes current evidence.
 
 <a id="smv-ci-blocked"></a>**smv-ci-blocked:** same-head failed CI parks the real
 review claim; a missing job with a spent PR-wide budget, and exhausted/no-progress
@@ -2736,8 +2739,10 @@ status, dispatch action or smoke step is added; the existing offline
 `closerrearm-01` tests pin the contract and post-deploy verification is the
 normal watcher restart.
 
-CLOSERREARM-02 adds no state or smoke step: the `exhausted` transition above also
-fires for the lifetime ceiling, at most once per (PR, closer revision) and never
-twice on a head that already carried a lifetime re-arm. The offline
-`closerrearm-02` tests pin it and post-deploy verification is the same watcher
-restart.
+CLOSERREARM-02 applies the `exhausted` transition to the lifetime ceiling at
+most once per (PR, closer revision). A lifetime receipt starts `pending` and
+can become `superseded` when a newer revision replaces it. A confirmed charge
+consumes its revision's `pending` or `superseded` receipt and fences both the
+grant and charge heads against later lifetime grants, including grants already
+pending. The offline `closerrearm-02` tests cover these transitions. The
+existing watcher restart remains the post-deploy verification.

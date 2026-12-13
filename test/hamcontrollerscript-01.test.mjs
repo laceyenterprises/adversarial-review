@@ -1457,6 +1457,18 @@ test('CONFLICTCONVERGE-01: a conflicting PR with a local remediation is repaired
   assert.equal(readFileSync(join(f.run, 'final-gate-rebases'), 'utf8').trim(), '1');
 });
 
+test('a legacy replay binding without a base falls back to the plan validation files', async t => {
+  const f = conflictRebaseFixture(t);
+  const binding = join(f.run, 'conflict-repair-publish.env');
+  writeFileSync(binding, readFileSync(binding, 'utf8').replace(/^base=.*\n/m, ''));
+  writeFileSync(join(f.run, 'close-plan.json'), JSON.stringify({ ...f.plan, validationFiles: ['src/example.mjs'] }));
+  const result = await f.close();
+  assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.closeResult.outcome, 'exact-head-review-required');
+  assert.deepEqual(f.events().filter(event => event.startsWith('validate ')), ['validate --canonical -- src/example.mjs']);
+  assert.equal(f.remoteHead(), f.head);
+});
+
 for (const mergeable of ['MERGEABLE', 'UNKNOWN']) {
   test(`CONFLICTCONVERGE-01: a ${mergeable} PR with a local remediation is published and reviewed as before`, async t => {
     const f = conflictingRemediationFixture(t, { mergeable });

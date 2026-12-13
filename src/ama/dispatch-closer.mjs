@@ -7735,6 +7735,7 @@ async function maybeDispatchAmaCloserAttempt({
     ledgerTarget: dispatchContext.ledgerTarget || null, ledgerDbPath: dispatchContext.ledgerDbPath || null,
     env, signal, now: dispatchContext.dispatchedAt, readExecutionVerdictsImpl, ...options,
   });
+  let usingLifetimeRearm = false;
   if (isHammerWorkerClass(workerClass) && !ownerProofRecovery) {
     let hammerRetryLedger = readHammerRetryCapLedger(rootDir, hammerCapIdentity);
     const inconclusiveBackoff = await gateInconclusiveCloserRetry({ rootDir, repo, prNumber,
@@ -7788,6 +7789,7 @@ async function maybeDispatchAmaCloserAttempt({
         ...(hammerRetryCapDecision.operatorApprovalApplied ? { operatorApprovalApplied: true } : {}) },
     } });
     observeSharedDecision(sharedNextAction);
+    usingLifetimeRearm = hammerRetryCapDecision.closerRevisionLifetimeRearmApplied === true;
     if (hammerRetryCapDecision.capExhausted) {
       const hammerSeriesCapExhausted = hammerRetryCapDecision.alreadySuppressed
         || hammerRetryCapDecision.nextAttemptCount > HAMMER_RETRY_CAP_TOTAL_DISPATCHES;
@@ -8176,6 +8178,13 @@ async function maybeDispatchAmaCloserAttempt({
   releaseIntentLock = tryAcquireCloserIntentLock(rootDir, { repo, prNumber });
   if (!releaseIntentLock) return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
     inFlight: true, reason: 'ama-closer-launch-in-progress' });
+  // An interrupted predecessor can settle after the initial cap read and
+  // before this lock. Recheck the admission that depended on its replacement grant.
+  if (usingLifetimeRearm && evaluateHammerRetryCap(readHammerRetryCapLedger(rootDir, hammerCapIdentity), {
+    jobKey: reviewedSha, headSha: targetRemediationSha, lifetimeDispatchCeiling: cfg?.hammerLifetimeDispatchCeiling,
+  }).capExhausted) {
+    return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: 'closure-lifetime-exhausted' });
+  }
   const repairOwner = pendingRepairEpoch(rootDir, { repo, prNumber });
   if (repairOwner && (repairOperatorHoldReason(repairOwner) || !repairEpochMatchesFinalPublication(repairOwner,
     sharedNextAction.snapshot.observations.remediation?.value?.finalPush, targetRemediationSha))) {

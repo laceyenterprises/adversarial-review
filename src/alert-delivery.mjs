@@ -420,14 +420,13 @@ function setHealthQuarantined(rootDir, filePath, error, quarantinedAt) {
   });
 }
 
-function setHealthDeadLettered(rootDir, doc, error, deadLetteredAt) {
+function setHealthDeadLettered(rootDir, doc, error, deadLetteredAt, fsImpl) {
   const prior = readHealth(rootDir);
   const sev1 = alertPresentationForDoc(doc).severity === 'SEV1';
   return writeHealth(rootDir, {
     ...prior,
+    ...scanAlertReadiness(rootDir, prior.lastDeliveredAt, fsImpl),
     ready: false,
-    pendingCount: countDirEntries(pendingDir(rootDir)),
-    deadLetterCount: countDirEntries(deadLetterDir(rootDir)),
     lastFailureAt: deadLetteredAt,
     lastFailureReason: `dead-lettered ${doc.id} after ${doc.attemptCount} attempts: ${String(error?.message || error)}`,
     lastDeadLetteredAt: deadLetteredAt,
@@ -467,16 +466,19 @@ function readAlertReadinessEntries(rootDir, fsImpl = {}, checkDirectory = () => 
   return entries;
 }
 
-function setHealthDelivered(rootDir, deliveredAt, { readdirSync: list } = {}) {
-  const prior = readHealth(rootDir);
-  let health;
+function scanAlertReadiness(rootDir, lastDeliveredAt, { readdirSync: list } = {}) {
   try {
     const entries = readAlertReadinessEntries(rootDir, { readdirSync: list });
-    health = classifyAlertSinkReadiness(rootDir, entries, deliveredAt);
+    return classifyAlertSinkReadiness(rootDir, entries, lastDeliveredAt);
   } catch (error) {
-    health = { ready: false, pendingCount: null, inflightCount: null, quarantineCount: null, deadLetterCount: null,
+    return { ready: false, pendingCount: null, inflightCount: null, quarantineCount: null, deadLetterCount: null,
       newestResidueAt: null, healthCheckError: String(error?.message || error) };
   }
+}
+
+function setHealthDelivered(rootDir, deliveredAt, fsImpl) {
+  const prior = readHealth(rootDir);
+  const health = scanAlertReadiness(rootDir, deliveredAt, fsImpl);
   return writeHealth(rootDir, {
     ...prior,
     ...health,
@@ -1457,7 +1459,7 @@ async function drainSingleAlert(filePath, {
         state: 'dead-letter',
         error: deadLettered.lastError,
       });
-      setHealthDeadLettered(alertRoot, deadLettered, lastError, deadLetteredAt);
+      setHealthDeadLettered(alertRoot, deadLettered, lastError, deadLetteredAt, fsImpl);
       await emitNotificationBusDeliverSpan({ hookPath, producer, outcome: 'error' });
       return {
         status: 'dead-lettered',

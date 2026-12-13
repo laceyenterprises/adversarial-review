@@ -11,6 +11,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { hammerRetryCapFilePath } from '../src/ama/hammer-retry-cap.mjs';
+import { acquireAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
+import { withClosureEvaluationReadCache } from '../src/closure-evaluation-cache.mjs';
+import { wakeConflictingRereviewOwner } from '../src/conflicting-rereview.mjs';
 
 const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname);
 const SUMMARY_MARKER = '@@WATCHER_CLAIM_LOOP_SUMMARY@@';
@@ -5810,6 +5813,47 @@ test('LABELSTOPOWNER-01: failed CI requeue pages before the watcher releases its
       `,
     });
   } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('a conflict wake retains closer custody when the ledger or retry chain is unreadable', async t => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'conflict-wake-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const identity = { rootDir, repo: 'fixture/closer', prNumber: 1, headSha: 'a'.repeat(40) };
+  assert.equal(acquireAmaCloserLease(identity).acquired, true);
+  updateAmaCloserLease({ ...identity, status: 'dispatched', lrqId: 'lrq_fixture' });
+  let candidateReads = 0;
+  const options = { ...identity, repoPath: identity.repo, owner: 'hammer', logger: { warn() {} },
+    fetchCandidate: async () => { candidateReads++; } };
+  for (const readLaunchStatus of [
+    async () => { throw new Error('fixture transport failure'); },
+    async () => ({ ok: false, reason: 'dispatch-read-unavailable' }),
+    async () => ({ ok: true, row: { status: 'failed' }, retryChainUnreadable: true }),
+  ]) {
+    await wakeConflictingRereviewOwner({ ...options, readLaunchStatus });
+    assert.equal(candidateReads, 0);
+  }
+  await wakeConflictingRereviewOwner({ ...options, readLaunchStatus: async () => ({
+    ok: true, row: { status: 'failed' }, retryChain: [],
+  }) });
+  assert.equal(candidateReads, 1);
+
+  let leaseReads = 0;
+  const wake = () => wakeConflictingRereviewOwner({ ...options, readLaunchStatus });
+  async function readLaunchStatus() {
+    leaseReads++;
+    return { ok: true, row: { status: 'running' }, retryChain: [] };
+  }
+  await withClosureEvaluationReadCache(async () => {
+    await wake();
+    await wake();
+    assert.equal(leaseReads, 1);
+    updateAmaCloserLease({ ...identity, status: 'dispatched', lrqId: 'lrq_fixture', now: '2026-12-01T00:00:00.000Z' });
+    await wake();
+    assert.equal(leaseReads, 2);
+  });
+  await withClosureEvaluationReadCache(wake);
+  assert.equal(leaseReads, 3);
+  assert.equal(candidateReads, 1);
 });
 
 for (const [owner, completedRounds, jobStatus] of [

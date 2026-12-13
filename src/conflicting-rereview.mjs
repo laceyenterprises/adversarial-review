@@ -1,7 +1,8 @@
 import { resolveMergeAgentCoexistenceForWatcher } from './ama-closure-orchestration.mjs';
 import { AMA_CLOSER_LEASE_STATUS, isCurrentAmaCloserLease, isHeldAmaCloserLease, readAmaCloserLease } from './ama/closer-lease.mjs';
-import { launchRequestInFlight, launchRequestParked } from './ama/launch-request-status.mjs';
+import { launchRequestOwned } from './ama/launch-request-status.mjs';
 import { latestReviewedHeadSha } from './ci-blocked-hammer.mjs';
+import { readClosureImmutable } from './closure-evaluation-cache.mjs';
 import { isActiveFollowUpJobStatus, requeueFollowUpJobForNextRound } from './follow-up-jobs.mjs';
 import { buildMergeAgentDispatchJob, fetchMergeAgentCandidate } from './follow-up-merge-agent.mjs';
 import { isGithubMergeConflict } from './github-mergeability.mjs';
@@ -9,14 +10,14 @@ import { findLatestFollowUpJob } from './operator-retrigger-helpers.mjs';
 import { normalizeLabelNames } from './review-cycle-cap-actions.mjs';
 import { readLaunchRequestStatusFromLedgerAsync } from './session-ledger-read-adapter.mjs';
 
-async function hasActiveCloser(rootDir, identity) {
+async function hasActiveCloser(rootDir, identity, readLaunchStatus) {
   const lease = readAmaCloserLease(rootDir, identity);
   if (lease?.status === AMA_CLOSER_LEASE_STATUS.PENDING) return isHeldAmaCloserLease(rootDir, identity, { launchStatusProbe: null });
   if (lease?.status !== AMA_CLOSER_LEASE_STATUS.DISPATCHED || !lease.lrqId) return false;
-  let probe;
-  try { probe = await readLaunchRequestStatusFromLedgerAsync({ rootDir, launchRequestId: lease.lrqId, includeRetryChain: true }); }
-  catch { return false; }
-  return (launchRequestInFlight(probe) === true || launchRequestParked(probe)) && isCurrentAmaCloserLease(rootDir, lease);
+  const owns = await readClosureImmutable(readLaunchStatus, [rootDir, identity, lease.lrqId, lease.acquiredAt, lease.updatedAt],
+    async () => launchRequestOwned(await readLaunchStatus({ rootDir, launchRequestId: lease.lrqId, includeRetryChain: true })));
+  if (!isCurrentAmaCloserLease(rootDir, lease)) return Boolean(readAmaCloserLease(rootDir, identity));
+  return owns !== false;
 }
 
 export function selectConflictingRereviewOwner({
@@ -37,7 +38,7 @@ export function selectConflictingRereviewOwner({
 export async function wakeConflictingRereviewOwner({
   owner, rootDir, db, repoPath, prNumber, headSha, row, execFileImpl, preparedSnapshot, logger = console,
   findJob = findLatestFollowUpJob, requeue = requeueFollowUpJobForNextRound, maxRounds,
-  heldLease = hasActiveCloser,
+  heldLease = hasActiveCloser, readLaunchStatus = readLaunchRequestStatusFromLedgerAsync,
   fetchCandidate = fetchMergeAgentCandidate, buildJob = buildMergeAgentDispatchJob,
   resolveClosure = resolveMergeAgentCoexistenceForWatcher,
 }) {
@@ -54,7 +55,7 @@ export async function wakeConflictingRereviewOwner({
         requestedBy: 'watcher-conflict-rebase', reason: 'The current head needs a rebase before re-review.' });
       return;
     }
-    if (await heldLease(rootDir, { repo: repoPath, prNumber, headSha })) return;
+    if (await heldLease(rootDir, { repo: repoPath, prNumber, headSha }, readLaunchStatus)) return;
     const candidate = await fetchCandidate(repoPath, prNumber, { rootDir, execFileImpl, preparedSnapshot });
     if (candidate?.headSha !== headSha || candidate.mergeable === 'UNKNOWN' || !isGithubMergeConflict(candidate)) return;
     const reviewedHead = latestReviewedHeadSha({ db, repoPath, prNumber });

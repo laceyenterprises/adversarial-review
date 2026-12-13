@@ -265,6 +265,28 @@ test('successful delivery records its timestamp when residue listing fails', asy
   assert.match(stored.healthCheckError, /synthetic listing failure/);
 });
 
+test('dead-letter persistence refreshes stale readiness diagnostics', async t => {
+  const sink = makeSink(t);
+  sink.delivered(DELIVERED);
+  writeFileSync(sink.sinkFile('health.json'), JSON.stringify({
+    lastDeliveredAt: DELIVERED, healthCheckError: 'prior scan failed', newestResidueAt: OLD,
+  }));
+  const options = {
+    env: { ...sink.env, ADVERSARIAL_ALERT_DELIVERY_MAX_ATTEMPTS: '1' },
+    fsImpl: { existsSync: () => true, readFileSync: () => 'synthetic-token' },
+    now: new Date(NEW),
+    requestText: async () => { throw new Error('ECONNREFUSED'); },
+  };
+  await deliverAlert('synthetic alert', options);
+  const result = await drainPendingAlerts(options);
+  assert.equal(result.results[0]?.status, 'dead-lettered');
+  const stored = JSON.parse(readFileSync(sink.sinkFile('health.json'), 'utf8'));
+  assert.equal(stored.ready, false);
+  assert.equal(stored.healthCheckError, null);
+  assert.equal(stored.newestResidueAt, NEW);
+  assert.equal(stored.deadLetterCount, 1);
+});
+
 test('alternating sinks reuse cached recorded times and list residue once per read', t => {
   const sinks = [makeSink(t), makeSink(t)];
   let reads = 0;

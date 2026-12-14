@@ -9,6 +9,8 @@ form `{"pattern": <string>}`, records it as `__key_pattern`, and refuses dict
 keys that do not match it (JSON Schema search semantics). Any other
 `propertyNames` shape, or `propertyNames` on a non-object schema, and any other
 unknown keyword still throw "unsupported CFG JSON Schema keyword(s)".
+The pattern must compile as a JavaScript regular expression during schema
+translation. An invalid contract pattern triggers the bundled-schema fallback.
 
 ## Interface changes
 
@@ -17,5 +19,5 @@ Schema nodes may carry `__key_pattern`. Invalid keys report
 
 ## Verification
 
-`node --test test/config-schema-source.test.mjs`: 13 pass, 0 fail.
+`npm test -- test/config-schema-source.test.mjs`: 15 pass, 0 fail.
 `npm run lint`: 0 errors.

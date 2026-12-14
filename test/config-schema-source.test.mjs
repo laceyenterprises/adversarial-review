@@ -238,6 +238,10 @@ test('propertyNames pattern on a typed map is recorded and enforced on keys', ()
   const check = classes => validateSchemaLayer({ version: 1, classes }, { schema });
   assert.deepEqual(check({ alpha: 'a' }), { version: 1, classes: { alpha: 'a' } });
   assert.throws(() => check({ __x: 'a' }), /classes\.__x: key does not match/);
+
+  schema.__keys.classes.__key_pattern = '^beta$';
+  assert.deepEqual(check({ beta: 'b' }), { version: 1, classes: { beta: 'b' } });
+  assert.throws(() => check({ alpha: 'a' }), /classes\.alpha: key does not match/);
 });
 
 test('propertyNames outside the pattern form and unknown keywords stay unsupported', () => {
@@ -246,4 +250,26 @@ test('propertyNames outside the pattern form and unknown keywords stay unsupport
   assert.throws(() => fromJsonSchema(map({ pattern: '^a', minLength: 1 })), /propertyNames/);
   assert.throws(() => fromJsonSchema({ type: 'string', propertyNames: { pattern: '^a' } }), /propertyNames/);
   assert.throws(() => fromJsonSchema({ type: 'object', example_unknown: true }), /unsupported CFG JSON Schema keyword\(s\) example_unknown/);
+});
+
+test('schema translation rejects an invalid propertyNames pattern with its path', () => {
+  assert.throws(() => fromJsonSchema({
+    type: 'object',
+    properties: {
+      classes: { type: 'object', propertyNames: { pattern: '[unclosed' } },
+    },
+  }), { message: '<root>.classes: invalid propertyNames.pattern "[unclosed"' });
+});
+
+test('an invalid propertyNames pattern in a contract falls back to the bundled schema', t => {
+  const { root, topPath, contractPath } = fixture(t);
+  const log = t.mock.method(console, 'error', () => {});
+  const contract = structuredClone(CFG_JSON_SCHEMA);
+  contract.properties.roots.propertyNames = { pattern: '[unclosed' };
+  mkdirSync(dirname(contractPath), { recursive: true });
+  writeFileSync(contractPath, JSON.stringify(contract));
+
+  const config = loadConfig({ topPath, env: { AGENT_OS_ROOT: root } });
+  assert.equal(config.get('roots.hq'), '/fixture/hq');
+  assert.match(log.mock.calls[0].arguments[0], /schema source=bundled .*fallback=contract unavailable \(invalid schema\)/);
 });

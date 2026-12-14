@@ -78,6 +78,11 @@ export function fromJsonSchema(js, path = '<root>') {
       || Object.keys(names).join() !== 'pattern' || typeof names.pattern !== 'string') {
       throw new Error(`${path}: unsupported CFG JSON Schema keyword(s) propertyNames`);
     }
+    try {
+      new RegExp(names.pattern);
+    } catch (error) {
+      throw new Error(`${path}: invalid propertyNames.pattern ${JSON.stringify(names.pattern)}`, { cause: error });
+    }
     node.__key_pattern = names.pattern;
   }
   if (node.__type === 'dict') {

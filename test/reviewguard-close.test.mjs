@@ -10,12 +10,13 @@ import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
 import { buildHamTerminalRemediationEvidenceFromGroundTruth } from '../src/ama/dispatch-closer.mjs';
 
 const HEAD = 'a'.repeat(40);
+const BASE = 'b'.repeat(40);
 const GATE = 'fixture/adversarial-gate';
 const guards = [{ check: 'Reject generated catalog edits', path: 'docs/CATALOG.md' }];
 const card = '- **Missing generated catalog**\n  - **File:** `docs/CATALOG.md`\n  - **Problem:** The new incident report is missing from the generated catalog.\n  - **Recommended fix:** Commit the regenerated `docs/CATALOG.md`.';
 const review = `## Summary\nOne incident report added.\n## Blocking issues\n- None.\n## Non-blocking issues\n${card}\n## Verdict\nComment only\n`;
 
-function runPolicyCli(t, body) {
+function runPolicyCli(t, body, { specPaths = [], reviewedHead = HEAD } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'reviewguard-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const reviewFile = join(dir, 'review.md');
@@ -25,19 +26,33 @@ function runPolicyCli(t, body) {
     + `import { appendFileSync } from 'node:fs';\n`
     + `const args = process.argv.slice(2); appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(args) + '\\n');\n`
     + `const endpoint = args.find(arg => arg.startsWith('repos/'));\n`
-    + `if (endpoint === 'repos/example/manual/pulls/1' || endpoint === 'repos/example/manual/commits/docs-base') process.stdout.write('${'b'.repeat(40)}\\n');\n`
+    + `if (endpoint === 'repos/example/manual/pulls/1') process.stdout.write('${BASE}\\t${HEAD}\\n');\n`
     + `else if (endpoint === 'repos/example/manual/pulls/1/files') process.stdout.write('[]');\n`
     + `else if (endpoint === 'repos/example/manual/contents/.github/workflows/repo-guards.yml?ref=${'b'.repeat(40)}') process.stdout.write(${JSON.stringify('jobs:\n  guards:\n    steps:\n      - name: Reject generated catalog edits\n        run: python3 scripts/check-generated-index-pr-diff.py --base BASE --head HEAD\n')});\n`
     + `else if (endpoint === 'repos/example/manual/contents/scripts/check-generated-index-pr-diff.py?ref=${'b'.repeat(40)}') process.stdout.write('GENERATED_PATHS = ("docs/CATALOG.md",)\\n');\n`
+    + `else if (endpoint === 'repos/example/manual/contents/projects/demo/plan.json?ref=${BASE}') { process.stderr.write('HTTP 404'); process.exitCode = 1; }\n`
+    + `else if (endpoint === 'repos/example/manual/contents/projects/demo/plan.json?ref=${HEAD}') process.stdout.write('{"planId":"head-plan"}');\n`
+    + `else if (endpoint === 'repos/example/manual/commits/${BASE}') process.stdout.write('{"sha":"${BASE}"}');\n`
+    + `else if (endpoint === 'repos/example/manual/git/trees/${BASE}?recursive=1') process.stdout.write('{"truncated":false,"tree":[]}');\n`
     + `else { process.stderr.write('unexpected fixture API call'); process.exitCode = 1; }\n`, { mode: 0o755 });
-  const stdout = execFileSync(process.execPath, [resolve('bin/guard-forbidden-paths.mjs'), 'example/manual', '1', reviewFile, 'true'], {
-    timeout: 10_000, encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+  const stdout = execFileSync(process.execPath, [resolve('bin/guard-forbidden-paths.mjs'), 'example/manual', '1', reviewFile, 'true', ...specPaths], {
+    timeout: 10_000, encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HAM_REVIEWED_SHA: reviewedHead },
   });
   const calls = readFileSync(callsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(calls.length, 4);
+  if (reviewedHead !== HEAD) assert.equal(calls.length, 3);
+  else if (!specPaths.length) assert.equal(calls.length, 4);
+  else assert.ok(calls.some(args => args.includes(`repos/example/manual/contents/projects/demo/plan.json?ref=${HEAD}`)));
   assert.ok(calls.every(args => !args.includes('POST') && !args.includes('PATCH')));
   return JSON.parse(stdout);
 }
+
+test('the guard checks a planned spec on the reviewed head even when the PR file list is empty', t => {
+  const specPaths = ['projects/demo/SPEC.md'];
+  assert.deepEqual(runPolicyCli(t, review, { specPaths }).packLiveness, [{
+    slug: 'demo', live: false, reason: 'no-non-terminal-dag-runs', planPaths: ['projects/demo/plan.json'],
+  }]);
+  assert.equal(runPolicyCli(t, review, { specPaths, reviewedHead: 'c'.repeat(40) }).packLiveness, null);
+});
 
 function close(body, policy) {
   const findings = parseNonBlockingFindingsSection(body);

@@ -15,6 +15,8 @@ import {
 
 const execFileAsync = promisify(execFile);
 const PR_FILES_MAX_BUFFER_BYTES = 100 * 1024 * 1024;
+const MAX_ADJACENT_PLAN_CANDIDATES = 64;
+const SPEC_EDIT_SCAN_TIMEOUT_MS = 60_000;
 
 const PACK_DIR_RE = /^projects\/([^/]+)\/(.+)$/;
 const GUARDED_PACK_FILE_RE = /^(?:SPEC\.md|SPEC\.meta\.json|plan\.json|prompts\/.+)$/;
@@ -35,7 +37,7 @@ function normalizeText(value) {
 
 function isMissingRepoFileError(err) {
   const text = `${err?.stderr || ''}\n${err?.message || ''}`;
-  return /\bHTTP\s+404\b/i.test(text) || /\bnot found\b/i.test(text);
+  return /\bHTTP\s+404\b/i.test(text) || /^not found$/im.test(text);
 }
 
 function changedPathsFromDiff(diffText) {
@@ -75,7 +77,9 @@ function parsePlanJson(text) {
     throw new Error('plan.json is not a JSON object');
   }
   const planId = normalizeText(plan.planId);
-  if (!planId) throw Object.assign(new Error('plan.json has no planId'), { noPlanId: true });
+  if (!planId) {
+    throw Object.assign(new Error('plan.json has no planId'), { noPlanId: !Object.hasOwn(plan, 'planId') });
+  }
   return { planId, specRef: normalizeText(plan.specRef) };
 }
 
@@ -88,6 +92,7 @@ async function loadPackPlan({
   baseRef,
   headRef,
   planPath = `projects/${slug}/plan.json`,
+  listedCandidate = false,
   fetchFileAtRefImpl = fetchRepoFileAtRef,
 }) {
   const refs = [...new Set([normalizeText(baseRef), normalizeText(headRef)].filter(Boolean))];
@@ -100,28 +105,31 @@ async function loadPackPlan({
       text = await fetchFileAtRefImpl(repo, planPath, ref);
     } catch (err) {
       if (err?.budgetDeferred) throw err;
-      if (isMissingRepoFileError(err)) continue;
+      if (!listedCandidate && isMissingRepoFileError(err)) continue;
       return { ok: false, reason: 'plan-read-failed', detail: `${planPath}@${ref}: ${err?.message || err}` };
     }
     try {
       return { ok: true, ...parsePlanJson(text), planRef: ref,
         absentAtBase: Boolean(normalizeText(baseRef) && ref !== normalizeText(baseRef)) };
     } catch (err) {
-      return { ok: false, reason: err?.noPlanId ? 'plan-no-planid' : 'plan-malformed', detail: `${planPath}@${ref}: ${err?.message || err}` };
+      if (listedCandidate && err?.noPlanId) return { ok: true, planId: null };
+      return { ok: false, reason: 'plan-malformed', detail: `${planPath}@${ref}: ${err?.message || err}` };
     }
   }
   return { ok: true, planId: null, planRef: null };
 }
 
-async function listBasePlanPaths(repo, baseRef, { execFileImpl = execFileAsync, pathRe = BASE_PLAN_PATH_RE } = {}) {
+async function listBasePlanPaths(repo, baseRef, {
+  execFileImpl = execFileAsync, execGhWithRetryImpl = execGhWithRetry, pathRe = BASE_PLAN_PATH_RE,
+} = {}) {
   // Contents reads require a commit ref, rather than a Git tree object ID.
-  const commitReply = await execGhWithRetry({
+  const commitReply = await execGhWithRetryImpl({
     execFileImpl,
     args: ['api', `repos/${repo}/commits/${encodeURIComponent(baseRef)}`],
   });
   const commitRef = normalizeText(JSON.parse(String(commitReply.stdout))?.sha);
   if (!commitRef) throw new Error('base commit unavailable');
-  const { stdout } = await execGhWithRetry({
+  const { stdout } = await execGhWithRetryImpl({
     execFileImpl,
     args: ['api', `repos/${repo}/git/trees/${encodeURIComponent(commitRef)}?recursive=1`],
   });
@@ -174,33 +182,32 @@ function defaultReadActiveDagRuns(args) {
   return readActiveDagRunsForPlanAsync(args);
 }
 
-async function readPackRunsWithRetry(planId, read, sleep) {
+async function readPackRunsWithRetry(planId, read, sleep, scanSignal) {
   const attemptBudgetMs = loadAwareTimeoutMs(8_000);
   const deadline = Date.now() + 3 * attemptBudgetMs + 300;
   let result;
   let retryCount = 0;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt > 0) {
-      await sleep(100 * 2 ** (attempt - 1));
+      await sleep(100 * 2 ** (attempt - 1), undefined, scanSignal ? { signal: scanSignal } : undefined);
     }
+    scanSignal?.throwIfAborted();
     if (Date.now() >= deadline) break;
     if (attempt > 0) retryCount++;
     const timeoutMs = Math.max(1, Math.min(attemptBudgetMs, deadline - Date.now()));
     const controller = new AbortController();
-    let timer;
+    const signal = scanSignal ? AbortSignal.any([scanSignal, controller.signal]) : controller.signal;
     try {
       result = await Promise.race([
         Promise.resolve().then(() => read({
-          planId, states: LIVE_DAG_RUN_STATES, timeoutMs, signal: controller.signal,
+          planId, states: LIVE_DAG_RUN_STATES, timeoutMs, signal,
         })),
-        new Promise((resolve) => {
-          timer = setTimeout(() => resolve({ ok: false, reason: 'ledger-read-failed' }), timeoutMs);
-        }),
+        delay(timeoutMs, { ok: false, reason: 'ledger-read-failed' }, { signal }),
       ]);
     } catch (err) {
+      scanSignal?.throwIfAborted();
       result = { ok: false, reason: 'ledger-read-threw', detail: err?.message || String(err) };
     } finally {
-      clearTimeout(timer);
       controller.abort();
     }
     if (result?.ok || result?.outcome === 'scope-denied'
@@ -218,13 +225,16 @@ async function resolvePackLiveness({
   baseRef,
   headRef,
   planPath,
+  listedCandidate = false,
+  scanSignal,
   fetchFileAtRefImpl = fetchRepoFileAtRef,
   listBasePlanPathsImpl = listBasePlanPaths,
   readBasePlansImpl = basePlanReader({ repo, baseRef, listBasePlanPathsImpl, fetchFileAtRefImpl }),
   readActiveDagRunsImpl = defaultReadActiveDagRuns,
   sleepImpl = delay,
 }) {
-  let plan = await loadPackPlan({ repo, slug, baseRef, headRef, planPath, fetchFileAtRefImpl });
+  let plan = await loadPackPlan({ repo, slug, baseRef, headRef, planPath, listedCandidate, fetchFileAtRefImpl });
+  scanSignal?.throwIfAborted();
   if (!plan.ok) {
     console.warn('[live-pack-cross-edit] plan read failed:', plan.detail);
     return {
@@ -259,7 +269,7 @@ async function resolvePackLiveness({
       // The ledger can still establish liveness for this plan ID.
     }
   }
-  const { result, retryCount } = await readPackRunsWithRetry(plan.planId, readActiveDagRunsImpl, sleepImpl);
+  const { result, retryCount } = await readPackRunsWithRetry(plan.planId, readActiveDagRunsImpl, sleepImpl, scanSignal);
   if (!result?.ok) {
     // Private operator diagnostics never enter findings or review JSON.
     console.warn('[live-pack-cross-edit] ledger read failed:', result?.reason, result?.detail);
@@ -311,59 +321,77 @@ async function listPullRequestFiles(repo, prNumber, {
   return [...paths];
 }
 
-const SPEC_FILE_RE = /^projects\/[^/]+\/(?:SPEC\.md|SPEC\.meta\.json)$/;
+const SPEC_FILE_RE = /^projects\/(?!(?:\.{1,2})\/)[^/]+\/(?:SPEC\.md|SPEC\.meta\.json)$/;
 const PACK_JSON_RE = /^projects\/[^/]+\/[^/]+\.json$/;
 
-// CLOSERSPECREBIND-02: one verdict per pack whose spec the PR edits. A pack is
-// live when any plan in its directory that pins the slug has a non-terminal
-// run, not live when none does, and inconclusive (null) when a read failed.
+// One verdict per pack whose spec is in the diff or planned for remediation.
 async function resolveSpecEditPackLiveness({
   repo,
   prNumber,
   baseRef,
+  headRef,
   changedPaths = null,
+  plannedSpecPaths = [],
   execFileImpl = execFileAsync,
-  listPrFilesImpl = (r, n) => listPullRequestFiles(r, n, { execFileImpl }),
-  fetchFileAtRefImpl = (r, path, ref) => fetchRepoFileAtRef(r, path, ref, { execFileImpl }),
+  scanSignal = AbortSignal.timeout(SPEC_EDIT_SCAN_TIMEOUT_MS),
+  scanDeadlineMs = Date.now() + SPEC_EDIT_SCAN_TIMEOUT_MS,
+  execGhWithRetryImpl = (options) => execGhWithRetry({
+    ...options,
+    signal: scanSignal,
+    totalTimeoutMs: scanDeadlineMs - Date.now(),
+    credentialDeadlineMs: scanDeadlineMs,
+    killSignal: 'SIGKILL',
+  }),
+  listPrFilesImpl = (r, n) => listPullRequestFiles(r, n, { execFileImpl, execGhWithRetryImpl }),
+  fetchFileAtRefImpl = (r, path, ref) => fetchRepoFileAtRef(r, path, ref, { execFileImpl, execGhWithRetryImpl }),
   readActiveDagRunsImpl = defaultReadActiveDagRuns,
-  listBasePlanPathsImpl = (r, ref, options) => listBasePlanPaths(r, ref, { execFileImpl, ...options }),
+  listBasePlanPathsImpl = (r, ref, options) => listBasePlanPaths(r, ref, { execFileImpl, execGhWithRetryImpl, ...options }),
   sleepImpl = delay,
 } = {}) {
   const paths = changedPaths ?? await listPrFilesImpl(repo, prNumber);
-  const slugs = [...touchedPacksFromPaths((paths || []).filter((path) => SPEC_FILE_RE.test(path))).keys()];
+  const specPaths = [...paths, ...plannedSpecPaths].filter((path) => SPEC_FILE_RE.test(path));
+  const slugs = [...touchedPacksFromPaths(specPaths).keys()];
   let listing;
   const listPackJson = () => (listing ??= listBasePlanPathsImpl(repo, baseRef, { pathRe: PACK_JSON_RE }));
   const readBasePlansImpl = basePlanReader({ repo, baseRef, listBasePlanPathsImpl, fetchFileAtRefImpl });
   const verdicts = [];
   for (const slug of slugs) {
-    const shared = { repo, slug, fetchFileAtRefImpl, readActiveDagRunsImpl, readBasePlansImpl, sleepImpl };
-    const checks = [{ path: `projects/${slug}/plan.json`, args: { baseRef } }];
-    let listingUnavailable = false;
+    const shared = { repo, slug, fetchFileAtRefImpl, readActiveDagRunsImpl, readBasePlansImpl, sleepImpl, scanSignal };
+    const primaryPath = `projects/${slug}/plan.json`;
+    const planPaths = [];
+    let live = false;
+    let unknownReason;
+    const check = async (path, args) => {
+      scanSignal.throwIfAborted();
+      const pack = await resolvePackLiveness({ ...shared, ...args });
+      scanSignal.throwIfAborted();
+      if (pack.inconclusive || pack.planId) planPaths.push(path);
+      if (pack.inconclusive) unknownReason ??= pack.reason;
+      live = pack.live;
+    };
     try {
-      const { ref, paths: jsonPaths } = await listPackJson();
-      checks.push(...jsonPaths
-        .filter((path) => path.startsWith(`projects/${slug}/`) && !/\/(?:plan|SPEC\.meta)\.json$/.test(path))
-        .map((path) => ({ path, args: { baseRef: ref, planPath: path } })));
+      await check(primaryPath, { baseRef, headRef });
+      if (!live) {
+        const { ref, paths: jsonPaths } = await listPackJson();
+        scanSignal.throwIfAborted();
+        const candidates = jsonPaths
+          .filter((path) => path.startsWith(`projects/${slug}/`) && !/\/(?:plan|SPEC\.meta)\.json$/.test(path));
+        if (candidates.length > MAX_ADJACENT_PLAN_CANDIDATES) unknownReason ??= 'plan-scan-limit';
+        for (const path of candidates.slice(0, MAX_ADJACENT_PLAN_CANDIDATES)) {
+          await check(path, { baseRef: ref, planPath: path, listedCandidate: true });
+          if (live) break;
+        }
+      }
     } catch (err) {
       if (err?.budgetDeferred) throw err;
-      listingUnavailable = true;
+      unknownReason ??= scanSignal.aborted ? 'plan-scan-deadline' : 'plan-listing-unavailable';
     }
-    const results = [];
-    for (const { path, args } of checks) {
-      const pack = await resolvePackLiveness({ ...shared, ...args });
-      // A listed JSON object without a planId (e.g. a mapping sidecar) is not a plan.
-      if (args.planPath && pack.reason === 'plan-no-planid') continue;
-      if (pack.inconclusive || pack.planId) results.push({ path, pack });
-    }
-    const inconclusive = results.find(({ pack }) => pack.inconclusive);
-    const live = results.some(({ pack }) => pack.live) ? true : (inconclusive || listingUnavailable) ? null : false;
     verdicts.push({
       slug,
-      live,
-      reason: live === true ? 'non-terminal-dag-runs'
-        : live === null ? (inconclusive?.pack.reason || 'plan-listing-unavailable')
-          : results.length ? 'no-non-terminal-dag-runs' : 'no-plan',
-      planPaths: results.map(({ path }) => path),
+      live: live || (unknownReason ? null : false),
+      reason: live ? 'non-terminal-dag-runs'
+        : unknownReason ?? (planPaths.length ? 'no-non-terminal-dag-runs' : 'no-plan'),
+      planPaths,
     });
   }
   return verdicts;
@@ -502,5 +530,6 @@ export {
   resolveLivePackRemediationContext,
   resolvePackLiveness,
   resolveSpecEditPackLiveness,
+  SPEC_FILE_RE,
   touchedPacksFromPaths,
 };

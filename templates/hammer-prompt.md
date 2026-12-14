@@ -312,7 +312,7 @@ Never read or print raw token variables.
 
 Effective strict non-blocking remediation policy: `<<STRICT_NON_BLOCKING_REMEDIATION>>`. Either way, fix every non-blocking finding in this commit; only if non-strict, defer one that cannot be fixed safely (`editKind` defer, see `--help`). The live predicate independently resolves policy.
 
-Before remediation, run bounded `node <<ROOT_DIR>>/bin/guard-forbidden-paths.mjs <<REPO>> <<PR_NUMBER>> <complete-final-review-file> <<STRICT_NON_BLOCKING_REMEDIATION>>`. Follow `instructions` and add `auditDetails` to the HAM audit.
+Before remediation, run bounded `node <<ROOT_DIR>>/bin/guard-forbidden-paths.mjs <<REPO>> <<PR_NUMBER>> <complete-final-review-file> <<STRICT_NON_BLOCKING_REMEDIATION>>` with each planned remediation path to `projects/<slug>/SPEC.md` or `projects/<slug>/SPEC.meta.json` as a separate trailing argument. Follow `instructions` and add `auditDetails` to the HAM audit. Rerun with any newly planned spec paths before editing them. Require `live: false` for the pack before making the spec edit.
 
 ## Appendix B — Remediation policy and exceptional repairs
 

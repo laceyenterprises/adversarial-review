@@ -21,8 +21,11 @@ let value;
 if (args[0] !== 'api' || !path || args.includes('-X')) {
   throw Error(`unexpected fixture GitHub invocation: ${JSON.stringify(args)}`);
 }
-if (args.includes('--method')) {
-  if (args[args.indexOf('--method') + 1] !== 'POST' || !/\/issues\/42\/comments$/.test(path)) {
+const method = args.includes('--method') ? args[args.indexOf('--method') + 1] : null;
+if (method === 'GET' && /\/pulls\/42\/files$/.test(path)) {
+  value = [file];
+} else if (method) {
+  if (method !== 'POST' || !/\/issues\/42\/comments$/.test(path)) {
     throw Error('unexpected fixture mutation');
   }
   value = { node_id: 'IC_synthetic', user: { login: [...HAM_AUDIT_COMMENT_AUTHOR_LOGINS][0] },
@@ -77,6 +80,7 @@ if (args.includes('--jq')) {
   if (jq === '.') { /* identity projection from the history reader */ }
   else if (jq === '.head.sha') value = value.head.sha;
   else if (jq === '.base.sha') value = value.base.sha;
+  else if (jq === '[.base.sha, .head.sha] | @tsv') value = `${value.base.sha}\t${value.head.sha}`;
   else if (jq === '.content') value = value.content;
   else if (jq === '.sha') value = value.sha;
   else if (jq === '{sha, verification: .commit.verification}') {

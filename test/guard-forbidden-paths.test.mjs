@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { packLivenessInstructions, loadGuardForbiddenPaths, guardOnlyRemedy, filterGuardForbiddenFindings, resolveGuardForbiddenNonBlocking } from '../src/guard-forbidden-paths.mjs';
-import { resolveSpecEditPackLiveness } from '../src/live-pack-cross-edit.mjs';
+import { resolvePackLiveness, resolveSpecEditPackLiveness } from '../src/live-pack-cross-edit.mjs';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from '../src/kernel/review-findings.mjs';
 import { extractReviewVerdict } from '../src/kernel/verdict.mjs';
 
@@ -194,6 +194,100 @@ test('a non-terminal DAG run reports the pack as live', async () => {
   assert.equal(verdict.reason, 'non-terminal-dag-runs');
 });
 
+test('a remediation-only spec uses the same pack verdict as a spec in the PR diff', async () => {
+  const { options } = packFixture();
+  const [verdict] = await resolveSpecEditPackLiveness({
+    ...options,
+    changedPaths: ['src/code.mjs'],
+    plannedSpecPaths: ['projects/demo-pack/SPEC.md', 'projects/demo-pack/SPEC.meta.json'],
+  });
+  assert.equal(verdict.slug, 'demo-pack');
+  assert.equal(verdict.live, false);
+});
+
+test('the canonical plan falls back to the reviewed head and checks a base plan ID collision', async () => {
+  const { options } = packFixture();
+  const reads = [];
+  const basePlan = 'projects/existing/plan.json';
+  const canonicalPlan = 'projects/demo-pack/plan.json';
+  const read = async (_repo, path, ref) => {
+    reads.push([path, ref]);
+    if ((path === canonicalPlan && ref === 'reviewed-head') || (path === basePlan && ref === 'base-commit')) {
+      return JSON.stringify({ planId: 'shared-plan' });
+    }
+    throw new Error('HTTP 404');
+  };
+  const input = {
+    ...options,
+    headRef: 'reviewed-head',
+    fetchFileAtRefImpl: read,
+    listBasePlanPathsImpl: async () => ({ ref: 'base-commit', paths: [basePlan] }),
+    readActiveDagRunsImpl: async ({ planId }) => {
+      assert.equal(planId, 'shared-plan');
+      return { ok: true, runs: [{ run_id: 'dagrun_shared', state: 'running' }] };
+    },
+  };
+  const [active] = await resolveSpecEditPackLiveness(input);
+  assert.equal(active.live, true);
+  assert.deepEqual(reads, [[canonicalPlan, options.baseRef], [canonicalPlan, input.headRef], [basePlan, 'base-commit']]);
+  const [unknown] = await resolveSpecEditPackLiveness({
+    ...input,
+    fetchFileAtRefImpl: async (repo, path, ref) => {
+      if (ref === input.headRef) throw new Error('HTTP 502');
+      return read(repo, path, ref);
+    },
+  });
+  assert.equal(unknown.live, null);
+  assert.equal(unknown.reason, 'plan-read-failed');
+});
+
+test('a live canonical plan skips the candidate listing', async () => {
+  let listed = false;
+  const { options } = packFixture({
+    runs: [{ planId: 'plan-demo', run_id: 'dagrun_A1', state: 'running' }],
+    listing: async () => { listed = true; return { ref: 'base-commit', paths: [] }; },
+  });
+  assert.equal((await resolveSpecEditPackLiveness(options))[0].live, true);
+  assert.equal(listed, false);
+});
+
+test('candidate scans report an incomplete plan count as inconclusive', async () => {
+  const { options } = packFixture();
+  const candidates = Array.from({ length: 100 }, (_, index) => `projects/demo-pack/settings-${index}.json`);
+  let reads = 0;
+  const [verdict] = await resolveSpecEditPackLiveness({
+    ...options,
+    listBasePlanPathsImpl: async () => ({ ref: 'base-commit', paths: candidates }),
+    fetchFileAtRefImpl: async (_repo, path) => {
+      reads++;
+      return candidates.includes(path) ? '{"enabled":true}' : '{"planId":"plan-demo"}';
+    },
+  });
+  assert.equal(reads, 65);
+  assert.equal(verdict.live, null);
+  assert.equal(verdict.reason, 'plan-scan-limit');
+});
+
+test('a scan deadline stops further reads and leaves unverified packs inconclusive', async () => {
+  const { options } = packFixture();
+  const controller = new AbortController();
+  let listingReads = 0;
+  const verdicts = await resolveSpecEditPackLiveness({
+    ...options,
+    changedPaths: [...options.changedPaths, 'projects/second/SPEC.md'],
+    scanSignal: controller.signal,
+    readActiveDagRunsImpl: async () => {
+      controller.abort();
+      return { ok: true, runs: [] };
+    },
+    listBasePlanPathsImpl: async () => { listingReads++; return { ref: 'base-commit', paths: [] }; },
+  });
+  assert.deepEqual(verdicts.map(({ live, reason }) => [live, reason]), [
+    [null, 'plan-scan-deadline'], [null, 'plan-scan-deadline'],
+  ]);
+  assert.equal(listingReads, 0);
+});
+
 test('an unreadable ledger is inconclusive, never not live', async () => {
   const { options } = packFixture({ ledger: async () => ({ ok: false, reason: 'ledger-read-failed' }) });
   const [verdict] = await resolveSpecEditPackLiveness(options);
@@ -218,7 +312,8 @@ test('a plan file other than plan.json that pins the slug is checked', async () 
   assert.ok(!reads.includes('plan-x') && !reads.includes('plan-meta'));
 });
 
-test('a listed JSON object without a planId is not a plan and does not make the verdict inconclusive', async () => {
+test('a listed JSON object without a planId is silently ignored', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
   const plans = {
     'projects/demo-pack/real-plan.json': { planId: 'plan-real', specRef: 'demo-pack@h1' },
     'projects/demo-pack/real-plan.json.mapping.json': { specRef: 'demo-pack@h1', mapping: { 'T-1': 'ext-1' } },
@@ -231,6 +326,34 @@ test('a listed JSON object without a planId is not a plan and does not make the 
   assert.equal((await resolveSpecEditPackLiveness(active.options))[0].live, true);
   const sidecarOnly = packFixture({ plans: { 'projects/demo-pack/side.json': { specRef: 'demo-pack@h1' } } });
   assert.equal((await resolveSpecEditPackLiveness(sidecarOnly.options))[0].live, false);
+  assert.equal(warnings.mock.callCount(), 0);
+});
+
+test('an absent ID is malformed in a canonical or explicitly requested plan', async () => {
+  const path = 'projects/demo-pack/plan.json';
+  const { options } = packFixture({ plans: { [path]: {} } });
+  const [verdict] = await resolveSpecEditPackLiveness(options);
+  assert.equal(verdict.live, null);
+  assert.equal(verdict.reason, 'plan-malformed');
+  const direct = await resolvePackLiveness({ ...options, slug: 'demo-pack', planPath: path });
+  assert.equal(direct.inconclusive, true);
+  assert.equal(direct.reason, 'plan-malformed');
+});
+
+test('invalid JSON, arrays and explicitly empty IDs make a listed plan inconclusive', async () => {
+  const path = 'projects/demo-pack/alternate.json';
+  for (const text of ['{invalid', '[]', ...['', '  ', null].map((planId) =>
+    JSON.stringify({ planId, specRef: 'demo-pack@h1' }))]) {
+    const { options } = packFixture({
+      listing: async () => ({ ref: 'base-commit', paths: [path] }),
+    });
+    const [verdict] = await resolveSpecEditPackLiveness({
+      ...options,
+      fetchFileAtRefImpl: async (repo, file, ref) => file === path ? text : options.fetchFileAtRefImpl(repo, file, ref),
+    });
+    assert.equal(verdict.live, null, text);
+    assert.equal(verdict.reason, 'plan-malformed', text);
+  }
 });
 
 test('a listed candidate whose fetch fails stays inconclusive', async () => {

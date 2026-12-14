@@ -66,6 +66,10 @@ def run_check(check):
         if setup.returncode:
             return CheckResult("fail", setup.stdout)
     timeout = 30 if os.environ["FIXTURE_BASELINE_MODE"] == "controller-timeout" else 1
+    if timeout == 30 and check.name == "regression" and not Path("candidate").exists():
+        # Reset the idle clock after the absolute clock starts. The replay
+        # still hangs so the validator has to enforce its absolute deadline.
+        print("Fixture base regression started", flush=True)
     result = run_shell_command(
         check.command, cwd=Path.cwd(), env=os.environ.copy(), timeout=timeout
     )

@@ -205,6 +205,7 @@ async function execGhWithRetry({
   maxBuffer = GH_LOOKUP_MAX_BUFFER,
   killSignal = 'SIGTERM',
   signal,
+  credentialDeadlineMs,
   timeoutMs = loadAwareTimeoutMs(GH_LOOKUP_TIMEOUT_MS),
   retries = 2,
   backoffMs = 500,
@@ -237,6 +238,7 @@ async function execGhWithRetry({
           maxBuffer,
           timeout: Math.min(timeoutMs, remainingMs),
           killSignal,
+          ...(credentialDeadlineMs !== undefined ? { credentialDeadlineMs } : {}),
           ...(signal ? { signal } : {}),
         }
       );

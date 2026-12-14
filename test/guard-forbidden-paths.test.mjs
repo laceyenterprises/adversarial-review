@@ -218,6 +218,35 @@ test('a plan file other than plan.json that pins the slug is checked', async () 
   assert.ok(!reads.includes('plan-x') && !reads.includes('plan-meta'));
 });
 
+test('a listed JSON object without a planId is not a plan and does not make the verdict inconclusive', async () => {
+  const plans = {
+    'projects/demo-pack/real-plan.json': { planId: 'plan-real', specRef: 'demo-pack@h1' },
+    'projects/demo-pack/real-plan.json.mapping.json': { specRef: 'demo-pack@h1', mapping: { 'T-1': 'ext-1' } },
+  };
+  const idle = packFixture({ plans });
+  const [notLive] = await resolveSpecEditPackLiveness(idle.options);
+  assert.equal(notLive.live, false);
+  assert.deepEqual(notLive.planPaths, ['projects/demo-pack/real-plan.json']);
+  const active = packFixture({ plans, runs: [{ planId: 'plan-real', run_id: 'dagrun_R1', state: 'running' }] });
+  assert.equal((await resolveSpecEditPackLiveness(active.options))[0].live, true);
+  const sidecarOnly = packFixture({ plans: { 'projects/demo-pack/side.json': { specRef: 'demo-pack@h1' } } });
+  assert.equal((await resolveSpecEditPackLiveness(sidecarOnly.options))[0].live, false);
+});
+
+test('a listed candidate whose fetch fails stays inconclusive', async () => {
+  const { options } = packFixture({
+    plans: { 'projects/demo-pack/real-plan.json': { planId: 'plan-real', specRef: 'demo-pack@h1' } },
+    listing: async () => ({ ref: 'base-commit', paths: ['projects/demo-pack/real-plan.json', 'projects/demo-pack/broken.json'] }),
+  });
+  const base = options.fetchFileAtRefImpl;
+  const [verdict] = await resolveSpecEditPackLiveness({ ...options, fetchFileAtRefImpl: async (repo, path, ref) => {
+    if (path.endsWith('broken.json')) throw new Error('HTTP 502');
+    return base(repo, path, ref);
+  } });
+  assert.equal(verdict.live, null);
+  assert.match(verdict.reason, /plan-read-failed/);
+});
+
 test('pack liveness instructions use the words the closer prompt keys on', () => {
   assert.match(packLivenessInstructions([{ slug: 'demo-pack', live: false }]), /reports a pack as not live only when its entry has live: false/);
   assert.match(packLivenessInstructions(null), /treat every pack path as live/);

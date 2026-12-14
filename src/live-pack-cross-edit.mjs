@@ -75,7 +75,7 @@ function parsePlanJson(text) {
     throw new Error('plan.json is not a JSON object');
   }
   const planId = normalizeText(plan.planId);
-  if (!planId) throw new Error('plan.json has no planId');
+  if (!planId) throw Object.assign(new Error('plan.json has no planId'), { noPlanId: true });
   return { planId, specRef: normalizeText(plan.specRef) };
 }
 
@@ -107,7 +107,7 @@ async function loadPackPlan({
       return { ok: true, ...parsePlanJson(text), planRef: ref,
         absentAtBase: Boolean(normalizeText(baseRef) && ref !== normalizeText(baseRef)) };
     } catch (err) {
-      return { ok: false, reason: 'plan-malformed', detail: `${planPath}@${ref}: ${err?.message || err}` };
+      return { ok: false, reason: err?.noPlanId ? 'plan-no-planid' : 'plan-malformed', detail: `${planPath}@${ref}: ${err?.message || err}` };
     }
   }
   return { ok: true, planId: null, planRef: null };
@@ -351,6 +351,8 @@ async function resolveSpecEditPackLiveness({
     const results = [];
     for (const { path, args } of checks) {
       const pack = await resolvePackLiveness({ ...shared, ...args });
+      // A listed JSON object without a planId (e.g. a mapping sidecar) is not a plan.
+      if (args.planPath && pack.reason === 'plan-no-planid') continue;
       if (pack.inconclusive || pack.planId) results.push({ path, pack });
     }
     const inconclusive = results.find(({ pack }) => pack.inconclusive);

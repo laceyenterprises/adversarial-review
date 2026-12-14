@@ -258,8 +258,15 @@ export function validateDictPresentKeysOnly(
   const strict = schema.__strict !== false;
   const extraSchema = schema.__extra_keys_schema || null;
   const nested = { warnUnknownOnce, warningSource: warningSource || source, droppedUnknownKeys };
+  const keyPattern = schema.__key_pattern === undefined ? null : new RegExp(schema.__key_pattern);
   const out = {};
   for (const [key, raw] of Object.entries(doc)) {
+    if (keyPattern && !keyPattern.test(key)) {
+      const full = keyPath ? `${keyPath}.${key}` : key;
+      throw new AgentOSConfigError(`${full}: key does not match ${schema.__key_pattern}`, {
+        key: full, expected: `key matching ${schema.__key_pattern}`, got: key, source: annotateLine(source, lineMap, key),
+      });
+    }
     // Metadata keys (`__aliases`, ...) are skipped, as in Python.
     if (key.startsWith('__') && !strictAlways) continue;
     const full = keyPath ? `${keyPath}.${key}` : key;

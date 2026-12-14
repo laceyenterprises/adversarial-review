@@ -41,7 +41,7 @@ const X_CFG = {
 };
 const KNOWN = new Set([
   'type', 'properties', 'required', 'additionalProperties', 'items', 'default', 'description',
-  'enum', 'pattern', 'minimum', 'maximum', 'anyOf', 'not', 'minItems', 'maxItems', 'uniqueItems',
+  'enum', 'pattern', 'propertyNames', 'minimum', 'maximum', 'anyOf', 'not', 'minItems', 'maxItems', 'uniqueItems',
   '$schema', ...Object.keys(X_CFG),
 ]);
 
@@ -72,6 +72,14 @@ export function fromJsonSchema(js, path = '<root>') {
   }
   const node = { __type: TYPES[js.type] };
   if (!node.__type) throw new Error(`${path}: unsupported type ${JSON.stringify(js.type)}`);
+  if (js.propertyNames !== undefined) {
+    const names = js.propertyNames;
+    if (node.__type !== 'dict' || !names || typeof names !== 'object' || Array.isArray(names)
+      || Object.keys(names).join() !== 'pattern' || typeof names.pattern !== 'string') {
+      throw new Error(`${path}: unsupported CFG JSON Schema keyword(s) propertyNames`);
+    }
+    node.__key_pattern = names.pattern;
+  }
   if (node.__type === 'dict') {
     node.__keys = {};
     for (const [key, child] of Object.entries(js.properties ?? {})) {

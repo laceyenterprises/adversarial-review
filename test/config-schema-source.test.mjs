@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { loadConfig, loadConfigCached, loadConfigRuntime } from '../src/config-loader.mjs';
+import { validateSchemaLayer } from '../src/config-checks.mjs';
 import { validateOsgShape } from '../src/config-policies.mjs';
 import { deployCheckoutFromReviewModule } from '../src/deploy-checkout-path.mjs';
 import { CFG_JSON_SCHEMA, contractSchemaPath, fromJsonSchema } from '../src/config-schema.mjs';
@@ -218,4 +219,31 @@ test('unreadable and unparsable contracts fall back and report the reason', t =>
   assert.equal(loadConfig(options).get('roots.hq'), '/fixture/hq');
   assert.equal(log.mock.callCount(), 2);
   assert.match(log.mock.calls[1].arguments[0], /fallback=contract unavailable \(invalid schema\)/);
+});
+
+test('propertyNames pattern on a typed map is recorded and enforced on keys', () => {
+  const schema = fromJsonSchema({
+    type: 'object',
+    properties: {
+      version: { type: 'integer', enum: [1] },
+      classes: {
+        type: 'object',
+        propertyNames: { pattern: '^(?!__)' },
+        additionalProperties: { type: 'string' },
+      },
+    },
+    additionalProperties: false,
+  });
+  assert.equal(schema.__keys.classes.__key_pattern, '^(?!__)');
+  const check = classes => validateSchemaLayer({ version: 1, classes }, { schema });
+  assert.deepEqual(check({ alpha: 'a' }), { version: 1, classes: { alpha: 'a' } });
+  assert.throws(() => check({ __x: 'a' }), /classes\.__x: key does not match/);
+});
+
+test('propertyNames outside the pattern form and unknown keywords stay unsupported', () => {
+  const map = propertyNames => ({ type: 'object', propertyNames });
+  assert.throws(() => fromJsonSchema(map({ enum: ['a'] })), /unsupported CFG JSON Schema keyword\(s\) propertyNames/);
+  assert.throws(() => fromJsonSchema(map({ pattern: '^a', minLength: 1 })), /propertyNames/);
+  assert.throws(() => fromJsonSchema({ type: 'string', propertyNames: { pattern: '^a' } }), /propertyNames/);
+  assert.throws(() => fromJsonSchema({ type: 'object', example_unknown: true }), /unsupported CFG JSON Schema keyword\(s\) example_unknown/);
 });

@@ -48,6 +48,15 @@ test('classifies raw GitHub auth errors', () => {
   assert.equal(isGhAuthFailure('HTTP 403: Permission denied'), false);
 });
 
+test('an expired caller credential deadline refuses to prepare or spawn a GitHub read', async () => {
+  await assert.rejects(execGhWithRetry({
+    args: ['api', 'repos/fixture/repo'],
+    credentialDeadlineMs: Date.now() - 1,
+    env: {},
+    execFileImpl: async () => { assert.fail('the credential deadline must prevent the spawn'); },
+  }), /deadline expired/);
+});
+
 test('classifies CLI connection diagnostics without a Node error code', () => {
   const dnsError = ghError('error connecting to <host>\nlookup <host>: no such host\ncheck your internet connection',
     { exitCode: 1 });

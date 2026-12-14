@@ -6652,6 +6652,20 @@ through normal review and required CI. Unknown observations stay unknown and do
 not generate a finding. Ordinary remediation handles any findings and the hammer
 continues to use the existing lease and exact-head checks.
 
+Before editing a pack spec, pass any planned `projects/<slug>/SPEC.md` or
+`projects/<slug>/SPEC.meta.json` paths as trailing arguments after the strict
+mode flag to `bin/guard-forbidden-paths.mjs`. The helper checks those packs
+alongside spec paths from the PR diff. Rerun the helper before editing any
+additional spec. Rebind the plan and prompt pins only for a pack with
+`live: false`. A missing, live or inconclusive verdict leaves the edit with the
+pack owner.
+
+The helper checks the canonical plan at the PR base first and consults the
+reviewed head when the plan is absent at base. A confirmed live run ends that
+pack's scan. At most 64 adjacent JSON candidates are read per pack, with one
+60-second budget for the liveness scan. An incomplete scan keeps liveness
+inconclusive unless it confirmed a live run.
+
 Historical compact findings still count as review evidence and historical
 live-pack deferrals still contribute no remediation credit. A fresh exact-head
 review evaluates the current diff under the new rule.

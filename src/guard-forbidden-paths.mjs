@@ -18,7 +18,7 @@ If every required finding is resolved by policy, no code edit or empty HAM commi
 export function packLivenessInstructions(packLiveness) {
   if (packLiveness === null) return 'Pack liveness unavailable: treat every pack path as live; the live-pack prohibition applies.';
   if (!packLiveness?.length) return '';
-  return 'Pack liveness: packLiveness has one entry per pack whose SPEC.md or SPEC.meta.json this PR edits. The guard reports a pack as not live only when its entry has live: false; only those packs take the Appendix B spec rebind. live: true or live: null (inconclusive) keeps the live-pack prohibition: stop for the pack owner.';
+  return 'Pack liveness: packLiveness covers specs in the PR diff and explicitly supplied remediation spec paths. The guard reports a pack as not live only when its entry has live: false; only those packs take the Appendix B spec rebind. live: true or live: null (inconclusive) keeps the live-pack prohibition: stop for the pack owner.';
 }
 
 function safePath(value) {

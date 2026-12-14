@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { loadConfig, loadConfigCached, loadConfigRuntime } from '../src/config-loader.mjs';
+import { validateSchemaLayer } from '../src/config-checks.mjs';
 import { validateOsgShape } from '../src/config-policies.mjs';
 import { deployCheckoutFromReviewModule } from '../src/deploy-checkout-path.mjs';
 import { CFG_JSON_SCHEMA, contractSchemaPath, fromJsonSchema } from '../src/config-schema.mjs';
@@ -218,4 +219,57 @@ test('unreadable and unparsable contracts fall back and report the reason', t =>
   assert.equal(loadConfig(options).get('roots.hq'), '/fixture/hq');
   assert.equal(log.mock.callCount(), 2);
   assert.match(log.mock.calls[1].arguments[0], /fallback=contract unavailable \(invalid schema\)/);
+});
+
+test('propertyNames pattern on a typed map is recorded and enforced on keys', () => {
+  const schema = fromJsonSchema({
+    type: 'object',
+    properties: {
+      version: { type: 'integer', enum: [1] },
+      classes: {
+        type: 'object',
+        propertyNames: { pattern: '^(?!__)' },
+        additionalProperties: { type: 'string' },
+      },
+    },
+    additionalProperties: false,
+  });
+  assert.equal(schema.__keys.classes.__key_pattern, '^(?!__)');
+  const check = classes => validateSchemaLayer({ version: 1, classes }, { schema });
+  assert.deepEqual(check({ alpha: 'a' }), { version: 1, classes: { alpha: 'a' } });
+  assert.throws(() => check({ __x: 'a' }), /classes\.__x: key does not match/);
+
+  schema.__keys.classes.__key_pattern = '^beta$';
+  assert.deepEqual(check({ beta: 'b' }), { version: 1, classes: { beta: 'b' } });
+  assert.throws(() => check({ alpha: 'a' }), /classes\.alpha: key does not match/);
+});
+
+test('propertyNames outside the pattern form and unknown keywords stay unsupported', () => {
+  const map = propertyNames => ({ type: 'object', propertyNames });
+  assert.throws(() => fromJsonSchema(map({ enum: ['a'] })), /unsupported CFG JSON Schema keyword\(s\) propertyNames/);
+  assert.throws(() => fromJsonSchema(map({ pattern: '^a', minLength: 1 })), /propertyNames/);
+  assert.throws(() => fromJsonSchema({ type: 'string', propertyNames: { pattern: '^a' } }), /propertyNames/);
+  assert.throws(() => fromJsonSchema({ type: 'object', example_unknown: true }), /unsupported CFG JSON Schema keyword\(s\) example_unknown/);
+});
+
+test('schema translation rejects an invalid propertyNames pattern with its path', () => {
+  assert.throws(() => fromJsonSchema({
+    type: 'object',
+    properties: {
+      classes: { type: 'object', propertyNames: { pattern: '[unclosed' } },
+    },
+  }), { message: '<root>.classes: invalid propertyNames.pattern "[unclosed"' });
+});
+
+test('an invalid propertyNames pattern in a contract falls back to the bundled schema', t => {
+  const { root, topPath, contractPath } = fixture(t);
+  const log = t.mock.method(console, 'error', () => {});
+  const contract = structuredClone(CFG_JSON_SCHEMA);
+  contract.properties.roots.propertyNames = { pattern: '[unclosed' };
+  mkdirSync(dirname(contractPath), { recursive: true });
+  writeFileSync(contractPath, JSON.stringify(contract));
+
+  const config = loadConfig({ topPath, env: { AGENT_OS_ROOT: root } });
+  assert.equal(config.get('roots.hq'), '/fixture/hq');
+  assert.match(log.mock.calls[0].arguments[0], /schema source=bundled .*fallback=contract unavailable \(invalid schema\)/);
 });

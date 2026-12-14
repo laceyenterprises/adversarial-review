@@ -74,6 +74,7 @@ export function jsTypeName(value) {
 }
 
 const compiledLeafPatterns = new WeakMap();
+const compiledKeyPatterns = new WeakMap();
 
 // Mirrors agent_os_config.validation._check_leaf; keep both in step.
 export function checkLeaf(value, schema, keyPath, source, tolerateUnknown = false, nested = {}) {
@@ -258,8 +259,23 @@ export function validateDictPresentKeysOnly(
   const strict = schema.__strict !== false;
   const extraSchema = schema.__extra_keys_schema || null;
   const nested = { warnUnknownOnce, warningSource: warningSource || source, droppedUnknownKeys };
+  let keyPattern;
+  if (schema.__key_pattern !== undefined) {
+    let compiled = compiledKeyPatterns.get(schema);
+    if (!compiled || compiled.pattern !== schema.__key_pattern) {
+      compiled = { pattern: schema.__key_pattern, regex: new RegExp(schema.__key_pattern) };
+      compiledKeyPatterns.set(schema, compiled);
+    }
+    keyPattern = compiled.regex;
+  }
   const out = {};
   for (const [key, raw] of Object.entries(doc)) {
+    if (keyPattern && !keyPattern.test(key)) {
+      const full = keyPath ? `${keyPath}.${key}` : key;
+      throw new AgentOSConfigError(`${full}: key does not match ${schema.__key_pattern}`, {
+        key: full, expected: `key matching ${schema.__key_pattern}`, got: key, source: annotateLine(source, lineMap, key),
+      });
+    }
     // Metadata keys (`__aliases`, ...) are skipped, as in Python.
     if (key.startsWith('__') && !strictAlways) continue;
     const full = keyPath ? `${keyPath}.${key}` : key;

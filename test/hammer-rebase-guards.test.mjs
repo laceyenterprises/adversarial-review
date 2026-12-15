@@ -13,6 +13,7 @@ const run = (source, env = {}) => spawnSync('/bin/bash', ['-uc', source], {
 for (const [prefix, expected] of [
   ['public-rebase-cleanup-failed:', 1],
   ['public-rebase-timeout:', 1],
+  ['public rebase publication readback unavailable:', 1],
   ['public-rebase-deadline-expired:', 3],
 ]) {
   test(`${prefix} bypasses conflict/transient retries and receives the CI deadline`, t => {

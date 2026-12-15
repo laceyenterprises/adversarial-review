@@ -16,6 +16,21 @@ and the merge lease. A blocking exact-head review returns to normal findings
 remediation. Archived preservation refusals use the existing bounded closer
 retry. The old audit rows remain readable.
 
+An ambiguous hammer Git push reads the destination ref while holding publication
+ownership. The candidate SHA confirms publication when the destination matches
+the PR source and follows the ordinary scope disclosure and review handoff.
+An unchanged expected SHA permits a bounded retry after a transient failure.
+Head publication reuses the exact lease for up to three attempts. Public rebase
+restores the original checkout before its outer retry and caps Git transport by
+the remaining rebase/CI deadline. Git's explicit push rejections and destination
+readback that shows the candidate did not land clear uncertain publication
+ownership. Public rebase restores the original checkout on these refusals. A
+different or deleted tip ordinarily yields `head-changed`. A credential refresh
+diagnostic during a push still requires readback and keeps exit status 76 when
+publication cannot be confirmed. An unavailable read retains uncertain
+ownership. Offline publication fixtures exercise these decisions, including
+stale leases and transport timeout budgets.
+
 When the review-only CI wait confirms a conflicting published head with two
 minutes of unchanged base and external checks, the controller proceeds to the
 ordinary exact-head review handoff. Offline clock-controlled fixtures check

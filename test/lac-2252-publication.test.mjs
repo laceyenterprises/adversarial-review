@@ -214,8 +214,9 @@ const args = process.argv.slice(2);
 const marker = ${JSON.stringify(marker)};
 const git = () => spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' }).status ?? 99;
 if (args[0] === 'push' && process.env.FIXTURE_LOST_PUSH) {
-  if (${landed} && !existsSync(marker)) {
-    writeFileSync(marker, 'pushed');
+  if (existsSync(marker)) process.exit(98);
+  writeFileSync(marker, 'pushed');
+  if (${landed}) {
     if (git() !== 0) process.exit(98);
   }
   console.error('TLS connection timed out');
@@ -227,10 +228,12 @@ process.exit(git());
     if (!landed) {
       assert.equal(first.status, 1, first.stderr);
       assert.match(first.stderr, /^public-rebase-push-retryable:/m);
+      assert.match(first.stderr, /git push failed \(budget \d+ s\); the expected head is still advertised/);
       assert.match(first.stderr, /TLS connection timed out/);
       assert.equal(f.git(f.closer, 'rev-parse', 'HEAD'), f.start);
       assert.equal(f.git(f.closer, 'status', '--porcelain'), '');
       assert.equal(f.remoteHead(), f.start);
+      assert.equal(activeHammerPublication({ rootDir: f.dir, ...identity, headSha: f.start }), null);
     }
     const settled = landed ? first : f.rebase(base, extra);
     assert.equal(settled.status, 0, settled.stderr);
@@ -243,6 +246,81 @@ process.exit(git());
     assert.equal(f.git(f.closer, 'show', '-s', '--format=%cn <%ce>', head), 'Fixture Bot <fixture[bot]@users.noreply.github.com>');
     assert.equal(activeHammerPublication({ rootDir: f.dir, ...identity, headSha: head })?.reason,
       'active-closer-published-head');
+  });
+}
+
+for (const [scenario, status, stdout, stderr] of [
+  ['stale lease', 20, '!\tsha:ref\t[rejected] (stale info)', ''],
+  ['remote rejection', 1, '!\tsha:ref\t[remote rejected] (hook declined)', 'hook declined'],
+  ['credential failure', 76, '', 'git-credential-refresh-failed\n'],
+]) {
+  test(`public rebase restores the checkout and settles a ${scenario}`, t => {
+    const { f, base, extra } = publicRebaseFixture(t);
+    const preload = join(f.dir, 'transport.mjs');
+    const readback = join(f.dir, 'readback');
+    writeFileSync(preload, `
+import cp from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const realExec = cp.execFileSync;
+cp.execFileSync = (command, args, options) => {
+  if (command === 'git' && args[0] === 'push') {
+    throw Object.assign(new Error('push refused'), { stdout: ${JSON.stringify(stdout)}, stderr: ${JSON.stringify(stderr)} });
+  }
+  if (command === 'git' && args[0] === 'ls-remote' && args[1] === '--') writeFileSync(${JSON.stringify(readback)}, '');
+  return realExec(command, args, options);
+};
+syncBuiltinESMExports();
+`);
+    const result = f.rebase(base, { ...extra, NODE_OPTIONS: `--import=${preload}` });
+    assert.equal(result.status, status, result.stderr);
+    assert.match(result.stderr, status === 20 ? /Git exact-head lease refused publication/ : new RegExp(stderr.trim()));
+    assert.doesNotMatch(result.stderr, /public-rebase-push-retryable/);
+    assert.equal(existsSync(readback), status === 76);
+    assert.equal(f.git(f.closer, 'rev-parse', 'HEAD'), f.start);
+    assert.equal(f.git(f.closer, 'status', '--porcelain'), '');
+    assert.equal(f.remoteHead(), f.start);
+    assert.equal(activeHammerPublication({ rootDir: f.dir, ...identity, headSha: f.start }), null);
+  });
+}
+
+for (const readback of ['credential failure', 'exhausted deadline', 'exhausted deadline after push credential failure']) {
+  test(`public rebase preserves uncertainty after ${readback} during push settlement`, t => {
+    const { f, base, extra } = publicRebaseFixture(t);
+    const preload = join(f.dir, 'transport.mjs');
+    const deadline = Math.ceil(Date.now() / 1000) + 60;
+    writeFileSync(preload, `
+import assert from 'node:assert/strict';
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const realExec = cp.execFileSync;
+const deadlineMs = ${deadline} * 1000;
+cp.execFileSync = (command, args, options) => {
+  if (command === 'git' && args[0] === 'push') {
+    assert.ok(options.timeout > 0 && options.timeout <= deadlineMs - Date.now() + 50);
+    if (${readback.startsWith('exhausted deadline')}) Date.now = () => deadlineMs;
+    if (${readback.endsWith('push credential failure')}) {
+      throw Object.assign(new Error('push credential failure'), { stderr: 'git-credential-refresh-failed\\n' });
+    }
+    throw Object.assign(new Error('push timed out'), { code: 'ETIMEDOUT' });
+  }
+  if (command === 'git' && args[0] === 'ls-remote' && args[1] === '--') {
+    assert.ok(options.timeout > 0 && options.timeout <= deadlineMs - Date.now() + 50);
+    throw Object.assign(new Error('readback credential failure'), { stderr: 'git-credential-refresh-failed\\n' });
+  }
+  return realExec(command, args, options);
+};
+syncBuiltinESMExports();
+`);
+    const result = f.rebase(base, { ...extra, NODE_OPTIONS: `--import=${preload}`, HAM_REBASE_CI_DEADLINE: String(deadline) });
+    assert.equal(result.status, readback.includes('credential failure') ? 76 : 1, result.stderr);
+    assert.match(result.stderr, /^public rebase publication readback unavailable:/m);
+    assert.match(result.stderr, readback === 'credential failure' ? /git-credential-refresh-failed/ : /git ls-remote deadline expired/);
+    assert.doesNotMatch(result.stderr, /public-rebase-push-retryable/);
+    assert.notEqual(f.git(f.closer, 'rev-parse', 'HEAD'), f.start);
+    assert.equal(f.remoteHead(), f.start);
+    assert.equal(activeHammerPublication({ rootDir: f.dir, ...identity, headSha: f.start })?.reason,
+      'closer-publication-unconfirmed');
   });
 }
 

@@ -39,17 +39,40 @@ for (const command of ['git', 'gh']) test(`hammer ${command} retries scaled time
   const env = { ...process.env, HAMMER_LACEY_GH_TOKEN: 'synthetic-token', HAM_ROOT_DIR: dir,
     GHO_RATE_LIMIT_SHARED_STATE_PATH: join(dir, 'budget.json') };
   let calls = 0;
+  const budget = command === 'git' ? 360_000 : 90_000;
   const options = { env, sleep: async () => {}, execFileImpl: (_command, _args, opts) => {
-    assert.equal(opts.timeout, 90000);
+    assert.equal(opts.timeout, budget);
     if (++calls < 3) throw timeout();
     return Buffer.from('observed');
   } };
   assert.equal(String(await hammerNetworkCall(command, ['fetch'], undefined, options)), 'observed');
   calls = 0;
   await assert.rejects(hammerNetworkCall(command, ['fetch'], undefined, { ...options,
-    execFileImpl: (_command, _args, opts) => { calls++; assert.equal(opts.timeout, 90000); throw timeout(); } }),
+    execFileImpl: (_command, _args, opts) => { calls++; assert.equal(opts.timeout, budget); throw timeout(); } }),
   { code: 'ETIMEDOUT' });
   assert.equal(calls, 3);
+});
+
+test('hammer Git transport spends one deadline across attempts and backoff', async t => {
+  loaded(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const deadlineMs = now + 2_000;
+  const budgets = [], delays = [];
+  const options = {
+    deadlineMs,
+    sleep: async ms => { delays.push(ms); now += ms; },
+    execFileImpl: (_command, _args, { timeout: budget }) => {
+      budgets.push(budget);
+      now += 750;
+      throw timeout();
+    },
+  };
+  await assert.rejects(hammerNetworkCall('git', ['ls-remote'], undefined, options), { code: 'ETIMEDOUT' });
+  assert.deepEqual(budgets, [2_000, 750]);
+  assert.deepEqual(delays, [500]);
+  await assert.rejects(hammerNetworkCall('git', ['push'], undefined, options), { deadlineExpired: true });
+  assert.deepEqual(budgets, [2_000, 750]);
 });
 
 test('all submitter probes scale at call time and a slow scan cannot prove absence', async t => {

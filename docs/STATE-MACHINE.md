@@ -2873,12 +2873,14 @@ unique per attempt; all-terminal chains still permit scratch cleanup. Interrupte
 admission preserves deferred predecessor artifacts for a later completed pass;
 unlaunched attempts remove their own prompt and scratch. SCRATCHLEAK-01 keeps
 terminal disk cleanup separate from merge authority: recorded draining processes
-and live launch lease holders retain scratch, pytest has one replaceable private
-test tree, and the sweep's cwd timeout expires only for aged terminal owners
+and live launch lease holders retain scratch, and the sweep's cwd timeout
+expires only for aged terminal owners
 with readable process and retry evidence. SCRATCHLEAK-02 adds a durable
 oldest-first candidate cursor across passes and restarts, including kept trees
 and full zero-removal laps. Ledger probe elapsed time is excluded from the
 scan budget; a timed-out probe retains its tree and advances the cursor.
+Closer commands and their replaceable pytest base use a short private temp
+root. Cleanup and the existing sweep retire it with the run's evidence.
 No closure transitions change.
 
 HAMBOOTNOCUSTODY-01 prepares new HAM launches through the rendered foreground

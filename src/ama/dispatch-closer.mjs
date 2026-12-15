@@ -67,6 +67,7 @@ import {
   hammerOwnerRouteOf,
 } from './review-cycle-cap-route.mjs';
 import { fetchCiCost } from './ci-cost.mjs';
+import { createValidationScratch, HAMMER_SCRATCH_LINK, HAMMER_TEMPDIR_LINK } from './hammer-validation-scratch.mjs';
 /**
  * AMA-03 — Adversarial Merge Authority closer dispatch path.
  *
@@ -98,11 +99,15 @@ import {
   appendFileSync,
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
   readFileSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
@@ -1042,17 +1047,40 @@ export function createHammerScratchDir(promptDir) {
   return scratchDir;
 }
 
-export function hammerScratchEnvironment(scratchDir, env = process.env) {
+export function readHammerTempDir(scratchDir) {
+  try {
+    if (!lstatSync(scratchDir).isDirectory()) return null;
+    const tempDir = readlinkSync(join(scratchDir, HAMMER_TEMPDIR_LINK));
+    if (resolve(tempDir) !== tempDir || !/^ar-hv-[a-f0-9]{8}$/.test(basename(tempDir))) return null;
+    const stat = lstatSync(tempDir);
+    if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o700) return null;
+    // Require the target to identify this run before using it for deletion.
+    return readlinkSync(join(tempDir, HAMMER_SCRATCH_LINK)) === realpathSync(scratchDir) ? tempDir : null;
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'EINVAL') return null;
+    throw error;
+  }
+}
+
+export async function hammerScratchEnvironment(scratchDir, env = process.env) {
   // The prompt directory lives inside the service checkout, so a cwd-relative
   // git started in scratch would otherwise walk up and act on that checkout.
   // Fence discovery at the prompt directory and its parent (covers a git
   // started in the prompt directory itself); inherited ceilings still apply.
   const promptDir = dirname(resolve(scratchDir));
   const ceilings = [promptDir, dirname(promptDir), env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(':');
+  const tempDir = await createValidationScratch();
+  try {
+    symlinkSync(realpathSync(scratchDir), join(tempDir, HAMMER_SCRATCH_LINK));
+    symlinkSync(tempDir, join(scratchDir, HAMMER_TEMPDIR_LINK));
+  } catch (error) {
+    removeHammerScratchTree(tempDir);
+    throw error;
+  }
   // pytest parses PYTEST_ADDOPTS with shlex, so quote paths containing spaces.
   // A fixed basetemp is replaced on each invocation, retaining one test tree.
-  return { ...env, TMPDIR: scratchDir, GIT_CEILING_DIRECTORIES: ceilings,
-    PYTEST_ADDOPTS: [env.PYTEST_ADDOPTS, `--basetemp=${JSON.stringify(join(scratchDir, 'tmp-tests'))}`,
+  return { ...env, TMPDIR: tempDir, GIT_CEILING_DIRECTORIES: ceilings,
+    PYTEST_ADDOPTS: [env.PYTEST_ADDOPTS, `--basetemp=${JSON.stringify(join(tempDir, 'tmp-tests'))}`,
       '-o tmp_path_retention_count=1'].filter(Boolean).join(' ') };
 }
 
@@ -1095,6 +1123,8 @@ export function cleanupHammerScratchDir(record, logger = console, options = {}) 
   if (pid != null && isPidAlive(pid, options.processKillImpl) !== false) return false;
   try {
     if (hammerScratchLeaseHeld(options.rootDir, record, options)) return false;
+    const tempDir = readHammerTempDir(resolvedScratchDir);
+    if (tempDir) removeHammerScratchTree(tempDir);
     removeHammerScratchTree(resolvedScratchDir);
     return true;
   }
@@ -8320,6 +8350,7 @@ async function maybeDispatchAmaCloserAttempt({
 
   // Allocate only for a lease-owning launch attempt.
   let scratchDir;
+  let dispatchEnv;
   let retainScratchDir = false;
   let closerReclaim;
   try {
@@ -8382,6 +8413,8 @@ async function maybeDispatchAmaCloserAttempt({
   }
   try {
   scratchDir = createHammerScratchDir(promptDir);
+  dispatchEnv = await hammerScratchEnvironment(scratchDir,
+    withProvisionTimeoutCappedAtDispatch(process.env, dispatchTimeoutMs));
   promptPath = join(promptDir, `${repo.replace('/', '-')}-pr-${prNumber}-${reviewedSha}-${basename(scratchDir)}.md`);
   const procedureValues = { ...closerTemplateValues({ ...promptInputs, scratchDir }),
     QUEUE_INPUTS: queueCloser ? hammerQueueInputs({ routeGeneration: queueCloser.route.routeGeneration,
@@ -8847,8 +8880,6 @@ async function maybeDispatchAmaCloserAttempt({
   let launchRequestedAt;
   let transientRetryIndex = 0;
   let samePrHammerHolderRetryUsed = false;
-  const dispatchEnv = hammerScratchEnvironment(scratchDir,
-    withProvisionTimeoutCappedAtDispatch(process.env, dispatchTimeoutMs));
   const promoteLaunchedLease = parsed => {
     try {
       updateAmaCloserLease({ rootDir, ...leaseIdentity,

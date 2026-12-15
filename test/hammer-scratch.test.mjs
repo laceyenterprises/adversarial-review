@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   amaCloserDispatchFilePath, composeCloserPrompt, createHammerScratchDir, cleanupHammerScratchDir, hammerScratchEnvironment,
@@ -36,7 +36,15 @@ function launchRetryFixture(root, status) {
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hammer-scratch-test-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => {
+    const promptDir = join(root, 'data', 'follow-up-jobs', 'ama-closer-prompts');
+    if (existsSync(promptDir)) {
+      for (const name of readdirSync(promptDir)) {
+        cleanupHammerScratchDir({ scratchDir: join(promptDir, name), promptDir });
+      }
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
   return root;
 }
 
@@ -527,14 +535,21 @@ test('HAMTMP-02: copied renderer refuses outside the real dispatch root; deploye
   assert.match(accepted.stdout, /ham_verify_head/);
 });
 
-test('HAMTMP-02: hammer spawn inherits private TMPDIR and terminal cleanup removes improvised files', async t => {
+test('hammer spawn inherits a short private TMPDIR that is removed with run evidence', async t => {
   const root = fixture(t);
   let scratchDir;
+  let tempDir;
   const result = await maybeDispatchAmaCloser({ ...dispatchArgs(root),
     execFileImpl: async (_cmd, argv, options) => {
       const prompt = readFileSync(argv[argv.indexOf('--prompt') + 1], 'utf8');
       scratchDir = prompt.split('scratch=')[1];
-      assert.equal(options.env.TMPDIR, scratchDir);
+      tempDir = options.env.TMPDIR;
+      assert.equal(dirname(scratchDir), dirname(argv[argv.indexOf('--prompt') + 1]));
+      assert.ok(existsSync(join(scratchDir, 'hammer-bootstrap.sh')));
+      assert.ok(!tempDir.startsWith(`${realpathSync(dirname(scratchDir))}/`));
+      assert.equal(statSync(tempDir).mode & 0o777, 0o700);
+      assert.equal(statSync(tempDir).uid, process.getuid());
+      assert.ok(104 - Buffer.byteLength(tempDir) >= 40);
       const improvised = spawnSync('sh', ['-c', 'mktemp -d "${TMPDIR:-/tmp}/synthetic.XXXXXX"'],
         { env: options.env, encoding: 'utf8', timeout: 5000 });
       assert.equal(improvised.status, 0, improvised.stderr);
@@ -545,8 +560,10 @@ test('HAMTMP-02: hammer spawn inherits private TMPDIR and terminal cleanup remov
   await reconcileAmaCloserDispatches(root, { logger,
     readLaunchRequestStatusImpl: () => ({ ok: true, row: { status: 'succeeded' } }) });
   assert.equal(existsSync(scratchDir), true);
+  assert.equal(existsSync(tempDir), true);
   settleScratchLease(root, 'succeeded');
   assert.equal(existsSync(scratchDir), false);
+  assert.equal(existsSync(tempDir), false);
 });
 
 
@@ -1061,7 +1078,7 @@ test('SCRATCHLEAK-01: draining recorded process retains scratch until it exits',
   assert.equal(existsSync(scratchDir), false);
 });
 
-test('CLOSERSCRATCHCEILING-01: git started in closer scratch cannot discover the enclosing checkout', t => {
+test('CLOSERSCRATCHCEILING-01: git started in closer scratch cannot discover the enclosing checkout', async t => {
   const root = fixture(t);
   const base = { ...process.env };
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete base[key];
@@ -1076,7 +1093,8 @@ test('CLOSERSCRATCHCEILING-01: git started in closer scratch cannot discover the
   assert.equal(control.status, 0, control.stderr);
   assert.equal(realpathSync(control.stdout.trim()), realpathSync(root));
 
-  const env = hammerScratchEnvironment(scratchDir, base);
+  const env = await hammerScratchEnvironment(scratchDir,
+    { ...base, GIT_CEILING_DIRECTORIES: '/synthetic/ceiling' });
   for (const cwd of [scratchDir, join(scratchDir, 'nested'), promptDir]) {
     mkdirSync(cwd, { recursive: true });
     const fenced = toplevel(cwd, env);
@@ -1092,18 +1110,18 @@ test('CLOSERSCRATCHCEILING-01: git started in closer scratch cannot discover the
   assert.equal(realpathSync(innerTop.stdout.trim()), realpathSync(inner));
 
   // Inherited ceilings are preserved, not replaced.
-  const inherited = hammerScratchEnvironment(scratchDir, { GIT_CEILING_DIRECTORIES: '/synthetic/ceiling' });
-  assert.deepEqual(inherited.GIT_CEILING_DIRECTORIES.split(':'),
+  assert.deepEqual(env.GIT_CEILING_DIRECTORIES.split(':'),
     [resolve(promptDir), resolve(promptDir, '..'), '/synthetic/ceiling']);
 });
 
 test('SCRATCHLEAK-01: dispatch environment contains one private pytest base temp with retention one', async t => {
   const root = fixture(t);
-  const scratchDir = createHammerScratchDir(join(root, 'synthetic directory with spaces'));
-  const env = hammerScratchEnvironment(scratchDir, { PYTEST_ADDOPTS: '-q -o tmp_path_retention_count=3', SYNTHETIC: 'retained' });
-  assert.equal(env.TMPDIR, scratchDir);
+  const promptDir = join(root, 'synthetic directory with spaces');
+  const scratchDir = createHammerScratchDir(promptDir);
+  const env = await hammerScratchEnvironment(scratchDir, { PYTEST_ADDOPTS: '-q -o tmp_path_retention_count=3', SYNTHETIC: 'retained' });
+  t.after(() => rmSync(env.TMPDIR, { recursive: true, force: true }));
   assert.equal(env.SYNTHETIC, 'retained');
-  assert.equal(env.PYTEST_ADDOPTS, `-q -o tmp_path_retention_count=3 --basetemp=${JSON.stringify(join(scratchDir, 'tmp-tests'))} -o tmp_path_retention_count=1`);
+  assert.equal(env.PYTEST_ADDOPTS, `-q -o tmp_path_retention_count=3 --basetemp=${JSON.stringify(join(env.TMPDIR, 'tmp-tests'))} -o tmp_path_retention_count=1`);
   let dispatchEnv;
   const result = await maybeDispatchAmaCloser({ ...dispatchArgs(root), execFileImpl: async (_cmd, argv, options) => {
     if (argv[0] === 'dispatch') dispatchEnv = options.env;
@@ -1111,9 +1129,8 @@ test('SCRATCHLEAK-01: dispatch environment contains one private pytest base temp
   } });
   assert.equal(result.dispatched, true, JSON.stringify(result));
   const record = JSON.parse(readFileSync(amaCloserDispatchFilePath(root, { repo: 'fixture/repo', prNumber: 42, headSha: head })));
-  assert.equal(dispatchEnv.TMPDIR, record.scratchDir);
   assert.equal(dispatchEnv.GIT_CEILING_DIRECTORIES.split(':')[0], resolve(record.scratchDir, '..'));
-  assert.ok(dispatchEnv.PYTEST_ADDOPTS.includes(`--basetemp=${JSON.stringify(join(record.scratchDir, 'tmp-tests'))}`));
+  assert.ok(dispatchEnv.PYTEST_ADDOPTS.includes(`--basetemp=${JSON.stringify(join(dispatchEnv.TMPDIR, 'tmp-tests'))}`));
   assert.ok(dispatchEnv.PYTEST_ADDOPTS.endsWith('-o tmp_path_retention_count=1'));
 });
 

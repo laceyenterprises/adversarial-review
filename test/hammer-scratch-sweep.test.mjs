@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, lutimesSync, mkdirSync, statSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { amaCloserDispatchFilePath, createHammerScratchDir } from '../src/ama/dispatch-closer.mjs';
+import { amaCloserDispatchFilePath, createHammerScratchDir, hammerScratchEnvironment } from '../src/ama/dispatch-closer.mjs';
+import { HAMMER_SCRATCH_LINK, HAMMER_TEMPDIR_LINK, reapValidationScratch } from '../src/ama/hammer-validation-scratch.mjs';
 import { createHammerScratchSweepTicker, HAMMER_SCRATCH_MAX_AGE_MS,
   HAMMER_SCRATCH_SWEEP_INTERVAL_MS, HAMMER_SCRATCH_PROBE_GRACE_MS, readHammerScratchProcessSnapshot, sweepHammerScratchDirs } from '../src/ama/hammer-scratch-sweep.mjs';
 
@@ -969,6 +970,44 @@ test('HAMTMP-03: a live orphan process retaining TMPDIR survives the sweep', asy
   await sweepHammerScratchDirs(f.root, { ...f.options,
     readProcessSnapshotImpl: () => ({ ps: `123 synthetic-hammer TMPDIR=${path}`, lsof: 'p123\nn/fixture/unrelated' }) });
   assert.equal(existsSync(path), true);
+});
+
+test('the sweep protects an orphan temp root while it is in use and removes it when idle', async t => {
+  const f = fixture(t);
+  const scratchDir = f.scratch();
+  const { TMPDIR: tempDir } = await hammerScratchEnvironment(scratchDir, {});
+  t.after(() => rmSync(tempDir, { recursive: true, force: true }));
+  lutimesSync(join(scratchDir, HAMMER_TEMPDIR_LINK), old, old);
+  utimesSync(scratchDir, old, old);
+  for (const snapshot of [
+    { ps: `123 synthetic-hammer TMPDIR=${tempDir}`, lsof: 'p123\nn/fixture/unrelated' },
+    { ps: '123 synthetic-hammer', lsof: `p123\nn${tempDir}/test-dir` },
+  ]) {
+    assert.deepEqual(await sweepHammerScratchDirs(f.root, { ...f.options, readProcessSnapshotImpl: () => snapshot }), []);
+    assert.ok(existsSync(scratchDir));
+    assert.ok(existsSync(tempDir));
+  }
+
+  assert.equal((await sweepHammerScratchDirs(f.root, f.options)).length, 1);
+  assert.equal(existsSync(scratchDir), false);
+  assert.equal(existsSync(tempDir), false);
+});
+
+test('validation orphan reaping leaves recorded closer temp roots to the closer sweep', async t => {
+  const f = fixture(t);
+  const scratchDir = realpathSync(f.scratch());
+  const base = realpathSync(f.root);
+  const closerTemp = join(base, 'ar-hv-00000001');
+  const validatorTemp = join(base, 'ar-hv-00000002');
+  mkdirSync(closerTemp, { mode: 0o700 });
+  mkdirSync(validatorTemp, { mode: 0o700 });
+  symlinkSync(scratchDir, join(closerTemp, HAMMER_SCRATCH_LINK));
+  symlinkSync(closerTemp, join(scratchDir, HAMMER_TEMPDIR_LINK));
+
+  await reapValidationScratch(base, { now: Date.now() + 25 * 60 * 60 * 1000,
+    snapshot: f.options.readProcessSnapshotImpl });
+  assert.ok(existsSync(closerTemp));
+  assert.equal(existsSync(validatorTemp), false);
 });
 
 test('HAMTMP-03: a failed worker read is not treated as a missing worker', async t => {

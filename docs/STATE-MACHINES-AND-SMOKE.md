@@ -1896,14 +1896,16 @@ same ownership identity, including PR-number fallbacks from dispatch context,
 PR metadata and top-level input; interrupted admission preserves the current PR's deferred predecessor artifacts;
 other PRs' terminal scratch is reclaimed immediately. Unlaunched attempts remove
 their own prompt and scratch. SCRATCHLEAK-01 additionally retains recorded live
-processes and launch lease holders during terminal cleanup, gives pytest one
-replaceable `tmp-tests` base under scratch, and sweeps aged terminal backlog
-without a recursive in-use probe or an unbounded size prerequisite. Cwd probe
+processes and launch lease holders during terminal cleanup and sweeps aged
+terminal backlog without a recursive in-use probe or an unbounded size prerequisite. Cwd probe
 timeouts have a bounded terminal-only escape while positive process/lease/retry
 evidence remains protective. SCRATCHLEAK-02 persists an oldest-first candidate
 cursor across passes and restarts; ledger timeouts retain and advance past
-inconclusive candidates without spending the scan budget. The offline scratch
-suites pin retention, eventual backlog reclamation and admission races.
+inconclusive candidates without spending the scan budget. Each closer's
+short, owner-only `TMPDIR` contains its replaceable `tmp-tests` base. The smoke
+checks the temp path budget and cleanup alongside the evidence directory. The
+offline scratch suites also cover process protection and orphan reclamation
+for the recorded temp directory.
 Successful launch or head progress restarts the final-round closure stall deadline. A retained
 running/starting closer advances the deadline from its recorded launch or confirmed
 dispatched lease progress, including on existing wait rows. Only running/starting retained dispatches supply launch progress; stalled,

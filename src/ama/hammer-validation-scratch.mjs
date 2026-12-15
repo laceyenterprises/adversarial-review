@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, lstat, mkdir, open, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SOCKET_PATH_HARNESS_FAULT } from '../harness-fault.mjs';
@@ -8,6 +8,8 @@ import { SOCKET_PATH_HARNESS_FAULT } from '../harness-fault.mjs';
 const PREFIX = 'ar-hv-';
 const NAME = /^ar-hv-[a-f0-9]{8}$/;
 const OWNER = '.validator-pid';
+export const HAMMER_TEMPDIR_LINK = '.closer-tmpdir';
+export const HAMMER_SCRATCH_LINK = '.closer-scratch';
 const MAX_SOCKET_BYTES = 92;
 // The longest observed fixture uses 52 suffix bytes. Reserve 64 for nested
 // temp fixtures, leaving at least 12 bytes below Darwin's 104-byte sun_path.
@@ -58,6 +60,14 @@ async function orphanCandidate(path, now) {
     const stat = await lstat(path);
     if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o700
       || now - Math.max(stat.mtimeMs, stat.birthtimeMs) < ORPHAN_GRACE_MS) return null;
+    // Recorded closer roots follow dispatch custody, including parked launches
+    // with no live process after a watcher restart.
+    try {
+      const evidenceDir = await readlink(join(path, HAMMER_SCRATCH_LINK));
+      if (await readlink(join(evidenceDir, HAMMER_TEMPDIR_LINK)) === path) return null;
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'EINVAL') return null;
+    }
     let owner;
     try { owner = await readOwner(path); }
     catch (error) { if (error.code !== 'ENOENT') return null; }

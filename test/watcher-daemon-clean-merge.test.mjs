@@ -4475,7 +4475,7 @@ for (const scenario of ['non-strict', 'strict', 'unparseable blocking section'])
       assert.equal(result.daemonCleanMerge?.merged, true);
       assert.equal(hammerDispatches, 0);
     }
-    if (strict) assert.equal(hammerDispatches, 1, JSON.stringify(result));
+    if (!shouldMerge) assert.equal(hammerDispatches, 1, JSON.stringify(result));
   });
 }
 

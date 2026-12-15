@@ -353,7 +353,13 @@ async function resolveSpecEditPackLiveness({
   const slugs = [...touchedPacksFromPaths(specPaths).keys()];
   let listing;
   const listPackJson = () => (listing ??= listBasePlanPathsImpl(repo, baseRef, { pathRe: PACK_JSON_RE }));
-  const readBasePlansImpl = basePlanReader({ repo, baseRef, listBasePlanPathsImpl, fetchFileAtRefImpl });
+  const readBasePlansImpl = basePlanReader({
+    repo, baseRef, fetchFileAtRefImpl,
+    listBasePlanPathsImpl: async () => {
+      const { ref, paths } = await listPackJson();
+      return { ref, paths: paths.filter((path) => BASE_PLAN_PATH_RE.test(path)) };
+    },
+  });
   const verdicts = [];
   for (const slug of slugs) {
     const shared = { repo, slug, fetchFileAtRefImpl, readActiveDagRunsImpl, readBasePlansImpl, sleepImpl, scanSignal };

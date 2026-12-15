@@ -213,10 +213,12 @@ test('every rendered code-PR remediation stage leaves platform-only test executi
       hqRoot: '/tmp/fixture',
       launchRequestId: 'fixture-launch',
     });
+    assert.equal(prompt.includes('This is a follow-up remediation round'), currentRound === 1);
+    assert.equal(prompt.includes('This is the last remediation round available'), currentRound === 2);
     const rule = prompt.match(/^## Validation and wait discipline \(Codex and Claude\)\n\n([^\n]+(?:\n[^\n]+)*)/mu)?.[1];
     assert.match(rule, /Do not start containers or virtual machines or use Docker, Colima, Lima, or any other container-engine socket or CLI/u);
     assert.match(rule, /build or type-check for the target platform/u);
-    assert.match(rule, /`GOOS=linux go vet \.\/\.\.\.` or `GOOS=linux go build \.\/\.\.\.`, and `GOOS=linux go test -c` to compile tests without running them/u);
+    assert.match(rule, /`GOOS=linux go vet \.\/\.\.\.` or `GOOS=linux go build \.\/\.\.\.`, and `GOOS=linux go test -c -o \/dev\/null \.\/path\/to\/pkg` for each affected package to compile tests without running them/u);
     assert.match(rule, /Use equivalent commands for other languages\. Leave platform-only test execution to the PR's CI/u);
     assert.match(rule, /In your remediation reply, list the platform-only tests you compiled but did not run/u);
     assert.ok(rule.split('\n').length <= 8);

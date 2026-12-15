@@ -3000,7 +3000,9 @@ requests independent review. The reviewer receives the delta from the prior
 reviewed head when the review policy allows delta review, the merge base is
 unchanged and the range is available. Otherwise the reviewer uses the full PR
 diff. The controller releases any held merge lease before the normal exact-head
-handoff. Calls from old prompts without `--exact-head` still terminate the
+handoff. The confirmed handoff records `published-awaiting-exact-head-review`
+against the publishing launch and SHA. The audit satisfies launch completion
+while the PR stays open for review. Calls from old prompts without `--exact-head` still terminate the
 dispatch lease for a hammer retry.
 
 The shared `closureOwner` answer names daemon merge, hammer, review,

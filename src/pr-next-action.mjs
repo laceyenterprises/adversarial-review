@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import { isUnresolvedLaunchReference } from './launch-reference.mjs';
 import { classifyCheckRollup } from './checks-summary.mjs';
 import { hasOperatorApprovedOverride, SETTLED_SUCCESS_VERDICTS } from './ama/eligibility.mjs';
-import { isDaemonMergeReviewAllowed, isFullyCleanSettledReview } from './ama/daemon-merge.mjs';
+import { isDaemonMergeReviewAllowed, isFullyCleanSettledReview, sameFullReviewHead } from './ama/daemon-merge.mjs';
 import { classifyDaemonDecline } from './ama/daemon-decline.mjs';
 import { launchRequestOwned, withLiveLaunchRetry } from './ama/launch-request-status.mjs';
 import { AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS, AMA_CLOSER_PENDING_LEASE_RECLAIM_AGE_MS } from './ama/closer-lease.mjs';
@@ -673,8 +673,13 @@ function selectRow(facts, options = {}) {
       reason: checks.state === 'PENDING' ? 'checks-pending' : 'mergeability-unknown', deadlineKind: 'observer', queue: 'observe',
       extraAnchorMs: [checks.progressMs] };
   }
-  // R12: a proven, suppressed final-round push is owned by the final hammer.
-  if (review.suppressedFinalPush || (remediation.finalPush && sameHead(remediation.finalPush.headSha, head))) {
+  // R12: a final push can carry closure to a new head. Once independent
+  // review settles on that head, the non-strict lane can defer advisories.
+  const reviewedAfterFinalRound = policy?.strictNonBlockingRemediation === false
+    && remediation.roundsLeft === false && review.known && review.clean
+    && sameFullReviewHead(review.reviewedHead, head);
+  if (!reviewedAfterFinalRound
+    && (review.suppressedFinalPush || sameHead(remediation.finalPush?.headSha, head))) {
     return { row: 'R12-final-push', action: 'hammer', actor: 'hammer', reason: 'suppressed-final-push',
       deadlineKind: 'admission', queue: 'dispatch' };
   }

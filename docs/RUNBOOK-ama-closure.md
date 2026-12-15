@@ -9201,7 +9201,10 @@ existing behavior.
 The `code-pr` and `research-finding` domains defer non-blocking findings. A
 settled Comment-only or Approved review with known zero blocking findings and
 green required checks on the same head can merge under the shared merge
-lease. Pending advisory-only remediation stops before spending a round. The
+lease. Once the remediation budget is spent, an independent review on the
+current head can take that route even when a prior final push names the hammer.
+An unparseable Blocking section keeps the review ineligible. Pending
+advisory-only remediation stops before spending a round. The
 daemon captures the exact review body and queues its advisories in the existing
 FINDINGS backlog before merging. The existing batch consumer takes ownership
 after authoritative merge. Capture failure retries as `findings-capture-pending`,

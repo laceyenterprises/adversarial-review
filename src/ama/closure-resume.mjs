@@ -10,13 +10,13 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendAmaAuditAttempt, readAmaAuditEntry } from './audit.mjs';
+import { appendAmaAuditAttempt, PUBLISHED_AWAITING_EXACT_HEAD_REVIEW, readAmaAuditEntry } from './audit.mjs';
 
 export const CLOSURE_RESUME_REASON = 'closure-gate-read-unavailable';
 export const CLOSURE_RESUME_PHASE = 'hammer-closure-resume';
 export const CLOSURE_RESUME_FILE = 'closure-resume.json';
 const SHA = /^[a-f0-9]{40}$/i;
-const SETTLED = new Set(['succeeded', 'failed-without-merge', 'superseded', 'deferred']);
+const SETTLED = new Set(['succeeded', 'failed-without-merge', 'superseded', 'deferred', PUBLISHED_AWAITING_EXACT_HEAD_REVIEW]);
 
 // Only a head whose validation audit this run published is a validated head:
 // hammer-publish exports HAM_PUBLISHED_AUDIT_HEAD after the entitled audit with

@@ -1633,7 +1633,9 @@ null-safe comparisons against the inspected session and prior head, so a
 replacement claim cannot be posted by an older reconciliation.
 The suppressed comment-only final round hands its recorded worker-pushed head
 to the hammer. A green-CI wake accepts that exact head despite the older review;
-merge still requires HAM terminal validation. Unrecorded pushes stay stale.
+merge still requires HAM terminal validation. Once an independent review
+settles on that exact head with zero parsed blocking findings, a repository
+that defers advisories uses the daemon merge path. Unrecorded pushes stay stale.
 Final-round replies retain the worker's original dispositions. A withheld-proof
 partial or blocked final reply reporting only pending CI takes the existing
 `stopped` transition (`max-rounds-reached` at the cap, otherwise `no-progress`),
@@ -2141,6 +2143,10 @@ real closer, with a durable dispatch record and lease. The fake worker repairs
 local Git and requests independent review for the published SHA through the
 production handoff. The stale verdict fails the merge predicate. A fresh
 exact-head verdict permits the disposable Git merge.
+Focused offline fixtures verify the launch-bound publication audit on the
+new head, one retained receipt across retries, and daemon selection after a
+final push when only advisories remain. Strict policy or an unparseable
+Blocking section keeps that review off the daemon merge path.
 Publication widens an unprovable remediation base to that reviewed head; live-head
 movement and failed validation release for the next hammer. Lease/CAS, required
 checks and authenticated head-bound evidence remain mandatory.

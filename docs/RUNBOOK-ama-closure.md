@@ -3367,8 +3367,9 @@ without a launch-budget charge or repeated GitHub probes. See the
 ### Hammer scratch lifetime (HAMTMP-03 / HAMTMP-04 / SCRATCHCENSUS-01 / SCRATCHCENSUS-02)
 
 Each closer run owns one private `hammer-scratch-*` directory beneath
-`data/follow-up-jobs/ama-closer-prompts`. Recording a terminal outcome removes
-that directory, including CI logs, pytest trees and database WAL files. Scratch
+`data/follow-up-jobs/ama-closer-prompts`. Terminal cleanup removes that
+directory, including closeout scripts and CI logs, and the run's short temp
+directory, including pytest trees and temporary database WAL files. Scratch
 log retention is zero; dispatch records, prompts and the existing AMA audit
 remain available. Terminal cleanup retries on repeated observations, including
 an initial `dispatching` to `dispatch-failed` transition. Launch intents and
@@ -3436,12 +3437,16 @@ its scratch; launched and ambiguous-launch prompts remain available.
 After deployment, verify that a fleet-retried hammer following a spawn timeout
 can source its phase helpers and produces no missing-phase-script no-merge note.
 
-SCRATCHLEAK-01: the hammer environment keeps `TMPDIR` inside scratch and appends
-`--basetemp="<scratch>/tmp-tests" -o tmp_path_retention_count=1` to
+The hammer environment gives `TMPDIR` a private, per-run directory allocated
+by the short-root allocator used for canonical validation. It appends
+`--basetemp="<TMPDIR>/tmp-tests" -o tmp_path_retention_count=1` to
 `PYTEST_ADDOPTS`. Existing options are preserved before these enforced options.
-Pytest replaces that base on each invocation, so one test tree remains per run;
-terminal scratch removal removes it too. Concurrent pytest invocations within
-one hammer must use distinct explicit base directories inside scratch.
+Pytest replaces that base on each invocation, so one test tree remains per run.
+Concurrent pytest invocations within one hammer must use distinct explicit
+base directories inside `TMPDIR`. The evidence directory records the temp path
+so the existing sweep can remove both directories after a crash. Recorded
+temp directories stay under closer custody while the run is parked, including
+after a watcher restart.
 
 CLOSERSCRATCHCEILING-01: the hammer environment also prepends the prompt
 directory and its parent to `GIT_CEILING_DIRECTORIES`, preserving any inherited
@@ -3482,10 +3487,11 @@ The in-use probe runs `ps -Eww` on Darwin (`ps eww` on Linux) for process
 arguments and environments, plus `lsof -nP -a -u <runtime-uid> -d cwd -F n` for
 working directories. It never uses `lsof +D` or enumerates open test files.
 Recorded PIDs, current launch/retry and worker ledger state, and launch leases
-are checked separately. Paths are matched against both lexical and real paths;
-cwd paths must equal scratch or begin with scratch followed by `/`. Launch and
-worker IDs are checked only in `ps`, so unrelated audit filenames cannot hold
-finished runs. Both LF and CRLF cwd output are accepted. Census output and child
+are checked separately. The probe checks both spellings of the evidence path
+and the recorded short temp path. A cwd must equal one of these paths or begin
+with it followed by `/`. Launch and worker IDs are checked only in `ps`, so
+unrelated audit filenames cannot hold finished runs. Both LF and CRLF cwd
+output are accepted. Census output and child
 error text are never logged because process environments may contain secrets.
 
 The two census commands run in parallel, each bounded to 15 seconds, outside

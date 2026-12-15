@@ -1094,18 +1094,20 @@ if (scenario === 'clean') {
     HAMMER_SCRATCH_PROBE_GRACE_MS } = await import('../../src/ama/hammer-scratch-sweep.mjs');
   const promptDir = join(rootDir, 'data', 'follow-up-jobs', 'ama-closer-prompts');
   const scratchDir = createHammerScratchDir(promptDir);
-  const tempEnv = hammerScratchEnvironment(scratchDir, {});
-  assert.equal(tempEnv.TMPDIR, scratchDir);
+  const tempEnv = await hammerScratchEnvironment(scratchDir, {});
+  assert.ok(104 - Buffer.byteLength(tempEnv.TMPDIR) >= 40);
   assert.equal(tempEnv.PYTEST_ADDOPTS,
-    `--basetemp=${JSON.stringify(join(scratchDir, 'tmp-tests'))} -o tmp_path_retention_count=1`);
-  mkdirSync(join(scratchDir, 'tmp-tests'));
+    `--basetemp=${JSON.stringify(join(tempEnv.TMPDIR, 'tmp-tests'))} -o tmp_path_retention_count=1`);
+  mkdirSync(join(tempEnv.TMPDIR, 'tmp-tests'));
   const scratchRecord = { scratchDir, promptDir, pid: 12345 };
   assert.equal(cleanupHammerScratchDir(scratchRecord, quiet, { processKillImpl: () => {} }), false);
   assert.equal(existsSync(scratchDir), true);
+  assert.equal(existsSync(tempEnv.TMPDIR), true);
   assert.equal(cleanupHammerScratchDir(scratchRecord, quiet, { processKillImpl: () => {
     throw Object.assign(new Error('synthetic absent process'), { code: 'ESRCH' });
   } }), true);
-  assert.equal(existsSync(join(scratchDir, 'tmp-tests')), false);
+  assert.equal(existsSync(scratchDir), false);
+  assert.equal(existsSync(tempEnv.TMPDIR), false);
   const staleScratch = createHammerScratchDir(promptDir);
   const scratchNow = Date.now();
   const scratchOld = new Date(scratchNow - HAMMER_SCRATCH_MAX_AGE_MS - HAMMER_SCRATCH_PROBE_GRACE_MS - 60_000);

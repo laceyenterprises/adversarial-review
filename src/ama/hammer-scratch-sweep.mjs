@@ -11,7 +11,7 @@ import { readLatestWorkerRunStatusFromLedgerAsync, readLaunchRequestStatusFromLe
 import { isTerminalLaunchRequestStatus, withLiveLaunchRetry, launchRequestParked, launchRequestQuotaResumePending } from './launch-request-status.mjs';
 import {
   amaCloserDispatchDir, cleanupHammerScratchDir, isTerminalHammerScratchRecord,
-  hammerScratchLeaseHeld,
+  hammerScratchLeaseHeld, readHammerTempDir,
 } from './dispatch-closer.mjs';
 import { AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS, AMA_CLOSER_PENDING_LEASE_RECLAIM_AGE_MS, amaCloserPendingLeaseExpiryMs } from './closer-lease.mjs';
 
@@ -426,6 +426,8 @@ export async function sweepHammerScratchDirs(rootDir, options = {}) {
         kept['probe-timeout'] += 1; continue;
       }
       const paths = [...new Set([scratchDir, realpathSync(scratchDir)])];
+      const tempDir = readHammerTempDir(scratchDir);
+      if (tempDir) paths.push(tempDir);
       if (paths.some(path => processes.includes(path)
         || openFiles.some(file => file === path || file.startsWith(`${path}/`)))) {
         kept['process-references-path'] += 1; continue;
@@ -457,7 +459,7 @@ export async function sweepHammerScratchDirs(rootDir, options = {}) {
       if (!parentNow.isDirectory() || !current.isDirectory()
         || parentNow.ino !== parentStat.ino || parentNow.dev !== parentStat.dev
         || current.ino !== before.ino || current.dev !== before.dev
-        || current.mtimeMs !== before.mtimeMs) continue;
+        || current.mtimeMs !== before.mtimeMs || readHammerTempDir(scratchDir) !== tempDir) continue;
       if (owners.some(({ path, record }) => JSON.stringify(JSON.parse(readFileSync(path, 'utf8')))
         !== JSON.stringify(record))) { kept['non-terminal'] += 1; continue; }
       if (owners.some(({ record }) => hammerScratchLeaseHeld(rootDir, record,

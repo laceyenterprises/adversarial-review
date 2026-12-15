@@ -239,18 +239,22 @@ test('CLOSERGATES-01: an exhausted transient gate writes a closure-resume receip
     { HAM_AUDIT_COMMENT_BODY: `HAM-Validated-Head: ${MOVED}` }), gate: 'timeline' }), null);
 });
 
-test('CLOSERGATES-01: a moved head voids the receipt, and any later settled attempt supersedes it', t => {
-  const hqRoot = scratch(t);
-  recordClosureResume({ env: hammerEnv(hqRoot, scratch(t)), gate: 'protection' });
-  assert.ok(readClosureResume({ hqRoot, repo: REPO, prNumber: PR, headSha: HEAD }));
-  assert.equal(readClosureResume({ hqRoot, repo: REPO, prNumber: PR, headSha: MOVED }), null);
-  // An in-flight marker does not supersede; a later refusal does.
-  appendAmaAuditAttempt({ hqRoot, repo: REPO, prNumber: PR, headSha: HEAD, attempt: { outcome: 'in_progress' } });
-  assert.ok(readClosureResume({ hqRoot, repo: REPO, prNumber: PR, headSha: HEAD }));
-  appendAmaAuditAttempt({ hqRoot, repo: REPO, prNumber: PR, headSha: HEAD,
-    attempt: { outcome: 'failed-without-merge', reason: 'github-gate-red', launchRequestId: 'lrq_later' } });
-  assert.equal(readClosureResume({ hqRoot, repo: REPO, prNumber: PR, headSha: HEAD }), null);
-});
+for (const [outcome, reason] of [
+  ['failed-without-merge', 'github-gate-red'],
+  ['published-awaiting-exact-head-review', 'exact-head-review-required'],
+]) {
+  test(`a moved head voids the resume receipt and a later ${outcome} attempt supersedes it`, t => {
+    const hqRoot = scratch(t);
+    const subject = { hqRoot, repo: REPO, prNumber: PR, headSha: HEAD };
+    recordClosureResume({ env: hammerEnv(hqRoot, scratch(t)), gate: 'protection' });
+    assert.ok(readClosureResume(subject));
+    assert.equal(readClosureResume({ ...subject, headSha: MOVED }), null);
+    appendAmaAuditAttempt({ ...subject, attempt: { outcome: 'in_progress' } });
+    assert.ok(readClosureResume(subject));
+    appendAmaAuditAttempt({ ...subject, attempt: { outcome, reason, launchRequestId: 'lrq_later' } });
+    assert.equal(readClosureResume(subject), null);
+  });
+}
 
 function gitRepoAt(t) {
   const dir = scratch(t, 'closergates-git-');

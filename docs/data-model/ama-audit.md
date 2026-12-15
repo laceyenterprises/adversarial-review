@@ -144,7 +144,7 @@ at mode `0640`.
 | `schemaVersion` | number | Current value is `1`. |
 | `repo`, `prNumber`, `headSha` | string, number, string | Immutable record identity. |
 | `createdAt`, `updatedAt` | ISO timestamps | First write and latest append. |
-| `status` | string | Latest attempt outcome, except `succeeded` stays sticky. |
+| `status` | string | Latest attempt outcome. A publication awaiting review projects `superseded`. `succeeded` stays sticky. |
 | `attempts` | array | Immutable ordered attempt history. |
 | `appendedRecords` | optional array | Compatibility evidence recovered from trailing JSONL after the leading JSON document. Parsed lines retain their original shape; malformed lines become `{ unparsed: string }` with at most 2000 characters. Preserved by subsequent atomic rewrites, without changing `status` or numbering `attempts`. |
 | `attempts[].attemptNumber` | positive integer | Sequential, starting at `1`. |
@@ -152,7 +152,7 @@ at mode `0640`.
 | `attempts[].startedAt` | ISO timestamp | Append time. |
 | `attempts[].reviewServiceRevision` | string or null | HOLDGATEVERSION-01: loaded review-service checkout commit (`git:<sha>`) or packaged version (`package:<version>`), captured by the audit writer unless supplied by the producer. Missing legacy provenance remains unknown. Deterministic stop holds retain this decision baseline across deployment. |
 | `attempts[].gatePredicateVersion` | optional string | Producer-supplied predicate version, retained by deterministic hold readers alongside the service revision. |
-| `attempts[].outcome` | string | `in_progress`, `deferred`, `superseded`, `succeeded`, or `failed-without-merge`. Other attempt fields carry caller evidence, including `closingStatus` for gate-cap parks. |
+| `attempts[].outcome` | string | `in_progress`, `deferred`, `superseded`, `published-awaiting-exact-head-review`, `succeeded`, or `failed-without-merge`. A publication awaiting review names the publishing `launchRequestId` and records the confirmed live SHA as the document's `headSha`. Other attempt fields carry caller evidence, including `closingStatus` for gate-cap parks. |
 | `attempts[].alertDelivery` | optional object | A custody-evidence alert enqueue failure during admission. Contains `delivered: false` and `reason` (`alert-delivery-failed`, or `alert-routing-unconfigured` in legacy records). A durable alert pending routing keeps its reservation and does not produce this audit advisory. |
 | `attempts[].reason`, `attempts[].reasonDetail`, `attempts[].historyReadError`, `attempts[].historyReadAttempts` | optional string, string, string, non-negative integer | Transient classified stops use registered `reason=history-read-failed` with `history-read-failed:transient:<detail>` in `reasonDetail`, yielding an uncounted `deferred` audit. Permanent stops retain `history-read-failed:permanent:<detail>` in `reason` and a counted audit. `historyReadError` retains the bounded, redacted diagnostic; `historyReadAttempts` counts child invocations when available. |
 | `attempts[].waited_s` | optional number or null | Merge-lease timeout elapsed seconds from the lease CLI; missing or null duration evidence is recorded as JSON `null` so the deferred audit remains valid. |

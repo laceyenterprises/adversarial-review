@@ -60,20 +60,22 @@ const AUDIT_LOCK_RETRY_MS = 10;
 const AUDIT_LOCK_TIMEOUT_MS = 5_000;
 const AUDIT_LOCK_STALE_MS = 30_000;
 
+export const PUBLISHED_AWAITING_EXACT_HEAD_REVIEW = 'published-awaiting-exact-head-review';
+
 /** Outcomes a single attempt can record. */
 const VALID_ATTEMPT_OUTCOMES = new Set([
   'in_progress',
   'deferred',
   'superseded',
+  PUBLISHED_AWAITING_EXACT_HEAD_REVIEW,
   'succeeded',
   'failed-without-merge',
 ]);
 
 /**
  * State surface enum — what the audit's `status` field can hold.
- * Same string set as the attempt outcomes by design (SPEC §4.4): the
- * surface mirrors the latest attempt's outcome with the
- * sticky-succeeded carve-out applied.
+ * The surface mirrors the latest attempt's outcome, with sticky success.
+ * A publication supersedes the closer's work and leaves the PR open.
  */
 const VALID_AUDIT_STATUSES = new Set([
   'in_progress',
@@ -285,6 +287,7 @@ function deriveStatus(attempts) {
   const latestOutcome = String(attempts[attempts.length - 1]?.outcome || '')
     .toLowerCase()
     .trim();
+  if (latestOutcome === PUBLISHED_AWAITING_EXACT_HEAD_REVIEW) return 'superseded';
   if (!VALID_AUDIT_STATUSES.has(latestOutcome)) {
     return 'in_progress';
   }

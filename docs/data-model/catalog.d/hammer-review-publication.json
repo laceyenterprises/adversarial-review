@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "ama-audit",
+      "reviewHandoffPublication": "The exact-head hammer handoff records outcome=published-awaiting-exact-head-review for its launch on the published head after confirming independent review ownership. The document status projects superseded. The attempt satisfies a terminal audit contract and the PR remains open."
+    }
+  ]
+}

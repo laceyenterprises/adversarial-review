@@ -27,6 +27,7 @@ import { readDaemonMergeParks } from '../src/daemon-merge-park-log.mjs';
 import { appendAmaAuditAttempt } from '../src/ama/audit.mjs';
 import { __testables__ as daemonCleanMergeTestables } from '../src/daemon-clean-merge.mjs';
 import { hasOperatorApprovedOverride } from '../src/ama/eligibility.mjs';
+import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
 
 // Integration test for the MSM-03 wiring seam in `maybeDispatchAmaClosureFor`:
 // the daemon clean-merge attempt runs BEFORE the AMA closer dispatch, and any
@@ -193,6 +194,16 @@ function findingsArgs(rootDir) {
   return { ...args, reviewStateRow: { ...args.reviewStateRow, review_body: body },
     dispatchJob: { ...args.dispatchJob, remediationStopCode: 'max-rounds-reached', nonBlockingFindingCount: 1, nonBlockingFindingState: 'known' },
     fetchLatestHeadReviewBodiesImpl: async () => [body] };
+}
+
+function recordFinalPush({ rootDir, repoPath, prNumber }, headSha) {
+  const completedDir = join(rootDir, 'data/follow-up-jobs/completed');
+  mkdirSync(completedDir, { recursive: true });
+  writeFileSync(join(completedDir, `${followUpJobFilePrefix(repoPath, prNumber)}fixture.json`), JSON.stringify({
+    repo: repoPath, prNumber, status: 'completed', revisionRef: 'd'.repeat(40),
+    completion: { finalRemediationPush: true, workerPushedHeadSha: headSha },
+    reReview: { requested: false, nextAction: { head: headSha } },
+  }));
 }
 
 for (const scenario of ['fresh-clean', 'fresh-finding', 'older-clean', 'new-head', 'live-closer']) {
@@ -4422,6 +4433,52 @@ test('handed-off advisory findings merge with either legacy host strict mode val
   }
 });
 
+for (const scenario of ['non-strict', 'strict', 'unparseable blocking section']) {
+  test(`spent remediation budget with an exact-head review: ${scenario}`, async t => {
+    const rootDir = tempRoot();
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const args = findingsArgs(rootDir);
+    const headSha = 'c'.repeat(40);
+    const strict = scenario === 'strict';
+    const body = scenario === 'unparseable blocking section'
+      ? args.reviewStateRow.review_body.replace('- None.', 'Details are unavailable.')
+      : args.reviewStateRow.review_body;
+    const shouldMerge = scenario === 'non-strict';
+    recordFinalPush(args, headSha);
+    let daemonAttempts = 0;
+    let hammerDispatches = 0;
+    const result = await maybeDispatchAmaClosureFor({ ...args,
+      candidate: { ...args.candidate, headSha },
+      currentRevisionRef: headSha,
+      reviewStateRow: { ...args.reviewStateRow, reviewer_head_sha: headSha, review_body: body },
+      fetchLatestHeadReviewBodiesImpl: async () => [body],
+      resolveReviewCycleExhaustionImpl: () => ({ reviewCycleExhausted: true }),
+      loadConfigImpl: () => ({ getMergeAuthorityConfig: () => ({
+        enabled: true, strictMode: strict, strictNonBlockingRemediation: strict,
+        autonomousMergeExecutionEnabled: true, lha: { consumeAttestations: false },
+      }), getOrchestrationMode: () => 'native' }),
+      runDaemonCleanMergeAttemptImpl: async ({ reviewState }) => {
+        daemonAttempts++;
+        assert.equal(reviewState.headSha, headSha);
+        assert.equal(reviewState.blockingFindingState, 'known');
+        assert.equal(reviewState.blockingFindingCount, 0);
+        return { disposition: 'merged', merged: true };
+      },
+      maybeDispatchAmaCloserImpl: async ({ sharedNextAction }) => {
+        hammerDispatches++;
+        assert.equal(sharedNextAction.decision.reason, 'suppressed-final-push');
+        return { dispatched: true };
+      },
+    });
+    assert.equal(daemonAttempts, shouldMerge ? 1 : 0, JSON.stringify(result));
+    if (shouldMerge) {
+      assert.equal(result.daemonCleanMerge?.merged, true);
+      assert.equal(hammerDispatches, 0);
+    }
+    if (strict) assert.equal(hammerDispatches, 1, JSON.stringify(result));
+  });
+}
+
 test('closure pre-check retains strict domain findings on a stale head with strict mode off', async t => {
   const rootDir = tempRoot();
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
@@ -4478,7 +4535,7 @@ for (const strictNonBlockingRemediation of [true, false]) {
   });
 }
 
-test('code-pr merges an advisory-only Comment-only review after the daemon re-samples UNKNOWN with the backlog queued', async t => {
+test('code-pr merges an advisory-only Comment-only review after a final push with the backlog queued', async t => {
   const { createHash } = await import('node:crypto');
   const { openReviewStateDb, ensureReviewStateSchema } = await import('../src/review-state.mjs');
   const { beginReviewerPass } = await import('../src/reviewer-pass-tokens.mjs');
@@ -4491,6 +4548,7 @@ test('code-pr merges an advisory-only Comment-only review after the daemon re-sa
   const headSha = 'a'.repeat(40);
   args.currentRevisionRef = args.candidate.headSha = args.reviewStateRow.reviewer_head_sha = headSha;
   args.candidate.statusCheckRollup = [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+  recordFinalPush(args, headSha);
   const body = args.reviewStateRow.review_body;
   const digest = createHash('sha256').update(body).digest('hex');
   const db = openReviewStateDb(rootDir);

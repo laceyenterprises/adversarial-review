@@ -1,5 +1,5 @@
 import { recordHammerPhase } from './hammer-outcome.mjs';
-import { appendAmaAuditAttempt, readAmaAuditEntry } from './audit.mjs';
+import { appendAmaAuditAttempt, PUBLISHED_AWAITING_EXACT_HEAD_REVIEW, readAmaAuditEntry } from './audit.mjs';
 import { reportHammerProgress } from './hammer-progress.mjs';
 import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt, hammerRedriveContinuation } from './hammer-phase-outcome.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -136,7 +136,7 @@ export function recordHammerEarlyFailure(reason, {
   let prior = existing?.attempts?.findLast(attempt =>
     (launchRequestId ? attempt.launchRequestId === launchRequestId
       : !attempt.launchRequestId && attempt.attemptPhase === 'hammer-early-exit') &&
-    ['succeeded', 'failed-without-merge', 'superseded', 'deferred'].includes(attempt.outcome));
+    ['succeeded', 'failed-without-merge', 'superseded', 'deferred', PUBLISHED_AWAITING_EXACT_HEAD_REVIEW].includes(attempt.outcome));
   // CLOSERHEADPIN-01: a world refusal this launch already recorded at another
   // head (the live head it refused, or its dispatch target) still wins over a
   // later generic stop. Otherwise a closing-status step failure keyed to the

@@ -514,4 +514,10 @@ If you are not sure whether you have fixed enough, set `true` and let the next r
 
 ## Validation and wait discipline (Codex and Claude)
 
+- Do not start containers or virtual machines or use Docker, Colima, Lima, or any other container-engine socket or CLI.
+  For platform-specific code the host cannot run, build or type-check for the target platform.
+  For Go, use `GOOS=linux go vet ./...` or `GOOS=linux go build ./...`, and `GOOS=linux go test -c` to compile tests without running them.
+  Use equivalent commands for other languages. Leave platform-only test execution to the PR's CI.
+  In your remediation reply, list the platform-only tests you compiled but did not run.
+
 Never run the full test suite locally. PR-head CI runs the full suite and is the merge gate; run only targeted tests for files you changed. Run long tests and builds in the foreground in one blocking tool call with a timeout and a bounded tail: `"${ADVERSARIAL_REVIEW_ROOT}/bin/run-bounded.sh" --timeout <seconds> -- <command>` from the adversarial-review checkout, or an equivalent checked-in runner in the PR repository. For external waits, use one bounded wait supported by the worker harness. Never background a command and poll its log with `sleep`, `tail`, or `cat`; never narrate "still waiting". Codex workers must not start a background test session and repeatedly inspect it.

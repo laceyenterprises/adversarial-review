@@ -200,6 +200,32 @@ test('remediator invalid or partial context falls back to first instead of silen
   assert.equal(pickRemediatorStage({ maxRemediationRounds: 3 }), 'first');
 });
 
+test('every rendered code-PR remediation stage leaves platform-only test execution to CI', () => {
+  const job = {
+    jobId: 'fixture-job', repo: 'fixture-owner/fixture-repo', prNumber: 1,
+    baseBranch: 'main', reviewerModel: 'fixture', reviewBody: '## Verdict\nRequest changes',
+  };
+  const rules = [0, 1, 2].map(currentRound => {
+    const prompt = buildRemediationPrompt({
+      ...job, remediationPlan: { maxRounds: 3, currentRound },
+    }, {
+      remediationReplyPath: '/tmp/fixture/dispatch/remediation-replies/fixture-launch/remediation-reply.json',
+      hqRoot: '/tmp/fixture',
+      launchRequestId: 'fixture-launch',
+    });
+    const rule = prompt.match(/^## Validation and wait discipline \(Codex and Claude\)\n\n([^\n]+(?:\n[^\n]+)*)/mu)?.[1];
+    assert.match(rule, /Do not start containers or virtual machines or use Docker, Colima, Lima, or any other container-engine socket or CLI/u);
+    assert.match(rule, /build or type-check for the target platform/u);
+    assert.match(rule, /`GOOS=linux go vet \.\/\.\.\.` or `GOOS=linux go build \.\/\.\.\.`, and `GOOS=linux go test -c` to compile tests without running them/u);
+    assert.match(rule, /Use equivalent commands for other languages\. Leave platform-only test execution to the PR's CI/u);
+    assert.match(rule, /In your remediation reply, list the platform-only tests you compiled but did not run/u);
+    assert.ok(rule.split('\n').length <= 8);
+    return rule;
+  });
+  assert.equal(rules[1], rules[0]);
+  assert.equal(rules[2], rules[0]);
+});
+
 test('Hammer declares remediation file scope before its operating steps', () => {
   const prompt = readFileSync(join(ROOT, 'templates', 'hammer-prompt.md'), 'utf8');
   assert.match(prompt, /^## Remediation file scope\n\nPrefer paths in the original base-to-head PR diff[\s\S]+?\n## Operating core/mu);

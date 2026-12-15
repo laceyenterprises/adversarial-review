@@ -172,7 +172,8 @@ if (command === 'gh') {
     'HAMMER_LACEY_GH_TOKEN_REFRESH_COMMAND', 'MERGE_AGENT_GH_TOKEN_REFRESH_COMMAND',
     'HQ_ENTITLEMENT_GH_TOKEN_REFRESH_COMMAND',
   ]) delete fixtureEnv[name];
-  const invoke = (args, env = {}) => exec(process.execPath, ['--import', networkClockFixture, ...args], {
+  const invoke = (args, env = {}, preloads = []) => exec(process.execPath,
+    ['--import', networkClockFixture, ...preloads.flatMap(path => ['--import', path]), ...args], {
     env: { ...fixtureEnv, HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer', ...env, HAM_TEST_NETWORK_DELAYS: delaysFile }, timeout: 20000,
   });
   const owned = async (args, env) => JSON.parse((await invoke([ownedCli, subject.repo, String(subject.prNumber), ...args], env)).stdout);
@@ -182,6 +183,7 @@ if (command === 'gh') {
     run: async (env = {}) => JSON.parse((await invoke([cli, subject.repo, String(subject.prNumber)], env)).stdout),
     rebase: (head, env) => owned(['rebase', head, 'fixture-pr-id'], { HAM_PUBLICATION_BASE: '0'.repeat(40), ...env }),
     push: env => owned(['head', localSha, 'worker', beforeSha], env),
+    pushWithExecutor: preload => invoke([ownedCli, subject.repo, String(subject.prNumber), 'head', localSha, 'worker', beforeSha], {}, [preload]),
     progress: head => invoke([progressCli, 'remediation-pushed', head]),
     calls: () => JSON.parse(readFileSync(callsFile, 'utf8')),
     delays: () => readFileSync(delaysFile, 'utf8').trim().split('\n').filter(Boolean).map(Number),
@@ -249,6 +251,68 @@ test('Git evidence requires an actual update of the PR source on the matching re
   const { publications } = JSON.parse(readFileSync(evidencePath(f.root), 'utf8'));
   assert.deepEqual(publications.map(entry => entry.headSha), [localSha]);
 });
+
+for (const [scenario, observed, exit, phase] of [
+  ['candidate', reducedSha, 0], ['expected head', beforeSha, 1, 'source-publication-refused'],
+  ['different head', publishedSha, 20, 'head-changed'], ['deleted ref', '', 20, 'head-changed'],
+  ['unavailable readback', null, 1, 'source-publication-refused'], ['stale lease rejection', 'stale', 20, 'head-changed'],
+]) {
+  test(`owned Git publication settles a failed push with ${scenario}`, async t => {
+    const f = fixture(t, 'workflow-out-of-scope');
+    const preload = join(f.root, 'git-executor.mjs');
+    const log = join(f.root, 'git-transport.jsonl');
+    writeFileSync(preload, `
+import cp from 'node:child_process';
+import assert from 'node:assert/strict';
+import { syncBuiltinESMExports } from 'node:module';
+import { appendFileSync } from 'node:fs';
+const realExec = cp.execFileSync, observed = ${JSON.stringify(observed)};
+const url = 'https://github.com/fixture/repo.git', ref = 'refs/heads/worker';
+cp.execFileSync = (command, args, options) => {
+  if (command !== 'git') return realExec(command, args, options);
+  if (args[1] === 'remote') return Buffer.from(url + '\\n');
+  if (['push', 'fetch', 'ls-remote'].includes(args[0])) {
+    assert.ok(options.timeout >= 120_000);
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, timeout: options.timeout }) + '\\n');
+  }
+  if (args[0] === 'push') {
+    if (observed === 'stale') throw Object.assign(new Error('rejected'), { stdout: '!\\tsha:ref\\t[rejected] (stale info)' });
+    throw Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT', stderr: 'synthetic-hammer' });
+  }
+  if (args[0] === 'ls-remote' && args[1] === '--') {
+    assert.deepEqual(args, ['ls-remote', '--', url, ref]);
+    if (observed === null) throw new Error('synthetic read failure');
+    return Buffer.from(observed ? observed + '\\t' + ref + '\\n' : '');
+  }
+  return realExec(command, args, options);
+};
+syncBuiltinESMExports();
+`);
+    const result = await f.pushWithExecutor(preload).catch(error => error);
+    assert.equal(result.code ?? 0, exit, result.stdout + result.stderr);
+    const receipt = JSON.parse(result.stdout);
+    const calls = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
+    const [push] = calls.filter(call => call.args[0] === 'push');
+    assert.equal(calls.filter(call => call.args[0] === 'push').length, 1);
+    assert.equal(push.args[2], `--force-with-lease=refs/heads/worker:${beforeSha}`);
+    assert.equal(calls.filter(call => call.args[0] === 'ls-remote' && call.args[1] === '--').length, observed === 'stale' ? 0 : 1);
+    if (exit === 0) {
+      assert.equal(receipt.route, 'published');
+      assert.equal(receipt.head, reducedSha);
+      assert.deepEqual(receipt.scopeObservation.excludedProtectedPaths, ['.github/workflows/ci.yml']);
+      assert.deepEqual(JSON.parse(readFileSync(evidencePath(f.root), 'utf8')).publications.map(entry => entry.headSha), [reducedSha]);
+    } else {
+      assert.equal(receipt.route, 'refused');
+      assert.equal(receipt.phaseOutcome, phase);
+      assert.equal(existsSync(evidencePath(f.root)), false);
+    }
+    if (exit === 1) {
+      assert.match(receipt.reason, new RegExp(`git push timed out after ${Math.ceil(push.timeout / 1000)} s`));
+      assert.match(receipt.reason, observed ? /expected head is still advertised/ : /readback unavailable.*git ls-remote.*budget/);
+      assert.doesNotMatch(receipt.reason, /synthetic-hammer/);
+    }
+  });
+}
 
 test('publication evidence preserves earlier entries when the per-run head cap is reached', async t => {
   const f = fixture(t, 'success');

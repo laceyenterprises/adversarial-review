@@ -635,7 +635,7 @@ ham_capture_current_base_sha() {
 }
 
 ham_update_branch_with_retries() {
-  local ham_update_pr_id ham_base_refreshed=0
+  local ham_update_pr_id ham_base_refreshed=0 ham_publication_exit
   ham_update_attempt=1
   while [ "$ham_update_attempt" -le "$HAM_UPDATE_BRANCH_RETRY_CAP" ]; do
     if ham_update_pr_id=$(ham_pr --json id --jq '.id' 2> "<<RUN_DIR>>/update-branch.stderr"); then
@@ -650,7 +650,13 @@ ham_update_branch_with_retries() {
         HAM_REBASE_PUBLISHED_HEAD=$(jq -er '(.head // .data.updatePullRequestBranch.pullRequest.headRefOid) |
           select(type == "string" and test("^[a-f0-9]{40}$"))' "<<RUN_DIR>>/update-branch.stdout") || return 1
         return 0
+      else
+        ham_publication_exit=$?
+        case "$ham_publication_exit" in 20|76) return "$ham_publication_exit" ;; esac
       fi
+    fi
+    if grep -q '^public rebase publication readback unavailable:' "<<RUN_DIR>>/update-branch.stderr"; then
+      return 1
     fi
     if grep -Eq '^public-rebase-(cleanup-failed|timeout):' "<<RUN_DIR>>/update-branch.stderr"; then
       return 1
@@ -822,8 +828,14 @@ ham_rebase_head() {
   ham_rebase_base="$HAM_CAPTURED_BASE_SHA"
   HAM_REBASED_ONTO_BASE_SHA="$ham_rebase_base"
   if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 76 ]; then
+    HAM_PHASE_OUTCOME=git-credential-refresh-failed
     ham_release_merge_lease || return 1
     return 76
+  fi
+  if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 20 ]; then
+    HAM_PHASE_OUTCOME=head-changed
+    ham_release_merge_lease || return 1
+    return 20
   fi
   if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 3 ]; then
     export HAM_REMOTE_CI_STATUS=remote-ci-timeout

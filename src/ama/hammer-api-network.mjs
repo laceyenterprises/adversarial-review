@@ -15,16 +15,24 @@ export function isTransientHammerNetworkError(command, error) {
     && /timed out|TLS|SSL|early EOF|RPC failed|remote end hung up unexpectedly|HTTP.*5\d\d/i.test(String(error.stderr || error.message)));
 }
 
-// Retry transport failures only, preserving the entitled token and expected-head
-// CAS on every mutation attempt. An ambiguous server-side success stays on
-// that transport. A refused retry cannot authorize another publisher.
+// Git pushes must settle under publication ownership before any retry can
+// turn an accepted write into a stale-lease rejection.
 export async function hammerNetworkCall(command, args, input, { execFileImpl = execFileSync, env = process.env, sleep = ms => hammerNetworkClock.sleep(ms) } = {}) {
+  const git = command === 'git';
+  const operation = git && args.find(arg => ['ls-remote', 'fetch', 'push'].includes(arg));
   for (let attempt = 0; attempt < 3; attempt++) {
+    const timeout = git ? loadAwareTimeoutMs(120_000, { maxMs: 360_000 }) : loadAwareTimeoutMs(15_000);
     try {
-      return meteredExecFileSync(execFileImpl, command, args, { input, hammerToken: true, timeout: loadAwareTimeoutMs(15000),
+      return meteredExecFileSync(execFileImpl, command, args, { input, hammerToken: true, timeout,
         maxBuffer: 64 * 1024 * 1024, env });
     } catch (error) {
-      if (!isTransientHammerNetworkError(command, error) || attempt === 2) throw error;
+      if (operation === 'push' || !isTransientHammerNetworkError(command, error) || attempt === 2) {
+        if (!git) throw error;
+        const seconds = Math.ceil(timeout / 1_000);
+        const failure = error.code === 'ETIMEDOUT' ? `timed out after ${seconds} s` : `failed (budget ${seconds} s)`;
+        throw Object.assign(new Error(`git ${operation || 'transport'} ${failure}`, { cause: error }),
+          { code: error.code, stdout: error.stdout, stderr: error.stderr, gitCredentialRefreshFailed: error.gitCredentialRefreshFailed });
+      }
       await sleep(500 * (2 ** attempt));
     }
   }

@@ -16,6 +16,13 @@ and the merge lease. A blocking exact-head review returns to normal findings
 remediation. Archived preservation refusals use the existing bounded closer
 retry. The old audit rows remain readable.
 
+An ambiguous hammer Git push reads the destination ref while holding publication
+ownership. The candidate SHA confirms publication and follows the ordinary
+scope disclosure and review handoff. The expected SHA refuses the attempt, a
+different or deleted tip yields `head-changed`, and an unavailable read retains
+uncertain publication ownership. Offline publication fixtures exercise these
+decisions, including a stale lease rejection and the transport timeout budgets.
+
 When the review-only CI wait confirms a conflicting published head with two
 minutes of unchanged base and external checks, the controller proceeds to the
 ordinary exact-head review handoff. Offline clock-controlled fixtures check

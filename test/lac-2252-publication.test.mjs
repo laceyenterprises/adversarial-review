@@ -214,8 +214,9 @@ const args = process.argv.slice(2);
 const marker = ${JSON.stringify(marker)};
 const git = () => spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' }).status ?? 99;
 if (args[0] === 'push' && process.env.FIXTURE_LOST_PUSH) {
-  if (${landed} && !existsSync(marker)) {
-    writeFileSync(marker, 'pushed');
+  if (existsSync(marker)) process.exit(98);
+  writeFileSync(marker, 'pushed');
+  if (${landed}) {
     if (git() !== 0) process.exit(98);
   }
   console.error('TLS connection timed out');
@@ -227,6 +228,7 @@ process.exit(git());
     if (!landed) {
       assert.equal(first.status, 1, first.stderr);
       assert.match(first.stderr, /^public-rebase-push-retryable:/m);
+      assert.match(first.stderr, /git push failed \(budget \d+ s\); the expected head is still advertised/);
       assert.match(first.stderr, /TLS connection timed out/);
       assert.equal(f.git(f.closer, 'rev-parse', 'HEAD'), f.start);
       assert.equal(f.git(f.closer, 'status', '--porcelain'), '');

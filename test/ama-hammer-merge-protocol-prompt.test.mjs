@@ -321,7 +321,7 @@ test('HAMHELPERTIMEOUT-01 helpers declare bounded read retries separately from m
   assert.match(publish, /hammer-helper-step.mjs" read head-context 90 540/);
   assert.match(verify, /hammer-helper-step.mjs" read rebase-result 90 540/);
   assert.match(verify, /hammer-helper-step.mjs" mutation submodule-sync 120 720/);
-  assert.match(publish, /hammer-helper-step.mjs" mutation api-publish 120 720/);
+  assert.match(publish, /hammer-helper-step.mjs" mutation api-publish 1800 7200/);
   assert.match(merge, /hammer-helper-step.mjs" mutation merge-action-receipt 60 360/);
   for (const source of [publish, verify]) {
     assert.match(source, /hammer-helper-step.mjs" mutation pushed-attestation 90 540/);

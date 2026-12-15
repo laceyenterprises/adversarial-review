@@ -13,9 +13,13 @@ evidence recognizes matching GitHub HTTPS destinations with user info and SSH
 destinations. The expected tip permits retry after a transient failure. Head
 mode makes up to three pushes with the same exact lease and reads the
 destination after each ambiguous failure. Another tip or a deleted ref yields
-`head-changed`, and an unavailable read refuses with uncertain ownership.
-Credential refresh failures during readback retain status 76. Transport failures
-report the Git subcommand and effective budget.
+`head-changed` for ordinary push failures. Explicit push rejections and readback
+showing the candidate did not land clear uncertain ownership. Public rebase
+restores the original checkout on settled refusals. A credential refresh
+failure during a push still requires readback. If publication cannot be
+confirmed, credential failures retain status 76, and unavailable readback
+retains uncertain ownership. Transport failures report the Git subcommand and
+effective budget.
 
 ## Interface changes
 

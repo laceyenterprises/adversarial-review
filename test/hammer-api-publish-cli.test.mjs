@@ -14,7 +14,7 @@ import { fetchHammerPr } from '../src/hammer-pr-read.mjs';
 import { normalizeVerifiedCloserCommit } from '../src/head-closer-commit-suppression.mjs';
 import { buildHamTerminalRemediationEvidenceFromGroundTruth } from '../src/ama/dispatch-closer.mjs';
 import { amaAuthoritativeReviewerLoginsForModel } from '../src/ama/reviewer-authority.mjs';
-import { hammerPublicationPath, withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
+import { activeHammerPublication, hammerPublicationPath, withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { readRequiredScopeEvidence } from '../src/remediation-scope-ci.mjs';
 import { publishPushedHammerAttestation } from '../src/ama/hammer-pushed-attestation.mjs';
 import { formatRemediationScopeObservation } from '../src/remediation-scope-observation.mjs';
@@ -261,6 +261,10 @@ for (const [scenario, observed, exit, phase, url = 'https://github.com/fixture/r
   ['expected head after permanent push failure', beforeSha, 1, 'source-publication-refused'],
   ['different head', publishedSha, 20, 'head-changed'], ['deleted ref', '', 20, 'head-changed'],
   ['unavailable readback', null, 1, 'source-publication-refused'], ['stale lease rejection', 'stale', 20, 'head-changed'],
+  ['remote rejection', 'rejected', 1, 'source-publication-refused'],
+  ['push credential failure with readable ref', beforeSha, 76, 'git-credential-refresh-failed'],
+  ['push credential failure with unreadable ref', null, 76, 'git-credential-refresh-failed'],
+  ['push credential failure with published candidate', reducedSha, 0],
   ['readback credential failure', null, 76, 'git-credential-refresh-failed'],
 ]) {
   test(`owned Git publication settles a failed push with ${scenario}`, async t => {
@@ -284,12 +288,14 @@ cp.execFileSync = (command, args, options) => {
   }
   if (args[0] === 'push') {
     if (observed === 'stale') throw Object.assign(new Error('rejected'), { stdout: '!\\tsha:ref\\t[rejected] (stale info)' });
+    if (observed === 'rejected') throw Object.assign(new Error('rejected'), { stdout: '!\\tsha:ref\\t[remote rejected] (hook declined)' });
+    if (${scenario.startsWith('push credential failure')}) throw Object.assign(new Error('credential failure'), { stderr: 'git-credential-refresh-failed\\n' });
     if (${scenario === 'expected head after permanent push failure'}) throw new Error('permission denied');
     throw Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT', stderr: 'synthetic-hammer' });
   }
   if (args[0] === 'ls-remote' && args[1] === '--') {
     assert.deepEqual(args, ['ls-remote', '--', url, ref]);
-    if (${exit === 76}) throw Object.assign(new Error('credential failure'), { stderr: 'git-credential-refresh-failed\\n' });
+    if (${scenario === 'readback credential failure'}) throw Object.assign(new Error('credential failure'), { stderr: 'git-credential-refresh-failed\\n' });
     if (observed === null) throw new Error('synthetic read failure');
     const head = Array.isArray(observed) ? observed[reads++] : observed;
     return Buffer.from(head ? head + '\\t' + ref + '\\n' : '');
@@ -309,7 +315,7 @@ syncBuiltinESMExports();
         `${reducedSha}:refs/heads/worker`]);
     }
     const settleCalls = calls.filter(call => call.args[0] === 'push' || call.args[1] === '--');
-    assert.deepEqual(settleCalls.map(call => call.args[0]), observed === 'stale' ? ['push']
+    assert.deepEqual(settleCalls.map(call => call.args[0]), ['stale', 'rejected'].includes(observed) ? ['push']
       : Array.from({ length: attempts }, () => ['push', 'ls-remote']).flat());
     if (exit === 0) {
       assert.equal(receipt.route, 'published');
@@ -324,15 +330,21 @@ syncBuiltinESMExports();
       assert.equal(receipt.route, 'refused');
       assert.equal(receipt.phaseOutcome, phase);
       assert.equal(existsSync(evidencePath(f.root)), false);
+      const owner = activeHammerPublication({ rootDir: f.root, ...subject, headSha: beforeSha });
+      if (observed === null) assert.equal(owner?.reason, 'closer-publication-unconfirmed');
+      else assert.equal(owner, null);
     }
-    if (exit === 1) {
+    if (exit === 1 && observed !== 'rejected') {
       const seconds = Math.ceil(pushCalls[0].timeout / 1000);
       assert.match(receipt.reason, scenario === 'expected head after permanent push failure'
         ? new RegExp(`git push failed \\(budget ${seconds} s\\)`) : new RegExp(`git push timed out after ${seconds} s`));
       assert.match(receipt.reason, observed ? /expected head is still advertised/ : /readback unavailable.*git ls-remote.*budget/);
       assert.doesNotMatch(receipt.reason, /synthetic-hammer/);
     }
-    if (exit === 76) assert.match(receipt.reason, /readback unavailable.*git-credential-refresh-failed/);
+    if (exit === 76) {
+      assert.match(receipt.reason, /git-credential-refresh-failed/);
+      assert.equal(receipt.reason.includes('readback unavailable'), observed === null);
+    }
   });
 }
 

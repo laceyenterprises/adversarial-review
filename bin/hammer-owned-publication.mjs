@@ -23,11 +23,12 @@ function isSourceDestination(url, source) {
   return source.sameRepository && match?.[1].toLowerCase() === source.repo.toLowerCase();
 }
 
-function readbackFailure(message, error) {
+function readbackFailure(message, error, pushError) {
   const failure = new Error(`${message}${hammerPublicationFailureReason(error)}`);
-  if (error.gitCredentialRefreshFailed) {
+  const credentialFailure = error.gitCredentialRefreshFailed ? error : pushError;
+  if (credentialFailure.gitCredentialRefreshFailed) {
     failure.gitCredentialRefreshFailed = true;
-    failure.code = error.code;
+    failure.code = credentialFailure.code;
   }
   return failure;
 }
@@ -102,22 +103,26 @@ try {
           if (stalePush(error)) {
             return { route: 'refused', phaseOutcome: 'head-changed', reason: 'Git exact-head lease refused publication' };
           }
-          if (error.gitCredentialRefreshFailed || rejectedPush(error)) throw error;
+          if (rejectedPush(error)) return { publicationError: error };
           let url, observed;
           try {
             url = publicationPushUrl();
             observed = await readPushedHead(url, ref);
           } catch (readError) {
-            throw readbackFailure(`${error.message}; readback unavailable: `, readError);
+            const detail = error.gitCredentialRefreshFailed ? hammerPublicationFailureReason(error) : error.message;
+            throw readbackFailure(`${detail}; readback unavailable: `, readError, error);
           }
           if (observed === candidate) {
             confirmed = isSourceDestination(url, source);
             break;
           }
-          if (observed !== expectedHead) throw movedPublicationHead('PR source moved during Git publication');
+          if (error.gitCredentialRefreshFailed) return { publicationError: error };
+          if (observed !== expectedHead) {
+            return { publicationError: movedPublicationHead('PR source moved during Git publication') };
+          }
           if (attempt === 2 || !isTransientHammerNetworkError('git', error.cause)) {
             error.message += '; the expected head is still advertised';
-            throw error;
+            return { publicationError: error };
           }
           await hammerNetworkClock.sleep(500 * (2 ** attempt));
         }
@@ -242,30 +247,25 @@ try {
             undefined, networkOptions);
           if (confirmsGitUpdate(output, source, head, ref)) confirmPublication(headSha, head);
         } catch (error) {
-          // Read back under the ownership barrier. Only our proved candidate
-          // can settle the write, and only the original tip permits a retry.
-          if (error.gitCredentialRefreshFailed) throw error;
-          if (error.deadlineExpired) {
-            git(['checkout', '--detach', headSha]);
-            return { publicationError: error };
-          }
           const stale = stalePush(error);
-          if (stale || rejectedPush(error)) {
+          if (error.deadlineExpired || stale || rejectedPush(error)) {
             git(['checkout', '--detach', headSha]);
-            if (stale) throw movedPublicationHead('Git exact-head lease refused publication');
-            throw error;
+            return { publicationError: stale ? movedPublicationHead('Git exact-head lease refused publication') : error };
           }
+          // A credential-helper diagnostic alone does not establish the ref's state.
           let observedHead;
           try {
             observedHead = await readPushedHead(pushUrl, ref, networkOptions);
           } catch (readError) {
-            throw readbackFailure('public rebase publication readback unavailable: ', readError);
+            const detail = error.gitCredentialRefreshFailed ? `${hammerPublicationFailureReason(error)}; ` : '';
+            throw readbackFailure(`public rebase publication readback unavailable: ${detail}`, readError, error);
           }
           if (observedHead === head) {
             if (isSourceDestination(pushUrl, source)) confirmPublication(headSha, head);
             return { head, route: 'published' };
           }
           git(['checkout', '--detach', headSha]);
+          if (error.gitCredentialRefreshFailed) return { publicationError: error };
           if (observedHead === headSha) error.message += '; the expected head is still advertised';
           const publicationError = observedHead === headSha
             ? error : movedPublicationHead('PR source moved during rebase publication');

@@ -1038,7 +1038,10 @@ one retry; permanent failures and semantic stop codes return immediately.
 API publication and the owned head-mode Git fallback each use a single
 1,800-second nominal mutation step with a 7,200-second ceiling. The Git helper
 retries a transient push failure only when readback still advertises the
-expected tip. It keeps the exact lease and allows up to three pushes.
+expected tip. It keeps the exact lease and allows up to three pushes. Explicit
+rejections and readback showing the candidate did not land clear uncertain
+publication ownership. A push credential refresh failure requires readback and
+keeps exit status 76 if the candidate is absent or readback is unavailable.
 For the `checkout` step only, a plain `git checkout BRANCH` collision gets one
 recovery attempt. The runner parses the canonical holder path, verifies the
 same shared Git repository and expected branch, then calls
@@ -8078,7 +8081,9 @@ preflight, push and readback share that deadline, including transport retries.
 Expiry before a Git mutation or replay emits `public-rebase-deadline-expired:`
 and follows the existing CI-timeout lease release. If a push may have landed
 and the readback is unavailable, ownership remains uncertain and the update
-stops. A credential refresh failure retains exit status 76. A replay timeout
+stops. A settled push refusal restores the original checkout and clears
+uncertain ownership. A credential refresh failure that prevents confirmation
+retains exit status 76. A replay timeout
 emits `public-rebase-timeout:` after restoration
 and stops the update-branch loop without transient or conflict retries.
 Termination allows one second for SIGTERM cleanup before group SIGKILL; group

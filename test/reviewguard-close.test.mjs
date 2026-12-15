@@ -16,7 +16,7 @@ const guards = [{ check: 'Reject generated catalog edits', path: 'docs/CATALOG.m
 const card = '- **Missing generated catalog**\n  - **File:** `docs/CATALOG.md`\n  - **Problem:** The new incident report is missing from the generated catalog.\n  - **Recommended fix:** Commit the regenerated `docs/CATALOG.md`.';
 const review = `## Summary\nOne incident report added.\n## Blocking issues\n- None.\n## Non-blocking issues\n${card}\n## Verdict\nComment only\n`;
 
-function runPolicyCli(t, body, { specPaths = [], reviewedHead = HEAD } = {}) {
+function runPolicyCli(t, body, { specPaths = [], reviewedHead = HEAD, targetHead = '' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'reviewguard-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const reviewFile = join(dir, 'review.md');
@@ -33,15 +33,23 @@ function runPolicyCli(t, body, { specPaths = [], reviewedHead = HEAD } = {}) {
     + `else if (endpoint === 'repos/example/manual/contents/projects/demo/plan.json?ref=${BASE}') { process.stderr.write('HTTP 404'); process.exitCode = 1; }\n`
     + `else if (endpoint === 'repos/example/manual/contents/projects/demo/plan.json?ref=${HEAD}') process.stdout.write('{"planId":"head-plan"}');\n`
     + `else if (endpoint === 'repos/example/manual/commits/${BASE}') process.stdout.write('{"sha":"${BASE}"}');\n`
-    + `else if (endpoint === 'repos/example/manual/git/trees/${BASE}?recursive=1') process.stdout.write('{"truncated":false,"tree":[]}');\n`
+    + `else if (endpoint === 'repos/example/manual/git/trees/${BASE}?recursive=1') process.stdout.write('{"truncated":false,"tree":[{"type":"blob","path":"projects/demo/settings.json"}]}');\n`
+    + `else if (endpoint === 'repos/example/manual/contents/projects/demo/settings.json?ref=${BASE}') process.stdout.write('{"enabled":true}');\n`
     + `else { process.stderr.write('unexpected fixture API call'); process.exitCode = 1; }\n`, { mode: 0o755 });
   const stdout = execFileSync(process.execPath, [resolve('bin/guard-forbidden-paths.mjs'), 'example/manual', '1', reviewFile, 'true', ...specPaths], {
-    timeout: 10_000, encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HAM_REVIEWED_SHA: reviewedHead },
+    timeout: 10_000, encoding: 'utf8', env: {
+      ...process.env, PATH: `${dir}:${process.env.PATH}`, HAM_REVIEWED_SHA: reviewedHead, HAM_TARGET_REMEDIATION_SHA: targetHead,
+    },
   });
   const calls = readFileSync(callsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  if (reviewedHead !== HEAD) assert.equal(calls.length, 3);
+  if ((targetHead || reviewedHead).toLowerCase() !== HEAD) assert.equal(calls.length, 3);
   else if (!specPaths.length) assert.equal(calls.length, 4);
-  else assert.ok(calls.some(args => args.includes(`repos/example/manual/contents/projects/demo/plan.json?ref=${HEAD}`)));
+  else {
+    for (const endpoint of [`commits/${BASE}`, `git/trees/${BASE}?recursive=1`,
+      `contents/projects/demo/plan.json?ref=${HEAD}`, `contents/projects/demo/settings.json?ref=${BASE}`]) {
+      assert.equal(calls.filter(args => args.includes(`repos/example/manual/${endpoint}`)).length, 1, endpoint);
+    }
+  }
   assert.ok(calls.every(args => !args.includes('POST') && !args.includes('PATCH')));
   return JSON.parse(stdout);
 }
@@ -52,6 +60,14 @@ test('the guard checks a planned spec on the reviewed head even when the PR file
     slug: 'demo', live: false, reason: 'no-non-terminal-dag-runs', planPaths: ['projects/demo/plan.json'],
   }]);
   assert.equal(runPolicyCli(t, review, { specPaths, reviewedHead: 'c'.repeat(40) }).packLiveness, null);
+});
+
+test('the guard prefers the normalized dispatch target and refuses a moved target', t => {
+  const specPaths = ['projects/demo/SPEC.md'];
+  assert.equal(runPolicyCli(t, review, {
+    specPaths, reviewedHead: 'c'.repeat(40), targetHead: HEAD.toUpperCase(),
+  }).packLiveness[0]?.live, false);
+  assert.equal(runPolicyCli(t, review, { specPaths, targetHead: 'c'.repeat(40) }).packLiveness, null);
 });
 
 function close(body, policy) {

@@ -41,13 +41,26 @@ test('an exact-head review handoff writes one terminal publication audit for the
   assert.equal(row.revision_ref, headSha);
   assert.equal(row.review_status, 'pending');
   assert.equal(readAmaCloserLease(rootDir, { ...identity, headSha }).status, 'handed-to-review');
-  recordHammerEarlyFailure('procedure-step-failed', { headSha, env: { ...args.env, HQ_ROOT: hqRoot,
+  recordHammerEarlyFailure('procedure-step-failed', { headSha, env: { ...args.env,
     HAM_REPO: identity.repo, HAM_PR_NUMBER: String(identity.prNumber) } });
   const audit = readAmaAuditEntry(hqRoot, identity.repo, identity.prNumber, headSha);
   assert.equal(audit.headSha, headSha);
   assert.equal(audit.status, 'superseded');
   assert.equal(audit.attempts.length, 1);
   assert.equal(audit.attempts[0].outcome, 'published-awaiting-exact-head-review');
+  assert.equal(audit.attempts[0].launchRequestId, launchRequestId);
+});
+
+test('an early failure with only AGENT_OS_HQ_ROOT writes its launch audit there', t => {
+  const hqRoot = mkdtempSync(join(tmpdir(), 'hammer-early-failure-'));
+  t.after(() => rmSync(hqRoot, { recursive: true, force: true }));
+  const launchRequestId = 'lrq_early_fixture';
+  const env = { AGENT_OS_HQ_ROOT: hqRoot, HQ_LAUNCH_REQUEST_ID: launchRequestId,
+    HAM_REPO: 'fixture/repo', HAM_PR_NUMBER: '42' };
+  recordHammerEarlyFailure('head-changed', { headSha, env });
+  const audit = readAmaAuditEntry(hqRoot, env.HAM_REPO, Number(env.HAM_PR_NUMBER), headSha);
+  assert.equal(audit.status, 'failed-without-merge');
+  assert.equal(audit.attempts[0].reason, 'head-changed');
   assert.equal(audit.attempts[0].launchRequestId, launchRequestId);
 });
 

@@ -6660,11 +6660,14 @@ additional spec. Rebind the plan and prompt pins only for a pack with
 `live: false`. A missing, live or inconclusive verdict leaves the edit with the
 pack owner.
 
-The helper checks the canonical plan at the PR base first and consults the
-reviewed head when the plan is absent at base. A confirmed live run ends that
-pack's scan. At most 64 adjacent JSON candidates are read per pack, with one
-60-second budget for the liveness scan. An incomplete scan keeps liveness
-inconclusive unless it confirmed a live run.
+The helper requires the live PR head to match the dispatch target, falling
+back to the reviewed SHA for launches without a target. It checks the canonical
+plan at the PR base first and consults that matching head when the plan is
+absent at base. A confirmed live run ends that pack's scan. At most 64 adjacent
+JSON candidates are read per pack, with one 60-second budget for the liveness
+scan. An incomplete scan keeps liveness inconclusive unless it confirmed a live
+run. Route a `plan-scan-limit` rebind to the pack owner. Rerunning against the
+same base cannot verify the remaining candidates.
 
 Historical compact findings still count as review evidence and historical
 live-pack deferrals still contribute no remediation credit. A fresh exact-head
@@ -9511,7 +9514,9 @@ live fault injection or production acceptance action is authorized by this fix.
 
 Hammer and closer launches pass `hq dispatch --required-outcome terminal-audit`;
 remediators pass `--required-outcome push`. Normal terminal audit writes bind
-`HQ_LAUNCH_REQUEST_ID`. Before any read, the hammer exports the trusted dispatch
+`HQ_LAUNCH_REQUEST_ID`. Early failure and exact-head review handoff audits both
+resolve the root from `HAM_HQ_ROOT`, `HQ_ROOT`, `AGENT_OS_HQ_ROOT`, then
+`~/agent-os-hq`. Before any read, the hammer exports the trusted dispatch
 identity from its prompt. Context/base-head failures, fatal credential refresh
 failures and rendered phase refusals write the existing local AMA audit with
 `failed-without-merge` and a fixed reason. For a manual refusal before the first

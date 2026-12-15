@@ -36,6 +36,7 @@ import { pathToFileURL } from 'node:url';
 
 import {
   AmaAuditRefusedWriteError,
+  PUBLISHED_AWAITING_EXACT_HEAD_REVIEW,
   appendAmaAuditAttempt,
   composeAmaTrailers,
   writeAmaAuditEntry,
@@ -61,6 +62,7 @@ Common args:
   --pr           PR number
   --head         authorized head SHA
   --outcome      in_progress|deferred|superseded|succeeded|failed-without-merge
+                 |${PUBLISHED_AWAITING_EXACT_HEAD_REVIEW}
   --attempt-json optional JSON file merged into the attempt entry
   --now          ISO 8601 UTC timestamp (caller-provided for
                  deterministic tests)

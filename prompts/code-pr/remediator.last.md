@@ -508,7 +508,7 @@ If you are not sure whether you have fixed enough, set `true` and let the next r
 
 - Do not start containers or virtual machines or use Docker, Colima, Lima, or any other container-engine socket or CLI.
   For platform-specific code the host cannot run, build or type-check for the target platform.
-  For Go, use `GOOS=linux go vet ./...` or `GOOS=linux go build ./...`, and `GOOS=linux go test -c` to compile tests without running them.
+  For Go, use `GOOS=linux go vet ./...` or `GOOS=linux go build ./...`, and `GOOS=linux go test -c -o /dev/null ./path/to/pkg` for each affected package to compile tests without running them.
   Use equivalent commands for other languages. Leave platform-only test execution to the PR's CI.
   In your remediation reply, list the platform-only tests you compiled but did not run.
 

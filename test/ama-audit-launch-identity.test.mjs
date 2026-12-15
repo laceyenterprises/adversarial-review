@@ -13,6 +13,13 @@ import {
 } from '../src/ama/closer-lease.mjs';
 
 const cli = fileURLToPath(new URL('../bin/ama-audit.mjs', import.meta.url));
+
+test('ama-audit help lists the publication outcome', () => {
+  const result = spawnSync(process.execPath, [cli, '--help'], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+  assert.match(result.stdout, /--outcome[^\n]*\n\s*\|published-awaiting-exact-head-review/u);
+});
+
 const identity = { repo: 'fixture/repo', prNumber: 21, headSha: 'a'.repeat(40) };
 const now = '2026-10-27T00:00:00Z';
 const owner = 'lrq_synthetic_closer';

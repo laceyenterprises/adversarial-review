@@ -248,6 +248,44 @@ process.exit(git());
   });
 }
 
+for (const readback of ['credential failure', 'exhausted deadline']) {
+  test(`public rebase preserves uncertainty after ${readback} during push settlement`, t => {
+    const { f, base, extra } = publicRebaseFixture(t);
+    const preload = join(f.dir, 'transport.mjs');
+    const deadline = Math.ceil(Date.now() / 1000) + 60;
+    writeFileSync(preload, `
+import assert from 'node:assert/strict';
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const realExec = cp.execFileSync;
+const deadlineMs = ${deadline} * 1000;
+cp.execFileSync = (command, args, options) => {
+  if (command === 'git' && args[0] === 'push') {
+    assert.ok(options.timeout > 0 && options.timeout <= deadlineMs - Date.now() + 50);
+    if (${readback === 'exhausted deadline'}) Date.now = () => deadlineMs;
+    throw Object.assign(new Error('push timed out'), { code: 'ETIMEDOUT' });
+  }
+  if (command === 'git' && args[0] === 'ls-remote' && args[1] === '--') {
+    assert.ok(options.timeout > 0 && options.timeout <= deadlineMs - Date.now() + 50);
+    throw Object.assign(new Error('readback credential failure'), { stderr: 'git-credential-refresh-failed\\n' });
+  }
+  return realExec(command, args, options);
+};
+syncBuiltinESMExports();
+`);
+    const result = f.rebase(base, { ...extra, NODE_OPTIONS: `--import=${preload}`, HAM_REBASE_CI_DEADLINE: String(deadline) });
+    assert.equal(result.status, readback === 'credential failure' ? 76 : 1, result.stderr);
+    assert.match(result.stderr, readback === 'credential failure'
+      ? /^public rebase publication readback unavailable: .*git-credential-refresh-failed/m
+      : /^public rebase publication readback unavailable: git ls-remote deadline expired/m);
+    assert.doesNotMatch(result.stderr, /public-rebase-push-retryable/);
+    assert.notEqual(f.git(f.closer, 'rev-parse', 'HEAD'), f.start);
+    assert.equal(f.remoteHead(), f.start);
+    assert.equal(activeHammerPublication({ rootDir: f.dir, ...identity, headSha: f.start })?.reason,
+      'closer-publication-unconfirmed');
+  });
+}
+
 test('public rebase refuses to publish an author outside the configured bot identities', t => {
   const { f, base, extra } = publicRebaseFixture(t, { allowBuilder: false });
   const result = f.rebase(base, extra);

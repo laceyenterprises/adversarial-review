@@ -1035,6 +1035,10 @@ deployments; that compatibility path cannot bypass the full-dispatch preflight.
 Base-head, context, full-review, range and rebase/conflict proof
 reads use 90 seconds nominal and a 540-second ceiling. A timed-out read gets
 one retry; permanent failures and semantic stop codes return immediately.
+API publication and the owned head-mode Git fallback each use a single
+1,800-second nominal mutation step with a 7,200-second ceiling. The Git helper
+retries a transient push failure only when readback still advertises the
+expected tip. It keeps the exact lease and allows up to three pushes.
 For the `checkout` step only, a plain `git checkout BRANCH` collision gets one
 recovery attempt. The runner parses the canonical holder path, verifies the
 same shared Git repository and expected branch, then calls
@@ -8069,9 +8073,13 @@ configured Hammer bot as committer. Publication checks the outgoing identities.
 Local replay gets a nominal
 `min(300000, 30000 + 1000 * commitCount)` milliseconds, scaled once for load
 and capped at 600000 milliseconds and the remaining absolute rebase/CI deadline
-(`HAM_REBASE_CI_DEADLINE`, passed by verify-head in epoch seconds). Expiry before
-replay emits `public-rebase-deadline-expired:` and follows the existing CI-timeout
-lease release. A replay timeout emits `public-rebase-timeout:` after restoration
+(`HAM_REBASE_CI_DEADLINE`, passed by verify-head in epoch seconds). The Git
+preflight, push and readback share that deadline, including transport retries.
+Expiry before a Git mutation or replay emits `public-rebase-deadline-expired:`
+and follows the existing CI-timeout lease release. If a push may have landed
+and the readback is unavailable, ownership remains uncertain and the update
+stops. A credential refresh failure retains exit status 76. A replay timeout
+emits `public-rebase-timeout:` after restoration
 and stops the update-branch loop without transient or conflict retries.
 Termination allows one second for SIGTERM cleanup before group SIGKILL; group
 settlement and Git restoration are bounded cleanup work after the replay budget.

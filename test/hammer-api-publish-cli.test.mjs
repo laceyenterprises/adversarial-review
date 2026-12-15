@@ -242,7 +242,6 @@ test('unverified and mismatched publication results never create evidence', asyn
 test('Git evidence requires an actual update of the PR source on the matching remote', async t => {
   const f = fixture(t, 'success');
   for (const env of [{ FIXTURE_GIT_UP_TO_DATE: '1' }, { FIXTURE_GIT_REMOTE: 'https://github.com/fixture/other' },
-    { FIXTURE_GIT_REMOTE: 'git@github.com:fixture/repo.git' },
     { FIXTURE_SOURCE_REPO: 'fixture/fork' }]) {
     assert.equal((await f.push(env)).head, localSha);
     assert.equal(existsSync(evidencePath(f.root)), false);
@@ -252,10 +251,17 @@ test('Git evidence requires an actual update of the PR source on the matching re
   assert.deepEqual(publications.map(entry => entry.headSha), [localSha]);
 });
 
-for (const [scenario, observed, exit, phase] of [
-  ['candidate', reducedSha, 0], ['expected head', beforeSha, 1, 'source-publication-refused'],
+for (const [scenario, observed, exit, phase, url = 'https://github.com/fixture/repo.git', attempts = 1] of [
+  ['candidate', reducedSha, 0],
+  ['candidate on HTTPS with user info', reducedSha, 0, undefined, 'https://worker@github.com/fixture/repo.git'],
+  ['candidate on SSH', reducedSha, 0, undefined, 'git@github.com:fixture/repo.git'],
+  ['candidate on a different destination', reducedSha, 0, undefined, 'https://elsewhere.invalid?@github.com/fixture/repo.git'],
+  ['candidate after retry', [beforeSha, reducedSha], 0, undefined, undefined, 2],
+  ['expected head after bounded retries', beforeSha, 1, 'source-publication-refused', undefined, 3],
+  ['expected head after permanent push failure', beforeSha, 1, 'source-publication-refused'],
   ['different head', publishedSha, 20, 'head-changed'], ['deleted ref', '', 20, 'head-changed'],
   ['unavailable readback', null, 1, 'source-publication-refused'], ['stale lease rejection', 'stale', 20, 'head-changed'],
+  ['readback credential failure', null, 76, 'git-credential-refresh-failed'],
 ]) {
   test(`owned Git publication settles a failed push with ${scenario}`, async t => {
     const f = fixture(t, 'workflow-out-of-scope');
@@ -267,7 +273,8 @@ import assert from 'node:assert/strict';
 import { syncBuiltinESMExports } from 'node:module';
 import { appendFileSync } from 'node:fs';
 const realExec = cp.execFileSync, observed = ${JSON.stringify(observed)};
-const url = 'https://github.com/fixture/repo.git', ref = 'refs/heads/worker';
+const url = ${JSON.stringify(url)}, ref = 'refs/heads/worker';
+let reads = 0;
 cp.execFileSync = (command, args, options) => {
   if (command !== 'git') return realExec(command, args, options);
   if (args[1] === 'remote') return Buffer.from(url + '\\n');
@@ -277,12 +284,15 @@ cp.execFileSync = (command, args, options) => {
   }
   if (args[0] === 'push') {
     if (observed === 'stale') throw Object.assign(new Error('rejected'), { stdout: '!\\tsha:ref\\t[rejected] (stale info)' });
+    if (${scenario === 'expected head after permanent push failure'}) throw new Error('permission denied');
     throw Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT', stderr: 'synthetic-hammer' });
   }
   if (args[0] === 'ls-remote' && args[1] === '--') {
     assert.deepEqual(args, ['ls-remote', '--', url, ref]);
+    if (${exit === 76}) throw Object.assign(new Error('credential failure'), { stderr: 'git-credential-refresh-failed\\n' });
     if (observed === null) throw new Error('synthetic read failure');
-    return Buffer.from(observed ? observed + '\\t' + ref + '\\n' : '');
+    const head = Array.isArray(observed) ? observed[reads++] : observed;
+    return Buffer.from(head ? head + '\\t' + ref + '\\n' : '');
   }
   return realExec(command, args, options);
 };
@@ -292,25 +302,37 @@ syncBuiltinESMExports();
     assert.equal(result.code ?? 0, exit, result.stdout + result.stderr);
     const receipt = JSON.parse(result.stdout);
     const calls = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
-    const [push] = calls.filter(call => call.args[0] === 'push');
-    assert.equal(calls.filter(call => call.args[0] === 'push').length, 1);
-    assert.equal(push.args[2], `--force-with-lease=refs/heads/worker:${beforeSha}`);
-    assert.equal(calls.filter(call => call.args[0] === 'ls-remote' && call.args[1] === '--').length, observed === 'stale' ? 0 : 1);
+    const pushCalls = calls.filter(call => call.args[0] === 'push');
+    assert.equal(pushCalls.length, attempts);
+    for (const { args } of pushCalls) {
+      assert.deepEqual(args, ['push', '--porcelain', `--force-with-lease=refs/heads/worker:${beforeSha}`, 'origin',
+        `${reducedSha}:refs/heads/worker`]);
+    }
+    const settleCalls = calls.filter(call => call.args[0] === 'push' || call.args[1] === '--');
+    assert.deepEqual(settleCalls.map(call => call.args[0]), observed === 'stale' ? ['push']
+      : Array.from({ length: attempts }, () => ['push', 'ls-remote']).flat());
     if (exit === 0) {
       assert.equal(receipt.route, 'published');
       assert.equal(receipt.head, reducedSha);
       assert.deepEqual(receipt.scopeObservation.excludedProtectedPaths, ['.github/workflows/ci.yml']);
-      assert.deepEqual(JSON.parse(readFileSync(evidencePath(f.root), 'utf8')).publications.map(entry => entry.headSha), [reducedSha]);
+      if (scenario === 'candidate on a different destination') {
+        assert.equal(existsSync(evidencePath(f.root)), false);
+      } else {
+        assert.deepEqual(JSON.parse(readFileSync(evidencePath(f.root), 'utf8')).publications.map(entry => entry.headSha), [reducedSha]);
+      }
     } else {
       assert.equal(receipt.route, 'refused');
       assert.equal(receipt.phaseOutcome, phase);
       assert.equal(existsSync(evidencePath(f.root)), false);
     }
     if (exit === 1) {
-      assert.match(receipt.reason, new RegExp(`git push timed out after ${Math.ceil(push.timeout / 1000)} s`));
+      const seconds = Math.ceil(pushCalls[0].timeout / 1000);
+      assert.match(receipt.reason, scenario === 'expected head after permanent push failure'
+        ? new RegExp(`git push failed \\(budget ${seconds} s\\)`) : new RegExp(`git push timed out after ${seconds} s`));
       assert.match(receipt.reason, observed ? /expected head is still advertised/ : /readback unavailable.*git ls-remote.*budget/);
       assert.doesNotMatch(receipt.reason, /synthetic-hammer/);
     }
+    if (exit === 76) assert.match(receipt.reason, /readback unavailable.*git-credential-refresh-failed/);
   });
 }
 

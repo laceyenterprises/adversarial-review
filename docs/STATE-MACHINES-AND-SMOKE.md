@@ -17,11 +17,16 @@ remediation. Archived preservation refusals use the existing bounded closer
 retry. The old audit rows remain readable.
 
 An ambiguous hammer Git push reads the destination ref while holding publication
-ownership. The candidate SHA confirms publication and follows the ordinary
-scope disclosure and review handoff. The expected SHA refuses the attempt, a
-different or deleted tip yields `head-changed`, and an unavailable read retains
-uncertain publication ownership. Offline publication fixtures exercise these
-decisions, including a stale lease rejection and the transport timeout budgets.
+ownership. The candidate SHA confirms publication when the destination matches
+the PR source and follows the ordinary scope disclosure and review handoff.
+An unchanged expected SHA permits a bounded retry after a transient failure.
+Head publication reuses the exact lease for up to three attempts. Public rebase
+restores the original checkout before its outer retry and caps Git transport by
+the remaining rebase/CI deadline. A different or deleted tip yields
+`head-changed`. An unavailable read retains uncertain publication ownership,
+and a credential refresh failure keeps its dedicated exit status. Offline
+publication fixtures exercise these decisions, including stale leases and
+transport timeout budgets.
 
 When the review-only CI wait confirms a conflicting published head with two
 minutes of unchanged base and external checks, the controller proceeds to the

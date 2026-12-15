@@ -400,7 +400,7 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
       if [[ ! "$HAM_API_FALLBACK_HEAD" =~ ^[0-9a-f]{40}$ || ! "$HAM_API_FALLBACK_LOCAL" =~ ^[0-9a-f]{40}$ || -z "$HAM_API_FALLBACK_BRANCH" ]]; then
         ham_commit_publication_stop '{}' || return $?
       fi
-      if ! HAM_GIT_PUBLISH_RESULT=$("$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-owned-publication.mjs" "<<REPO>>" "<<PR_NUMBER>>" head "$HAM_API_FALLBACK_LOCAL" "$HAM_API_FALLBACK_BRANCH" "$HAM_API_FALLBACK_HEAD"); then
+      if ! HAM_GIT_PUBLISH_RESULT=$(/usr/bin/perl -e 'shift or exit 1; exec @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-helper-step.mjs" mutation git-publish 1800 7200 "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-owned-publication.mjs" "<<REPO>>" "<<PR_NUMBER>>" head "$HAM_API_FALLBACK_LOCAL" "$HAM_API_FALLBACK_BRANCH" "$HAM_API_FALLBACK_HEAD"); then
         printf '%s\n' "$HAM_GIT_PUBLISH_RESULT"
         ham_commit_publication_stop "$HAM_GIT_PUBLISH_RESULT" || return $?
       fi

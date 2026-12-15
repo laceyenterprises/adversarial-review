@@ -17,23 +17,31 @@ export function isTransientHammerNetworkError(command, error) {
 
 // Git pushes must settle under publication ownership before any retry can
 // turn an accepted write into a stale-lease rejection.
-export async function hammerNetworkCall(command, args, input, { execFileImpl = execFileSync, env = process.env, sleep = ms => hammerNetworkClock.sleep(ms) } = {}) {
+export async function hammerNetworkCall(command, args, input, {
+  execFileImpl = execFileSync, env = process.env, sleep = ms => hammerNetworkClock.sleep(ms), deadlineMs = Infinity,
+} = {}) {
   const git = command === 'git';
   const operation = git && args.find(arg => ['ls-remote', 'fetch', 'push'].includes(arg));
   for (let attempt = 0; attempt < 3; attempt++) {
-    const timeout = git ? loadAwareTimeoutMs(120_000, { maxMs: 360_000 }) : loadAwareTimeoutMs(15_000);
+    const budget = git ? loadAwareTimeoutMs(120_000, { maxMs: 360_000 }) : loadAwareTimeoutMs(15_000);
+    const timeout = Math.min(budget, deadlineMs - Date.now());
+    if (timeout <= 0) {
+      throw Object.assign(new Error(`${command} ${operation || 'transport'} deadline expired`), { deadlineExpired: true });
+    }
     try {
       return meteredExecFileSync(execFileImpl, command, args, { input, hammerToken: true, timeout,
         maxBuffer: 64 * 1024 * 1024, env });
     } catch (error) {
-      if (operation === 'push' || !isTransientHammerNetworkError(command, error) || attempt === 2) {
+      const backoff = 500 * (2 ** attempt);
+      if (operation === 'push' || error.gitCredentialRefreshFailed || !isTransientHammerNetworkError(command, error)
+        || attempt === 2 || Date.now() + backoff >= deadlineMs) {
         if (!git) throw error;
         const seconds = Math.ceil(timeout / 1_000);
         const failure = error.code === 'ETIMEDOUT' ? `timed out after ${seconds} s` : `failed (budget ${seconds} s)`;
         throw Object.assign(new Error(`git ${operation || 'transport'} ${failure}`, { cause: error }),
           { code: error.code, stdout: error.stdout, stderr: error.stderr, gitCredentialRefreshFailed: error.gitCredentialRefreshFailed });
       }
-      await sleep(500 * (2 ** attempt));
+      await sleep(backoff);
     }
   }
 }

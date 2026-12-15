@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { lstatSync, rmSync } from 'node:fs';
-import { hammerNetworkCall, hammerLocalGit, isTransientHammerNetworkError } from '../src/ama/hammer-api-network.mjs';
+import { hammerNetworkCall, hammerLocalGit, hammerNetworkClock, isTransientHammerNetworkError } from '../src/ama/hammer-api-network.mjs';
 import { hammerPublicationFailureReason } from '../src/ama/hammer-api-publish.mjs';
 import { withHammerPublication, settleHammerRebasePublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { assertHammerSourceValidation, checkHammerRemediationScope, inspectHammerSource, movedPublicationHead, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
@@ -18,8 +18,19 @@ const exists = path => Boolean(lstatSync(path, { throwIfNoEntry: false }));
 const diagnostic = error => String(error.stderr ?? '').trim() || error.message;
 const stalePush = error => /\[rejected\]\s+\(stale info\)/.test(String(error.stdout));
 const rejectedPush = error => /\t\[(?:remote )?rejected\](?:\s|$)/m.test(String(error.stdout));
-const isSourceDestination = (url, source) => source.sameRepository
-  && url?.match(/^https:\/\/github\.com\/([^/\s]+\/[^/\s]+?)(?:\.git)?$/i)?.[1].toLowerCase() === source.repo.toLowerCase();
+function isSourceDestination(url, source) {
+  const match = url.match(/^(?:https:\/\/(?:[^@/\\\s?#]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/i);
+  return source.sameRepository && match?.[1].toLowerCase() === source.repo.toLowerCase();
+}
+
+function readbackFailure(message, error) {
+  const failure = new Error(`${message}${hammerPublicationFailureReason(error)}`);
+  if (error.gitCredentialRefreshFailed) {
+    failure.gitCredentialRefreshFailed = true;
+    failure.code = error.code;
+  }
+  return failure;
+}
 
 function confirmsGitUpdate(output, source, head, ref) {
   const lines = output.toString().split('\n');
@@ -34,8 +45,8 @@ function publicationPushUrl() {
   return url;
 }
 
-async function readPushedHead(url, ref) {
-  const advertised = (await hammerNetworkCall('git', ['ls-remote', '--', url, ref])).toString().trim();
+async function readPushedHead(url, ref, options) {
+  const advertised = (await hammerNetworkCall('git', ['ls-remote', '--', url, ref], undefined, options)).toString().trim();
   if (!advertised) return null;
   const [head, observedRef, extra] = advertised.split('\t');
   if (!/^[a-f0-9]{40}$/.test(head) || observedRef !== ref || extra !== undefined) {
@@ -81,27 +92,35 @@ try {
       }
       beginMutation();
       let confirmed;
-      try {
-        const output = await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${expectedHead}`, 'origin', `${candidate}:${ref}`]);
-        confirmed = confirmsGitUpdate(output, source, candidate, ref);
-      } catch (error) {
-        if (stalePush(error)) {
-          return { route: 'refused', phaseOutcome: 'head-changed', reason: 'Git exact-head lease refused publication' };
-        }
-        if (error.gitCredentialRefreshFailed || rejectedPush(error)) throw error;
-        let url, observed;
+      const pushArgs = ['push', '--porcelain', `--force-with-lease=${ref}:${expectedHead}`, 'origin', `${candidate}:${ref}`];
+      for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          url = publicationPushUrl();
-          observed = await readPushedHead(url, ref);
-        } catch (readError) {
-          throw new Error(`${error.message}; readback unavailable (${hammerPublicationFailureReason(readError)})`);
+          const output = await hammerNetworkCall('git', pushArgs);
+          confirmed = confirmsGitUpdate(output, source, candidate, ref);
+          break;
+        } catch (error) {
+          if (stalePush(error)) {
+            return { route: 'refused', phaseOutcome: 'head-changed', reason: 'Git exact-head lease refused publication' };
+          }
+          if (error.gitCredentialRefreshFailed || rejectedPush(error)) throw error;
+          let url, observed;
+          try {
+            url = publicationPushUrl();
+            observed = await readPushedHead(url, ref);
+          } catch (readError) {
+            throw readbackFailure(`${error.message}; readback unavailable: `, readError);
+          }
+          if (observed === candidate) {
+            confirmed = isSourceDestination(url, source);
+            break;
+          }
+          if (observed !== expectedHead) throw movedPublicationHead('PR source moved during Git publication');
+          if (attempt === 2 || !isTransientHammerNetworkError('git', error.cause)) {
+            error.message += '; the expected head is still advertised';
+            throw error;
+          }
+          await hammerNetworkClock.sleep(500 * (2 ** attempt));
         }
-        if (observed === expectedHead) {
-          error.message += '; the expected head is still advertised';
-          throw error;
-        }
-        if (observed !== candidate) throw movedPublicationHead('PR source moved during Git publication');
-        confirmed = isSourceDestination(url, source);
       }
       if (confirmed) confirmPublication(previousHead, candidate);
       const scopeObservation = recordHammerScopeObservation(source, candidate, observation);
@@ -117,12 +136,16 @@ try {
       const identity = publicGitIdentity(repo, process.env.WORKER_CLASS || 'hammer');
       const base = process.env.HAM_PUBLICATION_BASE;
       if (!/^[a-f0-9]{40}$/.test(base || '')) throw publicIdentityUnavailable('captured rebase base unavailable');
+      const deadline = process.env.HAM_REBASE_CI_DEADLINE;
+      if (deadline && !/^[1-9][0-9]*$/.test(deadline)) throw new Error('invalid public rebase CI deadline');
+      const networkOptions = { deadlineMs: deadline ? Number(deadline) * 1_000 : Infinity };
       const source = await readHammerSource(repo, prNumber);
       const { branch, baseRef, previousHead } = source;
       const ref = `refs/heads/${branch}`;
       const target = `refs/heads/${baseRef}`;
       git(['check-ref-format', target]);
-      const remote = (await hammerNetworkCall('git', ['ls-remote', '--exit-code', 'origin', ref, target])).toString().trim().split('\n');
+      const remote = (await hammerNetworkCall('git', ['ls-remote', '--exit-code', 'origin', ref, target],
+        undefined, networkOptions)).toString().trim().split('\n');
       if (previousHead !== headSha || !remote.includes(`${headSha}\t${ref}`)) {
         throw movedPublicationHead('PR source moved before rebase');
       }
@@ -143,13 +166,11 @@ try {
         }));
         const rebasePaths = ['rebase-merge', 'rebase-apply'].map(path => git(['rev-parse', '--git-path', path]));
         const commitCount = Number(git(['rev-list', '--count', '--no-merges', `${fork}..${headSha}`]));
-        const deadline = process.env.HAM_REBASE_CI_DEADLINE;
-        if (deadline && !/^[1-9][0-9]*$/.test(deadline)) throw new Error('invalid public rebase CI deadline');
         let timeout;
         try {
           // Scale once, within the caller's deadline.
           timeout = progressingOperationTimeoutMs(Math.min(300_000, 30_000 + 1_000 * commitCount), {
-            maxMs: 600_000, deadlineMs: deadline ? Number(deadline) * 1_000 : Infinity,
+            maxMs: 600_000, deadlineMs: networkOptions.deadlineMs,
           });
         } catch (error) {
           if (error.code === 'ETIMEDOUT') throw new Error('public-rebase-deadline-expired: no replay time remains');
@@ -217,12 +238,17 @@ try {
         }
         beginMutation();
         try {
-          const output = await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${headSha}`, 'origin', `${head}:${ref}`]);
+          const output = await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${headSha}`, 'origin', `${head}:${ref}`],
+            undefined, networkOptions);
           if (confirmsGitUpdate(output, source, head, ref)) confirmPublication(headSha, head);
         } catch (error) {
           // Read back under the ownership barrier. Only our proved candidate
           // can settle the write, and only the original tip permits a retry.
           if (error.gitCredentialRefreshFailed) throw error;
+          if (error.deadlineExpired) {
+            git(['checkout', '--detach', headSha]);
+            return { publicationError: error };
+          }
           const stale = stalePush(error);
           if (stale || rejectedPush(error)) {
             git(['checkout', '--detach', headSha]);
@@ -231,9 +257,9 @@ try {
           }
           let observedHead;
           try {
-            observedHead = await readPushedHead(pushUrl, ref);
+            observedHead = await readPushedHead(pushUrl, ref, networkOptions);
           } catch (readError) {
-            throw new Error(`public rebase publication readback unavailable: ${hammerPublicationFailureReason(readError)}`);
+            throw readbackFailure('public rebase publication readback unavailable: ', readError);
           }
           if (observedHead === head) {
             if (isSourceDestination(pushUrl, source)) confirmPublication(headSha, head);
@@ -281,7 +307,7 @@ try {
   } else {
     const detail = diagnostic(error);
     if (error.cause && error.message.startsWith('git ') && detail !== error.message) process.stderr.write(`${error.message}\n`);
-    process.stderr.write(`${detail}\n`);
+    process.stderr.write(`${error.deadlineExpired ? 'public-rebase-deadline-expired: ' : ''}${detail}\n`);
   }
   process.exitCode = error.gitCredentialRefreshFailed ? 76 : phaseOutcome === 'head-changed' ? 20 : 1;
 }

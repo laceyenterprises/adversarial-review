@@ -53,6 +53,28 @@ for (const command of ['git', 'gh']) test(`hammer ${command} retries scaled time
   assert.equal(calls, 3);
 });
 
+test('hammer Git transport spends one deadline across attempts and backoff', async t => {
+  loaded(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const deadlineMs = now + 2_000;
+  const budgets = [], delays = [];
+  const options = {
+    deadlineMs,
+    sleep: async ms => { delays.push(ms); now += ms; },
+    execFileImpl: (_command, _args, { timeout: budget }) => {
+      budgets.push(budget);
+      now += 750;
+      throw timeout();
+    },
+  };
+  await assert.rejects(hammerNetworkCall('git', ['ls-remote'], undefined, options), { code: 'ETIMEDOUT' });
+  assert.deepEqual(budgets, [2_000, 750]);
+  assert.deepEqual(delays, [500]);
+  await assert.rejects(hammerNetworkCall('git', ['push'], undefined, options), { deadlineExpired: true });
+  assert.deepEqual(budgets, [2_000, 750]);
+});
+
 test('all submitter probes scale at call time and a slow scan cannot prove absence', async t => {
   loaded(t);
   const processExecFileSyncImpl = (_command, _args, opts) => { assert.equal(opts.timeout, 6000); throw timeout(); };

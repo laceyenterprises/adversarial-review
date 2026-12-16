@@ -19,7 +19,9 @@ const diagnostic = error => String(error.stderr ?? '').trim() || error.message;
 const stalePush = error => /\[rejected\]\s+\(stale info\)/.test(String(error.stdout));
 const rejectedPush = error => /\t\[(?:remote )?rejected\](?:\s|$)/m.test(String(error.stdout));
 function isSourceDestination(url, source) {
-  const match = url.match(/^(?:https:\/\/(?:[^@/\\\s?#]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/i);
+  const destination = url.replace(/^workerpush::/, '');
+  // Git drops the helper prefix and SSH user from destinations in porcelain output.
+  const match = destination.match(/^(?:https:\/\/(?:[^@/\\\s?#]+@)?github\.com\/|ssh:\/\/(?:git@)?github\.com\/|(?:git@)?github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/i);
   return source.sameRepository && match?.[1].toLowerCase() === source.repo.toLowerCase();
 }
 

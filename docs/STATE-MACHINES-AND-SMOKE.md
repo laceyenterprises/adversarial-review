@@ -1533,8 +1533,10 @@ deployed recovery remains runtime-owner observation.
 
 The offline supersession fixture verifies that closure retains failed-closed
 hammer handoffs across passes, preserving the closer before boot. A changed
-head or exact-head verdict, or confirmed terminal handoff launch with a
-readable retry chain, releases the refusal.
+head, a known change to the exact-head verdict, or a confirmed terminal handoff
+launch with a readable retry chain releases the refusal. The fixture also
+covers receipt retention during a verdict gap, ordinary CI and conflict repair
+with a launch-less receipt, and same-pass dispatch after a receipt write fails.
 
 NXA-06: daemon selection and decline handoff consume that same generation.
 Live head/check/source-proof changes re-decide before mutation. Live facts

@@ -2176,11 +2176,14 @@ R05 safety refusal that nothing executes. The shared decision selects
 `R15-daemon-failed-closed` (hammer / hammer / `daemon-failed-closed`) ahead of
 both daemon rows. The fallback retains the exact-head refusal across passes,
 so clean-review supersession leaves the admitted closer in charge. A changed
-head, changed verdict on that head, or confirmed terminal launch and retry
-chain for that handoff releases the refusal. The hammer merges under its own
+head, known change to the verdict on that head, or confirmed terminal launch
+and retry chain for that handoff releases the refusal. An unknown verdict
+retains the receipt. A failed receipt write leaves the same-pass hammer
+decision in place. The hammer merges under its own
 lease and terminal audit without `--admin`. Live owners, holds, caps, stops,
-safety refusals and CI/conflict rows keep precedence; on any other head the
-decline stays an R05 refusal and never licenses repair around identity. When
+and unrelated safety refusals keep precedence. On a head that cannot merge,
+the decline stays an R05 refusal. A retained receipt without a matching launch
+allows ordinary CI or conflict repair when that failure is confirmed. When
 the hammer refuses the hand-off (its own merge-eligibility refusal, or a fresh
 decision handing the head back to the daemon), closure returns the terminal
 named reason `daemon-failed-closed-hammer-refused` with `needsOperator`,

@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import Database from 'better-sqlite3';
 
 import { CLOSER_SUPERSEDE_REASON, closerSupersedeOf, nextAction } from '../src/pr-next-action.mjs';
 import { closureOwnerShadowEvidence, launchSource } from '../src/pr-next-action-consumer.mjs';
@@ -376,6 +378,60 @@ test('the stored refusal clears on a moved head, changed verdict or matching ter
     assert.deepEqual(daemonHandoffReceipt(identity), retained ? handoff : null, change);
     assert.equal(pair.decision.action, retained ? 'hammer' : 'daemon-merge', change);
   }
+});
+
+test('an unknown verdict preserves the handoff and launch-less conflict or red CI can select repair', async t => {
+  const rootDir = scratch(t);
+  const identity = { rootDir, repo: REPO, prNumber: PR };
+  const handoff = daemonHandoffReceipt(identity, () => ({ headSha: HEAD, handoffVerdict: 'approved',
+    reason: 'worker-identity-unresolved', handoffId: 'fixture-handoff' }));
+  for (const [verdict, mergeable, checks, expectedRow] of [
+    ['', 'MERGEABLE', 'SUCCESS', null],
+    ['approved', 'CONFLICTING', 'SUCCESS', 'R10-conflict'],
+    ['approved', 'MERGEABLE', 'FAILURE', 'R09-ci-red'],
+    ['approved', 'MERGEABLE', 'SUCCESS', 'R15-daemon-failed-closed'],
+  ]) {
+    const pair = await resolveClosureNextAction({ rootDir, subjectKey: `${REPO}#${PR}`,
+      observedAt: OBSERVED, autonomousMergeExecutionEnabled: true,
+      candidate: { headSha: HEAD, prState: 'OPEN', mergeable },
+      input: { currentHead: HEAD, lease: null, checks, roundsLeft: false,
+        reviewState: { headSha: HEAD, verdict, blockingFindingState: 'known', blockingFindingCount: 0,
+          nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 } },
+    });
+    assert.deepEqual(daemonHandoffReceipt(identity), handoff);
+    if (expectedRow) assert.equal(pair.decision.row, expectedRow);
+  }
+});
+
+test('a rejected receipt write still dispatches the hammer with the same-pass refusal', async t => {
+  const rootDir = scratch(t);
+  const identity = { rootDir, repo: REPO, prNumber: PR };
+  daemonHandoffReceipt(identity, () => null);
+  const key = createHash('sha256').update(`${REPO}#${PR}`).digest('hex');
+  const db = new Database(join(rootDir, 'data', 'ama-closure-waits', `${key}.db`));
+  try {
+    db.exec(`CREATE TRIGGER reject_handoff BEFORE INSERT ON daemon_handoff
+      BEGIN SELECT RAISE(ABORT, 'fixture receipt write failure'); END`);
+  } finally {
+    db.close();
+  }
+  const state = { status: 'admitted' };
+  mockLedger(t, state);
+  const calls = { cancel: [], daemon: [], hammer: [] };
+  const result = await maybeDispatchAmaClosureFor({
+    ...closureArgs(rootDir, { calls, state, body: CLEAN_BODY.replace('Comment only', 'Approved') }),
+    runDaemonCleanMergeAttemptImpl: async () => ({ disposition: 'failed-closed',
+      reason: 'worker-identity-unresolved', reasons: ['dispatch-read-unavailable'] }),
+    maybeDispatchAmaCloserImpl: async ({ sharedNextAction }) => {
+      assert.equal(sharedNextAction.decision.reason, 'daemon-failed-closed');
+      assert.equal(sharedNextAction.snapshot.observations.progress.value.daemonExecution.handoffId, undefined);
+      calls.hammer.push(sharedNextAction.decision);
+      return { dispatched: true, launchRequestId: LRQ };
+    },
+  });
+  assert.equal(result.dispatched, true);
+  assert.equal(calls.hammer.length, 1);
+  assert.equal(daemonHandoffReceipt(identity), null);
 });
 
 test('retry and transient declines leave the normal next-pass supersede available', async t => {

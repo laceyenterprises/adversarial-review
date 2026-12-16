@@ -7,6 +7,9 @@ The watcher retains failed-closed refusals across passes, preserving closer cust
 ## Interface changes
 
 The per-PR closure-wait database supplies the refusal to next-action selection.
+An unknown same-head verdict leaves the receipt intact. A retained receipt
+without a matching launch lets confirmed CI and conflict repairs proceed. The
+watcher still dispatches from the current pass if storing the receipt fails.
 
 ## Verification
 

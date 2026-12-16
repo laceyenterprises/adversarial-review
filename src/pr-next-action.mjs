@@ -263,10 +263,10 @@ export function daemonHandoffExpired(snapshot, handoff) {
   const pr = observation(snapshot, 'pr');
   const head = pr.value?.headRefOid || pr.value?.headSha || snapshot.head;
   const reviews = observation(snapshot, 'reviews');
+  const verdict = lower(reviews.value?.verdict);
   if ((pr.state === 'complete' && head && !sameHead(handoff.headSha, head))
     || (reviews.state === 'complete' && sameHead(reviews.value?.headSha, handoff.headSha)
-      && Object.hasOwn(reviews.value, 'verdict')
-      && lower(reviews.value.verdict) !== handoff.handoffVerdict)) return true;
+      && verdict && verdict !== handoff.handoffVerdict)) return true;
   if (!handoff.launchRequestId) return false;
   const launch = launchFacts(observation(snapshot, 'launches'), head);
   return launch.known && launch.forHead && launch.owned === false
@@ -505,15 +505,19 @@ function selectRow(facts, options = {}) {
   ].includes(reason) || PROTECTIVE_PREDECESSOR_HOLD_REASONS.has(reason));
   // FAILCLOSEDHAMMER-01 (SEV1): a daemon-only accountability failure on a
   // clean, green, MERGEABLE exact head hands the close to the hammer, which
-  // merges under its own lease and head attestation. Anywhere else it remains a
-  // refusal: it never licenses CI, conflict or findings repair around identity.
+  // merges under its own lease and head attestation. A retained handoff without
+  // a matching launch lets independently confirmed CI or conflict repair proceed.
+  // Other identity refusals still route to recovery.
   const cleanExactHead = review.known && review.clean && sameHead(review.reviewedHead, head)
     && !['invalid', 'unknown'].includes(review.attestation)
     && checks.state === 'SUCCESS' && pr.mergeState !== 'DIRTY';
   const decline = classifyDaemonDecline(execution);
   const daemonFailure = Boolean(execution && HAMMER_CLOSABLE_DAEMON_FAILURES.has(execution.reason)
     && !decline);
-  const identityRefusal = daemonFailure && !(cleanExactHead && pr.mergeable === 'MERGEABLE');
+  const repairAfterHandoff = execution?.handoffId && !execution.launchRequestId
+    && (checks.state === 'FAILURE' || pr.mergeable === 'CONFLICTING' || pr.mergeState === 'DIRTY');
+  const identityRefusal = daemonFailure && !(cleanExactHead && pr.mergeable === 'MERGEABLE')
+    && !repairAfterHandoff;
   if ((refusal && refusal.deterministic === true) || safetyReason || identityRefusal) {
     return { row: 'R05-structural', action: 'hammer', actor: 'closure-recovery', reason: 'safety-refusal',
       deadlineKind: 'recovery', queue: 'reconcile', refs: [`refusal:${text(refusal?.reason) || safetyReason || execution?.reason || 'unnamed'}`] };

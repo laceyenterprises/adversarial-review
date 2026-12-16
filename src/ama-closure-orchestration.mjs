@@ -2988,9 +2988,16 @@ async function dispatchAmaClosureFor({
       daemonFailedClosedHandoff = shared.decision.reason === 'daemon-failed-closed';
       if (daemonFailedClosedHandoff && daemonCleanMerge.disposition === DAEMON_MERGE_DISPOSITION.FAILED_CLOSED) {
         const progress = shared.snapshot.observations.progress.value;
-        daemonHandoff = daemonHandoffReceipt(handoffIdentity, () => ({ ...progress.daemonExecution,
-          handoffId: randomUUID(), handoffVerdict: reviewState.verdict.trim().toLowerCase() }));
-        shared = reviseClosureNextAction(shared, { progress: { ...progress, daemonExecution: daemonHandoff } }, passSnapshot);
+        try {
+          daemonHandoff = daemonHandoffReceipt(handoffIdentity, () => ({ ...progress.daemonExecution,
+            handoffId: randomUUID(), handoffVerdict: reviewState.verdict.trim().toLowerCase() }));
+        } catch (error) {
+          // This pass already carries the daemon's refusal in its decision.
+          logger?.warn?.(`[watcher] daemon handoff receipt write failed for ${repoPath}#${prNumber}: ${error.message}`);
+        }
+        if (daemonHandoff) {
+          shared = reviseClosureNextAction(shared, { progress: { ...progress, daemonExecution: daemonHandoff } }, passSnapshot);
+        }
       }
       clearDaemonMergePark({ rootDir, repo: repoPath, prNumber });
       const fallbackReasons = Array.isArray(daemonCleanMerge.reasons) ? daemonCleanMerge.reasons : [];

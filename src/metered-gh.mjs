@@ -243,7 +243,9 @@ async function finish(result, { failed = false, resource = 'core', credential = 
   return result;
 }
 
-function meteredExecFile(execFileImpl = execFileAsync, command, args, { repoCredentialResolved = false, ...options } = {}) {
+function meteredExecFile(execFileImpl = execFileAsync, command, args, {
+  repoCredentialResolved = false, credentialTarget = args, ...options
+} = {}) {
   if (!(options.signal instanceof AbortSignal)) delete options.signal;
   if (command !== 'gh') {
     if (command === 'git' && options.hammerToken) {
@@ -256,7 +258,9 @@ function meteredExecFile(execFileImpl = execFileAsync, command, args, { repoCred
   const prepared = debugOptions(options);
   return withHammerToken(async (active, session) => {
     if (!session.managed && !repoCredentialResolved) {
-      const env = await githubEnvForTarget(prepared.credentialEnv, args, { token: active.env.GH_TOKEN || active.env.GITHUB_TOKEN });
+      const env = await githubEnvForTarget(prepared.credentialEnv, credentialTarget, {
+        token: active.env.GH_TOKEN || active.env.GITHUB_TOKEN,
+      });
       if (env !== prepared.credentialEnv) active = { ...active, env: { ...active.env, GH_TOKEN: env.GH_TOKEN, GITHUB_TOKEN: env.GITHUB_TOKEN } };
     }
     return readAdmissionChecks(execFileImpl, command, args, active, () => executeGh(active, session));

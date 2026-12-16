@@ -53,6 +53,8 @@ import { REREVIEW_CI_BLOCKED_STATUS } from '../src/review-statuses.mjs';
 import { closureGateMergeability } from '../src/github-mergeability.mjs';
 import { loadDomainConfig } from '../src/domain-config.mjs';
 import { resolveMergeAuthorityConfigFromDomain } from '../src/domain-policy.mjs';
+import { execGhWithRetry } from '../src/gh-cli.mjs';
+import { createGithubOwnerTokenSelector, githubOwnerTokens } from '../src/github-owner-token.mjs';
 
 function observedFromShared(shared, cfg = { eligibility: { riskClasses: ['low'] }, branchProtection: { required: false } }) {
   const pr = shared.snapshot.observations.pr.value;
@@ -130,36 +132,76 @@ function makeOperatorApproval(overrides = {}) {
   };
 }
 
-test('MERGEORDER-01: merged dependent lookup uses GET-compatible gh api argv', async () => {
-  const calls = [];
-  const dependents = await fetchMergedProtectiveDependentsForPr({
-    repo: 'acme/repo',
-    prNumber: 6767,
-    logger: { warn() {} },
-    execGhWithRetryImpl: async ({ args }) => {
-      calls.push(args);
-      return {
-        stdout: JSON.stringify({
-          items: [
-            {
-              number: 6760,
-              state: 'closed',
-              closed_at: '2026-09-01T12:00:00Z',
-              pull_request: { merged_at: '2026-09-01T12:00:00Z' },
-              body: 'Protects-Against-Unsafe-Merge-Until-PR: #6767',
-            },
-          ],
-        }),
-      };
+test('merged dependent lookup routes the credential by repo and preserves GET argv', async (t) => {
+  const routedRepos = [];
+  const selector = createGithubOwnerTokenSelector({
+    readHomeOwner: () => 'example-org',
+    mint: async ({ repo }) => {
+      routedRepos.push(repo);
+      return { token: 'fixture-other' };
     },
   });
+  t.mock.method(githubOwnerTokens, 'routedOwner', selector.routedOwner);
+  t.mock.method(githubOwnerTokens, 'select', selector.select);
 
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], 'api');
-  assert.match(calls[0][1], /^search\/issues\?q=/);
-  assert.match(calls[0][1], /&per_page=50$/);
-  assert.equal(calls[0].includes('-f'), false);
-  assert.deepEqual(dependents.map((dependent) => dependent.prNumber), [6760]);
+  for (const [repo, expectedCredential] of [
+    ['other-org/example-repo', 'fixture-other'],
+    ['example-org/example-repo', 'fixture-default'],
+  ]) {
+    const calls = [];
+    const dependents = await fetchMergedProtectiveDependentsForPr({
+      repo,
+      prNumber: 11,
+      cacheTtlMs: 0,
+      logger: { warn() {} },
+      execGhWithRetryImpl: options => execGhWithRetry({
+        ...options,
+        env: { GH_TOKEN: 'fixture-default', GH_CODEX_REVIEWER_TOKEN: 'fixture-default' },
+      }),
+      execFileImpl: async (command, args, { env }) => {
+        calls.push({ command, args, credentialMatches: env.GH_TOKEN === expectedCredential });
+        return {
+          stdout: JSON.stringify({
+            items: [{
+              number: 12,
+              state: 'closed',
+              pull_request: { merged_at: '2025-01-01T12:00:00Z' },
+              body: 'Protects-Against-Unsafe-Merge-Until-PR: #11',
+            }],
+          }),
+        };
+      },
+    });
+    const query = `repo:${repo} is:pr is:merged "Protects-Against-Unsafe-Merge-Until-PR" 11`;
+    assert.deepEqual(calls, [{
+      command: 'gh',
+      args: ['api', `search/issues?q=${encodeURIComponent(query)}&per_page=50`],
+      credentialMatches: true,
+    }], repo);
+    assert.deepEqual(dependents.map(dependent => dependent.prNumber), [12]);
+  }
+  assert.deepEqual(routedRepos, ['other-org/example-repo']);
+});
+
+test('merged dependent lookup logs search failures and returns no dependents', async () => {
+  const repo = 'other-org/example-repo';
+  const prNumber = 21;
+  const error = 'fixture search failure';
+  const warnings = [];
+  const dependents = await fetchMergedProtectiveDependentsForPr({
+    repo,
+    prNumber,
+    logger: { warn: message => warnings.push(message) },
+    execGhWithRetryImpl: async () => { throw new Error(error); },
+  });
+  assert.deepEqual(dependents, []);
+  assert.match(warnings[0], /protective predecessor dependent lookup failed/);
+  assert.deepEqual(JSON.parse(warnings[1]), {
+    event: 'ama.protective_predecessor.dependent_lookup_failed',
+    repo,
+    prNumber,
+    error,
+  });
 });
 
 test('pickAdversarialGateStatus returns success for a settled non-blocking review', () => {

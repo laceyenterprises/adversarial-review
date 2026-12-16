@@ -1,4 +1,4 @@
-import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from '../kernel/review-findings.mjs';
+import { parseBlockingFindingsSection, parseNonBlockingFindingsSection, parseReviewFindings } from '../kernel/review-findings.mjs';
 import { normalizeEffectiveReviewVerdict } from '../kernel/verdict.mjs';
 import { amaAllAuthoritativeReviewerLogins } from './reviewer-authority.mjs';
 
@@ -99,10 +99,6 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
     const allowed = strictNonBlockingRemediation ? 'additive|author-lines' : 'additive|author-lines|defer';
     return reject('edit-kind-invalid', `allowed editKinds for kind=non-blocking are ${allowed}.`, 'correctable: ');
   }
-  // FINDINGSCATCHUP-01: the closer is committing anyway, so every advisory
-  // finding is fixed in that commit under either policy. Only a finding the
-  // closer cannot fix safely is deferred, with its reason; strict policy never
-  // defers.
   if (plan.editKind === 'defer') {
     const reason = typeof plan.reason === 'string' ? plan.reason.trim() : '';
     if (plan.kind !== 'non-blocking') return reject('edit-kind-invalid', 'editKind defer is only for kind=non-blocking.');
@@ -112,8 +108,16 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
       'defer needs a one-line reason of at most 300 characters.');
     return { action: 'defer', reason: 'finding-kind-not-authorizing', deferReason: reason };
   }
-  if (plan.editKind === 'additive') return { action: 'allow', reason: 'additive-fix' };
-  if (!locationValid()) return reject('edit-location-invalid',
+  if (plan.editKind !== 'additive' && !locationValid()) return reject('edit-location-invalid',
     'supply a nonempty path and integer reviewed coordinates 1 <= startLine <= endLine.');
+  if (plan.kind === 'non-blocking' && !strictNonBlockingRemediation
+    && !['required-ci', 'conflict'].includes(plan.codeRepair)) {
+    const { blocking } = parseReviewFindings(review.body);
+    if (blocking.state === 'known' && blocking.count === 0) {
+      return { action: 'defer', reason: 'finding-kind-not-authorizing',
+        deferReason: 'The reviewed head needs no blocking, required CI, or conflict repair.' };
+    }
+  }
+  if (plan.editKind === 'additive') return { action: 'allow', reason: 'additive-fix' };
   return { action: 'allow', reason: 'in-place-repair' };
 }

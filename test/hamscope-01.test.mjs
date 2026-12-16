@@ -29,8 +29,6 @@ const review = { id: 1, node_id: 'PRR_synthetic', state: 'COMMENTED', commit_id:
   user: { login: amaAllAuthoritativeReviewerLogins()[0] }, body };
 const plan = { reviewedHead: head, kind: 'non-blocking', findingNumber: 1,
   editKind: 'author-lines', path: 'src/router.mjs', startLine: 2, endLine: 2 };
-// FINDINGSCATCHUP-01: an advisory line edit is made in the closer's commit; only an
-// explicit, reasoned deferral for a finding that cannot be fixed safely is recorded.
 const deferPlan = { reviewedHead: head, kind: 'non-blocking', findingNumber: 1,
   editKind: 'defer', reason: 'The routing table cannot be simplified safely in this commit.' };
 
@@ -77,16 +75,19 @@ test('an unfixable advisory finding is deferred durably through the backlog with
   assert.equal(db.prepare('SELECT count(*) n FROM finding_batches').get().n, 0);
 });
 
-test('advisory author-line edit is allowed under non-strict policy and defers nothing', async t => {
-  const { rootDir, db, planFile } = fixture(t);
+test('an advisory-only author-line plan records a pending deferral without an edit', async t => {
+  const { rootDir, db, planFile, authorFile } = fixture(t);
+  const before = readFileSync(authorFile, 'utf8');
   writeFileSync(planFile, JSON.stringify(plan));
   const result = await main([repo, '7', '1', planFile], {
     rootDir, env: { HAM_REVIEWED_SHA: head }, readReviewImpl: async () => review,
     loadPolicy: () => ({ strictNonBlockingRemediation: false }),
-    captureImpl: () => assert.fail('a fixable advisory finding must not reach the backlog'),
   });
-  assert.deepEqual(result, { action: 'allow', reason: 'in-place-repair' });
-  assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog').get().n, 0);
+  assert.equal(result.action, 'defer');
+  assert.equal(result.backlogRecorded, true);
+  assert.deepEqual(db.prepare('SELECT head_sha, reason, outcome FROM finding_backlog').get(),
+    { head_sha: head, reason: result.reason, outcome: null });
+  assert.equal(readFileSync(authorFile, 'utf8'), before);
 });
 
 test('open-PR deferrals become overdue only after the source merges', t => {
@@ -116,9 +117,9 @@ test('in-place CI and blocking repairs do not require reversal coverage', () => 
   assert.equal(checkHammerEditPlan(review, { ...plan, editKind: 'in-place' }).action, 'correct');
 });
 
-test('advisory additive test is allowed and does not defer the finding', async t => {
+test('an advisory additive test may accompany a required CI code repair', async t => {
   const { rootDir, db, planFile } = fixture(t);
-  writeFileSync(planFile, JSON.stringify({ ...plan, editKind: 'additive', path: 'test/router.test.mjs' }));
+  writeFileSync(planFile, JSON.stringify({ ...plan, editKind: 'additive', codeRepair: 'required-ci', path: 'test/router.test.mjs' }));
   const result = await main([repo, '7', '1', planFile], {
     rootDir, env: { HAM_REVIEWED_SHA: head }, readReviewImpl: async () => review,
     loadPolicy: () => ({ strictNonBlockingRemediation: false }),

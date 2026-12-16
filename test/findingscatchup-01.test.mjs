@@ -13,7 +13,7 @@ import { captureReadyFindings } from '../src/findings-backlog.mjs';
 import { claimFindingBatches, createFindingBatchTicker, findingBatchOptions, runFindingBatches,
   settleFindingBatch } from '../src/findings-batch.mjs';
 import { isDaemonMergeReviewAllowed } from '../src/ama/daemon-merge.mjs';
-import { main } from '../bin/hammer-edit-plan.mjs';
+import { main, editPlanExitCode } from '../bin/hammer-edit-plan.mjs';
 import { checkHammerEditPlan } from '../src/ama/hammer-edit-plan.mjs';
 import { amaAllAuthoritativeReviewerLogins } from '../src/ama/reviewer-authority.mjs';
 
@@ -230,6 +230,9 @@ const finalPlans = [
   planFor({ kind: 'non-blocking', findingNumber: 1, editKind: 'author-lines', path: 'src/router.mjs', startLine: 5, endLine: 5 }),
   planFor({ kind: 'non-blocking', findingNumber: 2, editKind: 'author-lines', path: 'docs/options.md', startLine: 1, endLine: 1 }),
 ];
+const advisoryReview = { ...finalReview, state: 'COMMENTED',
+  body: finalReview.body.replace(/## Blocking Issues[\s\S]*?(?=## Non-blocking Issues)/, '## Blocking Issues\n- None.\n')
+    .replace('Request changes', 'Comment only') };
 
 test('FINDINGSCATCHUP-01 a closer commit takes the blocking and every advisory finding, deferring none', async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'findingscatchup-plan-'));
@@ -248,15 +251,37 @@ test('FINDINGSCATCHUP-01 a closer commit takes the blocking and every advisory f
   }
 });
 
-test('FINDINGSCATCHUP-01 a rebase or conflict repair commit also takes the advisory findings', () => {
-  // The repair commit is a closer commit like any other: its advisory plans are allowed,
-  // and the uncited repair edit itself is unchanged.
-  for (const plan of finalPlans.slice(1)) {
-    assert.deepEqual(checkHammerEditPlan(finalReview, plan, { strictNonBlockingRemediation: false }),
-      { action: 'allow', reason: 'in-place-repair' });
+test('a non-strict advisory-only review captures each finding for the batch without authorizing edits', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'advisory-only-plan-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const planFile = join(rootDir, 'plan.json');
+  const captures = [];
+  for (const plan of [finalPlans[1], planFor({ kind: 'non-blocking', findingNumber: 2, editKind: 'additive' })]) {
+    writeFileSync(planFile, JSON.stringify(plan));
+    const result = await main(['sample/service', '7', '1', planFile], {
+      rootDir, env: { HAM_REVIEWED_SHA: head }, readReviewImpl: async () => advisoryReview,
+      loadPolicy: () => ({ strictNonBlockingRemediation: false }),
+      assertOwner: () => {}, captureImpl: capture => captures.push(capture),
+    });
+    assert.equal(editPlanExitCode(result), 20);
+    assert.equal(result.backlogRecorded, true);
+    assert.match(result.reason, /^Deferred to findings backlog:/);
   }
-  assert.equal(checkHammerEditPlan(finalReview, planFor({ path: 'src/router.mjs', startLine: 2, endLine: 2,
-    editKind: 'in-place', requiredCiRepair: true }), { strictNonBlockingRemediation: false }).action, 'allow');
+  assert.deepEqual(captures.map(c => [c.headSha, c.count, c.deferredFinding.findingNumber]),
+    [[head, 2, 1], [head, 2, 2]]);
+});
+
+test('required CI code repair, conflict code repair, and strict policy each allow advisory edits with zero blockers', () => {
+  const ciPlan = planFor({ path: 'src/router.mjs', startLine: 2, endLine: 2,
+    editKind: 'in-place', requiredCiRepair: true });
+  assert.equal(checkHammerEditPlan(advisoryReview, ciPlan).action, 'allow');
+  for (const plan of finalPlans.slice(1)) {
+    for (const codeRepair of ['required-ci', 'conflict']) {
+      assert.equal(checkHammerEditPlan(advisoryReview, { ...plan, codeRepair }).action, 'allow');
+    }
+    assert.equal(checkHammerEditPlan(advisoryReview, { ...plan, codeRepair: 'rerun' }).action, 'defer');
+    assert.equal(checkHammerEditPlan(advisoryReview, plan, { strictNonBlockingRemediation: true }).action, 'allow');
+  }
 });
 
 test('FINDINGSCATCHUP-01 only an explicitly reasoned unsafe advisory finding is deferred, as before', async t => {
@@ -278,13 +303,6 @@ test('FINDINGSCATCHUP-01 only an explicitly reasoned unsafe advisory finding is 
   assert.equal(captures[0].deferredFinding.findingNumber, 2);
   assert.equal(captures[0].deferredFinding.reason, result.reason);
   assert.equal(captures[0].count, 2);
-});
-
-test('FINDINGSCATCHUP-01 the closer prompt no longer tells the closer to defer fixable advisories', () => {
-  const template = readFileSync(new URL('../templates/hammer-prompt.md', import.meta.url), 'utf8');
-  assert.match(template, /Remediate blocking and non-blocking findings/);
-  assert.doesNotMatch(template, /Otherwise record advisory deferrals/);
-  assert.doesNotMatch(template, /preserve protected author code and record advisory conflicts/);
 });
 
 // --- A clean, daemon-mergeable PR is not given a commit for advisories ---------

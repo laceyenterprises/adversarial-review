@@ -36,10 +36,13 @@ Non-blocking line edit:
 \`\`\`json
 {"kind":"non-blocking","findingNumber":1,"path":"src/example.mjs","startLine":2,"endLine":2,"editKind":"author-lines"}
 \`\`\`
-Fix every advisory finding in this commit. Only when policy is non-strict, a non-blocking
-finding that cannot be fixed safely here may instead use editKind "defer" with a one-line
-"reason" of at most 300 characters. Path and lines are optional for defer, which is
-recorded in the findings backlog and authorizes no edit.
+Under non-strict policy with zero blocking findings, advisory edits defer by default.
+On those cited advisory plans, set "codeRepair" to "required-ci" when fixing a
+required check failed by the PR's code, or "conflict" when resolving a conflict
+that needs code changes. Fix advisories in the same commit as that repair.
+Under non-strict policy, use editKind "defer" with a one-line "reason" of at most
+300 characters for a finding deferred to the batch. Path and lines are optional for defer,
+which is recorded in the findings backlog and authorizes no edit.
 Blocking in-place repair uses the blocking shape with editKind "in-place".
 Only exit 0 from a plan check permits an edit; help performs no plan check.
 `;

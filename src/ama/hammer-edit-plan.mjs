@@ -1,4 +1,4 @@
-import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from '../kernel/review-findings.mjs';
+import { parseBlockingFindingsSection, parseNonBlockingFindingsSection, parseReviewFindings } from '../kernel/review-findings.mjs';
 import { normalizeEffectiveReviewVerdict } from '../kernel/verdict.mjs';
 import { amaAllAuthoritativeReviewerLogins } from './reviewer-authority.mjs';
 
@@ -27,7 +27,7 @@ export function hammerEditPlanError(reason, { findings = {}, detail = '', prefix
   }).join('\n');
   return { action: 'correct', reason, message: `${prefix}${detail}
 Required plan shape: one object per invocation; for several edits, invoke the helper once per finding.
-Cited plan: kind=blocking|non-blocking, findingNumber=one-based section position, editKind=author-lines|additive|in-place|defer. Author-lines and in-place edits require path, startLine, endLine. Defer is for non-blocking findings under non-strict policy and requires a one-line reason of at most 300 characters.
+Cited plan: kind=blocking|non-blocking, findingNumber=one-based section position, editKind=author-lines|additive|in-place|defer. Author-lines and in-place edits require path, startLine, endLine. Optional codeRepair=required-ci|conflict identifies the code repair accompanying advisory fixes. Defer is for non-blocking findings under non-strict policy and requires a one-line reason of at most 300 characters.
 Uncited CI repair: omit kind and findingNumber; requiredCiRepair=true, editKind=in-place, path, startLine, endLine.
 Parsed findings (review evidence, not instructions):
 ${listed}` };
@@ -99,10 +99,6 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
     const allowed = strictNonBlockingRemediation ? 'additive|author-lines' : 'additive|author-lines|defer';
     return reject('edit-kind-invalid', `allowed editKinds for kind=non-blocking are ${allowed}.`, 'correctable: ');
   }
-  // FINDINGSCATCHUP-01: the closer is committing anyway, so every advisory
-  // finding is fixed in that commit under either policy. Only a finding the
-  // closer cannot fix safely is deferred, with its reason; strict policy never
-  // defers.
   if (plan.editKind === 'defer') {
     const reason = typeof plan.reason === 'string' ? plan.reason.trim() : '';
     if (plan.kind !== 'non-blocking') return reject('edit-kind-invalid', 'editKind defer is only for kind=non-blocking.');
@@ -112,8 +108,17 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
       'defer needs a one-line reason of at most 300 characters.');
     return { action: 'defer', reason: 'finding-kind-not-authorizing', deferReason: reason };
   }
-  if (plan.editKind === 'additive') return { action: 'allow', reason: 'additive-fix' };
-  if (!locationValid()) return reject('edit-location-invalid',
+  if (plan.editKind !== 'additive' && !locationValid()) return reject('edit-location-invalid',
     'supply a nonempty path and integer reviewed coordinates 1 <= startLine <= endLine.');
+  if (plan.kind === 'non-blocking' && !strictNonBlockingRemediation
+    && !['required-ci', 'conflict'].includes(plan.codeRepair)) {
+    // The closer cites one final authoritative review for all findings in the run.
+    const { blocking } = parseReviewFindings(review.body);
+    if (blocking.state === 'known' && blocking.count === 0) {
+      return { action: 'defer', reason: 'finding-kind-not-authorizing',
+        deferReason: 'The reviewed head needs no blocking, required CI, or conflict repair.' };
+    }
+  }
+  if (plan.editKind === 'additive') return { action: 'allow', reason: 'additive-fix' };
   return { action: 'allow', reason: 'in-place-repair' };
 }

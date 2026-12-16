@@ -461,6 +461,26 @@ test('the shipped hammer close runs with no tty and closed stdin, holds the leas
   assert.equal(JSON.parse(readFileSync(join(f.run, 'terminal-remediation.json'), 'utf8')).commit.sha, f.shas.head);
 });
 
+test('a closer with only deferred findings merges the reviewed head without publishing a commit', async t => {
+  const f = hammerFixture(t, { liveHead: 'reviewed' });
+  const git = (...args) => execFileSync('git', args, { cwd: f.checkout, env: f.env, encoding: 'utf8' }).trim();
+  git('checkout', '-q', '--detach', f.shas.reviewed);
+  writeFileSync(join(f.run, 'audit-details.md'), '**Findings addressed**\n- Synthetic simplification (non-blocking): deferred to the findings batch\n');
+  writeFileSync(join(f.run, 'close-plan.json'), JSON.stringify({
+    ...f.plan, remediated: { total: 0, blocking: 0, nonBlocking: 0 }, validationFiles: [],
+  }));
+
+  const result = await f.close();
+  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+  assert.equal(result.closeResult.outcome, 'merged');
+  assert.equal(git('rev-parse', 'HEAD'), f.shas.reviewed);
+  const events = f.events();
+  assert.ok(events.includes('publish publication-only=0 held=1 total=0 doc=not applicable'));
+  assert.ok(!events.some(event => event.startsWith('publish publication-only=1')));
+  assert.ok(events.includes(`gh pr merge --squash --match-head-commit ${f.shas.reviewed}`));
+  assert.equal(JSON.parse(readFileSync(join(f.run, 'terminal-remediation.json'), 'utf8')).commit.sha, f.shas.reviewed);
+});
+
 test('MRQ-21: a queue-v2 lane hands off the published head and never waits CI, runs the predicate or merges', async t => {
   const f = hammerFixture(t, { queue: true });
   const result = await f.close();

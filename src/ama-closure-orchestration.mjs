@@ -2170,7 +2170,7 @@ async function dispatchAmaClosureFor({
     closureOwnerInput.roundsLeft = false;
   }
   const resolveOwner = () => resolveClosureNextAction({ input: closureOwnerInput, passSnapshot,
-    subjectKey: `${repoPath}#${prNumber}`, autonomousMergeExecutionEnabled, cfg,
+    subjectKey: `${repoPath}#${prNumber}`, autonomousMergeExecutionEnabled, cfg, logger,
     rootDir, observedAt: new Date(now()).toISOString(),
     anchors: { postedAt: reviewState.postedAt || reviewStateRow?.posted_at || null, finalRoundCompletedAt },
     checksRollup: candidate?.statusCheckRollup,
@@ -3127,7 +3127,7 @@ async function dispatchAmaClosureFor({
       }).map(job => job.completedAt).filter(at => Number.isFinite(Date.parse(at))).sort().at(-1) || null,
     // Dispatch consumes the canonical settled review, including successor input.
     settledReview: gateSnapshot.settledReview,
-    daemonFailureReasons: daemonHandoff?.reasons ?? (Array.isArray(daemonCleanMerge?.reasons)
+    daemonFailureReasons: (daemonFailedClosedHandoff ? daemonHandoff?.reasons : null) ?? (Array.isArray(daemonCleanMerge?.reasons)
       ? daemonCleanMerge.reasons
       : [daemonCleanMerge?.reason].filter(Boolean)),
     rootDir,

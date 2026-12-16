@@ -1910,9 +1910,12 @@ evidence remains protective. SCRATCHLEAK-02 persists an oldest-first candidate
 cursor across passes and restarts; ledger timeouts retain and advance past
 inconclusive candidates without spending the scan budget. Each closer's
 short, owner-only `TMPDIR` contains its replaceable `tmp-tests` base. The smoke
-checks the temp path budget and cleanup alongside the evidence directory. The
-offline scratch suites also cover process protection and orphan reclamation
-for the recorded temp directory.
+sources rendered bootstrap inputs in a fresh shell, checks the restored temp
+path budget, and verifies cleanup alongside the evidence directory. The offline
+scratch suites cover preflight deferrals, failed setup refunds, process protection,
+and orphan reclamation when a reciprocal link breaks. The daemon handoff suite
+covers receipt store faults, launch-less waits for pending checks or unknown
+mergeability on a clean exact-head review, and ordinary repair diagnostics.
 Successful launch or head progress restarts the final-round closure stall deadline. A retained
 running/starting closer advances the deadline from its recorded launch or confirmed
 dispatched lease progress, including on existing wait rows. Only running/starting retained dispatches supply launch progress; stalled,
@@ -2727,7 +2730,7 @@ stateDiagram-v2
     s0 --> s6: hammer-dispatch.04 launch result: dispatch-blocked-branch-holder
     s0 --> s7: hammer-dispatch.05 launch result: dispatch-branch-holder-block-exhausted
     s0 --> s8: hammer-dispatch.06 explicit launch failure, including unreadable/mismatched refusal-time retry probe: release new pending lease, charge bounded failure, preserve predecessor receipt/artifacts on original head; later wake refusal cannot settle an earlier interrupted intent
-    s0 --> s10: hammer-dispatch.07 explicit foreign receipt: supersede new pending lease, refund attempt and clean unused artifacts without adopting foreign launch
+    s0 --> s10: hammer-dispatch.07 explicit foreign receipt: supersede new pending lease, refund attempt and clean unused artifacts without adopting foreign launch. Temp setup failure before launch releases or restores the lease, refunds the attempt and records a bounded wait
     s0 --> s11: hammer-dispatch.08 launch result: completed
     s2 --> s3: hammer-dispatch.09 terminal chain observed on PR decision path or shared capacity snapshot (no live retry or unresolved quota intent)
     s2 --> s8: hammer-dispatch.10 failed outcome reconciled; terminal named missing-phase refusal or launch-bound audit clears receipt for one bounded input replacement

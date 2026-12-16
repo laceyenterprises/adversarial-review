@@ -15,6 +15,17 @@ import {
   runHammerProtectionFetch,
 } from './helpers/hammer-protection-fetch.mjs';
 
+test('Appendix D continues the stopped replay before publication and advisory remediation', () => {
+  const appendix = readFileSync(new URL('../templates/hammer-prompt.md', import.meta.url), 'utf8')
+    .split('\n## Appendix D')[1].split('\n## Appendix E')[0];
+  assert.match(appendix, /Stage only edits needed to resolve the\ncurrent conflict/);
+  assert.doesNotMatch(appendix, /include advisory repairs.*staged resolution/);
+  const steps = ['Stage only edits', '`--continue`', 'Rerun the close command directly',
+    'independent review before merge', 'Apply Appendix A to remaining advisories', 'provenance trailers'];
+  const offsets = steps.map(step => appendix.indexOf(step));
+  assert.ok(offsets.every((offset, index) => offset >= 0 && (index === 0 || offset > offsets[index - 1])), offsets);
+});
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
 const BOOTSTRAP = readFileSync(join(REPO_ROOT, 'templates', 'hammer-bootstrap.sh'), 'utf8');

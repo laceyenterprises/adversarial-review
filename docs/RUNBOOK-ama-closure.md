@@ -4872,15 +4872,18 @@ needed and the identity gate is not relaxed for the daemon. Expect the
 the next closer pass. The watcher retains the refusal while that closer owns
 the head, including before it boots. A changed head, a known change to the
 exact-head verdict, or confirmed terminal closer and retry chain releases it.
-An unknown verdict leaves the receipt in place. If its initial write fails, the
-watcher logs the error and dispatches from the current pass's refusal. If the hammer refuses,
+An unknown verdict leaves the receipt in place. Receipt store errors are logged.
+An initial write failure leaves the current pass's refusal available. A read
+failure leaves any same-pass evidence available, and failed deletion of a
+superseded receipt still expires it for the current decision. If the hammer refuses,
 `daemon-failed-closed-hammer-refused` names the outcome and pages once per
 head; the closure blocker names the hammer's reason. Clear that gate, or apply
 a head-scoped `operator-approved`/`merge-agent-requested` label. On a head that
 is not merge-ready (red or pending checks, conflict, findings, stale review) the
 decline remains a safety refusal and the guidance below applies. A retained
 receipt without a matching launch leaves independently confirmed red CI or
-conflicts to the existing repair routes.
+conflicts to the existing repair routes. On a clean exact-head review, pending
+checks or unknown mergeability use the bounded observer until the facts settle.
 
 INTERACTIVEPRIDENTITY-02 (SEV2): the hand-off above applies only when the identity
 read found a build identity that is incomplete. When the read succeeded and found
@@ -6263,13 +6266,14 @@ Exit 0 allows the planned edit; exit 20 means no edit:
 the shell prints NO EDIT and exits 20; the advisory finding was captured in the existing findings backlog with a one-line
 deferral reason. Under strict policy advisories require remediation; under non-strict
 policy the closer includes safe advisory fixes in a commit for a blocking finding,
-a required check failed by the PR's code, or a conflict that needs code changes.
+a required check failed by the PR's code, or a standalone conflict repair.
 With zero blocking findings and no other code repair, the closer records advisories
 as deferred to the findings batch and runs the close controller at the reviewed head.
 Capture failure stops remediation rather than losing the finding.
 Cite only the final authoritative review for the reviewed head. During a
 conflict replay, stage only edits required to resolve the current conflict.
-After publication and independent review of the replayed head, apply the
+Use `codeRepair: "conflict"` in the replay only when the resolution itself
+fixes the advisory. After publication and independent review of the replayed head, apply the
 advisory policy to remaining findings. Any further edits require a separate
 HAM remediation commit.
 The helper runs as the existing review-state database owner when the hammer has
@@ -6684,8 +6688,9 @@ additional spec. Rebind the plan and prompt pins only for a pack with
 `live: false`. A missing, live or inconclusive verdict leaves the edit with the
 pack owner.
 
-The helper requires the live PR head to match the dispatch target, falling
-back to the reviewed SHA for launches without a target. It checks the canonical
+The helper requires the live PR head to match the first valid SHA from the
+dispatch target and the reviewed head, in that order. If pin variables are set
+and neither is a valid SHA, liveness is inconclusive. It checks the canonical
 plan at the PR base first and consults that matching head when the plan is
 absent at base. A confirmed live run ends that pack's scan. At most 64 adjacent
 JSON candidates are read per pack, with one 60-second budget for the liveness

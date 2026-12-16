@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { renderHammerProcedure } from '../src/hammer-procedure.mjs';
-import { activeHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
+import { activeHammerPublication, hammerPublicationPath } from '../src/ama/hammer-publication-ownership.mjs';
 import { hammerPhaseAttempt } from '../src/ama/hammer-phase-outcome.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -50,7 +50,7 @@ const {execFileSync} = require('node:child_process');
 if (process.env.GH_TOKEN !== 'synthetic-hammer' || process.argv.slice(2).join(' ') !== 'api repos/fixture/repo/pulls/42') process.exit(91);
 if (process.env.FIXTURE_READ_OUTAGE) process.exit(92);
 const head = ref => execFileSync('git', ['--git-dir', ${JSON.stringify(remote)}, 'rev-parse', ref]).toString().trim();
-console.log(JSON.stringify({head: {ref: 'feature', sha: process.env.FIXTURE_STALE_HEAD || head('refs/heads/feature')}, base: {ref: 'main', sha: process.env.FIXTURE_STALE_BASE || head('refs/heads/main')}}));
+console.log(JSON.stringify({head: {ref: 'feature', sha: process.env.FIXTURE_STALE_HEAD || head('refs/heads/feature'), repo: {full_name: 'fixture/repo'}}, base: {ref: 'main', sha: process.env.FIXTURE_STALE_BASE || head('refs/heads/main')}}));
 `, { mode: 0o755 });
   const pushLog = join(dir, 'push-log');
   writeFileSync(join(closer, '.git', 'hooks', 'pre-push'), `#!/bin/sh\nprintf 'push\\n' >> '${pushLog}'\n`, { mode: 0o755 });
@@ -251,6 +251,7 @@ process.exit(git());
 
 for (const [scenario, status, stdout, stderr] of [
   ['stale lease', 20, '!\tsha:ref\t[rejected] (stale info)', ''],
+  ['server-side lease race', 20, '!\tsha:ref\t[remote rejected] (failed to update ref)', ''],
   ['remote rejection', 1, '!\tsha:ref\t[remote rejected] (hook declined)', 'hook declined'],
   ['credential failure', 76, '', 'git-credential-refresh-failed\n'],
 ]) {
@@ -258,6 +259,8 @@ for (const [scenario, status, stdout, stderr] of [
     const { f, base, extra } = publicRebaseFixture(t);
     const preload = join(f.dir, 'transport.mjs');
     const readback = join(f.dir, 'readback');
+    const pushStderr = scenario === 'server-side lease race'
+      ? `remote: error: cannot lock ref 'refs/heads/feature': is at ${base} but expected ${f.start}\n` : stderr;
     writeFileSync(preload, `
 import cp from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -265,7 +268,7 @@ import { syncBuiltinESMExports } from 'node:module';
 const realExec = cp.execFileSync;
 cp.execFileSync = (command, args, options) => {
   if (command === 'git' && args[0] === 'push') {
-    throw Object.assign(new Error('push refused'), { stdout: ${JSON.stringify(stdout)}, stderr: ${JSON.stringify(stderr)} });
+    throw Object.assign(new Error('push refused'), { stdout: ${JSON.stringify(stdout)}, stderr: ${JSON.stringify(pushStderr)} });
   }
   if (command === 'git' && args[0] === 'ls-remote' && args[1] === '--') writeFileSync(${JSON.stringify(readback)}, '');
   return realExec(command, args, options);
@@ -323,6 +326,41 @@ syncBuiltinESMExports();
       'closer-publication-unconfirmed');
   });
 }
+
+test('public rebase will only receipt porcelain success from an allowed configured destination', t => {
+  for (const [helper, confirmed] of [['otherhelper', false], ['workerpush', true]]) {
+    const { f, base, extra } = publicRebaseFixture(t);
+    const preload = join(f.dir, 'transport.mjs');
+    const controller = join(f.dir, 'controller.json');
+    const launchRequestId = 'lrq_fixture-rebase', runId = 'wrun_fixture-rebase';
+    writeFileSync(controller, JSON.stringify({ ...JSON.parse(readFileSync(controller, 'utf8')),
+      schemaVersion: 1, launchRequestId, runId, ...identity }));
+    writeFileSync(preload, `
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const realExec = cp.execFileSync;
+cp.execFileSync = (command, args, options) => {
+  if (command === 'git' && args[1] === 'remote') return Buffer.from('${helper}::git@github.com:fixture/repo.git');
+  if (command === 'git' && args[0] === 'push') {
+    realExec(command, args, options);
+    return Buffer.from('To github.com:fixture/repo.git\\n+\\t' + args.at(-1) + '\\tforced update\\nDone\\n');
+  }
+  return realExec(command, args, options);
+};
+syncBuiltinESMExports();
+`);
+    const result = f.rebase(base, { ...extra, NODE_OPTIONS: `--import=${preload}`, HAM_HQ_ROOT: f.dir,
+      HQ_LAUNCH_REQUEST_ID: launchRequestId, AGENT_OS_WORKER_LRQ_ID: launchRequestId,
+      LAUNCH_REQUEST_ID: launchRequestId, HQ_WORKER_RUN_ID: runId });
+    assert.equal(result.status, 0, result.stderr);
+    const head = output(result).head;
+    assert.equal(f.remoteHead(), head);
+    const receipt = join(f.dir, 'dispatch', launchRequestId, 'hammer-publications', runId,
+      basename(hammerPublicationPath(f.dir, identity)));
+    assert.equal(existsSync(receipt), confirmed);
+    if (confirmed) assert.equal(JSON.parse(readFileSync(receipt, 'utf8')).publications[0].headSha, head);
+  }
+});
 
 test('public rebase refuses to publish an author outside the configured bot identities', t => {
   const { f, base, extra } = publicRebaseFixture(t, { allowBuilder: false });

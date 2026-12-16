@@ -1,3 +1,4 @@
+import { resolveHammerAuditRoot } from '../hq-root.mjs';
 // CLOSERGATES-01: a closer that pushed and validated a head, then ran out of
 // budget on a transient closure-gate read, records a closure-resume receipt.
 // The next launch on that SAME head runs only the closure gates and the merge.
@@ -45,7 +46,7 @@ export function closureResumeEvidence(env = process.env) {
 export function recordClosureResume({ env = process.env, gate, detail, now } = {}) {
   if (!/^[a-z][a-z0-9-]*$/.test(gate || '')) throw new TypeError('closure gate name required');
   const evidence = closureResumeEvidence(env);
-  const hqRoot = env.HAM_HQ_ROOT || env.HQ_ROOT;
+  const hqRoot = resolveHammerAuditRoot(env);
   const prNumber = Number(env.HAM_PR_NUMBER);
   if (!evidence || !hqRoot || !env.HAM_REPO || !Number.isSafeInteger(prNumber) || prNumber <= 0) return null;
   const launchRequestId = env.HQ_LAUNCH_REQUEST_ID || null;

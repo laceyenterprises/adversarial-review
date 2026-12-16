@@ -65,7 +65,8 @@ source "<<ROOT_DIR>>"/bin/hammer-node-runtime.sh || { return 1 2>/dev/null || ex
 export HAM_RUN_DIR="<<RUN_DIR>>"
 HAM_BASE_HEAD="$(cat "$HAM_RUN_DIR/base-head")" || { return 1 2>/dev/null || exit 1; }
 [[ "$HAM_BASE_HEAD" =~ ^[0-9a-f]{40}$ ]] || { echo 'HAM starting head unavailable' >&2; return 1 2>/dev/null || exit 1; }
-export HAM_BASE_HEAD TMPDIR="$HAM_RUN_DIR"
+export HAM_BASE_HEAD
+if [ -n "<<CLOSER_TMPDIR>>" ]; then export TMPDIR="<<CLOSER_TMPDIR>>"; fi
 export HAM_PR_URL="<<PR_URL>>" HAM_REPO="<<REPO>>" HAM_PR_NUMBER="<<PR_NUMBER>>"
 export HAM_REVIEWED_SHA="<<REVIEWED_SHA>>" HAM_TARGET_REMEDIATION_SHA="<<TARGET_REMEDIATION_SHA>>"
 export HAM_RISK_CLASS="<<RISK_CLASS>>" HAM_MERGE_METHOD="<<MERGE_METHOD>>"

@@ -322,13 +322,15 @@ function executeFileSync(execFileImpl, command, args, options = {}) {
     }
     return execFileImpl(command, args, options);
   }
-  const prepared = debugOptions(options);
-  return withHammerTokenSync((active, session) => executeGhSync(execFileImpl, command, args, active, session, prepared.credentialEnv), prepared);
+  const { credentialTarget = args, ...ghOptions } = options;
+  const prepared = debugOptions(ghOptions);
+  return withHammerTokenSync((active, session) => executeGhSync(execFileImpl, command, args,
+    active, session, prepared.credentialEnv, credentialTarget), prepared);
 }
 
-function executeGhSync(execFileImpl, command, args, activeOptions, session, credentialEnv) {
+function executeGhSync(execFileImpl, command, args, activeOptions, session, credentialEnv, credentialTarget) {
   if (!session.managed) {
-    const env = githubEnvForTarget(credentialEnv, args, { sync: true, token: activeOptions.env.GH_TOKEN || activeOptions.env.GITHUB_TOKEN });
+    const env = githubEnvForTarget(credentialEnv, credentialTarget, { sync: true, token: activeOptions.env.GH_TOKEN || activeOptions.env.GITHUB_TOKEN });
     if (env !== credentialEnv) activeOptions = { ...activeOptions, env: { ...activeOptions.env, GH_TOKEN: env.GH_TOKEN, GITHUB_TOKEN: env.GITHUB_TOKEN } };
   }
   let { env } = activeOptions;

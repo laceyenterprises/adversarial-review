@@ -1069,7 +1069,7 @@ export async function hammerScratchEnvironment(scratchDir, env = process.env) {
   // started in the prompt directory itself); inherited ceilings still apply.
   const promptDir = dirname(resolve(scratchDir));
   const ceilings = [promptDir, dirname(promptDir), env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(':');
-  const tempDir = await createValidationScratch();
+  const tempDir = await createValidationScratch(undefined, { closer: true });
   try {
     symlinkSync(realpathSync(scratchDir), join(tempDir, HAMMER_SCRATCH_LINK));
     symlinkSync(tempDir, join(scratchDir, HAMMER_TEMPDIR_LINK));
@@ -1125,6 +1125,9 @@ export function cleanupHammerScratchDir(record, logger = console, options = {}) 
     if (hammerScratchLeaseHeld(options.rootDir, record, options)) return false;
     const tempDir = readHammerTempDir(resolvedScratchDir);
     if (tempDir) removeHammerScratchTree(tempDir);
+    else if (lstatSync(join(resolvedScratchDir, HAMMER_TEMPDIR_LINK), { throwIfNoEntry: false })) {
+      logger?.warn?.(`[ama-closer] invalid temp directory link during scratch cleanup: ${resolvedScratchDir}`);
+    }
     removeHammerScratchTree(resolvedScratchDir);
     return true;
   }
@@ -5048,6 +5051,7 @@ async function maybeDispatchAmaCloserAttempt({
   fetchPullRequestRollupImpl = fetchPullRequestRollup,
   fetchCiCostImpl = fetchCiCost,
   readCloserReviewProofImpl = readCloserReviewProof,
+  hammerScratchEnvironmentImpl = hammerScratchEnvironment,
   resolveHamTerminalRemediationEvidenceImpl = null,
   deliverAlertImpl = deliverAlert,
   evaluateHammerStopHoldImpl = evaluateHammerStopHold,
@@ -5531,7 +5535,7 @@ async function maybeDispatchAmaCloserAttempt({
       strictMode: cfg?.strictMode !== false,
       strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation === true,
       operatorLogins: cfg?.operatorLogins, operatorLabelActorEnforcement: cfg?.operatorLabelActorEnforcement,
-    }, subjectKey: `${dispatchContext.repo}#${prNumber}`, cfg,
+    }, subjectKey: `${dispatchContext.repo}#${prNumber}`, cfg, logger,
     observedAt: dispatchContext.dispatchedAt || new Date().toISOString(),
     autonomousMergeExecutionEnabled: cfg?.autonomousMergeExecutionEnabled !== false,
     checksRollup: prMetadata.statusCheckRollup, rootDir: dispatchContext.rootDir || SUBMODULE_ROOT,
@@ -8351,6 +8355,7 @@ async function maybeDispatchAmaCloserAttempt({
   // Allocate only for a lease-owning launch attempt.
   let scratchDir;
   let dispatchEnv;
+  let procedureValues;
   let retainScratchDir = false;
   let closerReclaim;
   try {
@@ -8413,14 +8418,10 @@ async function maybeDispatchAmaCloserAttempt({
   }
   try {
   scratchDir = createHammerScratchDir(promptDir);
-  dispatchEnv = await hammerScratchEnvironment(scratchDir,
-    withProvisionTimeoutCappedAtDispatch(process.env, dispatchTimeoutMs));
   promptPath = join(promptDir, `${repo.replace('/', '-')}-pr-${prNumber}-${reviewedSha}-${basename(scratchDir)}.md`);
-  const procedureValues = { ...closerTemplateValues({ ...promptInputs, scratchDir }),
+  procedureValues = { ...closerTemplateValues({ ...promptInputs, scratchDir }),
     QUEUE_INPUTS: queueCloser ? hammerQueueInputs({ routeGeneration: queueCloser.route.routeGeneration,
       handoffCommand: queueCloser.handoffCommand, workerId, workerClass: dispatchWorkerClass }) : '' };
-  writeFileSync(join(scratchDir, 'hammer-bootstrap.sh'), renderHammerBootstrap(procedureValues),
-    { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   const reference = composeCloserReference({ ...promptInputs, scratchDir });
   if (reference) writeFileSync(join(scratchDir, 'hammer-reference.md'), reference,
     { encoding: 'utf8', mode: 0o600, flag: 'wx' });
@@ -8801,6 +8802,30 @@ async function maybeDispatchAmaCloserAttempt({
     });
   }
 
+
+  throwIfAborted(signal);
+  try {
+    dispatchEnv = await hammerScratchEnvironmentImpl(scratchDir,
+      withProvisionTimeoutCappedAtDispatch(process.env, dispatchTimeoutMs));
+    writeFileSync(join(scratchDir, 'hammer-bootstrap.sh'),
+      renderHammerBootstrap({ ...procedureValues, CLOSER_TMPDIR: dispatchEnv.TMPDIR }),
+      { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if (!restorePredecessorCloserLease()) deleteAmaCloserLease(rootDir, leaseIdentity);
+    const reason = 'closer-temp-directory-unavailable';
+    updateDispatchRecord(rootDir, targetDispatchIdentity, current => current ? {
+      ...current, state: 'no-dispatch', reason, retryCount: priorRetryCount,
+      lastFailureTransient: true, lastError: error.message,
+    } : null);
+    logger.warn?.(`[ama-closer] ${repo}#${prNumber} ${reason}: ${error.message}`);
+    const evidenceWait = await observeClosureWait({ rootDir, repo, prNumber, headSha: targetRemediationSha,
+      reason: `${reason}: ${error.message}`, waitClass: reason, now: Date.parse(dispatchContext.dispatchedAt) || Date.now(), env,
+      pageImpl: (message, options) => deliverAlertImpl(message, { ...options, env,
+        event: 'ama_closer.temp_directory_wait_exhausted', payload: { repo, prNumber } }),
+    });
+    return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
+      retryAfterMs: 30_000, reason, evidenceWait });
+  }
 
   // Count a hammer launch against the per-PR firing ceiling. Called from BOTH the
   // confirmed-launch path (exec returned cleanly) AND the ambiguous-launch path

@@ -5,12 +5,20 @@ import { once } from 'node:events';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { hammerScratchEnvironment } from '../src/ama/dispatch-closer.mjs';
 import { HAMMER_PHASES, renderHammerBootstrap } from '../src/hammer-procedure.mjs';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { classifyCloserOutcome } from '../src/ama/closer-inconclusive-retry.mjs';
 
 const head = 'a'.repeat(40);
 const context = { head };
+
+async function closerTemp(t, f) {
+  const { TMPDIR: tempDir } = await hammerScratchEnvironment(f.run, {});
+  t.after(() => rmSync(tempDir, { recursive: true, force: true }));
+  writeFileSync(f.script, renderHammerBootstrap({ ...f.values, CLOSER_TMPDIR: tempDir }));
+  return tempDir;
+}
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'hammer boot-'));
@@ -80,7 +88,7 @@ esac
       });
     } finally { closeSync(fd); }
   };
-  return { dir, run, gate, script, env, runBootstrap, log: () => readFileSync(log, 'utf8').trim().split('\n') };
+  return { dir, run, gate, script, env, values, runBootstrap, log: () => readFileSync(log, 'utf8').trim().split('\n') };
 }
 
 test('bootstrap preflights phase files without sourcing them and pins the starting head once', t => {
@@ -122,6 +130,18 @@ test('initialized bootstrap distinguishes its pinned snapshot from a fresh conte
   assert.deepEqual(JSON.parse(refreshed.stdout), { head: updated });
   assert.deepEqual(JSON.parse(readFileSync(join(f.run, 'context.json'))), context);
   assert.equal(readFileSync(join(f.run, 'base-head'), 'utf8').trim(), head);
+});
+
+test('rendered bootstrap pins the allocated short TMPDIR in a fresh shell', async t => {
+  const f = fixture(t);
+  const tempDir = await closerTemp(t, f);
+  const result = f.runBootstrap({ TMPDIR: f.run });
+  assert.equal(result.status, 0, result.stderr);
+  const sourced = spawnSync('/bin/bash', ['-euc', 'source "$1/inputs.sh"; printf "%s" "$TMPDIR"', 'bash', f.run],
+    { env: f.env, encoding: 'utf8', timeout: 5000 });
+  assert.equal(sourced.status, 0, sourced.stderr);
+  assert.equal(sourced.stdout, tempDir);
+  assert.ok(104 - Buffer.byteLength(sourced.stdout) >= 40);
 });
 
 test('bootstrap restores the validation runtime for child helpers after a shell restart', t => {

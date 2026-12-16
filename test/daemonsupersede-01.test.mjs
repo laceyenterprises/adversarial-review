@@ -386,7 +386,9 @@ test('an unknown verdict preserves the handoff and launch-less conflict or red C
   const handoff = daemonHandoffReceipt(identity, () => ({ headSha: HEAD, handoffVerdict: 'approved',
     reason: 'worker-identity-unresolved', handoffId: 'fixture-handoff' }));
   for (const [verdict, mergeable, checks, expectedRow] of [
-    ['', 'MERGEABLE', 'SUCCESS', null],
+    ['', 'MERGEABLE', 'SUCCESS', 'R05-structural'],
+    ['approved', 'MERGEABLE', 'PENDING', 'R11-pending'],
+    ['approved', 'UNKNOWN', 'SUCCESS', 'R11-pending'],
     ['approved', 'CONFLICTING', 'SUCCESS', 'R10-conflict'],
     ['approved', 'MERGEABLE', 'FAILURE', 'R09-ci-red'],
     ['approved', 'MERGEABLE', 'SUCCESS', 'R15-daemon-failed-closed'],
@@ -399,8 +401,57 @@ test('an unknown verdict preserves the handoff and launch-less conflict or red C
           nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 } },
     });
     assert.deepEqual(daemonHandoffReceipt(identity), handoff);
-    if (expectedRow) assert.equal(pair.decision.row, expectedRow);
+    assert.equal(pair.decision.row, expectedRow);
   }
+});
+
+for (const fault of ['read', 'delete']) {
+  test(`a handoff receipt ${fault} failure allows a changed head to select the daemon`, async t => {
+    const rootDir = scratch(t);
+    const identity = { rootDir, repo: REPO, prNumber: PR };
+    daemonHandoffReceipt(identity, () => ({ headSha: HEAD, handoffVerdict: 'approved',
+      reason: 'worker-identity-unresolved', handoffId: 'fixture-handoff' }));
+    const key = createHash('sha256').update(`${REPO}#${PR}`).digest('hex');
+    const db = new Database(join(rootDir, 'data', 'ama-closure-waits', `${key}.db`));
+    try {
+      db.exec(fault === 'read' ? "UPDATE daemon_handoff SET execution='{'" :
+        `CREATE TRIGGER reject_expiry BEFORE DELETE ON daemon_handoff
+        BEGIN SELECT RAISE(ABORT, 'fixture receipt delete failure'); END`);
+    } finally { db.close(); }
+    const warnings = [];
+    const pair = await resolveClosureNextAction({ rootDir, subjectKey: `${REPO}#${PR}`,
+      logger: { warn: warning => warnings.push(warning) }, observedAt: OBSERVED, autonomousMergeExecutionEnabled: true,
+      candidate: { headSha: OLD, prState: 'OPEN', mergeable: 'MERGEABLE' },
+      input: { currentHead: OLD, lease: null, checks: 'SUCCESS', roundsLeft: false,
+        reviewState: { headSha: OLD, verdict: 'approved', blockingFindingState: 'known', blockingFindingCount: 0,
+          nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 } },
+    });
+    assert.equal(pair.decision.row, 'R15-daemon');
+    assert.equal(pair.snapshot.observations.progress.value.daemonExecution ?? null, null);
+    assert.match(warnings[0], fault === 'read' ? /handoff read failed/ : /handoff expiry failed/);
+  });
+}
+
+test('a conflict repair dispatch omits the retained daemon refusal reasons', async t => {
+  const rootDir = scratch(t);
+  const state = { status: 'failed' };
+  mockLedger(t, state);
+  daemonHandoffReceipt({ rootDir, repo: REPO, prNumber: PR }, () => ({ headSha: HEAD,
+    handoffVerdict: 'approved', reason: 'worker-identity-unresolved', handoffId: 'fixture-handoff',
+    reasons: ['synthetic-stale-identity-refusal'] }));
+  const args = closureArgs(rootDir, { calls: { cancel: [], daemon: [], hammer: [] }, state, body: CLEAN_BODY.replace('Comment only', 'Approved') });
+  const dispatched = [];
+  const logs = [];
+  const result = await maybeDispatchAmaClosureFor({ ...args,
+    logger: { ...QUIET, warn: message => logs.push(message), error: message => logs.push(message) },
+    candidate: { ...args.candidate, mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' },
+    maybeDispatchAmaCloserImpl: async ({ sharedNextAction, dispatchContext }) => {
+      dispatched.push({ row: sharedNextAction.decision.row, reasons: dispatchContext.daemonFailureReasons });
+      return { dispatched: true };
+    },
+  });
+  assert.equal(result.dispatched, true, [result.reason, ...logs].join('\n'));
+  assert.deepEqual(dispatched, [{ row: 'R10-conflict', reasons: ['conflict-rebase'] }]);
 });
 
 test('a rejected receipt write still dispatches the hammer with the same-pass refusal', async t => {

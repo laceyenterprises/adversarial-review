@@ -18,6 +18,18 @@ const exists = path => Boolean(lstatSync(path, { throwIfNoEntry: false }));
 const diagnostic = error => String(error.stderr ?? '').trim() || error.message;
 const stalePush = error => /\[rejected\]\s+\(stale info\)/.test(String(error.stdout));
 const rejectedPush = error => /\t\[(?:remote )?rejected\](?:\s|$)/m.test(String(error.stdout));
+function remoteLeaseRace(error, ref, expected) {
+  if (!rejectedPush(error)) return false;
+  // The server can lose the compare-and-swap after the client accepted the lease.
+  const prefix = `cannot lock ref '${ref}': is at `;
+  return String(error.stderr ?? '').split('\n').some(line => {
+    const start = line.indexOf(prefix);
+    if (start < 0) return false;
+    const [observed, prior] = line.slice(start + prefix.length).trim().split(' but expected ');
+    return /^[a-f0-9]{40}$/.test(observed) && observed !== expected && prior === expected;
+  });
+}
+
 function isSourceDestination(url, source) {
   const destination = url.replace(/^workerpush::/, '');
   // Git drops the helper prefix and SSH user from destinations in porcelain output.
@@ -93,29 +105,29 @@ try {
         }
         git(['reset', '--keep', candidate]);
       }
+      const pushUrl = publicationPushUrl();
       beginMutation();
       let confirmed;
       const pushArgs = ['push', '--porcelain', `--force-with-lease=${ref}:${expectedHead}`, 'origin', `${candidate}:${ref}`];
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
           const output = await hammerNetworkCall('git', pushArgs);
-          confirmed = confirmsGitUpdate(output, source, candidate, ref);
+          confirmed = isSourceDestination(pushUrl, source) && confirmsGitUpdate(output, source, candidate, ref);
           break;
         } catch (error) {
-          if (stalePush(error)) {
+          if (stalePush(error) || remoteLeaseRace(error, ref, expectedHead)) {
             return { route: 'refused', phaseOutcome: 'head-changed', reason: 'Git exact-head lease refused publication' };
           }
           if (rejectedPush(error)) return { publicationError: error };
-          let url, observed;
+          let observed;
           try {
-            url = publicationPushUrl();
-            observed = await readPushedHead(url, ref);
+            observed = await readPushedHead(pushUrl, ref);
           } catch (readError) {
             const detail = error.gitCredentialRefreshFailed ? hammerPublicationFailureReason(error) : error.message;
             throw readbackFailure(`${detail}; readback unavailable: `, readError, error);
           }
           if (observed === candidate) {
-            confirmed = isSourceDestination(url, source);
+            confirmed = isSourceDestination(pushUrl, source);
             break;
           }
           if (error.gitCredentialRefreshFailed) return { publicationError: error };
@@ -247,9 +259,11 @@ try {
         try {
           const output = await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${headSha}`, 'origin', `${head}:${ref}`],
             undefined, networkOptions);
-          if (confirmsGitUpdate(output, source, head, ref)) confirmPublication(headSha, head);
+          if (isSourceDestination(pushUrl, source) && confirmsGitUpdate(output, source, head, ref)) {
+            confirmPublication(headSha, head);
+          }
         } catch (error) {
-          const stale = stalePush(error);
+          const stale = stalePush(error) || remoteLeaseRace(error, ref, headSha);
           if (error.deadlineExpired || stale || rejectedPush(error)) {
             git(['checkout', '--detach', headSha]);
             return { publicationError: stale ? movedPublicationHead('Git exact-head lease refused publication') : error };

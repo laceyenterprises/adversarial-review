@@ -6261,6 +6261,11 @@ a required check failed by the PR's code, or a conflict that needs code changes.
 With zero blocking findings and no other code repair, the closer records advisories
 as deferred to the findings batch and runs the close controller at the reviewed head.
 Capture failure stops remediation rather than losing the finding.
+Cite only the final authoritative review for the reviewed head. During a
+conflict replay, stage only edits required to resolve the current conflict.
+After publication and independent review of the replayed head, apply the
+advisory policy to remaining findings. Any further edits require a separate
+HAM remediation commit.
 The helper runs as the existing review-state database owner when the hammer has
 a different uid. Before capture it checks ownership of the database, directory,
 sidecars and alert sink, and refuses with exit 78 on a mismatch. Its deferral

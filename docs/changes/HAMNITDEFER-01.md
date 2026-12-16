@@ -7,6 +7,10 @@ code repair records advisory findings for the batch and closes at the reviewed
 head. A closer making a blocking, required CI or conflict fix picks up advisory
 fixes in the same commit.
 
+During a conflict replay, only edits required
+to resolve the current conflict are staged. Remaining advisories are handled
+under the closer policy after the replayed head is independently reviewed.
+
 ## Interface changes
 
 Cited advisory edit plans accept `codeRepair` values `required-ci` and

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "entries": [{
+    "id": "ama-closure-waits",
+    "daemonHandoffTable": "daemon_handoff(id INTEGER PRIMARY KEY CHECK(id=1), execution TEXT NOT NULL). Retains exact-head daemon refusal progress until the head or exact-head verdict changes or the matching launch and retry chain are confirmed terminal."
+  }, {
+    "id": "ama-closer-dispatches",
+    "daemonHandoffId": "Optional receipt identifier persisted in the closer intent before submission to bind the refusal to the resulting launch."
+  }]
+}

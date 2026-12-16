@@ -44,7 +44,7 @@ async function observeClosureDecisionMismatchWithinRepositoryState({ rootDir, re
 export function snapshotRefreshDaemonDecision({ snapshot, decision }) {
   if (decision.reason !== 'snapshot-refresh') return null;
   const progress = snapshot.observations.progress?.value;
-  if (progress?.daemonExecution?.headSha !== decision.head) return null;
+  if (progress?.daemonExecution?.headSha !== decision.head || progress.daemonExecution.handoffVerdict) return null;
   const released = reviseClosureNextAction({ snapshot, decision }, { progress: { ...progress, daemonExecution: null } });
   const selected = released.decision;
   return selected.action === 'daemon-merge' && selected.actor === 'daemon' && selected.head === decision.head

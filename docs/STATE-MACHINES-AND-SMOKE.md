@@ -1531,6 +1531,11 @@ closure-refresh-loop and background dispatch fixtures cover recovery, refusal,
 wrapped observations, stable fingerprints and deduplicated paging. Natural
 deployed recovery remains runtime-owner observation.
 
+The offline supersession fixture verifies that closure retains failed-closed
+hammer handoffs across passes, preserving the closer before boot. A changed
+head or exact-head verdict, or confirmed terminal handoff launch with a
+readable retry chain, releases the refusal.
+
 NXA-06: daemon selection and decline handoff consume that same generation.
 Live head/check/source-proof changes re-decide before mutation. Live facts
 returned in `liveGate` survive adoption of `nextActionShared`. Same-head

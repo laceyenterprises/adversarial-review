@@ -2174,8 +2174,10 @@ FAILCLOSEDHAMMER-01 (SEV1): a non-transient `worker-identity-unresolved`
 daemon decline on a clean, exact-head, green, MERGEABLE head is no longer an
 R05 safety refusal that nothing executes. The shared decision selects
 `R15-daemon-failed-closed` (hammer / hammer / `daemon-failed-closed`) ahead of
-both daemon rows, so the daemon is not reselected in the same pass. The
-existing fail-closed hammer fallback admits it; the hammer merges under its own
+both daemon rows. The fallback retains the exact-head refusal across passes,
+so clean-review supersession leaves the admitted closer in charge. A changed
+head, changed verdict on that head, or confirmed terminal launch and retry
+chain for that handoff releases the refusal. The hammer merges under its own
 lease and terminal audit without `--admin`. Live owners, holds, caps, stops,
 safety refusals and CI/conflict rows keep precedence; on any other head the
 decline stays an R05 refusal and never licenses repair around identity. When

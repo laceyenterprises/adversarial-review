@@ -19,6 +19,8 @@ import { acquireAmaCloserLease, readAmaCloserLease, updateAmaCloserLease } from 
 import { readAmaCloserDispatchRecord, updateAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
 import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { resolveGateStatusContext } from '../src/adversarial-gate-context.mjs';
+import { daemonHandoffReceipt } from '../src/ama/closure-wait.mjs';
+import { resolveClosureNextAction } from '../src/ama/closure-next-action.mjs';
 
 const HEAD = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -255,12 +257,13 @@ function scratch(t) {
   return rootDir;
 }
 
-function seedCloser(rootDir) {
+function seedCloser(rootDir, daemonHandoffId) {
   const identity = { rootDir, repo: REPO, prNumber: PR, headSha: HEAD };
   assert.equal(acquireAmaCloserLease({ ...identity, watcherPid: process.pid, now: OBSERVED }).acquired, true);
   updateAmaCloserLease({ ...identity, status: 'dispatched', lrqId: LRQ, now: OBSERVED });
   updateAmaCloserDispatchRecord(rootDir, { repo: REPO, prNumber: PR, headSha: HEAD }, () => ({
-    repo: REPO, prNumber: PR, headSha: HEAD, state: 'dispatched', launchRequestId: LRQ, dispatchedAt: OBSERVED }));
+    repo: REPO, prNumber: PR, headSha: HEAD, state: 'dispatched', launchRequestId: LRQ, dispatchedAt: OBSERVED,
+    daemonHandoffId }));
   return identity;
 }
 
@@ -322,6 +325,77 @@ test('end to end: an admitted hammer is cancelled with the typed reason and the 
   assert.deepEqual(calls.hammer, []);
   assert.equal(readAmaCloserLease(rootDir, identity).status, 'terminal');
   assert.equal(readAmaCloserDispatchRecord(rootDir, identity).supersededByReview.launchRequestId, LRQ);
+});
+
+test('an admitted closer keeps the handoff from a failed-closed daemon across watcher passes', async t => {
+  const rootDir = scratch(t);
+  const state = { status: 'admitted' };
+  mockLedger(t, state);
+  const calls = { cancel: [], daemon: [], hammer: [] };
+  const body = CLEAN_BODY.replace('Comment only', 'Approved');
+  const pass = () => closureArgs(rootDir, { calls, state, body });
+  const result = await maybeDispatchAmaClosureFor({ ...pass(),
+    runDaemonCleanMergeAttemptImpl: async () => ({ disposition: 'failed-closed',
+      reason: 'worker-identity-unresolved', reasons: ['dispatch-read-unavailable'] }),
+    maybeDispatchAmaCloserImpl: async ({ sharedNextAction }) => {
+      assert.equal(sharedNextAction.decision.reason, 'daemon-failed-closed');
+      const execution = sharedNextAction.snapshot.observations.progress.value.daemonExecution;
+      assert.ok(execution.handoffId);
+      assert.deepEqual(execution.reasons, ['dispatch-read-unavailable']);
+      seedCloser(rootDir, execution.handoffId);
+      return { dispatched: true, launchRequestId: LRQ };
+    },
+  });
+  assert.equal(result.dispatched, true);
+  const next = await maybeDispatchAmaClosureFor(pass());
+  assert.equal(next.reason, `in-flight:${LRQ}`);
+  assert.equal(next.nextAction.actor, 'hammer');
+  assert.equal(next.nextAction.queue.intent, 'owned');
+  assert.deepEqual(calls, { cancel: [], daemon: [], hammer: [] });
+});
+
+test('the stored refusal clears on a moved head, changed verdict or matching terminal launch', async t => {
+  for (const change of ['head', 'verdict', 'terminal', 'unrelated-terminal']) {
+    const rootDir = scratch(t);
+    const identity = { rootDir, repo: REPO, prNumber: PR };
+    const handoff = daemonHandoffReceipt(identity, () => ({ headSha: HEAD, handoffVerdict: 'approved',
+      reason: 'worker-identity-unresolved', reasons: ['dispatch-read-unavailable'], handoffId: 'fixture-handoff' }));
+    const headSha = change === 'head' ? OLD : HEAD;
+    const pair = await resolveClosureNextAction({ rootDir, subjectKey: `${REPO}#${PR}`,
+      observedAt: OBSERVED, autonomousMergeExecutionEnabled: true,
+      candidate: { headSha, prState: 'OPEN', mergeable: 'MERGEABLE' },
+      input: { currentHead: headSha, lease: null, checks: 'SUCCESS', roundsLeft: false,
+        launchRecord: { launchRequestId: LRQ, daemonHandoffId: change === 'unrelated-terminal' ? 'other' : handoff.handoffId },
+        reviewState: { headSha, verdict: change === 'verdict' ? 'comment-only' : 'approved',
+          blockingFindingState: 'known', blockingFindingCount: 0,
+          nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 } },
+      readLaunches: async () => complete({ closer: change.endsWith('terminal')
+        ? { headSha, launchRequestId: LRQ, status: 'failed', retryChain: [] } : null }),
+    });
+    const retained = change === 'unrelated-terminal';
+    assert.deepEqual(daemonHandoffReceipt(identity), retained ? handoff : null, change);
+    assert.equal(pair.decision.action, retained ? 'hammer' : 'daemon-merge', change);
+  }
+});
+
+test('retry and transient declines leave the normal next-pass supersede available', async t => {
+  for (const reason of ['lease-contended', 'gate-read-failed']) {
+    const rootDir = scratch(t);
+    const state = { status: 'admitted' };
+    mockLedger(t, state);
+    const calls = { cancel: [], daemon: [], hammer: [] };
+    const pass = () => closureArgs(rootDir, { calls, state });
+    const first = await maybeDispatchAmaClosureFor({ ...pass(),
+      runDaemonCleanMergeAttemptImpl: async () => ({ disposition: 'deferred', reason }) });
+    assert.equal(first.reason, 'daemon-deferred');
+    assert.equal(first.daemonCleanMerge?.reason, reason);
+    assert.equal(daemonHandoffReceipt({ rootDir, repo: REPO, prNumber: PR }), null);
+    seedCloser(rootDir);
+    const next = await maybeDispatchAmaClosureFor(pass());
+    assert.equal(next.reason, 'daemon-merged');
+    assert.equal(calls.cancel.length, 1);
+    t.mock.restoreAll();
+  }
 });
 
 test('end to end: a running hammer is not superseded and the daemon does not merge', async t => {

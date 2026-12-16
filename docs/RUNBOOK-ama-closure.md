@@ -4869,8 +4869,10 @@ decline hands the close to the hammer (`action=hammer reason=daemon-failed-close
 which merges under its own merge lease and terminal audit. No operator step is
 needed and the identity gate is not relaxed for the daemon. Expect the
 `ama.daemon_clean_fail_closed.hammer_fallback` event, then a hammer launch on
-the next closer pass. If the hammer refuses the hand-off, the PR carries
-`daemon-failed-closed-hammer-refused` as its named reason and pages once per
+the next closer pass. The watcher retains the refusal while that closer owns
+the head, including before it boots. A changed head, changed exact-head verdict,
+or confirmed terminal closer and retry chain releases it. If the hammer refuses,
+`daemon-failed-closed-hammer-refused` names the outcome and pages once per
 head; the closure blocker names the hammer's reason. Clear that gate, or apply
 a head-scoped `operator-approved`/`merge-agent-requested` label. On a head that
 is not merge-ready (red or pending checks, conflict, findings, stale review) the

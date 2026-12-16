@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { applyRepositoryMergeOff, MERGE_DISABLED_FOR_REPOSITORY } from './merge-disabled-repositories.mjs';
 import { postFixReviewReason, readPrTenure, queueTenureReview } from './pr-tenure.mjs';
 import { openReviewStateDb, queuePrimaryReversalReview, requestReviewRereview } from './review-state.mjs';
@@ -17,7 +18,7 @@ import { remediationBudgetHandoffAllowed } from './remediation-round-recovery.mj
 import { remediationJobMissingDetail } from './remediation-hold-cause.mjs';
 import { evaluateHammerStopHold, isRepairableNoMerge, WAITING_ON_MAIN } from './ama/hammer-stop-hold.mjs';
 import { HAMMER_WRITER_HOLD } from './ama/hammer-writer-hold.mjs';
-import { closerSupersedeOf, deriveNextActionSnapshot, hasLiveRemediationJob, isClosureRecoveryDecision, nextAction } from './pr-next-action.mjs';
+import { closerSupersedeOf, daemonHandoffExpired, deriveNextActionSnapshot, hasLiveRemediationJob, isClosureRecoveryDecision, nextAction } from './pr-next-action.mjs';
 import { supersedeHeadMovedCloser, supersedeNotBootedCloser } from './ama/closer-supersede.mjs';
 import { withDaemonMergeReservation } from './ama/merge-lease.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
@@ -35,7 +36,7 @@ import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
 import { classifyDaemonDecline, isDurableIdentityAbsence, isPreMergeBaseDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
 import { closureDecisionMismatchDetail, hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, hasSafetyRefusalIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
-import { hasPendingSnapshotRefreshRearm, observeClosureWait, settleSnapshotRefreshRearm } from './ama/closure-wait.mjs';
+import { daemonHandoffReceipt, hasPendingSnapshotRefreshRearm, observeClosureWait, settleSnapshotRefreshRearm } from './ama/closure-wait.mjs';
 import { enforceClosureRecoveryDeadline, enforceLiveCloserHandoff } from './ama/closure-recovery.mjs';
 import { observeClosureDecisionMismatch, observeClosureRefreshLoop, snapshotRefreshDaemonDecision } from './ama/closure-refresh-loop.mjs';
 import { closureOwnerShadowEvidence, shadowNextActionLater } from './pr-next-action-consumer.mjs';
@@ -2196,7 +2197,11 @@ async function dispatchAmaClosureFor({
     shared = reviseClosureNextAction(shared, { progress: refreshedDaemon.snapshot.observations.progress.value }, passSnapshot);
   }
   const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState, cfg);
-  const canUseDaemonForCiWait = wouldUseDaemonPath && !orphanRecovery?.fromDiscovery
+  const recordedHandoff = shared.snapshot.observations.progress?.value?.daemonExecution;
+  let daemonHandoff = recordedHandoff?.handoffVerdict && !daemonHandoffExpired(shared.snapshot, recordedHandoff)
+    ? recordedHandoff : null;
+  const handoffIdentity = { rootDir, repo: repoPath, prNumber };
+  const canUseDaemonForCiWait = !daemonHandoff && wouldUseDaemonPath && !orphanRecovery?.fromDiscovery
     && reviewState.headSha === currentPrHeadSha && String(candidate?.prState || '').toUpperCase() === 'OPEN';
   if (daemonEntry?.state === 'queued') {
     throwIfAborted(signal);
@@ -2923,7 +2928,7 @@ async function dispatchAmaClosureFor({
       eligible: false, observedAt: closureLagObservedAt, reason: daemonCleanMerge.reason, logger }); }
     catch (error) { logger?.warn?.(`AMA closure-lag observation failed: ${error.message}`); }
   }
-  let daemonFailedClosedHandoff = false;
+  let daemonFailedClosedHandoff = Boolean(daemonHandoff && shared.decision.reason === 'daemon-failed-closed');
   if (!hammerOnlyRecovery && daemonCleanMerge?.disposition && daemonCleanMerge.disposition !== DAEMON_MERGE_DISPOSITION.NOT_TAKEN) {
     const daemonHeadShort = String(gateSnapshot?.reviewedHeadSha || '').slice(0, 12);
     logger?.log?.(
@@ -2981,6 +2986,12 @@ async function dispatchAmaClosureFor({
       // FAILCLOSEDHAMMER-01: a daemon-only accountability refusal on a clean
       // exact head is the hammer's close; a hammer refusal of it escalates below.
       daemonFailedClosedHandoff = shared.decision.reason === 'daemon-failed-closed';
+      if (daemonFailedClosedHandoff && daemonCleanMerge.disposition === DAEMON_MERGE_DISPOSITION.FAILED_CLOSED) {
+        const progress = shared.snapshot.observations.progress.value;
+        daemonHandoff = daemonHandoffReceipt(handoffIdentity, () => ({ ...progress.daemonExecution,
+          handoffId: randomUUID(), handoffVerdict: reviewState.verdict.trim().toLowerCase() }));
+        shared = reviseClosureNextAction(shared, { progress: { ...progress, daemonExecution: daemonHandoff } }, passSnapshot);
+      }
       clearDaemonMergePark({ rootDir, repo: repoPath, prNumber });
       const fallbackReasons = Array.isArray(daemonCleanMerge.reasons) ? daemonCleanMerge.reasons : [];
       logger?.log?.(JSON.stringify({
@@ -3108,9 +3119,9 @@ async function dispatchAmaClosureFor({
       }).map(job => job.completedAt).filter(at => Number.isFinite(Date.parse(at))).sort().at(-1) || null,
     // Dispatch consumes the canonical settled review, including successor input.
     settledReview: gateSnapshot.settledReview,
-    daemonFailureReasons: Array.isArray(daemonCleanMerge?.reasons)
+    daemonFailureReasons: daemonHandoff?.reasons ?? (Array.isArray(daemonCleanMerge?.reasons)
       ? daemonCleanMerge.reasons
-      : [daemonCleanMerge?.reason].filter(Boolean),
+      : [daemonCleanMerge?.reason].filter(Boolean)),
     rootDir,
     repo: repoPath,
     prUrl: `https://github.com/${owner}/${name}/pull/${prNumber}`,
@@ -3462,7 +3473,7 @@ async function dispatchAmaClosureFor({
   if (result?.reason === HAMMER_WRITER_HOLD) return withAmaDispatchMetadata(result, { amaEnabled: true });
   if (daemonFailedClosedHandoff && isDaemonHandoffRefusal(result)) {
     const closerReason = result.reason || 'unknown';
-    const closureBlocker = `${DAEMON_FAILED_CLOSED_HAMMER_REFUSED}: daemon=${daemonCleanMerge.reason} `
+    const closureBlocker = `${DAEMON_FAILED_CLOSED_HAMMER_REFUSED}: daemon=${daemonHandoff?.reason || daemonCleanMerge.reason} `
       + `hammer=${closerReason}${formatAmaResultReasons(result)}`;
     recordDaemonMergePark({ rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha || null,
       reason: DAEMON_FAILED_CLOSED_HAMMER_REFUSED });

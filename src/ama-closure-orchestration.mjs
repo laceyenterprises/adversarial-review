@@ -333,6 +333,7 @@ export async function fetchMergedProtectiveDependentsForPr({
   try {
     ({ stdout } = await execGhWithRetryImpl({
       execFileImpl,
+      credentialTarget: repo,
       args: [
         'api',
         `search/issues?q=${encodeURIComponent(query)}&per_page=50`,

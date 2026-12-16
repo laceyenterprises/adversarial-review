@@ -199,6 +199,7 @@ function asGithubAuthOutageError(err, args, { remintAttempted, remintDetail }) {
 async function execGhWithRetry({
   execFileImpl = execFileAsync,
   args,
+  credentialTarget = args,
   env = process.env,
   hammerToken = false,
   childEnv = buildAllowlistedGhEnv,
@@ -234,6 +235,7 @@ async function execGhWithRetry({
         {
           env: childEnv(env),
           credentialEnv: env,
+          credentialTarget,
           hammerToken,
           maxBuffer,
           timeout: Math.min(timeoutMs, remainingMs),
@@ -258,10 +260,10 @@ async function execGhWithRetry({
         }
         authRemintAttempted = true;
         const remint = err.ownerTokenRejected
-          ? await githubTokenForTarget({ token: env.GITHUB_TOKEN || env.GH_TOKEN, env, target: args })
+          ? await githubTokenForTarget({ token: env.GITHUB_TOKEN || env.GH_TOKEN, env, target: credentialTarget })
             .then(() => ({ reminted: true, detail: 'owner token refreshed' }),
               err => ({ reminted: false, detail: `re-mint threw: ${err?.message || err}` }))
-          : await remintGhAuth({ refreshGhAuthImpl, env, log, target: args });
+          : await remintGhAuth({ refreshGhAuthImpl, env, log, target: credentialTarget });
         if (!remint.reminted) {
           throw asGithubAuthOutageError(err, args, {
             remintAttempted: false,

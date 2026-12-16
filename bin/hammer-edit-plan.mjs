@@ -39,7 +39,10 @@ Non-blocking line edit:
 Under non-strict policy with zero blocking findings, advisory edits defer by default.
 On those cited advisory plans, set "codeRepair" to "required-ci" when fixing a
 required check failed by the PR's code, or "conflict" when resolving a conflict
-that needs code changes. Fix advisories in the same commit as that repair.
+that needs code changes. Include applicable advisory edits in a required CI or
+standalone conflict-repair commit. During a stopped rebase, stage only the edits
+needed for the current conflict. Apply the advisory policy to remaining findings
+after publication and independent review of the replayed head.
 Under non-strict policy, use editKind "defer" with a one-line "reason" of at most
 300 characters for a finding deferred to the batch. Path and lines are optional for defer,
 which is recorded in the findings backlog and authorizes no edit.

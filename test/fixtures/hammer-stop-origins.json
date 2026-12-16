@@ -23,6 +23,7 @@
   "claim-build-failed": "closer",
   "close-plan-invalid": "closer",
   "closure-gate-read-unavailable": "infrastructure",
+  "code-repair-invalid": "closer",
   "commit-body-decode-failed": "closer",
   "commit-body-sanitization-failed": "closer",
   "commit-read-failed": "world",

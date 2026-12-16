@@ -116,6 +116,10 @@ if (command === 'gh') {
     process.stdout.write((ref === 'refs/heads/worker' ? before : '0'.repeat(40)) + '\\t' + ref + '\\n');
     process.exit(0);
   }
+  if (key === 'remote') {
+    process.stdout.write(process.env.FIXTURE_GIT_PUSH_URL || 'https://github.com/fixture/repo.git');
+    process.exit(0);
+  }
   if (key === 'push') {
     const flag = process.env.FIXTURE_GIT_UP_TO_DATE ? '=' : ' ';
     const remote = process.env.FIXTURE_GIT_REMOTE || 'https://github.com/fixture/repo.git';
@@ -243,7 +247,7 @@ test('Git evidence requires an actual update of the PR source on the matching re
   const f = fixture(t, 'success');
   for (const env of [{ FIXTURE_GIT_UP_TO_DATE: '1' }, { FIXTURE_GIT_REMOTE: 'https://github.com/fixture/other' },
     { FIXTURE_GIT_REMOTE: 'github.com:fixture/other.git' },
-    { FIXTURE_GIT_REMOTE: 'otherhelper::git@github.com:fixture/repo.git' },
+    { FIXTURE_GIT_PUSH_URL: 'otherhelper::git@github.com:fixture/repo.git', FIXTURE_GIT_REMOTE: 'github.com:fixture/repo.git' },
     { FIXTURE_SOURCE_REPO: 'fixture/fork', FIXTURE_GIT_REMOTE: 'github.com:fixture/repo.git' }]) {
     assert.equal((await f.push(env)).head, localSha);
     assert.equal(existsSync(evidencePath(f.root)), false);
@@ -257,7 +261,7 @@ for (const destination of ['workerpush::git@github.com:fixture/repo.git', 'githu
   'ssh://git@github.com/Fixture/Repo', 'ssh://github.com/fixture/repo.git']) {
   test(`Git update to ${destination} records the publication`, async t => {
     const f = fixture(t, 'success');
-    assert.equal((await f.push({ FIXTURE_GIT_REMOTE: destination })).head, localSha);
+    assert.equal((await f.push({ FIXTURE_GIT_REMOTE: destination, FIXTURE_GIT_PUSH_URL: 'workerpush::git@github.com:fixture/repo.git' })).head, localSha);
     const { publications } = JSON.parse(readFileSync(evidencePath(f.root), 'utf8'));
     assert.deepEqual(publications.map(entry => entry.headSha), [localSha]);
   });
@@ -275,6 +279,7 @@ for (const [scenario, observed, exit, phase, url = 'https://github.com/fixture/r
   ['different head', publishedSha, 20, 'head-changed'], ['deleted ref', '', 20, 'head-changed'],
   ['unavailable readback', null, 1, 'source-publication-refused'], ['stale lease rejection', 'stale', 20, 'head-changed'],
   ['remote rejection', 'rejected', 1, 'source-publication-refused'],
+  ['server-side lease race', 'server-race', 20, 'head-changed'],
   ['push credential failure with readable ref', beforeSha, 76, 'git-credential-refresh-failed'],
   ['push credential failure with unreadable ref', null, 76, 'git-credential-refresh-failed'],
   ['push credential failure with published candidate', reducedSha, 0],
@@ -301,6 +306,10 @@ cp.execFileSync = (command, args, options) => {
   }
   if (args[0] === 'push') {
     if (observed === 'stale') throw Object.assign(new Error('rejected'), { stdout: '!\\tsha:ref\\t[rejected] (stale info)' });
+    if (observed === 'server-race') throw Object.assign(new Error('rejected'), {
+      stdout: '!\\tsha:ref\\t[remote rejected] (failed to update ref)',
+      stderr: "remote: error: cannot lock ref 'refs/heads/worker': is at ${publishedSha} but expected ${beforeSha}\\n",
+    });
     if (observed === 'rejected') throw Object.assign(new Error('rejected'), { stdout: '!\\tsha:ref\\t[remote rejected] (hook declined)' });
     if (${scenario.startsWith('push credential failure')}) throw Object.assign(new Error('credential failure'), { stderr: 'git-credential-refresh-failed\\n' });
     if (${scenario === 'expected head after permanent push failure'}) throw new Error('permission denied');
@@ -328,7 +337,7 @@ syncBuiltinESMExports();
         `${reducedSha}:refs/heads/worker`]);
     }
     const settleCalls = calls.filter(call => call.args[0] === 'push' || call.args[1] === '--');
-    assert.deepEqual(settleCalls.map(call => call.args[0]), ['stale', 'rejected'].includes(observed) ? ['push']
+    assert.deepEqual(settleCalls.map(call => call.args[0]), ['stale', 'rejected', 'server-race'].includes(observed) ? ['push']
       : Array.from({ length: attempts }, () => ['push', 'ls-remote']).flat());
     if (exit === 0) {
       assert.equal(receipt.route, 'published');

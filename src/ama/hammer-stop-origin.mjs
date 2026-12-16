@@ -104,6 +104,7 @@ export const HAMMER_EDIT_PLAN_ERROR_ORIGINS = Object.freeze({
   'plan-json-invalid': 'plan',
   'plan-invalid': 'plan',
   'plan-head-invalid': 'plan',
+  'code-repair-invalid': 'plan',
   'finding-citation-invalid': 'plan',
   'edit-kind-invalid': 'plan',
   'edit-location-invalid': 'plan',

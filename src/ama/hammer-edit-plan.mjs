@@ -95,6 +95,9 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
   }
   if (plan.requiredCiRepair === true) return reject('edit-kind-invalid',
     'use the cited repair shape without requiredCiRepair; retain kind and findingNumber.');
+  if (plan.codeRepair !== undefined && typeof plan.codeRepair !== 'string') {
+    return reject('code-repair-invalid', 'codeRepair must be a string: required-ci or conflict.');
+  }
   if (plan.kind === 'non-blocking' && plan.editKind === 'in-place') {
     const allowed = strictNonBlockingRemediation ? 'additive|author-lines' : 'additive|author-lines|defer';
     return reject('edit-kind-invalid', `allowed editKinds for kind=non-blocking are ${allowed}.`, 'correctable: ');

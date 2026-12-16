@@ -2,7 +2,9 @@ import './helpers/rate-limit-state-isolation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeAmaAuditEntry } from '../src/ama/audit.mjs';
+import { recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
+import { recordClosureResume } from '../src/ama/closure-resume.mjs';
+import { readAmaAuditEntry, writeAmaAuditEntry } from '../src/ama/audit.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,6 +66,25 @@ test('CIBLOCKRESUME-01 closing tooling records an infrastructure stop before lea
   assert.equal(readAmaCloserLease(rootDir, identity), null);
   assert.equal(await stop(rootDir, [{ ...blocked, steps: [{ conclusion: 'failure' }] }]), null);
   assert.equal(await stop(rootDir, [blocked, { name: 'test', conclusion: 'FAILURE', steps: [{ conclusion: 'failure' }] }]), null);
+});
+
+test('all hammer audit writers use the configured HQ alias and refuse an absent root', async t => {
+  const hqRoot = fixture(t);
+  const env = { HAM_REPO: repo, HAM_PR_NUMBER: String(prNumber), HAM_REVIEWED_SHA: headSha,
+    POST_REMEDIATION_SHA: headSha, HAM_PUBLISHED_AUDIT_HEAD: headSha,
+    HAM_AUDIT_COMMENT_BODY: `HAM-Validated-Head: ${headSha}` };
+  const pr = { state: 'OPEN', headRefOid: headSha, statusCheckRollup: [blocked] };
+  const ciStop = active => recordHammerCiStop({ repo, prNumber, pr, env: active,
+    execFileImpl: async () => assert.fail('fixture has complete job evidence') });
+  const earlyFailure = active => recordHammerEarlyFailure('controller-setup-failed', { env: active, headSha });
+  const resume = active => recordClosureResume({ env: active, gate: 'protection' });
+  assert.equal(await earlyFailure(env), null);
+  await assert.rejects(ciStop(env), /audit root unavailable/);
+  assert.equal(resume(env), null);
+  const active = { ...env, AGENT_OS_HQ_ROOT: hqRoot };
+  for (const writer of [earlyFailure, ciStop, resume]) assert.ok(await writer(active));
+  assert.deepEqual(readAmaAuditEntry(hqRoot, repo, prNumber, headSha).attempts.map(attempt => attempt.attemptPhase),
+    ['hammer-early-exit', 'hammer-ci-infrastructure', 'hammer-closure-resume']);
 });
 
 test('CIBLOCKRESUME-01 legacy decision ownership releases and selects closer in the same pass', async t => {

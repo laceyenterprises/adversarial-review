@@ -125,7 +125,7 @@ export async function reapValidationScratch(base, { now = Date.now(), snapshot =
   }
 }
 
-async function createScratchIn(base) {
+async function createScratchIn(base, closer) {
   // On Darwin /tmp resolves to /private/tmp. Pass the real spelling to tools
   // that canonicalize paths before binding sockets or resolving imports.
   const parent = await realpath(base);
@@ -136,7 +136,9 @@ async function createScratchIn(base) {
     catch (error) { if (error.code === 'EEXIST') continue; throw error; }
     try {
       await chmod(path, 0o700);
-      await writeFile(join(path, OWNER), String(process.pid), { mode: 0o600, flag: 'wx' });
+      // Closer custody uses reciprocal run links and a process census. The
+      // watcher's long-lived PID would keep a detached closer root forever.
+      if (!closer) await writeFile(join(path, OWNER), String(process.pid), { mode: 0o600, flag: 'wx' });
       return path;
     } catch (error) {
       await rm(path, { recursive: true, force: true });
@@ -145,13 +147,13 @@ async function createScratchIn(base) {
   }
 }
 
-export async function createValidationScratch(base = '/tmp') {
-  try { return await createScratchIn(base); }
+export async function createValidationScratch(base = '/tmp', { closer = false } = {}) {
+  try { return await createScratchIn(base, closer); }
   catch (error) {
     const fallback = tmpdir();
     if (fallback === base || !['EACCES', 'EPERM', 'EROFS', 'ENOENT', 'ERR_ACCESS_DENIED'].includes(error.code)) {
       throw error;
     }
-    return createScratchIn(fallback);
+    return createScratchIn(fallback, closer);
   }
 }

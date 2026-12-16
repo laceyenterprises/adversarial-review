@@ -1,5 +1,6 @@
 // Child of smv-smoke: only synthetic records and file-protocol Git are permitted.
 import assert from 'node:assert/strict';
+import { hammerBootstrapInputs } from './hammer-bootstrap-inputs.mjs';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os, { userInfo } from 'node:os';
@@ -1095,7 +1096,15 @@ if (scenario === 'clean') {
   const promptDir = join(rootDir, 'data', 'follow-up-jobs', 'ama-closer-prompts');
   const scratchDir = createHammerScratchDir(promptDir);
   const tempEnv = await hammerScratchEnvironment(scratchDir, {});
-  assert.ok(104 - Buffer.byteLength(tempEnv.TMPDIR) >= 40);
+  const deployedRoot = new URL('../../', import.meta.url).pathname;
+  const inputs = join(scratchDir, 'inputs.sh');
+  writeFileSync(join(scratchDir, 'base-head'), `${headSha}\n`);
+  writeFileSync(inputs, hammerBootstrapInputs({ RUN_DIR: scratchDir, ROOT_DIR: deployedRoot,
+    CLOSER_TMPDIR: tempEnv.TMPDIR }));
+  const restoredTmpdir = execFileSync('/bin/bash', ['-euc', 'source "$1"; printf "%s" "$TMPDIR"', 'bash', inputs],
+    { encoding: 'utf8', env: { ...process.env, HAM_NODE_BIN: process.execPath, TMPDIR: scratchDir } });
+  assert.equal(restoredTmpdir, tempEnv.TMPDIR);
+  assert.ok(104 - Buffer.byteLength(restoredTmpdir) >= 40);
   assert.equal(tempEnv.PYTEST_ADDOPTS,
     `--basetemp=${JSON.stringify(join(tempEnv.TMPDIR, 'tmp-tests'))} -o tmp_path_retention_count=1`);
   mkdirSync(join(tempEnv.TMPDIR, 'tmp-tests'));

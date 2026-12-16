@@ -21,8 +21,9 @@ try {
   const guards = await loadGuardForbiddenPaths({ repo, baseRef });
   const policy = resolveGuardForbiddenNonBlocking(reviewText, guards, { strictNonBlockingRemediation: strict === 'true' });
   // An unreadable pack read is null, never an empty list: the live-pack prohibition then applies.
-  const dispatchHead = process.env.HAM_TARGET_REMEDIATION_SHA || process.env.HAM_REVIEWED_SHA;
-  const packLiveness = sha.test(headRef || '') && (!dispatchHead || dispatchHead.toLowerCase() === headRef)
+  const pins = [process.env.HAM_TARGET_REMEDIATION_SHA, process.env.HAM_REVIEWED_SHA].filter(Boolean);
+  const dispatchHead = pins.map(pin => pin.toLowerCase()).find(pin => sha.test(pin));
+  const packLiveness = sha.test(headRef || '') && (!pins.length || dispatchHead === headRef)
     ? await resolveSpecEditPackLiveness({ repo, prNumber, baseRef, headRef, plannedSpecPaths }).catch(() => null)
     : null;
   const instructions = [policy.instructions, packLivenessInstructions(packLiveness)].filter(Boolean).join('\n');

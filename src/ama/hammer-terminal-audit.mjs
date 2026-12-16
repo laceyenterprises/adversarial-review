@@ -5,7 +5,7 @@ import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt, hammerRedriveContin
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../atomic-write.mjs';
-import { resolveHqRoot } from '../hq-root.mjs';
+import { resolveHammerAuditRoot } from '../hq-root.mjs';
 import { BUILDER_OWNED_STOP_CODES, COMPANION_PR_MISSING, UNREGISTERED_STOP_CODE, closerFaultRecovery, hammerStopOrigin, registeredHammerStopOrigin,
 } from './hammer-stop-origin.mjs';
 import { missingCompanionReference } from './companion-stop-wait.mjs';
@@ -99,12 +99,12 @@ export function recordHammerEarlyFailure(reason, {
   const builderEvidence = builderOwnedStop ? builderHandoffEvidence(builderHandoff) : null;
   const builderRecord = builderOwnedStop ? builderOwnedStopRecord(reason, builderEvidence) : null;
   const identity = {
-    hqRoot: env.HAM_HQ_ROOT || resolveHqRoot(env),
+    hqRoot: resolveHammerAuditRoot(env),
     repo: env.HAM_REPO,
     prNumber: Number(env.HAM_PR_NUMBER),
     headSha: headFor,
   };
-  const rebaseRedrive = reason === 'needs-rebase-repair' ? hammerRedriveContinuation(identity) : null;
+  const rebaseRedrive = reason === 'needs-rebase-repair' && identity.hqRoot ? hammerRedriveContinuation(identity) : null;
   const recordPhaseAndFinal = (phaseReason = reason) => {
     try { recordHammerPhase(phaseReason, { env }); } catch { /* Diagnostic capture cannot block the original failure. */ }
     if (final === true && !HAMMER_RETRYABLE_READ_OUTCOMES.has(phaseReason)) reportHammerProgress('terminal-stop', { env, reason: phaseReason, final });
@@ -125,7 +125,7 @@ export function recordHammerEarlyFailure(reason, {
       throw new CloserCorrectionRequired(reason);
     }
   };
-  if (!identity.repo || !identity.prNumber || !identity.headSha
+  if (!identity.hqRoot || !identity.repo || !identity.prNumber || !identity.headSha
     || (reason === 'needs-rebase-repair' && !rebaseRedrive)) {
     requireCorrection();
     recordPhaseAndFinal();

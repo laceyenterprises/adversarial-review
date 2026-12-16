@@ -280,6 +280,9 @@ test('required CI code repair, conflict code repair, and strict policy each allo
       assert.equal(checkHammerEditPlan(advisoryReview, { ...plan, codeRepair }).action, 'allow');
     }
     assert.equal(checkHammerEditPlan(advisoryReview, { ...plan, codeRepair: 'rerun' }).action, 'defer');
+    const invalid = checkHammerEditPlan(advisoryReview, { ...plan, codeRepair: true });
+    assert.equal(editPlanExitCode(invalid), 21);
+    assert.match(invalid.message, /codeRepair=required-ci\|conflict/);
     assert.equal(checkHammerEditPlan(advisoryReview, plan, { strictNonBlockingRemediation: true }).action, 'allow');
   }
 });

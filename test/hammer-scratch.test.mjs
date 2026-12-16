@@ -549,6 +549,7 @@ test('hammer spawn inherits a short private TMPDIR that is removed with run evid
       assert.ok(!tempDir.startsWith(`${realpathSync(dirname(scratchDir))}/`));
       assert.equal(statSync(tempDir).mode & 0o777, 0o700);
       assert.equal(statSync(tempDir).uid, process.getuid());
+      assert.equal(existsSync(join(tempDir, '.validator-pid')), false);
       assert.ok(104 - Buffer.byteLength(tempDir) >= 40);
       const improvised = spawnSync('sh', ['-c', 'mktemp -d "${TMPDIR:-/tmp}/synthetic.XXXXXX"'],
         { env: options.env, encoding: 'utf8', timeout: 5000 });
@@ -566,6 +567,33 @@ test('hammer spawn inherits a short private TMPDIR that is removed with run evid
   assert.equal(existsSync(tempDir), false);
 });
 
+
+test('a closed PR bypasses short temp allocation and an allocation fault refunds the intent', async t => {
+  const fault = async () => { throw new Error('harness-fault:socket-path: synthetic long fallback'); };
+  const closed = dispatchArgs(fixture(t));
+  closed.dispatchContext.livePrProbeImpl = async () => ({ state: 'CLOSED' });
+  const refused = await maybeDispatchAmaCloser({ ...closed,
+    hammerScratchEnvironmentImpl: async () => assert.fail('closed PR must skip temp allocation'),
+    execFileImpl: async () => assert.fail('closed PR must skip launch') });
+  assert.equal(refused.reason, 'live-pr-closed');
+
+  const root = fixture(t);
+  const args = dispatchArgs(root);
+  const deferred = await maybeDispatchAmaCloser({ ...args, hammerScratchEnvironmentImpl: fault,
+    execFileImpl: async () => assert.fail('temp setup failure must skip launch') });
+  assert.equal(deferred.reason, 'closer-temp-directory-unavailable');
+  assert.equal(deferred.recoveryWait, true);
+  assert.ok(deferred.evidenceWait);
+  const identity = { repo: 'fixture/repo', prNumber: 42, headSha: head };
+  assert.equal(readAmaCloserLease(root, identity), null);
+  const record = JSON.parse(readFileSync(amaCloserDispatchFilePath(root, identity), 'utf8'));
+  assert.equal(record.retryCount, 0);
+  assert.equal(record.state, 'no-dispatch');
+  const recovered = await maybeDispatchAmaCloser({ ...args,
+    execFileImpl: async () => ({ stdout: JSON.stringify({ ticketRef: 'AMA-PR-42', launchRequestId: 'synthetic-lrq' }) }),
+  });
+  assert.equal(recovered.dispatched, true, recovered.reason);
+});
 
 test('HAMTMP-02: sibling remediation and fallback merge prompts invoke deployed helpers absolutely', () => {
   const job = { jobId: 'synthetic-job', repo: 'fixture/repo', prNumber: 42, baseBranch: 'main',

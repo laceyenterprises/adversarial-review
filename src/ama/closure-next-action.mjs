@@ -105,7 +105,14 @@ export async function resolveClosureNextAction({ input, passSnapshot = null, rea
     const separator = subjectKey.lastIndexOf('#');
     identity = { rootDir: options.rootDir, repo: subjectKey.slice(0, separator),
       prNumber: Number(subjectKey.slice(separator + 1)) };
-    handoff = daemonHandoffReceipt(identity);
+    try {
+      handoff = daemonHandoffReceipt(identity);
+    } catch (error) {
+      // Keep refusal evidence already available in this pass.
+      handoff = passSnapshot?.observations?.progress?.value?.daemonExecution;
+      if (!handoff?.handoffId) handoff = null;
+      (options.logger ?? console).warn?.(`[ama-closure] ${subjectKey} daemon handoff read failed: ${error.message}`);
+    }
     if (handoff && input.launchRecord?.daemonHandoffId === handoff.handoffId) {
       handoff = { ...handoff, launchRequestId: input.launchRecord.launchRequestId };
     }
@@ -114,7 +121,11 @@ export async function resolveClosureNextAction({ input, passSnapshot = null, rea
   let shared = await resolveSharedNextAction({ passSnapshot, evidence, refreshEvidence: true });
   if (identity) {
     if (handoff && daemonHandoffExpired(shared.snapshot, handoff)) {
-      daemonHandoffReceipt(identity, prior => prior?.handoffId === handoff.handoffId ? null : prior);
+      try {
+        daemonHandoffReceipt(identity, prior => prior?.handoffId === handoff.handoffId ? null : prior);
+      } catch (error) {
+        (options.logger ?? console).warn?.(`[ama-closure] ${shared.snapshot.subjectKey} daemon handoff expiry failed: ${error.message}`);
+      }
       handoff = null;
     }
     const progress = shared.snapshot.observations.progress?.value;

@@ -2178,13 +2178,15 @@ both daemon rows. The fallback retains the exact-head refusal across passes,
 so clean-review supersession leaves the admitted closer in charge. A changed
 head, known change to the verdict on that head, or confirmed terminal launch
 and retry chain for that handoff releases the refusal. An unknown verdict
-retains the receipt. A failed receipt write leaves the same-pass hammer
-decision in place. The hammer merges under its own
-lease and terminal audit without `--admin`. Live owners, holds, caps, stops,
+retains the receipt. Receipt store failures are logged and current-pass
+observations still determine whether a receipt applies. The hammer merges under
+its own lease and terminal audit without `--admin`. Live owners, holds, caps, stops,
 and unrelated safety refusals keep precedence. On a head that cannot merge,
 the decline stays an R05 refusal. A retained receipt without a matching launch
-allows ordinary CI or conflict repair when that failure is confirmed. When
-the hammer refuses the hand-off (its own merge-eligibility refusal, or a fresh
+allows ordinary CI or conflict repair when that failure is confirmed. A clean
+exact-head review with pending checks or unknown mergeability uses R11 while
+that receipt has no matching launch. When the hammer refuses the hand-off
+(its own merge-eligibility refusal, or a fresh
 decision handing the head back to the daemon), closure returns the terminal
 named reason `daemon-failed-closed-hammer-refused` with `needsOperator`,
 records it as the park reason and pages once per head through closure-wait.
@@ -2884,9 +2886,13 @@ with readable process and retry evidence. SCRATCHLEAK-02 adds a durable
 oldest-first candidate cursor across passes and restarts, including kept trees
 and full zero-removal laps. Ledger probe elapsed time is excluded from the
 scan budget; a timed-out probe retains its tree and advances the cursor.
-Closer commands and their replaceable pytest base use a short private temp
-root. Cleanup and the existing sweep retire it with the run's evidence.
-No closure transitions change.
+After preflight, dispatch allocates a short private temp root for commands and
+their replaceable pytest base. The generated `inputs.sh` restores the short
+`TMPDIR` in each shell. Failed temp setup settles the unlaunched intent without
+charging an attempt and records a bounded wait. Cleanup and the existing sweep
+retire the temp root with the run's evidence. If the reciprocal link breaks,
+the validation scratch reaper can reclaim an eligible root after its orphan
+grace and process census.
 
 HAMBOOTNOCUSTODY-01 prepares new HAM launches through the rendered foreground
 bootstrap command. It validates the pin before publication and publishes

@@ -1008,6 +1008,14 @@ test('validation orphan reaping leaves recorded closer temp roots to the closer 
     snapshot: f.options.readProcessSnapshotImpl });
   assert.ok(existsSync(closerTemp));
   assert.equal(existsSync(validatorTemp), false);
+  rmSync(join(closerTemp, HAMMER_SCRATCH_LINK));
+  const later = Date.now() + 26 * 60 * 60 * 1000;
+  await reapValidationScratch(base, { now: later, snapshot: async () => ({
+    ps: `123 synthetic-hammer TMPDIR=${closerTemp}`, lsof: 'p123\nn/fixture/unrelated',
+  }) });
+  assert.ok(existsSync(closerTemp), 'positive process evidence protects the detached root');
+  await reapValidationScratch(base, { now: later + 60 * 60 * 1000, snapshot: f.options.readProcessSnapshotImpl });
+  assert.equal(existsSync(closerTemp), false);
 });
 
 test('HAMTMP-03: a failed worker read is not treated as a missing worker', async t => {

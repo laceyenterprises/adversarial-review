@@ -42,7 +42,8 @@ function runPolicyCli(t, body, { specPaths = [], reviewedHead = HEAD, targetHead
     },
   });
   const calls = readFileSync(callsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  if ((targetHead || reviewedHead).toLowerCase() !== HEAD) assert.equal(calls.length, 3);
+  const validPin = [targetHead, reviewedHead].find(pin => /^[a-f0-9]{40}$/i.test(pin));
+  if (validPin?.toLowerCase() !== HEAD && (targetHead || reviewedHead)) assert.equal(calls.length, 3);
   else if (!specPaths.length) assert.equal(calls.length, 4);
   else {
     for (const endpoint of [`commits/${BASE}`, `git/trees/${BASE}?recursive=1`,
@@ -68,6 +69,8 @@ test('the guard prefers the normalized dispatch target and refuses a moved targe
     specPaths, reviewedHead: 'c'.repeat(40), targetHead: HEAD.toUpperCase(),
   }).packLiveness[0]?.live, false);
   assert.equal(runPolicyCli(t, review, { specPaths, targetHead: 'c'.repeat(40) }).packLiveness, null);
+  assert.equal(runPolicyCli(t, review, { specPaths, targetHead: 'unknown' }).packLiveness[0]?.live, false);
+  assert.equal(runPolicyCli(t, review, { specPaths, targetHead: 'unknown', reviewedHead: '' }).packLiveness, null);
 });
 
 function close(body, policy) {

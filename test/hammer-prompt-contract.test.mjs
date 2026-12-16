@@ -20,7 +20,8 @@ const preload = fileURLToPath(new URL('./fixtures/hammer-prompt-clock.mjs', impo
 
 test('the closer prompt defers advisory-only work and closes at the reviewed head', () => {
   assert.match(template, /Fix every non-blocking finding under strict policy/);
-  assert.match(template, /blocking fix, a code fix for a required check failed\s+by the PR's own code, or a conflict resolution that needs code changes/);
+  assert.match(template, /blocking fix, a code fix for a required check failed\s+by the PR's own code, or a standalone conflict-repair commit/);
+  assert.match(template, /During a stopped\s+rebase, stage only the current conflict resolution/);
   assert.match(template, /cite each advisory from the final review with\s+`editKind: "defer"`/);
   assert.match(template, /Audit deferred findings as deferred and exclude them from remediated counts/);
   assert.match(template, /With nothing to commit, run the close controller at the reviewed head/);

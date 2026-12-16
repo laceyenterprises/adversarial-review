@@ -186,7 +186,7 @@ which appendix applies; these are prompt sections, never phase source files.
 
 ## Shell safety
 
-Fresh shells reset state/cwd. Persist only in `<<RUN_DIR>>` (TMPDIR), never `/tmp`.
+Fresh shells reset state and cwd. Keep run evidence in `<<RUN_DIR>>`. Sourcing `inputs.sh` sets `TMPDIR` for disposable files.
 Use absolute helpers.
 
 Bound shell commands. Outside canonical validation, on macOS:
@@ -313,8 +313,11 @@ Never read or print raw token variables.
 Effective strict non-blocking remediation policy: `<<STRICT_NON_BLOCKING_REMEDIATION>>`.
 Fix every non-blocking finding under strict policy. Under non-strict policy, fix
 them in the same commit as a blocking fix, a code fix for a required check failed
-by the PR's own code, or a conflict resolution that needs code changes. Diagnose
-required check failures and conflicts before planning advisory edits.
+by the PR's own code, or a standalone conflict-repair commit. During a stopped
+rebase, stage only the current conflict resolution. A replayed commit may fix
+an advisory when resolving the conflict itself fixes it. Apply this policy to
+remaining advisories after the replay is published and independently reviewed.
+Diagnose required check failures and conflicts before planning advisory edits.
 When no such change is needed, cite each advisory from the final review with
 `editKind: "defer"` and a one-line reason for the findings batch. A non-strict
 finding that cannot be repaired safely may also be deferred this way.
@@ -992,14 +995,10 @@ It fetches, checks out the exact live head, and rebases it onto the live base,
 keeping author commits (never squash or amend them). Exit 22
 `conflict-markers-pending` leaves the rebase stopped: resolve and stage the
 listed hand-written sources as above, leaving outputs registered for this
-repository to the shared resolver. When the resolution needs code changes,
-include advisory repairs under Appendix A's policy in the staged resolution.
-Stage only the edits needed to resolve the current conflict. An advisory can
-be addressed in that replay only if the conflict resolution itself fixes it.
-Publish the completed conflict replay through the close controller. Apply
-Appendix A to any remaining advisories on the independently reviewed head,
-using a separate HAM remediation commit when edits are required.
-Run it again with `--continue` appended.
+repository to the shared resolver. Stage only edits needed to resolve the
+current conflict. A replayed commit may address an advisory when the conflict
+resolution itself fixes it. Rerun `hammer-conflict-repair.sh` with `--continue`
+appended.
 A readable registry owned by another repository supplies no generators.
 Continue only after explicitly staging the source resolutions. Exit 22 can
 also request source work on a later replayed commit. If registry ownership
@@ -1015,6 +1014,8 @@ local failures. The close waits for required CI on the published head. The
 merge gate requires declared, green contexts for an inconclusive local result.
 
 The close command hands the published repair to independent review before merge.
+Apply Appendix A to remaining advisories on that independently reviewed head.
+Any further edits belong in a separate HAM remediation commit with provenance trailers.
 
 ## Appendix E — Audit, predicate and merge
 

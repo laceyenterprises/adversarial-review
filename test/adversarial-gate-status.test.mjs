@@ -54,6 +54,7 @@ import { closureGateMergeability } from '../src/github-mergeability.mjs';
 import { loadDomainConfig } from '../src/domain-config.mjs';
 import { resolveMergeAuthorityConfigFromDomain } from '../src/domain-policy.mjs';
 import { execGhWithRetry } from '../src/gh-cli.mjs';
+import { meteredExecFileSync } from '../src/metered-gh.mjs';
 import { createGithubOwnerTokenSelector, githubOwnerTokens } from '../src/github-owner-token.mjs';
 
 function observedFromShared(shared, cfg = { eligibility: { riskClasses: ['low'] }, branchProtection: { required: false } }) {
@@ -181,6 +182,52 @@ test('merged dependent lookup routes the credential by repo and preserves GET ar
     assert.deepEqual(dependents.map(dependent => dependent.prNumber), [12]);
   }
   assert.deepEqual(routedRepos, ['other-org/example-repo']);
+});
+
+test('a rejected protective search credential re-mints for the same repository', async t => {
+  const repo = 'other-org/auth-retry';
+  const mints = [];
+  const selector = createGithubOwnerTokenSelector({ readHomeOwner: () => 'example-org',
+    mint: async ({ repo, force }) => {
+      mints.push({ repo, force });
+      return { token: force ? 'fixture-retry-refreshed' : 'fixture-retry-rejected' };
+    },
+  });
+  for (const method of ['routedOwner', 'select', 'invalidate']) t.mock.method(githubOwnerTokens, method, selector[method]);
+  const attempts = [];
+  await fetchMergedProtectiveDependentsForPr({ repo, prNumber: 11, cacheTtlMs: 0,
+    execGhWithRetryImpl: options => execGhWithRetry({ ...options,
+      env: { GH_TOKEN: 'fixture-default', GH_CODEX_REVIEWER_TOKEN: 'fixture-default' }, log: { warn() {} },
+    }),
+    execFileImpl: async (_command, args, { env }) => {
+      assert.match(args[1], /^search\/issues\?/);
+      attempts.push(env.GH_TOKEN);
+      if (attempts.length === 1) throw new Error('HTTP 401: Bad credentials');
+      return { stdout: '{"items":[]}' };
+    },
+  });
+  assert.deepEqual(attempts, ['fixture-retry-rejected', 'fixture-retry-refreshed']);
+  assert.deepEqual(mints, [{ repo, force: false }, { repo, force: true }]);
+});
+
+test('sync GitHub search routes an explicit credential target without passing it downstream', t => {
+  const repo = 'other-org/sync-search';
+  const mints = [];
+  const selector = createGithubOwnerTokenSelector({ readHomeOwner: () => 'example-org',
+    mintSync: ({ repo }) => { mints.push(repo); return { token: 'fixture-search-sync' }; },
+  });
+  for (const method of ['routedOwner', 'sync']) t.mock.method(githubOwnerTokens, method, selector[method]);
+  const argv = ['api', 'search/issues?q=fixture'];
+  const env = { GH_TOKEN: 'fixture-default', GH_CODEX_REVIEWER_TOKEN: 'fixture-default' };
+  assert.equal(meteredExecFileSync((command, args, options) => {
+    assert.equal(command, 'gh');
+    assert.deepEqual(args, argv);
+    assert.equal(options.credentialTarget, undefined);
+    assert.equal(options.env.GH_TOKEN, 'fixture-search-sync');
+    assert.equal(options.env.GITHUB_TOKEN, 'fixture-search-sync');
+    return '[]';
+  }, 'gh', argv, { env, credentialTarget: repo }), '[]');
+  assert.deepEqual(mints, [repo]);
 });
 
 test('merged dependent lookup logs search failures and returns no dependents', async () => {

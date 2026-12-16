@@ -506,18 +506,22 @@ function selectRow(facts, options = {}) {
   // FAILCLOSEDHAMMER-01 (SEV1): a daemon-only accountability failure on a
   // clean, green, MERGEABLE exact head hands the close to the hammer, which
   // merges under its own lease and head attestation. A retained handoff without
-  // a matching launch lets independently confirmed CI or conflict repair proceed.
+  // a matching launch lets independently confirmed CI or conflict repair proceed
+  // and allows transient checks or mergeability to settle on a clean review.
   // Other identity refusals still route to recovery.
-  const cleanExactHead = review.known && review.clean && sameHead(review.reviewedHead, head)
-    && !['invalid', 'unknown'].includes(review.attestation)
-    && checks.state === 'SUCCESS' && pr.mergeState !== 'DIRTY';
+  const cleanExactReview = review.known && review.clean && sameHead(review.reviewedHead, head)
+    && !['invalid', 'unknown'].includes(review.attestation);
+  const cleanExactHead = cleanExactReview && checks.state === 'SUCCESS' && pr.mergeState !== 'DIRTY';
   const decline = classifyDaemonDecline(execution);
   const daemonFailure = Boolean(execution && HAMMER_CLOSABLE_DAEMON_FAILURES.has(execution.reason)
     && !decline);
-  const repairAfterHandoff = execution?.handoffId && !execution.launchRequestId
+  const launchlessHandoff = execution?.handoffId && !execution.launchRequestId;
+  const repairAfterHandoff = launchlessHandoff
     && (checks.state === 'FAILURE' || pr.mergeable === 'CONFLICTING' || pr.mergeState === 'DIRTY');
+  const waitAfterHandoff = daemonFailure && launchlessHandoff && cleanExactReview
+    && (checks.state === 'PENDING' || pr.mergeable === 'UNKNOWN');
   const identityRefusal = daemonFailure && !(cleanExactHead && pr.mergeable === 'MERGEABLE')
-    && !repairAfterHandoff;
+    && !repairAfterHandoff && !waitAfterHandoff;
   if ((refusal && refusal.deterministic === true) || safetyReason || identityRefusal) {
     return { row: 'R05-structural', action: 'hammer', actor: 'closure-recovery', reason: 'safety-refusal',
       deadlineKind: 'recovery', queue: 'reconcile', refs: [`refusal:${text(refusal?.reason) || safetyReason || execution?.reason || 'unnamed'}`] };
@@ -688,7 +692,7 @@ function selectRow(facts, options = {}) {
     return { row: 'R10-conflict', action: 'hammer', actor: 'hammer', reason: 'conflict-rebase', deadlineKind: 'admission', queue: 'dispatch' };
   }
   // R11: pending checks or uncomputed mergeability go to the bounded observer.
-  const resampleMergeability = cleanExactHead && pr.mergeable === 'UNKNOWN';
+  const resampleMergeability = !waitAfterHandoff && cleanExactHead && pr.mergeable === 'UNKNOWN';
   if (checks.state === 'PENDING' || (pr.mergeable === 'UNKNOWN' && !resampleMergeability)) {
     return { row: 'R11-pending', action: 'wait-for-CI', actor: 'ci',
       reason: checks.state === 'PENDING' ? 'checks-pending' : 'mergeability-unknown', deadlineKind: 'observer', queue: 'observe',

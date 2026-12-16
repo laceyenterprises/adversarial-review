@@ -43,6 +43,7 @@ const cases = [
   ['plan-head-invalid', 'plan', () => checkHammerEditPlan(review, { ...plan, reviewedHead: 'invalid' })],
   ['finding-citation-invalid', 'plan', () => checkHammerEditPlan(review, { ...plan, findingNumber: 99 })],
   ['edit-kind-invalid', 'plan', () => checkHammerEditPlan(review, { ...plan, editKind: 'unknown' })],
+  ['code-repair-invalid', 'plan', () => checkHammerEditPlan(review, { ...plan, codeRepair: true })],
   ['edit-location-invalid', 'plan', () => checkHammerEditPlan(review, { ...plan, startLine: 0 })],
   ['not-covered-by-cited-finding', 'plan', null],
 ];

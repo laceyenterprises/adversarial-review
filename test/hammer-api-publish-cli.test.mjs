@@ -242,7 +242,9 @@ test('unverified and mismatched publication results never create evidence', asyn
 test('Git evidence requires an actual update of the PR source on the matching remote', async t => {
   const f = fixture(t, 'success');
   for (const env of [{ FIXTURE_GIT_UP_TO_DATE: '1' }, { FIXTURE_GIT_REMOTE: 'https://github.com/fixture/other' },
-    { FIXTURE_SOURCE_REPO: 'fixture/fork' }]) {
+    { FIXTURE_GIT_REMOTE: 'github.com:fixture/other.git' },
+    { FIXTURE_GIT_REMOTE: 'otherhelper::git@github.com:fixture/repo.git' },
+    { FIXTURE_SOURCE_REPO: 'fixture/fork', FIXTURE_GIT_REMOTE: 'github.com:fixture/repo.git' }]) {
     assert.equal((await f.push(env)).head, localSha);
     assert.equal(existsSync(evidencePath(f.root)), false);
   }
@@ -251,10 +253,21 @@ test('Git evidence requires an actual update of the PR source on the matching re
   assert.deepEqual(publications.map(entry => entry.headSha), [localSha]);
 });
 
+for (const destination of ['workerpush::git@github.com:fixture/repo.git', 'github.com:fixture/repo.git',
+  'ssh://git@github.com/Fixture/Repo', 'ssh://github.com/fixture/repo.git']) {
+  test(`Git update to ${destination} records the publication`, async t => {
+    const f = fixture(t, 'success');
+    assert.equal((await f.push({ FIXTURE_GIT_REMOTE: destination })).head, localSha);
+    const { publications } = JSON.parse(readFileSync(evidencePath(f.root), 'utf8'));
+    assert.deepEqual(publications.map(entry => entry.headSha), [localSha]);
+  });
+}
+
 for (const [scenario, observed, exit, phase, url = 'https://github.com/fixture/repo.git', attempts = 1] of [
   ['candidate', reducedSha, 0],
   ['candidate on HTTPS with user info', reducedSha, 0, undefined, 'https://worker@github.com/fixture/repo.git'],
   ['candidate on SSH', reducedSha, 0, undefined, 'git@github.com:fixture/repo.git'],
+  ['candidate on the worker push URL', reducedSha, 0, undefined, 'workerpush::git@github.com:fixture/repo.git'],
   ['candidate on a different destination', reducedSha, 0, undefined, 'https://elsewhere.invalid?@github.com/fixture/repo.git'],
   ['candidate after retry', [beforeSha, reducedSha], 0, undefined, undefined, 2],
   ['expected head after bounded retries', beforeSha, 1, 'source-publication-refused', undefined, 3],

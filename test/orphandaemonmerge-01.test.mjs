@@ -128,8 +128,8 @@ test('a recovery daemon merge on a closure-recovery decision settles terminal an
 test('a failing daemon gate does not merge, spends the attempt, and exhaustion pages once', async t => {
   const f = fixture(t);
   for (let i = 0; i < 4; i++) await f.pass(f.viaClosure(FAIL_CLOSED));
-  // Two attempts reached the daemon gate and failed closed; later passes never re-run it.
-  assert.equal(f.calls.daemon.length, 2, 'only the two budgeted attempts execute');
+  assert.equal(f.calls.daemon.length, 1, 'the retained refusal keeps the next attempt with the hammer');
+  assert.equal(f.calls.hammer.length, 2, 'only the two budgeted attempts reach hammer dispatch');
   assert.equal(f.attempts().attempts, 2, 'fail-closed attempts are spent, not refunded');
   for (const outcome of f.outcomes) assert.equal(isOrphanRecoveryWait(outcome), false, JSON.stringify(outcome.reason));
   assert.equal(f.pages.length, 1, 'recovery exhaustion pages exactly once');

@@ -43,6 +43,12 @@ daemon owns these databases. `CREATE TABLE IF NOT EXISTS` initializes
 
 ## Lifecycle and recovery
 
+The optional `daemon_handoff` table stores one `execution` JSON receipt per PR
+with `headSha`, `reason`, `reasons`, `handoffVerdict`, and `handoffId`. Closure
+projects it into `progress.daemonExecution` until the head changes, a known
+exact-head verdict differs, or the matching dispatch record's launch and retry
+chain end. An unknown verdict leaves the stored receipt intact.
+
 CLOSERREARM-01 records permanent receipts in `wait_rearms(head, class, revision,
 granted, settled)`, keyed by `PRIMARY KEY(head, class, revision)`. A snapshot-refresh
 wait with known prior-revision provenance can insert a pending receipt (`settled=0`)

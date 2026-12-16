@@ -259,6 +259,20 @@ function leaseFacts(leases, head) {
   };
 }
 
+export function daemonHandoffExpired(snapshot, handoff) {
+  const pr = observation(snapshot, 'pr');
+  const head = pr.value?.headRefOid || pr.value?.headSha || snapshot.head;
+  const reviews = observation(snapshot, 'reviews');
+  const verdict = lower(reviews.value?.verdict);
+  if ((pr.state === 'complete' && head && !sameHead(handoff.headSha, head))
+    || (reviews.state === 'complete' && sameHead(reviews.value?.headSha, handoff.headSha)
+      && verdict && verdict !== handoff.handoffVerdict)) return true;
+  if (!handoff.launchRequestId) return false;
+  const launch = launchFacts(observation(snapshot, 'launches'), head);
+  return launch.known && launch.forHead && launch.owned === false
+    && [launch.rootLaunchRef, launch.launchRef].includes(handoff.launchRequestId);
+}
+
 // Diagnostics need the owner's deadline, which can differ from the successor
 // recovery deadline. Keep explicit deadlines and lease-window defaults in the
 // same projection used by nextAction rather than reimplementing their rules.
@@ -274,7 +288,10 @@ function snapshotFacts(snapshot) {
   const prState = upper(prValue.state);
   const policyValue = sources.policy.value || {};
   const controlsValue = sources.controls.value || {};
-  const progressValue = sources.progress.value || {};
+  const storedProgress = sources.progress.value || {};
+  const progressValue = storedProgress.daemonExecution?.handoffVerdict
+    && daemonHandoffExpired(snapshot, storedProgress.daemonExecution)
+    ? { ...storedProgress, daemonExecution: null } : storedProgress;
   const labels = normalizeLabels(controlsValue.labels, prValue.labels, sources.candidate.value?.labels);
   return {
     sources,
@@ -488,15 +505,19 @@ function selectRow(facts, options = {}) {
   ].includes(reason) || PROTECTIVE_PREDECESSOR_HOLD_REASONS.has(reason));
   // FAILCLOSEDHAMMER-01 (SEV1): a daemon-only accountability failure on a
   // clean, green, MERGEABLE exact head hands the close to the hammer, which
-  // merges under its own lease and head attestation. Anywhere else it remains a
-  // refusal: it never licenses CI, conflict or findings repair around identity.
+  // merges under its own lease and head attestation. A retained handoff without
+  // a matching launch lets independently confirmed CI or conflict repair proceed.
+  // Other identity refusals still route to recovery.
   const cleanExactHead = review.known && review.clean && sameHead(review.reviewedHead, head)
     && !['invalid', 'unknown'].includes(review.attestation)
     && checks.state === 'SUCCESS' && pr.mergeState !== 'DIRTY';
   const decline = classifyDaemonDecline(execution);
   const daemonFailure = Boolean(execution && HAMMER_CLOSABLE_DAEMON_FAILURES.has(execution.reason)
     && !decline);
-  const identityRefusal = daemonFailure && !(cleanExactHead && pr.mergeable === 'MERGEABLE');
+  const repairAfterHandoff = execution?.handoffId && !execution.launchRequestId
+    && (checks.state === 'FAILURE' || pr.mergeable === 'CONFLICTING' || pr.mergeState === 'DIRTY');
+  const identityRefusal = daemonFailure && !(cleanExactHead && pr.mergeable === 'MERGEABLE')
+    && !repairAfterHandoff;
   if ((refusal && refusal.deterministic === true) || safetyReason || identityRefusal) {
     return { row: 'R05-structural', action: 'hammer', actor: 'closure-recovery', reason: 'safety-refusal',
       deadlineKind: 'recovery', queue: 'reconcile', refs: [`refusal:${text(refusal?.reason) || safetyReason || execution?.reason || 'unnamed'}`] };
@@ -688,8 +709,7 @@ function selectRow(facts, options = {}) {
   // must be semantic; ancestry, inherited trailers or ticket ownership are not.
   if (!review.known) return refresh('reviews-unknown');
   // Earlier rows retain ownership, holds, caps, safety refusals and CI repair.
-  // The daemon already refused this exact head, so neither daemon row below may
-  // select it again in this pass: that was the ownerless loop.
+  // The refusal keeps both daemon rows from reclaiming this exact head.
   if (daemonFailure && cleanExactHead) {
     return { row: 'R15-daemon-failed-closed', action: 'hammer', actor: 'hammer', reason: 'daemon-failed-closed',
       deadlineKind: 'admission', queue: 'dispatch', refs: [`daemon:${execution.reason}`] };
@@ -697,7 +717,7 @@ function selectRow(facts, options = {}) {
   // Preserve the daemon's existing attributable, exact-head approval lane.
   // Earlier ownership, stops, caps, structural and CI rows still take priority;
   // the executor revalidates the live approval under the same actor policy.
-  if (approvedHead) {
+  if (approvedHead && !execution?.handoffVerdict) {
     return { row: 'R13-approved-head', action: 'daemon-merge', actor: 'daemon', reason: 'clean-exact-head',
       deadlineKind: 'admission', queue: 'daemon' };
   }

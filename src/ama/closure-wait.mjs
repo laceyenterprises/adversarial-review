@@ -40,6 +40,29 @@ function waitFile(rootDir, repo, prNumber) {
   return join(rootDir, 'data', 'ama-closure-waits', `${createHash('sha256').update(`${repo}#${prNumber}`).digest('hex')}.db`);
 }
 
+export function daemonHandoffReceipt(args, update) {
+  return withRepositoryStateRead(args.rootDir, () => {
+    const { rootDir, repo, prNumber } = canonicalRepositoryArguments(args.rootDir, args);
+    const file = waitFile(rootDir, repo, prNumber);
+    if (update) mkdirSync(join(rootDir, 'data', 'ama-closure-waits'), { recursive: true });
+    else if (!existsSync(file)) return null;
+    const db = new Database(file, { readonly: !update });
+    try {
+      if (update) db.exec('CREATE TABLE IF NOT EXISTS daemon_handoff (id INTEGER PRIMARY KEY CHECK(id=1), execution TEXT NOT NULL)');
+      else if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='daemon_handoff'").get()) return null;
+      const read = () => JSON.parse(db.prepare('SELECT execution FROM daemon_handoff WHERE id=1').get()?.execution ?? 'null');
+      if (!update) return read();
+      return db.transaction(() => {
+        const prior = read();
+        const next = update(prior);
+        if (next === null) db.prepare('DELETE FROM daemon_handoff WHERE id=1').run();
+        else if (next !== prior) db.prepare('INSERT OR REPLACE INTO daemon_handoff VALUES (1, ?)').run(JSON.stringify(next));
+        return next;
+      }).immediate();
+    } finally { db.close(); }
+  });
+}
+
 // CLOSERREARM-01: a bounded wait spent by one revision of the closer's code gets
 // one fresh wait when a different revision runs. The receipt is permanent and
 // keyed by (head, class, revision), so one revision never re-arms a wait twice.

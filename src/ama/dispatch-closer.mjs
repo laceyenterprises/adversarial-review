@@ -8448,6 +8448,9 @@ async function maybeDispatchAmaCloserAttempt({
       reviewedSha,
       targetRemediationSha,
       dispatchReason,
+      ...(sharedNextAction.decision.reason === 'daemon-failed-closed' ? {
+        daemonHandoffId: sharedNextAction.snapshot.observations.progress?.value?.daemonExecution?.handoffId,
+      } : {}),
       workerClass,
       dispatchWorkerClass,
       ...(osgRemediatorRoute.osg ? { osgRemediator: osgRemediatorRoute.osg } : {}),

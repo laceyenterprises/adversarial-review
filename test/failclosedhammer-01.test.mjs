@@ -12,8 +12,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 
-import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
-import { observeDaemonResult, resolveClosureNextAction } from '../src/ama/closure-next-action.mjs';
+import { maybeDispatchAmaCloser, readAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
+import { observeDaemonResult, resolveClosureNextAction, reviseClosureNextAction } from '../src/ama/closure-next-action.mjs';
 import { DAEMON_MERGE_DISPOSITION } from '../src/ama/daemon-merge.mjs';
 import { DAEMON_FAILED_CLOSED_HAMMER_REFUSED } from '../src/ama-closure-orchestration.mjs';
 import { maybeDispatchAmaClosureFor } from '../src/watcher.mjs';
@@ -102,7 +102,11 @@ test('FAILCLOSEDHAMMER-01: the closer launches the hammer for a daemon fail-clos
 
   // The daemon's same-pass refusal routes the head to the hammer, which merges
   // under its own lease through the terminal-audit (head attestation) contract.
-  const handoff = observeDaemonResult(clean, IDENTITY_FAILURE);
+  const refused = observeDaemonResult(clean, IDENTITY_FAILURE);
+  const progress = refused.snapshot.observations.progress.value;
+  const handoff = reviseClosureNextAction(refused, { progress: { ...progress, daemonExecution: {
+    ...progress.daemonExecution, handoffId: 'fixture-handoff', handoffVerdict: 'comment-only',
+  } } });
   assert.deepEqual([handoff.decision.action, handoff.decision.actor, handoff.decision.reason],
     ['hammer', 'hammer', 'daemon-failed-closed']);
   const deps = closerDeps();
@@ -114,6 +118,9 @@ test('FAILCLOSEDHAMMER-01: the closer launches the hammer for a daemon fail-clos
   assert.equal(flag('--task-kind'), 'merge');
   assert.equal(flag('--required-outcome'), 'terminal-audit');
   assert.ok(!dispatches[0].args.includes('--admin'));
+  assert.equal(readAmaCloserDispatchRecord(rootDir, {
+    repo: args.dispatchContext.repo, prNumber: args.prMetadata.prNumber, headSha: HEAD,
+  }).daemonHandoffId, 'fixture-handoff');
 });
 
 test('FAILCLOSEDHAMMER-01: a blocking finding never becomes a daemon hand-off or a merge', async t => {

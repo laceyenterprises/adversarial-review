@@ -1,9 +1,9 @@
 import { reclaimExpiredRepairOwner, repairEpochObservation } from '../repair-epochs.mjs';
 import { hasUnreviewedBuilderHead } from '../exhausted-head-verdict.mjs';
-import { deriveNextActionSnapshot, nextAction } from '../pr-next-action.mjs';
+import { daemonHandoffExpired, deriveNextActionSnapshot, nextAction } from '../pr-next-action.mjs';
 import { closureOwnerShadowEvidence } from '../pr-next-action-consumer.mjs';
 import { registerSharedNextAction, resolveSharedNextAction } from '../pr-next-action-shadow.mjs';
-import { observeClosureWait } from './closure-wait.mjs';
+import { daemonHandoffReceipt, observeClosureWait } from './closure-wait.mjs';
 import { classifyCheckRollup } from '../checks-summary.mjs';
 import { classifyDaemonDecline } from './daemon-decline.mjs';
 import { closureGateFactsKey } from './closure-gate-facts.mjs';
@@ -99,15 +99,28 @@ export async function resolveClosureNextAction({ input, passSnapshot = null, rea
   const evidence = closureOwnerShadowEvidence(input, { ...options,
     ...(staleBuilderHead ? { anchors: { firstActionableAt: options.observedAt } } : {}) });
   if (readLaunches) evidence.readLaunches = readLaunches;
-  let shared = await resolveSharedNextAction({ passSnapshot, evidence, refreshEvidence: true });
+  let identity, handoff;
   if (options.rootDir) {
-    const separator = shared.snapshot.subjectKey.lastIndexOf('#');
-    const repairObservation = repairEpochObservation(options.rootDir, {
-      repo: shared.snapshot.subjectKey.slice(0, separator),
-      prNumber: Number(shared.snapshot.subjectKey.slice(separator + 1)),
-    });
+    const subjectKey = passSnapshot?.subjectKey ?? evidence.subjectKey;
+    const separator = subjectKey.lastIndexOf('#');
+    identity = { rootDir: options.rootDir, repo: subjectKey.slice(0, separator),
+      prNumber: Number(subjectKey.slice(separator + 1)) };
+    handoff = daemonHandoffReceipt(identity);
+    if (handoff && input.launchRecord?.daemonHandoffId === handoff.handoffId) {
+      handoff = { ...handoff, launchRequestId: input.launchRecord.launchRequestId };
+    }
+    if (handoff) evidence.observations.progress.daemonExecution = handoff;
+  }
+  let shared = await resolveSharedNextAction({ passSnapshot, evidence, refreshEvidence: true });
+  if (identity) {
+    if (handoff && daemonHandoffExpired(shared.snapshot, handoff)) {
+      daemonHandoffReceipt(identity, prior => prior?.handoffId === handoff.handoffId ? null : prior);
+      handoff = null;
+    }
+    const progress = shared.snapshot.observations.progress?.value;
     shared = reviseClosureNextAction(shared, { progress: {
-      ...shared.snapshot.observations.progress?.value, ...repairObservation,
+      ...progress, ...repairEpochObservation(options.rootDir, identity),
+      ...(handoff || progress?.daemonExecution?.handoffVerdict ? { daemonExecution: handoff } : {}),
     } }, passSnapshot);
   }
   if (options.rootDir && (staleBuilderHead || shared.decision.deadline?.anchorSource === 'observed')) {

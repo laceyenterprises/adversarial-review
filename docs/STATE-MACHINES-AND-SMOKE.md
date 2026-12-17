@@ -1911,8 +1911,10 @@ cursor across passes and restarts; ledger timeouts retain and advance past
 inconclusive candidates without spending the scan budget. Each closer's
 short, owner-only `TMPDIR` contains its replaceable `tmp-tests` base. The smoke
 sources rendered bootstrap inputs in a fresh shell, checks the restored temp
-path budget, and verifies cleanup alongside the evidence directory. The offline
-scratch suites cover preflight deferrals, failed setup refunds, process protection,
+path budget, and verifies cleanup alongside the evidence directory. The
+sandbox regression runs the smoke from a mirror path containing a space and a
+percent sign to verify that bootstrap receives the decoded filesystem path.
+The offline scratch suites cover preflight deferrals, failed setup refunds, process protection,
 and orphan reclamation when a reciprocal link breaks. The daemon handoff suite
 covers receipt store faults, launch-less waits for pending checks or unknown
 mergeability on a clean exact-head review, and ordinary repair diagnostics.

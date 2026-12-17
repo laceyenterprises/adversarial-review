@@ -7,6 +7,7 @@ import os, { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import net from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
+import { fileURLToPath } from 'node:url';
 // Smoke scenarios pin nominal deadlines on a synthetic idle host.
 os.loadavg = () => [0, 0, 0];
 net.Socket.prototype.connect = () => { throw new Error('SMV network boundary refused'); };
@@ -1096,7 +1097,7 @@ if (scenario === 'clean') {
   const promptDir = join(rootDir, 'data', 'follow-up-jobs', 'ama-closer-prompts');
   const scratchDir = createHammerScratchDir(promptDir);
   const tempEnv = await hammerScratchEnvironment(scratchDir, {});
-  const deployedRoot = new URL('../../', import.meta.url).pathname;
+  const deployedRoot = fileURLToPath(new URL('../../', import.meta.url));
   const inputs = join(scratchDir, 'inputs.sh');
   writeFileSync(join(scratchDir, 'base-head'), `${headSha}\n`);
   writeFileSync(inputs, hammerBootstrapInputs({ RUN_DIR: scratchDir, ROOT_DIR: deployedRoot,

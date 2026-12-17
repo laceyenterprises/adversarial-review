@@ -116,7 +116,7 @@ test('SMV ignores unrelated source comments', () => {
   checkMap(map, file => read(file) + '\n// unrelated documentation edit\n', GRAPH_HASH);
 });
 test('SMV refuses host mode inside a worker even with approval', () => {
-  const result = spawnSync(process.execPath, [new URL('../bin/smv-smoke.mjs', import.meta.url).pathname], {
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/smv-smoke.mjs', import.meta.url))], {
     env: { ...process.env, SMV_COMMIT: 'synthetic-test', SMV_MODE: 'host', SMV_HOST_CANARY_APPROVED: '1', HQ_WORKER_ID: 'synthetic-worker' },
     encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -144,8 +144,13 @@ test('SMV declarations share an owner doc with the smoke promises and exact grap
     assert.deepEqual(step.acceptance, { verdict: 'pass', evidenceRequired: true });
   }
 });
-test('SMV canonical sandbox smoke merges only disposable Git', () => {
-  const result = spawnSync(process.execPath, [new URL('../bin/smv-smoke.mjs', import.meta.url).pathname], { env: { ...process.env, SMV_COMMIT: 'synthetic-test', SMV_MODE: 'sandbox' }, encoding: 'utf8', timeout: 180000, stdio: ['ignore', 'pipe', 'pipe'] });
+test('SMV canonical sandbox smoke merges only disposable Git from paths with spaces and percent signs', (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'smv space%-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/smv-smoke.mjs', import.meta.url))], {
+    env: { ...process.env, TMPDIR: scratch, SMV_COMMIT: 'synthetic-test', SMV_MODE: 'sandbox' },
+    encoding: 'utf8', timeout: 180000, stdio: ['ignore', 'pipe', 'pipe'],
+  });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const lines = result.stdout.trim().split('\n').map(line => JSON.parse(line));
   const report = lines.at(-1);

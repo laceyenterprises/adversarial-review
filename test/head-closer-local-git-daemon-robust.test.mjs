@@ -391,6 +391,60 @@ test('fetchVerifiedCommitFromLocalGit falls back to pull-ref fetch when bare sha
   );
 });
 
+test('watcher scopes the target owner credential to fetches and redacts failed commands', async (t) => {
+  const repoPath = 'example-org/example-repo';
+  const headSha = 'a'.repeat(40);
+  const ownerToken = 'ghs_example_owner';
+  const env = { GITHUB_TOKEN: 'ghs_example_home', GIT_TRACE_REDACT: '0' };
+  const basic = Buffer.from(`x-access-token:${ownerToken}`).toString('base64');
+  const hqRoot = mkdtempSync(join(tmpdir(), 'closer-auth-'));
+  t.after(() => rmSync(hqRoot, { recursive: true, force: true }));
+  const checkout = join(hqRoot, 'example-repo');
+  mkdirSync(checkout);
+  for (const available of [true, false]) {
+    const calls = [];
+    const logs = [];
+    const selectToken = t.mock.fn(async () => {
+      if (!available) throw new Error('credential unavailable');
+      return ownerToken;
+    });
+    const execFileImpl = async (file, args, options) => {
+      if (args[0] === 'repo') {
+        return { stdout: JSON.stringify({ repos: [{ name: 'example-repo', checkoutPath: checkout }] }) };
+      }
+      calls.push({ file, args, options });
+      if (!args.includes('fetch')) throw new Error('fatal: bad object');
+      throw new Error(`Command failed: ${file} ${args.join(' ')} ${available ? `${ownerToken} ${basic}` : ''}`);
+    };
+    assert.equal(await fetchVerifiedCommitFromLocalGit({
+      repoPath, headSha, prNumber: 1, hqRoot, env, selectToken, execFileImpl,
+      logger: { debug: message => logs.push(message) }, retryBackoffMs: [],
+      getuidImpl: () => 1, statImpl: async () => ({ uid: 1 }),
+    }), null);
+    assert.deepEqual(selectToken.mock.calls.map(call => call.arguments[0].target), [`repos/${repoPath}`]);
+    assert.equal(calls[0].options.env, undefined);
+    const remote = available ? `https://github.com/${repoPath}.git` : 'origin';
+    assert.deepEqual(calls.slice(1).map(call => call.args), [
+      ['-C', checkout, '-c', 'fetch.recurseSubmodules=false', 'fetch', '--quiet', '--no-tags', remote, headSha],
+      ['-C', checkout, '-c', 'fetch.recurseSubmodules=false', 'fetch', '--quiet', '--no-tags', remote, '+refs/pull/1/head:refs/remotes/origin/pr/1'],
+    ]);
+    for (const { options } of calls.slice(1)) {
+      if (available) {
+        const index = Number(options.env.GIT_CONFIG_COUNT) - 3;
+        assert.equal(options.env[`GIT_CONFIG_KEY_${index}`], `http.${remote}.extraHeader`);
+        assert.equal(options.env[`GIT_CONFIG_VALUE_${index}`], `Authorization: Basic ${basic}`);
+        assert.equal(options.env.GIT_TRACE_REDACT, undefined);
+      } else {
+        assert.equal(options.env, undefined);
+      }
+    }
+    assert.match(logs.join('\n'), /pull-ref fetch failed/);
+    assert.ok(!logs.join('\n').includes(ownerToken));
+    assert.ok(!logs.join('\n').includes(basic));
+  }
+  assert.equal(env.GIT_CONFIG_COUNT, undefined);
+});
+
 test('fetchVerifiedCommitFromLocalGit retries transient pull-ref fetch after permanent bare-sha rejection', async () => {
   const git = makeFakeGit({
     missingUntilFetch: true,

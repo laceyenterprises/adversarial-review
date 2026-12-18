@@ -395,7 +395,14 @@ test('watcher scopes the target owner credential to fetches and redacts failed c
   const repoPath = 'example-org/example-repo';
   const headSha = 'a'.repeat(40);
   const ownerToken = 'ghs_example_owner';
-  const env = { GITHUB_TOKEN: 'ghs_example_home', GIT_TRACE_REDACT: '0' };
+  const env = {
+    GITHUB_TOKEN: 'ghs_example_home',
+    GIT_TRACE_REDACT: '0',
+    GIT_CONFIG_COUNT: 'invalid',
+    GIT_CONFIG_KEY_100: 'core.askPass',
+    GIT_CONFIG_VALUE_100: '/inherited-config-askpass',
+    GIT_ASKPASS: '/inherited-env-askpass',
+  };
   const basic = Buffer.from(`x-access-token:${ownerToken}`).toString('base64');
   const hqRoot = mkdtempSync(join(tmpdir(), 'closer-auth-'));
   t.after(() => rmSync(hqRoot, { recursive: true, force: true }));
@@ -423,7 +430,8 @@ test('watcher scopes the target owner credential to fetches and redacts failed c
     }), null);
     assert.deepEqual(selectToken.mock.calls.map(call => call.arguments[0].target), [`repos/${repoPath}`]);
     assert.equal(calls[0].options.env, undefined);
-    const remote = available ? `https://github.com/${repoPath}.git` : 'origin';
+    const url = `https://github.com/${repoPath}.git`;
+    const remote = available ? `https::${url}` : 'origin';
     assert.deepEqual(calls.slice(1).map(call => call.args), [
       ['-C', checkout, '-c', 'fetch.recurseSubmodules=false', 'fetch', '--quiet', '--no-tags', remote, headSha],
       ['-C', checkout, '-c', 'fetch.recurseSubmodules=false', 'fetch', '--quiet', '--no-tags', remote, '+refs/pull/1/head:refs/remotes/origin/pr/1'],
@@ -431,9 +439,12 @@ test('watcher scopes the target owner credential to fetches and redacts failed c
     for (const { options } of calls.slice(1)) {
       if (available) {
         const index = Number(options.env.GIT_CONFIG_COUNT) - 3;
-        assert.equal(options.env[`GIT_CONFIG_KEY_${index}`], `http.${remote}.extraHeader`);
+        assert.equal(options.env[`GIT_CONFIG_KEY_${index}`], `http.${url}.extraHeader`);
         assert.equal(options.env[`GIT_CONFIG_VALUE_${index}`], `Authorization: Basic ${basic}`);
         assert.equal(options.env.GIT_TRACE_REDACT, undefined);
+        assert.equal(options.env.GIT_CONFIG_KEY_100, undefined);
+        assert.equal(options.env.GIT_CONFIG_VALUE_100, undefined);
+        assert.equal(options.env.GIT_ASKPASS, undefined);
       } else {
         assert.equal(options.env, undefined);
       }
@@ -442,7 +453,8 @@ test('watcher scopes the target owner credential to fetches and redacts failed c
     assert.ok(!logs.join('\n').includes(ownerToken));
     assert.ok(!logs.join('\n').includes(basic));
   }
-  assert.equal(env.GIT_CONFIG_COUNT, undefined);
+  assert.equal(env.GIT_CONFIG_COUNT, 'invalid');
+  assert.equal(env.GIT_ASKPASS, '/inherited-env-askpass');
 });
 
 test('fetchVerifiedCommitFromLocalGit retries transient pull-ref fetch after permanent bare-sha rejection', async () => {

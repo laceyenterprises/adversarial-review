@@ -281,9 +281,15 @@ host and owner/repository name and keep userinfo out of diagnostics. Review
 logs and alerts use classified causes and never include the remote URL.
 
 When the commit is absent, the reviewer attempts a bounded fetch of that SHA
-from the matching origin without switching branches or updating the worktree.
-Fetch disables auto-maintenance and retries transient transport failures up to
-three attempts, sharing the archive retry classifier and caller Git environment.
+without switching branches or updating the worktree. With a GitHub App
+credential, the fetch uses Git's explicit HTTPS transport for the verified
+repository. Ordinary URL rewrites for `https://github.com/` do not affect
+this transport, and Git still reads its configured proxy and `safe.directory`
+settings from its config files. The authenticated child replaces inherited
+environment-provided Git config entries and disables credential prompting.
+When App auth is unavailable, the fetch uses the matching origin. Fetch
+disables auto-maintenance and retries transient transport failures up to three
+attempts, sharing the archive retry classifier.
 Full 40- and 64-hex commit IDs are supported.
 When no source matches, the fetch cannot materialize the commit, or Git cannot
 archive it, the model gets an empty read-only cwd and the review body records

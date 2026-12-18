@@ -64,7 +64,8 @@ export async function hydratePrimaryReversalReview(context, { repo, rootDir, hea
   const { reviewedHead } = context;
   try {
     const cwd = await resolveRepoCheckoutDir({ repo, rootDir });
-    if (cwd && await materializeReviewerHead(cwd, reviewedHead) && await materializeReviewerHead(cwd, headSha)) {
+    const materialize = sha => materializeReviewerHead(cwd, sha, undefined, undefined, undefined, false, { repo });
+    if (cwd && await materialize(reviewedHead) && await materialize(headSha)) {
       const facts = await collectPrimaryReversalReview({ cwd, reviewedHead, headSha, baseRef });
       if (facts) return { ...facts, previousReview: context.previousReview };
     }

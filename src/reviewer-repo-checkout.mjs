@@ -4,6 +4,7 @@ import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { githubTokenForTarget } from './github-owner-token.mjs';
+import { reviewFetchAuth } from './review-fetch-auth.mjs';
 import { readTenureReviewRange } from './pr-tenure.mjs';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -94,21 +95,23 @@ export async function resolveRepoCheckoutDir({
   return null;
 }
 
-export async function materializeReviewerHead(checkoutDir, headSha, execFileImpl = execFileAsync, env = process.env, log = console, shallow = false) {
+export async function materializeReviewerHead(checkoutDir, headSha, execFileImpl = execFileAsync, env = process.env, log = console, shallow = false, { repo, selectToken } = {}) {
   if (!checkoutDir || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(headSha || '')) return false;
-  const git = (...args) => execFileImpl('git', ['--no-replace-objects', ...args], {
-    cwd: checkoutDir, env: reviewerGitEnv(env), timeout: 30_000,
+  const gitEnv = reviewerGitEnv(env);
+  const git = (args, childEnv = gitEnv) => execFileImpl('git', ['--no-replace-objects', ...args], {
+    cwd: checkoutDir, env: childEnv, timeout: 30_000,
   });
   const hasCommit = async () => {
     try {
-      const { stdout } = await git('rev-parse', '--verify', '--quiet', `${headSha}^{commit}`);
+      const { stdout } = await git(['rev-parse', '--verify', '--quiet', `${headSha}^{commit}`]);
       return stdout.trim() === headSha.toLowerCase();
     } catch { return false; }
   };
   if (await hasCommit()) return true;
   try {
+    const auth = await reviewFetchAuth({ repo, env, gitEnv, selectToken });
     await withTransientGitRetries(
-      () => git('fetch', '--no-auto-maintenance', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', ...(shallow ? ['--depth=1'] : []), 'origin', headSha),
+      () => git(['fetch', '--no-auto-maintenance', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', ...(shallow ? ['--depth=1'] : []), auth?.remote || 'origin', headSha], auth?.env),
       'git fetch reviewer head',
     );
   } catch {
@@ -123,9 +126,8 @@ export async function fetchPostFixReviewDiff({ repo, checkoutDir, previousHead, 
     cwd, env: reviewerGitEnv(options), timeout: 30_000, maxBuffer: 32 * 1024 * 1024,
   })).stdout;
   const read = async (cwd, options, shallow = false) => {
-    if (!await materializeReviewerHead(cwd, headSha, execFileImpl, options, console, shallow)
-      || !await materializeReviewerHead(cwd, previousHead, execFileImpl, options, console, shallow)) return null;
-    if (!await materializeReviewerHead(cwd, baseSha, execFileImpl, options, console, shallow)) return null;
+    const materialize = sha => materializeReviewerHead(cwd, sha, execFileImpl, options, console, shallow, { repo: shallow ? undefined : repo });
+    if (!await materialize(headSha) || !await materialize(previousHead) || !await materialize(baseSha)) return null;
     const previousBase = (await git(cwd, options, 'merge-base', previousHead, baseSha)).trim();
     const currentBase = (await git(cwd, options, 'merge-base', headSha, baseSha)).trim();
     if (previousBase !== currentBase) throw new Error('Post-fix review base changed between heads');

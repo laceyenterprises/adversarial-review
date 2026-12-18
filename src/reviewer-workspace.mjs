@@ -547,7 +547,7 @@ export async function prepareReviewerWorkspace({
   const workspaceStateDir = resolveReviewerWorkspaceStateDir({ stateDir, checkoutDir, serviceCheckoutDir, env, homeDir });
   let snapshot;
   let cause = checkoutDir ? 'head-fetch-failed' : checkoutUnavailable;
-  if (await materializeReviewerHead(checkoutDir, headSha, execFileImpl, env, log)) {
+  if (await materializeReviewerHead(checkoutDir, headSha, execFileImpl, env, log, false, { repo })) {
     try {
       snapshot = await prepareReviewerSnapshot({ repo, checkoutDir, stateDir: workspaceStateDir, expectedHeadSha: headSha,
         pinSnapshot, extractArchiveImpl, execFileImpl, ...resolveSnapshotCacheLimits(env) });

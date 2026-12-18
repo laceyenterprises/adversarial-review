@@ -8,6 +8,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { execGhWithRetry, isTransientGhError } from './gh-cli.mjs';
 import { withCloserGitHubBudget } from './rate-limit-throttle.mjs';
+import { reviewFetchAuth } from './review-fetch-auth.mjs';
 import { hamCommitIdentityMatches, isHamWorkerTicket, parseCommitTrailers } from './ama/ham-provenance.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -189,6 +190,8 @@ export async function fetchVerifiedCommitFromLocalGit({
   headSha,
   hqRoot = process.env.HQ_ROOT,
   execFileImpl = execFileAsync,
+  env = process.env,
+  selectToken,
   logger = console,
   retryBackoffMs = HEAD_CLOSER_SUPPRESSION_RETRY_BACKOFF_MS,
   sleepImpl = sleepMs,
@@ -209,22 +212,24 @@ export async function fetchVerifiedCommitFromLocalGit({
     );
     return null;
   }
-  const runGit = async (args) => {
+  const runGit = async (args, auth) => {
     const retryDelays = Array.isArray(retryBackoffMs) ? retryBackoffMs : [];
     for (let attempt = 0; ; attempt += 1) {
       try {
         const { stdout } = await execFileImpl('git', ['-C', checkoutDir, ...args], {
           timeout: loadAwareTimeoutMs(LOCAL_GIT_TIMEOUT_MS),
           maxBuffer: LOCAL_GIT_MAX_BUFFER,
+          ...(auth && { env: auth.env }),
         });
         return String(stdout || '');
       } catch (err) {
         if (!isTransientLocalGitError(err) || attempt >= retryDelays.length) throw err;
         const delayMs = Math.max(0, Number(retryDelays[attempt]) || 0);
+        const detail = err?.message || err;
         logger?.debug?.(
           `[watcher] local git transient failure for ${repoPath}#${prNumber} ` +
             `head=${sha.slice(0, 12)}; retrying ${attempt + 1}/${retryDelays.length} ` +
-            `after ${delayMs}ms: ${err?.message || err}`
+            `after ${delayMs}ms: ${auth ? auth.redact(detail) : detail}`
         );
         if (delayMs > 0) await sleepImpl(delayMs);
       }
@@ -269,6 +274,9 @@ export async function fetchVerifiedCommitFromLocalGit({
       );
       return false;
     }
+    const auth = await reviewFetchAuth({ repo: repoPath, env, selectToken });
+    const remote = auth?.remote || 'origin';
+    const detail = error => auth ? auth.redact(error?.message || error) : error?.message || error;
     const fetchPullRef = async (reason) => {
       const pr = String(prNumber || '').trim();
       if (!pr) return false;
@@ -282,33 +290,33 @@ export async function fetchVerifiedCommitFromLocalGit({
           'fetch',
           '--quiet',
           '--no-tags',
-          'origin',
+          remote,
           `+refs/pull/${pr}/head:refs/remotes/origin/pr/${pr}`,
-        ]);
+        ], auth);
         return true;
       } catch (pullRefFetchErr) {
         if (isTransientLocalGitError(pullRefFetchErr)) {
           logger?.debug?.(
             `[watcher] local closer-commit pull-ref fetch exhausted transient retries for ${repoPath}#${prNumber} ` +
-              `head=${sha.slice(0, 12)}; deferring to gh: ${pullRefFetchErr?.message || pullRefFetchErr}`
+              `head=${sha.slice(0, 12)}; deferring to gh: ${detail(pullRefFetchErr)}`
           );
           return false;
         }
         logger?.debug?.(
           `[watcher] local closer-commit pull-ref fetch failed for ${repoPath}#${prNumber} ` +
-            `head=${sha.slice(0, 12)}: ${pullRefFetchErr?.message || pullRefFetchErr}`
+            `head=${sha.slice(0, 12)}: ${detail(pullRefFetchErr)}`
         );
         return false;
       }
     };
     try {
-      await runGit([...NON_RECURSIVE_FETCH_CONFIG, 'fetch', '--quiet', '--no-tags', 'origin', sha]);
+      await runGit([...NON_RECURSIVE_FETCH_CONFIG, 'fetch', '--quiet', '--no-tags', remote, sha], auth);
       return true;
     } catch (shaFetchErr) {
       if (isTransientLocalGitError(shaFetchErr)) {
-        return await fetchPullRef(`exhausted transient retries: ${shaFetchErr?.message || shaFetchErr}`);
+        return await fetchPullRef(`exhausted transient retries: ${detail(shaFetchErr)}`);
       }
-      return await fetchPullRef(`failed: ${shaFetchErr?.message || shaFetchErr}`);
+      return await fetchPullRef(`failed: ${detail(shaFetchErr)}`);
     }
   };
   return readImmutableCommitOnce(commitCache, checkoutDir, sha, async () => {
@@ -546,6 +554,7 @@ export async function fetchHeadCloserVerifiedCommit({
     headSha: sha,
     hqRoot,
     execFileImpl,
+    env,
     logger,
     retryBackoffMs,
     sleepImpl,
@@ -635,6 +644,7 @@ export async function getHeadCloserCommitSuppression({
     headSha: sha,
     hqRoot,
     execFileImpl,
+    env,
     logger,
     retryBackoffMs,
     sleepImpl,

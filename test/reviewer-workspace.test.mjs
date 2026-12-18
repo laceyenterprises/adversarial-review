@@ -477,6 +477,43 @@ test('head fetch bounds retry exhaustion and does not retry permanent failures',
   }
 });
 
+test('reviewer uses the target owner credential only for its fetch child', async (t) => {
+  const repo = 'example-org/example-repo';
+  const headSha = 'a'.repeat(40);
+  const ownerToken = 'ghs_example_owner';
+  const basic = Buffer.from(`x-access-token:${ownerToken}`).toString('base64');
+  const env = { GITHUB_TOKEN: 'ghs_example_home' };
+  for (const available of [true, false]) {
+    const calls = [];
+    const warnings = [];
+    const selectToken = t.mock.fn(async () => available ? ownerToken : null);
+    const execFileImpl = async (file, args, options) => {
+      calls.push({ file, args, options });
+      if (!args.includes('fetch')) throw new Error('missing commit');
+      throw new Error(`Command failed: ${file} ${args.join(' ')} ${available ? `${ownerToken} ${basic}` : ''}`);
+    };
+    assert.equal(await materializeReviewerHead('/checkout', headSha, execFileImpl, env,
+      { warn: message => warnings.push(message) }, false, { repo, selectToken }), false);
+    assert.deepEqual(selectToken.mock.calls.map(call => call.arguments[0].target), [`repos/${repo}`]);
+    assert.equal(calls[0].options.env.GIT_CONFIG_COUNT, undefined);
+    const remote = available ? `https://github.com/${repo}.git` : 'origin';
+    assert.deepEqual(calls[1].args, ['--no-replace-objects', 'fetch', '--no-auto-maintenance', '--no-tags',
+      '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', remote, headSha]);
+    const childEnv = calls[1].options.env;
+    if (available) {
+      const index = Number(childEnv.GIT_CONFIG_COUNT) - 3;
+      assert.equal(childEnv[`GIT_CONFIG_KEY_${index}`], `http.${remote}.extraHeader`);
+      assert.equal(childEnv[`GIT_CONFIG_VALUE_${index}`], `Authorization: Basic ${basic}`);
+    } else {
+      assert.deepEqual(childEnv, calls[0].options.env);
+    }
+    assert.match(warnings.join('\n'), /cause=head-fetch-failed/);
+    assert.ok(!warnings.join('\n').includes(ownerToken));
+    assert.ok(!warnings.join('\n').includes(basic));
+  }
+  assert.equal(env.GIT_CONFIG_COUNT, undefined);
+});
+
 test('Agent OS and adversarial-review snapshots are outside and read-only relative to their source checkout', async () => {
   const root = mkdtempSync(join(tmpdir(), 'reviewer-workspace-two-repos-'));
   try {

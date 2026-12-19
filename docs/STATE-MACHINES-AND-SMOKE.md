@@ -79,11 +79,16 @@ after known launch custody has ended. Workspace reads with no usable rows add
 no launch IDs. SRE tracks retry-exhausted cases that
 reach operator merge over 48 hours.
 
-An inconclusive cap-rehead dispatch reuses its HQ-valid key after backoff of one,
-two and then four minutes between subsequent attempts. Legacy exhausted rows
-resume with the corrected key. A terminal refusal spends the reservation.
-Backoff grants no live custody. Dispatch refusals log an exit code when available
-and a bounded redacted stderr tail. Retain the next organic launch ID or refusal.
+An inconclusive cap-rehead dispatch reuses its HQ-valid key for up to three
+replays after backoffs of one, two and four minutes. After the third replay,
+`dispatch-retry-exhausted` skips dispatch preflight and retains ordinary
+escalation. Unresolved rows without a key version, including exhausted legacy
+rows, get one bounded series under the corrected key on the same reservation.
+A terminal refusal spends the reservation. Backoff grants no live custody.
+Dispatch refusals log the process exit code when available and a bounded
+redacted stderr tail. `detail: no-acknowledgement` with `exitCode: 0` means HQ
+exited successfully and returned a receipt without a launch ID. Retain the
+next organic launch ID or refusal.
 
 An unreadable initial empty-close probe can release a PR to ordinary review
 admission when a fresh GitHub subject read confirms the same open, nonempty

@@ -14,10 +14,12 @@ Each attempt has `headSha`, `workerClass`, `recordedAt` and `status`:
 and `unacknowledged` retains a failed, refused or unknown command outcome. The
 receipt is read on both zero and non-zero exits, and any launch ID is retained.
 A terminal failure receipt or recognized CLI refusal sets `refused: true`.
-Optional `retryCount` counts replays started after the original call.
+Optional `dispatchKeyVersion` is `2` for the bounded series using the
+dot-separated key. Optional `retryCount` counts replays started after the
+initial submission in that series.
 Optional `nextRetryAt` is the earliest replay time, in UTC ISO 8601 format.
 Atomic writes fsync the file and attempt a directory fsync before dispatch. Malformed records
-fail closed. There is no automatic deletion, expiry, reset or head refund.
+fail closed. Reservations have no automatic deletion, expiry or head refund.
 
 Every attempt counts toward the configured PR lifetime cap, including failed
 calls. A prior head remains attempted forever. Previous acknowledged launches
@@ -27,8 +29,9 @@ unresolved. At most three replays use the same idempotency key and saved worker
 class without charging a second head attempt. The delays after inconclusive
 results are one, two and four minutes. The ledger charges replays before
 invocation and schedules for the dispatch timeout plus backoff if interrupted
-before recording a result. Older unresolved entries without retry metadata
-are immediately eligible for their first replay. Deferred and exhausted
+before recording a result. Unresolved current-head entries without `dispatchKeyVersion` retain any saved
+backoff. At their next submission they persist version `2` and start the bounded
+series at `retryCount: 0` on the existing reservation. Deferred and exhausted
 replays skip dispatch preflight and leave the prompt and ledger untouched.
 Each call uses the closer's `hq dispatch` timeout (`resolveAmaDispatchTimeoutMs`).
 Unresolved attempts for earlier heads hold no custody. Their head charge and

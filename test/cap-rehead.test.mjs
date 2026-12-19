@@ -301,14 +301,22 @@ test('CAPREHEADOWN-03: operation-signal aborts report timeout', async t => {
   assert.equal(readLedger(f).attempts[0].status, 'unacknowledged');
 });
 
-test('transport failures back off without writes and can recover beyond the former retry ceiling', async t => {
+for (const legacy of [false, true]) test(`unclassified failures exhaust same-head retries (${legacy ? 'legacy exhausted reservation' : 'new reservation'})`, async t => {
   const f = fixture(t);
   f.args.env = { ...f.args.env, HQ_TEST_SECRET: 'synthetic-private-value' };
-  const launches = fakeHq(f, Array(5).fill('transport'));
+  const launches = fakeHq(f, Array(4).fill('transport'));
   const ledgerPath = capReheadLedgerPath(f.args.rootDir, f.args.repo, f.args.prNumber);
+  if (legacy) {
+    mkdirSync(join(f.args.rootDir, 'data', 'follow-up-jobs', 'cap-rehead'), { recursive: true });
+    writeFileSync(ledgerPath, JSON.stringify({ schemaVersion: 1, repo: f.args.repo, prNumber: f.args.prNumber, attempts: [{
+      headSha: f.args.headSha, workerClass: 'codex', updateMode: 'squash', status: 'unacknowledged',
+      recordedAt: '2026-12-08T03:08:00.000Z', retryCount: 3,
+    }] }));
+  }
+  const fileIdentities = () => [ledgerPath, f.calls[0].prompt].map(path => statSync(path).ino);
   const noPreflight = {
-    probeOwnershipImpl: () => assert.fail('ownership preflight ran during backoff'),
-    readCurrentPrImpl: () => assert.fail('PR preflight ran during backoff'),
+    probeOwnershipImpl: () => assert.fail('ownership preflight ran during backoff or exhaustion'),
+    readCurrentPrImpl: () => assert.fail('PR preflight ran during backoff or exhaustion'),
   };
   assert.equal((await f.run()).detail, 'transport-failure');
   const event = f.events.at(-1);
@@ -318,9 +326,7 @@ test('transport failures back off without writes and can recover beyond the form
   assert.match(event.stderrTail, /service unavailable: \[REDACTED\]$/);
   assert.doesNotMatch(event.stderrTail, /synthetic-private-value/);
   assert.ok(Date.parse(f.calls[0].nextRetryAt) > Date.parse(readLedger(f).attempts[0].nextRetryAt));
-  for (const delay of [60_000, 120_000, 240_000, 240_000]) {
-    const promptPath = f.calls[0].prompt;
-    const fileIdentities = () => [ledgerPath, promptPath].map(path => statSync(path).ino);
+  for (const delay of [60_000, 120_000, 240_000]) {
     const before = fileIdentities();
     f.advance(delay - 1);
     assert.equal((await f.run(noPreflight)).reason, 'dispatch-retry-backoff');
@@ -330,13 +336,16 @@ test('transport failures back off without writes and can recover beyond the form
   }
   const { attempts } = readLedger(f);
   assert.equal(attempts.length, 1);
-  assert.equal(attempts[0].retryCount, 4);
+  assert.equal(attempts[0].dispatchKeyVersion, 2);
+  assert.equal(attempts[0].retryCount, 3);
+  assert.equal(attempts[0].nextRetryAt, undefined);
   assert.equal(launches.size, 0);
-  f.advance(240_000);
-  assert.equal((await f.run()).launchRequestId, 'lrq-1');
-  assert.equal(launches.size, 1);
+  const before = fileIdentities();
+  f.advance(600_000);
+  assert.equal((await f.run(noPreflight)).reason, 'dispatch-retry-exhausted');
+  assert.deepEqual(fileIdentities(), before);
   assert.equal(new Set(f.calls.map(call => call.key)).size, 1);
-  assert.deepEqual(f.calls.map(call => call.retryCount), [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual(f.calls.map(call => call.retryCount), [0, 1, 2, 3]);
   assert.equal((await f.run({ headSha: 'b'.repeat(40) })).dispatched, true);
 });
 

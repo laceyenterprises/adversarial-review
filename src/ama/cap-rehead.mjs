@@ -30,6 +30,7 @@ import { attestationRecordErrorDetails } from '../attestation-record-error.mjs';
 const execFileAsync = promisify(execFile);
 const PROMPT = fileURLToPath(new URL('../../templates/cap-rehead-prompt.md', import.meta.url));
 const RETRY_DELAYS_MS = [60_000, 120_000, 240_000];
+const DISPATCH_KEY_VERSION = 2;
 const counts = { dispatched: 0, skipped: 0 };
 export function capReheadCounters() { return { ...counts }; }
 export function resetCapReheadCountersForTesting() {
@@ -113,17 +114,20 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
       || !Array.isArray(ledger.attempts) || ledger.attempts.some(a => typeof a?.headSha !== 'string' || !a.headSha
         || !['reserved', 'dispatched', 'unacknowledged'].includes(a.status)
         || typeof a.workerClass !== 'string' || !Number.isFinite(Date.parse(a.recordedAt))
+        || (a.dispatchKeyVersion !== undefined && a.dispatchKeyVersion !== DISPATCH_KEY_VERSION)
         || (a.retryCount !== undefined && (!Number.isInteger(a.retryCount) || a.retryCount < 0))
         || (a.nextRetryAt !== undefined && (typeof a.nextRetryAt !== 'string' || !Number.isFinite(Date.parse(a.nextRetryAt))))
         || (a.status === 'dispatched' && (typeof a.launchRequestId !== 'string' || !a.launchRequestId)))) return report(false, 'ledger-unreadable');
     const args = { rootDir, repo, prNumber, headSha, branch, reviewStateRow, env, signal, timeoutMs: 8000 };
     // No launch ID for this head is unresolved, not owned: a lost response may still have launched; the same key resolves it.
     const pending = ledger.attempts.find(a => a.headSha === headSha && !a.launchRequestId && !a.refused);
+    const retryCount = pending?.dispatchKeyVersion === DISPATCH_KEY_VERSION ? (pending.retryCount ?? 0) + 1 : 0;
     for (const attempt of ledger.attempts) {
       if (!attempt.launchRequestId) continue;
       const launch = await readLaunchImpl({ ...args, launchRequestId: attempt.launchRequestId, includeRetryChain: true });
       if (launchRequestOwned(launch) !== false) return report(false, 'live-owner', { custody: launchRequestOwned(launch) === true });
     }
+    if (retryCount > RETRY_DELAYS_MS.length) return report(false, 'dispatch-retry-exhausted');
     if (pending?.nextRetryAt && Date.parse(now()) < Date.parse(pending.nextRetryAt)) {
       return report(false, 'dispatch-retry-backoff', { nextRetryAt: pending.nextRetryAt });
     }
@@ -192,10 +196,13 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     if (kbRoute.kbSourceAgent) argv.push('--kb-source-agent', kbRoute.kbSourceAgent);
     const timeout = resolveAmaDispatchTimeoutMs(cfg);
     if (!pending) ledger.attempts.push(attempt);
-    attempt.retryCount = pending ? (pending.retryCount ?? 0) + 1 : 0;
-    const delay = RETRY_DELAYS_MS[Math.min(attempt.retryCount, RETRY_DELAYS_MS.length - 1)];
+    // Persist the key migration with the charge so interruption cannot reset the retry budget again.
+    attempt.dispatchKeyVersion = DISPATCH_KEY_VERSION;
+    attempt.retryCount = retryCount;
+    const delay = RETRY_DELAYS_MS[retryCount];
     const retryAt = (extraMs = 0) => new Date(Date.parse(now()) + delay + extraMs).toISOString();
-    attempt.nextRetryAt = retryAt(timeout);
+    if (delay) attempt.nextRetryAt = retryAt(timeout);
+    else delete attempt.nextRetryAt;
     save();
 
     let stdout, stderr, dispatchError;
@@ -217,7 +224,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     attempt.status = acknowledged ? 'dispatched' : 'unacknowledged';
     if (launchRequestId) attempt.launchRequestId = launchRequestId;
     if (refused) attempt.refused = true;
-    if (refused || launchRequestId) delete attempt.nextRetryAt;
+    if (refused || launchRequestId || !delay) delete attempt.nextRetryAt;
     else attempt.nextRetryAt = retryAt();
     save();
     if (!acknowledged) {

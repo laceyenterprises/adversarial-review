@@ -179,7 +179,7 @@
         "prNumber",
         "attempts"
       ],
-      "compatibility": "Additive version 1 store. Repository validation and path identity are case-insensitive while stored spelling is preserved. Attempt-level refused, retryCount and nextRetryAt are optional. Unresolved current-head dispatches have at most three replays without expiring or refunding the head attempt."
+      "compatibility": "Additive version 1 store. Repository validation and path identity are case-insensitive while stored spelling is preserved. Attempt-level refused, dispatchKeyVersion, retryCount and nextRetryAt are optional. Unresolved current-head rows without a dispatchKeyVersion start one bounded series at version 2 without refunding the head attempt. Each version 2 submission has at most three replays."
     },
     {
       "id": "hammer-self-error-corrections",

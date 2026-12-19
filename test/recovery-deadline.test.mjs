@@ -140,6 +140,16 @@ test('RECOVERYDEADLINE-01: failed dispatch and transport refusal stay visible an
   assert.match(f.pages[0][0], /dispatch-refused:synthetic-needs-input/);
 });
 
+test('REPAIROBSERVE-01: an overdue repair-owned refusal defers to the epoch without spending or paging', async t => {
+  const f = fixture(t);
+  const options = { hasOwnerImpl: async () => ({ owned: false }),
+    dispatchHammer: async () => ({ dispatched: false, skipMergeAgent: true, inFlight: true,
+      reason: 'repair-in-place-owned', owner: 'repair-worker' }) };
+  for (let i = 0; i < 4; i++) assert.equal((await f.run(pair(), options)).outcome, 'ama-pending');
+  assert.equal(f.launches.length, 0);
+  assert.deepEqual(f.pages, []);
+});
+
 for (const labelNames of [[], ['merge-agent-requested']]) test('RECOVERYDEADLINE-01: real closure resolution and watcher route escalate the non-R04 gate failure on its first due wake', async t => {
   const f = fixture(t), pages = f.pages;
   const shared = await resolveClosureNextAction({ input: { currentHead: HEAD, reviewState: review,

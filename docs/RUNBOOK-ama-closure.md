@@ -5852,6 +5852,12 @@ Supply protected paths only when the failure requires a protected-path repair.
 The audit drops invalid and credential-shaped path entries. A
 `required-checks-failed` notice without an accepted path reports red checks
 without attributing them to a protected path.
+NONSTRICTDOCS-01: `doc-currency-owed` is a third builder-owned `world` stop. The
+closer ends on it when a doc update mandate 2c requires lies outside its file scope
+or cannot be made safely. It names no continuation and is never retried as
+`unregistered-stop-code`; its `next` asks the PR's builder to make the
+documentation update and `missingEvidence.closerSummary` carries the closer's
+paraphrase (`--final doc-currency-owed <head-sha> '{"summary":"..."}'`).
 Helper usage errors request correction with exit 21 and printed canonical usage.
 The dispute helper checks required arguments before inspecting database ownership;
 valid invocations still require the canonical owner before opening SQLite.
@@ -6273,7 +6279,13 @@ Capture failure stops remediation rather than losing the finding.
 Cite only the final authoritative review for the reviewed head. During a
 conflict replay, stage only edits required to resolve the current conflict.
 Use `codeRepair: "conflict"` in the replay only when the resolution itself
-fixes the advisory. After publication and independent review of the replayed head, apply the
+fixes the advisory. NONSTRICTDOCS-01: a doc update that mandate 2c requires is a
+landing condition, so the closer makes it with `codeRepair: "canonical-docs"`
+instead of deferring it. The helper accepts that value under non-strict policy
+only when the plan's `path` is a canonical documentation surface (`docs/` pages,
+READMEs, walkthroughs, `changes/` fragments, `docs/data-model/catalog*`,
+`state-machines.json`, `post-merge-verify.json`); any other path is refused as
+`code-repair-invalid`. Strict-policy results are unchanged. After publication and independent review of the replayed head, apply the
 advisory policy to remaining findings. Any further edits require a separate
 HAM remediation commit.
 The helper runs as the existing review-state database owner when the hammer has

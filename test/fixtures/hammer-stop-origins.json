@@ -207,6 +207,7 @@
   "required-checks-pending": "world",
   "required-checks-failed": "world",
   "remediation-protected-paths": "world",
+  "doc-currency-owed": "world",
   "retry-base-not-contained": "world",
   "retry-predicate-not-eligible": "world",
   "reversal-not-authorized": "world",

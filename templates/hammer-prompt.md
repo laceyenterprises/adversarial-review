@@ -313,7 +313,9 @@ Never read or print raw token variables.
 Effective strict non-blocking remediation policy: `<<STRICT_NON_BLOCKING_REMEDIATION>>`.
 Fix every non-blocking finding under strict policy. Under non-strict policy, fix
 them in the same commit as a blocking fix, a code fix for a required check failed
-by the PR's own code, or a standalone conflict-repair commit. During a stopped
+by the PR's own code, or a standalone conflict-repair commit. A doc update mandate 2c requires is a
+landing condition, not an advisory: make it with `codeRepair: "canonical-docs"`
+and never defer it. During a stopped
 rebase, stage only the current conflict resolution. A replayed commit may fix
 an advisory when resolving the conflict itself fixes it. Apply this policy to
 remaining advisories after the replay is published and independently reviewed.
@@ -397,7 +399,8 @@ Line edit:
 `reviewedHead`: pin by default; cross-head: review's `commit_id`.
 For an advisory edit on a zero-blocking, non-strict review, set
 `codeRepair: "required-ci"` or `codeRepair: "conflict"` only for the
-corresponding code repair described in Appendix A.
+corresponding code repair described in Appendix A, or `codeRepair: "canonical-docs"`
+with `path` for a doc update mandate 2c requires (canonical doc surfaces only).
 One object/invocation; for cited repairs, invoke once/finding.
 Blocking in-place: `editKind: "in-place"`. Run B1 owner setup through `fi`:
 
@@ -615,7 +618,12 @@ Use the dispute helper for disputed findings.
    create or update affected module change-note fragments alongside any needed
    in-place walkthrough/README edits within the file scope. Preserve
    SQLite/Postgres migration parity. Missing in-repo docs or parity block
-   landing. List owed docs and companion repository work in Follow-ups.
+   landing, so under non-strict policy make a required doc update with
+   `codeRepair: "canonical-docs"`; never defer it. If it lies outside the file
+   scope or cannot be made safely, list it in Follow-ups and stop with the
+   registered `doc-currency-owed` (`hammer-terminal-audit.mjs --final doc-currency-owed
+   <head-sha> '{"summary":"<one-sentence paraphrase>"}'`), which routes to the PR
+   owner. List companion repository work in Follow-ups.
 
 <!-- hammer-reference:B2 -->
 2c. **Keep the canonical documentation surfaces current.** If the

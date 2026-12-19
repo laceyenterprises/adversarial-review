@@ -26,9 +26,10 @@ A retryable hammer deferral carries optional `attempts[].continuation`
 when available, numeric `prNumber`, `submodulePath` and `baseGitlinkSha`. The
 last field records the submodule pointer at the observed superproject base.
 
-`required-checks-failed` (red required checks the closer cannot repair) and
+`required-checks-failed` (red required checks the closer cannot repair),
 `remediation-protected-paths` (repair requires a protected path outside the PR
-diff) are world stops. They name no `continuation`. Their attempt records `next`
+diff) and `doc-currency-owed` (a required canonical documentation update the
+closer cannot make) are world stops. They name no `continuation`. Their attempt records `next`
 (the builder-update notice) and, when the closer supplied them, `missingEvidence`
 with `summary`, `failedChecks` (bounded check names), `protectedPaths` (validated
 repo-relative paths) and `closerSummary` (one bounded line). Check names and the

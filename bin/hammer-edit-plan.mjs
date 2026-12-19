@@ -43,6 +43,9 @@ that needs code changes. Include applicable advisory edits in a required CI or
 standalone conflict-repair commit. During a stopped rebase, stage only the edits
 needed for the current conflict. Apply the advisory policy to remaining findings
 after publication and independent review of the replayed head.
+Set "codeRepair" to "canonical-docs" (with a "path") for a doc update mandate 2c
+requires before landing; it is accepted only on canonical documentation surfaces
+(docs/, README, walkthrough, changes/ fragment, state-machines.json, post-merge-verify.json).
 Under non-strict policy, use editKind "defer" with a one-line "reason" of at most
 300 characters for a finding deferred to the batch. Path and lines are optional for defer,
 which is recorded in the findings backlog and authorizes no edit.

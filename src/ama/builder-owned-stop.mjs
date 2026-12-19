@@ -5,7 +5,7 @@
 // This module grants no edit, lease or merge authority and widens no scope: a
 // closer still never edits a protected path outside the PR's diff.
 
-import { PROTECTED_PATH_REPAIR } from './hammer-stop-origin.mjs';
+import { DOC_CURRENCY_OWED, PROTECTED_PATH_REPAIR } from './hammer-stop-origin.mjs';
 
 const MAX_CHECKS = 8;
 const MAX_PATHS = 16;
@@ -64,6 +64,14 @@ const list = items => items.map(item => `"${item}"`).join(', ');
 
 /** The refusal's `next` text and `missingEvidence` for a builder-owned stop. */
 export function builderOwnedStopRecord(reason, evidence) {
+  if (reason === DOC_CURRENCY_OWED) {
+    const next = 'Update this PR\'s own change set: canonical documentation that mandate 2c requires lies outside the closer\'s '
+      + 'file scope or cannot be changed safely by a closer. As the PR builder, make the documentation update in the PR\'s '
+      + 'own change set, push it and let the PR return to normal review.'
+      + (evidence?.closerSummary ? ` Closer summary: ${evidence.closerSummary}` : '');
+    return evidence?.closerSummary ? { next, missingEvidence: { summary: 'Canonical documentation update owed.',
+      closerSummary: evidence.closerSummary } } : { next };
+  }
   const checks = evidence?.failedChecks?.length ? `required check(s) ${list(evidence.failedChecks)} are red`
     : reason === PROTECTED_PATH_REPAIR ? '' : 'required checks are red';
   const paths = evidence?.protectedPaths?.length ? `protected path(s) ${list(evidence.protectedPaths)}`

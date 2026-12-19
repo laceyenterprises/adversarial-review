@@ -17,7 +17,10 @@ export const COMPANION_PR_MISSING = 'companion-submodule-pr-missing';
 // a leaf module.
 export const REQUIRED_CHECKS_FAILED = 'required-checks-failed';
 export const PROTECTED_PATH_REPAIR = 'remediation-protected-paths';
-export const BUILDER_OWNED_STOP_CODES = Object.freeze([REQUIRED_CHECKS_FAILED, PROTECTED_PATH_REPAIR]);
+// NONSTRICTDOCS-01: a doc update mandate 2c makes a landing condition lies
+// outside the closer's file scope or cannot be made safely. The PR's builder owns it.
+export const DOC_CURRENCY_OWED = 'doc-currency-owed';
+export const BUILDER_OWNED_STOP_CODES = Object.freeze([REQUIRED_CHECKS_FAILED, PROTECTED_PATH_REPAIR, DOC_CURRENCY_OWED]);
 
 export const HAMMER_INFRASTRUCTURE_OUTCOMES = new Set([
   'overload-deferred',
@@ -138,6 +141,7 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   // CLOSERPROTECTED-01: a world fact about this head, owned by the builder.
   [REQUIRED_CHECKS_FAILED]: 'world',
   [PROTECTED_PATH_REPAIR]: 'world',
+  [DOC_CURRENCY_OWED]: 'world',
   'retry-base-not-contained': 'world',
   'stacked-base-merged': 'world',
   'lane-busy': 'world',

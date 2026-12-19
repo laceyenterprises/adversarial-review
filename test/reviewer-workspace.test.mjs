@@ -496,13 +496,14 @@ test('reviewer uses the target owner credential only for its fetch child', async
       { warn: message => warnings.push(message) }, false, { repo, selectToken }), false);
     assert.deepEqual(selectToken.mock.calls.map(call => call.arguments[0].target), [`repos/${repo}`]);
     assert.equal(calls[0].options.env.GIT_CONFIG_COUNT, undefined);
-    const remote = available ? `https://github.com/${repo}.git` : 'origin';
+    const url = `https://github.com/${repo}.git`;
+    const remote = available ? `https::${url}` : 'origin';
     assert.deepEqual(calls[1].args, ['--no-replace-objects', 'fetch', '--no-auto-maintenance', '--no-tags',
       '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', remote, headSha]);
     const childEnv = calls[1].options.env;
     if (available) {
       const index = Number(childEnv.GIT_CONFIG_COUNT) - 3;
-      assert.equal(childEnv[`GIT_CONFIG_KEY_${index}`], `http.${remote}.extraHeader`);
+      assert.equal(childEnv[`GIT_CONFIG_KEY_${index}`], `http.${url}.extraHeader`);
       assert.equal(childEnv[`GIT_CONFIG_VALUE_${index}`], `Authorization: Basic ${basic}`);
     } else {
       assert.deepEqual(childEnv, calls[0].options.env);

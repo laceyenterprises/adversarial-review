@@ -79,12 +79,11 @@ after known launch custody has ended. Workspace reads with no usable rows add
 no launch IDs. SRE tracks retry-exhausted cases that
 reach operator merge over 48 hours.
 
-Under CAPREHEADOWN-03, a current-head reservation with an inconclusive
-dispatch can replay the same key at most three times, after one, two and four
-minutes. The reservation spends one per-head charge throughout. A terminal
-refusal spends the reservation even when `hq dispatch` exits non-zero.
-`dispatch-retry-backoff` and `dispatch-retry-exhausted` grant no live custody
-and follow ordinary escalation.
+An inconclusive cap-rehead dispatch reuses its HQ-valid key after backoff of one,
+two and then four minutes between subsequent attempts. Legacy exhausted rows
+resume with the corrected key. A terminal refusal spends the reservation.
+Backoff grants no live custody. Dispatch refusals log an exit code when available
+and a bounded redacted stderr tail. Retain the next organic launch ID or refusal.
 
 An unreadable initial empty-close probe can release a PR to ordinary review
 admission when a fresh GitHub subject read confirms the same open, nonempty

@@ -289,6 +289,11 @@ function isSettledMergeNoLaunch(result) {
     && !isOrphanRecoveryWait({ ...result, recoveryWait: false });
 }
 
+// REPAIROBSERVE-01: a pending repair epoch owns the PR. Its refusal defers to
+// the epoch's lifecycle: it spends no attempt and pages nothing. Scoped to this
+// watchdog so closure routing keeps its own handling of the reason.
+const isRepairOwnedRefusal = result => result?.reason === 'repair-in-place-owned';
+
 function attemptSummary(retry) {
   const reason = text(retry?.reason);
   const holdReason = retry?.holdReason || (reason.startsWith('harness-hold:') ? reason.slice('harness-hold:'.length) : null);
@@ -538,7 +543,8 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
       retry = { ...attempt, code: error.code, status: error.status || error.statusCode };
       if (signal?.aborted) throw error;
     } finally {
-      if (isOrphanRecoveryWait(retry || attempt) && !isSettledMergeNoLaunch(retry || attempt)) {
+      if (isRepairOwnedRefusal(retry || attempt)
+        || (isOrphanRecoveryWait(retry || attempt) && !isSettledMergeNoLaunch(retry || attempt))) {
         outcomes.pop();
         db.prepare('UPDATE heads SET attempts=attempts-1, outcomes=?, evidence=? WHERE head=?')
           .run(JSON.stringify(outcomes), JSON.stringify(attempt), headSha);
@@ -554,7 +560,7 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
     // A recovery daemon merge is a completed close, never a refused dispatch.
     if (retry?.reason === 'daemon-merged') return retry.daemonCleanMerge?.remoteMergedConfirmed === true
       ? { outcome: 'pr-terminal', terminalReason: 'merged', amaClosureResult: retry } : pending;
-    if (recoveryExpired) return await pageTransition(`dispatch-refused:${text(retry?.reason || 'no-receipt')}`);
+    if (recoveryExpired && !isRepairOwnedRefusal(retry)) return await pageTransition(`dispatch-refused:${text(retry?.reason || 'no-receipt')}`);
     return pending;
   } finally { try { db?.close(); } finally { fsImpl.closeSync(fd); } }
 }

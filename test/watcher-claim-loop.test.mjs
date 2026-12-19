@@ -5958,6 +5958,68 @@ test('OWNERDEADLINE-01: every open subject visits deadline recovery before revie
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
+for (const pending of [true, false]) test(`REPAIROBSERVE-01: exhausted ownership recovery still observes a launchless repair epoch (${pending ? 'pending epoch' : 'no epoch'})`, () => {
+  const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-repair-observe-'));
+  try {
+    const repairUrl = fileUrl('src', 'repair-epochs.mjs');
+    const head = 'b'.repeat(40);
+    const rootDir = path.join(tmp, 'repair-root');
+    const wrapper = `
+      import * as actual from ${JSON.stringify(`${repairUrl}?actual`)};
+      export * from ${JSON.stringify(`${repairUrl}?actual`)};
+      export function pendingRepairEpoch(_root, identity) {
+        return actual.pendingRepairEpoch(${JSON.stringify(rootDir)}, identity);
+      }
+      export function reconcileRepairOwner(args) {
+        if (args.prNumber !== 101) return null;
+        (globalThis.repairObservations ||= []).push(args.headSha);
+        return actual.reconcileRepairOwner({ ...args, rootDir: ${JSON.stringify(rootDir)},
+          readImpl: async () => ({ ok: true, roots: [], rows: [], retryEdges: [],
+            absenceProof: { version: 1, kind: 'canonical-exact-selector-absence' } }) });
+      }
+    `;
+    const loaderPath = path.join(tmp, 'loader.mjs'), registerPath = path.join(tmp, 'register.mjs'), runnerPath = path.join(tmp, 'runner.mjs');
+    writeFileSync(loaderPath, buildLoaderSource({ subjectHeads: { 101: head }, deadlineRecoverySource: `
+      export async function recoverOwnerlessReview() { return null; }
+      export async function recoverOverdueOwnership() { return { outcome: 'recovery-exhausted' }; }
+    ` }).replace('  return nextLoad(url, context);',
+      `  if (url === ${JSON.stringify(repairUrl)}) {
+        return { format: 'module', shortCircuit: true, source: ${JSON.stringify(wrapper)} };
+      }
+      return nextLoad(url, context);`));
+    writeFileSync(registerPath, buildRegisterSource(loaderPath));
+    writeFileSync(runnerPath, buildRunnerSource({
+      freshHeads: { 101: head },
+      prePollSetup: `
+        const { reserveRepairEpoch } = await import('${repairUrl}?actual');
+        if (${pending}) {
+          const reserved = reserveRepairEpoch({ rootDir: ${JSON.stringify(rootDir)},
+            repo: 'laceyenterprises/adversarial-review', prNumber: 101, headSha: '${head}',
+            ownerKey: 'synthetic-repair-key', cause: 'closure-retry-exhausted' });
+          assert.equal(reserved.ok, true);
+        }
+      `,
+      afterFirstPoll: `
+        const { pendingRepairEpoch } = await import('${repairUrl}?actual');
+        const epoch = pendingRepairEpoch(${JSON.stringify(rootDir)},
+          { repo: 'laceyenterprises/adversarial-review', prNumber: 101 });
+        assert.deepEqual(globalThis.repairObservations, ['${head}']);
+        if (${pending}) {
+          assert.equal(epoch.ownerState, 'absent');
+          assert.equal(Number.isFinite(Date.parse(epoch.ownerObservedAt)), true);
+        } else assert.equal(epoch, null);
+        // The recovery-owned return is unchanged: nothing is admitted or claimed.
+        assert.ok(!claims.some(claim => claim.prNumber === 101));
+        assert.ok(!(globalThis.__watcherClaimLoopReviewerSpawns || []).some(s => s.subjectContext?.prNumber === 101));
+      `,
+    }));
+    const result = spawnSync(process.execPath, ['--no-warnings', '--import', pathToFileURL(registerPath).href, runnerPath], {
+      cwd: REPO_ROOT, encoding: 'utf8', timeout: 30000, env: fixtureEnv(installGhFixture(tmp)),
+    });
+    assert.equal(result.status, 0, `${result.stdout || ''}${result.stderr || ''}`);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
 function runFinalRoundOwnerFixture(tmp, { liveHead, postedSource, afterFirstPoll, repairEpoch, integration }) {
   const postedUrl = fileUrl('src', 'posted-review-row.mjs');
   const finalRoundUrl = fileUrl('src', 'comment-only-final-round.mjs');

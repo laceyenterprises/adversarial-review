@@ -948,7 +948,19 @@ async function runReviewSubjectPhases(entry, ctx) {
           // Pending review recovery and exhausted routes own this pass too;
           // admission must not reuse the row captured before recovery acted.
           if (recovered?.outcome === 'ama-dispatched') return ['ama-dispatched', 'ama-closer'];
-          if (recovered?.outcome != null) return ['ownership-recovery', 'watcher-recovery'];
+          if (recovered?.outcome != null) {
+            // REPAIROBSERVE-01: an exhausted recovery must not hide a pending
+            // repair epoch. Observation only; the absent-epoch path retires it.
+            if (effectiveDomainId === CODE_PR_DOMAIN_ID) {
+              try {
+                await reconcileRepairOwner({ rootDir: ROOT, repo: repoPath, prNumber,
+                  headSha: subject.headSha, includeReviewedHead: true });
+              } catch (error) {
+                console.error(`[watcher] repair observation deferred for ${repoPath}#${prNumber}: ${error.message}`);
+              }
+            }
+            return ['ownership-recovery', 'watcher-recovery'];
+          }
         } catch (error) {
           console.warn(`[watcher] OWNERDEADLINE-01 deadline recovery deferred for ${repoPath} PR ${prNumber}: ${error.message}`);
         }

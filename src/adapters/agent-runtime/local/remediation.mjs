@@ -491,6 +491,19 @@ function readWorkerClasses(nowMs, args = {}) {
   return {classes: observed.data.classes};
 }
 
+// Declared allowlist order for a class, from the published registry only. An
+// unavailable registry yields [] so callers keep their no-substitution behavior.
+async function readWorkerClassAllowedModels(className, { env = process.env, hqRoot = env.HQ_ROOT } = {}) {
+  try {
+    await ensureWorkerRegistryReady({ env });
+    const allowed = readWorkerClasses(Date.now(), { env, hqRoot }).classes[className]?.allowedModels;
+    return Array.isArray(allowed) ? allowed.filter(model => typeof model === 'string') : [];
+  } catch (error) {
+    if (error instanceof RegistryUnavailableError) return [];
+    throw error;
+  }
+}
+
 function resolveRemediationModel(className, {
   env = process.env,
   hqRoot = env.HQ_ROOT,
@@ -1489,6 +1502,7 @@ export {
   resolveGeminiCliPath,
   resolveGeminiRemediationModel,
   resolveRemediationModel,
+  readWorkerClassAllowedModels,
   readCommittedWorkerModelSeed,
   RegistryUnavailableError,
   prefetchWorkerRegistry,

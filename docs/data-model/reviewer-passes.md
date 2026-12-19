@@ -306,6 +306,11 @@ settles as `failed` with the normal terminal attempt charge and is excluded
 from automatic infrastructure recovery. Updating configuration alone does not
 re-arm the same head: an operator retrigger or a new head is required.
 
+A pass retried on an allowlisted model after such a refusal carries
+`metadata.reviewerModelSubstitution: { refusedModel, chosenModel, source:
+'live-catalog', matchRule: 'exact' | 'unversioned-alias' }`. It is a new ledger
+attempt; the refused pass keeps its failure metadata. Absent otherwise.
+
 For remediation passes, `attempt_number` is the next unused remediation
 attempt for the PR (`MAX(attempt_number) + 1`), assigned when the worker is
 spawned. It is monotonic across retries and is not the bounded remediation

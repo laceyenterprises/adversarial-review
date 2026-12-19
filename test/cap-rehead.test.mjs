@@ -197,11 +197,15 @@ function fakeHq(f, outcomes) {
   const launches = new Map();
   f.args.execFileImpl = async (_bin, argv) => {
     const key = argv[argv.indexOf('--idempotency-key') + 1];
+    assert.match(key, /^cap-rehead\.[a-f0-9]{64}$/);
     const { retryCount, nextRetryAt } = readLedger(f).attempts.at(-1);
     f.calls.push({ key, retryCount, nextRetryAt,
       prompt: argv[argv.indexOf('--prompt') + 1], workerClass: argv[argv.indexOf('--worker-class') + 1] });
-    if (!launches.has(key)) launches.set(key, `lrq-${launches.size + 1}`);
     const outcome = outcomes.shift() || 'ack';
+    if (outcome === 'transport') throw Object.assign(new Error('synthetic dispatch failure'), {
+      code: 75, stderr: `${'x'.repeat(2500)}\nservice unavailable: synthetic-private-value`,
+    });
+    if (!launches.has(key)) launches.set(key, `lrq-${launches.size + 1}`);
     if (outcome === 'timeout') throw Object.assign(new Error('synthetic timeout'), { killed: true, signal: 'SIGTERM' });
     return { stdout: JSON.stringify({ launchRequestId: launches.get(key), status: 'running' }) };
   };
@@ -297,33 +301,50 @@ test('CAPREHEADOWN-03: operation-signal aborts report timeout', async t => {
   assert.equal(readLedger(f).attempts[0].status, 'unacknowledged');
 });
 
-test('CAPREHEADOWN-03: backoff avoids preflight and writes, then exhausts the same-head retry ceiling', async t => {
+for (const legacy of [false, true]) test(`unclassified failures exhaust same-head retries (${legacy ? 'legacy exhausted reservation' : 'new reservation'})`, async t => {
   const f = fixture(t);
-  fakeHq(f, ['timeout', 'timeout', 'timeout', 'timeout']);
+  f.args.env = { ...f.args.env, HQ_TEST_SECRET: 'synthetic-private-value' };
+  const launches = fakeHq(f, Array(4).fill('transport'));
   const ledgerPath = capReheadLedgerPath(f.args.rootDir, f.args.repo, f.args.prNumber);
+  if (legacy) {
+    mkdirSync(join(f.args.rootDir, 'data', 'follow-up-jobs', 'cap-rehead'), { recursive: true });
+    writeFileSync(ledgerPath, JSON.stringify({ schemaVersion: 1, repo: f.args.repo, prNumber: f.args.prNumber, attempts: [{
+      headSha: f.args.headSha, workerClass: 'codex', updateMode: 'squash', status: 'unacknowledged',
+      recordedAt: '2026-12-08T03:08:00.000Z', retryCount: 3,
+    }] }));
+  }
+  const fileIdentities = () => [ledgerPath, f.calls[0].prompt].map(path => statSync(path).ino);
   const noPreflight = {
-    probeOwnershipImpl: () => assert.fail('ownership preflight ran during backoff'),
-    readCurrentPrImpl: () => assert.fail('PR preflight ran during backoff'),
+    probeOwnershipImpl: () => assert.fail('ownership preflight ran during backoff or exhaustion'),
+    readCurrentPrImpl: () => assert.fail('PR preflight ran during backoff or exhaustion'),
   };
-  assert.equal((await f.run()).detail, 'timeout');
+  assert.equal((await f.run()).detail, 'transport-failure');
+  const event = f.events.at(-1);
+  assert.equal(event.event, 'ama.cap_rehead.skipped');
+  assert.equal(event.exitCode, 75);
+  assert.ok(event.stderrTail.length <= 2000);
+  assert.match(event.stderrTail, /service unavailable: \[REDACTED\]$/);
+  assert.doesNotMatch(event.stderrTail, /synthetic-private-value/);
   assert.ok(Date.parse(f.calls[0].nextRetryAt) > Date.parse(readLedger(f).attempts[0].nextRetryAt));
   for (const delay of [60_000, 120_000, 240_000]) {
-    const promptPath = f.calls[0].prompt;
-    const fileIdentities = () => [ledgerPath, promptPath].map(path => statSync(path).ino);
     const before = fileIdentities();
     f.advance(delay - 1);
     assert.equal((await f.run(noPreflight)).reason, 'dispatch-retry-backoff');
     assert.deepEqual(fileIdentities(), before);
     f.advance(1);
-    assert.equal((await f.run()).detail, 'timeout');
+    assert.equal((await f.run()).detail, 'transport-failure');
   }
   const { attempts } = readLedger(f);
   assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].dispatchKeyVersion, 2);
   assert.equal(attempts[0].retryCount, 3);
   assert.equal(attempts[0].nextRetryAt, undefined);
+  assert.equal(launches.size, 0);
+  const before = fileIdentities();
   f.advance(600_000);
   assert.equal((await f.run(noPreflight)).reason, 'dispatch-retry-exhausted');
-  assert.equal(f.calls.length, 4);
+  assert.deepEqual(fileIdentities(), before);
+  assert.equal(new Set(f.calls.map(call => call.key)).size, 1);
   assert.deepEqual(f.calls.map(call => call.retryCount), [0, 1, 2, 3]);
   assert.equal((await f.run({ headSha: 'b'.repeat(40) })).dispatched, true);
 });
@@ -335,7 +356,7 @@ test('CAPREHEADOWN-03: the unacknowledged ledger shape seen on agent-os#12262 is
   mkdirSync(join(f.args.rootDir, 'data', 'follow-up-jobs', 'cap-rehead'), { recursive: true });
   writeFileSync(file, JSON.stringify({ schemaVersion: 1, repo: f.args.repo, prNumber: 17, attempts: [{
     headSha: f.args.headSha, workerClass: 'codex', updateMode: 'squash', status: 'unacknowledged',
-    recordedAt: '2026-12-08T03:08:00.000Z' }] }));
+    recordedAt: '2026-12-08T03:08:00.000Z', retryCount: 3 }] }));
   const result = await f.run();
   assert.equal(result.dispatched, true);
   assert.equal(f.calls.length, 1);

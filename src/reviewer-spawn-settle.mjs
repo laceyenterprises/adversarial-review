@@ -45,6 +45,7 @@ import { hasReviewerCancellation, readReviewerRunRecord, TERMINAL_RUN_STATES } f
 //    settleReviewerAttempt as the injected `markReviewHeartbeat` param.
 import { deliverAlert } from './alert-delivery.mjs';
 import { parseReviewerModelUnavailable } from './adapters/reviewer-runtime/cli-direct/classification.mjs';
+import { selectReviewerModelSubstitution } from './reviewer-model-substitution.mjs';
 import { randomUUID } from 'node:crypto';
 import { parseReviewerQuotaExhaustion } from './reviewer-quota-signal.mjs';
 import { startGeminiQuotaCooldown } from './gemini-quota-cooldown.mjs';
@@ -695,29 +696,61 @@ async function spawnReviewerWithinRepositoryCycle(args) {
   })) {
     return runFallback();
   }
-  const result = await spawnReviewerOnce({
+  const runOnce = (extra = {}) => spawnReviewerOnce({
     ...args,
+    ...extra,
     onPostOperationSettled: (result) => {
       if (!result.ok && (result.failureClass === 'reviewer-model-unavailable'
         || (canFallback && result.failureClass === QUOTA_EXHAUSTED_FAILURE_CLASS))) return;
       args.onPostOperationSettled?.(result);
     },
   });
+  let result = await runOnce();
   if (!result.ok && result.failureClass === 'reviewer-model-unavailable') {
     const diagnostic = [result.error, result.stderr, result.stderrTail].filter(Boolean).join('\n');
     const detail = result.failureDetail || parseReviewerModelUnavailable(diagnostic) || { refusedModel: 'unknown', availableModels: [] };
     console.warn(`[watcher] reviewer-model-unavailable: ${diagnostic}`);
+    const substitution = await selectReviewerModelSubstitution({ detail, env, log: console,
+      resolveGeminiRuntimeImpl: args.resolveGeminiRuntimeImpl, readAllowedModelsImpl: args.readReviewerClassAllowedModelsImpl });
     try {
       await (args.deliverAlertImpl || deliverAlert)(
-        `Adversarial reviewer model refused: ${detail.refusedModel}\nAvailable models:\n${detail.availableModels.join('\n')}\nUpdate the configured reviewer model.`,
+        `Adversarial reviewer model refused: ${detail.refusedModel}\nAvailable models:\n${detail.availableModels.join('\n')}\n`
+        + (substitution ? `Retrying once on allowlisted ${substitution.chosenModel} (${substitution.matchRule}). ` : '')
+        + 'Update the configured reviewer model.',
         { event: 'reviewer.model_unavailable', payload: detail, env: args.env || process.env },
       );
     } catch (error) {
       console.warn(`[watcher] Failed to queue model-unavailable alert: ${error.message}`);
     }
-    if (canFallback) return runFallback(result);
-    args.onPostOperationSettled?.(result);
-    return result;
+    if (substitution) {
+      // The refused run is terminal, so the retry is a new session, ledger attempt and claim owner.
+      const reviewerSessionUuid = randomUUID();
+      let claimed = false;
+      try {
+        await args.onGeminiQuotaFallback?.({ reviewerModel: args.reviewerModel, botTokenEnv: args.botTokenEnv, reviewerSessionUuid });
+        claimed = true;
+      } catch (error) {
+        console.warn(`[watcher] reviewer model substitution skipped: ${error.message}`);
+      }
+      if (claimed) {
+        console.info(`[watcher] reviewer-selection ${args.repo}#${args.prNumber}: ${substitution.refusedModel} → ${substitution.chosenModel} (${substitution.source}/${substitution.matchRule})`);
+        result = await runOnce({
+          reviewerSessionUuid,
+          reviewerModelOverride: substitution.chosenModel,
+          reviewerModelSubstitution: substitution,
+          reviewDbAttemptNumber: nextReviewerPassAttemptNumber(rootDir, {
+            repo: args.repo, prNumber: args.prNumber, passKind: args.passKind || 'first-pass',
+            fallbackReviewAttempts: args.reviewDbAttemptNumber ?? args.reviewAttemptNumber ?? 0,
+          }),
+        });
+      }
+    }
+    // A refused substitute is never substituted again; today's outcome applies.
+    if (!result.ok && result.failureClass === 'reviewer-model-unavailable') {
+      if (canFallback) return runFallback(result);
+      args.onPostOperationSettled?.(result);
+      return result;
+    }
   }
   if (!result.ok && result.failureClass === QUOTA_EXHAUSTED_FAILURE_CLASS) {
     // The runtime owns classification. Text here is used only to recover a
@@ -902,6 +935,8 @@ async function spawnReviewerOnceWithAccount({
   claudeAccountSelection = null,
   reviewerAccountReceipt = null,
   reviewerArm = null,
+  reviewerModelOverride = null,
+  reviewerModelSubstitution = null,
   onReviewerPgid = () => {},
   onReviewerTimeoutPlan = () => {},
   onReviewerRuntimeStarted = () => {},
@@ -1085,6 +1120,7 @@ async function spawnReviewerOnceWithAccount({
         maxRemediationRounds,
         verdictOnly,
         ...(afhReviewerFallback ? { afhReviewerFallback } : {}),
+        ...(reviewerModelSubstitution ? { reviewerModelSubstitution } : {}),
       },
     });
 
@@ -1145,6 +1181,7 @@ async function spawnReviewerOnceWithAccount({
           codexBrokerProvider,
           claudeBrokerProvider,
           reviewerAccountReceipt,
+          ...(reviewerModelOverride ? { reviewerModelOverride } : {}),
           ...(reviewerArm?.harness === normalizeReviewerModel(reviewerModel) ? { reviewerArm } : {}),
           reviewerAttribution,
           ...(agyIdentity ? { agyIdentity } : {}),

@@ -1114,7 +1114,9 @@ new PR
   [prompt budgets](operational-behaviors.md#oversized-reviewer-prompts) for override knobs.
 - An Antigravity model refusal (`reviewer-model-unavailable`) queues the
   `reviewer.model_unavailable` operator alert with the refused model and full
-  offered-model list. Gemini immediately tries its configured eligible
+  offered-model list. When the refusal lists a model the `gemini-reviewer`
+  class allowlist also names, the pass first retries once on it (see below),
+  adding that model to the alert. Gemini then tries its configured eligible
   cross-model fallback, preserving the logical round budget. If no fallback
   can run, the delivery row settles as terminal `failed` on that head, even
   with lease recovery or a coincident upstream outage. Model refusals are
@@ -1122,6 +1124,14 @@ new PR
   and use `npm run retrigger-review` to re-arm the same head; a new head uses
   the normal failed-row re-arm path. Subprocess failure messages retain full
   multiline stderr so leading notices cannot hide the diagnostic.
+  The in-pass substitution (GEMNEONGONE-01) applies only to the Antigravity
+  runtime: the first `allowedModels` entry, in declared order, that the refusal
+  offers (equal after trimming, or the allowlisted name minus exactly one
+  standalone generation number, e.g. `Gemini 4 Neon (High)` → `Gemini Neon
+  (High)`; never the reverse) and that is not the refused model. The retry is
+  one new session, claim owner and ledger attempt through the same spawn path;
+  a refused substitute is never substituted again and takes the fallback or
+  terminal outcome above. The operator still updates the registry default.
 - A `failed` row is not reset by a standalone sweep. When the watcher
   rediscovers an open PR whose head differs from `reviewer_head_sha`,
   `requestReviewRereview` atomically archives the entire failed row in

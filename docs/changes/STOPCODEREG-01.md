@@ -39,3 +39,8 @@ Remediation ran `npm test -- test/hamselferrors-01.test.mjs test/hammer-api-publ
 All 40 cases passed, including the six stop-origin pins and the real bridge
 recording timeout after a successful mutation. The SMV graph and owner-document
 contract checks, lint, contract typecheck and offline walkthrough also passed.
+
+The Node 22 CI follow-up covered a replay test that assumed a silent battery
+would always hit the absolute deadline. The test now accepts either the
+absolute or no-progress timeout receipt and still checks cleanup, publication
+of the replayed head, and exact-head review handoff.

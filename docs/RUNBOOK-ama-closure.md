@@ -1317,7 +1317,10 @@ If an unbound reservation without verified publication
 still has `ownerState: unknown` when observed at least ten minutes after
 reservation, `repair-owner-unproven` names the operator in next-action and TTM
 and pages once per reservation. The page names the blocked head and
-reservation, and the operator action (REPAIROWNERSCOPE-02). With a recorded
+reservation, and the operator action. If it names `enable-dispatch-reads`, the
+watcher process lacks `ADVERSARIAL_DISPATCH_READS_ENABLED=1`. Check its loaded
+plist path with `launchctl print system/<label>`. Do not add a dispatch read grant.
+For other unproven reads, with a recorded
 scope, the action is to grant the review app a dispatch read for that project
 and the PR's repository (`operator-action:grant-owner-dispatch-read`). Without
 one, the operator finds the owner launch by its idempotency key and grants that

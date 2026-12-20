@@ -43,7 +43,10 @@ they can precede the published final remediation and are not live-head proof.
 Before admission, the watcher spaces completed observations of a pending
 reservation by at least 30 seconds, recording `ownerObservedAt`,
 `ownerState` (`live`, `decision-held`, `unknown`, `absent`, `absent-unfenced`, or `terminal`)
-and nullable `ownerLaunch`. Canonical exact-key absence increments
+and nullable `ownerLaunch`. The optional `ownerLookupError` records
+`dispatch-read-disabled` when the local dispatch read switch blocks the lookup.
+A subsequent completed observation clears it unless reads are still disabled.
+Canonical exact-key absence increments
 `absentObservations`. An unknown or positive ownership observation clears it,
 except that an unknown observation preserves an existing `absent-unfenced`
 state and count for reservations other than unscoped CWP conflicts. Intent

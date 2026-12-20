@@ -70,6 +70,35 @@ const snapshot = epoch => deriveNextActionSnapshot({ subjectKey: `${repo}#${prNu
 const CLOSER_ONLY = [{ project_ref: closerProject, repo }];
 const DECLARED = [...CLOSER_ONLY, { project_ref: handoffProject, repo }];
 
+test('a disabled dispatch lookup holds the PR and asks the operator to enable reads', async t => {
+  const f = fixture(t);
+  reserveRepairEpoch({ ...f, dispatchProjectRef: handoffProject });
+  const held = await reconcileRepairOwner({ ...f, headSha: moved, now: at(REPAIR_ABSENCE_ESCALATE_MS),
+    readImpl: (selector, args) => readDispatchLaunches(selector, { ...args, env: {} }) });
+  assert.equal(held.ownerState, 'unknown');
+  assert.equal(repairOperatorHoldReason(held), 'repair-owner-unproven');
+  assert.deepEqual(repairOwnerOperatorAction(held), { action: 'enable-dispatch-reads' });
+  assert.equal(pendingRepairEpoch(f.rootDir, f).ownerLookupError, 'dispatch-read-disabled');
+  const action = nextAction(snapshot(held));
+  assert.equal(action.action, 'operator-hold');
+  assert.ok(action.evidenceRefs.includes('operator-action:enable-dispatch-reads'));
+  assert.ok(!action.evidenceRefs.some(ref => ref.startsWith('repair-owner-scope:')));
+  assert.match(resolveTtmOwner({ repairEpoch: held }).reason, /operator action: enable-dispatch-reads/);
+  assert.equal(f.pages.length, 1);
+  assert.match(f.pages[0].text, /watcher process lacks ADVERSARIAL_DISPATCH_READS_ENABLED=1/);
+  assert.match(f.pages[0].text, /loaded plist path with `launchctl print system\/<label>`/);
+  assert.match(f.pages[0].text, /Do not add a dispatch read grant/);
+
+  const empty = fakeProducer({ launches: [], grants: DECLARED });
+  const missing = await reconcileRepairOwner({ ...f, headSha: moved,
+    now: at(REPAIR_ABSENCE_ESCALATE_MS + REPAIR_OWNER_OBSERVE_MS), readImpl: empty.readImpl });
+  assert.equal(missing.ownerState, 'unknown');
+  assert.equal(missing.ownerLookupError, undefined);
+  assert.deepEqual(repairOwnerOperatorAction(missing),
+    { action: 'grant-owner-dispatch-read', scope: 'recorded', project: handoffProject });
+  assert.equal(f.pages.length, 1, 'the hold still pages once per reservation');
+});
+
 test('a declared pr-merge-orchestration owner resolves; before the grant it escalates naming the exact pair', async t => {
   const f = fixture(t);
   reserveRepairEpoch({ ...f, dispatchProjectRef: handoffProject });

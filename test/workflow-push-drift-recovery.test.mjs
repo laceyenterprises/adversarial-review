@@ -198,6 +198,25 @@ function scopeRepository(t, { baseFiles, topicFiles, executable = [], symlinks =
   return { work, git, writeFiles, env, previousHead: git('rev-parse', 'HEAD') };
 }
 
+test('scope requires an exact finding for ordinary edits to an in-scope GitHub file', async t => {
+  const path = '.github/workflows/x.yml';
+  const f = scopeRepository(t, { baseFiles: { 'feature.txt': 'base' },
+    topicFiles: { [path]: 'name: Tests\njobs:\n  test:\n    steps:\n      - run: npm test\n' } });
+  f.writeFiles({ [path]: 'name: Unit tests\njobs:\n  test:\n    steps:\n      - run: npm test\n' });
+  f.git('commit', '-m', 'Rename workflow');
+  const check = (citedPaths, blockingPaths = []) => observeRemediationScope({ git: args => f.git(...args),
+    base: f.git('rev-parse', 'main'), originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD'),
+    readGitHubFindingPaths: blockingOnly => blockingOnly ? blockingPaths : citedPaths });
+  await assert.rejects(check([]), { code: 'remediation-protected-paths', protectedPaths: [path] });
+  await assert.rejects(check(['.github/workflows/y.yml']), { code: 'remediation-protected-paths' });
+  assert.deepEqual((await check([path])).outsideDiff, []);
+
+  f.writeFiles({ [path]: `${readFileSync(join(f.work, path), 'utf8')}  lint:\n    steps:\n      - run: npm run lint\n` });
+  f.git('commit', '-m', 'Add lint job');
+  await assert.rejects(check([path]), { code: 'remediation-ci-surface-added-without-citing-finding' });
+  assert.deepEqual((await check([path], [path])).outsideDiff, []);
+});
+
 const moduleDeclaration = 'modules/sample/state-machines.json';
 const rootDeclaration = 'state-machines.json';
 const stateIndex = 'docs/architecture/STATE-MACHINES.md';

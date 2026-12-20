@@ -11,6 +11,12 @@ publish under the original lease. The published head goes through independent
 review and required CI. The publication record and **Follow-ups** comment list
 the excluded paths for the author lane.
 
+Both hammer remediation transports check `.github/` edits against exact
+file citations from applicable review findings. A new workflow job or an
+increase in steps requires a blocking citation. The publisher refuses that
+candidate with `remediation-ci-surface-added-without-citing-finding` before
+writing the branch.
+
 The native PR-update companion `bin/remediation-scope-check.mjs` emits the
 observation as JSON for compatibility with the Agent OS publisher. Hammer lists
 each additional ordinary repair path and the reason under **Follow-ups**.

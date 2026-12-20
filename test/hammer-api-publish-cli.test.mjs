@@ -127,6 +127,12 @@ if (command === 'gh') {
     process.exit(0);
   }
   if (key === 'ls-tree') {
+    if (args.at(-1) === ':(literal)' + protectedPath) {
+      if (scenario === 'workflow-in-scope') {
+        process.stdout.write('100644 blob ' + args[1] + '\\t' + protectedPath);
+      }
+      process.exit(0);
+    }
     if (args.at(-1) === ':(literal)' + outsidePath) {
       if (onBase) process.stdout.write('100644 blob old\\t' + outsidePath);
       process.exit(0);
@@ -138,8 +144,16 @@ if (command === 'gh') {
     if (scenario === 'workflow-out-of-scope' && args[1] === '-rz') {
       process.stdout.write('100644 blob ' + (args[2] === local ? 'new' : 'old') + '\\t' + protectedPath + '\\0');
     }
+    if (scenario === 'workflow-in-scope' && args[1] === '-rz') {
+      process.stdout.write('100644 blob ' + args[2] + '\\t' + protectedPath + '\\0');
+    }
   }
-  else if (key === 'cat-file') process.stdout.write('a');
+  else if (key === 'cat-file') {
+    if (scenario === 'workflow-in-scope' && args[1] === 'blob') {
+      process.stdout.write('jobs:\\n  test:\\n    steps:\\n      - run: npm test\\n');
+      if (args[2] === local) process.stdout.write('      - run: npm run lint\\n');
+    } else process.stdout.write('a');
+  }
   else if (key === 'rev-parse') process.stdout.write(args.includes('--is-shallow-repository') ? 'false\\n'
     : args.at(-1).endsWith('^{tree}') ? (args.at(-1) === before + '^{tree}' ? 'previous-tree\\n' : 'tree\\n') : local + '\\n');
   else if (key === 'diff' || (key === 'log' && args.includes('--name-only'))) {
@@ -151,6 +165,7 @@ if (command === 'gh') {
     process.stdout.write('file\\0');
     if (scenario === 'out-of-scope' && args.includes(local)) process.stdout.write(outsidePath + '\\0');
     if (scenario === 'workflow-out-of-scope' && args.includes(local)) process.stdout.write('.github/workflows/ci.yml\\0');
+    if (scenario === 'workflow-in-scope') process.stdout.write(protectedPath + '\\0');
   }
   else if (key === 'log') process.stdout.write(args.some(arg => arg.includes('%an%x00'))
     ? ['Hammer', 'hammer@example.invalid', '2030-01-01T00:00:00Z', 'Hammer', 'hammer@example.invalid', '2030-01-01T00:00:00Z', 'HAM\\ntrailers\\n'].join('\\0')
@@ -443,6 +458,27 @@ test('publication evidence warns with bounded reasons and keeps the successful p
 });
 
 for (const route of ['API', 'Git']) {
+  for (const severity of ['none', 'Non-blocking', 'Blocking']) {
+    test(`Hammer ${route} checks added steps on an in-scope workflow with ${severity} finding evidence`, async t => {
+      const reviews = severity === 'none' ? [] : [{
+        user: { login: amaAuthoritativeReviewerLoginsForModel('claude')[0] }, commit_id: beforeSha,
+        state: 'COMMENTED', body: `## ${severity} issues
+- **Missing lint**
+  - **File:** \`.github/workflows/ci.yml:4\`
+  - **Problem:** The workflow omits lint.
+  - **Recommended fix:** Add a lint step.
+`,
+      }];
+      const f = fixture(t, 'workflow-in-scope', 'pr', { reviews });
+      const result = await (route === 'API' ? f.run() : f.push().catch(error => JSON.parse(error.stdout)));
+      assert.equal(result.route, severity === 'Blocking' ? 'published' : 'refused', result.reason);
+      if (severity !== 'Blocking') {
+        assert.equal(result.code, 'remediation-ci-surface-added-without-citing-finding');
+        assert.equal(f.calls().some(call => ['mutation', 'push'].includes(call.key)), false);
+      }
+    });
+  }
+
   test(`Hammer ${route} publishes the reduced tree under the original lease and reports the exclusion`, async t => {
     const f = fixture(t, 'workflow-out-of-scope');
     const result = await (route === 'API' ? f.run() : f.push());

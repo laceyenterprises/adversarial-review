@@ -7,7 +7,7 @@ import { hammerGhCall, hammerLocalGit, hammerNetworkCall } from './hammer-api-ne
 import { hammerTokenSession } from '../hammer-token.mjs';
 import { proveRebaseResult } from './rebase-result.mjs';
 import { latestAuthoritativeReviewInAncestry } from './reviewer-authority.mjs';
-import { latestReviewerFindingPaths, observeRemediationScope, scopePublicationCandidate } from '../remediation-scope.mjs';
+import { githubFindingPaths, latestReviewerFindingPaths, observeRemediationScope, scopePublicationCandidate } from '../remediation-scope.mjs';
 import { readRemediationScopeBaseline, recordRemediationScopeObservation } from '../remediation-scope-observation.mjs';
 import { readRequiredScopeEvidence, scopeEvidencePages } from '../remediation-scope-ci.mjs';
 import { withGitHubBudgetScope } from '../rate-limit-throttle.mjs';
@@ -61,18 +61,25 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
   const scopeBaseline = readRemediationScopeBaseline({ repo, prNumber, headSha: originalHead, rootDir: process.env.HAM_ROOT_DIR });
   const localGit = (args, overlay) => hammerLocalGit(['--no-replace-objects', ...args],
     { env: { ...process.env, ...overlay } }).toString();
+  const readReviews = async () => {
+    const pages = JSON.parse(await hammerGhCall(['api', '--paginate', '--slurp',
+      `repos/${repo}/pulls/${prNumber}/reviews?per_page=100`]));
+    if (!Array.isArray(pages) || !pages.every(Array.isArray)) throw refusal('review evidence unavailable for remediation scope');
+    const reviews = pages.flat();
+    const applicable = await latestAuthoritativeReviewInAncestry(reviews, originalHead, async (from, to) => {
+      return JSON.parse(await hammerGhCall(['api', `repos/${repo}/compare/${from}...${to}`]));
+    });
+    return [reviews, applicable?.commit_id];
+  };
+  let reviews;
+  const readFindingPaths = async select => {
+    const [rows, reviewedHead] = await (reviews ??= readReviews());
+    return reviewedHead ? latestReviewerFindingPaths(rows, reviewedHead, select) : [];
+  };
   const observe = candidate => observeRemediationScope({ git: localGit,
     base, originalHead, previous: previousHead, candidate, ...scopeBaseline,
-    readFindingPaths: async () => {
-      const pages = JSON.parse(await hammerGhCall(['api', '--paginate', '--slurp',
-        `repos/${repo}/pulls/${prNumber}/reviews?per_page=100`]));
-      if (!Array.isArray(pages) || !pages.every(Array.isArray)) throw refusal('review evidence unavailable for remediation scope');
-      const reviews = pages.flat();
-      const applicable = await latestAuthoritativeReviewInAncestry(reviews, originalHead, async (from, to) => {
-        return JSON.parse(await hammerGhCall(['api', `repos/${repo}/compare/${from}...${to}`]));
-      });
-      return applicable ? latestReviewerFindingPaths(reviews, applicable.commit_id) : [];
-    },
+    readFindingPaths: () => readFindingPaths(),
+    readGitHubFindingPaths: blockingOnly => readFindingPaths(body => githubFindingPaths(body, blockingOnly)),
     readFailedChecks: async paths => {
       const signal = AbortSignal.timeout(15_000);
       const call = async args => (await execGhWithRetry({ args, signal, hammerToken: true,

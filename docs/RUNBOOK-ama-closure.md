@@ -1316,10 +1316,15 @@ never overwritten; a contradicting owner record leaves ownership unproven.
 If an unbound reservation without verified publication
 still has `ownerState: unknown` when observed at least ten minutes after
 reservation, `repair-owner-unproven` names the operator in next-action and TTM
-and pages once per reservation. The page names the blocked head and
-reservation, and the operator action. If it names `enable-dispatch-reads`, the
-watcher process lacks `ADVERSARIAL_DISPATCH_READS_ENABLED=1`. Check its loaded
-plist path with `launchctl print system/<label>`. Do not add a dispatch read grant.
+and pages once per reservation. The page names the blocked head, the
+reservation and the operator action at first escalation. Consult next-action
+or TTM for the current operator action after that page.
+If the action is `enable-dispatch-reads`, check the loaded watcher plist path
+with `launchctl print gui/<uid>/<label>`, using the watcher account's UID and
+LaunchAgent label. Verify `ADVERSARIAL_DISPATCH_READS_ENABLED=1`. If the plist
+only enables worker observations, check the watcher log for
+`[public-observations] startup session unavailable` and investigate session
+bootstrap. Do not add a dispatch read grant for this action.
 For other unproven reads, with a recorded
 scope, the action is to grant the review app a dispatch read for that project
 and the PR's repository (`operator-action:grant-owner-dispatch-read`). Without

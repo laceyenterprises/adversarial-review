@@ -9,6 +9,11 @@ The repair epoch records `ownerLookupError: dispatch-read-disabled` for that
 lookup failure. The page, next-action evidence and TTM use the
 `enable-dispatch-reads` action.
 
+The page directs operators to the watcher's per-user LaunchAgent and gives
+the startup log marker for session bootstrap failures when only worker
+observations are enabled. The first page records the action at escalation.
+Next-action and TTM report the current action as observations change.
+
 ## Verification
 
 On main, `node --test test/repairownerscope-02.test.mjs` reproduced the

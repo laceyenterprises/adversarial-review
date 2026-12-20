@@ -85,8 +85,9 @@ test('a disabled dispatch lookup holds the PR and asks the operator to enable re
   assert.ok(!action.evidenceRefs.some(ref => ref.startsWith('repair-owner-scope:')));
   assert.match(resolveTtmOwner({ repairEpoch: held }).reason, /operator action: enable-dispatch-reads/);
   assert.equal(f.pages.length, 1);
-  assert.match(f.pages[0].text, /watcher process lacks ADVERSARIAL_DISPATCH_READS_ENABLED=1/);
-  assert.match(f.pages[0].text, /loaded plist path with `launchctl print system\/<label>`/);
+  assert.match(f.pages[0].text, /verify ADVERSARIAL_DISPATCH_READS_ENABLED=1/);
+  assert.match(f.pages[0].text, /loaded plist path with `launchctl print gui\/<uid>\/<label>`/);
+  assert.match(f.pages[0].text, /If only worker observations are enabled, check for `\[public-observations\] startup session unavailable`/);
   assert.match(f.pages[0].text, /Do not add a dispatch read grant/);
 
   const empty = fakeProducer({ launches: [], grants: DECLARED });
@@ -96,6 +97,8 @@ test('a disabled dispatch lookup holds the PR and asks the operator to enable re
   assert.equal(missing.ownerLookupError, undefined);
   assert.deepEqual(repairOwnerOperatorAction(missing),
     { action: 'grant-owner-dispatch-read', scope: 'recorded', project: handoffProject });
+  assert.ok(nextAction(snapshot(missing)).evidenceRefs.includes('operator-action:grant-owner-dispatch-read'));
+  assert.match(resolveTtmOwner({ repairEpoch: missing }).reason, /operator action: grant-owner-dispatch-read/);
   assert.equal(f.pages.length, 1, 'the hold still pages once per reservation');
 });
 

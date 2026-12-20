@@ -81,8 +81,10 @@ export function repairOwnerOperatorAction(epoch) {
 function repairOwnerOperatorText(epoch, repo) {
   const action = repairOwnerOperatorAction(epoch);
   if (action?.action === 'enable-dispatch-reads') {
-    return 'Operator action: the watcher process lacks ADVERSARIAL_DISPATCH_READS_ENABLED=1. '
-      + "Check the watcher's loaded plist path with `launchctl print system/<label>`. Do not add a dispatch read grant.";
+    return 'Operator action: enable dispatch reads in the watcher. '
+      + "Check the watcher's loaded plist path with `launchctl print gui/<uid>/<label>` and verify ADVERSARIAL_DISPATCH_READS_ENABLED=1. "
+      + 'If only worker observations are enabled, check for `[public-observations] startup session unavailable` and investigate session bootstrap. '
+      + 'Do not add a dispatch read grant.';
   }
   if (action?.scope === 'recorded') {
     return `Operator action: grant the review app a dispatch read for project ${action.project} `

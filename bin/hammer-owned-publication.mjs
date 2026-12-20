@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { lstatSync, rmSync } from 'node:fs';
 import { hammerNetworkCall, hammerLocalGit, hammerNetworkClock, isTransientHammerNetworkError } from '../src/ama/hammer-api-network.mjs';
-import { hammerPublicationFailureReason } from '../src/ama/hammer-api-publish.mjs';
+import { hammerPublicationFailureOutcome, hammerPublicationFailureReason } from '../src/ama/hammer-api-publish.mjs';
 import { withHammerPublication, settleHammerRebasePublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { assertHammerSourceValidation, checkHammerRemediationScope, inspectHammerSource, movedPublicationHead, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
 import { progressingOperationTimeoutMs } from '../src/load-aware-timeout.mjs';
@@ -315,8 +315,7 @@ try {
   process.stdout.write(`${JSON.stringify(result.result ?? result)}\n`);
   if (result.phaseOutcome === 'head-changed') process.exitCode = 20;
 } catch (error) {
-  const phaseOutcome = error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
-    : error.phaseOutcome ?? 'source-publication-refused';
+  const phaseOutcome = hammerPublicationFailureOutcome(error);
   if (mode === 'head') {
     process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error),
       ...(typeof error.code === 'string' && error.code.startsWith('remediation-') && { code: error.code }) })}\n`);

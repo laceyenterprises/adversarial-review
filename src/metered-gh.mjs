@@ -13,6 +13,7 @@ import {
   awaitThrottleIfNeeded, extractRateLimitObservation, recordResponseRateLimit,
   readGitHubBudgetBucketsSync, resolveThrottleFloor, markGitHubRateLimited,
   recordRateLimitedCall, currentGitHubBudgetScope, GitHubBudgetDeferredError,
+  RATE_LIMIT_LOCK_TIMEOUT, RATE_LIMIT_LOCK_TIMEOUT_EXIT_STATUS,
   classifyGitHubRateLimit, isGitHubRateLimitError, githubCredential, githubBudgetKey, scopedGitHubRateLimit, githubBudgetBelowFloor, githubBudgetFloor,
 } from './rate-limit-throttle.mjs';
 
@@ -288,10 +289,18 @@ function meteredExecFile(execFileImpl = execFileAsync, command, args, {
 function bridgeCall(action, payload, env) {
   const logRoot = resolveDefaultApiCallRootDir({ ...process.env, ...env });
   env = { ...env, ...(logRoot ? { GHO_API_CALL_LOG_ROOT_DIR: logRoot } : { GHO_API_CALL_LOG_DISABLE: '1' }) };
-  return execFileSync(process.execPath, [bridge, action], {
-    input: JSON.stringify(payload), encoding: 'utf8', env,
-    maxBuffer: 1024 * 1024,
-  });
+  try {
+    return execFileSync(process.execPath, [bridge, action], {
+      input: JSON.stringify(payload), encoding: 'utf8', env,
+      maxBuffer: 1024 * 1024,
+    });
+  } catch (error) {
+    if (error.status === RATE_LIMIT_LOCK_TIMEOUT_EXIT_STATUS) {
+      error.code = RATE_LIMIT_LOCK_TIMEOUT;
+      error.rateLimitBridgeAction = action;
+    }
+    throw error;
+  }
 }
 
 function finishSync(result, { failed = false, resource = 'core', env, credential = githubCredential({ env }) } = {}) {

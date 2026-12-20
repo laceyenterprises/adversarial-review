@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { hammerNetworkCall, hammerLocalGit } from '../src/ama/hammer-api-network.mjs';
-import { hammerPublicationFailureReason, isHammerApiChange, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
+import { hammerPublicationFailureOutcome, hammerPublicationFailureReason, isHammerApiChange, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
 import { assertHammerSourceValidation, checkHammerRemediationScope, inspectHammerSource, readHammerSource, recordHammerScopeObservation } from '../src/ama/hammer-source-publication.mjs';
 import { recordHammerScopeDisclosure } from '../src/ama/hammer-scope-evidence.mjs';
 import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
@@ -76,8 +76,7 @@ try {
     ...(result.route === 'published' && scopeAdmissions?.length && { scopeAdmissions }) })}\n`);
 } catch (error) {
   process.stdout.write(`${JSON.stringify({ route: 'refused', reason: hammerPublicationFailureReason(error),
-    phaseOutcome: error.gitCredentialRefreshFailed ? 'git-credential-refresh-failed'
-      : error.phaseOutcome ?? 'source-publication-refused',
+    phaseOutcome: hammerPublicationFailureOutcome(error),
     ...(typeof error.code === 'string' && error.code.startsWith('remediation-') && { code: error.code }),
     pushedHead, previousHead, ...(pushedHead && { ...exclusions, scopeAdmissions }) })}\n`);
 }

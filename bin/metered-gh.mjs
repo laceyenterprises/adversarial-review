@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { meteredExecFile } from '../src/metered-gh.mjs';
 import { reportHammerProgress } from '../src/ama/hammer-progress.mjs';
-import { awaitThrottleIfNeeded, recordResponseRateLimit, recordRateLimitedCall, withGitHubBudgetScope, isGitHubRateLimitError, rateLimitErrorObservation } from '../src/rate-limit-throttle.mjs';
+import { awaitThrottleIfNeeded, recordResponseRateLimit, recordRateLimitedCall, withGitHubBudgetScope, isGitHubRateLimitError, rateLimitErrorObservation, RATE_LIMIT_LOCK_TIMEOUT, RATE_LIMIT_LOCK_TIMEOUT_EXIT_STATUS } from '../src/rate-limit-throttle.mjs';
 
 function prOperation(argv) {
   // Skip repository options without mistaking option values or another
@@ -22,28 +22,34 @@ const isPrMerge = argv => prOperation(argv) === 'merge';
 
 const [action, ...args] = process.argv.slice(2);
 if (action === 'wait' || action === 'record' || action === 'limited' || action === 'admit') {
-  const payload = JSON.parse(readFileSync(0, 'utf8'));
-  // Every bridge action takes an array. Admission returns one result object,
-  // so reject unsupported batches before processing anything or emitting output.
-  if (!Array.isArray(payload) || (action === 'admit' && payload.length !== 1)) {
-    process.stderr.write(`${action} requires ${action === 'admit' ? 'exactly one payload item' : 'an array payload'}\n`);
-    process.exitCode = 1;
-  } else {
-    const recorded = [];
-    for (const item of payload) {
-      if (action === 'admit') {
-        try {
-          await withGitHubBudgetScope({}, () => awaitThrottleIfNeeded(item.resource, item.credential));
-          process.stdout.write(JSON.stringify({ deferred: false }));
-        } catch (err) {
-          if (!err.budgetDeferred) throw err;
-          process.stdout.write(JSON.stringify({ deferred: true, observation: err.observation }));
-        }
-      } else if (action === 'wait') await awaitThrottleIfNeeded(item.resource || item, item.credential);
-      else if (action === 'limited') await recordRateLimitedCall(item.resource || item, item.credential);
-      else recorded.push(await recordResponseRateLimit(item));
+  try {
+    const payload = JSON.parse(readFileSync(0, 'utf8'));
+    // Every bridge action takes an array. Admission returns one result object,
+    // so reject unsupported batches before processing anything or emitting output.
+    if (!Array.isArray(payload) || (action === 'admit' && payload.length !== 1)) {
+      process.stderr.write(`${action} requires ${action === 'admit' ? 'exactly one payload item' : 'an array payload'}\n`);
+      process.exitCode = 1;
+    } else {
+      const recorded = [];
+      for (const item of payload) {
+        if (action === 'admit') {
+          try {
+            await withGitHubBudgetScope({}, () => awaitThrottleIfNeeded(item.resource, item.credential));
+            process.stdout.write(JSON.stringify({ deferred: false }));
+          } catch (err) {
+            if (!err.budgetDeferred) throw err;
+            process.stdout.write(JSON.stringify({ deferred: true, observation: err.observation }));
+          }
+        } else if (action === 'wait') await awaitThrottleIfNeeded(item.resource || item, item.credential);
+        else if (action === 'limited') await recordRateLimitedCall(item.resource || item, item.credential);
+        else recorded.push(await recordResponseRateLimit(item));
+      }
+      if (action === 'record') process.stdout.write(JSON.stringify(recorded));
     }
-    if (action === 'record') process.stdout.write(JSON.stringify(recorded));
+  } catch (error) {
+    if (error.code !== RATE_LIMIT_LOCK_TIMEOUT) throw error;
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = RATE_LIMIT_LOCK_TIMEOUT_EXIT_STATUS;
   }
 } else if (['exec', 'exec-hammer', 'exec-git', 'exec-collector-read'].includes(action)) {
   const collectorRead = action === 'exec-collector-read';

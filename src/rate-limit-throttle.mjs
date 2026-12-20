@@ -19,6 +19,8 @@ const MIN_THROTTLE_FLOOR = 50;
 const MAX_THROTTLE_FLOOR = 1000;
 const LOCK_RETRY_MS = 50;
 const LOCK_TIMEOUT_MS = 30_000;
+export const RATE_LIMIT_LOCK_TIMEOUT = 'RATE_LIMIT_LOCK_TIMEOUT';
+export const RATE_LIMIT_LOCK_TIMEOUT_EXIT_STATUS = 75;
 const DEFAULT_RESOURCE = 'core';
 const UNKNOWN_RATE_LIMIT_RESET_MS = 60_000;
 // This request deliberately bypasses throttle admission. /rate_limit is free;
@@ -612,7 +614,7 @@ async function withSharedStateLock(sharedStatePath, callback, {
     } catch (err) {
       if (err?.code !== 'EEXIST') throw err;
       if ((nowMs() - startedAt) >= timeoutMs) {
-        throw new Error(`Timed out waiting for rate-limit lock: ${lockPath}`);
+        throw Object.assign(new Error(`Timed out waiting for rate-limit lock: ${lockPath}`), { code: RATE_LIMIT_LOCK_TIMEOUT });
       }
       if (await shouldReclaimLock()) {
         await rmImpl(lockPath, { recursive: true, force: true });

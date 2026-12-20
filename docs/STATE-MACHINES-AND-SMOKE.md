@@ -1285,7 +1285,10 @@ claim an active hammer lane. Closer-owned work with a live closer still holds.
 An explicit remediation stop with `failure.needsOperator: true` on the reviewed
 head reports an operator hold when closure would wait for remediation. Both
 stopped buckets feed the operator-decision outbox, with one receipt per PR, head
-and stop code.
+and stop code. The watcher looks up stop evidence asynchronously only for
+unresolved blocking reviews or stopped remediation. The focused offline fixture
+also verifies that settled reviews bypass stop lookup and independent closer
+holds still page after a stop receipt or when no live PR reader is supplied.
 See [operator decision notices](follow-up-runbook.md#operator-decision-notices-reviewnotice-01).
 
 Registered waiver findings page on the current open reviewed head. Live pack

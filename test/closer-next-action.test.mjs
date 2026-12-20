@@ -1674,7 +1674,7 @@ for (const bucket of ['stopped', 'stopped-archived/2026-12']) {
       writeFileSync(`${path}.tmp`, JSON.stringify({
         schemaVersion: FOLLOW_UP_JOB_SCHEMA_VERSION,
         repo, prNumber, revisionRef: head, status: 'stopped', createdAt: AT, stoppedAt: AT,
-        failure: { needsOperator, code: stopCode }, remediationWorker: { state: 'never-spawned' },
+        failure: { needsOperator }, remediationWorker: { state: 'never-spawned' },
         remediationPlan: { currentRound: 1, maxRounds: 3, stop: { code: stopCode, reason: 'Synthetic attribution failure' } },
         reviewBody: args.reviewStateRow.review_body,
       }));
@@ -1751,3 +1751,43 @@ test('NEEDSOPNOTICE-01: a merged PR with an archived operator stop leaves no not
   assert.equal(liveReads, 1);
   assert.equal(fs.existsSync(join(rootDir, 'data', 'operator-decision-notices')), false);
 });
+
+for (const priorReceipt of [false, true]) {
+  test(`NEEDSOPNOTICE-01: an ordinary closer hold survives ${priorReceipt ? 'a stop receipt' : 'an omitted live reader'}`, async t => {
+    const rootDir = root(t);
+    const { maybeDeliverOperatorDecisionNotice, recordOperatorNoticeCloserOutcome } = await import('../src/operator-decision-notice.mjs');
+    const identity = { repo: 'example/widgets', prNumber: 9, headSha: HEAD };
+    const reviewRow = { reviewer_head_sha: HEAD, review_status: 'posted',
+      review_body: '## Blocking issues\n- Synthetic defect\n## Verdict\nRequest changes' };
+    const stopped = getFollowUpJobDir(rootDir, 'stopped');
+    mkdirSync(stopped, { recursive: true });
+    writeFileSync(join(stopped, `${followUpJobFilePrefix(identity.repo, identity.prNumber)}synthetic.json`), JSON.stringify({
+      repo: identity.repo, prNumber: identity.prNumber, revisionRef: HEAD,
+      status: 'stopped', stoppedAt: AT, failure: { needsOperator: true, code: 'synthetic-hold' },
+    }));
+    const alerts = [];
+    const options = { rootDir, ...identity, reviewRow, logger: quiet,
+      deliverAlertFn: async (_message, event) => alerts.push(event.payload) };
+    const readLivePR = async () => ({ state: 'OPEN', headRefOid: HEAD });
+    if (priorReceipt) {
+      await maybeDeliverOperatorDecisionNotice({ ...options, readLivePR, decision: { reason: 'blocking-review' } });
+      assert.equal(alerts.pop().remediation_stop_code, 'synthetic-hold');
+    }
+    await maybeDeliverOperatorDecisionNotice({ ...options, decision: { reason: 'review-settled' },
+      readLivePR: async () => assert.fail('a cleared review must not look up the live PR for a stop notice') });
+    // An open archive path that cannot be scanned makes an unnecessary lookup fail.
+    writeFileSync(getFollowUpJobDir(rootDir, 'stoppedArchived'), '');
+    if (priorReceipt) {
+      await maybeDeliverOperatorDecisionNotice({ ...options, readLivePR, decision: { reason: 'operator-approved' } });
+      await maybeDeliverOperatorDecisionNotice({ ...options, reviewRow: { ...reviewRow,
+        review_body: '## Verdict\nComment only' }, readLivePR, decision: { reason: 'remediation-stopped' } });
+      rmSync(getFollowUpJobDir(rootDir, 'stoppedArchived'));
+    }
+    recordOperatorNoticeCloserOutcome(rootDir, identity, { needsOperator: true, reason: 'hammer-retry-cap' });
+    await maybeDeliverOperatorDecisionNotice({ ...options, ...(priorReceipt ? { readLivePR } : {}),
+      decision: { reason: 'remediation-stopped', operatorDecisionRequired: true } });
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].reason, 'retry-cap');
+    assert.equal(alerts[0].remediation_stop_code, undefined);
+  });
+}

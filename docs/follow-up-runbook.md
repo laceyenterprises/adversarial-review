@@ -675,9 +675,13 @@ no-progress lane, and the ownerless clock keeps accruing. Closer-owned live work
 hammer wake eligibility and real operator-decision stops are unchanged.
 
 A stopped job marked `failure.needsOperator` on the current reviewed head can
-page even when the gate still reports a blocking review. The watcher checks both
-`stopped/` and `stopped-archived/<yyyy-mm>/`, confirms the PR is still open at
-that head, and sends one notice per head and stop code while no live owner remains.
+page while the gate reports a blocking review or stopped remediation. The
+watcher checks live and archived jobs asynchronously and confirms the PR is
+still open at that head. It rechecks the selected stop and live ownership before
+enqueueing once per head and stop code. A cleared review bypasses stop lookup.
+An existing stop receipt or unavailable live PR reader leaves ordinary closer
+notice evaluation available. Legacy jobs use the plan stop code if the failure
+code is missing, then `remediation-operator-stop` if both are missing.
 For a KB attribution hold, inspect the recorded detail, restore GitHub commit reads
 or correct the cited trailer or policy, then explicitly rearm the stopped job.
 

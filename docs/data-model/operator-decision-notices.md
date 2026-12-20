@@ -26,9 +26,11 @@ unreadable, or unparseable files are treated as empty observation state.
 ## Delivery contract
 
 An explicit stopped job with `failure.needsOperator: true` on the reviewed head
-can enqueue without a projected operator decision. Enqueue requires live
-confirmation that the PR is open at that head. The alert outbox uses the same
-PR, head and stop-code identity, so retrying after enqueue reuses its receipt.
+can enqueue while the gate still reports a blocking review or stopped
+remediation. Enqueue requires live confirmation that the PR is open at that
+head. The alert outbox uses the same PR, head and stop-code identity, so
+retrying after enqueue reuses its receipt. The stop receipt leaves independent
+closer notices eligible through their ordinary delivery path.
 
 The watcher reads notice state asynchronously on non-alerting settled-subject
 polls. Clearing an earlier observation re-reads and writes the latest state

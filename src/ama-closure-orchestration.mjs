@@ -1017,10 +1017,10 @@ function closureWaitProgress(result, startedAt) {
   return { startedAt: Math.max(launchAt, Number.isFinite(startedAt) ? startedAt : launchAt) };
 }
 
-function remediationOperatorHold(rootDir, repo, prNumber, reviewRow, shared) {
+async function remediationOperatorHold(rootDir, repo, prNumber, reviewRow, shared) {
   const decision = shared.decision;
   if (decision.action !== 'remediate' || hasLiveRemediationJob(shared.snapshot)) return null;
-  const stop = remediationOperatorStop(rootDir, { repo, prNumber, headSha: decision.head }, reviewRow);
+  const stop = await remediationOperatorStop(rootDir, { repo, prNumber, headSha: decision.head }, reviewRow);
   if (!stop) return null;
   const nextAction = { head: decision.head, action: 'operator-hold', actor: 'operator',
     reason: stop.code, deadline: null, queue: { intent: 'none', deferredBy: null } };
@@ -2741,7 +2741,7 @@ async function dispatchAmaClosureFor({
       return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
         reason: decision.reason, nextAction: decision, retryAfterMs: 30_000 }, { amaEnabled: true });
     }
-    const operatorHold = remediationOperatorHold(rootDir, repoPath, prNumber, reviewStateRow, shared);
+    const operatorHold = await remediationOperatorHold(rootDir, repoPath, prNumber, reviewStateRow, shared);
     if (operatorHold) return operatorHold;
     let boundedWait = null;
     try {
@@ -3097,7 +3097,7 @@ async function dispatchAmaClosureFor({
   const [owner, name] = repoPath.split('/');
   if (['review', 'remediate', 'wait-for-CI'].includes(shared.decision.action)) {
     const decision = shared.decision;
-    const operatorHold = remediationOperatorHold(rootDir, repoPath, prNumber, reviewStateRow, shared);
+    const operatorHold = await remediationOperatorHold(rootDir, repoPath, prNumber, reviewStateRow, shared);
     if (operatorHold) return operatorHold;
     let boundedWait = null;
     try {

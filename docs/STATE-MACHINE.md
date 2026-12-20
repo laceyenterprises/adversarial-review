@@ -2463,6 +2463,10 @@ alone does not establish merge or production recovery. No durable state changes.
 Commit publication can stop the controller with `head-changed`
 when the source moves or the candidate is behind the authoritative PR head.
 Unavailable source or rewrite proof can stop with `source-publication-refused`.
+A GitHub budget lock timeout during source publication uses the infrastructure
+stop `source-publication-rate-limit-lock-timeout`. An observed source move
+still takes precedence, and publication custody remains uncertain where
+the write cannot be confirmed.
 An unreadable public attribution check uses `publish-head-read-failed` and
 refunds a custody reservation. A public rebase retries an unreadable check
 within its branch-update budget. A confirmed public attribution violation uses

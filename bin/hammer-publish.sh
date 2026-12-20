@@ -338,6 +338,7 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
       git-credential-refresh-failed) HAM_PHASE_OUTCOME=git-credential-refresh-failed; status=76 ;;
       public-identity-refused) HAM_PHASE_OUTCOME=public-identity-refused ;;
       publish-head-read-failed) HAM_PHASE_OUTCOME=publish-head-read-failed ;;
+      source-publication-rate-limit-lock-timeout) HAM_PHASE_OUTCOME=source-publication-rate-limit-lock-timeout ;;
       validation-failed) HAM_PHASE_OUTCOME=validation-failed ;;
       *) HAM_PHASE_OUTCOME=source-publication-refused ;;
     esac

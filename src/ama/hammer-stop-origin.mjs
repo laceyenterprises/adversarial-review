@@ -61,6 +61,7 @@ export const HAMMER_INFRASTRUCTURE_OUTCOMES = new Set([
   'merge-confirmation-read-failed',
   'merge-confirmation-read-failed-after-merge-accepted',
   'publish-head-read-failed',
+  'source-publication-rate-limit-lock-timeout',
   'publish-identity-read-failed',
   // STOPREASONREG-01: observation, transport and helper deadlines may recover.
   'conflict-pr-read-failed',
@@ -142,6 +143,13 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   [REQUIRED_CHECKS_FAILED]: 'world',
   [PROTECTED_PATH_REPAIR]: 'world',
   [DOC_CURRENCY_OWED]: 'world',
+  // Hammer prompt §2c and Appendix B2 stop on documentation that still blocks landing.
+  'doc-currency-required': 'world',
+  'doc-currency-failed': 'world',
+  'doc-currency-blocking-contract-drift': 'world',
+  // The close mandate and eligibility predicate require these facts at merge.
+  'base-policy-failed': 'world',
+  'branch-protection-failed': 'world',
   'retry-base-not-contained': 'world',
   'stacked-base-merged': 'world',
   'lane-busy': 'world',

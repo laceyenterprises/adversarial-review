@@ -11,6 +11,17 @@ export function hammerPublicationFailureReason(error) {
   return reason.length > 512 ? `${reason.slice(0, 496)} ... [truncated]` : reason;
 }
 
+export function hammerPublicationFailureOutcome(error) {
+  if (error?.gitCredentialRefreshFailed) return 'git-credential-refresh-failed';
+  if (error?.phaseOutcome && error.phaseOutcome !== 'source-publication-refused') return error.phaseOutcome;
+  // The synchronous GitHub budget bridge reports the lock exception on stderr.
+  const message = String(error?.message ?? '');
+  const bridge = /^Command failed: [^\r\n]*[/ ]metered-gh\.mjs (?:admit|wait|record|limited)(?:\r?\n|$)/.test(message);
+  const lockTimeout = /^Timed out waiting for rate-limit lock: \S/.test(message)
+    || (bridge && /^Error: Timed out waiting for rate-limit lock: \S/m.test(String(error?.stderr ?? '')));
+  return lockTimeout ? 'source-publication-rate-limit-lock-timeout' : 'source-publication-refused';
+}
+
 // Only a pre-mutation incompatibility can authorize trying another transport.
 export const isHammerApiChange = ({ oldMode, mode }) =>
   (!oldMode || oldMode === '100644') && (!mode || mode === '100644');
@@ -39,7 +50,7 @@ export async function publishHammerTree({ repo, branch, expectedHead, localTree,
     if (commit?.commit?.tree?.sha !== localTree) throw new Error('published tree mismatch');
     return { route: 'published', head, tree: localTree };
   } catch (error) {
-    let phaseOutcome = 'source-publication-refused';
+    let phaseOutcome = hammerPublicationFailureOutcome(error);
     // A rejected expectedHeadOid is a world-side race. Re-read rather than
     // trusting transport-specific error text. A known created commit must keep
     // its verification failure and custody; never adopt a foreign tip as ours.

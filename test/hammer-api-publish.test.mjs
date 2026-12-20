@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hammerPublicationFailureReason, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
 import { hammerGhCall, hammerNetworkCall } from '../src/ama/hammer-api-network.mjs';
+import { registeredHammerStopOrigin } from '../src/ama/hammer-stop-origin.mjs';
 import { fleetCommitIdentityMatches, fetchHammerHeadRange } from '../src/ama/hammer-head-validation.mjs';
 const apiCommit = JSON.parse(readFileSync(new URL('./fixtures/hammer-commits/api.json', import.meta.url)));
 const gitCommit = JSON.parse(readFileSync(new URL('./fixtures/hammer-commits/git.json', import.meta.url)));
@@ -68,6 +69,33 @@ test('API mutation refusal classifies a moved source without adopting a foreign 
     assert.equal(result.observedHead, undefined);
     assert.equal(result.mutationUncertain, true, 'head movement alone cannot settle an ambiguous mutation');
   }
+});
+
+test('publication preserves the GitHub budget lock timeout as an infrastructure refusal', async () => {
+  const diagnostic = 'Timed out waiting for rate-limit lock: /fixture/github-budget.lock';
+  const bridgeError = Object.assign(new Error('Command failed: node metered-gh.mjs record'), {
+    stderr: Buffer.from(`file:///fixture/rate-limit-throttle.mjs:615\n\nError: ${diagnostic}\n    at fixture\n`),
+  });
+  const timeout = 'source-publication-rate-limit-lock-timeout';
+  const expectedHead = 'a'.repeat(40);
+  for (const [error, liveHead, phaseOutcome] of [
+    [new Error(diagnostic), expectedHead, timeout],
+    [bridgeError, expectedHead, timeout],
+    [bridgeError, published, 'head-changed'],
+    [new Error('source ancestry unproven'), expectedHead, 'source-publication-refused'],
+    [new Error(`remote body mentions ${diagnostic}`), expectedHead, 'source-publication-refused'],
+    [Object.assign(new Error('Command failed: gh api'), { stderr: bridgeError.stderr }), expectedHead, 'source-publication-refused'],
+  ]) {
+    const result = await publishHammerTree({ ...options, expectedHead, api: async (_path, input) => {
+      if (input) throw error;
+      return { commit: { sha: liveHead } };
+    } });
+    assert.equal(result.route, 'refused');
+    assert.equal(result.phaseOutcome, phaseOutcome);
+    assert.equal(result.mutationUncertain, true);
+  }
+  assert.equal(registeredHammerStopOrigin(timeout), 'infrastructure');
+  assert.equal(registeredHammerStopOrigin('source-publication-refused'), 'closer');
 });
 test('the fixed GitHub transport retains the entitled token and API metering', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'hammer-gh-network-'));

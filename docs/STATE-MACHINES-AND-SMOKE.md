@@ -31,6 +31,12 @@ publication cannot be confirmed. An unavailable read retains uncertain
 ownership. Offline publication fixtures exercise these decisions, including
 stale leases and transport timeout budgets.
 
+Terminal documentation-currency, base-policy and branch-protection refusals
+record the reported code as a world stop. A source publication refusal with
+the GitHub budget lock timeout diagnostic records
+`source-publication-rate-limit-lock-timeout` as infrastructure and uses the
+existing re-drive. Publication still retains uncertain custody when applicable.
+
 When the review-only CI wait confirms a conflicting published head with two
 minutes of unchanged base and external checks, the controller proceeds to the
 ordinary exact-head review handoff. Offline clock-controlled fixtures check

@@ -24,6 +24,15 @@ const PR = 7;
 const HEAD = 'd'.repeat(40);
 const LRQ = 'lrq_synthetic-mrq-02';
 
+test('documentation and policy stops preserve the emitted reason without an infrastructure re-drive', () => {
+  for (const reason of ['doc-currency-required', 'doc-currency-failed', 'doc-currency-blocking-contract-drift',
+    'base-policy-failed', 'branch-protection-failed']) {
+    assert.equal(registeredHammerStopOrigin(reason), 'world', reason);
+    const attempt = { outcome: 'failed-without-merge', reason };
+    assert.deepEqual(hammerPhaseAttempt(attempt, { headSha: HEAD }), attempt);
+  }
+});
+
 function scratch(t) {
   const root = mkdtempSync(join(tmpdir(), 'mrq-02-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

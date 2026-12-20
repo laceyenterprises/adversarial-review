@@ -277,6 +277,7 @@ esac
   for (const result of [
     { route: 'git-fallback', branch: 'worker', fallbackHead: 'a'.repeat(40), localHead: 'b'.repeat(40) },
     { route: 're-review', reason: 'API publication timed out' },
+    { route: 'refused', phaseOutcome: 'source-publication-rate-limit-lock-timeout' },
     { route: 're-review', branch: 'worker', fallbackHead: 'b'.repeat(40),
       previousHead: 'a'.repeat(40), pushedHead: 'b'.repeat(40) },
   ]) {
@@ -296,6 +297,7 @@ echo SHOULD_NOT_CONTINUE
     assert.equal(failure.status, 1, failure.stderr);
     assert.match(failure.stdout, /LEASE_RELEASED\nHELD=0/);
     assert.doesNotMatch(failure.stdout, /SHOULD_NOT_CONTINUE/);
+    if (result.phaseOutcome) assert.match(failure.stderr, /\(source-publication-rate-limit-lock-timeout\)/);
     if (result.pushedHead) {
       assert.equal(readFileSync(env.ATTESTATION_ARGS_FILE, 'utf8').trim(),
         `${root}/bin/hammer-pushed-attestation.mjs fixture/repo 1 ${result.previousHead} ${result.pushedHead} [] --scope-only`);

@@ -32,7 +32,8 @@ const subject = { repo: 'fixture/repo', prNumber: 1 };
 const networkClockFixture = join(repoRoot, 'test/fixtures/virtual-hammer-network-clock.mjs');
 
 function fixture(t, scenario, target = 'pr', { reviews = [], ancestry = 'ahead',
-  outsidePath = 'unrelated.txt', scopeCheck = null, onBase = Boolean(scopeCheck), failingCheckReads = 0 } = {}) {
+  outsidePath = 'unrelated.txt', scopeCheck = null, onBase = Boolean(scopeCheck),
+  failingCheckReads = 0, failingReviewReads = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hammer-api-publish-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const callsFile = join(root, 'calls.json');
@@ -81,7 +82,12 @@ if (command === 'gh') {
   else if (key === 'pr') process.stdout.write(JSON.stringify({ head: { ref: 'worker', sha: before,
     repo: { full_name: process.env.FIXTURE_SOURCE_REPO || 'fixture/repo' } },
     base: { sha: '0'.repeat(40), ...(scenario === 'scope-base' || scopeCheck ? { ref: 'main' } : {}) } }));
-  else if (args.at(-1)?.includes('/reviews?')) process.stdout.write(JSON.stringify([${JSON.stringify(reviews)}]));
+  else if (args.at(-1)?.includes('/reviews?')) {
+    if (calls.filter(call => call.args.at(-1) === args.at(-1)).length <= ${failingReviewReads}) {
+      fail('TLS handshake timeout');
+    }
+    process.stdout.write(JSON.stringify([${JSON.stringify(reviews)}]));
+  }
   else if (args.at(-1)?.includes('/compare/')) process.stdout.write(JSON.stringify({ status: ${JSON.stringify(ancestry)} }));
   else if (scopeCheck && args.at(-1)?.includes('/rules/branches/')) process.stdout.write(JSON.stringify([[]]));
   else if (scopeCheck && args.at(-1)?.endsWith('/protection/required_status_checks')) {
@@ -127,6 +133,12 @@ if (command === 'gh') {
     process.exit(0);
   }
   if (key === 'ls-tree') {
+    if (args.at(-1) === ':(literal)' + protectedPath) {
+      if (scenario === 'workflow-in-scope' || (scenario === 'workflow-out-of-scope' && args[1] === local)) {
+        process.stdout.write('100644 blob ' + args[1] + '\\t' + protectedPath);
+      }
+      process.exit(0);
+    }
     if (args.at(-1) === ':(literal)' + outsidePath) {
       if (onBase) process.stdout.write('100644 blob old\\t' + outsidePath);
       process.exit(0);
@@ -135,11 +147,19 @@ if (command === 'gh') {
     if (scenario === 'out-of-scope' && args[2] === local && args[1] === '-rz') {
       process.stdout.write('100644 blob new\\t' + outsidePath + '\\0');
     }
-    if (scenario === 'workflow-out-of-scope' && args[1] === '-rz') {
-      process.stdout.write('100644 blob ' + (args[2] === local ? 'new' : 'old') + '\\t' + protectedPath + '\\0');
+    if (scenario === 'workflow-out-of-scope' && args[1] === '-rz' && args[2] === local) {
+      process.stdout.write('100644 blob ' + local + '\\t' + protectedPath + '\\0');
+    }
+    if (scenario === 'workflow-in-scope' && args[1] === '-rz') {
+      process.stdout.write('100644 blob ' + args[2] + '\\t' + protectedPath + '\\0');
     }
   }
-  else if (key === 'cat-file') process.stdout.write('a');
+  else if (key === 'cat-file') {
+    if (['workflow-in-scope', 'workflow-out-of-scope'].includes(scenario) && args[1] === 'blob') {
+      process.stdout.write('jobs:\\n  test:\\n    steps:\\n      - run: npm test\\n');
+      if (args[2] === local) process.stdout.write('      - run: npm run lint\\n');
+    } else process.stdout.write('a');
+  }
   else if (key === 'rev-parse') process.stdout.write(args.includes('--is-shallow-repository') ? 'false\\n'
     : args.at(-1).endsWith('^{tree}') ? (args.at(-1) === before + '^{tree}' ? 'previous-tree\\n' : 'tree\\n') : local + '\\n');
   else if (key === 'diff' || (key === 'log' && args.includes('--name-only'))) {
@@ -151,6 +171,7 @@ if (command === 'gh') {
     process.stdout.write('file\\0');
     if (scenario === 'out-of-scope' && args.includes(local)) process.stdout.write(outsidePath + '\\0');
     if (scenario === 'workflow-out-of-scope' && args.includes(local)) process.stdout.write('.github/workflows/ci.yml\\0');
+    if (scenario === 'workflow-in-scope') process.stdout.write(protectedPath + '\\0');
   }
   else if (key === 'log') process.stdout.write(args.some(arg => arg.includes('%an%x00'))
     ? ['Hammer', 'hammer@example.invalid', '2030-01-01T00:00:00Z', 'Hammer', 'hammer@example.invalid', '2030-01-01T00:00:00Z', 'HAM\\ntrailers\\n'].join('\\0')
@@ -443,8 +464,31 @@ test('publication evidence warns with bounded reasons and keeps the successful p
 });
 
 for (const route of ['API', 'Git']) {
+  for (const severity of ['none', 'Non-blocking', 'Blocking']) {
+    test(`Hammer ${route} checks added steps on an in-scope workflow with ${severity} finding evidence`, async t => {
+      const reviews = severity === 'none' ? [] : [{
+        user: { login: amaAuthoritativeReviewerLoginsForModel('claude')[0] }, commit_id: beforeSha,
+        state: 'COMMENTED', body: `## ${severity} issues
+- **Missing lint**
+  - **File:** \`.github/workflows/ci.yml:4\`
+  - **Problem:** The workflow omits lint.
+  - **Recommended fix:** Add a lint step.
+`,
+      }];
+      const f = fixture(t, 'workflow-in-scope', 'pr', { reviews, failingReviewReads: severity === 'Blocking' ? 2 : 0 });
+      const result = await (route === 'API' ? f.run() : f.push().catch(error => JSON.parse(error.stdout)));
+      assert.equal(result.route, severity === 'Blocking' ? 'published' : 'refused', result.reason);
+      if (severity !== 'Blocking') {
+        assert.equal(result.code, 'remediation-ci-surface-added-without-citing-finding');
+        assert.equal(f.calls().some(call => ['mutation', 'push'].includes(call.key)), false);
+      } else {
+        assert.deepEqual(f.delays(), [500, 1000]);
+      }
+    });
+  }
+
   test(`Hammer ${route} publishes the reduced tree under the original lease and reports the exclusion`, async t => {
-    const f = fixture(t, 'workflow-out-of-scope');
+    const f = fixture(t, 'workflow-out-of-scope', 'pr', { failingReviewReads: 3 });
     const result = await (route === 'API' ? f.run() : f.push());
     const path = '.github/workflows/ci.yml';
     assert.equal(result.route, 'published', result.reason);
@@ -452,6 +496,7 @@ for (const route of ['API', 'Git']) {
     assert.deepEqual(result.excludedProtectedPaths, [path]);
     assert.deepEqual(result.followUps, [path]);
     const calls = f.calls();
+    assert.equal(calls.some(call => call.args.at(-1)?.includes('/reviews?')), false);
     const commits = calls.filter(call => call.args.includes('commit-tree'));
     assert.equal(commits.length, 1);
     assert.ok(commits[0].args.includes(beforeSha));

@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, r
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { load } from 'js-yaml';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from './kernel/review-findings.mjs';
 import { amaReviewerFamilyForLogin } from './ama/reviewer-authority.mjs';
 import { execGhWithRetry } from './gh-cli.mjs';
@@ -101,7 +102,7 @@ export function findingNamedPaths(body) {
 
 // REST and GraphQL both provide reviews in submission order. A dismissal
 // supersedes the older body from its family without granting any paths.
-export function latestReviewerFindingPaths(reviews, reviewedHead) {
+export function latestReviewerFindingPaths(reviews, reviewedHead, readPaths = findingNamedPaths) {
   const latestByFamily = new Map();
   for (const review of reviews) {
     const family = amaReviewerFamilyForLogin(review?.user?.login ?? review?.author?.login);
@@ -111,7 +112,50 @@ export function latestReviewerFindingPaths(reviews, reviewedHead) {
     }
   }
   return [...latestByFamily.values()].filter(review => review.state !== 'DISMISSED')
-    .flatMap(review => findingNamedPaths(review.body));
+    .flatMap(review => readPaths(review.body));
+}
+
+const githubPath = path => /^\.github\//iu.test(path);
+export const githubFindingPaths = (body, blockingOnly) =>
+  [...(parseBlockingFindingsSection(body) ?? []), ...(blockingOnly ? [] : parseNonBlockingFindingsSection(body) ?? [])]
+    .flatMap(({ file }) => scopePathTokens(file).map(normalize).filter(githubPath));
+
+async function addsCiSurface(git, previous, candidate, path) {
+  const workflow = /^\.github\/workflows\/[^/]+\.ya?ml$/iu.test(path);
+  if (!workflow && !/^\.github\/(?:.+\/)?action\.ya?ml$/iu.test(path)) return false;
+  const read = async ref => {
+    const entry = await git(['ls-tree', ref, '--', `:(literal)${path}`]);
+    if (!entry) return {};
+    const blob = /^100(?:644|755) blob ([a-f0-9]+)\t/u.exec(entry)?.[1];
+    if (!blob) return null;
+    const text = await git(['cat-file', 'blob', blob]);
+    try { return load(text) ?? {}; }
+    catch (error) { if (error.name === 'YAMLException') return null; throw error; }
+  };
+  const after = await read(candidate), before = await read(previous);
+  if (after === null || before === null) return true;
+  const steps = job => Array.isArray(job?.steps) ? job.steps.length : 0;
+  if (!workflow) return steps(after.runs) > steps(before.runs);
+  return Object.entries(after.jobs ?? {}).some(([id, job]) =>
+    !Object.hasOwn(before.jobs ?? {}, id) || steps(job) > steps(before.jobs[id]));
+}
+
+async function replayScopeBase(git, previousBase, candidateBase, previous) {
+  let output;
+  try {
+    output = await git(['merge-tree', '--write-tree', '--name-only', '-z',
+      `--merge-base=${previousBase}`, candidateBase, previous]);
+  } catch (error) {
+    if ((error.status ?? error.code) !== 1 || !error.stdout) throw error;
+    output = error.stdout.toString();
+  }
+  const records = output.split('\0');
+  const tree = records.shift();
+  const end = records.indexOf('');
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(tree) || end < 0) {
+    throw scopeUnproven('Workflow scope replay did not return a Git tree');
+  }
+  return { tree, conflicts: records.slice(0, end) };
 }
 
 // Use the job's captured review, never a path list from the remediation reply.
@@ -194,7 +238,7 @@ async function generatedSiblingEvidence(path, { changed, inScope, regular, base,
 
 export async function observeRemediationScope({ git, base, originalHead, previous = originalHead, candidate,
   originalPaths, candidatePaths, previouslyObservedPaths = [], historyIncomplete = false,
-  readFindingPaths = () => [], readFailedChecks = () => [] }) {
+  readFindingPaths = () => [], readGitHubFindingPaths, readFailedChecks = () => [] }) {
   const bases = new Map();
   const baseAt = head => {
     if (!bases.has(head)) bases.set(head, Promise.resolve(git(['merge-base', base, head])).then(output => output.trim()));
@@ -231,18 +275,57 @@ export async function observeRemediationScope({ git, base, originalHead, previou
     }
     changedPaths.add(path);
   }
+  let githubNetChanges = netChangedPaths;
+  let githubBefore = previous;
+  let githubConflicts = [];
+  const githubConflict = path => githubConflicts.some(conflict =>
+    conflict === path || path.startsWith(`${conflict}/`) || conflict.startsWith(`${path}/`));
+  if (readGitHubFindingPaths && [...prPaths, ...changedPaths].some(githubPath)) {
+    const previousBase = await baseAt(previous), candidateBase = await baseAt(candidate);
+    if (previousBase !== candidateBase) {
+      // Replay the previous PR on the candidate's base before attributing
+      // workflow differences. Conflicted paths still need review evidence.
+      const { tree, conflicts } = await replayScopeBase(git, previousBase, candidateBase, previous);
+      githubBefore = tree;
+      githubConflicts = conflicts;
+      githubNetChanges = new Set(paths(await diff(git, tree, candidate)));
+      for (const path of [...changedPaths].filter(githubPath)) {
+        if (githubNetChanges.has(path) || githubConflict(path)) continue;
+        if (outgoingPaths.has(path)) {
+          const oldPatch = await transientPatch(`${previousBase}..${previous}`, path);
+          if (!oldPatch || oldPatch !== await transientPatch(`${candidateBase}..${candidate}`, path)) continue;
+        }
+        changedPaths.delete(path);
+      }
+      for (const path of githubNetChanges) if (githubPath(path)) changedPaths.add(path);
+      for (const path of prPaths) if (githubPath(path) && githubConflict(path)) changedPaths.add(path);
+    }
+  }
   const changed = [...changedPaths].sort();
   // Report historical edits. Only net changes explain sibling outputs or
   // state-machine declarations.
   const evidenceChanges = changed.filter(path => netChangedPaths.has(path));
   const outsideDiff = changed.filter(path => !allowed.has(path));
-  if (!outsideDiff.length) return observation;
-  const protectedPaths = outsideDiff.filter(path =>
-    /^(?:\.github\/|\.githooks\/|scripts\/|package(?:-lock)?\.json$|\.gitleaks\.toml$|test\/run-tests\.mjs$)/iu.test(path));
+  const outsideProtected = outsideDiff.filter(path =>
+    githubPath(path) || /^(?:\.githooks\/|scripts\/|package(?:-lock)?\.json$|\.gitleaks\.toml$|test\/run-tests\.mjs$)/iu.test(path));
+  const githubChanges = readGitHubFindingPaths ? changed.filter(path => allowed.has(path) && githubPath(path)) : [];
+  const blockingCitations = githubChanges.length ? new Set(await readGitHubFindingPaths(true)) : new Set();
+  for (const path of githubChanges) {
+    const conflicted = githubConflict(path);
+    if (!blockingCitations.has(path) && (conflicted || githubNetChanges.has(path))
+      && await addsCiSurface(git, conflicted ? previous : githubBefore, candidate, path)) {
+      throw Object.assign(new Error(`CI surface added without a blocking finding citing ${JSON.stringify(path)}`),
+        { code: 'remediation-ci-surface-added-without-citing-finding', phaseOutcome: 'validation-failed' });
+    }
+  }
+  const citations = githubChanges.some(path => !blockingCitations.has(path))
+    ? new Set(await readGitHubFindingPaths(false)) : blockingCitations;
+  const protectedPaths = outsideProtected.concat(githubChanges.filter(path => !citations.has(path)));
   if (protectedPaths.length) {
     throw Object.assign(new Error(`Protected remediation paths: ${protectedPaths.map(path => JSON.stringify(path)).join(', ')}`),
       { code: REMEDIATION_PROTECTED_PATHS, phaseOutcome: 'validation-failed', protectedPaths });
   }
+  if (!outsideDiff.length) return observation;
   const admissions = new Map();
   const prBackedAdmissions = new Map();
   const scopeAdmissions = [];

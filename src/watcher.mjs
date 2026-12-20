@@ -1187,7 +1187,6 @@ async function pollOnce(octokit, options = {}) {
     return await withRepositoryStateCycle(ROOT, () => withHoldRecordPoll(() => watcherLatencyMonitor.poll(() => withGitHubAdapterReadTick(() => withGitHubBudgetScope({}, () => pollOnceWithinBudget(octokit, options, admission))))));
   }).finally(sampleWatcherPollMemory);
 }
-
 async function pollOnceWithinBudget(
   octokit,
   {
@@ -1580,11 +1579,7 @@ async function pollOnceWithinBudget(
     postedReviewPriorityTargets: wakePayloadForPoll() || [],
     noProgressLaneGate: createNoProgressLaneGate({ rootDir: ROOT, watcherGeneration: watcherLaneGeneration }),
   }));
-  try {
     await pageOverduePendingReviews({ db, rootDir: ROOT, repos: activeRepos, deliverAlert: defaultDeliverAlert });
-  } catch (error) {
-    console.warn(`[watcher] overdue pending review scan failed: ${error.message}`);
-  }
   } finally {
     try {
       await evaluateCloserHoldsForPoll({ rootDir: ROOT, hqRoot: resolveHqRoot(), subjects: holdSubjects, deliverAlertImpl: defaultDeliverAlert, logger: console });

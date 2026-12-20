@@ -12,6 +12,8 @@ The stale-state sweep now preserves open reviewer claims and posted pass
 artifacts for the watcher cycle that can settle them. After admission, an
 overdue pending row without a running pass uses the existing progress-stalled
 operator alert and its durable per-head receipt.
+Current-head suppression, non-reviewer ownership, and operator holds leave
+that receipt available. A fresh requeue starts a new fallback admission window.
 
 ## Interface changes
 

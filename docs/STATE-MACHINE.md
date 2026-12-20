@@ -1309,6 +1309,9 @@ new PR
   requeued by reattachment stay eligible for normal admission and head dedup.
   After review admission, an overdue, open pending row without a running pass
   uses the existing progress-stalled operator page and its durable per-head receipt.
+  Current-head suppression, a non-reviewer action, or an operator hold prevents
+  that page. Without a current reviewer deadline, the latest waiting or requeue
+  timestamp starts the admission window.
 - **Quota re-arm surface (`bin/quota-rearm.mjs`).** Operators can run
   `npm run quota-rearm -- --repo <slug> --pr <n>` to release a stuck
   `quota-exhausted` failed row after verifying the provider window is clear. A

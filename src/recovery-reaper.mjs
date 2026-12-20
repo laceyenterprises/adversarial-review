@@ -415,18 +415,18 @@ export function reapStaleRunningReviewerPasses({
              AND pr.pr_state = 'open' AND pr.review_status = 'reviewing'
         )`,
   );
-  let reaped = 0;
+  const reapedPasses = [];
   for (const pass of stale) {
     const res = update.run(nowIso, pass.pass_id);
     if (res.changes > 0) {
-      reaped += 1;
+      reapedPasses.push(pass);
       logger?.warn?.(
         `[reaper] abandoned stale running reviewer pass repo=${pass.repo} pr=${pass.pr_number} `
         + `pass_id=${pass.pass_id} started_at=${pass.started_at} (re-review unblocked)`,
       );
     }
   }
-  return { reaped, passes: stale };
+  return { reaped: reapedPasses.length, passes: reapedPasses };
 }
 
 function leaseDirPath(rootDir) {

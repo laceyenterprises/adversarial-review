@@ -164,6 +164,8 @@ import {
   reapRunningPassTimeouts,
 } from '../src/reviewer-pass-reaper.mjs';
 import { reapStaleRunningReviewerPasses } from '../src/recovery-reaper.mjs';
+import { observeTtmReviewLane } from '../src/ttm-owner.mjs';
+import { recordNoProgressLaneRun } from '../src/watcher-no-progress-lane.mjs';
 import { readCascadeState } from '../src/reviewer-cascade.mjs';
 import { DEFAULT_REVIEWER_LEASE_RECOVERY_MAX_ATTEMPTS } from '../src/reviewer-lease.mjs';
 import { recordReviewerPassProgress } from '../src/reviewer-pass-tokens.mjs';
@@ -200,6 +202,7 @@ test('boot preserves claim evidence and one ceiling sweep rearms both heads', t 
     VALUES ('test/repo', 2, 1, 'gemini', 'first-pass', ?, ?, 'completed', 'comment-only', ?, '123')`)
     .run(startedAt, startedAt, 'b'.repeat(40));
   assert.equal(reapStaleRunningReviewerPasses({ db, now: now.toISOString(), logger: log }).reaped, 0);
+  assert.deepEqual(reapStaleRunningReviewerPasses({ db, now: now.toISOString(), logger: log }).passes, []);
   const result = reapRunningPassTimeouts({ db, rootDir, now: () => now, log });
   assert.equal(result.reaped, 2);
   assert.equal(result.reviewClaimsReleased, 2);
@@ -237,6 +240,38 @@ test('overdue pending review alerts use the head-scoped progress event and exclu
   const { repo, prNumber, headSha, flags } = alerts[0].payload;
   assert.deepEqual({ repo, prNumber, headSha }, { repo: 'test/repo', prNumber: 1, headSha: head });
   assert.equal(flags[0].details.deadlineAt, '2026-01-01T00:05:00.000Z');
+});
+
+test('pending pager reserves receipts for overdue reviewer-owned heads', async t => {
+  const { rootDir, db } = setupDb();
+  t.after(() => { db.close(); rmSync(rootDir, { recursive: true, force: true }); });
+  const repo = 'test/repo';
+  const headSha = 'a'.repeat(40);
+  const oldHead = 'b'.repeat(40);
+  const startedAt = '2026-01-01T00:00:00.000Z';
+  const requeuedAt = '2026-01-01T00:04:30.000Z';
+  const insert = db.prepare(`INSERT INTO reviewed_prs
+    (repo, pr_number, reviewed_at, reviewer, review_status, revision_ref, head_wait_started_at, failed_at, labels_json)
+    VALUES (?, ?, ?, 'codex', 'pending-upstream', ?, ?, ?, ?)`);
+  insert.run(repo, 1, startedAt, headSha, startedAt, requeuedAt, null);
+  insert.run(repo, 2, startedAt, headSha, startedAt, null, null);
+  insert.run(repo, 3, startedAt, headSha, startedAt, null, null);
+  insert.run(repo, 4, startedAt, headSha, startedAt, null, '["no-merge-hold"]');
+  insert.run(repo, 5, startedAt, headSha, startedAt, null, null);
+  observeTtmReviewLane(db, { repo, prNumber: 2, headSha, suppressed: true, observedAt: startedAt });
+  observeTtmReviewLane(db, { repo, prNumber: 5, headSha: oldHead, suppressed: true, observedAt: startedAt });
+  recordNoProgressLaneRun(rootDir, { repo, prNumber: 3 }, {
+    headSha, fingerprint: 'pending', nextAction: { head: headSha, actor: 'remediator', action: 'remediate' },
+  });
+  const alerts = [];
+  const options = { db, rootDir, repos: [repo], deliverAlert: async (_, alert) => alerts.push(alert.payload.prNumber) };
+  const receipts = db.prepare('SELECT pr_number FROM ttm_stuck_pages ORDER BY pr_number').pluck();
+  await pageOverduePendingReviews({ ...options, now: Date.parse('2026-01-01T00:05:00.000Z') });
+  assert.deepEqual(alerts, [5]);
+  assert.deepEqual(receipts.all(), [5]);
+  await pageOverduePendingReviews({ ...options, now: Date.parse('2026-01-01T00:09:30.000Z') });
+  assert.deepEqual(alerts, [5, 1]);
+  assert.deepEqual(receipts.all(), [1, 5]);
 });
 
 test('pass heartbeat persists at most once per 30 seconds for its claimed session', () => {

@@ -571,6 +571,8 @@ it. After admission, an overdue pending row without a running pass is visible
 through the existing progress-stalled operator alert and its durable per-head receipt.
 Offline coverage in `test/reviewer-timeout.test.mjs` exercises the boot and
 ceiling sweeps and pending alert eligibility.
+The fixture verifies that a fresh requeue, current-head suppression, a
+non-reviewer action, and an operator hold leave the page receipt available.
 
 Absent runtime head inputs omit the optional pass-completion head fence.
 Posted-success recovery removes persisted and incoming failure metadata; timeout

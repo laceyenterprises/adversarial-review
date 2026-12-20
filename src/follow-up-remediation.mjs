@@ -1,7 +1,7 @@
 import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
 import { prepareClaimedRemediationAttribution } from './remediation-kb-route.mjs';
-import { KB_WORKER_CLASS } from './kb-repository.mjs';
+import { KB_WORKER_CLASS, kbCommitGuidance } from './kb-repository.mjs';
 import { readPrTenure } from './pr-tenure.mjs';
 import { readRemediationBuilderEvidence, readRemediationTaskBrief, stopRecoveredBuilderRemediator } from './remediation-builder-authorship.mjs';
 import { cleanupServiceCodexAuth } from './codex-service-home.mjs';
@@ -3543,7 +3543,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     const resumeInstruction = workspaceState.action === 'resumed'
       ? `\n\n## Resume preserved work\nContinue from the existing local commits and uncommitted changes in this workspace. Do not reset the branch. The tracked diff was backed up at ${workspaceState.resumePatchPath || '(no tracked diff)'}.\n`
       : '';
-    writeFileSync(promptPath, `${prompt}${resumeInstruction}\n`, 'utf8');
+    writeFileSync(promptPath, `${prompt}${kbCommitGuidance(kbSourceAgent)}${resumeInstruction}\n`, 'utf8');
 
     // Rerun the canonical consume-time lifecycle gate just
     // before spawn. The first gate ran before OAuth pre-flight +

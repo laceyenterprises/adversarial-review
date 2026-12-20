@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { maybeDispatchAmaCloser, readAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
+import { summarizePRRemediationLedger } from '../src/follow-up-jobs.mjs';
 import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 import { resetKbRepositoryMemoForTesting } from '../src/kb-repository.mjs';
 
@@ -207,6 +208,42 @@ test('KBCLOSE-01 an ambiguous KB source agent holds for an operator and dispatch
   assert.equal(result.needsOperator, true);
   assert.equal(testCalls(deps).filter(call => call.args[0] === 'dispatch').length, 0);
   assert.equal(readAmaCloserDispatchRecord(rootDir, { repo: KB_REPO, prNumber: 404, headSha: HEAD })?.state ?? 'no-dispatch', 'no-dispatch');
+});
+
+test('a missing KB trailer reports the reviewed head once without using a round', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'kb-closer-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const env = { ...kbCheckout(t), ALERT_CHANNEL: 'telegram', ALERT_TO: 'fixture-target' };
+  const args = findingsRemediationArgs(rootDir);
+  const deps = withCommitReads(testDeps(), ['Missing trailer', 'Also missing']);
+  const comments = [], alerts = new Map();
+  const execute = deps.execFileImpl;
+  deps.execFileImpl = async (cmd, argv, options) => {
+    if (cmd === 'gh' && argv[0] === 'pr' && argv.includes('state,headRefOid,baseRefName')) {
+      return { stdout: JSON.stringify({ state: 'OPEN', headRefOid: HEAD, baseRefName: 'main' }) };
+    }
+    if (cmd === 'gh' && argv[0] === 'api' && argv[1].includes('/issues/404/comments')) {
+      if (argv.includes('POST')) comments.push(argv.find(arg => arg.startsWith('body=')).slice(5));
+      return { stdout: comments.map(body => JSON.stringify(body)).join('\n') };
+    }
+    return execute(cmd, argv, options);
+  };
+  deps.deliverAlertImpl = async (text, options) => {
+    assert.equal(options.env.ALERT_TO, 'fixture-target');
+    assert.equal(options.event, 'ama_closer.kb_attribution_refused');
+    alerts.set(options.payload.headSha, text);
+  };
+  for (let i = 0; i < 2; i++) {
+    const result = await maybeDispatchAmaCloser({ ...args, ...deps, env });
+    assert.equal(result.dispatched, false);
+    assert.equal(result.reason, 'batch-kb-source-agent-unattributable');
+  }
+  assert.equal(comments.length, 1);
+  assert.match(comments[0], /will not be auto-remediated/);
+  assert.ok(comments[0].includes('0'.repeat(40)) && comments[0].includes(HEAD));
+  assert.match(comments[0], /rebase --rebase-merges --exec .*git interpret-trailers/);
+  assert.match(alerts.get(HEAD), /Affected commits/);
+  assert.equal(summarizePRRemediationLedger(rootDir, { repo: KB_REPO, prNumber: 404 }).completedRoundsForPR, 0);
 });
 
 test('KBCLOSE-01 a code repository keeps its code worker class', async t => {

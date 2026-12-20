@@ -33,6 +33,7 @@ const expected = {
   'fast-merge-processing.mjs': 1,
   'ama/dispatch-closer.mjs': 2,
   'ama/stacked-base.mjs': 1,
+  'ama/kb-attribution-notice.mjs': 1,
   'ama/hammer-closing-comment.mjs': 1,
   'ama/hammer-api-publish.mjs': 1,
   'reviewer.mjs': 1,

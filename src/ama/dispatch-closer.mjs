@@ -249,7 +249,8 @@ import { resolveCloserPassAttempt } from './closer-pass-attempt.mjs';
 import { projectCloserPassAfterOutcome, projectCloserPassStatus } from './closer-pass-projection.mjs';
 import { maybeRearmInfraDeadHammer, refundLateNoWorkVerdicts } from './dead-hammer-rearm.mjs';
 import { CLOSURE_RESUME_FILE, composeClosureResumePrompt, readClosureResume } from './closure-resume.mjs';
-import { kbRouteHold, resolveKbDispatchRoute } from '../kb-repository.mjs';
+import { reportKbAttributionRefusal } from './kb-attribution-notice.mjs';
+import { kbCommitGuidance, kbRouteHold, resolveKbDispatchRoute } from '../kb-repository.mjs';
 import {
   CLOSER_REPEAT_SKIPPED_EVENT,
   CLOSER_REPEAT_SKIPPED_REASON,
@@ -7997,6 +7998,9 @@ async function maybeDispatchAmaCloserAttempt({
       reason: kbRoute.hold || 'kb-source-read-deferred', lastError: kbRoute.detail || kbRoute.deferred,
       lastFailureTransient: !kbRoute.hold } : null);
     deleteAmaCloserLease(rootDir, leaseIdentity);
+    if (kbRoute.hold) await reportKbAttributionRefusal({ rootDir, repo, prNumber,
+      headSha: prMetadata?.headSha || targetRemediationSha, route: kbRoute,
+      execFileImpl, env, signal, deliverAlertImpl, logger });
     return noAmaDispatch(kbRouteHold(kbRoute));
   }
   let dispatchWorkerClass = kbRoute.kbSourceAgent ? kbRoute.workerClass : workerClass;
@@ -8432,6 +8436,7 @@ async function maybeDispatchAmaCloserAttempt({
   if (closureResume) writeFileSync(join(scratchDir, CLOSURE_RESUME_FILE), `${JSON.stringify(closureResume, null, 2)}\n`,
     { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   prompt = substituteTemplate(prompt, { RUN_DIR: scratchDir });
+  prompt += kbCommitGuidance(kbRoute.kbSourceAgent);
   prompt += priorValidationFailureContext(readAmaAuditEntry(hqRoot, repo, prNumber, prMetadata.headSha),
     { candidateSaved: hammerCandidateSaved({ repo, prNumber, headSha: prMetadata.headSha, rootDir, env }) });
   if (writeFileImpl) {

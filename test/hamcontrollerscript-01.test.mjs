@@ -1559,7 +1559,7 @@ ham_pr() {
   assert.ok(!f.events().some(event => /^(review-handoff|gh pr merge)/.test(event)));
 });
 
-for (const variant of ['clean', 'artifacts']) test(`CONFLICTCONVERGE-01: a replay whose battery outlives the absolute deadline with no local failure is published (${variant} checkout)`, async t => {
+for (const variant of ['clean', 'artifacts']) test(`CONFLICTCONVERGE-01: a replay whose battery times out with no local failure is published (${variant} checkout)`, async t => {
   const f = conflictRebaseFixture(t);
   const localChecks = installMirrorBattery(f);
   const result = await f.close({ FIXTURE_REAL_CONTROLLER: '1', FIXTURE_REAL_VALIDATE: '1',
@@ -1568,7 +1568,9 @@ for (const variant of ['clean', 'artifacts']) test(`CONFLICTCONVERGE-01: a repla
     ...(variant === 'artifacts' ? { FIXTURE_HANG_DIRTY: 'build-output.tmp' } : {}),
     HAM_LOCAL_VALIDATION_CI_DEDUP: '0' }, undefined, 90_000);
   const receipt = JSON.parse(readFileSync(join(f.run, `validation-deferred-${f.head}.json`)));
-  assert.equal(receipt.reason, 'absolute-timeout', `${result.stdout}\n${result.stderr}`);
+  // The short deadline also caps the idle limit, so either timer can fire first.
+  assert.match(receipt.reason, /^(absolute-timeout|no-progress-timeout)$/, `${result.stdout}\n${result.stderr}`);
+  assert.match(readFileSync(localChecks, 'utf8'), /^fixture-command unit$/m);
   assert.equal(receipt.localFailureObserved, false);
   assert.equal(result.status, 20, `${result.stdout}\n${result.stderr}`);
   assert.equal(result.closeResult.outcome, 'exact-head-review-required');

@@ -3687,11 +3687,13 @@ dispatch uses `iq` with the source agent, holding as
 `batch-kb-source-agent-unattributable` for an operator when it is ambiguous; and
 non-blocking findings are remediated. KB rounds resolve attribution before
 preparing a code builder. A transient source read requeues the job without
-spending a round. An operator may rearm an attribution hold after correcting
-its source, with the unspawned claim refunded. Size dispatch resolves
+spending a round. An attribution hold settles the claim without spending a
+round. An operator may rearm it after correcting its source. For an AMA
+closer refusal, the watcher publishes a comment for the affected head and
+queues an operator alert through its configured recipient. Size dispatch resolves
 attribution before reserving its per-head action. Committer accountability
 requires a complete listing for the exact reviewed head.
-See [the change note](changes/KBCLOSE-01.md).
+See [KBCLOSE-01](changes/KBCLOSE-01.md) and [the attribution refusal change note](changes/PR-2363.md).
 
 ## Deploy drain deferrals (DRAINDEFER-01)
 

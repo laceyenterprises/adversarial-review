@@ -57,14 +57,16 @@ export async function resolveKbDispatchRoute({
   const key = `source|${kbPolicy.hash}|${String(repo).toLowerCase()}|${prNumber}|${String(headSha).toLowerCase()}`;
   const cached = recall(key, now);
   if (cached) return cached;
-  const { agent, detail, deferred } = await findingBatchKbSource({
+  const { agent, detail, deferred, missingCommits } = await findingBatchKbSource({
     policy: kbPolicy, repo, sources: [{ prNumber: Number(prNumber), headSha }], env, execFileImpl, signal, logger,
   });
   if (signal?.aborted) return { kb: true, deferred: 'KB source read aborted' };
   if (deferred) return { kb: true, deferred };
   if (agent) return remember(key, { kb: true, workerClass: KB_WORKER_CLASS, kbSourceAgent: agent }, now);
   return remember(key, { kb: true, hold: KB_SOURCE_HOLD,
-    detail: detail || 'no source commit attribution' }, now);
+    detail: detail || 'no source commit attribution', missingCommits,
+    interactiveSourceAgent: kbPolicy.agents.get(kbPolicy.interactiveSourceAgent?.toLowerCase())
+      ?.repos.has(kbRepoSlug(repo)) ? kbPolicy.interactiveSourceAgent : null }, now);
 }
 
 /** Rewrites `hq dispatch` argv for a KB route; other routes return `args` unchanged. */
@@ -77,6 +79,15 @@ export function applyKbDispatchRoute(args, route) {
   const prior = out.indexOf('--kb-source-agent');
   if (prior >= 0) out.splice(prior, 2);
   return [...out, '--kb-source-agent', route.kbSourceAgent];
+}
+
+/** Commit guidance for a worker already routed with an authorized KB source. */
+export function kbCommitGuidance(agent) {
+  if (!agent) return '';
+  return `
+## KB commit procedure
+For every new commit, use \`hq kb commit --repo-path "$PWD" --source-agent ${JSON.stringify(agent)} --subject "<subject>" --path <path>\`, repeating \`--path\` for each changed path. Supply the launch and worker IDs with \`--launch-request "$HQ_LAUNCH_REQUEST_ID" --worker-id "$HQ_WORKER_ID"\` when available. Pass each required role trailer as a separate \`--trailer 'Key: value'\` argument so the writer keeps all trailers in one footer. This replaces plain Git commit commands in the procedure. Preserve the existing publication and verification steps.
+`;
 }
 
 /** Operator-facing result for a KB route that cannot dispatch. */
